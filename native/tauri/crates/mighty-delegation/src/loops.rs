@@ -317,6 +317,10 @@ pub struct LoopRecord {
     /// help, the person decides). Cleared when it goes on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_reason: Option<String>,
+    /// MC-135: the handle of the bot the loop made for itself in its workspace (its pane is `pane_id`, working in its own worktree);
+    /// absent for a loop started in an existing pane (the CLI's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
 }
 
 impl LoopRecord {
@@ -345,6 +349,7 @@ impl LoopRecord {
             baseline: None,
             require_new_test: false,
             pause_reason: None,
+            bot: None,
         }
     }
 
@@ -2375,6 +2380,18 @@ mod routine_tests {
         block_on(drive(&mut host, &mut record, Start::Check, &words()));
         assert_eq!(host.asked, [vec!["c1", "c2"]]);
         assert_eq!(record.state, LoopState::Passed);
+    }
+
+    /// MC-135: a loop started in a workspace keeps its own bot's handle; one started in an existing pane carries none.
+    #[test]
+    fn a_workspace_loop_names_its_bot_in_the_record() {
+        let mut record = running(&["c1"]);
+        assert!(serde_json::to_value(&record).unwrap().get("bot").is_none(), "absent for a pane's loop");
+        record.bot = Some("loop-bot".into());
+        let value = serde_json::to_value(&record).unwrap();
+        assert_eq!(value["bot"], "loop-bot");
+        let back: LoopRecord = serde_json::from_value(value).unwrap();
+        assert_eq!(back.bot.as_deref(), Some("loop-bot"));
     }
 
     /// A pause asked for while the first run went on is not kept waiting behind the second run of a failed criterion.

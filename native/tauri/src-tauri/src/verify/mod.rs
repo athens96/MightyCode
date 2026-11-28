@@ -119,10 +119,28 @@ pub(crate) async fn loop_context(host: &Arc<Host>, pane_id: &str) -> Result<Opti
         let workspace = view.snapshot.workspace(pane.workspace_id()).cloned().ok_or_else(|| "Workspace not found.".to_string())?;
         (pane, workspace)
     };
+    let model = Some(pane.model().to_string()).filter(|m| !m.trim().is_empty());
+    context_in(host, workspace, pane_id, pane.pane_worktree.clone(), pane.provider().to_string(), model).await
+}
+
+/// MC-135: a loop's context before its bot exists: the workspace's own folder and config, no pane, no worktree. None for a remote
+/// (mirrored) workspace or one without a folder.
+pub(crate) async fn workspace_context(host: &Arc<Host>, workspace_id: &str) -> Result<Option<Context>, String> {
+    let workspace = host.view().snapshot.workspace(workspace_id).cloned().ok_or_else(|| "Workspace not found.".to_string())?;
+    context_in(host, workspace, "", None, "claude".to_string(), None).await
+}
+
+async fn context_in(
+    host: &Arc<Host>,
+    workspace: Workspace,
+    pane_id: &str,
+    record: Option<PaneWorktree>,
+    provider: String,
+    model: Option<String>,
+) -> Result<Option<Context>, String> {
     if workspace.remote.is_some() || workspace.path().is_empty() {
         return Ok(None);
     }
-    let record = pane.pane_worktree.clone();
     let (config, approved) = if workspace.ssh.is_some() {
         match crate::repo_tasks::load_worktree_config(host, &workspace).await? {
             Some(status) => (status.loaded, status.approved),
@@ -142,8 +160,7 @@ pub(crate) async fn loop_context(host: &Arc<Host>, pane_id: &str) -> Result<Opti
             None => (empty_config(), false),
         }
     };
-    let model = Some(pane.model().to_string()).filter(|m| !m.trim().is_empty());
-    Ok(Some(Context { pane: pane_id.to_string(), workspace, provider: pane.provider().to_string(), model, record, config, approved }))
+    Ok(Some(Context { pane: pane_id.to_string(), workspace, provider, model, record, config, approved }))
 }
 
 fn empty_config() -> LoadedRepoConfig {

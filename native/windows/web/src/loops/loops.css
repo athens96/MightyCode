@@ -685,3 +685,32 @@
   font-size: var(--type-small);
   white-space: pre-wrap;
 }
+
+/* MC-135: where the loop's own bot works: the workspace, then its agent and model. */
+.loop-create-target {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.loop-create-target .dialog-field {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+/* MC-135: a passed loop's changes wait in its bot's worktree for review. */
+.loop-detail-review {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-top: var(--space-sm);
+  padding: var(--space-sm);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-row);
+  color: var(--ink2);
+  font-size: var(--type-row);
+}
+
+.loop-detail-review span {
+  flex: 1;
+}

@@ -107,6 +107,14 @@ the criteria that had not passed (the repair was asked for those); when they all
 round, so a loop passes only on every criterion checked after the last change. While one of them still fails, the others are not run
 again and keep their earlier pass. When every deciding criterion had passed (a guard flag asked for the repair), the whole set runs.
 
+Where a loop works (MC-135): a loop starts in a **workspace**, not in a pane the person uses. `loopStart` with `workspaceId` (and
+`agent`, `model`) checks the goal, limits and criteria first, then makes the loop's own bot: a new agent pane of that agent in the
+workspace, in its own worktree (as a schedule's pane is made), named as a bot (`bot`: its handle) and titled "루프 · <title>". The loop
+runs in that pane (`paneId`), so its guard and checks read the worktree's folder and nothing the person does in their panes meets it.
+When it passes, the changes stay on the bot's worktree branch for the person to review and merge with the worktree's own merge; the
+pane says so and the detail offers "변경 보기·병합". `loopDraft` with `workspaceId` proposes the criteria from the workspace's folder.
+`loopStart`/`loopDraft` with `paneId` (the CLI's `mighty loop start <pane>`) still run in that pane.
+
 A criterion's `cwd` (MC-134) is a relative folder inside the workspace: an absolute path, a drive or UNC start, `~`, a `..` part or a
 control character refuses the loop's start ("기준의 실행 위치는 워크스페이스 안의 상대 경로여야 합니다"); `.` reads as no folder.
 The local run also resolves it (a real folder, no link out of the workspace); over SSH, where only the text can be checked, the same

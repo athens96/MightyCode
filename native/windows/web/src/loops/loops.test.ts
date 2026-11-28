@@ -16,7 +16,7 @@ import { LoopBand } from './LoopBand';
 import { LoopDetail } from './LoopDetail';
 import { LoopTab } from './LoopTab';
 import {
-  activeLoopForPane, addCustomCriterion, buildLoopStartArgs, criterionDetail, normalizeCheckFolder, editDraftCriterionText, elapsedMinutes,
+  activeLoopForPane, addCustomCriterion, buildLoopStartArgs, buildWorkspaceLoopStartArgs, criterionDetail, normalizeCheckFolder, editDraftCriterionText, elapsedMinutes,
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
   iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
   loopEntryAllowed, removeDraftCriterion, stateChip, toggleDraftCriterion,
@@ -341,6 +341,24 @@ describe('loop create-sheet logic (MC-119)', () => {
       const removed = removeDraftCriterion(added.form, custom.id);
       expect(removed.criteria).toHaveLength(2);
     }
+  });
+
+  it('MC-135: a loop starts in a workspace with its own bot: the workspace, agent and model go in the pane\'s place', () => {
+    const base = formFromDraft(draft, 'Ship it');
+    expect(buildWorkspaceLoopStartArgs({ workspaceId: '', agent: 'claude', model: '' }, base))
+      .toEqual({ ok: false, errorKey: 'loop.ui.create.workspaceRequired' });
+    expect(buildWorkspaceLoopStartArgs({ workspaceId: 'w1', agent: 'claude', model: '' }, { ...base, goal: ' ' }))
+      .toEqual({ ok: false, errorKey: 'loop.ui.create.goalRequired' });
+    const res = buildWorkspaceLoopStartArgs({ workspaceId: 'w1', agent: 'codex', model: ' gpt-5 ' }, base);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.args).not.toHaveProperty('paneId');
+      expect(res.args).toMatchObject({ workspaceId: 'w1', agent: 'codex', model: 'gpt-5', goal: 'Ship it' });
+      expect(res.args.criteria.length).toBeGreaterThan(0);
+    }
+    const plain = buildWorkspaceLoopStartArgs({ workspaceId: 'w1', agent: '', model: '' }, base);
+    expect(plain.ok && plain.args).toMatchObject({ agent: 'claude' });
+    expect(plain.ok && 'model' in plain.args).toBe(false);
   });
 
   it('validates goal, executable criterion requirement, and numeric limits when building loopStart args', () => {

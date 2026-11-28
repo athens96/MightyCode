@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
 import { useCall, useMenu, type MenuItem } from '../shell/parts';
-import { closeLoopDetail, openLoopCreate, openLoopDetail } from './events';
+import { closeLoopDetail, openLoopCreateIn, openLoopDetail } from './events';
 import {
   groupLoops, isFinished, iterationProgress, loopGroupKeys, loopMatches, loopRowText, meterFraction, stateChip,
   type LoopGroup,
@@ -23,14 +23,12 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
   const call = useCall();
   const menu = useMenu();
   const loops = useStoreSelector((state) => state.loops.loops);
-  const startPaneId = useStoreSelector((state) => {
+  // MC-135: a loop starts in a workspace (the active one first; the sheet lets the person pick another).
+  const startWorkspaceId = useStoreSelector((state) => {
     const snap = state.snapshot;
     if (!snap) return null;
-    const active = snap.sessions.find((s) => s.id === (state.chosen ?? snap.activeSessionId) && s.kind === 'claude' && !s.parentSessionId);
-    if (active) return active.id;
-    const inWorkspace = snap.sessions.find((s) => s.workspaceId === snap.activeWorkspaceId && s.kind === 'claude' && !s.parentSessionId);
-    if (inWorkspace) return inWorkspace.id;
-    return snap.sessions.find((s) => s.kind === 'claude' && !s.parentSessionId)?.id ?? null;
+    const local = snap.workspaces.filter((w) => !w.remote);
+    return (local.find((w) => w.id === snap.activeWorkspaceId) ?? local[0])?.id ?? null;
   });
   const [folded, setFolded] = useState<string[]>([]);
   const toggleGroup = (key: string) => {
@@ -111,9 +109,9 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
         type="button"
         className="sidebar-list-add"
         data-testid="sidebar-start-loop"
-        disabled={!startPaneId}
-        title={startPaneId ? t('loop.ui.startButton') : t('loop.ui.noPaneToStart')}
-        onClick={() => { if (startPaneId) openLoopCreate(startPaneId, '', false); }}
+        disabled={!startWorkspaceId}
+        title={startWorkspaceId ? t('loop.ui.startButton') : t('loop.ui.noWorkspaceToStart')}
+        onClick={() => { if (startWorkspaceId) openLoopCreateIn(startWorkspaceId); }}
       >
         <Icon name="plus" size={13} />{t('loop.ui.startButton')}
       </button>

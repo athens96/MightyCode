@@ -104,6 +104,8 @@ export interface LoopRecord {
   requireNewTest?: boolean;
   /** MC-132: why the loop paused by itself ("checkTimedOut": a check outran its time twice); cleared when it goes on. */
   pauseReason?: string | null;
+  /** MC-135: the handle of the bot the loop made for itself (its pane is `paneId`, in its own worktree). */
+  bot?: string | null;
 }
 
 export interface LoopListAnswer {
@@ -125,6 +127,16 @@ export interface LoopsState {
 
 export interface LoopStartArgs {
   paneId: string;
+  goal: string;
+  criteria: Criterion[];
+  limits: LoopLimits;
+}
+
+/** MC-135: `loopStart` in a workspace: the host makes the loop's own bot (`agent`, `model`) there, in its own worktree. */
+export interface WorkspaceLoopStartArgs {
+  workspaceId: string;
+  agent: string;
+  model?: string;
   goal: string;
   criteria: Criterion[];
   limits: LoopLimits;

@@ -1,6 +1,6 @@
 // MC-119: pure rules for the loop sidebar tab, detail view, pane band, and create sheet.
 import type { Translate } from '../i18n/locale';
-import type { Criterion, CriterionCheck, CriterionLevel, LoopLimits, LoopRecord, LoopStartArgs } from './types';
+import type { Criterion, CriterionCheck, CriterionLevel, LoopLimits, LoopRecord, LoopStartArgs, WorkspaceLoopStartArgs } from './types';
 
 export type LoopGroup = 'waiting' | 'running' | 'finished';
 export const loopGroups: readonly LoopGroup[] = ['waiting', 'running', 'finished'];
@@ -418,4 +418,18 @@ export function buildLoopStartArgs(
       limits: { maxIterations, maxMinutes, maxCostUsd },
     },
   };
+}
+
+/** MC-135: `loopStart`'s arguments for a workspace: the form checked as [`buildLoopStartArgs`] checks it, then the workspace and the
+ *  loop bot's agent and model in the pane's place. */
+export function buildWorkspaceLoopStartArgs(
+  target: { workspaceId: string; agent: string; model: string },
+  form: LoopDraftForm,
+): { ok: true; args: WorkspaceLoopStartArgs } | { ok: false; errorKey: string } {
+  if (target.workspaceId.trim() === '') return { ok: false, errorKey: 'loop.ui.create.workspaceRequired' };
+  const built = buildLoopStartArgs('', form);
+  if (!built.ok) return built;
+  const { paneId: _pane, ...rest } = built.args;
+  const model = target.model.trim();
+  return { ok: true, args: { ...rest, workspaceId: target.workspaceId, agent: target.agent || 'claude', ...(model ? { model } : {}) } };
 }

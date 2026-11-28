@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+use mighty_core::model::{PaneBot, RunSession};
 use mighty_core::time;
 use mighty_delegation::loops::{
     self, Changes, CheckKind, CheckResult, Control, Criterion, Guard, GuardBaseline, Limits, LoopHost, LoopRecord, LoopState, LoopStop,
@@ -604,8 +605,70 @@ fn proposed(ctx: &Context, l: &mighty_core::locale::Locale) -> Vec<Criterion> {
     loops::normalize_criteria(out.clone()).unwrap_or(out)
 }
 
+/// The words for criteria that cannot start a loop.
+fn criteria_error(l: &mighty_core::locale::Locale, error: loops::CriteriaError) -> String {
+    l.get(match error {
+        loops::CriteriaError::NoCommand => "loop.host.error.noCommand",
+        loops::CriteriaError::TooMany => "loop.host.error.tooMany",
+        loops::CriteriaError::Incomplete => "loop.host.error.incomplete",
+        loops::CriteriaError::Folder => "loop.host.error.folder",
+    })
+}
+
+/// MC-135: `loopStart` with a workspace: everything the loop needs is checked first, then the loop's own bot is made — a new agent
+/// pane of `agent` (and `model`) in the workspace, in its own worktree so it never works over the person's panes, named as a bot and
+/// titled after the loop — and the loop runs in it ([`start`]). The changes stay in that worktree for the person to review and merge.
+pub async fn start_in_workspace(
+    host: &Arc<Host>,
+    workspace_id: &str,
+    agent: &str,
+    model: Option<String>,
+    goal: &str,
+    criteria: Vec<Criterion>,
+    limits: Limits,
+) -> Result<LoopRecord, String> {
+    let l = host.locale;
+    if !enabled(host) {
+        return Err(l.get("loop.host.error.off"));
+    }
+    if goal.trim().is_empty() {
+        return Err(l.get("loop.host.error.noGoal"));
+    }
+    limits.checked().ok_or_else(|| l.get("loop.host.error.limits"))?;
+    let ctx = crate::verify::workspace_context(host, workspace_id).await?.ok_or_else(|| l.get("loop.host.error.workspace"))?;
+    let criteria = loops::normalize_criteria(criteria).map_err(|e| criteria_error(&l, e))?;
+    if criteria.iter().any(|c| c.check.kind == CheckKind::VerifyConfig) && !ctx.approved {
+        return Err(l.get("loop.host.check.notApproved"));
+    }
+    let agent = if agent.trim().is_empty() { "claude" } else { agent.trim() };
+    let title = l.get_with("loop.host.bot.title", &[("title", &loops::title_from_goal(goal.trim()))]);
+    let pane = crate::phone::automation_create(host.clone(), workspace_id.to_string(), agent.to_string(), model, Some(title), true)
+        .await
+        .map_err(|(_, words)| words)?;
+    let handle = crate::bot::friendly_name(host);
+    let bot = PaneBot { handle: handle.clone(), instructions: None, auto: Some(true), asleep: None, budget_per_day: None };
+    let _ = crate::frame::act(host, async {
+        let mut view = host.view();
+        crate::composer::change(&mut view, &pane, |p| RunSession { bot: Some(bot.clone()), ..p.clone() })
+    })
+    .await;
+    host.log.line(&format!("loop: made @{handle} in its own worktree"));
+    start_with(host, &pane, goal, criteria, limits, Some(handle)).await
+}
+
 /// `loopStart`: the criteria approved and locked, the guard's baseline read, the goal sent.
 pub async fn start(host: &Arc<Host>, pane: &str, goal: &str, criteria: Vec<Criterion>, limits: Limits) -> Result<LoopRecord, String> {
+    start_with(host, pane, goal, criteria, limits, None).await
+}
+
+async fn start_with(
+    host: &Arc<Host>,
+    pane: &str,
+    goal: &str,
+    criteria: Vec<Criterion>,
+    limits: Limits,
+    bot: Option<String>,
+) -> Result<LoopRecord, String> {
     let l = host.locale;
     if !enabled(host) {
         return Err(l.get("loop.host.error.off"));
@@ -623,14 +686,7 @@ pub async fn start(host: &Arc<Host>, pane: &str, goal: &str, criteria: Vec<Crite
     if crate::phone::busy(host, pane) {
         return Err(l.get("loop.host.error.busy"));
     }
-    let criteria = loops::normalize_criteria(criteria).map_err(|e| {
-        l.get(match e {
-            loops::CriteriaError::NoCommand => "loop.host.error.noCommand",
-            loops::CriteriaError::TooMany => "loop.host.error.tooMany",
-            loops::CriteriaError::Incomplete => "loop.host.error.incomplete",
-            loops::CriteriaError::Folder => "loop.host.error.folder",
-        })
-    })?;
+    let criteria = loops::normalize_criteria(criteria).map_err(|e| criteria_error(&l, e))?;
     if criteria.iter().any(|c| c.check.kind == CheckKind::VerifyConfig) && !ctx.approved {
         return Err(l.get("loop.host.check.notApproved"));
     }
@@ -651,6 +707,7 @@ pub async fn start(host: &Arc<Host>, pane: &str, goal: &str, criteria: Vec<Crite
     record.started_at = Some(time::now_o());
     record.base_commit = base_commit;
     record.guard = baseline.initial();
+    record.bot = bot;
     if let Ok(bytes) = serde_json::to_vec(&baseline) {
         let file = guard_path(host, &id);
         if let Some(parent) = file.parent() {
@@ -723,6 +780,10 @@ fn finished(host: &Arc<Host>, record: &LoopRecord) {
                 &record.pane_id,
                 l.get_with("loop.host.note.passed", &[("title", &record.title), ("n", &n)]),
             );
+            // MC-135: a loop's own bot leaves its changes in its worktree for the person to review and merge.
+            if record.bot.is_some() {
+                crate::pane_worktree::append_system_note(host, &record.pane_id, l.get("loop.host.note.passedReview"));
+            }
         }
         LoopState::Failed | LoopState::Stopped => {
             let reason = record.stop_reason.map(|r| l.get(stop_key(r))).unwrap_or_default();
@@ -895,12 +956,22 @@ pub fn register(methods: &mut Registry) {
 
     // A draft for the sheet: its criteria proposed in plain words (the approved `verify`, else the folder's projects), the default limits.
     methods.add("loopDraft", |host: Arc<Host>, args| async move {
-        let pane = arg(&args, "paneId")?;
         if !enabled(&host) {
             return Err(host.locale.get("loop.host.error.off"));
         }
         let goal = text(&args, "goal").unwrap_or_default().to_string();
-        let ctx = pane_context(&host, &pane).await?;
+        // MC-135: a loop starts from a workspace (its bot is made at the start); the CLI's and an older page's pane still work.
+        let (pane, ctx) = match text(&args, "workspaceId").filter(|w| !w.trim().is_empty()) {
+            Some(workspace) => (
+                String::new(),
+                crate::verify::workspace_context(&host, workspace).await?.ok_or_else(|| host.locale.get("loop.host.error.workspace"))?,
+            ),
+            None => {
+                let pane = arg(&args, "paneId")?;
+                let ctx = pane_context(&host, &pane).await?;
+                (pane, ctx)
+            }
+        };
         let record = LoopRecord::draft(
             format!("draft-{}", mighty_core::wire::new_id()),
             &pane,
@@ -912,11 +983,17 @@ pub fn register(methods: &mut Registry) {
     });
 
     methods.add("loopStart", |host: Arc<Host>, args| async move {
-        let pane = arg(&args, "paneId")?;
         let goal = text(&args, "goal").unwrap_or_default().to_string();
         let criteria: Vec<Criterion> = serde_json::from_value(args["criteria"].clone()).map_err(|_| "Invalid request.".to_string())?;
         let limits = parse_limits(&args["limits"]).ok_or_else(|| host.locale.get("loop.host.error.limits"))?;
-        let record = start(&host, &pane, &goal, criteria, limits).await?;
+        let record = match text(&args, "workspaceId").filter(|w| !w.trim().is_empty()) {
+            Some(workspace) => {
+                let agent = text(&args, "agent").unwrap_or_default().to_string();
+                let model = text(&args, "model").map(str::to_string).filter(|m| !m.trim().is_empty());
+                start_in_workspace(&host, workspace, &agent, model, &goal, criteria, limits).await?
+            }
+            None => start(&host, &arg(&args, "paneId")?, &goal, criteria, limits).await?,
+        };
         serde_json::to_value(record).map_err(|e| e.to_string())
     });
 

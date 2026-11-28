@@ -40,6 +40,8 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const paneTitle = useStoreSelector((state) => state.snapshot?.sessions.find((s) => s.id === loop.paneId)?.title);
+  // MC-135: the loop's own bot works on a branch of its own worktree.
+  const branch = useStoreSelector((state) => state.snapshot?.sessions.find((s) => s.id === loop.paneId)?.paneWorktree?.branch);
 
   // Refresh elapsed time while the loop is running.
   useEffect(() => {
@@ -165,13 +167,20 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
         </div>
 
         <p className="loop-detail-goal" data-testid="loop-detail-goal">{loop.goal}</p>
+        {loop.bot && loop.state === 'passed' && (
+          <div className="loop-detail-review" data-testid="loop-detail-review">
+            <span>{t('loop.ui.detail.review')}</span>
+            <button type="button" className="loop-btn primary" onClick={() => viewInPane(null)}>{t('loop.ui.detail.reviewOpen')}</button>
+          </div>
+        )}
 
         <div className="loop-detail-meta">
           {paneTitle && (
-            <button type="button" className="link-button" onClick={() => viewInPane(null)}>
-              {t('loop.ui.detail.pane', { pane: paneTitle })}
+            <button type="button" className="link-button" data-testid="loop-detail-pane" onClick={() => viewInPane(null)}>
+              {loop.bot ? t('loop.ui.detail.bot', { bot: loop.bot }) : t('loop.ui.detail.pane', { pane: paneTitle })}
             </button>
           )}
+          {loop.bot && branch && <span className="mono" data-testid="loop-detail-branch">{t('loop.ui.detail.branch', { branch })}</span>}
           {loop.baseCommit && (
             <span className="mono">{t('loop.ui.detail.baseCommit', { sha: loop.baseCommit.slice(0, 7) })}</span>
           )}

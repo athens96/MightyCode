@@ -2,13 +2,14 @@
 // ⌥⌘Enter / Ctrl+Alt+Enter, or the sidebar 루프 tab's + 루프 시작 button.
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useServices } from '../app/context';
+import { useServices, useStoreSelector } from '../app/context';
 import { DialogLoading, DialogShell } from '../dialogs/DialogShell';
 import { Icon } from '../icons/Icon';
 import { usePageOverlay } from '../shell/overlay';
+import type { WizardModel } from '../shell/botWizardRules';
 import { openLoopCreateEvent, openLoopDetail, type OpenLoopCreateDetail } from './events';
 import {
-  addCustomCriterion, buildLoopStartArgs, criterionDetail, editDraftCriterionText, formFromDraft,
+  addCustomCriterion, buildWorkspaceLoopStartArgs, criterionDetail, editDraftCriterionText, formFromDraft,
   removeDraftCriterion, toggleDraftCriterion, type LoopDraftForm,
 } from './model';
 import type { LoopRecord } from './types';
@@ -20,24 +21,38 @@ export function LoopCreateHost() {
   useEffect(() => {
     const show = (event: Event) => {
       const detail = (event as CustomEvent<OpenLoopCreateDetail | undefined>).detail;
-      if (detail?.paneId) setOpen({ paneId: detail.paneId, goal: detail.goal ?? '', fromComposer: detail.fromComposer === true });
+      setOpen({ paneId: detail?.paneId, workspaceId: detail?.workspaceId, goal: detail?.goal ?? '', fromComposer: detail?.fromComposer === true });
     };
     window.addEventListener(openLoopCreateEvent, show);
     return () => window.removeEventListener(openLoopCreateEvent, show);
   }, []);
   return open
-    ? <LoopCreateSheet paneId={open.paneId} initialGoal={open.goal ?? ''} fromComposer={open.fromComposer === true} onClose={() => setOpen(null)} />
+    ? (
+      <LoopCreateSheet
+        paneId={open.paneId}
+        initialWorkspaceId={open.workspaceId}
+        initialGoal={open.goal ?? ''}
+        fromComposer={open.fromComposer === true}
+        onClose={() => setOpen(null)}
+      />
+    )
     : null;
 }
 
-export function LoopCreateSheet({ paneId, initialGoal, fromComposer = false, onClose }: {
-  paneId: string;
+/** MC-135: a loop starts in a workspace: it makes its own bot there, working in its own worktree. Opened from a pane, that pane's
+ *  workspace and agent are chosen first and a started loop clears its composer text. */
+export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromComposer = false, onClose }: {
+  paneId?: string;
+  initialWorkspaceId?: string;
   initialGoal: string;
   fromComposer?: boolean;
   onClose: () => void;
 }) {
   const { t, bridge, store } = useServices();
   usePageOverlay(true);
+  const source = useStoreSelector((state) => (paneId ? state.snapshot?.sessions.find((s) => s.id === paneId) : undefined));
+  const [wizard, setWizard] = useState<WizardModel | null>(null);
+  const [target, setTarget] = useState<{ workspaceId: string; agent: string; model: string } | null>(null);
   const [form, setForm] = useState<LoopDraftForm | null>(null);
   // MC-130: a check of one's own in three fields, not `name=command`.
   const [custom, setCustom] = useState({ description: '', command: '', folder: '' });
@@ -46,20 +61,46 @@ export function LoopCreateSheet({ paneId, initialGoal, fromComposer = false, onC
   const [draftFailed, setDraftFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // The workspaces and agents (the bot wizard's lists), then the first choice: the given workspace, the source pane's, the active one.
   useEffect(() => {
     let live = true;
-    void bridge.call<LoopRecord>('loopDraft', { paneId, goal: initialGoal }).then(
-      (draft) => {
+    void bridge.call<WizardModel>('botWizard').then(
+      (model) => {
         if (!live) return;
-        setForm(formFromDraft(draft, initialGoal));
+        setWizard(model);
+        const known = (id: string | null | undefined) => (id && model.workspaces.some((w) => w.id === id) ? id : null);
+        const workspaceId = known(initialWorkspaceId) ?? known(source?.workspaceId) ?? known(model.activeWorkspace) ?? model.workspaces[0]?.id ?? '';
+        const agent = model.agents.some((a) => a.id === source?.provider) ? (source?.provider ?? 'claude') : 'claude';
+        setTarget({ workspaceId, agent, model: source && source.provider === agent ? source.model ?? '' : '' });
       },
       (failure: unknown) => {
-        if (!live) return;
-        setDraftFailed(failure instanceof Error ? failure.message : String(failure));
+        if (live) setDraftFailed(failure instanceof Error ? failure.message : String(failure));
       },
     );
     return () => { live = false; };
-  }, [bridge, paneId, initialGoal]);
+    // The first choice is made once (the source pane read then); later picks are the person's.
+  }, [bridge]);
+
+  // The criteria proposed from the chosen workspace's folder; another workspace proposes again, keeping the goal and limits.
+  const workspaceId = target?.workspaceId ?? '';
+  useEffect(() => {
+    if (!workspaceId) return;
+    let live = true;
+    void bridge.call<LoopRecord>('loopDraft', { workspaceId, goal: initialGoal }).then(
+      (draft) => {
+        if (!live) return;
+        setDraftFailed(null);
+        setForm((before) => {
+          const next = formFromDraft(draft, before?.goal ?? initialGoal);
+          return before ? { ...next, maxIterations: before.maxIterations, maxMinutes: before.maxMinutes } : next;
+        });
+      },
+      (failure: unknown) => {
+        if (live) setDraftFailed(failure instanceof Error ? failure.message : String(failure));
+      },
+    );
+    return () => { live = false; };
+  }, [bridge, workspaceId, initialGoal]);
 
   const addCommand = () => {
     if (!form) return;
@@ -76,7 +117,8 @@ export function LoopCreateSheet({ paneId, initialGoal, fromComposer = false, onC
 
   const start = async () => {
     if (!form || busy) return;
-    const built = buildLoopStartArgs(paneId, form);
+    if (!target) return;
+    const built = buildWorkspaceLoopStartArgs(target, form);
     if (!built.ok) {
       setError(t(built.errorKey));
       return;
@@ -86,7 +128,7 @@ export function LoopCreateSheet({ paneId, initialGoal, fromComposer = false, onC
     try {
       const started = await bridge.call<LoopRecord>('loopStart', built.args);
       // The composer's text became the goal: it is cleared. A sheet opened from the loop tab leaves the pane's draft alone.
-      if (fromComposer && initialGoal.trim() !== '') store.dispatch({ kind: 'fill', paneId, text: '', append: false });
+      if (paneId && fromComposer && initialGoal.trim() !== '') store.dispatch({ kind: 'fill', paneId, text: '', append: false });
       onClose();
       if (started?.id) openLoopDetail(started.id, true);
     } catch (failure) {
@@ -103,6 +145,49 @@ export function LoopCreateSheet({ paneId, initialGoal, fromComposer = false, onC
     <DialogLoading rows={3} />
   ) : (
     <div className="loop-create" data-testid="loop-create-form">
+      {wizard && target && (
+        <div className="loop-create-field">
+          <span className="loop-create-label">{t('loop.ui.create.where')}</span>
+          <div className="loop-create-target">
+            <select
+              className="dialog-field"
+              data-testid="loop-create-workspace"
+              value={target.workspaceId}
+              disabled={busy}
+              aria-label={t('loop.ui.create.workspace')}
+              onChange={(event) => { setTarget({ ...target, workspaceId: event.target.value }); setError(null); }}
+            >
+              {wizard.workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+            </select>
+            <select
+              className="dialog-field"
+              data-testid="loop-create-agent"
+              value={target.agent}
+              disabled={busy}
+              aria-label={t('loop.ui.create.agent')}
+              onChange={(event) => setTarget({ ...target, agent: event.target.value, model: '' })}
+            >
+              {wizard.agents.map((a) => (
+                <option key={a.id} value={a.id} disabled={a.available === false}>{a.label}</option>
+              ))}
+            </select>
+            {(wizard.agents.find((a) => a.id === target.agent)?.models.length ?? 0) > 0 && (
+              <select
+                className="dialog-field"
+                data-testid="loop-create-model"
+                value={target.model}
+                disabled={busy}
+                aria-label={t('loop.ui.create.model')}
+                onChange={(event) => setTarget({ ...target, model: event.target.value })}
+              >
+                <option value="">{t('loop.ui.create.modelDefault')}</option>
+                {wizard.agents.find((a) => a.id === target.agent)?.models.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+              </select>
+            )}
+          </div>
+          <p className="loop-create-hint" data-testid="loop-create-bot-note">{t('loop.ui.create.botNote')}</p>
+        </div>
+      )}
       <div className="loop-create-field">
         <label className="loop-create-label" htmlFor="loop-create-goal">{t('loop.ui.create.goal')}</label>
         <textarea
@@ -243,7 +328,7 @@ export function LoopCreateSheet({ paneId, initialGoal, fromComposer = false, onC
     <>
       <button type="button" className="btn" disabled={busy} onClick={onClose}>{t('loop.ui.create.cancel')}</button>
       {!draftFailed && (
-        <button type="button" className="btn primary" data-testid="loop-create-start" disabled={busy || !form} onClick={() => void start()}>
+        <button type="button" className="btn primary" data-testid="loop-create-start" disabled={busy || !form || !target?.workspaceId} onClick={() => void start()}>
           {busy ? t('loop.ui.create.starting') : t('loop.ui.create.start')}
         </button>
       )}
