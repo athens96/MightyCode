@@ -99,7 +99,18 @@ this goal, L4 running it for real (a command's output, the browser check).
 Before a round counts as failed (MC-132), the failed checks run once more: one that passes then was flaky — it passes, its
 evidence starts with "흔들림 — 다시 돌려 통과" and the iteration lists it in `flaky` — and only what fails twice goes to repair. A
 check that times out on both runs pauses the loop (above). A check that could not run at all (`criterionUnrunnable`) is not run
-again.
+again, nor is a failed one once the person asked to pause or stop during the first run (MC-134: a pause is not kept waiting behind a
+second 30-minute suite; a first timeout then pauses as the person's pause, without `pauseReason`).
+
+What a round runs (MC-134): the goal turn's round and a resumed loop's first round run every criterion. A repair round runs first only
+the criteria that had not passed (the repair was asked for those); when they all pass, the criteria that had passed run in the same
+round, so a loop passes only on every criterion checked after the last change. While one of them still fails, the others are not run
+again and keep their earlier pass. When every deciding criterion had passed (a guard flag asked for the repair), the whole set runs.
+
+A criterion's `cwd` (MC-134) is a relative folder inside the workspace: an absolute path, a drive or UNC start, `~`, a `..` part or a
+control character refuses the loop's start ("기준의 실행 위치는 워크스페이스 안의 상대 경로여야 합니다"); `.` reads as no folder.
+The local run also resolves it (a real folder, no link out of the workspace); over SSH, where only the text can be checked, the same
+rule refuses the command.
 
 A round with any guard flag fails, whatever the commands said, and the repair request names the flag. Flags: `protectedChanged`,
 `testsRemoved`, `skipAdded`, and (MC-128) `noNewTest`: the loop `requireNewTest` and the tests counted are not more than at the start.

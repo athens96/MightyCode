@@ -4860,6 +4860,7 @@
   "loop.host.error.noCommand": "至少需要一个由应用亲自运行检查的标准（命令）。",
   "loop.host.error.tooMany": "标准过多（最多 20 个）。",
   "loop.host.error.incomplete": "有标准缺少命令。",
+  "loop.host.error.folder": "条件的运行文件夹必须是工作区内的相对路径(不能使用绝对路径或 ..)。",
   "loop.host.error.notFound": "找不到该循环。",
   "loop.host.error.notPaused": "该循环未处于暂停状态。",
   "loop.host.error.criteriaChanged": "已批准的标准被更改，无法继续。请开始新的循环。",

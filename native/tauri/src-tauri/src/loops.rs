@@ -628,6 +628,7 @@ pub async fn start(host: &Arc<Host>, pane: &str, goal: &str, criteria: Vec<Crite
             loops::CriteriaError::NoCommand => "loop.host.error.noCommand",
             loops::CriteriaError::TooMany => "loop.host.error.tooMany",
             loops::CriteriaError::Incomplete => "loop.host.error.incomplete",
+            loops::CriteriaError::Folder => "loop.host.error.folder",
         })
     })?;
     if criteria.iter().any(|c| c.check.kind == CheckKind::VerifyConfig) && !ctx.approved {

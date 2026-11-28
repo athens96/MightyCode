@@ -4860,6 +4860,7 @@
   "loop.host.error.noCommand": "At least one criterion must be a command the app runs itself.",
   "loop.host.error.tooMany": "Too many criteria (20 at most).",
   "loop.host.error.incomplete": "A criterion is missing its command.",
+  "loop.host.error.folder": "A criterion's folder must be a relative path inside the workspace (no absolute path or ..).",
   "loop.host.error.notFound": "Loop not found.",
   "loop.host.error.notPaused": "The loop is not paused.",
   "loop.host.error.criteriaChanged": "The approved criteria changed, so the loop can't go on. Start a new loop.",

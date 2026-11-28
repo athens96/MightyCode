@@ -594,8 +594,10 @@ async fn command_request(
             }
         }
         let folder = ctx.remote_folder();
-        let dir = match spec.cwd.as_deref() {
-            Some(cwd) => format!("{}/{cwd}", folder.trim_end_matches('/')),
+        // MC-134: the remote folder cannot be resolved here as the local one is, so a folder that leaves it by its text is refused.
+        let dir = match spec.cwd.as_deref().map(str::trim).filter(|d| !d.is_empty() && *d != ".") {
+            Some(cwd) if mighty_delegation::loops::folder_inside(cwd) => format!("{}/{cwd}", folder.trim_end_matches('/')),
+            Some(cwd) => return Err(format!("Task working directory '{cwd}' leaves the workspace root.")),
             None => folder,
         };
         return Ok((crate::ssh::worktrees::command_request(&launch, &dir, &spec.command, &values)?, None));

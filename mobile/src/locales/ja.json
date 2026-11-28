@@ -4860,6 +4860,7 @@
   "loop.host.error.noCommand": "アプリが自分で実行して確かめる基準（コマンド）が少なくとも 1 つ必要です。",
   "loop.host.error.tooMany": "基準が多すぎます（20 件まで）。",
   "loop.host.error.incomplete": "コマンドが抜けている基準があります。",
+  "loop.host.error.folder": "基準の実行フォルダーはワークスペース内の相対パスにしてください(絶対パスや .. は使えません)。",
   "loop.host.error.notFound": "ループが見つかりません。",
   "loop.host.error.notPaused": "一時停止中のループではありません。",
   "loop.host.error.criteriaChanged": "承認した基準が変わったため続行できません。新しいループを開始してください。",

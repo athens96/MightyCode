@@ -416,6 +416,23 @@ pub enum CriteriaError {
     TooMany,
     /// A `command` criterion without a command, or a `verifyConfig` one without a name.
     Incomplete,
+    /// MC-134: a criterion's folder that is not a plain relative path inside the workspace (absolute, `..`, a drive, a control
+    /// character).
+    Folder,
+}
+
+/// MC-134: whether `folder` (a criterion's `cwd`) stays inside the workspace by its text: relative, no `..` part, no root, drive or
+/// UNC start, no control character. The local run also resolves it (no link out, a real folder); a run over SSH has only this.
+pub fn folder_inside(folder: &str) -> bool {
+    let folder = folder.trim();
+    if folder.is_empty() || folder.chars().any(char::is_control) || folder.starts_with(['/', '\\', '~']) {
+        return false;
+    }
+    let bytes = folder.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' {
+        return false;
+    }
+    folder.split(['/', '\\']).all(|part| part != "..")
 }
 
 /// The criteria as a loop keeps them: text and commands trimmed and capped, an id for each (`c1`, `c2`, … where one is missing or
@@ -429,7 +446,10 @@ pub fn normalize_criteria(criteria: Vec<Criterion>) -> Result<Vec<Criterion>, Cr
         c.text = verify::cap_chars(c.text.trim(), MAXIMUM_CRITERION_CHARS);
         c.check.name = c.check.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
         c.check.command = c.check.command.map(|n| verify::cap_chars(n.trim(), MAXIMUM_CRITERION_CHARS)).filter(|n| !n.is_empty());
-        c.check.cwd = c.check.cwd.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+        c.check.cwd = c.check.cwd.map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && n != ".");
+        if c.check.cwd.as_deref().is_some_and(|d| !folder_inside(d)) {
+            return Err(CriteriaError::Folder);
+        }
         match c.check.kind {
             CheckKind::Command if c.check.command.is_none() => return Err(CriteriaError::Incomplete),
             CheckKind::VerifyConfig if c.check.name.is_none() => return Err(CriteriaError::Incomplete),
@@ -1266,6 +1286,39 @@ fn pause<H: LoopHost>(host: &mut H, record: &mut LoopRecord) {
     host.update(record);
 }
 
+/// One verify pass over some criteria: their results, the ones that passed only when run again, and whether one outran its time on
+/// both runs.
+struct Checked {
+    results: Vec<CheckResult>,
+    flaky: Vec<String>,
+    timed_out_twice: bool,
+}
+
+/// Runs `criteria`, then once more each that failed and could run (MC-132): one that passes then was flaky (it passes, marked), one
+/// that outran its time again pauses the loop for the person (no repair of the code makes a check finish sooner). MC-134: the second
+/// run only while the loop goes on: a pause or a stop asked for during the first is not kept waiting behind another suite.
+async fn checked<H: LoopHost>(host: &mut H, criteria: &[Criterion], words: &PromptWords) -> Checked {
+    let mut results = host.check(criteria).await;
+    let mut flaky: Vec<String> = Vec::new();
+    let mut timed_out_twice = false;
+    let again: Vec<Criterion> =
+        criteria.iter().filter(|c| results.iter().any(|r| r.id == c.id && r.passed == Some(false) && !unrunnable(r))).cloned().collect();
+    if !again.is_empty() && host.control() == Control::Go {
+        for second in host.check(&again).await {
+            let Some(first) = results.iter_mut().find(|r| r.id == second.id) else { continue };
+            if second.passed == Some(true) {
+                flaky.push(second.id.clone());
+                *first = second;
+                first.summary = format!("{} · {}", words.flaky_prefix, first.summary).trim_start_matches(" · ").to_string();
+            } else {
+                timed_out_twice |= second.commands.iter().any(|c| c.timed_out);
+                *first = second;
+            }
+        }
+    }
+    Checked { results, flaky, timed_out_twice }
+}
+
 /// Runs the loop in `record` (already `running`, its criteria locked) from `start` until it passes, stops or is paused.
 pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: Start, words: &PromptWords) {
     let mut previous_hash: Option<String> = None;
@@ -1297,9 +1350,11 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         Start::Check => None,
     };
     loop {
+        let mut repaired = false;
         if let Some(text) = prompt.take() {
             let n = record.iterations.len() as u32 + 1;
             let kind = if n == 1 { IterationKind::Build } else { IterationKind::Repair };
+            repaired = kind == IterationKind::Repair;
             record.phase = if kind == IterationKind::Build { LoopPhase::Build } else { LoopPhase::Repair };
             record.iterations.push(Iteration {
                 n,
@@ -1351,32 +1406,26 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         }
         record.phase = LoopPhase::Verify;
         host.update(record);
-        let mut results = host.check(&record.criteria).await;
-        // MC-132: a failed check runs once more before anything is sent to repair: one that passes then was flaky (it passes, marked),
-        // one that outran its time twice pauses the loop for the person (no repair of the code makes a check finish sooner).
-        let mut flaky: Vec<String> = Vec::new();
-        let again: Vec<Criterion> = record
-            .criteria
-            .iter()
-            .filter(|c| results.iter().any(|r| r.id == c.id && r.passed == Some(false) && !unrunnable(r)))
-            .cloned()
-            .collect();
-        if !again.is_empty() && host.control() != Control::Stop {
-            for second in host.check(&again).await {
-                let Some(first) = results.iter_mut().find(|r| r.id == second.id) else { continue };
-                if second.passed == Some(true) {
-                    flaky.push(second.id.clone());
-                    *first = second;
-                    first.summary = format!("{} · {}", words.flaky_prefix, first.summary).trim_start_matches(" · ").to_string();
-                } else {
-                    *first = second;
-                }
-            }
+        // MC-134: after a repair only what had not passed runs first (the repair was asked for those); the rest runs in the same round
+        // once they pass, so a pass always rests on every criterion checked after the last change.
+        let open: Vec<Criterion> = record.criteria.iter().filter(|c| c.status != CriterionStatus::Passed).cloned().collect();
+        let narrow = repaired
+            && open.iter().any(Criterion::decides)
+            && record.criteria.iter().any(|c| c.decides() && c.status == CriterionStatus::Passed);
+        let first: &[Criterion] = if narrow { &open } else { &record.criteria };
+        let mut round = checked(host, first, words).await;
+        if narrow && !round.results.iter().any(|r| r.passed == Some(false)) && host.control() == Control::Go {
+            let rest: Vec<Criterion> = record.criteria.iter().filter(|c| c.status == CriterionStatus::Passed).cloned().collect();
+            let more = checked(host, &rest, words).await;
+            round.results.extend(more.results);
+            round.flaky.extend(more.flaky);
+            round.timed_out_twice |= more.timed_out_twice;
         }
+        let Checked { results, flaky, timed_out_twice } = round;
         if let Some(last) = record.iterations.last_mut() {
             last.flaky = flaky;
         }
-        if results.iter().any(|r| r.passed == Some(false) && r.commands.iter().any(|c| c.timed_out)) {
+        if timed_out_twice {
             for c in record.criteria.iter_mut() {
                 if let Some(r) = results.iter().find(|r| r.id == c.id && r.passed.is_some()) {
                     c.status = if r.passed == Some(true) { CriterionStatus::Passed } else { CriterionStatus::Failed };
@@ -2153,5 +2202,192 @@ mod tests {
         block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
         assert_eq!(record.state, LoopState::Passed);
         assert_eq!(record.criteria[1].status, CriterionStatus::Pending);
+    }
+}
+
+/// MC-134: the verify routine's own checks: a criterion's folder stays inside the workspace, and a round runs what it needs.
+#[cfg(test)]
+mod routine_tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    /// A host that answers each check from a script of results by criterion id and records which ids every check asked for.
+    #[derive(Default)]
+    struct Recording {
+        /// Per check call: the answer for each id asked (an id missing from the map passes).
+        answers: VecDeque<BTreeMap<String, bool>>,
+        asked: Vec<Vec<String>>,
+        control: VecDeque<Control>,
+        turns: usize,
+    }
+
+    impl LoopHost for Recording {
+        async fn turn(&mut self, _prompt: String) -> TurnOutcome {
+            self.turns += 1;
+            TurnOutcome::Done { run_id: None, cost_usd: None }
+        }
+        async fn check(&mut self, criteria: &[Criterion]) -> Vec<CheckResult> {
+            self.asked.push(criteria.iter().map(|c| c.id.clone()).collect());
+            let answers = self.answers.pop_front().unwrap_or_default();
+            criteria
+                .iter()
+                .map(|c| {
+                    let passed = answers.get(&c.id).copied().unwrap_or(true);
+                    CheckResult {
+                        id: c.id.clone(),
+                        passed: Some(passed),
+                        commands: vec![CommandResult {
+                            name: c.id.clone(),
+                            command: "x".into(),
+                            passed,
+                            exit_code: Some(i32::from(!passed)),
+                            timed_out: false,
+                            duration_ms: 1,
+                            output: if passed { String::new() } else { format!("{} failed", c.id) },
+                            error: None,
+                        }],
+                        browser: None,
+                        summary: String::new(),
+                        duration_ms: 1,
+                    }
+                })
+                .collect()
+        }
+        async fn guard(&mut self) -> Guard {
+            Guard::default()
+        }
+        async fn changes(&mut self, _run_id: Option<&str>) -> Changes {
+            Changes::default()
+        }
+        fn control(&mut self) -> Control {
+            if self.control.len() > 1 {
+                self.control.pop_front().unwrap_or(Control::Go)
+            } else {
+                self.control.front().copied().unwrap_or(Control::Go)
+            }
+        }
+        fn budget_allows(&mut self) -> bool {
+            true
+        }
+        fn elapsed_minutes(&mut self) -> f64 {
+            0.0
+        }
+        fn now(&mut self) -> String {
+            "2026-11-29T00:00:00Z".into()
+        }
+        fn summarize(&mut self, round: &RoundResult) -> String {
+            verify::failure_summary(round, &|t| t.to_string())
+        }
+        fn update(&mut self, _record: &LoopRecord) {}
+    }
+
+    fn criterion(id: &str) -> Criterion {
+        let mut c = command_criterion(id, "npm test");
+        c.id = id.to_string();
+        c
+    }
+
+    fn answer(failing: &[&str]) -> BTreeMap<String, bool> {
+        failing.iter().map(|id| (id.to_string(), false)).collect()
+    }
+
+    fn running(ids: &[&str]) -> LoopRecord {
+        let mut record = LoopRecord::draft("l".into(), "p", "w", "goal", ids.iter().map(|id| criterion(id)).collect());
+        record.criteria_hash = criteria_hash(&record.criteria);
+        record.state = LoopState::Running;
+        record.baseline = Some(Baseline::default());
+        record
+    }
+
+    fn words() -> PromptWords {
+        PromptWords { flaky_prefix: "flaky".into(), repair_header: "Round {n}/{max}".into(), ..PromptWords::default() }
+    }
+
+    fn block_on<F: Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(f)
+    }
+
+    #[test]
+    fn a_criterions_folder_must_stay_inside_the_workspace() {
+        for good in ["mobile", "relay/cloudflare", "native\\windows\\web", "a..b", " mods/x "] {
+            assert!(folder_inside(good), "{good}");
+        }
+        for bad in ["/etc", "\\\\server\\share", "C:\\Users", "c:x", "..", "../x", "a/../../b", "a\\..\\b", "~/x", "a\nb", ""] {
+            assert!(!folder_inside(bad), "{bad:?}");
+        }
+        let mut escaping = criterion("c1");
+        escaping.check.cwd = Some("../../etc".into());
+        assert_eq!(normalize_criteria(vec![escaping]), Err(CriteriaError::Folder));
+        let mut absolute = criterion("c1");
+        absolute.check.cwd = Some("/tmp".into());
+        assert_eq!(normalize_criteria(vec![absolute]), Err(CriteriaError::Folder));
+        let mut here = criterion("c1");
+        here.check.cwd = Some(" . ".into());
+        assert_eq!(normalize_criteria(vec![here]).unwrap()[0].check.cwd, None, "the top folder needs no folder");
+        let mut inside = criterion("c1");
+        inside.check.cwd = Some(" native/tauri ".into());
+        assert_eq!(normalize_criteria(vec![inside]).unwrap()[0].check.cwd.as_deref(), Some("native/tauri"));
+    }
+
+    /// After a repair only the criteria that had not passed run first; once they pass, the ones that had passed run in the same round,
+    /// so the pass rests on every criterion checked after the last change.
+    #[test]
+    fn a_repair_round_runs_what_failed_first_then_confirms_the_rest() {
+        let mut host = Recording::default();
+        host.answers.push_back(answer(&["c2"])); // after the goal: c2 fails
+        host.answers.push_back(answer(&["c2"])); // its second run fails too
+        host.answers.push_back(answer(&[])); // after the repair: c2 alone, passes
+        host.answers.push_back(answer(&[])); // then c1 and c3, pass
+        let mut record = running(&["c1", "c2", "c3"]);
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        assert_eq!((record.state, record.iterations.len()), (LoopState::Passed, 2));
+        assert_eq!(host.asked, [vec!["c1", "c2", "c3"], vec!["c2"], vec!["c2"], vec!["c1", "c3"]]);
+        assert!(record.criteria.iter().all(|c| c.status == CriterionStatus::Passed));
+    }
+
+    /// A repair round whose failed criterion still fails does not run the others again (they keep their pass from before); the
+    /// next repair is asked for at once.
+    #[test]
+    fn a_still_failing_repair_round_leaves_the_passed_suites_alone() {
+        let mut host = Recording::default();
+        host.answers.push_back(answer(&["c2"])); // after the goal
+        host.answers.push_back(answer(&["c2"])); // its second run
+        host.answers.push_back(answer(&["c2"])); // after the repair: c2 alone, fails
+        host.answers.push_back(answer(&["c2"])); // its second run
+        let mut record = running(&["c1", "c2", "c3"]);
+        record.limits.max_iterations = 2;
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        assert_eq!(record.state, LoopState::Failed);
+        assert_eq!(host.asked[0], ["c1", "c2", "c3"]);
+        assert!(host.asked[2..].iter().all(|ids| ids == &["c2"]), "c1 and c3 are not run again: {:?}", host.asked);
+        assert_eq!(record.criteria[0].status, CriterionStatus::Passed);
+        assert_eq!(record.criteria[1].status, CriterionStatus::Failed);
+    }
+
+    /// Without a repair turn (a resume) and when every deciding criterion had passed (a guard flag asked for the repair), the whole
+    /// set runs.
+    #[test]
+    fn a_resume_and_a_guard_only_repair_run_every_criterion() {
+        let mut host = Recording::default();
+        let mut record = running(&["c1", "c2"]);
+        record.criteria[0].status = CriterionStatus::Passed;
+        record.criteria[1].status = CriterionStatus::Failed;
+        block_on(drive(&mut host, &mut record, Start::Check, &words()));
+        assert_eq!(host.asked, [vec!["c1", "c2"]]);
+        assert_eq!(record.state, LoopState::Passed);
+    }
+
+    /// A pause asked for while the first run went on is not kept waiting behind the second run of a failed criterion.
+    #[test]
+    fn a_pause_during_the_check_skips_the_second_run() {
+        let mut host = Recording::default();
+        host.answers.push_back(answer(&["c1"]));
+        // The verify step reads Go, the second run's question reads Pause.
+        host.control = VecDeque::from([Control::Go, Control::Pause]);
+        let mut record = running(&["c1"]);
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        assert_eq!(host.asked, [vec!["c1"]], "no second run");
+        assert_eq!(record.state, LoopState::Paused);
+        assert_eq!(record.pause_reason, None, "a person's pause, not a timeout's");
     }
 }
