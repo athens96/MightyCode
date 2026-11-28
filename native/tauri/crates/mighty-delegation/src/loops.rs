@@ -639,43 +639,71 @@ pub fn script_paths(command: &str) -> Vec<String> {
     out
 }
 
-/// MC-129: the test commands a folder's projects suggest when the workspace has no approved `verify` (name, command, folder
-/// relative to `root`, `None` for the root itself): a `package.json` with a real `test` script (`npm test`), a `Cargo.toml`
-/// (`cargo test`, the top-most one only: a workspace's), a `go.mod` (`go test ./...`), a pytest setup (`pytest`). The root first,
-/// then folders up to three levels down (no hidden, `node_modules`, `target`, `dist`, `build`, `vendor`); at most three.
-pub fn detect_checks(root: &std::path::Path) -> Vec<(String, String, Option<String>)> {
+/// MC-130: a check a folder's projects suggest: what it checks (`"tests"`, `"typecheck"`, `"lint"`, `"build"`), the language it is
+/// for (`"JS/TS"`, `"Rust"`, `"Go"`, `"Python"`), the command, and its folder relative to the root (`None` for the root itself).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedCheck {
+    pub kind: &'static str,
+    pub language: &'static str,
+    pub command: String,
+    pub cwd: Option<String>,
+}
+
+impl DetectedCheck {
+    /// Tests are what a loop is finished by; build, type and lint checks are offered but left off.
+    pub fn on_by_default(&self) -> bool {
+        self.kind == "tests"
+    }
+}
+
+/// MC-129/130: the checks a folder's projects suggest when the workspace has no approved `verify`: tests first (a `package.json`
+/// with a real `test` script, the top-most `Cargo.toml`, a `go.mod`, a pytest setup), then the quicker checks next to them (a
+/// `package.json`'s `typecheck` and `lint` scripts, `cargo check`). The root first, then folders up to three levels down (no hidden,
+/// `node_modules`, `target`, `dist`, `build`, `vendor`, `out`, `Pods`; links not followed); at most three tests and three checks.
+pub fn detect_checks(root: &std::path::Path) -> Vec<DetectedCheck> {
     const SKIP: [&str; 7] = ["node_modules", "target", "dist", "build", "vendor", "out", "Pods"];
-    const MAXIMUM: usize = 3;
-    let mut out: Vec<(String, String, Option<String>)> = Vec::new();
+    const MAXIMUM_EACH: usize = 3;
+    let mut tests: Vec<DetectedCheck> = Vec::new();
+    let mut checks: Vec<DetectedCheck> = Vec::new();
     let mut cargo_found = false;
     let mut queue: std::collections::VecDeque<(std::path::PathBuf, usize)> = std::collections::VecDeque::from([(root.to_path_buf(), 0)]);
     let mut visited = 0usize;
     while let Some((dir, depth)) = queue.pop_front() {
         visited += 1;
-        if visited > 2_000 || out.len() >= MAXIMUM {
+        if visited > 2_000 || (tests.len() >= MAXIMUM_EACH && checks.len() >= MAXIMUM_EACH) {
             break;
         }
-        let relative = dir.strip_prefix(root).ok().map(|p| p.to_string_lossy().replace('\\', "/")).filter(|p| !p.is_empty());
-        let label = |name: &str| match &relative {
-            Some(folder) => format!("{name} ({folder})"),
-            None => name.to_string(),
+        let cwd = dir.strip_prefix(root).ok().map(|p| p.to_string_lossy().replace('\\', "/")).filter(|p| !p.is_empty());
+        let found = |kind: &'static str, language: &'static str, command: &str| DetectedCheck {
+            kind,
+            language,
+            command: command.to_string(),
+            cwd: cwd.clone(),
         };
-        if let Ok(bytes) = std::fs::read(dir.join("package.json"))
-            && package_has_test(&bytes)
-        {
-            out.push((label("test"), "npm test".into(), relative.clone()));
+        if let Ok(bytes) = std::fs::read(dir.join("package.json")) {
+            let scripts = package_scripts(&bytes);
+            if scripts.iter().any(|s| s == "test") {
+                tests.push(found("tests", "JS/TS", "npm test"));
+            }
+            if scripts.iter().any(|s| s == "typecheck") {
+                checks.push(found("typecheck", "JS/TS", "npm run typecheck"));
+            }
+            if scripts.iter().any(|s| s == "lint") {
+                checks.push(found("lint", "JS/TS", "npm run lint"));
+            }
         }
         if !cargo_found && dir.join("Cargo.toml").is_file() {
             cargo_found = true;
-            out.push((label("cargo test"), "cargo test".into(), relative.clone()));
+            tests.push(found("tests", "Rust", "cargo test"));
+            checks.push(found("build", "Rust", "cargo check"));
         }
         if dir.join("go.mod").is_file() {
-            out.push((label("go test"), "go test ./...".into(), relative.clone()));
+            tests.push(found("tests", "Go", "go test ./..."));
         }
         if dir.join("pytest.ini").is_file()
             || std::fs::read(dir.join("pyproject.toml")).is_ok_and(|b| String::from_utf8_lossy(&b).contains("[tool.pytest"))
         {
-            out.push((label("pytest"), "pytest".into(), relative.clone()));
+            tests.push(found("tests", "Python", "pytest"));
         }
         if depth >= 3 {
             continue;
@@ -690,18 +718,28 @@ pub fn detect_checks(root: &std::path::Path) -> Vec<(String, String, Option<Stri
         children.sort();
         queue.extend(children.into_iter().map(|c| (c, depth + 1)));
     }
-    out.truncate(MAXIMUM);
-    out
+    tests.truncate(MAXIMUM_EACH);
+    checks.truncate(MAXIMUM_EACH);
+    tests.extend(checks);
+    tests
+}
+
+/// The names of a `package.json`'s scripts that run something (a `test` that is npm's "no test specified" placeholder is left out).
+pub fn package_scripts(bytes: &[u8]) -> Vec<String> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else { return Vec::new() };
+    let Some(scripts) = value.get("scripts").and_then(|s| s.as_object()) else { return Vec::new() };
+    scripts
+        .iter()
+        .filter(|(name, command)| {
+            command.as_str().is_some_and(|c| !c.trim().is_empty() && !(name.as_str() == "test" && c.contains("no test specified")))
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// Whether a `package.json` has a `test` script that runs something (not npm's "no test specified" placeholder).
 pub fn package_has_test(bytes: &[u8]) -> bool {
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else { return false };
-    value
-        .get("scripts")
-        .and_then(|s| s.get("test"))
-        .and_then(|t| t.as_str())
-        .is_some_and(|t| !t.trim().is_empty() && !t.contains("no test specified"))
+    package_scripts(bytes).iter().any(|s| s == "test")
 }
 
 /// MC-128: how many tests a command's output says ran, read from the common runners' summaries (cargo test's `running N tests`,
@@ -1798,20 +1836,26 @@ mod tests {
         std::fs::create_dir_all(root.join("web")).unwrap();
         std::fs::create_dir_all(root.join("core/crates/a")).unwrap();
         std::fs::create_dir_all(root.join("web/node_modules/x")).unwrap();
-        std::fs::write(root.join("web/package.json"), br#"{"scripts":{"test":"vitest run"}}"#).unwrap();
+        std::fs::write(root.join("web/package.json"), br#"{"scripts":{"test":"vitest run","typecheck":"tsc --noEmit","dev":"vite"}}"#)
+            .unwrap();
         std::fs::write(root.join("web/node_modules/x/package.json"), br#"{"scripts":{"test":"x"}}"#).unwrap();
         std::fs::write(root.join("core/Cargo.toml"), b"[workspace]").unwrap();
         std::fs::write(root.join("core/crates/a/Cargo.toml"), b"[package]").unwrap();
         let found = detect_checks(&root);
+        let short: Vec<(&str, &str, &str, Option<&str>)> =
+            found.iter().map(|c| (c.kind, c.language, c.command.as_str(), c.cwd.as_deref())).collect();
         assert_eq!(
-            found,
+            short,
             vec![
-                ("cargo test (core)".to_string(), "cargo test".to_string(), Some("core".to_string())),
-                ("test (web)".to_string(), "npm test".to_string(), Some("web".to_string())),
+                ("tests", "Rust", "cargo test", Some("core")),
+                ("tests", "JS/TS", "npm test", Some("web")),
+                ("build", "Rust", "cargo check", Some("core")),
+                ("typecheck", "JS/TS", "npm run typecheck", Some("web")),
             ]
         );
+        assert!(found[0].on_by_default() && !found[2].on_by_default());
         std::fs::write(root.join("package.json"), br#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#).unwrap();
-        assert_eq!(detect_checks(&root).len(), 2, "npm's placeholder test script is no test");
+        assert_eq!(detect_checks(&root).iter().filter(|c| c.kind == "tests").count(), 2, "npm's placeholder test script is no test");
         let _ = std::fs::remove_dir_all(&root);
     }
 

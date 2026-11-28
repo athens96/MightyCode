@@ -8,13 +8,11 @@ import { Icon } from '../icons/Icon';
 import { usePageOverlay } from '../shell/overlay';
 import { openLoopCreateEvent, openLoopDetail, type OpenLoopCreateDetail } from './events';
 import {
-  addCommandCriterion, buildLoopStartArgs, editDraftCriterionText, formFromDraft,
+  addCustomCriterion, buildLoopStartArgs, criterionDetail, editDraftCriterionText, formFromDraft,
   removeDraftCriterion, toggleDraftCriterion, type LoopDraftForm,
 } from './model';
-import type { CriterionLevel, LoopRecord } from './types';
+import type { LoopRecord } from './types';
 import './loops.css';
-
-const levels: readonly CriterionLevel[] = ['L1', 'L2', 'L3', 'L4'];
 
 /** Mounted once in Shell: listens for openLoopCreateEvent and shows the sheet. */
 export function LoopCreateHost() {
@@ -41,8 +39,8 @@ export function LoopCreateSheet({ paneId, initialGoal, fromComposer = false, onC
   const { t, bridge, store } = useServices();
   usePageOverlay(true);
   const [form, setForm] = useState<LoopDraftForm | null>(null);
-  const [cmdInput, setCmdInput] = useState('');
-  const [cmdLevel, setCmdLevel] = useState<CriterionLevel>('L2');
+  // MC-130: a check of one's own in three fields, not `name=command`.
+  const [custom, setCustom] = useState({ description: '', command: '', folder: '' });
   const [cmdError, setCmdError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draftFailed, setDraftFailed] = useState<string | null>(null);
@@ -65,13 +63,13 @@ export function LoopCreateSheet({ paneId, initialGoal, fromComposer = false, onC
 
   const addCommand = () => {
     if (!form) return;
-    const res = addCommandCriterion(form, cmdInput, cmdLevel);
+    const res = addCustomCriterion(form, custom);
     if (!res.ok) {
       setCmdError(t(res.errorKey));
       return;
     }
     setForm(res.form);
-    setCmdInput('');
+    setCustom({ description: '', command: '', folder: '' });
     setCmdError(null);
     setError(null);
   };
@@ -140,11 +138,11 @@ export function LoopCreateSheet({ paneId, initialGoal, fromComposer = false, onC
                   aria-label={t('loop.ui.create.criterionText')}
                   onChange={(event) => setForm(editDraftCriterionText(form, c.id, event.target.value))}
                 />
-                <span className="loop-create-criterion-sub">
-                  <span className="loop-criterion-level">{c.level}</span>
-                  <span>{c.check.kind}</span>
-                  {c.check.command && <span className="mono loop-create-criterion-cmd">$ {c.check.command}</span>}
-                </span>
+                {criterionDetail(c, t) !== '' && (
+                  <span className="loop-create-criterion-sub" data-testid="loop-create-criterion-detail">
+                    <span className="mono loop-create-criterion-cmd">{criterionDetail(c, t)}</span>
+                  </span>
+                )}
               </div>
               {c.custom && (
                 <button
@@ -161,35 +159,49 @@ export function LoopCreateSheet({ paneId, initialGoal, fromComposer = false, onC
             </div>
           ))}
         </div>
-        <div className="loop-create-add-row">
+        <div className="loop-create-add" data-testid="loop-create-add">
+          <span className="loop-create-add-title">{t('loop.ui.create.addCommand')}</span>
           <input
             type="text"
-            className="dialog-field mono"
-            data-testid="loop-create-cmd-input"
-            value={cmdInput}
+            className="dialog-field"
+            data-testid="loop-create-add-description"
+            value={custom.description}
             disabled={busy}
-            placeholder={t('loop.ui.create.addCommandPlaceholder')}
-            aria-label={t('loop.ui.create.addCommand')}
-            onChange={(event) => { setCmdInput(event.target.value); setCmdError(null); }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                addCommand();
-              }
-            }}
+            placeholder={t('loop.ui.create.addDescription')}
+            aria-label={t('loop.ui.create.addDescription')}
+            onChange={(event) => { setCustom({ ...custom, description: event.target.value }); setCmdError(null); }}
           />
-          <select
-            className="dialog-field mono"
-            value={cmdLevel}
-            disabled={busy}
-            aria-label={t('loop.ui.create.level')}
-            onChange={(event) => setCmdLevel(event.target.value as CriterionLevel)}
-          >
-            {levels.map((lv) => <option key={lv} value={lv}>{lv}</option>)}
-          </select>
-          <button type="button" className="btn" data-testid="loop-create-cmd-add" disabled={busy || cmdInput.trim().length === 0} onClick={addCommand}>
-            {t('loop.ui.create.addCommandButton')}
-          </button>
+          <div className="loop-create-add-row">
+            <input
+              type="text"
+              className="dialog-field mono"
+              data-testid="loop-create-cmd-input"
+              value={custom.command}
+              disabled={busy}
+              placeholder={t('loop.ui.create.addCommandField')}
+              aria-label={t('loop.ui.create.addCommandField')}
+              onChange={(event) => { setCustom({ ...custom, command: event.target.value }); setCmdError(null); }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  addCommand();
+                }
+              }}
+            />
+            <input
+              type="text"
+              className="dialog-field mono loop-create-add-folder"
+              data-testid="loop-create-add-folder"
+              value={custom.folder}
+              disabled={busy}
+              placeholder={t('loop.ui.create.addFolder')}
+              aria-label={t('loop.ui.create.addFolder')}
+              onChange={(event) => { setCustom({ ...custom, folder: event.target.value }); setCmdError(null); }}
+            />
+            <button type="button" className="btn" data-testid="loop-create-cmd-add" disabled={busy || custom.command.trim().length === 0} onClick={addCommand}>
+              {t('loop.ui.create.addCommandButton')}
+            </button>
+          </div>
         </div>
         {cmdError && <div className="loop-create-error" role="alert">{cmdError}</div>}
       </div>

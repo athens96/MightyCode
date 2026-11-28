@@ -278,9 +278,13 @@ export const defaultLimits: LoopLimits = { maxIterations: 10, maxMinutes: 120, m
 /** Builds editable form state from a `loopDraft` response and the composer's text. */
 export function formFromDraft(draft: Partial<LoopRecord> | null | undefined, composerGoal: string): LoopDraftForm {
   const limits = draft?.limits ?? defaultLimits;
-  const criteria: DraftCriterion[] = (draft?.criteria ?? []).map((c, index) => ({
+  // MC-130: tests are ticked; the quicker build, type and lint checks the host offers (L1 commands) start unticked, unless they are
+  // all there is.
+  const proposals = draft?.criteria ?? [];
+  const hasTests = proposals.some((c) => c.level !== 'L1');
+  const criteria: DraftCriterion[] = proposals.map((c, index) => ({
     id: c.id || `c${index + 1}`,
-    enabled: true,
+    enabled: !(hasTests && c.check.kind === 'command' && c.level === 'L1'),
     text: c.text || c.check.name || c.id || `c${index + 1}`,
     check: { ...c.check },
     level: c.level || 'L2',
@@ -295,33 +299,44 @@ export function formFromDraft(draft: Partial<LoopRecord> | null | undefined, com
   };
 }
 
-/** Parses `name=command` into `{ name, command }`, splitting on the first `=`. Returns null when invalid. */
-export function parseCommandCheck(raw: string): { name: string; command: string } | null {
-  const eq = raw.indexOf('=');
-  if (eq <= 0) return null;
-  const name = raw.slice(0, eq).trim();
-  const command = raw.slice(eq + 1).trim();
-  if (name.length === 0 || command.length === 0) return null;
-  return { name, command };
+/** MC-130: a criterion's detail line, in small grey under its plain title: where it runs and what. */
+export function criterionDetail(criterion: Pick<Criterion, 'check'>, t: Translate): string {
+  const { kind, command, cwd, name } = criterion.check;
+  if (kind === 'checklist') return '';
+  const place = cwd && cwd.trim() !== '' ? cwd : t('loop.ui.create.workspaceTop');
+  if (command && command.trim() !== '') return `${place} · ${command}`;
+  return kind === 'verifyConfig' ? `${t('loop.ui.create.verifyConfig')} · ${name ?? ''}`.trim() : place;
 }
 
-/** Appends a custom `command` criterion parsed from `name=command`. */
-export function addCommandCriterion(
+/** MC-130: a folder typed for a check, inside the workspace (`web`, `native/tauri`): '' for the workspace's top, null when it is
+ * absolute or climbs out with `..`. */
+export function normalizeCheckFolder(raw: string): string | null {
+  const folder = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  if (folder === '' || folder === '.') return '';
+  if (folder.startsWith('/') || /^[A-Za-z]:/.test(folder) || folder.split('/').includes('..')) return null;
+  return folder;
+}
+
+/** Appends a criterion the person wrote in the sheet's three fields: what it checks in words (else the command), the command, and
+ * the folder it runs in (empty: the workspace's top). A command that reads like a test is an L2 check, anything else L1. */
+export function addCustomCriterion(
   form: LoopDraftForm,
-  raw: string,
-  level: CriterionLevel = 'L2',
+  fields: { description: string; command: string; folder: string },
 ): { ok: true; form: LoopDraftForm } | { ok: false; errorKey: string } {
-  const parsed = parseCommandCheck(raw);
-  if (!parsed) return { ok: false, errorKey: 'loop.ui.create.commandFormatError' };
+  const command = fields.command.trim();
+  if (command === '') return { ok: false, errorKey: 'loop.ui.create.commandMissing' };
+  const folder = normalizeCheckFolder(fields.folder);
+  if (folder === null) return { ok: false, errorKey: 'loop.ui.create.folderInvalid' };
   const used = new Set(form.criteria.map((c) => c.id));
   let seq = form.criteria.length + 1;
   while (used.has(`cmd-${seq}`)) seq += 1;
+  const text = fields.description.trim() || command;
   const next: DraftCriterion = {
     id: `cmd-${seq}`,
     enabled: true,
-    text: parsed.name,
-    check: { kind: 'command', name: parsed.name, command: parsed.command, cwd: null },
-    level,
+    text,
+    check: { kind: 'command', name: text, command, cwd: folder === '' ? null : folder },
+    level: /test|spec|e2e|pytest/i.test(command) ? 'L2' : 'L1',
     custom: true,
   };
   return { ok: true, form: { ...form, criteria: [...form.criteria, next] } };

@@ -16,9 +16,9 @@ import { LoopBand } from './LoopBand';
 import { LoopDetail } from './LoopDetail';
 import { LoopTab } from './LoopTab';
 import {
-  activeLoopForPane, addCommandCriterion, buildLoopStartArgs, editDraftCriterionText, elapsedMinutes,
+  activeLoopForPane, addCustomCriterion, buildLoopStartArgs, criterionDetail, normalizeCheckFolder, editDraftCriterionText, elapsedMinutes,
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
-  iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction, parseCommandCheck,
+  iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
   loopEntryAllowed, removeDraftCriterion, stateChip, toggleDraftCriterion,
 } from './model';
 import type { LoopRecord } from './types';
@@ -279,12 +279,45 @@ describe('loop create-sheet logic (MC-119)', () => {
     expect(formFromDraft(draft, '   ').goal).toBe('Draft goal');
   });
 
-  it('parses name=command checks, preserving extra = signs in the command', () => {
-    expect(parseCommandCheck('test=npm test')).toEqual({ name: 'test', command: 'npm test' });
-    expect(parseCommandCheck(' lint = NODE_ENV=test npm run lint ')).toEqual({ name: 'lint', command: 'NODE_ENV=test npm run lint' });
-    expect(parseCommandCheck('noequals')).toBeNull();
-    expect(parseCommandCheck('=npm test')).toBeNull();
-    expect(parseCommandCheck('test=   ')).toBeNull();
+  // MC-130: a check of one's own is three plain fields, and its folder stays inside the workspace.
+  it('takes a check in words, a command and a folder, and shows where and what in its detail line', () => {
+    expect(normalizeCheckFolder('')).toBe('');
+    expect(normalizeCheckFolder(' ./native/tauri/ ')).toBe('native/tauri');
+    expect(normalizeCheckFolder('/etc')).toBeNull();
+    expect(normalizeCheckFolder('C:\\x')).toBeNull();
+    expect(normalizeCheckFolder('web/../..')).toBeNull();
+    const form = formFromDraft(draft, 'Goal');
+    expect(addCustomCriterion(form, { description: '', command: '  ', folder: '' })).toEqual({ ok: false, errorKey: 'loop.ui.create.commandMissing' });
+    expect(addCustomCriterion(form, { description: 'x', command: 'npm test', folder: '../up' })).toEqual({ ok: false, errorKey: 'loop.ui.create.folderInvalid' });
+    const added = addCustomCriterion(form, { description: '로그인 테스트가 통과', command: 'npm test -- login', folder: 'web' });
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    const custom = added.form.criteria[added.form.criteria.length - 1]!;
+    expect(custom.text).toBe('로그인 테스트가 통과');
+    expect(custom.check).toEqual({ kind: 'command', name: '로그인 테스트가 통과', command: 'npm test -- login', cwd: 'web' });
+    expect(custom.level).toBe('L2');
+    const tt = translator([{ 'loop.ui.create.workspaceTop': '워크스페이스 맨 위', 'loop.ui.create.verifyConfig': '.mighty.yaml 검증' }]);
+    expect(criterionDetail(custom, tt)).toBe('web · npm test -- login');
+    expect(criterionDetail({ check: { kind: 'command', command: 'cargo test', cwd: null } }, tt)).toBe('워크스페이스 맨 위 · cargo test');
+    expect(criterionDetail({ check: { kind: 'verifyConfig', name: 'browser' } }, tt)).toBe('.mighty.yaml 검증 · browser');
+    expect(criterionDetail({ check: { kind: 'checklist' } }, tt)).toBe('');
+    const plain = addCustomCriterion(form, { description: '', command: 'npm run build', folder: '' });
+    expect(plain.ok && plain.form.criteria[plain.form.criteria.length - 1]!.text).toBe('npm run build');
+    expect(plain.ok && plain.form.criteria[plain.form.criteria.length - 1]!.level).toBe('L1');
+  });
+
+  it('ticks the tests the host proposes and leaves its quicker checks off', () => {
+    const proposed = formFromDraft({
+      criteria: [
+        { id: 'c1', text: 'Rust 테스트가 모두 통과', check: { kind: 'command', command: 'cargo test', cwd: 'native/tauri' }, level: 'L2', status: 'pending' },
+        { id: 'c2', text: 'Rust 빌드가 통과', check: { kind: 'command', command: 'cargo check', cwd: 'native/tauri' }, level: 'L1', status: 'pending' },
+      ],
+    } as Partial<LoopRecord>, 'Goal');
+    expect(proposed.criteria.map((c) => c.enabled)).toEqual([true, false]);
+    const onlyQuick = formFromDraft({
+      criteria: [{ id: 'c1', text: 'lint', check: { kind: 'command', command: 'npm run lint' }, level: 'L1', status: 'pending' }],
+    } as Partial<LoopRecord>, 'Goal');
+    expect(onlyQuick.criteria[0]!.enabled).toBe(true);
   });
 
   it('toggles, edits, adds, and removes criteria immutably', () => {
@@ -294,16 +327,13 @@ describe('loop create-sheet logic (MC-119)', () => {
     form = editDraftCriterionText(form, 'c2', 'Updated checklist');
     expect(form.criteria[1]?.text).toBe('Updated checklist');
 
-    const bad = addCommandCriterion(form, 'invalid');
-    expect(bad.ok).toBe(false);
-
-    const added = addCommandCriterion(form, 'e2e=npm run e2e', 'L4');
+    const added = addCustomCriterion(form, { description: 'e2e', command: 'npm run e2e', folder: '' });
     expect(added.ok).toBe(true);
     if (added.ok) {
       expect(added.form.criteria).toHaveLength(3);
       const custom = added.form.criteria[2]!;
       expect(custom.check).toEqual({ kind: 'command', name: 'e2e', command: 'npm run e2e', cwd: null });
-      expect(custom.level).toBe('L4');
+      expect(custom.level).toBe('L2');
       expect(custom.custom).toBe(true);
 
       const removed = removeDraftCriterion(added.form, custom.id);
@@ -436,8 +466,8 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect(renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopDetail, { loop: noGit })))).toContain('꺼짐 (git 없음)');
     expect(detailHtml).toContain('data-testid="loop-guard-card"');
     expect(detailHtml).toContain('src/foo.test.ts');
-    expect(detailHtml).toContain('L1');
-    expect(detailHtml).toContain('L2');
+    // MC-130: the chips say the check in words; no evidence-level badge.
+    expect(detailHtml).not.toContain('loop-criterion-level');
     expect(detailHtml).toContain('창에서 보기');
 
     const bandOn = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopBand, { paneId: 'p1' })));

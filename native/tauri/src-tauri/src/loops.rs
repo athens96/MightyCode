@@ -542,9 +542,11 @@ async fn pane_context(host: &Arc<Host>, pane: &str) -> Result<Context, String> {
     crate::verify::loop_context(host, pane).await?.ok_or_else(|| l.get("loop.host.error.paneKind"))
 }
 
-/// The criteria a draft proposes: one per approved `verify` command, and the browser check; without them (MC-129), the test
-/// commands the folder's projects suggest ([`loops::detect_checks`]), each a `command` criterion the person still approves.
-fn proposed(ctx: &Context) -> Vec<Criterion> {
+/// The criteria a draft proposes, each titled in plain words with its command and folder kept for the detail line (MC-130): one per
+/// approved `verify` command (titled by its name), and the browser check; without them (MC-129), the checks the folder's projects
+/// suggest ([`loops::detect_checks`]): "Rust 테스트가 모두 통과" and the like, tests first; build, type and lint checks are
+/// offered as L1, which the sheet leaves unticked.
+fn proposed(ctx: &Context, l: &mighty_core::locale::Locale) -> Vec<Criterion> {
     let verify_config = &ctx.config.config.verify;
     if !ctx.approved || (verify_config.commands.is_empty() && verify_config.browser.is_none()) {
         if ctx.ssh() {
@@ -552,10 +554,16 @@ fn proposed(ctx: &Context) -> Vec<Criterion> {
         }
         let detected: Vec<Criterion> = loops::detect_checks(&ctx.local_folder())
             .into_iter()
-            .map(|(name, command, cwd)| {
-                let mut c = loops::command_criterion(&name, &command);
-                c.check.cwd = cwd;
-                c.level = loops::level_for_name(&command);
+            .map(|d| {
+                let key = match d.kind {
+                    "tests" => "loop.host.proposal.tests",
+                    "typecheck" => "loop.host.proposal.typecheck",
+                    "lint" => "loop.host.proposal.lint",
+                    _ => "loop.host.proposal.build",
+                };
+                let mut c = loops::command_criterion(&l.get_with(key, &[("language", d.language)]), &d.command);
+                c.level = if d.on_by_default() { loops::Level::L2 } else { loops::Level::L1 };
+                c.check.cwd = d.cwd;
                 c
             })
             .collect();
@@ -566,8 +574,14 @@ fn proposed(ctx: &Context) -> Vec<Criterion> {
         .iter()
         .map(|(name, spec)| Criterion {
             id: String::new(),
-            text: format!("{name}: {}", spec.command),
-            check: loops::Check { kind: CheckKind::VerifyConfig, name: Some(name.clone()), command: None, cwd: None },
+            text: name.clone(),
+            // The command and folder only show on the detail line: a verify criterion runs the approved config by its name.
+            check: loops::Check {
+                kind: CheckKind::VerifyConfig,
+                name: Some(name.clone()),
+                command: Some(spec.command.clone()),
+                cwd: spec.cwd.clone(),
+            },
             level: loops::level_for_name(name),
             status: loops::CriterionStatus::Pending,
             evidence: None,
@@ -576,7 +590,7 @@ fn proposed(ctx: &Context) -> Vec<Criterion> {
     if verify_config.browser.is_some() {
         out.push(Criterion {
             id: String::new(),
-            text: loops::BROWSER_CHECK.to_string(),
+            text: l.get("loop.host.proposal.browser"),
             check: loops::Check { kind: CheckKind::VerifyConfig, name: Some(loops::BROWSER_CHECK.to_string()), command: None, cwd: None },
             level: loops::Level::L4,
             status: loops::CriterionStatus::Pending,
@@ -866,7 +880,7 @@ pub fn register(methods: &mut Registry) {
         Ok(json!({ "enabled": on }))
     });
 
-    // A draft for the sheet: its criteria proposed from the approved `verify`, the default limits. Nothing is kept.
+    // A draft for the sheet: its criteria proposed in plain words (the approved `verify`, else the folder's projects), the default limits.
     methods.add("loopDraft", |host: Arc<Host>, args| async move {
         let pane = arg(&args, "paneId")?;
         if !enabled(&host) {
@@ -874,7 +888,13 @@ pub fn register(methods: &mut Registry) {
         }
         let goal = text(&args, "goal").unwrap_or_default().to_string();
         let ctx = pane_context(&host, &pane).await?;
-        let record = LoopRecord::draft(format!("draft-{}", mighty_core::wire::new_id()), &pane, ctx.workspace.id(), &goal, proposed(&ctx));
+        let record = LoopRecord::draft(
+            format!("draft-{}", mighty_core::wire::new_id()),
+            &pane,
+            ctx.workspace.id(),
+            &goal,
+            proposed(&ctx, &host.locale),
+        );
         serde_json::to_value(record).map_err(|e| e.to_string())
     });
 

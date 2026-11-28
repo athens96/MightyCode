@@ -635,19 +635,27 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.loop-create-add {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  margin-top: var(--space-xs);
+}
+.loop-create-add-title {
+  font-size: var(--type-small);
+  color: var(--ink2);
+}
 .loop-create-add-row {
   display: flex;
   align-items: center;
   gap: var(--space-xs);
-  margin-top: var(--space-xxs);
 }
 .loop-create-add-row input {
-  flex: 1;
+  flex: 2;
   min-width: 0;
 }
-.loop-create-add-row select {
-  width: 68px;
-  flex: none;
+.loop-create-add-row input.loop-create-add-folder {
+  flex: 1;
 }
 .loop-create-limits {
   display: grid;

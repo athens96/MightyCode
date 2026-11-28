@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
 import { openLoopDetail } from './events';
-import { activeLoopForPane, criterionTitle, firstFailingCriterion, guardFlagWords, hasGuardFlags, iterationProgress } from './model';
+import { activeLoopForPane, criterionDetail, criterionTitle, firstFailingCriterion, guardFlagWords, hasGuardFlags, iterationProgress } from './model';
 import './loops.css';
 
 export function LoopBand({ paneId }: { paneId: string }) {
@@ -55,7 +55,7 @@ export function LoopBand({ paneId }: { paneId: string }) {
       {failing ? (
         <>
           <span className="loop-band-sep" aria-hidden="true">·</span>
-          <span className="loop-band-fail" data-testid="pane-loop-band-fail" title={criterionTitle(failing)}>
+          <span className="loop-band-fail" data-testid="pane-loop-band-fail" title={[criterionTitle(failing), criterionDetail(failing, t)].filter(Boolean).join('\n')}>
             ✗ {criterionTitle(failing)}
           </span>
         </>

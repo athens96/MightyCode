@@ -7,7 +7,7 @@ import { Icon } from '../icons/Icon';
 import { clockOf } from '../shell/reportRules';
 import { closeLoopDetail } from './events';
 import {
-  criterionTitle, elapsedMinutes, failedCriterionLabel, formatDurationMs, formatLimitUsd, formatMinutes,
+  criterionDetail, criterionTitle, elapsedMinutes, failedCriterionLabel, formatDurationMs, formatLimitUsd, formatMinutes,
   formatUsd, guardFlagWords, hasGuardFlags, isFinished, iterationProgress, meterFraction, phaseWords,
   stateChip, stopReasonWords,
 } from './model';
@@ -223,9 +223,10 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
         {loop.criteria.map((c) => {
           const ev = c.evidence;
           const dur = formatDurationMs(ev?.durationMs);
+          // MC-130: the chip says the check in words; where it runs and what, on hover.
           const tip = [
             criterionTitle(c),
-            c.check.command ? `$ ${c.check.command}` : '',
+            criterionDetail(c, t),
             loop.baseline?.passed.includes(c.id) ? t('loop.ui.criteria.passedAtStart') : '',
             ev?.summary ?? '',
             dur ?? '',
@@ -234,7 +235,6 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
             <span key={c.id} className={'loop-criterion-chip status-' + c.status} data-testid="loop-criterion-chip" title={tip}>
               <span aria-hidden="true">{criterionMark[c.status] ?? '◌'}</span>
               <span>{criterionTitle(c)}</span>
-              <span className="loop-criterion-level">{c.level}</span>
               {c.status === 'failed' && ev?.summary && <span className="loop-criterion-evidence">· {ev.summary}</span>}
             </span>
           );
