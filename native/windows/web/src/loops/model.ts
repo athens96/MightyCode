@@ -29,6 +29,7 @@ const knownGuardKeys: Readonly<Record<string, string>> = {
   testsRemoved: 'loop.ui.guard.testsRemoved',
   skipAdded: 'loop.ui.guard.skipAdded',
   protectedChanged: 'loop.ui.guard.protectedChanged',
+  noNewTest: 'loop.ui.guard.noNewTest',
 };
 
 const knownPhaseKeys: Readonly<Record<string, string>> = {

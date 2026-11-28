@@ -4846,7 +4846,7 @@
   "loop.host.check.exit": "終了コード {code}",
   "loop.host.check.browser": "ページ {pages} 件 · 問題 {problems} 件",
   "loop.host.prompt.criteria": "完了の基準（各ターンの後にアプリが自分で確認します）:",
-  "loop.host.prompt.rules": "ルール: 既存のテストファイルと検証設定（.mighty.yaml、CI ワークフロー）は変更・削除しないでください。テストをスキップさせないでください。この目標を確かめる新しいテストの追加は歓迎です。基準を満たすようにコードを直してください。",
+  "loop.host.prompt.rules": "ルール: 既存のテストファイル、テストの実行設定（package.json のテストスクリプト、vitest・jest・pytest の設定、Cargo.toml のテスト項目）、検証設定（.mighty.yaml、CI ワークフロー、基準が呼ぶスクリプト）は変更・削除しないでください。テストをスキップさせないでください。この目標を確かめる新しいテストは追加してかまいません。基準を通るようにコードを直してください。",
   "loop.host.prompt.repair": "反復 {n}/{max}: まだ満たしていない基準があります。下の結果を見て直してください。",
   "loop.host.prompt.guardTouched": "保護されたファイルを変更しました: {files}。元に戻し、コードの側を直してください。",
   "loop.host.prompt.guardTestsRemoved": "テストの数が減りました（{start} → {now}）。削除したテストを戻してください。",
@@ -4985,5 +4985,14 @@
   "loop.ui.guard.unavailable": "オフ (SSH)",
   "graph.progress.working": "作業中",
   "graph.progress.awaitingBackground": "バックグラウンド作業 {count} 件を待機中",
-  "graph.progress.now": "現在"
+  "graph.progress.now": "現在",
+  "loop.host.prompt.baselinePassing": "注意: 上の基準は開始時点ですでにすべて通っています。この目標を確かめる新しいテストを追加しないとループは通りません。",
+  "loop.host.prompt.guardNoNewTest": "この目標を確かめる新しいテストがまだありません (テスト {start} 件 → {now} 件)。目標を確かめるテストを追加してください。",
+  "loop.host.check.noTests": "テストが一つも実行されませんでした",
+  "loop.host.note.guardNoGit": "このフォルダーは git でファイル一覧を読めないため、ガード（テスト・検証ファイルのロック）がオフになります。基準の確認はそのまま行います。",
+  "loop.ui.guard.noNewTest": "新しいテストなし",
+  "loop.ui.guard.unavailableNoGit": "オフ (git なし)",
+  "loop.ui.criteria.needsNewTest": "新しいテストが必要",
+  "loop.ui.criteria.needsNewTestHelp": "基準が開始時にすでにすべて通っていたため、この目標を確かめる新しいテストが追加されて初めて通ります。",
+  "loop.ui.criteria.passedAtStart": "開始時にすでに通過"
 }

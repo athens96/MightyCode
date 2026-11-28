@@ -69,6 +69,8 @@ export interface LoopGuard {
   flags: string[];
   /** The guard could not run (an SSH workspace): nothing is locked, the checks still decide. */
   unavailable?: boolean;
+  /** MC-128: why: "ssh", or "noGit" (git could not list the folder). */
+  unavailableReason?: string;
 }
 
 export interface LoopRecord {
@@ -93,6 +95,10 @@ export interface LoopRecord {
   pausing?: boolean;
   /** Minutes the loop has been driven, paused time left out (what maxMinutes is measured against). */
   activeMinutes?: number;
+  /** MC-128: the criteria before the goal turn (ids that passed and failed already). */
+  baseline?: { at: string; passed: string[]; failed: string[] } | null;
+  /** MC-128: every deciding criterion already passed at the start, so a pass also needs a new test. */
+  requireNewTest?: boolean;
 }
 
 export interface LoopListAnswer {

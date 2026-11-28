@@ -308,10 +308,14 @@ impl LoopHost for AppLoopHost {
 
     async fn guard(&mut self) -> Guard {
         if self.ctx.ssh() {
-            return Guard { unavailable: true, ..Guard::default() };
+            return Guard { unavailable: true, unavailable_reason: Some("ssh".into()), ..Guard::default() };
+        }
+        if self.baseline.unavailable.is_some() {
+            return self.baseline.initial();
         }
         let folder = self.ctx.local_folder();
-        let now = scan(&folder, self.baseline.files.keys().cloned().collect()).await;
+        // A folder git cannot list now reads as every protected file gone, which the guard rightly flags.
+        let now = scan(&folder, self.baseline.files.keys().cloned().collect()).await.unwrap_or_default();
         self.baseline.compare(&now)
     }
 
@@ -374,7 +378,12 @@ impl LoopHost for AppLoopHost {
     }
 }
 
-fn command_result(id: &str, command: CommandResult, l: &mighty_core::locale::Locale) -> CheckResult {
+fn command_result(id: &str, mut command: CommandResult, l: &mighty_core::locale::Locale) -> CheckResult {
+    // MC-128: a test command that ran no test (an emptied suite, `--passWithNoTests`, a filter matching nothing) is no pass.
+    if command.passed && loops::tests_ran(&command.output) == Some(0) {
+        command.passed = false;
+        command.error = Some(l.get("loop.host.check.noTests"));
+    }
     let seconds = format!("{:.1}", command.duration_ms as f64 / 1000.0);
     let summary = if command.passed {
         l.get_with("loop.host.check.passed", &[("seconds", &seconds)])
@@ -433,14 +442,14 @@ fn refused(id: &str, name: &str, reason: String) -> CheckResult {
 // ── the guard's files ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// The protected files of `folder` now (git's tracked and unignored files that [`loops::is_protected`] names, plus `also`, the
-/// baseline's), each read. Empty when git cannot list the folder.
-async fn scan(folder: &Path, also: Vec<String>) -> BTreeMap<String, loops::FileMark> {
-    let Some(places) = crate::pane_worktree::places() else { return BTreeMap::new() };
+/// baseline's and the scripts the checks run), each read. None when git cannot list the folder (MC-128: the guard says it is off).
+async fn scan(folder: &Path, also: Vec<String>) -> Option<BTreeMap<String, loops::FileMark>> {
+    let places = crate::pane_worktree::places()?;
     let dir = folder.to_string_lossy().to_string();
     let listed = mighty_delegation::git::run(&places.git, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"], &dir, 30.0)
         .await
         .filter(|r| r.exit_code == 0);
-    let Some(listed) = listed else { return BTreeMap::new() };
+    let listed = listed?;
     let all: Vec<&str> = listed.stdout.split('\0').filter(|p| !p.is_empty()).collect();
     let mut paths: Vec<String> = all.iter().filter(|p| loops::is_protected(p)).map(|p| p.to_string()).collect();
     paths.extend(also);
@@ -468,7 +477,32 @@ async fn scan(folder: &Path, also: Vec<String>) -> BTreeMap<String, loops::FileM
         marks
     })
     .await
-    .unwrap_or_default()
+    .ok()
+}
+
+/// MC-128: the repository scripts the criteria's commands run (`bash scripts/verify.sh`), relative to `folder`, that exist: locked
+/// with the test files so a repair cannot make a check pass by editing what it runs.
+fn check_scripts(ctx: &Context, criteria: &[Criterion], folder: &Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for c in criteria {
+        let (command, cwd) = match c.check.kind {
+            CheckKind::Command => (c.check.command.clone(), c.check.cwd.clone()),
+            CheckKind::VerifyConfig => {
+                let spec = c.check.name.as_deref().and_then(|n| ctx.config.config.verify.commands.get(n));
+                (spec.map(|s| s.command.clone()), spec.and_then(|s| s.cwd.clone()))
+            }
+            CheckKind::Checklist => (None, None),
+        };
+        let Some(command) = command else { continue };
+        let base = cwd.filter(|d| !d.is_empty() && !d.starts_with('/') && !d.contains("..")).unwrap_or_default();
+        for script in loops::script_paths(&command) {
+            let relative = if base.is_empty() { script } else { format!("{}/{script}", base.trim_end_matches('/')) };
+            if folder.join(&relative).is_file() && !out.contains(&relative) {
+                out.push(relative);
+            }
+        }
+    }
+    out
 }
 
 async fn head_commit(folder: &Path) -> Option<String> {
@@ -489,6 +523,8 @@ fn words(host: &Host) -> PromptWords {
         guard_touched: l.get("loop.host.prompt.guardTouched"),
         guard_tests_removed: l.get("loop.host.prompt.guardTestsRemoved"),
         guard_skip_added: l.get("loop.host.prompt.guardSkipAdded"),
+        baseline_passing: l.get("loop.host.prompt.baselinePassing"),
+        guard_no_new_test: l.get("loop.host.prompt.guardNoNewTest"),
     }
 }
 
@@ -568,10 +604,12 @@ pub async fn start(host: &Arc<Host>, pane: &str, goal: &str, criteria: Vec<Crite
     }
     let folder = ctx.local_folder();
     let (base_commit, baseline) = if ctx.ssh() {
-        (None, GuardBaseline::default())
+        (None, GuardBaseline { unavailable: Some("ssh".into()), ..GuardBaseline::default() })
     } else {
-        let files = scan(&folder, Vec::new()).await;
-        (head_commit(&folder).await, GuardBaseline { files })
+        match scan(&folder, check_scripts(&ctx, &criteria, &folder)).await {
+            Some(files) => (head_commit(&folder).await, GuardBaseline { files, unavailable: None }),
+            None => (None, GuardBaseline { unavailable: Some("noGit".into()), ..GuardBaseline::default() }),
+        }
     };
     let id = format!("loop-{}", mighty_core::wire::new_id());
     let mut record = LoopRecord::draft(id.clone(), pane, ctx.workspace.id(), &goal, criteria);
@@ -581,7 +619,6 @@ pub async fn start(host: &Arc<Host>, pane: &str, goal: &str, criteria: Vec<Crite
     record.started_at = Some(time::now_o());
     record.base_commit = base_commit;
     record.guard = baseline.initial();
-    record.guard.unavailable = ctx.ssh();
     if let Ok(bytes) = serde_json::to_vec(&baseline) {
         let file = guard_path(host, &id);
         if let Some(parent) = file.parent() {
@@ -591,8 +628,10 @@ pub async fn start(host: &Arc<Host>, pane: &str, goal: &str, criteria: Vec<Crite
     }
     save(host, &record);
     crate::pane_worktree::append_system_note(host, pane, l.get_with("loop.host.note.started", &[("title", &record.title)]));
-    if ctx.ssh() {
-        crate::pane_worktree::append_system_note(host, pane, l.get("loop.host.note.guardOff"));
+    match baseline.unavailable.as_deref() {
+        Some("ssh") => crate::pane_worktree::append_system_note(host, pane, l.get("loop.host.note.guardOff")),
+        Some(_) => crate::pane_worktree::append_system_note(host, pane, l.get("loop.host.note.guardNoGit")),
+        None => {}
     }
     let prompt = loops::goal_prompt(&record.goal, &record.criteria, &words(host));
     spawn(host, ctx, record.clone(), baseline, Start::Goal(prompt));

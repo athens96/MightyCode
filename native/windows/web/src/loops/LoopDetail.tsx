@@ -210,7 +210,7 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
             <div className="loop-stat-value">
               <span className={loop.guard?.unavailable || guardFlags.length > 0 ? 'tone-text-wait' : 'tone-text-done'} data-testid="loop-guard-summary">
                 {loop.guard?.unavailable
-                  ? t('loop.ui.guard.unavailable')
+                  ? t(loop.guard.unavailableReason === 'noGit' ? 'loop.ui.guard.unavailableNoGit' : 'loop.ui.guard.unavailable')
                   : guardFlags.length === 0 ? t('loop.ui.guard.clean') : t('loop.ui.guard.flagCount', { count: guardFlags.length })}
               </span>
             </div>
@@ -226,6 +226,7 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
           const tip = [
             criterionTitle(c),
             c.check.command ? `$ ${c.check.command}` : '',
+            loop.baseline?.passed.includes(c.id) ? t('loop.ui.criteria.passedAtStart') : '',
             ev?.summary ?? '',
             dur ?? '',
           ].filter(Boolean).join('\n');
@@ -238,6 +239,12 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
             </span>
           );
         })}
+        {loop.requireNewTest && (
+          <span className="loop-criterion-chip status-pending" data-testid="loop-criterion-new-test" title={t('loop.ui.criteria.needsNewTestHelp')}>
+            <span aria-hidden="true">＋</span>
+            <span>{t('loop.ui.criteria.needsNewTest')}</span>
+          </span>
+        )}
       </div>
 
       <div className="loop-detail-body">

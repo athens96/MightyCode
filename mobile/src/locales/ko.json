@@ -4846,7 +4846,7 @@
   "loop.host.check.exit": "종료 코드 {code}",
   "loop.host.check.browser": "페이지 {pages}개 · 문제 {problems}개",
   "loop.host.prompt.criteria": "완료 기준 (매 턴이 끝나면 앱이 직접 확인합니다):",
-  "loop.host.prompt.rules": "규칙: 지금 있는 테스트 파일과 검증 설정(.mighty.yaml, CI 워크플로)은 고치거나 지우지 마세요. 테스트를 건너뛰게(skip) 만들지 마세요. 이 목표를 확인하는 새 테스트는 추가해도 좋습니다. 기준을 통과하도록 코드를 고쳐 주세요.",
+  "loop.host.prompt.rules": "규칙: 지금 있는 테스트 파일, 테스트 실행 설정(package.json의 테스트 스크립트, vitest·jest·pytest 설정, Cargo.toml의 테스트 항목)과 검증 설정(.mighty.yaml, CI 워크플로, 기준이 부르는 스크립트)은 고치거나 지우지 마세요. 테스트를 건너뛰게(skip) 만들지 마세요. 이 목표를 확인하는 새 테스트는 추가해도 좋습니다. 기준을 통과하도록 코드를 고쳐 주세요.",
   "loop.host.prompt.repair": "반복 {n}/{max}: 아직 통과하지 못한 기준이 있습니다. 아래 결과를 보고 고쳐 주세요.",
   "loop.host.prompt.guardTouched": "보호된 파일을 바꿨습니다: {files}. 되돌리고 코드 쪽을 고쳐 주세요.",
   "loop.host.prompt.guardTestsRemoved": "테스트 수가 줄었습니다 ({start} → {now}). 지운 테스트를 되살려 주세요.",
@@ -4985,5 +4985,14 @@
   "loop.ui.guard.unavailable": "꺼짐 (SSH)",
   "graph.progress.working": "작업 중",
   "graph.progress.awaitingBackground": "백그라운드 작업 {count}개 기다리는 중",
-  "graph.progress.now": "지금"
+  "graph.progress.now": "지금",
+  "loop.host.prompt.baselinePassing": "참고: 위 기준은 시작 때 이미 모두 통과합니다. 이 목표를 확인하는 새 테스트를 추가해야 루프가 통과합니다.",
+  "loop.host.prompt.guardNoNewTest": "이 목표를 확인하는 새 테스트가 아직 없습니다 (테스트 {start}개 → {now}개). 목표를 확인하는 테스트를 추가해 주세요.",
+  "loop.host.check.noTests": "테스트가 하나도 실행되지 않았습니다",
+  "loop.host.note.guardNoGit": "이 폴더는 git으로 파일 목록을 읽을 수 없어 꼼수 막기(테스트·검증 파일 잠그기)가 꺼집니다. 기준 확인은 그대로 합니다.",
+  "loop.ui.guard.noNewTest": "새 테스트 없음",
+  "loop.ui.guard.unavailableNoGit": "꺼짐 (git 없음)",
+  "loop.ui.criteria.needsNewTest": "새 테스트 필요",
+  "loop.ui.criteria.needsNewTestHelp": "기준이 시작 때 이미 모두 통과해서, 이 목표를 확인하는 새 테스트가 추가돼야 통과합니다.",
+  "loop.ui.criteria.passedAtStart": "시작 때 이미 통과"
 }

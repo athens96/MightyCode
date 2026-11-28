@@ -229,6 +229,8 @@ pub enum GuardFlag {
     TestsRemoved,
     SkipAdded,
     ProtectedChanged,
+    /// MC-128: every deciding criterion already passed at the start, so a pass needs a new test for the goal, and none was added.
+    NoNewTest,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +248,20 @@ pub struct Guard {
     /// The guard could not run here (an SSH workspace's folder is not read): the loop's checks still decide, nothing is locked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unavailable: bool,
+    /// MC-128: why it could not: "ssh", or "noGit" (git could not list the folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
+}
+
+/// MC-128: the criteria as they stood before the goal was sent (each run once): which passed and which failed already.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Baseline {
+    pub at: String,
+    #[serde(default)]
+    pub passed: Vec<String>,
+    #[serde(default)]
+    pub failed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -282,6 +298,12 @@ pub struct LoopRecord {
     /// Minutes the loop has been driven, paused time left out: what `maxMinutes` is measured against.
     #[serde(default)]
     pub active_minutes: f64,
+    /// MC-128: the criteria before the goal turn; absent for a loop started before it (or one that has not checked yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<Baseline>,
+    /// MC-128: every deciding criterion already passed at the start, so a pass also needs more tests than at the start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_new_test: bool,
 }
 
 impl LoopRecord {
@@ -307,6 +329,8 @@ impl LoopRecord {
             base_commit: None,
             pausing: false,
             active_minutes: 0.0,
+            baseline: None,
+            require_new_test: false,
         }
     }
 
@@ -500,11 +524,194 @@ fn is_source_like(file: &str) -> bool {
     )
 }
 
-/// Whether `path` is a verification file the loop keeps locked: the repository config and the CI workflows.
+/// Whether `path` is a verification file the loop keeps locked: the repository config, the CI workflows, and (MC-128) what decides
+/// which tests run: a test runner's config, locked whole, and a manifest whose test part is locked ([`locked_bytes`]).
 pub fn is_verify_file(path: &str) -> bool {
     let p = path.replace('\\', "/");
     let file = p.rsplit('/').next().unwrap_or(&p);
-    matches!(file, ".mighty.yaml" | ".mighty.yml" | ".mighty.local.yaml") || p.starts_with(".github/workflows/")
+    matches!(file, ".mighty.yaml" | ".mighty.yml" | ".mighty.local.yaml")
+        || p.starts_with(".github/workflows/")
+        || is_runner_config(file)
+        || is_test_manifest(file)
+}
+
+/// MC-128: a test runner's own config file (`vitest.config.ts`, `jest.config.js`, `pytest.ini`, `conftest.py`, …), locked whole.
+pub fn is_runner_config(file: &str) -> bool {
+    const PREFIXES: [&str; 10] = [
+        "vitest.config.",
+        "vitest.workspace.",
+        "vitest.setup.",
+        "jest.config.",
+        "jest.setup.",
+        "karma.conf.",
+        ".mocharc",
+        "playwright.config.",
+        "cypress.config.",
+        "ava.config.",
+    ];
+    PREFIXES.iter().any(|p| file.starts_with(p))
+        || matches!(
+            file,
+            "pytest.ini" | "conftest.py" | "tox.ini" | "noxfile.py" | "phpunit.xml" | "phpunit.xml.dist" | "nextest.toml" | ".nextest.toml"
+        )
+}
+
+/// MC-128: a manifest that also says how tests run; only that part is locked, so the repair can still add a dependency.
+pub fn is_test_manifest(file: &str) -> bool {
+    matches!(file, "package.json" | "Cargo.toml" | "pyproject.toml" | "setup.cfg")
+}
+
+/// MC-128: the part of a protected file the guard fingerprints: the whole file, or a manifest's test part — `package.json`'s
+/// test-like scripts and its jest/vitest/mocha/ava/c8/nyc keys, `Cargo.toml`'s `[[test]]`, `[lib]` and `[[bin]]` tables and its
+/// `autotests`/`autobins`, `pyproject.toml`'s and `setup.cfg`'s pytest tables. A `package.json` that does not parse is taken whole.
+pub fn locked_bytes(path: &str, bytes: &[u8]) -> Vec<u8> {
+    let p = path.replace('\\', "/");
+    let file = p.rsplit('/').next().unwrap_or(&p);
+    match file {
+        "package.json" => package_test_part(bytes).unwrap_or_else(|| bytes.to_vec()),
+        "Cargo.toml" => table_part(bytes, &["[[test", "[lib", "[[bin"], &["autotests", "autobins"]),
+        "pyproject.toml" => table_part(bytes, &["[tool.pytest"], &[]),
+        "setup.cfg" => table_part(bytes, &["[tool:pytest", "[pytest"], &[]),
+        _ => bytes.to_vec(),
+    }
+}
+
+fn package_test_part(bytes: &[u8]) -> Option<Vec<u8>> {
+    const SCRIPT_WORDS: [&str; 8] = ["test", "spec", "e2e", "check", "lint", "verify", "ci", "coverage"];
+    const KEYS: [&str; 6] = ["jest", "vitest", "mocha", "ava", "c8", "nyc"];
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let object = value.as_object()?;
+    let mut part: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(scripts) = object.get("scripts").and_then(|s| s.as_object()) {
+        for (name, command) in scripts {
+            let lower = name.to_lowercase();
+            if SCRIPT_WORDS.iter().any(|w| lower.contains(w)) {
+                part.insert(format!("scripts.{name}"), command.to_string());
+            }
+        }
+    }
+    for key in KEYS {
+        if let Some(config) = object.get(key) {
+            part.insert(key.to_string(), config.to_string());
+        }
+    }
+    serde_json::to_vec(&part).ok()
+}
+
+/// The lines of the TOML/INI tables whose header starts with one of `headers`, and any line that starts with one of `keys`.
+fn table_part(bytes: &[u8], headers: &[&str], keys: &[&str]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut keep = false;
+    let mut out = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            keep = headers.iter().any(|h| trimmed.starts_with(h));
+        }
+        if keep || keys.iter().any(|k| trimmed.starts_with(k)) {
+            out.push_str(trimmed);
+            out.push('\n');
+        }
+    }
+    out.into_bytes()
+}
+
+/// MC-128: the repository files a check's command runs as a script (`bash scripts/verify.sh`, `node tools/check.mjs`, `./ci.sh`):
+/// relative paths with a script's extension or a leading `./`, never absolute or climbing out with `..`. The host keeps the ones
+/// that exist and locks them for the loop.
+pub fn script_paths(command: &str) -> Vec<String> {
+    const EXTENSIONS: [&str; 12] = [".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".ps1", ".rb", ".pl", ".mts"];
+    let mut out: Vec<String> = Vec::new();
+    for raw in command.split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')')) {
+        let token = raw.trim_matches(|c| c == '"' || c == '\'');
+        if token.is_empty() || token.starts_with('-') || token.starts_with('/') || token.contains("..") || token.contains('$') {
+            continue;
+        }
+        let token = token.strip_prefix("./").map_or(token, |t| t);
+        let scripted = EXTENSIONS.iter().any(|e| token.ends_with(e)) || raw.trim_matches(|c| c == '"' || c == '\'').starts_with("./");
+        if scripted && !token.is_empty() && !token.contains("://") && !out.iter().any(|p| p == token) {
+            out.push(token.to_string());
+        }
+    }
+    out
+}
+
+/// MC-128: how many tests a command's output says ran, read from the common runners' summaries (cargo test's `running N tests`,
+/// nextest, vitest, jest, pytest, mocha, go test); None when the output says nothing a runner would. Some(0) is a test command that
+/// ran no test (`--passWithNoTests`, a filter that matched nothing, an emptied suite): the loop fails it even on exit 0.
+pub fn tests_ran(output: &str) -> Option<usize> {
+    let text = verify::strip_ansi(output);
+    let mut found = false;
+    let mut total = 0usize;
+    let number_before = |line: &str, word: &str| -> Option<usize> {
+        let at = line.find(word)?;
+        line[..at].split(|c: char| !c.is_ascii_digit()).rfind(|s| !s.is_empty())?.parse().ok()
+    };
+    let mut go_ok = false;
+    let mut go_none = false;
+    for line in text.lines() {
+        let t = line.trim();
+        // cargo test: "running 12 tests" per binary (doc tests too).
+        if let Some(rest) = t.strip_prefix("running ")
+            && let Some(n) = rest.strip_suffix(" tests").or_else(|| rest.strip_suffix(" test")).and_then(|n| n.parse::<usize>().ok())
+        {
+            found = true;
+            total += n;
+            continue;
+        }
+        // nextest: "Summary [   1.2s] 42 tests run: 42 passed".
+        if t.starts_with("Summary [")
+            && let Some(n) = number_before(t, " tests run").or_else(|| number_before(t, " test run"))
+        {
+            found = true;
+            total += n;
+            continue;
+        }
+        // vitest: "Tests  3 failed | 40 passed (43)"; jest: "Tests:       1 failed, 41 passed, 42 total".
+        if t.starts_with("Tests:") || t.starts_with("Tests ") {
+            let n = number_before(t, " total")
+                .or_else(|| t.rsplit_once('(').and_then(|(_, r)| r.trim_end_matches(')').trim().parse().ok()))
+                .or_else(|| number_before(t, " passed"));
+            if let Some(n) = n {
+                found = true;
+                total += n;
+                continue;
+            }
+        }
+        let lower = t.to_lowercase();
+        if lower.contains("no test files found") || lower.contains("no tests found") || lower.contains("no tests ran") {
+            found = true;
+            continue;
+        }
+        // pytest: "===== 12 passed, 1 skipped in 0.42s =====".
+        if t.starts_with('=') && t.ends_with('=') && (t.contains(" passed") || t.contains(" failed")) && t.contains(" in ") {
+            let n = number_before(t, " passed").unwrap_or(0) + number_before(t, " failed").unwrap_or(0);
+            found = true;
+            total += n;
+            continue;
+        }
+        // mocha: "  40 passing (1s)".
+        if let Some(n) = number_before(t, " passing")
+            && t.split_whitespace().nth(1) == Some("passing")
+        {
+            found = true;
+            total += n;
+            continue;
+        }
+        // go test: "ok  \tpkg 0.1s" per package with tests, "?   \tpkg [no test files]" without.
+        if t.starts_with("ok ") || t.starts_with("--- PASS") || t.starts_with("--- FAIL") || t.starts_with("FAIL\t") {
+            go_ok = true;
+        } else if t.ends_with("[no test files]") {
+            go_none = true;
+        }
+    }
+    if go_ok {
+        return Some(total.max(1));
+    }
+    if found {
+        return Some(total);
+    }
+    go_none.then_some(0)
 }
 
 /// Whether the guard protects `path`.
@@ -580,7 +787,7 @@ fn locked_by_default() -> bool {
 
 /// `bytes` of `path` read for the guard: a protected file, locked.
 pub fn mark(path: &str, bytes: &[u8]) -> FileMark {
-    let hash: String = Sha256::digest(bytes).iter().take(12).map(|b| format!("{b:02x}")).collect();
+    let hash: String = Sha256::digest(locked_bytes(path, bytes)).iter().take(12).map(|b| format!("{b:02x}")).collect();
     if !is_test_path(path) || bytes.len() > MAXIMUM_COUNTED_BYTES {
         return FileMark { hash, tests: 0, skips: 0, locked: true };
     }
@@ -604,6 +811,9 @@ pub fn mark_counted(bytes: &[u8]) -> FileMark {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuardBaseline {
     pub files: BTreeMap<String, FileMark>,
+    /// MC-128: the guard could not read the folder at the start ("ssh", "noGit"): it stays off for the whole loop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
 }
 
 impl GuardBaseline {
@@ -618,6 +828,9 @@ impl GuardBaseline {
     /// The guard after a turn: `now` is every protected file as it is now (new test files included; a file missing is deleted). A
     /// baseline file changed or gone is touched; fewer tests than at the start is `testsRemoved`; more skips is `skipAdded`.
     pub fn compare(&self, now: &BTreeMap<String, FileMark>) -> Guard {
+        if self.unavailable.is_some() {
+            return self.initial();
+        }
         let touched: Vec<String> = self
             .files
             .iter()
@@ -638,7 +851,16 @@ impl GuardBaseline {
         if !touched.is_empty() {
             flags.push(GuardFlag::ProtectedChanged);
         }
-        Guard { protected_files: self.locked_files(), touched, tests_at_start, tests_now, skips_added, flags, unavailable: false }
+        Guard {
+            protected_files: self.locked_files(),
+            touched,
+            tests_at_start,
+            tests_now,
+            skips_added,
+            flags,
+            unavailable: false,
+            unavailable_reason: None,
+        }
     }
 
     /// The files locked (the rest are only counted).
@@ -655,7 +877,8 @@ impl GuardBaseline {
             tests_now: self.tests(),
             skips_added: 0,
             flags: Vec::new(),
-            unavailable: false,
+            unavailable: self.unavailable.is_some(),
+            unavailable_reason: self.unavailable.clone(),
         }
     }
 }
@@ -677,6 +900,10 @@ pub struct PromptWords {
     pub guard_tests_removed: String,
     /// "건너뛰기(skip)가 {count}개 늘었습니다."
     pub guard_skip_added: String,
+    /// MC-128, after the goal: "기준이 시작 때 이미 모두 통과합니다. 이 목표를 확인하는 새 테스트를 추가해야 통과합니다."
+    pub baseline_passing: String,
+    /// MC-128, in a repair: "이 목표를 확인하는 새 테스트가 아직 없습니다 (테스트 {start}개 → {now}개)."
+    pub guard_no_new_test: String,
 }
 
 /// The goal turn: the person's goal, then the criteria the app will check and the rules.
@@ -711,6 +938,9 @@ pub fn repair_prompt(n: u32, max: u32, guard: &Guard, summary: &str, words: &Pro
                 .replace("{start}", &guard.tests_at_start.to_string())
                 .replace("{now}", &guard.tests_now.to_string()),
             GuardFlag::SkipAdded => words.guard_skip_added.replace("{count}", &guard.skips_added.to_string()),
+            GuardFlag::NoNewTest => {
+                words.guard_no_new_test.replace("{start}", &guard.tests_at_start.to_string()).replace("{now}", &guard.tests_now.to_string())
+            }
         };
         out.push_str(&format!("\n- {line}"));
     }
@@ -799,6 +1029,22 @@ pub enum Start {
     Check,
 }
 
+/// [`Baseline`] of the criteria's first run.
+pub fn baseline_of(results: &[CheckResult], at: String) -> Baseline {
+    Baseline {
+        at,
+        passed: results.iter().filter(|r| r.passed == Some(true)).map(|r| r.id.clone()).collect(),
+        failed: results.iter().filter(|r| r.passed == Some(false)).map(|r| r.id.clone()).collect(),
+    }
+}
+
+/// Whether every deciding criterion (a command or a verify one) passed in `results` before the goal: then nothing in the criteria
+/// tells the goal apart from the folder as it was, and the loop asks for a new test as well.
+pub fn needs_new_test(criteria: &[Criterion], results: &[CheckResult]) -> bool {
+    let deciding: Vec<&Criterion> = criteria.iter().filter(|c| c.decides()).collect();
+    !deciding.is_empty() && deciding.iter().all(|c| results.iter().any(|r| r.id == c.id && r.passed == Some(true)))
+}
+
 /// The hash of a failed round: the failing criteria with their commands' failure hash, and the guard's flags. The same failure twice
 /// (a repair that changed nothing that matters) gives the same hash.
 pub fn round_hash(results: &[CheckResult], guard: &Guard) -> String {
@@ -852,7 +1098,26 @@ fn pause<H: LoopHost>(host: &mut H, record: &mut LoopRecord) {
 pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: Start, words: &PromptWords) {
     let mut previous_hash: Option<String> = None;
     let mut prompt = match start {
-        Start::Goal(prompt) => Some(prompt),
+        Start::Goal(prompt) => {
+            // MC-128: the criteria as they stand before the goal: a loop whose deciding criteria all pass already must add a test.
+            if record.baseline.is_none() {
+                record.phase = LoopPhase::Verify;
+                host.update(record);
+                let results = host.check(&record.criteria).await;
+                if host.control() == Control::Stop {
+                    return finish(host, record, LoopState::Stopped, Some(LoopStop::Person));
+                }
+                record.baseline = Some(baseline_of(&results, host.now()));
+                record.require_new_test = needs_new_test(&record.criteria, &results);
+                record.phase = LoopPhase::Build;
+                host.update(record);
+            }
+            if record.require_new_test && !words.baseline_passing.is_empty() {
+                Some(format!("{prompt}\n\n{}", words.baseline_passing))
+            } else {
+                Some(prompt)
+            }
+        }
         Start::Check => None,
     };
     loop {
@@ -924,6 +1189,11 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             }
         }
         record.guard = guard;
+        if record.require_new_test && !record.guard.unavailable && record.guard.tests_now <= record.guard.tests_at_start {
+            record.guard.flags.push(GuardFlag::NoNewTest);
+            record.guard.flags.sort();
+            record.guard.flags.dedup();
+        }
         let failed: Vec<String> = results.iter().filter(|r| r.passed == Some(false)).map(|r| r.id.clone()).collect();
         let passed = failed.is_empty()
             && record.guard.flags.is_empty()
@@ -1221,6 +1491,8 @@ mod tests {
         let mut record = LoopRecord::draft("l".into(), "p", "w", "goal", criteria);
         record.criteria_hash = criteria_hash(&record.criteria);
         record.state = LoopState::Running;
+        // These tests script the checks after each turn; the start's baseline run has its own tests (MC-128).
+        record.baseline = Some(Baseline::default());
         record
     }
 
@@ -1232,11 +1504,125 @@ mod tests {
             guard_touched: "touched {files}".into(),
             guard_tests_removed: "tests {start}->{now}".into(),
             guard_skip_added: "skips +{count}".into(),
+            baseline_passing: "Already green: add a test.".into(),
+            guard_no_new_test: "no new test {start}->{now}".into(),
         }
     }
 
     fn block_on<F: Future>(f: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(f)
+    }
+
+    fn guard_tests(start: usize, now: usize) -> Guard {
+        Guard { tests_at_start: start, tests_now: now, ..Guard::default() }
+    }
+
+    /// MC-128: the criteria run once before the goal; when every deciding one already passes, the goal asks for a test and a pass
+    /// needs more tests than at the start.
+    #[test]
+    fn criteria_green_at_the_start_need_a_new_test() {
+        let mut host = Fake { budget: true, ..Fake::default() };
+        host.checks.push_back(vec![result("c1", true, "")]); // the baseline
+        host.checks.push_back(vec![result("c1", true, "")]); // after the goal turn: no new test yet
+        host.guards.push_back(guard_tests(10, 10));
+        host.checks.push_back(vec![result("c1", true, "")]); // after the repair: a test added
+        host.guards.push_back(guard_tests(10, 11));
+        let mut record = running(vec![command("c1", "npm test")]);
+        record.baseline = None;
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        let baseline = record.baseline.as_ref().expect("the baseline is kept");
+        assert_eq!((baseline.passed.clone(), baseline.failed.clone()), (vec!["c1".to_string()], vec![]));
+        assert!(record.require_new_test);
+        assert!(host.turns[0].ends_with("Already green: add a test."), "{}", host.turns[0]);
+        assert!(host.turns[1].contains("no new test 10->10"), "{}", host.turns[1]);
+        assert_eq!(record.iterations[0].outcome, IterationOutcome::Failed);
+        assert_eq!(record.state, LoopState::Passed);
+        assert!(record.guard.flags.is_empty());
+    }
+
+    /// A criterion red at the start is what the goal is about: no extra test is asked for.
+    #[test]
+    fn a_criterion_red_at_the_start_asks_for_no_extra_test() {
+        let mut host = Fake { budget: true, ..Fake::default() };
+        host.checks.push_back(vec![result("c1", false, "1 failed")]);
+        host.checks.push_back(vec![result("c1", true, "")]);
+        host.guards.push_back(guard_tests(10, 10));
+        let mut record = running(vec![command("c1", "npm test")]);
+        record.baseline = None;
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        assert!(!record.require_new_test);
+        assert_eq!(record.baseline.as_ref().map(|b| b.failed.clone()), Some(vec!["c1".to_string()]));
+        assert_eq!((record.state, record.iterations.len()), (LoopState::Passed, 1));
+        assert_eq!(host.turns[0], "g");
+    }
+
+    /// Without a guard (SSH, no git) the new test cannot be counted, so it is not asked of the pass.
+    #[test]
+    fn no_guard_no_new_test_flag() {
+        let mut host = Fake { budget: true, ..Fake::default() };
+        host.checks.push_back(vec![result("c1", true, "")]);
+        host.checks.push_back(vec![result("c1", true, "")]);
+        host.guards.push_back(Guard { unavailable: true, unavailable_reason: Some("noGit".into()), ..Guard::default() });
+        let mut record = running(vec![command("c1", "npm test")]);
+        record.baseline = None;
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        assert!(record.require_new_test);
+        assert_eq!(record.state, LoopState::Passed);
+    }
+
+    #[test]
+    fn a_runner_config_and_a_manifests_test_part_are_locked() {
+        for path in [
+            "vitest.config.ts",
+            "web/jest.config.js",
+            "pytest.ini",
+            "tests/conftest.py",
+            "conftest.py",
+            ".mocharc.yml",
+            "package.json",
+            "crates/a/Cargo.toml",
+        ] {
+            assert!(is_protected(path), "{path}");
+        }
+        assert!(!is_protected("vite.config.ts") && !is_protected("src/main.rs"));
+        let before = br#"{"name":"a","dependencies":{"x":"1"},"scripts":{"build":"tsc","test":"vitest run"}}"#;
+        let new_dependency = br#"{"name":"a","dependencies":{"x":"1","y":"2"},"scripts":{"build":"tsc -b","test":"vitest run"}}"#;
+        let emptied = br#"{"name":"a","dependencies":{"x":"1"},"scripts":{"build":"tsc","test":"echo ok"}}"#;
+        assert_eq!(mark("package.json", before).hash, mark("package.json", new_dependency).hash, "a dependency or a build script is free");
+        assert_ne!(mark("package.json", before).hash, mark("package.json", emptied).hash, "the test script is locked");
+        let cargo = b"[package]\nname = \"a\"\n[dependencies]\nx = \"1\"\n[[test]]\nname = \"it\"\n";
+        let cargo_dep = b"[package]\nname = \"a\"\n[dependencies]\nx = \"1\"\ny = \"2\"\n[[test]]\nname = \"it\"\n";
+        let cargo_off = b"[package]\nname = \"a\"\nautotests = false\n[dependencies]\nx = \"1\"\n[[test]]\nname = \"it\"\n";
+        assert_eq!(mark("Cargo.toml", cargo).hash, mark("Cargo.toml", cargo_dep).hash);
+        assert_ne!(mark("Cargo.toml", cargo).hash, mark("Cargo.toml", cargo_off).hash);
+        let py = b"[project]\nname='a'\n[tool.pytest.ini_options]\naddopts='-q'\n";
+        let py_off = b"[project]\nname='a'\n[tool.pytest.ini_options]\naddopts='-q -k nothing'\n";
+        assert_ne!(mark("pyproject.toml", py).hash, mark("pyproject.toml", py_off).hash);
+    }
+
+    #[test]
+    fn the_scripts_a_check_runs_are_found() {
+        assert_eq!(script_paths("bash scripts/verify.sh --fast && node ./tools/check.mjs"), ["scripts/verify.sh", "tools/check.mjs"]);
+        assert_eq!(script_paths("./ci"), ["ci"]);
+        assert!(script_paths("cargo test --workspace").is_empty());
+        assert!(script_paths("bash /etc/x.sh ../up.sh $HOME/a.sh https://x.io/a.js").is_empty());
+    }
+
+    #[test]
+    fn the_tests_a_command_ran_are_read() {
+        assert_eq!(tests_ran("running 3 tests\ntest a ... ok\nrunning 0 tests\n"), Some(3));
+        assert_eq!(tests_ran("running 0 tests\n\ntest result: ok. 0 passed\nrunning 0 tests\n"), Some(0));
+        assert_eq!(tests_ran(" Test Files  2 passed (2)\n      Tests  40 passed (40)\n"), Some(40));
+        assert_eq!(tests_ran("No test files found, exiting with code 0\n"), Some(0));
+        assert_eq!(tests_ran("Tests:       1 failed, 41 passed, 42 total\n"), Some(42));
+        assert_eq!(tests_ran("No tests found, exiting with code 0\n"), Some(0));
+        assert_eq!(tests_ran("========== 12 passed, 1 skipped in 0.42s ==========\n"), Some(12));
+        assert_eq!(tests_ran("  40 passing (1s)\n"), Some(40));
+        assert_eq!(tests_ran("ok  \texample.com/a\t0.1s\n?   \texample.com/b\t[no test files]\n").map(|n| n > 0), Some(true));
+        assert_eq!(tests_ran("?   \texample.com/b\t[no test files]\n"), Some(0));
+        assert_eq!(tests_ran("    Summary [   1.2s] 42 tests run: 42 passed, 0 skipped\n"), Some(42));
+        assert_eq!(tests_ran("Compiling a v0.1.0\nFinished dev\n"), None);
+        assert_eq!(tests_ran("\u{1b}[32m      Tests  5 passed (5)\u{1b}[0m\n"), Some(5));
     }
 
     #[test]

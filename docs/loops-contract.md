@@ -35,7 +35,9 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "startedAt": "2026-11-28T10:00:00Z",
   "finishedAt": null,
   "stopReason": null,            // see Stop reasons; set when state is passed/failed/stopped
-  "baseCommit": "a91c2e0…"       // HEAD of the pane's run folder when the loop started (null outside git)
+  "baseCommit": "a91c2e0…",      // HEAD of the pane's run folder when the loop started (null outside git)
+  "baseline": { "at": "…", "passed": ["c1"], "failed": [] }, // MC-128: the criteria run once before the goal (absent before it ran)
+  "requireNewTest": true         // MC-128: every deciding criterion already passed at the start (see Baseline)
 }
 ```
 
@@ -53,7 +55,9 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
 ```
 
 `check.kind`:
-- `command`: a shell command run in the pane's run folder (the same runner as `.mighty.yaml` `verify.commands`); passes on exit 0.
+- `command`: a shell command run in the pane's run folder (the same runner as `.mighty.yaml` `verify.commands`); passes on exit 0,
+  except that a test command whose output says it ran no test (cargo's `running 0 tests` everywhere, vitest/jest "No test files
+  found", pytest/mocha/nextest/go summaries of zero) fails with "테스트가 하나도 실행되지 않았습니다" (MC-128).
 - `verifyConfig`: the approved `.mighty.yaml` `verify` commands and browser check, all of them; `name` is the command's key.
 - `checklist`: the agent's own checklist item (`text`), passes when the pane's newest plan marks it done. Level L0/L1 only: it never
   makes a loop pass on its own; at least one `command` or `verifyConfig` criterion is required.
@@ -85,11 +89,29 @@ this goal, L4 running it for real (a command's output, the browser check).
   "testsAtStart": 310, "testsNow": 309,
   "skipsAdded": 1,
   "flags": ["testsRemoved", "skipAdded", "protectedChanged"], // empty when clean
-  "unavailable": false           // true in an SSH workspace: the guard is off (no lock, no flags), the criteria are still checked
+  "unavailable": false,          // true in an SSH workspace or when git cannot list the folder: the guard is off (no lock, no flags)
+  "unavailableReason": "ssh"     // MC-128: "ssh" | "noGit"; absent while the guard runs
 }
 ```
 
-A round with any guard flag fails, whatever the commands said, and the repair request names the flag.
+A round with any guard flag fails, whatever the commands said, and the repair request names the flag. Flags: `protectedChanged`,
+`testsRemoved`, `skipAdded`, and (MC-128) `noNewTest`: the loop `requireNewTest` and the tests counted are not more than at the start.
+
+What is locked (MC-128): test files; `.mighty.yaml` and the CI workflows; a test runner's config, whole (`vitest.config.*`,
+`vitest.workspace.*`, `jest.config.*`, `karma.conf.*`, `.mocharc*`, `playwright.config.*`, `cypress.config.*`, `ava.config.*`,
+`pytest.ini`, `conftest.py`, `tox.ini`, `noxfile.py`, `phpunit.xml`, nextest's config); a manifest's test part only, so a repair can
+still add a dependency (`package.json`'s scripts named like test/spec/e2e/check/lint/verify/ci/coverage and its jest, vitest,
+mocha, ava, c8 and nyc keys; `Cargo.toml`'s `[[test]]`, `[lib]`, `[[bin]]` tables and `autotests`/`autobins`; the pytest tables
+of `pyproject.toml` and `setup.cfg`); and the repository scripts the criteria's commands run (`bash scripts/verify.sh`), found at
+the start.
+
+## Baseline (MC-128)
+
+Before the goal turn the loop runs its criteria once on the folder as it is and keeps which passed and which failed (`baseline`).
+When every deciding criterion (`command`, `verifyConfig`) already passes, nothing in the criteria tells the goal apart from the
+folder as it was: the loop sets `requireNewTest`, the goal turn says a new test for the goal is needed, and a round passes only
+when the guard counts more tests than at the start (else `noNewTest`). Without a guard (SSH, no git) the count cannot be read and
+the requirement is not applied. A resumed loop does not run the baseline again.
 
 Test files and verify scripts are locked. A Rust source with inline tests (`#[cfg(test)]`) is counted for `testsAtStart`/`testsNow`
 and `skipsAdded`, but not locked, since the agent must be free to change the code around them.

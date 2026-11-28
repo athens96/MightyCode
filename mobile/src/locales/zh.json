@@ -4846,7 +4846,7 @@
   "loop.host.check.exit": "退出码 {code}",
   "loop.host.check.browser": "{pages} 个页面 · {problems} 个问题",
   "loop.host.prompt.criteria": "完成标准（每轮结束后由应用亲自检查）:",
-  "loop.host.prompt.rules": "规则：不要修改或删除现有的测试文件和验证设置（.mighty.yaml、CI 工作流）。不要跳过测试。欢迎为这个目标添加新测试。请修改代码使标准通过。",
+  "loop.host.prompt.rules": "规则：不要修改或删除现有的测试文件、测试运行配置（package.json 的测试脚本、vitest·jest·pytest 配置、Cargo.toml 的测试项）以及验证配置（.mighty.yaml、CI 工作流、标准调用的脚本）。不要让测试被跳过（skip）。可以添加验证此目标的新测试。请修改代码使标准通过。",
   "loop.host.prompt.repair": "第 {n}/{max} 轮：仍有未通过的标准。请根据下面的结果修复。",
   "loop.host.prompt.guardTouched": "你修改了受保护的文件：{files}。请恢复它们，改为修复代码。",
   "loop.host.prompt.guardTestsRemoved": "测试数量减少了（{start} → {now}）。请恢复删除的测试。",
@@ -4985,5 +4985,14 @@
   "loop.ui.guard.unavailable": "已关闭 (SSH)",
   "graph.progress.working": "工作中",
   "graph.progress.awaitingBackground": "正在等待 {count} 个后台任务",
-  "graph.progress.now": "当前"
+  "graph.progress.now": "当前",
+  "loop.host.prompt.baselinePassing": "注意：上述标准在开始时已全部通过。需要添加验证此目标的新测试，循环才会通过。",
+  "loop.host.prompt.guardNoNewTest": "仍没有验证此目标的新测试（测试 {start} 个 → {now} 个）。请添加验证该目标的测试。",
+  "loop.host.check.noTests": "没有运行任何测试",
+  "loop.host.note.guardNoGit": "无法用 git 读取此文件夹的文件列表，因此防作弊（锁定测试和验证文件）已关闭。标准检查照常进行。",
+  "loop.ui.guard.noNewTest": "没有新测试",
+  "loop.ui.guard.unavailableNoGit": "已关闭 (无 git)",
+  "loop.ui.criteria.needsNewTest": "需要新测试",
+  "loop.ui.criteria.needsNewTestHelp": "标准在开始时已全部通过，因此必须添加验证此目标的新测试才会通过。",
+  "loop.ui.criteria.passedAtStart": "开始时已通过"
 }

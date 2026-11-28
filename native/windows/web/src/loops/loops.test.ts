@@ -54,6 +54,9 @@ const t = translator([{
   'loop.ui.guard.testsRemoved': '테스트 삭제됨',
   'loop.ui.guard.skipAdded': '건너뛰기 추가됨',
   'loop.ui.guard.protectedChanged': '보호 파일 변경됨',
+  'loop.ui.guard.noNewTest': '새 테스트 없음',
+  'loop.ui.guard.unavailableNoGit': '꺼짐 (git 없음)',
+  'loop.ui.criteria.needsNewTest': '새 테스트 필요',
   'loop.ui.guard.clean': '없음',
   'loop.ui.guard.flagCount': '{count}건',
   'loop.ui.guard.title': '가드 경고',
@@ -418,6 +421,16 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect(tabHtml).toContain('리뷰 반영');
 
     const detailHtml = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopDetail, { loop: guarded })));
+    // MC-128: a loop whose criteria were green at the start asks for a new test, and a guard git could not run says so.
+    const green = makeLoop({
+      id: 'loop-green', requireNewTest: true, baseline: { at: 't', passed: ['c1'], failed: [] },
+      guard: { protectedFiles: 0, touched: [], testsAtStart: 10, testsNow: 10, skipsAdded: 0, flags: ['noNewTest'], unavailable: false },
+    });
+    const greenHtml = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopDetail, { loop: green })));
+    expect(greenHtml).toContain('data-testid="loop-criterion-new-test"');
+    expect(greenHtml).toContain('새 테스트 없음');
+    const noGit = makeLoop({ id: 'loop-nogit', guard: { protectedFiles: 0, touched: [], testsAtStart: 0, testsNow: 0, skipsAdded: 0, flags: [], unavailable: true, unavailableReason: 'noGit' } });
+    expect(renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopDetail, { loop: noGit })))).toContain('꺼짐 (git 없음)');
     expect(detailHtml).toContain('data-testid="loop-guard-card"');
     expect(detailHtml).toContain('src/foo.test.ts');
     expect(detailHtml).toContain('L1');
