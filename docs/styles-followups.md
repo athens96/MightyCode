@@ -6,6 +6,8 @@ docs/mighty-styles.md 10장의 사본이다. 고정된 어휘로 **지금도 표
 
 > **MC-125: 0.4 Swift·C# 앱을 지웠다.** 아래 기록에 나오는 `native/macos/…`·`native/windows/MightyCode.*` 경로와 그때 있던 문서(`docs/windows-parity.md`, `docs/windows-screen-checklist.md`, `docs/ci-macos-failure.md`, `docs/macos-resources-regression.md`, `docs/browser-pane.md`, `docs/native-verification.md`, `docs/superpowers/plans/2026-10-23-auto-update-no-steer.md` 등)는 지금 저장소에 없다. 엔진은 Rust 크레이트 `native/tauri/crates/mighty-styles`다.
 
+고정 기준(v8 — 2026-11-28): 태그 `mighty-style-engine-v8` = `ca7f8ae`, FREEZE = `9e67cd5`. MC-125에서 0.4 Swift·C# 앱을 지운 고정이다. 스키마·규칙 어휘·오류 코드·골든은 v7과 같고, 번들 매니페스트 두 개는 바이트 그대로 `native/tauri/crates/mighty-styles/bundled/`로 옮겼으며, Swift 엔진과 Swift 오라클 테스트가 고정 목록에서 빠졌다. 번들 경로가 바뀌므로 준비 파일 없이 엔진 커밋·FREEZE 커밋·태그를 한 번에 걸었다.
+
 고정 기준(v7 — 2026-10-21): 태그 `mighty-style-engine-v7` = `5cbf20d`, FREEZE = `9408b8a`. 번들 Paperthin·Superpowers, 내장 기능 `paperthin.casebook`, 옛 폰의 `paperthin` 페이로드를 지우고(와이어 어휘 `cli`·`ouroboros`), 공유 테스트 픽스처 `styles/fixtures/`와 그 골든을 더한 고정이다. 번들 파일을 지우므로 준비 파일(`STYLE_FREEZE_PENDING`) 없이 엔진 커밋·FREEZE 커밋·태그를 한 번에 올렸다. 검사는 `.github/workflows/style-freeze.yml`이 돌린다.
 
 고정 기준(v6 — 2026-10-06): 태그 `mighty-style-engine-v6` = `34be81e`, FREEZE = `43cd598`. Claude 계획 모드 읽기(docs/mighty-styles.md §1.17: `planState` 단계 규칙, `stateSources.runState`, `taskList` 위젯, `launch`, 단계별 입력창 문구·안내), 오류 코드 `E_STATE_RUN_STATE`, 번들 "클러드 플랜"을 더한 고정이다. 처음에는 `a773d36`(FREEZE = `c01cb7a`)에 걸었으나, 고정된 계약 문서 §8.2의 v6 줄이 "(준비 중)"으로 남아 있어 그 한 줄을 고친 `43cd598` 위로 태그를 옮겼다(엔진 코드는 같다). 준비하는 동안 쓰던 `styles/STYLE_FREEZE_PENDING`은 `c01cb7a`에서 지웠고, 적합성 코퍼스 README의 오류 코드 수(54개, 코퍼스 52개)는 `c715aac`에서 고쳤다. 검사는 `.github/workflows/style-freeze.yml`이 돌린다.
