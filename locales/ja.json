@@ -4968,7 +4968,6 @@
   "loop.ui.create.limits": "上限（超えると停止して通知）",
   "loop.ui.create.maxIterations": "最大反復数",
   "loop.ui.create.maxMinutes": "最大時間（分）",
-  "loop.ui.create.maxCost": "最大コスト（USD）",
   "loop.ui.create.guardNote": "確認コマンドとテストファイルはループ実行中に変更できません。",
   "loop.ui.create.cancel": "キャンセル",
   "loop.ui.create.start": "開始",
@@ -5005,5 +5004,9 @@
   "loop.ui.create.commandMissing": "実行するコマンドを入力してください。",
   "loop.ui.create.folderInvalid": "実行場所はワークスペース内のフォルダーで指定してください（例: web、native/tauri）。",
   "loop.ui.create.workspaceTop": "ワークスペースの最上位",
-  "loop.ui.create.verifyConfig": ".mighty.yaml の検証"
+  "loop.ui.create.verifyConfig": ".mighty.yaml の検証",
+  "loop.host.check.flaky": "不安定 — 再実行で通過",
+  "loop.host.note.pausedTimedOut": "ループ「{title}」を一時停止しました。基準の確認が 2 回続けて時間内に終わりませんでした（30 分）。テスト範囲を絞るか、そのまま続けられます。",
+  "loop.ui.pause.checkTimedOut": "確認の時間切れで停止",
+  "loop.ui.iteration.flaky": "不安定な確認 {count} 件"
 }

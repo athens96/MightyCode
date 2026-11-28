@@ -227,6 +227,9 @@ pub struct Iteration {
     pub removed: u32,
     #[serde(default)]
     pub cost_usd: f64,
+    /// MC-132: criteria that failed once in this round and passed when run again (a flaky check), so they were not sent to repair.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flaky: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -310,6 +313,10 @@ pub struct LoopRecord {
     /// MC-128: every deciding criterion already passed at the start, so a pass also needs more tests than at the start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub require_new_test: bool,
+    /// MC-132: why the loop paused by itself, when it did: "checkTimedOut" (a check outran its time twice: repairing the code would not
+    /// help, the person decides). Cleared when it goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_reason: Option<String>,
 }
 
 impl LoopRecord {
@@ -337,6 +344,7 @@ impl LoopRecord {
             active_minutes: 0.0,
             baseline: None,
             require_new_test: false,
+            pause_reason: None,
         }
     }
 
@@ -1037,6 +1045,8 @@ pub struct PromptWords {
     pub baseline_passing: String,
     /// MC-128, in a repair: "이 목표를 확인하는 새 테스트가 아직 없습니다 (테스트 {start}개 → {now}개)."
     pub guard_no_new_test: String,
+    /// MC-132, before a flaky check's evidence: "흔들림 — 다시 돌려 통과".
+    pub flaky_prefix: String,
 }
 
 /// The goal turn: the person's goal, then the criteria the app will check and the rules.
@@ -1259,6 +1269,7 @@ fn pause<H: LoopHost>(host: &mut H, record: &mut LoopRecord) {
 /// Runs the loop in `record` (already `running`, its criteria locked) from `start` until it passes, stops or is paused.
 pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: Start, words: &PromptWords) {
     let mut previous_hash: Option<String> = None;
+    record.pause_reason = None;
     let mut prompt = match start {
         Start::Goal(prompt) => {
             // MC-128: the criteria as they stand before the goal: a loop whose deciding criteria all pass already must add a test.
@@ -1302,6 +1313,7 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                 added: 0,
                 removed: 0,
                 cost_usd: 0.0,
+                flaky: Vec::new(),
             });
             host.update(record);
             let outcome = host.turn(text).await;
@@ -1339,7 +1351,41 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         }
         record.phase = LoopPhase::Verify;
         host.update(record);
-        let results = host.check(&record.criteria).await;
+        let mut results = host.check(&record.criteria).await;
+        // MC-132: a failed check runs once more before anything is sent to repair: one that passes then was flaky (it passes, marked),
+        // one that outran its time twice pauses the loop for the person (no repair of the code makes a check finish sooner).
+        let mut flaky: Vec<String> = Vec::new();
+        let again: Vec<Criterion> = record
+            .criteria
+            .iter()
+            .filter(|c| results.iter().any(|r| r.id == c.id && r.passed == Some(false) && !unrunnable(r)))
+            .cloned()
+            .collect();
+        if !again.is_empty() && host.control() != Control::Stop {
+            for second in host.check(&again).await {
+                let Some(first) = results.iter_mut().find(|r| r.id == second.id) else { continue };
+                if second.passed == Some(true) {
+                    flaky.push(second.id.clone());
+                    *first = second;
+                    first.summary = format!("{} · {}", words.flaky_prefix, first.summary).trim_start_matches(" · ").to_string();
+                } else {
+                    *first = second;
+                }
+            }
+        }
+        if let Some(last) = record.iterations.last_mut() {
+            last.flaky = flaky;
+        }
+        if results.iter().any(|r| r.passed == Some(false) && r.commands.iter().any(|c| c.timed_out)) {
+            for c in record.criteria.iter_mut() {
+                if let Some(r) = results.iter().find(|r| r.id == c.id && r.passed.is_some()) {
+                    c.status = if r.passed == Some(true) { CriterionStatus::Passed } else { CriterionStatus::Failed };
+                    c.evidence = Some(Evidence { level: c.level, summary: r.summary.clone(), at: host.now(), duration_ms: r.duration_ms });
+                }
+            }
+            record.pause_reason = Some("checkTimedOut".into());
+            return pause(host, record);
+        }
         let guard = host.guard().await;
         let at = host.now();
         for c in record.criteria.iter_mut() {
@@ -1380,7 +1426,7 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             _ if previous_hash.as_deref() == Some(hash.as_str()) => Some((LoopState::Failed, LoopStop::SameFailure)),
             _ if record.iterations.len() as u32 >= record.limits.max_iterations => Some((LoopState::Failed, LoopStop::MaxIterations)),
             _ if host.elapsed_minutes() >= f64::from(record.limits.max_minutes) => Some((LoopState::Failed, LoopStop::MaxMinutes)),
-            _ if record.cost_usd >= record.limits.max_cost_usd => Some((LoopState::Failed, LoopStop::MaxCost)),
+            // MC-132: no cost limit for now; `maxCost` stays a word old records may carry.
             _ if !host.budget_allows() => Some((LoopState::Failed, LoopStop::Budget)),
             _ => None,
         };
@@ -1559,6 +1605,7 @@ mod tests {
             added: 0,
             removed: 0,
             cost_usd: 0.0,
+            flaky: vec![],
         });
         let back = record.after_restart();
         assert_eq!(back.state, LoopState::Paused);
@@ -1591,6 +1638,11 @@ mod tests {
         turns: Vec<String>,
         outcomes: VecDeque<TurnOutcome>,
         checks: VecDeque<Vec<CheckResult>>,
+        /// MC-132: what a re-run of the failed checks answers; when empty, a re-run fails the same way again.
+        rechecks: VecDeque<Vec<CheckResult>>,
+        /// The failed results of the newest full check, which a re-run (a call for just those) repeats by default.
+        failed_last: Vec<CheckResult>,
+        rechecked: usize,
         guards: VecDeque<Guard>,
         control: Vec<Control>,
         budget: bool,
@@ -1623,8 +1675,18 @@ mod tests {
             self.turns.push(prompt);
             self.outcomes.pop_front().unwrap_or(TurnOutcome::Done { run_id: Some(format!("r{}", self.turns.len())), cost_usd: Some(0.5) })
         }
-        async fn check(&mut self, _criteria: &[Criterion]) -> Vec<CheckResult> {
-            self.checks.pop_front().unwrap_or_default()
+        async fn check(&mut self, criteria: &[Criterion]) -> Vec<CheckResult> {
+            let ids: Vec<&str> = criteria.iter().map(|c| c.id.as_str()).collect();
+            let failed: Vec<&str> = self.failed_last.iter().map(|r| r.id.as_str()).collect();
+            if !failed.is_empty() && ids == failed {
+                self.rechecked += 1;
+                let answer = self.rechecks.pop_front().unwrap_or_else(|| self.failed_last.clone());
+                self.failed_last.clear();
+                return answer;
+            }
+            let results = self.checks.pop_front().unwrap_or_default();
+            self.failed_last = results.iter().filter(|r| r.passed == Some(false)).cloned().collect();
+            results
         }
         async fn guard(&mut self) -> Guard {
             self.guards.pop_front().unwrap_or_default()
@@ -1671,6 +1733,7 @@ mod tests {
             guard_skip_added: "skips +{count}".into(),
             baseline_passing: "Already green: add a test.".into(),
             guard_no_new_test: "no new test {start}->{now}".into(),
+            flaky_prefix: "flaky".into(),
         }
     }
 
@@ -1925,6 +1988,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// MC-132: a check that fails and then passes when run again is flaky: it passes, marked, and no repair is asked for it.
+    #[test]
+    fn a_check_that_passes_when_run_again_is_flaky_not_failed() {
+        let mut host = Fake { budget: true, ..Fake::default() };
+        host.checks.push_back(vec![result("c1", false, "1 failed: timing"), result("c2", true, "")]);
+        host.rechecks.push_back(vec![result("c1", true, "ok")]);
+        let mut record = running(vec![command("c1", "npm test"), command("c2", "cargo test")]);
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        assert_eq!((record.state, record.iterations.len()), (LoopState::Passed, 1));
+        assert_eq!(record.iterations[0].flaky, ["c1"]);
+        assert!(record.criteria[0].evidence.as_ref().is_some_and(|e| e.summary.starts_with("flaky")), "{:?}", record.criteria[0].evidence);
+        assert_eq!(host.rechecked, 1, "only the failed check is run again");
+    }
+
+    /// MC-132: a check that outruns its time twice pauses the loop with a reason instead of asking the agent to repair it.
+    #[test]
+    fn a_check_that_times_out_twice_pauses_the_loop() {
+        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut slow = result("c1", false, "");
+        slow.commands[0].timed_out = true;
+        slow.commands[0].exit_code = None;
+        host.checks.push_back(vec![slow]);
+        let mut record = running(vec![command("c1", "cargo test")]);
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        assert_eq!(record.state, LoopState::Paused);
+        assert_eq!(record.pause_reason.as_deref(), Some("checkTimedOut"));
+        assert_eq!(host.turns.len(), 1, "no repair turn");
+        assert_eq!(record.criteria[0].status, CriterionStatus::Failed);
+        // Going on clears the reason.
+        let mut host = Fake { budget: true, ..Fake::default() };
+        host.checks.push_back(vec![result("c1", true, "")]);
+        block_on(drive(&mut host, &mut record, Start::Check, &words()));
+        assert_eq!((record.state, record.pause_reason.clone()), (LoopState::Passed, None));
+    }
+
     #[test]
     fn a_loop_repairs_until_it_passes() {
         let mut host = Fake { budget: true, ..Fake::default() };
@@ -1991,8 +2089,9 @@ mod tests {
         host.checks.push_back(vec![result("c1", false, "x")]);
         let mut record = running(vec![command("c1", "t")]);
         record.limits.max_cost_usd = 0.4;
+        record.limits.max_iterations = 2;
         block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
-        assert_eq!(record.stop_reason, Some(LoopStop::MaxCost));
+        assert_ne!(record.stop_reason, Some(LoopStop::MaxCost), "MC-132: no cost limit for now");
 
         let mut host = Fake { budget: false, ..Fake::default() };
         host.checks.push_back(vec![result("c1", false, "x")]);

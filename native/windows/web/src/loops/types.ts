@@ -59,6 +59,8 @@ export interface LoopIteration {
   added: number;
   removed: number;
   costUsd: number;
+  /** MC-132: criteria that failed once this round and passed when run again (flaky). */
+  flaky?: string[];
 }
 
 export interface LoopGuard {
@@ -100,6 +102,8 @@ export interface LoopRecord {
   baseline?: { at: string; passed: string[]; failed: string[] } | null;
   /** MC-128: every deciding criterion already passed at the start, so a pass also needs a new test. */
   requireNewTest?: boolean;
+  /** MC-132: why the loop paused by itself ("checkTimedOut": a check outran its time twice); cleared when it goes on. */
+  pauseReason?: string | null;
 }
 
 export interface LoopListAnswer {

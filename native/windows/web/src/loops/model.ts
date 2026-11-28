@@ -228,7 +228,8 @@ export function criterionTitle(criterion: Criterion): string {
 export function loopRowText(loop: LoopRecord, t: Translate): { iterations: string; detail: string; cost: string } {
   const { current, max } = iterationProgress(loop);
   const iterations = t('loop.ui.iterationRatio', { n: current, max });
-  const cost = `${formatUsd(loop.costUsd)} / ${formatLimitUsd(loop.limits.maxCostUsd)}`;
+  // MC-132: a loop has no cost limit (for now); what it cost is shown, not measured against one.
+  const cost = formatUsd(loop.costUsd);
 
   if (isFinished(loop)) {
     const reason = loop.stopReason && loop.stopReason !== 'passed' ? stopReasonWords(loop.stopReason, t) : '';

@@ -446,6 +446,8 @@
   font-size: var(--type-small);
   color: var(--ink2);
 }
+/* MC-132: a check that failed once and passed when run again: a quiet wait-toned note, no border stripe. */
+.loop-iteration-flaky { color: var(--wait); font-size: var(--type-small); }
 .loop-diff-add { color: var(--done-text); font-family: var(--font-mono); }
 .loop-diff-del { color: var(--err-text); font-family: var(--font-mono); }
 .loop-timeline-start {
@@ -659,7 +661,7 @@
 }
 .loop-create-limits {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-sm);
 }
 .loop-create-limit {

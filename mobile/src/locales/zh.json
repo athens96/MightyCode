@@ -4968,7 +4968,6 @@
   "loop.ui.create.limits": "上限（超出时停止并通知）",
   "loop.ui.create.maxIterations": "最大迭代次数",
   "loop.ui.create.maxMinutes": "最长时间（分钟）",
-  "loop.ui.create.maxCost": "最高费用（USD）",
   "loop.ui.create.guardNote": "循环运行期间将锁定检查命令和测试文件。",
   "loop.ui.create.cancel": "取消",
   "loop.ui.create.start": "开始",
@@ -5005,5 +5004,9 @@
   "loop.ui.create.commandMissing": "请输入要运行的命令。",
   "loop.ui.create.folderInvalid": "请填写工作区内的文件夹（例：web、native/tauri）。",
   "loop.ui.create.workspaceTop": "工作区顶层",
-  "loop.ui.create.verifyConfig": ".mighty.yaml 检查"
+  "loop.ui.create.verifyConfig": ".mighty.yaml 检查",
+  "loop.host.check.flaky": "不稳定 — 重新运行后通过",
+  "loop.host.note.pausedTimedOut": "已暂停循环“{title}”：标准检查连续两次未在时限内完成（30 分钟）。可以缩小测试范围，或直接继续。",
+  "loop.ui.pause.checkTimedOut": "因检查超时而暂停",
+  "loop.ui.iteration.flaky": "{count} 项不稳定检查"
 }

@@ -7,7 +7,7 @@ import { Icon } from '../icons/Icon';
 import { clockOf } from '../shell/reportRules';
 import { closeLoopDetail } from './events';
 import {
-  criterionDetail, criterionTitle, elapsedMinutes, failedCriterionLabel, formatDurationMs, formatLimitUsd, formatMinutes,
+  criterionDetail, criterionTitle, elapsedMinutes, failedCriterionLabel, formatDurationMs, formatMinutes,
   formatUsd, guardFlagWords, hasGuardFlags, isFinished, iterationProgress, meterFraction, phaseWords,
   stateChip, stopReasonWords,
 } from './model';
@@ -80,14 +80,16 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
   const chip = stateChip(loop, t);
   const { current, max } = iterationProgress(loop);
   const iterShare = meterFraction(current, max);
-  const costShare = meterFraction(loop.costUsd, loop.limits.maxCostUsd);
   const elapsed = elapsedMinutes(loop.startedAt, loop.finishedAt, now);
   const finished = isFinished(loop);
   const guardFlags = loop.guard?.flags ?? [];
   const touched = loop.guard?.touched ?? [];
   const showGuardCard = hasGuardFlags(loop) || touched.length > 0;
   const phaseLabel = loop.state === 'running' ? phaseWords(loop.phase, t) : '';
-  const stopLabel = stopReasonWords(loop.stopReason, t);
+  // MC-132: a loop that paused itself says why, where a finished one says its stop reason.
+  const stopLabel = loop.state === 'paused' && loop.pauseReason === 'checkTimedOut'
+    ? t('loop.ui.pause.checkTimedOut')
+    : stopReasonWords(loop.stopReason, t);
 
   // Newest iteration first, matching the mockup's timeline.
   const timeline = [...loop.iterations].sort((a, b) => b.n - a.n);
@@ -193,10 +195,7 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
           <div className="loop-stat">
             <span className="loop-stat-label">{t('loop.ui.stat.cost')}</span>
             <div className="loop-stat-value">
-              <span>{formatUsd(loop.costUsd)} / {formatLimitUsd(loop.limits.maxCostUsd)}</span>
-              <span className={'loop-meter' + (costShare >= 0.8 ? ' warn' : '')} aria-hidden="true">
-                <span className="loop-meter-fill" style={{ width: `${Math.round(costShare * 100)}%` }} />
-              </span>
+              <span>{formatUsd(loop.costUsd)}</span>
             </div>
           </div>
           <div className="loop-stat">
@@ -302,7 +301,7 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
                     {t('loop.ui.action.viewInPane')} →
                   </button>
                 </div>
-                {(it.changedFiles > 0 || it.added > 0 || it.removed > 0 || it.failed.length > 0) && (
+                {(it.changedFiles > 0 || it.added > 0 || it.removed > 0 || it.failed.length > 0 || (it.flaky?.length ?? 0) > 0) && (
                   <div className="loop-iteration-body">
                     {(it.changedFiles > 0 || it.added > 0 || it.removed > 0) && (
                       <>
@@ -310,6 +309,11 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
                         <span className="loop-diff-add">+{it.added}</span>
                         <span className="loop-diff-del">−{it.removed}</span>
                       </>
+                    )}
+                    {(it.flaky?.length ?? 0) > 0 && (
+                      <span className="loop-iteration-flaky" data-testid="loop-iteration-flaky" title={(it.flaky ?? []).map((id) => failedCriterionLabel(id, loop.criteria)).join('\n')}>
+                        {t('loop.ui.iteration.flaky', { count: it.flaky?.length ?? 0 })}
+                      </span>
                     )}
                     {it.failed.map((id) => (
                       <span key={id} className="loop-criterion-chip status-failed">

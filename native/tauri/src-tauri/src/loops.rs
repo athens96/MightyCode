@@ -526,6 +526,7 @@ fn words(host: &Host) -> PromptWords {
         guard_skip_added: l.get("loop.host.prompt.guardSkipAdded"),
         baseline_passing: l.get("loop.host.prompt.baselinePassing"),
         guard_no_new_test: l.get("loop.host.prompt.guardNoNewTest"),
+        flaky_prefix: l.get("loop.host.check.flaky"),
     }
 }
 
@@ -735,7 +736,15 @@ fn finished(host: &Arc<Host>, record: &LoopRecord) {
             crate::pane_worktree::append_system_note(
                 host,
                 &record.pane_id,
-                l.get_with("loop.host.note.paused", &[("title", &record.title)]),
+                // MC-132: a loop that paused itself says why: a check that outran its time twice is the person's to decide.
+                l.get_with(
+                    if record.pause_reason.as_deref() == Some("checkTimedOut") {
+                        "loop.host.note.pausedTimedOut"
+                    } else {
+                        "loop.host.note.paused"
+                    },
+                    &[("title", &record.title)],
+                ),
             );
         }
         LoopState::Draft | LoopState::Running => {}

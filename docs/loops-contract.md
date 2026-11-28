@@ -96,6 +96,11 @@ this goal, L4 running it for real (a command's output, the browser check).
 }
 ```
 
+Before a round counts as failed (MC-132), the failed checks run once more: one that passes then was flaky — it passes, its
+evidence starts with "흔들림 — 다시 돌려 통과" and the iteration lists it in `flaky` — and only what fails twice goes to repair. A
+check that times out on both runs pauses the loop (above). A check that could not run at all (`criterionUnrunnable`) is not run
+again.
+
 A round with any guard flag fails, whatever the commands said, and the repair request names the flag. Flags: `protectedChanged`,
 `testsRemoved`, `skipAdded`, and (MC-128) `noNewTest`: the loop `requireNewTest` and the tests counted are not more than at the start.
 
@@ -128,14 +133,15 @@ The goal turn lists each criterion with its command and, for a `command` one wit
 |---|---|
 | `draft` | made by `loopDraft`, not started (only lives in the sheet) |
 | `running` | a turn or a check is under way (`phase` says which) |
-| `paused` | stopped after the current turn by the person or by the app restarting; `loopResume` continues |
+| `paused` | stopped after the current turn by the person, by the app restarting, or by itself (MC-132: `pauseReason: "checkTimedOut"` when a check outran its time twice — no repair of the code makes a check finish sooner, so the person decides; cleared when it goes on); `loopResume` continues |
 | `passed` | every criterion passed with a clean guard |
 | `failed` | a stop condition ended it before a pass |
 | `stopped` | the person stopped it |
 
 ## Stop reasons
 
-`passed`, `maxIterations`, `maxMinutes`, `maxCost`, `budget` (the daily budget), `sameFailure` (the same failure twice), `person`
+`passed`, `maxIterations`, `maxMinutes`, `maxCost` (MC-132: no longer used: a loop has no cost limit for now; `limits.maxCostUsd`
+is still read and written, the sheet no longer asks for it, and the cost shows without a limit), `budget` (the daily budget), `sameFailure` (the same failure twice), `person`
 (the person sent something to the pane or stopped its run), `repairEnded` (a turn failed or waits for the person), `paneClosed`,
 `criterionUnrunnable` (MC-129: the baseline found a deciding criterion's command cannot run here at all — exit 127, a process that
 could not start, npm without a package.json or the script, cargo without a Cargo.toml, go without a go.mod; the loop ends before the

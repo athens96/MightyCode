@@ -231,17 +231,6 @@ export function LoopCreateSheet({ paneId, initialGoal, fromComposer = false, onC
               onChange={(event) => setForm({ ...form, maxMinutes: event.target.value })}
             />
           </label>
-          <label className="loop-create-limit">
-            <span>{t('loop.ui.create.maxCost')}</span>
-            <input
-              className="dialog-field"
-              inputMode="decimal"
-              data-testid="loop-create-max-cost"
-              value={form.maxCostUsd}
-              disabled={busy}
-              onChange={(event) => setForm({ ...form, maxCostUsd: event.target.value })}
-            />
-          </label>
         </div>
       </div>
 

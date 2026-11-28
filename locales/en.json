@@ -4968,7 +4968,6 @@
   "loop.ui.create.limits": "Limits (stops and notifies if exceeded)",
   "loop.ui.create.maxIterations": "Max iterations",
   "loop.ui.create.maxMinutes": "Max minutes",
-  "loop.ui.create.maxCost": "Max cost (USD)",
   "loop.ui.create.guardNote": "Verification commands and test files are locked while the loop runs.",
   "loop.ui.create.cancel": "Cancel",
   "loop.ui.create.start": "Start",
@@ -5005,5 +5004,9 @@
   "loop.ui.create.commandMissing": "Enter a command to run.",
   "loop.ui.create.folderInvalid": "Give the folder inside the workspace (e.g. web, native/tauri).",
   "loop.ui.create.workspaceTop": "workspace top",
-  "loop.ui.create.verifyConfig": ".mighty.yaml check"
+  "loop.ui.create.verifyConfig": ".mighty.yaml check",
+  "loop.host.check.flaky": "Flaky — passed when run again",
+  "loop.host.note.pausedTimedOut": "Loop '{title}' paused: a check did not finish in time twice in a row (30 minutes). Narrow the tests or go on as it is.",
+  "loop.ui.pause.checkTimedOut": "Paused: a check ran out of time",
+  "loop.ui.iteration.flaky": "{count} flaky checks"
 }

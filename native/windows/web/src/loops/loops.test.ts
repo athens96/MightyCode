@@ -52,6 +52,8 @@ const t = translator([{
   'loop.ui.stop.repairEnded': '수리 턴 종료',
   'loop.ui.stop.paneClosed': '창이 닫힘',
   'loop.ui.stop.criterionUnrunnable': '기준을 실행할 수 없음',
+  'loop.ui.pause.checkTimedOut': '확인 시간 초과로 멈춤',
+  'loop.ui.iteration.flaky': '흔들린 확인 {count}개',
   'loop.ui.guard.testsRemoved': '테스트 삭제됨',
   'loop.ui.guard.skipAdded': '건너뛰기 추가됨',
   'loop.ui.guard.protectedChanged': '보호 파일 변경됨',
@@ -211,7 +213,7 @@ describe('loop row text and formatters (MC-119)', () => {
     expect(loopRowText(loop, t)).toEqual({
       iterations: '반복 2/10',
       detail: '반복 2/10 · 단위 테스트 실패',
-      cost: '$1.20 / $5',
+      cost: '$1.20', // MC-132: no cost limit, the cost alone
     });
     expect(stateChip(loop, t)).toEqual({ label: '도는 중', tone: 'run' });
   });
@@ -462,6 +464,15 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect(greenHtml).toContain('새 테스트 없음');
     const unrunnable = makeLoop({ id: 'loop-unrunnable', state: 'failed', stopReason: 'criterionUnrunnable', finishedAt: 't' });
     expect(renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopDetail, { loop: unrunnable })))).toContain('기준을 실행할 수 없음');
+    // MC-132: a loop paused by a check that ran out of time says so, and a flaky check shows on its round.
+    const timedOut = makeLoop({
+      id: 'loop-timeout', state: 'paused', pauseReason: 'checkTimedOut',
+      iterations: [{ n: 1, kind: 'build', outcome: 'stopped', failed: [], changedFiles: 0, added: 0, removed: 0, costUsd: 0, flaky: ['c1'] }],
+    });
+    const timedOutHtml = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopDetail, { loop: timedOut })));
+    expect(timedOutHtml).toContain('확인 시간 초과로 멈춤');
+    expect(timedOutHtml).toContain('data-testid="loop-iteration-flaky"');
+    expect(timedOutHtml).toContain('흔들린 확인 1개');
     const noGit = makeLoop({ id: 'loop-nogit', guard: { protectedFiles: 0, touched: [], testsAtStart: 0, testsNow: 0, skipsAdded: 0, flags: [], unavailable: true, unavailableReason: 'noGit' } });
     expect(renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopDetail, { loop: noGit })))).toContain('꺼짐 (git 없음)');
     expect(detailHtml).toContain('data-testid="loop-guard-card"');

@@ -6,7 +6,7 @@ import { Icon } from '../icons/Icon';
 import { useCall, useMenu, type MenuItem } from '../shell/parts';
 import { closeLoopDetail, openLoopCreate, openLoopDetail } from './events';
 import {
-  groupLoops, isFinished, loopGroupKeys, loopMatches, loopRowText, meterFraction, stateChip,
+  groupLoops, isFinished, iterationProgress, loopGroupKeys, loopMatches, loopRowText, meterFraction, stateChip,
   type LoopGroup,
 } from './model';
 import type { LoopRecord } from './types';
@@ -68,7 +68,9 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
     const chip = stateChip(loop, t);
     const text = loopRowText(loop, t);
     const finished = isFinished(loop);
-    const share = meterFraction(loop.costUsd, loop.limits.maxCostUsd);
+    // MC-132: the meter shows the iterations used (a loop has no cost limit for now); the cost stays as text.
+    const progress = iterationProgress(loop);
+    const share = meterFraction(progress.current, progress.max);
     const warn = share >= 0.8 && !finished;
     const selected = loop.id === selectedLoopId;
     return (
@@ -91,7 +93,7 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
         <span className="sidebar-loop-row-sub">
           <span className="sidebar-loop-row-detail" data-testid="sidebar-loop-detail">{text.detail}</span>
         </span>
-        {loop.limits.maxCostUsd > 0 && (
+        {(
           <span className="sidebar-loop-row-meter">
             <span className={'loop-meter' + (warn ? ' warn' : finished && loop.state === 'passed' ? ' done' : '')} aria-hidden="true">
               <span className="loop-meter-fill" style={{ width: `${Math.round(share * 100)}%` }} />
