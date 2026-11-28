@@ -55,7 +55,9 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
 ```
 
 `check.kind`:
-- `command`: a shell command run in the pane's run folder (the same runner as `.mighty.yaml` `verify.commands`); passes on exit 0,
+- `command`: a shell command run in the pane's run folder (or its `cwd` under it; the same runner as `.mighty.yaml`
+  `verify.commands`, with 30 minutes to finish instead of verify's 5, so a whole suite such as a Rust workspace's `cargo test` fits:
+  MC-131); passes on exit 0,
   except that a test command whose output says it ran no test (cargo's `running 0 tests` everywhere, vitest/jest "No test files
   found", pytest/mocha/nextest/go summaries of zero) fails with "테스트가 하나도 실행되지 않았습니다" (MC-128).
 - `verifyConfig`: the approved `.mighty.yaml` `verify` commands and browser check, all of them; `name` is the command's key.
@@ -117,6 +119,9 @@ the requirement is not applied. A resumed loop does not run the baseline again.
 Test files and verify scripts are locked. A Rust source with inline tests (`#[cfg(test)]`) is counted for `testsAtStart`/`testsNow`
 and `skipsAdded`, but not locked, since the agent must be free to change the code around them.
 
+The goal turn lists each criterion with its command and, for a `command` one with a `cwd`, its folder
+("- JS/TS 테스트가 모두 통과 (mobile) (`npm test` · mobile)"), so the agent runs the same check in the same place (MC-131).
+
 ## States
 
 | state | meaning |
@@ -141,7 +146,7 @@ goal is sent, so no turn is spent and the agent is not led to make the missing f
 | method | args | answer |
 |---|---|---|
 | `loopList` | `{}` | `{ "enabled": bool, "loops": LoopRecord[] }` newest first, at most 50 |
-| `loopDraft` | `{ "paneId", "goal" }` | a `LoopRecord` in `draft`: its `criteria` proposed from the workspace's approved `verify` (one `verifyConfig` criterion per command, plus the browser check), each titled in plain words (MC-130: a verify one by its name, its `command` and `cwd` copied for the detail line only — it still runs the approved config by name; the browser check 화면에 오류가 없음), or without one (MC-129) the checks the folder's projects suggest as `command` criteria with their `cwd`, titled like "Rust 테스트가 모두 통과" (tests, L2) then "JS/TS 타입 검사가 통과", "… 린트 검사가 통과", "Rust 빌드가 통과" (`npm run typecheck`, `npm run lint`, `cargo check`: L1, which the sheet leaves unticked while there are tests) (`npm test` where a package.json has a real test script, `cargo test` at the top-most Cargo.toml, `go test ./...`, `pytest`; root first, then up to three levels down, at most three), and its default `limits` |
+| `loopDraft` | `{ "paneId", "goal" }` | a `LoopRecord` in `draft`: its `criteria` proposed from the workspace's approved `verify` (one `verifyConfig` criterion per command, plus the browser check), each titled in plain words (MC-130: a verify one by its name, its `command` and `cwd` copied for the detail line only — it still runs the approved config by name; the browser check 화면에 오류가 없음), or without one (MC-129) the checks the folder's projects suggest as `command` criteria with their `cwd`, titled like "Rust 테스트가 모두 통과" (tests, L2; up to six suites, so a deeper app folder is not crowded out by shallower ones, and two that would read alike get their folder after the title: MC-131) then "JS/TS 타입 검사가 통과", "… 린트 검사가 통과", "Rust 빌드가 통과" (`npm run typecheck`, `npm run lint`, `cargo check`: L1, which the sheet leaves unticked while there are tests) (`npm test` where a package.json has a real test script, `cargo test` at the top-most Cargo.toml, `go test ./...`, `pytest`; root first, then up to three levels down), and its default `limits` |
 | `loopStart` | `{ "paneId", "goal", "criteria": Criterion[], "limits" }` | the started `LoopRecord`. Starting is the person's approval of the criteria; they are locked (hash) from here |
 | `loopPause` | `{ "id" }` | the record |
 | `loopResume` | `{ "id" }` | the record |

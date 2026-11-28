@@ -275,7 +275,8 @@ impl LoopHost for AppLoopHost {
                     let spec = VerifyCommandSpec {
                         command: c.check.command.clone().unwrap_or_default(),
                         cwd: c.check.cwd.clone(),
-                        timeout_seconds: None,
+                        // MC-131: a whole suite gets half an hour, not verify's 5 minutes.
+                        timeout_seconds: Some(loops::COMMAND_TIMEOUT_SECONDS),
                     };
                     let command = crate::verify::run_command(&self.host, &self.ctx, &name, &spec, &secrets).await;
                     command_result(&c.id, command, &l)
@@ -567,7 +568,9 @@ fn proposed(ctx: &Context, l: &mighty_core::locale::Locale) -> Vec<Criterion> {
                 c
             })
             .collect();
-        return loops::normalize_criteria(detected.clone()).unwrap_or(detected);
+        let mut criteria = loops::normalize_criteria(detected.clone()).unwrap_or(detected);
+        loops::distinct_titles(&mut criteria);
+        return criteria;
     }
     let mut out: Vec<Criterion> = verify_config
         .commands

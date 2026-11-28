@@ -28,6 +28,9 @@ pub const MAXIMUM_GOAL_CHARS: usize = 20_000;
 pub const MAXIMUM_PROTECTED_FILES: usize = 4_000;
 /// A protected file larger than this is hashed but not counted for tests.
 pub const MAXIMUM_COUNTED_BYTES: usize = 1_000_000;
+/// MC-131: how long a loop's own command check may run. A whole test suite (a Rust workspace's `cargo test`, building first) takes
+/// far longer than the 5 minutes a `.mighty.yaml` verify command gets by default, and a check that always times out can never pass.
+pub const COMMAND_TIMEOUT_SECONDS: u32 = 30 * 60;
 
 // ── the record ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -662,6 +665,9 @@ impl DetectedCheck {
 /// `node_modules`, `target`, `dist`, `build`, `vendor`, `out`, `Pods`; links not followed); at most three tests and three checks.
 pub fn detect_checks(root: &std::path::Path) -> Vec<DetectedCheck> {
     const SKIP: [&str; 7] = ["node_modules", "target", "dist", "build", "vendor", "out", "Pods"];
+    // MC-131: every test suite a nearby folder has, up to six (a repository's app, phone and server each have their own), so the
+    // main one is not crowded out by shallower folders; the person unticks what the goal does not touch.
+    const MAXIMUM_TESTS: usize = 6;
     const MAXIMUM_EACH: usize = 3;
     let mut tests: Vec<DetectedCheck> = Vec::new();
     let mut checks: Vec<DetectedCheck> = Vec::new();
@@ -670,7 +676,7 @@ pub fn detect_checks(root: &std::path::Path) -> Vec<DetectedCheck> {
     let mut visited = 0usize;
     while let Some((dir, depth)) = queue.pop_front() {
         visited += 1;
-        if visited > 2_000 || (tests.len() >= MAXIMUM_EACH && checks.len() >= MAXIMUM_EACH) {
+        if visited > 2_000 || (tests.len() >= MAXIMUM_TESTS && checks.len() >= MAXIMUM_EACH) {
             break;
         }
         let cwd = dir.strip_prefix(root).ok().map(|p| p.to_string_lossy().replace('\\', "/")).filter(|p| !p.is_empty());
@@ -718,10 +724,23 @@ pub fn detect_checks(root: &std::path::Path) -> Vec<DetectedCheck> {
         children.sort();
         queue.extend(children.into_iter().map(|c| (c, depth + 1)));
     }
-    tests.truncate(MAXIMUM_EACH);
+    tests.truncate(MAXIMUM_TESTS);
     checks.truncate(MAXIMUM_EACH);
     tests.extend(checks);
     tests
+}
+
+/// MC-131: criteria that would read the same ("JS/TS 테스트가 모두 통과" for two folders) get their folder after the title, so the
+/// sheet, the detail and the repair request tell them apart.
+pub fn distinct_titles(criteria: &mut [Criterion]) {
+    let texts: Vec<String> = criteria.iter().map(|c| c.text.clone()).collect();
+    for c in criteria.iter_mut() {
+        let same = texts.iter().filter(|t| **t == c.text).count() > 1;
+        if let (true, Some(folder)) = (same, c.check.cwd.clone().filter(|d| !d.is_empty())) {
+            c.text = format!("{} ({folder})", c.text);
+            c.check.name = Some(c.text.clone());
+        }
+    }
 }
 
 /// The names of a `package.json`'s scripts that run something (a `test` that is npm's "no test specified" placeholder is left out).
@@ -1027,8 +1046,12 @@ pub fn goal_prompt(goal: &str, criteria: &[Criterion], words: &PromptWords) -> S
     out.push_str(&words.criteria_header);
     for c in criteria {
         out.push_str(&format!("\n- {}", c.text));
+        // MC-131: where it runs too, so the agent runs the same command in the same folder.
         if let (CheckKind::Command, Some(command)) = (c.check.kind, c.check.command.as_deref()) {
-            out.push_str(&format!(" (`{command}`)"));
+            match c.check.cwd.as_deref().filter(|d| !d.is_empty()) {
+                Some(folder) => out.push_str(&format!(" (`{command}` · {folder})")),
+                None => out.push_str(&format!(" (`{command}`)")),
+            }
         }
     }
     if !words.rules.is_empty() {
@@ -1856,6 +1879,49 @@ mod tests {
         assert!(found[0].on_by_default() && !found[2].on_by_default());
         std::fs::write(root.join("package.json"), br#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#).unwrap();
         assert_eq!(detect_checks(&root).iter().filter(|c| c.kind == "tests").count(), 2, "npm's placeholder test script is no test");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// MC-131: two suites that read alike get their folders, and the goal names where each command runs.
+    #[test]
+    fn alike_criteria_are_told_apart_and_the_goal_names_their_folder() {
+        let mut web = command_criterion("JS/TS 테스트가 모두 통과", "npm test");
+        web.check.cwd = Some("mobile".into());
+        let mut relay = command_criterion("JS/TS 테스트가 모두 통과", "npm test");
+        relay.check.cwd = Some("relay".into());
+        let mut rust = command_criterion("Rust 테스트가 모두 통과", "cargo test");
+        rust.check.cwd = Some("native/tauri".into());
+        let mut criteria = normalize_criteria(vec![web, relay, rust]).unwrap();
+        distinct_titles(&mut criteria);
+        let titles: Vec<&str> = criteria.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(titles, ["JS/TS 테스트가 모두 통과 (mobile)", "JS/TS 테스트가 모두 통과 (relay)", "Rust 테스트가 모두 통과"]);
+        let goal = goal_prompt("정비", &criteria, &words());
+        assert!(goal.contains("- JS/TS 테스트가 모두 통과 (mobile) (`npm test` · mobile)"), "{goal}");
+        assert!(goal.contains("- Rust 테스트가 모두 통과 (`cargo test` · native/tauri)"), "{goal}");
+    }
+
+    /// MC-131: a loop's command check outlasts a whole test suite: longer than verify's default, within its maximum.
+    #[test]
+    fn a_loops_command_check_has_room_for_a_whole_suite() {
+        use crate::mighty_yaml::{DEFAULT_VERIFY_TIMEOUT_SECONDS, MAXIMUM_VERIFY_TIMEOUT_SECONDS};
+        const { assert!(COMMAND_TIMEOUT_SECONDS >= 6 * DEFAULT_VERIFY_TIMEOUT_SECONDS) };
+        const { assert!(COMMAND_TIMEOUT_SECONDS <= MAXIMUM_VERIFY_TIMEOUT_SECONDS) };
+    }
+
+    /// MC-131: up to six suites are proposed, so a deeper app folder is not crowded out by shallower ones.
+    #[test]
+    fn a_deeper_suite_is_not_crowded_out() {
+        let root = std::env::temp_dir().join(format!("mighty-loop-many-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for folder in ["mobile", "relay", "relay/cloudflare", "native/windows/web"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join("package.json"), br#"{"scripts":{"test":"vitest run"}}"#).unwrap();
+        }
+        std::fs::create_dir_all(root.join("native/tauri")).unwrap();
+        std::fs::write(root.join("native/tauri/Cargo.toml"), b"[workspace]").unwrap();
+        let tests: Vec<Option<String>> = detect_checks(&root).into_iter().filter(|c| c.kind == "tests").map(|c| c.cwd).collect();
+        assert_eq!(tests.len(), 5, "{tests:?}");
+        assert!(tests.contains(&Some("native/windows/web".into())), "{tests:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
