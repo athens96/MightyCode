@@ -857,13 +857,19 @@ mod mac {
         let staged = fake_app(&root.path().join("updates/0.2.0/staged"), "MightyCode.app", "MightyCode", "dev.mightycode.native", "0.2.0");
         let installed = fake_app(&root.path().join("X (1) [a]"), "MightyCode.app", "MightyCode", "dev.mightycode.native", "0.1.0");
         let binary = installed.join("Contents/MacOS/MightyCode");
-        std::fs::remove_file(&binary).unwrap();
-        std::fs::copy("/bin/bash", &binary).unwrap();
-        // A copied system binary is killed at launch unless it carries its own (ad-hoc) signature.
-        let (signed, text) = run("/usr/bin/codesign", &["-f", "-s", "-", path(&binary)]);
-        assert_eq!(signed, 0, "codesign: {text}");
+        // The running check reads command lines (`pgrep -f`), so a stand-in only needs the app's path as its argv[0]: `/bin/bash` started
+        // under that name. MC-133: a copy of bash re-signed ad hoc in the bundle failed now and then under the parallel suite (its
+        // `com.apple.provenance` attribute listed but unreadable, codesign "Attribute not found").
         let start = |arguments: &[&str]| {
-            command(path(&binary)).args(arguments).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+            use std::os::unix::process::CommandExt as _;
+            command("/bin/bash")
+                .arg0(path(&binary))
+                .args(arguments)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
         };
         let helper = root.path().join("install.sh");
         let script = install_script(&staged, &installed, None, "MightyCode", gone_pid(), false);
