@@ -21,9 +21,11 @@ use mighty_core::locale::Locale;
 
 use super::plan::InstallPlan;
 
-/// The app's own headless modes, which can outlive its window for a moment and never hold the bundle: the running check leaves them out
-/// (Swift's `PaneMCPServerLocation.headlessArgument`, `DelegationMCPServer.headlessArgument`, `--verify-resources`).
-pub const HEADLESS_ARGUMENTS: [&str; 3] = ["--agent-io-mcp", "--agent-delegation-mcp", "--verify-resources"];
+/// The app's own headless modes, which can outlive its window and never hold the bundle: the running check leaves them out (Swift's
+/// `PaneMCPServerLocation.headlessArgument`, `DelegationMCPServer.headlessArgument`, `--verify-resources`, and MC-123's `--daemon`: the
+/// process daemon keeps the agents' work running after the app quits, by design, and an update's restart keeps it too; counted as the
+/// app, it held every install on quit back for good).
+pub const HEADLESS_ARGUMENTS: [&str; 4] = ["--agent-io-mcp", "--agent-delegation-mcp", "--verify-resources", "--daemon"];
 
 /// LaunchServices' tool, as the script names it.
 pub const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";

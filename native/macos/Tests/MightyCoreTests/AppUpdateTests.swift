@@ -259,7 +259,7 @@ import Testing
         // The pattern is the destination's executable at the start of a command line, every regex
         // character escaped; the app's headless modes are filtered out.
         #expect(quiet.contains("pgrep -lf '^/Applications/Mighty \\(it'\\''s\\) \\[1\\]\\.app/Contents/MacOS/MightyCode( |$)'"))
-        #expect(quiet.contains("grep -Ev -- ' (--agent-io-mcp|--agent-delegation-mcp|--verify-resources)( |$)'"))
+        #expect(quiet.contains("grep -Ev -- ' (--agent-io-mcp|--agent-delegation-mcp|--verify-resources|--daemon)( |$)'"))
         #expect(quiet.contains("OLD=\"$DESTINATION.update-old\"") && quiet.contains("mv \"$DESTINATION\" \"$OLD\"") && quiet.contains("mv \"$NEW\" \"$DESTINATION\"") && quiet.contains("rm -rf \"$OLD\""))
         // The running check comes after the new copy is ready and before the old app is moved aside.
         let check = quiet.range(of: "pgrep -lf")!.lowerBound

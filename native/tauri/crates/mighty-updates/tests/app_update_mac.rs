@@ -383,7 +383,7 @@ fn install_on_quit_neither_relaunches_nor_swaps_under_a_running_app() {
     let quiet = install_script(staged, destination, None, "MightyCode", 42, false);
     assert!(!quiet.contains("open -n"));
     assert!(quiet.contains("pgrep -lf '^/Applications/Mighty \\(it'\\''s\\) \\[1\\]\\.app/Contents/MacOS/MightyCode( |$)'"), "{quiet}");
-    assert!(quiet.contains("grep -Ev -- ' (--agent-io-mcp|--agent-delegation-mcp|--verify-resources)( |$)'"));
+    assert!(quiet.contains("grep -Ev -- ' (--agent-io-mcp|--agent-delegation-mcp|--verify-resources|--daemon)( |$)'"));
     for part in ["OLD=\"$DESTINATION.update-old\"", "mv \"$DESTINATION\" \"$OLD\"", "mv \"$NEW\" \"$DESTINATION\"", "rm -rf \"$OLD\""] {
         assert!(quiet.contains(part), "{part}");
     }
@@ -880,14 +880,17 @@ mod mac {
         window.kill().unwrap();
         window.wait().unwrap();
 
-        // Only a headless child of the app is left: the update goes in. `--` keeps bash from reading the flag as its own.
-        let mut child = start(&["-s", "--", "--agent-io-mcp"]);
+        // Only headless children of the app are left (an MCP helper, and MC-123's process daemon, which keeps the agents' work after the
+        // quit): the update goes in. `--` keeps bash from reading the flags as its own.
+        let mut children = [start(&["-s", "--", "--agent-io-mcp"]), start(&["-s", "--", "--daemon", "--headless"])];
         let (code, log) = run("/bin/sh", &[path(&helper)]);
         assert!(code == 0 && log.contains("Installed: "), "{log}");
         assert_eq!(short_version(&installed).as_deref(), Some("0.2.0"));
         assert!(!Path::new(&format!("{}.update-old", path(&installed))).exists());
-        assert!(child.try_wait().unwrap().is_none(), "it did not hold the update back");
-        child.kill().unwrap();
-        child.wait().unwrap();
+        for child in &mut children {
+            assert!(child.try_wait().unwrap().is_none(), "it did not hold the update back");
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
     }
 }

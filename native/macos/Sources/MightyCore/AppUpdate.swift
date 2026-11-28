@@ -312,8 +312,9 @@ public actor AppUpdateService {
     /// left alone and the update stays staged for the next quit. "Running" is
     /// a process whose command line starts with the destination's
     /// `Contents/MacOS/MightyCode`, except the app's own headless modes
-    /// (`--agent-io-mcp`, `--agent-delegation-mcp`, `--verify-resources`),
-    /// which can outlive the window for a moment and do not hold the bundle.
+    /// (`--agent-io-mcp`, `--agent-delegation-mcp`, `--verify-resources`, and
+    /// the Rust app's process daemon `--daemon`, MC-123), which can outlive the
+    /// window and do not hold the bundle.
     /// The path is matched byte for byte and case-sensitively, while APFS
     /// folds case and Unicode normalization: an app started through a
     /// differently spelled path (`/applications/…`, decomposed accents) is not
@@ -342,7 +343,7 @@ public actor AppUpdateService {
         // The installed app as the script names it: the destination itself, or the app it replaces.
         let installed = replaced == nil ? "$DESTINATION" : "$REPLACED"
         let executable = "^" + literalPattern((replaced ?? destination).path + "/Contents/MacOS/" + runningExecutable) + "( |$)"
-        let headless = " (" + [PaneMCPServerLocation.headlessArgument, DelegationMCPServer.headlessArgument, "--verify-resources"].map(literalPattern).joined(separator: "|") + ")( |$)"
+        let headless = " (" + [PaneMCPServerLocation.headlessArgument, DelegationMCPServer.headlessArgument, "--verify-resources", "--daemon"].map(literalPattern).joined(separator: "|") + ")( |$)"
         let runningCheck = relaunch ? "" : """
         if pgrep -lf \(quote(executable)) 2>/dev/null | grep -Ev -- \(quote(headless)) | grep -q .; then
           echo "Mighty Code is running again; leaving the update for the next quit." >&2
