@@ -1,13 +1,10 @@
-# Installs a setup program built by build-windows.ps1 -Installer silently for this user, checks what it left, then
-# uninstalls it and checks that nothing of the app is left. Settings and conversations are not touched: the app is
-# never started. Runs in Windows PowerShell 5.1 or PowerShell 7.
-# -Layout tauri checks a setup program built by build-tauri-windows.ps1 -Installer (the Rust + Tauri app's folder: the exe
-# beside claude-mods, Agents and pets; W9 plan §1.6); -Version is then the version's major.minor.patch, as the setup
-# program and the uninstall entry carry it.
+# Installs a setup program built by build-tauri-windows.ps1 -Installer silently for this user, checks what it left (the
+# app's folder: the exe beside claude-mods, Agents and pets; W9 plan §1.6), then uninstalls it and checks that nothing of
+# the app is left. Settings and conversations are not touched: the app is never started. -Version is the version's
+# major.minor.patch, as the setup program and the uninstall entry carry it. Runs in Windows PowerShell 5.1 or PowerShell 7.
 param(
     [Parameter(Mandatory = $true)][string]$Setup,
-    [Parameter(Mandatory = $true)][string]$Version,
-    [ValidateSet('winui', 'tauri')][string]$Layout = 'winui'
+    [Parameter(Mandatory = $true)][string]$Version
 )
 $ErrorActionPreference = 'Stop'
 $installDirectory = Join-Path $env:LOCALAPPDATA 'Programs\MightyCode'
@@ -35,11 +32,7 @@ $oldShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Mighty Clau
 Set-Content $oldShortcut 'old'
 Invoke-Quiet $Setup @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"")
 if (Test-Path $oldShortcut) { throw "setup left the shortcut from before the rename: $oldShortcut" }
-$requiredFiles = if ($Layout -eq 'tauri') {
-    @('MightyCode.exe', 'bin\mighty.exe', 'build-info.json', 'claude-mods\.claude-plugin\plugin.json', 'Agents\pi-ask-user.js', 'pets\mighty-raccoon\pet.json')
-} else {
-    @('MightyCode.exe', 'MightyCode.dll', 'resources.pri', 'Microsoft.UI.Xaml.dll', 'Assets\MightyCode.ico', 'Assets\Web\index.html', 'claude-mods\.claude-plugin\plugin.json')
-}
+$requiredFiles = @('MightyCode.exe', 'bin\mighty.exe', 'build-info.json', 'claude-mods\.claude-plugin\plugin.json', 'Agents\pi-ask-user.js', 'pets\mighty-raccoon\pet.json')
 foreach ($required in $requiredFiles) {
     if (-not (Test-Path (Join-Path $installDirectory $required) -PathType Leaf)) { throw "setup did not install $required (log: $log)" }
 }
@@ -54,12 +47,10 @@ Write-Output "installed $Version into $installDirectory"
 $commandFolder = Join-Path $installDirectory 'bin'
 function Get-UserPath { [string](Get-ItemProperty -Path 'HKCU:\Environment' -Name Path -ErrorAction SilentlyContinue).Path }
 function Test-OnUserPath { @((Get-UserPath) -split ';' | Where-Object { $_.Trim().Trim('"').TrimEnd('\') -ieq $commandFolder }).Count -gt 0 }
-if ($Layout -eq 'tauri') {
-    if (-not (Test-OnUserPath)) { throw "setup did not put $commandFolder on the user's PATH: $(Get-UserPath)" }
-    & (Join-Path $commandFolder 'mighty.exe') --help | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "mighty --help exited with $LASTEXITCODE" }
-    Write-Output "the mighty command's folder is on the user's PATH and mighty --help answers"
-}
+if (-not (Test-OnUserPath)) { throw "setup did not put $commandFolder on the user's PATH: $(Get-UserPath)" }
+& (Join-Path $commandFolder 'mighty.exe') --help | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "mighty --help exited with $LASTEXITCODE" }
+Write-Output "the mighty command's folder is on the user's PATH and mighty --help answers"
 
 $uninstaller = ($values.UninstallString).Trim('"')
 if ($uninstaller.StartsWith("$installDirectory\", [StringComparison]::OrdinalIgnoreCase)) { throw "the uninstaller sits in the install folder, which the app's own update replaces: $uninstaller" }
@@ -80,6 +71,6 @@ while ((Test-Path $installDirectory) -or (Test-Path $entry) -or (Test-Path $unin
 }
 if (Test-Path $backup) { throw "uninstall left the update backup $backup" }
 if (Test-Path $shortcut) { throw "uninstall left the Start menu shortcut" }
-if ($Layout -eq 'tauri' -and (Test-OnUserPath)) { throw "uninstall left $commandFolder on the user's PATH" }
+if (Test-OnUserPath) { throw "uninstall left $commandFolder on the user's PATH" }
 Remove-Item $log -ErrorAction SilentlyContinue
 Write-Output 'uninstalled: no folder, entry, backup or shortcut left'

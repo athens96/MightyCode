@@ -193,34 +193,6 @@ class ManifestTests(unittest.TestCase):
         with open(self.out, encoding="utf-8") as f:
             self.assertEqual(self.verify(json.load(f))["notes"], "- 바뀐 점")
 
-    def test_mighty_signer_cryptography_skips_swiftc(self):
-        # A swiftc that cannot sign (as on Linux, without CryptoKit) comes first on PATH.
-        tools = os.path.join(self.folder, "tools")
-        os.makedirs(tools)
-        fake = os.path.join(tools, "swiftc.cmd" if os.name == "nt" else "swiftc")
-        with open(fake, "w", encoding="ascii") as f:
-            f.write("@exit /b 1\n" if os.name == "nt" else "#!/bin/sh\nexit 1\n")
-        os.chmod(fake, 0o755)
-        path = tools + os.pathsep + os.environ.get("PATH", "")
-        # Hide any pre-compiled Swift signer binary so make-update-manifest.py must invoke swiftc unless skipped.
-        cached_signer = os.path.join(release.ROOT, ".build", "update-manifest-sign")
-        backup_signer = os.path.join(self.folder, "update-manifest-sign.bak")
-        moved_signer = os.path.exists(cached_signer)
-        if moved_signer:
-            shutil.move(cached_signer, backup_signer)
-        try:
-            with patch.dict(os.environ, {"PATH": path}):
-                os.environ.pop("MIGHTY_SIGNER", None)
-                with self.assertRaisesRegex(release.ReleaseError, "make-update-manifest.py"):
-                    release.make_manifest("0.4.48", 1360, self.folder, self.key, self.notes, self.out)
-            with patch.dict(os.environ, {"PATH": path, "MIGHTY_SIGNER": "cryptography"}):
-                release.make_manifest("0.4.48", 1360, self.folder, self.key, self.notes, self.out)
-        finally:
-            if moved_signer and os.path.exists(backup_signer):
-                shutil.move(backup_signer, cached_signer)
-        with open(self.out, encoding="utf-8") as f:
-            self.assertEqual(self.verify(json.load(f))["build"], 1360)
-
     def test_wrong_version_or_build_fails(self):
         with self.assertRaisesRegex(release.ReleaseError, "버전"):
             self.verify(version="0.4.49")

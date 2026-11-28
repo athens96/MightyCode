@@ -302,9 +302,9 @@ pub fn update_installer() -> Arc<dyn UpdateInstaller> {
     Arc::new(MacUpdateInstaller::new(crate::process::process_host()))
 }
 
-/// R6 (plan §7, mac-step0 "H"): a release Mac build writes by default only once M-B's Swift-state round trip (`tools/parity-mac
-/// state-corpus`, native-tauri.yml's parity-mac step) proves a Rust save keeps everything the Swift app wrote. On since the Mac stage's
-/// integration, with that gate in the same CI: a release in `/Applications` or `~/Applications` writes (plan §6), anywhere else only
+/// R6 (plan §7, mac-step0 "H"): a release Mac build writes by default only once M-B's Swift-state round trip proved a Rust save keeps
+/// everything the Swift app wrote (a CI check while the Swift app was in the repository). On since the Mac stage's integration: a
+/// release in `/Applications` or `~/Applications` writes (plan §6), anywhere else only
 /// with `--allow-state-write`.
 pub const WRITES_BY_DEFAULT: bool = true;
 

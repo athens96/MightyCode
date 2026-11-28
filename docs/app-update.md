@@ -20,7 +20,7 @@
 
 ## 자동 업데이트
 
-규칙은 Core `AppUpdateAuto`(`AppUpdateAuto.swift`, `AppUpdateAutoSteps.swift`)에 있고 앱(`AppStore+AppUpdate.swift`)은 그 판단을 따른다. Windows는 같은 상수와 이름을 `MightyCode.Core/AppUpdateAutoPolicy.cs`에 둔다. 모두 "새 버전을 자동으로 받아 설치" 스위치 뒤에 있다.
+규칙은 `native/tauri/crates/mighty-updates/src/app_update/auto.rs`에 있고 앱은 그 판단을 따른다(0.4의 Swift `AppUpdateAuto`·C# `AppUpdateAutoPolicy`와 같은 상수와 이름, 그 앱들은 MC-125에서 지웠다). 모두 "새 버전을 자동으로 받아 설치" 스위치 뒤에 있다.
 
 | 값 | |
 |---|---|
@@ -90,7 +90,7 @@ python3 scripts/make-update-manifest.py --macos release/MightyCode-macos.zip \
 { "format": "mightyclaude-update-v1", "version": "0.2.0", "payload": "<base64 JSON>", "signature": "<base64 Ed25519>" }
 ```
 
-서명은 `scripts/update-manifest-sign.swift`(CryptoKit)로 하며 처음 쓸 때 `swiftc`로 컴파일된다. 별도 Python 패키지가 필요 없다. `swiftc`가 없거나(Windows) `MIGHTY_SIGNER=cryptography`이면(swiftc에 CryptoKit이 없는 `release-manifest.yml`의 ubuntu 잡, `scripts/requirements-sign.txt`로 해시 고정) Python `cryptography`로 같은 키 파일에서 서명한다. `--notes-file`은 BOM이 있어도 읽는다.
+서명과 키 만들기는 Python `cryptography` 패키지로 한다(`release-manifest.yml`의 ubuntu 잡은 `scripts/requirements-sign.txt`로 해시 고정). 키 파일은 32바이트 Ed25519 시드의 base64다. 0.4까지 쓰던 Swift 서명기(`scripts/update-manifest-sign.swift`)는 MC-125에서 지웠다. `--notes-file`은 BOM이 있어도 읽는다.
 
 ## latest.json 형식
 
@@ -120,7 +120,7 @@ python3 scripts/make-update-manifest.py --macos release/MightyCode-macos.zip \
 
 ## 버전과 주소를 빌드에 넣기
 
-- 저장소 루트 `VERSION` 파일이 앱 버전이다(또는 `MIGHTY_APP_VERSION`). 빌드 번호는 커밋 수(또는 `MIGHTY_BUILD_NUMBER`). `scripts/build-macos.sh`가 Info.plist에 써 넣는다.
+- 저장소 루트 `VERSION` 파일이 앱 버전이다(또는 `MIGHTY_APP_VERSION`). 빌드 번호는 커밋 수(또는 `MIGHTY_BUILD_NUMBER`). `scripts/build-tauri-macos.sh`가 Info.plist에 써 넣는다.
 - `MIGHTY_UPDATE_URL`을 주면 `MightyUpdateManifestURL`로 Info.plist에 들어가 **유일한** 주소가 된다. 빌드에 이 값이 있으면 설정 화면에 읽기 전용으로 표시되며, 사용자 입력 칸은 나타나지 않는다. 빌드에 없을 때만 설정 화면에서 주소를 입력할 수 있다.
 - GitHub Actions의 `native-macos.yml`은 저장소 변수 `MIGHTY_UPDATE_URL`(앱이 확인할 latest.json 주소)과 `MIGHTY_UPDATE_PUBLIC_KEY`(공개 키)를 읽는다(`native-windows.yml`은 두 값을 직접 적는다). 서명 시크릿 `MIGHTY_UPDATE_SIGNING_KEY`(개인 키 파일 내용)는 `release-manifest.yml`의 서명 단계만 읽는다 — 예전에 branch push마다 맥 패키지 하나로 `latest.json`을 만들던 `native-macos.yml`의 `sign-manifest` 잡(`MIGHTY_DOWNLOAD_BASE` 변수로 켜졌다)은 지웠으므로 `MIGHTY_DOWNLOAD_BASE`는 더 쓰지 않는다.
 
@@ -129,7 +129,7 @@ python3 scripts/make-update-manifest.py --macos release/MightyCode-macos.zip \
 Wrangler `r2 object put`은 단일 객체 300 MiB(`scripts/release.py` `MAX_UPLOAD_BYTES`)를 넘으면 업로드를 거부하고, 앱 자체 업데이터는 512 MiB(`AppUpdate.maximumPackageBytes`)보다 큰 패키지를 아예 받지 않아 그보다 커진 릴리스는 기존 설치본이 업데이트할 수 없는 죽은 패키지가 된다. 두 한도 가운데 R2 단일 객체 업로드 한도(300 MiB)가 더 촘촘하므로, **패키징 직후, 아무것도 올리기 전에** 20 MiB 여유를 둔 **280 MiB** 게이트를 돌린다. 릴리스마다 조금씩 커져도 다음 빌드가 갑자기 업로드 실패나 설치 불가가 되지 않도록 일찍 막는다. 0.5에는 브라우저 엔진이 들어 있지 않아(앱 안 브라우저 없음) zip은 게이트보다 훨씬 작다. 게이트는 상한일 뿐 어느 한 부분의 몫이 아니다.
 
 ```bash
-ditto -c -k --sequesterRsrc --keepParent release/native-macos/MightyCode.app release/MightyCode-macos.zip
+ditto -c -k --sequesterRsrc --keepParent release/tauri-macos/MightyCode.app release/MightyCode-macos.zip
 scripts/check-release-size.sh release/MightyCode-macos.zip   # 280 MiB를 넘으면 0이 아닌 코드로 끝난다
 ```
 
@@ -150,7 +150,7 @@ mightycode/0.2.0/MightyCode-macos.zip     ← latest.json의 macos.url
 
 - 공증하지 않은 빌드(ad-hoc 서명)는 Gatekeeper 격리 속성이 붙으면 실행이 막힐 수 있다. 공증이 켜진 릴리스([release.md](release.md#mac-공증과-dmg))는 Developer ID 서명과 공증 표가 붙어 브라우저로 받아도 열린다. 어느 쪽이든 앱이 직접 내려받은 파일에는 격리 속성이 붙지 않으므로 도우미는 속성을 건드리지 않는다.
 - `updates/` 폴더에는 마지막으로 받은 버전 하나만 남는다.
-- 같은 번들 ID의 앱 복사본(빌드 결과물, 백업)이 LaunchServices에 여러 개 등록되면 입력기 세션이 실행 중인 앱을 다른 번들로 볼 수 있다(한글 자소 분리). 도우미는 옛 번들을 `/tmp`에 백업하지 않고 설치 위치 옆 `<앱>.update-old`로 이름만 바꿔 두었다가, 교체가 끝나면 등록 해제하고 지운다. 준비 폴더의 번들도 등록 해제하고 설치된 앱만 다시 등록하며, 옛 프로세스가 사라진 뒤 2초 기다렸다가 다시 연다. 개발용 `scripts/install-macos.sh`는 여전히 `/tmp/MightyCode-app-backup-*/MightyCode.app.bak`에 백업을 두 개까지 남긴다(`.bak`이라 LaunchServices가 앱으로 보지 않는다). `scripts/build-macos.sh`도 빌드 결과물을 등록 해제한다.
+- 같은 번들 ID의 앱 복사본(빌드 결과물, 백업)이 LaunchServices에 여러 개 등록되면 입력기 세션이 실행 중인 앱을 다른 번들로 볼 수 있다(한글 자소 분리). 도우미는 옛 번들을 `/tmp`에 백업하지 않고 설치 위치 옆 `<앱>.update-old`로 이름만 바꿔 두었다가, 교체가 끝나면 등록 해제하고 지운다. 준비 폴더의 번들도 등록 해제하고 설치된 앱만 다시 등록하며, 옛 프로세스가 사라진 뒤 2초 기다렸다가 다시 연다. 개발용 `scripts/install-macos.sh`는 여전히 `/tmp/MightyCode-app-backup-*/MightyCode.app.bak`에 백업을 두 개까지 남긴다(`.bak`이라 LaunchServices가 앱으로 보지 않는다).
 - 개발용 `scripts/install-macos.sh`와 종료할 때 설치하는 도우미가 서로 겹치지 않게 한다. 스크립트는 앱이 끝난 뒤 다음 순서로 일한다.
   - `<상태 저장 위치>/updates/` 아래 `install.sh`를 돌리는 도우미가 있으면 그것이 끝날 때까지 기다린다. 도우미가 앱을 다시 열었거나(업데이트를 위한 다시 시작) 사람이 그사이 앱을 다시 열면 그 앱이 끝날 때까지 다시 기다린다. 앱도 도우미도 없을 때까지 함께 확인한다. 도우미가 10분 넘게 보이면 다른 무언가가 그 경로를 잡고 있는 것으로 보고 설치를 멈춘다.
   - 준비된 업데이트(`updates/*`)를 지운다.

@@ -110,29 +110,6 @@ fn remote_references_load_as_the_contract_says() {
     }
 }
 
-#[test]
-fn every_state_shaped_contract_fixture_is_covered() {
-    // The contract fixtures that hold a version 1 state (a top-level "version": 1 with "workspaces" and "sessions" arrays) must be
-    // added to the parity corpus (examples/parity.rs `fixtures`): a new one fails this test until it is.
-    let dir = repo().join("native/contracts/fixtures");
-    let mut shaped = vec![];
-    let mut stack = vec![dir.clone()];
-    while let Some(folder) = stack.pop() {
-        for entry in std::fs::read_dir(&folder).unwrap().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "json") {
-                let Ok(value) = serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()) else { continue };
-                if value["version"] == json!(1) && value["workspaces"].is_array() && value["sessions"].is_array() {
-                    shaped.push(path.strip_prefix(&dir).unwrap().display().to_string());
-                }
-            }
-        }
-    }
-    assert!(shaped.is_empty(), "state-shaped contract fixtures not in the parity corpus: {shaped:?}");
-}
-
 /// Several long-lived panes, each within its own 2 MiB of diagrams, together outgrow the 8 MiB file: the save still writes, cutting the
 /// written copy of each pane's diagrams to its newest requests, and what it wrote loads again.
 #[test]

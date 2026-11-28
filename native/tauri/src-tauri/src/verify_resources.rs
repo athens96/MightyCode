@@ -27,7 +27,7 @@ const SETUP_CATALOG: &str = include_str!("../../../contracts/fixtures/setup-cata
 /// The languages whose catalogue must hold keys (Swift `AppLanguage.isComplete`); the others may still be empty.
 const COMPLETE_LANGUAGES: [&str; 2] = ["ko", "en"];
 
-/// The CEF parts a bundle that carries the framework must hold (scripts/build-macos.sh:111-178).
+/// The CEF parts a bundle that carries the framework must hold (as the 0.4 Mac build, scripts/build-macos.sh, placed them).
 const CEF_FRAMEWORK: &str = "Chromium Embedded Framework.framework";
 const CEF_PARTS: [&str; 6] = [
     "Chromium Embedded Framework.framework/Chromium Embedded Framework",

@@ -16,8 +16,8 @@
 //! M-H: the Mac's two fields, which C# never reads, as Swift's `AppUpdateManifest.parsePlain` (AppUpdate.swift:66-96) reads them, so
 //! the Windows result is unchanged: the `macos` asset (the first of `macos`, `mac`, `darwin` present, in the first of `platforms`,
 //! `downloads`, `assets` that is an object, else at the top level), never an error (an asset Swift cannot read is none), and
-//! `minimumSystemVersion` (else `minOS`; the first present, a string, normalized). Checked against Swift's own parse by
-//! `tools/parity-mac manifest` (tests/app_update_mac_parity.rs).
+//! `minimumSystemVersion` (else `minOS`; the first present, a string, normalized). Checked against Swift's own parse while
+//! the Swift app was in the repository.
 
 use std::collections::BTreeMap;
 

@@ -2,7 +2,8 @@
 //! shared code chosen by `PlatformProfile::pairing_layout`), with Swift's modes: the folder 0700, every file 0600 from its creation
 //! (`createFile(atPath:contents:attributes: [.posixPermissions: 0o600])`). Swift `MobileRemoteService.swift:349-442`,
 //! `MobileDeviceRegistry.swift:428-486`, `RelayChannel.swift:86-104`; contract `mighty_platform::pairing` (`PairingStore`).
-//! Swift-written files read here, and what this writes reads back in Swift (`tools/parity-mac pairing`) when there is no vault. The app's
+//! Swift-written files read here, and what this writes read back in Swift (checked while the Swift app was in the repository) when
+//! there is no vault. The app's
 //! store has one: the pairing key, the relay host token and the relay secret key are in the Keychain (`secrets.rs`
 //! `KeychainVault::pairing`), the files naming the item (`mighty_platform::pairing::vaulted`; Swift 0.4.x pairs anew over that).
 

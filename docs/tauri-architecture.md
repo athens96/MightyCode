@@ -35,7 +35,7 @@
 1. 공통 crate에는 `#[cfg(target_os)]`가 없다. OS가 다르면 반드시 포트를 하나 만든다.
 2. 포트마다 **가짜 구현**이 있다. 공통 로직의 테스트(공통 기대값 파일, C# 테스트 이전분)는 가짜로 돌아서 Windows와 Mac CI 양쪽에서 똑같이 통과해야 한다.
 3. 어떤 구현을 쓸지는 빌드 대상(`cfg(windows)` / `cfg(target_os = "macos")`)으로 `src-tauri`가 한 곳에서 정한다. 같은 OS 안에서 고를 수 있는 것이 생기면 설정으로 고른다.
-4. Mac 전용 네이티브 모듈도 **Rust로 쓴다**(정함 2026-11-13). AppKit·Foundation은 `objc2` 계열 crate로, Ghostty는 vendored libghostty의 **C API**(`ghostty_app_new`, `ghostty_surface_new`에 NSView를 넘김; `native/macos/Vendor/libghostty-spm`의 라이브러리)를 Rust에서 직접 부른다. 지금 Swift 코드(`LocalTerminalSession`, `HostTerminalView`, `HangulComposer` 등)는 동작의 기준으로 읽고 같은 동작을 Rust로 옮긴다.
+4. Mac 전용 네이티브 모듈도 **Rust로 쓴다**(정함 2026-11-13). AppKit·Foundation은 `objc2` 계열 crate로, Ghostty는 vendored libghostty의 **C API**(`ghostty_app_new`, `ghostty_surface_new`에 NSView를 넘김; 미리 빌드한 GhosttyKit, 지금은 `native/tauri/vendor/ghostty/GhosttyKit.pin`)를 Rust에서 직접 부른다. 당시의 Swift 코드(MC-125에서 지움; `LocalTerminalSession`, `HostTerminalView`, `HangulComposer` 등)는 동작의 기준으로 읽고 같은 동작을 Rust로 옮긴다.
 
 ## 2. 플랫폼마다 다른 것 (포트와 구현)
 

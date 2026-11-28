@@ -1,5 +1,7 @@
 # Firebase 푸시 · Crashlytics · App Distribution Implementation Plan
 
+> **지난 계획(완료).** 이 계획의 Swift(`native/macos`)·C#(`native/windows/MightyCode.*`) 단계는 MC-125에서 지운 0.4 앱의 것이다. 지금의 구현은 Rust + Tauri 앱(`native/tauri`)과 그 화면(`native/windows/web`), 휴대폰(`mobile/`)에 있다.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 > **시작 전에 반드시:** 이 계획은 `agy-permission-cards` 브랜치(Antigravity 권한 카드: `MobilePermission.toolName == "AntigravityPermission"`, `POST /m1/sessions/{id}/permission`의 `always`)가 `main`에 병합된 **뒤에** 실행한다. 실행자는 Task 0에서 `firebase-push` 브랜치를 그 병합 뒤의 `main` 위로 rebase하고 나서 시작한다. 이 계획의 코드는 그 브랜치의 이름(`MobileAntigravityCard`, `MobilePermission.FromAntigravity`, `DesktopService.AntigravityCard`, `AntigravityCardChanged`, `antigravityBoard`, `MobilePermission(antigravity:)`, 휴대폰 `antigravityOffersAlways`, 키 `antigravity.permission.allowAlways`·`antigravity.permission.deny`)을 그대로 쓴다.

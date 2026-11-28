@@ -2,7 +2,7 @@
 
 Every Claude and Codex agent pane in Mighty Code gets a dedicated terminal pane and a URL-opening flow through a per-pane bundled stdio MCP server. This document explains the routing rules, the run/read/stop cycle, URL opening, pane lifetime, permission handling, and the per-pane token rules.
 
-> **0.5 note:** the type and test names below (`PaneMCPToolManifest`, `AgentProcessRegistry`, the `--filter` table) are the retired Swift 0.4 app's. In 0.5 the tools live in `native/tauri/crates/mighty-delegation/src/agent_io/` (`tools.rs`, `server.rs`) and the app side in `native/tauri/src-tauri/src/agent_io.rs`. 0.5.1 removed the in-app browser: `open_url` always opens the page in the default browser (see §3).
+> **0.5 note:** the type and test names below (`PaneMCPToolManifest`, `AgentProcessRegistry`, the `--filter` table) are the Swift 0.4 app's, removed in MC-125. In 0.5 the tools live in `native/tauri/crates/mighty-delegation/src/agent_io/` (`tools.rs`, `server.rs`) and the app side in `native/tauri/src-tauri/src/agent_io.rs`. 0.5.1 removed the in-app browser: `open_url` always opens the page in the default browser (see §3).
 
 ---
 
@@ -185,21 +185,10 @@ Each run is a `ShellBlockRun` in the pane's `RunSession.shellRuns` (optional, so
 
 ## How to check it
 
-Build and test only through the project's Swift test script, with the Command Line Tools as the active developer directory:
+The checks are the Rust tests, run from `native/tauri`:
 
 ```sh
-export DEVELOPER_DIR=/Library/Developer/CommandLineTools
-bash scripts/test-native-macos.sh --scratch-path /tmp/mc-agent-terminal-scratch --filter <Name>
+cd native/tauri && cargo test -p mighty-terminal -p mighty-delegation
 ```
 
-| Filter | Covers |
-|--------|--------|
-| `AgentTerminalTool` | A command run through `run_in_terminal` returns its full output and exit code. |
-| `LongRunningProcess` | The 12-second running/handle path, 64 KB reads with 1 MB retention, and the stop escalation. |
-| `TerminalPaneLifetime` | One pane per agent pane, reuse, survival past pane close, and typed input reaching read-back. |
-| `PaneBinding` | Per-pane MCP tokens, pane isolation, and revocation. |
-| `AgentToolSurface` | Exactly the four tools are exposed, with the expected routing guidance. |
-| `AgentPaneListPayload` | The terminal pane appears in the relay pane-list payload. |
-| `ShellBlockRun` | Which reply blocks get a Run button, their keys, the run record's states, restore and the output tail. |
-
-Run each filter separately, substituting it for `<Name>` above.
+`mighty-terminal/tests/agent_terminal.rs` (and `agent_terminal_mac.rs`) covers `run_in_terminal`, the long-running handle path and stop; `terminal_pane.rs` one terminal pane per agent pane and its reuse; `shell_blocks.rs` the reply blocks' Run button, keys, run records and restore; `mighty-delegation` (`src/agent_io/`, `src/mcp/terminal.rs`) the per-pane MCP tokens and the exposed tools. The Swift test filters this section used to list went with the Swift app in MC-125.

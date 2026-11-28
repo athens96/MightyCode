@@ -1,8 +1,12 @@
 # mighty-graph: checks left for the integration stage
 
 Every C# check of the graph's suites that this crate does not run yet, because it needs a part of the app that is not here. Each entry names
-the C# check (native/windows/MightyCode.Core.Tests/, file:line), what it needs, and the Rust test that holds the rest of it. Port each one
-when that part lands, next to the test named, and delete its entry here.
+the C# check (file:line in the C# test project), what it needs, and the Rust test that holds the rest of it. Port each one when that part
+lands, next to the test named, and delete its entry here.
+
+The C# sources were removed with the C# app in MC-125, so every file:line below is historical: read it in the git history from before
+MC-125 (`native/windows/MightyCode.Core.Tests/<file>` there, e.g. `git log --diff-filter=D -- native/windows/MightyCode.Core.Tests` finds
+the commit that removed it; its parent still has the file).
 
 ## The run engine (W2-A, `crates/mighty-run`) — ported at the integration (2026-11-14)
 
@@ -66,7 +70,7 @@ feed the tracker from without that replay's harness; the check goes with the ite
 
 ## The host (`src-tauri`, wired at the integration)
 
-`src-tauri/src/mighty.rs` does what `MainWindow.WebShell.Mighty.cs` does around the projection: the 120 ms tick (`MightyPushes::due`,
+`src-tauri/src/mighty.rs` does what C#'s `MainWindow.WebShell.Mighty.cs` did around the projection: the 120 ms tick (`MightyPushes::due`,
 every eighth whole), the page methods marking the pane (`dirty`), the result files looked through off the page's thread
 (`take_result_file_lookups` → `result_files::files_in` → `found_result_files`), `mightyImages`' tiles as data URLs. The run steps of
 `--smoke-test` (smoke_runs.rs) draw a real run's request, sub-agents and result and the progress panel against the page. The session

@@ -3,7 +3,7 @@
 #   dmgbuild -s scripts/dmg/settings.py -D app=<MightyCode.app> -D background=<tiff> "Mighty Code" <out.dmg>
 #
 # A 660×400 window with no toolbar, sidebar or status bar; the app on the left and an
-# Applications link on the right at the positions scripts/dmg/make-background.swift
+# Applications link on the right at the positions the committed assets/dmg/background.tiff
 # draws its arrow between. The volume shows the app's own icon.
 import os.path
 

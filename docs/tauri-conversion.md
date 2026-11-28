@@ -1,5 +1,7 @@
 # Mighty Code → Rust + Tauri 2 (0.5) — 변환 계획
 
+> 변환은 끝났다. 0.4의 C# 앱과 Swift 앱, 그리고 비교에 쓰던 도구(`native/tauri/tools/parity*`)는 MC-125에서 지웠다. 아래의 C#·Swift 이름과 경로는 계획 당시의 기록이다.
+
 작성 2026-11-13, 기준 0.4.59 (`2f3ca705`), 브랜치 `feat/tauri`. 근거 자료: `.omc/research/tauri/host-contract.md`, `core-catalog.md`, `mac-gaps.md`.
 
 ## 0. 목표와 완료 기준

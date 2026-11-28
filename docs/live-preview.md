@@ -6,7 +6,7 @@
 
 ## 왜 앱 안 창이 아니라 설치된 브라우저인가
 
-0.5에서 앱 안 브라우저(CEF)는 뺐다([browser-pane.md](browser-pane.md)). 새 창 종류를 만들지 않고, Tauri 웹뷰(자식 웹뷰는 `unstable` 기능이다)에 dev 서버를 띄우지도 않는다. 프리뷰는 이 컴퓨터에 설치된 Chrome·Edge·Chromium·Brave(MC-48과 같은 순서, 내려받지 않는다)를 **창이 보이게** 띄운 것이다.
+0.5에서 앱 안 브라우저(CEF)는 뺐다(그 기록 `docs/browser-pane.md`는 0.4 Swift·C# 앱과 함께 MC-125에서 지웠다). 새 창 종류를 만들지 않고, Tauri 웹뷰(자식 웹뷰는 `unstable` 기능이다)에 dev 서버를 띄우지도 않는다. 프리뷰는 이 컴퓨터에 설치된 Chrome·Edge·Chromium·Brave(MC-48과 같은 순서, 내려받지 않는다)를 **창이 보이게** 띄운 것이다.
 
 - 프로필: 실행마다 새 폴더 `<data>/preview-browser/<id>`. 브라우저가 끝나면 지우고, 시작할 때 남은 폴더도 지운다. 사람의 브라우저 프로필·쿠키는 쓰지 않는다.
 - 인자: `verify::browser::private_args`(DevTools는 루프백의 아무 포트, `--user-data-dir`, 확장·동기화·첫 실행 화면·백그라운드 통신 끔) + `--window-size=1280,860 about:blank`. `--headless`가 없다는 것만 MC-48과 다르다.

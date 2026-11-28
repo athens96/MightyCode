@@ -1,6 +1,6 @@
 //! The Mac's pairing layout ([`crate::PairingLayout::FourFiles`]): the phone's pairing identity in the Swift app's files under
 //! `<data>/mobile-remote/` (folder 0700, files 0600), read and written in Swift's formats so a phone paired with 0.4.x keeps working
-//! after the update, and the files this writes still read in the Swift app (`tools/parity-mac pairing read`). Shared code, no `cfg`:
+//! after the update, and the files this writes still read in the Swift app. Shared code, no `cfg`:
 //! chosen by the profile and tested on both OSes; the Mac's owner-only modes come in through [`PrivateFiles`] (mighty-platform-macos
 //! `pairing.rs`). Owner: M-B.
 //!
@@ -25,7 +25,7 @@
 //! ([`super::vaulted`]): `mobile-remote.key` and `relay-host-token.json` hold the placeholder `vault:<account>`, and
 //! `relay-keypair.json` only `{"publicKeyB64":…,"v":1}`. Swift 0.4.x reads that as a damaged key and pairs anew, so a downgrade
 //! after this means pairing the phones again; plain secrets found here (Swift's, or a store's without a vault) are read as before
-//! and moved to the vault. Without a vault (tests, `tools/parity-mac pairing`) everything is Swift's as above.
+//! and moved to the vault. Without a vault (tests) everything is Swift's as above.
 
 use std::fs;
 use std::io::{Read, Write};

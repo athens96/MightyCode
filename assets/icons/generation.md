@@ -13,7 +13,7 @@ macOS 26+(Liquid Glass)·iOS·Android·웹에서 둥근 사각형 아이콘 영�
 - `mightycode.png`: 1024×1024 RGBA 풀블리드 정사각형 원본(네 모서리까지 불투명 파란 배경).
 - `MightyCode.icns`: macOS용 16–1024px 표현 10개. Apple macOS HIG 연속 곡률 스쿼클(824/1024 비율, 미세 그림자)로 패키징해 macOS 14–15와 macOS 26+ 모두에서 회색 테두리 없이 사각형을 가득 채운다.
 - `MightyCode.ico`: Windows용 16·24·32·48·64·128·256px 표현 7개(타일 전체를 채우는 연속 곡률 둥근 사각형).
-- `bash scripts/package-icons.sh`: Swift/CoreGraphics와 iconutil을 사용한 크기·포맷 변환. 원본 그림은 변경하지 않는다.
+- `MightyCode.icns`·`MightyCode.ico`는 원래 `scripts/package-icons.sh`(Swift/CoreGraphics와 iconutil)로 변환했으나, 이 스크립트는 MC-125에서 Swift 앱과 함께 지웠다. 두 파일은 저장소에 든 그대로 쓴다.
 - `python3 scripts/generate-phone-assets.py`: 모바일(`mobile/assets/images/` — iOS 1024×1024 풀블리드 `icon.png`, Android 적응형 포그라운드/모노크롬, 스쿼클 스플래시·파비콘) 및 `asset-sources.json` 재생성.
 - 웹·사이드바·다운로드 페이지 파생 아이콘(`native/windows/web/src/assets/app-icon.png`, `site/assets/icon.png`, `scripts/download-page/icon.png`)도 같은 풀블리드 원본에서 갱신한다.
 - macOS 기본 앱 아이콘과 사이드바, Windows EXE·창 아이콘과 브랜드 이미지에 연결했다.

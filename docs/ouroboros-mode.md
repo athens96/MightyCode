@@ -1,6 +1,6 @@
 # 마이티 모드 스타일: 아우로보로스
 
-상태: **v1 구현됨**. 마이티 모드 안에서 요청 방식을 고르는 "스타일"을 두고, 첫 추가 스타일로 [Ouroboros](https://github.com/Q00/ouroboros)를 UI만으로 쓸 수 있게 했다. Ouroboros는 이제 하드코딩된 Swift 분기(`OuroborosFlow`·`OuroborosPanel`)가 아니라 **번들 매니페스트** 하나(`native/macos/Sources/MightyCore/Resources/Styles/ouroboros.json`)로 구동되는, 범용 마이티 스타일 엔진의 한 스타일이다. 매니페스트 스키마·검증·신뢰 모델의 전체 계약은 [mighty-styles.md](mighty-styles.md)에 있으며, 이 문서는 그 스키마를 되풀이하지 않고 Ouroboros가 그 스키마로 무엇을 선언했는지만 적는다. 스타일은 실행 창별로 저장된다(`RunSession.mightyStyle` + `mightyStyleHash`, 후자는 승인 시점의 매니페스트 해시에 묶는다).
+상태: **v1 구현됨**. 마이티 모드 안에서 요청 방식을 고르는 "스타일"을 두고, 첫 추가 스타일로 [Ouroboros](https://github.com/Q00/ouroboros)를 UI만으로 쓸 수 있게 했다. Ouroboros는 이제 하드코딩된 Swift 분기(`OuroborosFlow`·`OuroborosPanel`)가 아니라 **번들 매니페스트** 하나(`native/tauri/crates/mighty-styles/bundled/ouroboros.json`)로 구동되는, 범용 마이티 스타일 엔진의 한 스타일이다. 매니페스트 스키마·검증·신뢰 모델의 전체 계약은 [mighty-styles.md](mighty-styles.md)에 있으며, 이 문서는 그 스키마를 되풀이하지 않고 Ouroboros가 그 스키마로 무엇을 선언했는지만 적는다. 스타일은 실행 창별로 저장된다(`RunSession.mightyStyle` + `mightyStyleHash`, 후자는 승인 시점의 매니페스트 해시에 묶는다).
 
 ## 아우로보로스가 실제로 동작하는 방식 (조사 결과)
 
@@ -15,7 +15,7 @@
 
 ## 아우로보로스 스타일의 화면
 
-아래 표의 값은 전부 번들 매니페스트 `ouroboros.json`이 선언한 것이고, 화면과 규칙은 범용 엔진(`GuidedPanel.swift` + `StyleEvaluator`)이 그 매니페스트를 읽어 그린다. Ouroboros는 내장 기능(`capabilities`)을 쓰지 않는다(매니페스트의 `capabilities: []`) — 준비물 확인, 단계 계산, 다음 행동, Enter 규칙까지 전부 범용 규칙만으로 표현된다. `AskUserQuestion` 질문 패널은 매니페스트가 손댈 수 없는 공유 컴포넌트로 그대로 남는다.
+아래 표의 값은 전부 번들 매니페스트 `ouroboros.json`이 선언한 것이고, 화면과 규칙은 범용 엔진(`mighty-styles`의 `evaluator.rs`와 페이지의 `Guided.tsx`)이 그 매니페스트를 읽어 그린다. Ouroboros는 내장 기능(`capabilities`)을 쓰지 않는다(매니페스트의 `capabilities: []`) — 준비물 확인, 단계 계산, 다음 행동, Enter 규칙까지 전부 범용 규칙만으로 표현된다. `AskUserQuestion` 질문 패널은 매니페스트가 손댈 수 없는 공유 컴포넌트로 그대로 남는다.
 
 ### 입력창 = 단계별 전용 패널
 
@@ -63,7 +63,7 @@ Ouroboros 플러그인(`ouroboros@ouroboros`)과 `uvx`가 필요하다. 없으�
 
 | 부분 | 파일 |
 |---|---|
-| 매니페스트 | `native/macos/Sources/MightyCore/Resources/Styles/ouroboros.json`(그대로 묶음: `native/tauri/crates/mighty-styles/src/bundled.rs`) |
+| 매니페스트 | `native/tauri/crates/mighty-styles/bundled/ouroboros.json`(그대로 묶음: `native/tauri/crates/mighty-styles/src/bundled.rs`) — 스키마는 [mighty-styles.md](mighty-styles.md) |
 | 범용 엔진 | `native/tauri/crates/mighty-styles/src/`(`decoder.rs`, `validator.rs`, `evaluator.rs`, `projection.rs`, `registry.rs`, `trust.rs`) |
 | 질문 진행 상태 | `native/tauri/crates/mighty-run/src/questionnaire.rs` |
 | 질문 블록 | `native/tauri/crates/mighty-graph/src/tracker/`, `node.rs` |
@@ -72,15 +72,4 @@ Ouroboros 플러그인(`ouroboros@ouroboros`)과 `uvx`가 필요하다. 없으�
 | 스타일 설정 화면 | `native/tauri/src-tauri/src/settings/styles.rs` |
 | 테스트 | `native/tauri/crates/mighty-styles/tests/`(`golden.rs`, `styles.rs`, `claude_plan.rs`) |
 
-아래는 은퇴한 0.4 Swift 앱의 위치다(참고 구현).
-
-| 부분 | 파일 |
-|---|---|
-| 매니페스트(행동·단계·규칙·준비물·자동 허용·표현) | `native/macos/Sources/MightyCore/Resources/Styles/ouroboros.json` — 스키마는 [mighty-styles.md](mighty-styles.md) |
-| 범용 엔진(디코딩·검증·평가·투영·레지스트리·신뢰 저장소) | `native/macos/Sources/MightyCore/Styles/*.swift` |
-| 질문 진행 상태(`QuestionnaireProgress`, 매니페스트와 무관한 공유 컴포넌트) | `native/macos/Sources/MightyCore/QuestionnaireProgress.swift` |
-| 질문 블록(`question` 노드) | `ExecutionGraphTracker.swift`, `ExecutionGraph.swift`, `MightyGraph.swift`, `MightyGraphView.swift` |
-| 스타일 전환, 승인, 프롬프트 전송, 질문 응답, 자동 허용, 설치 터미널 | `native/macos/Sources/MightyCode/AppStore+Styles.swift` |
-| 범용 패널, 행동 칩, 선택기(메뉴) | `native/macos/Sources/MightyCode/GuidedPanel.swift`, `GuidedActionChip.swift`, `SessionPaneView.swift` |
-| 승인 시트, 스타일 설정 화면 | `native/macos/Sources/MightyCode/StyleApprovalSheet.swift`, `StyleSettingsSection.swift` |
-| 테스트(값 보존 확인) | `native/macos/Tests/MightyCoreTests/StylesOuroborosTests.swift`, `StylesBundledTests.swift`, `StyleGoldenContractTests.swift` |
+0.4 Swift 앱의 구현(`native/macos/Sources/MightyCore/Styles/*.swift` 등)은 MC-125에서 지웠다.

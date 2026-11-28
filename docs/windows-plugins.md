@@ -1,5 +1,7 @@
 # Windows plugin list: model shapes and decided differences
 
+> Written for the 0.4 C# Windows app, removed in MC-125 (as were `docs/windows-parity.md`, `docs/windows-settings-groundwork.md` and `docs/windows-screen-checklist.md`, which this note used to point to). The 0.5 Rust app keeps these decisions in `native/tauri/crates/mighty-updates/src/plugins/`; the C# and Swift names below are those apps'.
+
 Plugin window for a workspace's installed and available plugins, shared by both
 providers: Claude (run-pane menu · `/plugin`) and Codex (run-pane menu ·
 `/plugins`). The only two mutations available are the two macOS has: install one

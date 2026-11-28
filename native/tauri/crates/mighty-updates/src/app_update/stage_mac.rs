@@ -6,7 +6,7 @@
 //! its `Info.plist` or its `Contents/MacOS` (`bundleSymlink`), the bundle inside the folder once links are resolved (`bundleLocation`),
 //! `CFBundleIdentifier` the expected one or its successor and `CFBundleExecutable` without `/` (`bundleIdentity`), the executable no link
 //! and runnable (`bundleExecutable`, asked of the platform: `may_execute`). `Info.plist` is read as `PropertyListSerialization` reads it,
-//! XML or binary. Checked against Swift's own verdict by `tools/parity-mac stage` (M-I, every package).
+//! XML or binary. Checked against Swift's own verdict while the Swift app was in the repository (M-I).
 
 use std::future::Future;
 use std::path::{Path, PathBuf};

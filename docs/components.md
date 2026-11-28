@@ -54,7 +54,7 @@ Ouroboros의 명령은 스타일 매니페스트(`ouroboros.json`)의 설치 명
 
 ## Windows
 
-같은 카탈로그의 `windows` 항목을 쓴다(`MightyCode.Core/SetupCatalog.cs`, `SetupPlan.cs`, `SetupProbe.cs`; 화면은 `MightyCode.WinUI/MainWindow.Setup.cs`). 디코더는 Mac과 같은 규칙으로 닫혀 있고, `winget`은 Windows 항목에만, Homebrew·Command Line Tools·앱 번들·`xcode-select`·고정 커밋 스킬은 Mac 항목에만 쓸 수 있다.
+같은 카탈로그의 `windows` 항목을 쓴다(`native/tauri/crates/mighty-tools/src/setup/`의 `catalog.rs`·`plan.rs`·`probe.rs`·`windows.rs`). 디코더는 Mac과 같은 규칙으로 닫혀 있고, `winget`은 Windows 항목에만, Homebrew·Command Line Tools·앱 번들·`xcode-select`·고정 커밋 스킬은 Mac 항목에만 쓸 수 있다.
 
 | 무리 | 항목 | 확인 | 설치 | 공식 출처 |
 |---|---|---|---|---|

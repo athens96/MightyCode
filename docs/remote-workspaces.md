@@ -4,11 +4,11 @@ Mac이나 Windows 컴퓨터 두 대의 Mighty Code를 Tailscale로 이으면, �
 
 연결하면 호스트가 공유한 워크스페이스가 호스트에 열려 있는 에이전트 창 그대로 클라이언트 사이드바에 나타나고, 클라이언트에서 그 창을 계속 쓴다(아래 [그 컴퓨터의 창 그대로](#그-컴퓨터의-창-그대로-원격-미러), 2026-11-13 Mac·Windows). 그 전부터 있던, 클라이언트가 가진 창을 호스트에서 실행만 하는 방식([실행](#실행))도 그대로 쓴다.
 
-2026-09-28 `e4f973b`에서 지웠다가 2026-10-17에 Mac에 다시 만들었고, Windows 앱에도 같은 프로토콜로 만들었다(아래 [Windows와 Mac↔Windows](#windows와-macwindows), [windows-parity.md](windows-parity.md)). 휴대폰은 릴레이로 Mac에 붙는 별도 기능이고([mobile-remote.md](mobile-remote.md)), 원격 워크스페이스를 휴대폰에 비추지 않는다.
+2026-09-28 `e4f973b`에서 지웠다가 2026-10-17에 Mac에 다시 만들었고, Windows 앱에도 같은 프로토콜로 만들었다(아래 [Windows와 Mac↔Windows](#windows와-macwindows)). 0.5부터는 Mac·Windows가 같은 Rust 코드(`native/tauri/crates/mighty-remote/src/remote/`)를 쓰고, 아래의 Swift·C# 이름은 MC-125에서 지운 0.4 앱의 것이다. 휴대폰은 릴레이로 Mac에 붙는 별도 기능이고([mobile-remote.md](mobile-remote.md)), 원격 워크스페이스를 휴대폰에 비추지 않는다.
 
 ## 화면
 
-**설정 → 원격 연결** 탭. 0.5(Rust 앱)는 Mac·Windows가 같은 화면이다(`native/tauri/src-tauri/src/settings/remote.rs`; 아래에 남은 `…Swift`·`.cs` 이름은 은퇴한 0.4 앱의 참고 구현이다). 탭 안은 **이 컴퓨터 공유 | 다른 컴퓨터 연결 | 휴대폰** 세 탭이고, 고른 안쪽 탭은 앱이 도는 동안만 기억한다. 사이드바의 지구본(네트워크) 단추는 0.5.3에서 없어졌고, 사이드바 아래의 설정 단추로 설정을 열어 이 탭을 고르거나, 워크스페이스의 **창 추가** 메뉴의 **다른 컴퓨터 연결…**, 첫 화면(작업 현황)의 같은 단추로 연다.
+**설정 → 원격 연결** 탭. 0.5(Rust 앱)는 Mac·Windows가 같은 화면이다(`native/tauri/src-tauri/src/settings/remote.rs`; 아래에 남은 `…Swift`·`.cs` 이름은 MC-125에서 지운 0.4 앱의 것이다). 탭 안은 **이 컴퓨터 공유 | 다른 컴퓨터 연결 | 휴대폰** 세 탭이고, 고른 안쪽 탭은 앱이 도는 동안만 기억한다. 사이드바의 지구본(네트워크) 단추는 0.5.3에서 없어졌고, 사이드바 아래의 설정 단추로 설정을 열어 이 탭을 고르거나, 워크스페이스의 **창 추가** 메뉴의 **다른 컴퓨터 연결…**, 첫 화면(작업 현황)의 같은 단추로 연다.
 
 - **이 컴퓨터 공유**: 공유할 로컬 워크스페이스를 고르고(기본은 앞에 있는 워크스페이스), 포트(기본 `43137`)를 정해 **공유 시작**. 공유 중에는 이 Mac의 Tailscale 주소(`주소:포트`)마다 한 줄과 연결 키가 **복사** 단추와 함께 보이고, 이 Mac에서 도는 원격 실행 수가 보인다. 키의 **복사**는 클립보드 항목을 숨김(Concealed)·임시(Transient)로 표시해 클립보드 관리 앱이 보이거나 남기지 않게 하고, 60초 뒤에도 클립보드에 그 키가 있으면 지운다. 공유 중에는 **원격에서 전체 권한·명령 실행 허용** 스위치가 있다. 꺼져 있으면(기본, 공유를 시작할 때마다 꺼짐) 호스트는 원격 명령 창(kind `shell`)과 전체 권한 실행(Claude bypassPermissions, Codex danger-full-access, Antigravity 전체 권한)을 실행 전에 403으로 거절하고, 클라이언트 창에 이유가 보인다. **공유 중지**는 원격 실행을 멈추고 키를 폐기한다. 앱을 열 때 공유는 항상 꺼져 있다.
 - **다른 컴퓨터 연결**: 주소(Tailscale IP, `[IPv6]`, MagicDNS 이름; 포트와 `http://`는 생략 가능)와 키, 이름(비우면 호스트 이름)을 넣고 **연결**. 같은 주소로 새 키를 넣으면 저장된 연결의 키를 바꾼다.
@@ -194,11 +194,11 @@ Windows 앱도 같은 `/v2/` 프로토콜로 공유하고 연결한다. 그래�
 - **저장(Windows)**: 연결 목록은 `remote-connections.json`(버전 2, 키 없음, 임시 파일에 쓴 뒤 바꾸는 원자적 쓰기), 키는 `<프로필>\remote-keys\<id의 SHA-256>.bin`에 현재 Windows 사용자 DPAPI(`CryptProtectData`, `ProtectedData`의 CurrentUser와 같음)로 암호화해 둔다. DPAPI가 거절하면 키는 앱을 끌 때까지만 메모리에 있다. 연결 목록 파일을 다른 프로그램이 붙잡고 있어 읽지 못하면 덮어쓰지 않고 잠시 뒤 다시 읽는다. `Workspace.remote`는 Mac과 같은 `{"version": 2, …}`이며 버전이 없거나 다른 값이면 불러올 때 버린다.
 - **방화벽**: 휴대폰 직접 연결과 같은 규칙 하나(TCP, 이 앱 실행 파일, 100.64.0.0/10·fd7a:115c:a1e0::/48에서만)가 켜진 포트를 함께 연다. 휴대폰 직접 연결이 켜져 있으면 그 포트, 이 PC가 공유 중이면 공유 포트로, 둘 다 켜져 있으면 두 포트를 한 규칙에 넣는다(`RemoteWorkspaceFeatures.FirewallPorts`). 두 설정 탭(모바일, 원격 연결) 어느 쪽에서든 같은 규칙을 고친다. 원격 연결 탭의 단추는 **방화벽 규칙 추가**·**방화벽 규칙 갱신**(규칙이 있을 때)·**방화벽 규칙 지우기**이고, 모바일 탭은 같은 일을 **규칙 추가**·**규칙 지우기**(와 규칙이 있을 때 **방화벽 규칙 갱신**)로 부른다. 한 번에 하나만 실행한다. 추가·갱신·지우기를 할 때마다 Windows가 관리자 확인 창(UAC)을 한 번 띄운다. 앱은 이 밖에 권한 상승을 요청하지 않는다. 앱이 규칙을 저절로 바꾸지는 않는다: 휴대폰 직접 연결을 끈 채 공유를 이어 가거나 공유를 멈춘 뒤에도 규칙은 이전 포트를 연 채 남을 수 있고, 그때는 **방화벽 규칙 갱신**으로 맞춘다. 두 탭은 규칙의 포트(`netsh … show rule`이 보여 주는 숫자 목록)가 지금 쓰는 포트를 모두 담지 않거나 읽지 못하면 "갱신 필요"라고 적고(`RemoteWorkspaceFeatures.FirewallNeedsUpdate`), 규칙을 지우면 두 포트가 함께 닫힌다고 적는다.
 - **키 복사**: 클립보드 기록(Win+V)과 클라우드 클립보드에 남지 않게 복사하고(`ClipboardContentOptions` IsAllowedInHistory·IsRoamable 끔), 클립보드 모니터링 프로그램이 건너뛰게 `ExcludeClipboardContentFromMonitorProcessing` 형식도 붙이고(Mac의 Concealed에 해당; 붙일 수 없으면 이 표시 없이 복사하되 기록·클라우드 제외는 그대로), 60초 뒤에도 그 키가 클립보드에 있으면 지운다. 이 60초 뒤 지우기는 설정 탭을 닫아도 그대로 돈다. 설정 탭은 복사했는지 실패했는지 말하고, 탭을 닫으면 상태를 다시 읽는 타이머를 멈추고 화면에 보이던 키 값과 쥐고 있던 키를 놓는다.
-- **기기 확인 남음**: UAC 창과 방화벽 규칙, Mac→Windows와 Windows→Mac 실제 연결은 Windows PC에서 확인해야 한다(실제 기기 연결은 아직 확인하지 못했다. `docs/windows-screen-checklist.md`의 "원격 워크스페이스").
+- **기기 확인 남음**: UAC 창과 방화벽 규칙, Mac→Windows와 Windows→Mac 실제 연결은 Windows PC에서 확인해야 한다(실제 기기 연결은 아직 확인하지 못했다).
 
 ## 검사
 
-0.5(Rust)의 검사는 `native/tauri/crates/mighty-remote/tests/`의 `remote_wire.rs`·`remote_state.rs`·`remote_client.rs`·`remote_host.rs`·`remote_hostile.rs`·`remote_loopback.rs`·`remote_mirror.rs`·`remote_desktop.rs`·`remote_parity.rs`·`remote_antigravity.rs`, 페어링 연결은 `relay_desktop.rs`다(`cargo test -p mighty-remote`). 아래 목록은 은퇴한 0.4 Swift·C# 검사의 설명으로, 같은 항목을 Rust 검사가 옮겨 받았다.
+0.5(Rust)의 검사는 `native/tauri/crates/mighty-remote/tests/`의 `remote_wire.rs`·`remote_state.rs`·`remote_client.rs`·`remote_host.rs`·`remote_hostile.rs`·`remote_loopback.rs`·`remote_mirror.rs`·`remote_desktop.rs`·`remote_parity.rs`·`remote_antigravity.rs`, 페어링 연결은 `relay_desktop.rs`다(`cargo test -p mighty-remote`). 아래 목록은 MC-125에서 지운 0.4 Swift·C# 검사의 설명으로, 같은 항목을 Rust 검사가 옮겨 받았다.
 
 `native/macos/Tests/MightyCoreTests/RemoteWorkspaceTests.swift`, `RemoteMirrorTests.swift`. CI의 "Remote workspaces — host and client talk over loopback" 단계가 이 두 묶음을 따로 돌린다.
 

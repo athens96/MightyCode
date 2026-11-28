@@ -2,16 +2,12 @@ name: Native clients — Tauri (0.5)
 # The Rust + Tauri 2 rewrite (native/tauri, docs/tauri-conversion.md), on Windows and on the Mac: the shared crates' tests run
 # against the ports' fakes on both, so the shared logic gives the same result on each OS (docs/tauri-architecture.md §5). The
 # shipping 0.4.x workflows (native-windows.yml, native-macos.yml) are untouched and independent of this one. W9: the source guards, the
-# release candidate packaged in the 0.4.x shape for x64 and arm64 (package; Actions artifacts only, nothing published). The Windows update
-# rehearsal from the C# 0.4.x installs is gone (MC-124: the C# app is no longer used, and its tags no longer build). The switch of
-# native-windows.yml to this build at the 0.5 merge is prepared
-# as native/tauri/release/native-windows.yml.0.5.patch, not applied. Mac stage Step 0: the Mac leg runs the smoke too (WebKit), its gate
+# release candidate packaged in the 0.4.x shape for x64 and arm64 (package; Actions artifacts only, nothing published). The C# and
+# Swift 0.4.x apps and their update rehearsals are gone (MC-124, MC-125). Mac stage Step 0: the Mac leg runs the smoke too (WebKit), its gate
 # every check outside smoke.rs' MAC_PENDING_STEPS (every step at first; each Mac part's merge takes out what passes), kept as
 # tauri-smoke-macos (spike R8: what the page does in WebKit); mac-base, the Mac stage's orchestrator branch, runs it on push. Mac stage
 # M-I: the Mac release candidate in the 0.4.x bundle (package-macos: scripts/build-tauri-macos.sh, ad hoc, the hardened runtime under a
-# throwaway identity, Swift's own stager; Actions artifacts only) and the update rehearsal from real Swift 0.4.59 and 0.4.61 installs
-# (rehearsal-macos: scripts/update-rehearsal-macos.sh, on its throwaway runner); the switch of native-macos.yml at the 0.5 merge is
-# native/tauri/release/native-macos.yml.0.5.patch (checked against origin/main's file by the guards); the notarization dry run
+# throwaway identity; Actions artifacts only); the notarization dry run
 # (notarize-dry-run-build, then notarize-dry-run in environment release, D20) runs only when the user dispatches it on main with
 # notarize_dry_run, and keeps only the verdicts.
 on:
@@ -123,7 +119,7 @@ jobs:
             --skip a_windows_host_refuses_codex_and_antigravity_until_the_switch_is_on
           if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
       - name: The delegation record script judges its fixtures and the Rust scenarios' S1–S3 records (Mac)
-        # As native-macos.yml judges Swift's S1 and S2: read-only, passed on each record the Rust scenarios left.
+        # Read-only, passed on each record the Rust scenarios left.
         if: (success() || failure()) && matrix.os == 'macos'
         shell: bash
         run: |
@@ -136,63 +132,14 @@ jobs:
             echo "::endgroup::"
           done
           exit $status
-      - name: The Mac's stores and update against the Swift app's own code (tools/parity-mac)
-        # Mac stage M-B: Swift writes the state corpus and the pairing files with MightyCore's own code; Rust's tests load and save
-        # them (MIGHTY_PARITY_MAC=require) and leave theirs; Swift reads Rust's back and wants every value it read from its own.
-        # M-H: Rust's install.sh text equals Swift's installScript byte for byte, and its manifest parse reads the Mac's fields as
-        # Swift's does (crates/mighty-updates/tests/app_update_mac_parity.rs). One build of the tool serves both.
-        if: matrix.os == 'macos'
-        working-directory: native/tauri
-        timeout-minutes: 25
-        run: |
-          swift build -c release --package-path tools/parity-mac
-          if ($LASTEXITCODE -ne 0) { throw 'parity-mac build failed' }
-          $tool = (Resolve-Path 'tools/parity-mac/.build/release/parity-mac').Path
-          $work = Join-Path $env:RUNNER_TEMP 'parity-mac'
-          New-Item -ItemType Directory -Force $work | Out-Null
-          & $tool state-corpus (Join-Path $work 'state')
-          if ($LASTEXITCODE -ne 0) { throw 'parity-mac state-corpus failed' }
-          & $tool pairing write (Join-Path $work 'pairing-swift') (Join-Path $work 'pairing-swift.json')
-          if ($LASTEXITCODE -ne 0) { throw 'parity-mac pairing write failed' }
-          & $tool defaults-keys | Set-Content -Encoding utf8 (Join-Path $work 'defaults-keys.json')
-          if ($LASTEXITCODE -ne 0) { throw 'parity-mac defaults-keys failed' }
-          $env:MIGHTY_PARITY_MAC = 'require'
-          $env:MIGHTY_PARITY_MAC_DIR = $work
-          $env:MIGHTY_PARITY_MAC_TOOL = $tool
-          $failed = @()
-          cargo test -p mighty-core --test state_mac -- --nocapture
-          if ($LASTEXITCODE -ne 0) { $failed += 'Rust state round trip' }
-          cargo test -p mighty-platform --test pairing_mac -- --nocapture
-          if ($LASTEXITCODE -ne 0) { $failed += 'Rust pairing files' }
-          cargo test -p mighty-platform-macos --lib defaults_keys -- --nocapture
-          if ($LASTEXITCODE -ne 0) { $failed += 'Rust defaults keys' }
-          cargo test -p mighty-updates --test app_update_mac_parity -- --nocapture
-          if ($LASTEXITCODE -ne 0) { $failed += 'the Mac update parity' }
-          if (Test-Path (Join-Path $work 'state')) {
-            & $tool state-check (Join-Path $work 'state')
-            if ($LASTEXITCODE -ne 0) { $failed += 'Swift state check' }
-          }
-          if (Test-Path (Join-Path $work 'pairing-rust.json')) {
-            & $tool pairing read (Join-Path $work 'pairing-rust') (Join-Path $work 'pairing-rust.json')
-            if ($LASTEXITCODE -ne 0) { $failed += 'Swift pairing read' }
-          }
-          if ($failed) { throw ("parity-mac: " + ($failed -join ', ')) }
-      - name: Keep the Mac stores' parity files
-        if: always() && matrix.os == 'macos'
-        uses: actions/upload-artifact@v7
-        with:
-          name: tauri-parity-mac
-          # The state corpus and what Rust made of it; the pairing files hold only throwaway keys.
-          path: ${{ runner.temp }}/parity-mac
-          if-no-files-found: ignore
       - name: Build the Tauri app (debug)
         working-directory: native/tauri
-        # beforeBuildCommand builds the page with --mode tauri into dist-tauri/ (never the dist/ the C# app ships).
+        # beforeBuildCommand builds the page with --mode tauri into dist-tauri/.
         run: |
           npm run tauri build -- --debug
           if ($LASTEXITCODE -ne 0) { throw 'tauri build failed' }
       - name: The Rust exe's two MCP servers list their tools headlessly (Mac)
-        # native-macos.yml's check of the Swift app, against the Rust exe: --agent-io-mcp is mighty-terminal with its eleven tools
+        # --agent-io-mcp is mighty-terminal with its eleven tools
         # (MC-48 added mighty_browser_check, MC-58–73 the six bot tools), --agent-delegation-mcp mighty-delegation with its six.
         if: matrix.os == 'macos'
         timeout-minutes: 2
@@ -238,7 +185,7 @@ jobs:
       - name: The frozen style files are read in place, never written (mighty-styles, the smoke)
         # scripts/check-style-freeze.sh's frozen paths: the tests and the smoke above leave them as checked out.
         run: |
-          $changed = git status --porcelain --untracked-files=all -- styles native/macos/Sources/MightyCore/Styles native/macos/Sources/MightyCore/Resources/Styles mobile/src/lib/styles.ts docs/mighty-styles.md
+          $changed = git status --porcelain --untracked-files=all -- styles native/tauri/crates/mighty-styles/bundled mobile/src/lib/styles.ts docs/mighty-styles.md
           if ($changed) { $changed; throw 'the run changed frozen style files' }
       - name: Keep the smoke's result and logs
         if: always()
@@ -364,7 +311,7 @@ jobs:
           if ($wired) { 'MacHttps backs the update transport; DirectTls is gone' } else { 'MacHttps not wired yet: DirectTls stays (temporary)' }
 
   package:
-    # The release candidate in the 0.4.x shape (W9 plan §1.6, D10, D13, D15): what native-windows.yml builds from the C# app, here from
+    # The release candidate in the 0.4.x shape (W9 plan §1.6, D10, D13, D15): the layout the C# app used, here from
     # the Rust one, under the same artifact names. Built and kept as Actions artifacts only; nothing is uploaded anywhere else.
     name: Package ${{ matrix.architecture }}
     needs: tauri
@@ -403,10 +350,6 @@ jobs:
           cache-dependency-path: |
             native/windows/web/package-lock.json
             native/tauri/package-lock.json
-      # The 0.4.x stager's verdict on the zip comes from C#'s own code (tools/parity `update stage`).
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -422,8 +365,8 @@ jobs:
           $process = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$dir`"" -Wait -PassThru
           if ($process.ExitCode -ne 0 -or -not (Test-Path "$dir/ISCC.exe")) { throw "Inno Setup install failed ($($process.ExitCode))" }
           "MIGHTY_ISCC=$dir/ISCC.exe" >> $env:GITHUB_ENV
-      - name: Release build, zip, setup program and the 0.4.x stager's verdict
-        # The update address and the public half of the update signing key, as native-windows.yml stamps the C# app; the signing key
+      - name: Release build, zip and setup program
+        # The update address and the public half of the update signing key, as native-windows.yml stamps them; the signing key
         # itself is never read here.
         env:
           MIGHTY_UPDATE_URL: https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode/latest.json
@@ -450,7 +393,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "the smoke failed ($LASTEXITCODE)" }
       - name: Install the setup program for this user, check it, and uninstall it
         timeout-minutes: 6
-        run: ./scripts/test-windows-installer.ps1 -Setup ./release/MightyCode-windows-${{ matrix.architecture }}-setup.exe -Version ($env:CANDIDATE -split '-')[0] -Layout tauri
+        run: ./scripts/test-windows-installer.ps1 -Setup ./release/MightyCode-windows-${{ matrix.architecture }}-setup.exe -Version ($env:CANDIDATE -split '-')[0]
       - name: Upload distributable
         uses: actions/upload-artifact@v7
         with:
@@ -471,10 +414,9 @@ jobs:
 
   package-macos:
     # Mac stage M-I: the Mac release candidate in the 0.4.x bundle (scripts/build-tauri-macos.sh: MightyCode.app, dev.mightycode.native,
-    # no browser engine, signed ad hoc, --verify-resources, the size gate and Swift's own stager's verdict), then the same app under the
+    # no browser engine, signed ad hoc, --verify-resources and the size gate), then the same app under the
     # hardened runtime with a throwaway self-signed identity: codesign's strict check, --verify-resources, the MCP servers and the smoke
-    # on it. Stamped with a throwaway update key and the rehearsal's loopback address (rehearsal-macos below
-    # serves it), never the real ones; Actions artifacts only.
+    # on it. Stamped with a throwaway update key and a loopback address, never the real ones; Actions artifacts only.
     name: Package macOS
     runs-on: macos-latest
     timeout-minutes: 100
@@ -483,7 +425,7 @@ jobs:
         shell: bash
     env:
       CARGO_TERM_COLOR: always
-      # The address the candidate checks: the rehearsal's server listens there (the Mac's stamped address wins over a saved one).
+      # The address the candidate checks: a loopback address nothing serves (the real address is never stamped here).
       REHEARSAL_MANIFEST_URL: https://127.0.0.1:47615/latest.json
       CODESIGN_NAME: Mighty Code CI throwaway
     steps:
@@ -520,13 +462,13 @@ jobs:
         with:
           workspaces: native/tauri -> target
           key: package-macos
-      - name: A throwaway update key for the candidate and its rehearsal
+      - name: A throwaway update key for the candidate
         run: |
           mkdir -p "$RUNNER_TEMP/rehearsal-key"
           public="$(python scripts/update-rehearsal-server.py keygen "$RUNNER_TEMP/rehearsal-key/update.key" | tail -n 1)"
           echo "$public" > "$RUNNER_TEMP/rehearsal-key/public-key.txt"
           echo "MIGHTY_UPDATE_PUBLIC_KEY=$public" >> "$GITHUB_ENV"
-      - name: Release build, bundle, ad hoc signature, zip and the 0.4.x stager's verdict
+      - name: Release build, bundle, ad hoc signature and zip
         env:
           MIGHTY_UPDATE_URL: ${{ env.REHEARSAL_MANIFEST_URL }}
         run: bash scripts/build-tauri-macos.sh --version "$CANDIDATE"
@@ -629,14 +571,6 @@ jobs:
             release/MightyCode-macos.zip
             release/MightyCode-macos.zip.sha256
           if-no-files-found: error
-      - name: Keep the throwaway update key for the rehearsal
-        # A key made for this run only (the candidate checks a loopback address); the real signing key is never on a runner.
-        uses: actions/upload-artifact@v7
-        with:
-          name: tauri-rehearsal-key-macos
-          path: ${{ runner.temp }}/rehearsal-key
-          retention-days: 3
-          if-no-files-found: error
       - name: Keep the packaged smokes' results and logs
         if: always()
         uses: actions/upload-artifact@v7
@@ -645,80 +579,10 @@ jobs:
           path: ${{ runner.temp }}/package-smoke
           if-no-files-found: ignore
 
-  rehearsal-macos:
-    # Mac stage M-I (plan R1): a real Swift 0.4.x app, built from its tag with the candidate's throwaway key and loopback address,
-    # updates itself to the candidate on quit; then the relaunch path and a Rust → Rust update (scripts/update-rehearsal-macos.sh).
-    # It trusts a throwaway certificate system-wide and writes the runner user's defaults: on this throwaway runner only.
-    name: Rehearsal macOS from ${{ matrix.from }}
-    needs: package-macos
-    runs-on: macos-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        from: [v0.4.59, v0.4.61]
-    defaults:
-      run:
-        shell: bash
-    env:
-      CARGO_TERM_COLOR: always
-      MIGHTY_REHEARSAL_DISPOSABLE: '1'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # The tags the 0.4.x app is built from.
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Restore SwiftPM downloads
-        uses: actions/cache@v4
-        with:
-          path: ~/Library/Caches/org.swift.swiftpm
-          key: swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/macos/Package.resolved', 'native/macos/Vendor/libghostty-spm/Package.swift') }}
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - name: Python's cryptography (the throwaway certificate and the manifest's signature)
-        run: python -m pip install --disable-pip-version-check cryptography==50.0.2
-      # The post-update smoke seeds its profile with cargo (mighty-core's seed_demo).
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: native/tauri -> target
-          key: rehearsal-macos
-      - uses: actions/download-artifact@v8
-        with:
-          name: MightyCode-native-macos-candidate
-          path: ${{ runner.temp }}/rust-package
-      - uses: actions/download-artifact@v8
-        with:
-          name: tauri-rehearsal-key-macos
-          path: ${{ runner.temp }}/rehearsal-key
-      - name: Rehearse the update from ${{ matrix.from }}
-        run: |
-          bash scripts/update-rehearsal-macos.sh --from ${{ matrix.from }} --rust-zip "$RUNNER_TEMP/rust-package/MightyCode-macos.zip" \
-            --key "$RUNNER_TEMP/rehearsal-key/update.key" --work "$RUNNER_TEMP/rehearsal"
-      - name: Keep the rehearsal's result and logs
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: tauri-rehearsal-macos-${{ matrix.from }}
-          path: |
-            ${{ runner.temp }}/rehearsal/*.json
-            ${{ runner.temp }}/rehearsal/*.log
-            ${{ runner.temp }}/rehearsal/server.*
-            ${{ runner.temp }}/rehearsal/served/latest*.json
-            ${{ runner.temp }}/rehearsal/logs
-            ${{ runner.temp }}/rehearsal/smoke
-            ${{ runner.temp }}/rehearsal/read-only-logs
-            ${{ runner.temp }}/rehearsal/rust-update-logs
-            ${{ runner.temp }}/rehearsal/relaunch/*.log
-            ${{ runner.temp }}/rehearsal/relaunch/install.sh
-          if-no-files-found: ignore
-
   notarize-dry-run-build:
     # Plan D20, its first half (review M-I 1): the candidate built with the real update key's public half and address (as
-    # native-macos.yml stamps the Swift app), signed ad hoc, with no environment and no secret: everything that runs third-party code
-    # (npm, cargo build scripts, the fetch scripts, swift build) runs here, never beside the Developer ID. Only on main, only when the
+    # native-macos.yml stamps them), signed ad hoc, with no environment and no secret: everything that runs third-party code
+    # (npm, cargo build scripts, the fetch scripts) runs here, never beside the Developer ID. Only on main, only when the
     # user dispatches it with notarize_dry_run (the release environment allows main only; it is not opened to feat/tauri, which agents
     # push to). The unsigned zip lives for a day.
     name: Notarization dry run — build (macOS, no secrets)

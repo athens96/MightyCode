@@ -78,7 +78,7 @@ Backup written first; written atomically.
 
 - **0.5 (Rust, Mac and Windows alike)**: Settings › Models (`native/tauri/src-tauri/src/settings/models.rs`) draws the section from
   `crates/mighty-run/src/phase_section.rs` and writes through `model_settings.rs` / `phase_models.rs` (tests: `crates/mighty-run/tests/phase_models.rs`).
-  The two bullets below describe the retired 0.4 Swift and C# apps.
+  The two bullets below describe the 0.4 Swift and C# apps, removed in MC-125.
 - **macOS (0.4)** wrote both files: picking a phase row or a detail row calls `ModelSettingsFileStore`
   (`AppStore+PhaseModels.swift`), so omc agents land in `config.jsonc` and Ouroboros keys in `config.yaml`.
 - **Windows (0.4)** did the same from the Settings section `phaseModels` (Core `PhaseModelSection.cs`,

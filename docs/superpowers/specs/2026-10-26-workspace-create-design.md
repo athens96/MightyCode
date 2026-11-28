@@ -1,5 +1,7 @@
 # 워크스페이스 추가: 새 폴더 만들기 · Git으로 생성
 
+> 이 설계의 Mac·Windows 부분은 당시의 0.4 Swift·C# 앱을 기준으로 썼다. 그 앱들은 MC-125에서 지웠고, 지금은 Rust + Tauri 앱(`native/tauri`, 화면 `native/windows/web`)이 같은 설계를 따른다.
+
 2026-10-26 · 사용자 결정 (brainstorming)
 
 ## 목표

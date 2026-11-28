@@ -48,4 +48,4 @@
 
 ## Windows
 
-Windows 앱도 같은 규칙으로 대화 기록 안에 그림을 그린다(`native/windows/MightyCode.Core/AgentImages.cs`, `MightyCode.WinUI/AgentPictures.cs`·`AgentTranscript.cs`). 대화 기록이 RichEdit 문서 하나라서 그림은 긴 변 960 픽셀 썸네일(불투명하면 JPEG, 투명하면 PNG)을 문서 안의 그림(`\pict\jpegblip`·`\pict\pngblip`)으로 넣고, 최대 480 × 640으로 그린다. 캐시는 `<상태 폴더>\image-cache\`. 다른 점: 그림의 실제 형식은 ImageIO 대신 파일 머리에서 읽고(png·jpeg·gif·webp·bmp, svg 문서), tiff·heic는 지원하지 않는 형식으로 알린다. 적힌 경로가 먼저 작업 폴더나 임시 폴더 안이어야 디스크를 보므로, 네트워크 공유(`\\host\share\…`) 그림은 연결을 시도하기 전에 거절한다. svg는 대화 기록에 그리지 않고 출처 줄만 남긴다. 그림 누르기·우클릭 메뉴·마이티 모드 그림 미리보기 블록은 아직 없다. 대응 현황과 검사 이름은 [docs/windows-parity.md](windows-parity.md)의 `에이전트 그림 미리보기` 행.
+0.4의 Windows 앱(C#, MC-125에서 지움)도 같은 규칙으로 대화 기록 안에 그림을 그렸다. 아래는 그 앱의 기록이다. 대화 기록이 RichEdit 문서 하나라서 그림은 긴 변 960 픽셀 썸네일(불투명하면 JPEG, 투명하면 PNG)을 문서 안의 그림(`\pict\jpegblip`·`\pict\pngblip`)으로 넣고, 최대 480 × 640으로 그린다. 캐시는 `<상태 폴더>\image-cache\`. 다른 점: 그림의 실제 형식은 ImageIO 대신 파일 머리에서 읽고(png·jpeg·gif·webp·bmp, svg 문서), tiff·heic는 지원하지 않는 형식으로 알린다. 적힌 경로가 먼저 작업 폴더나 임시 폴더 안이어야 디스크를 보므로, 네트워크 공유(`\\host\share\…`) 그림은 연결을 시도하기 전에 거절한다. svg는 대화 기록에 그리지 않고 출처 줄만 남긴다. 그림 누르기·우클릭 메뉴·마이티 모드 그림 미리보기 블록은 아직 없다.

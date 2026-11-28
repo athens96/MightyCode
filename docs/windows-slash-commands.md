@@ -1,5 +1,7 @@
 # Windows slash-command discovery: decided differences
 
+> Written for the 0.4 Swift and C# apps, both removed in MC-125. The 0.5 Rust app (`native/tauri/crates/mighty-composer/src/slash.rs`, `crates/mighty-updates`) keeps the decisions below; the `.swift`/`.cs` names are those apps'.
+
 ## Plugin path check
 
 macOS (`SlashCommands.swift`): `path.hasPrefix("/")` — checks for a Unix absolute path.

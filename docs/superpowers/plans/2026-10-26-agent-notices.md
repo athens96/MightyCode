@@ -1,5 +1,7 @@
 # Agent Notices in the Mighty Views — Implementation Plan
 
+> **Past plan (done).** Its Swift (`native/macos`) and C# (`native/windows/MightyCode.*`) steps are for the 0.4 apps removed in MC-125. The current implementation is the Rust + Tauri app (`native/tauri`), its page (`native/windows/web`) and the phone (`mobile/`).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A background sub-agent's end shows in the Mac and Windows Mighty views like a background command's does. Its block settles from its `<task-notification>`, its final report (`<agent-message>` hand-back) becomes the block's result, and Claude's reply turn shows as one 작업 알림 block.

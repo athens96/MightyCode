@@ -13,7 +13,7 @@ Mighty Code는 프로젝트 폴더(워크스페이스)마다 여러 실행 창�
 - **0.5부터 한 앱:** Rust + Tauri 2 호스트(`native/tauri`)가 Mac과 Windows에서 같은 React 화면(`native/windows/web/src`)을 띄웁니다. Mac 터미널은 Ghostty입니다.
 - **macOS:** macOS 14 이상, Apple Silicon
 - **Windows (베타):** x64·ARM64, Windows 10(버전 2004) 이상 또는 Windows 11, 화면은 WebView2
-- 0.4까지의 Swift 앱(`native/macos`)과 C# 앱(`native/windows`의 `web/` 밖)은 은퇴한 참고 구현으로 저장소에 남아 있습니다.
+- 0.4까지의 Swift 앱(macOS)과 C# 앱(Windows)은 MC-125에서 저장소에서 지웠습니다.
 - **휴대폰:** React Native(Expo) Android 앱, 릴레이 서버를 거쳐 종단 간 암호화로 연결(같은 Tailscale 네트워크면 같은 암호화로 컴퓨터에 직접)
 
 ## 다운로드와 설치
@@ -132,7 +132,7 @@ cd MightyCode
 
 ### macOS
 
-macOS 14 이상(Apple Silicon), Rust 도구(rustup, `aarch64-apple-darwin`), Node.js 22, Xcode 도구(swift·clang·codesign)가 필요합니다. 첫 빌드에서 Ghostty 터미널 라이브러리를 내려받습니다(`scripts/fetch-ghosttykit.sh`).
+macOS 14 이상(Apple Silicon), Rust 도구(rustup, `aarch64-apple-darwin`), Node.js 22, Xcode 도구(clang·codesign)가 필요합니다. 첫 빌드에서 Ghostty 터미널 라이브러리를 내려받습니다(`scripts/fetch-ghosttykit.sh`).
 
 ```sh
 bash scripts/setup-codesign.sh          # 한 번만: 재빌드해도 macOS 권한 허용이 유지되는 로컬 서명 인증서
@@ -143,7 +143,7 @@ cd native/tauri && cargo test -p mighty-core
 
 - `/Applications`에 설치하거나 갱신할 때는 `bash scripts/install-macos.sh`를 씁니다. 실행 중인 앱이 끝나기를 기다렸다가 백업 후 교체하고 다시 엽니다. 실행 중인 앱의 파일을 직접 덮어쓰면 macOS 입력기 연결이 끊겨 한글이 자모로 풀립니다.
 - 앱 안 브라우저는 없습니다(0.5에서 뺌): 웹 페이지는 기본 브라우저에서 열리고, 빌드에 브라우저 엔진을 넣지 않습니다.
-- 개발 빌드·명령줄 옵션·크레이트 구조는 [native/tauri/README.md](native/tauri/README.md)에 있습니다. `scripts/build-macos.sh`·`test-native-macos.sh`는 은퇴한 Swift 앱의 것입니다.
+- 개발 빌드·명령줄 옵션·크레이트 구조는 [native/tauri/README.md](native/tauri/README.md)에 있습니다.
 
 ### Windows
 
@@ -158,7 +158,7 @@ pwsh ./scripts/build-tauri-windows.ps1 -Architecture arm64
 cd native/windows/web; npm ci; npm run typecheck; npm test
 ```
 
-`build-tauri-windows.ps1`은 C 런타임을 정적으로 묶었는지(`native/tauri/scripts/check-imports.ps1`) 확인하고, 0.4.x 앱이 업데이트로 받을 수 있는 같은 이름의 zip과 설치 프로그램(`native/windows/installer/MightyCode.iss`)을 만듭니다. 이 패키지는 코드 서명하지 않습니다. `scripts/build-windows.ps1`·`test-native-windows.ps1`은 은퇴한 C# 앱의 것입니다.
+`build-tauri-windows.ps1`은 C 런타임을 정적으로 묶었는지(`native/tauri/scripts/check-imports.ps1`) 확인하고, 0.4.x 앱이 업데이트로 받을 수 있는 같은 이름의 zip과 설치 프로그램(`native/windows/installer/MightyCode.iss`)을 만듭니다. 이 패키지는 코드 서명하지 않습니다.
 
 ### 휴대폰 앱과 릴레이
 
@@ -177,9 +177,8 @@ cd relay/cloudflare && npm install && npm test # 앱의 기본 릴레이인 Clou
 ```text
 native/tauri/                            0.5 앱: Rust 크레이트(crates/)와 Tauri 호스트(src-tauri/)
 native/windows/web/                      Mac·Windows 창의 React 화면 (Vite + TypeScript)
-native/macos/                            은퇴한 0.4 Swift 앱(참고 구현; 번들 스타일·로케일 사본은 여기서 읽음)
-native/windows/MightyCode.*/             은퇴한 0.4 C# 앱(참고 구현)
-native/contracts/                        Mac·Windows 클라이언트가 함께 따르는 JSON 계약과 테스트 벡터(휴대폰도 사용)
+native/windows/installer/                Windows 설치 프로그램(Inno Setup)
+native/contracts/                        데스크톱 앱과 휴대폰이 함께 따르는 JSON 계약과 테스트 벡터
 mobile/                                  휴대폰 앱 (React Native + Expo)
 relay/                                   휴대폰 원격용 릴레이 서버
 locales/                                 화면 문구 원본 (ko·en·zh·ja)

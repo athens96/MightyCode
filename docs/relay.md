@@ -7,7 +7,7 @@
 | 역할 | 구현 | 위치 |
 |---|---|---|
 | 릴레이 | 기본: Cloudflare Workers + Durable Objects(`serverId`마다 Hub 하나, [`relay-cloudflare.md`](relay-cloudflare.md)). 직접 올리기: Node.js + `ws`, 상태 없음, `serverId`로 소켓을 짝지음. 와이어는 같다 | `relay/cloudflare/`, `relay/` (Docker 이미지 포함) |
-| 호스트(데몬) | 0.5 Rust 앱(Mac·Windows 공통)의 릴레이 호스트와 직접 연결 리스너. 0.4의 Swift `MobileRemoteService`·C# `MobileRelayHost`는 은퇴한 참고 구현 | `native/tauri/crates/mighty-remote/src/relay/`(`host.rs`, 다른 컴퓨터 쪽 `client.rs`), `src/direct/`, 앱 연결 `native/tauri/src-tauri/src/direct.rs` |
+| 호스트(데몬) | 0.5 Rust 앱(Mac·Windows 공통)의 릴레이 호스트와 직접 연결 리스너. 0.4의 Swift `MobileRemoteService`·C# `MobileRelayHost`는 MC-125에서 지웠다 | `native/tauri/crates/mighty-remote/src/relay/`(`host.rs`, 다른 컴퓨터 쪽 `client.rs`), `src/direct/`, 앱 연결 `native/tauri/src-tauri/src/direct.rs` |
 | 클라이언트 | Expo 앱의 `relayTransport` | `mobile/src/api/relay/` |
 
 ## 릴레이 와이어 (평문, 릴레이가 해석)

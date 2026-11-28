@@ -1,5 +1,7 @@
 # Windows 앱 자체 업데이트
 
+> 이 문서는 0.4 C# Windows 앱의 설계 기록이다. 그 앱(`native/windows/MightyCode.*`)과 `scripts/build-windows.ps1`은 MC-125에서 지웠다. 0.5의 Rust 앱이 같은 규칙을 옮겨 받았다(교체는 `native/tauri/crates/mighty-platform/src/update.rs`, 확인·받기·자동 업데이트는 `native/tauri/crates/mighty-updates/src/app_update/`, 패키지는 `scripts/build-tauri-windows.ps1`). 아래의 C# 이름과 검사는 그 앱의 것이다.
+
 Windows 클라이언트는 macOS와 **같은** 서명된 `latest.json`을 읽고, 자기 버전과 비교하고,
 이 기기의 아키텍처에 맞는 패키지를 받아 검증한 뒤, 앱이 종료된 다음에 설치 폴더를 교체한다.
 화면과 문구는 macOS와 같고(`AppUpdateSettingsView.swift`), **신뢰 규칙만 처음부터 더 엄격하다**.
@@ -295,7 +297,7 @@ manifest를 받지도, 패키지를 내려받지도, 프로세스를 시작하�
 
 ## Core.Tests 검사
 
-`dotnet run --project native/windows/MightyCode.Core.Tests --artifacts-path /tmp/mc-artifacts`
+0.4 C# 검사 프로젝트(MC-125에서 지움)의 검사 목록이다. 지금은 `cd native/tauri && cargo test -p mighty-updates -p mighty-platform`.
 
 | 검사 이름 | 무엇을 증명하나 |
 |---|---|

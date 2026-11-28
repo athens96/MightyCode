@@ -73,9 +73,9 @@ python scripts/release.py verify
 
 ### ci
 
-빌드 번호(`Mac build`, `latest.json`의 `build`)는 빌드한 커밋의 `git rev-list --count`이다. CI(`fetch-depth: 0`)와 `scripts/build-macos.sh`가 같은 값을 `CFBundleVersion`에 넣는다. 릴리스 커밋 뒤에 CI만 고친 커밋으로 패키지를 만들 때는(`0.4.47`은 릴리스 커밋 `e2899123`(1346)이 아니라 그 뒤 `73879aeb`(1348)로 나갔다) `ci --commit <sha>`로 그 커밋을 고른다. 그 커밋은 릴리스 커밋 뒤에 있어야 하고 `VERSION`이 같아야 한다. 이후 build 번호, GitHub 태그 대상이 모두 이 커밋을 따른다.
+빌드 번호(`Mac build`, `latest.json`의 `build`)는 빌드한 커밋의 `git rev-list --count`이다. CI(`fetch-depth: 0`)와 `scripts/build-tauri-macos.sh`가 같은 값을 `CFBundleVersion`에 넣는다. 릴리스 커밋 뒤에 CI만 고친 커밋으로 패키지를 만들 때는(`0.4.47`은 릴리스 커밋 `e2899123`(1346)이 아니라 그 뒤 `73879aeb`(1348)로 나갔다) `ci --commit <sha>`로 그 커밋을 고른다. 그 커밋은 릴리스 커밋 뒤에 있어야 하고 `VERSION`이 같아야 한다. 이후 build 번호, GitHub 태그 대상이 모두 이 커밋을 따른다.
 
-CI는 커밋마다 다 돌지 않는다(`scripts/ci-changes.sh`, 2026-11-13). 도움말 스크린샷은 릴리스 커밋(`(release) …`)과 손으로 시작한 전체 실행에서만 찍고, 다른 플랫폼 파일만 바뀐 푸시는 그 플랫폼의 빌드를 건너뛴다(맥: `native/windows/`만, Windows: `native/macos/`·`relay/`만). 빌드할 커밋의 푸시 실행이 빌드를 건너뛰었으면 `ci`가 그 워크플로의 전체 실행(`workflow_dispatch`, `full=true`)을 main에서 시작해 그 결과를 쓴다. 이 실행은 main의 마지막 커밋을 빌드하므로, 고른 커밋이 main의 마지막 커밋이 아니면 멈추고 그렇게 하라고 알린다. 맥은 테스트(`macos-tests`)와 빌드(`macos`)가 따로 돌고, 앱을 띄우는 화면 시험·도움말 촬영은 빌드한 zip을 받아 GitHub 러너에서 도는 `macos-smoke`가 한다.
+CI는 커밋마다 다 돌지 않는다(`scripts/ci-changes.sh`, 2026-11-13). 도움말 스크린샷은 릴리스 커밋(`(release) …`)과 손으로 시작한 전체 실행에서만 찍고, 다른 플랫폼 파일만 바뀐 푸시는 그 플랫폼의 빌드를 건너뛴다(맥: `native/windows/web/` 밖의 `native/windows/`·`relay/`만, Windows: `relay/`만). 빌드할 커밋의 푸시 실행이 빌드를 건너뛰었으면 `ci`가 그 워크플로의 전체 실행(`workflow_dispatch`, `full=true`)을 main에서 시작해 그 결과를 쓴다. 이 실행은 main의 마지막 커밋을 빌드하므로, 고른 커밋이 main의 마지막 커밋이 아니면 멈추고 그렇게 하라고 알린다. 맥은 테스트(`macos-tests`)와 빌드(`macos`)가 따로 돌고, 앱을 띄우는 화면 시험·도움말 촬영은 빌드한 zip을 받아 GitHub 러너에서 도는 `macos-smoke`가 한다.
 
 **자체 호스팅 맥 러너**(2026-11-18): main 푸시와 손으로 시작한 실행의 `macos-tests`·`macos`는 개발자 맥의 러너(이름·라벨 `mighty-mac`, `~/actions-runner`, 로그인 서비스 `actions.runner.athens96-MightyCode.mighty-mac`)에서 돈다. PR과 다른 브랜치는 GitHub의 `macos-latest`에서 돈다(공개 저장소라 남의 코드가 그 맥에서 돌지 않게). 그 맥에서는 앱을 띄우지 않는다(두 번째 앱이 한글 입력을 깨뜨린다): 화면 시험·도움말 촬영은 `macos-smoke`(GitHub), 공증은 `notarize-macos`(GitHub)다. CI 빌드는 언제나 ad-hoc 서명이라(`MIGHTY_CODESIGN_IDENTITY=-`) 그 맥의 서명 인증서와 키체인을 쓰지 않고, SwiftPM·Rust 캐시 복원은 GitHub 러너에서만 한다. 그 맥이 꺼져 있으면 main의 맥 잡은 러너를 기다린다: 손으로 시작하는 실행(`workflow_dispatch`)의 `hosted`를 켜면 GitHub 러너에서 돈다. 러너를 멈추려면 `~/actions-runner/svc.sh stop`, 없애려면 `svc.sh uninstall` 뒤 `config.sh remove --token <저장소 설정의 제거 토큰>`.
 
@@ -102,7 +102,7 @@ gh workflow run release-manifest.yml --ref main -f version=<버전> \
 
 `manifest`를 다시 돌리면 매번 새로 부른다 — `ci`를 다시 해 실행이 바뀌었으면 새 실행 id로 서명한다.
 
-- `--sign-key <경로>`(또는 `check --sign-key`로 기억한 경로): 키 파일이 있을 때만 쓰는 대안. CI를 부르지 않고 `make-update-manifest.py`로 로컬에서 서명한다(swiftc가 없는 Windows에서는 `cryptography`). 확인은 같다. **새 키를 만들어 쓰지 않는다** — 설치된 앱은 지금 공개 키로만 확인하므로 업데이트가 멈춘다.
+- `--sign-key <경로>`(또는 `check --sign-key`로 기억한 경로): 키 파일이 있을 때만 쓰는 대안. CI를 부르지 않고 `make-update-manifest.py`로 로컬에서 서명한다(Python `cryptography`). 확인은 같다. **새 키를 만들어 쓰지 않는다** — 설치된 앱은 지금 공개 키로만 확인하므로 업데이트가 멈춘다.
 
 - `--apk <경로>`: 그 APK를 `release/<버전>/MightyCode-<버전>.apk`로 복사해 올리기·GitHub 첨부에 넣는다. APK 버전이 릴리스 버전과 다르면 `--apk-version`. 빼려면 `--no-apk`.
 - `--apk`가 없으면 폰 APK(`mightycode/android/MightyCode-android.apk`)는 그대로 두고, 노트의 Android 줄은 공개 페이지의 이전 APK 버전과 그 GitHub 릴리스 링크로 채운다. 노트에 폰 APK가 그대로라고 적어 둔다.
@@ -164,7 +164,7 @@ gh workflow run release-manifest.yml --ref main -f version=<버전> \
 
 브라우저로 받은 Mac 앱이 Gatekeeper 경고 없이 열리려면 Developer ID로 서명하고, hardened runtime을 켜고, Apple 공증을 받아 표(ticket)를 붙여야 한다. main push에서 `native-macos.yml`의 `notarize-macos` 잡이 이 일을 하고 zip과 함께 dmg를 만든다. 저장소 변수 `MIGHTY_MAC_NOTARIZE`가 `1`이 아니면 잡은 돌지 않고 패키지는 지금까지처럼 ad-hoc zip 하나다.
 
-- 빌드 잡은 시크릿 없이 앱을 만들어 `MightyCode-native-macos-unsigned`로 넘긴다. 공증 잡(환경 `release`, main만)이 그 앱을 `scripts/notarize-macos.sh`로 서명(`scripts/sign-macos.sh --hardened-runtime`, 바이너리마다 `native/macos/Entitlements`의 권한)·공증·staple하고, 업데이트용 `MightyCode-macos.zip`과 첫 설치용 `MightyCode-macos.dmg`(서명·공증·staple)를 `MightyCode-native-macos`로 올린다. 이 실행이 끝나야 `release.py ci`가 성공으로 본다.
+- 빌드 잡은 시크릿 없이 앱을 만들어 `MightyCode-native-macos-unsigned`로 넘긴다. 공증 잡(환경 `release`, main만)이 그 앱을 `scripts/notarize-macos.sh`로 서명(`scripts/sign-macos.sh --hardened-runtime`, 바이너리마다 `native/tauri/Entitlements`의 권한)·공증·staple하고, 업데이트용 `MightyCode-macos.zip`과 첫 설치용 `MightyCode-macos.dmg`(서명·공증·staple)를 `MightyCode-native-macos`로 올린다. 이 실행이 끝나야 `release.py ci`가 성공으로 본다.
 - 서명 키 업데이트(`latest.json`)는 zip만 가리킨다. dmg는 `download`가 있으면 받아 업로드(`latest.json` 앞)·GitHub 첨부·노트 표(`{{DMG_ROW}}`)·내려받기 페이지(처음이면 Mac zip 위에 버튼을 넣는다)에 함께 넣는다. 없으면 지금과 같다.
 - 환경 `release`의 시크릿 다섯 개:
 

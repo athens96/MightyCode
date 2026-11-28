@@ -1021,27 +1021,13 @@ async fn usage_reset_smoke_renders_available_and_unknown() {
 }
 
 /// AccountUsageVerification.cs:520 `UsageResetSmokeIsWiredIntoBothPlatforms`, its Core half: no POST exists anywhere on the account
-/// usage surface (this crate's, C#'s and the Mac's sources). That the app's smoke runs it is the smoke stage's (W6-C phase 2).
+/// usage surface (this crate's sources). That the app's smoke runs it is the smoke stage's (W6-C phase 2).
 #[test]
 fn usage_reset_smoke_is_wired_into_both_platforms() {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let native = manifest.join("..").join("..").join("..");
     let mut files: Vec<std::path::PathBuf> = vec![manifest.join("src").join("usage.rs")];
     files.extend(std::fs::read_dir(manifest.join("src").join("usage")).unwrap().flatten().map(|e| e.path()));
-    let listed = |folder: std::path::PathBuf, prefixes: &[&str]| -> Vec<std::path::PathBuf> {
-        std::fs::read_dir(folder)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| prefixes.iter().any(|prefix| n.starts_with(prefix))))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    files.extend(listed(native.join("windows").join("MightyCode.Core"), &["AccountUsage"]));
-    files.extend(listed(native.join("macos").join("Sources").join("MightyCore"), &["AccountUsage", "AccountReset"]));
-    assert!(files.len() > 6, "the usage sources were found: {files:?}");
+    assert!(files.len() > 1, "the usage sources were found: {files:?}");
     for file in files {
         assert!(
             !std::fs::read_to_string(&file).unwrap().contains("\"POST\""),

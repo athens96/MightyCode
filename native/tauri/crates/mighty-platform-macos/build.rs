@@ -2,7 +2,7 @@
 //! with `MIGHTY_MAC_NATIVE=1`, and does nothing elsewhere: until M-D lands, a plain `cargo test` on the Mac needs no download.
 //!
 //! `MIGHTY_GHOSTTY_XCFRAMEWORK` names the unzipped `GhosttyKit.xcframework` (`scripts/fetch-ghosttykit.sh`, by the URL and checksum
-//! of `native/macos/Vendor/libghostty-spm/Package.swift`, the library the Swift app links). With it the crate is built with
+//! pinned in `native/tauri/vendor/ghostty/GhosttyKit.pin`). With it the crate is built with
 //! `cfg(mighty_ghostty)`, which M-D's `terminal_surface` FFI sits behind. The frameworks are the Step 0 spike's
 //! (`native/tauri/spikes/mac/ghostty/build.rs`); M-D keeps them in step.
 

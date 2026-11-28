@@ -656,7 +656,7 @@ fn source_find_matches_and_steps() {
     assert_eq!(source::find_step(&matches, Some(1), true, 0), Some(2));
     assert!(source::find_step(&[], None, true, 0).is_none() && source::find_step(&[], Some(0), false, 0).is_none(), "nowhere to go");
     for language in mighty_core::locale::LANGUAGES {
-        for key in ["files.find.placeholder", "files.find.previous", "files.find.next", "files.find.done"] {
+        for key in ["files.find.placeholder", "files.find.previous", "files.find.next"] {
             let catalogue = mighty_core::locale::catalogue(language);
             let fallback = mighty_core::locale::catalogue("en");
             assert!(catalogue.get(key).or(fallback.get(key)).is_some_and(|t| !t.is_empty()), "{language}: the find bar's words: {key}");

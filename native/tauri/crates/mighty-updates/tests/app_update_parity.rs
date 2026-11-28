@@ -1,5 +1,5 @@
 //! The app update against C# itself: each `native/contracts/fixtures/update-*` file holds fixed inputs and what MightyCode.Core answered
-//! for them (`csharp`), written by `tools/parity/Update.cs` (`dotnet parity.dll update <mode> <fixture> <fixture>` writes it again).
+//! for them (`csharp`), written by the C# app's own code before it was removed.
 //! Each Rust function must answer the same. The path-shaped cases (the plan's arguments, the mutex name, the staged packages) are
 //! Windows paths and Windows' file search, read on Windows; the rest runs everywhere.
 

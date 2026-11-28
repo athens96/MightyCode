@@ -1224,33 +1224,6 @@ fn app_update_automatic_policy_follows_the_macos_rules() {
         "the constants must be the macOS ones"
     );
 
-    // The macOS source names the same blockers in the same order and the same constants.
-    let swift =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../macos/Sources/MightyCore/AppUpdateAuto.swift"))
-            .expect("AppUpdateAuto.swift")
-            .replace("\r\n", "\n");
-    let cases = IdleBlocker::ALL
-        .iter()
-        .map(|blocker| {
-            let name = format!("{blocker:?}");
-            format!("{}{}", name[..1].to_lowercase(), &name[1..])
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    assert!(swift.contains(&format!("case {cases}\n")), "AppIdleBlocker must list the macOS cases in the macOS order: {cases}");
-    for constant in [
-        "checkInterval: TimeInterval = 6 * 60 * 60",
-        "tick: TimeInterval = 10 * 60",
-        "userIdleDelay: TimeInterval = 5 * 60",
-        "agentIdleDelay: TimeInterval = 3 * 60",
-        "countdown: TimeInterval = 60",
-        "countdownTick: TimeInterval = 1",
-        "countdownGrace: TimeInterval = 5",
-        "snooze: TimeInterval = 4 * 60 * 60",
-    ] {
-        assert!(swift.contains(constant), "the macOS constant changed: {constant}");
-    }
-
     let now = Utc.with_ymd_and_hms(2026, 10, 23, 12, 0, 0).unwrap();
     let (hours, minutes, seconds, days) =
         (chrono::Duration::hours, chrono::Duration::minutes, chrono::Duration::seconds, chrono::Duration::days);

@@ -1,8 +1,8 @@
 # 기존 세션 이어가기
 
-> 0.5(Rust 앱, Mac·Windows 공통)의 구현은 `native/tauri/crates/mighty-history/src/resumable.rs`(목록·규칙)다. 아래의 `AddAgentPane`·`HistoryScan`·`StateRepository` 같은 이름은 은퇴한 0.4 Swift 앱의 참고 구현이고, 규칙은 같은 이름의 Rust 함수(`offers_resume`, `may_ask_resume`, `QUIET_LOOK_UP_MS` 등)가 옮겨 받았다.
+> 0.5(Rust 앱, Mac·Windows 공통)의 구현은 `native/tauri/crates/mighty-history/src/resumable.rs`(목록·규칙)다. 아래의 `AddAgentPane`·`HistoryScan`·`StateRepository` 같은 이름은 MC-125에서 지운 0.4 Swift 앱의 이름이고(아래 Windows 줄의 `*.cs`는 0.4 C# 앱의 것), 규칙은 같은 이름의 Rust 함수(`offers_resume`, `may_ask_resume`, `QUIET_LOOK_UP_MS` 등)가 옮겨 받았다.
 
-워크스페이스의 **창 추가** 메뉴(사이드바 워크스페이스의 마지막 줄, 작업 현황의 워크스페이스 머리글)에서 Claude나 Codex를 고르면, 이 워크스페이스 폴더에 그 실행기의 이어갈 수 있는 세션이 있을 때 먼저 **새로 시작**과 **이어가기…** 중에서 고른다. **이어가기…**를 고르면 같은 창이 그 실행기의 세션 목록으로 바뀐다. 하나를 고르면 그 실행기의 새 에이전트 창이 생기고, 다음에 보내는 메시지가 그 세션에 이어진다(Claude `--resume <id>`, Codex `exec resume <id>` 또는 승인 연결의 스레드 이어가기). Windows 앱에도 같은 규칙으로 있다(`ResumableSessions.cs`, `MainWindow.ResumeSession.cs`, [windows-parity.md](windows-parity.md)). 휴대폰에는 아직 없다. 릴레이 메시지 형식은 바뀌지 않았다.
+워크스페이스의 **창 추가** 메뉴(사이드바 워크스페이스의 마지막 줄, 작업 현황의 워크스페이스 머리글)에서 Claude나 Codex를 고르면, 이 워크스페이스 폴더에 그 실행기의 이어갈 수 있는 세션이 있을 때 먼저 **새로 시작**과 **이어가기…** 중에서 고른다. **이어가기…**를 고르면 같은 창이 그 실행기의 세션 목록으로 바뀐다. 하나를 고르면 그 실행기의 새 에이전트 창이 생기고, 다음에 보내는 메시지가 그 세션에 이어진다(Claude `--resume <id>`, Codex `exec resume <id>` 또는 승인 연결의 스레드 이어가기). Windows에도 같은 규칙으로 있다(0.4 C# 앱의 `ResumableSessions.cs`·`MainWindow.ResumeSession.cs`, 0.5는 같은 Rust 코드). 휴대폰에는 아직 없다. 릴레이 메시지 형식은 바뀌지 않았다.
 
 ## 새로 시작 / 이어가기
 

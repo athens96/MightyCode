@@ -1,5 +1,7 @@
 # Antigravity 권한 카드 (Claude처럼 묻기)
 
+> **지난 계획(완료).** 이 계획의 Swift(`native/macos`)·C#(`native/windows/MightyCode.*`) 단계는 MC-125에서 지운 0.4 앱의 것이다. 지금의 구현은 Rust + Tauri 앱(`native/tauri`)과 그 화면(`native/windows/web`), 휴대폰(`mobile/`)에 있다.
+
 사용자 요청(2026-10-22): 한 워크스페이스의 Antigravity 창에서 권한이 필요한 작업이 제대로 처리되지 않는다. 세션 기록을 보고 **Claude처럼 권한을 묻게** 해 달라. 사용자는 "이번만 허용" 방식으로 **A**를 골랐다.
 
 ## 확인한 사실

@@ -1,8 +1,9 @@
 #!/bin/bash
 # Verifies the third-party licence notices: every licence text referenced by
-# NOTICE.md exists under licenses/, the WebRTC notices are present in both the
-# Korean and the English half of NOTICE.md, and each WebRTC licence file holds
-# the upstream licence header and copyright line.
+# NOTICE.md exists under licenses/, the WebRTC notices of the Android app (the
+# only part that ships WebRTC) are present in both the Korean and the English
+# half of NOTICE.md, and each WebRTC licence file holds the upstream licence
+# header and copyright line.
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -34,8 +35,6 @@ while IFS='|' read -r file first second; do
   grep -qF "licenses/$file" "$NOTICE" || fail "NOTICE.md does not reference licenses/$file"
 done <<'ROWS'
 WebRTC-BSD-3-Clause.txt|Copyright (c) 2011, The WebRTC project authors. All rights reserved.|Neither the name of Google nor the names of its contributors
-stasel-WebRTC-BSD-3-Clause.txt|BSD 3-Clause License|Copyright (c) 2011, The WebRTC project authors. All rights reserved.
-livekit-webrtc-xcframework-MIT.txt|MIT License|Copyright (c) 2021 WebRTC SDKs
 react-native-webrtc-MIT.txt|The MIT License (MIT)|Copyright (c) 2017-present React Native WebRTC Community
 ROWS
 
@@ -44,8 +43,6 @@ ROWS
 for needle in \
   'WebRTC — BSD 3-Clause / MIT' \
   'https://webrtc.googlesource.com/src' \
-  'stasel/WebRTC' \
-  'livekit/webrtc-xcframework' \
   'react-native-webrtc' \
   '@config-plugins/react-native-webrtc' \
   'Copyright (c) 2015-2017 Howard Yang'
@@ -62,13 +59,4 @@ en_hits="$(tail -n "+$split_line" "$NOTICE" | grep -c '^## WebRTC ' || true)"
 [ "$ko_hits" -eq 1 ] || fail "the Korean half has $ko_hits WebRTC sections (want 1)"
 [ "$en_hits" -eq 1 ] || fail "the English half has $en_hits WebRTC sections (want 1)"
 
-# 5. The notice that travels inside the app bundle must match the repo text,
-#    because scripts/build-macos.sh copies native/licenses/ into the .app.
-BUNDLED="$PROJECT_ROOT/native/licenses/WebRTC-LICENSE"
-[ -s "$BUNDLED" ] || fail "native/licenses/WebRTC-LICENSE is missing or empty"
-cmp -s "$BUNDLED" "$LICENSES/WebRTC-BSD-3-Clause.txt" \
-  || fail "native/licenses/WebRTC-LICENSE differs from licenses/WebRTC-BSD-3-Clause.txt"
-grep -qF 'native/licenses' "$PROJECT_ROOT/scripts/build-macos.sh" \
-  || fail "build-macos.sh no longer copies native/licenses into the app bundle"
-
-echo "PASS: WebRTC licence notices are complete in NOTICE.md, licenses/ and the app bundle"
+echo "PASS: WebRTC licence notices are complete in NOTICE.md and licenses/"

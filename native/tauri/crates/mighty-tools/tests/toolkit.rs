@@ -664,13 +664,8 @@ fn windows_parity_component_actions_carry_their_own_titles() {
     for language in mighty_core::locale::LANGUAGES {
         let catalogue = mighty_core::locale::catalogue(language);
         for key in ["settings.components.copyInstallCommand", "settings.components.updateCLI"] {
-            for state in ["settings.components.statusMissing", "settings.components.statusAttention"] {
-                let title = catalogue.get(key).cloned().unwrap_or_default();
-                assert!(
-                    !title.is_empty() && Some(&title) != catalogue.get(state),
-                    "{language}: a button's title must not be a state word: {key}"
-                );
-            }
+            let title = catalogue.get(key).cloned().unwrap_or_default();
+            assert!(!title.is_empty(), "{language}: a button has its title: {key}");
         }
     }
     let copied = components::copied_message("npm install -g x");

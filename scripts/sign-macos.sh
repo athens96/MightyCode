@@ -4,7 +4,7 @@
 #   scripts/sign-macos.sh <MightyCode.app> <identity> [--hardened-runtime]
 #
 # Every nested binary is signed before the bundle that holds it, each with its
-# own entitlements (native/macos/Entitlements), because `codesign --deep` would
+# own entitlements (native/tauri/Entitlements), because `codesign --deep` would
 # give them all the app's. Without --hardened-runtime this is the old signing:
 # no runtime, no entitlements. With it, every binary gets the hardened runtime
 # that notarization requires; a "Developer ID Application" identity also gets a
@@ -18,7 +18,7 @@ APP="$1"
 IDENTITY="$2"
 HARDENED="${3:-}"
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ENTITLEMENTS="$PROJECT_ROOT/native/macos/Entitlements"
+ENTITLEMENTS="$PROJECT_ROOT/native/tauri/Entitlements"
 [ -d "$APP/Contents/MacOS" ] || { echo "서명할 앱이 없습니다: $APP" >&2; exit 1; }
 
 OPTIONS=(--force --sign "$IDENTITY")

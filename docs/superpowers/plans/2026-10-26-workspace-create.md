@@ -1,5 +1,7 @@
 # Workspace Create (새 폴더 · Git으로 생성) Implementation Plan
 
+> **지난 계획(완료).** 이 계획의 Swift(`native/macos`)·C#(`native/windows/MightyCode.*`) 단계는 MC-125에서 지운 0.4 앱의 것이다. 지금의 구현은 Rust + Tauri 앱(`native/tauri`)과 그 화면(`native/windows/web`), 휴대폰(`mobile/`)에 있다.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Besides opening an existing folder, the Mac and Windows apps add a workspace by making a new folder (optionally `git init`) or by creating it from a Git address that this computer's credentials can reach.

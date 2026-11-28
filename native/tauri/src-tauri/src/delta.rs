@@ -1,7 +1,7 @@
 //! What the page is sent of the state: C# `WebBridge.SendSnapshot`/`Flush` (MightyCode.WinUI/WebBridge.cs:110-186) and `WebDelta`
 //! (WebDelta.cs), rule for rule, with the same JSON text. The page applies it with `store/delta.ts` (`applySessionDelta`,
 //! `mergeSessions`); the tests below hold the two together (a port of delta.ts applies random changes' deltas and must reach the new
-//! snapshot) and hold this to C# (`tools/parity`'s `delta` command over the same sequence, byte for byte).
+//! snapshot).
 //!
 //! - The snapshot `{kind:"snapshot", snapshot}`: the whole state, the graph agents' output files left on this side (`PageSnapshot`).
 //! - A delta `{kind:"delta", sessions, removed, order?, state?}`: each pane whose record is not the one sent last (an `Arc` other
@@ -473,11 +473,6 @@ impl Bridge {
     }
 }
 
-/// The checks' lock on the C# parity tool's build (shared with the crates' parity checks).
-#[cfg(test)]
-#[path = "../../tools/parity/build_lock.rs"]
-mod build_lock;
-
 #[cfg(test)]
 mod tests {
     //! The page's side, ported from `native/windows/web/src/store/delta.ts` (`applyListDelta`, `applySessionDelta`) and
@@ -794,67 +789,6 @@ mod tests {
         next["sessions"][0]["graphRuns"][0]["status"] = json!("completed");
         let delta = bridge.flush(&read(&next), 1).unwrap();
         assert!(delta.contains("\"graphRuns\":{\"replaced\"") && !delta.contains("secret"), "{delta}");
-    }
-
-    /// The C# bridge itself (`tools/parity`'s `delta` command, WebDelta.cs compiled in) over a random sequence: the same pushes,
-    /// byte for byte. Skipped without the .NET SDK (`MIGHTY_PARITY=require` makes that a failure).
-    #[test]
-    #[allow(clippy::disallowed_methods, reason = "the check's own .NET tool (dotnet build and run), no child of the app")]
-    fn the_deltas_are_the_csharp_bridges() {
-        let tauri = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let tool = tauri.join("target/parity-cs/parity.dll");
-        let build = super::build_lock::hold(&tauri.join("target"));
-        let built = std::process::Command::new("dotnet")
-            .arg("build")
-            .arg(tauri.join("tools/parity/Parity.csproj"))
-            .args(["-c", "Release", "-o"])
-            .arg(tauri.join("target/parity-cs"))
-            .args(["--nologo", "-v", "quiet"])
-            .status();
-        drop(build);
-        if !matches!(built, Ok(status) if status.success()) {
-            assert!(std::env::var("MIGHTY_PARITY").as_deref() != Ok("require"), "the C# parity tool did not build");
-            eprintln!("skipped: the C# parity tool did not build");
-            return;
-        }
-        let work = std::env::temp_dir().join(format!("mighty-delta-{}", std::process::id()));
-        std::fs::create_dir_all(&work).unwrap();
-        for seed in 1..=12u64 {
-            let mut r = Random(0x5DEE_CE66_D1CE_4E5B ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-            let mut counter = 0;
-            let mut state = json!({"version": 1, "workspaces": [{"id": "w1", "name": "W", "path": "C:\\w", "createdAt": "2026-11-13T00:00:00Z"}], "sessions": []});
-            let mut lines = vec![];
-            for step in 0..50 {
-                if step == 0 || !r.chance(10) {
-                    mutate(&mut r, &mut state, &mut counter);
-                }
-                // Each state as the app holds it: read and written by the port (the C# side reads the same text).
-                lines.push(read(&state).to_json());
-            }
-            let input = work.join(format!("states-{seed}.jsonl"));
-            let output = work.join(format!("deltas-{seed}.cs.jsonl"));
-            std::fs::write(&input, lines.join("\n") + "\n").unwrap();
-            let ran = std::process::Command::new("dotnet").arg(&tool).arg("delta").arg(&input).arg(&output).status().unwrap();
-            assert!(ran.success());
-            let expected = std::fs::read_to_string(&output).unwrap();
-            let mut bridge = Bridge::default();
-            let mut ours = vec![];
-            for (step, line) in lines.iter().enumerate() {
-                let state = read(&serde_json::from_str(line).unwrap());
-                ours.push(if step == 0 { bridge.snapshot(&state, 0) } else { bridge.flush(&state, step as u64).unwrap_or_default() });
-            }
-            // C# writes `browserEngineEnabled` in every snapshot; 0.5 has no in-app browser and keeps no such setting (mighty-core
-            // model.rs `AppSnapshot`), which is the bridges' one difference.
-            let expected: Vec<String> = expected
-                .lines()
-                .map(|line| line.replace(r#","browserEngineEnabled":false"#, "").replace(r#","browserEngineEnabled":true"#, ""))
-                .collect();
-            for (step, (a, b)) in expected.iter().zip(ours.iter()).enumerate() {
-                assert_eq!(a, b, "seed {seed} push {step}");
-            }
-            assert_eq!(expected.len(), ours.len(), "seed {seed}");
-        }
-        std::fs::remove_dir_all(work).ok();
     }
 
     /// P1-PERF-2: pane-only streaming ticks skip both `state_json` and `fields()` reparsing while emitting identical deltas,

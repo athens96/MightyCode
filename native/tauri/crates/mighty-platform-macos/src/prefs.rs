@@ -245,7 +245,7 @@ pub fn preferred_languages() -> Vec<String> {
 mod tests {
     use super::*;
     use mighty_core::text_appearance::{self, Stored, TextAppearance};
-    use mighty_platform::prefs::{SWIFT_KEYS, apply_to_system_interface, swift_kind, switch_on};
+    use mighty_platform::prefs::{apply_to_system_interface, switch_on};
 
     /// A test's own domain, removed when it ends.
     struct Suite(Arc<DefaultsPrefs>);
@@ -470,30 +470,5 @@ mod tests {
         current.0.remove("theme").unwrap();
         assert_eq!(copy(), 0);
         assert_eq!(current.0.stored("theme"), None, "a setting cleared later stays cleared");
-    }
-
-    /// The keys MightyCore names publicly (`parity-mac defaults-keys`, the Mac CI job) are in Rust's table with Swift's type.
-    #[test]
-    fn the_defaults_keys_are_swifts() {
-        let Some(dir) = std::env::var_os("MIGHTY_PARITY_MAC_DIR") else {
-            assert_ne!(std::env::var("MIGHTY_PARITY_MAC").as_deref(), Ok("require"));
-            return;
-        };
-        let text = std::fs::read_to_string(std::path::Path::new(&dir).join("defaults-keys.json")).unwrap();
-        let root: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap();
-        let keys = root["keys"].as_object().expect("keys");
-        assert!(!keys.is_empty());
-        for (key, kind) in keys {
-            let want = match kind.as_str().unwrap() {
-                "bool" => mighty_platform::prefs::SwiftKind::Bool,
-                "double" => mighty_platform::prefs::SwiftKind::Double,
-                "string" => mighty_platform::prefs::SwiftKind::String,
-                "array" => mighty_platform::prefs::SwiftKind::Array,
-                "dictionary" => mighty_platform::prefs::SwiftKind::Dictionary,
-                other => panic!("{other}"),
-            };
-            assert_eq!(swift_kind(key), Some(want), "{key}");
-        }
-        assert!(SWIFT_KEYS.len() >= keys.len());
     }
 }

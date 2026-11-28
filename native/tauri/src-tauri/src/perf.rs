@@ -1,4 +1,4 @@
-//! The perf scenario (C# `WinUI\MainWindow.PerfScenario.cs`; `scripts\perf-scenario.ps1 -Engine tauri`; plan §1.8 "Perf scenario",
+//! The perf scenario (C# `WinUI\MainWindow.PerfScenario.cs`; `scripts\perf-scenario.ps1`; plan §1.8 "Perf scenario",
 //! W9-H). Owner: W9-H.
 //!
 //! `--smoke-test --perf-scenario [--smoke-exit] --profile <empty>` runs in the smoke's place: the fixture providers (no CLI is read; runs.rs

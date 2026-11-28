@@ -1,0 +1,4 @@
+# The prebuilt libghostty the Mac's terminal links (scripts/fetch-ghosttykit.sh): the binary target the Swift app's vendored
+# libghostty-spm package named, kept here once the Swift app was removed (MC-125). Ghostty.ref is the upstream commit.
+url=https://github.com/Lakr233/libghostty-spm/releases/download/upstream.c4e16970a803/GhosttyKit.xcframework.zip
+checksum=bd9bba3b95652900e87a6a0f190f33d82a1d8e42d1c0119c330072be361385da

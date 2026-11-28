@@ -3,7 +3,7 @@
 모든 입력은 **입력 → 처리 중 → 결과**로 보여야 한다. 이 문서는 맥·윈도우(웹 화면)·폰에서 사용자가 하는 동작 중 기다림이 생기는 것(호스트·CLI·디스크·네트워크를 거치는 것)을 모두 적고, 각 동작이 지금 무엇을 보여 주는지와 바뀔 모습을 둔다. 다음 계획들은 이 표를 기준으로 삼는다.
 
 - 설계: [자연스러운 작동 (A 공통 구조 + B 요청 보내기)](superpowers/specs/2026-10-27-natural-submit-design.md)
-- 조사: 2026-10-27, 세 앱의 소스 기준. 윈도우는 웹 화면(`native/windows/web`)만 본다. WinUI 대체 화면은 범위 밖이다.
+- 조사: 2026-10-27, 세 앱의 소스 기준. 윈도우는 웹 화면(`native/windows/web`)만 본다(당시 있던 WinUI 대체 화면은 MC-125에서 지웠다).
 - 공통 사례 파일: [`native/contracts/fixtures/pending.json`](../native/contracts/fixtures/pending.json), 모션 토큰은 [`design-tokens.json`](../native/contracts/fixtures/design-tokens.json)의 `motion`
 
 **새 동작을 넣을 때는 이 표에 한 줄을 더하고, 처리 중 표시는 그 플랫폼의 공통 부품(아래 "플랫폼 부품")을 쓴다.**

@@ -586,17 +586,9 @@ fn a_signed_out_opencode_run_fails_as_a_lost_sign_in() {
     assert!(refused.channel.failed() && refused.failures() == [strings::get("acp.channel.closedEarly")], "closed early");
 }
 
-/// The folder the app ships its agent files from (the Mac bundle's Resources/Agents, which the Windows build copies beside itself).
+/// The folder the app ships its agent files from (the repository's assets/Agents, which the builds ship).
 fn agent_files() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("..")
-        .join("macos")
-        .join("Sources")
-        .join("MightyCore")
-        .join("Resources")
-        .join("Agents")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..").join("..").join("assets").join("Agents")
 }
 
 #[test]

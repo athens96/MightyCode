@@ -4,7 +4,7 @@
 //! `{UtcNow:O} replaced={True|False} rolledBack={…} relaunch={…} skipped={…} started={…} backupRemoved={…} {error}\n`, the time in
 //! .NET's round-trip form for a UTC `DateTimeOffset` (`2026-11-15T03:04:05.1234567+00:00`), booleans as .NET prints them (no error:
 //! the line ends with the space before it). An unexpected failure becomes `"<TypeName>: <message>"` with replaced and rolled back
-//! false ([`unexpected`]). Checked against `tools/parity/Update.cs install-log` (`native/contracts/fixtures/update-install-log.json`).
+//! false ([`unexpected`]). Checked against C#'s verdicts in `native/contracts/fixtures/update-install-log.json`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

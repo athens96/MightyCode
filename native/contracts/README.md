@@ -1,9 +1,16 @@
 # Native client contracts
 
-The Swift and C# clients implement the same version 1 JSON contract, with the
-optional native extensions below. They run independently without a Node.js or
-browser host. Provider CLIs retain their own installation/runtime
-requirements.
+The desktop app (Rust crates and Tauri host in `native/tauri`, page in
+`native/windows/web`) and the phone (`mobile/`) implement the same version 1
+JSON contract, with the optional native extensions below. Provider CLIs retain
+their own installation/runtime requirements.
+
+These contracts were first written for the 0.4 Swift (macOS) and C# (Windows)
+clients, which were removed in MC-125. Where a section below still says "the
+Mac", "Windows" or "both apps", the rule now holds for the Rust app on both
+platforms; Swift (`MightyCore/…`, `*Tests`) and C# (`MightyCode.Core/…`,
+`*Verification`) names that remain in the text are the history of the rule, not
+files in this repository.
 
 ## State
 
@@ -35,8 +42,7 @@ path of its worktree). Restore and normalize keep them on agent panes, including
 a child whose parent pane was closed, and drop malformed values. A new pane never
 copies them from its template, and `RunSettings` never carries them. Snapshots
 without them load unchanged. The delegation side file is their authority; the
-Windows app reads and writes them the same way (`MightyCode.Core/Models.cs`,
-`StateStore.cs`).
+Rust app reads and writes them the same way (`mighty-core`).
 
 A child record in that side file (`delegation-state.json`) may carry
 `startedByHuman: true`, for a child the human started from the composer's second
@@ -345,7 +351,7 @@ last assistant entry of a finished turn (no user entry after it, pane not
 running) carries one, both clients draw its options as buttons: the Mac under
 the transcript or graph, the phone under that reply in the log view and docked
 above the composer in the Mighty blocks view. A tap fills the composer and never
-sends. Parsers: `MightyCore/NextActions.swift`, `MightyCode.Core/NextActions.cs`
+sends. Parsers: `native/tauri/crates/mighty-composer/src/next_actions.rs`
 and `mobile/src/lib/next-actions.ts`. Windows uses native buttons above its
 composer and preserves the existing TextBox, draft and undo history.
 
@@ -501,9 +507,8 @@ null}}}}` over the provider ids `claude`, `codex` and `gemini` (Antigravity).
 agent in: the widest that fits and in which the child can change files (the most
 capabilities, then the later in its own order; for the parent's own agent, the
 parent's mode whenever its child can write in it), or null when none fits.
-`DelegationModesFixtureTests` (Swift) and `DelegationCrossAgentVerification`
-(Windows Core) read it. Rules: `MightyCore/DelegationProviders.swift`,
-`MightyCode.Core/DelegationProviders.cs`.
+`native/tauri/crates/mighty-delegation/tests/cross_agent.rs` reads it. Rules:
+`native/tauri/crates/mighty-delegation/src/providers.rs`.
 
 ## Queue run now (`fixtures/queue-run-now.json`)
 
@@ -536,7 +541,7 @@ own name and add the resolved model after ` · `. `[1m]` adds ` (1M)`; a Bedrock
 `model-label.test.ts` (jest) both read the fixture
 `[{model, resolved?, fallback?, expected}]`. The graph vectors below keep the
 catalogue-only names (`ModelUsageFormat` with `versioned: false`); the Mac views
-pass `versioned: true`. macOS, Windows (`MightyCode.Core/ModelLabel.cs`) and the phone
+pass `versioned: true`. The Rust app (`mighty-core/src/model_label.rs`) and the phone
 read an Antigravity slug's last `low`/`medium`/`high` as its effort
 (`gemini-3.8-flash-low` → `Gemini 3.8 Flash (Low)`, as `agy models` names it), and the
 phone names an Antigravity pane's Claude and GPT-OSS slugs as the Mac's catalogue does
@@ -550,10 +555,9 @@ Every app opens the user guide `scripts/help/build.mjs` publishes at
 `en`, `zh` or `ja`, never the raw "system" preference). The Mac opens it from
 Help → Mighty Claude 도움말 (⌘?) and Settings → 앱 정보, Windows from the
 sidebar footer's help symbol and F1, the phone from the hosts tab. The fixture is
-`{base, cases: [{language, url}]}`; `HelpSiteTests` (Swift),
-`HelpSiteVerification` (Windows Core) and `help-site.test.ts` (jest) all read it.
-Builders: `MightyCore/HelpSite.swift`, `MightyCode.Core/HelpSite.cs`,
-`mobile/src/lib/help-site.ts`.
+`{base, cases: [{language, url}]}`; `mighty-core`'s tests and
+`help-site.test.ts` (jest) read it. Builders:
+`native/tauri/crates/mighty-core/src/help_site.rs`, `mobile/src/lib/help-site.ts`.
 
 ## Execution graph vectors (`graph-vectors.json`)
 
@@ -582,19 +586,12 @@ run built out of those nodes. Wall-clock fields
 (`updatedAt`, entry `timestamp`) are never part of an expectation. Frames compare
 within 0.001 and result paths compare with forward slashes.
 
-Expectations are never written by hand. `GraphParityVectorTests` (macOS) derives
-each one from the committed inputs by running the Swift implementation, so the
-file is macOS truth. To regenerate after a deliberate behaviour change:
-
-```
-DEVELOPER_DIR=/Library/Developer/CommandLineTools MIGHTY_GRAPH_VECTORS_WRITE=1 \
-  bash scripts/test-native-macos.sh --scratch-path /tmp/graph-vectors \
-  --filter GraphParityVectorTests
-```
-
-That run rewrites every `expected` and leaves the authored inputs alone; review
-the diff before committing. It is never part of verification — a normal test run
-compares instead of writing.
+The expectations were derived from the committed inputs by the Swift
+implementation (`GraphParityVectorTests`) before it was removed in MC-125. No
+writer remains: `cargo test -p mighty-graph` (`tests/graph_vectors_tracker.rs`,
+`tests/graph_vectors_views.rs`) and the page's `vectors.test.ts` compare against
+them, and a deliberate behaviour change updates the affected `expected` values in
+the same commit, reviewed in the diff.
 
 Display text in the expectations is the Korean copy. The Windows port takes that
 text from `locales/ko.json` / `en.json` and compares against these vectors with
@@ -678,9 +675,9 @@ message's final usage, `iterations` included; a transcript has no `result`
 line. The tracker reads both when a line carries them (requests read back from
 the transcript) and counts a message's advisor tokens once.
 
-The Windows Core replays the same four recordings through its own graph tracker
-(`native/windows/MightyCode.Core.Tests/FlowTrackerVerification.cs`, embedded
-from here by the test project) and expects what the Mac's tests expect: the
+The Rust graph tracker replays the same four recordings
+(`native/tauri/crates/mighty-graph/tests/flow_graph.rs`) and expects what the
+Swift tests expected: the
 sub-agents' identity, figures and the two runs of the sub-agents' recording, the
 fork's and the worktree agent's marks, the commands' start, end and exit code,
 and the advisor's one consultation with its model and tokens.
@@ -690,7 +687,7 @@ and the advisor's one consultation with its model and tokens.
 The role view's layout of a Claude pane's flow (docs/mighty-mode.md "역할
 보기") for the same runs on every side that lays it out: the Mac
 (`MightyGraphLayout.make(fanOut:)`), and on Windows the Core
-(`MightyGraphLayout.Make` with `fanOut`, read by the WinUI host for the copy it
+(`mighty-graph`'s `layout.rs` with `fanOut`, read by the host for the copy it
 sends the page) and the web page (`native/windows/web/src/mighty/layout.ts`
 `makeLayout` with `fanOut`, which draws it). Each case is the pane's runs in
 their wire shape, whether the pane runs, and the cards the user opened (as node
@@ -814,7 +811,7 @@ decides the version), `skill` (a repository pinned to a full `commit`, placed in
 `scope` of `user` or `machine`; machine scope may show Windows' own
 administrator prompt) and `vendorPage` (the app opens the page; nothing runs).
 `commandLineTools`, `appBundle`, `brewFormula`, `brewCask` and `xcode-select`
-are Mac only; the Windows decoder (`MightyCode.Core/SetupCatalog.cs`) also
+are Mac only; the Windows decoder (`mighty-tools/src/setup/catalog.rs`) also
 refuses a `skill` recipe under `windows`, as its setup is a POSIX shell script.
 On Windows an `executable` probe also looks in the folders the official
 installers use, with PATHEXT. URLs on github.com and
@@ -829,7 +826,7 @@ the same rules there.
 
 ## Tailscale addresses (`fixtures/tailscale-addresses.json`)
 
-The rule that decides which of this computer's addresses are Tailscale's, shared by the phone's direct path and the remote workspaces. An interface counts only if it carries an address in fd7a:115c:a1e0::/48, which only Tailscale hands out; its addresses in 100.64.0.0/10 and that range then count, each once in its canonical spelling without `%scope`, IPv4 first and each family sorted ordinally. A carrier-grade NAT can put 100.64.0.0/10 on Wi-Fi and other VPNs (Cloudflare WARP's 100.96.0.0/12) on their own tunnel, so the CGNAT range alone never counts. `contains` lists addresses in and out of the two ranges (brackets accepted, `%scope` refused, an IPv4-mapped IPv6 address counts as its IPv4). `cases` are interface lists with each platform's answer: the Mac (`darwin`, `MightyCore/Remote/TailscaleAddresses.swift`, `RemoteWorkspaceAddressFixtureTests`) also requires a `utun` name; Windows (`win32`, `MightyCode.Core/Remote/TailscaleAddresses.cs`, `TailscaleAddressesVerification`) cannot, as adapters are renamable and the Wintun adapter's type is no named `NetworkInterfaceType`. The two answers differ only in the cases that say so. Every address in the file is fake.
+The rule that decides which of this computer's addresses are Tailscale's, shared by the phone's direct path and the remote workspaces. An interface counts only if it carries an address in fd7a:115c:a1e0::/48, which only Tailscale hands out; its addresses in 100.64.0.0/10 and that range then count, each once in its canonical spelling without `%scope`, IPv4 first and each family sorted ordinally. A carrier-grade NAT can put 100.64.0.0/10 on Wi-Fi and other VPNs (Cloudflare WARP's 100.96.0.0/12) on their own tunnel, so the CGNAT range alone never counts. `contains` lists addresses in and out of the two ranges (brackets accepted, `%scope` refused, an IPv4-mapped IPv6 address counts as its IPv4). `cases` are interface lists with each platform's answer: the Mac (`darwin`) also requires a `utun` name; Windows (`win32`) cannot (both in `native/tauri/crates/mighty-remote/src/tailscale.rs`, read by `tests/tailscale.rs`), as adapters are renamable and the Wintun adapter's type is no named `NetworkInterfaceType`. The two answers differ only in the cases that say so. Every address in the file is fake.
 
 ## Remote workspaces (`fixtures/remote-v2/`)
 
@@ -907,8 +904,8 @@ Readers: `RemoteWireFixtureTests` (Swift), `RemoteWireFixtureVerification` and
 `RemoteWorkspaceStateVerification` (Windows Core). Both must agree with every file.
 `RemoteWireFixtureTests` also checks that every file in the folder is either named
 by `endpoints.json` or one of the extra bodies listed above.
-Implementations: `MightyCore/Remote/RemoteWorkspaceModels.swift`, `StateRepository.swift`;
-`MightyCode.Core/Remote/RemoteWorkspaceModels.cs`, `RemoteWireEvents.cs`, `StateStore.cs`.
+Implementations: `native/tauri/crates/mighty-remote/src/remote/`; readers
+`native/tauri/crates/mighty-remote/tests/remote_wire.rs`, `remote_state.rs`.
 
 ## Antigravity permission cards (`fixtures/antigravity-permissions.json`)
 
@@ -973,7 +970,7 @@ The seal on a host → phone push and the rule that decides what is pushed (docs
 - `seal`: a fake device token, `clientId` and handle; the token's `tokenHash` (hex SHA-256, what the host stores); the derived key `keyB64` (HKDF-SHA256 to 32 bytes; the input key is the 32 raw bytes of the SHA-256 digest, not its 64-character hex text; salt = UTF-8 `clientId`, info `mighty-push-v1`); a fixed 12-byte `nonceB64`; the `aad` (`mighty-push-v1:` + handle); a `plaintext` message (its `id` follows the planner rule, `request:<runId>:<id>`); its `envelope` (base64url of `0x01 ‖ nonce (12 bytes) ‖ ChaCha20-Poly1305 ciphertext ‖ tag (16 bytes)`); `tampered` envelopes (a flipped ciphertext bit, a wrong version byte) that must not open; `otherHandle`, under which the envelope must not open.
 - `planner`: `hostId`, `hostName`, `at`, and `steps`. Each step is the whole list of panes a host sees (`MobilePushPane`: `sessionId`, `workspace`, `title`, `status`, `preview?`, `requests: [{ id, runId, kind, summary, buttons }]`, `signInLost`). `expect` lists the messages that observation sends, in order. Every message also carries `v: 1`, `hostId`, `hostName` and `at` from the top. An expected message may carry `pushSummary`, the summary the pushed bytes carry: `""` when the encoded message (control characters escape to six bytes each) would pass 2048 bytes. A pane missing from one observation is forgotten (coming back is like appearing), but its run and sign-in numbers (`run:<sessionId>:<n>:<kind>`, `signin:<sessionId>:<n>`) keep counting from where they were.
 
-Implementations: Mac `MightyCore/Remote/MobilePush.swift` (`MobilePushSeal`, `MobilePushPlanner`), Windows `MightyCode.Core/Remote/MobilePush.cs`, phone `mobile/src/lib/push/seal.ts` (opening only). Readers: Swift `MobilePushSealTests`, `MobilePushPlannerTests`; Windows `MobilePushVerification`; jest `push-seal.test.ts`.
+Implementations: desktop `native/tauri/crates/mighty-remote/src/push/` (`seal.rs`, `planner.rs`), phone `mobile/src/lib/push/seal.ts` (opening only). Readers: `native/tauri/crates/mighty-remote/tests/push.rs`; jest `push-seal.test.ts`.
 
 ## File diff (`fixtures/file-diff.json`)
 
@@ -981,11 +978,11 @@ The source preview's 변경사항 view: what a request changed in one file, as a
 
 - Top level: the caps both engines use — `context` (3), `maximumSideBytes` (1 MiB of UTF-8 per side), `maximumSideLines` (20,000 per side), `maximumOutputLines` (5,000 hunk lines, then `truncated: true`).
 - `cases`: `{name, old, new, expect}`, or `generate: {old, new, line}` (that many lines of `line` with `{n}` from 1, each ending in LF) in place of `old`/`new`. `expect` is null for no diff (a NUL in a side); otherwise `added`, `removed` (the whole change, even when truncated), `truncated`, `unchanged` and either the exact `hunks` (`{oldStart, oldLines, newStart, newLines, lines: [{op: " "|"+"|"-", text, noNewline?: true}]}`) or, for a generated case, `hunkCount`, `lineCount`, `firstHunk` and `lastLine`.
-- Rules: CRLF reads as LF (a lone CR stays in its line); lines compare by their exact code points (no Unicode normalization — Swift compares UTF-8 bytes, not `String ==`) and by whether a line break ends them (`noNewline` marks a last line without one); the common start and end are set aside, then Myers' shortest edit script, a step taking the move that reaches further and down (an addition) on a tie; each run of changes is written removals first; 3 lines of context, changes at most 6 equal lines apart share a hunk; a side with no lines starts at the line before it (0 at the top), as git writes it. An edit distance over 2,000 reads as the whole middle removed then added. Identical sides (after CRLF) are `unchanged` with no hunks.
+- Rules: CRLF reads as LF (a lone CR stays in its line); lines compare by their exact code points (no Unicode normalization: lines compare as UTF-8 bytes) and by whether a line break ends them (`noNewline` marks a last line without one); the common start and end are set aside, then Myers' shortest edit script, a step taking the move that reaches further and down (an addition) on a tie; each run of changes is written removals first; 3 lines of context, changes at most 6 equal lines apart share a hunk; a side with no lines starts at the line before it (0 at the top), as git writes it. An edit distance over 2,000 reads as the whole middle removed then added. Identical sides (after CRLF) are `unchanged` with no hunks.
 - The change set around it: `{base: "run"|"head", hunks, added, removed, truncated, unchanged, runId?, headSha?, created?}` or none. `run` is the file before the pane's Claude run first changed it, from the `tool_use_result` (`toolUseResult` in transcripts) `originalFile` of Edit, Write and MultiEdit results (null, or `type: "create"` without it: created, original ""); the first per path per run is kept, at most 1 MiB each, 64 files and 16 MiB per run, under `<data>/file-originals/<sha256(pane id)[..32]>/<sha256(run id)[..32]>/` (`run.json` + `<n>.txt`, written atomically, pruned with the graph's runs, the pane and the workspace). Without one: `head` (`git cat-file blob HEAD:./<path>` under the status probe's safe settings; untracked or no commit yet: all added, `created`), else none. Both sides go through the preview decoder (BOM → UTF-8 → CP949; binary or undecodable: none).
 
-Implementations: Mac `MightyCore/FileDiff.swift`, `FileChanges.swift` (`FileOriginalStore`, `GitHeadFile`, `FileChanges.read`); Windows `MightyCode.Core/FileDiff.cs`, `FileChanges.cs` (`DesktopService.FileChangesAsync`, web shell `referenceChanges`). Readers: Swift `FileChangesTests`; Windows `FileChangesVerification` (embedded as `MightyCode.Core.Tests.FileDiff.json`).
+Implementations: `native/tauri/crates/mighty-files/src/diff.rs`, `patch.rs` (web shell `referenceChanges`). Readers: `native/tauri/crates/mighty-files/tests/file_changes.rs`, the page's `panes/files/diff.test.ts`, jest `file-changes.test.ts`.
 
 ## Work map (`fixtures/work-map.json`)
 
-The rules of docs/work-map.md that Mac (`MightyCore/WorkMap.swift`, `WorkMapSummary.swift`), Windows (`MightyCode.Core/WorkMap.cs`, `WorkMapSummary.cs`) and the phone (`src/lib/work-map.ts`, display only) hold alike: the limits (`maximumVersions`, `maximumCommitsPerVersion`, `maximumFilesPerCommit`, `maximumRequests`, `maximumCommitsPerRequest`, `requestTextLength`, `maximumTopics`, `titleLength`, `summaryLength`, `notesLength`, `summaryTimeoutSeconds`), `lanes` and `releaseSteps`, and the cases `laneCases` (a commit title → scope, text, lanes), `tagCases` (which tags are versions, newest first), `versionNameCases` (VERSION file against the newest tag), `releaseStatusCases` (a `release/<v>/state.json` → status and next step), `dotSize` (the overview dot's diameter) and `summaryCases` (a Claude answer → topics; `"@other"` stands for the localized `workMap.topic.other` title). `prompt` is the template of the summary request, word for word. Windows reads them in `WorkMapVerification.cs`.
+The rules of docs/work-map.md that the Rust app (`native/tauri/crates/mighty-workmap`, `src/lib.rs`, `src/summary.rs`) and the phone (`src/lib/work-map.ts`, display only) hold alike: the limits (`maximumVersions`, `maximumCommitsPerVersion`, `maximumFilesPerCommit`, `maximumRequests`, `maximumCommitsPerRequest`, `requestTextLength`, `maximumTopics`, `titleLength`, `summaryLength`, `notesLength`, `summaryTimeoutSeconds`), `lanes` and `releaseSteps`, and the cases `laneCases` (a commit title → scope, text, lanes), `tagCases` (which tags are versions, newest first), `versionNameCases` (VERSION file against the newest tag), `releaseStatusCases` (a `release/<v>/state.json` → status and next step), `dotSize` (the overview dot's diameter) and `summaryCases` (a Claude answer → topics; `"@other"` stands for the localized `workMap.topic.other` title). `prompt` is the template of the summary request, word for word. Windows reads them in `WorkMapVerification.cs`.

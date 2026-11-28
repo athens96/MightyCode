@@ -16,7 +16,7 @@ PC에서 실행 중인 Mighty Code에 휴대폰으로 접속해 워크스페이�
 릴레이 대신 휴대폰이 호스트(Mac·Windows PC)에 바로 WebSocket을 여는 길이다. 바뀌는 것은 소켓을 어디에 여는가뿐이고, 그 위의 `hello`/`ready` 핸드셰이크·ChaCha20-Poly1305 프레임·인증(페어링 키·기기 토큰)·m1 터널은 릴레이 경로와 한 글자도 다르지 않다. 와이어와 제한은 [relay.md](relay.md)의 "Tailscale 직접 연결" 절.
 
 - **Mac**: **설정 → 원격 연결 → 휴대폰**의 "Tailscale로 직접 연결" 스위치(기본 켜짐)와 포트(기본 `43139`, 1024–65535). 모바일 리모트가 켜져 있고 이 스위치도 켜져 있을 때만, Mac의 Tailscale 주소에서만 연결을 받는다. Tailscale 인터페이스는 fd7a:115c:a1e0::/48 주소를 가진 `utun`이고(그래야 같은 100.64.0.0/10을 쓰는 WARP 같은 VPN이 빠진다), 그 인터페이스의 두 범위 주소에만 그 인터페이스로 고정해 연다. 0.0.0.0·LAN·공인 주소에는 열지 않고, 상대 주소가 두 범위 밖이면 받지 않는다. 주소는 네트워크가 바뀔 때와 15초마다 다시 읽는다. 스위치 아래 줄은 대기 중인 `주소:포트` 목록, "Tailscale을 찾지 못함", 또는 열지 못한 이유를 보여 준다. 릴레이가 끊겨 있어도 직접 연결이 열려 있으면 QR이 나온다. 연결 수·상대 주소별 한도와 인증 실패 제한은 relay.md에 있다.
-- **Windows**: 같은 스위치(기본 켜짐)·포트(기본 `43139`)·상태 줄에 **방화벽 규칙** 줄이 더 있다. Tailscale 어댑터는 fd7a:115c:a1e0::/48 주소를 가진 어댑터이고(이름은 보지 않는다), 그 어댑터의 두 범위 주소에만 주소마다 하나씩 `TcpListener`로 연다. 한도·거절·끝점 알리기는 Mac과 같고, MagicDNS 이름은 싣지 않는다. Windows 방화벽은 줄의 "규칙 추가" 버튼을 누를 때 UAC 확인을 거쳐 규칙 하나(이 앱만, 모든 프로필, TCP, 이 포트, 상대와 닿는 로컬 주소 둘 다 Tailscale 범위)를 더하고(이미 있으면 그 자리에서 고친다), "규칙 지우기" 버튼이나 규칙이 있는 채 원격·직접 연결을 끄는 클릭이 지운다. 규칙의 상태를 읽지 못하면 버튼이 "다시 확인"이 되어 권한을 묻지 않고 다시 읽는다. 자세한 규칙은 [relay.md](relay.md)의 "Windows 리스너"와 [windows-mobile-remote.md](windows-mobile-remote.md).
+- **Windows**: 같은 스위치(기본 켜짐)·포트(기본 `43139`)·상태 줄에 **방화벽 규칙** 줄이 더 있다. Tailscale 어댑터는 fd7a:115c:a1e0::/48 주소를 가진 어댑터이고(이름은 보지 않는다), 그 어댑터의 두 범위 주소에만 주소마다 하나씩 `TcpListener`로 연다. 한도·거절·끝점 알리기는 Mac과 같고, MagicDNS 이름은 싣지 않는다. Windows 방화벽은 줄의 "규칙 추가" 버튼을 누를 때 UAC 확인을 거쳐 규칙 하나(이 앱만, 모든 프로필, TCP, 이 포트, 상대와 닿는 로컬 주소 둘 다 Tailscale 범위)를 더하고(이미 있으면 그 자리에서 고친다), "규칙 지우기" 버튼이나 규칙이 있는 채 원격·직접 연결을 끄는 클릭이 지운다. 규칙의 상태를 읽지 못하면 버튼이 "다시 확인"이 되어 권한을 묻지 않고 다시 읽는다. 자세한 규칙은 [relay.md](relay.md)의 "Windows 리스너".
 - **페어링**: QR에 선택 파라미터 `direct=`(쉼표로 구분한 `host:port`, 퍼센트 인코딩)가 붙는다. Tailscale CLI가 있으면 `tailscale status --json`의 MagicDNS 이름(`….ts.net`)도 함께 싣는다. 이 파라미터를 모르는 구버전 앱은 무시하고 릴레이로 붙는다.
 - **이미 페어링한 휴대폰**: 호스트는 `"direct"` 기능을 광고하고, `auth_ok`와 `GET /m1/info`에 지금의 끝점 목록 `direct: string[]`을 싣는다(직접 연결이 꺼져 있거나 Tailscale이 없으면 빈 배열). 휴대폰은 `"direct"` 기능을 광고한 호스트의 목록만 받아 저장된 목록을 바꾼다. 그래서 QR 없이도 접속할 때마다 최신 주소를 알고, Mac이 직접 연결을 끄면 시도를 멈춘다.
 - **휴대폰**: 접속할 때마다 저장된 끝점 가운데 **주소만** `ws://<끝점>/ws?v=1`(서버 id·연결 id 없음)로 **모두 동시에** 열어 1.8초 안에 먼저 열린 것을 쓰고, 하나도 열리지 않거나 모두 바로 거절되면 그 즉시 릴레이로 간다. MagicDNS 이름은 저장만 하고 열지 않는다(휴대폰에 Tailscale 경로가 없으면 공개 DNS에 묻게 되므로). 열린 직접 소켓이 3초 안에 `auth_ok`까지 가지 못하면 — 다른 기기가 그 주소를 써서 공개키가 다름, 핸드셰이크 지연, Mac이 받지 않음, Mac의 일반 거절(`unauthorized`) — 페어링을 지우지 않고 곧바로 릴레이로 가서, 해제·키 교체 같은 진짜 이유는 릴레이에서 듣는다. 직접 연결이 끊기면 평소의 재접속 간격(1.5초부터 2배씩 최대 30초)을 지키며 같은 순서로 다시 붙는다. 호스트 카드에는 연결된 경로가 "Tailscale 직접" 또는 "릴레이" 배지로 보인다.
@@ -217,7 +217,7 @@ CompareView      { protocol, gone?: true, id, request, baseCommit, baseShort, ba
 
 `"screenShare"`는 BETA 화면 보기·조작 기능의 문이다. 세션 요청 라우트와 E2EE 시그널링 메시지 규약은 `docs/relay.md`의 "화면 공유 시그널링"에 있다.
 
-**지금은 Mac과 Windows에서 멈춰 있다**(Windows는 `native/windows/MightyCode.Core/Remote/ScreenShareAvailability.cs`의 `Enabled`, 같은 규칙). 릴레이가 TURN 서버가 없는 Cloudflare Workers로 옮겨 가므로, Mac은 `ScreenShareAvailability.enabled`(`native/macos/Sources/MightyCore/Remote/ScreenShareAvailability.swift`)가 `false`인 동안 엔진·메뉴 막대 항목을 만들지 않고 화면 기록 권한도 묻지 않는다. 그래서 `"screenShare"`를 알리지 않고 `/m1/screen-share/*`는 503이며, 휴대폰은 이 기능을 내보이지 않는다. 설정의 화면 보기·조작 칸에는 멈췄다는 한 줄만 보인다. 코드는 모두 남아 있고 이 값을 `true`로 되돌리면 돌아온다.
+**지금은 Mac과 Windows에서 멈춰 있다**(`native/tauri/crates/mighty-remote/src/screen/mod.rs`의 `ENABLED`, 0.4의 Swift·C# `ScreenShareAvailability`와 같은 규칙). 릴레이가 TURN 서버가 없는 Cloudflare Workers로 옮겨 가므로, 이 값이 `false`인 동안 엔진·메뉴 막대 항목을 만들지 않고 화면 기록 권한도 묻지 않는다. 그래서 `"screenShare"`를 알리지 않고 `/m1/screen-share/*`는 503이며, 휴대폰은 이 기능을 내보이지 않는다. 설정의 화면 보기·조작 칸에는 멈췄다는 한 줄만 보인다. 코드는 모두 남아 있고 이 값을 `true`로 되돌리면 돌아온다.
 
 공통 오류: 알 수 없는 실행 창·항목 404, 형식 오류·허용 값 밖의 문자열·필수 필드 누락 400, 지금 상태에서 할 수 없음 409, 크기 초과 413. 허용 값 밖의 값을 조용히 기본값으로 바꾸지 않는다.
 
@@ -829,22 +829,15 @@ MobilePushMessage {
 
 ## 데스크톱 구현
 
-- `MightyCore/Remote/RelayChannel.swift`: X25519·HKDF·ChaCha20-Poly1305 채널, 호스트 키쌍 파일, 페어링 오퍼.
-- `MightyCore/Remote/RelayLink.swift`: 제어 소켓을 새로 여는 규칙(ping 간격, 네트워크 경로 변화 판단). 동작은 [relay.md](relay.md) "재접속".
-- `MightyCore/Remote/MobileRemoteService.swift`: 릴레이 제어 소켓과 재접속(ping·네트워크 변화·깨어남·수동), 휴대폰별 데이터 소켓(핸드셰이크·인증·요청 처리 — 릴레이로 온 것이든 직접 온 것이든 같은 `RelayClientConnection`), 직접 연결의 켜고 끄기와 주소 재확인, m1 라우팅, 리비전 대기·알림. 페어링 키는 `<데이터 폴더>/mobile-remote/mobile-remote.key`, 키쌍은 `relay-keypair.json`(모두 소유자만 읽기).
-- `MightyCore/Remote/MobileDirect.swift`: Tailscale 직접 연결 — Tailscale 인터페이스 고르기(`select(interfaces:)`: fd7a:115c:a1e0::/48 주소를 가진 `utun`만, 그 인터페이스의 두 범위 주소만), MagicDNS 이름, 끝점 쓰기·읽기, 주소마다 하나씩 그 `utun`에 고정해 여는 WebSocket 리스너(`MobileDirectListener`, 프레임 1 MiB, 동시 연결 36개, 한도 밖 연결은 `forceCancel`), 데이터 소켓 추상화(`RelayFrameSocket`: 릴레이의 `URLSessionWebSocketTask`와 직접 연결의 `NWConnection`).
-- Windows: `MightyCode.Core/Remote/TailscaleAddresses.cs`(같은 규칙, 어댑터 이름 없이), `MobileDirect.cs`(한도·끝점·업그레이드·입장·상태 줄), `MobileDirectListener.cs`(주소마다 `TcpListener`, 함께 36개), `MobileRelayHost.cs`(같은 `Connection`, `direct-` id, 일반 거절, 재확인), `MightyCode.Core/WindowsFirewallRule.cs`(방화벽 규칙 하나, UAC), WinUI `MainWindow.MobileRemote.cs`·`MainWindow.MobileDirect.cs`.
-- `MightyCode/AppStore+MobileRemote.swift`: 스냅샷·권한·대기열 변화를 리비전으로 바꾸고 명령을 실제 창에 적용하는 브리지.
-- 설정 화면의 **원격 연결 → 휴대폰** 탭: 스위치, 릴레이 주소, 연결 상태, Tailscale 직접 연결 스위치·포트·상태 줄, QR 코드, 키 다시 만들기, 구버전 앱 허용 스위치, 페어링된 기기 목록(이름·처음/마지막 접속·연결 중·새 기기 표시)과 기기별 해제.
-- `MightyCore/Remote/MobileRemoteSupport.swift`: 확장의 순수 규칙(이름·페이지·설정 검증, 상태줄·사용량 변환, 명령 매핑, 마이티 블록 투영과 리비전 요약, 안내형 프롬프트, `/guided`의 관문 판정 `guidedDecision`).
-- `MightyCore/Remote/MobileUploadStore.swift`: 첨부 업로드 저장소(0700 폴더·0600 파일, 순서·크기 검증, 기기·실행 창 범위, 단일 사용, 10분 만료).
-- `MightyCore/Remote/MobileDeviceRegistry.swift`: 기기 토큰 등록부와 인증 판정(`devices.json`).
-- `MightyCore/Remote/MobilePush.swift`: 푸시 알림의 계약과 규칙 — 봉인(`MobilePushSeal`), 메시지·버튼 모양, 창 목록 투영(`MobilePushPane`)과 계획기(`MobilePushPlanner`), 받을 휴대폰 고르기(`MobilePushRecipients`), 릴레이 전송(`MobilePushHTTPTransport`). 보내고 다시 시도하는 일은 `MobileRemoteService.swift`의 `pushObserve`가, 창 목록을 넘기는 일은 앱의 `MightyCode/AppStore+MobilePush.swift`가 한다. Windows는 `MightyCode.Core/Remote/MobilePush.cs`(같은 규칙)와 `MobilePushHub.cs`(창 변화를 모아 계획기에 넣고 전송·재시도).
-- `MightyCore/Remote/MobileWorkspaceFiles.swift`: 파일 라우트의 경로 거르기, 목록·미리보기 모양, 응답 크기 맞추기, 썸네일(svg는 `MobileHostDelegate.mobileSVGRasterizer`로 앱이 그림).
-- `MightyCore/Styles/StylePanelProjection.swift`: `MobileMighty.panel`이 되는 `StylePanel`의 모양과 골든 직렬화. Mac 패널과 같은 함수가 만든다(스타일 엔진 계약: [mighty-styles.md](mighty-styles.md) §5.6·§7.3).
-- `MightyCore/Remote/MobileLegacyStyleAdapter.swift`: 번들 Ouroboros의 `mighty.ouroboros`를 같은 투영에서 만드는 레거시 어댑터.
-- `MightyCore/Remote/MobileStructure.swift`: `mighty.structure`의 모양·한도와 창별 캐시(`MobileStructureCache`). `MightyStructure.make`의 결과를 그대로 줄인다.
-- `MightyCore/Remote/MobileFlow.swift`: 역할 보기(`roles=1`)의 모양과 그것을 짓는 함수(`MobileFlow.lead`·`role`·`card`·`delegate`·`returning`·`advisor`·`log`, `MobileMightySupport.blocks(roles:)`). 앱의 `AppStore.mobileMighty(roles:)`가 부르고, 직접 만든 에이전트의 정의는 `AppStore.mobileFlowDefinitions`가 메인 액터 밖에서 읽는다. Windows는 `MightyCode.Core/Remote/MobileFlow.cs`(같은 모양), `MobileDesktopRouter.RoleExtras`, WinUI `MobileSnapshot(roles)`·`MobileFlowDefinitions`.
+0.5부터 Mac·Windows가 같은 Rust 코드를 쓴다(`native/tauri/crates/mighty-remote`, 테스트 `cargo test -p mighty-remote`). 0.4의 Swift(`MightyCore/Remote/*.swift`)·C#(`MightyCode.Core/Remote/*.cs`) 구현은 MC-125에서 지웠다. 이 문서의 다른 곳에 남은 Swift·C# 이름은 그 앱들의 기록이다.
+
+- `src/relay/`: X25519·HKDF·ChaCha20-Poly1305 채널(`cipher.rs`), 릴레이 제어 소켓과 재접속·휴대폰별 데이터 소켓(`host.rs`, `connection.rs`), 다른 컴퓨터 쪽 클라이언트(`client.rs`). 동작은 [relay.md](relay.md).
+- `src/direct/`: Tailscale 직접 연결 — 리스너, 입장·업그레이드, 한도와 상태 줄. Tailscale 주소 규칙은 `src/tailscale.rs`.
+- `src/phone/`: `/m1` 라우터(`router.rs`), 리비전(`revisions.rs`), 마이티 블록·역할 보기 투영(`mighty.rs`, `flow.rs`), 레거시 스타일 어댑터(`legacy_style.rs`), 파일 라우트(`files.rs`), 첨부 업로드(`uploads.rs`), 데스크톱 앱 업데이트(`app_update.rs`).
+- `src/push/`: 푸시 알림의 봉인(`seal.rs`), 메시지·계획기(`message.rs`, `planner.rs`), 받을 휴대폰 고르기(`recipients.rs`), 릴레이 전송(`transport.rs`).
+- `src/screen/`: 화면 공유의 순수 코드(지금은 멈춰 있다).
+- `src/identity.rs`: 호스트 키쌍과 기기 등록부.
+- 앱 쪽 연결: `native/tauri/src-tauri/src/mobile.rs`, `phone.rs`, `direct.rs`, 설정 화면의 **원격 연결 → 휴대폰** 탭(`src-tauri/src/settings/remote.rs`).
 
 ## 모바일 앱
 

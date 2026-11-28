@@ -1,13 +1,13 @@
 //! The Mac's install helper (Swift `AppUpdateService.installScript`, AppUpdate.swift:298-404; plan §1.1, M-H) and what the app checks
 //! before it starts it (`AppStore.prepareAppUpdateInstall` and `verifyAppUpdatePackage`, AppStore+AppUpdate.swift:408-447).
 //!
-//! [`install_script`] writes the same text as Swift's for the same inputs, byte for byte (`tools/parity-mac install-script`,
-//! tests/app_update_mac_parity.rs): the single-quote rule, the extended-regex escaping of the running check, the headless modes left out
-//! of it, the `REPLACED` form when the new bundle lands under another name. The script waits for the app's pid (600 × 0.5 s), copies the
-//! staged bundle beside the installed one with `ditto`, leaves the update staged when the app runs again from there (install on quit),
-//! swaps by two renames with the signals ignored and a rollback, unregisters the old and staged copies from LaunchServices, registers the
-//! installed one and, with `relaunch`, opens it (`open -n`). The 0.4.x Mac app's own copy of this script installs the Rust bundle from
-//! 0.4.x (plan fact 1); this port is the Rust app's own 0.5 → 0.5.x updater.
+//! [`install_script`] writes the same text as Swift's for the same inputs, byte for byte (checked against the Swift app's own code while it
+//! was in the repository): the single-quote rule, the extended-regex escaping of the running check, the headless modes left out of it, the
+//! `REPLACED` form when the new bundle lands under another name. The script waits for the app's pid (600 × 0.5 s), copies the staged bundle
+//! beside the installed one with `ditto`, leaves the update staged when the app runs again from there (install on quit), swaps by two
+//! renames with the signals ignored and a rollback, unregisters the old and staged copies from LaunchServices, registers the installed one
+//! and, with `relaunch`, opens it (`open -n`). The 0.4.x Mac app's own copy of this script installs the Rust bundle from 0.4.x (plan fact
+//! 1); this port is the Rust app's own 0.5 → 0.5.x updater.
 //!
 //! [`prepare`] makes Swift's checks in Swift's order, each refusal in Swift's words: the running app is an `.app` in a folder this user
 //! may write (`errorNotWritable`), the staged bundle still passes [`super::stage_mac::validate`] (`errorPreflight`), then the script, and,

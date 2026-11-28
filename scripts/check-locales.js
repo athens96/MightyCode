@@ -5,8 +5,9 @@
 //        node scripts/check-locales.js --touched-since <sha>         # also check the desktop/web/Rust files touched since <sha>
 //        node scripts/check-locales.js --write-budget                # lower the Korean-literal budget to today's counts
 //
-// locales/ko.json and locales/en.json are the one source in this repository; the three
-// clients carry copies of them (docs/i18n.md). Plain node only, no dependencies.
+// locales/ko.json and locales/en.json are the one source in this repository; the phone carries
+// a copy of them and the web UI and Rust app read them directly (docs/i18n.md). Plain node only,
+// no dependencies.
 //
 //   1. ko and en have the same keys (and every other complete language has exactly en's keys)
 //   2. each key has the same placeholders ({name}) in both
@@ -35,11 +36,10 @@
 // An exemption that no longer matches anything fails, so the list cannot go stale.
 // --write-budget lowers each area to its count and never raises one.
 //
-// With --touched-since <sha>, the Windows Core, Windows WinUI, Windows web and Rust app
-// source files touched since that SHA (committed or not) must not keep hard-coded Korean
-// literals the budget counts: the budget's exempt files and regions and allowed literals stay
-// out, as they do in the ratchet. MainWindow.Smoke.cs and smoke*.rs are check diagnostics and
-// are left out.
+// With --touched-since <sha>, the Windows web and Rust app source files touched since that SHA
+// (committed or not) must not keep hard-coded Korean literals the budget counts: the budget's
+// exempt files and regions and allowed literals stay out, as they do in the ratchet. smoke*.rs
+// are check diagnostics and are left out.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -72,12 +72,14 @@ const COMPLETE_LANGUAGES = LANGUAGE_CONFIG.complete;
 const TRANSLATIONS = LANGUAGE_CONFIG.translations;
 const LANGUAGES = [...COMPLETE_LANGUAGES, ...TRANSLATIONS];
 const PLACEHOLDER = /\{([A-Za-z][A-Za-z0-9]*)\}/g;
-// `t("key")` / `t('key')` (phone, web), `L("key")` (Swift), `Locale.Get("key")` (C#),
+// `t("key")` / `t('key')` (phone, web),
 // `locale.get("key")` / `locale().get("key")` / `l.get("key")` / `Locale::new(...).get("key")` / `strings::get("key")` / `*.get_with("key")` (Rust)
-const REFERENCE = /(?:\b(?:t|L|Locale\.Get|(?:[A-Za-z0-9_]*locale|l)(?:\(\))?\s*\.get(?:_with)?|Locale::new\([^)]*\)\s*\.get(?:_with)?|strings::get(?:_with)?)|\.get_with)\(\s*["']([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+)["']/g;
+const REFERENCE = /(?:\b(?:t|(?:[A-Za-z0-9_]*locale|l)(?:\(\))?\s*\.get(?:_with)?|Locale::new\([^)]*\)\s*\.get(?:_with)?|strings::get(?:_with)?)|\.get_with)\(\s*["']([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+)["']/g;
+// `{{ui:key}}` (the help pages, docs/help/content)
+const HELP_REFERENCE = /\{\{ui:([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+)\}\}/g;
 const HANGUL = /[ᄀ-ᇿ㄰-㆏가-힯]/;
 const HANGUL_CODE = (code) => (code >= 0x1100 && code <= 0x11ff) || (code >= 0x3130 && code <= 0x318f) || (code >= 0xac00 && code <= 0xd7af);
-// `\uAC00` (C#, TS) and `\u{AC00}` (Swift, TS) spelled in a source. An even run of backslashes
+// `\uAC00` (TS) and `\u{AC00}` (TS, Rust) spelled in a source. An even run of backslashes
 // before it is an escaped backslash, not an escape, and is kept as it is.
 const UNICODE_ESCAPE = /(?<!\\)((?:\\\\)*)\\u(?:\{([0-9A-Fa-f]{1,6})\}|([0-9A-Fa-f]{4}))/g;
 
@@ -91,36 +93,11 @@ function decodeHangulEscapes(source) {
   });
 }
 
-/// The seven clients (the budget's areas). `roots` is where literals are counted and key
-/// references are found; `copies` are the copies that must be byte-identical to the original.
+/// The three clients (the budget's areas) and the help pages. `roots` is where literals are
+/// counted and key references are found; `copies` are the copies that must be byte-identical
+/// to the original. A `referencesOnly` source holds no app copy: only its `reference` calls
+/// count, as uses and as keys that must exist.
 const CLIENTS = [
-  {
-    label: 'macOS app',
-    roots: ['native/macos/Sources/MightyCode'],
-    extensions: ['.swift'],
-    copies: [],
-  },
-  {
-    label: 'macOS core',
-    roots: ['native/macos/Sources/MightyCore'],
-    extensions: ['.swift'],
-    copies: ['native/macos/Sources/MightyCore/Resources/Locales'],
-  },
-  {
-    label: 'Windows Core',
-    roots: ['native/windows/MightyCode.Core'],
-    extensions: ['.cs'],
-    copies: [],
-  },
-  {
-    label: 'Windows WinUI',
-    roots: ['native/windows/MightyCode.WinUI'],
-    extensions: ['.cs', '.xaml'],
-    // WinUI keeps no copy: it ships the root files themselves as Content. With no copy
-    // there is nothing to drift, so the check looks at that link instead.
-    copies: [],
-    linkedIn: 'native/windows/MightyCode.WinUI/MightyCode.WinUI.csproj',
-  },
   {
     label: 'phone',
     roots: ['mobile/app', 'mobile/src'],
@@ -128,7 +105,7 @@ const CLIENTS = [
     copies: ['mobile/src/locales'],
   },
   {
-    // The 0.5 web UI (`native/windows/web/src`, shared by Windows and macOS Tauri) reads the
+    // The web UI (`native/windows/web/src`, shared by Windows and macOS Tauri) reads the
     // root files through its bundler (`@locales/…`), so it has no copy. Its key references and
     // Korean-literal budget are both gated; unit tests (`*.test.ts(x)`) are left out.
     label: 'Windows web',
@@ -139,7 +116,7 @@ const CLIENTS = [
     defaultFixtureBudget: 0,
   },
   {
-    // The 0.5 Rust + Tauri app embeds the root files (mighty-core's locale.rs, include_str!),
+    // The Rust + Tauri app embeds the root files (mighty-core's locale.rs, include_str!),
     // so it has no copy either. Its key references and Korean-literal budget are both gated;
     // GUI smoke modules (`smoke.rs`, `smoke_*.rs`) and `#[cfg(test)]` items are left out.
     label: 'Rust app',
@@ -148,6 +125,16 @@ const CLIENTS = [
     copies: [],
     skipFile: /(?:^|\/)smoke(?:_[^/]*)?\.rs$/,
     defaultFixtureBudget: 0,
+  },
+  {
+    // The help pages name the app's words as `{{ui:key}}`; scripts/help/build.mjs reads them
+    // from the root files and fails on a key they do not have.
+    label: 'help',
+    roots: ['docs/help/content'],
+    extensions: ['.md'],
+    copies: [],
+    referencesOnly: true,
+    reference: HELP_REFERENCE,
   },
 ];
 
@@ -213,29 +200,6 @@ function stripComments(source) {
       if (character === quote) quote = null;
       out += character;
       index += 1;
-      continue;
-    }
-    // A `"""` block (Swift, C# raw strings) runs to the next `"""`, whatever quotes it holds.
-    if (source.startsWith('"""', index)) {
-      const close = source.indexOf('"""', index + 3);
-      const end = close < 0 ? source.length : close + 3;
-      out += source.slice(index, end);
-      index = end;
-      continue;
-    }
-    // A C# verbatim string (@"…", @$"…") has no backslash escapes; "" is its quote.
-    if (character === '@' && (source[index + 1] === '"' || (source[index + 1] === '$' && source[index + 2] === '"'))) {
-      let end = source.indexOf('"', index) + 1;
-      while (end < source.length) {
-        if (source[end] === '"') {
-          if (source[end + 1] === '"') { end += 2; continue; }
-          end += 1;
-          break;
-        }
-        end += 1;
-      }
-      out += source.slice(index, end);
-      index = end;
       continue;
     }
     if (character === '"' || character === "'" || character === '`') {
@@ -450,8 +414,7 @@ function stripSource(relative, source) {
 
 /// Counts the hard-coded Korean literals left: one per string literal that holds Hangul,
 /// one per line of Hangul text that JSX draws as it is, and, as a last resort, one per
-/// run of Hangul the literal pattern cannot see: text nested in an interpolation
-/// (Swift `"\(c ? "가" : "나")"`, C# `$"{(c ? "가" : "나")}"`) or inside a Swift `"""` block.
+/// run of Hangul the literal pattern cannot see (text nested in an interpolation, for one).
 const STRING_LITERAL = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
 const RUST_STRING_LITERAL = /(?<![A-Za-z0-9_])(?:b|c)?r(#*)"[\s\S]*?"\1|"(?:[^"\\]|\\.)*"/g;
 const JSX_TEXT = /^[^<>{}]*$/;
@@ -723,22 +686,55 @@ for (const client of CLIENTS) {
       }
     }
   }
-  if (client.linkedIn) {
-    if (!exists(client.linkedIn)) {
-      fail(`${client.label}의 ${client.linkedIn}이 없습니다.`);
-    } else {
-      const project = readText(client.linkedIn);
-      for (const language of LANGUAGES) {
-        const include = `../../../locales/${language}.json`;
-        if (!project.includes(include)) {
-          fail(`${client.label}의 ${client.linkedIn}이 ${include}을 담지 않습니다.`);
-        }
-      }
-    }
-  }
 }
 
 // ── 4·5. Unused and missing keys, and the literals left ───────────────────────
+/// The string literals of comment-stripped Rust, read with the stripper's tokenizer: the
+/// literal pattern pairs the quote of a character literal such as `'"'` with the next string's
+/// and so misses the keys after it. Character literals and lifetimes are left out.
+function rustStringLiterals(stripped) {
+  const out = [];
+  let index = 0;
+  while (index < stripped.length) {
+    const next = skipRustStringOrChar(stripped, index);
+    if (next > index) {
+      if (stripped[index] !== "'") out.push(stripped.slice(index, next));
+      index = next;
+      continue;
+    }
+    index += 1;
+  }
+  return out;
+}
+
+/// A key built at run time from a fixed part and a variable one is a use of every key of
+/// that shape: `format!("graph.ouroboros.ac.{state}")` and `format!("run.blocked.{}Remote", …)`
+/// (Rust), `` t(`layout.mode.${mode}`) `` and `t('layout.mode.' + mode)` (phone, web). Each
+/// variable part stands for one key segment or a part of one. The families are returned as
+/// templates whose variable parts are written `{}`.
+const FAMILY_PLACEHOLDER = /\$\{[^}`]*\}|\{[A-Za-z0-9_]*\}/g;
+const FAMILY_TEMPLATE = /^[A-Za-z][A-Za-z0-9_]*(?:\.(?:[A-Za-z0-9_]|\{\})+)+$/;
+const RUST_FORMAT = /\bformat!\(\s*"((?:[^"\\]|\\.)*)"/g;
+const CONCATENATED_PREFIX = /["'`]([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*\.)["'`]\s*\+/g;
+
+function keyFamilies(relative, stripped, literals) {
+  const candidates = [];
+  if (relative.endsWith('.rs')) {
+    for (const match of stripped.matchAll(RUST_FORMAT)) candidates.push(match[1]);
+  } else {
+    for (const literal of literals) if (literal.startsWith('`') && literal.includes('${')) candidates.push(literal.slice(1, -1));
+    for (const match of stripped.matchAll(CONCATENATED_PREFIX)) candidates.push(match[1] + '{}');
+  }
+  return candidates
+    .map((candidate) => candidate.replace(FAMILY_PLACEHOLDER, '{}'))
+    .filter((template) => template.includes('{}') && FAMILY_TEMPLATE.test(template));
+}
+
+function familyPattern(template) {
+  const parts = template.split('{}').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp('^' + parts.join('[A-Za-z0-9_]+') + '$');
+}
+
 const knownKeys = new Set(koKeys);
 const referenced = new Map(); // key -> Set<client label>
 const report = [];
@@ -750,6 +746,7 @@ for (const client of CLIENTS) {
   let files = 0;
   const keys = new Set();
   const calledFrom = new Map(); // key -> first file path that references it
+  const families = new Set(); // key templates built at run time (keyFamilies)
   for (const root of client.roots) {
     for (const relative of walk(root, client.extensions, [])) {
       if (client.skipFile?.test(relative)) continue;
@@ -761,19 +758,27 @@ for (const client of CLIENTS) {
         exempt += classified.exempt;
         allowed += classified.allowed;
       }
-      const stripped = stripSource(relative, source);
-      for (const match of stripped.matchAll(REFERENCE)) {
+      const stripped = client.referencesOnly ? source : stripSource(relative, source);
+      for (const match of stripped.matchAll(client.reference ?? REFERENCE)) {
         keys.add(match[1]);
         if (!calledFrom.has(match[1])) calledFrom.set(match[1], relative);
       }
+      if (client.referencesOnly) continue;
       // A key kept in a table and looked up indirectly is a reference too: a string
       // literal whose content is exactly a key counts as a use.
       const pattern = literalPatternFor(relative);
-      for (const literal of stripped.match(pattern) ?? []) {
+      const stringLiterals = stripped.match(pattern) ?? [];
+      if (relative.endsWith('.rs')) stringLiterals.push(...rustStringLiterals(stripped));
+      for (const literal of stringLiterals) {
         const inner = literalInner(relative, literal);
         if (knownKeys.has(inner)) keys.add(inner);
       }
+      for (const family of keyFamilies(relative, stripped, stringLiterals)) families.add(family);
     }
+  }
+  for (const family of families) {
+    const shape = familyPattern(family);
+    for (const key of knownKeys) if (shape.test(key)) keys.add(key);
   }
   for (const key of keys) {
     if (!referenced.has(key)) referenced.set(key, new Set());
@@ -819,7 +824,7 @@ if (budget) {
     if (typeof row.budget !== 'number') {
       fail(`${BUDGET}의 areas에 ${row.label}의 상한이 없습니다.`);
     } else if (row.literals > row.budget) {
-      fail(`${row.label}: 한국어 하드코딩 문구가 ${row.literals}개로 상한 ${row.budget}개를 넘습니다. L()/Locale.Get()/t()/locale.get() 키로 옮기세요.`);
+      fail(`${row.label}: 한국어 하드코딩 문구가 ${row.literals}개로 상한 ${row.budget}개를 넘습니다. t()/locale.get() 키로 옮기세요.`);
     } else if (row.literals < row.budget) {
       staleAreas.push(row);
     }
@@ -839,14 +844,7 @@ if (budget) {
 
 // ── Touched desktop/web/Rust files (--touched-since) ──────────────────────────
 if (TOUCHED_SINCE) {
-  const SMOKE_EXEMPT = 'native/windows/MightyCode.WinUI/MainWindow.Smoke.cs';
-  const touchedClients = CLIENTS.filter(
-    (c) =>
-      c.label === 'Windows Core' ||
-      c.label === 'Windows WinUI' ||
-      c.label === 'Windows web' ||
-      c.label === 'Rust app',
-  );
+  const touchedClients = CLIENTS.filter((c) => c.label === 'Windows web' || c.label === 'Rust app');
 
   const touchedSet = new Set();
   function addDiffLines(output) {
@@ -887,7 +885,6 @@ if (TOUCHED_SINCE) {
     for (const root of client.roots) {
       for (const relative of walk(root, client.extensions, [])) {
         if (client.skipFile?.test(relative)) continue;
-        if (relative === SMOKE_EXEMPT) continue;
         if (!touchedSet.has(relative)) continue;
         // What the budget counts: exempt smoke files and regions and allowed literals stay out.
         const count = classifyLiterals(relative, readText(relative), false).counted;
@@ -945,10 +942,8 @@ function documentation() {
   out.push('');
   out.push('| 클라이언트 | 사본 |');
   out.push('| --- | --- |');
-  out.push('| macOS | `native/macos/Sources/MightyCore/Resources/Locales` (`Package.swift`의 `.copy`) |');
-  out.push('| Windows | `MightyCode.WinUI.csproj`의 `Content` 연결 — 뿌리의 파일 자체를 옮기므로 어긋날 수 없다 |');
-  out.push('| Windows 웹 창 (0.5 공통 UI) | 사본 없음 — 번들러(`@locales/…`)가 뿌리의 파일 자체를 읽는다 |');
-  out.push('| Rust + Tauri (0.5 호스트) | 사본 없음 — `mighty-core`의 `locale.rs`가 `include_str!`로 뿌리의 파일 자체를 포함한다 |');
+  out.push('| 웹 창 (Windows·macOS 공통 UI) | 사본 없음 — 번들러(`@locales/…`)가 뿌리의 파일 자체를 읽는다 |');
+  out.push('| Rust + Tauri (호스트) | 사본 없음 — `mighty-core`의 `locale.rs`가 `include_str!`로 뿌리의 파일 자체를 포함한다 |');
   out.push('| 전화기 | `mobile/src/locales` (`mobile/src/lib/i18n.ts`가 import) |');
   out.push('');
   out.push('`node scripts/check-locales.js`가 네 언어 모두 사본이 원본과 바이트까지 같은지, 키 집합과 자리표가');
@@ -998,10 +993,8 @@ function documentation() {
   out.push('상한보다 적으면 상한이 낡아서 검사가 실패한다. 상한은 `node scripts/check-locales.js --write-budget`으로');
   out.push('낮추기만 한다. 아래 예외와 허용 문구는 세지 않는다.');
   out.push('');
-  out.push('문자열 리터럴 하나가 하나다. 리터럴 패턴이 보지 못하는 한글, 곧 보간 안에 든 글(Swift');
-  out.push('`"\\(c ? "가" : "나")"`, C# `$"{(c ? "가" : "나")}"`)과 Swift `"""` 블록 안의 글도 따옴표 없는 덩어리마다');
-  out.push('하나로 센다. 2-1 단계에서 이 마지막 계산을 더하면서 다른 영역의 상한도 실제 수로 다시 맞췄다: macOS core 872→874,');
-  out.push('Windows WinUI 189→190, 전화기 202→219. Windows Core는 SlashCommandStrings가 공유 키로 옮겨 161→137로 내려갔다.');
+  out.push('문자열 리터럴 하나가 하나다. 리터럴 패턴이 보지 못하는 한글(보간 안에 든 글 같은 것)도 따옴표 없는');
+  out.push('덩어리마다 하나로 센다.');
   out.push('');
   out.push('| 클라이언트 | 남은 문구 | 상한 | 예외 | 허용 | 소스 파일 | 옮긴 키 |');
   out.push('| --- | --- | --- | --- | --- | --- | --- |');
@@ -1047,7 +1040,7 @@ function documentation() {
   if (v8.length > 0) {
     const total = v8.reduce((sum, file) => sum + file.count, 0);
     out.push(`- v8 작업: 고정된 스타일 엔진(v7)의 코드에 남은 한국어 문구 ${total}개. 엔진이 v7로 고정되어 지금은`);
-    out.push('  옮기지 않고 예외로 둔다. 스타일 엔진 v8에서 `L()` 키로 옮긴다.');
+    out.push('  옮기지 않고 예외로 둔다. 스타일 엔진 v8에서 `t()` 키로 옮긴다.');
     // Code-point order, not localeCompare: the generated file must not depend on the runner's locale.
     for (const file of [...v8].sort((a, b) => (a.relative < b.relative ? -1 : a.relative > b.relative ? 1 : 0))) {
       out.push(`  - \`${file.relative}\` ${file.count}개`);

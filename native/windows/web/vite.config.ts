@@ -71,7 +71,7 @@ function pruneShiki(): Plugin {
 // The Rust + Tauri app's build (`vite build --mode tauri`, native/tauri) also lets the page reach Tauri's IPC, which it fetches
 // from http://ipc.localhost on Windows (ipc: elsewhere), and frames HTML previews from the host's `mightyhtml` protocol, which
 // serves each folder under a host of its own (http://mightyhtml.h<id>.html.mighty.invalid on Windows, mightyhtml://h<id>… on
-// the Mac) where C# maps it as a WebView2 virtual host on https; the C# app's build keeps the policy as it was.
+// the Mac). The plain build keeps the older https frame host.
 function contentSecurityPolicy(tauri: boolean): Plugin {
   const ipc = tauri ? "; connect-src 'self' ipc: http://ipc.localhost" : '';
   const frames = tauri ? 'http://*.html.mighty.invalid mightyhtml:' : 'https://*.html.mighty.invalid';
@@ -87,8 +87,8 @@ function contentSecurityPolicy(tauri: boolean): Plugin {
 }
 
 // The repo's locale files and design tokens are the single source: imported where they live, never copied.
-// `base: './'` keeps every asset path relative, so the host can serve dist/ from any folder (WebShell.cs). The Tauri build goes
-// to dist-tauri/, so it never replaces the dist/ the C# build ships as Assets\Web.
+// `base: './'` keeps every asset path relative, so the host can serve the page from any folder. The app's build goes to
+// dist-tauri/; the plain dist/ does not ship.
 export default defineConfig(({ mode }) => ({
   base: './',
   // One tsconfig for every file, also the phone app's modules imported from mobile/src (whose own extends Expo's).

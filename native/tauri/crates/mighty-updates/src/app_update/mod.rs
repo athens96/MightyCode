@@ -32,11 +32,11 @@
 //! M-H (the Mac stage): what differs on the Mac is the profile's (`update_package`, `build_update_url_wins`, `update_needs_public_key`,
 //! `update_rechecks_sha256`), read by [`coordinator`] and [`service`]: the manifest's `macos` asset with `minimumSystemVersion`
 //! ([`manifest`]), `MightyCode-macos.zip`, the unpacking by `ditto` through the coordinator's stager, and `install.sh` started by the
-//! platform; Swift's verdicts are `tools/parity-mac`'s (tests/app_update_mac_parity.rs).
+//! platform; its text and parse were checked against the Swift app's own code while it was in the repository.
 //!
 //! The Windows halves (the mutex, the process wait, the detached start, WinHTTP, the registry) are W9-B's (mighty-platform's
 //! `UpdateInstaller`, `UpdateTransport` and `ProcessHost::start_detached`); the app's host is W9-C's. C#'s verdicts are kept in
-//! `native/contracts/fixtures/update-*` (written by `tools/parity/Update.cs`), which `tests/app_update_parity.rs` reads.
+//! `native/contracts/fixtures/update-*` (written by the C# app's own code before it was removed), which `tests/app_update_parity.rs` reads.
 
 pub mod address;
 pub mod auto;

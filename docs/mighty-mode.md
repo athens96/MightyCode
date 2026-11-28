@@ -1,5 +1,7 @@
 # 마이티 모드 (Claude · Codex)
 
+> 0.5부터 Mac·Windows는 같은 Rust 앱과 페이지를 쓴다. 본문에 남은 Swift·C#·WinUI 이름은 MC-125에서 지운 0.4 앱의 것이다.
+
 Claude·Codex·Antigravity 실행 창은 마이티 보기로 보인다. 같은 실행과 대화를 요청별 그래프로 표시하며, 따로 고를 것은 없다. 예전에 있던 기본(대화 로그) 보기는 없어졌고, 저장된 `agentViewMode`가 `default`이거나 비어 있어도 마이티로 불러온다(`agentViewMode`는 호환을 위해 저장·전송 형식에 남아 있다).
 
 ## 화면 흐름
@@ -283,7 +285,7 @@ Windows 앱에서도 Claude·Codex·Antigravity·pi·opencode·Hermes 실행 창
 
 **Windows에서 바꾼 것**(이 묶음 당시): macOS는 결과 파일을 클릭하면 미리보기 말풍선을 열지만, Windows는 그 파일을 기본 앱으로 연다. 워크스페이스 폴더 안의 실제 파일만 열고, 폴더 밖을 가리키는 경로는 열지 않는다. 지금은 Windows도 결과 파일 목록의 클릭을 참조 미리보기로 연다(`MainWindow.ReferencePreview.cs`).
 
-**이번 묶음 범위 밖**(이후 들어옴): 블록 크기 조절(모서리 손잡이·저장한 크기·공유 결과 크기와 **창에 맞추기** 버튼, 지금은 네 가장자리에서도 — `MainWindow.GraphBlockSizes.cs`·`ResizeEdges.cs`), 참조 링크 말풍선과 파일 미리보기, 요청 스타일 속성. 요청 / 실행 분리, 따라가기 카메라, 그림 블록, Ouroboros 실행 블록도 이후 들어왔다. 현황은 [windows-parity.md](windows-parity.md).
+**이번 묶음 범위 밖**(이후 들어옴): 블록 크기 조절(모서리 손잡이·저장한 크기·공유 결과 크기와 **창에 맞추기** 버튼, 지금은 네 가장자리에서도 — `MainWindow.GraphBlockSizes.cs`·`ResizeEdges.cs`), 참조 링크 말풍선과 파일 미리보기, 요청 스타일 속성. 요청 / 실행 분리, 따라가기 카메라, 그림 블록, Ouroboros 실행 블록도 이후 들어왔다. (`*.cs`는 MC-125에서 지운 0.4 C# 앱의 이름이다.)
 
 화면은 4a단계 Core(`MightyGraphLayout`·`MightyGraphCamera`·`ModelUsageFormat`·`ResultFiles`와 트래커)를 그대로 부르고, 두 플랫폼이 함께 읽는 `native/contracts/graph-vectors.json`으로 결과가 같음을 확인한다. 화면의 결정(스위치 대상, 블록 목록, 캡슐과 툴팁, 줌 단계, 휠 경로, 결과 파일 패널 규칙, 실행 표시)은 Core `MightyGraphViewModel`·`MightyGraphBlockModel`에 있고 WinUI는 그리기만 한다.
 

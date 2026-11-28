@@ -1,5 +1,5 @@
-//! The port against C# itself: `tests/parity/expected.json` is what C# MightyCode.Core answered for fixed inputs (written by the
-//! tiny .NET program beside it, `tests/parity/Program.cs`, which lists every input); each Rust function must answer the same.
+//! The port against C# itself: `tests/parity/expected.json` holds fixed inputs and what the C# 0.4.x app's core answered for them
+//! (written once by a .NET program, removed with the C# app); each Rust function must answer the same.
 #![cfg(windows)]
 
 use base64::Engine;

@@ -1,5 +1,7 @@
 # Pipeline view: a colour for each state (columns and cards)
 
+> **Past plan (done).** Its Swift (`native/macos`) and C# (`native/windows/MightyCode.*`) steps are for the 0.4 apps removed in MC-125. The current implementation is the Rust + Tauri app (`native/tauri`), its page (`native/windows/web`) and the phone (`mobile/`).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** In the Mighty view's 파이프라인 (structure / kanban), running, waiting, done, error and stopped look different at a glance on the Mac, on Windows (web shell and WinUI fallback) and on the phone:

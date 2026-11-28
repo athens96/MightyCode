@@ -1,4 +1,4 @@
-//! Tauri's build step, then W9's release stamp (plan §1.2, D3; as scripts/build-windows.ps1 stamps C#'s assembly metadata):
+//! Tauri's build step, then W9's release stamp (plan §1.2, D3):
 //! `MIGHTY_RELEASE=1`, `MIGHTY_UPDATE_PUBLIC_KEY` (32 bytes of standard base64) and `MIGHTY_UPDATE_URL` (an https address with a host),
 //! read from the environment and handed to `build_info.rs` as `MIGHTY_BUILD_*`. A malformed stamp fails the build, and so does a release
 //! stamp without a valid key and address. No stamp is a development build (no key, no address, writes only with `--allow-state-write`).

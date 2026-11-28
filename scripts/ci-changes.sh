@@ -8,9 +8,9 @@
 #   - pull_request: run, no help, no rust (native-tauri.yml runs the Rust checks on pull requests).
 #   - push of a release commit ("(release) x.y.z: ..."): run, rust and help (the help site's pictures come from it).
 #   - any other push: no help, and the platform is skipped when every changed file belongs to the other one only
-#     (macOS: native/windows/ except native/windows/web/, the page both OSes ship, and relay/; Windows: native/macos/ or relay/).
-#     rust runs with the platform when a changed file is one the Rust workspace builds, tests or reads (native/tauri, the page and
-#     the C# and Swift sources its parity tools compile, native/contracts, locales, styles, assets, mods, docs/help, scripts/fixtures,
+#     (macOS: native/windows/ except native/windows/web/, the page both OSes ship, and relay/; Windows: relay/).
+#     rust runs with the platform when a changed file is one the Rust workspace builds, tests or reads (native/tauri, the page,
+#     native/contracts, locales, styles, assets, mods, docs/help, scripts/fixtures,
 #     libghostty's fetch, VERSION, the two workflows and this script). Anything else, or a push whose range cannot be read (a new
 #     branch, a force-push), runs both.
 # Env: EVENT, BEFORE (github.event.before), MESSAGE (the head commit's message), FULL (the dispatch input), GITHUB_SHA.
@@ -20,10 +20,10 @@ platform="${1:?macos or windows}"
 case "$platform" in
   # other: the other platform's files; shared: files under `other` that this platform ships too.
   macos) other='^(native/windows/|relay/)'; shared='^native/windows/web/' ;;
-  windows) other='^(native/macos/|relay/)'; shared='^$' ;;
+  windows) other='^(relay/)'; shared='^$' ;;
   *) echo "unknown platform $platform" >&2; exit 2 ;;
 esac
-rust_paths='^(native/(tauri|windows|macos|contracts)/|locales/|styles/|assets/|mods/|docs/help/|scripts/fixtures/|scripts/fetch-ghosttykit\.sh$|scripts/ci-changes\.sh$|VERSION$|\.github/workflows/native-(windows|macos)\.yml$)'
+rust_paths='^(native/(tauri|windows|contracts)/|locales/|styles/|assets/|mods/|docs/help/|scripts/fixtures/|scripts/fetch-ghosttykit\.sh$|scripts/ci-changes\.sh$|VERSION$|\.github/workflows/native-(windows|macos)\.yml$)'
 run=true
 rust=true
 help=false

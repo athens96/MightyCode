@@ -30,11 +30,4 @@ Mac에서는 한 앱 창 안에서 워크스페이스마다 하나의 배치 영
 
 Mac의 선택 필드 `paneLayoutModes`와 `paneLayoutActiveSessionIds`는 각각 워크스페이스별 보기 모드와 마지막 선택 세션을 저장한다. 이전 전역 `layout` 값은 기존 파일을 불러올 때만 참고한다. 다른 워크스페이스의 세션을 가리키거나 잘못된 모드인 항목은 정규화한다. Windows는 기존 배치 구현을 유지한다.
 
-Mac 통합 검사는 새 임시 프로필로 실행한다.
-
-```sh
-release/native-macos/MightyCode.app/Contents/MacOS/MightyCode \
-  --layout-smoke-test --smoke-exit --profile /tmp/mighty-layout-smoke
-```
-
-`layout-smoke-result.json`과 실제 창 이미지를 프로필 폴더에 저장한다. 실제 창의 hit test와 NSWindow 마우스 이벤트를 통해 탭 합치기·분할·순서 변경·취소 및 드롭 전 미리보기를 검사한다. 이는 네이티브 합성 이벤트 검사이며 물리 마우스 장치 입력은 아니다. 실제 Ghostty PTY 유지, 초안·첨부 보존, 저장·복원도 검사하고 AI 요청은 전송하지 않는다.
+0.5의 검사는 페이지의 `native/windows/web/src/layout/`(`geometry.test.ts`, `tabDrag.test.ts`)와 앱 스모크(`--smoke-test`)다. 아래는 MC-125에서 지운 0.4 Swift 앱의 통합 검사(`--layout-smoke-test`)의 기록이다. 실제 창의 hit test와 NSWindow 마우스 이벤트를 통해 탭 합치기·분할·순서 변경·취소 및 드롭 전 미리보기를 검사한다. 이는 네이티브 합성 이벤트 검사이며 물리 마우스 장치 입력은 아니다. 실제 Ghostty PTY 유지, 초안·첨부 보존, 저장·복원도 검사하고 AI 요청은 전송하지 않는다.

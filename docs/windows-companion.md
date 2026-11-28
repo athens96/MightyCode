@@ -1,5 +1,7 @@
 # Windows 동반 펫
 
+> 0.4 Swift·C# 앱(MC-125에서 지움)의 기록이다. 0.5의 순수 규칙은 `native/tauri/crates/mighty-companion`이 옮겨 받았다.
+
 Mac 기준은 `AgentCompanion.swift`, `AgentCompanionViews.swift`, `CompanionBubbleController.swift`, `MightyCore/ResizeEdges.swift`다. Windows 구현은 `Companion.cs`, `CompanionBubbleLayout.cs`, `CompanionOverlay.cs`, `MainWindow.Companion*.cs`에 있다.
 
 ## 크기와 입력

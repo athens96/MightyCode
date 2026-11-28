@@ -1,5 +1,7 @@
 # 모바일 온보딩 빈틈 — 정리
 
+> 0.4 시절의 기록이다. 아래의 Mac 쪽 파일(`native/macos/…`)과 그 검사 명령(`scripts/test-native-macos.sh`)은 MC-125에서 Swift 앱과 함께 지웠고, 데스크톱 호스트는 지금 `native/tauri`의 Rust 앱이다.
+
 ## 요약
 
 v4 폰 앱은 개발용으로 쓰기에 일곱 군데가 비어 있었습니다. 아이콘과 스플래시가

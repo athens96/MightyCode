@@ -1,18 +1,9 @@
-//! End to end against C#: RunService starts a Claude pane's request through the OS's real ProcessHost (Windows'; the Mac's since M-A); the fake CLI
-//! (`--replay-cli claude-stream-subagents`) asks one Bash permission, which the host allows, and one plan, which it approves for
-//! auto-edit, then replays the recording. C#'s DesktopService runs the same fake the same way (`tools/parity run-replay`), and the
-//! two panes must be the same state, and the CLI must have been sent the same answers.
-//!
-//! What may differ is taken out of both before the comparison: what is new on every run (ids, times, durations, the workspace's id,
-//! the pane's activity ids, which hash the run's random id) and the graph runs (mighty-graph's tracker, plugged in by the lead). The
-//! graph tracker also decides which tool rows a sub-agent's block takes from the pane (C# `ExecutionGraphTracker.Activity`); the
-//! stub here takes the rows of the tools a sub-agent's own frames call, as C#'s tracker does for this recording.
-//!
-//! Without the .NET 10 SDK the comparison says so and passes (`MIGHTY_PARITY=require` makes it fail), as mighty-core's parity
-//! check does; the Rust run's own checks hold either way.
+//! End to end: RunService starts a Claude pane's request through the OS's real ProcessHost (Windows'; the Mac's since M-A); the fake
+//! CLI (`--replay-cli claude-stream-subagents`) asks one Bash permission, which the host allows, and one plan, which it approves for
+//! auto-edit, then replays the recording. The CLI must have been sent those answers and the pane must hold the run's conversation and
+//! plan. The graph tracker decides which tool rows a sub-agent's block takes from the pane (C# `ExecutionGraphTracker.Activity`); the
+//! stub here takes the rows of the tools a sub-agent's own frames call.
 
-#[path = "../../../tools/parity/build_lock.rs"]
-mod build_lock;
 mod common;
 
 use std::collections::HashSet;
@@ -20,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mighty_core::graph::MightyGraphRun;
-use mighty_core::json::Wire;
 use mighty_core::model::{AgentActivity, AppSnapshot, LogEntry, RunSession, Workspace};
 use mighty_run::ServiceEvent;
 use mighty_run::graph::{GraphFactory, GraphSink, GraphStart};
@@ -88,7 +78,7 @@ impl GraphSink for ChildToolsSink {
     }
 }
 
-/// The folders C#'s `run-replay` makes in its work folder: the workspace, the plugin, the record.
+/// The run's folders in its work folder: the workspace, the plugin, the record.
 fn prepare(work: &Path) -> (PathBuf, String, PathBuf) {
     let folder = work.join("workspace");
     std::fs::create_dir_all(&folder).unwrap();
@@ -157,90 +147,8 @@ async fn rust_run(work: &Path) -> (RunSession, Vec<Value>) {
     (session, answers.lines().filter(|l| !l.is_empty()).map(common::json).collect())
 }
 
-/// Whether a .NET 10 SDK is installed (`dotnet --list-sdks` lists a `10.x` one): the parity tool's own build needs it. Without it the
-/// check says so and passes, or fails under `MIGHTY_PARITY=require`; with it a build that fails is the check's failure.
-#[allow(clippy::disallowed_methods, reason = "the check's own .NET probe, no child of the app")]
-fn dotnet_10() -> bool {
-    let listed = std::process::Command::new("dotnet").arg("--list-sdks").output();
-    let found = matches!(&listed, Ok(output) if output.status.success() && String::from_utf8_lossy(&output.stdout).lines().any(|line| line.starts_with("10.")));
-    if !found {
-        let why = "no .NET 10 SDK (dotnet --list-sdks)";
-        assert!(std::env::var("MIGHTY_PARITY").as_deref() != Ok("require"), "{why}");
-        eprintln!("skipped: {why}");
-    }
-    found
-}
-
-/// The C# run (`tools/parity run-replay`), or None without the .NET SDK.
-#[allow(clippy::disallowed_methods, reason = "the check's own .NET build and tool, no child of the app")]
-fn csharp_run(work: &Path) -> Option<(Value, Vec<Value>)> {
-    let tauri = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let tool = tauri.join("target/parity-cs");
-    if !dotnet_10() {
-        return None;
-    }
-    let build = build_lock::hold(&tauri.join("target"));
-    let built = std::process::Command::new("dotnet")
-        .arg("build")
-        .arg(tauri.join("tools/parity/Parity.csproj"))
-        .args(["-c", "Release", "-o"])
-        .arg(&tool)
-        .args(["--nologo", "-v", "quiet"])
-        .status();
-    drop(build);
-    assert!(matches!(built, Ok(status) if status.success()), "the C# parity tool did not build ({built:?})");
-    let out = work.join("out");
-    let ran = std::process::Command::new("dotnet")
-        .arg(tool.join("parity.dll"))
-        .arg("run-replay")
-        .arg(common::fake_cli())
-        .arg(RECORDING)
-        .arg(work)
-        .arg(&out)
-        .status()
-        .expect("dotnet");
-    assert!(ran.success(), "the C# replay failed");
-    let session = common::json(&std::fs::read_to_string(out.join("session.json")).unwrap());
-    let answers = std::fs::read_to_string(out.join("answers.jsonl")).unwrap();
-    Some((session, answers.lines().filter(|l| !l.is_empty()).map(common::json).collect()))
-}
-
-fn remove(value: &mut Value, keys: &[&str]) {
-    if let Some(object) = value.as_object_mut() {
-        for key in keys {
-            object.remove(*key);
-        }
-    }
-}
-
-/// The pane without what is new on every run, and without the graph runs (mighty-graph's).
-fn comparable(mut session: Value) -> Value {
-    remove(&mut session, &["workspaceId", "createdAt", "runTiming", "graphRuns"]);
-    for entry in session["logs"].as_array_mut().into_iter().flatten() {
-        remove(entry, &["id", "timestamp"]);
-        if let Some(activity) = entry.get_mut("activity") {
-            remove(activity, &["id", "durationMs"]);
-        }
-    }
-    if let Some(usage) = session.get_mut("sessionUsage") {
-        remove(usage, &["updatedAt", "rateLimitsUpdatedAt"]);
-    }
-    for record in session["planHistory"].as_array_mut().into_iter().flatten() {
-        remove(record, &["receivedAt", "decidedAt", "graphRunId"]);
-    }
-    if let Some(progress) = session.get_mut("todoProgress") {
-        remove(progress, &["runId"]);
-    }
-    if let Some(work) = session.get_mut("backgroundWork") {
-        for task in work["tasks"].as_array_mut().into_iter().flatten() {
-            remove(task, &["startedAt", "endedAt"]);
-        }
-    }
-    session
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn a_replayed_run_leaves_the_state_csharp_leaves() {
+async fn a_replayed_run_answers_the_cli_and_leaves_its_state() {
     common::korean();
     let rust_work = common::temp("replay-rs");
     let (session, answers) = rust_run(&rust_work).await;
@@ -275,19 +183,5 @@ async fn a_replayed_run_leaves_the_state_csharp_leaves() {
         "the plan is kept, approved"
     );
 
-    let csharp_work = common::temp("replay-cs");
-    prepare(&csharp_work);
-    if let Some((expected, expected_answers)) = csharp_run(&csharp_work) {
-        assert_eq!(answers, expected_answers, "the CLI got the answers C# sends");
-        let ours = comparable(common::json(&session.to_json()));
-        let theirs = comparable(expected);
-        assert!(
-            ours == theirs,
-            "the pane differs from C#'s\n--- Rust\n{}\n--- C#\n{}",
-            serde_json::to_string_pretty(&ours).unwrap(),
-            serde_json::to_string_pretty(&theirs).unwrap()
-        );
-    }
     common::remove_when_free(&rust_work).await;
-    common::remove_when_free(&csharp_work).await;
 }

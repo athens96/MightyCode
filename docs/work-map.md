@@ -2,7 +2,7 @@
 
 워크스페이스에서 해 온 일을 **버전 중심**으로 한눈에 보는 창이다. git 기록을 버전 태그(`v0.4.48`…)로 나눠, 버전마다 플랫폼별로 얼마나 일했는지, 릴리스됐는지, 어떤 주제의 일이었는지, 그 일을 시킨 내 요청이 무엇이었는지를 보여 준다. 읽기만 하며 저장소에 아무것도 쓰지 않는다.
 
-모델의 규칙(태그·범위·플랫폼·상태·요약 읽기)은 Mac(`MightyCore/WorkMap.swift`)과 Windows(`MightyCode.Core/WorkMap.cs`)가 똑같이 구현하고, 둘 다 `native/contracts/fixtures/work-map.json`으로 검사한다. 휴대폰은 같은 모델을 `/m1`로 받는다.
+모델의 규칙(태그·범위·플랫폼·상태·요약 읽기)은 Mac·Windows가 같은 Rust 코드(`native/tauri/crates/mighty-workmap`)로 구현하고, `native/contracts/fixtures/work-map.json`으로 검사한다. 휴대폰은 같은 모델을 `/m1`로 받는다.
 
 ## 여는 방법
 
@@ -127,12 +127,14 @@
 
 ## 구현
 
-| | Mac | Windows | 휴대폰 |
-|---|---|---|---|
-| 모델·규칙 | `MightyCore/WorkMap.swift` | `MightyCode.Core/WorkMap.cs` | `mobile/src/lib/work-map.ts`(표시 규칙만) |
-| 요약 실행·저장 | `MightyCore/WorkMapSummary.swift` | `MightyCode.Core/WorkMapSummary.cs` | — |
-| 창 | `WorkMapView.swift`, `AppStore+WorkMap.swift` | `MainWindow.WorkMap.cs`, `web/src/panes/workmap/` | `workmap.tsx` |
-| 휴대폰 경로 | `MobileRemoteService.swift` | `MobileDesktopRouter.cs` | `api/client.ts` |
-| 검사 | `WorkMapTests` | `WorkMapVerification.cs` | `work-map.test.ts` |
+| | Mac·Windows (Rust + Tauri) | 휴대폰 |
+|---|---|---|
+| 모델·규칙 | `native/tauri/crates/mighty-workmap/src/lib.rs` | `mobile/src/lib/work-map.ts`(표시 규칙만) |
+| 요약 실행·저장 | `mighty-workmap/src/summary.rs`, `service.rs` | — |
+| 창 | `native/tauri/src-tauri/src/workmap.rs`, `native/windows/web/src/panes/workmap/` | `workmap.tsx` |
+| 휴대폰 경로 | `native/tauri/crates/mighty-remote/src/phone/router.rs` | `api/client.ts` |
+| 검사 | `mighty-workmap/tests/work_map.rs`, `panes/workmap/model.test.ts` | `work-map.test.ts` |
+
+0.4의 Swift(`MightyCore/WorkMap.swift`)·C#(`MightyCode.Core/WorkMap.cs`) 구현은 MC-125에서 지웠다.
 
 문구 키는 모두 `workMap.*`(4개 언어, `locales/`).

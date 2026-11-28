@@ -1,8 +1,8 @@
 //! The build's update key and manifest address (C# `AppUpdateBuild`, AppUpdateCoordinator.cs:13-41; plan §1.2). Owner: W9-A.
 //!
-//! src-tauri's `build.rs` stamps `MIGHTY_UPDATE_PUBLIC_KEY` and `MIGHTY_UPDATE_URL` (as `build-windows.ps1` stamps C#'s assembly
-//! metadata) and `build_info.rs` hands the texts here: a key is 32 bytes of standard base64 (anything else reads as absent, Windows rule
-//! 1: "no public key"), an address an absolute https one with a host (anything else absent).
+//! src-tauri's `build.rs` stamps `MIGHTY_UPDATE_PUBLIC_KEY` and `MIGHTY_UPDATE_URL` and `build_info.rs` hands the texts here: a
+//! key is 32 bytes of standard base64 (anything else reads as absent, Windows rule 1: "no public key"), an address an absolute
+//! https one with a host (anything else absent).
 
 /// The build's two stamps as read (C# `AppUpdateBuild.PublicKey`, `ManifestUrl`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

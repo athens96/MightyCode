@@ -67,8 +67,8 @@ http-body-util = "0.1"
 native-tls = "0.2"
 tokio-native-tls = "0.3"
 
-# M-B: the ported Swift checks over UserDefaults read the shared settings rules (text appearance, language, help site) and parity-mac's
-# JSON; M-A's and M-H's checks (the update transport against a loopback server) run on tokio's runtime.
+# M-B: the ported Swift checks over UserDefaults read the shared settings rules (text appearance, language, help site); M-A's and
+# M-H's checks (the update transport against a loopback server) run on tokio's runtime.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 mighty-core.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time", "io-util"] }

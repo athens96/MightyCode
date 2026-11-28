@@ -1,5 +1,10 @@
 # Visual parity with the Mac
 
+> **Historical record.** This compared the page, as the C# WinUI app hosted it on Windows, with the Swift Mac app's help pictures.
+> MC-125 removed both apps (and `MainWindow.HelpCapture.cs`, `HelpDemoCli.cs`, `PaneView`, `CompanionOverlay` named below); the
+> page is now drawn by the Rust + Tauri app on both systems, whose `--help-capture` is `native/tauri/src-tauri/src/help_capture.rs`.
+> The table below is how things stood then, not a list of open work.
+
 The page is held to the Mac's help pictures (`release/mac-shots/…/help-shots/ko/<id>-<theme>.png`, taken by CI from the demo
 profile). Colours and surfaces come from the design tokens (owner decision); layout, sizes, type, shapes, icons, order and copy
 follow the Mac.

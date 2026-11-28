@@ -1,5 +1,7 @@
 # Natural Submit (A shared structure + B submit) Implementation Plan
 
+> **Past plan (done).** Its Swift (`native/macos`) and C# (`native/windows/MightyCode.*`) steps are for the 0.4 apps removed in MC-125. The current implementation is the Rust + Tauri app (`native/tauri`), its page (`native/windows/web`) and the phone (`mobile/`).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Every input shows input → pending → result. A submitted request appears the moment Enter is pressed, shows a simple "전송 중" loading until the run starts, and is always scrolled into view. The Mac, Windows (web page + host) and the phone share one pending model, motion tokens and an action list.

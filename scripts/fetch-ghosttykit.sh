@@ -1,16 +1,15 @@
 #!/bin/bash
-# Downloads, checks and unzips the prebuilt libghostty (GhosttyKit.xcframework) the Mac's terminal links: the binary target of the
-# vendored package (native/macos/Vendor/libghostty-spm/Package.swift), read from there by URL and checksum so the Swift app and the
-# Rust one always link the same library. Prints the unzipped xcframework's path (what MIGHTY_GHOSTTY_XCFRAMEWORK takes).
+# Downloads, checks and unzips the prebuilt libghostty (GhosttyKit.xcframework) the Mac's terminal links, by the URL and checksum
+# pinned in native/tauri/vendor/ghostty/GhosttyKit.pin. Prints the unzipped xcframework's path (what MIGHTY_GHOSTTY_XCFRAMEWORK takes).
 #
 #   scripts/fetch-ghosttykit.sh [cache folder]      default ~/Library/Caches/MightyCode/ghosttykit (MIGHTY_GHOSTTY_CACHE overrides)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PACKAGE="$ROOT/native/macos/Vendor/libghostty-spm/Package.swift"
-URL="$(sed -n 's/.*url: "\(https:[^"]*GhosttyKit\.xcframework\.zip\)".*/\1/p' "$PACKAGE" | head -n 1)"
-SUM="$(sed -n 's/.*checksum: "\([0-9a-f]\{64\}\)".*/\1/p' "$PACKAGE" | head -n 1)"
-[ -n "$URL" ] && [ -n "$SUM" ] || { echo "no GhosttyKit URL and checksum in $PACKAGE" >&2; exit 1; }
+PIN="$ROOT/native/tauri/vendor/ghostty/GhosttyKit.pin"
+URL="$(sed -n 's/^url=\(https:[^ ]*GhosttyKit\.xcframework\.zip\)$/\1/p' "$PIN" | head -n 1)"
+SUM="$(sed -n 's/^checksum=\([0-9a-f]\{64\}\)$/\1/p' "$PIN" | head -n 1)"
+[ -n "$URL" ] && [ -n "$SUM" ] || { echo "no GhosttyKit URL and checksum in $PIN" >&2; exit 1; }
 CACHE="${1:-${MIGHTY_GHOSTTY_CACHE:-$HOME/Library/Caches/MightyCode/ghosttykit}}/${SUM:0:16}"
 mkdir -p "$CACHE"
 ZIP="$CACHE/GhosttyKit.xcframework.zip"

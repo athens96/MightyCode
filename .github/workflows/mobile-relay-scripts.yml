@@ -142,7 +142,7 @@ jobs:
         run: node --test scripts/tests/check-locales.test.mjs scripts/tests/check-design-tokens.test.mjs scripts/tests/help-build.test.mjs
       - name: Python script unit tests
         env:
-          # ubuntu-latest's swiftc has no CryptoKit; sign with the hash-pinned cryptography package.
+          # Sign with the hash-pinned cryptography package.
           MIGHTY_SIGNER: cryptography
         run: python3 -m unittest scripts/tests/test_release.py scripts/test_delegation_record.py
       - name: Shell release & license gates

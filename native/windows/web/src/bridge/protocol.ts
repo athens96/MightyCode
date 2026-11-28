@@ -1,5 +1,4 @@
-// The messages between this page and the host (MightyCode.WinUI/WebBridge.cs), JSON over
-// chrome.webview.postMessage / PostWebMessageAsJson.
+// The messages between this page and the host (native/tauri/src-tauri), JSON in both directions.
 import type { Card } from '../cards/types';
 import type { ComposerState } from '../composer/types';
 import type { MightyMessage } from '../mighty/types';

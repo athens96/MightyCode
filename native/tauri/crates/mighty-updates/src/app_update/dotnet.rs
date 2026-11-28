@@ -1,7 +1,7 @@
 //! The few .NET behaviours the update code leans on, written once so every module reads C#'s rule the same way: `Convert`'s base64,
 //! `ToUpperInvariant`/`OrdinalIgnoreCase`, `long.TryParse`/`int.TryParse` (`NumberStyles.Integer`), `Path.GetFullPath`,
 //! `string.TrimEnd(chars)` on a path, and `DateTimeOffset.ToString("O")`. Each is checked against C# by the parity fixtures
-//! (`native/contracts/fixtures/update-*`, written by `tools/parity/Update.cs`).
+//! (`native/contracts/fixtures/update-*`, written by the C# app's own code before it was removed).
 
 use std::ffi::OsStr;
 use std::io;

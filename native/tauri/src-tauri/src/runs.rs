@@ -142,16 +142,14 @@ fn plugin_directory_among(beside: Option<PathBuf>, bundled: Option<PathBuf>, rep
     [beside, bundled, repository].into_iter().flatten().find(|dir| dir.join(".claude-plugin").is_dir())
 }
 
-/// The agents' files the app ships (C# `AgentFiles`: the Mac bundle's Resources/Agents, which the C# build copies next to its exe as
-/// `Agents`; pi's `ask_user` extension and opencode's question instructions among them): beside the exe when they were put there, else
+/// The agents' files the app ships (the repository's `assets/Agents`, which the builds put in the Mac bundle's Contents/Resources and
+/// beside the Windows exe as `Agents`; pi's `ask_user` extension and opencode's question instructions among them): beside the exe when they were put there, else
 /// in the app's resources (`resources`: Tauri's resource folder, the Mac bundle's Contents/Resources), else — a development build only
 /// — the repository's own. A release build never reads the build machine's paths: None when neither place has them.
 pub fn agents_directory(resources: Option<PathBuf>) -> Option<PathBuf> {
     let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
     #[cfg(debug_assertions)]
-    let repository = Some(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("macos").join("Sources").join("MightyCore").join("Resources"),
-    );
+    let repository = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..").join("assets"));
     #[cfg(not(debug_assertions))]
     let repository = None;
     agents_directory_among(beside, resources, repository)

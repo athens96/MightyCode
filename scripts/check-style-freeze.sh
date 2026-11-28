@@ -1,5 +1,5 @@
 #!/bin/bash
-# 용법: scripts/check-style-freeze.sh [<tag>] [--pending <file>]   # 기본 tag = mighty-style-engine-v7
+# 용법: scripts/check-style-freeze.sh [<tag>] [--pending <file>]   # 기본 tag = mighty-style-engine-v8
 #
 # 태그 이후의 diff가 고정된 엔진 경로(3번)를 건드리지 않았는지 본다
 # (docs/mighty-styles.md §8.3). git만 쓰므로 DEVELOPER_DIR이 필요 없다.
@@ -12,7 +12,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DEFAULT_TAG="mighty-style-engine-v7"
+DEFAULT_TAG="mighty-style-engine-v8"
 PENDING_FILE="styles/STYLE_FREEZE_PENDING"
 TAG=""
 PENDING=""
@@ -47,12 +47,12 @@ if [ -n "$PENDING" ]; then
   ALLOWED="$(grep -v '^[[:space:]]*#' "$ROOT/$PENDING" | grep -v '^previous-tag:' | sed '/^[[:space:]]*$/d')"
   # 직전 고정의 번들 매니페스트·골든·코퍼스·픽스처는 바이트 그대로다. 더하는 것만 된다.
   git -C "$ROOT" diff --quiet --exit-code --no-renames --diff-filter=MDR "$TAG" HEAD -- \
-    native/macos/Sources/MightyCore/Resources/Styles styles/golden styles/conformance styles/fixtures
+    native/tauri/crates/mighty-styles/bundled styles/golden styles/conformance styles/fixtures
   LOCK=$?
   if [ "$LOCK" -eq 1 ]; then
     echo "직전 고정의 번들 매니페스트·골든·코퍼스·픽스처가 바뀌었습니다:" >&2
     git -C "$ROOT" -c core.quotePath=false diff --name-only --no-renames --diff-filter=MDR "$TAG" HEAD -- \
-      native/macos/Sources/MightyCore/Resources/Styles styles/golden styles/conformance styles/fixtures >&2
+      native/tauri/crates/mighty-styles/bundled styles/golden styles/conformance styles/fixtures >&2
     exit 1
   fi
   [ "$LOCK" -eq 0 ] || fail_closed "직전 고정과의 비교를 읽지 못했습니다: ${TAG}..HEAD"
@@ -99,24 +99,21 @@ segment_match() {
   return 0
 }
 
-# 3. 고정된 것은 엔진이다: 엔진 코드, 번들 매니페스트, 동등성 오라클 테스트와 그 테스트 전용
-#    픽스처(styles/fixtures), 폰 렌더러, 이 계약 문서, 이 검사와 그것을 부르는 워크플로.
-#    나머지 앱 개발은 태그와 상관없다.
-#    제삼자 스타일의 테스트 두 글롭만 오라클 이름 안에서 예외다.
+# 3. 고정된 것은 엔진이다: 번들 매니페스트(native/tauri/crates/mighty-styles/bundled), 동등성
+#    오라클 테스트와 그 테스트 전용 픽스처(styles/fixtures), 폰 렌더러, 이 계약 문서, 이 검사와
+#    그것을 부르는 워크플로. v8(MC-125)에서 지운 Swift 엔진과 그 테스트는 고정 목록에서 빠졌다.
+#    나머지 앱 개발은 태그와 상관없다. 제삼자 스타일의 폰 테스트 글롭만 오라클 이름 안에서 예외다.
 frozen() {
   case "$1" in
     styles/FREEZE) return 0 ;;
-    native/macos/Sources/MightyCore/Styles/*) return 0 ;;
-    native/macos/Sources/MightyCore/Resources/Styles/*) return 0 ;;
+    native/tauri/crates/mighty-styles/bundled/*) return 0 ;;
     styles/fixtures/*) return 0 ;;
     mobile/src/lib/styles.ts) return 0 ;;
     docs/mighty-styles.md) return 0 ;;
     scripts/check-style-freeze.sh) return 0 ;;
     .github/workflows/style-freeze.yml) return 0 ;;
   esac
-  segment_match "$1" "native/macos/Tests/MightyCoreTests/StylesThirdParty" "Tests.swift" && return 1
   segment_match "$1" "mobile/src/__tests__/styles-thirdparty-" ".test.ts" && return 1
-  segment_match "$1" "native/macos/Tests/MightyCoreTests/Style" ".swift" && return 0
   segment_match "$1" "mobile/src/__tests__/styles" ".test.ts" && return 0
   return 1
 }

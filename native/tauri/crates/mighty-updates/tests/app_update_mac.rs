@@ -1,4 +1,4 @@
-//! M-H: the Mac update's checks, the Swift ones ported by name (`native/macos/Tests/MightyCoreTests/AppUpdateTests.swift`,
+//! M-H: the Mac update's checks, the Swift ones ported by name (`AppUpdateTests.swift`,
 //! `AppUpdateAutoStepsTests.swift`), and each update field of the profile read at its site with both values.
 //!
 //! The decisions run on every OS over the fakes: the coordinator with the Mac's profile over `FakeUpdateTransport` (never the real update

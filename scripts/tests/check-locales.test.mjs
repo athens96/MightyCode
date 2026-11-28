@@ -20,28 +20,14 @@ function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'locale-ck-'));
 }
 
-// The smallest WinUI csproj that carries the Content links check 3 looks for
-const CSPROJ = `<Project>
-  <ItemGroup>
-    <Content Include="../../../locales/ko.json" />
-    <Content Include="../../../locales/en.json" />
-    <Content Include="../../../locales/zh.json" />
-    <Content Include="../../../locales/ja.json" />
-  </ItemGroup>
-</Project>`;
-
 /**
  * 픽스처 디렉터리를 만든다.
  * koJson / enJson 기본값은 빈 객체 — 키가 없으면 검사 1·2·4가 자동 통과.
- * 검사 3(사본 일치)이 통과하려면 macOS core·phone 사본도 원본과 같아야 한다.
+ * 검사 3(사본 일치)이 통과하려면 phone 사본도 원본과 같아야 한다.
  */
 // A budget roomy enough that no area can be over it; fitBudget then sets each area to its count.
 const ROOMY_BUDGET = {
   areas: {
-    'macOS app': 100,
-    'macOS core': 100,
-    'Windows Core': 100,
-    'Windows WinUI': 100,
     phone: 100,
     'Windows web': 100,
     'Rust app': 100,
@@ -68,13 +54,9 @@ function setup(dir, { koJson = {}, enJson = {}, zhJson = {}, jaJson = {}, files 
     ja: JSON.stringify(jaJson),
   };
 
-  // The originals, then the macOS core and phone copies (check 3), all four languages.
+  // The originals, then the phone copies (check 3), all four languages.
   fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
-  for (const directory of [
-    'locales',
-    'native/macos/Sources/MightyCore/Resources/Locales',
-    'mobile/src/locales',
-  ]) {
+  for (const directory of ['locales', 'mobile/src/locales']) {
     fs.mkdirSync(path.join(dir, directory), { recursive: true });
     for (const [language, content] of Object.entries(contents)) {
       fs.writeFileSync(path.join(dir, directory, `${language}.json`), content);
@@ -94,15 +76,8 @@ function setup(dir, { koJson = {}, enJson = {}, zhJson = {}, jaJson = {}, files 
   if (budget === 'fit') fitBudget(dir);
 }
 
-/** WinUI csproj가 필요한 픽스처 (검사 3 통과용) */
-function setupWindows(dir, extraFiles = {}) {
-  setup(dir, {
-    files: {
-      'native/windows/MightyCode.WinUI/MightyCode.WinUI.csproj': CSPROJ,
-      ...extraFiles,
-    },
-  });
-}
+// A web UI source the touched-file checks (--touched-since) look at.
+const WEB_FILE = 'native/windows/web/src/my-module.ts';
 
 /** 임시 git 저장소를 초기화하고 git 실행 함수를 반환한다 */
 function gitInit(dir) {
@@ -121,43 +96,6 @@ function gitCommit(g, message) {
   return g('rev-parse', 'HEAD');
 }
 
-// ── Check 1: a missing key called with L("key") fails ─────────────────────────
-test('L("key")로 부른 없는 키가 실패한다', () => {
-  const dir = tmpDir();
-  try {
-    setup(dir, {
-      files: {
-        'native/macos/Sources/MightyCode/View.swift': 'L("phone.missing.key")\n',
-        'native/windows/MightyCode.WinUI/MightyCode.WinUI.csproj': CSPROJ,
-      },
-    });
-    const r = run(['--root', dir]);
-    assert.notEqual(r.status, 0, 'L()로 부른 없는 키는 실패해야 한다');
-    assert.match(r.stderr + r.stdout, /phone\.missing\.key/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// ── Check 2: a missing key called with Locale.Get("key") fails ────────────────
-test('Locale.Get("key")로 부른 없는 키가 실패한다', () => {
-  const dir = tmpDir();
-  try {
-    setup(dir, {
-      files: {
-        'native/windows/MightyCode.Core/MyClass.cs':
-          'Locale.Get("win.missing.key");\n',
-        'native/windows/MightyCode.WinUI/MightyCode.WinUI.csproj': CSPROJ,
-      },
-    });
-    const r = run(['--root', dir]);
-    assert.notEqual(r.status, 0, 'Locale.Get()로 부른 없는 키는 실패해야 한다');
-    assert.match(r.stderr + r.stdout, /win\.missing\.key/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 // ── Check 3: a missing key called with t("key") fails ─────────────────────────
 test('t("key")로 부른 없는 키가 실패한다', () => {
   const dir = tmpDir();
@@ -165,7 +103,6 @@ test('t("key")로 부른 없는 키가 실패한다', () => {
     setup(dir, {
       files: {
         'mobile/src/App.tsx': 't("phone.missing.key")\n',
-        'native/windows/MightyCode.WinUI/MightyCode.WinUI.csproj': CSPROJ,
       },
     });
     const r = run(['--root', dir]);
@@ -176,38 +113,31 @@ test('t("key")로 부른 없는 키가 실패한다', () => {
   }
 });
 
-// ── Check 4: a touched Windows file with a Korean literal fails ───────────────
-test('접촉된 Windows 파일에 한국어 리터럴이 있으면 실패한다', () => {
+// ── Check 4: a touched web file with a Korean literal fails ───────────────────
+test('접촉된 웹 파일에 한국어 리터럴이 있으면 실패한다', () => {
   const dir = tmpDir();
   try {
-    setupWindows(dir, {
-      'native/windows/MightyCode.Core/MyClass.cs': '// clean\n',
-    });
+    setup(dir, { files: { [WEB_FILE]: '// clean\n' } });
     const g = gitInit(dir);
     const sha = gitCommit(g, 'baseline');
 
     // Korean added after the baseline (uncommitted, unstaged)
-    fs.writeFileSync(
-      path.join(dir, 'native/windows/MightyCode.Core/MyClass.cs'),
-      'string msg = "안녕하세요";\n',
-    );
+    fs.writeFileSync(path.join(dir, WEB_FILE), 'const msg = "안녕하세요";\n');
 
     const r = run(['--root', dir, '--touched-since', sha]);
     assert.notEqual(r.status, 0, '한국어가 있는 접촉 파일은 실패해야 한다');
-    assert.match(r.stderr + r.stdout, /MyClass\.cs/);
+    assert.match(r.stderr + r.stdout, /my-module\.ts/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-// ── Check 5: an untouched Windows file with Korean passes ─────────────────────
-test('접촉되지 않은 Windows 파일에 한국어가 있어도 통과한다', () => {
+// ── Check 5: an untouched web file with Korean passes ─────────────────────────
+test('접촉되지 않은 웹 파일에 한국어가 있어도 통과한다', () => {
   const dir = tmpDir();
   try {
     // A file that has had Korean since the baseline
-    setupWindows(dir, {
-      'native/windows/MightyCode.Core/MyClass.cs': 'string msg = "안녕하세요";\n',
-    });
+    setup(dir, { files: { [WEB_FILE]: 'const msg = "안녕하세요";\n' } });
     const g = gitInit(dir);
     const sha = gitCommit(g, 'baseline');
 
@@ -223,9 +153,7 @@ test('접촉되지 않은 Windows 파일에 한국어가 있어도 통과한다'
 test('git이 모르는 기준 커밋은 아무것도 보지 않고 통과하지 않고 실패한다', () => {
   const dir = tmpDir();
   try {
-    setupWindows(dir, {
-      'native/windows/MightyCode.Core/MyClass.cs': '// clean\n',
-    });
+    setup(dir, { files: { [WEB_FILE]: '// clean\n' } });
     const g = gitInit(dir);
     gitCommit(g, 'baseline');
 
@@ -237,54 +165,23 @@ test('git이 모르는 기준 커밋은 아무것도 보지 않고 통과하지 
   }
 });
 
-// ── Check 6: a touched MainWindow.Smoke.cs with Korean passes ─────────────────
-test('접촉된 MainWindow.Smoke.cs에 한국어가 있어도 통과한다', () => {
-  const dir = tmpDir();
-  try {
-    setupWindows(dir, {
-      'native/windows/MightyCode.WinUI/MainWindow.Smoke.cs': '// smoke\n',
-    });
-    const g = gitInit(dir);
-    const sha = gitCommit(g, 'baseline');
-
-    // Korean added to Smoke.cs after the baseline (uncommitted, unstaged)
-    fs.writeFileSync(
-      path.join(dir, 'native/windows/MightyCode.WinUI/MainWindow.Smoke.cs'),
-      'string msg = "안녕하세요";\n',
-    );
-    fitBudget(dir); // the new literal is on the WinUI budget; this test is about the touched-file rule
-
-    const r = run(['--root', dir, '--touched-since', sha]);
-    assert.equal(r.status, 0, `Smoke.cs는 면제이므로 통과해야 한다\nstderr: ${r.stderr}`);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 // ── Check 7: a staged, uncommitted Korean file fails too (the touched set is a union) ──
 // git diff --name-only catches unstaged changes and git diff --name-only --cached staged ones.
 // This proves a staged (uncommitted index) change is part of the touched set.
 test('staged 미커밋 Korean 파일이 실패한다 — touched set은 커밋과 미커밋의 합집합이다', () => {
   const dir = tmpDir();
   try {
-    setupWindows(dir, {
-      'native/windows/MightyCode.Core/MyClass.cs': '// clean\n',
-    });
+    setup(dir, { files: { [WEB_FILE]: '// clean\n' } });
     const g = gitInit(dir);
     const sha = gitCommit(g, 'baseline');
 
     // Korean added after the baseline, staged with git add but not committed
-    fs.writeFileSync(
-      path.join(dir, 'native/windows/MightyCode.Core/MyClass.cs'),
-      'string msg = "안녕하세요";\n',
-    );
-    execFileSync('git', ['-C', dir, 'add', 'native/windows/MightyCode.Core/MyClass.cs'], {
-      encoding: 'utf8',
-    });
+    fs.writeFileSync(path.join(dir, WEB_FILE), 'const msg = "안녕하세요";\n');
+    execFileSync('git', ['-C', dir, 'add', WEB_FILE], { encoding: 'utf8' });
 
     const r = run(['--root', dir, '--touched-since', sha]);
     assert.notEqual(r.status, 0, '스테이지된 Korean 파일은 실패해야 한다');
-    assert.match(r.stderr + r.stdout, /MyClass\.cs/);
+    assert.match(r.stderr + r.stdout, /my-module\.ts/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -298,7 +195,7 @@ test('--root는 git 질의를 픽스처로 제한한다 — 실제 저장소가 
   const dir = tmpDir();
   try {
     // The fixture has no Korean file and no missing key
-    setupWindows(dir);
+    setup(dir);
     const g = gitInit(dir);
     const sha = gitCommit(g, 'baseline');
 
@@ -317,57 +214,12 @@ test('--root는 git 질의를 픽스처로 제한한다 — 실제 저장소가 
 });
 
 // ── MESSAGE_OK: a missing-key message names the client, the file, the key, in Korean ──
-// Checked for each of the three call forms, L(), Locale.Get() and t().
-
-test('MESSAGE_OK — L()로 부른 없는 키: 진단에 클라이언트명·파일경로·키·한글이 있다', () => {
-  const dir = tmpDir();
-  try {
-    setup(dir, {
-      files: {
-        'native/macos/Sources/MightyCode/View.swift': 'L("msg.l.gone")\n',
-        'native/windows/MightyCode.WinUI/MightyCode.WinUI.csproj': CSPROJ,
-      },
-    });
-    const r = run(['--root', dir]);
-    assert.notEqual(r.status, 0);
-    const out = r.stderr + r.stdout;
-    assert.match(out, /macOS app/, '클라이언트명이 출력에 없다');
-    assert.match(out, /native\/macos\/Sources\/MightyCode\/View\.swift/, '파일 경로가 출력에 없다');
-    assert.match(out, /msg\.l\.gone/, '누락된 키가 출력에 없다');
-    assert.ok(/[가-힣]/.test(out), '한글 문자가 출력에 없다');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('MESSAGE_OK — Locale.Get()로 부른 없는 키: 진단에 클라이언트명·파일경로·키·한글이 있다', () => {
-  const dir = tmpDir();
-  try {
-    setup(dir, {
-      files: {
-        'native/windows/MightyCode.Core/MyClass.cs': 'Locale.Get("win.get.gone");\n',
-        'native/windows/MightyCode.WinUI/MightyCode.WinUI.csproj': CSPROJ,
-      },
-    });
-    const r = run(['--root', dir]);
-    assert.notEqual(r.status, 0);
-    const out = r.stderr + r.stdout;
-    assert.match(out, /Windows Core/, '클라이언트명이 출력에 없다');
-    assert.match(out, /native\/windows\/MightyCode\.Core\/MyClass\.cs/, '파일 경로가 출력에 없다');
-    assert.match(out, /win\.get\.gone/, '누락된 키가 출력에 없다');
-    assert.ok(/[가-힣]/.test(out), '한글 문자가 출력에 없다');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('MESSAGE_OK — t()로 부른 없는 키: 진단에 클라이언트명·파일경로·키·한글이 있다', () => {
   const dir = tmpDir();
   try {
     setup(dir, {
       files: {
         'mobile/src/App.tsx': 't("app.t.gone")\n',
-        'native/windows/MightyCode.WinUI/MightyCode.WinUI.csproj': CSPROJ,
       },
     });
     const r = run(['--root', dir]);
@@ -389,7 +241,7 @@ test('MESSAGE_OK — t()로 부른 없는 키: 진단에 클라이언트명·파
 test('CRLF로 받은 docs/i18n.md도 --check를 통과한다', () => {
   const dir = tmpDir();
   try {
-    setupWindows(dir);
+    setup(dir);
     const written = run(['--root', dir]);
     assert.equal(written.status, 0, `보고서를 먼저 써야 한다\nstderr: ${written.stderr}`);
 
@@ -408,8 +260,7 @@ test('CRLF로 받은 docs/i18n.md도 --check를 통과한다', () => {
 // ── Translations (zh, ja): a subset of en's keys with en's placeholders ──────────
 // Keys used by a client source so check 4 (unused keys) passes.
 const USED = {
-  'native/macos/Sources/MightyCode/View.swift': 'L("a.one")\nL("a.two")\n',
-  'native/windows/MightyCode.WinUI/MightyCode.WinUI.csproj': CSPROJ,
+  'native/windows/web/src/view.ts': 't("a.one");\nt("a.two");\n',
 };
 const KO = { 'a.one': '하나 {n}', 'a.two': '둘' };
 const EN = { 'a.one': 'One {n}', 'a.two': 'Two' };
@@ -465,26 +316,22 @@ test('a translation copy that differs from the original fails', () => {
 });
 
 // ── The Korean-literal budget (scripts/korean-literal-budget.json) ──────────────
-const APP = 'native/macos/Sources/MightyCode';
+const APP = 'native/windows/web/src';
 const ZERO_AREAS = {
-  'macOS app': 0,
-  'macOS core': 0,
-  'Windows Core': 0,
-  'Windows WinUI': 0,
   phone: 0,
   'Windows web': 0,
   'Rust app': 0,
 };
-const budgetFor = (macApp, extra = {}) => ({ areas: { ...ZERO_AREAS, 'macOS app': macApp }, ...extra });
+const budgetFor = (web, extra = {}) => ({ areas: { ...ZERO_AREAS, 'Windows web': web }, ...extra });
 const readBudget = (dir) => JSON.parse(fs.readFileSync(path.join(dir, BUDGET_FILE), 'utf8'));
 
 test('an area over its budget fails', () => {
   const dir = tmpDir();
   try {
-    setup(dir, { budget: budgetFor(1), files: { ...USED, [`${APP}/A.swift`]: 'let a = "하나"\nlet b = "둘"\n' }, koJson: KO, enJson: EN });
+    setup(dir, { budget: budgetFor(1), files: { ...USED, [`${APP}/a.ts`]: 'const a = "하나";\nconst b = "둘";\n' }, koJson: KO, enJson: EN });
     const r = run(['--root', dir]);
     assert.notEqual(r.status, 0, 'two literals over a budget of one must fail');
-    assert.match(r.stderr, /macOS app: 한국어 하드코딩 문구가 2개로 상한 1개를 넘습니다/);
+    assert.match(r.stderr, /Windows web: 한국어 하드코딩 문구가 2개로 상한 1개를 넘습니다/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -493,14 +340,14 @@ test('an area over its budget fails', () => {
 test('an area at its budget passes, and one under it fails until the budget is lowered', () => {
   const dir = tmpDir();
   try {
-    setup(dir, { budget: budgetFor(1), files: { ...USED, [`${APP}/A.swift`]: 'let a = "하나"\n' }, koJson: KO, enJson: EN });
+    setup(dir, { budget: budgetFor(1), files: { ...USED, [`${APP}/a.ts`]: 'const a = "하나";\n' }, koJson: KO, enJson: EN });
     const exact = run(['--root', dir]);
     assert.equal(exact.status, 0, `a count equal to its budget must pass\nstderr: ${exact.stderr}`);
 
     fs.writeFileSync(path.join(dir, BUDGET_FILE), JSON.stringify(budgetFor(3)));
     const stale = run(['--root', dir]);
     assert.notEqual(stale.status, 0, 'a budget above its count must fail');
-    assert.match(stale.stderr, /macOS app: 한국어 하드코딩 문구가 1개로 상한 3개보다 적습니다\. .*--write-budget/);
+    assert.match(stale.stderr, /Windows web: 한국어 하드코딩 문구가 1개로 상한 3개보다 적습니다\. .*--write-budget/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -509,10 +356,10 @@ test('an area at its budget passes, and one under it fails until the budget is l
 test('--write-budget lowers an area to its count', () => {
   const dir = tmpDir();
   try {
-    setup(dir, { budget: budgetFor(3), files: { ...USED, [`${APP}/A.swift`]: 'let a = "하나"\n' }, koJson: KO, enJson: EN });
+    setup(dir, { budget: budgetFor(3), files: { ...USED, [`${APP}/a.ts`]: 'const a = "하나";\n' }, koJson: KO, enJson: EN });
     const r = run(['--root', dir, '--write-budget']);
     assert.equal(r.status, 0, `--write-budget must pass\nstderr: ${r.stderr}`);
-    assert.equal(readBudget(dir).areas['macOS app'], 1);
+    assert.equal(readBudget(dir).areas['Windows web'], 1);
     assert.equal(readBudget(dir).areas.phone, 0, 'every area is lowered to its own count');
     assert.equal(run(['--root', dir]).status, 0, 'the lowered budget must pass');
   } finally {
@@ -523,10 +370,10 @@ test('--write-budget lowers an area to its count', () => {
 test('--write-budget never raises an area', () => {
   const dir = tmpDir();
   try {
-    setup(dir, { budget: budgetFor(0), files: { ...USED, [`${APP}/A.swift`]: 'let a = "하나"\n' }, koJson: KO, enJson: EN });
+    setup(dir, { budget: budgetFor(0), files: { ...USED, [`${APP}/a.ts`]: 'const a = "하나";\n' }, koJson: KO, enJson: EN });
     const r = run(['--root', dir, '--write-budget']);
     assert.notEqual(r.status, 0, 'a count over the budget must still fail');
-    assert.equal(readBudget(dir).areas['macOS app'], 0, 'the budget must not be raised');
+    assert.equal(readBudget(dir).areas['Windows web'], 0, 'the budget must not be raised');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -547,16 +394,16 @@ test('a missing budget file fails', () => {
 test('exempt files are not counted, and an exemption that matches nothing fails', () => {
   const dir = tmpDir();
   try {
-    const exemptFiles = { [`${APP}/*Diagnostics.swift`]: 'smoke harness' };
-    setup(dir, { budget: budgetFor(0, { exemptFiles }), files: { ...USED, [`${APP}/GraphDiagnostics.swift`]: 'let a = "검증"\n' }, koJson: KO, enJson: EN });
+    const exemptFiles = { [`${APP}/*Diagnostics.ts`]: 'smoke harness' };
+    setup(dir, { budget: budgetFor(0, { exemptFiles }), files: { ...USED, [`${APP}/GraphDiagnostics.ts`]: 'const a = "검증";\n' }, koJson: KO, enJson: EN });
     const passed = run(['--root', dir]);
     assert.equal(passed.status, 0, `an exempt file must not count\nstderr: ${passed.stderr}`);
-    assert.match(passed.stdout, /macOS app +0개 \/ 상한 +0 +\(예외 1개/);
+    assert.match(passed.stdout, /Windows web +0개 \/ 상한 +0 +\(예외 1개/);
 
-    fs.rmSync(path.join(dir, `${APP}/GraphDiagnostics.swift`));
+    fs.rmSync(path.join(dir, `${APP}/GraphDiagnostics.ts`));
     const stale = run(['--root', dir]);
     assert.notEqual(stale.status, 0, 'a stale exemption must fail');
-    assert.match(stale.stderr, /exemptFiles .*Diagnostics\.swift에 맞는 파일이 없습니다/);
+    assert.match(stale.stderr, /exemptFiles .*Diagnostics\.ts에 맞는 파일이 없습니다/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -564,11 +411,11 @@ test('exempt files are not counted, and an exemption that matches nothing fails'
 
 test('an exempt region is not counted only in a file the budget lists', () => {
   const dir = tmpDir();
-  const source = 'let ui = L("a.one")\n// i18n-exempt-begin: smoke fixture\nlet fixture = "검증"\n// i18n-exempt-end\n';
+  const source = 'const ui = t("a.one");\n// i18n-exempt-begin: smoke fixture\nconst fixture = "검증";\n// i18n-exempt-end\n';
   try {
     setup(dir, {
-      budget: budgetFor(0, { exemptRegions: { [`${APP}/Store.swift`]: 'smoke' } }),
-      files: { ...USED, [`${APP}/Store.swift`]: source },
+      budget: budgetFor(0, { exemptRegions: { [`${APP}/store.ts`]: 'smoke' } }),
+      files: { ...USED, [`${APP}/store.ts`]: source },
       koJson: KO,
       enJson: EN,
     });
@@ -579,10 +426,10 @@ test('an exempt region is not counted only in a file the budget lists', () => {
   }
   const unlisted = tmpDir();
   try {
-    setup(unlisted, { budget: budgetFor(5), files: { ...USED, [`${APP}/Store.swift`]: source }, koJson: KO, enJson: EN });
+    setup(unlisted, { budget: budgetFor(5), files: { ...USED, [`${APP}/store.ts`]: source }, koJson: KO, enJson: EN });
     const r = run(['--root', unlisted]);
     assert.notEqual(r.status, 0, 'a region in an unlisted file must fail');
-    assert.match(r.stderr, /Store\.swift에 i18n-exempt 표시가 있지만/);
+    assert.match(r.stderr, /store\.ts에 i18n-exempt 표시가 있지만/);
   } finally {
     fs.rmSync(unlisted, { recursive: true, force: true });
   }
@@ -592,8 +439,8 @@ test('an unclosed exempt region fails', () => {
   const dir = tmpDir();
   try {
     setup(dir, {
-      budget: budgetFor(5, { exemptRegions: { [`${APP}/Store.swift`]: 'smoke' } }),
-      files: { ...USED, [`${APP}/Store.swift`]: '// i18n-exempt-begin: smoke\nlet fixture = "검증"\n' },
+      budget: budgetFor(5, { exemptRegions: { [`${APP}/store.ts`]: 'smoke' } }),
+      files: { ...USED, [`${APP}/store.ts`]: '// i18n-exempt-begin: smoke\nconst fixture = "검증";\n' },
       koJson: KO,
       enJson: EN,
     });
@@ -608,10 +455,10 @@ test('an unclosed exempt region fails', () => {
 test('an allowed literal is not counted, and an allow entry that matches nothing fails', () => {
   const dir = tmpDir();
   try {
-    const allow = [{ file: `${APP}/Motion.swift`, literals: ['읽', '검색'], reason: 'matched against summaries' }];
+    const allow = [{ file: `${APP}/motion.ts`, literals: ['읽', '검색'], reason: 'matched against summaries' }];
     setup(dir, {
       budget: budgetFor(0, { allow }),
-      files: { ...USED, [`${APP}/Motion.swift`]: 'let words = ["read", "읽", "검색"]\n' },
+      files: { ...USED, [`${APP}/motion.ts`]: 'const words = ["read", "읽", "검색"];\n' },
       koJson: KO,
       enJson: EN,
     });
@@ -619,10 +466,10 @@ test('an allowed literal is not counted, and an allow entry that matches nothing
     assert.equal(passed.status, 0, `allowed literals must not count\nstderr: ${passed.stderr}`);
     assert.match(passed.stdout, /허용 2개/);
 
-    fs.writeFileSync(path.join(dir, `${APP}/Motion.swift`), 'let words = ["read", "읽"]\n');
+    fs.writeFileSync(path.join(dir, `${APP}/motion.ts`), 'const words = ["read", "읽"];\n');
     const stale = run(['--root', dir]);
     assert.notEqual(stale.status, 0, 'a stale allow entry must fail');
-    assert.match(stale.stderr, /allow 항목 "검색"이 .*Motion\.swift에 없습니다/);
+    assert.match(stale.stderr, /allow 항목 "검색"이 .*motion\.ts에 없습니다/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -631,10 +478,10 @@ test('an allowed literal is not counted, and an allow entry that matches nothing
 test('an allowed literal quoted in a comment above it is still the code literal that is allowed', () => {
   const dir = tmpDir();
   try {
-    const allow = [{ file: `${APP}/Marker.swift`, literal: '첨부: ', reason: 'saved-data marker' }];
+    const allow = [{ file: `${APP}/marker.ts`, literal: '첨부: ', reason: 'saved-data marker' }];
     setup(dir, {
       budget: budgetFor(0, { allow }),
-      files: { ...USED, [`${APP}/Marker.swift`]: '// one "첨부: " line per attachment\nlet typed = text.hasPrefix("첨부: ")\n' },
+      files: { ...USED, [`${APP}/marker.ts`]: '// one "첨부: " line per attachment\nconst typed = text.startsWith("첨부: ");\n' },
       koJson: KO,
       enJson: EN,
     });
@@ -647,35 +494,18 @@ test('an allowed literal quoted in a comment above it is still the code literal 
 });
 
 // ── The last-resort count: Hangul the literal pattern cannot see ───────────────
-test('Hangul nested in an interpolation or a """ block counts toward its area', () => {
+test('Hangul nested in an interpolation counts toward its area', () => {
   const dir = tmpDir();
   try {
     setup(dir, {
       budget: budgetFor(0),
-      files: {
-        ...USED,
-        [`${APP}/Nested.swift`]: 'let a = "\\(flag ? "가" : "나")"\nlet b = """\n    블록 글\n    """\n',
-        'native/windows/MightyCode.Core/Nested.cs': 'var c = $"{(flag ? "가" : "나")}";\n',
-      },
+      files: { ...USED, [`${APP}/nested.ts`]: 'const a = `${flag ? `가` : `나`}`;\n' },
       koJson: KO,
       enJson: EN,
     });
     const r = run(['--root', dir]);
     assert.notEqual(r.status, 0, 'nested Hangul must count');
-    assert.match(r.stderr, /macOS app: 한국어 하드코딩 문구가 3개로 상한 0개를 넘습니다/);
-    assert.match(r.stderr, /Windows Core: 한국어 하드코딩 문구가 2개로 상한 0개를 넘습니다/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('a C# verbatim string or raw block does not turn later comments into literals', () => {
-  const dir = tmpDir();
-  try {
-    const source = 'var path = @"C:\\temp\\";\n// 주석은 세지 않는다\nvar raw = """\n  {"a": "b"}\n  """;\n// 주석도 세지 않는다\n';
-    setup(dir, { budget: budgetFor(0), files: { ...USED, 'native/windows/MightyCode.Core/Verbatim.cs': source }, koJson: KO, enJson: EN });
-    const r = run(['--root', dir]);
-    assert.equal(r.status, 0, `comments after a verbatim string must not count\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
+    assert.match(r.stderr, /Windows web: 한국어 하드코딩 문구가 2개로 상한 0개를 넘습니다/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -684,8 +514,8 @@ test('a C# verbatim string or raw block does not turn later comments into litera
 test('every exempt glob that matches a file is credited', () => {
   const dir = tmpDir();
   try {
-    const exemptFiles = { [`${APP}/*Diagnostics.swift`]: 'smoke harness', [`${APP}/Graph*.swift`]: 'graph smoke' };
-    setup(dir, { budget: budgetFor(0, { exemptFiles }), files: { ...USED, [`${APP}/GraphDiagnostics.swift`]: 'let a = "검증"\n' }, koJson: KO, enJson: EN });
+    const exemptFiles = { [`${APP}/*Diagnostics.ts`]: 'smoke harness', [`${APP}/Graph*.ts`]: 'graph smoke' };
+    setup(dir, { budget: budgetFor(0, { exemptFiles }), files: { ...USED, [`${APP}/GraphDiagnostics.ts`]: 'const a = "검증";\n' }, koJson: KO, enJson: EN });
     const r = run(['--root', dir]);
     assert.equal(r.status, 0, `both globs match, so neither is stale\nstderr: ${r.stderr}`);
   } finally {
@@ -693,65 +523,61 @@ test('every exempt glob that matches a file is credited', () => {
   }
 });
 
-test('a touched Windows file passes when its Korean is allowed or its file is exempt, and fails on any other literal', () => {
+test('a touched web file passes when its Korean is allowed or its file is exempt, and fails on any other literal', () => {
   const dir = tmpDir();
   try {
-    const CORE = 'native/windows/MightyCode.Core';
-    const WINUI = 'native/windows/MightyCode.WinUI';
     const extra = {
-      allow: [{ file: `${CORE}/Names.cs`, literal: '사용자 설정', reason: 'a saved fingerprint input' }],
-      exemptFiles: { [`${WINUI}/MainWindow.OtherSmoke.cs`]: 'smoke fixtures' },
+      allow: [{ file: `${APP}/names.ts`, literal: '사용자 설정', reason: 'a saved fingerprint input' }],
+      exemptFiles: { [`${APP}/other-smoke.ts`]: 'smoke fixtures' },
     };
     setup(dir, {
       budget: { areas: ZERO_AREAS, ...extra },
       files: {
-        [`${WINUI}/MightyCode.WinUI.csproj`]: CSPROJ,
-        [`${CORE}/Names.cs`]: 'const string Source = "사용자 설정";\n',
-        [`${WINUI}/MainWindow.OtherSmoke.cs`]: 'string sample = "한글 입력";\n',
+        [`${APP}/names.ts`]: 'const Source = "사용자 설정";\n',
+        [`${APP}/other-smoke.ts`]: 'const sample = "한글 입력";\n',
       },
     });
     const g = gitInit(dir);
     const sha = gitCommit(g, 'baseline');
 
     // Both files are touched after the baseline but keep only what the budget leaves out.
-    fs.appendFileSync(path.join(dir, `${CORE}/Names.cs`), '// touched\n');
-    fs.appendFileSync(path.join(dir, `${WINUI}/MainWindow.OtherSmoke.cs`), 'string more = "두 번째";\n');
+    fs.appendFileSync(path.join(dir, `${APP}/names.ts`), '// touched\n');
+    fs.appendFileSync(path.join(dir, `${APP}/other-smoke.ts`), 'const more = "두 번째";\n');
     const passed = run(['--root', dir, '--touched-since', sha]);
     assert.equal(passed.status, 0, `allowed and exempt Korean must not fail a touched file\nstderr: ${passed.stderr}`);
 
     // A literal the allow entry does not name still fails the touched file (and the ratchet).
-    fs.appendFileSync(path.join(dir, `${CORE}/Names.cs`), 'string label = "프로젝트 설정";\n');
+    fs.appendFileSync(path.join(dir, `${APP}/names.ts`), 'const label = "프로젝트 설정";\n');
     const failed = run(['--root', dir, '--touched-since', sha]);
     assert.notEqual(failed.status, 0, 'an unlisted literal in a touched file must fail');
-    assert.match(failed.stderr, /Windows Core: native\/windows\/MightyCode\.Core\/Names\.cs에 한국어 하드코딩 문구가 1개 남아 있습니다/);
+    assert.match(failed.stderr, /Windows web: native\/windows\/web\/src\/names\.ts에 한국어 하드코딩 문구가 1개 남아 있습니다/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('Hangul spelled as a Unicode escape counts like Hangul typed out, in C#, Swift and TypeScript', () => {
+test('Hangul spelled as a Unicode escape counts like Hangul typed out, in TypeScript and Rust', () => {
   const dir = tmpDir();
   try {
     setup(dir, {
       budget: { areas: ROOMY_BUDGET.areas },
       files: {
         ...USED,
-        // Counted: \uXXXX (C#), \u{XXXX} (Swift), both forms in TypeScript, and a run of escapes in one literal.
-        'native/windows/MightyCode.Core/Escaped.cs': 'var a = "\\uD55C\\uAE00";\nvar b = "plain \\uAC00 text";\n',
-        [`${APP}/Escaped.swift`]: 'let a = "\\u{D55C}\\u{AE00}"\n',
+        // Counted: \uXXXX and \u{XXXX} in TypeScript, \u{XXXX} in Rust, and a run of escapes in one literal.
+        [`${APP}/escaped.ts`]: 'const a = "\\uD55C\\uAE00";\nconst b = "plain \\uAC00 text";\n',
+        'native/tauri/src-tauri/src/escaped.rs': 'const A: &str = "\\u{D55C}\\u{AE00}";\n',
         'mobile/src/escaped.ts': "const a = '\\uAC00';\nconst b = `\\u{AC00}`;\n",
         // Not counted: an escaped backslash before u, and escapes outside Hangul (é, a surrogate range).
-        'native/windows/MightyCode.WinUI/Plain.cs': 'var a = "\\\\uAC00";\nvar b = "caf\\u00e9";\nvar c = "[\\uD800-\\uDBFF]";\n',
+        [`${APP}/plain.ts`]: 'const a = "\\\\uAC00";\nconst b = "caf\\u00e9";\nconst c = "[\\uD800-\\uDBFF]";\n',
       },
       koJson: KO,
       enJson: EN,
     });
     const report = run(['--root', dir]).stdout;
     const count = (label) => Number(report.match(new RegExp(`^ {2}${label} +(\\d+)개`, 'm'))[1]);
-    assert.equal(count('Windows Core'), 2, report);
-    assert.equal(count('macOS app'), 1, report);
+    assert.equal(count('Windows web'), 2, report);
+    assert.equal(count('Rust app'), 1, report);
     assert.equal(count('phone'), 2, report);
-    assert.equal(count('Windows WinUI'), 0, report);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -760,22 +586,22 @@ test('Hangul spelled as a Unicode escape counts like Hangul typed out, in C#, Sw
 test('an allow entry names an escaped literal decoded, and a stale one still fails', () => {
   const dir = tmpDir();
   try {
-    const marker = 'native/windows/MightyCode.Core/Marker.cs';
+    const marker = `${APP}/marker.ts`;
     const allow = [{ file: marker, literal: '첨부: ', reason: 'saved-data marker' }];
     setup(dir, {
       budget: { areas: ZERO_AREAS, allow },
-      files: { ...USED, [marker]: 'const string Marker = "\\uCCA8\\uBD80: ";\n' },
+      files: { ...USED, [marker]: 'const Marker = "\\uCCA8\\uBD80: ";\n' },
       koJson: KO,
       enJson: EN,
     });
     const passed = run(['--root', dir]);
     assert.equal(passed.status, 0, `the decoded allow entry must match the escaped literal\nstderr: ${passed.stderr}`);
-    assert.match(passed.stdout, /Windows Core +0개 .*허용 1개/);
+    assert.match(passed.stdout, /Windows web +0개 .*허용 1개/);
 
-    fs.writeFileSync(path.join(dir, marker), 'const string Marker = "\\uCCA8: ";\n');
+    fs.writeFileSync(path.join(dir, marker), 'const Marker = "\\uCCA8: ";\n');
     const stale = run(['--root', dir]);
     assert.notEqual(stale.status, 0, 'a changed escaped literal is a new literal and leaves the allow entry stale');
-    assert.match(stale.stderr, /allow 항목 "첨부: "이 .*Marker\.cs에 없습니다/);
+    assert.match(stale.stderr, /allow 항목 "첨부: "이 .*marker\.ts에 없습니다/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -855,7 +681,6 @@ test('non-locale .get() calls in Rust (HashMap, JSON args, prefs) do not false-p
       koJson: KO,
       enJson: EN,
       files: {
-        'native/windows/MightyCode.WinUI/MightyCode.WinUI.csproj': CSPROJ,
         'native/tauri/crates/mighty-core/src/sample.rs': rustSource,
       },
     });
@@ -868,7 +693,7 @@ test('non-locale .get() calls in Rust (HashMap, JSON args, prefs) do not false-p
   }
 });
 
-// ── 0.5 Windows web & Rust app Korean-literal ratchet ─────────────────────────
+// ── Windows web & Rust app Korean-literal ratchet ─────────────────────────────
 test('unbudgeted Korean literals in native/windows/web/src/App.tsx fail --check, while *.test.tsx is skipped', () => {
   const dir = tmpDir();
   try {
@@ -991,20 +816,99 @@ test('--touched-since catches Korean literals in Windows web and Rust app while 
   }
 });
 
-test('legacy 5-area fixture budgets under --root default Windows web and Rust app to 0', () => {
+test('a fixture budget without the Windows web and Rust app areas defaults them to 0 under --root', () => {
   const dir = tmpDir();
   try {
-    const legacyFiveAreas = {
-      areas: { 'macOS app': 0, 'macOS core': 0, 'Windows Core': 0, 'Windows WinUI': 0, phone: 0 },
-    };
-    setup(dir, { budget: legacyFiveAreas, koJson: KO, enJson: EN, files: USED });
+    setup(dir, { budget: { areas: { phone: 0 } }, koJson: KO, enJson: EN, files: USED });
     const ok = run(['--root', dir]);
-    assert.equal(ok.status, 0, `legacy 5-area fixture must stay compatible\nstderr: ${ok.stderr}`);
+    assert.equal(ok.status, 0, `a phone-only fixture budget must pass\nstderr: ${ok.stderr}`);
 
     fs.mkdirSync(path.join(dir, 'native/tauri/src-tauri/src'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'native/tauri/src-tauri/src/foo.rs'), 'pub const S: &str = "한글";\n');
     const bad = run(['--root', dir]);
     assert.notEqual(bad.status, 0, 'defaulted 0 budget must still catch Korean in Rust app');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a budget area no client has fails', () => {
+  const dir = tmpDir();
+  try {
+    setup(dir, { budget: { areas: { ...ZERO_AREAS, 'macOS app': 0 } }, koJson: KO, enJson: EN, files: USED });
+    const r = run(['--root', dir]);
+    assert.notEqual(r.status, 0, 'a removed client left in the budget must fail');
+    assert.match(r.stderr, /areas에 모르는 영역 macOS app이 있습니다/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── Keys used without a literal of their own ──────────────────────────────────
+const FAMILY_KO = { 'a.one': '하나 {n}', 'a.two': '둘', 'mode.grid': '격자', 'mode.focus': '집중', 'run.blocked.piRemote': '파이', 'run.blocked.other': '기타' };
+const FAMILY_EN = { 'a.one': 'One {n}', 'a.two': 'Two', 'mode.grid': 'Grid', 'mode.focus': 'Focus', 'run.blocked.piRemote': 'Pi', 'run.blocked.other': 'Other' };
+
+test('a key family built at run time is a use of every key of its shape, and only those', () => {
+  for (const [label, file, source] of [
+    ['Rust format!', 'native/tauri/src-tauri/src/family.rs', 'let a = l.get(&format!("mode.{name}"));\nlet b = strings::get(&format!("run.blocked.{}Remote", p));\n'],
+    ['TS template literal', `${APP}/family.ts`, 'const a = t(`mode.${name}`);\nconst b = t(`run.blocked.${p}Remote`);\n'],
+  ]) {
+    const dir = tmpDir();
+    try {
+      setup(dir, { koJson: FAMILY_KO, enJson: FAMILY_EN, files: { ...USED, [file]: source } });
+      const r = run(['--root', dir]);
+      assert.notEqual(r.status, 0, `${label}: run.blocked.other matches no family and must stay unused`);
+      assert.match(r.stderr, /run\.blocked\.other는 어느 클라이언트 소스에서도 불리지 않습니다/);
+      assert.doesNotMatch(r.stderr, /mode\.grid는|mode\.focus는|run\.blocked\.piRemote는/, `${label}: the family's keys are used`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('a TS key prefix concatenated with a variable is a use of the keys under it', () => {
+  const dir = tmpDir();
+  try {
+    const ko = { 'a.one': '하나 {n}', 'a.two': '둘', 'mode.grid': '격자', 'mode.focus': '집중' };
+    const en = { 'a.one': 'One {n}', 'a.two': 'Two', 'mode.grid': 'Grid', 'mode.focus': 'Focus' };
+    setup(dir, { koJson: ko, enJson: en, files: { ...USED, [`${APP}/concat.ts`]: "const label = t('mode.' + preset);\n" } });
+    const r = run(['--root', dir]);
+    assert.equal(r.status, 0, `'mode.' + preset uses mode.grid and mode.focus\nstderr: ${r.stderr}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a Rust character literal such as '\"' does not hide the keys after it", () => {
+  const dir = tmpDir();
+  try {
+    const source = 'fn quote(s: &str) -> String { s.replace([\'"\', \'\\\\\'], "") }\nconst KEYS: [&str; 2] = ["a.one", "a.two"];\n';
+    setup(dir, { koJson: KO, enJson: EN, files: { 'native/tauri/crates/mighty-core/src/keys.rs': source } });
+    const r = run(['--root', dir]);
+    assert.equal(r.status, 0, `the table after the character literal uses both keys\nstderr: ${r.stderr}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a help page {{ui:key}} is a use, and one naming a key the root files lack fails', () => {
+  const dir = tmpDir();
+  try {
+    setup(dir, {
+      koJson: KO,
+      enJson: EN,
+      files: {
+        'native/windows/web/src/view.ts': 't("a.one");\n',
+        'docs/help/content/en/page.md': "# Page\n\nPress {{ui:a.two}} (it's the second button).\n",
+      },
+    });
+    const passed = run(['--root', dir]);
+    assert.equal(passed.status, 0, `a.two is used by the help page\nstderr: ${passed.stderr}`);
+
+    fs.appendFileSync(path.join(dir, 'docs/help/content/en/page.md'), 'Then {{ui:a.gone}}.\n');
+    const failed = run(['--root', dir]);
+    assert.notEqual(failed.status, 0, 'a help key the root files lack must fail');
+    assert.match(failed.stderr, /help: docs\/help\/content\/en\/page\.md에서 부르는 a\.gone가 locales\/ko\.json에 없습니다/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

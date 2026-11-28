@@ -163,18 +163,6 @@ fn stdin_ended(directory: &Path) -> Option<u128> {
     std::fs::read_to_string(directory.join("stdin-ended")).ok().and_then(|t| t.trim().parse().ok())
 }
 
-fn agent_files() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("..")
-        .join("macos")
-        .join("Sources")
-        .join("MightyCore")
-        .join("Resources")
-        .join("Agents")
-}
-
 fn start(id: &str, workspace: &Workspace, input: &str, provider: &str, mode: &str) -> StartRunRequest {
     StartRunRequest::new(id, workspace.id.as_deref().unwrap(), "claude", input)
         .with_provider(provider)
@@ -184,7 +172,7 @@ fn start(id: &str, workspace: &Workspace, input: &str, provider: &str, mode: &st
 #[tokio::test(flavor = "multi_thread")]
 async fn an_opencode_run_speaks_acp_and_completes_whether_the_server_exits_or_is_ended() {
     common::korean();
-    mighty_run::providers::set_agent_files(Some(agent_files()));
+    mighty_run::providers::set_agent_files(Some(common::agents()));
     for linger in [false, true] {
         let directory = common::temp(if linger { "acp-linger" } else { "acp-exit" });
         let workspace = workspace(&directory);
@@ -248,7 +236,7 @@ async fn an_opencode_run_speaks_acp_and_completes_whether_the_server_exits_or_is
         let instructions: Vec<&str> = content["instructions"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         assert!(
             instructions.len() == 1
-                && Path::new(instructions[0]) == agent_files().join(agents::OPENCODE_QUESTION_INSTRUCTIONS)
+                && Path::new(instructions[0]) == common::agents().join(agents::OPENCODE_QUESTION_INSTRUCTIONS)
                 && Path::new(instructions[0]).is_file(),
             "the app's question instructions: {instructions:?}"
         );

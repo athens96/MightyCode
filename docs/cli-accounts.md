@@ -100,7 +100,7 @@ Codex 0.167.0은 아홉 모델 가운데 여섯(`gpt-6.1-sol`, `gpt-6-astra`, `g
 
 확인한 것(codex-cli 0.167.0): 앱의 argv 그대로(`-c approval_policy="never" -c sandbox_mode="read-only" … exec --json --skip-git-repo-check --model gpt-6.1-sol -c model_reasoning_effort="ultra" -`, 입력 `Reply with ok.`, `/tmp`의 빈 폴더) 한 번 실행하니 CLI는 그 설정으로 스레드와 턴을 시작했고, 이 Mac의 Codex가 로그인돼 있지 않아(`codex login status`: Not logged in) API가 401로 거절해 모델의 답까지는 보지 못했습니다. 모델을 부르지 않고 설정만 확인하는 길은 없습니다. `codex debug prompt-input -c model_reasoning_effort="ultra"`는 모델에게 가는 개발자 메시지를 "Proactive multi-agent delegation is active…"로 바꾸지만(max면 위임을 끄는 문장), 모르는 값(`bogus`)도 오류 없이 받습니다. CLI 안의 강도 값은 minimal, low, medium, high, xhigh, max, ultra, persistent이고, Codex TUI는 Ultra를 고르면 "Ultra reasoning may proactively use multiple agents…"라며 사용량이 늘 수 있다고 알립니다. 로그인한 Mac에서 Ultra로 한 번 보내 답을 확인하는 일이 남았습니다.
 
-Windows(2026-11-11 반영, `native/windows/MightyCode.Core`):
+Windows(2026-11-11 반영, 0.4 C# 앱의 기록; 그 앱은 MC-125에서 지웠고 0.5는 Mac·Windows가 같은 Rust 코드를 쓴다):
 
 - CLI 환경(`ProviderCatalog.QuietEnvironment()`)에 `DISABLE_TELEMETRY`를 넣지 않습니다. 같은 환경을 쓰는 Claude 목록 조회(`ClaudeHeadlessEnvironment`)·버전 확인·실행 모두 그렇습니다(Mac의 실행도 넣지 않는다).
 - 목록 명령 표 `ProviderCatalog.ModelListArguments`: codex·agy·pi는 위 표와 같고, Claude는 Windows가 원래 쓰던 headless 인자(`--print --verbose --input-format stream-json --output-format stream-json --no-session-persistence --permission-mode dontAsk --permission-prompts none --strict-mcp-config --mcp-config {"mcpServers":{}} --tools "" --safe-mode`, 작업 지도 요약과 공유)에 `initialize` 하나입니다. 이 인자를 claude 2.1.322에 그대로 실행해 확인했습니다(`DISABLE_TELEMETRY` 없이 Fable 5.2가 든 14개, 있으면 내장 목록 5개). `ModelListProbeVerification`이 표를 고정하고, 같은 픽스처를 Windows 정규화기로 읽어 Mac과 같은 결과를 확인하며, 다른 인자를 거절하는 가짜 CLI(테스트 프로그램 자신, `--model-list-cli`)로 끝까지 읽습니다.

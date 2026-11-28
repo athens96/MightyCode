@@ -2,7 +2,6 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { providerMarkOutlines } from '@mobile/lib/provider-marks';
-import core from '../../../MightyCode.Core/ProviderMark.cs?raw';
 import { ProviderMark } from './ProviderMark';
 import { markOutline, pageMarkOutlines } from './providerMarks';
 
@@ -34,12 +33,6 @@ function winding(outline: string, [x, y]: Point): number {
 }
 
 describe('provider marks', () => {
-  it('draws opencode and Hermes from the outlines Core ProviderMark.cs holds', () => {
-    const constant = (name: string) => new RegExp(`const string ${name} = "([^"]+)";`).exec(core)?.[1];
-    expect(pageMarkOutlines.opencode).toBe(constant('Opencode'));
-    expect(pageMarkOutlines.hermes).toBe(constant('Hermes'));
-  });
-
   it('takes the other four from the phone and knows no seventh', () => {
     for (const provider of ['claude', 'codex', 'gemini', 'pi'] as const) expect(markOutline(provider)).toBe(providerMarkOutlines[provider]);
     expect(markOutline('opencode')).toBe(pageMarkOutlines.opencode);

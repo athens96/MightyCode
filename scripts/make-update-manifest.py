@@ -11,12 +11,10 @@ With --sign-key the output is the signed envelope the app requires when it
 was built with MIGHTY_UPDATE_PUBLIC_KEY; the plain manifest is written next
 to it as latest.unsigned.json. The version defaults to the VERSION file and
 must match the app's rule: N(.N){0,3} with optional -prerelease/+build.
-Signing uses scripts/update-manifest-sign.swift (compiled with swiftc on
-first use), so it runs on macOS/CI without extra Python packages. Where there
-is no swiftc (Windows), or with MIGHTY_SIGNER=cryptography, it signs with Python's
-`cryptography` package (`pip install cryptography`), from the same key file. Key generation needs swiftc.
+Signing and key generation use Python's `cryptography` package
+(`pip install cryptography`); the key file holds the 32-byte Ed25519 seed in base64.
 """
-import argparse, base64, datetime, hashlib, json, os, re, shutil, subprocess, sys
+import argparse, base64, datetime, hashlib, json, os, re, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VERSION_RE = re.compile(r"^v?[0-9]+(\.[0-9]+){0,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
@@ -32,19 +30,8 @@ def digest(path):
 def asset(path, base):
     return {"url": base.rstrip("/") + "/" + os.path.basename(path), "sha256": digest(path), "size": os.path.getsize(path)}
 
-def signer():
-    source = os.path.join(ROOT, "scripts", "update-manifest-sign.swift")
-    binary = os.path.join(ROOT, ".build", "update-manifest-sign")
-    if not os.path.exists(binary) or os.path.getmtime(binary) < os.path.getmtime(source):
-        os.makedirs(os.path.dirname(binary), exist_ok=True)
-        subprocess.run(["swiftc", "-O", source, "-o", binary], check=True)
-    return binary
-
 def sign(key_path, path):
-    """The base64 Ed25519 signature over the file's bytes: the Swift signer where swiftc exists, else `cryptography`.
-    MIGHTY_SIGNER=cryptography always uses `cryptography` (CI on Linux, whose swiftc has no CryptoKit)."""
-    if os.environ.get("MIGHTY_SIGNER") != "cryptography" and shutil.which("swiftc"):
-        return subprocess.run([signer(), "sign", key_path, path], capture_output=True, text=True, check=True).stdout.strip()
+    """The base64 Ed25519 signature over the file's bytes, from the key file's base64 seed."""
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     with open(key_path, encoding="utf-8") as f: seed = base64.b64decode(f.read().strip(), validate=True)
     with open(path, "rb") as f: return base64.b64encode(Ed25519PrivateKey.from_private_bytes(seed).sign(f.read())).decode("ascii")
@@ -60,7 +47,13 @@ def main():
         if os.path.exists(a.generate_key): sys.exit(f"refusing to overwrite {a.generate_key}")
         # The key's folder may not exist yet (e.g. ~/.config/mightyclaude); only its owner may read it.
         os.makedirs(os.path.dirname(os.path.abspath(a.generate_key)), mode=0o700, exist_ok=True)
-        public = subprocess.run([signer(), "keygen", a.generate_key], capture_output=True, text=True, check=True).stdout.strip()
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        key = Ed25519PrivateKey.generate()
+        seed = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())
+        descriptor = os.open(a.generate_key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w", encoding="ascii") as f: f.write(base64.b64encode(seed).decode("ascii") + "\n")
+        public = base64.b64encode(key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode("ascii")
         print(f"private key written to {a.generate_key} (keep it secret; give it to CI as MIGHTY_UPDATE_SIGNING_KEY)")
         print(f"public key (build with MIGHTY_UPDATE_PUBLIC_KEY): {public}")
         return

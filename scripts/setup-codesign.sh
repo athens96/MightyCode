@@ -108,6 +108,6 @@ chmod 600 "$BACKUP_FILE" "$BACKUP_DIR/mighty-codesign-$STAMP.cert.pem"
 
 echo "✓ '$CERT_NAME' created."
 echo "  Backup: $BACKUP_FILE"
-echo "  Set MIGHTY_CODESIGN_IDENTITY='$CERT_NAME' or rely on the default in build-macos.sh."
+echo "  Set MIGHTY_CODESIGN_IDENTITY='$CERT_NAME' for scripts/build-tauri-macos.sh (its default signs ad hoc)."
 echo "  First build after migration resets TCC grants once — re-grant Screen Recording"
 echo "  and Accessibility in System Settings."

@@ -1,5 +1,7 @@
 # 마이티 스타일 엔진 (계약 문서)
 
+> **0.5 이후.** 이 계약은 0.4 Swift 앱(`native/macos`)을 기준으로 썼다. 엔진은 지금 Rust 크레이트 `native/tauri/crates/mighty-styles`(번들 매니페스트는 `bundled/`, 테스트는 `tests/`)이고, Swift·C# 구현과 그 테스트는 MC-125에서 지웠다. 아래의 Swift 파일·타입·`swift test` 이름은 계약을 쓸 당시의 기록이다.
+
 상태: **계약 확정, 미구현**. 이 문서는 구현 이전에 고정되는 계약이다. 마이티 모드의 "스타일"(처음 이관한 [Ouroboros](ouroboros-mode.md) · Paperthin — Paperthin은 v7에서 지웠다)을 Swift 분기가 아니라 **선언적 JSON 매니페스트**로 구동하는 범용 엔진을 정의한다. 내장 두 스타일은 번들 매니페스트 2개로 이관되고, 폰(`mobile/`)은 매니페스트 결과를 받아 그리는 범용 렌더러가 되며, 엔진은 `mighty-style-engine-v1` 태그로 고정된 뒤 **JSON과 테스트만 추가하는 diff**로 oh-my-claudecode와 gstack이 붙는다.
 
 읽는 순서: 스키마(1) → 검증(2) → 출처·신뢰(3·4) → 엔진 API(5) → 앱(6) → 폰(7) → 고정(8) → 테스트(9) → 후속(10) → 부록 A → 구현 순서(11). 부록 A는 네 스타일이 이 스키마로 표현되는지 확인하는 스케치이고, 11장은 이 계약을 서로 부딪히지 않는 세 갈래 작업으로 나눈다.
@@ -770,7 +772,7 @@ v5의 상태 소스가 워크스페이스 파일과 실행 이벤트를 읽었�
 
 #### 1.17.7 번들 "클러드 플랜"
 
-`native/macos/Sources/MightyCore/Resources/Styles/claude-plan.json`(Windows Core는 같은 파일을 묻어 둔다). 단계 계획 → 승인 → 실행, 준비물 없음, 자동 허용 없음, Enter는 그대로(권고만), 인식 접두사 `[`(행동 `[계획] {text}` · `[검증] …`). 계획 단계에는 "새 계획", 실행 뒤에는 "새 계획" · "검증 요청"을 낸다. 위젯은 체크리스트 막대 · 진행 중 항목 · 백그라운드 줄 · 백그라운드 작업 목록. 골든 `styles/golden/claude-plan.panel.json`은 6가지 고정 입력에 더해 `withState`(실행 중 고정 상태)와 `planStagePlanning` · `planStageAwaitingApproval` · `planStageExecuting`(단계마다 한 패널, 승인 대기는 실행 중 턴) 사례를 담는다. 고정 상태는 체크리스트 7개 중 3개 완료·4번째 진행 중, 백그라운드 둘(하나는 턴이 끝난 뒤에도 실행 중)이다(`StyleGolden.stateRunState`).
+`native/tauri/crates/mighty-styles/bundled/claude-plan.json`. 단계 계획 → 승인 → 실행, 준비물 없음, 자동 허용 없음, Enter는 그대로(권고만), 인식 접두사 `[`(행동 `[계획] {text}` · `[검증] …`). 계획 단계에는 "새 계획", 실행 뒤에는 "새 계획" · "검증 요청"을 낸다. 위젯은 체크리스트 막대 · 진행 중 항목 · 백그라운드 줄 · 백그라운드 작업 목록. 골든 `styles/golden/claude-plan.panel.json`은 6가지 고정 입력에 더해 `withState`(실행 중 고정 상태)와 `planStagePlanning` · `planStageAwaitingApproval` · `planStageExecuting`(단계마다 한 패널, 승인 대기는 실행 중 턴) 사례를 담는다. 고정 상태는 체크리스트 7개 중 3개 완료·4번째 진행 중, 백그라운드 둘(하나는 턴이 끝난 뒤에도 실행 중)이다(`StyleGolden.stateRunState`).
 
 ---
 
@@ -879,6 +881,8 @@ v5의 상태 소스가 워크스페이스 파일과 실행 이벤트를 읽었�
 **언제 다시 읽는가.** 스캔은 앱 시작 · 설정 화면을 열 때 · 그 워크스페이스에 실행 창이 처음 생길 때 · `[다시 스캔]`을 누를 때 일어난다. **파일 감시는 하지 않는다.** 디스크에서 파일이 바뀌어도 다음 스캔 전까지 상태는 그대로다. 그래서 "해시가 바뀌면 즉시 `pending`"이 아니라 **"다음 스캔에서 `pending`"**이다(4.2·9.3).
 
 ### 3.2 번들 매니페스트의 포장과 안전한 적재
+
+> 0.5: 매니페스트는 `native/tauri/crates/mighty-styles/bundled/{ouroboros,claude-plan}.json`이고 `src/bundled.rs`가 실행 파일에 묶는다. 아래 SwiftPM 포장은 0.4 Swift 앱의 기록이다.
 
 파일은 `native/macos/Sources/MightyCore/Resources/Styles/{ouroboros,claude-plan}.json`에 두고(v5에 Superpowers, v6에 클러드 플랜이 더해졌고 v7에서 Paperthin·Superpowers를 지웠다) `Package.swift`의 `MightyCore` 타깃에 `resources: [.copy("Resources/Styles")]`를 선언한다. SwiftPM이 `MightyClaude_MightyCore.bundle`을 빌드 산출물 옆에 만들고, `scripts/build-macos.sh:23-27`의 기존 루프가 `$BIN_PATH/*.bundle`을 `Contents/Resources/`로 그대로 복사한다 — Ghostty의 터미널 리소스가 이미 그렇게 앱 안으로 들어간다.
 
@@ -1613,7 +1617,7 @@ MobileStylePanel {
 
 태그 `mighty-style-engine-v1`이 다음을 얼린다.
 
-> **고정 이력.** `mighty-style-engine-v1`(2026-09-19)은 스타일 엔진을 처음 얼린 태그다. `mighty-style-engine-v2`(2026-09-20)는 같은 방식으로 다시 건 고정이다. v1 과 v2 사이에 스타일 엔진 파일(`native/macos/Sources/MightyCore/Styles/**`)·스키마·규칙 어휘는 **바뀌지 않았다.** 달라진 것은 입력창의 한글 직접 조합(`docs/hangul-fallback-composer.md`)과 적합성 코퍼스(`styles/conformance/`)뿐이고, 검사가 저장소 전체를 보기 때문에 앱 소스 변경을 담으려면 고정을 다시 걸어야 했다. 외부 도구가 v1 시점의 엔진 파일을 고정 사본으로 쓰는 것은 그대로 유효하다. `mighty-style-engine-v3`(2026-09-20)는 v2 이후 처음으로 엔진 쪽 파일(`StyleSurfaces.swift`의 연결 규칙, 폰의 `styles.ts`)을 바꾼 고정이다. `mighty-style-engine-v4`(2026-09-22)는 매니페스트의 선택적 `job` 선언(§1.13)과 오류 코드 `E_JOB_MATCHER_LITERAL`을 더한 고정이다. `mighty-style-engine-v5`는 상태 소스(`stateSources`, §1.16)와 `rules.phase.stateOverrides`, 오류 코드 `E_STATE_*` 다섯 개, 골든의 `withState` 사례, 폰 페이로드의 `panel.widgets`를 더한 고정이다. `mighty-style-engine-v6`(2026-10-06)은 Claude 계획 모드 읽기(§1.17: `planState` 단계 규칙, `stateSources.runState`, `taskList` 위젯, `launch`, 단계별 입력창 문구·안내), 오류 코드 `E_STATE_RUN_STATE`, 번들 "클러드 플랜", 골든의 `planStage*` 사례를 더한 고정이다. `mighty-style-engine-v7`(2026-10-21)은 번들 Paperthin·Superpowers와 내장 기능 `paperthin.casebook`, 옛 폰의 `paperthin` 페이로드를 지운 고정이다. 내장 기능 어휘가 비어 `E_CAPABILITY_MAP`이 나올 수 없게 됐고(코드는 남는다, 1.8), 패널의 `attachments`는 언제나 빈 배열이 됐으며(필드는 남는다), 와이어 어휘가 `["cli","ouroboros"]`가 됐고, 골든의 `capabilityOpen` 사례가 빠졌다. id `paperthin`은 예약으로 남고, 예약 이름에 번들 `클러드 플랜`을 더했다(1.2). 번들이 쓰지 않게 된 엔진 경우는 테스트 전용 픽스처 `styles/fixtures/{loop,deck}.json`과 그 골든이 맡는다(8.4). 검사 스크립트와 CI의 기본 태그다. 각 고정의 두 커밋 SHA는 `docs/styles-followups.md` 머리에 있다.
+> **고정 이력.** `mighty-style-engine-v1`(2026-09-19)은 스타일 엔진을 처음 얼린 태그다. `mighty-style-engine-v2`(2026-09-20)는 같은 방식으로 다시 건 고정이다. v1 과 v2 사이에 스타일 엔진 파일(`native/macos/Sources/MightyCore/Styles/**`)·스키마·규칙 어휘는 **바뀌지 않았다.** 달라진 것은 입력창의 한글 직접 조합(`docs/hangul-fallback-composer.md`)과 적합성 코퍼스(`styles/conformance/`)뿐이고, 검사가 저장소 전체를 보기 때문에 앱 소스 변경을 담으려면 고정을 다시 걸어야 했다. 외부 도구가 v1 시점의 엔진 파일을 고정 사본으로 쓰는 것은 그대로 유효하다. `mighty-style-engine-v3`(2026-09-20)는 v2 이후 처음으로 엔진 쪽 파일(`StyleSurfaces.swift`의 연결 규칙, 폰의 `styles.ts`)을 바꾼 고정이다. `mighty-style-engine-v4`(2026-09-22)는 매니페스트의 선택적 `job` 선언(§1.13)과 오류 코드 `E_JOB_MATCHER_LITERAL`을 더한 고정이다. `mighty-style-engine-v5`는 상태 소스(`stateSources`, §1.16)와 `rules.phase.stateOverrides`, 오류 코드 `E_STATE_*` 다섯 개, 골든의 `withState` 사례, 폰 페이로드의 `panel.widgets`를 더한 고정이다. `mighty-style-engine-v6`(2026-10-06)은 Claude 계획 모드 읽기(§1.17: `planState` 단계 규칙, `stateSources.runState`, `taskList` 위젯, `launch`, 단계별 입력창 문구·안내), 오류 코드 `E_STATE_RUN_STATE`, 번들 "클러드 플랜", 골든의 `planStage*` 사례를 더한 고정이다. `mighty-style-engine-v7`(2026-10-21)은 번들 Paperthin·Superpowers와 내장 기능 `paperthin.casebook`, 옛 폰의 `paperthin` 페이로드를 지운 고정이다. 내장 기능 어휘가 비어 `E_CAPABILITY_MAP`이 나올 수 없게 됐고(코드는 남는다, 1.8), 패널의 `attachments`는 언제나 빈 배열이 됐으며(필드는 남는다), 와이어 어휘가 `["cli","ouroboros"]`가 됐고, 골든의 `capabilityOpen` 사례가 빠졌다. id `paperthin`은 예약으로 남고, 예약 이름에 번들 `클러드 플랜`을 더했다(1.2). 번들이 쓰지 않게 된 엔진 경우는 테스트 전용 픽스처 `styles/fixtures/{loop,deck}.json`과 그 골든이 맡는다(8.4). `mighty-style-engine-v8`(2026-11-28, MC-125)은 0.4 Swift·C# 앱을 지운 고정이다. 스키마·규칙 어휘·오류 코드·골든은 v7과 같고, 번들 매니페스트는 바이트 그대로 `native/tauri/crates/mighty-styles/bundled/`로 옮겼으며, Swift 엔진(`native/macos/Sources/MightyCore/Styles/**`)과 Swift 오라클 테스트는 고정 목록에서 빠졌다. 엔진은 Rust 크레이트 `native/tauri/crates/mighty-styles`다. 검사 스크립트와 CI의 기본 태그다. 각 고정의 두 커밋 SHA는 `docs/styles-followups.md` 머리에 있다.
 
 - **스키마 v1** — 1장의 모든 필드·타입·한도. `guidance`(1.7)와 `rules.start`(1.6)를 포함한다.
 - **규칙 어휘** — `StartRule` 2종, `PhaseRule` 2종, `NextRule` 2종, `EnterRule` 2종(제약 3개 포함), `RecommendRule` 2종, `InitialGroupRule` 2종.
@@ -1632,7 +1636,7 @@ MobileStylePanel {
 ### 8.3 `scripts/check-style-freeze.sh`
 
 ```
-용법: scripts/check-style-freeze.sh [<tag>] [--pending <file>]   # 기본 tag = mighty-style-engine-v7
+용법: scripts/check-style-freeze.sh [<tag>] [--pending <file>]   # 기본 tag = mighty-style-engine-v8
 ```
 **태그 커밋의 모양.** 태그 `T`는 **`styles/FREEZE` 하나만 더하는 커밋**이고, 그 내용은 **`T`의 부모 `P`의 SHA 40자 한 줄**이다. `P`가 마지막 엔진 커밋이다. 자기 자신의 SHA를 담을 수는 없으므로(자기 참조) 부모를 담는다.
 
@@ -1645,9 +1649,9 @@ MobileStylePanel {
    하나라도 어긋나면 `종료 코드 2`와 `태그 <tag>가 FREEZE와 맞지 않습니다.`
 2. `git -c core.quotePath=false diff --no-renames --name-only <tag>..HEAD`를 읽는다.
 3. 각 경로가 **고정된 엔진**에 속하는지 본다(v5부터는 금지 목록 방식이다).
-   - 고정: `styles/FREEZE` · `native/macos/Sources/MightyCore/Styles/**` · `native/macos/Sources/MightyCore/Resources/Styles/**`(번들 매니페스트) · 동등성 오라클 테스트 `native/macos/Tests/MightyCoreTests/Style*.swift`·`Styles*.swift`와 그 테스트 전용 픽스처 `styles/fixtures/**`(8.4) · 폰 렌더러 `mobile/src/lib/styles.ts`와 `mobile/src/__tests__/styles*.test.ts` · 이 계약 `docs/mighty-styles.md` · 이 검사 `scripts/check-style-freeze.sh`와 그것을 부르는 `.github/workflows/style-freeze.yml`
-   - 예외(고정 안쪽 이름이지만 허용): 제삼자 스타일의 테스트 `native/macos/Tests/MightyCoreTests/StylesThirdParty*Tests.swift` · `mobile/src/__tests__/styles-thirdparty-*.test.ts`
-   - 테스트 글롭의 `*`는 **경로 조각 하나**이므로 `/`를 넘지 않는다. `StylesThirdPartyEvil/DeepTests.swift`는 예외가 아니다.
+   - 고정: `styles/FREEZE` · 번들 매니페스트 `native/tauri/crates/mighty-styles/bundled/**` · 테스트 전용 픽스처 `styles/fixtures/**`(8.4) · 폰 렌더러 `mobile/src/lib/styles.ts`와 `mobile/src/__tests__/styles*.test.ts` · 이 계약 `docs/mighty-styles.md` · 이 검사 `scripts/check-style-freeze.sh`와 그것을 부르는 `.github/workflows/style-freeze.yml`. v7까지 고정이던 Swift 엔진 `native/macos/Sources/MightyCore/Styles/**`와 Swift 오라클 테스트는 v8(MC-125)에서 앱과 함께 지웠다.
+   - 예외(고정 안쪽 이름이지만 허용): 제삼자 스타일의 폰 테스트 `mobile/src/__tests__/styles-thirdparty-*.test.ts`
+   - 테스트 글롭의 `*`는 **경로 조각 하나**이므로 `/`를 넘지 않는다. `styles-thirdparty-evil/deep.test.ts`는 예외가 아니다.
 4. 고정된 경로가 하나라도 바뀌었으면 그 목록을 한 줄씩 찍고 `종료 코드 1`.
 5. 없으면 `OK: <N> files changed since <tag>, none in the frozen engine`와 `종료 코드 0`.
 
@@ -1659,9 +1663,11 @@ MobileStylePanel {
 
 **v5에서 허용 목록을 금지 목록으로 바꾼 이유.** v4까지는 태그 이후의 diff가 매니페스트와 그 테스트(와 Windows 전용 경로)만 담아야 했다. 그러면 엔진과 상관없는 앱 개발도 전부 고정 위반이 되어, 태그 이후 macOS CI의 고정 단계가 언제나 실패했다. 지키려던 것은 엔진이므로 v5부터는 엔진·오라클·계약·검사 자신만 고정하고 나머지는 자유롭게 둔다. 좁힌 이유는 그대로 유지된다: 계약 문서(`docs/mighty-styles.md`)와 오라클 테스트(`StylesOuroborosTests` 등)는 고정 안쪽이라 태그 이후에 고쳐 이미 한 일을 합법화할 수 없고, 제삼자 스타일 테스트만 이름 글롭으로 예외다. 검사 단계는 `native-macos.yml`에서 떼어 고정 안쪽의 `style-freeze.yml`로 옮겼으므로 검사 단계를 고쳐 우회할 수도 없다.
 
-**다음 고정을 준비하는 동안.** 기본 태그(지금 `mighty-style-engine-v7`)가 아직 없으면 검사는 건너뛰지 않는다. `styles/STYLE_FREEZE_PENDING`이 직전 태그(예: `previous-tag: mighty-style-engine-v6`)와 준비 중인 고정이 바꾸는 고정 경로를 정확히 적고, 검사는 직전 태그로 돌되 그 경로만 예외로 둔다(`scripts/check-style-freeze.sh mighty-style-engine-v6 --pending styles/STYLE_FREEZE_PENDING`, 인자 없이 부르면 스스로 이렇게 내려간다). 그리고 직전 태그의 번들 매니페스트 · 골든 · 코퍼스 · 테스트 전용 픽스처는 바이트 그대로여야 한다 — `git diff --exit-code --diff-filter=MDR <직전 태그> HEAD -- native/macos/Sources/MightyCore/Resources/Styles styles/golden styles/conformance styles/fixtures`(새 파일을 더하는 것만 된다). 검사 스크립트가 둘을 모두 하고, `style-freeze.yml`은 그것을 인자 없이 부른다. 사용자가 정할 때 새 태그를 걸면 `styles/STYLE_FREEZE_PENDING`을 지운다.
+**다음 고정을 준비하는 동안.** 기본 태그(지금 `mighty-style-engine-v8`)가 아직 없으면 검사는 건너뛰지 않는다. `styles/STYLE_FREEZE_PENDING`이 직전 태그(예: `previous-tag: mighty-style-engine-v6`)와 준비 중인 고정이 바꾸는 고정 경로를 정확히 적고, 검사는 직전 태그로 돌되 그 경로만 예외로 둔다(`scripts/check-style-freeze.sh mighty-style-engine-v6 --pending styles/STYLE_FREEZE_PENDING`, 인자 없이 부르면 스스로 이렇게 내려간다). 그리고 직전 태그의 번들 매니페스트 · 골든 · 코퍼스 · 테스트 전용 픽스처는 바이트 그대로여야 한다 — `git diff --exit-code --diff-filter=MDR <직전 태그> HEAD -- native/tauri/crates/mighty-styles/bundled styles/golden styles/conformance styles/fixtures`(새 파일을 더하는 것만 된다). 검사 스크립트가 둘을 모두 하고, `style-freeze.yml`은 그것을 인자 없이 부른다. 사용자가 정할 때 새 태그를 걸면 `styles/STYLE_FREEZE_PENDING`을 지운다.
 
 **v7은 이 방식으로 준비하지 않았다.** 직전 태그의 번들 매니페스트·골든·코퍼스를 **지우는** 고정이라 위의 바이트 잠금을 통과할 수 없다. 그래서 마지막 엔진 커밋 `P`, `styles/FREEZE`만 더한 `T`, 태그를 `git push --atomic` 한 번에 올렸고, `style-freeze.yml`은 v7 태그가 없으면 그 사실을 한 줄 찍고 스크립트를 그대로 불러 실패한다(fail closed). 대신 검사할 직전 태그가 없기 때문이다.
+
+**v8도 같다.** 번들 매니페스트를 옮기고(경로가 바뀐다) 고정 목록을 바꾸는 고정이라, 마지막 엔진 커밋 `P`, `styles/FREEZE`만 더한 `T`, 태그를 한 번에 건다.
 
 삭제·이름 변경도 `--name-only`에 잡히므로 엔진 파일을 지우는 것도 실패한다. 스크립트는 `DEVELOPER_DIR` 설정을 요구하지 않는다(`git`만 쓴다).
 
@@ -1708,16 +1714,15 @@ styles/golden/deck.panel.json
 ```
 MIGHTY_STYLE_GOLDEN=record swift test --filter Style
 ```
-환경 변수가 `record`일 때만, 골든 비교 헬퍼가 단언하는 대신 기대 파일을 **덮어쓰고** 테스트를 실패시킨다(기록했음을 알리고 재실행을 강제). 값이 없거나 `record`가 아니면 순수 비교다. 새 스타일 작성자는 매니페스트를 쓰고 → 기록 모드로 골든을 뽑고 → 눈으로 확인하고 → 두 골든과 두 테스트 파일을 커밋한다. 커밋되는 것은 JSON과 테스트뿐이다.
+(이 기록 모드는 Swift 엔진에 있었고 MC-125에서 앱과 함께 지웠다. 지금의 Rust 테스트 `native/tauri/crates/mighty-styles/tests/golden.rs`는 같은 골든과 비교만 하므로, 새 골든은 그 출력을 보고 쓰고 diff로 검토한다.) 환경 변수가 `record`일 때만, 골든 비교 헬퍼가 단언하는 대신 기대 파일을 **덮어쓰고** 테스트를 실패시킨다(기록했음을 알리고 재실행을 강제). 값이 없거나 `record`가 아니면 순수 비교다. 새 스타일 작성자는 매니페스트를 쓰고 → 기록 모드로 골든을 뽑고 → 눈으로 확인하고 → 두 골든과 두 테스트 파일을 커밋한다. 커밋되는 것은 JSON과 테스트뿐이다.
 
 직렬화 규칙(골든의 안정성을 위해 고정, 8.2): UTF-8, 키 사전순, 들여쓰기 2칸, `\/` 이스케이프 없음, 마지막 줄바꿈 1개.
 
 ### 8.5 완료 판정
 
 ```bash
-export DEVELOPER_DIR=/Library/Developer/CommandLineTools
 scripts/check-style-freeze.sh                       # 0
-(cd native/macos && swift test)                     # 전부 통과
+(cd native/tauri && cargo test -p mighty-styles)    # 전부 통과 (0.4까지는 native/macos의 swift test)
 (cd mobile && npm run typecheck && npx jest)        # 전부 통과
 ```
 화면·실기기 확인은 사용자의 별도 단계다(시드의 `verify_exemption_reason`).

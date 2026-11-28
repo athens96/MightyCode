@@ -1,6 +1,7 @@
 //! The setup screen against C#'s capture (plan W6 §1.8 item 5): `mighty-native/tests/golden/setup.json` is the screen as C#'s web
 //! smoke first pushed it over its fixed probe results (every Windows item missing, nothing probed yet: dark, Korean), normalized by
-//! `parity` (`tools/parity/native.ps1`, `native-diff --write-cs`). The same screen is drawn here and compared byte for byte.
+//! mighty-native's `parity` (`native-diff --write-cs`, run once while the C# app was in the repository). The same screen is drawn here
+//! and compared byte for byte.
 
 use std::sync::Arc;
 

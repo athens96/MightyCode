@@ -3,7 +3,7 @@
 //! `ed25519-dalek`'s `VerifyingKey::verify` (cofactorless, the recomputed R compared by encoding), behind a canonical-encoding check of
 //! the key (curve25519-dalek takes a y ≥ p, and an x = 0 with the sign bit set, both of which C# refuses). Never the strict check: it
 //! refuses small-order points C# accepts (a grep check keeps it out). The verdicts equal C#'s on the corpus
-//! `native/contracts/fixtures/update-ed25519.json` (`tools/parity/Update.cs ed25519`): RFC 8032 §7.1, S ≥ L, non-canonical R and A,
+//! `native/contracts/fixtures/update-ed25519.json`: RFC 8032 §7.1, S ≥ L, non-canonical R and A,
 //! x = 0 with the sign bit, small-order and mixed-order points, wrong lengths.
 //!
 //! Why the rest agrees with C# without more code: S ≥ L is refused by dalek's canonical scalar check (the crate's

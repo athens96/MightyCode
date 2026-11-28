@@ -1,5 +1,5 @@
-﻿# Builds the Rust + Tauri app (native/tauri) for release on Windows in the 0.4.x shape (W9 plan §1.6, D10, D12, D13): the counterpart of
-# build-windows.ps1, whose artifact names, zip layout and setup program it keeps, so an installed 0.4.x app updates itself to it.
+﻿# Builds the Rust + Tauri app (native/tauri) for release on Windows in the 0.4.x shape (W9 plan §1.6, D10, D12, D13): the artifact names,
+# zip layout and setup program the C# app used, so an installed 0.4.x app updates itself to it.
 #
 #   .\scripts\build-tauri-windows.ps1 -Architecture x64|arm64 [-Installer] [-Version 0.5.0-rc.7] [-OutputDirectory <new folder>]
 #
@@ -16,10 +16,8 @@
 # both release with the C runtime static through native/tauri/.cargo/config.toml, so RUSTFLAGS must be unset; both exes' PE machine; the
 # staging folder (MightyCode.exe, bin\mighty.exe, claude-mods, Agents, pets, LICENSE.txt, build-info.json) and its required files, exactly
 # one MightyCode.exe and no link in it; check-imports.ps1 on both exes (no C runtime DLL); release\MightyCode-windows-<arch>.zip with the exe at its root, at most 512 MiB, and its .sha256; with -Installer the setup
-# program from native/windows/installer/MightyCode.iss (only /DSourceDir differs from C#'s) and its .sha256; then the 0.4.x stager itself
-# (C#'s AppUpdateService.Stage through tools/parity `update stage`) over the zip: accepted for this architecture with the exe at the
-# staged root, refused for the other one ("architecture"). Needs Node, the Rust toolchain with the MSVC linker (scripts/env.ps1 on the
-# development PC), the .NET 10 SDK (the stager) and, with -Installer, Inno Setup 6 (ISCC.exe, or MIGHTY_ISCC). Windows PowerShell 5.1 or 7.
+# program from native/windows/installer/MightyCode.iss and its .sha256. Needs Node, the Rust toolchain with the MSVC linker
+# (scripts/env.ps1 on the development PC) and, with -Installer, Inno Setup 6 (ISCC.exe, or MIGHTY_ISCC). Windows PowerShell 5.1 or 7.
 param(
     [ValidateSet('x64', 'arm64')][string]$Architecture = 'x64',
     [string]$OutputDirectory,
@@ -150,10 +148,10 @@ try {
     $mods = Join-Path $OutputDirectory 'claude-mods'
     New-Item -ItemType Directory -Force $mods | Out-Null
     Get-ChildItem -LiteralPath $bridge -Force | Where-Object { $_.Name -ne 'tests' } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $mods -Recurse }
-    # The agents' files (C#: the Mac bundle's Resources/Agents, flat).
+    # The agents' files (assets\Agents, flat).
     $agents = Join-Path $OutputDirectory 'Agents'
     New-Item -ItemType Directory -Force $agents | Out-Null
-    Get-ChildItem -LiteralPath (Join-Path $root 'native\macos\Sources\MightyCore\Resources\Agents') -File | Copy-Item -Destination $agents
+    Get-ChildItem -LiteralPath (Join-Path $root 'assets\Agents') -File | Copy-Item -Destination $agents
     # The bundled pets (tauri.conf.json's resource, C#'s Assets\pets).
     Copy-Item -LiteralPath (Join-Path $root 'assets\pets') -Destination (Join-Path $OutputDirectory 'pets') -Recurse
     # The app's icon where C#'s layout keeps it (Assets\MightyCode.ico): the toast registration names it as its IconUri (activator.rs).
@@ -209,29 +207,6 @@ try {
         [IO.File]::WriteAllText("$setup.sha256", "$setupHash  $([IO.Path]::GetFileName($setup))`n", [Text.Encoding]::ASCII)
         Write-Output "setup program: $setup ($setupSize bytes)"
     }
-
-    # --- the 0.4.x stager's verdict on the zip (plan fact 3), from C#'s own code
-    $work = Join-Path ([IO.Path]::GetTempPath()) ('mighty-stage-check-' + [Guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory $work | Out-Null
-    try {
-        $other = if ($Architecture -eq 'arm64') { 'x64' } else { 'arm64' }
-        $cases = @{ cases = @(@{ name = 'this'; zip = $archive; arch = $Architecture }, @{ name = 'other'; zip = $archive; arch = $other }) }
-        [IO.File]::WriteAllText((Join-Path $work 'cases.json'), ($cases | ConvertTo-Json -Depth 5), $utf8)
-        $parity = Join-Path $work 'parity'
-        Invoke-Checked 'the C# parity tool build' { dotnet build (Join-Path $tauri 'tools\parity\Parity.csproj') -c Release -o $parity --nologo -v quiet }
-        Invoke-Checked 'update stage' { dotnet (Join-Path $parity 'parity.dll') update stage (Join-Path $work 'cases.json') (Join-Path $work 'verdicts.json') }
-        $verdicts = ([IO.File]::ReadAllText((Join-Path $work 'verdicts.json')) | ConvertFrom-Json).cases
-        $accepted = $verdicts[0].csharp
-        $staged = @(Get-ChildItem -LiteralPath $OutputDirectory -Recurse -File).Count
-        if ($accepted.verdict -ne 'ok' -or $accepted.folder -ne '.' -or @($accepted.files).Count -ne $staged -or @($accepted.files) -notcontains 'MightyCode.exe') {
-            throw "the 0.4.x stager did not accept the package as built: $($accepted | ConvertTo-Json -Compress -Depth 5)"
-        }
-        $refused = $verdicts[1].csharp
-        if ($refused.verdict -ne 'key' -or $refused.key -ne 'appUpdate.error.architecture') {
-            throw "the 0.4.x stager did not refuse the package for $other with its architecture sentence: $($refused | ConvertTo-Json -Compress -Depth 5)"
-        }
-        Write-Output "0.4.x stager: accepted for $Architecture ($staged files, the exe at the staged root), refused for $other"
-    } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 } finally {
     Pop-Location
     [IO.File]::WriteAllBytes($cargoToml, $cargoTomlBytes)

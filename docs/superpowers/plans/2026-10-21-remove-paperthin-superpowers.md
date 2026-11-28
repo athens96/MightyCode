@@ -1,5 +1,7 @@
 # Paperthin·Superpowers 스타일 완전 삭제 (v7 고정)
 
+> **지난 계획(완료).** 이 계획의 Swift(`native/macos`)·C#(`native/windows/MightyCode.*`) 단계는 MC-125에서 지운 0.4 앱의 것이다. 지금의 구현은 Rust + Tauri 앱(`native/tauri`)과 그 화면(`native/windows/web`), 휴대폰(`mobile/`)에 있다.
+
 사용자 결정(2026-10-21): 클러드 마이티 스타일 중 Paperthin과 Superpowers는 파이프라인이 어색하다 → **완전히 삭제**하고, 설정 → 필요한 도구에서도 두 항목을 뺀다. 번들 매니페스트는 v6 고정 범위 안이므로 이 작업은 새 고정 `mighty-style-engine-v7`로 끝난다(태그는 사용자 허락됨).
 
 남는 내장 스타일: Ouroboros, 클러드 플랜. 제삼자 스타일(oh-my-claudecode, gstack)은 그대로.

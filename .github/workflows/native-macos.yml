@@ -47,7 +47,7 @@ jobs:
         run: bash scripts/ci-changes.sh macos
 
   macos-tests:
-    # The Swift core tests and the mod's checks, on their own runner beside the build job.
+    # The design-token gate and the mod's checks, on their own runner beside the build job.
     # The self-hosted Mac (runner label mighty-mac) for main pushes and dispatches, GitHub's runner for pull requests
     # and branches: a pull request's code never runs on that Mac.
     needs: changes
@@ -59,20 +59,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Report the selected Apple toolchain
-        run: |
-          xcode-select -p
-          xcrun --find swift
-          xcrun swift --version
-      - name: Restore SwiftPM downloads
-        # GitHub's runners only: on the self-hosted Mac this is the developer's own cache.
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            native/macos/.build/repositories
-          key: swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/macos/Package.resolved', 'native/macos/Vendor/libghostty-spm/Package.swift') }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -83,10 +69,7 @@ jobs:
       - name: Type-check and test the Claude mod
         working-directory: mods/mighty-bridge/tests
         run: npm ci --no-audit --no-fund && npm run check
-      # 0.5: the Swift app no longer ships, so its own tests (Swift core, the remote loopback, the S1/S2 delegation records it
-      # exported) no longer gate a release. The Rust app's tests, smokes and delegation records (S1-S3 through
-      # delegation-record.py) run in native-tauri.yml; the Swift sources stay in native/macos only as the oracle
-      # tools/parity-mac compiles from.
+      # The Rust app's tests, smokes and delegation records (S1-S3 through delegation-record.py) run in native-tauri.yml.
 
   macos-rust:
     # The shared Rust crates' format, lints and tests on the Mac, the gate main's pushes had not had (native-tauri.yml runs the
@@ -136,7 +119,7 @@ jobs:
         working-directory: native/tauri
         # Every test target runs even after one fails, so one red run names every failure. The --skip names are tests that hold
         # a wall-clock bound and fail on a loaded runner (or this busy Mac) with no code change behind them: skipped in CI only and
-        # still run by every local cargo test, as the Swift tests' CIRunner did (the same list in native-windows.yml and
+        # still run by every local cargo test (the same list in native-windows.yml and
         # native-tauri.yml).
         run: |
           cargo test --workspace --no-fail-fast -- \
@@ -145,10 +128,10 @@ jobs:
             --skip a_windows_host_refuses_codex_and_antigravity_until_the_switch_is_on
 
   macos:
-    # 0.5: builds and packages the Rust + Tauri app (native/tauri, scripts/build-tauri-macos.sh) in the 0.4.x bundle, so an installed
-    # Swift 0.4.x app updates itself to it; the same runner rule as macos-tests. It never opens the app's window (on the self-hosted
-    # Mac that would be a second instance beside the developer's): its only runs of the binary are the headless --verify-resources
-    # (as build-macos.sh's) and Swift's stager reading the zip. The GUI checks are macos-smoke's.
+    # Builds and packages the Rust + Tauri app (native/tauri, scripts/build-tauri-macos.sh) in the 0.4.x bundle, so an installed
+    # 0.4.x app updates itself to it; the same runner rule as macos-tests. It never opens the app's window (on the self-hosted
+    # Mac that would be a second instance beside the developer's): its only run of the binary is the headless --verify-resources.
+    # The GUI checks are macos-smoke's.
     needs: changes
     if: needs.changes.outputs.run == 'true'
     runs-on: ${{ fromJSON((github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.hosted != true) && '["self-hosted", "mighty-mac"]' || '"macos-latest"') }}
@@ -162,19 +145,7 @@ jobs:
       - name: Report the selected Apple toolchain
         run: |
           xcode-select -p
-          xcrun --find swift
-          xcrun swift --version
           xcrun --sdk macosx --show-sdk-path
-      # The 0.4.x stager's verdict on the zip comes from Swift's own code (native/tauri/tools/parity-mac over native/macos).
-      - name: Restore SwiftPM downloads
-        # GitHub's runners only: on the self-hosted Mac this is the developer's own cache.
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            native/macos/.build/repositories
-          key: swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/macos/Package.resolved', 'native/macos/Vendor/libghostty-spm/Package.swift') }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -199,7 +170,7 @@ jobs:
           cargo --version && rustc --version || { echo "::error::no Rust toolchain on this runner (install rustup there, or dispatch with hosted)"; exit 1; }
           rustc -vV | grep -qx 'host: aarch64-apple-darwin' || { echo "::error::the self-hosted Mac's Rust is not for arm64"; exit 1; }
       # 0.5 bundles no browser engine: there is no in-app browser, web pages open in the default browser.
-      - name: Build the Rust app, its bundle and zip, and the 0.4.x stager's verdict
+      - name: Build the Rust app, its bundle and zip
         id: build-app
         env:
           # The update channel's address and public key, as native-windows.yml stamps them; repository variables override.
@@ -225,9 +196,8 @@ jobs:
   macos-smoke:
     # The app's GUI checks and the help screenshots, on a GitHub runner with the app the build job made: they
     # launch the app (a second instance on a developer's Mac breaks its Korean input) and the help capture puts
-    # demo folders in the home folder, so they never run on the self-hosted Mac. 0.5: the Tauri smoke
-    # (native/tauri/src-tauri/src/smoke.rs: the page, the terminal, setup, files, updates, …) in place of the
-    # Swift app's GUI, terminal, graph, setup, work map and delegation smokes; the help capture is the Rust app's (plan D15).
+    # demo folders in the home folder, so they never run on the self-hosted Mac: the Tauri smoke
+    # (native/tauri/src-tauri/src/smoke.rs: the page, the terminal, setup, files, updates, …) and the Rust app's help capture.
     needs: [changes, macos]
     if: needs.changes.outputs.run == 'true'
     runs-on: macos-latest

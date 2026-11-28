@@ -1,6 +1,6 @@
 //! The head parser's parity with C# (W8 plan D18): every raw request of native/contracts/fixtures/remote-heads/heads.jsonl sent on its own
 //! loopback connection to the strict server, whose handler answers 200 with "len:<body bytes>", answered exactly as C#'s
-//! RemoteHttpListener answered it (heads-csharp.txt, written by `tools/parity` `remote heads.jsonl heads-csharp.txt`): the status line,
+//! RemoteHttpListener answered it (heads-csharp.txt, written once by C#'s own listener before the C# app was removed): the status line,
 //! or "closed" / "pending" (nothing within 3 s), and the body's bytes. A case with "limit": "host" goes to a listener with the sharing
 //! host's own body limit (none without the key, the larger one for a run).
 
@@ -15,7 +15,7 @@ use mighty_remote::remote::http_server::{BodyLimit, Handler, HttpListener, HttpR
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// The key the host-limit cases present (tools/parity/Remote.cs's Key).
+/// The key the host-limit cases present (the key C# was given when heads-csharp.txt was written).
 const KEY: &str = "parity-remote-key-0123456789abcdefghijklmnop";
 
 fn folder() -> PathBuf {

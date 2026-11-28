@@ -76,7 +76,7 @@ jobs:
       - name: Rust — tests
         # Every test target runs even after one fails, so one red run names every failure. The --skip names are tests that hold
         # a wall-clock bound and fail on a loaded runner with no code change behind them: skipped in CI only and still run by
-        # every local cargo test, as the Swift tests' CIRunner did (the same list in native-macos.yml and native-tauri.yml).
+        # every local cargo test (the same list in native-macos.yml and native-tauri.yml).
         run: |
           cargo test --workspace --no-fail-fast -- `
             --skip install_on_quit_waits_for_the_app_but_not_for_its_headless_children `
@@ -103,9 +103,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -113,7 +110,7 @@ jobs:
           cache-dependency-path: |
             native/windows/web/package-lock.json
             native/tauri/package-lock.json
-      # 0.5: the app is the Rust + Tauri one (native/tauri); the .NET SDK stays for the 0.4.x stager's verdict on the zip.
+      # The app is the Rust + Tauri one (native/tauri).
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -149,7 +146,7 @@ jobs:
           $process = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$dir`"" -Wait -PassThru
           if ($process.ExitCode -ne 0 -or -not (Test-Path "$dir/ISCC.exe")) { throw "Inno Setup install failed ($($process.ExitCode))" }
           "MIGHTY_ISCC=$dir/ISCC.exe" >> $env:GITHUB_ENV
-      - name: Release build of the Rust app, ZIP, setup program and the 0.4.x stager's verdict
+      - name: Release build of the Rust app, ZIP and setup program
         shell: pwsh
         # The update address and the public half of the update signing key, as the Mac release
         # build stamps them; the signing key itself never leaves the release machine.
@@ -183,7 +180,7 @@ jobs:
       - name: Install the setup program for this user, check it, and uninstall it
         shell: pwsh
         timeout-minutes: 6
-        run: ./scripts/test-windows-installer.ps1 -Setup ./release/MightyCode-windows-${{ matrix.architecture }}-setup.exe -Version (Get-Content VERSION -Raw).Trim() -Layout tauri
+        run: ./scripts/test-windows-installer.ps1 -Setup ./release/MightyCode-windows-${{ matrix.architecture }}-setup.exe -Version (Get-Content VERSION -Raw).Trim()
       - name: Upload distributable
         uses: actions/upload-artifact@v7
         with:

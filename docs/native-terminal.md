@@ -17,7 +17,7 @@ Mac의 로컬 Shell 실행 창은 Ghostty의 Metal 렌더러와 PTY를 사용하
 
 - Claude·Codex 에이전트 창이 `run_in_terminal` 도구로 처음 명령을 실행하면 그 에이전트 창 오른쪽에 전용 터미널 창이 열린다. 분할할 자리가 없으면 같은 그룹의 탭으로 열린다. 에이전트 창마다 하나이며 이후 명령도 같은 창에 표시된다.
 - 명령마다 별도 PTY를 만들어 사용자 셸로 워크스페이스 폴더에서 실행한다. 각 명령은 자기 세션·프로세스 그룹의 리더이므로 중지 신호와 Ctrl+C가 그룹 전체에 간다. 명령 앞에는 `$ <명령>` 머리줄을 흐리게 표시한다.
-- 화면은 같은 Ghostty 렌더러를 쓴다. PTY는 앱(MightyCore `PTYAgentTerminalPane`)이 소유하고, Ghostty surface는 host-managed(in-memory) 백엔드로 출력만 그린다.
+- 화면은 같은 Ghostty 렌더러를 쓴다. PTY는 앱이 소유하고, Ghostty surface는 host-managed(in-memory) 백엔드로 출력만 그린다.
 - 입력한 키(Ctrl+C, 프롬프트 응답)는 아직 실행 중인 가장 최근 명령의 PTY로 간다. 실행 중인 명령이 없으면 버린다. 입력은 tty 에코로 기록되므로 에이전트의 `read_latest_output`에도 나타난다. 에코를 끈 입력(비밀번호)은 나타나지 않는다.
 - 터미널 창이나 에이전트 창을 닫아도 프로세스는 계속 실행된다. 에이전트 창 제목줄의 터미널 버튼(터미널 창 열기)으로 같은 화면을 다시 열고, 새 명령이 시작될 때도 다시 나타난다. 앱을 종료하면 프로세스 그룹을 종료한다. 이 창은 상태 파일에 저장하지 않는다.
 
@@ -29,23 +29,14 @@ Mighty Code는 사용자가 요청한 Ghostty 엔진을 직접 네이티브 앱�
 
 ## 의존성과 빌드
 
-- Swift wrapper: [`Lakr233/libghostty-spm`](https://github.com/Lakr233/libghostty-spm/tree/1.5.20260906), 정확한 버전 `1.5.20260906`, 커밋 `733ae3b29d447b6707cbfc00879027a076dfd0eb`.
-- Ghostty 소스 기준: `c4e16970a803b170e352432424f44192cb59f3ac`. wrapper의 `Ghostty.ref`와 바이너리 릴리스가 이 커밋을 가리킨다.
-- XCFramework SHA-256: `bd9bba3b95652900e87a6a0f190f33d82a1d8e42d1c0119c330072be361385da`. SwiftPM이 다운로드한 아티팩트를 검증한다.
-- Display link: `MSDisplayLink` `2.2.0`. 전이 의존성까지 `native/macos/Package.resolved`에 고정한다.
-- 앱은 `GhosttyTerminal` 제품만 사용한다. wrapper의 별도 셸 에뮬레이터 제품은 사용하지 않는다.
+0.5부터 터미널은 Rust(`native/tauri/crates/mighty-platform-macos`)가 libghostty의 C API를 직접 부른다. 0.4 Swift 앱의 wrapper(`Lakr233/libghostty-spm`, SwiftPM)와 그 의존성(`MSDisplayLink` 등)은 MC-125에서 앱과 함께 지웠다.
 
-첫 빌드는 네트워크가 필요하다. 빌드 스크립트가 SwiftPM 리소스 bundle의 terminfo와 shell integration을 앱에 복사하고, `native/licenses`의 라이선스 고지를 함께 포함한다. 설치된 Ghostty 앱이나 개발용 checkout을 런타임 경로로 참조하지 않는다.
+- 미리 빌드한 라이브러리: `GhosttyKit.xcframework.zip`. 주소와 SHA-256은 `native/tauri/vendor/ghostty/GhosttyKit.pin`에 고정하고, `scripts/fetch-ghosttykit.sh`가 받아 검증한다(SHA-256 `bd9bba3b95652900e87a6a0f190f33d82a1d8e42d1c0119c330072be361385da`).
+- Ghostty 소스 기준: `c4e16970a803b170e352432424f44192cb59f3ac`(`native/tauri/vendor/ghostty/Ghostty.ref`).
+- terminfo와 shell integration은 `native/tauri/vendor/ghostty/`에 있고, `scripts/build-tauri-macos.sh`가 앱 번들에 복사하며 `native/licenses`의 라이선스 고지를 함께 넣는다. 설치된 Ghostty 앱이나 개발용 checkout을 런타임 경로로 참조하지 않는다.
 
-전체 GhosttyKit의 macOS surface가 PTY와 셸을 소유한다. Swift 쪽은 화면 수명주기와 키·마우스·IME·포커스·크기 변경을 연결한다. 숨은 터미널을 잠시 화면에서 분리하는 동작과 실제로 종료하는 동작은 구별한다. 사용자 Ghostty 전역 설정은 자동으로 불러오거나 변경하지 않는다.
+첫 빌드는 네트워크가 필요하다. GhosttyKit의 macOS surface가 PTY와 셸을 소유하고, Rust 쪽은 화면 수명주기와 키·마우스·IME·포커스·크기 변경을 연결한다. 숨은 터미널을 잠시 화면에서 분리하는 동작과 실제로 종료하는 동작은 구별한다. 사용자 Ghostty 전역 설정은 자동으로 불러오거나 변경하지 않는다.
 
-## 검증 재현
+## 검증
 
-빌드한 앱을 새 임시 프로필로 실행하면 실제 네이티브 화면과 셸을 사용하는 검사를 수행한다. 이 검사는 AI 요청이나 사용자 클립보드를 사용하지 않는다.
-
-```sh
-release/native-macos/MightyCode.app/Contents/MacOS/MightyCode \
-  --terminal-smoke-test --smoke-exit --profile /tmp/mighty-terminal-smoke
-```
-
-결과는 프로필 폴더의 `terminal-smoke-result.json`에 저장된다. `passed`와 프로세스 종료 코드로 성공 여부를 확인한다. 반복 실행할 때는 새 프로필 경로를 사용한다. 실제 화면과 Metal 렌더링을 사용하므로 로그인된 macOS GUI 세션이 필요하다.
+앱의 스모크 검사에 터미널 검사가 있다(`native/tauri/src-tauri/src/smoke_terminal.rs`, Mac은 Ghostty 변형: TTY와 크기, OSC 7 폴더와 제목, Ctrl+C, 크기 바꾸기, 다시 시작, 빈 화면이 아닌 스냅숏). 실제 화면과 Metal 렌더링을 쓰므로 로그인된 macOS GUI 세션이 필요하다. 실행 방법은 [native/tauri/README.md](../native/tauri/README.md)에 있다.

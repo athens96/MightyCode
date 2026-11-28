@@ -1,10 +1,10 @@
-//! The CLI accounts box against C#'s capture (plan W6 §1.8 item 5): `mighty-native/tests/golden/cli.json` is C#'s Settings › CLI as
-//! its web smoke first pushed it (dark, Korean, the runtime and the account statuses not read yet), normalized by `parity`
-//! (`tools/parity/native.ps1`, `native-diff --write-cs`), with the Settings tidy-up's words (the shorter automatic sign-in note, 상태
-//! 새로고침). The box is drawn here from its builder and compared byte for byte with its section of the capture; the capture's 이 PC의
-//! CLI and Claude Mods sections are C#'s boxes this app no longer draws. Settings has no CLI tab any more (구성 요소 draws each agent
-//! CLI as one line that opens in place, with this crate's sign-in and account buttons and the automatic sign-in switch), so the
-//! golden holds the whole box as C# draws it: the account rows and the switch.
+//! The CLI accounts box against C#'s capture (plan W6 §1.8 item 5): `mighty-native/tests/golden/cli.json` is C#'s Settings › CLI as its web
+//! smoke first pushed it (dark, Korean, the runtime and the account statuses not read yet), normalized by mighty-native's `parity`
+//! (`native-diff --write-cs`, run once while the C# app was in the repository), with the Settings tidy-up's words (the shorter automatic
+//! sign-in note, 상태 새로고침). The box is drawn here from its builder and compared byte for byte with its section of the capture; the capture's
+//! 이 PC의 CLI and Claude Mods sections are C#'s boxes this app no longer draws. Settings has no CLI tab any more (구성 요소 draws each agent CLI
+//! as one line that opens in place, with this crate's sign-in and account buttons and the automatic sign-in switch), so the golden holds
+//! the whole box as C# draws it: the account rows and the switch.
 
 use std::sync::Arc;
 

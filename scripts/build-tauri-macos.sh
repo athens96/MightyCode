@@ -3,7 +3,7 @@
 # build-macos.sh, whose bundle (MightyCode.app, dev.mightycode.native, executable MightyCode), Info.plist keys, resources, signing and
 # zip it keeps, so an installed Swift 0.4.x app updates itself to it. Tauri's own bundler stays off (tauri.conf.json bundle.active).
 #
-#   scripts/build-tauri-macos.sh [--version 0.5.0-rc.7] [--output <new folder>] [--stager <parity-mac>]
+#   scripts/build-tauri-macos.sh [--version 0.5.0-rc.7] [--output <new folder>]
 #
 # The release stamp comes from the environment, as for build-macos.sh and build-tauri-windows.ps1: MIGHTY_UPDATE_PUBLIC_KEY (32 bytes
 # of standard base64, the public half only) and MIGHTY_UPDATE_URL (https). Both are required: this script makes release builds
@@ -31,13 +31,10 @@
 #  7. --verify-resources run by the bundle's own executable (VERIFY_RESOURCES_OK);
 #  8. release/MightyCode-macos.zip by `ditto -c -k --sequesterRsrc --keepParent` (as native-macos.yml packs), its .sha256, and the size
 #     gate (scripts/check-release-size.sh);
-#  9. the 0.4.x stager's verdict on the zip from Swift's own code (tools/parity-mac `stage`: AppUpdateService.stage and validate):
-#     accepted as MightyCode.app, dev.mightycode.native, executable MightyCode, at this version. --stager names a built parity-mac;
-#     otherwise it is built here (swift build -c release).
 # It never opens the app's window, so it may run on the self-hosted Mac (native-macos.yml's mighty-mac, beside the developer's own
-# app): the only runs of the built binary are the headless --verify-resources and Swift's stager reading the zip. The signature is ad
+# app): the only run of the built binary is the headless --verify-resources. The signature is ad
 # hoc unless MIGHTY_CODESIGN_IDENTITY names another (CI sets "-": the developer's identity and keychain never come into CI).
-# Needs Xcode's toolchain (swift, clang, codesign, ditto, plutil), Node, the Rust toolchain with the aarch64-apple-darwin target and
+# Needs Xcode's toolchain (clang, codesign, ditto, plutil), Node, the Rust toolchain with the aarch64-apple-darwin target and
 # python3.
 set -euo pipefail
 
@@ -46,12 +43,11 @@ TAURI="$ROOT/native/tauri"
 CARGO_TOML="$TAURI/src-tauri/Cargo.toml"
 CARGO_LOCK="$TAURI/Cargo.lock"
 TRIPLE=aarch64-apple-darwin
-VERSION_ARG=""; OUTPUT=""; STAGER=""
+VERSION_ARG=""; OUTPUT=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --version) VERSION_ARG="${2:?--version needs a version}"; shift 2 ;;
         --output) OUTPUT="${2:?--output needs a folder}"; shift 2 ;;
-        --stager) STAGER="${2:?--stager needs parity-mac}"; shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -181,9 +177,9 @@ done
 ditto "$ROOT/native/licenses" "$RESOURCES/ThirdPartyLicenses"
 cp "$ROOT/assets/icons/MightyCode.icns" "$RESOURCES/MightyCode.icns"
 cp "$ROOT/assets/icons/mightycode.png" "$RESOURCES/mightycode.png"
-# Ghostty's shell integration and terminfo (the vendored package's resources, which the Swift app carried in its SwiftPM bundle), in
-# Ghostty.app's own layout: what --verify-resources and the PTY host's shell integration look for.
-GHOSTTY_RESOURCES="$ROOT/native/macos/Vendor/libghostty-spm/Sources/GhosttyTerminal/Resources"
+# Ghostty's shell integration and terminfo (native/tauri/vendor/ghostty), in Ghostty.app's own layout: what --verify-resources and
+# the PTY host's shell integration look for.
+GHOSTTY_RESOURCES="$ROOT/native/tauri/vendor/ghostty"
 ditto "$GHOSTTY_RESOURCES/Ghostty" "$RESOURCES/ghostty"
 ditto "$GHOSTTY_RESOURCES/terminfo" "$RESOURCES/terminfo"
 ditto "$ROOT/assets/pets" "$RESOURCES/pets"
@@ -191,7 +187,7 @@ ditto "$ROOT/assets/pets" "$RESOURCES/pets"
 rsync -a --exclude /tests "$ROOT/mods/mighty-bridge/" "$RESOURCES/mods/mighty-bridge/"
 # The agents' files (Tauri's resource folder is Contents/Resources: runs.rs `agents_directory`).
 mkdir -p "$RESOURCES/Agents"
-find "$ROOT/native/macos/Sources/MightyCore/Resources/Agents" -maxdepth 1 -type f -exec cp {} "$RESOURCES/Agents/" \;
+find "$ROOT/assets/Agents" -maxdepth 1 -type f -exec cp {} "$RESOURCES/Agents/" \;
 
 # What the bundle must hold (the 0.4.x stager and --verify-resources check part of it again), and no link anywhere in it.
 for required in Contents/MacOS/MightyCode Contents/Info.plist Contents/Resources/MightyCode.icns Contents/Resources/ko.lproj/InfoPlist.strings \
@@ -223,16 +219,3 @@ printf '%s  %s\n' "$HASH" "$(basename "$ARCHIVE")" > "$ARCHIVE.sha256"
 bash "$ROOT/scripts/check-release-size.sh" "$ARCHIVE"
 echo "package: $ARCHIVE ($(stat -f%z "$ARCHIVE") bytes, $(du -sh "$APP" | awk '{print $1}') unpacked)"
 
-# --- 9. the 0.4.x stager's verdict, from Swift's own code
-if [ -z "$STAGER" ]; then
-    swift build -c release --package-path "$TAURI/tools/parity-mac"
-    STAGER="$TAURI/tools/parity-mac/.build/release/parity-mac"
-fi
-VERDICT="$("$STAGER" stage "$ARCHIVE")"
-echo "0.4.x stager: $VERDICT"
-python3 - "$VERDICT" "$APP_VERSION" <<'PY' || fail "the 0.4.x stager did not accept the package as built"
-import json, sys
-verdict, version = json.loads(sys.argv[1]), sys.argv[2]
-expected = {"verdict": "ok", "app": "MightyCode.app", "bundleIdentifier": "dev.mightycode.native", "executable": "MightyCode", "shortVersion": version}
-sys.exit(0 if all(verdict.get(key) == value for key, value in expected.items()) else 1)
-PY

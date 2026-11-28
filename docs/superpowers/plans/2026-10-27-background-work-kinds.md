@@ -1,5 +1,7 @@
 # Background Work Kinds Implementation Plan
 
+> **Past plan (done).** Its Swift (`native/macos`) and C# (`native/windows/MightyCode.*`) steps are for the 0.4 apps removed in MC-125. The current implementation is the Rust + Tauri app (`native/tauri`), its page (`native/windows/web`) and the phone (`mobile/`).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** In Claude panes, tell background sub-agents ("하위 에이전트 · 응답 대기") and background runs ("백그라운드 실행 · 알림으로 확인") apart in the 흐름 blocks, 파이프라인 cards and the strip above the composer on Mac, Windows and the phone. Each background run also shows its command, a live tail of its output, and once it ends the notice summary plus Claude's reply.

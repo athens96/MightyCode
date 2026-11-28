@@ -45,7 +45,7 @@ The default Mighty Raccoon is generated from the existing app icon as a full-bod
 
 ## Verification
 
-`--agent-smoke-test --smoke-exit --profile <temporary-directory>` checks Markdown structure, native multi-message mouse selection and private-pasteboard copy, selection retention during updates, permission-card lifecycle, submitted-request/activity separation, tool-vs-run completion, deduplicated completion, focus navigation, pet import/atlas frames/path validation and preference persistence, and captures the actual native views. It sends no AI request or macOS notification and leaves the system clipboard unchanged. Native banner delivery/OS permission remains a system integration dependent on the user's notification settings.
+The Swift 0.4 app's `--agent-smoke-test` (removed with that app in MC-125) checked Markdown structure, native multi-message mouse selection and private-pasteboard copy, selection retention during updates, permission-card lifecycle, submitted-request/activity separation, tool-vs-run completion, deduplicated completion, focus navigation, pet import/atlas frames/path validation and preference persistence, and captures the actual native views. It sent no AI request or macOS notification and left the system clipboard unchanged. Native banner delivery/OS permission remains a system integration dependent on the user's notification settings.
 
 ## Local Claude tool approvals
 

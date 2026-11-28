@@ -1,9 +1,6 @@
 //! RenameMigration (C# `Core\RenameMigration.cs`; its four checks in `Tests\RenameMigrationVerification.cs`, ported by name), over
-//! temporary folders and an in-memory registry shaped as C#'s `FakeRegistry`; then `rewritten` against C# itself (`tools/parity`,
-//! `update rewrite`). Never the real `%APPDATA%`, home, `~/.claude` or HKCU.
+//! temporary folders and an in-memory registry shaped as C#'s `FakeRegistry`. Never the real `%APPDATA%`, home, `~/.claude` or HKCU.
 
-#[path = "../../../tools/parity/build_lock.rs"]
-mod build_lock;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -300,74 +297,4 @@ fn a_registry_copy_that_fails_reports_nothing_copied_and_leaves_nothing() {
 #[test]
 fn the_home_is_absolute_or_none() {
     assert!(rename_migration::home().is_none_or(|home| home.is_absolute()));
-}
-
-// ---- parity with C# (`update rewrite`) ---------------------------------------------------------------------------------------------
-
-/// Whether a .NET 10 SDK is installed: without it the check says so and passes, or fails under `MIGHTY_PARITY=require`.
-#[allow(clippy::disallowed_methods, reason = "the check's own .NET probe, no child of the app")]
-fn dotnet_10() -> bool {
-    let listed = std::process::Command::new("dotnet").arg("--list-sdks").output();
-    let found = matches!(&listed, Ok(output) if output.status.success() && String::from_utf8_lossy(&output.stdout).lines().any(|line| line.starts_with("10.")));
-    if !found {
-        let why = "no .NET 10 SDK (dotnet --list-sdks)";
-        assert!(std::env::var("MIGHTY_PARITY").as_deref() != Ok("require"), "{why}");
-        eprintln!("skipped: {why}");
-    }
-    found
-}
-
-/// RenameMigration's `Rewritten` through C# itself (`parity update rewrite <text file> <old> <new> <out>`) and through this crate, on
-/// paths of both separators, escaped and not, a near miss, repeated and adjacent occurrences, non-ASCII names and a slash-escaped
-/// separator; compared byte for byte.
-#[test]
-#[allow(clippy::disallowed_methods, reason = "the check's own .NET build and run, no child of the app")]
-fn rewritten_matches_csharp() {
-    if !dotnet_10() {
-        return;
-    }
-    let tauri = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let out = tauri.join("target/parity-cs-rename");
-    let build = build_lock::hold(&tauri.join("target"));
-    let built = std::process::Command::new("dotnet")
-        .arg("build")
-        .arg(tauri.join("tools/parity/Parity.csproj"))
-        .args(["-c", "Release", "-o"])
-        .arg(&out)
-        .args(["--nologo", "-v", "quiet"])
-        .status();
-    drop(build);
-    assert!(matches!(built, Ok(status) if status.success()), "the C# parity tool did not build ({built:?})");
-    let root = Temp::new("parity");
-    let cases: [(&str, &str, &str); 8] = [
-        (
-            r"cd C:\Users\me\.mightyclaude\worktrees\a and C:\Users\me\.mightyclaude/worktrees/b",
-            r"C:\Users\me\.mightyclaude",
-            r"C:\Users\me\.mightycode",
-        ),
-        (
-            r#"{"p":"C:\\Users\\me\\.mightyclaude\\worktrees\\a","q":"C:\\Users\\me\\.mightyclaude\/worktrees"}"#,
-            r"C:\Users\me\.mightyclaude",
-            r"C:\Users\me\.mightycode",
-        ),
-        (r"C:\Users\me\.mightyclaude-other\x C:\Users\me\.mightyclaude", r"C:\Users\me\.mightyclaude", r"C:\Users\me\.mightycode"),
-        (r"C:\a\.mightyclaude\\C:\a\.mightyclaude\/C:\a\.mightyclaude//x", r"C:\a\.mightyclaude", r"C:\a\.mightycode"),
-        (r#"{"w":"D:\\사용자\\김\\.mightyclaude\\worktrees\\가"}"#, r"D:\사용자\김\.mightyclaude", r"D:\사용자\김\.mightycode"),
-        ("/Users/me/.mightyclaude/worktrees/a \"\\/Users\\/me\\/.mightyclaude\\/x\"", "/Users/me/.mightyclaude", "/Users/me/.mightycode"),
-        ("", r"C:\x\.mightyclaude", r"C:\x\.mightycode"),
-        (r"C:\x\.mightyclaude\.mightyclaude\y", r"C:\x\.mightyclaude", r"C:\x\.mightycode"),
-    ];
-    for (index, (text, old, target)) in cases.iter().enumerate() {
-        let (input, output) = (root.0.join(format!("{index}.txt")), root.0.join(format!("{index}.out")));
-        fs::write(&input, text).unwrap();
-        let ran = std::process::Command::new("dotnet")
-            .arg(out.join("parity.dll"))
-            .args(["update", "rewrite"])
-            .arg(&input)
-            .args([old, target])
-            .arg(&output)
-            .status();
-        assert!(matches!(ran, Ok(status) if status.success()), "the C# parity tool failed on case {index} ({ran:?})");
-        assert_eq!(fs::read_to_string(&output).unwrap(), rewritten(text, old, target), "case {index}: {text}");
-    }
 }
