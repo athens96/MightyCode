@@ -1,7 +1,7 @@
 #!/bin/bash
 # The Mac update rehearsal (mac-plan.md M-I, R1): a real Swift 0.4.x app, built from its tag with a throwaway signing key and the
 # local update address, updates itself to the Rust build served from a local HTTPS server; what it leaves is checked; then the
-# relaunch path and a Rust → Rust update through the Rust app's own updater. The counterpart of update-rehearsal.ps1. On a disposable
+# relaunch path and a Rust → Rust update through the Rust app's own updater. (Its Windows counterpart, from the C# app, was removed with MC-124.) On a disposable
 # runner only (MIGHTY_REHEARSAL_DISPOSABLE=1): it trusts a throwaway certificate in the System keychain (sudo), writes the runner
 # user's dev.mightycode.native defaults and starts the Rust app on its default profile. Nothing is published and no real key is used.
 #

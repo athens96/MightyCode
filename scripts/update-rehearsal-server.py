@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The update rehearsal's throwaway pieces (W9 plan D11, scripts/update-rehearsal.ps1): a test signing key, a certificate for the
+"""The update rehearsal's throwaway pieces (W9 plan D11; the Mac's scripts/update-rehearsal-macos.sh): a test signing key, a certificate for the
 loopback address, and the HTTPS server the installed 0.4.x app updates from. Nothing here is the real key, address or bucket.
 
     update-rehearsal-server.py keygen <key file>      a new Ed25519 key: the 32-byte seed in base64 to <key file> (the format

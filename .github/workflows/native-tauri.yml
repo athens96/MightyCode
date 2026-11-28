@@ -2,8 +2,9 @@ name: Native clients — Tauri (0.5)
 # The Rust + Tauri 2 rewrite (native/tauri, docs/tauri-conversion.md), on Windows and on the Mac: the shared crates' tests run
 # against the ports' fakes on both, so the shared logic gives the same result on each OS (docs/tauri-architecture.md §5). The
 # shipping 0.4.x workflows (native-windows.yml, native-macos.yml) are untouched and independent of this one. W9: the source guards, the
-# release candidate packaged in the 0.4.x shape for x64 and arm64 (package; Actions artifacts only, nothing published) and the update
-# rehearsal from real 0.4.59 and 0.4.61 installs (rehearsal). The switch of native-windows.yml to this build at the 0.5 merge is prepared
+# release candidate packaged in the 0.4.x shape for x64 and arm64 (package; Actions artifacts only, nothing published). The Windows update
+# rehearsal from the C# 0.4.x installs is gone (MC-124: the C# app is no longer used, and its tags no longer build). The switch of
+# native-windows.yml to this build at the 0.5 merge is prepared
 # as native/tauri/release/native-windows.yml.0.5.patch, not applied. Mac stage Step 0: the Mac leg runs the smoke too (WebKit), its gate
 # every check outside smoke.rs' MAC_PENDING_STEPS (every step at first; each Mac part's merge takes out what passes), kept as
 # tauri-smoke-macos (spike R8: what the page does in WebKit); mac-base, the Mac stage's orchestrator branch, runs it on push. Mac stage
@@ -466,78 +467,6 @@ jobs:
         with:
           name: tauri-package-smoke-${{ matrix.architecture }}
           path: ${{ runner.temp }}/package-smoke
-          if-no-files-found: ignore
-
-  rehearsal:
-    # W9 plan D11: a real 0.4.x install, built from its tag with a throwaway key, updates itself to the x64 package above from a local
-    # HTTPS server; then the relaunch path (scripts/update-rehearsal.ps1). On this throwaway runner only.
-    name: Rehearsal from ${{ matrix.from }}
-    needs: package
-    runs-on: windows-2025
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        from: [v0.4.59, v0.4.61]
-    defaults:
-      run:
-        shell: pwsh
-    env:
-      CARGO_TERM_COLOR: always
-      MIGHTY_TAURI_ENV: '1'
-      MIGHTY_REHEARSAL_DISPOSABLE: '1'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # The tags the 0.4.x app is built from.
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - name: Python's cryptography (the throwaway key, certificate and manifest signature)
-        run: |
-          python -m pip install --disable-pip-version-check cryptography==50.0.2
-          if ($LASTEXITCODE -ne 0) { throw 'pip install failed' }
-      # The post-update smoke seeds its profile with cargo (mighty-core's seed_demo).
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: native/tauri -> target
-          key: rehearsal
-      - name: Install Inno Setup 6 for the 0.4.x setup program
-        run: |
-          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.3.exe'
-          Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe -OutFile $setup
-          if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne '9C73C3BAE7ED48D44112A0F48E66742C00090BDB5BEF71D9D3C056C66E97B732') { throw 'Inno Setup download does not match its pinned SHA-256' }
-          $dir = Join-Path $env:RUNNER_TEMP 'innosetup'
-          $process = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$dir`"" -Wait -PassThru
-          if ($process.ExitCode -ne 0 -or -not (Test-Path "$dir/ISCC.exe")) { throw "Inno Setup install failed ($($process.ExitCode))" }
-          "MIGHTY_ISCC=$dir/ISCC.exe" >> $env:GITHUB_ENV
-      - uses: actions/download-artifact@v8
-        with:
-          name: MightyCode-native-windows-x64
-          path: ${{ runner.temp }}/rust-package
-      - name: Rehearse the update from ${{ matrix.from }}
-        run: ./scripts/update-rehearsal.ps1 -From ${{ matrix.from }} -RustZip "$env:RUNNER_TEMP/rust-package/MightyCode-windows-x64.zip" -Work "$env:RUNNER_TEMP/rehearsal"
-      - name: Keep the rehearsal's result and logs
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: tauri-rehearsal-${{ matrix.from }}
-          path: |
-            ${{ runner.temp }}/rehearsal/*.json
-            ${{ runner.temp }}/rehearsal/*.log
-            ${{ runner.temp }}/rehearsal/server.*
-            ${{ runner.temp }}/rehearsal/smoke
-            ${{ runner.temp }}/rehearsal/read-only-logs
-            ${{ runner.temp }}/rehearsal/logs
           if-no-files-found: ignore
 
   package-macos:

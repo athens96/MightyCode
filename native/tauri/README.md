@@ -351,9 +351,8 @@ writes the informational version for prereleases). The host's tests are in `src-
 Packaging and release (W9-G): `scripts/build-tauri-windows.ps1 -Architecture x64|arm64 [-Installer] -Version <v>` makes the stamped
 release build (static C runtime, `RUSTFLAGS` refused), stages the exe with `claude-mods`, `Agents`, `pets`, `Assets\MightyCode.ico`
 (the toast's icon), `LICENSE.txt` and `build-info.json`, refuses what the 0.4.x stager would refuse, checks the imports and writes the
-zip with its `.sha256`, with `-Installer` the Inno Setup program, and the 0.4.x stager's verdict on the zip. `scripts/update-rehearsal.ps1` (a throwaway machine only,
-`MIGHTY_REHEARSAL_DISPOSABLE=1`) installs a C# v0.4.x built with a throwaway key, serves the Rust zip and manifest on `localhost` and
-checks the update end to end. The switch of the 0.4.x release workflow to the Tauri build at the 0.5 merge:
+zip with its `.sha256`, with `-Installer` the Inno Setup program, and the 0.4.x stager's verdict on the zip. (The Windows update rehearsal from a C# v0.4.x install was removed with MC-124:
+the C# app is no longer used.) The switch of the 0.4.x release workflow to the Tauri build at the 0.5 merge:
 `git apply native/tauri/release/native-windows.yml.0.5.patch`.
 
 The help capture and perf (W9-H): the smoke's help step (`help`: `helpShotsTaken`, `helpShotSize`, `helpManifest`; Windows only, its
