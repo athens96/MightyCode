@@ -103,7 +103,8 @@ What is locked (MC-128): test files; `.mighty.yaml` and the CI workflows; a test
 still add a dependency (`package.json`'s scripts named like test/spec/e2e/check/lint/verify/ci/coverage and its jest, vitest,
 mocha, ava, c8 and nyc keys; `Cargo.toml`'s `[[test]]`, `[lib]`, `[[bin]]` tables and `autotests`/`autobins`; the pytest tables
 of `pyproject.toml` and `setup.cfg`); and the repository scripts the criteria's commands run (`bash scripts/verify.sh`), found at
-the start.
+the start. A runner config, `.mighty.yaml`, workflow or manifest with a test part that appears during the loop counts as touched
+too (MC-129); a new test file does not.
 
 ## Baseline (MC-128)
 
@@ -130,14 +131,17 @@ and `skipsAdded`, but not locked, since the agent must be free to change the cod
 ## Stop reasons
 
 `passed`, `maxIterations`, `maxMinutes`, `maxCost`, `budget` (the daily budget), `sameFailure` (the same failure twice), `person`
-(the person sent something to the pane or stopped its run), `repairEnded` (a turn failed or waits for the person), `paneClosed`.
+(the person sent something to the pane or stopped its run), `repairEnded` (a turn failed or waits for the person), `paneClosed`,
+`criterionUnrunnable` (MC-129: the baseline found a deciding criterion's command cannot run here at all — exit 127, a process that
+could not start, npm without a package.json or the script, cargo without a Cargo.toml, go without a go.mod; the loop ends before the
+goal is sent, so no turn is spent and the agent is not led to make the missing file up).
 
 ## Page methods (the page calls; JSON in, JSON out; errors are strings)
 
 | method | args | answer |
 |---|---|---|
 | `loopList` | `{}` | `{ "enabled": bool, "loops": LoopRecord[] }` newest first, at most 50 |
-| `loopDraft` | `{ "paneId", "goal" }` | a `LoopRecord` in `draft`: its `criteria` proposed from the workspace's approved `verify` (one `verifyConfig` criterion per command, plus the browser check) and its default `limits` |
+| `loopDraft` | `{ "paneId", "goal" }` | a `LoopRecord` in `draft`: its `criteria` proposed from the workspace's approved `verify` (one `verifyConfig` criterion per command, plus the browser check), or without one (MC-129) the test commands the folder's projects suggest as `command` criteria with their `cwd` (`npm test` where a package.json has a real test script, `cargo test` at the top-most Cargo.toml, `go test ./...`, `pytest`; root first, then up to three levels down, at most three), and its default `limits` |
 | `loopStart` | `{ "paneId", "goal", "criteria": Criterion[], "limits" }` | the started `LoopRecord`. Starting is the person's approval of the criteria; they are locked (hash) from here |
 | `loopPause` | `{ "id" }` | the record |
 | `loopResume` | `{ "id" }` | the record |

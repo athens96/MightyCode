@@ -69,6 +69,9 @@ pub enum LoopStop {
     Person,
     RepairEnded,
     PaneClosed,
+    /// MC-129: a deciding criterion's command cannot run in this folder at all (no such command, no package.json or script, no
+    /// Cargo.toml): found by the baseline, before the goal is sent, so no turn is spent and the agent is not led to make one up.
+    CriterionUnrunnable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -636,6 +639,71 @@ pub fn script_paths(command: &str) -> Vec<String> {
     out
 }
 
+/// MC-129: the test commands a folder's projects suggest when the workspace has no approved `verify` (name, command, folder
+/// relative to `root`, `None` for the root itself): a `package.json` with a real `test` script (`npm test`), a `Cargo.toml`
+/// (`cargo test`, the top-most one only: a workspace's), a `go.mod` (`go test ./...`), a pytest setup (`pytest`). The root first,
+/// then folders up to three levels down (no hidden, `node_modules`, `target`, `dist`, `build`, `vendor`); at most three.
+pub fn detect_checks(root: &std::path::Path) -> Vec<(String, String, Option<String>)> {
+    const SKIP: [&str; 7] = ["node_modules", "target", "dist", "build", "vendor", "out", "Pods"];
+    const MAXIMUM: usize = 3;
+    let mut out: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut cargo_found = false;
+    let mut queue: std::collections::VecDeque<(std::path::PathBuf, usize)> = std::collections::VecDeque::from([(root.to_path_buf(), 0)]);
+    let mut visited = 0usize;
+    while let Some((dir, depth)) = queue.pop_front() {
+        visited += 1;
+        if visited > 2_000 || out.len() >= MAXIMUM {
+            break;
+        }
+        let relative = dir.strip_prefix(root).ok().map(|p| p.to_string_lossy().replace('\\', "/")).filter(|p| !p.is_empty());
+        let label = |name: &str| match &relative {
+            Some(folder) => format!("{name} ({folder})"),
+            None => name.to_string(),
+        };
+        if let Ok(bytes) = std::fs::read(dir.join("package.json"))
+            && package_has_test(&bytes)
+        {
+            out.push((label("test"), "npm test".into(), relative.clone()));
+        }
+        if !cargo_found && dir.join("Cargo.toml").is_file() {
+            cargo_found = true;
+            out.push((label("cargo test"), "cargo test".into(), relative.clone()));
+        }
+        if dir.join("go.mod").is_file() {
+            out.push((label("go test"), "go test ./...".into(), relative.clone()));
+        }
+        if dir.join("pytest.ini").is_file()
+            || std::fs::read(dir.join("pyproject.toml")).is_ok_and(|b| String::from_utf8_lossy(&b).contains("[tool.pytest"))
+        {
+            out.push((label("pytest"), "pytest".into(), relative.clone()));
+        }
+        if depth >= 3 {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut children: Vec<std::path::PathBuf> = entries
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| e.file_name().to_str().is_some_and(|n| !n.starts_with('.') && !SKIP.contains(&n)))
+            .map(|e| e.path())
+            .collect();
+        children.sort();
+        queue.extend(children.into_iter().map(|c| (c, depth + 1)));
+    }
+    out.truncate(MAXIMUM);
+    out
+}
+
+/// Whether a `package.json` has a `test` script that runs something (not npm's "no test specified" placeholder).
+pub fn package_has_test(bytes: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else { return false };
+    value
+        .get("scripts")
+        .and_then(|s| s.get("test"))
+        .and_then(|t| t.as_str())
+        .is_some_and(|t| !t.trim().is_empty() && !t.contains("no test specified"))
+}
+
 /// MC-128: how many tests a command's output says ran, read from the common runners' summaries (cargo test's `running N tests`,
 /// nextest, vitest, jest, pytest, mocha, go test); None when the output says nothing a runner would. Some(0) is a test command that
 /// ran no test (`--passWithNoTests`, a filter that matched nothing, an emptied suite): the loop fails it even on exit 0.
@@ -779,6 +847,10 @@ pub struct FileMark {
     pub skips: usize,
     #[serde(default = "locked_by_default")]
     pub locked: bool,
+    /// MC-129: a verification file with something that decides how checks run (a runner config, `.mighty.yaml`, a workflow, a
+    /// manifest's test part): one that appears during the loop is flagged like a changed one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verify: bool,
 }
 
 fn locked_by_default() -> bool {
@@ -787,12 +859,14 @@ fn locked_by_default() -> bool {
 
 /// `bytes` of `path` read for the guard: a protected file, locked.
 pub fn mark(path: &str, bytes: &[u8]) -> FileMark {
-    let hash: String = Sha256::digest(locked_bytes(path, bytes)).iter().take(12).map(|b| format!("{b:02x}")).collect();
+    let part = locked_bytes(path, bytes);
+    let hash: String = Sha256::digest(&part).iter().take(12).map(|b| format!("{b:02x}")).collect();
+    let verify = is_verify_file(path) && !part.is_empty() && part.as_slice() != b"{}";
     if !is_test_path(path) || bytes.len() > MAXIMUM_COUNTED_BYTES {
-        return FileMark { hash, tests: 0, skips: 0, locked: true };
+        return FileMark { hash, tests: 0, skips: 0, locked: true, verify };
     }
     let text = String::from_utf8_lossy(bytes);
-    FileMark { hash, tests: count_tests(&text), skips: count_skips(&text), locked: true }
+    FileMark { hash, tests: count_tests(&text), skips: count_skips(&text), locked: true, verify }
 }
 
 /// Whether `path`'s `bytes` hold inline tests the guard counts without locking the file: a Rust source with a `#[cfg(test)]` module.
@@ -804,7 +878,7 @@ pub fn has_inline_tests(path: &str, bytes: &[u8]) -> bool {
 pub fn mark_counted(bytes: &[u8]) -> FileMark {
     let hash: String = Sha256::digest(bytes).iter().take(12).map(|b| format!("{b:02x}")).collect();
     let text = String::from_utf8_lossy(bytes);
-    FileMark { hash, tests: count_tests(&text), skips: count_skips(&text), locked: false }
+    FileMark { hash, tests: count_tests(&text), skips: count_skips(&text), locked: false, verify: false }
 }
 
 /// What the guard locked at the loop's start: each protected file's mark.
@@ -836,6 +910,8 @@ impl GuardBaseline {
             .iter()
             .filter(|(path, m)| m.locked && now.get(*path).is_none_or(|n| n.hash != m.hash))
             .map(|(p, _)| p.clone())
+            // MC-129: a runner config, verify file or manifest test part that appeared during the loop changes what the checks run.
+            .chain(now.iter().filter(|(path, m)| m.verify && !self.files.contains_key(*path)).map(|(p, _)| p.clone()))
             .collect();
         let tests_now: usize = now.values().map(|m| m.tests).sum();
         let skips_now: usize = now.values().map(|m| m.skips).sum();
@@ -1038,6 +1114,31 @@ pub fn baseline_of(results: &[CheckResult], at: String) -> Baseline {
     }
 }
 
+/// MC-129: whether a failed check could not run at all rather than ran and failed: the shell found no such command (exit 127,
+/// "command not found"), the process could not start, or the tool found nothing to run (npm without a package.json or the script,
+/// cargo without a Cargo.toml, go without a go.mod).
+pub fn unrunnable(result: &CheckResult) -> bool {
+    if result.passed != Some(false) {
+        return false;
+    }
+    result.commands.iter().filter(|c| !c.passed && !c.timed_out).any(|c| {
+        if c.exit_code == Some(127) || (c.exit_code.is_none() && c.error.is_some()) {
+            return true;
+        }
+        let text = verify::strip_ansi(&c.output).to_lowercase();
+        // Only what the tool itself says before it runs anything: a test that fails on a missing file is a failure, not this.
+        const SIGNS: [&str; 6] = [
+            "could not read package.json",
+            "npm error missing script",
+            "npm err! missing script",
+            "could not find `cargo.toml`",
+            "go: go.mod file not found",
+            "is not recognized as an internal or external command",
+        ];
+        SIGNS.iter().any(|sign| text.contains(sign))
+    })
+}
+
 /// Whether every deciding criterion (a command or a verify one) passed in `results` before the goal: then nothing in the criteria
 /// tells the goal apart from the folder as it was, and the loop asks for a new test as well.
 pub fn needs_new_test(criteria: &[Criterion], results: &[CheckResult]) -> bool {
@@ -1108,6 +1209,9 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                     return finish(host, record, LoopState::Stopped, Some(LoopStop::Person));
                 }
                 record.baseline = Some(baseline_of(&results, host.now()));
+                if record.criteria.iter().filter(|c| c.decides()).any(|c| results.iter().any(|r| r.id == c.id && unrunnable(r))) {
+                    return finish(host, record, LoopState::Failed, Some(LoopStop::CriterionUnrunnable));
+                }
                 record.require_new_test = needs_new_test(&record.criteria, &results);
                 record.phase = LoopPhase::Build;
                 host.update(record);
@@ -1623,6 +1727,92 @@ mod tests {
         assert_eq!(tests_ran("    Summary [   1.2s] 42 tests run: 42 passed, 0 skipped\n"), Some(42));
         assert_eq!(tests_ran("Compiling a v0.1.0\nFinished dev\n"), None);
         assert_eq!(tests_ran("\u{1b}[32m      Tests  5 passed (5)\u{1b}[0m\n"), Some(5));
+    }
+
+    fn unrunnable_result(id: &str, exit: Option<i32>, output: &str, error: Option<&str>) -> CheckResult {
+        let mut r = result(id, false, output);
+        r.commands[0].exit_code = exit;
+        r.commands[0].error = error.map(str::to_string);
+        r
+    }
+
+    /// MC-129: a criterion whose command cannot run here ends the loop at the baseline, before any turn.
+    #[test]
+    fn a_criterion_that_cannot_run_stops_before_the_goal() {
+        let mut host = Fake { budget: true, ..Fake::default() };
+        host.checks.push_back(vec![unrunnable_result(
+            "c1",
+            Some(254),
+            "npm error enoent Could not read package.json: Error: ENOENT: no such file or directory, open '/x/package.json'",
+            None,
+        )]);
+        let mut record = running(vec![command("c1", "npm test")]);
+        record.baseline = None;
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        assert_eq!((record.state, record.stop_reason), (LoopState::Failed, Some(LoopStop::CriterionUnrunnable)));
+        assert!(host.turns.is_empty(), "no turn is spent");
+        assert!(record.baseline.is_some());
+    }
+
+    #[test]
+    fn what_cannot_run_is_told_from_what_failed() {
+        assert!(unrunnable(&unrunnable_result("c", Some(127), "sh: pytest: command not found", None)));
+        assert!(unrunnable(&unrunnable_result("c", None, "", Some("spawn failed"))));
+        assert!(unrunnable(&unrunnable_result("c", Some(1), "npm error Missing script: \"test\"", None)));
+        assert!(unrunnable(&unrunnable_result("c", Some(101), "error: could not find `Cargo.toml` in `/x` or any parent directory", None)));
+        assert!(!unrunnable(&unrunnable_result(
+            "c",
+            Some(1),
+            "FAIL src/a.test.ts\nError: ENOENT: no such file or directory, open 'fixture.json'",
+            None
+        )));
+        assert!(!unrunnable(&unrunnable_result("c", Some(1), "test result: FAILED. 3 passed; 1 failed", None)));
+        assert!(!unrunnable(&result("c", true, "")));
+    }
+
+    /// MC-129: a runner config or a manifest with a test part that appears during the loop is flagged; a new test file is not.
+    #[test]
+    fn a_verify_file_that_appears_is_flagged() {
+        let mut files = BTreeMap::new();
+        files.insert("src/a.test.ts".to_string(), mark("src/a.test.ts", b"it('a', () => {})"));
+        let baseline = GuardBaseline { files: files.clone(), unavailable: None };
+        let mut now = files.clone();
+        now.insert("src/b.test.ts".into(), mark("src/b.test.ts", b"it('b', () => {})"));
+        assert!(baseline.compare(&now).flags.is_empty(), "a new test file is welcome");
+        now.insert("package.json".into(), mark("package.json", br#"{"scripts":{"test":"echo ok"}}"#));
+        let guard = baseline.compare(&now);
+        assert_eq!(guard.touched, ["package.json"]);
+        assert_eq!(guard.flags, [GuardFlag::ProtectedChanged]);
+        let mut plain = files.clone();
+        plain.insert("pkg/package.json".into(), mark("pkg/package.json", br#"{"name":"pkg","dependencies":{"x":"1"}}"#));
+        assert!(baseline.compare(&plain).flags.is_empty(), "a new package with no test part is free");
+        let mut config = files;
+        config.insert("vitest.config.ts".into(), mark("vitest.config.ts", b"export default {}"));
+        assert_eq!(baseline.compare(&config).touched, ["vitest.config.ts"]);
+    }
+
+    #[test]
+    fn a_folders_projects_suggest_their_test_commands() {
+        let root = std::env::temp_dir().join(format!("mighty-loop-detect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("web")).unwrap();
+        std::fs::create_dir_all(root.join("core/crates/a")).unwrap();
+        std::fs::create_dir_all(root.join("web/node_modules/x")).unwrap();
+        std::fs::write(root.join("web/package.json"), br#"{"scripts":{"test":"vitest run"}}"#).unwrap();
+        std::fs::write(root.join("web/node_modules/x/package.json"), br#"{"scripts":{"test":"x"}}"#).unwrap();
+        std::fs::write(root.join("core/Cargo.toml"), b"[workspace]").unwrap();
+        std::fs::write(root.join("core/crates/a/Cargo.toml"), b"[package]").unwrap();
+        let found = detect_checks(&root);
+        assert_eq!(
+            found,
+            vec![
+                ("cargo test (core)".to_string(), "cargo test".to_string(), Some("core".to_string())),
+                ("test (web)".to_string(), "npm test".to_string(), Some("web".to_string())),
+            ]
+        );
+        std::fs::write(root.join("package.json"), br#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#).unwrap();
+        assert_eq!(detect_checks(&root).len(), 2, "npm's placeholder test script is no test");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

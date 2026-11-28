@@ -4994,5 +4994,7 @@
   "loop.ui.guard.unavailableNoGit": "オフ (git なし)",
   "loop.ui.criteria.needsNewTest": "新しいテストが必要",
   "loop.ui.criteria.needsNewTestHelp": "基準が開始時にすでにすべて通っていたため、この目標を確かめる新しいテストが追加されて初めて通ります。",
-  "loop.ui.criteria.passedAtStart": "開始時にすでに通過"
+  "loop.ui.criteria.passedAtStart": "開始時にすでに通過",
+  "loop.host.stop.criterionUnrunnable": "基準のコマンドがこのフォルダーで実行できません (コマンドや package.json・スクリプト・Cargo.toml がありません)。基準を直してもう一度開始してください",
+  "loop.ui.stop.criterionUnrunnable": "基準を実行できない"
 }

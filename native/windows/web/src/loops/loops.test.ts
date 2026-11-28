@@ -51,6 +51,7 @@ const t = translator([{
   'loop.ui.stop.person': '직접 멈춤',
   'loop.ui.stop.repairEnded': '수리 턴 종료',
   'loop.ui.stop.paneClosed': '창이 닫힘',
+  'loop.ui.stop.criterionUnrunnable': '기준을 실행할 수 없음',
   'loop.ui.guard.testsRemoved': '테스트 삭제됨',
   'loop.ui.guard.skipAdded': '건너뛰기 추가됨',
   'loop.ui.guard.protectedChanged': '보호 파일 변경됨',
@@ -429,6 +430,8 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     const greenHtml = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopDetail, { loop: green })));
     expect(greenHtml).toContain('data-testid="loop-criterion-new-test"');
     expect(greenHtml).toContain('새 테스트 없음');
+    const unrunnable = makeLoop({ id: 'loop-unrunnable', state: 'failed', stopReason: 'criterionUnrunnable', finishedAt: 't' });
+    expect(renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopDetail, { loop: unrunnable })))).toContain('기준을 실행할 수 없음');
     const noGit = makeLoop({ id: 'loop-nogit', guard: { protectedFiles: 0, touched: [], testsAtStart: 0, testsNow: 0, skipsAdded: 0, flags: [], unavailable: true, unavailableReason: 'noGit' } });
     expect(renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopDetail, { loop: noGit })))).toContain('꺼짐 (git 없음)');
     expect(detailHtml).toContain('data-testid="loop-guard-card"');

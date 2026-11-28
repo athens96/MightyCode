@@ -4994,5 +4994,7 @@
   "loop.ui.guard.unavailableNoGit": "꺼짐 (git 없음)",
   "loop.ui.criteria.needsNewTest": "새 테스트 필요",
   "loop.ui.criteria.needsNewTestHelp": "기준이 시작 때 이미 모두 통과해서, 이 목표를 확인하는 새 테스트가 추가돼야 통과합니다.",
-  "loop.ui.criteria.passedAtStart": "시작 때 이미 통과"
+  "loop.ui.criteria.passedAtStart": "시작 때 이미 통과",
+  "loop.host.stop.criterionUnrunnable": "기준 명령을 이 폴더에서 실행할 수 없습니다 (명령이나 package.json·스크립트·Cargo.toml이 없음). 기준을 고쳐 다시 시작해 주세요",
+  "loop.ui.stop.criterionUnrunnable": "기준을 실행할 수 없음"
 }

@@ -4994,5 +4994,7 @@
   "loop.ui.guard.unavailableNoGit": "Off (no git)",
   "loop.ui.criteria.needsNewTest": "New test needed",
   "loop.ui.criteria.needsNewTestHelp": "The criteria already passed at the start, so the loop passes only once a new test for this goal is added.",
-  "loop.ui.criteria.passedAtStart": "Already passed at the start"
+  "loop.ui.criteria.passedAtStart": "Already passed at the start",
+  "loop.host.stop.criterionUnrunnable": "A criterion's command cannot run in this folder (no such command, package.json, script or Cargo.toml). Fix the criteria and start again",
+  "loop.ui.stop.criterionUnrunnable": "Criterion cannot run"
 }

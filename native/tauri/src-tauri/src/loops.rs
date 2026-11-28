@@ -542,12 +542,25 @@ async fn pane_context(host: &Arc<Host>, pane: &str) -> Result<Context, String> {
     crate::verify::loop_context(host, pane).await?.ok_or_else(|| l.get("loop.host.error.paneKind"))
 }
 
-/// The criteria a draft proposes: one per approved `verify` command, and the browser check.
+/// The criteria a draft proposes: one per approved `verify` command, and the browser check; without them (MC-129), the test
+/// commands the folder's projects suggest ([`loops::detect_checks`]), each a `command` criterion the person still approves.
 fn proposed(ctx: &Context) -> Vec<Criterion> {
-    if !ctx.approved {
-        return Vec::new();
-    }
     let verify_config = &ctx.config.config.verify;
+    if !ctx.approved || (verify_config.commands.is_empty() && verify_config.browser.is_none()) {
+        if ctx.ssh() {
+            return Vec::new();
+        }
+        let detected: Vec<Criterion> = loops::detect_checks(&ctx.local_folder())
+            .into_iter()
+            .map(|(name, command, cwd)| {
+                let mut c = loops::command_criterion(&name, &command);
+                c.check.cwd = cwd;
+                c.level = loops::level_for_name(&command);
+                c
+            })
+            .collect();
+        return loops::normalize_criteria(detected.clone()).unwrap_or(detected);
+    }
     let mut out: Vec<Criterion> = verify_config
         .commands
         .iter()
@@ -723,6 +736,7 @@ pub fn stop_key(reason: LoopStop) -> &'static str {
         LoopStop::Person => "loop.host.stop.person",
         LoopStop::RepairEnded => "loop.host.stop.repairEnded",
         LoopStop::PaneClosed => "loop.host.stop.paneClosed",
+        LoopStop::CriterionUnrunnable => "loop.host.stop.criterionUnrunnable",
     }
 }
 

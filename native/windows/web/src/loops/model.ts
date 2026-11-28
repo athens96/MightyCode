@@ -23,6 +23,7 @@ const knownStopKeys: Readonly<Record<string, string>> = {
   person: 'loop.ui.stop.person',
   repairEnded: 'loop.ui.stop.repairEnded',
   paneClosed: 'loop.ui.stop.paneClosed',
+  criterionUnrunnable: 'loop.ui.stop.criterionUnrunnable',
 };
 
 const knownGuardKeys: Readonly<Record<string, string>> = {

@@ -15,6 +15,7 @@ export type LoopStopReason =
   | 'person'
   | 'repairEnded'
   | 'paneClosed'
+  | 'criterionUnrunnable'
   | (string & {});
 
 export interface CriterionCheck {

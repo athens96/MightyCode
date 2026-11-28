@@ -4994,5 +4994,7 @@
   "loop.ui.guard.unavailableNoGit": "已关闭 (无 git)",
   "loop.ui.criteria.needsNewTest": "需要新测试",
   "loop.ui.criteria.needsNewTestHelp": "标准在开始时已全部通过，因此必须添加验证此目标的新测试才会通过。",
-  "loop.ui.criteria.passedAtStart": "开始时已通过"
+  "loop.ui.criteria.passedAtStart": "开始时已通过",
+  "loop.host.stop.criterionUnrunnable": "标准命令无法在此文件夹中运行（缺少命令、package.json、脚本或 Cargo.toml）。请修改标准后重新开始",
+  "loop.ui.stop.criterionUnrunnable": "标准无法运行"
 }
