@@ -162,6 +162,34 @@ pub struct Progress {
     pub running: bool,
     pub background: Vec<ProgressBackground>,
     pub background_hidden: usize,
+    /// MC-127: what the agent is doing now while the request runs and no plan row is current (between steps, after the last one,
+    /// without a plan, or waiting on background work), so the panel always shows something under way.
+    pub now: Option<ProgressNow>,
+}
+
+/// `ProgressNow`: the line the panel shows as current when no plan row is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProgressNow {
+    pub text: String,
+    pub started_at: Option<DateTimeOffset>,
+}
+
+/// [`ProgressNow`] of a running request: the newest thing a turn under way did (a tool call or what it last said), else the words
+/// for working; with no turn under way, the background work it waits on.
+fn now_of(activity: &[&MightyGraphRun], background: &[ProgressBackground], locale: &Locale) -> ProgressNow {
+    if let Some(run) = activity.iter().rev().find(|r| !support::layout_terminal(r.status())) {
+        let newest = run.root_entries().iter().rev().find(|e| e.activity.as_ref().is_none_or(|a| a.kind != "turn"));
+        let started_at = newest.and_then(|e| time::parse(e.timestamp.as_deref()));
+        let text = latest(run.root_entries()).map(|(line, _)| line).unwrap_or_else(|| locale.get("graph.progress.working"));
+        return ProgressNow { text, started_at };
+    }
+    let waiting: Vec<&ProgressBackground> = background.iter().filter(|b| b.state == ProgressState::Current).collect();
+    let text = if waiting.is_empty() {
+        locale.get("graph.progress.working")
+    } else {
+        locale.get_with("graph.progress.awaitingBackground", &[("count", &waiting.len().to_string())])
+    };
+    ProgressNow { text, started_at: waiting.iter().filter_map(|b| b.started_at).min_by_key(|t| t.utc_ticks()) }
 }
 
 fn figure_time(agent: &MightyGraphAgent, end: bool) -> Option<DateTimeOffset> {
@@ -257,6 +285,7 @@ pub fn progress_of(index: usize, runs: &[MightyGraphRun], heading: &str, locale:
     let done = rows.iter().filter(|r| r.state == ProgressState::Done).count();
     let status = if running { "running".to_string() } else { card::status_bucket(request.status()).to_string() };
     let (background, background_hidden) = background_of(request, locale);
+    let now = (running && !rows.iter().any(|r| r.state == ProgressState::Current)).then(|| now_of(&activity, &background, locale));
     Progress {
         title: locale.get("graph.progress.title"),
         heading: heading.into(),
@@ -271,6 +300,7 @@ pub fn progress_of(index: usize, runs: &[MightyGraphRun], heading: &str, locale:
         running,
         background,
         background_hidden,
+        now,
     }
 }
 

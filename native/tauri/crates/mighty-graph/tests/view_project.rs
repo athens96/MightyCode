@@ -338,6 +338,7 @@ fn the_records_name_their_fields_as_the_page_reads_them() {
             ended_at: Some(2),
         }]),
         background_hidden: 0,
+        now: Some(("n".into(), Some(1))),
     }
     .to_json();
     same("FlowProgressCopy", names(&of("FlowProgressCopy")), keys(&progress));

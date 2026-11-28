@@ -86,3 +86,22 @@ describe('the progress panel shows every step and background line, scrolling', (
     scrollRowIntoView(null, row(1));
   });
 });
+
+describe('MC-127: the progress panel always says what is under way', () => {
+  it('draws the now line under the request, also folded, with the running spark', () => {
+    const copy = progress({ status: 'running', stateWord: '실행 중', running: true, now: { text: 'cargo test', startedAt: Date.now() - 2_000 } });
+    const html = render(copy, 'now-open');
+    expect(html).toContain('data-testid="mighty-progress-now"');
+    expect(html).toContain('cargo test');
+    expect(html).toContain('지금');
+    expect(html).toContain('status-glyph tone-run');
+    expect(html.indexOf('mighty-progress-request')).toBeLessThan(html.indexOf('mighty-progress-now'));
+  });
+
+  it('draws no now line without one, and a current step gets the running spark too', () => {
+    const copy = progress({ status: 'running', running: true, rows: [{ index: 0, nodeId: 'n', text: '1. 빌드 중', state: 'current', startedAt: 0 }] });
+    const html = render(copy, 'now-none');
+    expect(html).not.toContain('mighty-progress-now');
+    expect(html).toContain('status-glyph tone-run');
+  });
+});

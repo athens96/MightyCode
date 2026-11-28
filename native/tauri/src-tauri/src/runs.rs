@@ -107,6 +107,19 @@ fn hermes_session(environment: &std::collections::BTreeMap<String, String>, sess
 
 /// A Hermes pane's run ended (C# `RefreshModelsAfterHermesRun`): the pane whose model list is read again, so the models its session
 /// offered are in the menu. None for anything else.
+/// MC-127: a pass of the run pump longer than this is logged.
+const SLOW_PASS: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What a service event is, for the run pump's slow-pass line (never its text).
+fn event_label(event: &ServiceEvent) -> String {
+    match event {
+        ServiceEvent::Run { event: run, .. } => format!("run {} {}", run.kind, run.status.as_deref().unwrap_or("")).trim_end().to_string(),
+        ServiceEvent::ToolPermission(_) => "tool permission".into(),
+        ServiceEvent::RequestStarting(_) => "request starting".into(),
+        _ => "event".into(),
+    }
+}
+
 fn hermes_run_ended(host: &Host, event: &ServiceEvent) -> Option<String> {
     let ServiceEvent::Run { event, .. } = event else { return None };
     if event.kind != "status" || !matches!(event.status.as_deref(), Some("completed" | "error" | "stopped")) {
@@ -323,6 +336,11 @@ impl Runs {
         let pump = host.clone();
         tauri::async_runtime::spawn(async move {
             while let Some(event) = events.recv().await {
+                // MC-127: every event of every pane passes this one task, and the page only sees a run once `service_event` took it;
+                // a handler that blocks here freezes every diagram (MC-122's deadlock: new requests showed only after a pane switch).
+                // A slow pass is logged so the next such stall is found in host.log.
+                let began = std::time::Instant::now();
+                let what = event_label(&event);
                 let hermes = hermes_run_ended(&pump, &event);
                 // C# MainWindow.cs:88's order: `RecordProviderActivity` (updates.rs, W6-D) and `ReceiveLoginSignal` (accounts.rs, W6-C)
                 // before the pane takes the event, `HandleRunEventForNotification` (notifications.rs, W6-A) after it; a request about to
@@ -374,6 +392,10 @@ impl Runs {
                 // pane with the new list and asks no CLI in a smoke.
                 if let Some(id) = hermes {
                     crate::models::refresh(&pump, &pump.view().snapshot, &id, true);
+                }
+                let took = began.elapsed();
+                if took >= SLOW_PASS {
+                    pump.log.line(&format!("run pump: {what} took {} ms", took.as_millis()));
                 }
             }
         });

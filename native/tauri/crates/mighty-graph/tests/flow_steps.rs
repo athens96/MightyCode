@@ -602,3 +602,35 @@ fn a_step_an_ended_request_never_began_stops_with_it() {
     check(stopped == [ProgressState::Done, ProgressState::Stopped, ProgressState::Stopped], "an ended request's unfinished steps stopped");
     check(end.is_none(), "a step never begun has no end time");
 }
+
+/// MC-127: while a request runs and no plan row is current, the panel still says what is under way: the newest thing the turn did,
+/// the words for working when it did nothing yet, or the background work it waits on; a current row, or an ended request, has none.
+#[test]
+fn a_running_request_without_a_current_row_says_what_is_under_way() {
+    let ko = ko();
+    // All steps done, the agent still working: its newest tool call.
+    let mut working = request("r", "running", vec![tool_at("x1", "cargo test", 5.0)], vec![]);
+    working.steps = Some(vec![fstep("1", "점검", None, "completed", Some(stamp(1.0)), Some(stamp(4.0)))]);
+    let progress = steps::progress_of(0, &[working], "요청 1", &ko);
+    let now = progress.now.as_ref().expect("a line under way");
+    check(now.text == "cargo test" && now.started_at == Some(at(5.0)), format!("its newest tool call: {now:?}"));
+
+    // No plan and nothing recorded yet: the words for working.
+    let fresh = steps::progress_of(0, &[request("r", "running", vec![], vec![])], "요청 1", &ko);
+    check(fresh.now.as_ref().map(|n| n.text.as_str()) == Some("작업 중"), "nothing yet: 작업 중");
+
+    // A step in progress is the current row: no extra line.
+    let mut stepping = request("r", "running", vec![tool_at("x1", "ls", 2.0)], vec![]);
+    stepping.steps = Some(vec![fstep("1", "점검", Some("점검 중"), "in_progress", Some(stamp(1.0)), None)]);
+    check(steps::progress_of(0, &[stepping], "요청 1", &ko).now.is_none(), "a current row: no line");
+
+    // Ended: no line.
+    check(steps::progress_of(0, &[request("r", "completed", vec![], vec![])], "요청 1", &ko).now.is_none(), "ended: no line");
+
+    // The page gets it as {text, startedAt}.
+    let mut busy = request("r", "running", vec![tool_at("x1", "make", 3.0)], vec![]);
+    busy.steps = Some(vec![]);
+    let page = copy::progress_of(std::slice::from_ref(&busy), &ko);
+    let json = page["r"].to_json();
+    check(json["now"]["text"] == "make" && json["now"]["startedAt"].is_number(), format!("the copy: {}", json["now"]));
+}

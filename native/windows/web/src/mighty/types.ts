@@ -118,6 +118,9 @@ export interface FlowProgressCopy {
   background?: FlowProgressBackgroundCopy[];
   /** The background work those lines leave out. */
   backgroundHidden?: number;
+  /** MC-127: what the agent is doing now while the request runs and no plan row is current (a tool call, what it last said, or the
+   * background work it waits on); absent otherwise. */
+  now?: { text: string; startedAt?: number };
 }
 /** A piece of background work in the progress panel (Core FlowCopy.ProgressBackgroundRow, macOS FlowSteps.Background). */
 export interface FlowProgressBackgroundCopy {

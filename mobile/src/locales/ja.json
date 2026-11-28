@@ -4982,5 +4982,8 @@
   "loop.host.error.limits": "上限が範囲外です。反復は 1–50 回、時間は 1–1440 分、費用は $0.1–$500 の間にしてください。",
   "loop.host.note.guardOff": "SSH ワークスペースではガード（テスト・検証ファイルのロック）がオフになります。基準の確認はそのまま行います。",
   "loop.ui.state.pausing": "停止中",
-  "loop.ui.guard.unavailable": "オフ (SSH)"
+  "loop.ui.guard.unavailable": "オフ (SSH)",
+  "graph.progress.working": "作業中",
+  "graph.progress.awaitingBackground": "バックグラウンド作業 {count} 件を待機中",
+  "graph.progress.now": "現在"
 }

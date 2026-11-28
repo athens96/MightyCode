@@ -4982,5 +4982,8 @@
   "loop.host.error.limits": "한도가 범위를 벗어났습니다. 반복은 1–50번, 시간은 1–1440분, 비용은 $0.1–$500 사이로 정해 주세요.",
   "loop.host.note.guardOff": "SSH 워크스페이스에서는 꼼수 막기(테스트·검증 파일 잠그기)가 꺼집니다. 기준 확인은 그대로 합니다.",
   "loop.ui.state.pausing": "멈추는 중",
-  "loop.ui.guard.unavailable": "꺼짐 (SSH)"
+  "loop.ui.guard.unavailable": "꺼짐 (SSH)",
+  "graph.progress.working": "작업 중",
+  "graph.progress.awaitingBackground": "백그라운드 작업 {count}개 기다리는 중",
+  "graph.progress.now": "지금"
 }

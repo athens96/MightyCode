@@ -151,6 +151,8 @@ pub struct ProgressCopy {
     pub request_help: String,
     pub background: Option<Vec<ProgressBackgroundRow>>,
     pub background_hidden: usize,
+    /// MC-127: the line under way when no row is current (`text`, `startedAt` ms).
+    pub now: Option<(String, Option<i64>)>,
 }
 
 /// `LogRow(Id, Clock, Who, Ink, What, NodeId)`.
@@ -413,6 +415,7 @@ pub fn progress_of(runs: &[MightyGraphRun], locale: &Locale) -> IndexMap<String,
                 request_help: locale.get("graph.progress.showRequest"),
                 background,
                 background_hidden: progress.background_hidden,
+                now: progress.now.map(|n| (n.text, n.started_at.as_ref().map(steps::unix_ms))),
             },
         );
     }
@@ -608,6 +611,7 @@ impl ProgressCopy {
         });
         put(&mut m, "background", opt(background));
         put(&mut m, "backgroundHidden", self.background_hidden);
+        put(&mut m, "now", opt(self.now.as_ref().map(|(text, at)| json!({ "text": text, "startedAt": at }))));
         Value::Object(m)
     }
 }

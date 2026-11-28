@@ -4982,5 +4982,8 @@
   "loop.host.error.limits": "A limit is out of range. Use 1–50 iterations, 1–1440 minutes and $0.1–$500.",
   "loop.host.note.guardOff": "In an SSH workspace the guard (locking test and verify files) is off. The criteria are still checked.",
   "loop.ui.state.pausing": "Pausing",
-  "loop.ui.guard.unavailable": "Off (SSH)"
+  "loop.ui.guard.unavailable": "Off (SSH)",
+  "graph.progress.working": "Working",
+  "graph.progress.awaitingBackground": "Waiting on {count} background tasks",
+  "graph.progress.now": "Now"
 }

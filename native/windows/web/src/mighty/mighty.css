@@ -403,6 +403,13 @@
 .flow-outline-mark.state-current { color: var(--run); }
 .flow-outline-mark.state-stopped { color: var(--stop); }
 .flow-outline-mark.state-failed { color: var(--err); }
+/* MC-127: in the progress panel the row under way stands out: a stronger tint inside a thin border all round (never a side stripe),
+   bold words, its time in the run colour, the running spark as its mark. The background work's running rows stay lighter, no border. */
+.mighty-progress .flow-outline-row.state-current { margin: 1px 4px; padding: 0 calc(var(--inset-graph-block-body-h) - 5px); border: var(--stroke-line) solid color-mix(in srgb, var(--accent) 38%, transparent); border-radius: var(--radius-row); background: color-mix(in srgb, var(--accent) 14%, transparent); font-weight: 700; }
+.mighty-progress .flow-outline-row.state-current .flow-outline-time { color: var(--run); }
+.mighty-progress .mighty-progress-background .flow-outline-row.state-current { margin: 0; padding: 0 var(--inset-graph-block-body-h); border-color: transparent; border-radius: 0; font-weight: 600; }
+.mighty-progress-now { cursor: default; }
+.mighty-progress-now-label { flex: none; color: var(--run); font-size: var(--type-small); font-weight: 700; }
 .flow-outline-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--type-pill); }
 .flow-outline-time { flex: none; color: var(--ink2); font-size: var(--type-small); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .flow-outline-more { height: 24px; display: flex; align-items: center; padding: 0 var(--inset-graph-block-body-h); color: var(--ink2); font-size: var(--type-small); }

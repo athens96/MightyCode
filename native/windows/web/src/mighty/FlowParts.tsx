@@ -5,6 +5,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { Icon, type IconName } from '../icons/Icon';
 import { useServices } from '../app/context';
 import { kebab } from '../theme/tokens';
+import { StatusGlyph } from '../shell/parts';
 import { MarchingEdge } from './Marching';
 import { cardTime, elapsed, LogRows } from './flow';
 import type { FlowCardCopy, FlowLineCopy, FlowLogCopy, FlowMarkCopy, FlowProgressCopy, FlowProgressRowCopy } from './types';
@@ -129,6 +130,10 @@ function ProgressTime({ startedAt, endedAt, ticking }: { startedAt?: number; end
 }
 
 const progressMark: Record<FlowProgressRowCopy['state'], IconName> = { done: 'circle-check', current: 'circle-dot', pending: 'circle', stopped: 'circle-stop', failed: 'circle-x' };
+/** A row's mark: the running glyph (the sidebar's spark) for the row under way, so it reads as moving, else its state's icon. */
+function ProgressMark({ state }: { state: FlowProgressRowCopy['state'] }) {
+  return state === 'current' ? <StatusGlyph tone="run" size={12} /> : <Icon name={progressMark[state]} size={12} weight={2} />;
+}
 const statusTone = (status: string) => (status === 'running' ? 'run' : status === 'completed' ? 'done' : status === 'error' ? 'err' : status === 'stopped' ? 'stop' : status === 'waiting' ? 'wait' : 'idle');
 
 /** Panes whose progress panel the user folded, and those they opened: per pane, for as long as the page runs (never saved). A pane the user did
@@ -196,12 +201,21 @@ export function ProgressPanel({ paneId, progress, onReveal, narrow = false }: { 
         </span>
         {progress.request !== '' && <span className="mighty-progress-text">{progress.request}</span>}
       </button>
+      {progress.now && (
+        <div className="flow-outline-row state-current mighty-progress-now" title={progress.now.text} data-testid="mighty-progress-now">
+          <span className="flow-outline-mark state-current" aria-hidden="true"><ProgressMark state="current" /></span>
+          <span className="mighty-progress-now-label">{t('graph.progress.now')}</span>
+          <span className="flow-outline-text">{progress.now.text}</span>
+          <span className="flow-head-spacer" />
+          <ProgressTime startedAt={progress.now.startedAt} ticking={progress.running} />
+        </div>
+      )}
       {!collapsed && progress.rows.length > 0 && (
         <div className="flow-outline-rows mighty-progress-rows" ref={rowsRef} data-testid="mighty-progress-rows">
           {progress.rows.map((row) => (
             <button key={row.index} type="button" className={'flow-outline-row state-' + row.state} title={row.text} disabled={row.nodeId === undefined}
               data-testid={'mighty-progress-row-' + row.index} onClick={() => { if (row.nodeId) onReveal(row.nodeId); }}>
-              <span className={'flow-outline-mark state-' + row.state} aria-hidden="true"><Icon name={progressMark[row.state]} size={12} weight={2} /></span>
+              <span className={'flow-outline-mark state-' + row.state} aria-hidden="true"><ProgressMark state={row.state} /></span>
               <span className="flow-outline-text">{row.text}</span>
               <span className="flow-head-spacer" />
               <ProgressTime startedAt={row.startedAt} endedAt={row.endedAt} ticking={row.state === 'current' && progress.running} />
@@ -221,7 +235,7 @@ export function ProgressPanel({ paneId, progress, onReveal, narrow = false }: { 
           <div className="mighty-progress-background-rows" data-testid="mighty-progress-background-rows">
             {background.map((item) => (
               <div key={item.id} className={'flow-outline-row state-' + item.state} title={item.text} data-testid={'mighty-progress-background-' + item.id}>
-                <span className={'flow-outline-mark state-' + item.state} aria-hidden="true"><Icon name={progressMark[item.state]} size={12} weight={2} /></span>
+                <span className={'flow-outline-mark state-' + item.state} aria-hidden="true"><ProgressMark state={item.state} /></span>
                 <span className="mighty-progress-background-kind" aria-hidden="true"><Icon name={item.agent ? 'square-user-round' : 'terminal'} size={11} weight={1.75} /></span>
                 <span className="flow-outline-text">{item.text}</span>
                 <span className="flow-head-spacer" />
