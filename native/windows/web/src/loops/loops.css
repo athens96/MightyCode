@@ -714,3 +714,48 @@
 .loop-detail-review span {
   flex: 1;
 }
+
+/* MC-137, MC-138: after a pass: the improvements' ledger and the judge's words (the same cards as the iterations). */
+.loop-after {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+.loop-after-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-sm);
+  margin: 0;
+  font-size: var(--type-row);
+  font-weight: 600;
+}
+.loop-after-empty {
+  margin: 0;
+  font-size: var(--type-small);
+  color: var(--ink3);
+}
+.loop-judgement-reason {
+  margin: 0;
+  font-size: var(--type-small);
+  color: var(--ink2);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.loop-create-lenses {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-md);
+  font-size: var(--type-row);
+}
+.loop-create-after-title {
+  font-size: var(--type-small);
+  color: var(--ink2);
+}
+.loop-create-lens {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+}

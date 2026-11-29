@@ -24,6 +24,29 @@ use tokio::sync::mpsc;
 use crate::git::{Git, is_object_name};
 use crate::model::RunEvent;
 
+/// Removes the file (or link, never followed) `relative` under `top`, and the folders it leaves empty; refused through a linked folder.
+fn remove_plain(top: &Path, relative: &str) -> Result<(), String> {
+    let mut folders = vec![top.to_path_buf()];
+    let parts: Vec<&str> = relative.split('/').collect();
+    if parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..") {
+        return Err(format!("{relative} is not a plain path"));
+    }
+    for part in &parts[..parts.len() - 1] {
+        let next = folders[folders.len() - 1].join(part);
+        if !std::fs::symlink_metadata(&next).is_ok_and(|m| m.is_dir()) {
+            return Err(format!("{relative} is not reached through plain folders"));
+        }
+        folders.push(next);
+    }
+    std::fs::remove_file(top.join(relative)).map_err(|e| format!("{relative}: {e}"))?;
+    for folder in folders.iter().skip(1).rev() {
+        if std::fs::remove_dir(folder).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// A store not used for this many days is removed.
 pub const KEEP_DAYS: u64 = 14;
 /// `git add -A` over a large tree the first time.
@@ -183,6 +206,84 @@ impl Snapshots {
         arguments.push(path);
         let result = self.git.run_with(&arguments, &repository.top, READ_TIMEOUT, &variables).await?;
         (result.exit_code == 0).then_some(result.stdout)
+    }
+
+    /// MC-138: what changed from commit `base` (the repository's) to `tree` (a snapshot's): the file list, then the patch; None when git
+    /// failed.
+    pub async fn diff_from_commit(&self, folder: &Path, base: &str, tree: &str) -> Option<String> {
+        if !is_object_name(base) || !is_object_name(tree) {
+            return None;
+        }
+        let repository = self.repository(folder).await?;
+        let variables = Self::variables(&repository);
+        let read = |extra: &'static str| {
+            let variables = variables.clone();
+            let top = repository.top.clone();
+            async move {
+                let arguments = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", extra, base, tree];
+                let result = self.git.run_with(&arguments, &top, READ_TIMEOUT, &variables).await?;
+                (result.exit_code == 0).then_some(result.stdout)
+            }
+        };
+        Some(format!("{}\n{}", read("--stat=160").await?, read("-U2").await?))
+    }
+
+    /// MC-137: puts the files of `folder`'s working tree back as the snapshot `tree` had them: what it had is written again, what came
+    /// after it is removed. Only the files that differ are touched, so nothing else is built anew; ignored files, the index and the
+    /// branch are left alone. The tree as it was before (a snapshot, so nothing is lost); Err when it could not be put back whole.
+    pub async fn restore(&self, folder: &Path, tree: &str) -> Result<String, String> {
+        if !is_object_name(tree) {
+            return Err("not a snapshot".into());
+        }
+        let (repository, before) = self.snapshot(folder).await.ok_or("the folder could not be read")?;
+        if before == tree {
+            return Ok(before);
+        }
+        {
+            let _lock = lock_store(&repository.store).await.ok_or("the snapshots are busy")?;
+            let mut variables = Self::variables(&repository);
+            let listed = self
+                .git
+                .run_with(
+                    &["diff-tree", "-r", "--no-renames", "--no-commit-id", "--name-status", "-z", &before, tree],
+                    &repository.top,
+                    READ_TIMEOUT,
+                    &variables,
+                )
+                .await
+                .filter(|r| r.exit_code == 0)
+                .ok_or("the changes could not be listed")?;
+            let files = parse_name_status(&listed.stdout);
+            for file in files.iter().filter(|f| f.status == "D") {
+                remove_plain(&repository.top, &file.path)?;
+            }
+            let index = repository.store.join("restore-index");
+            let _ = std::fs::remove_file(&index);
+            variables[0] = ("GIT_INDEX_FILE", index.to_string_lossy().into_owned());
+            let run = |arguments: Vec<String>| {
+                let variables = variables.clone();
+                let top = repository.top.clone();
+                async move {
+                    let borrowed: Vec<&str> = arguments.iter().map(String::as_str).collect();
+                    self.git.run_with(&borrowed, &top, ADD_TIMEOUT, &variables).await.is_some_and(|r| r.exit_code == 0)
+                }
+            };
+            let wanted: Vec<String> = files.iter().filter(|f| f.status != "D").map(|f| f.path.clone()).collect();
+            let mut ok = run(vec!["read-tree".into(), tree.to_string()]).await;
+            for some in wanted.chunks(100) {
+                let mut arguments = vec!["checkout-index".to_string(), "-f".into(), "--".into()];
+                arguments.extend(some.iter().cloned());
+                ok = ok && run(arguments).await;
+            }
+            let _ = std::fs::remove_file(&index);
+            if !ok {
+                return Err("the files could not be written".into());
+            }
+        }
+        match self.snapshot(folder).await {
+            Some((_, now)) if now == tree => Ok(before),
+            _ => Err("the folder is not as it was".into()),
+        }
     }
 
     /// Removes the stores not used for [`KEEP_DAYS`] days.

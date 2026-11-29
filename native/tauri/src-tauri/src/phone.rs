@@ -529,27 +529,44 @@ pub(crate) async fn automation_create(
     title: Option<String>,
     worktree: bool,
 ) -> Result<String, (u16, String)> {
-    let created = {
-        let view = host.view();
-        let template = RunSession {
-            id: Some(wire::new_id()),
-            workspace_id: Some(workspace_id.clone()),
-            provider: Some(provider.clone()),
-            kind: Some("claude".into()),
-            // A schedule's pane keeps the name it was given (a heartbeat finds its pane by it).
-            title_mode: title.as_ref().filter(|t| !t.trim().is_empty()).map(|_| mighty_core::rename::FIXED.to_string()),
-            title: Some(title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| mighty_run::providers::name(&provider).into())),
-            created_at: Some(time::now_o()),
-            ..RunSession::default()
-        };
-        let mut created = mighty_core::add_pane::inherit(template, view.snapshot.sessions());
-        if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
-            created.model = Some(model);
-        }
-        created
-    };
+    let created = automation_pane(&host, &workspace_id, &provider, model, title);
     // On a task of its own, as the phone's: a dropped request never leaves a worktree without its pane.
     let making = tauri::async_runtime::spawn(crate::pane_worktree::create_without_asking(host, workspace_id, created, worktree));
+    making.await.map_err(|error| (500, error.to_string()))?
+}
+
+/// The pane a schedule, trigger or loop makes, not added yet.
+fn automation_pane(host: &Host, workspace_id: &str, provider: &str, model: Option<String>, title: Option<String>) -> RunSession {
+    let view = host.view();
+    let template = RunSession {
+        id: Some(wire::new_id()),
+        workspace_id: Some(workspace_id.to_string()),
+        provider: Some(provider.to_string()),
+        kind: Some("claude".into()),
+        // A schedule's pane keeps the name it was given (a heartbeat finds its pane by it).
+        title_mode: title.as_ref().filter(|t| !t.trim().is_empty()).map(|_| mighty_core::rename::FIXED.to_string()),
+        title: Some(title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| mighty_run::providers::name(provider).into())),
+        created_at: Some(time::now_o()),
+        ..RunSession::default()
+    };
+    let mut created = mighty_core::add_pane::inherit(template, view.snapshot.sessions());
+    if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
+        created.model = Some(model);
+    }
+    created
+}
+
+/// MC-136: a loop's bot: a new agent pane as [`automation_create`] makes one, that may only work in its own worktree (refused, nothing
+/// made, where one cannot be). With the task that makes the worktree ready.
+pub(crate) async fn loop_create(
+    host: Arc<Host>,
+    workspace_id: String,
+    provider: &str,
+    model: Option<String>,
+    title: String,
+) -> Result<(String, tauri::async_runtime::JoinHandle<()>), (u16, String)> {
+    let created = automation_pane(&host, &workspace_id, provider, model, Some(title));
+    let making = tauri::async_runtime::spawn(crate::pane_worktree::create_in_worktree(host, workspace_id, created));
     making.await.map_err(|error| (500, error.to_string()))?
 }
 

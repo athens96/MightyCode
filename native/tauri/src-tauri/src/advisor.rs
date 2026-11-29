@@ -417,7 +417,7 @@ async fn diff_summary(pane: &RunSession, folder: &str) -> String {
 }
 
 /// Whether `provider` is installed and signed in, as the accounts box last read it (read now when it has not been).
-async fn ready(host: &Arc<Host>, provider: &str) -> bool {
+pub(crate) async fn ready(host: &Arc<Host>, provider: &str) -> bool {
     let Some(runs) = host.runs().cloned() else { return false };
     if runs.catalog.find(provider).await.is_none() {
         return false;

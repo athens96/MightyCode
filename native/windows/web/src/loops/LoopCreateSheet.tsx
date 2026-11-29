@@ -10,7 +10,8 @@ import type { WizardModel } from '../shell/botWizardRules';
 import { openLoopCreateEvent, openLoopDetail, type OpenLoopCreateDetail } from './events';
 import {
   addCustomCriterion, buildWorkspaceLoopStartArgs, criterionDetail, editDraftCriterionText, formFromDraft,
-  removeDraftCriterion, toggleDraftCriterion, type LoopDraftForm,
+  defaultAfter, lensWords, loopJudges, loopLenses, MAXIMUM_IMPROVE_ROUNDS, removeDraftCriterion, toggleDraftCriterion, toggleLens,
+  type LoopAfter, type LoopDraftForm,
 } from './model';
 import type { LoopRecord } from './types';
 import './loops.css';
@@ -54,6 +55,7 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
   const [wizard, setWizard] = useState<WizardModel | null>(null);
   const [target, setTarget] = useState<{ workspaceId: string; agent: string; model: string } | null>(null);
   const [form, setForm] = useState<LoopDraftForm | null>(null);
+  const [after, setAfter] = useState<LoopAfter>(defaultAfter);
   // MC-130: a check of one's own in three fields, not `name=command`.
   const [custom, setCustom] = useState({ description: '', command: '', folder: '' });
   const [cmdError, setCmdError] = useState<string | null>(null);
@@ -118,7 +120,7 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
   const start = async () => {
     if (!form || busy) return;
     if (!target) return;
-    const built = buildWorkspaceLoopStartArgs(target, form);
+    const built = buildWorkspaceLoopStartArgs(target, form, after);
     if (!built.ok) {
       setError(t(built.errorKey));
       return;
@@ -291,6 +293,8 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
         {cmdError && <div className="loop-create-error" role="alert">{cmdError}</div>}
       </div>
 
+      <LoopAfterFields after={after} busy={busy} onChange={setAfter} />
+
       <div className="loop-create-field">
         <span className="loop-create-label">{t('loop.ui.create.limits')}</span>
         <div className="loop-create-limits">
@@ -352,5 +356,63 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
       {body}
     </DialogShell>,
     document.body,
+  );
+}
+
+/** MC-137, MC-138: what happens once the criteria pass: the points of view to improve from, how often, and who judges the goal. */
+export function LoopAfterFields({ after, busy, onChange }: { after: LoopAfter; busy: boolean; onChange: (after: LoopAfter) => void }) {
+  const { t } = useServices();
+  return (
+    <div className="loop-create-field" data-testid="loop-create-after">
+      <span className="loop-create-label">{t('loop.ui.create.after')}</span>
+      <div className="loop-create-lenses" role="group" aria-label={t('loop.ui.create.improve')}>
+        <span className="loop-create-after-title">{t('loop.ui.create.improve')}</span>
+        {loopLenses.map((lens) => (
+          <label key={lens} className="loop-create-lens">
+            <input
+              type="checkbox"
+              data-testid={'loop-create-lens-' + lens}
+              checked={after.lenses.includes(lens)}
+              disabled={busy || after.rounds === 0}
+              onChange={() => onChange(toggleLens(after, lens))}
+            />
+            <span>{lensWords(lens, t)}</span>
+          </label>
+        ))}
+      </div>
+      <div className="loop-create-limits">
+        <label className="loop-create-limit">
+          <span>{t('loop.ui.create.improveRounds')}</span>
+          <select
+            className="dialog-field"
+            data-testid="loop-create-improve-rounds"
+            value={String(after.rounds)}
+            disabled={busy}
+            onChange={(event) => onChange({ ...after, rounds: Number(event.target.value) })}
+          >
+            <option value="0">{t('loop.ui.create.improveOff')}</option>
+            {Array.from({ length: MAXIMUM_IMPROVE_ROUNDS }, (_, i) => i + 1).map((n) => (
+              <option key={n} value={String(n)}>{t('loop.ui.create.improveRoundsOption', { n })}</option>
+            ))}
+          </select>
+        </label>
+        <label className="loop-create-limit">
+          <span>{t('loop.ui.create.judge')}</span>
+          <select
+            className="dialog-field"
+            data-testid="loop-create-judge"
+            value={after.judge}
+            disabled={busy}
+            onChange={(event) => onChange({ ...after, judge: event.target.value })}
+          >
+            <option value="auto">{t('loop.ui.create.judgeAuto')}</option>
+            {loopJudges.map((j) => <option key={j.id} value={j.id}>{j.label}</option>)}
+            <option value="off">{t('loop.ui.create.judgeOff')}</option>
+          </select>
+        </label>
+      </div>
+      {after.rounds > 0 && after.lenses.length > 0 && <p className="loop-create-hint">{t('loop.ui.create.improveNote')}</p>}
+      {after.judge !== 'off' && <p className="loop-create-hint" data-testid="loop-create-judge-note">{t('loop.ui.create.judgeNote')}</p>}
+    </div>
   );
 }

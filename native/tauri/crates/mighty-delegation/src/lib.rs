@@ -40,6 +40,7 @@ pub mod compare;
 pub mod coordinator;
 pub mod copy;
 pub mod delivery;
+pub mod dependencies;
 pub mod fake_claude;
 pub mod git;
 pub mod help_demo_cli;

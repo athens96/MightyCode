@@ -1,0 +1,293 @@
+//! MC-136: the workspace's installed dependencies for a loop's new worktree. Git brings a worktree only what is committed, so `npm test`
+//! there found no `jest` (exit 127) and the loop ended before its first turn. Each `node_modules` the criteria's folders use is copied
+//! from the workspace: on an APFS volume every file is a clone (no space, seconds), elsewhere a real copy up to [`MAXIMUM_COPY_BYTES`].
+//! Nothing is run, and nothing is linked to the workspace's own folder, so what the agent installs never reaches it.
+
+use std::path::{Component, Path, PathBuf};
+
+/// The most bytes copied where a copy takes real space.
+pub const MAXIMUM_COPY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+const FOLDER: &str = "node_modules";
+/// In a folder being copied, gone once it is whole: one left by a crash is made anew.
+const MARKER: &str = ".mighty-copying";
+/// Caches inside `node_modules` that name absolute paths of the folder they were made in.
+const CACHES: [&str; 3] = [".cache", ".vite", ".vitest"];
+
+/// Why a folder was not copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skip {
+    /// More than [`MAXIMUM_COPY_BYTES`] where a copy takes real space.
+    TooLarge,
+    /// It could not be read or written.
+    Failed,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Carried {
+    /// The folders copied, relative to the workspace (`mobile/node_modules`).
+    pub copied: Vec<String>,
+    pub skipped: Vec<(String, Skip)>,
+}
+
+/// The `node_modules` folders the criteria's folders (`None`: the top) use, relative: in each folder and in those above it, as Node
+/// looks them up.
+pub fn wanted<'a>(folders: impl IntoIterator<Item = Option<&'a str>>) -> Vec<String> {
+    let mut out: Vec<String> = vec![FOLDER.to_string()];
+    for folder in folders.into_iter().flatten() {
+        let mut at = String::new();
+        for part in folder.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".") {
+            if !at.is_empty() {
+                at.push('/');
+            }
+            at.push_str(part);
+            let one = format!("{at}/{FOLDER}");
+            if !out.contains(&one) {
+                out.push(one);
+            }
+        }
+    }
+    out
+}
+
+/// Those of `wanted` that `source` has installed and `target` is missing (or has half-copied).
+pub fn missing(wanted: &[String], source: &Path, target: &Path) -> Vec<String> {
+    wanted
+        .iter()
+        .filter(|relative| {
+            let (from, to) = (source.join(relative), target.join(relative));
+            real_folder(&from)
+                && to.parent().is_some_and(|parent| inside_by_real_folders(target, parent))
+                && (std::fs::symlink_metadata(&to).is_err() || (real_folder(&to) && to.join(MARKER).exists()))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Copies each of `relative` from `source` to `target` (blocking).
+pub fn carry(relative: &[String], source: &Path, target: &Path) -> Carried {
+    let mut out = Carried::default();
+    for one in relative {
+        let (from, to) = (source.join(one), target.join(one));
+        if !clones(&from, target) && size_over(&from, MAXIMUM_COPY_BYTES) {
+            out.skipped.push((one.clone(), Skip::TooLarge));
+            continue;
+        }
+        let made = (|| -> std::io::Result<()> {
+            if real_folder(&to) {
+                std::fs::remove_dir_all(&to)?;
+            }
+            std::fs::create_dir(&to)?;
+            std::fs::write(to.join(MARKER), b"")?;
+            copy_folder(&from, &to, source, target, true)?;
+            std::fs::remove_file(to.join(MARKER))
+        })();
+        match made {
+            Ok(()) => out.copied.push(one.clone()),
+            Err(_) => {
+                // Never a half folder: a tool would find it and fail in stranger ways than without one.
+                let _ = std::fs::remove_dir_all(&to);
+                out.skipped.push((one.clone(), Skip::Failed));
+            }
+        }
+    }
+    out
+}
+
+fn real_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+/// Whether `folder` is `root` or reached from it through real folders only (no link on the way).
+fn inside_by_real_folders(root: &Path, folder: &Path) -> bool {
+    let Ok(rest) = folder.strip_prefix(root) else { return false };
+    let mut at = root.to_path_buf();
+    rest.components().all(|part| {
+        at.push(part);
+        matches!(part, Component::Normal(_)) && real_folder(&at)
+    })
+}
+
+/// Whether a copy between the two takes no space: the same volume of a Mac (`std::fs::copy` clones there).
+#[cfg(target_os = "macos")]
+fn clones(from: &Path, to: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    matches!((std::fs::metadata(from), std::fs::metadata(to)), (Ok(a), Ok(b)) if a.dev() == b.dev())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clones(_from: &Path, _to: &Path) -> bool {
+    false
+}
+
+fn size_over(folder: &Path, limit: u64) -> bool {
+    let mut total = 0u64;
+    let mut queue = vec![folder.to_path_buf()];
+    while let Some(dir) = queue.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.filter_map(Result::ok) {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                queue.push(entry.path());
+            } else if meta.is_file() {
+                total = total.saturating_add(meta.len());
+                if total > limit {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn copy_folder(from: &Path, to: &Path, source: &Path, target: &Path, caches: bool) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if caches && name.to_str().is_some_and(|n| CACHES.contains(&n)) {
+            continue;
+        }
+        let (path, place) = (entry.path(), to.join(&name));
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            if let Some(link) = carried_link(&path, &std::fs::read_link(&path)?, source, target) {
+                make_link(&link, &path, &place)?;
+            }
+        } else if kind.is_dir() {
+            std::fs::create_dir(&place)?;
+            copy_folder(&path, &place, source, target, false)?;
+        } else if kind.is_file() {
+            std::fs::copy(&path, &place)?;
+        }
+    }
+    Ok(())
+}
+
+/// What a link at `path` points to in the copy: itself when relative and inside the workspace, the copy's own place when absolute and
+/// inside it; None (left out) when it leaves the workspace, so nothing in the worktree reaches the person's files.
+fn carried_link(path: &Path, link: &Path, source: &Path, target: &Path) -> Option<PathBuf> {
+    if link.is_absolute() {
+        return lexical(link).and_then(|l| l.strip_prefix(source).ok().map(|rest| target.join(rest)));
+    }
+    lexical(&path.parent()?.join(link))?.starts_with(source).then(|| link.to_path_buf())
+}
+
+/// `path` with its `.` and `..` taken by the text; None when it climbs past its root.
+fn lexical(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    Some(out)
+}
+
+#[cfg(unix)]
+fn make_link(link: &Path, _original: &Path, place: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(link, place)
+}
+
+#[cfg(windows)]
+fn make_link(link: &Path, original: &Path, place: &Path) -> std::io::Result<()> {
+    if original.is_dir() { std::os::windows::fs::symlink_dir(link, place) } else { std::os::windows::fs::symlink_file(link, place) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Temp {
+            let path = std::env::temp_dir().join(format!("mighty-deps-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Temp(std::fs::canonicalize(path).unwrap())
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn put(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn each_criterions_folder_and_those_above_it_are_looked_in() {
+        assert_eq!(
+            wanted([Some("relay/cloudflare"), None, Some("relay")]),
+            ["node_modules", "relay/node_modules", "relay/cloudflare/node_modules"]
+        );
+    }
+
+    #[test]
+    fn installed_dependencies_are_copied_once_and_stay_apart() {
+        let root = Temp::new("copy");
+        let (source, target) = (root.0.join("ws"), root.0.join("wt"));
+        put(&source.join("web/node_modules/jest/index.js"), "jest");
+        put(&source.join("web/node_modules/.cache/old"), "/abs");
+        std::fs::create_dir_all(target.join("web")).unwrap();
+        let wanted = wanted([Some("web"), Some("gone")]);
+        let found = missing(&wanted, &source, &target);
+        assert_eq!(found, ["web/node_modules"], "only what is installed, and only where the worktree has the folder");
+        assert_eq!(carry(&found, &source, &target), Carried { copied: found.clone(), skipped: vec![] });
+        let copy = target.join("web/node_modules");
+        assert_eq!(std::fs::read_to_string(copy.join("jest/index.js")).unwrap(), "jest");
+        assert!(!copy.join(".cache").exists() && !copy.join(MARKER).exists());
+        std::fs::write(copy.join("jest/index.js"), "changed in the worktree").unwrap();
+        assert_eq!(std::fs::read_to_string(source.join("web/node_modules/jest/index.js")).unwrap(), "jest");
+        assert!(missing(&wanted, &source, &target).is_empty(), "a whole copy is left alone");
+        // A copy a crash left half done is made anew.
+        std::fs::write(copy.join(MARKER), b"").unwrap();
+        std::fs::remove_file(copy.join("jest/index.js")).unwrap();
+        let again = missing(&wanted, &source, &target);
+        assert_eq!(again, ["web/node_modules"]);
+        carry(&again, &source, &target);
+        assert!(copy.join("jest/index.js").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_stay_in_the_worktree_or_are_left_out() {
+        use std::os::unix::fs::symlink;
+        let root = Temp::new("links");
+        let (source, target) = (root.0.join("ws"), root.0.join("wt"));
+        put(&source.join("node_modules/pkg/cli.js"), "cli");
+        put(&source.join("packages/a/index.js"), "a");
+        put(&root.0.join("secret"), "s");
+        std::fs::create_dir_all(source.join("node_modules/.bin")).unwrap();
+        symlink("../pkg/cli.js", source.join("node_modules/.bin/cli")).unwrap();
+        symlink("../packages/a", source.join("node_modules/a")).unwrap();
+        symlink(source.join("packages/a"), source.join("node_modules/b")).unwrap();
+        symlink("../../secret", source.join("node_modules/escape")).unwrap();
+        symlink("/etc/hosts", source.join("node_modules/hosts")).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        let carried = carry(&missing(&wanted([None]), &source, &target), &source, &target);
+        assert_eq!(carried.copied, ["node_modules"]);
+        let copy = target.join("node_modules");
+        assert_eq!(std::fs::read_to_string(copy.join(".bin/cli")).unwrap(), "cli");
+        assert_eq!(std::fs::read_link(copy.join("a")).unwrap(), PathBuf::from("../packages/a"));
+        assert_eq!(std::fs::read_link(copy.join("b")).unwrap(), target.join("packages/a"));
+        assert!(std::fs::symlink_metadata(copy.join("escape")).is_err() && std::fs::symlink_metadata(copy.join("hosts")).is_err());
+        // A linked node_modules, or one whose place in the worktree is behind a link, is not copied.
+        let other = root.0.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        symlink(root.0.join("elsewhere"), other.join("web")).unwrap();
+        std::fs::create_dir_all(root.0.join("elsewhere")).unwrap();
+        put(&source.join("web/node_modules/x"), "x");
+        assert!(missing(&wanted([Some("web")]), &source, &other).iter().all(|m| m != "web/node_modules"));
+    }
+}

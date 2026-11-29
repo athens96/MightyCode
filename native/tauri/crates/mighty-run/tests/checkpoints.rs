@@ -273,3 +273,54 @@ fn every_agents_steps_and_end_are_due_for_a_snapshot() {
         assert_eq!(end.iter().map(|d| d.1.as_str()).collect::<Vec<_>>(), vec!["end"], "{provider}");
     }
 }
+
+/// MC-137: a loop's improvement that did not hold is taken back: edits, new files, deletions and renames go, in the loop's own worktree
+/// only; ignored files, the branch and the repository's other checkout stay, and the tree taken back can itself be put back.
+#[tokio::test]
+async fn a_worktree_is_put_back_as_a_snapshot_had_it() {
+    let (base, main) = repository("restore").await;
+    let work = base.join("work");
+    git(&base, &main, &["worktree", "add", "-q", "-b", "loop", work.to_str().unwrap()]).await;
+    let snapshots = Snapshots::new(base.join("snapshots"), Git::new(processes(), hooks(&base)));
+    std::fs::write(work.join("a.txt"), "the goal's work\n").unwrap();
+    std::fs::write(work.join("new.txt"), "made for the goal\n").unwrap();
+    let (_, kept) = snapshots.snapshot(&work).await.unwrap();
+    let head = git(&base, &work, &["rev-parse", "HEAD"]).await;
+
+    std::fs::write(work.join("a.txt"), "an improvement\n").unwrap();
+    std::fs::remove_file(work.join("new.txt")).unwrap();
+    std::fs::rename(work.join("old.txt"), work.join("moved.txt")).unwrap();
+    std::fs::create_dir_all(work.join("deep/er")).unwrap();
+    std::fs::write(work.join("deep/er/b c.txt"), "new\n").unwrap();
+    std::fs::write(work.join("build.log"), "ignored\n").unwrap();
+    let (_, improved) = snapshots.snapshot(&work).await.unwrap();
+
+    assert_eq!(snapshots.restore(&work, &kept).await.unwrap(), improved);
+    assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "the goal's work\n");
+    assert_eq!(std::fs::read_to_string(work.join("new.txt")).unwrap(), "made for the goal\n");
+    assert!(work.join("old.txt").is_file() && !work.join("moved.txt").exists() && !work.join("deep").exists());
+    assert!(work.join("build.log").is_file(), "ignored files are not the loop's");
+    assert_eq!(git(&base, &work, &["rev-parse", "HEAD"]).await, head);
+    assert_eq!(std::fs::read_to_string(main.join("a.txt")).unwrap(), "one\ntwo\n", "the person's checkout is untouched");
+    assert_eq!(snapshots.restore(&work, &kept).await.unwrap(), kept, "nothing to do");
+
+    let diff = snapshots.diff_from_commit(&work, head.trim(), &kept).await.unwrap();
+    assert!(diff.contains("+the goal's work") && diff.contains("new.txt") && !diff.contains("moved.txt"), "{diff}");
+
+    snapshots.restore(&work, &improved).await.unwrap();
+    assert_eq!(std::fs::read_to_string(work.join("deep/er/b c.txt")).unwrap(), "new\n", "what was taken back can be had again");
+    assert!(snapshots.restore(&work, "HEAD").await.is_err(), "only a snapshot's name");
+
+    #[cfg(unix)]
+    {
+        // A folder swapped for a link out of the worktree: what is behind it is never removed or written.
+        let outside = base.join("outside");
+        std::fs::create_dir_all(outside.join("er")).unwrap();
+        std::fs::write(outside.join("er/b c.txt"), "the person's\n").unwrap();
+        std::fs::remove_dir_all(work.join("deep")).unwrap();
+        std::os::unix::fs::symlink(&outside, work.join("deep")).unwrap();
+        let _ = snapshots.restore(&work, &improved).await;
+        assert_eq!(std::fs::read_to_string(outside.join("er/b c.txt")).unwrap(), "the person's\n");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}

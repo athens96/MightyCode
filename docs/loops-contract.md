@@ -23,7 +23,7 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "title": "CI 초록불까지",        // short, from the goal's first line (≤ 80 chars)
   "goal": "…",                   // the person's words, sent to the agent
   "state": "running",            // see States
-  "phase": "verify",             // "build" | "verify" | "repair" | "done"
+  "phase": "verify",             // "prepare" | "build" | "verify" | "repair" | "judge" | "improve" | "done"
   "criteria": [ /* Criterion */ ],
   "criteriaHash": "ab12…",       // sha256 (16 hex) of the approved criteria; they are locked while the loop runs
   "limits": { "maxIterations": 10, "maxMinutes": 120, "maxCostUsd": 5 }, // 1–50, 1–1440, 0.1–500; outside these the start is refused
@@ -105,15 +105,45 @@ second 30-minute suite; a first timeout then pauses as the person's pause, witho
 What a round runs (MC-134): the goal turn's round and a resumed loop's first round run every criterion. A repair round runs first only
 the criteria that had not passed (the repair was asked for those); when they all pass, the criteria that had passed run in the same
 round, so a loop passes only on every criterion checked after the last change. While one of them still fails, the others are not run
-again and keep their earlier pass. When every deciding criterion had passed (a guard flag asked for the repair), the whole set runs.
+again and keep their earlier pass. A pause during it does not skip the rest (they run before the loop
+pauses) and a stop ends the loop as stopped: neither passes a loop unconfirmed (MC-137 fixed this). When every deciding criterion had passed (a guard flag asked for the repair), the whole set runs.
 
-Where a loop works (MC-135): a loop starts in a **workspace**, not in a pane the person uses. `loopStart` with `workspaceId` (and
-`agent`, `model`) checks the goal, limits and criteria first, then makes the loop's own bot: a new agent pane of that agent in the
-workspace, in its own worktree (as a schedule's pane is made), named as a bot (`bot`: its handle) and titled "루프 · <title>". The loop
-runs in that pane (`paneId`), so its guard and checks read the worktree's folder and nothing the person does in their panes meets it.
-When it passes, the changes stay on the bot's worktree branch for the person to review and merge with the worktree's own merge; the
-pane says so and the detail offers "변경 보기·병합". `loopDraft` with `workspaceId` proposes the criteria from the workspace's folder.
-`loopStart`/`loopDraft` with `paneId` (the CLI's `mighty loop start <pane>`) still run in that pane.
+Where a loop works (MC-135, MC-136): a loop starts in a **workspace**, not in a pane the person uses. `loopStart` with `workspaceId`
+(and `agent`, `model`) checks the goal, limits and criteria first, then makes the loop's own bot: a new agent pane of that agent in
+its own worktree, named as a bot (`bot`: its handle) and titled "루프 · <title>". Where no worktree can be made (no git, a detached or
+unborn branch, no room) the loop is **refused**: it never falls back to the workspace's folder. A start that fails after the pane was
+made discards the pane and its worktree. The loop then is in phase `prepare`: it waits for the worktree's copies and setup command (a
+failed one ends it: `prepareFailed`), copies the workspace's installed `node_modules` of the criteria's folders that git ignores
+(cloned where the volume can, else up to 2 GB; a link leaving the workspace is left out; nothing is run or linked), says so when the
+workspace has uncommitted changes (the worktree starts from the last commit), and only then reads the guard's baseline and runs the
+criteria. A bot whose worktree is gone is not run (`paneClosed`), checked or resumed in the workspace's folder. When it passes, the
+changes stay on the bot's worktree branch for the person to review and merge with the worktree's own merge. `loopDraft` with
+`workspaceId` proposes the criteria from the workspace's folder. `loopStart`/`loopDraft` with `paneId` (the CLI's `mighty loop start
+<pane>`) still run in that pane.
+
+After a pass (MC-137, MC-138; both asked for by `loopStart` in a workspace, `improve` `{lenses, rounds}` and `judge`, absent for a pane's
+loop; anything else in them refuses the start):
+
+1. **Judge.** When every criterion passes, another agent judges whether the **goal** is reached (phase `judge`). `judge` is `auto` (the
+   first installed and signed-in agent other than the one that did the work, else that same agent in a new conversation, said as
+   `sameAgent`) or an agent named by the person. It runs read-only in the bot's worktree (as an advisor does, 10 minutes) and is given
+   the goal, the criteria's evidence and the diff from `baseCommit` (secrets redacted, cut), never the working agent's conversation.
+   Its answer counts only with exactly one line `VERDICT: MET` or `VERDICT: NOT_MET`. `notMet` sends a repair turn with its reasons, as
+   a failed round (its own iteration, the same limits); three in a row pause the loop (`pauseReason: "judgeRejected"`). Where nobody could
+   judge (no agent, no answer, no clear verdict, no base commit, SSH) the loop goes on and the record says `unavailable`: never `met`.
+2. **Improve.** Each lens (`security`, `correctness`, `performance`, `ux`) gets one turn a round (phase `improve`), at most 3 rounds, a
+   round that kept nothing being the last. Before it the worktree is snapshotted; after it **every** criterion and the guard run again
+   and the tests may not be fewer than before it. All passing: `kept`. Otherwise the worktree is put back as it was: `reverted`
+   (`revertedTree` holds what was taken back). No change: `nothing`. Files are only ever put back in the worktree the loop's own bot
+   works in; without a snapshot nothing is improved (`improveEnd: "noSnapshot"`). A restore that fails pauses the loop
+   (`restoreFailed`) and is never a pass. The time limit and the daily budget end the improvements, not the pass (`improveEnd`).
+   A pause or stop in the middle leaves that improvement `unfinished`; resuming runs every criterion before it counts as kept.
+3. When an improvement was kept, the judge judges again. `notMet` then goes back to a repair.
+
+`improvements` and `judgements` are the ledgers the detail shows. An improvement's and a judgement's cost count in `costUsd`.
+
+A loop a restart stopped before its first turn goes on with its goal (made ready again first), not with a check it could pass
+without having worked.
 
 A criterion's `cwd` (MC-134) is a relative folder inside the workspace: an absolute path, a drive or UNC start, `~`, a `..` part or a
 control character refuses the loop's start ("기준의 실행 위치는 워크스페이스 안의 상대 경로여야 합니다"); `.` reads as no folder.
@@ -152,14 +182,14 @@ The goal turn lists each criterion with its command and, for a `command` one wit
 |---|---|
 | `draft` | made by `loopDraft`, not started (only lives in the sheet) |
 | `running` | a turn or a check is under way (`phase` says which) |
-| `paused` | stopped after the current turn by the person, by the app restarting, or by itself (MC-132: `pauseReason: "checkTimedOut"` when a check outran its time twice — no repair of the code makes a check finish sooner, so the person decides; cleared when it goes on); `loopResume` continues |
+| `paused` | stopped after the current turn by the person, by the app restarting, or by itself (MC-132: `pauseReason: "checkTimedOut"` when a check outran its time twice — no repair of the code makes a check finish sooner, so the person decides; cleared when it goes on; MC-138 `judgeRejected`, MC-137 `restoreFailed`); `loopResume` continues |
 | `passed` | every criterion passed with a clean guard |
 | `failed` | a stop condition ended it before a pass |
 | `stopped` | the person stopped it |
 
 ## Stop reasons
 
-`passed`, `maxIterations`, `maxMinutes`, `maxCost` (MC-132: no longer used: a loop has no cost limit for now; `limits.maxCostUsd`
+`prepareFailed` (MC-136), `passed`, `maxIterations`, `maxMinutes`, `maxCost` (MC-132: no longer used: a loop has no cost limit for now; `limits.maxCostUsd`
 is still read and written, the sheet no longer asks for it, and the cost shows without a limit), `budget` (the daily budget), `sameFailure` (the same failure twice), `person`
 (the person sent something to the pane or stopped its run), `repairEnded` (a turn failed or waits for the person), `paneClosed`,
 `criterionUnrunnable` (MC-129: the baseline found a deciding criterion's command cannot run here at all — exit 127, a process that

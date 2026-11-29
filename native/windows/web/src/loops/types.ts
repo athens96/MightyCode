@@ -1,7 +1,7 @@
 // MC-119: the loop data contract (docs/loops-contract.md), JSON camelCase as the Rust host sends and receives it.
 
 export type LoopState = 'draft' | 'running' | 'paused' | 'passed' | 'failed' | 'stopped';
-export type LoopPhase = 'build' | 'verify' | 'repair' | 'done';
+export type LoopPhase = 'prepare' | 'build' | 'verify' | 'repair' | 'judge' | 'improve' | 'done';
 export type CriterionLevel = 'L0' | 'L1' | 'L2' | 'L3' | 'L4';
 export type CriterionStatus = 'pending' | 'passed' | 'failed';
 export type IterationOutcome = 'running' | 'passed' | 'failed' | 'stopped';
@@ -16,6 +16,7 @@ export type LoopStopReason =
   | 'repairEnded'
   | 'paneClosed'
   | 'criterionUnrunnable'
+  | 'prepareFailed'
   | (string & {});
 
 export interface CriterionCheck {
@@ -76,6 +77,44 @@ export interface LoopGuard {
   unavailableReason?: string;
 }
 
+export type LoopLens = 'security' | 'correctness' | 'performance' | 'ux';
+
+/** MC-137: what to improve once the criteria pass: each lens once a round. */
+export interface LoopImprove {
+  lenses: LoopLens[];
+  rounds: number;
+}
+
+/** MC-137: one improvement of the loop's ledger. */
+export interface LoopImprovement {
+  round: number;
+  lens: LoopLens | (string & {});
+  runId?: string | null;
+  startedAt: string;
+  finishedAt?: string | null;
+  outcome: 'running' | 'kept' | 'reverted' | 'nothing' | 'unfinished' | (string & {});
+  changedFiles: number;
+  added: number;
+  removed: number;
+  costUsd: number;
+  /** Criteria that failed with it, so it was taken back. */
+  failed?: string[];
+  /** The guard's flags raised with it. */
+  flags?: string[];
+}
+
+/** MC-138: what another agent said about the goal. */
+export interface LoopJudgement {
+  at: string;
+  verdict: 'met' | 'notMet' | 'unavailable' | (string & {});
+  reason: string;
+  agent?: string | null;
+  model?: string | null;
+  /** The agent that did the work, in a conversation of its own: no other one was there to ask. */
+  sameAgent?: boolean;
+  costUsd: number;
+}
+
 export interface LoopRecord {
   id: string;
   paneId: string;
@@ -102,10 +141,18 @@ export interface LoopRecord {
   baseline?: { at: string; passed: string[]; failed: string[] } | null;
   /** MC-128: every deciding criterion already passed at the start, so a pass also needs a new test. */
   requireNewTest?: boolean;
-  /** MC-132: why the loop paused by itself ("checkTimedOut": a check outran its time twice); cleared when it goes on. */
+  /** Why the loop paused by itself; cleared when it goes on. MC-132 "checkTimedOut": a check outran its time twice. MC-137
+   *  "restoreFailed": an improvement could not be taken back. MC-138 "judgeRejected": the judge said no three times in a row. */
   pauseReason?: string | null;
   /** MC-135: the handle of the bot the loop made for itself (its pane is `paneId`, in its own worktree). */
   bot?: string | null;
+  /** MC-137: what to improve after a pass, what came of it, and why it ended. */
+  improve?: LoopImprove | null;
+  improvements?: LoopImprovement[];
+  improveEnd?: string | null;
+  /** MC-138: who judges the goal ("auto" or an agent; absent: nobody) and what was said, oldest first. */
+  judge?: string | null;
+  judgements?: LoopJudgement[];
 }
 
 export interface LoopListAnswer {
@@ -140,4 +187,7 @@ export interface WorkspaceLoopStartArgs {
   goal: string;
   criteria: Criterion[];
   limits: LoopLimits;
+  /** MC-137, MC-138: what happens after the criteria pass (null and 'off': nothing). */
+  improve: LoopImprove | null;
+  judge: string;
 }

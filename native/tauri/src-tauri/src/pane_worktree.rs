@@ -764,6 +764,7 @@ pub async fn worktree_without_asking(host: &Arc<Host>, workspace: &Workspace, id
     let locale = host.locale;
     let fell_back = |reason: &str| PhoneWorktree {
         fell_back: Some(locale.get_with("paneWorktree.log.fellBack", &[("reason", reason)])),
+        reason: Some(reason.to_string()),
         ..PhoneWorktree::default()
     };
     let place = match place_for(host, workspace).await {
@@ -793,7 +794,7 @@ pub async fn worktree_without_asking(host: &Arc<Host>, workspace: &Workspace, id
                 crate::worktree_lifecycle::port_count(approved_cfg.as_ref()),
             )
             .await;
-            PhoneWorktree { record: Some(record), fell_back: None, approved_cfg, cfg_note, place: Some(place) }
+            PhoneWorktree { record: Some(record), fell_back: None, reason: None, approved_cfg, cfg_note, place: Some(place) }
         }
         ChildWorktreeOutcome::Refused(reason) => fell_back(&text::reason(reason, &locale)),
         ChildWorktreeOutcome::Failed(message) => fell_back(&message),
@@ -806,6 +807,8 @@ pub async fn worktree_without_asking(host: &Arc<Host>, workspace: &Workspace, id
 pub struct PhoneWorktree {
     pub record: Option<PaneWorktree>,
     pub fell_back: Option<String>,
+    /// Why there is no worktree, as `fell_back` says it.
+    pub reason: Option<String>,
     pub approved_cfg: Option<mighty_delegation::mighty_yaml::LoadedRepoConfig>,
     pub cfg_note: Option<String>,
     /// Where the worktree was made (MC-47).
@@ -846,6 +849,27 @@ pub async fn create_without_asking(
     created: RunSession,
     force_worktree: bool,
 ) -> Result<String, (u16, String)> {
+    create_pane(host, workspace_id, created, force_worktree, false).await.map(|(id, _)| id)
+}
+
+/// MC-136: [`create_without_asking`] for a pane that may only work in its own worktree: refused, nothing made, where
+/// [`create_without_asking`] would let it work in the workspace's folder. With the task that copies its files and runs its setup.
+pub(crate) async fn create_in_worktree(
+    host: Arc<Host>,
+    workspace_id: String,
+    created: RunSession,
+) -> Result<(String, tauri::async_runtime::JoinHandle<()>), (u16, String)> {
+    let (id, preparing) = create_pane(host, workspace_id, created, true, true).await?;
+    Ok((id, preparing.unwrap_or_else(|| tauri::async_runtime::spawn(async {}))))
+}
+
+async fn create_pane(
+    host: Arc<Host>,
+    workspace_id: String,
+    created: RunSession,
+    force_worktree: bool,
+    required: bool,
+) -> Result<(String, Option<tauri::async_runtime::JoinHandle<()>>), (u16, String)> {
     let limit = || (409, host.locale.get("workspace.paneLimit"));
     let refusal = |view: &crate::host::View| {
         if !view.snapshot.workspaces().iter().any(|w| w.id() == workspace_id && w.remote.is_none()) {
@@ -860,10 +884,13 @@ pub async fn create_without_asking(
         }
         view.snapshot.workspace(&workspace_id).cloned()
     };
-    let PhoneWorktree { record: worktree, fell_back, approved_cfg, cfg_note, place } = match &workspace {
+    let PhoneWorktree { record: worktree, fell_back, reason, approved_cfg, cfg_note, place } = match &workspace {
         Some(workspace) => worktree_without_asking(&host, workspace, created.id(), force_worktree).await,
         None => PhoneWorktree::default(),
     };
+    if required && worktree.is_none() {
+        return Err((409, reason.unwrap_or_else(|| text::reason(DelegationReasonCode::NotGit, &host.locale))));
+    }
     let created = with_worktree(created, worktree.as_ref(), fell_back.as_deref(), &host);
     let id = created.id().to_string();
     let added = {
@@ -888,10 +915,11 @@ pub async fn create_without_asking(
         host.log.line(&format!("phone worktree create ({id}): {note}"));
         note_pane(&host, &id, note);
     }
-    if let (Some(worktree), Some(workspace), Some(place)) = (worktree, workspace, place) {
-        prepare(&host, &id, &workspace, &place, worktree, approved_cfg);
-    }
-    Ok(id)
+    let preparing = match (worktree, workspace, place) {
+        (Some(worktree), Some(workspace), Some(place)) => Some(prepare(&host, &id, &workspace, &place, worktree, approved_cfg)),
+        _ => None,
+    };
+    Ok((id, preparing))
 }
 
 /// C# `PreparePaneWorktree`: shares cache directories and copies files into the new worktree, then runs its setup command once in

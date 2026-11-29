@@ -13,13 +13,15 @@ import { macShortcutAction, shortcutAction } from '../shell/shortcuts';
 import type { ShellModel } from '../shell/types';
 import { Store } from '../store/store';
 import { LoopBand } from './LoopBand';
+import { LoopAfterFields } from './LoopCreateSheet';
 import { LoopDetail } from './LoopDetail';
 import { LoopTab } from './LoopTab';
 import {
   activeLoopForPane, addCustomCriterion, buildLoopStartArgs, buildWorkspaceLoopStartArgs, criterionDetail, normalizeCheckFolder, editDraftCriterionText, elapsedMinutes,
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
   iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
-  loopEntryAllowed, removeDraftCriterion, stateChip, toggleDraftCriterion,
+  defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, stateChip, toggleDraftCriterion, toggleLens,
+  verdictChip,
 } from './model';
 import type { LoopRecord } from './types';
 
@@ -361,6 +363,24 @@ describe('loop create-sheet logic (MC-119)', () => {
     expect(plain.ok && 'model' in plain.args).toBe(false);
   });
 
+  it('MC-137, MC-138: what happens after a pass goes with the start: the lenses in their order, and nothing when it is off', () => {
+    const base = formFromDraft(draft, 'Ship it');
+    const at = { workspaceId: 'w1', agent: 'claude', model: '' };
+    const asked = (after = defaultAfter) => {
+      const res = buildWorkspaceLoopStartArgs(at, base, after);
+      if (!res.ok) throw new Error(res.errorKey);
+      return { improve: res.args.improve, judge: res.args.judge };
+    };
+    expect(asked()).toEqual({ improve: { lenses: [...loopLenses], rounds: 1 }, judge: 'auto' });
+    expect(asked({ lenses: ['ux'], rounds: 2, judge: 'codex' })).toEqual({ improve: { lenses: ['ux'], rounds: 2 }, judge: 'codex' });
+    expect(asked({ ...defaultAfter, rounds: 0, judge: 'off' })).toEqual({ improve: null, judge: 'off' });
+    expect(asked({ ...defaultAfter, lenses: [] }).improve).toBeNull();
+    const without = toggleLens(defaultAfter, 'security');
+    expect(without.lenses).toEqual(['correctness', 'performance', 'ux']);
+    expect(toggleLens(without, 'security').lenses).toEqual([...loopLenses]);
+    expect(defaultAfter.lenses).toEqual([...loopLenses]);
+  });
+
   it('validates goal, executable criterion requirement, and numeric limits when building loopStart args', () => {
     const base = formFromDraft(draft, 'Ship it');
 
@@ -506,6 +526,59 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect(bandOn).toContain('단위 테스트');
     expect(bandOn).toContain('루프 보기');
     expect(bandOn).toContain('멈추기');
+  });
+
+  it('MC-137, MC-138: the detail says what was improved, taken back and judged, and a missing judgement is not a pass', () => {
+    const store = new Store();
+    const services = { bridge: { call: () => Promise.resolve(null) }, store, t: (key: string) => key } as unknown as AppServices;
+    const draw = (loop: LoopRecord) =>
+      renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopDetail, { loop })));
+    const improvement = { round: 1, startedAt: '2026-11-29T03:00:00Z', finishedAt: '2026-11-29T03:01:00Z', changedFiles: 2, added: 5, removed: 1, costUsd: 0.1 };
+    const html = draw(makeLoop({
+      state: 'passed', stopReason: 'passed', judge: 'auto', improveEnd: 'rounds',
+      improvements: [
+        { ...improvement, lens: 'security', outcome: 'kept', runId: 'r1' },
+        { ...improvement, lens: 'ux', outcome: 'reverted', failed: ['c1'], flags: ['testsRemoved'] },
+      ],
+      judgements: [
+        { at: '2026-11-29T03:02:00Z', verdict: 'notMet', reason: '첫째 이유 <script>', agent: 'codex', model: 'gpt', costUsd: 0.2 },
+        { at: '2026-11-29T03:05:00Z', verdict: 'met', reason: '둘째 이유', agent: 'claude', sameAgent: true, costUsd: 0.2 },
+      ],
+    }));
+    expect(html.match(/data-testid="loop-improvement"/g)).toHaveLength(2);
+    expect(html).toContain('loop.ui.improve.outcome.kept');
+    expect(html).toContain('loop.ui.improve.outcome.reverted');
+    expect(html).toContain('loop.ui.guard.testsRemoved');
+    expect(html).toContain('loop.ui.improve.end.rounds');
+    expect(html).toContain('Codex · gpt');
+    expect(html).toContain('loop.ui.judge.sameAgent');
+    // The newest judgement first, its words as words.
+    expect(html.indexOf('둘째 이유')).toBeLessThan(html.indexOf('첫째 이유'));
+    expect(html).not.toContain('<script>');
+
+    const missing = draw(makeLoop({ state: 'passed', judge: 'auto', judgements: [{ at: 't', verdict: 'unavailable', reason: 'nobody', costUsd: 0 }] }));
+    expect(missing).toContain('loop.ui.judge.unavailable');
+    expect(missing).not.toContain('loop.ui.judge.met');
+    expect(verdictChip({ verdict: 'unavailable' }, t).tone).toBe('wait');
+    // A loop that asked for neither shows neither.
+    const plain = draw(makeLoop());
+    expect(plain).not.toContain('loop-judgements');
+    expect(plain).not.toContain('loop-improvements');
+    expect(improvementChip({ outcome: 'kept' }, t).tone).toBe('done');
+    for (const pauseReason of ['checkTimedOut', 'judgeRejected', 'restoreFailed']) {
+      expect(pauseReasonWords({ state: 'paused', pauseReason }, ((key: string) => key) as never)).toBe('loop.ui.pause.' + pauseReason);
+    }
+    expect(pauseReasonWords({ state: 'running', pauseReason: 'judgeRejected' }, t)).toBe('');
+  });
+
+  it('MC-138: the sheet says where the goal and changes go, unless nobody judges', () => {
+    const services = { bridge: { call: () => Promise.resolve(null) }, store: new Store(), t: (key: string) => key } as unknown as AppServices;
+    const draw = (after = defaultAfter) => renderToStaticMarkup(createElement(
+      ServicesContext.Provider, { value: services }, createElement(LoopAfterFields, { after, busy: false, onChange: () => {} }),
+    ));
+    expect(draw()).toContain('data-testid="loop-create-judge-note"');
+    expect(draw({ ...defaultAfter, judge: 'off' })).not.toContain('data-testid="loop-create-judge-note"');
+    expect(draw().match(/data-testid="loop-create-lens-/g)).toHaveLength(loopLenses.length);
   });
 
   it('serves fake loops and loop actions in devHost', async () => {

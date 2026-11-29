@@ -1,6 +1,9 @@
 // MC-119: pure rules for the loop sidebar tab, detail view, pane band, and create sheet.
 import type { Translate } from '../i18n/locale';
-import type { Criterion, CriterionCheck, CriterionLevel, LoopLimits, LoopRecord, LoopStartArgs, WorkspaceLoopStartArgs } from './types';
+import type {
+  Criterion, CriterionCheck, CriterionLevel, LoopImprovement, LoopJudgement, LoopLens, LoopLimits, LoopRecord, LoopStartArgs,
+  WorkspaceLoopStartArgs,
+} from './types';
 
 export type LoopGroup = 'waiting' | 'running' | 'finished';
 export const loopGroups: readonly LoopGroup[] = ['waiting', 'running', 'finished'];
@@ -24,6 +27,7 @@ const knownStopKeys: Readonly<Record<string, string>> = {
   repairEnded: 'loop.ui.stop.repairEnded',
   paneClosed: 'loop.ui.stop.paneClosed',
   criterionUnrunnable: 'loop.ui.stop.criterionUnrunnable',
+  prepareFailed: 'loop.ui.stop.prepareFailed',
 };
 
 const knownGuardKeys: Readonly<Record<string, string>> = {
@@ -34,9 +38,12 @@ const knownGuardKeys: Readonly<Record<string, string>> = {
 };
 
 const knownPhaseKeys: Readonly<Record<string, string>> = {
+  prepare: 'loop.ui.phase.prepare',
   build: 'loop.ui.phase.build',
   verify: 'loop.ui.phase.verify',
   repair: 'loop.ui.phase.repair',
+  judge: 'loop.ui.phase.judge',
+  improve: 'loop.ui.phase.improve',
   done: 'loop.ui.phase.done',
 };
 
@@ -185,6 +192,89 @@ export function stopReasonWords(reason: string | null | undefined, t: Translate)
   return key ? t(key) : reason;
 }
 
+const knownPauseKeys: Readonly<Record<string, string>> = {
+  checkTimedOut: 'loop.ui.pause.checkTimedOut',
+  judgeRejected: 'loop.ui.pause.judgeRejected',
+  restoreFailed: 'loop.ui.pause.restoreFailed',
+};
+
+/** MC-132: why a paused loop paused by itself ('' when the person paused it). */
+export function pauseReasonWords(loop: Pick<LoopRecord, 'state' | 'pauseReason'>, t: Translate): string {
+  if (loop.state !== 'paused' || !loop.pauseReason) return '';
+  const key = knownPauseKeys[loop.pauseReason];
+  return key ? t(key) : loop.pauseReason;
+}
+
+// ── After a pass (MC-137, MC-138) ─────────────────────────────────────────────
+
+/** The points of view an improvement can look from, in the order they run. */
+export const loopLenses: readonly LoopLens[] = ['security', 'correctness', 'performance', 'ux'];
+/** The most rounds of improvement the host takes (mighty-delegation MAXIMUM_IMPROVE_ROUNDS). */
+export const MAXIMUM_IMPROVE_ROUNDS = 3;
+/** The agents that can judge read-only (the host's advisor.rs ADVISORS), with the names they go by. */
+export const loopJudges: readonly { id: string; label: string }[] = [
+  { id: 'claude', label: 'Claude' },
+  { id: 'codex', label: 'Codex' },
+  { id: 'gemini', label: 'Gemini' },
+  { id: 'pi', label: 'Pi' },
+];
+
+/** What the sheet asks for after a pass. */
+export interface LoopAfter {
+  lenses: LoopLens[];
+  rounds: number;
+  judge: string;
+}
+
+export const defaultAfter: LoopAfter = { lenses: [...loopLenses], rounds: 1, judge: 'auto' };
+
+/** Ticks or unticks a lens, keeping the order they run in. */
+export function toggleLens(after: LoopAfter, lens: LoopLens): LoopAfter {
+  const on = after.lenses.includes(lens);
+  return { ...after, lenses: loopLenses.filter((l) => (l === lens ? !on : after.lenses.includes(l))) };
+}
+
+export function lensWords(lens: string, t: Translate): string {
+  return (loopLenses as readonly string[]).includes(lens) ? t(`loop.ui.lens.${lens}`) : lens;
+}
+
+const improvementOutcomes: Readonly<Record<string, { key: string; tone: LoopTone }>> = {
+  running: { key: 'loop.ui.improve.outcome.running', tone: 'run' },
+  kept: { key: 'loop.ui.improve.outcome.kept', tone: 'done' },
+  reverted: { key: 'loop.ui.improve.outcome.reverted', tone: 'wait' },
+  nothing: { key: 'loop.ui.improve.outcome.nothing', tone: 'stop' },
+  unfinished: { key: 'loop.ui.improve.outcome.unfinished', tone: 'wait' },
+};
+
+export function improvementChip(improvement: Pick<LoopImprovement, 'outcome'>, t: Translate): { label: string; tone: LoopTone } {
+  const known = improvementOutcomes[improvement.outcome];
+  return known ? { label: t(known.key), tone: known.tone } : { label: improvement.outcome, tone: 'stop' };
+}
+
+const improveEnds: readonly string[] = ['rounds', 'nothingKept', 'maxMinutes', 'budget', 'turnEnded', 'noSnapshot'];
+
+/** Why the improvements ended. */
+export function improveEndWords(end: string | null | undefined, t: Translate): string {
+  if (!end) return '';
+  return improveEnds.includes(end) ? t(`loop.ui.improve.end.${end}`) : end;
+}
+
+const verdicts: Readonly<Record<string, { key: string; tone: LoopTone }>> = {
+  met: { key: 'loop.ui.judge.met', tone: 'done' },
+  notMet: { key: 'loop.ui.judge.notMet', tone: 'err' },
+  unavailable: { key: 'loop.ui.judge.unavailable', tone: 'wait' },
+};
+
+/** A judgement's chip. No judgement is said as one that is missing, never as a pass. */
+export function verdictChip(judgement: Pick<LoopJudgement, 'verdict'>, t: Translate): { label: string; tone: LoopTone } {
+  const known = verdicts[judgement.verdict];
+  return known ? { label: t(known.key), tone: known.tone } : { label: judgement.verdict, tone: 'wait' };
+}
+
+export function judgeName(agent: string | null | undefined): string {
+  return loopJudges.find((j) => j.id === agent)?.label ?? agent ?? '';
+}
+
 /** Localized label for a guard flag (falls back to the raw host string when unknown). */
 export function guardFlagWords(flag: string, t: Translate): string {
   const key = knownGuardKeys[flag];
@@ -243,7 +333,7 @@ export function loopRowText(loop: LoopRecord, t: Translate): { iterations: strin
   }
 
   if (loop.state === 'paused') {
-    return { iterations, detail: `${iterations} · ${t('loop.ui.row.pausedHint')}`, cost };
+    return { iterations, detail: `${iterations} · ${pauseReasonWords(loop, t) || t('loop.ui.row.pausedHint')}`, cost };
   }
 
   const failing = firstFailingCriterion(loop);
@@ -425,11 +515,16 @@ export function buildLoopStartArgs(
 export function buildWorkspaceLoopStartArgs(
   target: { workspaceId: string; agent: string; model: string },
   form: LoopDraftForm,
+  after: LoopAfter = defaultAfter,
 ): { ok: true; args: WorkspaceLoopStartArgs } | { ok: false; errorKey: string } {
   if (target.workspaceId.trim() === '') return { ok: false, errorKey: 'loop.ui.create.workspaceRequired' };
   const built = buildLoopStartArgs('', form);
   if (!built.ok) return built;
   const { paneId: _pane, ...rest } = built.args;
   const model = target.model.trim();
-  return { ok: true, args: { ...rest, workspaceId: target.workspaceId, agent: target.agent || 'claude', ...(model ? { model } : {}) } };
+  const improve = after.rounds > 0 && after.lenses.length > 0 ? { lenses: after.lenses, rounds: after.rounds } : null;
+  return {
+    ok: true,
+    args: { ...rest, workspaceId: target.workspaceId, agent: target.agent || 'claude', ...(model ? { model } : {}), improve, judge: after.judge },
+  };
 }
