@@ -22,7 +22,7 @@ import {
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
   iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
   defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, stateChip, toggleDraftCriterion, toggleLens,
-  formatElapsed, loopStages, progressLine, progressWords, verdictChip,
+  formatElapsed, loopReview, loopStages, progressLine, progressWords, verdictChip,
 } from './model';
 import type { LoopRecord } from './types';
 
@@ -639,6 +639,30 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
       expect(formatElapsed(3_780_000, words)).toBe('loop.ui.duration.hoursMinutes{"h":1,"m":3}');
       expect(formatElapsed(-5, words)).toBe('loop.ui.progress.seconds{"n":0}');
     });
+  });
+
+  it('MC-145: a merged loop offers no merge; one whose bot is gone says so', () => {
+    const passed = { bot: 'cloud', state: 'passed' as const, mergedCommit: null };
+    expect(loopReview(passed, true)).toBe('open');
+    expect(loopReview(passed, false)).toBe('closed');
+    expect(loopReview({ ...passed, mergedCommit: 'abc' }, true)).toBe('merged');
+    expect(loopReview({ ...passed, mergedCommit: 'abc' }, false)).toBe('merged');
+    expect(loopReview({ ...passed, bot: null }, true)).toBeNull();
+    expect(loopReview({ ...passed, state: 'failed' }, true)).toBeNull();
+
+    const store = new Store();
+    store.dispatch({
+      kind: 'snapshot',
+      snapshot: { workspaces: [], sessions: [{ id: 'p1', title: 'Bot', kind: 'claude' }], theme: 'dark' } as unknown as Parameters<Store['dispatch']>[0] extends { kind: 'snapshot'; snapshot: infer S } ? S : never,
+    });
+    const services = { bridge: { call: () => Promise.resolve(null) }, store, t: (key: string) => key } as unknown as AppServices;
+    const draw = (loop: LoopRecord) => renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopDetail, { loop })));
+    const button = 'data-testid="loop-detail-review-open"';
+    expect(draw(makeLoop({ state: 'passed', bot: 'cloud' }))).toContain(button);
+    const merged = draw(makeLoop({ state: 'passed', bot: 'cloud', mergedCommit: '7ca7005f61a4' }));
+    expect(merged).not.toContain(button);
+    expect(merged).toContain('loop.ui.detail.merged');
+    expect(draw(makeLoop({ state: 'passed', bot: 'cloud', paneId: 'gone' }))).not.toContain(button);
   });
 
   it('MC-138: the sheet says where the goal and changes go, unless nobody judges', () => {

@@ -173,6 +173,8 @@ export interface LoopRecord {
   /** MC-138: who judges the goal ("auto" or an agent; absent: nobody) and what was said, oldest first. */
   judge?: string | null;
   judgements?: LoopJudgement[];
+  /** MC-145: the commit the bot's branch was merged as. */
+  mergedCommit?: string | null;
   /** MC-141: what it does now. */
   progress?: LoopProgress | null;
 }

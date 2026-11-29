@@ -5173,5 +5173,7 @@
   "botHome.result": "结果",
   "botHome.mute": "关闭通知",
   "botHome.started": "已发送给 @{handle}。",
-  "botHome.lastRun": "上次运行:{state}"
+  "botHome.lastRun": "上次运行:{state}",
+  "loop.ui.detail.merged": "已合并（{sha}）",
+  "loop.ui.detail.reviewClosed": "机器人窗口已关闭。其改动已合并、已丢弃，或在保留的工作树中。"
 }

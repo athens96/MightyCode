@@ -9,7 +9,7 @@ import { closeLoopDetail } from './events';
 import { LoopProgressCard } from './LoopProgressCard';
 import {
   criterionDetail, criterionTitle, elapsedMinutes, failedCriterionLabel, formatDurationMs, formatMinutes,
-  formatUsd, guardFlagWords, hasGuardFlags, improveEndWords, improvementChip, isFinished, iterationProgress, judgeName, lensWords,
+  formatUsd, guardFlagWords, hasGuardFlags, improveEndWords, improvementChip, isFinished, iterationProgress, judgeName, lensWords, loopReview,
   meterFraction, pauseReasonWords, phaseWords, stateChip, stopReasonWords, verdictChip,
 } from './model';
 import type { CriterionStatus, IterationOutcome, LoopIteration, LoopRecord } from './types';
@@ -40,6 +40,7 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
   const [busy, setBusy] = useState<'pause' | 'resume' | 'stop' | 'forget' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const paneOpen = useStoreSelector((state) => state.snapshot?.sessions.some((s) => s.id === loop.paneId) ?? false);
   const paneTitle = useStoreSelector((state) => state.snapshot?.sessions.find((s) => s.id === loop.paneId)?.title);
   // MC-135: the loop's own bot works on a branch of its own worktree.
   const branch = useStoreSelector((state) => state.snapshot?.sessions.find((s) => s.id === loop.paneId)?.paneWorktree?.branch);
@@ -80,6 +81,7 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
     store.dispatch({ kind: 'aim', paneId: loop.paneId, ...(runId ? { runId } : {}) });
   };
 
+  const review = loopReview(loop, paneOpen);
   const chip = stateChip(loop, t);
   const { current, max } = iterationProgress(loop);
   const iterShare = meterFraction(current, max);
@@ -169,10 +171,15 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
         </div>
 
         <p className="loop-detail-goal" data-testid="loop-detail-goal">{loop.goal}</p>
-        {loop.bot && loop.state === 'passed' && (
-          <div className="loop-detail-review" data-testid="loop-detail-review">
-            <span>{t('loop.ui.detail.review')}</span>
-            <button type="button" className="loop-btn primary" onClick={() => viewInPane(null)}>{t('loop.ui.detail.reviewOpen')}</button>
+        {review && (
+          <div className="loop-detail-review" data-testid="loop-detail-review" data-review={review}>
+            {review === 'merged' && <span className="loop-dot tone-done" aria-hidden="true" />}
+            <span className="loop-detail-review-words">
+              {review === 'open' ? t('loop.ui.detail.review')
+                : review === 'merged' ? t('loop.ui.detail.merged', { sha: (loop.mergedCommit ?? '').slice(0, 8) })
+                  : t('loop.ui.detail.reviewClosed')}
+            </span>
+            {review === 'open' && <button type="button" className="loop-btn primary" data-testid="loop-detail-review-open" onClick={() => viewInPane(null)}>{t('loop.ui.detail.reviewOpen')}</button>}
           </div>
         )}
 

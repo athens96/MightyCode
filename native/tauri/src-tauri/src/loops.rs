@@ -1577,6 +1577,20 @@ pub async fn stop(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
     Ok(find(host, id).unwrap_or(record))
 }
 
+/// MC-145: the worktree of `pane` was merged as `commit`, or that merge undone: the finished loops whose bot worked there say so.
+pub fn worktree_merged(host: &Host, pane: &str, commit: Option<&str>) {
+    let changed = with_store(host, |s| {
+        let mut changed = false;
+        for record in s.loops.iter_mut().filter(|r| r.pane_id == pane) {
+            changed |= record.set_merged(commit.map(str::to_string));
+        }
+        (changed, changed)
+    });
+    if changed {
+        push(host);
+    }
+}
+
 pub fn forget(host: &Arc<Host>, id: &str) -> Result<(), String> {
     let l = host.locale;
     let record = find(host, id).ok_or_else(|| l.get("loop.host.error.notFound"))?;
