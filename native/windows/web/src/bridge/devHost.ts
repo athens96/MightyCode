@@ -76,7 +76,18 @@ export function devLoops(): LoopRecord[] {
       title: 'Fix PR 214 until CI is green',
       goal: 'Fix all failing unit tests and type errors on PR 214 without editing tests.',
       state: 'running',
-      phase: 'repair',
+      phase: 'verify',
+      bot: 'cloud',
+      judge: 'auto',
+      improve: { lenses: ['security', 'ux'], rounds: 1 },
+      progress: {
+        step: 'check',
+        since: minsAgo(9),
+        checks: [
+          { id: 'c-type', state: 'passed', durationMs: 4100, summary: 'passed' },
+          { id: 'c-test', state: 'running', startedAt: minsAgo(8), line: 'test git::merge_keeps_both_sides ... ok' },
+        ],
+      },
       criteria: [
         {
           id: 'c-type',

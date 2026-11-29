@@ -4,7 +4,9 @@ import { useEffect, useState } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
 import { openLoopDetail } from './events';
-import { activeLoopForPane, criterionDetail, criterionTitle, firstFailingCriterion, guardFlagWords, hasGuardFlags, iterationProgress } from './model';
+import { activeLoopForPane, criterionDetail, criterionTitle, firstFailingCriterion, guardFlagWords, hasGuardFlags, iterationProgress, progressLine } from './model';
+import { StatusGlyph } from '../shell/parts';
+import { useNow } from './useNow';
 import './loops.css';
 
 export function LoopBand({ paneId }: { paneId: string }) {
@@ -18,6 +20,7 @@ export function LoopBand({ paneId }: { paneId: string }) {
   );
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const now = useNow(enabled && loop?.state === 'running', 15_000);
   // A new loop in the pane starts with a clean band (no earlier loop's error or pending stop).
   const loopId = loop?.id;
   useEffect(() => {
@@ -30,6 +33,8 @@ export function LoopBand({ paneId }: { paneId: string }) {
   const { current, max } = iterationProgress(loop);
   const failing = firstFailingCriterion(loop);
   const guarded = hasGuardFlags(loop);
+  // MC-141: what it does now; while the app checks, the bot itself is at rest and only this says the loop goes on.
+  const doing = progressLine(loop, t, now);
 
   const stop = async () => {
     if (stopping) return;
@@ -46,13 +51,19 @@ export function LoopBand({ paneId }: { paneId: string }) {
 
   return (
     <div className={'loop-band' + (loop.state === 'paused' ? ' paused' : '')} data-testid="pane-loop-band" data-loop-id={loop.id}>
-      <Icon name="refresh-cw" size={12} weight={2.2} className="loop-band-icon" />
+      {loop.state === 'running' ? <StatusGlyph tone="run" size={13} /> : <Icon name="refresh-cw" size={12} weight={2.2} className="loop-band-icon" />}
       <span className="loop-band-label">{t('loop.ui.band.label')}</span>
       <span className="loop-band-sep" aria-hidden="true">·</span>
       <span className="loop-band-title" title={loop.title}>{loop.title}</span>
       <span className="loop-band-sep" aria-hidden="true">·</span>
       <span className="loop-band-iter">{t('loop.ui.iterationRatio', { n: current, max })}</span>
-      {failing ? (
+      {doing && (
+        <>
+          <span className="loop-band-sep" aria-hidden="true">·</span>
+          <span className="loop-band-doing" data-testid="pane-loop-band-doing" title={doing}>{doing}</span>
+        </>
+      )}
+      {doing ? null : failing ? (
         <>
           <span className="loop-band-sep" aria-hidden="true">·</span>
           <span className="loop-band-fail" data-testid="pane-loop-band-fail" title={[criterionTitle(failing), criterionDetail(failing, t)].filter(Boolean).join('\n')}>

@@ -115,6 +115,25 @@ export interface LoopJudgement {
   costUsd: number;
 }
 
+/** MC-141: one check of the round under way. */
+export interface LoopCheckProgress {
+  id: string;
+  state: 'waiting' | 'running' | 'passed' | 'failed' | (string & {});
+  startedAt?: string;
+  durationMs?: number;
+  summary?: string;
+  /** The running command's last whole line. */
+  line?: string;
+}
+
+/** MC-141: what a running loop does now (only while the app drives it; never kept). */
+export interface LoopProgress {
+  step: 'prepare' | 'baseline' | 'build' | 'repair' | 'improve' | 'check' | 'recheck' | 'judge' | (string & {});
+  since: string;
+  agent?: string;
+  checks?: LoopCheckProgress[];
+}
+
 export interface LoopRecord {
   id: string;
   paneId: string;
@@ -154,6 +173,8 @@ export interface LoopRecord {
   /** MC-138: who judges the goal ("auto" or an agent; absent: nobody) and what was said, oldest first. */
   judge?: string | null;
   judgements?: LoopJudgement[];
+  /** MC-141: what it does now. */
+  progress?: LoopProgress | null;
 }
 
 export interface LoopListAnswer {

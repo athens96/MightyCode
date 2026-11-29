@@ -207,6 +207,81 @@ export function pauseReasonWords(loop: Pick<LoopRecord, 'state' | 'pauseReason'>
   return key ? t(key) : loop.pauseReason;
 }
 
+// ── What a running loop does now (MC-141) ────────────────────────────────────
+
+export type LoopStage = 'prepare' | 'baseline' | 'work' | 'check' | 'judge' | 'improve';
+
+const stageOfStep: Readonly<Record<string, LoopStage>> = {
+  prepare: 'prepare', baseline: 'baseline', build: 'work', repair: 'work', improve: 'improve', check: 'check', recheck: 'check', judge: 'judge',
+};
+
+/** The stages this loop goes through, in order, and the one it is at (an improvement's own checks are still the improving). */
+export function loopStages(loop: LoopRecord): { stage: LoopStage; at: 'done' | 'now' | 'later' }[] {
+  const stages: LoopStage[] = [];
+  if (loop.bot) stages.push('prepare');
+  stages.push('baseline', 'work', 'check');
+  if (loop.judge) stages.push('judge');
+  if (loop.improve) stages.push('improve');
+  const improving = (loop.improvements ?? []).some((i) => i.outcome === 'running');
+  const now = loop.progress ? (improving ? 'improve' : stageOfStep[loop.progress.step]) : undefined;
+  const index = now ? stages.indexOf(now) : -1;
+  return stages.map((stage, i) => ({ stage, at: index < 0 || i > index ? 'later' : i === index ? 'now' : 'done' }));
+}
+
+/** An elapsed time as it runs: seconds, then minutes and seconds, then hours and minutes. */
+export function formatElapsed(ms: number, t: Translate): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return t('loop.ui.progress.seconds', { n: seconds });
+  if (seconds < 3600) return t('loop.ui.progress.minutesSeconds', { m: Math.floor(seconds / 60), s: seconds % 60 });
+  return formatMinutes(Math.floor(seconds / 60), t);
+}
+
+/** Milliseconds from `since` to `now`; null when `since` is no time. */
+export function sinceMs(since: string | undefined, now: number): number | null {
+  const start = since ? Date.parse(since) : NaN;
+  return Number.isNaN(start) ? null : Math.max(0, now - start);
+}
+
+/** The check that runs now, if one does. */
+export function runningCheck(loop: LoopRecord) {
+  return loop.progress?.checks?.find((c) => c.state === 'running');
+}
+
+/** What a running loop does, in words; '' when it is not known (paused, finished, or an app that does not tell). */
+export function progressWords(loop: LoopRecord, t: Translate): string {
+  const progress = loop.progress;
+  if (!progress || loop.state !== 'running') return '';
+  const improving = (loop.improvements ?? []).find((i) => i.outcome === 'running');
+  const checks = progress.checks ?? [];
+  const done = checks.filter((c) => c.state === 'passed' || c.state === 'failed').length;
+  switch (progress.step) {
+    case 'prepare': return t('loop.ui.progress.prepare');
+    case 'baseline': return `${t('loop.ui.progress.baseline')} ${done}/${checks.length}`;
+    case 'build': return t('loop.ui.progress.build');
+    case 'repair': return t('loop.ui.progress.repair', { n: iterationProgress(loop).current });
+    case 'improve': return t('loop.ui.progress.improve', { lens: improving ? lensWords(improving.lens, t) : '' });
+    case 'check': {
+      const words = t('loop.ui.progress.check', { done, total: checks.length });
+      return improving ? `${lensWords(improving.lens, t)} · ${words}` : words;
+    }
+    case 'recheck': return t('loop.ui.progress.recheck');
+    case 'judge': return progress.agent ? t('loop.ui.progress.judgeBy', { agent: judgeName(progress.agent) }) : t('loop.ui.progress.judge');
+    default: return progress.step;
+  }
+}
+
+/** The one line the lists and the band show: what it does, the check that runs, and for how long. */
+export function progressLine(loop: LoopRecord, t: Translate, now: number): string {
+  const words = progressWords(loop, t);
+  if (!words) return '';
+  const check = runningCheck(loop);
+  const name = check ? failedCriterionLabel(check.id, loop.criteria) : '';
+  const ms = sinceMs(check?.startedAt ?? loop.progress?.since, now);
+  // Whole minutes here: a line in a list is not redrawn every second.
+  const time = ms === null ? '' : t('loop.ui.progress.for', { time: formatMinutes(Math.floor(ms / 60_000), t) });
+  return [words, name, ms !== null && ms >= 60_000 ? time : ''].filter(Boolean).join(' · ');
+}
+
 // ── After a pass (MC-137, MC-138) ─────────────────────────────────────────────
 
 /** The points of view an improvement can look from, in the order they run. */
@@ -317,7 +392,7 @@ export function criterionTitle(criterion: Criterion): string {
  * - iteration progress `n/max`
  * - contextual tail: guard flag, paused notice, first failing criterion, or stop reason
  */
-export function loopRowText(loop: LoopRecord, t: Translate): { iterations: string; detail: string; cost: string } {
+export function loopRowText(loop: LoopRecord, t: Translate, now = Date.now()): { iterations: string; detail: string; cost: string } {
   const { current, max } = iterationProgress(loop);
   const iterations = t('loop.ui.iterationRatio', { n: current, max });
   // MC-132: a loop has no cost limit (for now); what it cost is shown, not measured against one.
@@ -328,6 +403,10 @@ export function loopRowText(loop: LoopRecord, t: Translate): { iterations: strin
     const detail = reason ? `${iterations} · ${reason}` : `${iterations} · ${formatUsd(loop.costUsd)}`;
     return { iterations, detail, cost };
   }
+
+  // MC-141: what it does now says more than what failed last.
+  const doing = progressLine(loop, t, now);
+  if (doing) return { iterations, detail: `${doing} · ${iterations}`, cost };
 
   if (hasGuardFlags(loop)) {
     const firstFlag = guardFlagWords(loop.guard.flags[0]!, t);

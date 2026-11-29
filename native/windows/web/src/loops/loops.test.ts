@@ -15,13 +15,14 @@ import { Store } from '../store/store';
 import { LoopBand } from './LoopBand';
 import { LoopAfterFields } from './LoopCreateSheet';
 import { LoopDetail } from './LoopDetail';
+import { LoopProgressCard } from './LoopProgressCard';
 import { LoopTab } from './LoopTab';
 import {
   activeLoopForPane, addCustomCriterion, buildLoopStartArgs, buildWorkspaceLoopStartArgs, criterionDetail, normalizeCheckFolder, editDraftCriterionText, elapsedMinutes,
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
   iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
   defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, stateChip, toggleDraftCriterion, toggleLens,
-  verdictChip,
+  formatElapsed, loopStages, progressLine, progressWords, verdictChip,
 } from './model';
 import type { LoopRecord } from './types';
 
@@ -569,6 +570,71 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
       expect(pauseReasonWords({ state: 'paused', pauseReason }, ((key: string) => key) as never)).toBe('loop.ui.pause.' + pauseReason);
     }
     expect(pauseReasonWords({ state: 'running', pauseReason: 'judgeRejected' }, t)).toBe('');
+  });
+
+  describe('MC-141: what a running loop does now', () => {
+    const words = ((key: string, args?: Record<string, unknown>) => key + (args ? JSON.stringify(args) : '')) as never;
+    const at = Date.parse('2026-11-29T10:08:12Z');
+    const checking = (over: Partial<LoopRecord> = {}) => makeLoop({
+      state: 'running', phase: 'verify', bot: 'cloud', judge: 'auto', improve: { lenses: ['security'], rounds: 1 },
+      progress: {
+        step: 'check', since: '2026-11-29T09:51:24Z',
+        checks: [
+          { id: 'c1', state: 'passed', durationMs: 4000 },
+          { id: 'c2', state: 'running', startedAt: '2026-11-29T10:00:00Z', line: 'test a_test ... <ok>' },
+          { id: 'c3', state: 'waiting' },
+        ],
+      },
+      ...over,
+    });
+
+    it('says the step, the check that runs and for how long', () => {
+      expect(progressWords(checking(), words)).toBe('loop.ui.progress.check{"done":1,"total":3}');
+      expect(progressLine(checking(), words, at)).toContain('loop.ui.duration.minutes{\\"n\\":8}');
+      expect(progressLine(checking(), t, at)).not.toBe('');
+      expect(progressWords(checking({ progress: { step: 'judge', since: '', agent: 'codex' } }), words)).toContain('Codex');
+      expect(progressWords(checking({ progress: { step: 'recheck', since: '' } }), words)).toBe('loop.ui.progress.recheck');
+      for (const step of ['prepare', 'baseline', 'build', 'repair', 'improve']) {
+        expect(progressWords(checking({ progress: { step, since: '' } }), words)).toContain('loop.ui.progress.' + step);
+      }
+      // A loop that is not running, or an app that does not tell, says nothing rather than something old.
+      expect(progressWords(checking({ state: 'paused' }), words)).toBe('');
+      expect(progressLine(makeLoop(), words, at)).toBe('');
+      expect(loopRowText(checking(), t, at).detail).toContain(progressLine(checking(), t, at));
+    });
+
+    it('marks the stage it is at; an improvement being checked is still the improving', () => {
+      const stages = (loop: LoopRecord) => loopStages(loop).map((s) => s.stage + ':' + s.at).join(' ');
+      expect(stages(checking())).toBe('prepare:done baseline:done work:done check:now judge:later improve:later');
+      const improving = [{ round: 1, lens: 'security', startedAt: '', outcome: 'running', changedFiles: 0, added: 0, removed: 0, costUsd: 0 }];
+      expect(stages(checking({ improvements: improving }))).toContain('check:done judge:done improve:now');
+      expect(progressWords(checking({ improvements: improving }), words)).toContain('loop.ui.lens.security');
+      expect(stages(makeLoop({ bot: null, progress: { step: 'build', since: '' } }))).toBe('baseline:done work:now check:later');
+      expect(stages(makeLoop())).not.toContain('now');
+    });
+
+    it('draws each check, the running one with its newest line', () => {
+      const services = { bridge: { call: () => Promise.resolve(null) }, store: new Store(), t: words } as unknown as AppServices;
+      const draw = (loop: LoopRecord) => renderToStaticMarkup(createElement(
+        ServicesContext.Provider, { value: services }, createElement(LoopProgressCard, { loop, onOpenBot: () => {} }),
+      ));
+      const html = draw(checking());
+      expect(html.match(/data-testid="loop-progress-check"/g)).toHaveLength(3);
+      expect(html).toContain('test a_test ... &lt;ok&gt;');
+      expect(html).toContain('loop.ui.progress.state.waiting');
+      expect(draw(makeLoop())).toBe('');
+      // The chips of the round before stay out of the way while a round runs.
+      const detail = (loop: LoopRecord) => renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopDetail, { loop })));
+      expect(detail(checking())).not.toContain('data-testid="loop-criterion-chip"');
+      expect(detail(checking({ progress: { step: 'judge', since: '' } }))).toContain('data-testid="loop-criterion-chip"');
+    });
+
+    it('counts seconds, then minutes and seconds, then hours', () => {
+      expect(formatElapsed(42_000, words)).toBe('loop.ui.progress.seconds{"n":42}');
+      expect(formatElapsed(492_000, words)).toBe('loop.ui.progress.minutesSeconds{"m":8,"s":12}');
+      expect(formatElapsed(3_780_000, words)).toBe('loop.ui.duration.hoursMinutes{"h":1,"m":3}');
+      expect(formatElapsed(-5, words)).toBe('loop.ui.progress.seconds{"n":0}');
+    });
   });
 
   it('MC-138: the sheet says where the goal and changes go, unless nobody judges', () => {

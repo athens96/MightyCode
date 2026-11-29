@@ -759,3 +759,88 @@
   align-items: center;
   gap: var(--space-xs);
 }
+
+/* MC-141: what a running loop does now: the stage it is at, the words, and each check of the round. */
+.loop-progress {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-md) var(--space-xl);
+  border-bottom: var(--stroke-line) solid var(--line);
+  background: var(--card);
+}
+.loop-stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.loop-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: 1px 8px;
+  border-radius: 9px;
+  background: var(--card-raised);
+  color: var(--ink3);
+  font-size: var(--type-badge);
+  line-height: 16px;
+}
+.loop-stage.done { color: var(--done-text); background: var(--done-soft); }
+.loop-stage.now { color: var(--accent); background: var(--run-soft); font-weight: 600; }
+.loop-progress-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+  font-size: var(--type-row);
+}
+.loop-progress-words { font-weight: 600; }
+.loop-progress-time {
+  color: var(--ink2);
+  font-size: var(--type-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.loop-progress-checks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.loop-progress-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  font-size: var(--type-small);
+  color: var(--ink2);
+}
+.loop-progress-check.running { color: var(--ink); }
+.loop-progress-check.waiting { color: var(--ink3); }
+.loop-progress-mark { width: 12px; flex: none; text-align: center; }
+.loop-progress-check.passed .loop-progress-mark { color: var(--done-text); }
+.loop-progress-check.failed .loop-progress-mark,
+.loop-progress-check.failed .loop-progress-state { color: var(--err-text); }
+.loop-progress-name { flex: none; }
+.loop-progress-state { flex: none; font-size: var(--type-badge); }
+.loop-progress-line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink3);
+  font-size: var(--type-badge);
+}
+.loop-band-doing {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}

@@ -729,12 +729,16 @@ pub fn level_for_name(name: &str) -> Level {
 // ── the guard ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// Whether `path` (relative, `/`-separated) is a test file: in a `test`, `tests`, `__tests__`, `spec` or `e2e` folder, or named like
-/// one (`*.test.*`, `*.spec.*`, `*_test.*`, `test_*.py`, `*Test.java`, `*Tests.swift`, …).
+/// one (`*.test.*`, `*.spec.*`, `*_test.*`, `test_*.py`, `*Test.java`, `*Tests.swift`, …). MC-142: in Rust and Go a "spec" names a
+/// specification, not a test (`bot_spec.rs`): locking it failed a loop whose criteria all passed.
 pub fn is_test_path(path: &str) -> bool {
     let lower = path.replace('\\', "/").to_lowercase();
     let parts: Vec<&str> = lower.split('/').collect();
     let Some((file, folders)) = parts.split_last() else { return false };
-    if folders.iter().any(|f| matches!(*f, "test" | "tests" | "__tests__" | "spec" | "specs" | "e2e" | "__snapshots__")) {
+    let spec_is_a_test = !file.ends_with(".rs") && !file.ends_with(".go");
+    if folders.iter().any(|f| {
+        matches!(*f, "test" | "tests" | "__tests__" | "e2e" | "__snapshots__") || (spec_is_a_test && matches!(*f, "spec" | "specs"))
+    }) {
         return is_source_like(file);
     }
     let stem = file.rsplit_once('.').map_or(*file, |(s, _)| s);
@@ -742,7 +746,7 @@ pub fn is_test_path(path: &str) -> bool {
         && (stem.ends_with(".test")
             || stem.ends_with(".spec")
             || stem.ends_with("_test")
-            || stem.ends_with("_spec")
+            || (spec_is_a_test && stem.ends_with("_spec"))
             || (stem.ends_with("tests") && original_case_suffix(path, "Tests"))
             || (stem.ends_with("test") && original_case_suffix(path, "Test"))
             || (file.starts_with("test_") && file.ends_with(".py")))
@@ -1440,6 +1444,8 @@ pub trait LoopHost {
     fn restore(&mut self, _snapshot: &str) -> impl Future<Output = Option<String>> + Send {
         async { None }
     }
+    /// MC-141: what the loop does from here on (the checks themselves are told by [`LoopHost::check`], one by one).
+    fn step(&mut self, _step: Step, _record: &LoopRecord) {}
     /// MC-139: whether the person sent the pane something since the loop's own last turn: the loop is theirs to stop, and nothing is
     /// passed, kept or taken back over it.
     fn person_acted(&mut self) -> bool {
@@ -1461,6 +1467,22 @@ pub trait LoopHost {
             })
         }
     }
+}
+
+/// MC-141: what a loop is doing, told as it does it, so a person sees it is under way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Step {
+    /// The criteria run once before the goal.
+    Baseline,
+    Build,
+    Repair,
+    Improve,
+    /// Every criterion (a repair's: first what had not passed).
+    Check,
+    /// What failed, once more.
+    Recheck,
+    Judge,
 }
 
 /// Where [`drive`] starts.
@@ -1583,19 +1605,22 @@ struct Checked {
 /// Runs `criteria`, then once more each that failed and could run (MC-132): one that passes then was flaky (it passes, marked), one
 /// that outran its time again pauses the loop for the person (no repair of the code makes a check finish sooner). MC-134: the second
 /// run only while the loop goes on: a pause or a stop asked for during the first is not kept waiting behind another suite.
-async fn checked<H: LoopHost>(host: &mut H, criteria: &[Criterion], words: &PromptWords) -> Checked {
+async fn checked<H: LoopHost>(host: &mut H, record: &LoopRecord, criteria: &[Criterion], words: &PromptWords) -> Checked {
     let mut results = host.check(criteria).await;
     let mut flaky: Vec<String> = Vec::new();
     let mut timed_out_twice = false;
     let again: Vec<Criterion> =
         criteria.iter().filter(|c| results.iter().any(|r| r.id == c.id && r.passed == Some(false) && !unrunnable(r))).cloned().collect();
     if !again.is_empty() && host.control() == Control::Go {
+        host.step(Step::Recheck, record);
         for second in host.check(&again).await {
             let Some(first) = results.iter_mut().find(|r| r.id == second.id) else { continue };
             if second.passed == Some(true) {
                 flaky.push(second.id.clone());
+                let before = verify::cap_chars(&first.summary, 160);
                 *first = second;
-                first.summary = format!("{} · {}", words.flaky_prefix, first.summary).trim_start_matches(" · ").to_string();
+                // MC-142: what failed the first time too: the only trace of why it is flaky.
+                first.summary = format!("{} · {} ({before})", words.flaky_prefix, first.summary).trim_start_matches(" · ").to_string();
             } else {
                 timed_out_twice |= second.commands.iter().any(|c| c.timed_out);
                 *first = second;
@@ -1632,6 +1657,7 @@ async fn judged<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Judged {
         return Judged::Accepted;
     }
     record.phase = LoopPhase::Judge;
+    host.step(Step::Judge, record);
     host.update(record);
     let before = host.snapshot().await;
     let judgement = host.judge(record).await;
@@ -1724,6 +1750,7 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                 tests_before,
             });
             let at = record.improvements.len() - 1;
+            host.step(Step::Improve, record);
             host.update(record);
             let outcome = host.turn(improve_prompt(round, improve.rounds, lens, words)).await;
             let (run_id, cost) = match &outcome {
@@ -1756,8 +1783,9 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                 false
             } else {
                 record.phase = LoopPhase::Verify;
+                host.step(Step::Check, record);
                 host.update(record);
-                let Checked { results, .. } = checked(host, &record.criteria, words).await;
+                let Checked { results, .. } = checked(host, record, &record.criteria, words).await;
                 if host.control() == Control::Stop {
                     return Improved::Left(LoopState::Stopped, Some(LoopStop::Person));
                 }
@@ -1840,6 +1868,7 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             // MC-128: the criteria as they stand before the goal: a loop whose deciding criteria all pass already must add a test.
             if record.baseline.is_none() {
                 record.phase = LoopPhase::Verify;
+                host.step(Step::Baseline, record);
                 host.update(record);
                 let results = host.check(&record.criteria).await;
                 if host.control() == Control::Stop {
@@ -1886,6 +1915,7 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                 cost_usd: 0.0,
                 flaky: Vec::new(),
             });
+            host.step(if kind == IterationKind::Build { Step::Build } else { Step::Repair }, record);
             host.update(record);
             let outcome = host.turn(text).await;
             let (run_id, cost) = match &outcome {
@@ -1921,6 +1951,7 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             return finish(host, record, LoopState::Stopped, Some(LoopStop::Person));
         }
         record.phase = LoopPhase::Verify;
+        host.step(Step::Check, record);
         host.update(record);
         // MC-134: after a repair only what had not passed runs first (the repair was asked for those); the rest runs in the same round
         // once they pass, so a pass always rests on every criterion checked after the last change.
@@ -1929,11 +1960,11 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             && open.iter().any(Criterion::decides)
             && record.criteria.iter().any(|c| c.decides() && c.status == CriterionStatus::Passed);
         let first: &[Criterion] = if narrow { &open } else { &record.criteria };
-        let mut round = checked(host, first, words).await;
+        let mut round = checked(host, record, first, words).await;
         // A pause waits for this (the round's checks are its end); only a stop leaves it, and then the loop ends below.
         if narrow && !round.results.iter().any(|r| r.passed == Some(false)) && host.control() != Control::Stop {
             let rest: Vec<Criterion> = record.criteria.iter().filter(|c| c.status == CriterionStatus::Passed).cloned().collect();
-            let more = checked(host, &rest, words).await;
+            let more = checked(host, record, &rest, words).await;
             round.results.extend(more.results);
             round.flaky.extend(more.flaky);
             round.timed_out_twice |= more.timed_out_twice;
@@ -2168,6 +2199,12 @@ mod tests {
             ".github/workflows/ci.yml",
         ] {
             assert!(is_protected(path), "{path}");
+        }
+        for path in ["spec/models/user_spec.rb", "src/app_spec.js", "crates/a/tests/bot_spec.rs", "src/a_test.rs"] {
+            assert!(is_protected(path), "{path}");
+        }
+        for path in ["crates/mighty-core/src/bot_spec.rs", "src/automation/spec.rs", "src/spec/mod.rs", "pkg/spec/api.go"] {
+            assert!(!is_protected(path), "a specification, not a test: {path}");
         }
         for path in ["src/latest.ts", "src/contest.rs", "README.md", "tests/fixtures/data.json", "src/attest.py"] {
             assert!(!is_protected(path), "{path}");
@@ -3088,6 +3125,7 @@ mod after_pass_tests {
         judge_cut: bool,
         /// A value's check fails from this many checks on (what a reverted improvement left behind that git does not see).
         breaks_after: Option<usize>,
+        steps: Vec<Step>,
     }
 
     fn folder(values: &[i32]) -> Folder {
@@ -3110,6 +3148,7 @@ mod after_pass_tests {
             written_under: VecDeque::new(),
             judge_cut: false,
             breaks_after: None,
+            steps: vec![],
         }
     }
 
@@ -3169,6 +3208,9 @@ mod after_pass_tests {
         }
         fn summarize(&mut self, round: &RoundResult) -> String {
             verify::failure_summary(round, &|t| t.to_string())
+        }
+        fn step(&mut self, step: Step, _record: &LoopRecord) {
+            self.steps.push(step);
         }
         fn update(&mut self, _record: &LoopRecord) {}
         async fn snapshot(&mut self) -> Option<String> {
@@ -3458,6 +3500,19 @@ mod after_pass_tests {
         let mut record = self::record(&[], 0, true);
         run(&mut host, &mut record, goal());
         assert_eq!((record.state, record.pause_reason.as_deref()), (LoopState::Paused, Some("filesChanged")));
+    }
+
+    #[test]
+    fn each_step_is_told_as_it_begins() {
+        use Step::*;
+        let mut host = folder(&[1, 2, 3]);
+        host.bad = vec![1];
+        host.verdicts = VecDeque::from([Verdict::Met, Verdict::Met]);
+        let mut record = record(&[Lens::Security], 1, true);
+        record.baseline = None;
+        run(&mut host, &mut record, goal());
+        assert_eq!(record.state, LoopState::Passed);
+        assert_eq!(host.steps, [Baseline, Build, Check, Recheck, Repair, Check, Judge, Improve, Check, Judge]);
     }
 
     #[test]
