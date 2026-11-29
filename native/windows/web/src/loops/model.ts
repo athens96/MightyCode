@@ -207,6 +207,15 @@ export function pauseReasonWords(loop: Pick<LoopRecord, 'state' | 'pauseReason'>
   return key ? t(key) : loop.pauseReason;
 }
 
+/** MC-145: what a passed loop's bot leaves the person to do: review and merge, nothing (merged), or nothing here (its pane is closed). */
+export type LoopReview = 'open' | 'merged' | 'closed';
+
+export function loopReview(loop: Pick<LoopRecord, 'bot' | 'state' | 'mergedCommit'>, paneOpen: boolean): LoopReview | null {
+  if (!loop.bot || loop.state !== 'passed') return null;
+  if (loop.mergedCommit) return 'merged';
+  return paneOpen ? 'open' : 'closed';
+}
+
 // ── What a running loop does now (MC-141) ────────────────────────────────────
 
 export type LoopStage = 'prepare' | 'baseline' | 'work' | 'check' | 'judge' | 'improve';

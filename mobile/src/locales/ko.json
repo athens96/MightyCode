@@ -5161,5 +5161,7 @@
   "botHome.result": "결과",
   "botHome.mute": "알림 끄기",
   "botHome.started": "@{handle}에게 보냈습니다.",
-  "botHome.lastRun": "마지막 실행: {state}"
+  "botHome.lastRun": "마지막 실행: {state}",
+  "loop.ui.detail.merged": "병합되었습니다 ({sha})",
+  "loop.ui.detail.reviewClosed": "봇 창이 닫혔습니다. 변경은 이미 병합했거나 버렸거나, 남겨 둔 워크트리에 있습니다."
 }

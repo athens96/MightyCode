@@ -512,6 +512,22 @@ pub struct LoopRecord {
     /// MC-139: how many judgements the person has answered by going on after "judgeRejected": only those after it count as in a row.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub judged_before: usize,
+    /// MC-145: the commit its bot's branch was merged as, so a loop already merged does not go on offering it; None again when the merge
+    /// is undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_commit: Option<String>,
+}
+
+impl LoopRecord {
+    /// The bot's branch was merged as `commit`, or that merge undone (None). Whether the record changed: only a finished loop's bot, and
+    /// only the newest word.
+    pub fn set_merged(&mut self, commit: Option<String>) -> bool {
+        if self.bot.is_none() || !self.state.finished() || self.merged_commit == commit {
+            return false;
+        }
+        self.merged_commit = commit;
+        true
+    }
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -551,6 +567,7 @@ impl LoopRecord {
             judge: None,
             judgements: Vec::new(),
             judged_before: 0,
+            merged_commit: None,
         }
     }
 
@@ -3515,6 +3532,21 @@ mod after_pass_tests {
         run(&mut host, &mut record, goal());
         assert_eq!(record.state, LoopState::Passed);
         assert_eq!(host.steps, [Baseline, Build, Check, Recheck, Repair, Check, Judge, Improve, Check, Judge]);
+    }
+
+    #[test]
+    fn a_merged_loop_says_so_until_it_is_undone() {
+        let mut record = record(&[], 0, false);
+        record.bot = Some("cloud".into());
+        assert!(!record.set_merged(Some("abc".into())), "not while it runs");
+        record.state = LoopState::Passed;
+        assert!(record.set_merged(Some("abc".into())) && !record.set_merged(Some("abc".into())));
+        let kept: LoopRecord = serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
+        assert_eq!(kept.merged_commit.as_deref(), Some("abc"));
+        assert!(record.set_merged(None) && serde_json::to_value(&record).unwrap().get("mergedCommit").is_none());
+        // A loop in a pane of the person's has no branch of its own to merge.
+        record.bot = None;
+        assert!(!record.set_merged(Some("abc".into())));
     }
 
     #[test]

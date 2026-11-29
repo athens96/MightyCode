@@ -5161,5 +5161,7 @@
   "botHome.result": "Result",
   "botHome.mute": "Mute its notices",
   "botHome.started": "Sent to @{handle}.",
-  "botHome.lastRun": "Last run: {state}"
+  "botHome.lastRun": "Last run: {state}",
+  "loop.ui.detail.merged": "Merged ({sha})",
+  "loop.ui.detail.reviewClosed": "The bot's pane is closed. Its changes were merged or discarded, or are in a worktree you kept."
 }

@@ -5161,5 +5161,7 @@
   "botHome.result": "結果",
   "botHome.mute": "通知を切る",
   "botHome.started": "@{handle} に送りました。",
-  "botHome.lastRun": "前回の実行: {state}"
+  "botHome.lastRun": "前回の実行: {state}",
+  "loop.ui.detail.merged": "マージしました（{sha}）",
+  "loop.ui.detail.reviewClosed": "ボットの画面は閉じられています。変更はマージ済みか破棄済み、または残したワークツリーにあります。"
 }
