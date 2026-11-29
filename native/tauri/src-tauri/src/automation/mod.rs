@@ -27,6 +27,7 @@
 pub mod chain;
 pub mod fire;
 pub mod github;
+pub mod pause;
 pub mod policy;
 pub mod precheck;
 pub mod store;
@@ -427,6 +428,13 @@ pub fn remove_own(host: &Arc<Host>, workspace: &str, trigger: bool, name: &str) 
 
 /// Turns one of the app's own jobs on or off.
 pub fn set_enabled(host: &Arc<Host>, workspace: &str, trigger: bool, name: &str, on: bool) {
+    turn(workspace, trigger, name, on);
+    settings_changed(host);
+}
+
+/// The job on or off in the settings, and (MC-144) in the jobs as last read: whoever asks before they are read again (a fire due now,
+/// the bot home) sees it.
+fn turn(workspace: &str, trigger: bool, name: &str, on: bool) {
     {
         let mut settings = lock(&automation().settings);
         if let Some(own) = settings.workspaces.get_mut(workspace) {
@@ -437,7 +445,13 @@ pub fn set_enabled(host: &Arc<Host>, workspace: &str, trigger: bool, name: &str,
             }
         }
     }
-    settings_changed(host);
+    let key = Job::key_of(workspace, Origin::App, trigger, name);
+    for job in lock(&automation().defs).jobs.iter_mut().filter(|j| j.key == key) {
+        match &mut job.item {
+            Item::Schedule(s) => s.enabled = on,
+            Item::Trigger(t) => t.enabled = on,
+        }
+    }
 }
 
 /// The listener's switch and port.
@@ -466,7 +480,7 @@ pub fn paused() -> bool {
 }
 
 /// 모두 멈춤: nothing starts on its own until it is turned off: no schedule, trigger, chain or bot asking a bot. `stop` also stops
-/// the runs a schedule or a trigger started that go on now. What a person starts (지금 실행, 다시 실행, a request typed) still runs; an
+/// (pause.rs) what waits in a queue and the runs a schedule or a trigger started that go on now. What a person starts (지금 실행, 다시 실행, a request typed) still runs; an
 /// approval waits on. How many runs were stopped.
 pub async fn set_paused(host: &Arc<Host>, on: bool, stop: bool) -> usize {
     lock(&automation().settings).paused = on;
@@ -476,12 +490,16 @@ pub async fn set_paused(host: &Arc<Host>, on: bool, stop: bool) -> usize {
     if !(on && stop) {
         return 0;
     }
-    let panes: HashSet<String> = {
-        let history = lock(&automation().history);
-        history.records.iter().filter(|r| !r.state.finished()).filter_map(|r| r.pane.clone()).collect()
+    let plan = || {
+        let records = lock(&automation().history).records.clone();
+        pause::plan(&records, &awaiting_start())
     };
+    for (id, pane) in plan().queued {
+        fire::drop_queued(host, &id, &pane);
+    }
     let mut stopped = 0;
-    for pane in panes {
+    // Planned again: one that started meanwhile is a run now.
+    for pane in plan().stop {
         if crate::phone::automation_stop(host, &pane).await {
             stopped += 1;
         }
@@ -958,5 +976,43 @@ fn trigger_words(locale: &Locale, source: &TriggerSource) -> String {
                 &[("command", &short), ("minutes", &every_minutes.to_string()), ("cap", &daily_cap.to_string())],
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+
+    /// MC-144: a job turned off is off for whoever asks next, before the jobs are read again (the bot home's switch, a fire due now).
+    #[test]
+    fn a_job_turned_off_is_off_at_once() {
+        let (workspace, name) = ("turn-tests", "nightly");
+        let job = |item: Item| Job {
+            key: Job::key_of(workspace, Origin::App, matches!(item, Item::Trigger(_)), name),
+            workspace: workspace.into(),
+            workspace_name: String::new(),
+            workspace_path: String::new(),
+            origin: Origin::App,
+            approved: true,
+            item,
+            error: None,
+        };
+        let schedule = ScheduleSpec { name: name.into(), cron: Some("0 9 * * *".into()), enabled: true, ..ScheduleSpec::default() };
+        let mut yaml = job(Item::Schedule(schedule.clone()));
+        yaml.origin = Origin::Yaml;
+        yaml.key = Job::key_of(workspace, Origin::Yaml, false, name);
+        let own = job(Item::Schedule(schedule.clone()));
+        let (key, yaml_key) = (own.key.clone(), yaml.key.clone());
+        lock(&automation().settings).workspaces.entry(workspace.into()).or_default().schedules.push(schedule);
+        lock(&automation().defs).jobs.extend([own, yaml]);
+        turn(workspace, false, name, false);
+        let runnable = |key: &str| super::job(key).map(|j| j.runnable());
+        let seen = (runnable(&key), runnable(&yaml_key));
+        turn(workspace, false, name, true);
+        let back = runnable(&key);
+        lock(&automation().defs).jobs.retain(|j| j.workspace != workspace);
+        lock(&automation().settings).workspaces.remove(workspace);
+        assert_eq!(seen, (Some(false), Some(true)), "a .mighty.yaml job of the same name is its file's");
+        assert_eq!(back, Some(true));
     }
 }

@@ -991,10 +991,27 @@ fn queue_change(
 }
 
 /// `MobileStopQueue`: the queue cancelled, unless the turn was over and only background work ran.
-/// MC-144: stops what the pane `id` runs and what waits in its queue (모두 멈춤); whether it was running.
+/// MC-144: the first request in the pane `id`'s queue that says `prompt` taken out of it; whether one did.
+pub(crate) fn automation_unqueue(host: &Arc<Host>, id: &str, prompt: &str) -> bool {
+    let mut view = host.view();
+    let Some(ui) = view.panes.get_mut(id) else { return false };
+    let Some(item) = ui.queue.items().iter().find(|i| i.text.trim() == prompt.trim()).map(|i| i.id.clone()) else { return false };
+    ui.queue.remove(&item);
+    ui.forget_unqueued();
+    ui.dirty = true;
+    drop(view);
+    host.schedule();
+    true
+}
+
+/// MC-144: stops what the pane `id` runs (모두 멈춤); whether it was running. What a person queued there stays and starts next.
 pub(crate) async fn automation_stop(host: &Arc<Host>, id: &str) -> bool {
     let was = running(host, id);
-    stop_queue(host, id);
+    if let Some(ui) = host.view().panes.get_mut(id) {
+        ui.submission += 1;
+        ui.queue_kept_on_stop = was && !ui.queue.items().is_empty();
+        ui.dirty = true;
+    }
     let Ok(runs) = host.engine() else { return false };
     was && runs.service.stop(id).await.is_ok()
 }

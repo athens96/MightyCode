@@ -221,7 +221,10 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
             super::precheck::Verdict::Nothing(code) => {
                 let words = host.locale.get_with("automation.precheck.nothing", &[("code", &code.to_string())]);
                 host.log.line(&format!("automation: '{}' has nothing to do (precheck exit {code})", job.name()));
-                skip(host, &job, words.clone(), scheduled_for);
+                let id = uuid::Uuid::new_v4().simple().to_string();
+                let (reference, reason) = (job.reference(), words.clone());
+                let record = with_history(host, |h| engine::skip_quietly(h, &reference, reason, scheduled_for, id, Utc::now()));
+                publish(host, "skipped", &record);
                 return Fired { id: String::new(), outcome: FireOutcome::Quiet(words) };
             }
             super::precheck::Verdict::Broken(why) => {
@@ -326,10 +329,31 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
     Fired { id, outcome }
 }
 
+/// MC-144: the requests queued behind another run, by record id, until their run starts.
+static QUEUED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// MC-144: the request of record `id`, which waits in `pane`'s queue, taken out of it and its record stopped (what waited for it may
+/// go on). One that is no longer in the queue is left as it is.
+pub(crate) fn drop_queued(host: &Arc<Host>, id: &str, pane: &str) {
+    let Some(prompt) = super::lock(&QUEUED).get(id).cloned() else { return };
+    if !crate::phone::automation_unqueue(host, pane, &prompt) {
+        return;
+    }
+    super::lock(&QUEUED).remove(id);
+    awaiting_start().remove(id);
+    if let Some(record) = with_history(host, |h| engine::stop(h, id, Utc::now())) {
+        host.log.line(&format!("automation: '{}' taken out of its queue", record.name));
+        publish(host, "finished", &record);
+        ended(host, &record);
+    }
+}
+
 /// The prompt sent through the composer's own path; a busy pane queues it (its next run is the record's).
 async fn send(host: &Arc<Host>, id: &str, pane: &str, prompt: &str) -> FireOutcome {
     match crate::phone::control_send(host, pane, prompt).await {
         Ok(outcome) if outcome == "queued" => {
+            super::lock(&QUEUED).insert(id.to_string(), prompt.to_string());
             awaiting_start().insert(id.to_string());
             FireOutcome::Started
         }
@@ -451,6 +475,7 @@ pub fn on_event(host: &Arc<Host>, event: &ControlEvent) {
         EventBody::State { from, to, event: announced, reason } => {
             if *announced == Some(StateEvent::Started) {
                 awaiting_start().remove(&record_id);
+                super::lock(&QUEUED).remove(&record_id);
             }
             if awaiting_start().contains(&record_id) {
                 return;
