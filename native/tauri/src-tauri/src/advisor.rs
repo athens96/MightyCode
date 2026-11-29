@@ -549,6 +549,15 @@ pub async fn start(host: &Arc<Host>, pane_id: &str, command: AdvisorCommand) {
     }
 }
 
+/// Ends an agent and everything it started when the question to it is dropped.
+struct EndsWithIt(Arc<dyn mighty_platform::process::ChildControl>);
+
+impl Drop for EndsWithIt {
+    fn drop(&mut self) {
+        self.0.kill();
+    }
+}
+
 /// One advisor run: the CLI found, started in the pane's folder (read only) with the checked arguments, the prompt written, its output
 /// read to the end or [`TIME_LIMIT`].
 async fn ask(host: &Arc<Host>, provider: &str, model: Option<&str>, prompt: &str, folder: &str) -> Result<Answer, String> {
@@ -583,6 +592,8 @@ pub async fn ask_within(
         .map_err(|e| failed(&e.to_string()))?;
     let mut child = host.processes.spawn(request).await.map_err(|e| failed(&e.to_string()))?;
     let control = child.control();
+    // MC-139: dropped half-way (a judge whose loop was stopped): the agent ends with it, the time limit being gone too.
+    let _ends = EndsWithIt(control.clone());
     let errors = child.stderr.take().map(|mut stderr| {
         tokio::spawn(async move {
             let mut kept = Vec::new();

@@ -142,7 +142,8 @@ export interface LoopRecord {
   /** MC-128: every deciding criterion already passed at the start, so a pass also needs a new test. */
   requireNewTest?: boolean;
   /** Why the loop paused by itself; cleared when it goes on. MC-132 "checkTimedOut": a check outran its time twice. MC-137
-   *  "restoreFailed": an improvement could not be taken back. MC-138 "judgeRejected": the judge said no three times in a row. */
+   *  "restoreFailed": an improvement could not be taken back. MC-138 "judgeRejected": the judge said no three times in a row.
+   *  MC-139 "filesChanged": the files kept changing while they were judged. */
   pauseReason?: string | null;
   /** MC-135: the handle of the bot the loop made for itself (its pane is `paneId`, in its own worktree). */
   bot?: string | null;

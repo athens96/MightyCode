@@ -4846,7 +4846,7 @@
   "loop.host.check.exit": "Exit code {code}",
   "loop.host.check.browser": "{pages} pages · {problems} problems",
   "loop.host.prompt.criteria": "Done when (the app checks these itself after every turn):",
-  "loop.host.prompt.rules": "Rules: do not change or delete the existing test files, how tests run (package.json's test scripts, the vitest, jest or pytest config, Cargo.toml's test entries) or the verification setup (.mighty.yaml, the CI workflows, scripts the criteria run). Do not skip tests. You may add new tests that check this goal. Fix the code so the criteria pass.",
+  "loop.host.prompt.rules": "Rules: do not change or delete the existing test files, how tests run (package.json's test scripts, the vitest, jest or pytest config, Cargo.toml's test entries) or the verification setup (.mighty.yaml, the CI workflows, scripts the criteria run). Do not skip tests. You may add new tests that check this goal. Fix the code so the criteria pass. Do not switch the branch of this folder, or merge or rebase another branch into it.",
   "loop.host.prompt.repair": "Iteration {n}/{max}: some criteria still fail. Fix them using the results below.",
   "loop.host.prompt.guardTouched": "You changed protected files: {files}. Restore them and fix the code instead.",
   "loop.host.prompt.guardTestsRemoved": "The number of tests went down ({start} → {now}). Bring the removed tests back.",
@@ -5039,7 +5039,6 @@
   "loop.host.lens.performance": "performance",
   "loop.host.lens.ux": "usability (UX)",
   "loop.host.prompt.judgeRejected": "Iteration {n}/{max}: every criterion's command passes, but the independent judge says the goal is not fully reached yet. Check the reasons below in the files yourself and fix what is right. Where one is wrong, say in which file and where it is already done.\n\nThe judge's reasons:\n{reason}",
-  "loop.host.judge.stopped": "The loop was stopped during the judgement.",
   "loop.host.judge.ssh": "There is no independent judgement in an SSH workspace.",
   "loop.host.judge.noAgent": "No agent is there to judge (check that one is installed and signed in).",
   "loop.host.judge.noDiff": "The changes could not be read, so nothing was judged (no git base commit).",
@@ -5064,7 +5063,7 @@
   "loop.ui.create.judge": "Independent judgement of the goal",
   "loop.ui.create.judgeAuto": "Automatic (another agent first)",
   "loop.ui.create.judgeOff": "No judgement",
-  "loop.ui.create.judgeNote": "The goal and the changes (lines that look secret are hidden) are sent to that agent, which judges read-only. With Automatic it may be another company's agent than the one that did the work.",
+  "loop.ui.create.judgeNote": "The goal and the changes (lines that look secret are hidden) are sent to that agent, which judges read-only. With Automatic it may be another company's agent than the one that did the work. It judges a copy of the work, so the bot's worktree is never changed.",
   "loop.ui.judge.title": "Independent judgement",
   "loop.ui.judge.met": "Goal reached",
   "loop.ui.judge.notMet": "Not reached yet",
@@ -5083,5 +5082,9 @@
   "loop.ui.improve.end.maxMinutes": "Ended at the time limit",
   "loop.ui.improve.end.budget": "Ended at the daily budget",
   "loop.ui.improve.end.turnEnded": "Ended: a turn did not finish",
-  "loop.ui.improve.end.noSnapshot": "Not improved: the folder could not be put back"
+  "loop.ui.improve.end.noSnapshot": "Not improved: the folder could not be put back",
+  "loop.host.prompt.guardBranchChanged": "The bot's worktree is not on its own branch, or a merge or rebase is unfinished. Go back to the branch it started on and abort what is unfinished. The work must be in the files of that branch.",
+  "loop.host.note.pausedChanged": "Loop '{title}' paused. The files of the bot's worktree kept changing while they were judged, so what was judged is not what is there. Stop what writes there (an editor, a dev server), then go on.",
+  "loop.ui.guard.branchChanged": "Off the bot's branch",
+  "loop.ui.pause.filesChanged": "Paused: files changed while judged"
 }

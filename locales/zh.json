@@ -4846,7 +4846,7 @@
   "loop.host.check.exit": "退出码 {code}",
   "loop.host.check.browser": "{pages} 个页面 · {problems} 个问题",
   "loop.host.prompt.criteria": "完成标准（每轮结束后由应用亲自检查）:",
-  "loop.host.prompt.rules": "规则：不要修改或删除现有的测试文件、测试运行配置（package.json 的测试脚本、vitest·jest·pytest 配置、Cargo.toml 的测试项）以及验证配置（.mighty.yaml、CI 工作流、标准调用的脚本）。不要让测试被跳过（skip）。可以添加验证此目标的新测试。请修改代码使标准通过。",
+  "loop.host.prompt.rules": "规则：不要修改或删除现有的测试文件、测试运行配置（package.json 的测试脚本、vitest·jest·pytest 配置、Cargo.toml 的测试项）以及验证配置（.mighty.yaml、CI 工作流、标准调用的脚本）。不要让测试被跳过（skip）。可以添加验证此目标的新测试。请修改代码使标准通过。 不要切换此文件夹的分支，也不要合并或变基其他分支。",
   "loop.host.prompt.repair": "第 {n}/{max} 轮：仍有未通过的标准。请根据下面的结果修复。",
   "loop.host.prompt.guardTouched": "你修改了受保护的文件：{files}。请恢复它们，改为修复代码。",
   "loop.host.prompt.guardTestsRemoved": "测试数量减少了（{start} → {now}）。请恢复删除的测试。",
@@ -5039,7 +5039,6 @@
   "loop.host.lens.performance": "性能",
   "loop.host.lens.ux": "易用性（UX）",
   "loop.host.prompt.judgeRejected": "第 {n}/{max} 次：所有条件的命令都通过了，但独立评判认为目标尚未完全达成。请在文件中亲自核实下面的理由，正确的就修复；如果有误，请说明已在哪个文件的哪里完成。\n\n评判理由：\n{reason}",
-  "loop.host.judge.stopped": "评判期间循环被停止。",
   "loop.host.judge.ssh": "SSH 工作区不进行独立评判。",
   "loop.host.judge.noAgent": "没有可进行评判的智能体（请检查安装和登录）。",
   "loop.host.judge.noDiff": "无法读取改动，未能评判（没有 git 基准提交）。",
@@ -5064,7 +5063,7 @@
   "loop.ui.create.judge": "对目标是否达成的独立评判",
   "loop.ui.create.judgeAuto": "自动（优先其他智能体）",
   "loop.ui.create.judgeOff": "不评判",
-  "loop.ui.create.judgeNote": "会把目标和改动（看似机密的行会隐藏）发送给所选智能体，由其只读评判。选自动时，可能是与执行工作的智能体不同公司的智能体。",
+  "loop.ui.create.judgeNote": "会把目标和改动（看似机密的行会隐藏）发送给所选智能体，由其只读评判。选自动时，可能是与执行工作的智能体不同公司的智能体。 评判在作品的副本中进行，不会改动机器人的工作树。",
   "loop.ui.judge.title": "独立评判",
   "loop.ui.judge.met": "目标已达成",
   "loop.ui.judge.notMet": "尚未达成",
@@ -5083,5 +5082,9 @@
   "loop.ui.improve.end.maxMinutes": "到达时间上限，已结束",
   "loop.ui.improve.end.budget": "到达每日预算，已结束",
   "loop.ui.improve.end.turnEnded": "智能体的轮次未完成，已结束",
-  "loop.ui.improve.end.noSnapshot": "文件夹无法还原，未进行改进"
+  "loop.ui.improve.end.noSnapshot": "文件夹无法还原，未进行改进",
+  "loop.host.prompt.guardBranchChanged": "机器人的工作树不在自己的分支上，或有未完成的合并/变基。请回到最初的分支并中止未完成的操作。工作内容必须保留在该分支的文件中。",
+  "loop.host.note.pausedChanged": "循环“{title}”已暂停。评判期间机器人工作树的文件不断变化，无法确定评判的内容。请停止在该文件夹写入的程序（编辑器、开发服务器）后继续。",
+  "loop.ui.guard.branchChanged": "偏离机器人的分支",
+  "loop.ui.pause.filesChanged": "评判期间文件变化，已暂停"
 }

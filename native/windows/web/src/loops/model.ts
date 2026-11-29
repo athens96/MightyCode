@@ -35,6 +35,7 @@ const knownGuardKeys: Readonly<Record<string, string>> = {
   skipAdded: 'loop.ui.guard.skipAdded',
   protectedChanged: 'loop.ui.guard.protectedChanged',
   noNewTest: 'loop.ui.guard.noNewTest',
+  branchChanged: 'loop.ui.guard.branchChanged',
 };
 
 const knownPhaseKeys: Readonly<Record<string, string>> = {
@@ -196,6 +197,7 @@ const knownPauseKeys: Readonly<Record<string, string>> = {
   checkTimedOut: 'loop.ui.pause.checkTimedOut',
   judgeRejected: 'loop.ui.pause.judgeRejected',
   restoreFailed: 'loop.ui.pause.restoreFailed',
+  filesChanged: 'loop.ui.pause.filesChanged',
 };
 
 /** MC-132: why a paused loop paused by itself ('' when the person paused it). */

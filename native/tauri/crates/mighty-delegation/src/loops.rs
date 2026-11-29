@@ -248,6 +248,9 @@ pub enum GuardFlag {
     ProtectedChanged,
     /// MC-128: every deciding criterion already passed at the start, so a pass needs a new test for the goal, and none was added.
     NoNewTest,
+    /// MC-139: the bot's worktree is not on its own branch, or a merge or rebase is half-way there: what the person would merge is not
+    /// what was checked.
+    BranchChanged,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +288,8 @@ pub struct Baseline {
 pub const MAXIMUM_IMPROVE_ROUNDS: u32 = 3;
 /// A judge that says no this many times in a row pauses the loop: the two agents disagree, the person decides.
 pub const MAXIMUM_REJECTIONS: usize = 3;
+/// How many times the files may change while they are judged before the loop pauses: something else is writing there.
+pub const MAXIMUM_CHANGED_UNDER: usize = 2;
 /// The most characters kept of a judge's reason.
 pub const MAXIMUM_REASON_CHARS: usize = 2_000;
 
@@ -367,6 +372,11 @@ pub struct Improvement {
     /// The snapshot of what was taken back (the app's snapshot store), so it is not lost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reverted_tree: Option<String>,
+    /// MC-139: the host's snapshot before it, and the tests then: what a restart cut off is confirmed against them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tests_before: usize,
 }
 
 /// Why the improvements ended.
@@ -499,6 +509,13 @@ pub struct LoopRecord {
     /// MC-138: what the judges said, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub judgements: Vec<Judgement>,
+    /// MC-139: how many judgements the person has answered by going on after "judgeRejected": only those after it count as in a row.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub judged_before: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl LoopRecord {
@@ -533,6 +550,7 @@ impl LoopRecord {
             improve_end: None,
             judge: None,
             judgements: Vec::new(),
+            judged_before: 0,
         }
     }
 
@@ -1278,6 +1296,8 @@ pub struct PromptWords {
     pub lens_correctness: String,
     pub lens_performance: String,
     pub lens_ux: String,
+    /// MC-139: the repair after the worktree left its branch.
+    pub guard_branch_changed: String,
     /// MC-138: the repair after a judge said no ("반복 {n}/{max}: … {reason}").
     pub judge_rejected: String,
 }
@@ -1333,6 +1353,7 @@ pub fn repair_prompt(n: u32, max: u32, guard: &Guard, summary: &str, words: &Pro
             GuardFlag::NoNewTest => {
                 words.guard_no_new_test.replace("{start}", &guard.tests_at_start.to_string()).replace("{now}", &guard.tests_now.to_string())
             }
+            GuardFlag::BranchChanged => words.guard_branch_changed.clone(),
         };
         out.push_str(&format!("\n- {line}"));
     }
@@ -1419,12 +1440,17 @@ pub trait LoopHost {
     fn restore(&mut self, _snapshot: &str) -> impl Future<Output = Option<String>> + Send {
         async { None }
     }
-    /// MC-138: another agent's judgement of the goal.
-    fn judge(&mut self, record: &LoopRecord) -> impl Future<Output = Judgement> + Send {
+    /// MC-139: whether the person sent the pane something since the loop's own last turn: the loop is theirs to stop, and nothing is
+    /// passed, kept or taken back over it.
+    fn person_acted(&mut self) -> bool {
+        false
+    }
+    /// MC-138: another agent's judgement of the goal; None when it was cut off (the person's stop, the app closing).
+    fn judge(&mut self, record: &LoopRecord) -> impl Future<Output = Option<Judgement>> + Send {
         let at = self.now();
         let _ = record;
         async move {
-            Judgement {
+            Some(Judgement {
                 at,
                 verdict: Verdict::Unavailable,
                 reason: String::new(),
@@ -1432,7 +1458,7 @@ pub trait LoopHost {
                 model: None,
                 same_agent: false,
                 cost_usd: 0.0,
-            }
+            })
         }
     }
 }
@@ -1538,6 +1564,14 @@ fn pause<H: LoopHost>(host: &mut H, record: &mut LoopRecord) {
     host.update(record);
 }
 
+/// Ends or pauses the loop as `state` says.
+fn leave<H: LoopHost>(host: &mut H, record: &mut LoopRecord, state: LoopState, reason: Option<LoopStop>) {
+    match state {
+        LoopState::Paused => pause(host, record),
+        state => finish(host, record, state, reason),
+    }
+}
+
 /// One verify pass over some criteria: their results, the ones that passed only when run again, and whether one outran its time on
 /// both runs.
 struct Checked {
@@ -1575,13 +1609,22 @@ enum Judged {
     /// The goal is reached, or nobody could judge it (the record says which).
     Accepted,
     Rejected(String),
-    /// The person stopped the loop meanwhile.
-    Stop,
+    /// The files changed while they were judged: what was checked and judged is not what is there.
+    Changed,
+    /// The loop ends or pauses here.
+    Left(LoopState, Option<LoopStop>),
+}
+
+/// Whether two of a host's snapshots hold the same files: their first word is the files' own name (what follows may say where the branch
+/// stood).
+fn same_files(a: &str, b: &str) -> bool {
+    a.split(' ').next() == b.split(' ').next()
 }
 
 /// How many times in a row the newest judgements said no.
 fn rejections(record: &LoopRecord) -> usize {
-    record.judgements.iter().rev().take_while(|j| j.verdict == Verdict::NotMet).count()
+    let since = record.judgements.get(record.judged_before..).unwrap_or_default();
+    since.iter().rev().take_while(|j| j.verdict == Verdict::NotMet).count()
 }
 
 async fn judged<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Judged {
@@ -1590,23 +1633,37 @@ async fn judged<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Judged {
     }
     record.phase = LoopPhase::Judge;
     host.update(record);
+    let before = host.snapshot().await;
     let judgement = host.judge(record).await;
     if host.control() == Control::Stop {
-        return Judged::Stop;
+        return Judged::Left(LoopState::Stopped, Some(LoopStop::Person));
     }
+    let Some(judgement) = judgement else { return Judged::Left(LoopState::Paused, None) };
     record.cost_usd += judgement.cost_usd;
     let (verdict, reason) = (judgement.verdict, judgement.reason.clone());
     record.judgements.push(judgement);
     host.update(record);
+    if host.person_acted() {
+        return Judged::Left(LoopState::Stopped, Some(LoopStop::Person));
+    }
     match verdict {
         Verdict::NotMet => Judged::Rejected(reason),
-        Verdict::Met | Verdict::Unavailable => Judged::Accepted,
+        Verdict::Met | Verdict::Unavailable => {
+            let now = host.snapshot().await;
+            match (before, now) {
+                (Some(before), Some(now)) if !same_files(&now, &before) => Judged::Changed,
+                _ => Judged::Accepted,
+            }
+        }
     }
 }
 
 enum Improved {
     Done {
         kept: bool,
+        /// Something was taken back after the last pass of every criterion: what git does not see of it (installed packages, caches) may
+        /// still be there, so the criteria run once more on what is left.
+        recheck: bool,
     },
     /// The loop ends or pauses here.
     Left(LoopState, Option<LoopStop>),
@@ -1615,8 +1672,11 @@ enum Improved {
 /// MC-137: each lens of each round: a turn of the same agent, then every criterion and the guard again. What passes stays; what does
 /// not is taken back, so the folder always holds a version that passed.
 async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &PromptWords) -> Improved {
-    let Some(improve) = record.improve.clone().filter(|_| record.improve_end.is_none()) else { return Improved::Done { kept: false } };
+    let Some(improve) = record.improve.clone().filter(|_| record.improve_end.is_none()) else {
+        return Improved::Done { kept: false, recheck: false };
+    };
     let mut kept_any = false;
+    let mut recheck = false;
     let mut end = ImproveEnd::Rounds;
     'rounds: for round in 1..=improve.rounds {
         for lens in improve.lenses.iter().copied() {
@@ -1628,6 +1688,9 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                 Control::Stop => return Improved::Left(LoopState::Stopped, Some(LoopStop::Person)),
                 Control::Pause => return Improved::Left(LoopState::Paused, None),
                 Control::Go => {}
+            }
+            if host.person_acted() {
+                return Improved::Left(LoopState::Stopped, Some(LoopStop::Person));
             }
             if host.elapsed_minutes() >= f64::from(record.limits.max_minutes) {
                 end = ImproveEnd::MaxMinutes;
@@ -1657,6 +1720,8 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                 failed: Vec::new(),
                 flags: Vec::new(),
                 reverted_tree: None,
+                before: Some(before.clone()),
+                tests_before,
             });
             let at = record.improvements.len() - 1;
             host.update(record);
@@ -1686,7 +1751,7 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
             record.improvements[at].changed_files = changes.files;
             record.improvements[at].added = changes.added;
             record.improvements[at].removed = changes.removed;
-            let same = host.snapshot().await.as_deref() == Some(before.as_str());
+            let same = host.snapshot().await.is_some_and(|now| same_files(&now, &before));
             let holds = if same || turn_failed {
                 false
             } else {
@@ -1720,14 +1785,20 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                 }
                 holds
             };
+            // Theirs now: neither kept nor taken back under them.
+            if host.person_acted() {
+                return Improved::Left(LoopState::Stopped, Some(LoopStop::Person));
+            }
             if holds {
                 kept_any = true;
+                recheck = false;
                 record.improvements[at].outcome = ImprovementOutcome::Kept;
             } else if same {
                 record.improvements[at].outcome = ImprovementOutcome::Nothing;
             } else {
                 match host.restore(&before).await {
                     Some(taken_back) => {
+                        recheck = true;
                         record.improvements[at].outcome = ImprovementOutcome::Reverted;
                         record.improvements[at].reverted_tree = Some(taken_back);
                     }
@@ -1753,13 +1824,17 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
     record.improve_end = Some(end);
     host.update(record);
     // Those kept before a pause count too: the judge has not seen them.
-    Improved::Done { kept: kept_any || record.improvements.iter().any(|i| i.outcome == ImprovementOutcome::Kept) }
+    Improved::Done { kept: kept_any || record.improvements.iter().any(|i| i.outcome == ImprovementOutcome::Kept), recheck }
 }
 
 /// Runs the loop in `record` (already `running`, its criteria locked) from `start` until it passes, stops or is paused.
 pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: Start, words: &PromptWords) {
     let mut previous_hash: Option<String> = None;
-    record.pause_reason = None;
+    // MC-139: going on after three refusals is the person's word to try again: without it the next refusal would pause it at once, with
+    // no repair in between.
+    if record.pause_reason.take().as_deref() == Some("judgeRejected") {
+        record.judged_before = record.judgements.len();
+    }
     let mut prompt = match start {
         Start::Goal(prompt) => {
             // MC-128: the criteria as they stand before the goal: a loop whose deciding criteria all pass already must add a test.
@@ -1786,12 +1861,16 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         }
         Start::Check => None,
     };
+    // Whether what is there still has to be judged, and how often the files changed under the judge.
+    let mut judge_it = true;
+    let mut changed_under = 0;
     loop {
         let mut repaired = false;
         if let Some(text) = prompt.take() {
             let n = record.iterations.len() as u32 + 1;
             let kind = if n == 1 { IterationKind::Build } else { IterationKind::Repair };
             repaired = kind == IterationKind::Repair;
+            judge_it = true;
             record.phase = if kind == IterationKind::Build { LoopPhase::Build } else { LoopPhase::Repair };
             record.iterations.push(Iteration {
                 n,
@@ -1896,6 +1975,19 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             record.guard.flags.sort();
             record.guard.flags.dedup();
         }
+        // MC-139: an improvement a restart cut off is confirmed against what was there before it.
+        let cut_off = record.improvements.last().filter(|i| i.outcome == ImprovementOutcome::Unfinished).cloned();
+        if let Some(cut_off) = &cut_off
+            && !record.guard.unavailable
+            && record.guard.tests_now < cut_off.tests_before
+        {
+            record.guard.flags.push(GuardFlag::TestsRemoved);
+            record.guard.flags.sort();
+            record.guard.flags.dedup();
+        }
+        if host.person_acted() {
+            return finish(host, record, LoopState::Stopped, Some(LoopStop::Person));
+        }
         let failed: Vec<String> = results.iter().filter(|r| r.passed == Some(false)).map(|r| r.id.clone()).collect();
         let mut passed = failed.is_empty()
             && record.guard.flags.is_empty()
@@ -1905,16 +1997,26 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             if let Some(last) = record.improvements.last_mut()
                 && last.outcome == ImprovementOutcome::Unfinished
             {
-                last.outcome = ImprovementOutcome::Kept;
+                let now = host.snapshot().await;
+                let nothing = matches!((&last.before, &now), (Some(before), Some(now)) if same_files(before, now));
+                last.outcome = if nothing { ImprovementOutcome::Nothing } else { ImprovementOutcome::Kept };
                 last.finished_at = Some(at.clone());
             }
         }
         // MC-138: the commands pass; whether the goal is reached is another agent's to say.
         let mut rejected: Option<String> = None;
-        if passed {
+        if passed && judge_it {
             match judged(host, record).await {
-                Judged::Stop => return finish(host, record, LoopState::Stopped, Some(LoopStop::Person)),
+                Judged::Left(state, reason) => return leave(host, record, state, reason),
                 Judged::Accepted => {}
+                Judged::Changed if changed_under < MAXIMUM_CHANGED_UNDER => {
+                    changed_under += 1;
+                    continue;
+                }
+                Judged::Changed => {
+                    record.pause_reason = Some("filesChanged".into());
+                    return pause(host, record);
+                }
                 Judged::Rejected(reason) => {
                     passed = false;
                     rejected = Some(reason);
@@ -1931,15 +2033,20 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         if passed {
             // MC-137: what passes is made better, one point of view after another.
             match improved(host, record, words).await {
-                Improved::Left(state, reason) => {
-                    return match state {
-                        LoopState::Paused => pause(host, record),
-                        state => finish(host, record, state, reason),
-                    };
+                Improved::Left(state, reason) => return leave(host, record, state, reason),
+                Improved::Done { kept, recheck: true } => {
+                    judge_it = kept;
+                    continue;
                 }
-                Improved::Done { kept: false } => return finish(host, record, LoopState::Passed, Some(LoopStop::Passed)),
-                Improved::Done { kept: true } => match judged(host, record).await {
-                    Judged::Stop => return finish(host, record, LoopState::Stopped, Some(LoopStop::Person)),
+                Improved::Done { kept: false, .. } => return finish(host, record, LoopState::Passed, Some(LoopStop::Passed)),
+                Improved::Done { kept: true, .. } => match judged(host, record).await {
+                    Judged::Left(state, reason) => return leave(host, record, state, reason),
+                    // Checked and judged again, as the first time.
+                    Judged::Changed => {
+                        judge_it = true;
+                        changed_under += 1;
+                        continue;
+                    }
                     Judged::Accepted => return finish(host, record, LoopState::Passed, Some(LoopStop::Passed)),
                     // What the improvements made of it no longer reaches the goal: repaired as any other failure.
                     Judged::Rejected(reason) => rejected = Some(reason),
@@ -2974,6 +3081,13 @@ mod after_pass_tests {
         restores: bool,
         minutes: f64,
         checks: usize,
+        /// The person sends something once this many checks ran.
+        acted_after: Option<usize>,
+        /// The values written while a judge judges.
+        written_under: VecDeque<i32>,
+        judge_cut: bool,
+        /// A value's check fails from this many checks on (what a reverted improvement left behind that git does not see).
+        breaks_after: Option<usize>,
     }
 
     fn folder(values: &[i32]) -> Folder {
@@ -2992,6 +3106,10 @@ mod after_pass_tests {
             restores: true,
             minutes: 0.0,
             checks: 0,
+            acted_after: None,
+            written_under: VecDeque::new(),
+            judge_cut: false,
+            breaks_after: None,
         }
     }
 
@@ -3009,7 +3127,7 @@ mod after_pass_tests {
         }
         async fn check(&mut self, criteria: &[Criterion]) -> Vec<CheckResult> {
             self.checks += 1;
-            let passed = !self.bad.contains(&self.now);
+            let passed = !self.bad.contains(&self.now) && self.breaks_after.is_none_or(|n| self.checks < n);
             criteria
                 .iter()
                 .map(|c| CheckResult {
@@ -3064,10 +3182,19 @@ mod after_pass_tests {
             self.now = snapshot.parse().unwrap();
             Some(before)
         }
-        async fn judge(&mut self, _record: &LoopRecord) -> Judgement {
+        fn person_acted(&mut self) -> bool {
+            self.acted_after.is_some_and(|n| self.checks >= n)
+        }
+        async fn judge(&mut self, _record: &LoopRecord) -> Option<Judgement> {
             self.judged_at.push(self.now);
+            if let Some(value) = self.written_under.pop_front() {
+                self.now = value;
+            }
+            if self.judge_cut {
+                return None;
+            }
             let verdict = self.verdicts.pop_front().unwrap_or(Verdict::Met);
-            Judgement {
+            Some(Judgement {
                 at: String::new(),
                 verdict,
                 reason: format!("reason {}", self.judged_at.len()),
@@ -3075,7 +3202,7 @@ mod after_pass_tests {
                 model: None,
                 same_agent: false,
                 cost_usd: 0.1,
-            }
+            })
         }
     }
 
@@ -3260,6 +3387,22 @@ mod after_pass_tests {
         assert_eq!(host.prompts.len(), 3);
         assert!(record.improvements.is_empty(), "what does not reach the goal is not polished");
 
+        // The person goes on: a refusal asks for a repair again, and three more pause it again.
+        record.state = LoopState::Running;
+        let mut host = folder(&[4, 5]);
+        host.now = 3;
+        host.verdicts = VecDeque::from([Verdict::NotMet; 3]);
+        run(&mut host, &mut record, Start::Check);
+        assert_eq!((record.state, record.pause_reason.as_deref()), (LoopState::Paused, Some("judgeRejected")));
+        assert_eq!((host.prompts.len(), record.judgements.len()), (2, 6));
+        record.state = LoopState::Running;
+        let mut host = folder(&[6]);
+        host.now = 5;
+        host.verdicts = VecDeque::from([Verdict::NotMet, Verdict::Met]);
+        record.improve = None;
+        run(&mut host, &mut record, Start::Check);
+        assert_eq!((record.state, record.pause_reason.clone()), (LoopState::Passed, None));
+
         let mut host = folder(&[1, 2]);
         host.verdicts = VecDeque::from([Verdict::NotMet; 2]);
         let mut record = self::record(&[], 0, true);
@@ -3283,6 +3426,88 @@ mod after_pass_tests {
         assert!(host.judged_at.is_empty() && record.judgements.is_empty() && record.improve.is_none());
         let value = serde_json::to_value(&record).unwrap();
         assert!(["improve", "improvements", "judge", "judgements", "improveEnd"].iter().all(|k| value.get(k).is_none()), "{value}");
+    }
+
+    #[test]
+    fn nothing_is_passed_kept_or_taken_back_over_the_person() {
+        // Sent while the criteria ran: the loop is theirs, whatever the checks said.
+        let mut host = folder(&[1]);
+        host.acted_after = Some(1);
+        let mut record = record(&[], 0, false);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.stop_reason), (LoopState::Stopped, Some(LoopStop::Person)));
+        // While an improvement's checks ran, which failed: their work is not put back.
+        let mut host = folder(&[1, 2]);
+        host.bad = vec![2];
+        host.acted_after = Some(2);
+        let mut record = self::record(&[Lens::Security], 1, false);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, outcomes(&record), host.now), (LoopState::Stopped, vec![ImprovementOutcome::Unfinished], 2));
+    }
+
+    #[test]
+    fn files_written_under_the_judge_are_checked_and_judged_again() {
+        let mut host = folder(&[1]);
+        host.written_under = VecDeque::from([7]);
+        let mut record = record(&[], 0, true);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, host.judged_at.clone(), host.checks), (LoopState::Passed, vec![1, 7], 2));
+        // Written every time: nothing that holds still to judge.
+        let mut host = folder(&[1]);
+        host.written_under = VecDeque::from([2, 3, 4]);
+        let mut record = self::record(&[], 0, true);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.pause_reason.as_deref()), (LoopState::Paused, Some("filesChanged")));
+    }
+
+    #[test]
+    fn a_judgement_cut_off_is_no_pass() {
+        let mut host = folder(&[1]);
+        host.judge_cut = true;
+        let mut record = record(&[Lens::Security], 1, true);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.judgements.len(), record.improvements.len()), (LoopState::Paused, 0, 0));
+    }
+
+    #[test]
+    fn what_is_left_after_a_revert_is_checked_once_more() {
+        let mut host = folder(&[1, 2]);
+        host.bad = vec![2];
+        let mut record = record(&[Lens::Security], 1, true);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, outcomes(&record)), (LoopState::Passed, vec![ImprovementOutcome::Reverted]));
+        assert_eq!(host.checks, 4, "the goal, the improvement and its second run, and what is left");
+        assert_eq!(host.judged_at, [1], "the files judged are the files left");
+        // It left something behind: repaired as any failure, not passed.
+        let mut host = folder(&[1, 2, 3]);
+        host.breaks_after = Some(2);
+        let mut record = self::record(&[Lens::Security], 1, false);
+        record.limits.max_iterations = 1;
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.stop_reason), (LoopState::Failed, Some(LoopStop::MaxIterations)));
+    }
+
+    #[test]
+    fn an_improvement_cut_off_is_confirmed_against_what_was_there_before() {
+        let cut = |value: i32, tests: usize| {
+            let mut host = folder(&[1]);
+            host.turns.push_back((value, TurnOutcome::Interrupted));
+            host.press = Some((2, Control::Pause));
+            let mut record = record(&[Lens::Security], 1, false);
+            run(&mut host, &mut record, goal());
+            assert_eq!(outcomes(&record), [ImprovementOutcome::Unfinished]);
+            record.state = LoopState::Running;
+            record.limits.max_iterations = 1;
+            let mut host = folder(&[]);
+            host.now = value;
+            host.tests.insert(value, tests);
+            run(&mut host, &mut record, Start::Check);
+            record
+        };
+        assert_eq!(outcomes(&cut(1, 10)), [ImprovementOutcome::Nothing], "its turn changed nothing");
+        assert_eq!(outcomes(&cut(2, 10)), [ImprovementOutcome::Kept]);
+        let fewer = cut(2, 9);
+        assert_eq!((fewer.state, fewer.guard.flags.clone()), (LoopState::Failed, vec![GuardFlag::TestsRemoved]));
     }
 
     #[test]

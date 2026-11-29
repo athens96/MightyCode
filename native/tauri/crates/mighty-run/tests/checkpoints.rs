@@ -324,3 +324,84 @@ async fn a_worktree_is_put_back_as_a_snapshot_had_it() {
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// MC-139: commits made after a position are taken back with the branch, the files left as they are, and a folder that went to another
+/// branch is refused; a snapshot written out elsewhere is whole and never over what is there.
+#[tokio::test]
+async fn commits_are_taken_back_and_a_snapshot_is_written_out() {
+    let (base, main) = repository("rewind").await;
+    let work = base.join("work");
+    git(&base, &main, &["worktree", "add", "-q", "-b", "loop", work.to_str().unwrap()]).await;
+    let snapshots = Snapshots::new(base.join("snapshots"), Git::new(processes(), hooks(&base)));
+    let main_head = git(&base, &main, &["rev-parse", "HEAD"]).await;
+    std::fs::write(work.join("a.txt"), "the goal's work\n").unwrap();
+    std::fs::write(work.join("new.txt"), "made for the goal\n").unwrap();
+    let (_, kept) = snapshots.snapshot(&work).await.unwrap();
+    let (head, branch) = snapshots.position(&work).await.unwrap();
+    assert_eq!(branch, "refs/heads/loop");
+
+    std::fs::write(work.join("a.txt"), "an improvement\n").unwrap();
+    git(&base, &work, &["add", "-A"]).await;
+    git(&base, &work, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "improve"]).await;
+    assert_ne!(snapshots.position(&work).await.unwrap().0, head);
+    snapshots.restore(&work, &kept).await.unwrap();
+    snapshots.rewind(&work, &head, &branch).await.unwrap();
+    assert_eq!(snapshots.position(&work).await, Some((head.clone(), branch.clone())));
+    assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "the goal's work\n");
+    assert_eq!(snapshots.snapshot(&work).await.unwrap().1, kept, "the files stay what passed");
+    assert_eq!(git(&base, &main, &["rev-parse", "HEAD"]).await, main_head, "the person's branch is untouched");
+    snapshots.rewind(&work, &head, &branch).await.unwrap();
+
+    let copy = base.join("judge/copy");
+    snapshots.export(&work, &kept, &copy).await.unwrap();
+    assert_eq!(std::fs::read_to_string(copy.join("new.txt")).unwrap(), "made for the goal\n");
+    assert!(copy.join("old.txt").is_file() && !copy.join(".git").exists());
+    assert!(snapshots.export(&work, &kept, &copy).await.is_err(), "not over what is there");
+    std::fs::write(copy.join("a.txt"), "written by a judge\n").unwrap();
+    assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "the goal's work\n");
+
+    // A merge left half-way goes too: what is put back is not taken for the merge's result.
+    git(&base, &main, &["checkout", "-q", "-b", "other"]).await;
+    std::fs::write(main.join("a.txt"), "theirs\n").unwrap();
+    git(&base, &main, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-am", "theirs"]).await;
+    git(&base, &work, &["-c", "user.name=t", "-c", "user.email=t@t", "stash", "-q", "-u"]).await;
+    git(&base, &work, &["-c", "user.name=t", "-c", "user.email=t@t", "merge", "--no-commit", "--no-ff", "other"]).await;
+    assert!(snapshots.in_progress(&work).await);
+    snapshots.restore(&work, &kept).await.unwrap();
+    snapshots.rewind(&work, &head, &branch).await.unwrap();
+    assert!(!snapshots.in_progress(&work).await && snapshots.snapshot(&work).await.unwrap().1 == kept);
+
+    git(&base, &work, &["checkout", "-q", "-b", "elsewhere"]).await;
+    assert!(snapshots.rewind(&work, &head, &branch).await.is_err(), "another branch is not the loop's to move");
+    git(&base, &work, &["checkout", "-q", "--detach"]).await;
+    assert!(snapshots.position(&work).await.is_none() && snapshots.rewind(&work, &head, &branch).await.is_err());
+    assert!(snapshots.rewind(&work, "HEAD", &branch).await.is_err());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// MC-139: an improvement that changed the ignore rules: what the snapshot's rules ignore stays (a copied `.env`), what it only ignored
+/// itself goes, and a lock a crash left is no obstacle.
+#[tokio::test]
+async fn a_changed_ignore_file_neither_removes_nor_leaves_what_it_should_not() {
+    let (base, main) = repository("ignores").await;
+    let work = base.join("work");
+    git(&base, &main, &["worktree", "add", "-q", "-b", "loop", work.to_str().unwrap()]).await;
+    let snapshots = Snapshots::new(base.join("snapshots"), Git::new(processes(), hooks(&base)));
+    std::fs::write(work.join(".gitignore"), "*.log\n.env\n").unwrap();
+    std::fs::write(work.join(".env"), "the person's\n").unwrap();
+    let (repository, kept) = snapshots.snapshot(&work).await.unwrap();
+
+    std::fs::write(work.join(".gitignore"), "*.log\nout/\n").unwrap();
+    std::fs::create_dir_all(work.join("out")).unwrap();
+    std::fs::write(work.join("out/x"), "made\n").unwrap();
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    std::fs::write(work.join("sub/.gitignore"), "*\n").unwrap();
+    std::fs::write(work.join("sub/y"), "made\n").unwrap();
+    std::fs::write(repository.store.join("restore-index.lock"), "").unwrap();
+    snapshots.restore(&work, &kept).await.unwrap();
+    assert_eq!(std::fs::read_to_string(work.join(".env")).unwrap(), "the person's\n");
+    assert_eq!(std::fs::read_to_string(work.join(".gitignore")).unwrap(), "*.log\n.env\n");
+    assert!(!work.join("out/x").exists());
+    assert_eq!(snapshots.snapshot(&work).await.unwrap().1, kept);
+    let _ = std::fs::remove_dir_all(&base);
+}

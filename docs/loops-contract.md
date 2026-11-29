@@ -37,7 +37,12 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "stopReason": null,            // see Stop reasons; set when state is passed/failed/stopped
   "baseCommit": "a91c2e0…",      // HEAD of the pane's run folder when the loop started (null outside git)
   "baseline": { "at": "…", "passed": ["c1"], "failed": [] }, // MC-128: the criteria run once before the goal (absent before it ran)
-  "requireNewTest": true         // MC-128: every deciding criterion already passed at the start (see Baseline)
+  "requireNewTest": true,        // MC-128: every deciding criterion already passed at the start (see Baseline)
+  // absent when not used (see Where a loop works, After a pass):
+  "bot": "모카",                  // MC-135: the handle of the loop's own bot
+  "improve": { "lenses": ["security"], "rounds": 1 }, "improvements": [ /* the ledger */ ], "improveEnd": "rounds", // MC-137
+  "judge": "auto", "judgements": [ /* oldest first */ ], "judgedBefore": 3, // MC-138; judgedBefore: refusals the person went on after
+  "pauseReason": "judgeRejected" // why it paused itself (see States)
 }
 ```
 
@@ -90,7 +95,8 @@ this goal, L4 running it for real (a command's output, the browser check).
   "touched": ["src/foo.test.ts"],// protected files the agent changed (a check fails while this is not empty)
   "testsAtStart": 310, "testsNow": 309,
   "skipsAdded": 1,
-  "flags": ["testsRemoved", "skipAdded", "protectedChanged"], // empty when clean
+  "flags": ["testsRemoved", "skipAdded", "protectedChanged"], // empty when clean; also "noNewTest" (MC-128) and, for a bot's worktree,
+                                 // "branchChanged" (MC-139: off its own branch, or a merge half-way: its merge would take something else)
   "unavailable": false,          // true in an SSH workspace or when git cannot list the folder: the guard is off (no lock, no flags)
   "unavailableReason": "ssh"     // MC-128: "ssh" | "noGit"; absent while the guard runs
 }
@@ -126,24 +132,34 @@ loop; anything else in them refuses the start):
 
 1. **Judge.** When every criterion passes, another agent judges whether the **goal** is reached (phase `judge`). `judge` is `auto` (the
    first installed and signed-in agent other than the one that did the work, else that same agent in a new conversation, said as
-   `sameAgent`) or an agent named by the person. It runs read-only in the bot's worktree (as an advisor does, 10 minutes) and is given
-   the goal, the criteria's evidence and the diff from `baseCommit` (secrets redacted, cut), never the working agent's conversation.
+   `sameAgent`) or an agent named by the person. It runs read-only (as an advisor does, 10 minutes, ended when the loop
+   stops) in a **copy** of the snapshot (MC-139), outside the worktree and without the files agents take instructions or settings from
+   (`CLAUDE.md`, `AGENTS.md`, `.claude/`, `.mcp.json`, …), so neither it nor a hook of its CLI writes into the work and the judged agent
+   cannot instruct it. With `auto`, one that fails or gives no clear verdict is followed by the next. It is given the goal, the criteria's evidence and the diff from `baseCommit` (secrets redacted, cut), never the working agent's conversation.
    Its answer counts only with exactly one line `VERDICT: MET` or `VERDICT: NOT_MET`. `notMet` sends a repair turn with its reasons, as
-   a failed round (its own iteration, the same limits); three in a row pause the loop (`pauseReason: "judgeRejected"`). Where nobody could
+   a failed round (its own iteration, the same limits); three in a row pause the loop (`pauseReason: "judgeRejected"`); going on asks
+   for a repair again and counts anew. Files that changed while they were judged are checked and judged again, twice at most
+   (`filesChanged`). The app closing pauses the loop without a judgement. Where nobody could
    judge (no agent, no answer, no clear verdict, no base commit, SSH) the loop goes on and the record says `unavailable`: never `met`.
 2. **Improve.** Each lens (`security`, `correctness`, `performance`, `ux`) gets one turn a round (phase `improve`), at most 3 rounds, a
    round that kept nothing being the last. Before it the worktree is snapshotted; after it **every** criterion and the guard run again
    and the tests may not be fewer than before it. All passing: `kept`. Otherwise the worktree is put back as it was: `reverted`
-   (`revertedTree` holds what was taken back). No change: `nothing`. Files are only ever put back in the worktree the loop's own bot
+   (`revertedTree` holds what was taken back), its commits and a half-way merge taken back with it (MC-139; the branch's reflog keeps
+   them), and files the snapshot's ignore rules ignore left alone. After a revert the criteria run once more on what is left before the
+   loop passes: what git does not see (installed packages) is not taken back. No change: `nothing`. Files are only ever put back in the worktree the loop's own bot
    works in; without a snapshot nothing is improved (`improveEnd: "noSnapshot"`). A restore that fails pauses the loop
    (`restoreFailed`) and is never a pass. The time limit and the daily budget end the improvements, not the pass (`improveEnd`).
-   A pause or stop in the middle leaves that improvement `unfinished`; resuming runs every criterion before it counts as kept.
+   A restart or stop in the middle leaves that improvement `unfinished`; resuming runs every criterion, and it counts as kept only with no
+   fewer tests than before it (`nothing` when it changed nothing).
 3. When an improvement was kept, the judge judges again. `notMet` then goes back to a repair.
+
+A loop that pauses itself stays paused until `loopResume` (before MC-139 the app started it again at once). What the person sends to the
+pane at any time, not only during a turn, ends the loop (`person`): nothing is passed, kept or taken back over it.
 
 `improvements` and `judgements` are the ledgers the detail shows. An improvement's and a judgement's cost count in `costUsd`.
 
-A loop a restart stopped before its first turn goes on with its goal (made ready again first), not with a check it could pass
-without having worked.
+A loop a restart stopped before its first turn goes on with its goal (its dependencies made ready again first), not with a check it
+could pass without having worked; one whose setup command the restart cut off ends as `prepareFailed`, to be started again.
 
 A criterion's `cwd` (MC-134) is a relative folder inside the workspace: an absolute path, a drive or UNC start, `~`, a `..` part or a
 control character refuses the loop's start ("기준의 실행 위치는 워크스페이스 안의 상대 경로여야 합니다"); `.` reads as no folder.
@@ -182,7 +198,7 @@ The goal turn lists each criterion with its command and, for a `command` one wit
 |---|---|
 | `draft` | made by `loopDraft`, not started (only lives in the sheet) |
 | `running` | a turn or a check is under way (`phase` says which) |
-| `paused` | stopped after the current turn by the person, by the app restarting, or by itself (MC-132: `pauseReason: "checkTimedOut"` when a check outran its time twice — no repair of the code makes a check finish sooner, so the person decides; cleared when it goes on; MC-138 `judgeRejected`, MC-137 `restoreFailed`); `loopResume` continues |
+| `paused` | stopped after the current turn by the person, by the app restarting, or by itself (MC-132: `pauseReason: "checkTimedOut"` when a check outran its time twice — no repair of the code makes a check finish sooner, so the person decides; cleared when it goes on; MC-138 `judgeRejected`, MC-137 `restoreFailed`, MC-139 `filesChanged`); `loopResume` continues |
 | `passed` | every criterion passed with a clean guard |
 | `failed` | a stop condition ended it before a pass |
 | `stopped` | the person stopped it |
@@ -202,7 +218,7 @@ goal is sent, so no turn is spent and the agent is not led to make the missing f
 |---|---|---|
 | `loopList` | `{}` | `{ "enabled": bool, "loops": LoopRecord[] }` newest first, at most 50 |
 | `loopDraft` | `{ "paneId", "goal" }` | a `LoopRecord` in `draft`: its `criteria` proposed from the workspace's approved `verify` (one `verifyConfig` criterion per command, plus the browser check), each titled in plain words (MC-130: a verify one by its name, its `command` and `cwd` copied for the detail line only — it still runs the approved config by name; the browser check 화면에 오류가 없음), or without one (MC-129) the checks the folder's projects suggest as `command` criteria with their `cwd`, titled like "Rust 테스트가 모두 통과" (tests, L2; up to six suites, so a deeper app folder is not crowded out by shallower ones, and two that would read alike get their folder after the title: MC-131) then "JS/TS 타입 검사가 통과", "… 린트 검사가 통과", "Rust 빌드가 통과" (`npm run typecheck`, `npm run lint`, `cargo check`: L1, which the sheet leaves unticked while there are tests) (`npm test` where a package.json has a real test script, `cargo test` at the top-most Cargo.toml, `go test ./...`, `pytest`; root first, then up to three levels down), and its default `limits` |
-| `loopStart` | `{ "paneId", "goal", "criteria": Criterion[], "limits" }` | the started `LoopRecord`. Starting is the person's approval of the criteria; they are locked (hash) from here |
+| `loopStart` | `{ "workspaceId", "agent", "model"?, "goal", "criteria": Criterion[], "limits", "improve"?: {"lenses", "rounds"}, "judge"?: "auto"\|"off"\|agent }` or, in a pane, `{ "paneId", "goal", "criteria", "limits" }` | the started `LoopRecord`. Starting is the person's approval of the criteria; they are locked (hash) from here |
 | `loopPause` | `{ "id" }` | the record |
 | `loopResume` | `{ "id" }` | the record |
 | `loopStop` | `{ "id" }` | the record |

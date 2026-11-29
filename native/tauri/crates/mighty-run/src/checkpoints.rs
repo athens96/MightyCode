@@ -21,7 +21,7 @@ use mighty_core::time;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
-use crate::git::{Git, is_object_name};
+use crate::git::{Git, GitResult, is_object_name};
 use crate::model::RunEvent;
 
 /// Removes the file (or link, never followed) `relative` under `top`, and the folders it leaves empty; refused through a linked folder.
@@ -225,65 +225,154 @@ impl Snapshots {
                 (result.exit_code == 0).then_some(result.stdout)
             }
         };
-        Some(format!("{}\n{}", read("--stat=160").await?, read("-U2").await?))
+        // MC-139: a patch past what git's output may hold (a lock file, generated code) leaves the list: the files themselves can be read.
+        let list = read("--stat=160").await?;
+        let patch = read("-U2").await.unwrap_or_else(|| "(The patch is too large to show: read the files.)".to_string());
+        Some(format!("{list}\n{patch}"))
     }
 
     /// MC-137: puts the files of `folder`'s working tree back as the snapshot `tree` had them: what it had is written again, what came
-    /// after it is removed. Only the files that differ are touched, so nothing else is built anew; ignored files, the index and the
-    /// branch are left alone. The tree as it was before (a snapshot, so nothing is lost); Err when it could not be put back whole.
+    /// after it is removed. Only the files that differ are touched, so nothing else is built anew; the index and the branch are left alone,
+    /// and so are the files the snapshot's own ignore rules ignore (MC-139: put back first, since a change of them decides which files
+    /// those are). The tree as it was before (a snapshot, so nothing is lost); Err when it could not be put back whole.
     pub async fn restore(&self, folder: &Path, tree: &str) -> Result<String, String> {
         if !is_object_name(tree) {
             return Err("not a snapshot".into());
         }
-        let (repository, before) = self.snapshot(folder).await.ok_or("the folder could not be read")?;
-        if before == tree {
-            return Ok(before);
-        }
-        {
-            let _lock = lock_store(&repository.store).await.ok_or("the snapshots are busy")?;
-            let mut variables = Self::variables(&repository);
-            let listed = self
-                .git
-                .run_with(
-                    &["diff-tree", "-r", "--no-renames", "--no-commit-id", "--name-status", "-z", &before, tree],
-                    &repository.top,
-                    READ_TIMEOUT,
-                    &variables,
-                )
-                .await
-                .filter(|r| r.exit_code == 0)
-                .ok_or("the changes could not be listed")?;
-            let files = parse_name_status(&listed.stdout);
-            for file in files.iter().filter(|f| f.status == "D") {
-                remove_plain(&repository.top, &file.path)?;
+        let (_, before) = self.snapshot(folder).await.ok_or("the folder could not be read")?;
+        let mut now = before.clone();
+        for only_ignores in [true, false, false] {
+            if now == tree {
+                return Ok(before);
             }
-            let index = repository.store.join("restore-index");
-            let _ = std::fs::remove_file(&index);
-            variables[0] = ("GIT_INDEX_FILE", index.to_string_lossy().into_owned());
-            let run = |arguments: Vec<String>| {
-                let variables = variables.clone();
-                let top = repository.top.clone();
-                async move {
-                    let borrowed: Vec<&str> = arguments.iter().map(String::as_str).collect();
-                    self.git.run_with(&borrowed, &top, ADD_TIMEOUT, &variables).await.is_some_and(|r| r.exit_code == 0)
-                }
-            };
-            let wanted: Vec<String> = files.iter().filter(|f| f.status != "D").map(|f| f.path.clone()).collect();
-            let mut ok = run(vec!["read-tree".into(), tree.to_string()]).await;
-            for some in wanted.chunks(100) {
-                let mut arguments = vec!["checkout-index".to_string(), "-f".into(), "--".into()];
-                arguments.extend(some.iter().cloned());
-                ok = ok && run(arguments).await;
+            self.put_back(folder, &now, tree, only_ignores).await?;
+            now = self.snapshot(folder).await.ok_or("the folder could not be read")?.1;
+        }
+        if now == tree { Ok(before) } else { Err("the folder is not as it was".into()) }
+    }
+
+    /// One pass of [`Snapshots::restore`] from `now` to `tree`: only the ignore files, or everything that differs.
+    async fn put_back(&self, folder: &Path, now: &str, tree: &str, only_ignores: bool) -> Result<(), String> {
+        let repository = self.repository(folder).await.ok_or("the folder could not be read")?;
+        let _lock = lock_store(&repository.store).await.ok_or("the snapshots are busy")?;
+        let variables = Self::variables(&repository);
+        let top = repository.top.clone();
+        let run = |arguments: Vec<String>, variables: Vec<(&'static str, String)>| {
+            let top = top.clone();
+            async move {
+                let borrowed: Vec<&str> = arguments.iter().map(String::as_str).collect();
+                self.git.run_with(&borrowed, &top, ADD_TIMEOUT, &variables).await
             }
-            let _ = std::fs::remove_file(&index);
-            if !ok {
-                return Err("the files could not be written".into());
+        };
+        let listed: Vec<String> =
+            ["diff-tree", "-r", "--no-renames", "--no-commit-id", "--name-status", "-z", now, tree].map(str::to_string).to_vec();
+        let listed = run(listed, variables.clone()).await.filter(|r| r.exit_code == 0).ok_or("the changes could not be listed")?;
+        let mut files = parse_name_status(&listed.stdout);
+        if only_ignores {
+            files.retain(|f| f.path == ".gitignore" || f.path.ends_with("/.gitignore"));
+        }
+        let (gone, wanted): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| f.status == "D");
+        // The index the files are written from is read first: a git that cannot leaves the folder untouched.
+        let index = repository.store.join("restore-index");
+        let _ = std::fs::remove_file(&index);
+        let _ = std::fs::remove_file(repository.store.join("restore-index.lock"));
+        let mut from = variables.clone();
+        from[0] = ("GIT_INDEX_FILE", index.to_string_lossy().into_owned());
+        let succeeded = |r: Option<GitResult>| r.is_some_and(|r| r.exit_code == 0);
+        if !succeeded(run(vec!["read-tree".into(), tree.to_string()], from.clone()).await) {
+            return Err("the snapshot could not be read".into());
+        }
+        // Ignored again (the rules are back as they were): not the snapshot's, so left alone, and forgotten by the store's index.
+        let arguments = ["ls-files", "-z", "--cached", "--ignored", "--exclude-standard"].map(str::to_string).to_vec();
+        let listed = run(arguments, variables.clone()).await.filter(|r| r.exit_code == 0).ok_or("the ignore rules could not be read")?;
+        let gone_paths: HashSet<&str> = gone.iter().map(|f| f.path.as_str()).collect();
+        let ignored: HashSet<String> = listed.stdout.split('\0').filter(|p| gone_paths.contains(p)).map(str::to_string).collect();
+        let kept: Vec<String> = ignored.iter().cloned().collect();
+        for some in kept.chunks(100) {
+            let mut arguments = vec!["update-index".to_string(), "--force-remove".into(), "--".into()];
+            arguments.extend(some.iter().cloned());
+            if !succeeded(run(arguments, variables.clone()).await) {
+                return Err("the ignored files could not be left out".into());
             }
         }
-        match self.snapshot(folder).await {
-            Some((_, now)) if now == tree => Ok(before),
-            _ => Err("the folder is not as it was".into()),
+        for file in gone.iter().filter(|f| !ignored.contains(&f.path)) {
+            remove_plain(&repository.top, &file.path)?;
         }
+        let mut ok = true;
+        for some in wanted.chunks(100) {
+            let mut arguments = vec!["checkout-index".to_string(), "-f".into(), "--".into()];
+            arguments.extend(some.iter().map(|f| f.path.clone()));
+            ok = ok && succeeded(run(arguments, from.clone()).await);
+        }
+        let _ = std::fs::remove_file(&index);
+        if ok { Ok(()) } else { Err("the files could not be written".into()) }
+    }
+
+    /// MC-139: where `folder` stands: the commit it is at and the branch it is on (`refs/heads/…`); None on a detached head or an unborn
+    /// branch.
+    pub async fn position(&self, folder: &Path) -> Option<(String, String)> {
+        let read = |arguments: &'static [&'static str]| async move {
+            let result = self.git.run(arguments, folder, READ_TIMEOUT).await.filter(|r| r.exit_code == 0)?;
+            Some(result.stdout.trim().to_string()).filter(|s| !s.is_empty())
+        };
+        let head = read(&["rev-parse", "--verify", "HEAD"]).await?;
+        let branch = read(&["symbolic-ref", "-q", "HEAD"]).await?;
+        is_object_name(&head).then_some((head, branch))
+    }
+
+    /// MC-139: whether a merge, cherry-pick or revert is half-way in `folder` (a rebase leaves it on no branch).
+    pub async fn in_progress(&self, folder: &Path) -> bool {
+        for name in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
+            let arguments = ["rev-parse", "-q", "--verify", name];
+            if self.git.run(&arguments, folder, READ_TIMEOUT).await.is_some_and(|r| r.exit_code == 0) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// MC-139: takes back the commits made in `folder` since it stood at `head` on `branch`: the branch is moved back (its reflog keeps
+    /// them) and the index with it, the files are left alone. Refused on another branch or a detached head.
+    pub async fn rewind(&self, folder: &Path, head: &str, branch: &str) -> Result<(), String> {
+        if !is_object_name(head) || !branch.starts_with("refs/heads/") {
+            return Err("not a position".into());
+        }
+        let now = self.position(folder).await.ok_or("the folder is on no branch now")?;
+        if now.1 != branch {
+            return Err("the folder is on another branch now".into());
+        }
+        if now.0 == head && !self.in_progress(folder).await {
+            return Ok(());
+        }
+        let reset = self.git.run(&["reset", "--quiet", "--mixed", head, "--"], folder, ADD_TIMEOUT).await;
+        match self.position(folder).await {
+            Some((at, on)) if reset.is_some() && at == head && on == branch && !self.in_progress(folder).await => Ok(()),
+            _ => Err("the branch could not be moved back".into()),
+        }
+    }
+
+    /// MC-139: writes the files of `tree` (a snapshot of `folder`) into `target`, a new folder outside the repository: what only reads
+    /// them there can change nothing of the worktree.
+    pub async fn export(&self, folder: &Path, tree: &str, target: &Path) -> Result<(), String> {
+        if !is_object_name(tree) {
+            return Err("not a snapshot".into());
+        }
+        let repository = self.repository(folder).await.ok_or("not a repository")?;
+        std::fs::create_dir_all(target.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
+        // New: never over something that is there.
+        std::fs::create_dir(target).map_err(|e| e.to_string())?;
+        let _lock = lock_store(&repository.store).await.ok_or("the snapshots are busy")?;
+        let index = repository.store.join("export-index");
+        let _ = std::fs::remove_file(&index);
+        let mut variables = Self::variables(&repository);
+        variables[0] = ("GIT_INDEX_FILE", index.to_string_lossy().into_owned());
+        let prefix = format!("--prefix={}/", target.to_string_lossy());
+        let mut ok = true;
+        for arguments in [vec!["read-tree", tree], vec!["checkout-index", "-a", &prefix]] {
+            ok = ok && self.git.run_with(&arguments, &repository.top, ADD_TIMEOUT, &variables).await.is_some_and(|r| r.exit_code == 0);
+        }
+        let _ = std::fs::remove_file(&index);
+        if ok { Ok(()) } else { Err("the files could not be written".into()) }
     }
 
     /// Removes the stores not used for [`KEEP_DAYS`] days.

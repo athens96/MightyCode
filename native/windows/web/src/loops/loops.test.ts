@@ -565,7 +565,7 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect(plain).not.toContain('loop-judgements');
     expect(plain).not.toContain('loop-improvements');
     expect(improvementChip({ outcome: 'kept' }, t).tone).toBe('done');
-    for (const pauseReason of ['checkTimedOut', 'judgeRejected', 'restoreFailed']) {
+    for (const pauseReason of ['checkTimedOut', 'judgeRejected', 'restoreFailed', 'filesChanged']) {
       expect(pauseReasonWords({ state: 'paused', pauseReason }, ((key: string) => key) as never)).toBe('loop.ui.pause.' + pauseReason);
     }
     expect(pauseReasonWords({ state: 'running', pauseReason: 'judgeRejected' }, t)).toBe('');
@@ -579,6 +579,18 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect(draw()).toContain('data-testid="loop-create-judge-note"');
     expect(draw({ ...defaultAfter, judge: 'off' })).not.toContain('data-testid="loop-create-judge-note"');
     expect(draw().match(/data-testid="loop-create-lens-/g)).toHaveLength(loopLenses.length);
+  });
+
+  it('MC-139: the dev host starts what the sheet sends: a workspace, with what follows a pass', async () => {
+    const bridge = new Bridge(devHost());
+    await bridge.call('loopSetEnabled', { on: true });
+    const workspaceId = (await bridge.call<LoopRecord>('loopDraft', { paneId: 's1', goal: 'g' })).workspaceId;
+    const form = formFromDraft(await bridge.call<LoopRecord>('loopDraft', { workspaceId, goal: 'Ship it' }), 'Ship it');
+    const built = buildWorkspaceLoopStartArgs({ workspaceId, agent: 'claude', model: '' }, form);
+    if (!built.ok) throw new Error(built.errorKey);
+    const started = await bridge.call<LoopRecord>('loopStart', { ...built.args });
+    expect(started).toMatchObject({ workspaceId, state: 'running', judge: 'auto', improve: { rounds: 1 } });
+    expect(started.bot).toBeTruthy();
   });
 
   it('serves fake loops and loop actions in devHost', async () => {

@@ -4846,7 +4846,7 @@
   "loop.host.check.exit": "終了コード {code}",
   "loop.host.check.browser": "ページ {pages} 件 · 問題 {problems} 件",
   "loop.host.prompt.criteria": "完了の基準（各ターンの後にアプリが自分で確認します）:",
-  "loop.host.prompt.rules": "ルール: 既存のテストファイル、テストの実行設定（package.json のテストスクリプト、vitest・jest・pytest の設定、Cargo.toml のテスト項目）、検証設定（.mighty.yaml、CI ワークフロー、基準が呼ぶスクリプト）は変更・削除しないでください。テストをスキップさせないでください。この目標を確かめる新しいテストは追加してかまいません。基準を通るようにコードを直してください。",
+  "loop.host.prompt.rules": "ルール: 既存のテストファイル、テストの実行設定（package.json のテストスクリプト、vitest・jest・pytest の設定、Cargo.toml のテスト項目）、検証設定（.mighty.yaml、CI ワークフロー、基準が呼ぶスクリプト）は変更・削除しないでください。テストをスキップさせないでください。この目標を確かめる新しいテストは追加してかまいません。基準を通るようにコードを直してください。 このフォルダのブランチを切り替えたり、別のブランチをマージ・リベースしたりしないでください。",
   "loop.host.prompt.repair": "反復 {n}/{max}: まだ満たしていない基準があります。下の結果を見て直してください。",
   "loop.host.prompt.guardTouched": "保護されたファイルを変更しました: {files}。元に戻し、コードの側を直してください。",
   "loop.host.prompt.guardTestsRemoved": "テストの数が減りました（{start} → {now}）。削除したテストを戻してください。",
@@ -5039,7 +5039,6 @@
   "loop.host.lens.performance": "性能",
   "loop.host.lens.ux": "使いやすさ（UX）",
   "loop.host.prompt.judgeRejected": "反復 {n}/{max}: 基準のコマンドはすべて通りましたが、独立判定は目標がまだすべて達成されていないと判断しました。下の理由をファイルで直接確かめ、正しい指摘なら直してください。誤った指摘なら、どのファイルのどこですでに達成されているかを伝えてください。\n\n判定の理由:\n{reason}",
-  "loop.host.judge.stopped": "判定中にループが止められました。",
   "loop.host.judge.ssh": "SSHワークスペースでは独立判定を行いません。",
   "loop.host.judge.noAgent": "判定を任せるエージェントがありません（インストールとログインを確認してください）。",
   "loop.host.judge.noDiff": "変更を読み取れず判定できませんでした（gitの基準コミットがありません）。",
@@ -5064,7 +5063,7 @@
   "loop.ui.create.judge": "目標を達成したかの独立判定",
   "loop.ui.create.judgeAuto": "自動（別のエージェントを優先）",
   "loop.ui.create.judgeOff": "判定しない",
-  "loop.ui.create.judgeNote": "目標と変更内容（秘密らしい行は伏せます）を選んだエージェントに送り、読み取り専用で判定します。自動では作業したエージェントと別の会社のエージェントになることがあります。",
+  "loop.ui.create.judgeNote": "目標と変更内容（秘密らしい行は伏せます）を選んだエージェントに送り、読み取り専用で判定します。自動では作業したエージェントと別の会社のエージェントになることがあります。 判定は作業物のコピーで行うため、ボットのワークツリーは変わりません。",
   "loop.ui.judge.title": "独立判定",
   "loop.ui.judge.met": "目標達成",
   "loop.ui.judge.notMet": "まだ不足",
@@ -5083,5 +5082,9 @@
   "loop.ui.improve.end.maxMinutes": "時間の上限で終了",
   "loop.ui.improve.end.budget": "1日の予算で終了",
   "loop.ui.improve.end.turnEnded": "エージェントのターンが終わらず終了",
-  "loop.ui.improve.end.noSnapshot": "戻せないフォルダのため改善しません"
+  "loop.ui.improve.end.noSnapshot": "戻せないフォルダのため改善しません",
+  "loop.host.prompt.guardBranchChanged": "ボットのワークツリーが自分のブランチにないか、マージやリベースが終わっていません。最初のブランチに戻り、途中のマージは中止してください。作業内容はそのブランチのファイルに残っている必要があります。",
+  "loop.host.note.pausedChanged": "ループ「{title}」を一時停止しました。判定中にボットのワークツリーのファイルが変わり続け、何を判定したか確定できません。そのフォルダに書き込んでいるもの（エディタ、開発サーバー）を止めてから続けてください。",
+  "loop.ui.guard.branchChanged": "ボットのブランチから外れた",
+  "loop.ui.pause.filesChanged": "判定中にファイルが変わり停止"
 }

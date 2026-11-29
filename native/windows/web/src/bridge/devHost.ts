@@ -5,7 +5,7 @@ import type { AppSnapshot, LogEntry, RunSession } from '../store/models';
 import type { HostPort } from './bridge';
 import type { CallMessage, HostMessage } from './protocol';
 import type { ShellModel } from '../shell/types';
-import type { Criterion, LoopLimits, LoopRecord } from '../loops/types';
+import type { Criterion, LoopImprove, LoopLimits, LoopRecord } from '../loops/types';
 import { devWorkMap } from './devWorkMap';
 
 const noCounts = { questions: 0, permissions: 0, errors: 0, running: 0, done: 0, stopped: 0, idle: 0 };
@@ -221,8 +221,9 @@ export function devHost(): HostPort {
         return;
       }
       if (call.method === 'loopDraft') {
-        const a = (call.args ?? {}) as { paneId?: string; goal?: string };
-        const paneSession = snapshot.sessions.find((s) => s.id === a.paneId);
+        const a = (call.args ?? {}) as { paneId?: string; workspaceId?: string; goal?: string };
+        // A workspace's draft has no pane yet; any of its panes stands in for it here.
+        const paneSession = snapshot.sessions.find((s) => (a.workspaceId ? s.workspaceId === a.workspaceId : s.id === a.paneId));
         if (!paneSession) {
           send({ kind: 'result', id: call.id, ok: false, error: 'no such pane' });
           return;
@@ -255,11 +256,14 @@ export function devHost(): HostPort {
         return;
       }
       if (call.method === 'loopStart') {
-        const a = (call.args ?? {}) as { paneId?: string; goal?: string; criteria?: Criterion[]; limits?: LoopLimits };
+        const a = (call.args ?? {}) as {
+          paneId?: string; workspaceId?: string; goal?: string; criteria?: Criterion[]; limits?: LoopLimits; improve?: LoopImprove | null; judge?: string;
+        };
         if (!loopsEnabled) { send({ kind: 'result', id: call.id, ok: false, error: 'loops are off' }); return; }
-        const paneSession = snapshot.sessions.find((s) => s.id === a.paneId);
+        const paneSession = snapshot.sessions.find((s) => (a.workspaceId ? s.workspaceId === a.workspaceId : s.id === a.paneId));
         if (!paneSession) { send({ kind: 'result', id: call.id, ok: false, error: 'no such pane' }); return; }
-        if (loops.some((l) => l.paneId === paneSession.id && (l.state === 'running' || l.state === 'paused'))) {
+        // A workspace's loop makes a pane of its own, so none can run there yet.
+        if (!a.workspaceId && loops.some((l) => l.paneId === paneSession.id && (l.state === 'running' || l.state === 'paused'))) {
           send({ kind: 'result', id: call.id, ok: false, error: 'the pane already runs a loop' });
           return;
         }
@@ -287,6 +291,9 @@ export function devHost(): HostPort {
           finishedAt: null,
           stopReason: null,
           baseCommit: 'a91c2e0f',
+          ...(a.workspaceId ? { bot: 'dev' } : {}),
+          improve: a.improve ?? null,
+          judge: a.judge && a.judge !== 'off' ? a.judge : null,
         };
         loops = [created, ...loops];
         send({ kind: 'result', id: call.id, ok: true, value: created });
