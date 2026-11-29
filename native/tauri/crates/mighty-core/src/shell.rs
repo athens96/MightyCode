@@ -1396,6 +1396,9 @@ pub struct ShellModel {
     /// MC-99: how many trigger actions wait for the person's approval (실행 / 건너뛰기 in the 이벤트 tab).
     #[serde(skip_serializing_if = "is_zero")]
     pub automation_approvals: usize,
+    /// MC-144: 모두 멈춤 is on: nothing starts on its own.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub automation_paused: bool,
     /// The servers whose workspaces the sidebar lists under this PC's own (C# `WebRemoteServers`, W9-J; the host fills them, src-tauri
     /// mirror.rs).
     pub servers: Vec<RemoteServer>,
@@ -1715,6 +1718,7 @@ pub fn shell_model(state: &AppSnapshot, context: &ShellContext, defaults: &mut H
         notices_unread: 0,
         event_inbox_version: 0,
         automation_approvals: 0,
+        automation_paused: false,
         servers: vec![],
         header,
         layout,

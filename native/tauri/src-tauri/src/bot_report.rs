@@ -121,6 +121,18 @@ fn cut(text: &str, max: usize) -> String {
     out
 }
 
+/// MC-144: a bot's words without a line that holds a secret or what no one sees.
+fn safe_text(text: &str) -> String {
+    crate::git_workbench::redact_secret_text(&mighty_core::automation::outside::clean(text))
+}
+
+/// MC-144: a link a report may carry: http or https, on one line, no secret in it.
+fn safe_url(url: &str) -> Option<String> {
+    let url = url.trim();
+    let web = url.starts_with("https://") || url.starts_with("http://");
+    (web && url.len() <= 2_000 && !url.contains(char::is_whitespace) && safe_text(url) == url).then(|| url.to_string())
+}
+
 /// The status a word names, `report` when it names none.
 pub fn status_of(word: &str) -> &'static str {
     match word.trim() {
@@ -189,7 +201,9 @@ pub fn keep(host: &Arc<Host>, report: Report) -> Report {
         (report.clone(), true)
     });
     append_file(host, &kept);
-    if matches!(kept.status.as_str(), "needs" | "failed") && kept.repeat == 1 {
+    // MC-144: a muted bot's reports wait in the box without a notice.
+    let muted = crate::automation::is_muted_bot(host, &kept.handle);
+    if matches!(kept.status.as_str(), "needs" | "failed") && kept.repeat == 1 && !muted {
         notify(host, &kept);
     }
     host.log.line(&format!("bot report: @{} {} · {}", kept.handle, kept.status, kept.summary));
@@ -256,8 +270,9 @@ pub fn file(host: &Arc<Host>, caller: &str, value: &str) -> Value {
         .map(|list| {
             list.iter()
                 .filter_map(|i| {
-                    let text = cut(i.get("text").and_then(Value::as_str)?, ITEM_CHARS);
-                    Some(ReportItem { text, url: i.get("url").and_then(Value::as_str).map(str::to_string) })
+                    // MC-144: what a bot writes goes to a file and to the phone: no secret and no link but http(s).
+                    let text = cut(&safe_text(i.get("text").and_then(Value::as_str)?), ITEM_CHARS);
+                    Some(ReportItem { text, url: i.get("url").and_then(Value::as_str).and_then(safe_url) })
                 })
                 .take(3)
                 .collect()
@@ -266,7 +281,7 @@ pub fn file(host: &Arc<Host>, caller: &str, value: &str) -> Value {
     // MC-140: what it keeps for its later conversations, and what no longer holds.
     let notes = |name: &str| -> Vec<String> {
         let list = args.get(name).and_then(Value::as_array);
-        list.map(|l| l.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+        list.map(|l| l.iter().filter_map(Value::as_str).map(safe_text).collect()).unwrap_or_default()
     };
     let (remember, forget) = (notes("remember"), notes("forget"));
     let (kept_notes, dropped_notes) = match remember.is_empty() && forget.is_empty() {
@@ -284,7 +299,7 @@ pub fn file(host: &Arc<Host>, caller: &str, value: &str) -> Value {
         handle,
         pane: Some(caller.to_string()),
         status: status_of(args.get("status").and_then(Value::as_str).unwrap_or("report")).to_string(),
-        summary: cut(args.get("summary").and_then(Value::as_str).unwrap_or_default(), SUMMARY_CHARS),
+        summary: cut(&safe_text(args.get("summary").and_then(Value::as_str).unwrap_or_default()), SUMMARY_CHARS),
         items,
         at: Utc::now().to_rfc3339(),
         record: record.as_ref().map(|r| r.id.clone()),

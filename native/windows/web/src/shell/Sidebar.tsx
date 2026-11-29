@@ -13,6 +13,7 @@ import { nextRunWords } from './botTime';
 import { botCounts, workspaceItems, botMatches, botState, groupByKind, groupByState, sidebarTabEvent, statusLine, switchSidebarTab, watchWords, type BotState, type SidebarTab } from './botTab';
 import { macHost } from './menu';
 import { openBotWizard } from './BotWizard';
+import { openBotHome } from './BotHome';
 import { openReportBox } from './ReportBox';
 import { clockOf, statusMarks } from './reportRules';
 import { BetaBadge, StatusCounts, StatusGlyph, useCall, useMenu, usePaneInfo, useShell, type MenuItem } from './parts';
@@ -25,6 +26,7 @@ import { setReviewQueue, toggleReview, useReviewOpen, useReviewQueue, type Revie
 import { LoopTab } from '../loops/LoopTab';
 import { closeLoopDetail } from '../loops/events';
 import { loopCounts, loopMatches } from '../loops/model';
+import { useLoopLines } from '../loops/useLoopLines';
 
 export const sidebarSearchId = 'sidebar-search';
 
@@ -125,6 +127,8 @@ const PaneRow = memo(function PaneRow({ info, active, child }: { info: PaneInfo;
   const menu = useMenu();
   const choose = useChoosePane();
   const narrow = useStoreSelector((state) => (state.snapshot?.sidebarWidth ?? sidebarDefaultWidth) < narrowSidebar);
+  // MC-141: while the app checks or judges, the pane itself is at rest: its row says the loop goes on.
+  const doing = useLoopLines()(info.id);
   // MC-28: the source's title as it is now (its saved one when it is closed).
   const forkTitle = useStoreSelector((state) => (info.forkedFrom ? state.shell?.panes.find((p) => p.id === info.forkedFrom?.paneId)?.title : undefined));
   // A mirrored pane carries its host's name; its close closes it on that computer.
@@ -137,9 +141,9 @@ const PaneRow = memo(function PaneRow({ info, active, child }: { info: PaneInfo;
   if (child?.menu?.length) items.push({ separator: true }, ...childMenu(call, info.id, child.menu));
   return (
     <button type="button" className={'sidebar-pane' + (active ? ' active' : '')} data-session-id={info.id} data-testid="sidebar-pane" aria-current={active ? 'true' : undefined}
-      title={(info.help || info.title) + '\n' + t('tooltip.sidebar.paneRowHint')}
+      title={(info.help || info.title) + (doing ? '\n' + doing : '') + '\n' + t('tooltip.sidebar.paneRowHint')}
       onClick={() => { choose(info.id); chooseKeyboard(info.id); }} onContextMenu={(event) => menu.atPointer(event, items)}>
-      <StatusGlyph tone={info.tone} kind={info.kind} />
+      <StatusGlyph tone={doing && info.tone !== 'wait' ? 'run' : info.tone} kind={info.kind} />
       <span className="sidebar-pane-text">
         <span className="sidebar-pane-line">
           <span className={'sidebar-pane-title' + (info.settled ? '' : ' strong')}>{info.title}</span>
@@ -158,7 +162,7 @@ const PaneRow = memo(function PaneRow({ info, active, child }: { info: PaneInfo;
         <span className="sidebar-pane-meta">
           {info.agent && <ProviderMark provider={info.agent} size={11} />}
           {info.agent && <span>{info.agentLabel}</span>}
-          <span className="sidebar-pane-detail">{info.forkedFrom ? '↳ ' + (forkTitle ?? info.forkedFrom.title) + (info.meta ? ' ' + info.meta : '') : info.meta}</span>
+          <span className="sidebar-pane-detail">{info.forkedFrom ? '↳ ' + (forkTitle ?? info.forkedFrom.title) + (info.meta ? ' ' + info.meta : '') : doing || info.meta}</span>
         </span>
       </span>
       {child?.stateWord ? <span className={'sidebar-pane-wait tone-text-' + (child.stateTone ?? 'idle')}>{child.stateWord}</span>
@@ -364,6 +368,7 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
   const menu = useMenu();
   const choose = useChoosePane();
   const reportsUnread = useStoreSelector((state) => state.shell?.botReportsUnread ?? 0);
+  const paused = useStoreSelector((state) => state.shell?.automationPaused ?? false);
   const [grouping, setGroupingState] = useState<'state' | 'kind'>(() => stored(botGroupingKey, 'kind', ['state', 'kind'] as const));
   const setGrouping = (next: 'state' | 'kind') => {
     setGroupingState(next);
@@ -410,12 +415,16 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
     const timer = window.setTimeout(() => setFlashed(undefined), 1600);
     return () => window.clearTimeout(timer);
   }, [flashed]);
+  const loopLine = useLoopLines();
   const row = (bot: SidebarBot) => {
     const info = panes.get(bot.id);
+    const doing = loopLine(bot.id);
     // MC-108: the workspace a double click selects: a workspace bot's, else the first an independent bot watches.
     const home = bot.workspaceId ?? bot.watches?.find((w) => w.workspaceId)?.workspaceId;
     const watching = watchWords(bot);
     const items: MenuItem[] = [
+      // MC-144: what it waits for, what comes next, its last runs.
+      { label: t('botHome.menu'), action: () => openBotHome(bot.id) },
       { label: t('bot.menu.edit'), action: () => call('paneBot', { paneId: bot.id }) },
       // MC-64: 재우기 / 깨우기.
       { label: t(bot.asleep ? 'bot.menu.wake' : 'bot.menu.sleep'), action: () => call('botSleep', { paneId: bot.id, asleep: !bot.asleep }) },
@@ -430,13 +439,13 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
     const state = botState(bot, info);
     // MC-73: a bot at rest shows its last report instead (its mark, its time, its summary).
     const report = bot.report && (state === 'idle' || state === 'asleep') ? bot.report : undefined;
-    const line = report ? `${statusMarks[report.status]} ${clockOf(report.at)} ${report.summary}` : statusLine(bot, info, next, t);
+    const line = doing && state !== 'needsYou' ? doing : report ? `${statusMarks[report.status]} ${clockOf(report.at)} ${report.summary}` : statusLine(bot, info, next, t);
     const jobsLine = bot.jobs ? '\n' + t('bot.sidebar.jobs', { count: String(bot.jobs) }) + (next ? ' · ' + t('bot.sidebar.nextRun', { at: next }) : '') : '';
     return (
       <button key={bot.id} type="button" className={'sidebar-pane sidebar-bot state-' + state + (bot.id === activeId ? ' active' : '') + (bot.id === flashed ? ' flashed' : '') + (bot.asleep ? ' asleep' : '')} data-testid="sidebar-bot" data-session-id={bot.id}
         title={t('bot.label', { handle: bot.handle }) + '\n' + line + jobsLine + (watching ? '\n' + t('bot.sidebar.watches', { what: watching }) : '') + (bot.folder ? '\n' + bot.folder : '') + (home ? '\n' + t('bot.sidebar.doubleClick') : '')}
         onClick={() => choose(bot.id)} onDoubleClick={() => showWorkspace(home)} onContextMenu={(event) => menu.atPointer(event, items)}>
-        <StatusGlyph tone={info?.tone ?? 'idle'} kind={info?.kind ?? 'claude'} />
+        <StatusGlyph tone={doing && info?.tone !== 'wait' ? 'run' : info?.tone ?? 'idle'} kind={info?.kind ?? 'claude'} />
         <span className="sidebar-pane-text">
           <span className="sidebar-pane-line">
             {/* MC-88: what kind of bot it is, at a glance: a folder for a workspace bot, the bot for an independent one. */}
@@ -472,6 +481,13 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
   const options: MenuItem[] = [
     { label: (grouping === 'kind' ? '✓ ' : '    ') + t('bot.sidebar.groupByKind'), action: () => setGrouping('kind') },
     { label: (grouping === 'state' ? '✓ ' : '    ') + t('bot.sidebar.groupByState'), action: () => setGrouping('state') },
+    // MC-144: 모두 멈춤.
+    ...(paused
+      ? [{ label: t('automation.paused.resume'), action: () => call('botsPause', { on: false }) }]
+      : [
+        { label: t('automation.paused.pause'), action: () => call('botsPause', { on: true }) },
+        { label: t('automation.paused.pauseAndStop'), action: () => call('botsPause', { on: true, stop: true }) },
+      ]),
   ];
   return (
     <div className="sidebar-bots" role="tabpanel" data-testid="sidebar-bots">
@@ -479,6 +495,13 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
       <button type="button" className="sidebar-list-add" title={t('bot.sidebar.add')} data-testid="sidebar-add-bot" onClick={openBotWizard}>
         <Icon name="plus" size={13} />{t('bot.sidebar.add')}
       </button>
+      {paused && (
+        <div className="sidebar-paused" role="status" data-testid="sidebar-bots-paused">
+          <span className="tone-dot dot-wait" aria-hidden="true" />
+          <span>{t('automation.paused.banner')}</span>
+          <button type="button" className="btn" data-testid="sidebar-bots-resume" onClick={() => call('botsPause', { on: false })}>{t('automation.paused.resume')}</button>
+        </div>
+      )}
       <div className="sidebar-section sidebar-bots-header">
         <span className="sidebar-section-title">{t('bot.sidebar.allPanesTitle')}</span>
         <span className="sidebar-section-count">{shown.length}</span>

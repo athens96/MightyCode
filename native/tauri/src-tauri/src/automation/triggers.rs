@@ -20,10 +20,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use chrono::Local;
+use chrono::{DateTime, Local, Utc};
 use mighty_core::automation::condition;
 use mighty_core::automation::mapping::{self, WebhookMap, WebhookPreset};
 use mighty_core::automation::mcp_watch::{self, McpItem};
+use mighty_core::automation::outside;
 use mighty_core::automation::spec::{GitHubEvent, TriggerSource};
 use mighty_core::automation::watch::{Backoff, Observed, PollOutcome, TriggerEvent};
 
@@ -38,6 +39,14 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// The wait before a watch's first look (the app's start is busy enough).
 const FIRST_LOOK: Duration = Duration::from_secs(20);
 
+/// MC-144: how many of a webhook's calls were refused, and the last one's reason and time.
+#[derive(Clone, Copy)]
+struct RefusedCalls {
+    count: usize,
+    why: webhook::Refusal,
+    at: DateTime<Local>,
+}
+
 #[derive(Default)]
 struct Watches {
     /// Trigger key → (what it watches, as JSON; its task).
@@ -47,7 +56,11 @@ struct Watches {
     listener_error: Mutex<Option<String>>,
     /// Path id → (trigger key, secret), for the listening triggers.
     secrets: Mutex<HashMap<String, (String, String)>>,
+    /// MC-144: path id → the secret it replaced and until when that is still taken.
+    old_secrets: Mutex<HashMap<String, (String, DateTime<Utc>)>>,
     deliveries: Arc<webhook::Deliveries>,
+    /// MC-144: path id → how many calls were refused since the app started, and the last one's reason and time.
+    refused: Mutex<HashMap<String, RefusedCalls>>,
     /// MC-98: trigger key → why its source could not be read at its last look.
     problems: Mutex<HashMap<String, String>>,
 }
@@ -120,6 +133,9 @@ async fn watch(weak: Weak<Host>, job: Job) {
             continue;
         }
         let wait = match &trigger.on {
+            // MC-144: 모두 멈춤 runs no check and calls no tool; GitHub and Linear are looked at on, so what came meanwhile is known
+            // (and noted as skipped) instead of starting all at once afterwards.
+            TriggerSource::Standing { .. } | TriggerSource::Mcp { .. } if super::paused() => Duration::from_secs(60),
             TriggerSource::Standing { command, every_minutes, daily_cap } => {
                 standing(&host, &job, command, *daily_cap).await;
                 Duration::from_secs(u64::from(*every_minutes) * 60)
@@ -179,6 +195,8 @@ pub(crate) fn outcome_of(job: &Job, fired: super::fire::Fired) -> TriggerOutcome
         FireOutcome::Emitted(words) => (Outcome::Fired, Some(words)),
         FireOutcome::Asleep(words) => (Outcome::Asleep, Some(words)),
         FireOutcome::OverBudget(words) => (Outcome::Budget, Some(words)),
+        // MC-144: 모두 멈춤.
+        FireOutcome::Quiet(words) => (Outcome::Skipped, Some(words)),
         FireOutcome::Failed(words) => (Outcome::Failed, Some(words)),
     };
     let run = Some(fired.id).filter(|id| !id.is_empty());
@@ -463,6 +481,21 @@ fn secret_item(path_id: &str) -> String {
     format!("automation.webhook.{path_id}")
 }
 
+/// MC-144: the keychain item of the secret a trigger's own replaced: `<RFC 3339 end>\n<secret>`.
+fn old_secret_item(path_id: &str) -> String {
+    format!("automation.webhook.{path_id}.old")
+}
+
+/// MC-144: how long a replaced secret is still taken.
+pub const OLD_SECRET_HOURS: i64 = 24;
+
+/// MC-144: a kept old secret as read back: the secret and its end; None when it is damaged or its time is past.
+fn old_secret_of(kept: &str, now: DateTime<Utc>) -> Option<(String, DateTime<Utc>)> {
+    let (until, secret) = kept.split_once('\n')?;
+    let until = DateTime::parse_from_rfc3339(until).ok()?.with_timezone(&Utc);
+    (!secret.trim().is_empty() && now < until).then(|| (secret.trim().to_string(), until))
+}
+
 /// A webhook trigger's secret, made and kept in the keychain the first time.
 pub async fn secret_of(host: &Arc<Host>, key: &str) -> Result<String, String> {
     let id = webhook::path_id(key);
@@ -470,18 +503,59 @@ pub async fn secret_of(host: &Arc<Host>, key: &str) -> Result<String, String> {
         return Ok(secret.clone());
     }
     let vault = crate::remote::secret_vault(host);
-    let item = secret_item(&id);
-    let made = tauri::async_runtime::spawn_blocking(move || match vault.load(&item) {
-        Some(secret) if !secret.trim().is_empty() => Ok(secret),
+    let (item, old_item) = (secret_item(&id), old_secret_item(&id));
+    let (made, old) = tauri::async_runtime::spawn_blocking(move || match vault.load(&item) {
+        Some(secret) if !secret.trim().is_empty() => {
+            let old = vault.load(&old_item).and_then(|kept| old_secret_of(&kept, Utc::now()));
+            Ok((secret, old))
+        }
         _ => {
             let secret = webhook::new_secret();
-            vault.save(&item, &secret).map(|()| secret).map_err(|e| e.to_string())
+            vault.save(&item, &secret).map(|()| (secret, None)).map_err(|e| e.to_string())
         }
     })
     .await
     .map_err(|e| e.to_string())??;
+    if let Some(old) = old {
+        lock(&watches().old_secrets).insert(id.clone(), old);
+    }
     lock(&watches().secrets).insert(id, (key.to_string(), made.clone()));
     Ok(made)
+}
+
+/// MC-144: 키 바꾸기: a new secret for the webhook trigger `key`. The old one is taken for [`OLD_SECRET_HOURS`] more, so the sender
+/// has time to change it. A secret replaced twice within that time keeps the newest of the old ones only.
+pub async fn rotate_secret(host: &Arc<Host>, key: &str) -> Result<String, String> {
+    let old = secret_of(host, key).await?;
+    let id = webhook::path_id(key);
+    let until = Utc::now() + chrono::Duration::hours(OLD_SECRET_HOURS);
+    let vault = crate::remote::secret_vault(host);
+    let (item, old_item) = (secret_item(&id), old_secret_item(&id));
+    let kept = format!("{}\n{old}", until.to_rfc3339());
+    let made = tauri::async_runtime::spawn_blocking(move || {
+        let secret = webhook::new_secret();
+        // The old one first: a save that fails between the two leaves the sender's secret working.
+        vault.save(&old_item, &kept).map_err(|e| e.to_string())?;
+        vault.save(&item, &secret).map(|()| secret).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    lock(&watches().old_secrets).insert(id.clone(), (old, until));
+    lock(&watches().secrets).insert(id, (key.to_string(), made.clone()));
+    host.log.line(&format!("automation: the webhook secret of {key} was replaced"));
+    Ok(made)
+}
+
+/// MC-144: the calls to the webhook trigger `key` refused since the app started, in the app's language.
+pub fn refused_words(locale: &mighty_core::locale::Locale, key: &str) -> Option<String> {
+    let RefusedCalls { count, why, at } = *lock(&watches().refused).get(&webhook::path_id(key))?;
+    let reason = locale.get(match why {
+        webhook::Refusal::Signature => "automation.webhook.refused.signature",
+        webhook::Refusal::Time => "automation.webhook.refused.time",
+        webhook::Refusal::TooMany => "automation.webhook.refused.tooMany",
+    });
+    let time = at.format("%m-%d %H:%M").to_string();
+    Some(locale.get_with("automation.webhook.refused", &[("count", &count.to_string()), ("reason", &reason), ("time", &time)]))
 }
 
 /// The listener's address of a trigger.
@@ -506,6 +580,42 @@ impl webhook::Router for AppRouter {
     fn secret(&self, id: &str) -> Option<String> {
         let (key, secret) = lock(&watches().secrets).get(id).cloned()?;
         super::job(&key).filter(Job::runnable).map(|_| secret)
+    }
+
+    fn secrets(&self, id: &str) -> Vec<String> {
+        let Some(secret) = self.secret(id) else { return vec![] };
+        let old = lock(&watches().old_secrets).get(id).filter(|(_, until)| Utc::now() < *until).map(|(old, _)| old.clone());
+        std::iter::once(secret).chain(old).collect()
+    }
+
+    fn timestamp_required(&self, id: &str) -> bool {
+        // GitHub signs its body alone and cannot send a time.
+        let github = |job: &Job| matches!(&job.item, Item::Trigger(t) if matches!(&t.on, TriggerSource::Webhook { preset: WebhookPreset::Github, .. }));
+        super::webhook_timestamp() && !lock(&watches().secrets).get(id).and_then(|(key, _)| super::job(key)).is_some_and(|j| github(&j))
+    }
+
+    fn first(&self, id: &str, keys: &[String]) -> bool {
+        let Some(host) = self.host.upgrade() else { return false };
+        let Some((key, _)) = lock(&watches().secrets).get(id).cloned() else { return false };
+        let fresh = super::with_state(|state| {
+            let seen = state.seen.entry(format!("{key}#webhook")).or_default();
+            // Every key is kept, one of them seen or not.
+            let new = keys.iter().filter(|k| seen.first(k)).count();
+            new == keys.len()
+        });
+        super::save_state(&host);
+        fresh
+    }
+
+    fn refused(&self, id: &str, why: webhook::Refusal) {
+        {
+            let mut refused = lock(&watches().refused);
+            let count = refused.get(id).map_or(0, |r| r.count) + 1;
+            refused.insert(id.to_string(), RefusedCalls { count, why, at: Local::now() });
+        }
+        if let Some(host) = self.host.upgrade() {
+            crate::native::touch(&host, crate::settings::SURFACE);
+        }
     }
 
     fn deliver(&self, delivery: webhook::Delivery) {
@@ -534,12 +644,14 @@ fn webhook_event(name: &str, preset: WebhookPreset, map: &WebhookMap, delivery: 
     fields.extend(mapped.fields);
     let title = mapped.title.or(header).unwrap_or_else(|| "webhook".into());
     let subject = mapped.subject.unwrap_or_else(|| delivery.delivery.clone());
-    TriggerEvent { id: delivery.delivery, title, url: mapped.url, detail, fields, ..TriggerEvent::default() }.with_envelope(
-        &format!("webhook:{name}"),
-        &mapped.kind,
-        &subject,
-        mapped.actor.as_deref(),
-    )
+    let mut event = TriggerEvent { id: delivery.delivery, title, url: mapped.url, detail, fields, ..TriggerEvent::default() }
+        .with_envelope(&format!("webhook:{name}"), &mapped.kind, &subject, mapped.actor.as_deref());
+    // MC-144: a GitHub body says whether its author is of the repository. What a map put there itself does not count.
+    event.fields.remove(outside::OUTSIDE);
+    if super::github::body_is_outside(&body) {
+        outside::mark_outside(&mut event);
+    }
+    event
 }
 
 async fn sync_listener(host: &Arc<Host>, jobs: &[Job]) {
@@ -607,5 +719,28 @@ mod tests {
         assert_eq!((task.title.as_str(), task.url.as_deref()), ("MC-12 Fix", Some("https://w.dev/MC-12")));
         let not_json = webhook_event("x", WebhookPreset::Github, &WebhookMap::default(), delivery(Some("ping"), "zen"));
         assert_eq!((not_json.kind.as_str(), not_json.subject.as_str()), ("github.ping", "d-1"), "the header alone");
+    }
+
+    /// MC-144: a GitHub body's author outside the repository marks the event.
+    #[test]
+    fn a_webhook_s_outside_author_marks_its_event() {
+        let outside = |body: &str| {
+            outside::is_outsider(&webhook_event("x", WebhookPreset::Github, &WebhookMap::default(), delivery(Some("issues"), body)))
+        };
+        assert!(outside(r#"{"issue":{"author_association":"NONE"}}"#));
+        assert!(!outside(r#"{"issue":{"author_association":"OWNER"}}"#));
+        // A comment by someone outside on the owner's issue.
+        assert!(outside(r#"{"issue":{"author_association":"OWNER"},"comment":{"author_association":"FIRST_TIMER"}}"#));
+        assert!(!outside(r#"{"action":"published"}"#));
+    }
+
+    /// MC-144: a replaced secret is taken until its end.
+    #[test]
+    fn a_replaced_secret_has_an_end() {
+        let now = Utc::now();
+        let kept = format!("{}\nold", (now + chrono::Duration::hours(1)).to_rfc3339());
+        assert_eq!(old_secret_of(&kept, now).map(|(s, _)| s).as_deref(), Some("old"));
+        assert!(old_secret_of(&kept, now + chrono::Duration::hours(2)).is_none());
+        assert!(old_secret_of("damaged", now).is_none() && old_secret_of(&kept.replace("old", ""), now).is_none());
     }
 }

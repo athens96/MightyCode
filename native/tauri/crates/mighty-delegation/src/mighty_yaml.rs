@@ -1241,7 +1241,7 @@ fn named_entries<'a>(value: &'a YamlValue, key: &str, max: usize) -> Result<Vec<
         .collect()
 }
 
-/// `schedules`: `name: { cron | rrule, prompt, agent, model, worktree, mode, pane, catchUp, enabled }`.
+/// `schedules`: `name: { cron | rrule, prompt, agent, model, worktree, mode, pane, catchUp, precheck, enabled }`.
 fn decode_schedules(value: &YamlValue) -> Result<IndexMap<String, ScheduleSpec>, String> {
     let mut out = IndexMap::new();
     for (name, fields) in named_entries(value, "schedules", automation::MAX_SCHEDULES)? {
@@ -1255,6 +1255,8 @@ fn decode_schedules(value: &YamlValue) -> Result<IndexMap<String, ScheduleSpec>,
                     let raw = expect_scalar(item, &format!("{field}.catchUp"))?;
                     spec.catch_up = CatchUp::parse(&raw).ok_or_else(|| format!("'{field}.catchUp' must be skip or once."))?;
                 }
+                // MC-144: in the configuration, so in its hash: another command asks for approval again.
+                "precheck" => spec.precheck = Some(expect_scalar(item, &format!("{field}.precheck"))?.trim().to_string()),
                 "enabled" => spec.enabled = decode_bool(item, &format!("{field}.enabled"))?,
                 other => {
                     if !decode_action_key(&mut spec.action, other, item, &field)? {

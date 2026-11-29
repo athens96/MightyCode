@@ -141,6 +141,7 @@ mighty event emit release.done --data '{"version":"0.6.3"}'   # 运行等待此�
 ### 计划与触发器 {#schedules}
 在 {{ui:settings.nav.companion}} 标签页的 {{ui:automation.jobs.sectionTitle}} 框中，可以在设定的时间或事件发生时启动代理工作。选择工作区后，会显示它的计划和触发器、下次运行时间和上次结果。顶部显示今日花费、每日预算和今日自动化摘要。
 - **计划**：用 5 字段 cron（`0 9 * * 1-5`）或 RRULE 子集（`FREQ=DAILY|WEEKLY|HOURLY`、`BYHOUR`、`BYMINUTE`、`BYDAY`）设定。使用这台电脑的时区；因夏令时被跳过的时间会在切换后立即运行一次，出现两次的时间只在第一次运行。
+- **{{ui:automation.form.precheck}}**(`precheck`):到预约时间先在工作区文件夹中运行的 shell 命令(60 秒)。只有以 0 退出时才调用代理;其他代码视为无事可做而安静跳过,未能完成则连同原因跳过。{{ui:automation.jobs.runNow}} 不经检查直接运行。`.mighty.yaml` 的 `precheck` 相同,更改后需要重新批准。
 - **触发器**：GitHub（PR 打开、请求审查、CI 失败、发布版本、PR 合并、issue 打开；可用 `owner/name` 直接指定仓库）、Linear（问题进入所选状态）、Webhook，常驻检查（每隔几分钟运行一个 shell 命令，只有输出变化时才唤醒代理，最多到每日上限），以及 MCP 轮询（见下文）。GitHub 通过已登录的 `gh` 账号最多每 5 分钟检查一次，没有变化或断网时会降低频率。Linear 使用工作区已连接的 Linear。
 - **事件**：接收用 `mighty event emit <名字> --data '{"version":"0.6.3"}'` 发送的事件（像 `release.*` 这样末尾加 `*` 则接收所有以此开头的事件）。`scripts/release.py` 在发布完成后发送 `release.done`。
 - **机器人链**：其他机器人（`@名字`，任意机器人用 `@*`）的请求完成或失败时运行。机器人不会唤醒自己，链最多两级。
@@ -162,6 +163,7 @@ mighty event emit release.done --data '{"version":"0.6.3"}'   # 运行等待此�
 > **触发器**（GitHub、Linear、常驻检查、Webhook、MCP 轮询）只在应用运行时工作，无窗口启动的服务器也算在运行。电脑只为计划唤醒应用，所以要在应用关闭期间使用触发器，请开启 [{{ui:server.settings.loginToggle}}](#background)。在 {{ui:automation.wake.toggle}} 关闭时退出应用，计划也会停止（即使开启了[后台工作](#background)，也只会继续正在运行的工作），应用关闭期间错过的计划会在下次打开应用时只运行最近的一次。打开 {{ui:automation.form.skipMissed}} 后则不运行，只记录为“已跳过”。
 
 **接收 Webhook**：打开 {{ui:automation.listener.toggle}} 后，应用只在这台电脑的 `127.0.0.1:<端口>` 上接收请求（默认关闭）。每个 Webhook 触发器都有自己的地址（`http://127.0.0.1:<端口>/hooks/<id>`）和密钥，密钥保存在系统钥匙串中。请用密钥对请求正文做 HMAC-SHA256 签名，并通过 `X-Mighty-Signature-256: sha256=<hex>` 请求头发送（也支持 GitHub 的 `X-Hub-Signature-256`）。超过 256KB 的正文、签名错误的请求和重复的投递 ID（`X-Mighty-Delivery`）会被丢弃。要从外部（GitHub 或其他服务）接收，请自行在前面放置 ngrok 或 Cloudflare Tunnel 等隧道；应用不会打开隧道。
+- **Webhook 安全**:触发器行的 {{ui:automation.webhook.rotate}} 会生成并复制新密钥,旧密钥在 24 小时内仍可用。发送方加上 `X-Mighty-Timestamp`(Unix 秒)并对 `时间.正文` 签名后,相差超过 5 分钟的请求和重发的请求会被拒绝;打开 {{ui:automation.listener.timestamp}} 后只接收这类请求(GitHub 预设除外)。已接收的请求在重启后仍会记住。每个触发器每小时最多接收 120 次,行中显示拒绝次数和最近的原因。
 
 要与仓库共享的计划和触发器写在 `.mighty.yaml` 中。[与其他设置一样](delegation.md#mighty-yaml)，只有批准后才会运行；框中以只读方式显示，批准前会出现 {{ui:automation.jobs.approve}} 按钮。
 

@@ -1,0 +1,79 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import en from '@locales/en.json';
+import { ServicesContext, type AppServices } from '../app/context';
+import { translator } from '../i18n/locale';
+import { BotHomeView, type BotHomeActions } from './BotHome';
+import botHomeCss from './botHome.css?raw';
+import { headLine, isHome, jobLine, runLine, spentWords, type BotHomeJob, type BotHomeModel, type BotHomeRun } from './botHomeRules';
+
+const t = translator([en]);
+const now = new Date(2026, 10, 29, 8, 0);
+const at = (hours: number) => new Date(2026, 10, 29, hours, 0).toISOString();
+const job = (over: Partial<BotHomeJob> = {}): BotHomeJob => ({
+  key: 'k', name: 'standup', kind: 'Schedule', schedule: true, what: '0 9 * * *', next: at(9), enabled: true, own: true, runnable: true, ...over,
+});
+const run = (over: Partial<BotHomeRun> = {}): BotHomeRun => ({ id: 'r', name: 'standup', state: 'done', word: 'Done', reason: 'Schedule', at: at(7), times: 1, ...over });
+const home = (over: Partial<BotHomeModel> = {}): BotHomeModel => ({
+  pane: 'p', handle: 'kong', title: 'kong', agent: 'Claude Code', permission: 'Ask', wide: false, asleep: false, muted: false, paused: false,
+  spent: 0.5, approvals: [], jobs: [job()], runs: [], ...over,
+});
+const none = () => {};
+const actions: BotHomeActions = {
+  onRun: none, onTurn: none, onDecide: none, onMute: none, onSleep: none, onResume: none, onSettings: none, onOpenPane: none, onOpenUrl: none, onClose: none,
+};
+const draw = (model: BotHomeModel) => renderToStaticMarkup(createElement(ServicesContext.Provider, { value: { t } as unknown as AppServices },
+  createElement(BotHomeView, { home: model, note: null, busy: null, actions })));
+
+describe('the bot home (MC-144)', () => {
+  it('its head says what holds the bot back first, then what comes next', () => {
+    expect(headLine(home({ paused: true, asleep: true }), t, now)).toBe('Everything paused');
+    expect(headLine(home({ asleep: true }), t, now)).toBe(t('bot.sidebar.asleep'));
+    expect(headLine(home({ budget: 0.5 }), t, now)).toBe("Today's budget is spent");
+    expect(headLine(home(), t, now)).toBe('Next 09:00 · standup');
+    expect(headLine(home({ jobs: [job({ next: null, schedule: false })] }), t, now)).toBe('Waiting for an event');
+    expect(headLine(home({ jobs: [job({ next: null, runnable: false })] }), t, now)).toBe('Nothing planned');
+    expect(spentWords(home(), t)).toBe('$0.50 today');
+    expect(spentWords(home({ budget: 2 }), t)).toBe('$0.50 of $2.00 today');
+  });
+
+  it("a job's line says why it does not run, else when it does", () => {
+    expect(jobLine(job(), t, now)).toContain('09:00');
+    const off = jobLine(job({ why: 'Off' }), t, now);
+    expect(off.startsWith('Off · ')).toBe(true);
+    expect(off).not.toContain('09:00');
+    expect(jobLine(job({ schedule: false, kind: 'GitHub', what: 'ci_failed', next: null }), t, now)).toBe('GitHub · ci_failed');
+  });
+
+  it("a run's line counts alike skips and says why", () => {
+    expect(runLine(run({ state: 'skipped', word: 'Skipped', times: 12, why: 'nothing to do' }), now)).toBe('07:00 · Skipped ×12 · nothing to do');
+    expect(runLine(run({ costUsd: 0.1234 }), now)).toBe('07:00 · Done · $0.12 · Schedule');
+  });
+
+  it('only a model is drawn', () => {
+    expect(isHome(home())).toBe(true);
+    for (const bad of [null, undefined, {}, 'x', { handle: 'a' }]) expect(isHome(bad)).toBe(false);
+  });
+
+  it('draws what waits, the jobs and the runs, and turns only the app’s own jobs', () => {
+    const html = draw(home({
+      approvals: [{ id: 'a', name: 'release', what: 'run /release', subject: 'MC-1', title: 'v1', at: at(6) }],
+      jobs: [job(), job({ key: 'y', name: 'fromFile', own: false })],
+      runs: [run({ url: 'https://x.test/1' })],
+    }));
+    expect(html).toContain('data-testid="bot-home-needs"');
+    expect(html.match(/data-testid="bot-home-job"/g)).toHaveLength(2);
+    expect(html.match(/aria-label="standup"/g)).toHaveLength(1);
+    expect(html).toContain('.mighty.yaml');
+    expect(html).not.toContain('aria-label="fromFile"');
+    expect(html).not.toContain('bot-home-paused');
+    expect(draw(home({ paused: true }))).toContain('data-testid="bot-home-paused"');
+    // No key shows as itself.
+    expect(html).not.toMatch(/botHome\.|automation\.[a-z]/);
+  });
+
+  it('its cards have no colored left edge', () => {
+    expect(botHomeCss).not.toMatch(/border-left|border-inline-start|inset \d+px 0 0/);
+  });
+});

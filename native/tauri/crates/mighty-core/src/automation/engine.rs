@@ -78,6 +78,40 @@ pub fn skip(
     record
 }
 
+/// MC-144: [`skip`], for one that comes often (a precheck that found nothing to do): when the job's newest record is a skip for the
+/// same reason, that one says this time instead and becomes the newest, so a job that skips every few minutes keeps one record and
+/// the runs stay in the capped history.
+pub fn skip_quietly(
+    history: &mut History,
+    job: &JobRef,
+    reason: String,
+    scheduled_for: Option<DateTime<Utc>>,
+    id: String,
+    now: DateTime<Utc>,
+) -> RunRecord {
+    let same = |r: &RunRecord| r.workspace == job.workspace && r.origin == job.origin && r.name == job.name;
+    let newest = history.records.iter().rposition(same);
+    let alike = newest.filter(|at| {
+        let record = &history.records[*at];
+        record.state == RecordState::Skipped && record.reason == reason && record.error.is_none()
+    });
+    let Some(at) = alike else { return skip(history, job, reason, scheduled_for, id, now) };
+    let mut record = history.records.remove(at);
+    record.fired_at = text(now);
+    record.finished_at = Some(text(now));
+    record.scheduled_for = scheduled_for.map(text);
+    history.push(record.clone());
+    record
+}
+
+/// MC-144: the record `id` that never started, stopped; None when it is settled already.
+pub fn stop(history: &mut History, id: &str, now: DateTime<Utc>) -> Option<RunRecord> {
+    let record = history.get_mut(id).filter(|r| !r.state.finished())?;
+    record.state = RecordState::Stopped;
+    record.finished_at = Some(text(now));
+    Some(record.clone())
+}
+
 /// The pane a fire runs in.
 pub fn attach(history: &mut History, id: &str, pane: &str) {
     if let Some(record) = history.get_mut(id) {

@@ -1,0 +1,291 @@
+//! MC-144: the bot home: one panel of a bot (shell/BotHome.tsx) saying what it waits for, what comes next and how its last runs
+//! went, with the few things a person does there: 지금 실행, a job on or off, its notices off, sleep — and 모두 멈춤 for every bot.
+//!
+//! The model is read when the panel opens or asks again (`botHome`); it carries no prompt, only names, times, words and links.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use mighty_core::automation::records::{RecordState, RunRecord};
+use mighty_core::locale::Locale;
+use mighty_core::model::PaneBot;
+use serde_json::{Value, json};
+
+use crate::automation::fire::FireOutcome;
+use crate::automation::{Item, Job, Origin};
+use crate::host::{Host, Registry};
+use crate::methods::text as arg;
+
+/// The most runs the panel lists.
+pub const MAX_RUNS: usize = 20;
+
+/// One job's row: what starts it, when next, whether it is on and the person may turn it, why it does not run, its last run.
+pub fn job_row(l: &Locale, job: &Job, next: Option<DateTime<Utc>>, last: Option<&RunRecord>, paused: bool) -> Value {
+    let what = match &job.item {
+        Item::Schedule(s) => s.when().to_string(),
+        Item::Trigger(t) => crate::automation::trigger_spec_words(l, t),
+    };
+    let why = crate::automation::held_words(l, job, paused).or_else(|| crate::automation::triggers::problem_of(&job.key));
+    json!({
+        "key": job.key,
+        "name": job.name(),
+        "kind": crate::automation::kind_word(l, job.kind()),
+        "schedule": matches!(job.item, Item::Schedule(_)),
+        "what": what,
+        "next": next.filter(|_| job.runnable() && !paused).map(|at| at.to_rfc3339()),
+        "enabled": job.enabled(),
+        // A `.mighty.yaml` job is turned in its file.
+        "own": job.origin == Origin::App,
+        "runnable": job.runnable(),
+        "why": why,
+        "last": last.map(|r| json!({ "state": r.state.name(), "at": r.fired_at })),
+    })
+}
+
+/// One run: which job, how it went and why, what it cost, its link.
+pub fn run_row(l: &Locale, record: &RunRecord) -> Value {
+    let link = |url: &Option<String>| url.clone().filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+    json!({
+        "id": record.id,
+        "name": record.name,
+        "state": record.state.name(),
+        "word": crate::automation::state_word(l, record.state.name()),
+        "reason": record.reason,
+        "why": record.error,
+        "at": record.fired_at,
+        "costUsd": record.cost_usd,
+        "url": link(&record.url).or_else(|| link(&record.event_url)),
+        "pane": record.pane,
+    })
+}
+
+/// The newest runs of the jobs (by workspace, origin and name), newest first, quiet skips of one job in a row as one row with how
+/// many (`times`).
+pub fn run_rows(l: &Locale, jobs: &[Job], records: &[RunRecord]) -> Vec<Value> {
+    let of = |r: &RunRecord| jobs.iter().any(|j| j.workspace == r.workspace && j.origin.name() == r.origin && j.name() == r.name);
+    let mut out: Vec<(&RunRecord, usize)> = vec![];
+    for record in records.iter().filter(|r| of(r)) {
+        let alike = out.last().is_some_and(|(last, _)| {
+            last.state == RecordState::Skipped
+                && (last.state, &last.name, &last.error, &last.reason) == (record.state, &record.name, &record.error, &record.reason)
+        });
+        if alike && let Some((_, times)) = out.last_mut() {
+            *times += 1;
+        } else if out.len() == MAX_RUNS {
+            break;
+        } else {
+            out.push((record, 1));
+        }
+    }
+    out.into_iter()
+        .map(|(record, times)| {
+            let mut row = run_row(l, record);
+            row["times"] = json!(times);
+            row
+        })
+        .collect()
+}
+
+/// The jobs in the order they come: the soonest next first, then what waits for an event, then what does not run.
+pub fn in_order<'a>(jobs: &'a [Job], next: &HashMap<String, DateTime<Utc>>) -> Vec<&'a Job> {
+    let mut out: Vec<&Job> = jobs.iter().collect();
+    out.sort_by_key(|j| (!j.runnable(), next.get(&j.key).copied().unwrap_or(DateTime::<Utc>::MAX_UTC), j.name().to_string()));
+    out
+}
+
+/// What 지금 실행 says came of it.
+pub fn run_answer(l: &Locale, handle: &str, outcome: &FireOutcome) -> Value {
+    match outcome {
+        FireOutcome::Started => json!({ "ok": true, "note": l.get_with("botHome.started", &[("handle", handle)]) }),
+        FireOutcome::Emitted(words) => json!({ "ok": true, "note": words }),
+        FireOutcome::Asleep(words) | FireOutcome::OverBudget(words) | FireOutcome::Quiet(words) | FireOutcome::Failed(words) => {
+            json!({ "error": words })
+        }
+    }
+}
+
+fn model(host: &Arc<Host>, pane: &str) -> Value {
+    let l = host.locale;
+    let (bot, title, provider, workspace) = {
+        let view = host.view();
+        let Some(session) = view.snapshot.session(pane) else { return Value::Null };
+        let Some(bot) = session.bot.clone() else { return Value::Null };
+        let workspace = view.snapshot.workspace(session.workspace_id()).filter(|w| !w.is_bot_home()).map(|w| w.name().to_string());
+        (bot, session.title().to_string(), session.provider().to_string(), workspace)
+    };
+    let paused = crate::automation::paused();
+    let jobs = crate::automation::jobs_of_bot(&bot.handle);
+    let next = crate::automation::next_fires();
+    let keys: Vec<&str> = jobs.iter().map(|j| j.key.as_str()).collect();
+    let approvals: Vec<Value> = crate::automation::policy::approvals(host)
+        .into_iter()
+        .filter(|a| keys.contains(&a.key.as_str()))
+        .map(|a| json!({ "id": a.id, "name": a.name, "what": a.what, "subject": a.event.subject, "title": a.event.title, "at": a.at }))
+        .collect();
+    let permission = crate::automation::permission_of(host, pane);
+    let spent = crate::automation::bot_spent_today(&bot.handle);
+    let records = crate::automation::recent(None, mighty_core::automation::records::MAX_RECORDS);
+    let rows: Vec<Value> = in_order(&jobs, &next)
+        .into_iter()
+        .map(|j| job_row(&l, j, next.get(&j.key).copied(), crate::automation::last_of(j).as_ref(), paused))
+        .collect();
+    json!({
+        "pane": pane,
+        "handle": bot.handle,
+        "title": title,
+        "agent": mighty_run::providers::name(&provider),
+        "workspace": workspace,
+        "permission": mighty_composer::runtime::permission_label(&provider, &permission, &l),
+        "wide": mighty_core::bot_risk::reach(&permission) >= 3,
+        "asleep": bot.is_asleep(),
+        "muted": crate::automation::is_muted(pane),
+        "paused": paused,
+        "spent": spent,
+        "budget": bot.budget_per_day,
+        "approvals": approvals,
+        "jobs": rows,
+        "runs": run_rows(&l, &jobs, &records),
+    })
+}
+
+/// The job `key`, when it is the bot's on `pane`.
+fn job_of(host: &Host, pane: &str, key: &str) -> Option<Job> {
+    let handle = host.view().snapshot.session(pane).and_then(|p| p.bot.as_ref().map(|b| b.handle.clone()))?;
+    crate::automation::job(key).filter(|j| j.action().bot().is_some_and(|b| PaneBot::key(&b) == PaneBot::key(&handle)))
+}
+
+pub fn register(methods: &mut Registry) {
+    methods.add("botHome", |host: Arc<Host>, args| async move { Ok(model(&host, arg(&args, "paneId").unwrap_or_default())) });
+    // 지금 실행.
+    methods.add("botHomeRun", |host: Arc<Host>, args| async move {
+        let (pane, key) = (arg(&args, "paneId").unwrap_or_default().to_string(), arg(&args, "key").unwrap_or_default().to_string());
+        let ran = match job_of(&host, &pane, &key) {
+            Some(job) => crate::automation::run_now_outcome(&host, &job.key).await.map(|outcome| (job, outcome)),
+            None => Err(host.locale.get("automation.retry.gone")),
+        };
+        Ok(match ran {
+            Ok((job, outcome)) => run_answer(&host.locale, &job.action().bot().unwrap_or_default(), &outcome),
+            Err(error) => json!({ "error": error }),
+        })
+    });
+    // A job of the app's own turned on or off.
+    methods.add("botHomeJob", |host: Arc<Host>, args| async move {
+        let on = args.get("on").and_then(Value::as_bool).unwrap_or(false);
+        let job = job_of(&host, arg(&args, "paneId").unwrap_or_default(), arg(&args, "key").unwrap_or_default());
+        match job.filter(|j| j.origin == Origin::App) {
+            Some(job) => {
+                crate::automation::set_enabled(&host, &job.workspace, matches!(job.item, Item::Trigger(_)), job.name(), on);
+                Ok(json!({ "ok": true }))
+            }
+            None => Ok(json!({ "error": host.locale.get("automation.retry.gone") })),
+        }
+    });
+    methods.add("botMute", |host: Arc<Host>, args| async move {
+        if let Some(pane) = arg(&args, "paneId") {
+            crate::automation::set_muted(&host, pane, args.get("on").and_then(Value::as_bool).unwrap_or(false));
+        }
+        Ok(Value::Null)
+    });
+    // 모두 멈춤 (`stop`: and the runs going on now).
+    methods.add("botsPause", |host: Arc<Host>, args| async move {
+        let flag = |name: &str| args.get(name).and_then(Value::as_bool).unwrap_or(false);
+        let stopped = crate::automation::set_paused(&host, flag("on"), flag("stop")).await;
+        Ok(json!({ "stopped": stopped }))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use mighty_core::automation::spec::{Action, FireMode, ScheduleSpec};
+
+    use super::*;
+
+    fn job(name: &str, enabled: bool) -> Job {
+        Job {
+            key: format!("w:app:s:{name}"),
+            workspace: "w".into(),
+            workspace_name: "Shop".into(),
+            workspace_path: "/w".into(),
+            origin: Origin::App,
+            approved: true,
+            item: Item::Schedule(ScheduleSpec {
+                name: name.into(),
+                cron: Some("0 9 * * *".into()),
+                enabled,
+                action: Action { prompt: "secret prompt".into(), mode: FireMode::Heartbeat, pane: Some("@a".into()), ..Action::default() },
+                ..ScheduleSpec::default()
+            }),
+            error: None,
+        }
+    }
+
+    fn record(id: &str, name: &str, state: RecordState, why: Option<&str>) -> RunRecord {
+        let l = serde_json::json!({
+            "id": id, "workspace": "w", "workspaceName": "Shop", "name": name, "origin": "app", "kind": "schedule", "reason": "r",
+            "firedAt": "2026-11-29T09:00:00Z", "state": state.name(), "error": why, "url": "javascript:alert(1)"
+        });
+        serde_json::from_value(l).unwrap()
+    }
+
+    #[test]
+    fn the_soonest_job_comes_first_and_the_ones_off_last() {
+        let jobs = vec![job("off", false), job("later", true), job("waits", true), job("soon", true)];
+        let at = |h: u32| DateTime::parse_from_rfc3339(&format!("2026-11-29T{h:02}:00:00Z")).unwrap().with_timezone(&Utc);
+        let next: HashMap<String, DateTime<Utc>> = [("w:app:s:later".to_string(), at(12)), ("w:app:s:soon".to_string(), at(9))].into();
+        let names: Vec<&str> = in_order(&jobs, &next).iter().map(|j| j.name()).collect();
+        assert_eq!(names, ["soon", "later", "waits", "off"]);
+    }
+
+    #[test]
+    fn a_row_says_why_a_job_does_not_run_and_carries_no_prompt() {
+        let l = Locale::new("en");
+        let at = Utc::now();
+        let on = job_row(&l, &job("a", true), Some(at), None, false);
+        assert!(on["why"].is_null() && on["next"].is_string());
+        let paused = job_row(&l, &job("a", true), Some(at), None, true);
+        assert!(paused["why"].is_string() && paused["next"].is_null(), "{paused}");
+        let off = job_row(&l, &job("a", false), None, Some(&record("1", "a", RecordState::Failed, Some("boom"))), false);
+        assert_eq!((off["enabled"].as_bool(), off["last"]["state"].as_str()), (Some(false), Some("failed")));
+        assert!(!format!("{on}{paused}{off}").contains("secret prompt"));
+    }
+
+    /// 지금 실행 says it started only when it did: a run over the budget, or one that could not start, says why.
+    #[test]
+    fn run_now_says_what_came_of_it() {
+        for language in mighty_core::locale::LANGUAGES {
+            let l = Locale::new(language);
+            let of = |outcome| run_answer(&l, "kong", &outcome);
+            let started = of(FireOutcome::Started);
+            let words = started["note"].as_str().unwrap_or("");
+            assert!(started["ok"] == true && words.contains("@kong") && !words.starts_with("botHome"), "{language}: {started}");
+            assert_ne!(words, l.get_with("bot.report.rerunStarted", &[("handle", "kong")]), "{language}: it was not run before");
+            assert_eq!(of(FireOutcome::Emitted("sent x".into()))["note"], "sent x");
+            for outcome in [
+                FireOutcome::OverBudget("why".into()),
+                FireOutcome::Failed("why".into()),
+                FireOutcome::Asleep("why".into()),
+                FireOutcome::Quiet("why".into()),
+            ] {
+                let answer = of(outcome);
+                assert!(answer["ok"].is_null() && answer["error"] == "why", "{answer}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bot_s_runs_are_its_own_and_alike_skips_are_one_row() {
+        let l = Locale::new("en");
+        let mut records = vec![record("1", "a", RecordState::Done, None)];
+        records.extend((0..30).map(|i| record(&format!("s{i}"), "a", RecordState::Skipped, Some("nothing"))));
+        records.push(record("f", "a", RecordState::Failed, Some("boom")));
+        records.push(record("f2", "a", RecordState::Failed, Some("boom")));
+        records.push(record("x", "someone else's", RecordState::Done, None));
+        let rows = run_rows(&l, &[job("a", true)], &records);
+        let seen: Vec<(&str, u64)> = rows.iter().map(|r| (r["id"].as_str().unwrap(), r["times"].as_u64().unwrap())).collect();
+        assert_eq!(seen, [("1", 1), ("s0", 30), ("f", 1), ("f2", 1)]);
+        assert!(rows[0]["url"].is_null(), "only http links");
+        let many: Vec<RunRecord> = (0..50).map(|i| record(&i.to_string(), "a", RecordState::Done, None)).collect();
+        assert_eq!(run_rows(&l, &[job("a", true)], &many).len(), MAX_RUNS);
+    }
+}

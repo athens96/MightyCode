@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use mighty_core::automation::outside::{is_outside_association, mark_outside};
 use mighty_core::automation::spec::GitHubEvent;
 use mighty_core::automation::watch::TriggerEvent;
 use mighty_platform::SpawnRequest;
@@ -138,6 +139,33 @@ pub fn events_of(event: GitHubEvent, repo: &str, body: &Value) -> Vec<TriggerEve
         .collect()
 }
 
+/// MC-144: whether the pull request or issue `item` was opened by someone outside its repository.
+fn outside_author(item: &Value) -> bool {
+    is_outside_association(text(item, "author_association"))
+}
+
+/// MC-144: whether a workflow run is of a fork's code (a fork deleted since leaves no head repository).
+fn of_a_fork(run: &Value) -> bool {
+    let name = |key: &str| run.get(key).map(|r| text(r, "full_name")).unwrap_or("");
+    let (head, own) = (name("head_repository"), name("repository"));
+    !own.is_empty() && !head.eq_ignore_ascii_case(own)
+}
+
+/// MC-144: whether a GitHub webhook's body is by someone outside: the author of its pull request, issue, discussion, comment or
+/// review, or a fork's workflow run.
+pub fn body_is_outside(body: &Value) -> bool {
+    ["pull_request", "issue", "discussion", "comment", "review"].iter().filter_map(|key| body.get(*key)).any(outside_author)
+        || body.get("workflow_run").is_some_and(of_a_fork)
+}
+
+/// `event` marked as made from outside when `outside`.
+fn marked(mut event: TriggerEvent, outside: bool) -> TriggerEvent {
+    if outside {
+        mark_outside(&mut event);
+    }
+    event
+}
+
 /// The events an answer holds, each with its subject.
 fn events_in(event: GitHubEvent, body: &Value) -> Vec<(TriggerEvent, String)> {
     let items = || body.as_array().into_iter().flatten();
@@ -154,7 +182,7 @@ fn events_in(event: GitHubEvent, body: &Value) -> Vec<(TriggerEvent, String)> {
                     fields: pr_fields(pr, number),
                     ..TriggerEvent::default()
                 };
-                Some((event, format!("PR#{number}")))
+                Some((marked(event, outside_author(pr)), format!("PR#{number}")))
             })
             .collect(),
         GitHubEvent::ReviewRequested => items()
@@ -199,7 +227,7 @@ fn events_in(event: GitHubEvent, body: &Value) -> Vec<(TriggerEvent, String)> {
                     ]),
                     ..TriggerEvent::default()
                 };
-                Some((event, format!("run-{id}")))
+                Some((marked(event, of_a_fork(run)), format!("run-{id}")))
             })
             .collect(),
         GitHubEvent::ReleasePublished => items()
@@ -258,7 +286,7 @@ fn events_in(event: GitHubEvent, body: &Value) -> Vec<(TriggerEvent, String)> {
                     ]),
                     ..TriggerEvent::default()
                 };
-                Some((event, format!("issue#{number}")))
+                Some((marked(event, outside_author(issue)), format!("issue#{number}")))
             })
             .collect(),
     }
@@ -376,6 +404,32 @@ mod tests {
         assert_eq!(opened.len(), 1, "pull requests in the issues list are not issues");
         assert_eq!(opened[0].fields.get("issue.title").map(String::as_str), Some("Crash"));
         assert_eq!(endpoint(GitHubEvent::PrMerged, "a/b"), "repos/a/b/pulls?state=closed&sort=updated&direction=desc&per_page=20");
+    }
+
+    /// MC-144: a pull request or an issue by someone outside the repository, and a fork's CI run, say so.
+    #[test]
+    fn events_from_outside_the_repository_are_marked() {
+        let outside = |event: GitHubEvent, body: Value| mighty_core::automation::outside::is_outsider(&events_of(event, "o/r", &body)[0]);
+        let pr =
+            |word: &str| serde_json::json!([{"number": 1, "title": "t", "author_association": word, "merged_at": "2026-11-25T01:00:00Z"}]);
+        assert!(outside(GitHubEvent::PrOpened, pr("NONE")) && outside(GitHubEvent::IssueOpened, pr("CONTRIBUTOR")));
+        assert!(!outside(GitHubEvent::PrOpened, pr("MEMBER")));
+        assert!(!outside(GitHubEvent::PrMerged, pr("NONE")), "someone of the repository merged it");
+        let run = |head: &str| serde_json::json!({"workflow_runs": [{"id": 1, "head_branch": "main", "repository": {"full_name": "o/r"}, "head_repository": {"full_name": head}}]});
+        assert!(outside(GitHubEvent::CiFailed, run("evil/r")), "a fork's main branch is not ours");
+        assert!(!outside(GitHubEvent::CiFailed, run("O/R")));
+    }
+
+    /// MC-144: a fork deleted after its run leaves no `head_repository`: still not this repository's code.
+    #[test]
+    fn a_run_whose_fork_is_gone_is_from_outside() {
+        for head in [serde_json::json!(null), serde_json::json!({})] {
+            let run = serde_json::json!({"id": 1, "head_branch": "main", "repository": {"full_name": "o/r"}, "head_repository": head});
+            let event = &events_of(GitHubEvent::CiFailed, "o/r", &serde_json::json!({ "workflow_runs": [run] }))[0];
+            assert!(mighty_core::automation::outside::is_outsider(event), "{head}");
+            assert!(body_is_outside(&serde_json::json!({ "workflow_run": run })), "{head}");
+        }
+        assert!(body_is_outside(&serde_json::json!({"discussion": {"author_association": "NONE"}})), "a discussion has an author too");
     }
 
     /// MC-97: each GitHub event's envelope: from `github:<repo>`, its type, its subject and its author.

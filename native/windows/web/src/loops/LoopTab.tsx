@@ -3,13 +3,14 @@
 import { useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
-import { useCall, useMenu, type MenuItem } from '../shell/parts';
+import { StatusGlyph, useCall, useMenu, type MenuItem } from '../shell/parts';
 import { closeLoopDetail, openLoopCreateIn, openLoopDetail } from './events';
 import {
   groupLoops, isFinished, iterationProgress, loopGroupKeys, loopMatches, loopRowText, meterFraction, stateChip,
   type LoopGroup,
 } from './model';
 import type { LoopRecord } from './types';
+import { useNow } from './useNow';
 import './loops.css';
 
 const groupDotTone: Record<LoopGroup, string> = {
@@ -35,6 +36,7 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
     setFolded((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
   };
 
+  const now = useNow(loops.some((loop) => loop.state === 'running'), 15_000);
   const shown = loops.filter((loop) => loopMatches(loop, search));
   const groups = groupLoops(shown);
 
@@ -64,7 +66,7 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
 
   const renderRow = (loop: LoopRecord) => {
     const chip = stateChip(loop, t);
-    const text = loopRowText(loop, t);
+    const text = loopRowText(loop, t, now);
     const finished = isFinished(loop);
     // MC-132: the meter shows the iterations used (a loop has no cost limit for now); the cost stays as text.
     const progress = iterationProgress(loop);
@@ -84,7 +86,7 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
         onContextMenu={(event) => menu.atPointer(event, rowMenu(loop))}
       >
         <span className="sidebar-loop-row-head">
-          <span className={'loop-dot tone-' + chip.tone} aria-hidden="true" />
+          {loop.state === 'running' ? <StatusGlyph tone="run" size={13} /> : <span className={'loop-dot tone-' + chip.tone} aria-hidden="true" />}
           <span className="sidebar-loop-row-title">{loop.title}</span>
           <span className={'loop-state-chip tone-' + chip.tone} data-testid="sidebar-loop-chip">{chip.label}</span>
         </span>

@@ -76,7 +76,18 @@ export function devLoops(): LoopRecord[] {
       title: 'Fix PR 214 until CI is green',
       goal: 'Fix all failing unit tests and type errors on PR 214 without editing tests.',
       state: 'running',
-      phase: 'repair',
+      phase: 'verify',
+      bot: 'cloud',
+      judge: 'auto',
+      improve: { lenses: ['security', 'ux'], rounds: 1 },
+      progress: {
+        step: 'check',
+        since: minsAgo(9),
+        checks: [
+          { id: 'c-type', state: 'passed', durationMs: 4100, summary: 'passed' },
+          { id: 'c-test', state: 'running', startedAt: minsAgo(8), line: 'test git::merge_keeps_both_sides ... ok' },
+        ],
+      },
       criteria: [
         {
           id: 'c-type',
@@ -96,7 +107,7 @@ export function devLoops(): LoopRecord[] {
         },
       ],
       criteriaHash: 'ab12cd34ef567890',
-      limits: { maxIterations: 10, maxMinutes: 120, maxCostUsd: 5 },
+      limits: { maxIterations: 10, maxMinutes: 360, maxCostUsd: 5 },
       iterations: [
         { n: 1, kind: 'build', runId: 'run-1', startedAt: minsAgo(12), finishedAt: minsAgo(7), outcome: 'failed', failed: ['c-type', 'c-test'], changedFiles: 4, added: 40, removed: 11, costUsd: 0.62 },
         { n: 2, kind: 'repair', runId: 'run-2', startedAt: minsAgo(7), finishedAt: minsAgo(2), outcome: 'failed', failed: ['c-test'], changedFiles: 2, added: 18, removed: 6, costUsd: 0.45 },
@@ -243,7 +254,7 @@ export function devHost(): HostPort {
             { id: 'c3', text: 'Checklist complete', check: { kind: 'checklist', name: 'checklist', command: null, cwd: null }, level: 'L1', status: 'pending', evidence: null },
           ],
           criteriaHash: null,
-          limits: { maxIterations: 10, maxMinutes: 120, maxCostUsd: 5 },
+          limits: { maxIterations: 10, maxMinutes: 360, maxCostUsd: 5 },
           iterations: [],
           guard: { protectedFiles: 42, touched: [], testsAtStart: 310, testsNow: 310, skipsAdded: 0, flags: [] },
           costUsd: 0,
@@ -283,7 +294,7 @@ export function devHost(): HostPort {
           phase: 'build',
           criteria,
           criteriaHash: 'devhash012345678',
-          limits: a.limits ?? { maxIterations: 10, maxMinutes: 120, maxCostUsd: 5 },
+          limits: a.limits ?? { maxIterations: 10, maxMinutes: 360, maxCostUsd: 5 },
           iterations: [{ n: 1, kind: 'build', runId: 'run-dev-1', startedAt: new Date().toISOString(), finishedAt: null, outcome: 'running', failed: [], changedFiles: 0, added: 0, removed: 0, costUsd: 0 }],
           guard: { protectedFiles: 42, touched: [], testsAtStart: 310, testsNow: 310, skipsAdded: 0, flags: [] },
           costUsd: 0,

@@ -29,6 +29,9 @@ pub struct BotSchedule {
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catch_up: Option<CatchUp>,
+    /// MC-144: a shell command that must exit 0 for the schedule to run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck: Option<String>,
     /// MC-99: what it does and what that takes.
     #[serde(default, rename = "do", skip_serializing_if = "ActionKind::is_ask")]
     pub kind: ActionKind,
@@ -166,6 +169,7 @@ impl BotSpec {
                 cron: s.cron.clone().filter(|c| !c.trim().is_empty()),
                 rrule: s.rrule.clone().filter(|r| !r.trim().is_empty()),
                 catch_up: s.catch_up.unwrap_or_default(),
+                precheck: s.precheck.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string),
                 enabled: true,
                 action: action(&s.prompt, s.kind, &s.with),
             })
@@ -184,6 +188,11 @@ impl BotSpec {
             })
             .collect();
         (schedules, triggers)
+    }
+
+    /// MC-140: whether one of its jobs is given the name `name`.
+    pub fn names_job(&self, name: &str) -> bool {
+        self.schedules.iter().map(|s| &s.name).chain(self.triggers.iter().map(|t| &t.name)).flatten().any(|n| n.trim() == name)
     }
 
     /// MC-140: names each job left without one after those in `taken` (the bot's jobs), so a job added beside them replaces none.

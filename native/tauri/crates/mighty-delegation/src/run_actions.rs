@@ -128,6 +128,16 @@ const PIPE_DRAIN_GRACE: Duration = Duration::from_secs(2);
 
 /// Runs `request` (stdin closed), reading its output, for at most `timeout`; past it the script and everything it started are ended.
 pub async fn run_bounded(processes: &dyn ProcessHost, request: SpawnRequest, timeout: Duration) -> ScriptOutcome {
+    run_bounded_into(processes, request, timeout, Arc::default()).await
+}
+
+/// [`run_bounded`], its output kept in `kept` as it comes, so a caller can show what a long script says meanwhile.
+pub async fn run_bounded_into(
+    processes: &dyn ProcessHost,
+    request: SpawnRequest,
+    timeout: Duration,
+    kept: Arc<Mutex<Vec<u8>>>,
+) -> ScriptOutcome {
     let mut child = match processes.spawn(request).await {
         Ok(child) => child,
         Err(error) => return ScriptOutcome { exit_code: None, timed_out: false, output: String::new(), error: Some(error.to_string()) },
@@ -135,7 +145,6 @@ pub async fn run_bounded(processes: &dyn ProcessHost, request: SpawnRequest, tim
     let control = child.control();
     drop(child.stdin.take());
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-    let kept: Arc<Mutex<Vec<u8>>> = Arc::default();
 
     let pump = |reader: Option<mighty_platform::process::ChildReader>, kept: Arc<Mutex<Vec<u8>>>| async move {
         use tokio::io::AsyncReadExt as _;

@@ -550,12 +550,40 @@ async fn run_round(host: &Arc<Host>, ctx: &Context, shot_prefix: &str, stopped: 
     round
 }
 
+/// The most characters of a running command's line that are shown.
+const LINE_CHARS: usize = 160;
+
+/// The last whole line with words of a running command's output, its colours and secrets taken out. A line still being written is left
+/// for the next look (half a secret is not recognised as one), as is one that began before what is kept.
+pub(crate) fn last_line(kept: &[u8], secrets: &[String]) -> Option<String> {
+    let text = String::from_utf8_lossy(kept);
+    let whole = &text[..text.rfind(['\n', '\r'])?];
+    let mut lines = whole.split(['\n', '\r']);
+    if kept.len() >= run_actions::ScriptOutcome::KEEP {
+        lines.next();
+    }
+    let line = lines.rev().map(|l| verify::strip_ansi(l).trim().to_string()).find(|l| !l.is_empty())?;
+    Some(verify::cap_chars(&redact_with(&line, secrets), LINE_CHARS))
+}
+
 pub(crate) async fn run_command(
     host: &Arc<Host>,
     ctx: &Context,
     name: &str,
     spec: &VerifyCommandSpec,
     secrets: &[String],
+) -> CommandResult {
+    run_command_into(host, ctx, name, spec, secrets, Arc::default()).await
+}
+
+/// [`run_command`], its output in `kept` as it comes (raw: [`last_line`] reads it for showing).
+pub(crate) async fn run_command_into(
+    host: &Arc<Host>,
+    ctx: &Context,
+    name: &str,
+    spec: &VerifyCommandSpec,
+    secrets: &[String],
+    kept: Arc<std::sync::Mutex<Vec<u8>>>,
 ) -> CommandResult {
     let began = Instant::now();
     let failed = |error: String| CommandResult {
@@ -572,7 +600,7 @@ pub(crate) async fn run_command(
         Ok(made) => made,
         Err(error) => return failed(error),
     };
-    let outcome = run_actions::run_bounded(host.processes.as_ref(), request, spec.timeout()).await;
+    let outcome = run_actions::run_bounded_into(host.processes.as_ref(), request, spec.timeout(), kept).await;
     if let Some(sandbox) = sandbox {
         sandbox.close();
     }

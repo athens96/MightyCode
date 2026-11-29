@@ -1,0 +1,193 @@
+// MC-144: the bot home: a panel at the window's right edge (the 알림 함's place) about one bot: what waits for the person, its
+// schedules and triggers (what comes next first) with 지금 실행 and a switch, and its last runs with why each went as it did. Its head
+// says what it is doing, its permission and what it spent today; its notices and its sleep are turned there. Opened from a bot row's
+// menu. The host's bot_home.rs makes the model and does what is asked.
+import { useCallback, useEffect, useState } from 'react';
+import { useServices, useStoreSelector } from '../app/context';
+import { Icon } from '../icons/Icon';
+import { headLine, isHome, jobLine, lastWords, runDots, runLine, spentWords, type BotHomeModel } from './botHomeRules';
+import { usePageOverlay } from './overlay';
+import './reportBox.css';
+import './botHome.css';
+
+/** The event that opens it: its detail the bot's pane. */
+export const openBotHomeEvent = 'mighty:open-bot-home';
+export function openBotHome(pane: string) {
+  window.dispatchEvent(new CustomEvent<string>(openBotHomeEvent, { detail: pane }));
+}
+
+export interface BotHomeActions {
+  onRun: (key: string) => void;
+  onTurn: (key: string, on: boolean) => void;
+  onDecide: (id: string, run: boolean) => void;
+  onMute: (on: boolean) => void;
+  onSleep: (on: boolean) => void;
+  onResume: () => void;
+  onSettings: () => void;
+  onOpenPane: (pane: string) => void;
+  onOpenUrl: (url: string) => void;
+  onClose: () => void;
+}
+
+/** The panel's contents. `busy` is the job or approval an answer is awaited for. */
+export function BotHomeView({ home, note, busy, actions }: { home: BotHomeModel; note: string | null; busy: string | null; actions: BotHomeActions }) {
+  const { t } = useServices();
+  return (
+    <>
+      <header className="report-box-head bot-home-head">
+        <Icon name="bot" size={15} />
+        <b>@{home.handle}</b>
+        <span className="report-card-job">{[home.agent, home.workspace ?? ''].filter(Boolean).join(' · ')}</span>
+        <span className="spacer" />
+        <button type="button" className="icon-button" title={t('bot.menu.edit')} aria-label={t('bot.menu.edit')} data-testid="bot-home-settings" onClick={actions.onSettings}><Icon name="settings" size={13} /></button>
+        <button type="button" className="icon-button" title={t('common.close')} aria-label={t('common.close')} data-testid="bot-home-close" onClick={actions.onClose}><Icon name="x" size={13} /></button>
+      </header>
+      <div className="bot-home-facts" data-testid="bot-home-line">
+        <span>{headLine(home, t)}</span>
+        <span>{spentWords(home, t)}</span>
+        <span className={home.wide ? 'tone-text-wait' : ''}>{t('bot.dialog.permission')}: {home.permission}</span>
+      </div>
+      {home.paused && (
+        <div className="report-box-note bot-home-paused" data-testid="bot-home-paused">
+          <span>{t('automation.paused.banner')}</span>
+          <button type="button" className="btn" onClick={actions.onResume}>{t('automation.paused.resume')}</button>
+        </div>
+      )}
+      {note && <p className="report-box-note" role="status" data-testid="bot-home-note">{note}</p>}
+      <div className="report-box-body">
+        {home.approvals.length > 0 && (
+          <section data-testid="bot-home-needs">
+            <h3 className="report-day">{t('botHome.needsYou')}</h3>
+            {home.approvals.map((a) => (
+              <article key={a.id} className="report-card">
+                <div className="report-card-head approval-head">
+                  <span className="tone-dot dot-wait" aria-hidden="true" />
+                  <b>{a.name}</b>
+                  <span className="report-card-job">{a.subject}</span>
+                </div>
+                {a.title && <p className="report-summary">{a.title}</p>}
+                <p className="bot-home-line">{a.what}</p>
+                <div className="report-actions">
+                  <button type="button" className="btn primary" disabled={busy === a.id || home.paused} onClick={() => actions.onDecide(a.id, true)}>{t('automation.approvals.run')}</button>
+                  <button type="button" className="btn" disabled={busy === a.id} onClick={() => actions.onDecide(a.id, false)}>{t('automation.approvals.skip')}</button>
+                </div>
+              </article>
+            ))}
+          </section>
+        )}
+        <section data-testid="bot-home-jobs">
+          <h3 className="report-day">{t('botHome.upcoming')}</h3>
+          {home.jobs.length === 0 && <p className="bot-home-empty">{t('botHome.noJobs')}</p>}
+          {home.jobs.map((job) => (
+            <article key={job.key} className="report-card" data-testid="bot-home-job">
+              <div className="report-card-head">
+                {job.last && <span className={'tone-dot ' + runDots[job.last.state]} role="img" aria-label={lastWords(job.last, t)} title={lastWords(job.last, t)} />}
+                <b>{job.name}</b>
+                <span className="spacer" />
+                {job.own
+                  ? (
+                    <label className="bot-home-switch">
+                      <input type="checkbox" checked={job.enabled} disabled={busy === job.key} aria-label={job.name} onChange={(event) => actions.onTurn(job.key, event.target.checked)} />
+                      {t(job.enabled ? 'botHome.on' : 'botHome.off')}
+                    </label>
+                  )
+                  : <span className="report-card-job">.mighty.yaml</span>}
+              </div>
+              <p className="bot-home-line">{jobLine(job, t)}</p>
+              <div className="report-actions">
+                <button type="button" className="btn" disabled={!job.runnable || busy === job.key} data-testid="bot-home-run" onClick={() => actions.onRun(job.key)}>{t('automation.jobs.runNow')}</button>
+              </div>
+            </article>
+          ))}
+        </section>
+        <section data-testid="bot-home-runs">
+          <h3 className="report-day">{t('botHome.runs')}</h3>
+          {home.runs.length === 0 && <p className="bot-home-empty">{t('automation.history.empty')}</p>}
+          {home.runs.map((run) => (
+            <article key={run.id} className="report-card" data-testid="bot-home-run-row">
+              <div className="report-card-head">
+                <span className={'tone-dot ' + runDots[run.state]} aria-hidden="true" />
+                <b>{run.name}</b>
+                <span className="spacer" />
+                {run.url && <button type="button" className="link-button" title={run.url} onClick={() => actions.onOpenUrl(run.url!)}>{t('botHome.result')}</button>}
+                {run.pane && <button type="button" className="link-button" onClick={() => actions.onOpenPane(run.pane!)}>{t('notice.go')}</button>}
+              </div>
+              <p className="bot-home-line">{runLine(run)}</p>
+            </article>
+          ))}
+        </section>
+      </div>
+      <footer className="bot-home-foot">
+        <label className="bot-home-switch"><input type="checkbox" checked={home.muted} data-testid="bot-home-mute" onChange={(event) => actions.onMute(event.target.checked)} />{t('botHome.mute')}</label>
+        <label className="bot-home-switch"><input type="checkbox" checked={home.asleep} data-testid="bot-home-sleep" onChange={(event) => actions.onSleep(event.target.checked)} />{t('bot.menu.sleep')}</label>
+      </footer>
+    </>
+  );
+}
+
+/** Mounted once in the shell: shows the panel while it is open. */
+export function BotHomeHost() {
+  const [pane, setPane] = useState<string | null>(null);
+  useEffect(() => {
+    const show = (event: Event) => setPane((event as CustomEvent<string>).detail || null);
+    window.addEventListener(openBotHomeEvent, show);
+    return () => window.removeEventListener(openBotHomeEvent, show);
+  }, []);
+  const close = useCallback(() => setPane(null), []);
+  return pane ? <BotHome key={pane} pane={pane} onClose={close} /> : null;
+}
+
+function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
+  const { t, bridge, store } = useServices();
+  usePageOverlay(true);
+  const [home, setHome] = useState<BotHomeModel | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  // Read again whenever something it shows may have moved.
+  const version = useStoreSelector((state) => state.shell?.eventInboxVersion ?? 0);
+  const approvals = useStoreSelector((state) => state.shell?.automationApprovals ?? 0);
+  const paused = useStoreSelector((state) => state.shell?.automationPaused ?? false);
+  const row = useStoreSelector((state) => JSON.stringify(state.shell?.bots?.find((bot) => bot.id === pane) ?? null));
+  const load = useCallback(() => {
+    void bridge.call<unknown>('botHome', { paneId: pane }).then((value) => { if (isHome(value)) setHome(value); else onClose(); }, () => onClose());
+  }, [bridge, pane, onClose]);
+  useEffect(load, [load, version, approvals, paused, row]);
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [onClose]);
+  if (!home) return null;
+  const ask = (id: string, method: string, args: Record<string, unknown>, done: string | null) => {
+    setBusy(id);
+    void bridge.call<{ ok?: boolean; error?: string; note?: string }>(method, args)
+      .then((answer) => setNote(answer?.error ?? answer?.note ?? done), () => setNote(t('automation.retry.gone')))
+      .finally(() => { setBusy(null); load(); });
+  };
+  const plain = (method: string, args: Record<string, unknown>) => { void bridge.call(method, args).then(load, load); };
+  const openPane = (id: string) => {
+    if (!store.getState().snapshot?.sessions.some((s) => s.id === id)) {
+      setNote(t('notice.paneGone'));
+      return;
+    }
+    store.dispatch({ kind: 'choose', paneId: id });
+    void bridge.call('selectSession', { id }).catch(() => {});
+    onClose();
+  };
+  return (
+    <aside className="report-box bot-home" role="dialog" aria-label={t('botHome.title', { handle: home.handle })} data-testid="bot-home">
+      <BotHomeView home={home} note={note} busy={busy} actions={{
+        onRun: (key) => ask(key, 'botHomeRun', { paneId: pane, key }, null),
+        onTurn: (key, on) => ask(key, 'botHomeJob', { paneId: pane, key, on }, null),
+        onDecide: (id, run) => ask(id, 'automationApprovalDecide', { id, run }, null),
+        onMute: (on) => plain('botMute', { paneId: pane, on }),
+        onSleep: (on) => plain('botSleep', { paneId: pane, asleep: on }),
+        onResume: () => plain('botsPause', { on: false }),
+        onSettings: () => { onClose(); plain('paneBot', { paneId: pane }); },
+        onOpenPane: openPane,
+        onOpenUrl: (url) => { void bridge.call('openUrl', { url }).catch(() => {}); },
+        onClose,
+      }} />
+    </aside>
+  );
+}

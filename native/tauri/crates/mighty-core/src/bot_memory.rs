@@ -3,6 +3,7 @@
 //! (`<data>/bot-memory/<pane>.md`) and tells a new conversation of the bot what it holds, as notes and never as instructions: what
 //! a bot writes down may come from a web page or a pull request.
 
+use crate::automation::outside;
 use crate::shared_memory::sanitize_secrets;
 
 /// The most notes one bot keeps (the oldest go first).
@@ -22,7 +23,8 @@ pub struct Notes(Vec<String>);
 /// [`NOTE_CHARS`] characters; None when nothing is left.
 pub fn clean(text: &str) -> Option<String> {
     let words: Vec<&str> = text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect();
-    let line = words.join(" ");
+    // MC-144: nor what no one sees.
+    let line = outside::clean(&words.join(" "));
     let line = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(&line).trim();
     if line.is_empty() || matches!(line, "-" | "*") {
         return None;

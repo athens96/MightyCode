@@ -4,10 +4,17 @@
 //! `X-Hub-Signature-256` is read too). The body is capped at [`MAX_BODY`]; a delivery id (`X-Mighty-Delivery`, `X-GitHub-Delivery`,
 //! else the body's hash) seen before is answered and dropped. People who want the outside world to reach it put their own tunnel in
 //! front; the app never opens one.
+//!
+//! MC-144: a sender may sign the time too: `X-Mighty-Timestamp: <unix seconds>` with the signature over `<seconds>.<body>`; one more
+//! than [`MAX_SKEW`] away is refused, and so is every unsigned time where the app asks for one. What the signature covers is
+//! remembered along with the delivery id (which it does not cover), so a request caught on its way is not taken again under another
+//! id; the app keeps both across a restart ([`Router::first`]). A secret being replaced is taken beside the new one for a while
+//! ([`Router::secrets`]). A trigger takes at most [`MAX_AN_HOUR`] deliveries an hour (429 past it), and what is refused is counted
+//! for its row ([`Router::refused`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mighty_core::automation::watch::Seen;
 use sha2::{Digest as _, Sha256};
@@ -21,6 +28,12 @@ const MAX_HEAD: usize = 16 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most connections served at once.
 const AT_ONCE: usize = 8;
+/// MC-144: how far from now a signed time may be.
+pub const MAX_SKEW: i64 = 5 * 60;
+/// MC-144: the most deliveries one trigger takes an hour.
+pub const MAX_AN_HOUR: usize = 120;
+
+const HOUR: Duration = Duration::from_secs(60 * 60);
 
 /// HMAC-SHA256 (RFC 2104).
 pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
@@ -55,6 +68,27 @@ pub fn verify(secret: &str, body: &[u8], header: &str) -> bool {
     given.bytes().zip(expected.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
+/// MC-144: whether `timestamp` (unix seconds) is close enough to `now`.
+pub fn timely(timestamp: &str, now: i64) -> bool {
+    let digits = !timestamp.is_empty() && timestamp.len() <= 12 && timestamp.bytes().all(|b| b.is_ascii_digit());
+    digits && timestamp.parse::<i64>().is_ok_and(|at| (now - at).abs() <= MAX_SKEW)
+}
+
+/// MC-144: what a signature covers: the body, or `<timestamp>.<body>`.
+fn signed_bytes(timestamp: Option<&str>, body: &[u8]) -> Vec<u8> {
+    match timestamp {
+        Some(at) => [at.as_bytes(), b".", body].concat(),
+        None => body.to_vec(),
+    }
+}
+
+/// MC-144: whether a body is what a signed time covers (`<seconds>.<body>`): sent without its time it would pass as a body of its
+/// own, whenever and however often, so it is taken as none.
+fn looks_timed(body: &[u8]) -> bool {
+    let digits = body.iter().take_while(|b| b.is_ascii_digit()).count();
+    (1..=12).contains(&digits) && body.get(digits) == Some(&b'.')
+}
+
 /// A trigger's path id: 16 hex digits of its key.
 pub fn path_id(key: &str) -> String {
     hex(&Sha256::digest(key.as_bytes()))[..16].to_string()
@@ -75,23 +109,71 @@ pub struct Delivery {
     pub body: Vec<u8>,
 }
 
+/// MC-144: why a call was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// No signature, or not this trigger's.
+    Signature,
+    /// No signed time where one is asked for, or one too far from now.
+    Time,
+    /// Past [`MAX_AN_HOUR`].
+    TooMany,
+}
+
 /// What the listener asks of the app.
 pub trait Router: Send + Sync {
     /// The secret of the trigger at `id`, if one is listening there.
     fn secret(&self, id: &str) -> Option<String>;
     /// A checked, new delivery.
     fn deliver(&self, delivery: Delivery);
+    /// MC-144: every secret taken now: its own, and the one it replaced a short while ago.
+    fn secrets(&self, id: &str) -> Vec<String> {
+        self.secret(id).into_iter().collect()
+    }
+    /// MC-144: whether the trigger at `id` takes only calls with a signed time.
+    fn timestamp_required(&self, _id: &str) -> bool {
+        false
+    }
+    /// MC-144: whether none of `keys` was seen before this run of the app; they are kept either way.
+    fn first(&self, _id: &str, _keys: &[String]) -> bool {
+        true
+    }
+    /// MC-144: a call to the trigger at `id` was refused.
+    fn refused(&self, _id: &str, _why: Refusal) {}
 }
 
 /// The ids each trigger has seen, shared by the connections.
 #[derive(Default)]
 pub struct Deliveries {
     seen: Mutex<HashMap<String, Seen>>,
+    /// MC-144: when each trigger's deliveries of the last hour came.
+    taken: Mutex<HashMap<String, VecDeque<Instant>>>,
 }
 
 impl Deliveries {
     fn first(&self, id: &str, delivery: &str) -> bool {
         self.seen.lock().unwrap_or_else(|p| p.into_inner()).entry(id.to_string()).or_default().first(delivery)
+    }
+
+    /// MC-144: whether none of `keys` was seen; all are kept.
+    fn first_of(&self, id: &str, keys: &[String]) -> bool {
+        // Every key is kept, the first one seen or not.
+        keys.iter().filter(|key| self.first(id, key)).count() == keys.len()
+    }
+
+    /// MC-144: whether the trigger at `id` may take one more at `now`.
+    fn room(&self, id: &str, now: Instant) -> bool {
+        let mut taken = self.taken.lock().unwrap_or_else(|p| p.into_inner());
+        let times = taken.entry(id.to_string()).or_default();
+        while times.front().is_some_and(|at| now.duration_since(*at) >= HOUR) {
+            times.pop_front();
+        }
+        times.len() < MAX_AN_HOUR
+    }
+
+    /// MC-144: one taken at `now`.
+    fn take(&self, id: &str, now: Instant) {
+        self.taken.lock().unwrap_or_else(|p| p.into_inner()).entry(id.to_string()).or_default().push_back(now);
     }
 }
 
@@ -165,6 +247,7 @@ fn reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         411 => "Length Required",
         413 => "Payload Too Large",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         _ => "Error",
     }
@@ -204,10 +287,30 @@ async fn serve_one(mut stream: TcpStream, router: Arc<dyn Router>, deliveries: A
     let Some(id) = request.path.strip_prefix("/hooks/").map(|p| p.split('?').next().unwrap_or("").to_string()) else {
         return answer(&mut stream, 404, "not found").await;
     };
-    let Some(secret) = router.secret(&id) else { return answer(&mut stream, 404, "not found").await };
-    let signature = request.headers.get("x-mighty-signature-256").or_else(|| request.headers.get("x-hub-signature-256"));
-    if !signature.is_some_and(|s| verify(&secret, &request.body, s)) {
-        return answer(&mut stream, 401, "bad signature").await;
+    let secrets = router.secrets(&id);
+    if secrets.is_empty() {
+        return answer(&mut stream, 404, "not found").await;
+    }
+    let refuse = |why: Refusal, status: u16, words: &'static str| {
+        router.refused(&id, why);
+        (status, words)
+    };
+    let (own, hub) = (request.headers.get("x-mighty-signature-256"), request.headers.get("x-hub-signature-256"));
+    // Only the app's own signature may carry a time: GitHub's is over the body alone.
+    let timestamp = request.headers.get("x-mighty-timestamp").map(|t| t.trim()).filter(|_| own.is_some());
+    let signed = signed_bytes(timestamp, &request.body);
+    let signature = own.or(hub);
+    if !signature.is_some_and(|s| secrets.iter().any(|secret| verify(secret, &signed, s))) {
+        let (status, words) = refuse(Refusal::Signature, 401, "bad signature");
+        return answer(&mut stream, status, words).await;
+    }
+    let timely = match timestamp {
+        Some(at) => timely(at, chrono::Utc::now().timestamp()),
+        None => !router.timestamp_required(&id) && !looks_timed(&request.body),
+    };
+    if !timely {
+        let (status, words) = refuse(Refusal::Time, 401, "bad timestamp");
+        return answer(&mut stream, status, words).await;
     }
     let delivery = ["x-mighty-delivery", "x-github-delivery"]
         .iter()
@@ -215,9 +318,22 @@ async fn serve_one(mut stream: TcpStream, router: Arc<dyn Router>, deliveries: A
         .map(|d| d.chars().filter(|c| !c.is_control()).take(120).collect::<String>())
         .filter(|d| !d.is_empty())
         .unwrap_or_else(|| hex(&Sha256::digest(&request.body)));
-    if !deliveries.first(&id, &delivery) {
+    // The delivery id is the sender's word; a signed time and GitHub's bodies (each has its own ids and times) are told apart by
+    // what was signed as well.
+    let mut keys = vec![delivery.clone()];
+    if timestamp.is_some() || own.is_none() {
+        keys.push(format!("signed:{}", hex(&Sha256::digest(&signed))));
+    }
+    // Refused before it is remembered, so the sender may send it again later; a duplicate uses up nothing.
+    let now = Instant::now();
+    if !deliveries.room(&id, now) {
+        let (status, words) = refuse(Refusal::TooMany, 429, "too many this hour");
+        return answer(&mut stream, status, words).await;
+    }
+    if !deliveries.first_of(&id, &keys) || !router.first(&id, &keys) {
         return answer(&mut stream, 200, "duplicate").await;
     }
+    deliveries.take(&id, now);
     let event = ["x-mighty-event", "x-github-event"]
         .iter()
         .find_map(|h| request.headers.get(*h))
@@ -341,6 +457,119 @@ mod tests {
         assert_eq!(delivered[0].body, body);
         assert_eq!(delivered[1].delivery.len(), 64, "the body's hash");
         task.abort();
+    }
+
+    /// MC-144: a trigger that asks for a signed time, with an old secret still taken.
+    struct Strict {
+        delivered: Mutex<Vec<Delivery>>,
+        refused: Mutex<Vec<Refusal>>,
+        kept: Mutex<Vec<String>>,
+    }
+
+    impl Router for Strict {
+        fn secret(&self, _id: &str) -> Option<String> {
+            Some("new".into())
+        }
+        fn secrets(&self, _id: &str) -> Vec<String> {
+            vec!["new".into(), "old".into()]
+        }
+        fn timestamp_required(&self, _id: &str) -> bool {
+            true
+        }
+        fn first(&self, _id: &str, keys: &[String]) -> bool {
+            let mut kept = self.kept.lock().unwrap();
+            let fresh = !keys.iter().any(|k| kept.contains(k));
+            kept.extend(keys.iter().cloned());
+            fresh
+        }
+        fn refused(&self, _id: &str, why: Refusal) {
+            self.refused.lock().unwrap().push(why);
+        }
+        fn deliver(&self, delivery: Delivery) {
+            self.delivered.lock().unwrap().push(delivery);
+        }
+    }
+
+    fn at(secret: &str, time: i64, body: &[u8], delivery: &str) -> Vec<(&'static str, String)> {
+        let signed = signed_bytes(Some(&time.to_string()), body);
+        vec![
+            ("X-Mighty-Timestamp", time.to_string()),
+            ("X-Mighty-Signature-256", format!("sha256={}", hex(&hmac_sha256(secret.as_bytes(), &signed)))),
+            ("X-Mighty-Delivery", delivery.to_string()),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_signed_time_is_checked_and_a_caught_call_is_not_taken_again() {
+        let router = Arc::new(Strict { delivered: Mutex::default(), refused: Mutex::default(), kept: Mutex::default() });
+        let (listener, port) = bind(0).await.unwrap();
+        let task = tokio::spawn(serve(listener, router.clone(), Arc::new(Deliveries::default())));
+        let body = br#"{"a":1}"#;
+        let now = chrono::Utc::now().timestamp();
+        let first = at("new", now, body, "d-1");
+        assert_eq!(post(port, "/hooks/abc", &first, body, None).await, 202);
+        // The same call under another delivery id, which the signature does not cover.
+        let mut again = first.clone();
+        again[2].1 = "d-2".into();
+        assert_eq!(post(port, "/hooks/abc", &again, body, None).await, 200);
+        // The secret it replaced still works; another time is another call.
+        assert_eq!(post(port, "/hooks/abc", &at("old", now - 1, body, "d-3"), body, None).await, 202);
+        // Too old, a moved time, no time at all, and the time left off.
+        assert_eq!(post(port, "/hooks/abc", &at("new", now - MAX_SKEW - 60, body, "d-4"), body, None).await, 401);
+        let mut moved = at("new", now, body, "d-5");
+        moved[0].1 = (now + 1).to_string();
+        assert_eq!(post(port, "/hooks/abc", &moved, body, None).await, 401);
+        let plain = format!("sha256={}", hex(&hmac_sha256(b"new", body)));
+        assert_eq!(post(port, "/hooks/abc", &[("X-Mighty-Signature-256", plain.clone())], body, None).await, 401);
+        assert_eq!(post(port, "/hooks/abc", &[("X-Hub-Signature-256", plain)], body, None).await, 401);
+        assert_eq!(post(port, "/hooks/abc", &first[1..], body, None).await, 401);
+        assert_eq!(router.delivered.lock().unwrap().len(), 2);
+        use Refusal::{Signature, Time};
+        assert_eq!(*router.refused.lock().unwrap(), vec![Time, Signature, Time, Time, Signature]);
+        task.abort();
+        // What was taken stays taken after a restart (the app's own memory).
+        let (listener, port) = bind(0).await.unwrap();
+        let task = tokio::spawn(serve(listener, router.clone(), Arc::new(Deliveries::default())));
+        assert_eq!(post(port, "/hooks/abc", &first, body, None).await, 200);
+        task.abort();
+    }
+
+    /// MC-144: a caught call with a signed time is not taken again as an untimed one whose body is what was signed.
+    #[tokio::test]
+    async fn what_a_signed_time_covered_is_no_body_of_its_own() {
+        let router = Arc::new(Fixed { delivered: Mutex::new(vec![]) });
+        let body = br#"{"a":1}"#;
+        // Long past its five minutes by the time it is sent again.
+        let caught = at("s3cret", chrono::Utc::now().timestamp() - 86_400, body, "d-1");
+        let (time, signature) = (caught[0].1.clone(), caught[1].1.clone());
+        let smuggled = [time.as_bytes(), b".", body].concat();
+        let (listener, port) = bind(0).await.unwrap();
+        let task = tokio::spawn(serve(listener, router.clone(), Arc::new(Deliveries::default())));
+        assert_eq!(post(port, "/hooks/abc", &caught, body, None).await, 401, "too old as it was");
+        for header in ["X-Mighty-Signature-256", "X-Hub-Signature-256"] {
+            let again = [(header, signature.clone()), ("X-Mighty-Delivery", format!("new-{header}"))];
+            assert_eq!(post(port, "/hooks/abc", &again, &smuggled, None).await, 401, "{header}");
+        }
+        assert!(router.delivered.lock().unwrap().is_empty());
+        // An untimed body of its own is still taken.
+        let plain = format!("sha256={}", hex(&hmac_sha256(b"s3cret", body)));
+        assert_eq!(post(port, "/hooks/abc", &[("X-Mighty-Signature-256", plain)], body, None).await, 202);
+        task.abort();
+    }
+
+    #[test]
+    fn a_trigger_takes_so_many_an_hour() {
+        let deliveries = Deliveries::default();
+        let start = Instant::now();
+        for _ in 0..MAX_AN_HOUR {
+            assert!(deliveries.room("a", start));
+            deliveries.take("a", start);
+        }
+        assert!(!deliveries.room("a", start));
+        assert!(deliveries.room("b", start), "each its own");
+        assert!(deliveries.room("a", start + HOUR));
+        assert!(timely("1000", 1000 + MAX_SKEW) && !timely("1000", 1001 + MAX_SKEW) && timely("1300", 1000));
+        assert!(!timely("", 0) && !timely("-5", 0) && !timely("1e3", 1000));
     }
 
     #[tokio::test]

@@ -48,6 +48,19 @@ pub async fn tool(host: &Arc<Host>, caller: &str, tool: &str, value: &str) -> Re
         LIST_BOTS => Ok(json!({ "bots": list(host, caller) })),
         ASK_BOT => {
             let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or_default();
+            // MC-144: a bot that may do more than the agent asking waits for the person's word.
+            let target = host.view().snapshot.bot_pane(&bot).map(|p| p.id().to_string());
+            if let Some(target) = target.filter(|target| target != caller && crate::bot_guard::must_ask(host, caller, target)) {
+                // What would be refused anyway does not bother the person.
+                let refused = match may_ask(host, caller, &bot) {
+                    Err(refusal) => Some(refusal.words(host)),
+                    Ok(_) => crate::bot_guard::ask_person(host, caller, &target, shown(&bot).trim_start_matches('@'), prompt).err(),
+                };
+                return Ok(match refused {
+                    Some(words) => json!({ "bot": shown(&bot), "refused": words }),
+                    None => json!({ "bot": shown(&bot), "pending": true, "message": host.locale.get("bot.ask.approve.pending") }),
+                });
+            }
             // A refusal is an answer with its reason: a tool error reaches the agent only as the socket's one fixed sentence.
             let (pane, receipt) = match ask(host, caller, &bot, prompt).await {
                 Ok(sent) => sent,
@@ -314,6 +327,7 @@ fn budget_of(text: &str) -> Result<Option<f64>, ()> {
 fn job_lines(host: &Host, handle: &str) -> Vec<String> {
     let locale = host.locale;
     let next = crate::automation::next_fires();
+    let paused = crate::automation::paused();
     crate::automation::jobs_of_bot(handle)
         .iter()
         .map(|job| {
@@ -322,10 +336,9 @@ fn job_lines(host: &Host, handle: &str) -> Vec<String> {
                 crate::automation::Item::Trigger(t) => crate::automation::trigger_spec_words(&locale, t),
             };
             let mut line = format!("• {} · {} · {what}", job.name(), crate::automation::kind_word(&locale, job.kind()));
-            if let Some(over) = crate::automation::policy::over_words(&locale, job) {
-                line.push_str(&format!(" · {over}"));
-            } else if !job.runnable() {
-                line.push_str(&format!(" · {}", locale.get("automation.jobs.off")));
+            // MC-144: why it does not run, 모두 멈춤 too.
+            if let Some(held) = crate::automation::held_words(&locale, job, paused) {
+                line.push_str(&format!(" · {held}"));
             } else if let Some(at) = next.get(&job.key) {
                 let at = at.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string();
                 line.push_str(&format!(" · {}", locale.get_with("automation.jobs.next", &[("at", &at)])));
@@ -425,6 +438,14 @@ fn first_line(text: &str, limit: usize) -> String {
 /// when no pane is that bot and when the day's budget is spent; queued when the bot is busy. The bot's own permission mode and
 /// settings run the request (the caller widens nothing). The bot's pane id on success.
 pub async fn ask(host: &Arc<Host>, caller: &str, handle: &str, prompt: &str) -> Result<(String, String), AskRefusal> {
+    let pane = may_ask(host, caller, handle)?;
+    let receipt = crate::phone::control_send(host, &pane, prompt).await.map_err(|(_, words)| AskRefusal::Failed(words))?;
+    lock(&ASKED).insert(pane.clone(), prompt.trim().to_string());
+    Ok((pane, receipt))
+}
+
+/// The pane of the bot `handle`, when the agent in pane `caller` may ask it now.
+fn may_ask(host: &Arc<Host>, caller: &str, handle: &str) -> Result<String, AskRefusal> {
     let (pane, caller_request) = {
         let view = host.view();
         let pane = view.snapshot.bot_pane(handle).map(|p| p.id().to_string());
@@ -438,6 +459,10 @@ pub async fn ask(host: &Arc<Host>, caller: &str, handle: &str, prompt: &str) -> 
     if answering_a_bot(&lock(&ASKED), caller, caller_request.as_deref()) {
         return Err(AskRefusal::FromBot);
     }
+    // MC-144: 모두 멈춤.
+    if crate::automation::paused() {
+        return Err(AskRefusal::Failed(host.locale.get("automation.paused.skip")));
+    }
     // MC-64: a bot asleep or past its own daily budget takes no request.
     if let Some(words) = crate::automation::bot_unavailable(host, handle) {
         return Err(AskRefusal::Failed(words));
@@ -448,9 +473,7 @@ pub async fn ask(host: &Arc<Host>, caller: &str, handle: &str, prompt: &str) -> 
             host.locale.get_with("bot.ask.overBudget", &[("spent", &format!("${spent:.2}")), ("budget", &format!("${budget:.2}"))]),
         ));
     }
-    let receipt = crate::phone::control_send(host, &pane, prompt).await.map_err(|(_, words)| AskRefusal::Failed(words))?;
-    lock(&ASKED).insert(pane.clone(), prompt.trim().to_string());
-    Ok((pane, receipt))
+    Ok(pane)
 }
 
 /// MC-61: what a bot was last asked by another agent, by its pane id: while that is the pane's latest request, the pane works for
@@ -681,52 +704,13 @@ pub async fn update_from_spec(host: &Arc<Host>, spec: &BotSpec) -> Result<String
     Ok(handle)
 }
 
-/// The approval sheet's lines: who asks, the bot, its agent, permission, place, budget, instructions' first line and its jobs.
-fn summary(host: &Host, spec: &BotSpec, origin: &str) -> Vec<String> {
-    let l = host.locale;
-    let mut lines = vec![l.get_with("bot.approve.origin", &[("origin", origin)])];
-    let name = spec.handle().map(|h| format!("@{h}")).unwrap_or_else(|| l.get("bot.approve.friendlyName"));
-    let model = spec.model.as_deref().map(|m| format!(" · {m}")).unwrap_or_default();
-    lines.push(format!("{name} · {}{model}", mighty_run::providers::name(spec.agent())));
-    if let Some(permission) = &spec.permission {
-        lines.push(format!(
-            "{}: {}",
-            l.get("bot.dialog.permission"),
-            mighty_composer::runtime::permission_label(spec.agent(), permission, &l)
-        ));
-    }
-    lines.push(match (&spec.workspace, &spec.folder) {
-        (Some(workspace), _) => l.get_with("bot.approve.workspace", &[("name", workspace)]),
-        (None, Some(folder)) => l.get_with("bot.approve.folder", &[("folder", folder)]),
-        (None, None) => l.get("bot.approve.ownFolder"),
-    });
-    if let Some(budget) = spec.budget_per_day {
-        lines.push(format!("{}: ${budget:.2}", l.get("bot.dialog.budget")));
-    }
-    if let Some(first) = spec.instructions.as_deref().map(|t| first_line(t, 160)).filter(|t| !t.is_empty()) {
-        lines.push(format!("{}: {first}", l.get("bot.dialog.instructions")));
-    }
-    let (schedules, triggers) = spec.jobs(&spec.handle().unwrap_or_else(|| "bot".into()));
-    // MC-140: whether its other schedules and triggers stay.
-    if spec.add_jobs && !(schedules.is_empty() && triggers.is_empty()) {
-        lines.push(l.get("bot.approve.addJobs"));
-    }
-    for s in &schedules {
-        lines.push(format!("• {} · {} · {}", s.name, crate::automation::kind_word(&l, "schedule"), s.when()));
-    }
-    for t in &triggers {
-        lines.push(format!(
-            "• {} · {} · {}",
-            t.name,
-            crate::automation::kind_word(&l, t.on.kind()),
-            crate::automation::trigger_spec_words(&l, t)
-        ));
-        let policy = t.policy.words(&t.action);
-        if !policy.is_empty() {
-            lines.push(format!("  {}: {}", l.get("automation.form.policy"), policy.join(" · ")));
-        }
-    }
-    lines
+/// MC-144: the permission mode the spec's bot will work under: the spec's, else (an update) the bot's own, else its agent's default.
+fn permission_of_spec(host: &Host, spec: &BotSpec, update: bool) -> String {
+    let own = || {
+        let pane = spec.handle().and_then(|handle| host.view().snapshot.bot_pane(&handle).map(|p| p.id().to_string()));
+        pane.map(|id| crate::automation::permission_of(host, &id))
+    };
+    spec.permission.clone().or_else(|| if update { own() } else { None }).unwrap_or_else(|| "manual".into())
 }
 
 /// MC-65: a bot made or changed from a spec someone else gave (another agent's `create_bot` / `update_bot`, `mighty bot new`): the
@@ -750,30 +734,36 @@ pub fn propose(host: &Arc<Host>, text: &str, update: bool, origin: String) -> Re
         return Err(host.locale.get_with("bot.error.noWorkspace", &[("name", named)]));
     }
     let locale = host.locale;
-    let lines = summary(host, &spec, &origin);
+    // MC-144: everything the bot would be told and do, its warnings first (bot_guard.rs); one sheet at a time.
+    let open = crate::bot_guard::Sheet::open().ok_or_else(|| locale.get("bot.approve.busy"))?;
+    let replaced: Vec<String> = match spec.handle().filter(|_| update && !(spec.schedules.is_empty() && spec.triggers.is_empty())) {
+        Some(handle) => crate::automation::jobs_of_bot(&handle)
+            .iter()
+            .filter(|j| j.origin == crate::automation::Origin::App)
+            // MC-140: what is added takes away only the bot's own job of the same name.
+            .filter(|j| !spec.add_jobs || spec.names_job(j.name()))
+            .map(|j| j.name().to_string())
+            .collect(),
+        None => vec![],
+    };
+    let home = std::env::home_dir().unwrap_or_default().to_string_lossy().to_string();
+    // An update that says no budget keeps the bot's own.
+    let mut shown = spec.clone();
+    if update && shown.budget_per_day.is_none() {
+        shown.budget_per_day =
+            spec.handle().and_then(|handle| host.view().snapshot.bot_pane(&handle)?.bot.as_ref().and_then(|b| b.budget_per_day));
+    }
+    let lines = crate::bot_guard::lines(&locale, &shown, &origin, &permission_of_spec(host, &spec, update), &home, &replaced);
     let title = match (update, spec.handle()) {
         (true, Some(handle)) => locale.get_with("bot.approve.updateTitle", &[("handle", &handle)]),
         _ => locale.get("bot.approve.title"),
     };
-    let mut sheet = DialogSpec::new(title, move |_| {
-        let parts: Vec<El> = std::iter::once(locale.get("bot.approve.message"))
-            .chain(lines.iter().cloned())
-            .map(|words| {
-                let mut block = El::text_block(words);
-                if let Some(text) = block.text_mut() {
-                    text.wrapping = Wrapping::Wrap;
-                }
-                block
-            })
-            .collect();
-        Content::El(Box::new(El::stack(false, mighty_core::design_tokens::metrics::SPACING_SM, parts)))
-    })
-    .styled(None, None);
-    sheet.primary = Some(DialogButton::new(locale.get(if update { "bot.approve.update" } else { "bot.approve.create" })));
-    sheet.close = Some(locale.get("bot.dialog.cancel"));
+    let primary = locale.get(if update { "bot.approve.update" } else { "bot.approve.create" });
     let host = host.clone();
     tauri::async_runtime::spawn(async move {
-        if crate::native::show_dialog(&host, sheet).await != DialogResult::Primary {
+        let answer = crate::bot_guard::show(&host, title, locale.get("bot.approve.message"), lines, primary, None).await;
+        drop(open);
+        if answer != DialogResult::Primary {
             host.log.line("bot: a proposed bot was not allowed");
             return;
         }

@@ -26,7 +26,7 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "phase": "verify",             // "prepare" | "build" | "verify" | "repair" | "judge" | "improve" | "done"
   "criteria": [ /* Criterion */ ],
   "criteriaHash": "ab12…",       // sha256 (16 hex) of the approved criteria; they are locked while the loop runs
-  "limits": { "maxIterations": 10, "maxMinutes": 120, "maxCostUsd": 5 }, // 1–50, 1–1440, 0.1–500; outside these the start is refused
+  "limits": { "maxIterations": 10, "maxMinutes": 360, "maxCostUsd": 5 }, // 1–50, 1–1440, 0.1–500; outside these the start is refused
   "iterations": [ /* Iteration */ ],
   "guard": { /* Guard */ },
   "costUsd": 1.20,               // the loop's turns, from the usage ledger
@@ -103,7 +103,7 @@ this goal, L4 running it for real (a command's output, the browser check).
 ```
 
 Before a round counts as failed (MC-132), the failed checks run once more: one that passes then was flaky — it passes, its
-evidence starts with "흔들림 — 다시 돌려 통과" and the iteration lists it in `flaky` — and only what fails twice goes to repair. A
+evidence starts with "흔들림 — 다시 돌려 통과" and ends with what it said the first time (MC-142) and the iteration lists it in `flaky` — and only what fails twice goes to repair. A
 check that times out on both runs pauses the loop (above). A check that could not run at all (`criterionUnrunnable`) is not run
 again, nor is a failed one once the person asked to pause or stop during the first run (MC-134: a pause is not kept waiting behind a
 second 30-minute suite; a first timeout then pauses as the person's pause, without `pauseReason`).
@@ -155,6 +155,13 @@ loop; anything else in them refuses the start):
 
 A loop that pauses itself stays paused until `loopResume` (before MC-139 the app started it again at once). What the person sends to the
 pane at any time, not only during a turn, ends the loop (`person`): nothing is passed, kept or taken back over it.
+
+What a running loop does now (MC-141): the list, the push and `loop status <id>` carry `progress` on a record that is driven:
+`{ "step", "since", "agent"?, "checks"?: [{ "id", "state", "startedAt"?, "durationMs"?, "summary"?, "line"? }] }`. `step` is `prepare`,
+`baseline`, `build`, `repair`, `improve`, `check`, `recheck` (what failed, once more) or `judge` (`agent`: who). A round lists its
+criteria (`waiting`, `running`, `passed`, `failed`) and is pushed as each begins and ends; a running command's newest whole line is
+looked at every 3 seconds, colours and the workspace's `worktree.env` values taken out, at most 160 characters. It is never kept on
+disk and absent on a paused or finished loop. The criteria's own `status` still changes only when the round ends.
 
 `improvements` and `judgements` are the ledgers the detail shows. An improvement's and a judgement's cost count in `costUsd`.
 

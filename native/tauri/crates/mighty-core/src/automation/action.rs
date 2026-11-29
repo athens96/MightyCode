@@ -16,7 +16,7 @@ use super::spec::With;
 use super::watch::{TriggerEvent, fill_fields, prompt_with_event};
 
 /// The placeholders (`{{task.version}}`) `text` names, in order.
-fn placeholders(text: &str) -> Vec<String> {
+pub(crate) fn placeholders(text: &str) -> Vec<String> {
     let mut out = vec![];
     let mut rest = text;
     while let Some(open) = rest.find("{{") {

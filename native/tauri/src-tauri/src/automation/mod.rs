@@ -27,7 +27,9 @@
 pub mod chain;
 pub mod fire;
 pub mod github;
+pub mod pause;
 pub mod policy;
+pub mod precheck;
 pub mod store;
 pub mod triggers;
 pub mod wake;
@@ -437,6 +439,16 @@ pub fn remove_own(host: &Arc<Host>, workspace: &str, trigger: bool, name: &str) 
 
 /// Turns one of the app's own jobs on or off.
 pub fn set_enabled(host: &Arc<Host>, workspace: &str, trigger: bool, name: &str, on: bool) {
+    turn(workspace, trigger, name, on);
+    if trigger && on {
+        rearm(host, workspace, name);
+    }
+    settings_changed(host);
+}
+
+/// The job on or off in the settings, and (MC-144) in the jobs as last read: whoever asks before they are read again (a fire due now,
+/// the bot home) sees it.
+fn turn(workspace: &str, trigger: bool, name: &str, on: bool) {
     {
         let mut settings = lock(&automation().settings);
         if let Some(own) = settings.workspaces.get_mut(workspace) {
@@ -447,10 +459,13 @@ pub fn set_enabled(host: &Arc<Host>, workspace: &str, trigger: bool, name: &str,
             }
         }
     }
-    if trigger && on {
-        rearm(host, workspace, name);
+    let key = Job::key_of(workspace, Origin::App, trigger, name);
+    for job in lock(&automation().defs).jobs.iter_mut().filter(|j| j.key == key) {
+        match &mut job.item {
+            Item::Schedule(s) => s.enabled = on,
+            Item::Trigger(t) => t.enabled = on,
+        }
     }
-    settings_changed(host);
 }
 
 /// The listener's switch and port.
@@ -471,6 +486,85 @@ pub async fn approve(host: &Arc<Host>, workspace: &str) -> Result<(), String> {
     Ok(())
 }
 
+// ── MC-144: 모두 멈춤, a bot's notices, the webhooks' signed time ─────────────────────────────────────────────────────────────────
+
+/// Whether 모두 멈춤 is on.
+pub fn paused() -> bool {
+    lock(&automation().settings).paused
+}
+
+/// 모두 멈춤: nothing starts on its own until it is turned off: no schedule, trigger, chain or bot asking a bot. `stop` also stops
+/// (pause.rs) what waits in a queue and the runs a schedule or a trigger started that go on now. What a person starts (지금 실행, 다시 실행, a request typed) still runs; an
+/// approval waits on. How many runs were stopped.
+pub async fn set_paused(host: &Arc<Host>, on: bool, stop: bool) -> usize {
+    lock(&automation().settings).paused = on;
+    host.log.line(if on { "automation: everything paused" } else { "automation: no longer paused" });
+    settings_changed(host);
+    host.schedule();
+    if !(on && stop) {
+        return 0;
+    }
+    let plan = || {
+        let records = lock(&automation().history).records.clone();
+        pause::plan(&records, &awaiting_start())
+    };
+    for (id, pane) in plan().queued {
+        fire::drop_queued(host, &id, &pane);
+    }
+    let mut stopped = 0;
+    // Planned again: one that started meanwhile is a run now.
+    for pane in plan().stop {
+        if crate::phone::automation_stop(host, &pane).await {
+            stopped += 1;
+        }
+    }
+    stopped
+}
+
+/// Whether the bot `handle`'s reports do not notify.
+pub fn is_muted_bot(host: &Host, handle: &str) -> bool {
+    let pane = host.view().snapshot.bot_pane(handle).map(|p| p.id().to_string());
+    pane.is_some_and(|id| is_muted(&id))
+}
+
+pub fn is_muted(pane: &str) -> bool {
+    lock(&automation().settings).muted_bots.contains(pane)
+}
+
+pub fn set_muted(host: &Arc<Host>, pane: &str, on: bool) {
+    {
+        // The panes that are gone are let go of as well.
+        let view = host.view();
+        let mut settings = lock(&automation().settings);
+        settings.muted_bots.retain(|id| view.snapshot.session(id).is_some());
+        if on {
+            settings.muted_bots.insert(pane.to_string());
+        } else {
+            settings.muted_bots.remove(pane);
+        }
+    }
+    save_settings(host);
+    host.schedule();
+}
+
+/// Whether a webhook takes only calls with a signed time.
+pub fn webhook_timestamp() -> bool {
+    lock(&automation().settings).webhook_timestamp
+}
+
+pub fn set_webhook_timestamp(host: &Arc<Host>, on: bool) {
+    lock(&automation().settings).webhook_timestamp = on;
+    save_settings(host);
+    redraw(host);
+}
+
+/// The permission mode the bot's (or any pane's) runs take.
+pub fn permission_of(host: &Host, pane: &str) -> String {
+    let view = host.view();
+    let mode = view.snapshot.session(pane).map(|p| mighty_core::normalize::settings(p.provider(), p.settings.as_ref()).permission_mode);
+    mode.unwrap_or_else(|| "manual".into())
+}
+
 pub fn message() -> Option<String> {
     lock(&automation().message).clone()
 }
@@ -488,7 +582,8 @@ fn slots(jobs: &[Job]) -> Vec<Slot> {
         .filter_map(|job| {
             let Item::Schedule(spec) = &job.item else { return None };
             let recurrence = job.recurrence()?;
-            Some(Slot { key: job.key.clone(), recurrence, catch_up: spec.catch_up, enabled: job.runnable() })
+            // MC-144: while everything is paused a schedule is as one turned off: its state starts over when it comes back.
+            Some(Slot { key: job.key.clone(), recurrence, catch_up: spec.catch_up, enabled: job.runnable() && !paused() })
         })
         .collect()
 }
@@ -636,8 +731,29 @@ pub async fn retry(host: &Arc<Host>, record_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// MC-144: why `job` does not run on its own now, in words; None when it does.
+pub fn held_words(l: &Locale, job: &Job, paused: bool) -> Option<String> {
+    if let Some(error) = &job.error {
+        Some(l.get_with("automation.jobs.invalid", &[("reason", error)]))
+    } else if !job.approved {
+        Some(l.get("automation.jobs.needsApproval"))
+    } else if !job.enabled() {
+        Some(l.get("automation.jobs.off"))
+    } else if let Some(over) = policy::over_words(l, job) {
+        // MC-140: it has waited for all it waits for.
+        Some(over)
+    } else {
+        paused.then(|| l.get("automation.paused.short"))
+    }
+}
+
 /// 지금 실행: a job fired now, out of its schedule (a trigger without an event).
 pub async fn run_now(host: &Arc<Host>, key: &str) -> Result<(), String> {
+    run_now_outcome(host, key).await.map(|_| ())
+}
+
+/// MC-144: [`run_now`], with what came of it.
+pub async fn run_now_outcome(host: &Arc<Host>, key: &str) -> Result<fire::FireOutcome, String> {
     let job = job(key).filter(Job::runnable).ok_or_else(|| host.locale.get("automation.retry.gone"))?;
     let request = fire::FireRequest {
         job,
@@ -647,8 +763,7 @@ pub async fn run_now(host: &Arc<Host>, key: &str) -> Result<(), String> {
         retry_of: None,
         asked: true,
     };
-    fire::fire(host, request).await;
-    Ok(())
+    Ok(fire::fire(host, request).await.outcome)
 }
 
 /// 이어서 하기: Settings closes and the record's pane comes forward.
@@ -897,6 +1012,74 @@ fn trigger_words(locale: &Locale, source: &TriggerSource) -> String {
                 "automation.standing.summary",
                 &[("command", &short), ("minutes", &every_minutes.to_string()), ("cap", &daily_cap.to_string())],
             )
+        }
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+
+    /// MC-144: a job turned off is off for whoever asks next, before the jobs are read again (the bot home's switch, a fire due now).
+    #[test]
+    fn a_job_turned_off_is_off_at_once() {
+        let (workspace, name) = ("turn-tests", "nightly");
+        let job = |item: Item| Job {
+            key: Job::key_of(workspace, Origin::App, matches!(item, Item::Trigger(_)), name),
+            workspace: workspace.into(),
+            workspace_name: String::new(),
+            workspace_path: String::new(),
+            origin: Origin::App,
+            approved: true,
+            item,
+            error: None,
+        };
+        let schedule = ScheduleSpec { name: name.into(), cron: Some("0 9 * * *".into()), enabled: true, ..ScheduleSpec::default() };
+        let mut yaml = job(Item::Schedule(schedule.clone()));
+        yaml.origin = Origin::Yaml;
+        yaml.key = Job::key_of(workspace, Origin::Yaml, false, name);
+        let own = job(Item::Schedule(schedule.clone()));
+        let (key, yaml_key) = (own.key.clone(), yaml.key.clone());
+        lock(&automation().settings).workspaces.entry(workspace.into()).or_default().schedules.push(schedule);
+        lock(&automation().defs).jobs.extend([own, yaml]);
+        turn(workspace, false, name, false);
+        let runnable = |key: &str| super::job(key).map(|j| j.runnable());
+        let seen = (runnable(&key), runnable(&yaml_key));
+        turn(workspace, false, name, true);
+        let back = runnable(&key);
+        lock(&automation().defs).jobs.retain(|j| j.workspace != workspace);
+        lock(&automation().settings).workspaces.remove(workspace);
+        assert_eq!(seen, (Some(false), Some(true)), "a .mighty.yaml job of the same name is its file's");
+        assert_eq!(back, Some(true));
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+
+    /// MC-144: while everything is paused a job that would run says so wherever it is listed (Settings, the bot's sheet, its home);
+    /// what is wrong with the job itself comes first.
+    #[test]
+    fn a_paused_job_says_why_it_does_not_run() {
+        let job = |enabled: bool, approved: bool, error: Option<&str>| Job {
+            key: "k".into(),
+            workspace: "w".into(),
+            workspace_name: String::new(),
+            workspace_path: String::new(),
+            origin: Origin::App,
+            approved,
+            item: Item::Schedule(ScheduleSpec { name: "n".into(), cron: Some("0 9 * * *".into()), enabled, ..ScheduleSpec::default() }),
+            error: error.map(str::to_string),
+        };
+        for language in mighty_core::locale::LANGUAGES {
+            let l = Locale::new(language);
+            let words = |job: Job, paused| held_words(&l, &job, paused);
+            assert_eq!(words(job(true, true, None), false), None);
+            assert_eq!(words(job(true, true, None), true), Some(l.get("automation.paused.short")), "{language}");
+            assert_eq!(words(job(false, true, None), true), Some(l.get("automation.jobs.off")));
+            assert_eq!(words(job(true, false, None), true), Some(l.get("automation.jobs.needsApproval")));
+            assert!(words(job(true, true, Some("bad cron")), true).is_some_and(|w| w.contains("bad cron")));
         }
     }
 }

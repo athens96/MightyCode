@@ -6,6 +6,7 @@ import { SidebarToggle } from '../dashboard/Dashboard';
 import { Icon } from '../icons/Icon';
 import { clockOf } from '../shell/reportRules';
 import { closeLoopDetail } from './events';
+import { LoopProgressCard } from './LoopProgressCard';
 import {
   criterionDetail, criterionTitle, elapsedMinutes, failedCriterionLabel, formatDurationMs, formatMinutes,
   formatUsd, guardFlagWords, hasGuardFlags, improveEndWords, improvementChip, isFinished, iterationProgress, judgeName, lensWords,
@@ -90,6 +91,7 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
   const phaseLabel = loop.state === 'running' ? phaseWords(loop.phase, t) : '';
   // MC-132: a loop that paused itself says why, where a finished one says its stop reason.
   const stopLabel = pauseReasonWords(loop, t) || stopReasonWords(loop.stopReason, t);
+  const checking = loop.state === 'running' && (loop.progress?.checks?.length ?? 0) > 0;
   const improvements = [...(loop.improvements ?? [])].reverse();
   const judgements = [...(loop.judgements ?? [])].reverse();
 
@@ -226,9 +228,12 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
         </div>
       </header>
 
-      <div className="loop-criteria-bar" data-testid="loop-criteria">
+      <LoopProgressCard loop={loop} onOpenBot={() => viewInPane(null)} />
+
+      {/* MC-141: while a round runs, its checks are above; what the chips know is the round before. */}
+      {(!checking || loop.requireNewTest) && <div className="loop-criteria-bar" data-testid="loop-criteria">
         <span className="loop-criteria-label">{t('loop.ui.criteria.label')}</span>
-        {loop.criteria.map((c) => {
+        {!checking && loop.criteria.map((c) => {
           const ev = c.evidence;
           const dur = formatDurationMs(ev?.durationMs);
           // MC-130: the chip says the check in words; where it runs and what, on hover.
@@ -253,7 +258,7 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
             <span>{t('loop.ui.criteria.needsNewTest')}</span>
           </span>
         )}
-      </div>
+      </div>}
 
       <div className="loop-detail-body">
         {showGuardCard && (

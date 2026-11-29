@@ -122,11 +122,116 @@ pub fn list_value(host: &Host) -> Value {
 
 /// `mighty loop status <id>`.
 pub fn record_value(host: &Host, id: &str) -> Option<Value> {
-    find(host, id).and_then(|record| serde_json::to_value(record).ok())
+    let mut record = find(host, id).and_then(|record| serde_json::to_value(record).ok())?;
+    with_progress(&mut record);
+    Some(record)
 }
 
 fn list_json(host: &Host) -> Value {
-    with_store(host, |s| (json!({ "enabled": s.enabled, "loops": s.loops }), false))
+    let mut list = with_store(host, |s| (json!({ "enabled": s.enabled, "loops": s.loops }), false));
+    for record in list["loops"].as_array_mut().into_iter().flatten() {
+        with_progress(record);
+    }
+    list
+}
+
+// ── what a driven loop is doing now (MC-141) ─────────────────────────────────────────────────────────────────────────────
+
+/// One check of the round under way.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckProgress {
+    id: String,
+    /// "waiting", "running", "passed" or "failed".
+    state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    summary: String,
+    /// The running command's last whole line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<String>,
+}
+
+/// What a driven loop does now. Only while it is driven and only in this process: never kept on disk, where it would outlive it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Progress {
+    /// "prepare" or a [`loops::Step`]'s word.
+    step: Value,
+    since: String,
+    /// The agent that judges.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    checks: Vec<CheckProgress>,
+}
+
+impl Progress {
+    fn new(step: Value, since: String) -> Progress {
+        Progress { step, since, agent: None, checks: Vec::new() }
+    }
+
+    /// The step begins: a round of checks lists its criteria, a second run keeps what the first said.
+    fn begin(before: Option<Progress>, step: loops::Step, criteria: &[Criterion], since: String) -> Progress {
+        use loops::Step;
+        let mut now = Progress::new(json!(step), since);
+        now.checks = match step {
+            Step::Baseline | Step::Check => criteria
+                .iter()
+                .filter(|c| c.check.kind != CheckKind::Checklist)
+                .map(|c| CheckProgress { id: c.id.clone(), state: "waiting", ..CheckProgress::default() })
+                .collect(),
+            Step::Recheck => before.map(|p| p.checks).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        now
+    }
+
+    fn check(&mut self, id: &str, edit: impl FnOnce(&mut CheckProgress)) {
+        if let Some(one) = self.checks.iter_mut().find(|c| c.id == id) {
+            edit(one);
+        }
+    }
+}
+
+static PROGRESS: Mutex<BTreeMap<String, Progress>> = Mutex::new(BTreeMap::new());
+
+/// Changes what loop `id` is said to do; the page is told when something changed.
+fn show(host: &Host, id: &str, edit: impl FnOnce(Option<Progress>) -> Option<Progress>) {
+    let changed = {
+        let mut all = lock(&PROGRESS);
+        let before = all.get(id).cloned();
+        let now = edit(before.clone());
+        match &now {
+            Some(now) => drop(all.insert(id.to_string(), now.clone())),
+            None => drop(all.remove(id)),
+        }
+        now != before
+    };
+    if changed {
+        push(host);
+    }
+}
+
+fn show_check(host: &Host, id: &str, check: &str, edit: impl FnOnce(&mut CheckProgress)) {
+    show(host, id, |progress| {
+        let mut progress = progress?;
+        progress.check(check, edit);
+        Some(progress)
+    });
+}
+
+/// `record` with what it is doing, when it is running.
+fn with_progress(record: &mut Value) {
+    if record["state"] != "running" {
+        return;
+    }
+    if let Some(progress) = record["id"].as_str().and_then(|id| lock(&PROGRESS).get(id).cloned()) {
+        record["progress"] = json!(progress);
+    }
 }
 
 fn push(host: &Host) {
@@ -279,6 +384,10 @@ impl LoopHost for AppLoopHost {
             }
             let began = Instant::now();
             let name = c.check.name.clone().unwrap_or_else(|| c.id.clone());
+            let at = time::now_o();
+            show_check(&self.host, &self.id, &c.id, |p| {
+                *p = CheckProgress { id: p.id.clone(), state: "running", started_at: Some(at), ..CheckProgress::default() };
+            });
             let result = match c.check.kind {
                 CheckKind::Checklist => CheckResult {
                     id: c.id.clone(),
@@ -295,7 +404,7 @@ impl LoopHost for AppLoopHost {
                         // MC-131: a whole suite gets half an hour, not verify's 5 minutes.
                         timeout_seconds: Some(loops::COMMAND_TIMEOUT_SECONDS),
                     };
-                    let command = crate::verify::run_command(&self.host, &self.ctx, &name, &spec, &secrets).await;
+                    let command = self.run_shown(&c.id, &name, &spec, &secrets).await;
                     command_result(&c.id, command, &l)
                 }
                 CheckKind::VerifyConfig if name == loops::BROWSER_CHECK => {
@@ -312,13 +421,19 @@ impl LoopHost for AppLoopHost {
                     let spec = self.ctx.config.config.verify.commands.get(&name).cloned().filter(|_| self.ctx.approved);
                     match spec {
                         Some(spec) => {
-                            let command = crate::verify::run_command(&self.host, &self.ctx, &name, &spec, &secrets).await;
+                            let command = self.run_shown(&c.id, &name, &spec, &secrets).await;
                             command_result(&c.id, command, &l)
                         }
                         None => refused(&c.id, &name, l.get("loop.host.check.notApproved")),
                     }
                 }
             };
+            show_check(&self.host, &self.id, &c.id, |p| {
+                p.state = if result.passed == Some(true) { "passed" } else { "failed" };
+                p.duration_ms = Some(result.duration_ms);
+                p.summary = result.summary.clone();
+                p.line = None;
+            });
             out.push(result);
         }
         out
@@ -374,6 +489,11 @@ impl LoopHost for AppLoopHost {
 
     fn control(&mut self) -> Control {
         self.control_now()
+    }
+
+    fn step(&mut self, step: loops::Step, record: &LoopRecord) {
+        let since = time::now_o();
+        show(&self.host, &self.id, |before| Some(Progress::begin(before, step, &record.criteria, since)));
     }
 
     fn person_acted(&mut self) -> bool {
@@ -476,6 +596,24 @@ impl AppLoopHost {
         (apart && crate::pane_worktree::may_write(&self.host, &places.map(|p| p.to_str().unwrap_or_default()))).then_some(folder)
     }
 
+    /// A check's command, its newest line shown while it runs.
+    async fn run_shown(&self, id: &str, name: &str, spec: &VerifyCommandSpec, secrets: &[String]) -> CommandResult {
+        let kept: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let run = crate::verify::run_command_into(&self.host, &self.ctx, name, spec, secrets, kept.clone());
+        tokio::pin!(run);
+        loop {
+            tokio::select! {
+                result = &mut run => return result,
+                () = tokio::time::sleep(LINE_EVERY) => {
+                    let bytes = lock(&kept).clone();
+                    if let Some(line) = crate::verify::last_line(&bytes, secrets) {
+                        show_check(&self.host, &self.id, id, |p| p.line = Some(line));
+                    }
+                }
+            }
+        }
+    }
+
     /// MC-139: whether the bot's worktree is off its own branch or has a merge half-way: its merge takes that branch, not what is there.
     async fn left_its_branch(&self) -> bool {
         let Some(folder) = self.own_worktree() else { return false };
@@ -506,6 +644,9 @@ fn unavailable(reason: String) -> Judgement {
         cost_usd: 0.0,
     }
 }
+
+/// How often a running check's newest line is looked at (the page is told only when it changed).
+const LINE_EVERY: Duration = Duration::from_secs(3);
 
 /// How long a judge may take.
 const JUDGE_LIMIT: Duration = Duration::from_secs(600);
@@ -659,6 +800,8 @@ async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Optio
     let mut spent = 0.0;
     let mut last = unavailable(l.get("loop.host.judge.noAgent"));
     for agent in agents {
+        let asked = agent.clone();
+        show(host, &record.id, |progress| progress.map(|p| Progress { agent: Some(asked), ..p }));
         let judgement = ask_judge(host, ctx, &agent, &prompt, &place).await;
         spent += judgement.cost_usd;
         last = Judgement { cost_usd: spent, ..judgement };
@@ -1163,6 +1306,8 @@ fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option
         let mut record = record;
         let l = host.locale;
         if let Some(preparation) = preparation {
+            let since = time::now_o();
+            show(&host, &record.id, |_| Some(Progress::new(json!("prepare"), since)));
             let ended = match prepare(&host, &ctx, &record, preparation).await {
                 Ok(Some(())) => None,
                 Ok(None) => Some((LoopState::Stopped, LoopStop::Person)),
@@ -1173,6 +1318,7 @@ fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option
             };
             if let Some((state, reason)) = ended {
                 lock(&LIVE).remove(&record.id);
+                lock(&PROGRESS).remove(&record.id);
                 record.state = state;
                 record.phase = loops::LoopPhase::Done;
                 record.stop_reason = Some(reason);
@@ -1254,6 +1400,7 @@ async fn drive_to_end(host: &Arc<Host>, ctx: Context, mut record: LoopRecord, ba
         break;
     }
     lock(&LIVE).remove(&record.id);
+    lock(&PROGRESS).remove(&record.id);
     save(host, &record);
     finished(host, &record);
 }
@@ -1647,6 +1794,49 @@ mod tests {
         assert!(long.chars().count() < JUDGE_GOAL_CHARS + 2_500);
         // The instructions quote both verdicts: an agent that only repeats them has decided nothing.
         assert!(loops::read_verdict(&prompt).is_none());
+    }
+
+    #[test]
+    fn what_a_round_does_is_listed_check_by_check() {
+        let criterion = |id: &str, kind: &str| -> Criterion {
+            serde_json::from_value(json!({
+                "id": id, "text": id, "check": { "kind": kind, "name": id, "command": "x" }, "level": "L2", "status": "passed"
+            }))
+            .unwrap()
+        };
+        let criteria = [criterion("c1", "command"), criterion("c2", "command"), criterion("c3", "checklist")];
+        let mut now = Progress::begin(None, loops::Step::Check, &criteria, "t1".into());
+        assert_eq!(now.checks.iter().map(|c| (c.id.as_str(), c.state)).collect::<Vec<_>>(), [("c1", "waiting"), ("c2", "waiting")]);
+        now.check("c1", |p| p.state = "failed");
+        now.check("c9", |p| p.state = "failed");
+        // The second run keeps what the first said of the others; a turn has no checks.
+        let again = Progress::begin(Some(now.clone()), loops::Step::Recheck, &criteria, "t2".into());
+        assert_eq!((again.checks[0].state, again.checks[1].state, again.since.as_str()), ("failed", "waiting", "t2"));
+        assert!(Progress::begin(Some(again), loops::Step::Judge, &criteria, "t3".into()).checks.is_empty());
+        let value = serde_json::to_value(&now).unwrap();
+        assert_eq!(value["step"], "check");
+        assert!(value["checks"][1].get("line").is_none() && value.get("agent").is_none());
+
+        // Only a running loop says what it does.
+        lock(&PROGRESS).insert("shown".into(), now);
+        let mut record = json!({ "id": "shown", "state": "paused" });
+        with_progress(&mut record);
+        assert!(record.get("progress").is_none());
+        record["state"] = json!("running");
+        with_progress(&mut record);
+        assert_eq!(record["progress"]["checks"][0]["state"], "failed");
+        lock(&PROGRESS).remove("shown");
+    }
+
+    #[test]
+    fn a_running_checks_line_is_whole_and_holds_no_secret() {
+        let line = |text: &str| crate::verify::last_line(text.as_bytes(), &["hunter2secret".to_string()]);
+        assert_eq!(line("a\n\u{1b}[32mrunning 3 tests\u{1b}[0m\n\n  \nhalf a li").as_deref(), Some("running 3 tests"));
+        assert_eq!(line("no end yet"), None);
+        assert_eq!(line("10%\r50%\r90"), Some("50%".into()));
+        assert!(!line("key hunter2secret\n").unwrap().contains("hunter2secret"));
+        assert_eq!(line("key hunter2"), None, "half a secret is never shown");
+        assert!(line(&format!("{}\n", "x".repeat(500))).unwrap().chars().count() <= 170);
     }
 
     #[test]
