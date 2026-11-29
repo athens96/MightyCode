@@ -51,6 +51,16 @@ pub fn is_plain(value: &str) -> bool {
         && value.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '@' | '#' | ':' | '+'))
 }
 
+/// The longest token, and the most characters of it beyond ASCII, that go into a request unwrapped: Chinese, Japanese and Korean
+/// write a whole instruction without a space, and joined-up words make one too.
+const MAX_TOKEN_CHARS: usize = 64;
+const MAX_TOKEN_WIDE: usize = 4;
+
+/// Whether a request may carry `value` unwrapped: a plain token too short to be a sentence.
+fn is_token(value: &str) -> bool {
+    is_plain(value) && value.chars().count() <= MAX_TOKEN_CHARS && value.chars().filter(|c| !c.is_ascii()).count() <= MAX_TOKEN_WIDE
+}
+
 /// Whether the app made the value of `name` itself for an event of `fields` (the envelope's source is the app's own word).
 fn own(name: &str, fields: &BTreeMap<String, String>) -> bool {
     let source = fields.get("event.source").map(String::as_str).unwrap_or("");
@@ -62,11 +72,11 @@ fn own(name: &str, fields: &BTreeMap<String, String>) -> bool {
     }
 }
 
-/// A value as it goes into a request: as it is when plain, else between `<<<` and `>>>` (which it cannot close itself).
+/// A value as it goes into a request: as it is when a short plain token, else between `<<<` and `>>>` (which it cannot close itself).
 pub fn wrap(value: &str) -> String {
     let value = clean(value);
     let value = value.trim();
-    if value.is_empty() || is_plain(value) {
+    if value.is_empty() || is_token(value) {
         return value.to_string();
     }
     format!("<<<{}>>>", value.replace("<<<", "‹‹‹").replace(">>>", "›››"))
@@ -121,8 +131,8 @@ pub fn fence(body: &str) -> String {
     out
 }
 
-/// Why `value` may not go into the one command a `run` sends (None: it may). A shell line takes plain tokens that start no option;
-/// a slash command or a skill takes one line without what a shell would read as another command.
+/// Why `value` may not go into the one command a `run` sends (None: it may). A shell line takes plain tokens that start no option
+/// and no comment; a slash command or a skill takes one line without an option or what a shell would read as another command.
 pub fn command_value(command: &str, value: &str) -> Option<&'static str> {
     if clean(value) != value || value.contains(['\n', '\r', '\t']) {
         return Some("it has line breaks or invisible characters");
@@ -131,7 +141,13 @@ pub fn command_value(command: &str, value: &str) -> Option<&'static str> {
         return Some("it starts like an option");
     }
     if command.trim_start().starts_with('/') {
+        if value.split_whitespace().any(|word| word.len() > 1 && word.starts_with('-')) {
+            return Some("it has an option");
+        }
         return value.contains(['`', '$', ';', '&', '|', '<', '>', '\\', '!']).then_some("it has characters a shell reads");
+    }
+    if value.starts_with('#') {
+        return Some("it starts a comment");
     }
     (!is_plain(value)).then_some("it is more than a plain word")
 }

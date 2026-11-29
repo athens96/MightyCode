@@ -144,17 +144,17 @@ fn outside_author(item: &Value) -> bool {
     is_outside_association(text(item, "author_association"))
 }
 
-/// MC-144: whether a workflow run is of a fork's code.
+/// MC-144: whether a workflow run is of a fork's code (a fork deleted since leaves no head repository).
 fn of_a_fork(run: &Value) -> bool {
     let name = |key: &str| run.get(key).map(|r| text(r, "full_name")).unwrap_or("");
     let (head, own) = (name("head_repository"), name("repository"));
-    !head.is_empty() && !own.is_empty() && !head.eq_ignore_ascii_case(own)
+    !own.is_empty() && !head.eq_ignore_ascii_case(own)
 }
 
-/// MC-144: whether a GitHub webhook's body is by someone outside: the author of its pull request, issue, comment or review, or a
-/// fork's workflow run.
+/// MC-144: whether a GitHub webhook's body is by someone outside: the author of its pull request, issue, discussion, comment or
+/// review, or a fork's workflow run.
 pub fn body_is_outside(body: &Value) -> bool {
-    ["pull_request", "issue", "comment", "review"].iter().filter_map(|key| body.get(*key)).any(outside_author)
+    ["pull_request", "issue", "discussion", "comment", "review"].iter().filter_map(|key| body.get(*key)).any(outside_author)
         || body.get("workflow_run").is_some_and(of_a_fork)
 }
 
@@ -418,6 +418,18 @@ mod tests {
         let run = |head: &str| serde_json::json!({"workflow_runs": [{"id": 1, "head_branch": "main", "repository": {"full_name": "o/r"}, "head_repository": {"full_name": head}}]});
         assert!(outside(GitHubEvent::CiFailed, run("evil/r")), "a fork's main branch is not ours");
         assert!(!outside(GitHubEvent::CiFailed, run("O/R")));
+    }
+
+    /// MC-144: a fork deleted after its run leaves no `head_repository`: still not this repository's code.
+    #[test]
+    fn a_run_whose_fork_is_gone_is_from_outside() {
+        for head in [serde_json::json!(null), serde_json::json!({})] {
+            let run = serde_json::json!({"id": 1, "head_branch": "main", "repository": {"full_name": "o/r"}, "head_repository": head});
+            let event = &events_of(GitHubEvent::CiFailed, "o/r", &serde_json::json!({ "workflow_runs": [run] }))[0];
+            assert!(mighty_core::automation::outside::is_outsider(event), "{head}");
+            assert!(body_is_outside(&serde_json::json!({ "workflow_run": run })), "{head}");
+        }
+        assert!(body_is_outside(&serde_json::json!({"discussion": {"author_association": "NONE"}})), "a discussion has an author too");
     }
 
     /// MC-97: each GitHub event's envelope: from `github:<repo>`, its type, its subject and its author.

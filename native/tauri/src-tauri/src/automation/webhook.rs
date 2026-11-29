@@ -82,6 +82,13 @@ fn signed_bytes(timestamp: Option<&str>, body: &[u8]) -> Vec<u8> {
     }
 }
 
+/// MC-144: whether a body is what a signed time covers (`<seconds>.<body>`): sent without its time it would pass as a body of its
+/// own, whenever and however often, so it is taken as none.
+fn looks_timed(body: &[u8]) -> bool {
+    let digits = body.iter().take_while(|b| b.is_ascii_digit()).count();
+    (1..=12).contains(&digits) && body.get(digits) == Some(&b'.')
+}
+
 /// A trigger's path id: 16 hex digits of its key.
 pub fn path_id(key: &str) -> String {
     hex(&Sha256::digest(key.as_bytes()))[..16].to_string()
@@ -299,7 +306,7 @@ async fn serve_one(mut stream: TcpStream, router: Arc<dyn Router>, deliveries: A
     }
     let timely = match timestamp {
         Some(at) => timely(at, chrono::Utc::now().timestamp()),
-        None => !router.timestamp_required(&id),
+        None => !router.timestamp_required(&id) && !looks_timed(&request.body),
     };
     if !timely {
         let (status, words) = refuse(Refusal::Time, 401, "bad timestamp");
@@ -524,6 +531,29 @@ mod tests {
         let (listener, port) = bind(0).await.unwrap();
         let task = tokio::spawn(serve(listener, router.clone(), Arc::new(Deliveries::default())));
         assert_eq!(post(port, "/hooks/abc", &first, body, None).await, 200);
+        task.abort();
+    }
+
+    /// MC-144: a caught call with a signed time is not taken again as an untimed one whose body is what was signed.
+    #[tokio::test]
+    async fn what_a_signed_time_covered_is_no_body_of_its_own() {
+        let router = Arc::new(Fixed { delivered: Mutex::new(vec![]) });
+        let body = br#"{"a":1}"#;
+        // Long past its five minutes by the time it is sent again.
+        let caught = at("s3cret", chrono::Utc::now().timestamp() - 86_400, body, "d-1");
+        let (time, signature) = (caught[0].1.clone(), caught[1].1.clone());
+        let smuggled = [time.as_bytes(), b".", body].concat();
+        let (listener, port) = bind(0).await.unwrap();
+        let task = tokio::spawn(serve(listener, router.clone(), Arc::new(Deliveries::default())));
+        assert_eq!(post(port, "/hooks/abc", &caught, body, None).await, 401, "too old as it was");
+        for header in ["X-Mighty-Signature-256", "X-Hub-Signature-256"] {
+            let again = [(header, signature.clone()), ("X-Mighty-Delivery", format!("new-{header}"))];
+            assert_eq!(post(port, "/hooks/abc", &again, &smuggled, None).await, 401, "{header}");
+        }
+        assert!(router.delivered.lock().unwrap().is_empty());
+        // An untimed body of its own is still taken.
+        let plain = format!("sha256={}", hex(&hmac_sha256(b"s3cret", body)));
+        assert_eq!(post(port, "/hooks/abc", &[("X-Mighty-Signature-256", plain)], body, None).await, 202);
         task.abort();
     }
 
