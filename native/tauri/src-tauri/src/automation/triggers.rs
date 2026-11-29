@@ -101,6 +101,9 @@ fn watch_shape(job: &Job) -> String {
     }
 }
 
+/// MC-140: how often a trigger that waits no more sees whether it was armed again.
+const OVER_LOOK: Duration = Duration::from_secs(60);
+
 async fn watch(weak: Weak<Host>, job: Job) {
     let Item::Trigger(trigger) = &job.item else { return };
     tokio::time::sleep(FIRST_LOOK).await;
@@ -109,6 +112,12 @@ async fn watch(weak: Weak<Host>, job: Job) {
         let Some(host) = weak.upgrade() else { return };
         if host.closing() {
             return;
+        }
+        // MC-140: over, it looks at nothing until it is armed again.
+        if super::policy::over(&job).is_some() {
+            drop(host);
+            tokio::time::sleep(OVER_LOOK).await;
+            continue;
         }
         let wait = match &trigger.on {
             TriggerSource::Standing { command, every_minutes, daily_cap } => {

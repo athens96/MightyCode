@@ -632,11 +632,11 @@ export function TriggerActions({ template, choices, onChange }: { template: Wiza
 
 /** MC-104 (from MC-99's rule editor): what a trigger does in words (요청 보내기, 개발하기 with PR and merge, 명령 실행하기 with its
  *  command, 이벤트 보내기 with its name), two plain toggles (실행 전에 내 승인 받기, its default said; 같은 일감·PR엔 한 번만), and the
- *  rest of its policy under 고급 (동시 실행, 쉬는 시간, 하루 상한). */
+ *  rest of its policy under 고급 (동시 실행, 쉬는 시간, 하루 상한; MC-140: 모두 몇 번까지, 언제까지). */
 function RuleAction({ rule, onChange }: { rule: WizardRule; onChange: (rule: WizardRule) => void }) {
   const { t } = useServices();
   const state = t(approvesByDefault(rule) ? 'bot.wizard.limits.on' : 'bot.wizard.limits.off');
-  const [advanced, setAdvanced] = useState(() => rule.concurrency !== '' || rule.cooldown !== '' || rule.cap !== '');
+  const [advanced, setAdvanced] = useState(() => rule.concurrency !== '' || rule.cooldown !== '' || rule.cap !== '' || rule.maxRuns !== '' || rule.until !== '');
   return (
     <div className="bot-wizard-action" data-testid="bot-wizard-action">
       <div className="bot-wizard-rule-row">
@@ -679,12 +679,17 @@ function RuleAction({ rule, onChange }: { rule: WizardRule; onChange: (rule: Wiz
       <details className="bot-wizard-advanced" open={advanced} onToggle={(e) => setAdvanced(e.currentTarget.open)}>
         <summary>{t('bot.wizard.advanced')}</summary>
         <div className="bot-wizard-rule-row">
-          {([['concurrency', 'automation.form.concurrency', '1'], ['cooldown', 'automation.form.cooldown', '30'], ['cap', 'automation.form.policyCap', '5']] as const).map(([key, label, hint]) => (
+          {([['concurrency', 'automation.form.concurrency', '1'], ['cooldown', 'automation.form.cooldown', '30'], ['cap', 'automation.form.policyCap', '5'], ['maxRuns', 'automation.form.maxRuns', '1']] as const).map(([key, label, hint]) => (
             <label key={key} className="bot-wizard-rule-number">
               <span>{t(label)}</span>
               <input className="dialog-field" inputMode="numeric" value={rule[key]} placeholder={hint} aria-label={t(label)} onChange={(e) => onChange({ ...rule, [key]: e.target.value })} />
             </label>
           ))}
+          <label className="bot-wizard-rule-number">
+            <span>{t('automation.form.until')}</span>
+            <input className="dialog-field" value={rule.until} placeholder="2026-12-31 18:00" aria-label={t('automation.form.until')} data-testid="bot-wizard-rule-until"
+              onChange={(e) => onChange({ ...rule, until: e.target.value })} />
+          </label>
         </div>
       </details>
     </div>

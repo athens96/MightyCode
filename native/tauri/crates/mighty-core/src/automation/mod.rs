@@ -28,6 +28,7 @@ pub mod policy;
 pub mod records;
 pub mod recurrence;
 pub mod spec;
+pub mod wait;
 pub mod wake;
 pub mod watch;
 

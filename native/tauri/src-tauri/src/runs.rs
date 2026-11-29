@@ -288,6 +288,8 @@ impl Runs {
         let home = history::user_home();
         let pi_home = home.clone();
         let memory_host = Arc::downgrade(host);
+        // MC-140: what a bot keeps between its conversations.
+        let notes_host = Arc::downgrade(host);
         // MC-33: an SSH workspace's runs start the CLI on the far side through the system ssh (ssh.rs).
         let ssh_resolver = crate::ssh::resolver(host);
         // MC-34: a workspace's agent runs under the OS sandbox when it has it on (sandbox.rs).
@@ -308,6 +310,7 @@ impl Runs {
             options.hermes_session = Some(Arc::new(hermes_session));
             options.ssh = Some(ssh_resolver.clone());
             options.sandbox = Some(sandbox_host.clone());
+            options.bot_notes = Some(Arc::new(move |pane| crate::bot_memory::for_prompt(&*notes_host.upgrade()?, pane)));
             options.memory_for_workspace = Some(Arc::new(move |workspace| {
                 let host = lookup_host.upgrade()?;
                 crate::shared_memory::context_for_pane(&host, Some(workspace))

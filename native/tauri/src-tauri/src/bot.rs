@@ -165,6 +165,10 @@ pub fn open(host: &Arc<Host>, id: String) {
     let asleep = Local::new(current.as_ref().is_some_and(PaneBot::is_asleep));
     let mode = Local::new(modes.iter().position(|m| *m == mode_now).unwrap_or(0));
     let note = Local::new(String::new());
+    // MC-140: the notes it keeps between its conversations, as they were when the sheet opened.
+    let memory_was = crate::bot_memory::notes(host, &id).text();
+    let memory = Local::new(memory_was.clone());
+    let memory_field = memory.clone();
     let jobs_lines = current.as_ref().map(|b| job_lines(host, &b.handle)).unwrap_or_default();
     let (handle_field, instructions_field, note_text) = (handle.clone(), instructions.clone(), note.clone());
     let (budget_field, asleep_field, mode_field) = (budget.clone(), asleep.clone(), mode.clone());
@@ -192,6 +196,12 @@ pub fn open(host: &Arc<Host>, id: String) {
             .header(locale.get("bot.dialog.instructions"))
             .placeholder(locale.get("bot.dialog.instructionsHint"))
             .on_text(move |words| into_instructions.set(words));
+        let into_memory = memory_field.clone();
+        let kept = El::text_box(memory_field.get())
+            .multiline()
+            .header(locale.get("bot.dialog.memory"))
+            .placeholder(locale.get("bot.dialog.memoryHint"))
+            .on_text(move |words| into_memory.set(words));
         let permission = El::combo_box(mode_field.get() as i32, mode_words.iter().map(|w| w.clone().into()).collect())
             .named(locale.get("bot.dialog.permission"))
             .on_select(move |i| into_mode.set(usize::try_from(i).unwrap_or(0)));
@@ -204,6 +214,7 @@ pub fn open(host: &Arc<Host>, id: String) {
             wrapped(locale.get("bot.dialog.message")),
             name,
             words,
+            kept,
             wrapped(locale.get("bot.dialog.permission")),
             permission,
             money,
@@ -248,6 +259,10 @@ pub fn open(host: &Arc<Host>, id: String) {
             return;
         }
         let Ok(budget_per_day) = budget_of(&budget.get()) else { return };
+        // MC-140: only an edit replaces the notes (the bot may have kept one while the sheet was open).
+        if memory.get() != memory_was {
+            crate::bot_memory::replace(&host, &id, &memory.get());
+        }
         let words = instructions.get().trim().to_string();
         let chosen = PaneBot {
             handle: name.clone(),
@@ -307,7 +322,9 @@ fn job_lines(host: &Host, handle: &str) -> Vec<String> {
                 crate::automation::Item::Trigger(t) => crate::automation::trigger_spec_words(&locale, t),
             };
             let mut line = format!("• {} · {} · {what}", job.name(), crate::automation::kind_word(&locale, job.kind()));
-            if !job.runnable() {
+            if let Some(over) = crate::automation::policy::over_words(&locale, job) {
+                line.push_str(&format!(" · {over}"));
+            } else if !job.runnable() {
                 line.push_str(&format!(" · {}", locale.get("automation.jobs.off")));
             } else if let Some(at) = next.get(&job.key) {
                 let at = at.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string();
@@ -599,15 +616,40 @@ fn put_jobs(host: &Arc<Host>, workspace: &str, spec: &BotSpec, handle: &str) -> 
 }
 
 /// Changes the bot the spec names: its instructions, budget and permission when given, and its own (the app's) schedules and
-/// triggers replaced by the spec's.
+/// triggers replaced by the spec's (MC-140: or, with `addJobs`, the spec's added to them).
 pub async fn update_from_spec(host: &Arc<Host>, spec: &BotSpec) -> Result<String, String> {
     spec.validate(&mighty_core::wire::PROVIDERS, mighty_core::normalize::permission_modes)?;
     let handle = spec.handle().ok_or_else(|| host.locale.get("bot.error.updateNeedsName"))?;
-    let (pane, workspace) = {
+    let (pane, mut workspace, provider) = {
         let view = host.view();
         let pane = view.snapshot.bot_pane(&handle).ok_or_else(|| host.locale.get_with("bot.ask.noBot", &[("handle", &handle)]))?;
-        (pane.id().to_string(), pane.workspace_id().to_string())
+        // MC-108: an independent bot working in a workspace's folder keeps its jobs in that workspace.
+        let folder = pane
+            .working_folder
+            .as_deref()
+            .filter(|_| view.snapshot.workspace(pane.workspace_id()).is_some_and(mighty_core::model::Workspace::is_bot_home));
+        let watched = folder.and_then(|f| mighty_core::shell::folder_workspace(&view.snapshot, f)).map(|w| w.id().to_string());
+        (pane.id().to_string(), watched.unwrap_or_else(|| pane.workspace_id().to_string()), pane.provider().to_string())
     };
+    // MC-140: what is added goes beside the bot's own jobs, named apart from them, and never over another bot's.
+    let mut spec = spec.clone();
+    if spec.add_jobs {
+        let own = crate::automation::jobs_of_bot(&handle);
+        if let Some(job) = own.iter().find(|j| j.origin == crate::automation::Origin::App) {
+            workspace = job.workspace.clone();
+        }
+        spec.agent = spec.agent.take().or(Some(provider));
+        let there: Vec<crate::automation::Job> = crate::automation::jobs()
+            .into_iter()
+            .filter(|j| j.workspace == workspace && j.origin == crate::automation::Origin::App)
+            .collect();
+        spec.name_jobs(&handle, &there.iter().map(|j| j.name().to_string()).collect::<Vec<_>>());
+        let added: Vec<&str> =
+            spec.schedules.iter().map(|s| &s.name).chain(spec.triggers.iter().map(|t| &t.name)).filter_map(|n| n.as_deref()).collect();
+        if let Some(taken) = there.iter().find(|j| added.contains(&j.name()) && !own.iter().any(|o| o.key == j.key)) {
+            return Err(host.locale.get_with("bot.error.jobTaken", &[("name", taken.name())]));
+        }
+    }
     let (instructions, budget, permission) = (spec.instructions.clone(), spec.budget_per_day, spec.permission.clone());
     let _ = crate::frame::act(host, async {
         let mut view = host.view();
@@ -627,12 +669,14 @@ pub async fn update_from_spec(host: &Arc<Host>, spec: &BotSpec) -> Result<String
         })
     })
     .await;
-    if !spec.schedules.is_empty() || !spec.triggers.is_empty() {
+    if spec.add_jobs {
+        put_jobs(host, &workspace, &spec, &handle)?;
+    } else if !spec.schedules.is_empty() || !spec.triggers.is_empty() {
         for job in crate::automation::jobs_of_bot(&handle).iter().filter(|j| j.origin == crate::automation::Origin::App) {
             let trigger = matches!(job.item, crate::automation::Item::Trigger(_));
             crate::automation::remove_own(host, &job.workspace, trigger, job.name());
         }
-        put_jobs(host, &workspace, spec, &handle)?;
+        put_jobs(host, &workspace, &spec, &handle)?;
     }
     Ok(handle)
 }
@@ -663,6 +707,10 @@ fn summary(host: &Host, spec: &BotSpec, origin: &str) -> Vec<String> {
         lines.push(format!("{}: {first}", l.get("bot.dialog.instructions")));
     }
     let (schedules, triggers) = spec.jobs(&spec.handle().unwrap_or_else(|| "bot".into()));
+    // MC-140: whether its other schedules and triggers stay.
+    if spec.add_jobs && !(schedules.is_empty() && triggers.is_empty()) {
+        lines.push(l.get("bot.approve.addJobs"));
+    }
     for s in &schedules {
         lines.push(format!("• {} · {} · {}", s.name, crate::automation::kind_word(&l, "schedule"), s.when()));
     }
@@ -673,6 +721,10 @@ fn summary(host: &Host, spec: &BotSpec, origin: &str) -> Vec<String> {
             crate::automation::kind_word(&l, t.on.kind()),
             crate::automation::trigger_spec_words(&l, t)
         ));
+        let policy = t.policy.words(&t.action);
+        if !policy.is_empty() {
+            lines.push(format!("  {}: {}", l.get("automation.form.policy"), policy.join(" · ")));
+        }
     }
     lines
 }

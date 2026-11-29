@@ -168,11 +168,13 @@ Codex와 Antigravity는 이름이 조금 다릅니다(예: Codex `/new`, `/appro
 - **권한과 예산**: 봇 설정 시트에서 이 봇이 실행할 때 쓸 권한과 하루 예산(달러)을 정합니다. 하루 예산을 다 쓰면 그날 남은 예약·트리거는 건너뛰고 다른 에이전트의 요청도 거절합니다. 전체 하루 예산도 함께 지킵니다.
 - **재우기**: 봇 설정 시트의 체크 상자나 사이드바 봇 행의 {{ui:bot.menu.sleep}}로 재웁니다. 자는 봇은 💤와 함께 흐리게 보이고, 예약·트리거는 건너뛰며, 다른 에이전트의 `ask_bot`과 `mighty agent send @이름`은 거절합니다. 입력창에 직접 보내는 요청은 그대로 받습니다. {{ui:bot.menu.wake}}로 깨웁니다. 자는 동안 건너뛴 예약·트리거는 실행 기록에만 남고 리포트는 남기지 않습니다. 리포트 함이나 실행 기록의 {{ui:automation.history.retry}}처럼 내가 직접 누른 실행은 자는 봇도 받습니다.
 - **리포트**: 봇이 예약·트리거·다른 봇이 맡긴 일을 끝내면 리포트 한 장을 남깁니다. 상태는 ✅ {{ui:bot.report.status.ok}}, 📝 {{ui:bot.report.status.report}}, ⚠️ {{ui:bot.report.status.needs}}, ❌ {{ui:bot.report.status.failed}} 넷이고, 한 줄 요약과 항목 세 개까지(링크 포함), 계기, 걸린 시간, 비용이 함께 남습니다. 봇은 mighty-terminal 도구 `bot_report`로 직접 쓰고, 쓰지 않으면 앱이 마지막 답의 첫 문장과 링크로 만들며(`NO_REPLY`나 빈 답은 ✅), 실행하지 못했거나 실패한 실행은 그 이유로 ❌ 리포트가 됩니다. 같은 봇이 같은 결과를 다시 내면 새 카드 대신 횟수만 늘어납니다.
+- **기억**: 봇이 리포트에 `remember`로 적은 짧은 메모를 봇마다 100개까지(하나에 300자) 남기고, 그 봇의 새 대화와 봇이 시작한 개발 작업에 알려 줍니다. 더는 맞지 않는 메모는 `forget`으로 지웁니다. 메모는 지시가 아니라 참고로 전하고, 비밀 값은 지워서 저장합니다. {{ui:bot.dialog.titleEdit}}의 {{ui:bot.dialog.memory}}에서 보고 고치고 지울 수 있습니다. 봇 이름을 바꿔도 남고, 같은 이름의 새 봇은 빈 기억으로 시작합니다.
+- **기다리는 일**: 트리거의 {{ui:automation.form.maxRuns}}을 1로, {{ui:automation.form.until}}를 기한으로 정하면 "PR #40이 병합되면 알려 줘"처럼 한 번만 기다립니다. 기한까지 오지 않으면 ⚠️ 리포트로 알려 줍니다. 봇에게 말로 부탁해도 됩니다.
   - **리포트 함** ({{ui:notice.title}}의 {{ui:notice.tab.bots}} 탭): {{ui:bot.sidebar.title}} 탭 위쪽의 {{ui:bot.report.button}} 단추(안 읽은 수 표시)나 봇 행 메뉴의 {{ui:bot.report.menu}}로 창 오른쪽에 엽니다. 상태와 봇으로 거르고, 날짜별로 사람 필요·실패가 먼저 나오며, 그날의 ✅는 한 줄로 접힙니다. 카드마다 {{ui:bot.report.open}}(사람 필요면 {{ui:bot.report.answer}}), {{ui:bot.report.followUp}}, {{ui:bot.report.rerun}}, 👍/👎 단추가 있습니다. Esc로 닫습니다.
   - **봇 행**: 쉬고 있거나 자는 봇의 행 아래 줄에 마지막 리포트(상태, 시각, 요약)가 보이고, 안 읽었으면 점이 붙습니다.
   - **알림**: ⚠️와 ❌만 데스크톱 알림과 휴대폰 알림을 보냅니다(같은 결과가 반복되면 처음 한 번만).
   - **파일**: 리포트는 앱 데이터 폴더의 `bots/이름/reports/날짜.md`에도 하루 한 파일로 쌓입니다.
-- **에이전트·명령이 봇 만들기**: Claude·Codex 창의 에이전트는 mighty-terminal 도구 `create_bot`, `update_bot`에 봇 명세(JSON)를 넘겨 봇을 제안할 수 있고, `mighty bot new --spec 파일`도 같습니다. 앱은 승인 시트에 요청한 곳, 이름, 에이전트, 권한, 일하는 곳, 예산, 예약과 트리거를 보여 주고, 사람이 {{ui:bot.approve.create}}를 눌러야 만들어집니다.
+- **에이전트·명령이 봇 만들기**: Claude·Codex 창의 에이전트는 mighty-terminal 도구 `create_bot`, `update_bot`에 봇 명세(JSON)를 넘겨 봇을 제안할 수 있고, `mighty bot new --spec 파일`도 같습니다. 앱은 승인 시트에 요청한 곳, 이름, 에이전트, 권한, 일하는 곳, 예산, 예약과 트리거를 보여 주고, 사람이 {{ui:bot.approve.create}}를 눌러야 만들어집니다. 명세에 `addJobs: true`를 넣은 `update_bot`은 지금 있는 예약·트리거를 그대로 두고 새 것만 더하며, 봇이 자기 이름으로 스스로 제안할 수도 있습니다.
 
 ```json
 {

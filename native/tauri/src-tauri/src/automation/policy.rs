@@ -22,6 +22,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use chrono::{DateTime, Local, Utc};
 use mighty_core::automation::policy::{self as rules, Skip, Verdict};
 use mighty_core::automation::spec::{ActionKind, FireMode};
+use mighty_core::automation::wait::Over;
 use mighty_core::automation::watch::TriggerEvent;
 use mighty_core::locale::Locale;
 use serde::{Deserialize, Serialize};
@@ -152,6 +153,68 @@ pub fn skip_words(locale: &Locale, skip: &Skip) -> String {
         }
         Skip::Capped(cap) => locale.get_with("automation.policy.capped", &[("cap", &cap.to_string())]),
         Skip::Full(n) => locale.get_with("automation.policy.full", &[("running", &n.to_string())]),
+        Skip::Done(n) => locale.get_with("automation.policy.done", &[("count", &n.to_string())]),
+        Skip::Ended(end) => locale.get_with("automation.policy.ended", &[("time", &time_words(*end))]),
+    }
+}
+
+fn time_words(at: DateTime<Utc>) -> String {
+    at.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string()
+}
+
+/// MC-140: why the trigger `job` waits no more; None while it does (and for a schedule).
+pub(crate) fn over(job: &Job) -> Option<Over> {
+    let Item::Trigger(trigger) = &job.item else { return None };
+    super::with_state(|s| match s.policy.get(&job.key) {
+        Some(state) => trigger.policy.over(state, Utc::now()),
+        None => trigger.policy.over(&Default::default(), Utc::now()),
+    })
+}
+
+/// MC-140: [`over`] in the app's language, as the jobs lists say it.
+pub fn over_words(locale: &Locale, job: &Job) -> Option<String> {
+    Some(match over(job)? {
+        Over::Done(_) => locale.get("automation.jobs.done"),
+        Over::Ended(_) => locale.get("automation.jobs.ended"),
+    })
+}
+
+/// MC-140: the soonest deadline still ahead of a runnable trigger that counts its starts (the scheduler wakes then).
+pub(crate) fn next_deadline(jobs: &[Job], now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let triggers = jobs.iter().filter(|j| j.runnable()).filter_map(|j| match &j.item {
+        Item::Trigger(t) if t.policy.max_runs.is_some() => t.policy.deadline(),
+        _ => None,
+    });
+    triggers.filter(|end| *end > now).min()
+}
+
+/// MC-140: each runnable trigger whose deadline passed before what it waited for came: the person is told once, by its bot's report
+/// (⚠️, which notifies) or, without a bot, a notification.
+pub(crate) fn tell_missed(host: &Arc<Host>, jobs: &[Job], now: DateTime<Utc>) {
+    for job in jobs.iter().filter(|j| j.runnable()) {
+        let Item::Trigger(trigger) = &job.item else { continue };
+        // One that came and waits for the person's approval is no miss.
+        if trigger.policy.max_runs.is_none() || read_pending(host, |p| p.approvals.iter().any(|a| a.key == job.key)) {
+            continue;
+        }
+        let missed = super::with_state(|s| {
+            let state = s.policy.entry(job.key.clone()).or_default();
+            let end = trigger.policy.missed(state, now)?;
+            state.set_told();
+            Some(end)
+        });
+        let Some(end) = missed else { continue };
+        super::save_state(host);
+        host.log.line(&format!("automation: '{}' ended without what it waited for", job.name()));
+        let words = host.locale.get_with("automation.policy.missed", &[("name", job.name()), ("time", &time_words(end))]);
+        let bot = job.action().bot().filter(|handle| host.view().snapshot.bot_pane(handle).is_some());
+        match bot {
+            Some(handle) => crate::bot_report::missed(host, &handle, job.name(), words),
+            None => {
+                let title = host.locale.get_with("automation.notify.title", &[("name", job.name())]);
+                crate::notifications::notify_custom(host, title, words);
+            }
+        }
     }
 }
 
@@ -246,6 +309,11 @@ fn start(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String) {
         let fired = super::fire::fire(&host, request).await;
         if let Some(n) = lock(&STARTING).get_mut(&job.key) {
             *n = n.saturating_sub(1);
+        }
+        // MC-140: a start that came to nothing is not one of `maxRuns`.
+        if !matches!(fired.outcome, super::fire::FireOutcome::Started | super::fire::FireOutcome::Emitted(_)) {
+            super::with_state(|s| s.policy.entry(job.key.clone()).or_default().unstarted());
+            super::save_state(&host);
         }
         // A start that failed lets a later event about the subject try again.
         if matches!(fired.outcome, super::fire::FireOutcome::Failed(_)) {
@@ -354,10 +422,12 @@ pub fn decide(host: &Arc<Host>, id: &str, run: bool) -> Result<String, String> {
         return Err(l.get("automation.events.gone"));
     };
     let Item::Trigger(trigger) = &job.item else { return Err(l.get("automation.events.gone")) };
+    // Only its concurrency and (MC-140) its starts in all still count.
+    let state = super::with_state(|s| s.policy.get(&job.key).cloned().unwrap_or_default());
     let verdict = rules::decide(
         &trigger.policy,
         &trigger.action,
-        &Default::default(),
+        &state,
         &approval.event.subject,
         Utc::now(),
         &today(),
@@ -421,6 +491,17 @@ pub(crate) fn drain(host: &Arc<Host>, key: &str) {
                 p.waiting.remove(i);
             }
         });
+        // MC-140: its starts in all were used while this one waited.
+        let done = super::with_state(|s| s.policy.get(&job.key).and_then(|state| trigger.policy.done(state)));
+        if let Some(Over::Done(n)) = done {
+            let words = skip_words(&host.locale, &Skip::Done(n));
+            crate::event_inbox::note(
+                host,
+                &next.inbox,
+                TriggerOutcome { reason: Some(words), ..TriggerOutcome::new(&job, Outcome::Skipped) },
+            );
+            continue;
+        }
         host.log.line(&format!("automation: '{}' starts {} that waited", job.name(), next.event.subject));
         start(host, &job, next.event, next.inbox);
     }

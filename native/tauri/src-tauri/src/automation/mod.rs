@@ -391,6 +391,7 @@ pub fn put_trigger(host: &Arc<Host>, workspace: &str, replacing: Option<&str>, s
     if let Some(error) = validated_trigger(&spec) {
         return Err(error);
     }
+    let name = spec.name.clone();
     {
         let mut settings = lock(&automation().settings);
         let own = settings.workspaces.entry(workspace.to_string()).or_default();
@@ -405,8 +406,18 @@ pub fn put_trigger(host: &Arc<Host>, workspace: &str, replacing: Option<&str>, s
             None => own.triggers.push(spec),
         }
     }
+    rearm(host, workspace, &name);
     settings_changed(host);
     Ok(())
+}
+
+/// MC-140: one of the app's own triggers, saved or turned on, counts its starts anew.
+fn rearm(host: &Host, workspace: &str, name: &str) {
+    let key = Job::key_of(workspace, Origin::App, true, name);
+    let known = with_state(|s| s.policy.get_mut(&key).map(mighty_core::automation::policy::PolicyState::rearm).is_some());
+    if known {
+        save_state(host);
+    }
 }
 
 /// Removes one of the app's own jobs.
@@ -435,6 +446,9 @@ pub fn set_enabled(host: &Arc<Host>, workspace: &str, trigger: bool, name: &str,
                 own.schedules.iter_mut().filter(|s| s.name == name).for_each(|s| s.enabled = on);
             }
         }
+    }
+    if trigger && on {
+        rearm(host, workspace, name);
     }
     settings_changed(host);
 }
@@ -545,11 +559,14 @@ async fn scheduler(weak: Weak<Host>) {
                 Due::Skip { at, .. } => fire::skip(&host, &job, l.get("automation.reason.missed"), Some(at)),
             }
         }
+        // MC-140: what a trigger waited for that did not come by its deadline.
+        policy::tell_missed(&host, &jobs, now);
+        let deadline = policy::next_deadline(&jobs, now);
         wake::first_pass_done();
         let next = with_state(|state| plan::next_wake(&slots, &state.slots, Utc::now(), &LocalZone));
         // MC-39: the OS wake-up follows the next fire (registered, moved after a fire or a change, or removed).
         wake::sync_later(&host, next, wake::Urgency::Normal);
-        let until_next = next.and_then(|at| (at - Utc::now()).to_std().ok()).unwrap_or(RELOAD);
+        let until_next = [next, deadline].into_iter().flatten().min().and_then(|at| (at - Utc::now()).to_std().ok()).unwrap_or(RELOAD);
         drop(host);
         // Woken at the next fire, at the reload's time at the latest, or early by a change or the computer's resume.
         tokio::select! {

@@ -1536,11 +1536,11 @@ fn decode_triggers(value: &YamlValue) -> Result<IndexMap<String, TriggerSpec>, S
                     );
                 }
                 "enabled" => enabled = decode_bool(item, &format!("{field}.enabled"))?,
-                // MC-99: { approve, oncePer: subject, concurrency, cooldownMinutes, dailyCap }.
+                // MC-99: { approve, oncePer: subject, concurrency, cooldownMinutes, dailyCap }; MC-140: { maxRuns, until }.
                 "policy" => {
                     if !matches!(item, YamlValue::Map(_)) {
                         return Err(format!(
-                            "'{field}.policy' must be a mapping: {{ approve, oncePer, concurrency, cooldownMinutes, dailyCap }}."
+                            "'{field}.policy' must be a mapping: {{ approve, oncePer, concurrency, cooldownMinutes, dailyCap, maxRuns, until }}."
                         ));
                     }
                     policy = serde_json::from_value(yaml_json_typed(item)).map_err(|e| format!("'{field}.policy': {e}."))?;

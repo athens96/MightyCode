@@ -68,7 +68,7 @@ export const actionNoteKeys: Record<ActionKindName, string> = {
 /** A condition as the host writes it (`value` a list for in and not_in). */
 export interface HostCondition { field: string; op: RuleOp; value: string | string[]; ifPresent?: boolean }
 export interface RuleWith { pr?: boolean; merge?: boolean; command?: string; event?: string; data?: Record<string, string> }
-export interface RulePolicy { approve?: boolean; oncePer?: 'subject'; concurrency?: number; cooldownMinutes?: number; dailyCap?: number }
+export interface RulePolicy { approve?: boolean; oncePer?: 'subject'; concurrency?: number; cooldownMinutes?: number; dailyCap?: number; maxRuns?: number; until?: string }
 export interface HostRule { where?: HostCondition[]; do?: ActionKindName; with?: RuleWith; policy?: RulePolicy }
 
 /** A condition row as the 언제 step edits it (an in list comma-separated). */
@@ -89,6 +89,9 @@ export interface WizardRule {
   concurrency: string;
   cooldown: string;
   cap: string;
+  /** MC-140: its starts in all and its deadline, as typed ('' unset). */
+  maxRuns: string;
+  until: string;
 }
 
 const listOp = (op: RuleOp) => op === 'in' || op === 'not_in';
@@ -109,7 +112,18 @@ export function ruleOf(host: HostRule): WizardRule {
     concurrency: p.concurrency === undefined ? '' : String(p.concurrency),
     cooldown: p.cooldownMinutes === undefined ? '' : String(p.cooldownMinutes),
     cap: p.dailyCap === undefined ? '' : String(p.dailyCap),
+    maxRuns: p.maxRuns === undefined ? '' : String(p.maxRuns),
+    until: p.until ?? '',
   };
+}
+
+/** MC-140: a deadline as the host reads it: a day, a minute (`2026-12-05 18:00`) or an RFC 3339 time. */
+export function validUntil(text: string): boolean {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?)?$/.exec(text.trim());
+  if (!parts) return false;
+  const at = (i: number) => Number(parts[i] ?? '0');
+  const date = new Date(Date.UTC(at(1), at(2) - 1, at(3)));
+  return date.getUTCMonth() === at(2) - 1 && date.getUTCDate() === at(3) && at(4) < 24 && at(5) < 60 && at(6) < 60;
 }
 
 const numberOf = (text: string): number | undefined => (text.trim() === '' ? undefined : Number(text.trim()));
@@ -137,10 +151,12 @@ export function hostRule(rule: WizardRule): HostRule {
   const policy: RulePolicy = {};
   if (rule.approve !== '') policy.approve = rule.approve === 'on';
   if (rule.oncePer) policy.oncePer = 'subject';
-  const [concurrency, cooldown, cap] = [numberOf(rule.concurrency), numberOf(rule.cooldown), numberOf(rule.cap)];
+  const [concurrency, cooldown, cap, maxRuns] = [numberOf(rule.concurrency), numberOf(rule.cooldown), numberOf(rule.cap), numberOf(rule.maxRuns)];
   if (concurrency !== undefined) policy.concurrency = concurrency;
   if (cooldown !== undefined) policy.cooldownMinutes = cooldown;
   if (cap !== undefined) policy.dailyCap = cap;
+  if (maxRuns !== undefined) policy.maxRuns = maxRuns;
+  if (rule.until.trim() !== '') policy.until = rule.until.trim();
   return { where, do: rule.kind, with: w, policy };
 }
 
@@ -165,11 +181,12 @@ export function actionProblem(rule: WizardRule): string | null {
   if (rule.kind === 'run' && rule.command.trim() === '') return 'bot.wizard.rule.needsCommand';
   if (rule.kind === 'emit' && !/^[a-z][a-z0-9._-]*$/.test(rule.event.trim())) return 'bot.wizard.extra.needsEvent';
   if (rule.kind === 'develop' && rule.merge && !rule.pr) return 'bot.wizard.rule.mergeNeedsPr';
-  const ranges: [string, number, number][] = [[rule.concurrency, 1, 10], [rule.cooldown, 1, 10080], [rule.cap, 1, 100]];
+  const ranges: [string, number, number][] = [[rule.concurrency, 1, 10], [rule.cooldown, 1, 10080], [rule.cap, 1, 100], [rule.maxRuns, 1, 1000]];
   for (const [text, min, max] of ranges) {
     const n = numberOf(text);
     if (n !== undefined && !(Number.isInteger(n) && n >= min && n <= max)) return 'bot.wizard.rule.badNumber';
   }
+  if (rule.until.trim() !== '' && !validUntil(rule.until)) return 'bot.wizard.rule.badUntil';
   return null;
 }
 

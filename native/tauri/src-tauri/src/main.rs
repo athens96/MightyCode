@@ -25,6 +25,7 @@ mod attention;
 mod automation;
 mod bodies;
 mod bot;
+mod bot_memory;
 mod bot_report;
 mod bot_wizard;
 mod build_info;

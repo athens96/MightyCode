@@ -263,6 +263,19 @@ pub fn file(host: &Arc<Host>, caller: &str, value: &str) -> Value {
                 .collect()
         })
         .unwrap_or_default();
+    // MC-140: what it keeps for its later conversations, and what no longer holds.
+    let notes = |name: &str| -> Vec<String> {
+        let list = args.get(name).and_then(Value::as_array);
+        list.map(|l| l.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+    };
+    let (remember, forget) = (notes("remember"), notes("forget"));
+    let (kept_notes, dropped_notes) = match remember.is_empty() && forget.is_empty() {
+        true => (0, 0),
+        false => crate::bot_memory::change(host, caller, &remember, &forget),
+    };
+    if kept_notes + dropped_notes > 0 {
+        host.log.line(&format!("bot memory: @{handle} kept {kept_notes} and dropped {dropped_notes}"));
+    }
     let record = crate::automation::fire::open_record_of(host, caller);
     let (job, reason, event_url) =
         record.as_ref().map(|r| (Some(r.name.clone()), Some(r.reason.clone()), r.event_url.clone())).unwrap_or_default();
@@ -287,7 +300,41 @@ pub fn file(host: &Arc<Host>, caller: &str, value: &str) -> Value {
     };
     let kept = keep(host, report);
     lock(&FILED).insert(caller.to_string(), kept.id.clone());
-    json!({ "kept": true, "status": kept.status })
+    let mut answer = json!({ "kept": true, "status": kept.status });
+    if !(remember.is_empty() && forget.is_empty()) {
+        answer["remembered"] = json!(kept_notes);
+        answer["forgotten"] = json!(dropped_notes);
+    }
+    answer
+}
+
+/// MC-140: what the bot's trigger `job` waited for did not come by its deadline: a ⚠️ report saying so (`words`), without a run.
+pub fn missed(host: &Arc<Host>, handle: &str, job: &str, words: String) {
+    let found = {
+        let view = host.view();
+        view.snapshot.bot_pane(handle).map(|p| (p.id().to_string(), p.bot.as_ref().map(|b| b.handle.clone())))
+    };
+    let Some((pane, Some(handle))) = found else { return };
+    let report = Report {
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        handle,
+        pane: Some(pane),
+        status: "needs".into(),
+        summary: cut(&words, SUMMARY_CHARS),
+        items: vec![],
+        at: Utc::now().to_rfc3339(),
+        record: None,
+        job: Some(job.to_string()),
+        reason: None,
+        cost_usd: None,
+        seconds: None,
+        event_url: None,
+        read: false,
+        thumb: None,
+        repeat: 1,
+        run: None,
+    };
+    keep(host, report);
 }
 
 /// A schedule's or a trigger's run of a bot settled (finished, failed or skipped): fills in the report it filed, or makes one.

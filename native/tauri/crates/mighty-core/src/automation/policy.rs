@@ -8,6 +8,8 @@
 //! - `cooldownMinutes`: no start sooner than this after its last.
 //! - `dailyCap`: at most this many starts a (local) day.
 //!
+//! - `maxRuns` and `until` (MC-140): it waits for a number of events, or until a time (wait.rs).
+//!
 //! The app (src-tauri `automation::policy`) keeps each trigger's [`PolicyState`] in `state.json`, counts its runs, and notes every
 //! skip, wait and approval in the event inbox with [`Skip::words`]'s reason.
 
@@ -17,6 +19,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::spec::{Action, ActionKind};
+use super::wait::{MAX_MAX_RUNS, Over};
 
 /// The most subjects `oncePer` remembers.
 pub const MAX_HANDLED: usize = 1_000;
@@ -48,6 +51,11 @@ pub struct Policy {
     pub cooldown_minutes: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily_cap: Option<u32>,
+    /// MC-140: how many times it starts in all, and until when it takes events (wait.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runs: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
 }
 
 impl Policy {
@@ -75,6 +83,12 @@ impl Policy {
         if self.daily_cap.is_some_and(|n| !(1..=MAX_POLICY_DAILY_CAP).contains(&n)) {
             return Err(format!("policy.dailyCap runs from 1 to {MAX_POLICY_DAILY_CAP}"));
         }
+        if self.max_runs.is_some_and(|n| !(1..=MAX_MAX_RUNS).contains(&n)) {
+            return Err(format!("policy.maxRuns runs from 1 to {MAX_MAX_RUNS}"));
+        }
+        if self.until.is_some() && self.deadline().is_none() {
+            return Err("policy.until is a time: 2026-12-05, 2026-12-05 18:00 or an RFC 3339 time".into());
+        }
         Ok(())
     }
 
@@ -96,6 +110,12 @@ impl Policy {
         if let Some(n) = self.daily_cap {
             out.push(format!("dailyCap {n}"));
         }
+        if let Some(n) = self.max_runs {
+            out.push(format!("maxRuns {n}"));
+        }
+        if let Some(until) = &self.until {
+            out.push(format!("until {until}"));
+        }
         out
     }
 }
@@ -113,6 +133,15 @@ pub struct PolicyState {
     day: String,
     #[serde(default)]
     today: u32,
+    /// MC-140: its starts in all since it was last armed, and whether the person was told it ended without any.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    total: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    told: bool,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl PolicyState {
@@ -145,6 +174,32 @@ impl PolicyState {
             self.today = 0;
         }
         self.today += 1;
+        self.total = self.total.saturating_add(1);
+    }
+
+    /// MC-140: its starts in all since it was last armed.
+    pub fn total(&self) -> u32 {
+        self.total
+    }
+
+    /// MC-140: a start counted came to nothing (it failed, its bot slept): `maxRuns` does not count it.
+    pub fn unstarted(&mut self) {
+        self.total = self.total.saturating_sub(1);
+    }
+
+    /// MC-140: the person saved the trigger or turned it on again: it waits anew.
+    pub fn rearm(&mut self) {
+        self.total = 0;
+        self.told = false;
+    }
+
+    /// MC-140: whether the person was told its deadline passed without a start.
+    pub fn told(&self) -> bool {
+        self.told
+    }
+
+    pub fn set_told(&mut self) {
+        self.told = true;
     }
 
     pub fn starts_on(&self, day: &str) -> u32 {
@@ -175,6 +230,10 @@ pub enum Skip {
     Capped(u32),
     /// `concurrency` runs going and [`MAX_WAITING`] already waiting.
     Full(u32),
+    /// MC-140: it started `maxRuns` times already.
+    Done(u32),
+    /// MC-140: its `until` has passed.
+    Ended(DateTime<Utc>),
 }
 
 impl Skip {
@@ -185,6 +244,8 @@ impl Skip {
             Skip::Cooldown(until) => format!("cooling down until {}", until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
             Skip::Capped(cap) => format!("daily cap {cap} reached"),
             Skip::Full(n) => format!("{n} running and {MAX_WAITING} waiting"),
+            Skip::Done(n) => format!("started {n} times, as many as it may"),
+            Skip::Ended(end) => format!("ended at {}", end.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
         }
     }
 }
@@ -202,7 +263,7 @@ pub enum Verdict {
 }
 
 /// The policy's verdict on an event about `subject` at `now` (local day `day`), with `running` of the trigger's runs going and
-/// `waiting` events waiting. `approved`: the person said 실행 already (only the concurrency counts then).
+/// `waiting` events waiting. `approved`: the person said 실행 already (only the concurrency and `maxRuns` count then).
 #[allow(clippy::too_many_arguments, reason = "each is one input of the decision")]
 pub fn decide(
     policy: &Policy,
@@ -215,6 +276,12 @@ pub fn decide(
     waiting: usize,
     approved: bool,
 ) -> Verdict {
+    // MC-140: over. A wait that has had its starts takes no more even once approved (two events may both have asked).
+    match policy.over(state, now) {
+        Some(Over::Done(n)) => return Verdict::Skip(Skip::Done(n)),
+        Some(Over::Ended(end)) if !approved => return Verdict::Skip(Skip::Ended(end)),
+        _ => {}
+    }
     if !approved {
         if policy.once_per.is_some() && state.handled(subject) {
             return Verdict::Skip(Skip::Handled(subject.trim().to_string()));

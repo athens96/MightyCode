@@ -140,6 +140,8 @@ pub struct RunManagerOptions {
     pub powershell_commands: Option<String>,
     /// Optional shared memory lookup (`MC-13`) resolved per workspace when `StartRunRequest::memory_context` was not pre-populated.
     pub memory_for_workspace: Option<WorkspaceMemoryReader>,
+    /// MC-140: the notes a bot kept, told to its new conversations. None: none are told.
+    pub bot_notes: Option<crate::bot::BotNotesReader>,
     /// MC-33: how an SSH workspace's folder is reached (the app's machine list). None: an SSH workspace's run is refused.
     pub ssh: Option<crate::ssh::SshResolver>,
     /// MC-34: the app's side of the OS sandbox (which runs are sandboxed, where refusals go, the reviewer). None: nothing is.
@@ -165,6 +167,7 @@ impl RunManagerOptions {
             hermes_session: None,
             powershell_commands: None,
             memory_for_workspace: None,
+            bot_notes: None,
             ssh: None,
             sandbox: None,
         }
@@ -460,6 +463,11 @@ impl RunManager {
             Inner { options, providers, runs: Mutex::new(HashMap::new()), disposed: Mutex::new(false), bridge: ModBridge::new() }
         });
         RunManager { inner }
+    }
+
+    /// MC-140: the notes of the bot on `pane`, for its new conversation ([`RunManagerOptions::bot_notes`]).
+    pub(crate) fn bot_notes(&self, pane: &str) -> Option<String> {
+        self.inner.options.bot_notes.as_ref().and_then(|read| read(pane))
     }
 
     /// MC-34: the reviewer's turn on one waiting request of a sandboxed run with the reviewer on: it may settle a safe one or deny;
@@ -2001,10 +2009,19 @@ impl Exec {
         }
         let mut environment = providers.quiet_environment();
         // A pane worktree's own values (its PORT and folders), so two panes' dev servers do not collide (C# `PaneWorktree.Environment`).
+        // MC-140: and no other pane's: an app started from a pane's terminal inherits that pane's values.
+        let mut dropped: Vec<String> = vec![];
+        if request.pane_environment.is_some() {
+            environment.retain(|key, _| !crate::model::PANE_ENVIRONMENT_KEYS.contains(&key.as_str()));
+        }
         for (key, value) in request.pane_environment.iter().flatten() {
             if crate::model::PANE_ENVIRONMENT_KEYS.contains(&key.as_str()) && !value.contains('\0') {
                 environment.insert(key.clone(), value.clone());
             }
+        }
+        if request.pane_environment.is_some() {
+            let keys = crate::model::PANE_ENVIRONMENT_KEYS.iter().filter(|key| !environment.contains_key(**key));
+            dropped.extend(keys.map(|key| key.to_string()));
         }
         {
             let mut children = lock(&self.children);
@@ -2281,6 +2298,7 @@ impl Exec {
         };
         self.cancelled()?;
         let mut launch = launch;
+        launch.env_remove.extend(dropped);
         // MC-34: an agent run of a workspace with the sandbox on starts under it (never a shell pane's command, never an SSH run, never a
         // run taken back: a sandboxed run is never kept, so its CLI was started without one).
         let sandboxed = if ssh.is_none() && request.kind != "shell" && !request.adopted {

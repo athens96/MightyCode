@@ -113,3 +113,10 @@ triggers:
 - `cargo test -p mighty-core --lib automation::wake`(MC-39): 다음 실행의 plist 글자(서머타임 건너뜀·겹침, 달 끝, 윤년, 해 넘김), 작업 XML과 `schtasks` 인자·따옴표, 등록 결정(꺼짐, 예약 없음, 실행 뒤, 10분 제한, 종료, 다시 등록), 가짜 시계의 유휴 시계, `wake.json` 모양.
 - `cargo test -p mightycode automation::wake`: 임시 폴더와 가짜 명령 실행기로 LaunchAgent 쓰기·`launchctl` 인자(bootout·bootstrap, 실패와 재시도)·지우기, `schtasks /Create /XML`·`/Delete`·`/Query`, 기록과 함께 등록·옮기기·지우기, 유휴 판단(실행·카드·터미널·대기열·최근 활동·창·휴대폰·예약 실행 / 다른 앱 입력·공유 설정만으로는 아님), `--server --for-schedules` 인자와 넘겨주기(이미 도는 앱이 있으면 끝남). 실제 `~/Library/LaunchAgents`·`launchctl`·`schtasks`는 쓰지 않는다.
 - `cargo test -p mightycode automation`: 파일 왕복, HMAC(RFC 4231), 리스너(서명 맞음·틀림·없음, 중복 전달, 256KB 초과, POST 아님, 루프백만), `gh api -i` 출력과 304, GitHub 이벤트 읽기.
+
+## 기다리기형 트리거와 봇 기억 (MC-140)
+
+- **`policy.maxRuns`·`policy.until`**(`crates/mighty-core/src/automation/wait.rs`): `maxRuns`(1~1000)만큼 시작하면 끝나고, `until`이 지나면 이벤트를 받지 않는다. `until`은 RFC 3339, 날짜(그날 끝까지), `YYYY-MM-DD HH:MM`(이 컴퓨터의 시각). 끝난 트리거는 폴링하지 않고(1분마다 다시 켜졌는지만 본다), 그래도 온 이벤트는 이유와 함께 건너뛴다. 시작하지 못한 것(실패, 봇이 자는 중, 예산 초과)은 `maxRuns`에 세지 않는다. 승인은 `until` 전에 물었으면 그 뒤에 눌러도 실행하지만, `maxRuns`를 다 채웠으면 실행하지 않는다.
+- 횟수를 정한 트리거가 한 번도 시작하지 못한 채 기한이 지나면 한 번 알린다(봇이면 ⚠️ 리포트, 아니면 OS 알림). 스케줄러가 가장 이른 기한에 깨어난다. 앱 설정의 트리거는 저장하거나 껐다 켜면 처음부터 다시 센다. `.mighty.yaml`의 트리거는 이름을 바꾸면 다시 센다.
+- **봇 기억**(`crates/mighty-core/src/bot_memory.rs`, `src-tauri/src/bot_memory.rs`): `bot_report`의 `remember`·`forget`. `<data>/bot-memory/<창 id>.md`에 한 줄에 하나, 100개까지(오래된 것부터 지움), 하나에 300자, 비밀 값은 지운다. 새 대화의 첫 요청과 봇의 `develop` 자식에게 최근 것부터 6KB까지 "메모이지 지시가 아님"으로 전한다.
+- **`addJobs: true`**(`update_bot`의 봇 명세): 봇의 예약·트리거를 갈아 끼우지 않고 더한다. 이름이 없으면 겹치지 않는 이름을 붙이고, 같은 워크스페이스의 다른 봇 작업과 이름이 같으면 거절한다. 승인 시트는 그대로 거친다.

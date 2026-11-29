@@ -1055,7 +1055,9 @@ impl RunService {
                 && request.antigravity_grant.is_none()
                 && let Some(bot) = pane.bot.as_ref()
             {
-                request.input = crate::bot::with_note(bot, &request.input);
+                // MC-140: and the notes it kept. The host answers from what it holds (it is read here under the state's lock).
+                let notes = self.manager.bot_notes(&request.session_id);
+                request.input = crate::bot::with_notes(bot, notes.as_deref(), &request.input);
             }
             // The run's diagram block is named here, so a send can answer with it before the runner's first event.
             request.graph_run_id =

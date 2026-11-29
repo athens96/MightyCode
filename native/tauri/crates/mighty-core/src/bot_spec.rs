@@ -117,6 +117,10 @@ pub struct BotSpec {
     pub schedules: Vec<BotSchedule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<BotTrigger>,
+    /// MC-140: `update_bot` adds these schedules and triggers to the bot's (one of the same name is replaced) instead of replacing
+    /// them all.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub add_jobs: bool,
 }
 
 impl BotSpec {
@@ -180,6 +184,24 @@ impl BotSpec {
             })
             .collect();
         (schedules, triggers)
+    }
+
+    /// MC-140: names each job left without one after those in `taken` (the bot's jobs), so a job added beside them replaces none.
+    pub fn name_jobs(&mut self, handle: &str, taken: &[String]) {
+        let mut used: Vec<String> = taken.to_vec();
+        used.extend(self.schedules.iter().map(|s| &s.name).chain(self.triggers.iter().map(|t| &t.name)).flatten().cloned());
+        let mut free = |kind: &str| {
+            let name = (1..).map(|n| format!("{handle}-{kind}-{n}")).find(|name| !used.contains(name)).unwrap_or_default();
+            used.push(name.clone());
+            Some(name)
+        };
+        let unnamed = |name: &Option<String>| name.as_deref().is_none_or(|n| n.trim().is_empty());
+        for job in self.schedules.iter_mut().filter(|s| unnamed(&s.name)) {
+            job.name = free("schedule");
+        }
+        for job in self.triggers.iter_mut().filter(|t| unnamed(&t.name)) {
+            job.name = free("trigger");
+        }
     }
 
     /// Why it cannot be made: an unknown agent or permission, a bad name, budget, folder or job. `providers` are the agents the app

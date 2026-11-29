@@ -180,6 +180,17 @@ impl TerminalServer {
                         out.end_object();
                         out.end_object();
                         out.end_object();
+                        // MC-140: the notes it keeps for its later conversations, and the ones it drops.
+                        for field in ["remember", "forget"] {
+                            out.name(field);
+                            out.begin_object();
+                            out.prop_str("type", Some("array"));
+                            out.name("items");
+                            out.begin_object();
+                            out.prop_str("type", Some("string"));
+                            out.end_object();
+                            out.end_object();
+                        }
                         out.end_object();
                         out.name("required");
                         out.strings(&["status".to_string(), "summary".to_string()]);

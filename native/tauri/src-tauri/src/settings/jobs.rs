@@ -5,7 +5,7 @@
 //! and the workspace's run history with 다시 실행 and 이어서 하기. Built from the automation module's memory only;
 //! every change runs on a task. MC-98: a webhook's preset and map, an MCP polling trigger (MCP 폴링) with its preset, and a `where`
 //! row's 값이 있을 때만 (`ifPresent`). MC-99: what a job does (`do`: 묻기, 개발, 실행, 이벤트) with what that takes (`with`), a
-//! trigger's policy (승인, 대상마다 한 번, 동시 실행, 쉬는 시간, 하루 상한) and an MCP source's 쓰기 허용 (`allowWrite`).
+//! trigger's policy (승인, 대상마다 한 번, 동시 실행, 쉬는 시간, 하루 상한; MC-140: 모두 몇 번까지, 언제까지) and an MCP source's 쓰기 허용 (`allowWrite`).
 
 use std::sync::Arc;
 
@@ -136,6 +136,9 @@ struct Form {
     concurrency: String,
     cooldown: String,
     policy_cap: String,
+    /// MC-140: its starts in all and its deadline as typed (empty: unset).
+    max_runs: String,
+    until: String,
 }
 
 /// MC-99: a number field of the policy: empty for none, else what it says (0 when it says no number, refused by the policy's check).
@@ -184,6 +187,8 @@ impl Form {
                 form.concurrency = number(t.policy.concurrency);
                 form.cooldown = number(t.policy.cooldown_minutes);
                 form.policy_cap = number(t.policy.daily_cap);
+                form.max_runs = number(t.policy.max_runs);
+                form.until = t.policy.until.clone().unwrap_or_default();
                 match &t.on {
                     TriggerSource::Github { events, repo } => {
                         form.when = events.iter().map(|e| e.name()).collect::<Vec<_>>().join(", ");
@@ -352,6 +357,8 @@ impl Form {
             concurrency: optional_number(&self.concurrency),
             cooldown_minutes: optional_number(&self.cooldown),
             daily_cap: optional_number(&self.policy_cap),
+            max_runs: optional_number(&self.max_runs),
+            until: Some(self.until.trim().to_string()).filter(|t| !t.is_empty()),
         }
     }
 
@@ -676,6 +683,8 @@ fn job_row(
         facts.push(locale.get("automation.jobs.needsApproval"));
     } else if !job.enabled() {
         facts.push(locale.get("automation.jobs.off"));
+    } else if let Some(over) = automation::policy::over_words(&locale, job) {
+        facts.push(over);
     } else if let Some(at) = next {
         facts.push(locale.get_with("automation.jobs.next", &[("at", &shown_time(at))]));
     }
@@ -1260,10 +1269,12 @@ fn policy_fields(ui: &mut Ui, form: &mighty_native::ui::Local<Option<Form>>, cur
             to.update(|f| f.get_or_insert_with(Form::default).once_per = on);
         });
     parts.push(ui.settings_labeled(ui.settings_text(locale.get("automation.form.oncePer"), TextStyle::size(12.0)), once, false));
-    let rows: [TextRow; 3] = [
+    let rows: [TextRow; 5] = [
         ("automation.form.concurrency", "concurrency", current.concurrency.clone(), "1", |f, t| f.concurrency = t),
         ("automation.form.cooldown", "cooldown", current.cooldown.clone(), "30", |f, t| f.cooldown = t),
         ("automation.form.policyCap", "cap", current.policy_cap.clone(), "5", |f, t| f.policy_cap = t),
+        ("automation.form.maxRuns", "max-runs", current.max_runs.clone(), "1", |f, t| f.max_runs = t),
+        ("automation.form.until", "until", current.until.clone(), "2026-12-31 18:00", |f, t| f.until = t),
     ];
     for (key, part, value, placeholder, set) in rows {
         parts.push(field(ui, locale.get(key), value, placeholder, &format!("settings-jobs-form-policy-{part}"), Box::new(set)));
