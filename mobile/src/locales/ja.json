@@ -5159,5 +5159,7 @@
   "botHome.on": "オン",
   "botHome.off": "オフ",
   "botHome.result": "結果",
-  "botHome.mute": "通知を切る"
+  "botHome.mute": "通知を切る",
+  "botHome.started": "@{handle} に送りました。",
+  "botHome.lastRun": "前回の実行: {state}"
 }

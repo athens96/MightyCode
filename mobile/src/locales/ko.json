@@ -5159,5 +5159,7 @@
   "botHome.on": "켜짐",
   "botHome.off": "꺼짐",
   "botHome.result": "결과",
-  "botHome.mute": "알림 끄기"
+  "botHome.mute": "알림 끄기",
+  "botHome.started": "@{handle}에게 보냈습니다.",
+  "botHome.lastRun": "마지막 실행: {state}"
 }

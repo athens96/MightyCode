@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
-import { headLine, isHome, jobLine, runDots, runLine, spentWords, type BotHomeModel } from './botHomeRules';
+import { headLine, isHome, jobLine, lastWords, runDots, runLine, spentWords, type BotHomeModel } from './botHomeRules';
 import { usePageOverlay } from './overlay';
 import './reportBox.css';
 import './botHome.css';
@@ -81,7 +81,7 @@ export function BotHomeView({ home, note, busy, actions }: { home: BotHomeModel;
           {home.jobs.map((job) => (
             <article key={job.key} className="report-card" data-testid="bot-home-job">
               <div className="report-card-head">
-                {job.last && <span className={'tone-dot ' + runDots[job.last.state]} aria-hidden="true" />}
+                {job.last && <span className={'tone-dot ' + runDots[job.last.state]} role="img" aria-label={lastWords(job.last, t)} title={lastWords(job.last, t)} />}
                 <b>{job.name}</b>
                 <span className="spacer" />
                 {job.own
@@ -177,7 +177,7 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
   return (
     <aside className="report-box bot-home" role="dialog" aria-label={t('botHome.title', { handle: home.handle })} data-testid="bot-home">
       <BotHomeView home={home} note={note} busy={busy} actions={{
-        onRun: (key) => ask(key, 'botHomeRun', { paneId: pane, key }, t('bot.report.rerunStarted', { handle: home.handle })),
+        onRun: (key) => ask(key, 'botHomeRun', { paneId: pane, key }, null),
         onTurn: (key, on) => ask(key, 'botHomeJob', { paneId: pane, key, on }, null),
         onDecide: (id, run) => ask(id, 'automationApprovalDecide', { id, run }, null),
         onMute: (on) => plain('botMute', { paneId: pane, on }),

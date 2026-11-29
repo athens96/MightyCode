@@ -468,6 +468,26 @@ pub fn jobs(host: &Arc<Host>, ui: &mut Ui) -> El {
     automation::refresh_if_stale(host);
     rows.add(caption(ui, locale.get("automation.jobs.description")));
 
+    // MC-144: 모두 멈춤, and 다시 시작.
+    if automation::paused() {
+        let to = host.clone();
+        let resume = small(
+            ui,
+            locale.get("automation.paused.resume"),
+            Box::new(move || {
+                let host = to.clone();
+                crate::native::act(&to, async move {
+                    automation::set_paused(&host, false, false).await;
+                    Ok(())
+                });
+            }),
+        )
+        .aid("settings-jobs-resume")
+        .enabled(host.writes());
+        let words = ui.settings_text(locale.get("automation.paused.banner"), TextStyle::size(12.0)).aid("settings-jobs-paused");
+        rows.add(ui.settings_labeled(words, resume, true));
+    }
+
     // Today's digest and the budget.
     let digest = automation::digest_today();
     let (_, spent, budget) = crate::usage_report::budget_reading(host);
@@ -684,12 +704,8 @@ fn job_row(
     let title = format!("{} · {} · {what}{origin}", job.name(), automation::kind_word(&locale, job.kind()));
     let mut lines = vec![ui.settings_text(title, TextStyle::size(12.0).medium().selectable())];
     let mut facts = vec![];
-    if let Some(error) = &job.error {
-        facts.push(locale.get_with("automation.jobs.invalid", &[("reason", error)]));
-    } else if !job.approved {
-        facts.push(locale.get("automation.jobs.needsApproval"));
-    } else if !job.enabled() {
-        facts.push(locale.get("automation.jobs.off"));
+    if let Some(held) = automation::held_words(&locale, job, automation::paused()) {
+        facts.push(held);
     } else if let Some(at) = next {
         facts.push(locale.get_with("automation.jobs.next", &[("at", &shown_time(at))]));
     }

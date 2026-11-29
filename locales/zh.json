@@ -5159,5 +5159,7 @@
   "botHome.on": "开",
   "botHome.off": "关",
   "botHome.result": "结果",
-  "botHome.mute": "关闭通知"
+  "botHome.mute": "关闭通知",
+  "botHome.started": "已发送给 @{handle}。",
+  "botHome.lastRun": "上次运行:{state}"
 }

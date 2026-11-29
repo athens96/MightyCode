@@ -71,6 +71,21 @@ export const runDots: Record<RunState, string> = {
   running: 'dot-run', blocked: 'dot-wait', done: 'dot-done', failed: 'dot-err', stopped: 'dot-idle', skipped: 'dot-idle',
 };
 
+/** A run's state in words (the host's own `automation.state.*`). */
+const stateKeys: Record<RunState, string> = {
+  running: 'automation.state.running',
+  blocked: 'automation.state.blocked',
+  done: 'automation.state.done',
+  failed: 'automation.state.failed',
+  stopped: 'automation.state.stopped',
+  skipped: 'automation.state.skipped',
+};
+
+/** What a job's dot says: how its last run went and when. */
+export function lastWords(last: { state: RunState; at: string }, t: Translate, now: Date = new Date()): string {
+  return [t('botHome.lastRun', { state: t(stateKeys[last.state]) }), nextRunWords(last.at, now)].filter(Boolean).join(' · ');
+}
+
 /** What the bot is told by in its head: paused, asleep, its budget spent, else its next run, else that it waits for events or nothing. */
 export function headLine(home: BotHomeModel, t: Translate, now: Date = new Date()): string {
   if (home.paused) return t('automation.paused.short');

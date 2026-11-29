@@ -312,6 +312,7 @@ fn budget_of(text: &str) -> Result<Option<f64>, ()> {
 fn job_lines(host: &Host, handle: &str) -> Vec<String> {
     let locale = host.locale;
     let next = crate::automation::next_fires();
+    let paused = crate::automation::paused();
     crate::automation::jobs_of_bot(handle)
         .iter()
         .map(|job| {
@@ -320,8 +321,9 @@ fn job_lines(host: &Host, handle: &str) -> Vec<String> {
                 crate::automation::Item::Trigger(t) => crate::automation::trigger_spec_words(&locale, t),
             };
             let mut line = format!("• {} · {} · {what}", job.name(), crate::automation::kind_word(&locale, job.kind()));
-            if !job.runnable() {
-                line.push_str(&format!(" · {}", locale.get("automation.jobs.off")));
+            // MC-144: why it does not run, 모두 멈춤 too.
+            if let Some(held) = crate::automation::held_words(&locale, job, paused) {
+                line.push_str(&format!(" · {held}"));
             } else if let Some(at) = next.get(&job.key) {
                 let at = at.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string();
                 line.push_str(&format!(" · {}", locale.get_with("automation.jobs.next", &[("at", &at)])));

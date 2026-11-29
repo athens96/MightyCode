@@ -5159,5 +5159,7 @@
   "botHome.on": "On",
   "botHome.off": "Off",
   "botHome.result": "Result",
-  "botHome.mute": "Mute its notices"
+  "botHome.mute": "Mute its notices",
+  "botHome.started": "Sent to @{handle}.",
+  "botHome.lastRun": "Last run: {state}"
 }

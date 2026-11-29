@@ -714,8 +714,26 @@ pub async fn retry(host: &Arc<Host>, record_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// MC-144: why `job` does not run on its own now, in words; None when it does.
+pub fn held_words(l: &Locale, job: &Job, paused: bool) -> Option<String> {
+    if let Some(error) = &job.error {
+        Some(l.get_with("automation.jobs.invalid", &[("reason", error)]))
+    } else if !job.approved {
+        Some(l.get("automation.jobs.needsApproval"))
+    } else if !job.enabled() {
+        Some(l.get("automation.jobs.off"))
+    } else {
+        paused.then(|| l.get("automation.paused.short"))
+    }
+}
+
 /// 지금 실행: a job fired now, out of its schedule (a trigger without an event).
 pub async fn run_now(host: &Arc<Host>, key: &str) -> Result<(), String> {
+    run_now_outcome(host, key).await.map(|_| ())
+}
+
+/// MC-144: [`run_now`], with what came of it.
+pub async fn run_now_outcome(host: &Arc<Host>, key: &str) -> Result<fire::FireOutcome, String> {
     let job = job(key).filter(Job::runnable).ok_or_else(|| host.locale.get("automation.retry.gone"))?;
     let request = fire::FireRequest {
         job,
@@ -725,8 +743,7 @@ pub async fn run_now(host: &Arc<Host>, key: &str) -> Result<(), String> {
         retry_of: None,
         asked: true,
     };
-    fire::fire(host, request).await;
-    Ok(())
+    Ok(fire::fire(host, request).await.outcome)
 }
 
 /// 이어서 하기: Settings closes and the record's pane comes forward.
@@ -1014,5 +1031,35 @@ mod turn_tests {
         lock(&automation().settings).workspaces.remove(workspace);
         assert_eq!(seen, (Some(false), Some(true)), "a .mighty.yaml job of the same name is its file's");
         assert_eq!(back, Some(true));
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+
+    /// MC-144: while everything is paused a job that would run says so wherever it is listed (Settings, the bot's sheet, its home);
+    /// what is wrong with the job itself comes first.
+    #[test]
+    fn a_paused_job_says_why_it_does_not_run() {
+        let job = |enabled: bool, approved: bool, error: Option<&str>| Job {
+            key: "k".into(),
+            workspace: "w".into(),
+            workspace_name: String::new(),
+            workspace_path: String::new(),
+            origin: Origin::App,
+            approved,
+            item: Item::Schedule(ScheduleSpec { name: "n".into(), cron: Some("0 9 * * *".into()), enabled, ..ScheduleSpec::default() }),
+            error: error.map(str::to_string),
+        };
+        for language in mighty_core::locale::LANGUAGES {
+            let l = Locale::new(language);
+            let words = |job: Job, paused| held_words(&l, &job, paused);
+            assert_eq!(words(job(true, true, None), false), None);
+            assert_eq!(words(job(true, true, None), true), Some(l.get("automation.paused.short")), "{language}");
+            assert_eq!(words(job(false, true, None), true), Some(l.get("automation.jobs.off")));
+            assert_eq!(words(job(true, false, None), true), Some(l.get("automation.jobs.needsApproval")));
+            assert!(words(job(true, true, Some("bad cron")), true).is_some_and(|w| w.contains("bad cron")));
+        }
     }
 }

@@ -12,6 +12,7 @@ use mighty_core::locale::Locale;
 use mighty_core::model::PaneBot;
 use serde_json::{Value, json};
 
+use crate::automation::fire::FireOutcome;
 use crate::automation::{Item, Job, Origin};
 use crate::host::{Host, Registry};
 use crate::methods::text as arg;
@@ -25,17 +26,7 @@ pub fn job_row(l: &Locale, job: &Job, next: Option<DateTime<Utc>>, last: Option<
         Item::Schedule(s) => s.when().to_string(),
         Item::Trigger(t) => crate::automation::trigger_spec_words(l, t),
     };
-    let why = if let Some(error) = &job.error {
-        Some(l.get_with("automation.jobs.invalid", &[("reason", error)]))
-    } else if !job.approved {
-        Some(l.get("automation.jobs.needsApproval"))
-    } else if !job.enabled() {
-        Some(l.get("automation.jobs.off"))
-    } else if paused {
-        Some(l.get("automation.paused.short"))
-    } else {
-        crate::automation::triggers::problem_of(&job.key)
-    };
+    let why = crate::automation::held_words(l, job, paused).or_else(|| crate::automation::triggers::problem_of(&job.key));
     json!({
         "key": job.key,
         "name": job.name(),
@@ -103,6 +94,17 @@ pub fn in_order<'a>(jobs: &'a [Job], next: &HashMap<String, DateTime<Utc>>) -> V
     out
 }
 
+/// What 지금 실행 says came of it.
+pub fn run_answer(l: &Locale, handle: &str, outcome: &FireOutcome) -> Value {
+    match outcome {
+        FireOutcome::Started => json!({ "ok": true, "note": l.get_with("botHome.started", &[("handle", handle)]) }),
+        FireOutcome::Emitted(words) => json!({ "ok": true, "note": words }),
+        FireOutcome::Asleep(words) | FireOutcome::OverBudget(words) | FireOutcome::Quiet(words) | FireOutcome::Failed(words) => {
+            json!({ "error": words })
+        }
+    }
+}
+
 fn model(host: &Arc<Host>, pane: &str) -> Value {
     let l = host.locale;
     let (bot, title, provider, workspace) = {
@@ -159,10 +161,13 @@ pub fn register(methods: &mut Registry) {
     methods.add("botHomeRun", |host: Arc<Host>, args| async move {
         let (pane, key) = (arg(&args, "paneId").unwrap_or_default().to_string(), arg(&args, "key").unwrap_or_default().to_string());
         let ran = match job_of(&host, &pane, &key) {
-            Some(job) => crate::automation::run_now(&host, &job.key).await,
+            Some(job) => crate::automation::run_now_outcome(&host, &job.key).await.map(|outcome| (job, outcome)),
             None => Err(host.locale.get("automation.retry.gone")),
         };
-        Ok(ran.map_or_else(|error| json!({ "error": error }), |()| json!({ "ok": true })))
+        Ok(match ran {
+            Ok((job, outcome)) => run_answer(&host.locale, &job.action().bot().unwrap_or_default(), &outcome),
+            Err(error) => json!({ "error": error }),
+        })
     });
     // A job of the app's own turned on or off.
     methods.add("botHomeJob", |host: Arc<Host>, args| async move {
@@ -243,6 +248,29 @@ mod tests {
         let off = job_row(&l, &job("a", false), None, Some(&record("1", "a", RecordState::Failed, Some("boom"))), false);
         assert_eq!((off["enabled"].as_bool(), off["last"]["state"].as_str()), (Some(false), Some("failed")));
         assert!(!format!("{on}{paused}{off}").contains("secret prompt"));
+    }
+
+    /// 지금 실행 says it started only when it did: a run over the budget, or one that could not start, says why.
+    #[test]
+    fn run_now_says_what_came_of_it() {
+        for language in mighty_core::locale::LANGUAGES {
+            let l = Locale::new(language);
+            let of = |outcome| run_answer(&l, "kong", &outcome);
+            let started = of(FireOutcome::Started);
+            let words = started["note"].as_str().unwrap_or("");
+            assert!(started["ok"] == true && words.contains("@kong") && !words.starts_with("botHome"), "{language}: {started}");
+            assert_ne!(words, l.get_with("bot.report.rerunStarted", &[("handle", "kong")]), "{language}: it was not run before");
+            assert_eq!(of(FireOutcome::Emitted("sent x".into()))["note"], "sent x");
+            for outcome in [
+                FireOutcome::OverBudget("why".into()),
+                FireOutcome::Failed("why".into()),
+                FireOutcome::Asleep("why".into()),
+                FireOutcome::Quiet("why".into()),
+            ] {
+                let answer = of(outcome);
+                assert!(answer["ok"].is_null() && answer["error"] == "why", "{answer}");
+            }
+        }
     }
 
     #[test]
