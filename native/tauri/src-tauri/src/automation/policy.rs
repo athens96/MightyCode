@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use chrono::{DateTime, Local, Utc};
+use mighty_core::automation::outside;
 use mighty_core::automation::policy::{self as rules, Skip, Verdict};
 use mighty_core::automation::spec::{ActionKind, FireMode};
 use mighty_core::automation::watch::TriggerEvent;
@@ -187,9 +188,20 @@ pub fn what_words(locale: &Locale, job: &Job, event: Option<&TriggerEvent>) -> S
 /// MC-99: an event passed `job`'s `where`: its policy decides, and what came of it is noted under the inbox record `inbox`.
 pub(crate) fn admit(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String) {
     let Item::Trigger(trigger) = &job.item else { return };
+    // MC-144: 모두 멈춤: noted, and let go.
+    if super::paused() {
+        let reason = Some(host.locale.get("automation.paused.skip"));
+        crate::event_inbox::note(host, &inbox, TriggerOutcome { reason, ..TriggerOutcome::new(job, Outcome::Skipped) });
+        return;
+    }
     let state = super::with_state(|s| s.policy.get(&job.key).cloned().unwrap_or_default());
+    // MC-144: what someone outside began asks the person first, unless the policy says it need not.
+    let mut policy = trigger.policy.clone();
+    if outside::asks_first(&policy, &trigger.action, &event, &permission_of(host, job)) {
+        policy.approve = Some(true);
+    }
     let verdict = rules::decide(
-        &trigger.policy,
+        &policy,
         &trigger.action,
         &state,
         &event.subject,
@@ -200,6 +212,12 @@ pub(crate) fn admit(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: Str
         false,
     );
     act(host, job, event, inbox, verdict);
+}
+
+/// MC-144: the permission mode `job`'s run would take: its bot's, else a fresh pane's (manual).
+fn permission_of(host: &Host, job: &Job) -> String {
+    let pane = job.action().bot().and_then(|handle| host.view().snapshot.bot_pane(&handle).map(|p| p.id().to_string()));
+    pane.map_or_else(|| "manual".into(), |id| super::permission_of(host, &id))
 }
 
 fn act(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String, verdict: Verdict) {
@@ -264,7 +282,10 @@ fn start(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String) {
 /// The approval asked: kept, noted beside the event, and told to the OS and the phone once.
 fn ask(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String) {
     let l = host.locale;
-    let what = what_words(&l, job, Some(&event));
+    let mut what = what_words(&l, job, Some(&event));
+    if outside::is_outsider(&event) {
+        what = format!("{} · {what}", l.get("automation.outside.by"));
+    }
     remember(host, job, &event.subject);
     let approval = Approval {
         id: uuid::Uuid::new_v4().simple().to_string(),
@@ -338,6 +359,10 @@ fn note_of(host: &Arc<Host>, approval: &Approval, outcome: Outcome, reason: Stri
 /// 실행 (`run`) or 건너뛰기 on the approval `id`: the words of what happened, or why it cannot (gone, its rule gone).
 pub fn decide(host: &Arc<Host>, id: &str, run: bool) -> Result<String, String> {
     let l = host.locale;
+    // MC-144: while everything is paused the approval waits on.
+    if run && super::paused() {
+        return Err(l.get("automation.paused.skip"));
+    }
     let approval = with_pending(host, |p| {
         let found = p.approvals.iter().position(|a| a.id == id)?;
         Some(p.approvals.remove(found))
@@ -389,6 +414,10 @@ pub(crate) fn released(host: &Arc<Host>, record: &mighty_core::automation::recor
 /// or turned off lets them go, noted.
 pub(crate) fn drain(host: &Arc<Host>, key: &str) {
     loop {
+        // MC-144: what waits waits on while everything is paused.
+        if super::paused() {
+            return;
+        }
         let Some(next) = read_pending(host, |p| p.waiting.iter().find(|w| w.key == key).cloned()) else { return };
         let job = super::job(key).filter(Job::runnable);
         let Some(job) = job else {

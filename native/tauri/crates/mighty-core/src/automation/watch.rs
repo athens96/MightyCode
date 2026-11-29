@@ -366,9 +366,14 @@ pub fn fill_fields(prompt: &str, fields: &std::collections::BTreeMap<String, Str
 /// The most of an event's text a prompt carries.
 pub const MAX_EVENT_CHARS: usize = 4_000;
 
-/// The prompt a trigger sends: its own words, then what came, marked as outside data.
+/// The prompt a trigger sends: its own words, then what came, marked as outside data (MC-144: its `{{…}}` values too, outside.rs).
 pub fn prompt_with_event(prompt: &str, event: &TriggerEvent) -> String {
-    let mut out = fill_fields(prompt, &event.fields).trim_end().to_string();
+    let (filled, wrapped) = super::outside::fill(prompt, &event.fields);
+    let mut out = filled.trim_end().to_string();
+    if wrapped {
+        out.push_str("\n\n");
+        out.push_str(super::outside::WRAPPED_NOTE);
+    }
     let mut lines = vec![];
     if !event.title.trim().is_empty() {
         lines.push(event.title.trim().to_string());
@@ -384,7 +389,9 @@ pub fn prompt_with_event(prompt: &str, event: &TriggerEvent) -> String {
     }
     let body: String = lines.join("\n").chars().take(MAX_EVENT_CHARS).collect();
     out.push_str("\n\n<event source=\"mighty-automation\">\n");
-    out.push_str(&body.replace("</event>", "<\\/event>"));
+    out.push_str(&super::outside::fence(&body));
+    out.push('\n');
+    out.push_str(super::outside::EVENT_NOTE);
     out.push_str("\n</event>");
     out
 }

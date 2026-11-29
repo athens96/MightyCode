@@ -53,7 +53,7 @@
 ### 웹훅 리스너
 
 - 기본 꺼짐. 켜면 `127.0.0.1`(루프백)에만 묶고, 루프백이 아닌 연결은 받지 않는다. 포트는 1024 이상(기본 47823). 동시에 8개 연결까지.
-- 트리거마다 주소 `http://127.0.0.1:<포트>/hooks/<트리거 키 SHA-256 앞 16자>`와 비밀 키(64 hex)가 있다. 비밀 키는 처음 필요할 때 만들어 OS 키체인(`automation.webhook.<id>`)에만 둔다. 상자의 **비밀 키 복사**는 가능하면 클립보드 기록에서 빠지는 방식으로 복사한다.
+- 트리거마다 주소 `http://127.0.0.1:<포트>/hooks/<트리거 키 SHA-256 앞 16자>`와 비밀 키(64 hex)가 있다(바꾸기는 아래 MC-144). 비밀 키는 처음 필요할 때 만들어 OS 키체인(`automation.webhook.<id>`)에만 둔다. 상자의 **비밀 키 복사**는 가능하면 클립보드 기록에서 빠지는 방식으로 복사한다.
 - 요청은 `POST`, `Content-Length` 필수(청크 전송 거부), 본문 256KB 이하(넘으면 읽기 전에 413), 헤더 16KB 이하, 10초 안에 다 와야 한다. `X-Mighty-Signature-256: sha256=<본문의 HMAC-SHA256 hex>`(GitHub의 `X-Hub-Signature-256`도 됨)를 상수 시간으로 비교하고, 틀리면 401. 같은 `X-Mighty-Delivery`(또는 `X-GitHub-Delivery`)는 200 "duplicate"로 답하고 버린다. `X-Mighty-Event`/`X-GitHub-Event`는 기록의 제목이 된다.
 - 바깥(GitHub, 다른 서비스)에서 받으려면 사용자가 직접 ngrok, Cloudflare Tunnel 같은 터널을 앞에 둔다. 앱은 터널을 열지 않는다.
 
@@ -113,3 +113,17 @@ triggers:
 - `cargo test -p mighty-core --lib automation::wake`(MC-39): 다음 실행의 plist 글자(서머타임 건너뜀·겹침, 달 끝, 윤년, 해 넘김), 작업 XML과 `schtasks` 인자·따옴표, 등록 결정(꺼짐, 예약 없음, 실행 뒤, 10분 제한, 종료, 다시 등록), 가짜 시계의 유휴 시계, `wake.json` 모양.
 - `cargo test -p mightycode automation::wake`: 임시 폴더와 가짜 명령 실행기로 LaunchAgent 쓰기·`launchctl` 인자(bootout·bootstrap, 실패와 재시도)·지우기, `schtasks /Create /XML`·`/Delete`·`/Query`, 기록과 함께 등록·옮기기·지우기, 유휴 판단(실행·카드·터미널·대기열·최근 활동·창·휴대폰·예약 실행 / 다른 앱 입력·공유 설정만으로는 아님), `--server --for-schedules` 인자와 넘겨주기(이미 도는 앱이 있으면 끝남). 실제 `~/Library/LaunchAgents`·`launchctl`·`schtasks`는 쓰지 않는다.
 - `cargo test -p mightycode automation`: 파일 왕복, HMAC(RFC 4231), 리스너(서명 맞음·틀림·없음, 중복 전달, 256KB 초과, POST 아님, 루프백만), `gh api -i` 출력과 304, GitHub 이벤트 읽기.
+
+## 바깥에서 온 것과 멈춤 (MC-144)
+
+Orca Bots의 공개 문서(orca.dev/docs/bots, /docs/bots/security, /docs/cli/automations, 2026-11-29)와 견주어 골랐다. 가져온 것: 사전 점검(precheck), 봇 패널의 다가오는 실행·실행 기록, 봇별 알림 끄기, 모든 봇 멈춤, 웹훅 키 회전과 시간당 상한. Orca와 다르게 한 것: Orca의 이벤트 자동화는 "누가 부를 수 있나"로 막지 않지만, 여기서는 저장소 밖의 사람이 시작한 일에 승인을 받는다.
+
+- **바깥 값**(`crates/mighty-core/src/automation/outside.rs`): 요청의 `{{…}}`는 글자·숫자와 `. _ - / @ # : +`뿐인 200자 이하의 값이면 그대로, 아니면 `<<<…>>>`로 감싸고 지시가 아니라는 줄을 붙인다. 앱이 만든 값(`event.type`, `event.time`, 상시 점검의 `check.command`, 앱·봇 이벤트의 `develop.rule`·`develop.workspace`)만 그대로 넣는다. 이벤트 블록 안의 `<event`·`</event`는 대소문자·공백·보이지 않는 글자와 상관없이 깨고, 보이지 않는 글자(너비 없음, 글 방향 바꾸기, 제어 문자)는 뺀다. 봇의 안내 글에도 같은 규칙을 적는다.
+- **`run`의 값**: 셸 줄에는 감싸지 않아도 되는 값(위와 같은 글자, `-`로 시작하지 않음)만, `/`로 시작하는 명령에는 한 줄이고 `` ` $ ; & | < > \ ! ``가 없는 값만 넣는다. 아니면 실행하지 않고 실패로 남긴다.
+- **바깥 사람**: `pr_opened`·`issue_opened`의 `author_association`이 OWNER·MEMBER·COLLABORATOR가 아니거나, `ci_failed`의 `head_repository`가 다른 저장소이거나, GitHub 웹훅 본문의 PR·이슈·댓글·리뷰 작성자가 그러면 `event.outside=true`다(웹훅의 `map`이 넣은 값은 버린다). `emit`과 `develop`의 끝 이벤트도 물려받는다. 정책의 `approve`가 정해지지 않았으면 `develop`·`run`과, 권한이 `auto`·`fullAccess`인 봇에게 묻는 일은 승인을 받는다. 봇 연쇄(`bot.run.*`)와 MCP·Linear 이벤트는 작성자를 알 수 없어 표시하지 않는다.
+- **웹훅**: `X-Mighty-Timestamp`가 있으면 서명은 `<초>.<본문>`에 대한 것이고 5분 넘게 어긋나면 401. 설정의 `webhookTimestamp`를 켜면 시각 없는 요청도 401(GitHub 프리셋 트리거는 예외). 시각이 있는 요청과 GitHub 서명 요청은 전달 id 말고 서명한 내용으로도 중복을 거르고, 본 것은 `state.json`의 `seen`에 남는다. 트리거마다 한 시간 120개를 넘으면 429. **키 바꾸기**는 이전 키를 `automation.webhook.<id>.old`에 끝나는 시각과 함께 두고 24시간 더 받는다. 거절 횟수는 앱이 켜져 있는 동안만 센다.
+- **모두 멈춤**(`settings.json`의 `paused`): 예약은 꺼진 것처럼 다루고(다시 켠 때부터 세며 따라잡지 않는다), 트리거의 이벤트는 이벤트 함에 이유와 함께 건너뛴다. 상시 점검과 MCP 폴링은 쉬고 GitHub·Linear는 계속 보아서 다시 시작할 때 한꺼번에 실행하지 않는다. `ask_bot`은 거절하고, 승인은 멈춘 동안 실행할 수 없다. 사람의 지금 실행·다시 실행·시험 실행과 직접 보낸 요청은 그대로다.
+- **사전 점검**(`src-tauri/src/automation/precheck.rs`): 예약의 `precheck`. 0이면 실행, 다른 코드면 조용히 건너뜀(리포트 없음), 시작하지 못하거나 60초를 넘기면 이유와 함께 건너뜀(❌ 리포트). 봇 명세와 `.mighty.yaml`에도 있다.
+- **봇 승인**(`src-tauri/src/bot_guard.rs`, `crates/mighty-core/src/bot_risk.rs`): 승인 시트는 명세 전부와 경고를 보인다. 에이전트가 여는 시트는 한 번에 하나. 부르는 창보다 권한이 넓은 봇(`auto`·`fullAccess`, 또는 `plan` 창이 부르는 `acceptEdits` 봇)에게 `ask_bot`을 쓰면 사람에게 묻는다. "앱을 끌 때까지"는 (부른 창, 봇, 그때의 권한)마다다. `mighty agent send`와 사람의 요청은 묻지 않는다.
+- **봇 홈**(`src-tauri/src/bot_home.rs`, `shell/BotHome.tsx`): `botHome`·`botHomeRun`·`botHomeJob`·`botMute`·`botsPause`. 요청 글은 싣지 않는다.
+- **확인하지 않은 것**: 실제 GitHub·외부 웹훅, 실제 앱 화면과 에이전트.

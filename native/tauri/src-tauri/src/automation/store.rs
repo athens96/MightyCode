@@ -72,6 +72,15 @@ pub struct Settings {
     /// MC-39: 앱이 꺼져 있어도 예약 실행 (off until turned on): the OS starts the app without a window at the next fire.
     #[serde(default, rename = "wakeWhenClosed")]
     pub wake_when_closed: bool,
+    /// MC-144: 모두 멈춤: nothing starts on its own (schedules, triggers, bots asking bots) until it is turned off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// MC-144: a webhook takes only calls with a signed time (GitHub's, which sign none, aside).
+    #[serde(default, rename = "webhookTimestamp", skip_serializing_if = "std::ops::Not::not")]
+    pub webhook_timestamp: bool,
+    /// MC-144: the bots (their panes' ids) whose reports do not notify.
+    #[serde(default, rename = "mutedBots", skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub muted_bots: std::collections::BTreeSet<String>,
 }
 
 /// What the scheduler and the watches keep between runs, by job key.

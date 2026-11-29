@@ -28,6 +28,7 @@ pub mod chain;
 pub mod fire;
 pub mod github;
 pub mod policy;
+pub mod precheck;
 pub mod store;
 pub mod triggers;
 pub mod wake;
@@ -457,6 +458,81 @@ pub async fn approve(host: &Arc<Host>, workspace: &str) -> Result<(), String> {
     Ok(())
 }
 
+// ── MC-144: 모두 멈춤, a bot's notices, the webhooks' signed time ─────────────────────────────────────────────────────────────────
+
+/// Whether 모두 멈춤 is on.
+pub fn paused() -> bool {
+    lock(&automation().settings).paused
+}
+
+/// 모두 멈춤: nothing starts on its own until it is turned off: no schedule, trigger, chain or bot asking a bot. `stop` also stops
+/// the runs a schedule or a trigger started that go on now. What a person starts (지금 실행, 다시 실행, a request typed) still runs; an
+/// approval waits on. How many runs were stopped.
+pub async fn set_paused(host: &Arc<Host>, on: bool, stop: bool) -> usize {
+    lock(&automation().settings).paused = on;
+    host.log.line(if on { "automation: everything paused" } else { "automation: no longer paused" });
+    settings_changed(host);
+    host.schedule();
+    if !(on && stop) {
+        return 0;
+    }
+    let panes: HashSet<String> = {
+        let history = lock(&automation().history);
+        history.records.iter().filter(|r| !r.state.finished()).filter_map(|r| r.pane.clone()).collect()
+    };
+    let mut stopped = 0;
+    for pane in panes {
+        if crate::phone::automation_stop(host, &pane).await {
+            stopped += 1;
+        }
+    }
+    stopped
+}
+
+/// Whether the bot `handle`'s reports do not notify.
+pub fn is_muted_bot(host: &Host, handle: &str) -> bool {
+    let pane = host.view().snapshot.bot_pane(handle).map(|p| p.id().to_string());
+    pane.is_some_and(|id| is_muted(&id))
+}
+
+pub fn is_muted(pane: &str) -> bool {
+    lock(&automation().settings).muted_bots.contains(pane)
+}
+
+pub fn set_muted(host: &Arc<Host>, pane: &str, on: bool) {
+    {
+        // The panes that are gone are let go of as well.
+        let view = host.view();
+        let mut settings = lock(&automation().settings);
+        settings.muted_bots.retain(|id| view.snapshot.session(id).is_some());
+        if on {
+            settings.muted_bots.insert(pane.to_string());
+        } else {
+            settings.muted_bots.remove(pane);
+        }
+    }
+    save_settings(host);
+    host.schedule();
+}
+
+/// Whether a webhook takes only calls with a signed time.
+pub fn webhook_timestamp() -> bool {
+    lock(&automation().settings).webhook_timestamp
+}
+
+pub fn set_webhook_timestamp(host: &Arc<Host>, on: bool) {
+    lock(&automation().settings).webhook_timestamp = on;
+    save_settings(host);
+    redraw(host);
+}
+
+/// The permission mode the bot's (or any pane's) runs take.
+pub fn permission_of(host: &Host, pane: &str) -> String {
+    let view = host.view();
+    let mode = view.snapshot.session(pane).map(|p| mighty_core::normalize::settings(p.provider(), p.settings.as_ref()).permission_mode);
+    mode.unwrap_or_else(|| "manual".into())
+}
+
 pub fn message() -> Option<String> {
     lock(&automation().message).clone()
 }
@@ -474,7 +550,8 @@ fn slots(jobs: &[Job]) -> Vec<Slot> {
         .filter_map(|job| {
             let Item::Schedule(spec) = &job.item else { return None };
             let recurrence = job.recurrence()?;
-            Some(Slot { key: job.key.clone(), recurrence, catch_up: spec.catch_up, enabled: job.runnable() })
+            // MC-144: while everything is paused a schedule is as one turned off: its state starts over when it comes back.
+            Some(Slot { key: job.key.clone(), recurrence, catch_up: spec.catch_up, enabled: job.runnable() && !paused() })
         })
         .collect()
 }

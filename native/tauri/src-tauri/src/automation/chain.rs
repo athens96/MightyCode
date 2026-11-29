@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use mighty_core::automation::action::emit_data;
+use mighty_core::automation::outside;
 use mighty_core::automation::spec::{Action, BotOutcome, TriggerSource, event_matches, valid_event_name};
 use mighty_core::automation::watch::{TriggerEvent, data_fields, prompt_with_event};
 use mighty_core::control::events::{ControlEvent, EventBody, PaneState};
@@ -89,6 +90,10 @@ pub(crate) fn deliver_named(host: &Arc<Host>, name: &str, event: TriggerEvent) -
 pub(crate) fn deeper(event: &mut TriggerEvent, from: Option<&TriggerEvent>) {
     let depth = from.map_or(0, depth_of_event) + 1;
     event.fields.insert("event.depth".into(), depth.to_string());
+    // MC-144: what someone outside began stays theirs.
+    if from.is_some_and(outside::is_outsider) {
+        outside::mark_outside(event);
+    }
 }
 
 /// MC-99: a trigger's `emit`: its event with its data filled from `event` (the one that fired it), one action deeper. The words of

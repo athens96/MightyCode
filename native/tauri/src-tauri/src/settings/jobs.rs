@@ -133,6 +133,8 @@ struct Form {
     /// cooldown minutes and daily cap as typed (empty: unset).
     approve: usize,
     once_per: bool,
+    /// MC-144: a schedule's precheck command.
+    precheck: String,
     concurrency: String,
     cooldown: String,
     policy_cap: String,
@@ -170,6 +172,7 @@ impl Form {
             Item::Schedule(s) => {
                 form.when = s.when().to_string();
                 form.skip_missed = s.catch_up == CatchUp::Skip;
+                form.precheck = s.precheck.clone().unwrap_or_default();
             }
             Item::Trigger(t) => {
                 form.kind = KINDS.iter().position(|k| *k == t.on.kind()).unwrap_or(0);
@@ -368,6 +371,7 @@ impl Form {
                 cron: (!rule).then(|| when.to_string()),
                 rrule: rule.then(|| when.to_string()),
                 catch_up: if self.skip_missed { CatchUp::Skip } else { CatchUp::Once },
+                precheck: Some(self.precheck.trim().to_string()).filter(|c| !c.is_empty()),
                 enabled: true,
                 action: self.action(&host.locale)?,
             };
@@ -612,7 +616,17 @@ pub fn jobs(host: &Arc<Host>, ui: &mut Ui) -> El {
         (None, None) => locale.get("automation.listener.off"),
     };
     rows.add(caption(ui, state).aid("settings-jobs-listener-state"));
+    // MC-144: only calls that sign their time.
+    let to = host.clone();
+    let label = locale.get("automation.listener.timestamp");
+    let switch = ui
+        .settings_switch(&label, automation::webhook_timestamp(), Some("settings-jobs-listener-timestamp"), move |on| {
+            automation::set_webhook_timestamp(&to, on);
+        })
+        .enabled(host.writes());
+    rows.add(ui.settings_labeled(ui.settings_text(label, TextStyle::default()), switch, false));
     rows.add(caption(ui, locale.get("automation.listener.note")));
+    rows.add(caption(ui, locale.get("automation.listener.timestampNote")));
 
     // MC-39: while the app is closed — the OS starts it without a window at the next fire.
     rows.add(sub_heading(ui, locale.get("automation.wake.title")));
@@ -689,6 +703,10 @@ fn job_row(
     if let Some(problem) = triggers::problem_of(&job.key) {
         facts.push(problem);
     }
+    // MC-144: the calls its webhook refused.
+    if let Some(refused) = triggers::refused_words(&locale, &job.key) {
+        facts.push(refused);
+    }
     if let Some(last) = automation::last_of(job) {
         facts.push(locale.get_with(
             "automation.jobs.last",
@@ -751,6 +769,35 @@ fn job_row(
                 }),
             )
             .aid(format!("{aid}-secret")),
+        );
+        // MC-144: 키 바꾸기: a new secret, copied; the old one is taken a day more.
+        let (to, key) = (host.clone(), job.key.clone());
+        controls.push(
+            small(
+                ui,
+                locale.get("automation.webhook.rotate"),
+                Box::new(move || {
+                    let (host, key) = (to.clone(), key.clone());
+                    crate::native::act(&to, async move {
+                        let said = match triggers::rotate_secret(&host, &key).await {
+                            Ok(secret) => {
+                                let clipboard = crate::platform::clipboard();
+                                match clipboard.write_secret(&secret).or_else(|_| clipboard.write_text(&secret)) {
+                                    Ok(()) => host
+                                        .locale
+                                        .get_with("automation.webhook.rotated", &[("hours", &triggers::OLD_SECRET_HOURS.to_string())]),
+                                    Err(error) => host.locale.get_with("automation.webhooks.failed", &[("reason", &error.to_string())]),
+                                }
+                            }
+                            Err(error) => host.locale.get_with("automation.webhooks.failed", &[("reason", &error)]),
+                        };
+                        automation::say(&host, Some(said));
+                        Ok(())
+                    });
+                }),
+            )
+            .aid(format!("{aid}-rotate"))
+            .enabled(host.writes()),
         );
     }
     if job.origin == Origin::App {
@@ -941,6 +988,16 @@ fn form_body(host: &Arc<Host>, ui: &mut Ui, form: &mighty_native::ui::Local<Opti
                 to.update(|f| f.get_or_insert_with(Form::default).skip_missed = on);
             });
         parts.push(ui.settings_labeled(ui.settings_text(locale.get("automation.form.skipMissed"), TextStyle::size(12.0)), skip, false));
+        // MC-144: what must hold before it runs.
+        parts.push(field(
+            ui,
+            locale.get("automation.form.precheck"),
+            current.precheck.clone(),
+            "gh pr list --json number -q 'length>0' | grep -q true",
+            "settings-jobs-form-precheck",
+            Box::new(|f, t| f.precheck = t),
+        ));
+        parts.push(caption(ui, locale.get("automation.form.precheckNote")));
     }
     if kind == "standing" {
         parts.push(field(

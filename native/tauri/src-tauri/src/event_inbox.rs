@@ -204,6 +204,7 @@ pub fn decorate(model: &mut mighty_core::shell::ShellModel) {
     model.event_inbox_version = VERSION.load(Ordering::Relaxed);
     // MC-99: the approvals waiting (the 이벤트 tab's badge and the bell's).
     model.automation_approvals = crate::automation::policy::approvals_waiting();
+    model.automation_paused = crate::automation::paused();
 }
 
 pub fn register(methods: &mut Registry) {

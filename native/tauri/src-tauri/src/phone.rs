@@ -991,6 +991,14 @@ fn queue_change(
 }
 
 /// `MobileStopQueue`: the queue cancelled, unless the turn was over and only background work ran.
+/// MC-144: stops what the pane `id` runs and what waits in its queue (모두 멈춤); whether it was running.
+pub(crate) async fn automation_stop(host: &Arc<Host>, id: &str) -> bool {
+    let was = running(host, id);
+    stop_queue(host, id);
+    let Ok(runs) = host.engine() else { return false };
+    was && runs.service.stop(id).await.is_ok()
+}
+
 fn stop_queue(host: &Host, id: &str) {
     let mut view = host.view();
     let work = view.snapshot.session(id).and_then(|p| p.background_work.clone());

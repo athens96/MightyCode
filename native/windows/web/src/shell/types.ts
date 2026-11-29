@@ -314,6 +314,8 @@ export interface ShellModel {
   eventInboxVersion?: number;
   /** MC-99: how many trigger actions wait for the person's approval. */
   automationApprovals?: number;
+  /** MC-144: 모두 멈춤 is on: nothing starts on its own. */
+  automationPaused?: boolean;
   /** The servers whose workspaces the sidebar lists under this PC's own. */
   servers?: RemoteServer[];
   header?: HeaderModel;

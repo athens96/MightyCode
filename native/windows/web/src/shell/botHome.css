@@ -1,0 +1,13 @@
+/* MC-144: the bot home (BotHome.tsx), in the 알림 함's place and with its cards; state is the head's dot, never a colored left edge. */
+.bot-home-facts { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 8px 14px; border-bottom: 1px solid var(--line); color: var(--ink2); font-size: var(--type-small); }
+.bot-home-paused { display: flex; align-items: center; gap: 8px; }
+.bot-home-paused span { flex: 1; min-width: 0; }
+.bot-home-paused .btn { flex: none; height: 24px; padding: 0 9px; font-size: var(--type-small); }
+.bot-home-line { margin: 4px 0 0; color: var(--ink2); font-size: var(--type-small); line-height: 1.45; overflow-wrap: anywhere; }
+.bot-home-empty { margin: 4px 2px; color: var(--ink3); font-size: var(--type-small); }
+.bot-home-switch { display: inline-flex; align-items: center; gap: 5px; color: var(--ink2); font-size: var(--type-small); }
+.bot-home-foot { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 9px 14px; border-top: 1px solid var(--line); }
+/* 모두 멈춤's banner in the 봇 tab. */
+.sidebar-paused { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--sidebar-ink2); font-size: var(--type-small); }
+.sidebar-paused span:not(.tone-dot) { flex: 1; min-width: 0; }
+.sidebar-paused .btn { flex: none; height: 22px; padding: 0 8px; font-size: 11.5px; }

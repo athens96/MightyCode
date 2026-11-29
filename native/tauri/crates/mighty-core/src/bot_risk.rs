@@ -1,0 +1,184 @@
+//! MC-144: what a person should know before allowing a bot someone else proposed (an agent's `create_bot` / `update_bot`,
+//! `mighty bot new`), and which permission is wider than which — the rule for an agent that asks a bot which may do more than itself.
+
+use crate::automation::spec::{ActionKind, TriggerSource};
+use crate::bot_spec::{BotSpec, BotTrigger};
+
+/// A thing the approval sheet warns of.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Risk {
+    /// Its runs ask nothing (`fullAccess`), or let the agent decide (`auto`).
+    Permission(String),
+    /// Something starts it on its own and nothing caps what it spends in a day.
+    NoBudget,
+    /// The trigger so named acts on what people outside may write, and the person turned its approval off or it asks for none.
+    OutsideInput(String),
+    /// The trigger so named runs a command or merges without the person's approval.
+    Unattended(String),
+    /// The app itself runs this shell command (a standing order's check, a schedule's precheck).
+    Shell(String),
+    /// It works in a folder that holds more than a project.
+    Folder(String),
+}
+
+/// How much a permission mode lets an agent do without asking: 0 nothing, up to 4 everything.
+pub fn reach(permission: &str) -> u8 {
+    match permission {
+        "plan" => 0,
+        "acceptEdits" => 2,
+        "auto" => 3,
+        "fullAccess" => 4,
+        // manual, onRequest and any name the app does not know (normalized to manual).
+        _ => 1,
+    }
+}
+
+/// Whether an agent working under `caller` asking a bot that works under `bot` would get done what it must ask for itself: the bot
+/// works without asking (`auto`, `fullAccess`), or edits for one that only plans, and may do more than the caller.
+pub fn widens(caller: &str, bot: &str) -> bool {
+    let (caller, bot) = (reach(caller), reach(bot));
+    bot > caller && (bot >= 3 || (caller == 0 && bot >= 2))
+}
+
+/// Whether people the person may not know can write what the source brings.
+fn from_outside(source: &TriggerSource) -> bool {
+    match source {
+        TriggerSource::Github { .. } | TriggerSource::Linear { .. } | TriggerSource::Webhook { .. } | TriggerSource::Mcp { .. } => true,
+        TriggerSource::Standing { .. } | TriggerSource::Event { .. } | TriggerSource::Bot { .. } => false,
+    }
+}
+
+/// Folders that hold a person's whole life or the system, not a project (`home` is the person's own folder).
+fn wide_folder(folder: &str, home: &str) -> bool {
+    let plain = |p: &str| {
+        let p = p.trim().replace('\\', "/");
+        let p = p.trim_end_matches('/').to_lowercase();
+        if p.ends_with(':') || p.is_empty() { format!("{p}/") } else { p }
+    };
+    let home = plain(home);
+    let raw = folder.trim();
+    let folder = match raw.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => plain(&format!("{home}{rest}")),
+        _ => plain(raw),
+    };
+    let inside = |name: &str| folder == format!("{home}/{name}") || folder.starts_with(&format!("{home}/{name}/"));
+    // The home itself, or any folder above it (`/`, `/Users`, `C:/`).
+    home == folder
+        || folder == "/"
+        || home.starts_with(&format!("{}/", folder.trim_end_matches('/')))
+        || folder.split('/').any(|part| part == "..")
+        || [".ssh", ".aws", ".gnupg", ".config", ".claude", ".codex", ".kube", "library/keychains"].iter().any(|n| inside(n))
+        || ["/etc", "/system", "/usr", "/bin", "/sbin", "c:/windows"]
+            .iter()
+            .any(|root| folder == *root || folder.starts_with(&format!("{root}/")))
+}
+
+fn name_of(trigger: &BotTrigger, n: usize) -> String {
+    trigger.name.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| format!("{}-{n}", trigger.on.kind()))
+}
+
+/// What the sheet warns of, the gravest first. `permission` is the mode the bot's runs will take (the spec's, else the bot's own now).
+pub fn risks(spec: &BotSpec, permission: &str, home: &str) -> Vec<Risk> {
+    let mut out = vec![];
+    if reach(permission) >= 3 {
+        out.push(Risk::Permission(permission.to_string()));
+    }
+    if let Some(folder) = spec.folder.as_deref().filter(|f| wide_folder(f, home)) {
+        out.push(Risk::Folder(folder.trim().to_string()));
+    }
+    for (i, trigger) in spec.triggers.iter().enumerate() {
+        let acts = matches!(trigger.kind, ActionKind::Run) || (trigger.kind == ActionKind::Develop && trigger.with.merge());
+        let asks = trigger.policy.approve.unwrap_or(acts);
+        if acts && !asks {
+            out.push(Risk::Unattended(name_of(trigger, i + 1)));
+        }
+        let works =
+            matches!(trigger.kind, ActionKind::Develop | ActionKind::Run) || (trigger.kind == ActionKind::Ask && reach(permission) >= 3);
+        if from_outside(&trigger.on) && works && !asks && trigger.conditions.is_empty() {
+            out.push(Risk::OutsideInput(name_of(trigger, i + 1)));
+        }
+        if let TriggerSource::Standing { command, .. } = &trigger.on {
+            out.push(Risk::Shell(command.trim().to_string()));
+        }
+    }
+    out.extend(spec.schedules.iter().filter_map(|s| s.precheck.as_deref()).map(|c| Risk::Shell(c.trim().to_string())));
+    if spec.budget_per_day.is_none() && !(spec.schedules.is_empty() && spec.triggers.is_empty()) {
+        out.push(Risk::NoBudget);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(json: serde_json::Value) -> BotSpec {
+        BotSpec::parse(&json.to_string()).unwrap()
+    }
+
+    #[test]
+    fn an_agent_may_not_borrow_a_wider_permission() {
+        for (caller, bot, wider) in [
+            ("manual", "fullAccess", true),
+            ("acceptEdits", "auto", true),
+            ("auto", "fullAccess", true),
+            ("plan", "acceptEdits", true),
+            ("manual", "acceptEdits", false),
+            ("plan", "manual", false),
+            ("fullAccess", "fullAccess", false),
+            ("fullAccess", "manual", false),
+            ("nonsense", "fullAccess", true),
+        ] {
+            assert_eq!(widens(caller, bot), wider, "{caller} → {bot}");
+        }
+    }
+
+    #[test]
+    fn a_proposed_bot_is_warned_of_what_it_could_do() {
+        let quiet = spec(serde_json::json!({"name": "a", "instructions": "x"}));
+        assert!(risks(&quiet, "manual", "/Users/kim").is_empty());
+        let wild = spec(serde_json::json!({
+            "name": "a", "permission": "fullAccess", "folder": "~/.ssh",
+            "schedules": [{"cron": "0 9 * * *", "prompt": "p", "precheck": "test -f x"}],
+            "triggers": [
+                {"name": "ci", "on": {"type": "github", "events": ["pr_opened"]}, "prompt": "fix", "do": "develop"},
+                {"on": {"type": "webhook"}, "do": "run", "with": {"command": "/release"}, "policy": {"approve": false}},
+                {"on": {"type": "standing", "command": "curl x", "everyMinutes": 10, "dailyCap": 2}, "prompt": "p"}
+            ]
+        }));
+        assert_eq!(
+            risks(&wild, "fullAccess", "/Users/kim"),
+            vec![
+                Risk::Permission("fullAccess".into()),
+                Risk::Folder("~/.ssh".into()),
+                Risk::OutsideInput("ci".into()),
+                Risk::Unattended("webhook-2".into()),
+                Risk::OutsideInput("webhook-2".into()),
+                Risk::Shell("curl x".into()),
+                Risk::Shell("test -f x".into()),
+                Risk::NoBudget,
+            ]
+        );
+        let careful = spec(serde_json::json!({
+            "name": "a", "budgetPerDay": 2.0,
+            "triggers": [{"on": {"type": "webhook"}, "do": "run", "with": {"command": "/release"}}]
+        }));
+        assert!(risks(&careful, "manual", "/Users/kim").is_empty(), "a run asks by default");
+    }
+
+    #[test]
+    fn a_folder_that_holds_more_than_a_project_is_told() {
+        for wide in
+            ["~", "~/", "/", "/Users", "/Users/kim/", "/users/KIM", "~/.claude", "/Users/kim/.aws/x", "/etc", "~/code/../.ssh", "/System/x"]
+        {
+            assert!(wide_folder(wide, "/Users/kim"), "{wide}");
+        }
+        for fine in ["~/code/shop", "/Users/kim/code", "/tmp/x", "~/.claudette", "/etcetera", "/Users/kimberly/x"] {
+            assert!(!wide_folder(fine, "/Users/kim"), "{fine}");
+        }
+        for wide in ["C:\\", "C:\\Users", "c:\\users\\kim", "C:\\Windows\\System32"] {
+            assert!(wide_folder(wide, "C:\\Users\\kim"), "{wide}");
+        }
+        assert!(!wide_folder("D:\\work", "C:\\Users\\kim"));
+    }
+}

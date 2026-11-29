@@ -24,6 +24,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use mighty_core::automation::action::{self as acts, Place};
 use mighty_core::automation::engine;
+use mighty_core::automation::outside;
 use mighty_core::automation::records::{RecordState, RunRecord};
 use mighty_core::automation::spec::{ActionKind, FireMode};
 use mighty_core::automation::watch::{TriggerEvent, prompt_with_event};
@@ -54,6 +55,8 @@ pub enum FireOutcome {
     Asleep(String),
     /// Skipped: past the daily budget or its bot's own.
     OverBudget(String),
+    /// MC-144: not started, and nothing wrong: 모두 멈춤 is on, or the schedule's precheck found nothing to do.
+    Quiet(String),
     /// It could not start (no pane, the prompt not sent).
     Failed(String),
     /// MC-99: an emit sent its event (the words saying which and to how many).
@@ -72,6 +75,8 @@ struct Develop {
     workspace: String,
     /// How many actions in a row made the event it works on (its end event goes one deeper).
     depth: u32,
+    /// MC-144: someone outside made that event.
+    outside: bool,
 }
 
 /// The develops whose run has not ended, by record id.
@@ -172,13 +177,29 @@ fn develop_ended(host: &Arc<Host>, record: &RunRecord, develop: Develop) {
     }
     .with_envelope(&source, &name, &develop.subject, develop.bot.as_deref());
     event.fields.insert("event.depth".into(), (develop.depth + 1).to_string());
+    if develop.outside {
+        outside::mark_outside(&mut event);
+    }
     super::chain::deliver_named(host, &name, event);
+}
+
+/// MC-144: the first value of `event` the run's command may not take.
+fn unsafe_value(action: &mighty_core::automation::spec::Action, event: Option<&TriggerEvent>) -> Option<(String, &'static str)> {
+    outside::unsafe_value(action.with.command.as_deref().unwrap_or(""), event?)
 }
 
 /// Fires `request`: its record's id and what it came to.
 pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
     let FireRequest { job, reason, scheduled_for, event, retry_of, asked } = request;
     let action = job.action().clone();
+    // MC-144: 모두 멈춤: nothing starts on its own, not even an event.
+    if !asked && super::paused() {
+        let words = host.locale.get("automation.paused.skip");
+        if action.kind != ActionKind::Emit && event.is_none() {
+            skip(host, &job, words.clone(), scheduled_for);
+        }
+        return Fired { id: String::new(), outcome: FireOutcome::Quiet(words) };
+    }
     // MC-99: an emit runs no agent: another event, and nothing to record.
     if action.kind == ActionKind::Emit {
         let outcome = match super::chain::emit_action(host, &job, &action, event.as_ref()) {
@@ -192,10 +213,32 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
     let bot = action.bot();
     let asleep = !asked && bot.as_deref().is_some_and(|handle| super::bot_asleep(host, handle));
     let unavailable = bot.clone().and_then(|handle| super::bot_unavailable_for(host, &handle, !asked));
+    // MC-144: a schedule's precheck, once nothing else holds it back (a person's own 지금 실행 goes without it).
+    let mut broken = None;
+    if !asked && unavailable.is_none() {
+        match super::precheck::check(host, &job).await {
+            super::precheck::Verdict::Go => {}
+            super::precheck::Verdict::Nothing(code) => {
+                let words = host.locale.get_with("automation.precheck.nothing", &[("code", &code.to_string())]);
+                host.log.line(&format!("automation: '{}' has nothing to do (precheck exit {code})", job.name()));
+                skip(host, &job, words.clone(), scheduled_for);
+                return Fired { id: String::new(), outcome: FireOutcome::Quiet(words) };
+            }
+            super::precheck::Verdict::Broken(why) => {
+                broken = Some(host.locale.get_with("automation.precheck.broken", &[("reason", &why)]));
+            }
+        }
+        // Paused while the precheck ran.
+        if super::paused() {
+            let words = host.locale.get("automation.paused.skip");
+            skip(host, &job, words.clone(), scheduled_for);
+            return Fired { id: String::new(), outcome: FireOutcome::Quiet(words) };
+        }
+    }
     let start = engine::Begin {
         reason,
         scheduled_for,
-        over_budget: unavailable.or_else(|| over_budget(host, &job)),
+        over_budget: unavailable.or(broken).or_else(|| over_budget(host, &job)),
         retry_of,
         event_url: event.as_ref().and_then(|e| e.url.clone()),
     };
@@ -217,6 +260,13 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
 
     // MC-99: a run's command filled from the event; one it lacks a value for never runs.
     let prompt = match action.kind {
+        // MC-144: nor one a value from outside would change.
+        ActionKind::Run if unsafe_value(&action, event.as_ref()).is_some() => {
+            let (field, _) = unsafe_value(&action, event.as_ref()).unwrap_or_default();
+            let message = host.locale.get_with("automation.run.unsafe", &[("field", &field)]);
+            fail(host, &id, message.clone());
+            return Fired { id, outcome: FireOutcome::Failed(message) };
+        }
         ActionKind::Run => match acts::run_command(&action.with, event.as_ref()) {
             Ok(command) => acts::run_prompt(&command, &action.prompt, event.as_ref()),
             Err(missing) => {
@@ -308,6 +358,7 @@ async fn develop(host: &Arc<Host>, job: &super::Job, id: &str, event: Option<&Tr
         job: job.name().to_string(),
         workspace: job.workspace_name.clone(),
         depth: event.and_then(|e| e.fields.get("event.depth")).and_then(|d| d.parse().ok()).unwrap_or(0),
+        outside: event.is_some_and(outside::is_outsider),
     };
     super::lock(&DEVELOPS).insert(id.to_string(), develop);
     if let Some(handle) = action.bot() {

@@ -13,6 +13,7 @@ import { nextRunWords } from './botTime';
 import { botCounts, workspaceItems, botMatches, botState, groupByKind, groupByState, sidebarTabEvent, statusLine, switchSidebarTab, watchWords, type BotState, type SidebarTab } from './botTab';
 import { macHost } from './menu';
 import { openBotWizard } from './BotWizard';
+import { openBotHome } from './BotHome';
 import { openReportBox } from './ReportBox';
 import { clockOf, statusMarks } from './reportRules';
 import { BetaBadge, StatusCounts, StatusGlyph, useCall, useMenu, usePaneInfo, useShell, type MenuItem } from './parts';
@@ -367,6 +368,7 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
   const menu = useMenu();
   const choose = useChoosePane();
   const reportsUnread = useStoreSelector((state) => state.shell?.botReportsUnread ?? 0);
+  const paused = useStoreSelector((state) => state.shell?.automationPaused ?? false);
   const [grouping, setGroupingState] = useState<'state' | 'kind'>(() => stored(botGroupingKey, 'kind', ['state', 'kind'] as const));
   const setGrouping = (next: 'state' | 'kind') => {
     setGroupingState(next);
@@ -421,6 +423,8 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
     const home = bot.workspaceId ?? bot.watches?.find((w) => w.workspaceId)?.workspaceId;
     const watching = watchWords(bot);
     const items: MenuItem[] = [
+      // MC-144: what it waits for, what comes next, its last runs.
+      { label: t('botHome.menu'), action: () => openBotHome(bot.id) },
       { label: t('bot.menu.edit'), action: () => call('paneBot', { paneId: bot.id }) },
       // MC-64: 재우기 / 깨우기.
       { label: t(bot.asleep ? 'bot.menu.wake' : 'bot.menu.sleep'), action: () => call('botSleep', { paneId: bot.id, asleep: !bot.asleep }) },
@@ -477,6 +481,13 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
   const options: MenuItem[] = [
     { label: (grouping === 'kind' ? '✓ ' : '    ') + t('bot.sidebar.groupByKind'), action: () => setGrouping('kind') },
     { label: (grouping === 'state' ? '✓ ' : '    ') + t('bot.sidebar.groupByState'), action: () => setGrouping('state') },
+    // MC-144: 모두 멈춤.
+    ...(paused
+      ? [{ label: t('automation.paused.resume'), action: () => call('botsPause', { on: false }) }]
+      : [
+        { label: t('automation.paused.pause'), action: () => call('botsPause', { on: true }) },
+        { label: t('automation.paused.pauseAndStop'), action: () => call('botsPause', { on: true, stop: true }) },
+      ]),
   ];
   return (
     <div className="sidebar-bots" role="tabpanel" data-testid="sidebar-bots">
@@ -484,6 +495,13 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
       <button type="button" className="sidebar-list-add" title={t('bot.sidebar.add')} data-testid="sidebar-add-bot" onClick={openBotWizard}>
         <Icon name="plus" size={13} />{t('bot.sidebar.add')}
       </button>
+      {paused && (
+        <div className="sidebar-paused" role="status" data-testid="sidebar-bots-paused">
+          <span className="tone-dot dot-wait" aria-hidden="true" />
+          <span>{t('automation.paused.banner')}</span>
+          <button type="button" className="btn" data-testid="sidebar-bots-resume" onClick={() => call('botsPause', { on: false })}>{t('automation.paused.resume')}</button>
+        </div>
+      )}
       <div className="sidebar-section sidebar-bots-header">
         <span className="sidebar-section-title">{t('bot.sidebar.allPanesTitle')}</span>
         <span className="sidebar-section-count">{shown.length}</span>

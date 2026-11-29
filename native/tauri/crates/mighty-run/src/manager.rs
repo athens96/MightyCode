@@ -2001,10 +2001,19 @@ impl Exec {
         }
         let mut environment = providers.quiet_environment();
         // A pane worktree's own values (its PORT and folders), so two panes' dev servers do not collide (C# `PaneWorktree.Environment`).
+        // MC-140: and no other pane's: an app started from a pane's terminal inherits that pane's values.
+        let mut dropped: Vec<String> = vec![];
+        if request.pane_environment.is_some() {
+            environment.retain(|key, _| !crate::model::PANE_ENVIRONMENT_KEYS.contains(&key.as_str()));
+        }
         for (key, value) in request.pane_environment.iter().flatten() {
             if crate::model::PANE_ENVIRONMENT_KEYS.contains(&key.as_str()) && !value.contains('\0') {
                 environment.insert(key.clone(), value.clone());
             }
+        }
+        if request.pane_environment.is_some() {
+            let keys = crate::model::PANE_ENVIRONMENT_KEYS.iter().filter(|key| !environment.contains_key(**key));
+            dropped.extend(keys.map(|key| key.to_string()));
         }
         {
             let mut children = lock(&self.children);
@@ -2281,6 +2290,7 @@ impl Exec {
         };
         self.cancelled()?;
         let mut launch = launch;
+        launch.env_remove.extend(dropped);
         // MC-34: an agent run of a workspace with the sandbox on starts under it (never a shell pane's command, never an SSH run, never a
         // run taken back: a sandboxed run is never kept, so its CLI was started without one).
         let sandboxed = if ssh.is_none() && request.kind != "shell" && !request.adopted {

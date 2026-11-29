@@ -334,6 +334,9 @@ pub struct ScheduleSpec {
     pub rrule: Option<String>,
     #[serde(default)]
     pub catch_up: CatchUp,
+    /// MC-144: a shell command run first in the workspace folder; the schedule runs only when it exits 0 (it costs nothing else).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck: Option<String>,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
     #[serde(flatten)]
@@ -346,6 +349,14 @@ impl ScheduleSpec {
         valid_name(&self.name)?;
         let recurrence = Recurrence::parse(self.cron.as_deref(), self.rrule.as_deref())?;
         self.action.validate(providers)?;
+        if let Some(precheck) = &self.precheck
+            && (precheck.trim().is_empty()
+                || precheck.chars().count() > MAX_COMMAND_CHARS
+                || precheck.chars().any(|c| c.is_control() && c != '\n')
+                || super::outside::clean(precheck) != *precheck)
+        {
+            return Err(format!("precheck is a shell command of at most {MAX_COMMAND_CHARS} characters"));
+        }
         // MC-99: a schedule has no policy, so nothing that waits for approval: a run and a merging develop are a trigger's.
         if self.action.approval_by_default() {
             return Err(format!("a schedule cannot {} on its own (it would need approval): use a trigger", self.action.words()));

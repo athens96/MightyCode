@@ -14,6 +14,7 @@ import { macShortcutAction, shortcutAction } from './shortcuts';
 import { macHost, useMenu } from './menu';
 import { switchSidebarTab } from './botTab';
 import { BotWizardHost } from './BotWizard';
+import { BotHomeHost } from './BotHome';
 import { ReportBoxHost } from './ReportBox';
 import { Sidebar, sidebarSearchId } from './Sidebar';
 import { toggleReview, useReviewOpen } from '../review/queue';
@@ -334,6 +335,8 @@ export function Shell() {
       <LoopCreateHost />
       {/* MC-73: the bots' report box at the right edge. */}
       <ReportBoxHost />
+      {/* MC-144: one bot's home, opened from its row's menu. */}
+      <BotHomeHost />
       {usageReportOpen && <Suspense fallback={null}><LazyUsageReportPanel open={usageReportOpen} onClose={() => setUsageReportOpen(false)} /></Suspense>}
       {issuePickerState.open && (
         <Suspense fallback={null}>

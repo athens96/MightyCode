@@ -172,8 +172,12 @@ pub fn profile_input(
     let read = |name: &str| env.get(name).cloned().or_else(|| std::env::var(name).ok()).filter(|v| !v.is_empty());
     let mut ports = ports;
     ports.extend(read("MIGHTY_CLAUDE_BRIDGE_URL").as_deref().and_then(port_of));
+    // MC-140: the two are one pane's: a run that names its own is not also let through to a port the app itself was started with
+    // (from another pane's terminal, say).
+    let own = ["PORT", "MIGHTY_PORT"].iter().any(|key| env.contains_key(*key));
     for key in ["PORT", "MIGHTY_PORT"] {
-        ports.extend(read(key).and_then(|p| p.parse::<u16>().ok()));
+        let port = if own { env.get(key).cloned() } else { read(key) };
+        ports.extend(port.and_then(|p| p.parse::<u16>().ok()));
     }
     let state_overrides =
         ["CODEX_HOME", "HERMES_HOME"].iter().filter_map(|k| read(k)).map(PathBuf::from).filter(|p| p.is_absolute()).collect();

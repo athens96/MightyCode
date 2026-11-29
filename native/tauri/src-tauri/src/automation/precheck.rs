@@ -1,0 +1,71 @@
+//! MC-144: a schedule's precheck: its shell command run in the workspace folder before the schedule runs, as a standing order's check is
+//! (the login shell's environment, 60 seconds). Exit 0 runs it; any other exit is a quiet skip (nothing to do now, nothing spent);
+//! one that cannot start or takes too long is a skip that says so.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use mighty_delegation::run_actions::ScriptOutcome;
+
+use super::{Item, Job};
+use crate::host::Host;
+
+/// How long a precheck may run.
+pub const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// What a precheck came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Go,
+    /// Nothing to do now: its exit code.
+    Nothing(i32),
+    /// It could not say (why).
+    Broken(String),
+}
+
+/// What the outcome says.
+pub fn read(outcome: &ScriptOutcome) -> Verdict {
+    if let Some(error) = &outcome.error {
+        return Verdict::Broken(error.clone());
+    }
+    if outcome.timed_out {
+        return Verdict::Broken(format!("{} s", TIMEOUT.as_secs()));
+    }
+    match outcome.exit_code {
+        Some(0) => Verdict::Go,
+        Some(code) => Verdict::Nothing(code),
+        None => Verdict::Broken("-".into()),
+    }
+}
+
+/// The verdict of `job`'s precheck; [`Verdict::Go`] without one.
+pub async fn check(host: &Arc<Host>, job: &Job) -> Verdict {
+    let Item::Schedule(schedule) = &job.item else { return Verdict::Go };
+    let Some(command) = schedule.precheck.as_deref().map(str::trim).filter(|c| !c.is_empty()) else { return Verdict::Go };
+    let folder = std::path::Path::new(&job.workspace_path);
+    if !folder.is_dir() {
+        return Verdict::Broken(job.workspace_path.clone());
+    }
+    let mut request = crate::repo_tasks::shell_request(command, folder);
+    for (key, value) in crate::repo_tasks::login_shell_env(host, Some(folder)).await {
+        request = request.env(key, value);
+    }
+    read(&mighty_delegation::run_actions::run_bounded(host.processes.as_ref(), request, TIMEOUT).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_exit_zero_runs_the_schedule() {
+        let of = |exit_code, timed_out, error: Option<&str>| {
+            read(&ScriptOutcome { exit_code, timed_out, output: String::new(), error: error.map(str::to_string) })
+        };
+        assert_eq!(of(Some(0), false, None), Verdict::Go);
+        assert_eq!(of(Some(1), false, None), Verdict::Nothing(1));
+        assert!(matches!(of(None, true, None), Verdict::Broken(_)));
+        assert_eq!(of(None, false, Some("no shell")), Verdict::Broken("no shell".into()));
+        assert!(matches!(of(None, false, None), Verdict::Broken(_)), "ended by a signal");
+    }
+}
