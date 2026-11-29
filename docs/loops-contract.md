@@ -26,7 +26,7 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "phase": "verify",             // "prepare" | "build" | "verify" | "repair" | "judge" | "improve" | "done"
   "criteria": [ /* Criterion */ ],
   "criteriaHash": "ab12…",       // sha256 (16 hex) of the approved criteria; they are locked while the loop runs
-  "limits": { "maxIterations": 10, "maxMinutes": 120, "maxCostUsd": 5 }, // 1–50, 1–1440, 0.1–500; outside these the start is refused
+  "limits": { "maxIterations": 10, "maxMinutes": 360, "maxCostUsd": 5 }, // 1–50, 1–1440, 0.1–500; outside these the start is refused
   "iterations": [ /* Iteration */ ],
   "guard": { /* Guard */ },
   "costUsd": 1.20,               // the loop's turns, from the usage ledger

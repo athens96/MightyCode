@@ -270,6 +270,10 @@ describe('loop create-sheet logic (MC-119)', () => {
     limits: { maxIterations: 10, maxMinutes: 120, maxCostUsd: 5 },
   });
 
+  it('MC-143: without a draft the time is long enough for checks, a judgement and improvements (the host\'s own default)', () => {
+    expect(formFromDraft(null, 'g').maxMinutes).toBe('360');
+  });
+
   it('prefills composer goal over draft goal and enables all drafted criteria', () => {
     const form = formFromDraft(draft, 'Fix CI on PR #214');
     expect(form.goal).toBe('Fix CI on PR #214');

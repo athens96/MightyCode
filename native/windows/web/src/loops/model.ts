@@ -445,7 +445,7 @@ export interface LoopDraftForm {
   maxCostUsd: string;
 }
 
-export const defaultLimits: LoopLimits = { maxIterations: 10, maxMinutes: 120, maxCostUsd: 5 };
+export const defaultLimits: LoopLimits = { maxIterations: 10, maxMinutes: 360, maxCostUsd: 5 };
 
 /** Builds editable form state from a `loopDraft` response and the composer's text. */
 export function formFromDraft(draft: Partial<LoopRecord> | null | undefined, composerGoal: string): LoopDraftForm {

@@ -95,7 +95,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { max_iterations: 10, max_minutes: 120, max_cost_usd: 5.0 }
+        Limits { max_iterations: 10, max_minutes: 360, max_cost_usd: 5.0 }
     }
 }
 
@@ -2250,6 +2250,8 @@ mod tests {
         assert!(Limits::default().checked().is_some());
         assert!(Limits { max_iterations: 0, ..Limits::default() }.checked().is_none());
         assert!(Limits { max_iterations: 51, ..Limits::default() }.checked().is_none());
+        // MC-143: the page's `defaultLimits` says the same.
+        assert_eq!(Limits::default().max_minutes, 360);
         assert!(Limits { max_minutes: 24 * 60 + 1, ..Limits::default() }.checked().is_none());
         assert!(Limits { max_cost_usd: f64::NAN, ..Limits::default() }.checked().is_none());
         assert!(Limits { max_cost_usd: 0.05, ..Limits::default() }.checked().is_none());
