@@ -40,6 +40,15 @@ export function LoopCreateHost() {
     : null;
 }
 
+export function pickLoopAgent(agents: WizardModel['agents'], sourceProvider?: string | null): string {
+  const picked =
+    agents.find((a) => a.id === sourceProvider && a.available !== false)
+    ?? agents.find((a) => a.id === 'claude' && a.available !== false)
+    ?? agents.find((a) => a.available !== false)
+    ?? agents[0];
+  return picked?.id ?? 'claude';
+}
+
 /** MC-135: a loop starts in a workspace: it makes its own bot there, working in its own worktree. Opened from a pane, that pane's
  *  workspace and agent are chosen first and a started loop clears its composer text. */
 export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromComposer = false, onClose }: {
@@ -72,7 +81,7 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
         setWizard(model);
         const known = (id: string | null | undefined) => (id && model.workspaces.some((w) => w.id === id) ? id : null);
         const workspaceId = known(initialWorkspaceId) ?? known(source?.workspaceId) ?? known(model.activeWorkspace) ?? model.workspaces[0]?.id ?? '';
-        const agent = model.agents.some((a) => a.id === source?.provider) ? (source?.provider ?? 'claude') : 'claude';
+        const agent = pickLoopAgent(model.agents, source?.provider);
         setTarget({ workspaceId, agent, model: source && source.provider === agent ? source.model ?? '' : '' });
       },
       (failure: unknown) => {

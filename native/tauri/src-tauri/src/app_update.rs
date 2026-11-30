@@ -726,15 +726,15 @@ pub fn launch_helper(processes: &dyn ProcessHost, locale: &Locale, plan: &Instal
         if staged_meta.file_type().is_symlink() || is_reparse_point(&staged_meta) || !staged_meta.is_dir() {
             return Err(locale.get("appUpdate.error.packageRecheckFailed"));
         }
-        if let Ok(pkg_meta) = std::fs::symlink_metadata(&plan.package_path) {
-            if pkg_meta.file_type().is_symlink() || is_reparse_point(&pkg_meta) || !pkg_meta.is_file() {
-                return Err(locale.get("appUpdate.error.packageRecheckFailed"));
-            }
-            let digest = mighty_updates::app_update::service::sha256(&plan.package_path)
-                .map_err(|_| locale.get("appUpdate.error.packageRecheckFailed"))?;
-            if !digest.eq_ignore_ascii_case(&plan.sha256) {
-                return Err(locale.get("appUpdate.error.packageRecheckFailed"));
-            }
+        let pkg_meta = std::fs::symlink_metadata(&plan.package_path)
+            .map_err(|_| locale.get("appUpdate.error.packageRecheckFailed"))?;
+        if pkg_meta.file_type().is_symlink() || is_reparse_point(&pkg_meta) || !pkg_meta.is_file() {
+            return Err(locale.get("appUpdate.error.packageRecheckFailed"));
+        }
+        let digest = mighty_updates::app_update::service::sha256(&plan.package_path)
+            .map_err(|_| locale.get("appUpdate.error.packageRecheckFailed"))?;
+        if !digest.eq_ignore_ascii_case(&plan.sha256) {
+            return Err(locale.get("appUpdate.error.packageRecheckFailed"));
         }
         let valid = mighty_updates::app_update::stage::verify_staged_tree(&plan.staged_directory, &plan.package_path)
             .map_err(|_| locale.get("appUpdate.error.packageRecheckFailed"))?;
@@ -1084,7 +1084,16 @@ pub fn set_automatic(host: &Arc<Host>, on: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The saved switch written as the smoke flips and restores it (C#'s `service.UpdateAsync(AppUpdateAutoCheck)`), the mirror kept; the
+/// Wakes the automatic update loop when the user enters or changes the manifest URL override in Settings.
+pub fn manifest_url_changed(host: &Arc<Host>) {
+    let automatic = host.view().snapshot.app_update_auto_check;
+    if let Some(update) = of(host) {
+        update.core.seams.changed();
+        if automatic {
+            update.send(|core| core.automatic_changed(true));
+        }
+    }
+}
 /// loop is not told (a smoke has none).
 #[cfg(feature = "dev-harness")]
 pub fn write_automatic(host: &Host, on: bool) {

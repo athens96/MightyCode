@@ -261,10 +261,7 @@ pub fn merged_entries_from_book_and_cache(
     connection_id: Option<&str>,
     include_user: bool,
 ) -> Vec<SharedMemoryEntry> {
-    let matches_target = |entry: &SharedMemoryEntry| -> bool {
-        if entry.deleted {
-            return false;
-        }
+    let matches_scope = |entry: &SharedMemoryEntry| -> bool {
         match &entry.scope {
             MemoryScope::User => include_user,
             MemoryScope::Project { .. } => {
@@ -278,16 +275,26 @@ pub fn merged_entries_from_book_and_cache(
     };
 
     let mut by_slot: HashMap<String, SharedMemoryEntry> = HashMap::new();
-    for entry in book.entries.iter().filter(|e| matches_target(e)) {
+    for entry in book.entries.iter().filter(|e| matches_scope(e)) {
         let slot = format!("{}::{}", entry.scope.scope_key(), entry.key);
-        by_slot.insert(slot, entry.clone());
+        let replace = match by_slot.get(&slot) {
+            None => true,
+            Some(existing) => entry.updated_at >= existing.updated_at,
+        };
+        if replace {
+            by_slot.insert(slot, entry.clone());
+        }
     }
 
     if let (Some(dir), Some(cid)) = (data_dir, connection_id.filter(|s| !s.is_empty()))
         && let Some(cached) = read_cached_remote_state(dir, cid)
     {
         // A remote's user entries are used only while this computer shares user memory.
-        for entry in cached.memory_entries.iter().filter(|e| matches_target(e) && (!e.scope.is_user() || book.settings.share_user_memory)) {
+        for entry in cached
+            .memory_entries
+            .iter()
+            .filter(|e| !e.deleted && matches_scope(e) && (!e.scope.is_user() || book.settings.share_user_memory))
+        {
             let slot = format!("{}::{}", entry.scope.scope_key(), entry.key);
             let replace = match by_slot.get(&slot) {
                 None => true,
@@ -299,7 +306,7 @@ pub fn merged_entries_from_book_and_cache(
         }
     }
 
-    let mut list: Vec<SharedMemoryEntry> = by_slot.into_values().collect();
+    let mut list: Vec<SharedMemoryEntry> = by_slot.into_values().filter(|e| !e.deleted).collect();
     list.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.updated_at.cmp(&a.updated_at)).then_with(|| a.key.cmp(&b.key)));
     list
 }
@@ -766,8 +773,10 @@ async fn sync_single_connection(
     let share_user = with_book(host, |book| book.settings.share_user_memory);
     let scope = connection_scope(host, snapshot, connection_id, share_user);
     let (remote_ws_ids, slug_to_ws) = (scope.ids.clone(), slug_to_remote_ws(&scope));
-    let (since_seq, base_hashes, outgoing, device_id, device_name) =
-        with_book(host, |book| prepare_outgoing_for_host(book, &host_key, Some(&remote_ws_ids), Some(&slug_to_ws)));
+    let (since_seq, base_hashes) = with_book(host, |book| {
+        let (seq, hashes, _, _, _) = prepare_outgoing_for_host(book, &host_key, Some(&remote_ws_ids), Some(&slug_to_ws));
+        (seq, hashes)
+    });
     let slugs = scope.slugs();
     let admit = |entry: SharedMemoryEntry| scope.admit(entry);
     let covers = |memory_scope: &MemoryScope| scope.covers(memory_scope, &slugs);
@@ -791,6 +800,9 @@ async fn sync_single_connection(
         cursor = next;
     }
 
+    // Recompute outgoing from the post-pull book so newly pulled remote entries are not overwritten by stale pre-pull copies.
+    let (_, _, outgoing, device_id, device_name) =
+        with_book(host, |book| prepare_outgoing_for_host(book, &host_key, Some(&remote_ws_ids), Some(&slug_to_ws)));
     push_in_batches(host, &host_key, &outgoing, (device_id, device_name), |payload| async move {
         let (status, reply) = client.memory_request(connection_id, "POST", PUSH_PATH, Some(payload)).await.ok()?;
         (status == 200).then(|| serde_json::from_slice::<MemoryPushReplyWire>(&reply).ok()).flatten()
@@ -843,8 +855,10 @@ async fn sync_custom_endpoint(host: &Arc<Host>, raw_url: &str) -> Result<(), Str
     let token = crate::remote::secret_vault(host).load(ENDPOINT_TOKEN_SECRET_ID);
 
     let host_key = format!("endpoint:{base}");
-    let (since_seq, base_hashes, outgoing, device_id, device_name) =
-        with_book(host, |book| prepare_outgoing_for_host(book, &host_key, None, None));
+    let (since_seq, base_hashes) = with_book(host, |book| {
+        let (seq, hashes, _, _, _) = prepare_outgoing_for_host(book, &host_key, None, None);
+        (seq, hashes)
+    });
     // The endpoint is the person's own: any project, user entries only while user memory is shared.
     let (share_user, share_project) = with_book(host, |book| (book.settings.share_user_memory, book.settings.share_project_memory));
     let covers = |scope: &MemoryScope| if scope.is_user() { share_user } else { share_project };
@@ -874,6 +888,7 @@ async fn sync_custom_endpoint(host: &Arc<Host>, raw_url: &str) -> Result<(), Str
         cursor = next;
     }
 
+    let (_, _, outgoing, device_id, device_name) = with_book(host, |book| prepare_outgoing_for_host(book, &host_key, None, None));
     let mut post_headers =
         vec![("Content-Type".to_string(), "application/json".to_string()), ("Accept".to_string(), "application/json".to_string())];
     if let Some(tok) = token.as_deref().filter(|t| !t.trim().is_empty()) {
@@ -1171,11 +1186,13 @@ pub fn register(methods: &mut Registry) {
             None => None,
         };
 
-        let vault = crate::remote::secret_vault(&host);
-        if let Some(tok) = text(&args, "endpointToken").map(str::trim).filter(|s| !s.is_empty()) {
-            vault.save(ENDPOINT_TOKEN_SECRET_ID, tok).map_err(|e| e.to_string())?;
-        } else if validated_endpoint.is_none() {
-            let _ = vault.delete(ENDPOINT_TOKEN_SECRET_ID);
+        if may_persist(&host) {
+            let vault = crate::remote::secret_vault(&host);
+            if let Some(tok) = text(&args, "endpointToken").map(str::trim).filter(|s| !s.is_empty()) {
+                vault.save(ENDPOINT_TOKEN_SECRET_ID, tok).map_err(|e| e.to_string())?;
+            } else if args.get("customEndpointUrl").is_some() && validated_endpoint.is_none() {
+                let _ = vault.delete(ENDPOINT_TOKEN_SECRET_ID);
+            }
         }
 
         let book_after = with_book(&host, |book| {

@@ -210,6 +210,7 @@ pub fn register(methods: &mut Registry) {
         let Some(file) = tree.file(&host, path).await else { return Ok(Value::Null) };
         let reader = host.clone();
         let desktop = files.ports.desktop.clone();
+        let action_was_discard = action == "discard";
         let answer = tauri::async_runtime::spawn_blocking(move || {
             match action.as_str() {
                 "discard" => {
@@ -260,6 +261,9 @@ pub fn register(methods: &mut Registry) {
         })
         .await
         .map_err(|e| e.to_string())?;
+        if action_was_discard {
+            crate::review::changed(&host);
+        }
         Ok(answer)
     });
     methods.add("paneWorktreeReview", |host: Arc<Host>, args| async move {

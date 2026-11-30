@@ -504,7 +504,8 @@ impl AgentImageCache {
             if total <= self.maximum_bytes {
                 break;
             }
-            if path.to_string_lossy().eq_ignore_ascii_case(&kept.to_string_lossy()) {
+            let normalized = files::full_path(&path).unwrap_or_else(|| path.clone());
+            if normalized.to_string_lossy().eq_ignore_ascii_case(&kept.to_string_lossy()) {
                 continue;
             }
             if std::fs::remove_file(&path).is_ok() {

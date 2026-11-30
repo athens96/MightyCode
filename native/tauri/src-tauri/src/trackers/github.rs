@@ -56,6 +56,16 @@ impl GitHubTracker {
     }
 }
 
+/// Validates a GitHub issue number (`1..=12` ASCII digits, with an optional leading `#`), preventing CLI flag injection.
+pub(crate) fn checked_number(key: &str) -> Result<String, TrackerError> {
+    let num = key.trim().strip_prefix('#').unwrap_or(key.trim()).trim();
+    if !num.is_empty() && num.len() <= 12 && num.bytes().all(|b| b.is_ascii_digit()) {
+        Ok(num.to_string())
+    } else {
+        Err(TrackerError::BadKey)
+    }
+}
+
 impl IssueTracker for GitHubTracker {
     fn id(&self) -> &'static str {
         "github"
@@ -67,22 +77,22 @@ impl IssueTracker for GitHubTracker {
     }
 
     async fn get(&self, key: &str) -> Result<IssueDetail, TrackerError> {
-        let num = key.trim_start_matches('#');
-        let stdout = self.gh(view_args(num, &self.repo)).await?;
+        let num = checked_number(key)?;
+        let stdout = self.gh(view_args(&num, &self.repo)).await?;
         let raw: Value = serde_json::from_slice(&stdout).map_err(|e| TrackerError::Api(e.to_string()))?;
-        Ok(parse_view(&raw, num))
+        Ok(parse_view(&raw, &num))
     }
 
     async fn set_state(&self, key: &str, state: IssueState) -> Result<(), TrackerError> {
+        let num = checked_number(key)?;
         if state != IssueState::Done {
             return Ok(());
         }
-        let num = key.trim_start_matches('#').to_string();
         self.gh(vec!["issue".into(), "close".into(), num, "--repo".into(), self.repo.clone()]).await.map(|_| ())
     }
 
     async fn comment(&self, key: &str, body: &str) -> Result<(), TrackerError> {
-        let num = key.trim_start_matches('#').to_string();
+        let num = checked_number(key)?;
         let args = vec!["issue".into(), "comment".into(), num, "--repo".into(), self.repo.clone(), "--body".into(), body.to_string()];
         self.gh(args).await.map(|_| ())
     }

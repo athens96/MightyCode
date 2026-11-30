@@ -733,11 +733,16 @@ fn pairing_client(host: &Arc<Host>, ui: &mut Ui, busy: bool) -> El {
             let typed = link_in.get();
             link_in.set(String::new());
             let (name, host, asking) = (name_in.get(), pairing.clone(), asking.clone());
-            asking.set(true);
             crate::remote::action(&pairing, async move {
-                let paired = crate::remote::app(&host).client.pair(&name, &typed).await.map(|_| ()).map_err(|e| e.message());
-                asking.set(false);
-                paired
+                struct AskingGuard(mighty_native::ui::Local<bool>);
+                impl Drop for AskingGuard {
+                    fn drop(&mut self) {
+                        self.0.set(false);
+                    }
+                }
+                asking.set(true);
+                let _guard = AskingGuard(asking);
+                crate::remote::app(&host).client.pair(&name, &typed).await.map(|_| ()).map_err(|e| e.message())
             });
         }),
     )

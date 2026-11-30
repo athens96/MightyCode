@@ -73,7 +73,7 @@ pub use agent_io::{
 pub use child_groups::{reap_child_groups, record_child_groups};
 pub use clipboard::clipboard;
 pub use disk::{disk_space, names_ignore_case};
-pub use files::{file_ports, open_url, show_in_explorer};
+pub use files::{file_ports, is_valid_editor_uri, open_editor_uri, open_url, show_in_explorer};
 pub use fonts::font_catalog;
 pub use formats::{decimal_separator, long_time, number_grouping, short_date_time};
 pub use http::https_get;

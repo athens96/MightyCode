@@ -56,7 +56,7 @@ pub fn file_handles() -> Arc<dyn FileHandles> {
 /// Windows' `GetFinalPathNameByHandleW`) the handle must be a disk file whose final path is inside the root's final path, which closes
 /// the gap between the walk and the open; elsewhere the path is walked again, as C# does off Windows.
 pub fn open_file(relative: &str, root: &Path, handles: &dyn FileHandles) -> Result<OpenedFile, OpenError> {
-    let path = resolve(relative, root).ok_or(OpenError::Missing)?;
+    let path = mighty_core::workspace_files::resolve_no_final_symlink(relative, root).ok_or(OpenError::Missing)?;
     match mighty_core::workspace_files::link_target(&path) {
         Ok(None) => {}
         _ => return Err(OpenError::Missing),

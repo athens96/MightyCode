@@ -11,15 +11,21 @@ function pkcs8Der(pem: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-/** A signer that imports the key once. */
+/** A signer that imports the key once (never caching a failed import). */
 export function webCryptoRs256(): Rs256Signer {
   let imported: { pem: string; key: Promise<CryptoKey> } | null = null;
   return async (input, privateKeyPem) => {
     if (imported === null || imported.pem !== privateKeyPem) {
-      imported = {
+      const der = pkcs8Der(privateKeyPem);
+      const entry: { pem: string; key: Promise<CryptoKey> } = {
         pem: privateKeyPem,
-        key: crypto.subtle.importKey('pkcs8', pkcs8Der(privateKeyPem), { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']),
+        key: crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']),
       };
+      entry.key = entry.key.catch((err) => {
+        if (imported === entry) imported = null;
+        throw err;
+      });
+      imported = entry;
     }
     const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', await imported.key, new TextEncoder().encode(input));
     return base64urlBytes(new Uint8Array(signature));

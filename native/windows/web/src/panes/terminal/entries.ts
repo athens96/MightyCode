@@ -24,6 +24,20 @@ export function terminalEntry(paneId: string): TerminalEntry | undefined {
   return entries.get(paneId);
 }
 
+/** Disposes cached xterm instances whose pane IDs are no longer present in the host snapshot (including unmounted background workspaces). */
+export function pruneClosedTerminals(livePaneIds: ReadonlySet<string>): number {
+  if (entries.size === 0) return 0;
+  let pruned = 0;
+  for (const [paneId, entry] of Array.from(entries.entries())) {
+    if (!livePaneIds.has(paneId)) {
+      entry.dispose();
+      entries.delete(paneId);
+      pruned += 1;
+    }
+  }
+  return pruned;
+}
+
 /** Fits the grid to its room, only while the terminal has room (a hidden pane has none). */
 export function fitShown(entry: TerminalEntry): void {
   if (entry.opened && entry.root.clientWidth > 20 && entry.root.clientHeight > 20) entry.fit.fit();

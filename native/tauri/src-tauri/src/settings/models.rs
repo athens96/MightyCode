@@ -416,7 +416,7 @@ fn registered(host: &Arc<Host>, ui: &mut Ui, provider: &phase_section::ProviderF
                         draft.levels.retain(|l| *l != level_id);
                         if on {
                             draft.levels.push(level_id.clone());
-                            let order: Vec<&str> = mighty_core::wire::EFFORTS.to_vec();
+                            let order: Vec<&str> = mighty_core::wire::run_efforts(&provider_id).to_vec();
                             draft.levels.sort_by_key(|l| order.iter().position(|o| o == l));
                         }
                     })

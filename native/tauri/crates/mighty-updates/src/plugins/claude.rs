@@ -148,19 +148,30 @@ impl Core {
                 let closed = Arc::new(ClaudePluginSnapshot::of(status::CANCELLED, strings::detail_cancelled()));
                 return Box::pin(async move { closed });
             }
-            let reading = gate.running.as_ref().is_some_and(|running| running.borrow().is_none());
+            let reading = gate.running.as_ref().is_some_and(|running| running.borrow().is_none() && running.has_changed().is_ok());
             if gate.busy_while_reading && (reading || gate.operating) {
                 let busy = Arc::new(ClaudePluginSnapshot::of(status::BUSY, strings::operation_busy()));
                 return Box::pin(async move { busy });
             }
             match &gate.running {
-                Some(running) if running.borrow().is_none() => running.clone(),
+                Some(running) if running.borrow().is_none() && running.has_changed().is_ok() => running.clone(),
                 _ => {
                     let (sender, receiver) = watch::channel(None);
                     let work = read(self.clone());
+                    let core = self.clone();
                     tokio::spawn(async move {
+                        struct SnapshotGuard(Arc<Core>, watch::Sender<Option<Arc<ClaudePluginSnapshot>>>);
+                        impl Drop for SnapshotGuard {
+                            fn drop(&mut self) {
+                                let mut gate = self.0.lock();
+                                if gate.running.as_ref().is_some_and(|r| r.borrow().is_none() && r.same_channel(&self.1.subscribe())) {
+                                    gate.running = None;
+                                }
+                            }
+                        }
+                        let guard = SnapshotGuard(core, sender);
                         let snapshot = work.await;
-                        sender.send_replace(Some(Arc::new(snapshot)));
+                        guard.1.send_replace(Some(Arc::new(snapshot)));
                     });
                     gate.running = Some(receiver.clone());
                     receiver
@@ -194,7 +205,7 @@ impl Core {
         if gate.closed || cancel.is_cancelled() {
             return Err(PluginAutoUpdateResult::cancelled());
         }
-        if gate.operating || gate.running.as_ref().is_some_and(|running| running.borrow().is_none()) {
+        if gate.operating || gate.running.as_ref().is_some_and(|running| running.borrow().is_none() && running.has_changed().is_ok()) {
             return Err(PluginAutoUpdateResult::busy());
         }
         gate.operating = true;

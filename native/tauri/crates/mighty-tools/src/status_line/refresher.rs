@@ -154,7 +154,8 @@ impl StatusLineRefresher {
                 let elapsed = self.clock.now().saturating_duration_since(at);
                 if elapsed < MINIMUM_INTERVAL {
                     if state.pending {
-                        // A debounce is already waiting.
+                        // A debounce is already waiting; keep the newest context for when it fires.
+                        state.pending_context = Some(context);
                         return;
                     }
                     state.pending = true;

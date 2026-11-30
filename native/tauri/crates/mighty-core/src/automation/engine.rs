@@ -135,9 +135,23 @@ pub fn blocked(history: &mut History, pane: &str) -> Option<RunRecord> {
     Some(record.clone())
 }
 
+/// The exact record `id` waits for the person (an approval or a question).
+pub fn blocked_record(history: &mut History, id: &str) -> Option<RunRecord> {
+    let record = history.get_mut(id).filter(|r| !r.state.finished())?;
+    record.state = RecordState::Blocked;
+    Some(record.clone())
+}
+
 /// The record's card was answered: it runs again.
 pub fn resumed(history: &mut History, pane: &str) -> Option<RunRecord> {
     let record = history.open_for_pane(pane)?;
+    record.state = RecordState::Running;
+    Some(record.clone())
+}
+
+/// The exact record `id`'s card was answered: it runs again.
+pub fn resumed_record(history: &mut History, id: &str) -> Option<RunRecord> {
+    let record = history.get_mut(id).filter(|r| !r.state.finished())?;
     record.state = RecordState::Running;
     Some(record.clone())
 }
@@ -146,6 +160,26 @@ pub fn resumed(history: &mut History, pane: &str) -> Option<RunRecord> {
 /// request link.
 pub fn finish(history: &mut History, pane: &str, status: &str, cost: Option<f64>, words: &str, now: DateTime<Utc>) -> Option<RunRecord> {
     let record = history.open_for_pane(pane)?;
+    record.add_cost(cost);
+    record.state = RecordState::of_run_status(status);
+    record.finished_at = Some(text(now));
+    if let Some(url) = find_result_url(words) {
+        record.url = Some(url);
+    }
+    Some(record.clone())
+}
+
+/// The exact record `id` ended (`completed`, `stopped`, `error`) with what it cost; `words` are the pane's last words, read for a pull
+/// request link.
+pub fn finish_record(
+    history: &mut History,
+    id: &str,
+    status: &str,
+    cost: Option<f64>,
+    words: &str,
+    now: DateTime<Utc>,
+) -> Option<RunRecord> {
+    let record = history.get_mut(id).filter(|r| !r.state.finished())?;
     record.add_cost(cost);
     record.state = RecordState::of_run_status(status);
     record.finished_at = Some(text(now));

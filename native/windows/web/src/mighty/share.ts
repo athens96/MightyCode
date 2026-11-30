@@ -28,6 +28,10 @@ function shareAgent(previous: MightyGraphAgent | undefined, next: MightyGraphAge
   const entries = shareEntries(previous.entries, next.entries) as LogEntry[];
   const same = entries === previous.entries && previous.id === next.id && previous.parentID === next.parentID && previous.title === next.title
     && previous.input === next.input && previous.status === next.status && previous.kind === next.kind
+    && previous.background === next.background && previous.noticeReply === next.noticeReply
+    && previous.sourceBlockId === next.sourceBlockId && previous.activityGeneration === next.activityGeneration
+    && JSON.stringify(previous.identity) === JSON.stringify(next.identity)
+    && JSON.stringify(previous.figures) === JSON.stringify(next.figures)
     && JSON.stringify(previous.usage) === JSON.stringify(next.usage) && JSON.stringify(previous.responseRecords) === JSON.stringify(next.responseRecords);
   return same ? previous : { ...next, entries };
 }
@@ -42,6 +46,13 @@ export function shareRun(previous: MightyGraphRun | undefined, next: MightyGraph
   const sameAgents = agents.length === previous.agents.length && agents.every((a, i) => a === previous.agents[i]);
   const same = sameAgents && rootEntries === previous.rootEntries && resultEntries === previous.resultEntries && previous.status === next.status
     && previous.input === next.input && previous.finalOutput === next.finalOutput && previous.provider === next.provider && previous.nodeModelLabel === next.nodeModelLabel
+    && previous.sourceRunID === next.sourceRunID && previous.configuredModel === next.configuredModel
+    && previous.noticeRun === next.noticeRun && previous.noticeTitle === next.noticeTitle
+    && previous.configuredEffort === next.configuredEffort && previous.configuredAdvisor === next.configuredAdvisor
+    && JSON.stringify(previous.steps) === JSON.stringify(next.steps)
+    && JSON.stringify(previous.stepsCarried) === JSON.stringify(next.stepsCarried)
+    && JSON.stringify(previous.checkpoints) === JSON.stringify(next.checkpoints)
+    && JSON.stringify(previous.advisor) === JSON.stringify(next.advisor)
     && JSON.stringify(previous.usage) === JSON.stringify(next.usage) && JSON.stringify(previous.responseRecords) === JSON.stringify(next.responseRecords);
   return same ? previous : { ...next, agents: sameAgents ? previous.agents : agents, rootEntries, resultEntries };
 }

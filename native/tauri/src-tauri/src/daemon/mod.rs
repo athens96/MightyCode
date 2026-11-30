@@ -78,6 +78,8 @@ struct App {
     restarted: AtomicBool,
     /// The quit's question is up (a second ⌘Q waits for it).
     asking: AtomicBool,
+    /// Bumped on every enable/disable toggle so an in-flight `connect` cannot re-enable after `set_enabled(false)`.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 fn app() -> &'static App {
@@ -156,6 +158,7 @@ pub fn set_enabled(host: &Arc<Host>, on: bool) {
     {
         host.log.line(&format!("daemon setting not saved: {error}"));
     }
+    app().generation.fetch_add(1, Ordering::SeqCst);
     if on {
         let host = host.clone();
         tauri::async_runtime::spawn(async move {
@@ -193,23 +196,35 @@ fn launch(host: &Host) -> Result<u32, String> {
 /// Connects to the profile's daemon, starting one first when none answers and `start` says so; then takes back what an earlier app
 /// left and routes new work to it.
 async fn connect(host: &Arc<Host>, start: bool) {
+    let generation = app().generation.load(Ordering::SeqCst);
     set_phase(host, Phase::Starting);
     let mut client = reach(&host.data_dir, REACH).await;
     if client.is_none() && start {
+        if app().generation.load(Ordering::SeqCst) != generation || !enabled(host) || host.closing() {
+            return;
+        }
         match launch(host) {
             Ok(pid) => host.log.line(&format!("daemon: started (pid {pid})")),
             Err(error) => {
                 host.log.line(&format!("daemon: not started: {error}"));
-                set_phase(host, Phase::Failed(error));
+                if app().generation.load(Ordering::SeqCst) == generation {
+                    set_phase(host, Phase::Failed(error));
+                }
                 return;
             }
         }
         // The new daemon writes its endpoint once it listens: looked for a few times a second, for a few seconds at most.
         let deadline = Instant::now() + START_WAIT;
         while client.is_none() && Instant::now() < deadline {
+            if app().generation.load(Ordering::SeqCst) != generation || !enabled(host) || host.closing() {
+                return;
+            }
             tokio::time::sleep(Duration::from_millis(150)).await;
             client = reach(&host.data_dir, Duration::from_millis(400)).await;
         }
+    }
+    if app().generation.load(Ordering::SeqCst) != generation || !enabled(host) || host.closing() {
+        return;
     }
     let Some(client) = client else {
         set_phase(host, Phase::Failed(host.locale.get("daemon.status.notStarted")));
@@ -226,10 +241,13 @@ async fn connect(host: &Arc<Host>, start: bool) {
     }
     host.log.line(&format!("daemon: connected (pid {})", client.welcome().pid));
     let processes = client.list().await.unwrap_or_default();
-    take_back(host, &client, &processes).await;
+    if app().generation.load(Ordering::SeqCst) != generation || !enabled(host) || host.closing() {
+        return;
+    }
     app().route.set(Some(client.clone()));
     *lock(&app().client) = Some(client.clone());
     set_phase(host, Phase::Connected);
+    take_back(host, &client, &processes).await;
     watch(host, client);
 }
 
@@ -337,6 +355,7 @@ async fn take_back(host: &Arc<Host>, client: &Arc<DaemonClient>, processes: &[Pr
                 Err(error) => Err(error),
             };
             if let Err(error) = adopted {
+                app().route.forget_expected(&key);
                 host.log.line(&format!("daemon: a kept run was not taken back: {error}"));
                 releasing.send(Command::Kill { proc: proc.clone() });
                 releasing.send(Command::Release { proc });
@@ -371,6 +390,7 @@ async fn offer_stop_old(host: &Arc<Host>, client: Arc<DaemonClient>) {
 
 /// 데몬 중지: every process the daemon holds ends and it exits (whatever its version). Work the app runs from then on runs in the app.
 pub async fn stop(host: &Arc<Host>) {
+    app().generation.fetch_add(1, Ordering::SeqCst);
     let held = lock(&app().client).clone().filter(|client| !client.is_closed());
     let client = match held {
         Some(client) => Some(client),

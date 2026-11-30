@@ -313,10 +313,15 @@ pub(crate) fn open_ssh_folder(host: &Arc<Host>, workspace: &str, folder: &str, r
         lock(&files.trees).remove(workspace);
     }
     if !relative.is_empty() {
+        let normalized = relative.replace('\\', "/");
         with_tree(&files, workspace, |tree| {
-            tree.reveal(relative);
-            tree.selected_path = Some(relative.to_string());
-            tree.preview_path = Some(relative.to_string());
+            if let Some((parent, _)) = normalized.rsplit_once('/')
+                && !parent.is_empty()
+            {
+                tree.reveal(parent);
+            }
+            tree.selected_path = Some(normalized.clone());
+            tree.preview_path = Some(normalized);
         });
     }
     let mut view = host.view();
@@ -950,7 +955,13 @@ pub fn register(methods: &mut Registry) {
                     ..mighty_files::preview::from_bytes(&path, Vec::new(), false, &locale)
                 },
             };
-            return Ok(model::file_preview(&path, &data, &locale, files.formats.as_ref(), files.ports.pdf.as_ref()));
+            let worker_path = path.clone();
+            let rendered = bounded(move || {
+                model::file_preview(&worker_path, &data, &locale, files.formats.as_ref(), files.ports.pdf.as_ref())
+            })
+            .await
+            .unwrap_or_else(|| model::failed_preview(&path, "", &locale.get("files.preview.failed")));
+            return Ok(rendered);
         }
         Ok(file_preview(files, host.locale, root, path).await)
     });
@@ -1206,6 +1217,7 @@ pub fn register(methods: &mut Registry) {
                 value
             })
             .collect();
+        crate::review::changed(&host);
         Ok(json!({"outcomes": outcomes, "items": items.iter().map(mighty_files::revert::Item::to_json).collect::<Vec<_>>()}))
     });
     // 바뀐 부분별 받기·버리기 (MC-30): one file of the request, its diff against the original and each hunk's fingerprint, decision and
@@ -1386,7 +1398,7 @@ pub fn register(methods: &mut Registry) {
                 Err(error) => Err(error),
                 Ok(_) => {
                     let pane = view.snapshot.session(&pane_id).cloned().ok_or_else(|| "Session not found.".to_string())?;
-                    let root = local_path(&view.snapshot, pane.workspace_id());
+                    let root = reference_root(&view, &args).or_else(|| local_path(&view.snapshot, pane.workspace_id()));
                     let action = match text(&args, "hash") {
                         Some(hash) => pane
                             .logs()
@@ -1431,7 +1443,11 @@ pub async fn open_file_in_pane(host: &Arc<Host>, workspace_id: &str, path: &str)
     }
     let files = state(host)?;
     let mut folders = with_tree(&files, workspace_id, |tree| {
-        tree.reveal(&path);
+        if let Some((parent, _)) = path.rsplit_once('/')
+            && !parent.is_empty()
+        {
+            tree.reveal(parent);
+        }
         tree.selected_path = Some(path.clone());
         tree.preview_path = Some(path.clone());
         tree.expanded.iter().filter(|p| path.starts_with(&format!("{p}/"))).cloned().collect::<Vec<_>>()

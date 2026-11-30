@@ -467,13 +467,19 @@ pub fn drain_queue(host: Arc<Host>, id: String) {
                 ui.queue.items()[0].id.clone()
             };
             crate::models::prepare(&host, &id).await;
-            // A stop, a removal or the pane's close while the models were checked starts nothing.
-            let taken = {
+            // A stop, a removal or the pane's close while the models were checked starts nothing; if the pane is still alive
+            // and only the head item was removed, continue draining any remaining queued items.
+            let (alive, taken) = {
                 let mut view = host.view();
                 let alive = panes::alive(&view, &id);
-                still_queued(view.panes.get_mut(&id), alive, &next)
+                (alive, still_queued(view.panes.get_mut(&id), alive, &next))
             };
-            let Some((next, continuation)) = taken else { return };
+            let Some((next, continuation)) = taken else {
+                if !alive {
+                    return;
+                }
+                continue;
+            };
             // C# `StartNextQueuedInput`: an item queued unprepared goes as its style's command (`PrepareStyleSubmission`).
             let text = if next.prepared {
                 Ok(next.text.clone())
@@ -1230,6 +1236,7 @@ pub fn register(methods: &mut Registry) {
         let mut combined_scanned = crate::saved_prompts::slash_commands(&host, Some(pane.workspace_id()), &host.locale);
         combined_scanned.extend(scanned);
         let view = host.view();
+        let ssh_session = view.snapshot.workspace(pane.workspace_id()).is_some_and(|w| w.is_ssh());
         Ok(with_menu_inputs(&host, &view, &pane, |i| {
             let mut cat = menus::slash_catalog(i, &combined_scanned);
             if pane.kind() != "shell" {
@@ -1287,7 +1294,7 @@ pub fn register(methods: &mut Registry) {
                 }
 
                 // MC-28: another agent's read-only opinion (advisor.rs), one or two side by side; the agent and question follow.
-                if !i.remote_session {
+                if !i.remote_session && !ssh_session {
                     for (name, key) in [("advisor", "slash.builtin.advisor"), ("committee", "slash.builtin.committee")] {
                         let description = host.locale.get(key);
                         let command = mighty_composer::slash::SlashCommand::new(
@@ -1320,7 +1327,7 @@ pub fn register(methods: &mut Registry) {
                 let mut view = host.view();
                 ensure(&mut view, pane_id(&args))?
             };
-            let expanded = crate::saved_prompts::expand_for_pane(&host, Some(&id), text(&args, "arg"), None).await?;
+            let expanded = clamp(&crate::saved_prompts::expand_for_pane(&host, Some(&id), text(&args, "arg"), None).await?);
             let mut view = host.view();
             let ui = panes::ui(&mut view, &id)?;
             ui.view.draft = expanded.clone();

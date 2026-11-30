@@ -389,6 +389,10 @@ impl Runs {
                         if !crate::loops::on_run_finished(&pump, session, ended, cost) {
                             crate::verify::on_run_finished(&pump, session, ended);
                         }
+                        // MC-52: SSH compare children are regular SSH pane worktrees rather than delegation children, so notify compare.
+                        if pump.view().snapshot.session(session).is_some_and(|s| s.compare_member.is_some()) {
+                            crate::compare::delegation_changed(&pump);
+                        }
                     }
                 }
                 // C# `RefreshModels(sessionId, invalidate: true)` through the model lists' own refresh (models.rs), which reconciles the

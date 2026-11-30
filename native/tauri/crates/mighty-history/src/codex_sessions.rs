@@ -806,7 +806,7 @@ impl CodexSessionWatcher {
                     }
                     start += relative + 1;
                 }
-                if read - start >= maximum_line {
+                if read - start > maximum_line {
                     child.skipping = true;
                     start = read;
                 }

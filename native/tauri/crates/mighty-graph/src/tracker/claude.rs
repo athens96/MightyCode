@@ -325,34 +325,27 @@ impl ExecutionGraphTracker {
             && text(frame, "subtype") == Some("task_notification")
             && let Some(notified) = key(prop(frame, "task_id"))
         {
-            // The live stream carries a task's end as this event, not as the injected user message: the same notification.
+            // The live stream carries a task's end as this event, not as the injected user message: pass structured fields directly
+            // without XML interpolation so stdout/event payloads containing `<status>` or `</task-notification>` cannot corrupt parsing.
             self.report_tools(value);
             let summary = text(frame, "summary");
             let tool = key(prop(frame, "tool_use_id"));
             let task_run = key(prop(frame, "run_id"));
-            let file = text(frame, "output_file");
-            let mut body = format!("<task-notification><task-id>{notified}</task-id>");
-            if let Some(tool) = tool {
-                body.push_str(&format!("<tool-use-id>{tool}</tool-use-id>"));
-            }
-            if let Some(run) = task_run {
-                body.push_str(&format!("<run-id>{run}</run-id>"));
-            }
-            if let Some(file) = file.filter(|f| !f.is_empty()) {
-                body.push_str(&format!("<output-file>{file}</output-file>"));
-            }
+            let file = text(frame, "output_file").filter(|f| !f.is_empty());
             // A Monitor's event carries no status: its watch goes on.
-            let event = text(frame, "status").is_none() && summary.is_some_and(|s| s.starts_with(MONITOR_EVENT));
-            if !event {
-                body.push_str(&format!("<status>{}</status>", text(frame, "status").unwrap_or("completed")));
-            } else if let Some(said) = text(frame, "event").filter(|e| !e.is_empty()) {
-                body.push_str(&format!("<event>{said}</event>"));
-            }
-            if let Some(summary) = summary.filter(|s| !s.is_empty()) {
-                body.push_str(&format!("<summary>{summary}</summary>"));
-            }
-            body.push_str("</task-notification>");
-            self.settle_tasks(&body, root);
+            let is_monitor_event = text(frame, "status").is_none() && summary.is_some_and(|s| s.starts_with(MONITOR_EVENT));
+            self.settle_task_notification(
+                super::notices::TaskNotification {
+                    task_id: Some(notified.to_string()),
+                    tool_use_id: tool.map(str::to_string),
+                    run_id: task_run.map(str::to_string),
+                    output_file: file.map(str::to_string),
+                    status: if is_monitor_event { None } else { Some(text(frame, "status").unwrap_or("completed").to_string()) },
+                    event: if is_monitor_event { text(frame, "event").filter(|e| !e.is_empty()).map(str::to_string) } else { None },
+                    summary: summary.filter(|s| !s.is_empty()).map(str::to_string),
+                },
+                root,
+            );
         } else if kind == Some("system") && text(frame, "subtype") == Some("task_progress") {
             self.report_tools(value);
         } else if kind == Some("system")

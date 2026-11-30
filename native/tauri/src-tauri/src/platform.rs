@@ -515,6 +515,11 @@ pub fn open_url(url: &str) -> std::result::Result<(), String> {
     os::open_url(url)
 }
 
+/// A Remote-SSH editor address (`vscode://vscode-remote/...` or `cursor://vscode-remote/...`) opened without widening [`open_url`].
+pub fn open_editor_uri(url: &str) -> std::result::Result<(), String> {
+    os::open_editor_uri(url)
+}
+
 /// Whether another copy of the app (`identifier`) runs (Mac integration review 17): on the Mac the Swift 0.4.x app and this one share
 /// their bundle identifier and every store, so a run that would write stays read-only while another runs. Windows answers false:
 /// its C# and Rust apps keep their own single-instance rules, unchanged here.

@@ -140,7 +140,8 @@ pub fn apply_row(
 /// `PhaseModelPreferences.SetEffort`: the effort of a provider's phase ("default" for the CLI's own); refused for a level that is not
 /// one or a phase with no effort setting.
 pub fn set_effort(config: &PhaseModelsSnapshot, provider: &str, phase: Phase, value: &str) -> Result<PhaseModelsSnapshot> {
-    if value != "default" && !wire::EFFORTS.contains(&value) {
+    let known = wire::run_efforts(provider);
+    if value != "default" && !known.contains(&value) {
         return Err(RunError::Invalid("Invalid phase effort.".into()));
     }
     let effort = (value != "default").then(|| value.to_string());
@@ -201,7 +202,7 @@ pub fn efforts(provider: &str, catalog: &ModelCatalog, current: &str) -> Vec<Str
         if advertised.is_empty() {
             ["low", "medium", "high"].iter().map(|s| s.to_string()).collect()
         } else {
-            wire::EFFORTS.iter().filter(|e| advertised.contains(*e)).map(|s| s.to_string()).collect()
+            wire::CODEX_EFFORTS.iter().filter(|e| advertised.contains(*e)).map(|s| s.to_string()).collect()
         }
     } else {
         wire::EFFORTS.iter().map(|s| s.to_string()).collect()
@@ -215,6 +216,18 @@ pub fn efforts(provider: &str, catalog: &ModelCatalog, current: &str) -> Vec<Str
 /// `PhaseModelPreferences.Registration`: a name registered for a provider's pickers (trimmed, its levels in the catalogue's order),
 /// or the reason it is refused as the settings screen says it.
 pub fn registration(name: &str, existing: &[RegisteredModelEntry], supports_effort: bool, levels: &[&str]) -> Result<RegisteredModelEntry> {
+    registration_for("claude", name, existing, supports_effort, levels)
+}
+
+/// Provider-aware registration so Codex models may declare `"ultra"` alongside the shared effort levels.
+pub fn registration_for(
+    provider: &str,
+    name: &str,
+    existing: &[RegisteredModelEntry],
+    supports_effort: bool,
+    levels: &[&str],
+) -> Result<RegisteredModelEntry> {
+    let known = wire::run_efforts(provider);
     let trimmed = name.trim();
     let mut effort: Vec<&str> = Vec::new();
     for level in levels {
@@ -232,7 +245,7 @@ pub fn registration(name: &str, existing: &[RegisteredModelEntry], supports_effo
         Some("settings.modelDefaults.error.duplicate")
     } else if supports_effort && effort.is_empty() {
         Some("settings.modelDefaults.error.effortWithoutLevels")
-    } else if effort.iter().any(|e| !wire::EFFORTS.contains(e)) {
+    } else if effort.iter().any(|e| !known.contains(e)) {
         Some("settings.modelDefaults.error.unknownLevel")
     } else {
         None
@@ -241,6 +254,6 @@ pub fn registration(name: &str, existing: &[RegisteredModelEntry], supports_effo
         return Err(RunError::Invalid(strings::get(key)));
     }
     let levels: Vec<Option<String>> =
-        if supports_effort { wire::EFFORTS.iter().filter(|e| effort.contains(e)).map(|e| Some(e.to_string())).collect() } else { vec![] };
+        if supports_effort { known.iter().filter(|e| effort.contains(e)).map(|e| Some(e.to_string())).collect() } else { vec![] };
     Ok(RegisteredModelEntry { name: Some(trimmed.to_string()), supports_effort, supported_effort_levels: Some(levels) })
 }

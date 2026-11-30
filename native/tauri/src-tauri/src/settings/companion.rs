@@ -37,6 +37,7 @@ fn preview(host: &Arc<Host>, selected: Option<&CompanionPet>) -> Option<String> 
     }
     *lock(&PREVIEW) = Some((selected.id.clone(), None));
     let (source, id) = (selected.source.clone(), selected.id.clone());
+    let decoded_id = id.clone();
     let host = host.clone();
     tauri::async_runtime::spawn(async move {
         let made = tauri::async_runtime::spawn_blocking(move || {
@@ -45,7 +46,9 @@ fn preview(host: &Arc<Host>, selected: Option<&CompanionPet>) -> Option<String> 
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
         let mut kept = lock(&PREVIEW);
-        if let Some((_, url)) = kept.as_mut() {
+        if let Some((current_id, url)) = kept.as_mut()
+            && current_id == &decoded_id
+        {
             match made {
                 Ok(png) => *url = Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))),
                 Err(error) => {
@@ -167,7 +170,12 @@ pub fn companion(host: &Arc<Host>, ui: &mut Ui) -> El {
                 if let Some(companion) = companion::app(&host) {
                     match installed {
                         Ok(pet) => {
-                            lock_state(&companion).prefs.selected_pet = pet.id;
+                            *lock(&PREVIEW) = None;
+                            {
+                                let mut state = lock_state(&companion);
+                                state.error = None;
+                                state.prefs.selected_pet = pet.id;
+                            }
                             companion.save(&host);
                             companion::reload(&host).await;
                         }

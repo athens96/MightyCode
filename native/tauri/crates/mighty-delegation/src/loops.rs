@@ -1691,7 +1691,7 @@ async fn checked<H: LoopHost>(host: &mut H, record: &LoopRecord, criteria: &[Cri
                 // MC-142: what failed the first time too: the only trace of why it is flaky.
                 first.summary = format!("{} · {} ({before})", words.flaky_prefix, first.summary).trim_start_matches(" · ").to_string();
             } else {
-                timed_out_twice |= second.commands.iter().any(|c| c.timed_out);
+                timed_out_twice |= first.commands.iter().any(|c| c.timed_out) && second.commands.iter().any(|c| c.timed_out);
                 *first = second;
             }
         }

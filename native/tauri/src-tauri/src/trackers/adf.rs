@@ -232,8 +232,9 @@ pub(crate) fn from_markdown(markdown: &str) -> Value {
         }
     }
     if let Some((lang, lines)) = code {
-        // An unclosed fence: its lines as a code block all the same.
-        let mut block = json!({ "type": "codeBlock", "content": [{ "type": "text", "text": lines.join("\n") }] });
+        // An unclosed fence: its lines as a code block all the same (without emitting an invalid empty text node).
+        let text = lines.join("\n");
+        let mut block = json!({ "type": "codeBlock", "content": if text.is_empty() { json!([]) } else { json!([{ "type": "text", "text": text }]) } });
         if !lang.is_empty() {
             block["attrs"] = json!({ "language": lang });
         }
@@ -243,6 +244,17 @@ pub(crate) fn from_markdown(markdown: &str) -> Value {
     json!({ "type": "doc", "version": 1, "content": nodes })
 }
 
+fn has_http_host(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else {
+        return false;
+    };
+    if rest.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty()
+}
+
 /// One line's text nodes, its links as link marks.
 fn inline_nodes(line: &str) -> Vec<Value> {
     let mut out = Vec::new();
@@ -250,12 +262,26 @@ fn inline_nodes(line: &str) -> Vec<Value> {
     let text = |s: &str| json!({ "type": "text", "text": s });
     let link = |label: &str, href: &str| json!({ "type": "text", "text": label, "marks": [{ "type": "link", "attrs": { "href": href } }] });
     while !rest.is_empty() {
-        let markdown_link = rest.find('[').and_then(|open| {
-            let close = rest[open..].find("](")? + open;
-            let end = rest[close + 2..].find(')')? + close + 2;
-            let href = &rest[close + 2..end];
-            (href.starts_with("https://") || href.starts_with("http://")).then_some((open, &rest[open + 1..close], href, end + 1))
-        });
+        let markdown_link = (|| {
+            let mut search = 0usize;
+            while let Some(rel_close) = rest[search..].find("](") {
+                let close = search + rel_close;
+                if let Some(open) = rest[..close].rfind('[') {
+                    let label = &rest[open + 1..close];
+                    if !label.is_empty() && !label.contains(']') && !label.contains('[')
+                        && let Some(rel_end) = rest[close + 2..].find(')')
+                    {
+                        let end = close + 2 + rel_end;
+                        let href = &rest[close + 2..end];
+                        if has_http_host(href) {
+                            return Some((open, label, href, end + 1));
+                        }
+                    }
+                }
+                search = close + 2;
+            }
+            None
+        })();
         let bare = ["https://", "http://"].iter().filter_map(|scheme| rest.find(scheme)).min();
         match (markdown_link, bare) {
             (Some((open, label, href, after)), b) if b.is_none_or(|b| open <= b) => {
@@ -276,7 +302,11 @@ fn inline_nodes(line: &str) -> Vec<Value> {
                     url = &url[..url.len() - 1];
                 }
                 let end = start + url.len();
-                out.push(link(url, url));
+                if has_http_host(url) {
+                    out.push(link(url, url));
+                } else {
+                    out.push(text(url));
+                }
                 rest = &rest[end..];
             }
             _ => {

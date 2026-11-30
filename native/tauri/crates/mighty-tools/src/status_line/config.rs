@@ -104,8 +104,19 @@ pub fn config_dir(home_dir: Option<&Path>, env: Option<&BTreeMap<String, String>
 /// `(disabled, config)`: `(true, None)` when `statusLine` is there but no valid command entry (the Mac's `.some(nil)`), `(false,
 /// None)` when it is absent or the file cannot be read as C# reads it.
 fn read_entry(settings_path: &Path, from_workspace: bool, source: &str) -> (bool, Option<StatusLineConfig>) {
-    let Ok(bytes) = std::fs::read(settings_path) else { return (false, None) };
-    if bytes.len() > 4 * 1024 * 1024 {
+    use std::io::Read as _;
+    const MAX_SETTINGS_BYTES: u64 = 4 * 1024 * 1024;
+    let Ok(meta) = std::fs::metadata(settings_path) else { return (false, None) };
+    if !meta.is_file() || meta.len() > MAX_SETTINGS_BYTES {
+        return (false, None);
+    }
+    let Ok(file) = std::fs::File::open(settings_path) else { return (false, None) };
+    let Ok(opened_meta) = file.metadata() else { return (false, None) };
+    if !opened_meta.is_file() {
+        return (false, None);
+    }
+    let mut bytes = Vec::new();
+    if file.take(MAX_SETTINGS_BYTES + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > MAX_SETTINGS_BYTES {
         return (false, None);
     }
     // Utf8JsonReader takes no byte-order mark.

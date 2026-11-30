@@ -236,7 +236,7 @@ async fn import(host: Arc<Host>) -> Result<(), String> {
 /// run with every button waiting, its results shown and the list read again. Without `--allow-state-write` it says so.
 async fn install(host: Arc<Host>) -> Result<(), String> {
     let toolkit = toolkit_of(&host);
-    if lock(&toolkit.model).running || host.smoke.is_some() {
+    if host.smoke.is_some() {
         return Ok(());
     }
     if !host.may_change_machine() {
@@ -246,6 +246,9 @@ async fn install(host: Arc<Host>) -> Result<(), String> {
         crate::native::touch(&host, crate::settings::SURFACE);
         return Ok(());
     }
+    let Some(running) = Running::try_start(&host, &toolkit) else {
+        return Ok(());
+    };
     let Some(runs) = host.runs().cloned() else { return Ok(()) };
     let store = toolkit.store(&host);
     let context = probe_context(&host, &store);
@@ -261,7 +264,6 @@ async fn install(host: Arc<Host>) -> Result<(), String> {
     if crate::native::show_dialog(&host, confirm).await != DialogResult::Primary {
         return Ok(());
     }
-    let running = Running::start(&host, &toolkit);
     let executor = ProcessToolkitExecutor {
         processes: host.processes.clone(),
         environment: runs.catalog.environment(),
@@ -286,10 +288,16 @@ async fn install(host: Arc<Host>) -> Result<(), String> {
 struct Running(Arc<Toolkit>, Arc<Host>);
 
 impl Running {
-    fn start(host: &Arc<Host>, toolkit: &Arc<Toolkit>) -> Running {
-        lock(&toolkit.model).running = true;
+    fn try_start(host: &Arc<Host>, toolkit: &Arc<Toolkit>) -> Option<Running> {
+        {
+            let mut model = lock(&toolkit.model);
+            if model.running {
+                return None;
+            }
+            model.running = true;
+        }
         crate::native::touch(host, crate::settings::SURFACE);
-        Running(toolkit.clone(), host.clone())
+        Some(Running(toolkit.clone(), host.clone()))
     }
 }
 

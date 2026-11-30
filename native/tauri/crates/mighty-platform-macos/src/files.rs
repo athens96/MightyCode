@@ -681,6 +681,36 @@ pub fn open_url(url: &str) -> std::result::Result<(), String> {
     })
 }
 
+/// The schemes [`open_editor_uri`] hands to their default handler: Remote-SSH URIs for VS Code and Cursor only.
+const EDITOR_URI_SCHEMES: [&str; 2] = ["vscode", "cursor"];
+
+/// Validates that `url` is a Remote-SSH editor URI (`vscode://vscode-remote/ssh-remote+<authority>/<path>` or `cursor://...`).
+pub fn is_valid_editor_uri(url: &str) -> bool {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '?' | '#' | '\\' | '"' | '\'' | '`')) {
+        return false;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else { return false };
+    if !EDITOR_URI_SCHEMES.iter().any(|allowed| scheme.eq_ignore_ascii_case(allowed)) {
+        return false;
+    }
+    let Some(after_prefix) = rest.strip_prefix("vscode-remote/ssh-remote+") else { return false };
+    let Some((authority, _path)) = after_prefix.split_once('/') else { return false };
+    !authority.is_empty()
+        && !authority.starts_with('-')
+        && authority.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'@'))
+}
+
+/// A Remote-SSH editor address (`vscode://vscode-remote/...` or `cursor://vscode-remote/...`) handed to its handler without widening [`open_url`].
+pub fn open_editor_uri(url: &str) -> std::result::Result<(), String> {
+    if !is_valid_editor_uri(url) {
+        return Err("not an editor Remote-SSH address".into());
+    }
+    autoreleasepool(|_| {
+        let Some(address) = NSURL::URLWithString(&NSString::from_str(url)) else { return Err("not an address".into()) };
+        if NSWorkspace::sharedWorkspace().openURL(&address) { Ok(()) } else { Err("no app opens the address".into()) }
+    })
+}
+
 /// A folder shown in a Finder window of its own (Swift `selectFile(nil, inFileViewerRootedAtPath:)`).
 pub fn show_in_explorer(folder: &Path) -> std::result::Result<(), String> {
     if !folder.is_dir() {

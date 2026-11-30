@@ -278,10 +278,7 @@ fn memory_entries_for_resolved(
     include_user: bool,
 ) -> Vec<SharedMemoryEntry> {
     let slug = (!ws.project_slug.is_empty()).then_some(ws.project_slug.as_str());
-    let matches_ws = |entry: &SharedMemoryEntry| -> bool {
-        if entry.deleted {
-            return false;
-        }
+    let matches_scope = |entry: &SharedMemoryEntry| -> bool {
         match &entry.scope {
             mighty_core::shared_memory::MemoryScope::User => include_user,
             mighty_core::shared_memory::MemoryScope::Project { .. } => {
@@ -292,14 +289,24 @@ fn memory_entries_for_resolved(
     };
 
     let mut by_slot: HashMap<String, SharedMemoryEntry> = HashMap::new();
-    for entry in book.entries.iter().filter(|e| matches_ws(e)) {
+    for entry in book.entries.iter().filter(|e| matches_scope(e)) {
         let slot = format!("{}::{}", entry.scope.scope_key(), entry.key);
-        by_slot.insert(slot, entry.clone());
+        let replace = match by_slot.get(&slot) {
+            None => true,
+            Some(existing) => entry.updated_at >= existing.updated_at,
+        };
+        if replace {
+            by_slot.insert(slot, entry.clone());
+        }
     }
     if let Some(cid) = ws.connection_id.as_deref()
         && let Some(cached) = cached_states.iter().find(|c| c.connection_id == cid)
     {
-        for entry in cached.memory_entries.iter().filter(|e| matches_ws(e)) {
+        for entry in cached
+            .memory_entries
+            .iter()
+            .filter(|e| !e.deleted && matches_scope(e) && (!e.scope.is_user() || book.settings.share_user_memory))
+        {
             let slot = format!("{}::{}", entry.scope.scope_key(), entry.key);
             let replace = match by_slot.get(&slot) {
                 None => true,
@@ -310,7 +317,7 @@ fn memory_entries_for_resolved(
             }
         }
     }
-    let mut out: Vec<SharedMemoryEntry> = by_slot.into_values().collect();
+    let mut out: Vec<SharedMemoryEntry> = by_slot.into_values().filter(|e| !e.deleted).collect();
     out.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.updated_at.cmp(&a.updated_at)).then_with(|| a.key.cmp(&b.key)));
     out
 }
@@ -326,8 +333,8 @@ pub fn is_sensitive_relative_path(path: &Path) -> bool {
     if parts.is_empty() {
         return true;
     }
-    for dir in &parts[..parts.len() - 1] {
-        if matches!(dir.as_str(), ".git" | ".ssh" | ".aws" | ".gnupg" | ".kube" | ".docker" | ".azure" | ".gcloud" | ".terraform.d") {
+    for part in &parts {
+        if matches!(part.as_str(), ".git" | ".ssh" | ".aws" | ".gnupg" | ".kube" | ".docker" | ".azure" | ".gcloud" | ".terraform.d") {
             return true;
         }
     }
@@ -1013,8 +1020,12 @@ async fn recent_workspace_activity(host: &Arc<Host>, snapshot: &AppSnapshot, req
         if let Some(git) = crate::workspace_create::git_executable()
             && root.is_dir()
         {
-            let log_req = SpawnRequest::new(git.clone(), ["log", "-n", "5", "--oneline", "--no-decorate"], root.clone())
-                .env("GIT_TERMINAL_PROMPT", "0");
+            let log_req = SpawnRequest::new(
+                git.clone(),
+                ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "log", "-n", "5", "--oneline", "--no-decorate"],
+                root.clone(),
+            )
+            .env("GIT_TERMINAL_PROMPT", "0");
             if let Ok(captured) =
                 mighty_platform::process::capture(host.processes.as_ref(), log_req, None, Duration::from_secs(3), 16_384).await
                 && captured.exit_code == 0
@@ -1024,20 +1035,44 @@ async fn recent_workspace_activity(host: &Arc<Host>, snapshot: &AppSnapshot, req
                     out.push(format!("Recent git commits:\n{commits}"));
                 }
             }
-            let status_req = SpawnRequest::new(git, ["status", "--short"], root).env("GIT_TERMINAL_PROMPT", "0");
+            let status_req = SpawnRequest::new(
+                git,
+                ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.quotepath=false", "status", "--porcelain=v1", "-z"],
+                root,
+            )
+            .env("GIT_TERMINAL_PROMPT", "0");
             if let Ok(captured) =
                 mighty_platform::process::capture(host.processes.as_ref(), status_req, None, Duration::from_secs(3), 16_384).await
                 && captured.exit_code == 0
             {
-                let stdout = String::from_utf8_lossy(&captured.stdout);
-                let dirty: Vec<&str> = stdout
-                    .lines()
-                    .filter(|line| {
-                        let path_part = line.get(3..).unwrap_or("").trim();
-                        !is_sensitive_relative_path(Path::new(path_part))
-                    })
-                    .take(20)
-                    .collect();
+                let mut dirty: Vec<String> = Vec::new();
+                let mut fields = captured.stdout.split(|b| *b == 0);
+                while let Some(entry) = fields.next() {
+                    if entry.len() < 4 {
+                        continue;
+                    }
+                    let xy = String::from_utf8_lossy(&entry[..2]).into_owned();
+                    let path = String::from_utf8_lossy(&entry[3..]).into_owned();
+                    let is_rename = xy.contains('R') || xy.contains('C');
+                    let orig = if is_rename {
+                        fields.next().map(|b| String::from_utf8_lossy(b).into_owned())
+                    } else {
+                        None
+                    };
+                    if is_sensitive_relative_path(Path::new(&path))
+                        || orig.as_deref().is_some_and(|p| is_sensitive_relative_path(Path::new(p)))
+                    {
+                        continue;
+                    }
+                    if let Some(orig) = orig {
+                        dirty.push(format!("{xy} {orig} -> {path}"));
+                    } else {
+                        dirty.push(format!("{xy} {path}"));
+                    }
+                    if dirty.len() >= 20 {
+                        break;
+                    }
+                }
                 if !dirty.is_empty() {
                     out.push(format!("Uncommitted changes:\n{}", dirty.join("\n")));
                 }

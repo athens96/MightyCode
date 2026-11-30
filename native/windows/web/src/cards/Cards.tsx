@@ -26,6 +26,12 @@ function usePaneCards(paneId: string, load = false): { cards: readonly Card[]; c
   const { bridge, store } = useServices();
   const cards = useStoreSelector((state) => state.cards[paneId] ?? none);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setError(null);
+  }, [paneId]);
+  useEffect(() => {
+    if (cards.length === 0) setError(null);
+  }, [cards.length]);
   const call = useCallback<Call>(async (method, args = {}) => {
     setError(null);
     try {
@@ -46,8 +52,20 @@ function usePaneCards(paneId: string, load = false): { cards: readonly Card[]; c
     }
   }, [bridge, paneId]);
   useEffect(() => {
-    if (!load) return;
-    bridge.call<Card[]>('cards', { paneId }).then((value) => { if (value) store.dispatch({ kind: 'cards', paneId, cards: value }); }, () => {});
+    if (!load) return undefined;
+    let cancelled = false;
+    let pushed = false;
+    const before = store.getState().cards[paneId];
+    const unsubscribe = store.subscribe(() => {
+      if (store.getState().cards[paneId] !== before) pushed = true;
+    });
+    bridge.call<Card[]>('cards', { paneId }).then((value) => {
+      if (!cancelled && !pushed && value) store.dispatch({ kind: 'cards', paneId, cards: value });
+    }, () => {});
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [bridge, store, paneId, load]);
   return { cards, call, reply, error, setError };
 }
@@ -590,9 +608,19 @@ function Antigravity({ card, reply }: { card: AntigravityCard; reply: Reply }) {
 function TerminalPrompt({ card, reply }: { card: TerminalPromptCard; reply: Reply }) {
   const { t } = useServices();
   const [text, setText] = useState('');
-  const answer = (name: string, line?: string) => void reply('terminalPromptAnswer', { promptId: card.promptId, answer: name, text: line });
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  const answer = (name: string, line?: string) => {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    void reply('terminalPromptAnswer', { promptId: card.promptId, answer: name, text: line }).finally(() => {
+      sendingRef.current = false;
+      setSending(false);
+    });
+  };
   const send = () => {
-    if (text === '') return;
+    if (text === '' || sendingRef.current) return;
     const typed = text;
     setText(''); // a secret never stays in the field
     answer('text', typed);
@@ -615,28 +643,28 @@ function TerminalPrompt({ card, reply }: { card: TerminalPromptCard; reply: Repl
       <div className="wait-card-footer">
         {card.input === 'yesNo' && (
           <>
-            <button type="button" className={'card-button small' + (emphasis.noAccent ? ' accent' : '')} data-answer="no" onClick={() => answer('no')}>{word('terminalPrompt.no', emphasis.noDefault)}</button>
-            <button type="button" className={'card-button small' + (emphasis.yesAccent ? ' accent' : '')} data-answer="yes" onClick={() => answer('yes')}>{word('terminalPrompt.yes', emphasis.yesDefault)}</button>
+            <button type="button" className={'card-button small' + (emphasis.noAccent ? ' accent' : '')} data-answer="no" disabled={sending} onClick={() => answer('no')}>{word('terminalPrompt.no', emphasis.noDefault)}</button>
+            <button type="button" className={'card-button small' + (emphasis.yesAccent ? ' accent' : '')} data-answer="yes" disabled={sending} onClick={() => answer('yes')}>{word('terminalPrompt.yes', emphasis.yesDefault)}</button>
           </>
         )}
         {(card.input === 'secret' || card.input === 'text') && (
           <>
             <input
-              type={card.input === 'secret' ? 'password' : 'text'} autoComplete="off" spellCheck={false} maxLength={4096} value={text}
+              type={card.input === 'secret' ? 'password' : 'text'} autoComplete="off" spellCheck={false} maxLength={4096} value={text} disabled={sending}
               placeholder={t(card.input === 'secret' ? 'terminalPrompt.secretPlaceholder' : 'terminalPrompt.textPlaceholder')}
               aria-label={t(card.input === 'secret' ? 'terminalPrompt.secretPlaceholder' : 'terminalPrompt.textPlaceholder')}
               onChange={(event) => setText(event.target.value)}
               onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); send(); } }}
             />
-            {card.input === 'text' && <button type="button" className="card-button small" title={t('tooltip.card.terminalEnter')} onClick={() => answer('enter')}>{t('terminalPrompt.enterOnly')}</button>}
-            <button type="button" className="card-button small accent" title={t('tooltip.card.terminalSend')} disabled={text === ''} onClick={send}>{t('terminalPrompt.send')}</button>
+            {card.input === 'text' && <button type="button" className="card-button small" title={t('tooltip.card.terminalEnter')} disabled={sending} onClick={() => answer('enter')}>{t('terminalPrompt.enterOnly')}</button>}
+            <button type="button" className="card-button small accent" title={t('tooltip.card.terminalSend')} disabled={sending || text === ''} onClick={send}>{t('terminalPrompt.send')}</button>
           </>
         )}
         {card.input === 'choice' && (
           <>
-            <button type="button" className="card-button small" onClick={() => answer('up')}>{t('terminalPrompt.up')}</button>
-            <button type="button" className="card-button small" onClick={() => answer('down')}>{t('terminalPrompt.down')}</button>
-            <button type="button" className="card-button small accent" onClick={() => answer('enter')}>{t('terminalPrompt.select')}</button>
+            <button type="button" className="card-button small" disabled={sending} onClick={() => answer('up')}>{t('terminalPrompt.up')}</button>
+            <button type="button" className="card-button small" disabled={sending} onClick={() => answer('down')}>{t('terminalPrompt.down')}</button>
+            <button type="button" className="card-button small accent" disabled={sending} onClick={() => answer('enter')}>{t('terminalPrompt.select')}</button>
           </>
         )}
       </div>

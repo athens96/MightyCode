@@ -324,8 +324,15 @@ fn remember(host: &Host, job: &Job, subject: &str) {
 
 /// The action started: counted (its last start and today's), its subject kept, fired on a task and noted.
 fn start(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String) {
-    super::with_state(|s| s.policy.entry(job.key.clone()).or_default().started(Utc::now(), &today()));
-    remember(host, job, &event.subject);
+    let remember_subject = matches!(&job.item, Item::Trigger(trigger) if trigger.policy.once_per.is_some());
+    super::with_state(|s| {
+        let entry = s.policy.entry(job.key.clone()).or_default();
+        entry.started(Utc::now(), &today());
+        if remember_subject {
+            entry.remember(&event.subject);
+        }
+    });
+    super::save_state(host);
     *lock(&STARTING).entry(job.key.clone()).or_default() += 1;
     let (host, job) = (host.clone(), job.clone());
     tauri::async_runtime::spawn(async move {

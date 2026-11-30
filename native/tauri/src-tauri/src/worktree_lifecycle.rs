@@ -98,6 +98,12 @@ pub fn release_worktree_at(host: &Host, place: &crate::pane_worktree::Place, rec
     with_ports(host, |file| file.release(&repo, &worktree));
 }
 
+/// Gives back the port block of a removed local child worktree (e.g. a discarded compare child).
+pub fn release_local_worktree(host: &Host, checkout: &str, worktree_path: &str) {
+    let (repo, worktree) = (path_key(checkout), path_key(worktree_path));
+    with_ports(host, |file| file.release(&repo, &worktree));
+}
+
 /// The main checkout's place for tasks and run actions: its repository key, its block (assigned on first use) and the variables its
 /// runs get. Outside a git checkout: the folder's key, no block, no variables.
 pub fn main_place(host: &Host, workspace_folder: &Path, count: u16) -> (String, Option<PortBlock>, Vec<(String, String)>) {

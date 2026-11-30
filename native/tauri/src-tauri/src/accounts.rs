@@ -370,7 +370,7 @@ pub fn on_run_event(host: &Arc<Host>, event: &RunEvent) {
     let (provider, remote) = {
         let view = host.view();
         let pane = view.snapshot.session(&event.session_id).cloned();
-        let remote = pane.as_ref().and_then(|p| view.snapshot.workspace(p.workspace_id())).is_some_and(|w| w.remote.is_some());
+        let remote = pane.as_ref().and_then(|p| view.snapshot.workspace(p.workspace_id())).is_some_and(|w| w.remote.is_some() || w.is_ssh());
         (pane.map(|p| p.provider().to_string()), remote)
     };
     // A remote run signs in on its host: this PC's sign-in did not fail.
@@ -537,6 +537,7 @@ fn start_background_login(host: &Arc<Host>, provider: &str, automatic: bool, ses
             Some(Ok(true)) if current => login_succeeded(&host, &provider).await,
             Some(Err(failure)) if current && !host.closing() => {
                 lock(&accounts.jobs).remove(&provider);
+                lock(&accounts.busy).remove(&provider);
                 lock(&accounts.gate).stopped(&provider, mighty_core::time::clock_now());
                 lock(&accounts.failures).insert(provider.clone(), failure);
             }
@@ -544,8 +545,8 @@ fn start_background_login(host: &Arc<Host>, provider: &str, automatic: bool, ses
         }
         if accounts.is_job(&provider, serial) {
             lock(&accounts.jobs).remove(&provider);
+            lock(&accounts.busy).remove(&provider);
         }
-        lock(&accounts.busy).remove(&provider);
         redraw(&host);
     });
     // Kept on the job for the exit to wait on; a task that already ended took its job with it.
@@ -978,7 +979,21 @@ pub(crate) async fn start_cli_sign_in(host: &Arc<Host>, provider: &str, option: 
 async fn await_terminal_sign_in(host: &Arc<Host>, provider: &str, closed: Option<watch::Receiver<bool>>, before: Option<CliAccountStatus>) {
     let accounts = of(host);
     let (cancel, mut cancelled) = watch::channel(false);
-    lock(&accounts.waits).insert(provider.to_string(), cancel.clone());
+    {
+        if host.closing() || accounts.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(prev) = lock(&accounts.waits).insert(provider.to_string(), cancel.clone()) {
+            prev.send_replace(true);
+        }
+        if host.closing() || accounts.closed.load(Ordering::SeqCst) {
+            let mut waits = lock(&accounts.waits);
+            if waits.get(provider).is_some_and(|w| w.same_channel(&cancel)) {
+                waits.remove(provider);
+            }
+            return;
+        }
+    }
     redraw(host);
     let reader = host.clone();
     let id = provider.to_string();
@@ -1147,12 +1162,26 @@ pub struct TabActions {
 impl TabActions {
     fn then(&self, provider: &str, work: impl std::future::Future<Output = Result<(), String>> + Send + 'static) {
         let (host, provider) = (self.host.clone(), provider.to_string());
-        lock(&of(&host).working).insert(provider.clone());
+        if !lock(&of(&host).working).insert(provider.clone()) {
+            return;
+        }
         redraw(&host);
         crate::native::act(&self.host, async move {
+            struct WorkingGuard {
+                host: Arc<Host>,
+                provider: String,
+            }
+            impl Drop for WorkingGuard {
+                fn drop(&mut self) {
+                    lock(&of(&self.host).working).remove(&self.provider);
+                    redraw(&self.host);
+                }
+            }
+            let _guard = WorkingGuard { host: host.clone(), provider: provider.clone() };
             let outcome = work.await;
-            lock(&of(&host).working).remove(&provider);
-            redraw(&host);
+            if let Err(ref error) = outcome {
+                say(&host, &provider, Some(error.clone()));
+            }
             outcome
         });
     }

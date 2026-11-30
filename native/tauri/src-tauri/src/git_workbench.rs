@@ -415,15 +415,28 @@ pub(crate) async fn run_hosting_cli(
         .map_err(|e| e.to_string())
 }
 
+/// Extracts the lowercase hostname from a Git remote URL (`https://...`, `ssh://...`, or SCP-like `git@host:path`).
+fn remote_host(url: &str) -> String {
+    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = after_scheme.split('/').next().unwrap_or(after_scheme);
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, rest)| rest);
+    let host = if let Some(bracketed) = host_port.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or(host_port)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    host.to_ascii_lowercase()
+}
+
 /// Detects `"github"`, `"gitlab"`, or `"none"` from a remote origin URL.
 pub fn detect_hosting(remote_url: Option<&str>) -> &'static str {
     let Some(url) = remote_url.map(str::trim).filter(|s| !s.is_empty()) else {
         return "none";
     };
-    let lower = url.to_ascii_lowercase();
-    if lower.contains("gitlab") {
+    let host = remote_host(url);
+    if host.contains("gitlab") {
         "gitlab"
-    } else if lower.contains("github") {
+    } else if host.contains("github") {
         "github"
     } else {
         "none"
@@ -806,7 +819,16 @@ pub fn build_untracked_file_diff(path: &str, bytes: &[u8]) -> GitStructuredDiff 
     GitStructuredDiff {
         path: normalized_path,
         staged: false,
-        hunks: vec![GitDiffHunk { index: 0, header, old_start: 0, old_lines: 0, new_start: 1, new_lines: count, raw_patch: patch, lines }],
+        hunks: vec![GitDiffHunk {
+            index: 0,
+            header,
+            old_start: 0,
+            old_lines: 0,
+            new_start: 1,
+            new_lines: count,
+            raw_patch: if truncated { String::new() } else { patch },
+            lines,
+        }],
         added: total_added,
         removed: 0,
         binary: false,
@@ -1826,6 +1848,9 @@ pub fn register(methods: &mut Registry) {
                 if let Some(b) = custom_body {
                     cmd.push("--body".into());
                     cmd.push(b.into());
+                } else {
+                    cmd.push("--body".into());
+                    cmd.push(String::new());
                 }
             }
             cmd
@@ -1843,6 +1868,9 @@ pub fn register(methods: &mut Registry) {
                 if let Some(b) = custom_body {
                     cmd.push("--description".into());
                     cmd.push(b.into());
+                } else {
+                    cmd.push("--description".into());
+                    cmd.push(String::new());
                 }
             }
             cmd

@@ -60,7 +60,8 @@ pub fn ssh_machines(host: &Arc<Host>, ui: &mut Ui) -> El {
         .aid(format!("settings-ssh-remove-{id}"));
         let buttons = El::new(Kind::Panel { children: vec![test, remove] });
         let words = ui.settings_titled(machine.target.clone(), state);
-        rows.add(ui.settings_labeled(words, buttons, true));
+        let mut machine_rows = ui.settings_rows();
+        machine_rows.add(ui.settings_labeled(words, buttons, true));
 
         let label = locale.get("ssh.settings.tmux");
         let to = (host.clone(), id.clone());
@@ -70,7 +71,7 @@ pub fn ssh_machines(host: &Arc<Host>, ui: &mut Ui) -> El {
             })
             .enabled(machine.has_tmux);
         let help = locale.get(if machine.has_tmux { "ssh.settings.tmuxHelp" } else { "ssh.settings.tmuxMissing" });
-        rows.add(ui.settings_labeled(ui.settings_titled(&label, help), switch, true));
+        machine_rows.add(ui.settings_labeled(ui.settings_titled(&label, help), switch, true));
 
         let typed = ui.local(&format!("ssh-dir-{id}"), || "~".to_string());
         let into = typed.clone();
@@ -90,8 +91,9 @@ pub fn ssh_machines(host: &Arc<Host>, ui: &mut Ui) -> El {
         )
         .aid(format!("settings-ssh-open-{id}"))
         .enabled(mighty_core::ssh::valid_remote_dir(typed.get().trim()));
-        rows.add(El::stack(true, metrics::SPACING_SM, vec![field, open]));
-        server_rows(host, ui, &mut rows, &id);
+        machine_rows.add(El::stack(true, metrics::SPACING_SM, vec![field, open]));
+        server_rows(host, ui, &mut machine_rows, &id);
+        rows.add(machine_rows.finish().keyed(format!("ssh-machine-{id}")));
     }
 
     // Adding a machine.

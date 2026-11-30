@@ -455,9 +455,21 @@ impl Pump {
         let mut params = json!({ "format": "png", "captureBeyondViewport": false });
         if let Some((node, _)) = &picked {
             let locale = self.host.locale;
+            let clear_picked = |previews: &mut HashMap<String, Preview>, dirty: &mut HashSet<String>| {
+                if let Some(preview) = previews.get_mut(pane) {
+                    preview.picked = None;
+                    dirty.insert(pane.to_string());
+                }
+            };
             let gone = || locale.get("preview.error.elementGone");
-            let object = self.cdp.call(s, "DOM.resolveNode", json!({ "backendNodeId": node }), deadline).await.map_err(|_| gone())?;
-            let object = object["object"]["objectId"].as_str().ok_or_else(gone)?.to_string();
+            let Ok(object) = self.cdp.call(s, "DOM.resolveNode", json!({ "backendNodeId": node }), deadline).await else {
+                clear_picked(&mut self.previews, &mut self.dirty);
+                return Err(gone());
+            };
+            let Some(object) = object["object"]["objectId"].as_str().map(str::to_string) else {
+                clear_picked(&mut self.previews, &mut self.dirty);
+                return Err(gone());
+            };
             let answer = self
                 .cdp
                 .call(
@@ -468,13 +480,14 @@ impl Pump {
                 )
                 .await;
             let _ = self.cdp.send(s, "Runtime.releaseObject", json!({ "objectId": object })).await;
-            let rect = answer?["result"]["value"].as_array().cloned().unwrap_or_default();
+            let Ok(answer) = answer else {
+                clear_picked(&mut self.previews, &mut self.dirty);
+                return Err(gone());
+            };
+            let rect = answer["result"]["value"].as_array().cloned().unwrap_or_default();
             let n = |i: usize| rect.get(i).and_then(Value::as_f64).unwrap_or(f64::NAN);
             let Some((x, y, width, height)) = element::clip(n(0), n(1), n(2), n(3)) else {
-                if let Some(preview) = self.previews.get_mut(pane) {
-                    preview.picked = None;
-                    self.dirty.insert(pane.to_string());
-                }
+                clear_picked(&mut self.previews, &mut self.dirty);
                 return Err(gone());
             };
             params = json!({

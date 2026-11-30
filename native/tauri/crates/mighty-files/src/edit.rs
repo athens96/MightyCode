@@ -56,7 +56,7 @@ pub struct SaveOutcome {
 
 /// Checks whether `relative` inside `root` still hashes to `expected_hash`.
 pub fn check_disk(root: &Path, relative: &str, expected_hash: &str) -> DiskStatus {
-    let Some(real) = workspace_files::resolve(relative, root) else {
+    let Some(real) = workspace_files::resolve_no_final_symlink(relative, root) else {
         return DiskStatus::Missing;
     };
     let Ok(meta) = std::fs::symlink_metadata(&real) else {
@@ -93,7 +93,7 @@ pub fn save(root: &Path, relative: &str, text: &str, expected_hash: Option<&str>
     if text.len() > classify::MAXIMUM_TEXT_BYTES || utf16::units(text).len() > MAXIMUM_SOURCE_UNITS {
         return Err(SaveRefusal::TooLarge);
     }
-    let real = workspace_files::resolve(relative, root).ok_or(SaveRefusal::Missing)?;
+    let real = workspace_files::resolve_no_final_symlink(relative, root).ok_or(SaveRefusal::Missing)?;
     let meta = std::fs::symlink_metadata(&real).map_err(|_| SaveRefusal::Missing)?;
     if meta.file_type().is_symlink() || is_reparse_point(&meta) || !meta.file_type().is_file() {
         return Err(SaveRefusal::Missing);

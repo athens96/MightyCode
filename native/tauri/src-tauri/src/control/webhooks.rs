@@ -273,8 +273,11 @@ async fn save(host: &Arc<Host>, list: Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
+static MUTATING: std::sync::LazyLock<tokio::sync::Mutex<()>> = std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 /// Settings' 추가: the address checked, kept in the keychain.
 pub async fn add(host: &Arc<Host>, typed: &str) -> Result<(), String> {
+    let _guard = MUTATING.lock().await;
     let l = host.locale;
     let url = validate(typed).map_err(|key| l.get(key))?;
     let mut list = urls();
@@ -290,6 +293,7 @@ pub async fn add(host: &Arc<Host>, typed: &str) -> Result<(), String> {
 
 /// Settings' 삭제.
 pub async fn remove(host: &Arc<Host>, index: usize) -> Result<(), String> {
+    let _guard = MUTATING.lock().await;
     let mut list = urls();
     if index < list.len() {
         list.remove(index);

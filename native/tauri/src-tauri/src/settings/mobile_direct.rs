@@ -22,7 +22,7 @@ pub(super) const MOBILE_PORT_WIDTH: f64 = 80.0;
 /// The direct rows (C#'s `directBlock`, shown by `ShowDirect`).
 pub fn rows(host: &Arc<Host>, ui: &mut Ui, saved: &MobileRemoteSettings) -> El {
     let locale = ui.locale();
-    let smoke = host.smoke.is_some();
+    let editable = host.smoke.is_none() && host.writes();
     let status = direct::status(host);
     let words = strings::status_detail(&locale, &status);
     let small = |ui: &Ui, title: String, press: Box<dyn Fn() + Send + Sync>| {
@@ -38,7 +38,7 @@ pub fn rows(host: &Arc<Host>, ui: &mut Ui, saved: &MobileRemoteSettings) -> El {
         .settings_switch(&direct_label, saved.direct_enabled, Some("settings-mobile-direct-toggle"), move |on| {
             direct::switch_pressed(&to, on)
         })
-        .enabled(!smoke);
+        .enabled(editable);
     let direct_line = ui.settings_labeled(ui.settings_titled(&direct_label, description), switch, true);
 
     let port_label = locale.get("mobileRemote.direct.portLabel");
@@ -49,8 +49,8 @@ pub fn rows(host: &Arc<Host>, ui: &mut Ui, saved: &MobileRemoteSettings) -> El {
         .width(MOBILE_PORT_WIDTH)
         .named(&port_label)
         .aid("settings-mobile-direct-port")
-        .enabled(!smoke);
-    let applies = !direct::writing() && !smoke && direct::typed_port(&typed.get()).is_some_and(|port| port != saved.direct_port);
+        .enabled(editable);
+    let applies = !direct::writing() && editable && direct::typed_port(&typed.get()).is_some_and(|port| port != saved.direct_port);
     let (to, apply_typed) = (host.clone(), typed.clone());
     let apply_port =
         small(ui, locale.get("settings.mobileRemote.applyButton"), Box::new(move || direct::apply_port(&to, &apply_typed.get())))

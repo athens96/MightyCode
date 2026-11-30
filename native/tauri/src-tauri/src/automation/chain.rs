@@ -204,10 +204,21 @@ pub fn on_event(host: &Arc<Host>, event: &ControlEvent) {
         }
         // The bot it wakes works on this request one level deeper.
         let deeper = |job: &Job, event: &TriggerEvent| {
-            if let Some(target) = job.action().bot() {
+            let action = job.action();
+            if let Some(target) = action.bot() {
                 let target_pane = host.view().snapshot.bot_pane(&target).map(|p| p.id().to_string());
                 if let Some(target_pane) = target_pane {
-                    let sent = prompt_with_event(&job.action().prompt, event).trim().to_string();
+                    let sent = match action.kind {
+                        mighty_core::automation::spec::ActionKind::Run => {
+                            match mighty_core::automation::action::run_command(&action.with, Some(event)) {
+                                Ok(command) => mighty_core::automation::action::run_prompt(&command, &action.prompt, Some(event)),
+                                Err(_) => prompt_with_event(&action.prompt, event),
+                            }
+                        }
+                        _ => prompt_with_event(&action.prompt, event),
+                    }
+                    .trim()
+                    .to_string();
                     lock(&CHAINED).insert(target_pane, (depth + 1, sent));
                 }
             }

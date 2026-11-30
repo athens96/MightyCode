@@ -12,17 +12,129 @@ use serde_json::{Value, json};
 use crate::host::{Host, Registry, lock};
 use crate::methods::{flag, text};
 
-struct ActiveVoice {
-    pane_id: String,
-    session: Box<dyn SpeechSession>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PendingStop {
+    None,
+    Stop,
 }
 
-static ACTIVE: LazyLock<Mutex<(u64, Option<ActiveVoice>)>> = LazyLock::new(|| Mutex::new((0, None)));
+pub(crate) enum VoiceSlotState {
+    Idle,
+    Starting { pane_id: String, pending_stop: PendingStop },
+    Active { pane_id: String, session: Arc<dyn SpeechSession> },
+}
+
+pub(crate) enum StartFinishOutcome {
+    Recording,
+    StopImmediately(Arc<dyn SpeechSession>),
+    Cancelled(Arc<dyn SpeechSession>),
+}
+
+pub(crate) enum StopAction {
+    DeferredToStart,
+    StopNow(Arc<dyn SpeechSession>),
+    CancelNow(Arc<dyn SpeechSession>),
+    Noop,
+}
+
+pub(crate) struct VoiceState {
+    seq: u64,
+    slot: VoiceSlotState,
+}
+
+impl VoiceState {
+    pub(crate) const fn new() -> Self {
+        Self { seq: 0, slot: VoiceSlotState::Idle }
+    }
+
+    pub(crate) fn is_current(&self, session_id: u64) -> bool {
+        self.seq == session_id
+    }
+
+    pub(crate) fn begin_start(&mut self, pane_id: String) -> (u64, Option<Arc<dyn SpeechSession>>) {
+        self.seq += 1;
+        let prev = match std::mem::replace(&mut self.slot, VoiceSlotState::Starting { pane_id, pending_stop: PendingStop::None }) {
+            VoiceSlotState::Active { session, .. } => Some(session),
+            VoiceSlotState::Idle | VoiceSlotState::Starting { .. } => None,
+        };
+        (self.seq, prev)
+    }
+
+    pub(crate) fn finish_start(&mut self, session_id: u64, pane_id: String, session: Box<dyn SpeechSession>) -> StartFinishOutcome {
+        let session: Arc<dyn SpeechSession> = Arc::from(session);
+        if self.seq != session_id {
+            return StartFinishOutcome::Cancelled(session);
+        }
+        match &self.slot {
+            VoiceSlotState::Starting { pending_stop: PendingStop::None, .. } => {
+                self.slot = VoiceSlotState::Active { pane_id, session };
+                StartFinishOutcome::Recording
+            }
+            VoiceSlotState::Starting { pending_stop: PendingStop::Stop, .. } => {
+                let to_stop = session.clone();
+                self.slot = VoiceSlotState::Active { pane_id, session };
+                StartFinishOutcome::StopImmediately(to_stop)
+            }
+            VoiceSlotState::Idle | VoiceSlotState::Active { .. } => StartFinishOutcome::Cancelled(session),
+        }
+    }
+
+    pub(crate) fn fail_start(&mut self, session_id: u64) {
+        if self.seq == session_id && matches!(self.slot, VoiceSlotState::Starting { .. }) {
+            self.slot = VoiceSlotState::Idle;
+        }
+    }
+
+    pub(crate) fn request_stop(&mut self, pane_filter: Option<&str>, cancel: bool) -> StopAction {
+        match &mut self.slot {
+            VoiceSlotState::Starting { pane_id, pending_stop } if pane_filter.is_none_or(|wanted| pane_id == wanted) => {
+                if cancel {
+                    self.seq += 1;
+                    self.slot = VoiceSlotState::Idle;
+                } else if *pending_stop == PendingStop::None {
+                    *pending_stop = PendingStop::Stop;
+                }
+                StopAction::DeferredToStart
+            }
+            VoiceSlotState::Active { pane_id, .. } if pane_filter.is_none_or(|wanted| pane_id == wanted) => {
+                if cancel {
+                    self.seq += 1;
+                    if let VoiceSlotState::Active { session, .. } = std::mem::replace(&mut self.slot, VoiceSlotState::Idle) {
+                        StopAction::CancelNow(session)
+                    } else {
+                        StopAction::Noop
+                    }
+                } else if let VoiceSlotState::Active { session, .. } = &self.slot {
+                    StopAction::StopNow(session.clone())
+                } else {
+                    StopAction::Noop
+                }
+            }
+            _ => StopAction::Noop,
+        }
+    }
+
+    pub(crate) fn clear_if_current(&mut self, session_id: u64) {
+        if self.seq == session_id {
+            self.slot = VoiceSlotState::Idle;
+        }
+    }
+
+    pub(crate) fn shutdown(&mut self) -> Option<Arc<dyn SpeechSession>> {
+        self.seq += 1;
+        match std::mem::replace(&mut self.slot, VoiceSlotState::Idle) {
+            VoiceSlotState::Active { session, .. } => Some(session),
+            VoiceSlotState::Idle | VoiceSlotState::Starting { .. } => None,
+        }
+    }
+}
+
+static ACTIVE: LazyLock<Mutex<VoiceState>> = LazyLock::new(|| Mutex::new(VoiceState::new()));
 
 pub fn shutdown() {
-    let mut guard = lock(&ACTIVE);
-    if let Some(active) = guard.1.take() {
-        active.session.cancel();
+    let prev = lock(&ACTIVE).shutdown();
+    if let Some(session) = prev {
+        session.cancel();
     }
 }
 
@@ -190,6 +302,45 @@ fn is_distinctive_code_term(term: &str) -> bool {
     has_mixed || has_punct
 }
 
+/// Replaces all case-insensitive occurrences of `needle` in `haystack` with `replacement` using exact UTF-8 char boundaries.
+fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return haystack.to_string();
+    }
+    let needle_lower: Vec<char> = needle.to_lowercase().chars().collect();
+    if needle_lower.is_empty() {
+        return haystack.to_string();
+    }
+    let mut lowered: Vec<char> = Vec::with_capacity(haystack.len());
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(haystack.len());
+    for (start, ch) in haystack.char_indices() {
+        let end = start + ch.len_utf8();
+        for lc in ch.to_lowercase() {
+            lowered.push(lc);
+            ranges.push((start, end));
+        }
+    }
+    let mut out = String::with_capacity(haystack.len());
+    let mut last_byte = 0usize;
+    let mut i = 0usize;
+    while i + needle_lower.len() <= lowered.len() {
+        if lowered[i..i + needle_lower.len()] == needle_lower[..] {
+            let match_start = ranges[i].0;
+            let match_end = ranges[i + needle_lower.len() - 1].1;
+            if match_start >= last_byte {
+                out.push_str(&haystack[last_byte..match_start]);
+                out.push_str(replacement);
+                last_byte = match_end;
+                i += needle_lower.len();
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&haystack[last_byte..]);
+    out
+}
+
 /// Normalizes spoken file-extension phrases (`"dot tsx"`, localized spoken dot) and restores exact identifier/filename casing from `hints`.
 pub fn apply_code_term_hints(transcript: &str, hints: &[String], spoken_dot: &str) -> String {
     if transcript.trim().is_empty() {
@@ -203,12 +354,7 @@ pub fn apply_code_term_hints(transcript: &str, hints: &[String], spoken_dot: &st
             patterns.push(format!(" {dot_word} {ext}"));
         }
         for pat in patterns {
-            let lower_pat = pat.to_lowercase();
-            loop {
-                let lower_norm = normalized.to_lowercase();
-                let Some(idx) = lower_norm.find(&lower_pat) else { break };
-                normalized.replace_range(idx..idx + pat.len(), &format!(".{ext}"));
-            }
+            normalized = replace_case_insensitive(&normalized, &pat, &format!(".{ext}"));
         }
     }
 
@@ -310,14 +456,10 @@ pub fn register(methods: &mut Registry) {
         }
 
         // Cancel any previous session before starting the new one.
-        let session_id = {
-            let mut guard = lock(&ACTIVE);
-            guard.0 += 1;
-            if let Some(prev) = guard.1.take() {
-                prev.session.cancel();
-            }
-            guard.0
-        };
+        let (session_id, prev) = lock(&ACTIVE).begin_start(pane_id.clone());
+        if let Some(prev) = prev {
+            prev.cancel();
+        }
 
         let correction_hints = Arc::new(caller_hints.clone());
         let spoken_dot = host.locale.get("composer.voice.spokenDot");
@@ -328,7 +470,7 @@ pub fn register(methods: &mut Registry) {
         let callback = Arc::new(move |event: SpeechEvent| {
             let Some(host) = event_host.upgrade() else { return };
             // Ignore late events from superseded sessions unless it's a terminal cleanup.
-            let is_current = lock(&ACTIVE).0 == session_id;
+            let is_current = lock(&ACTIVE).is_current(session_id);
             if !is_current {
                 return;
             }
@@ -351,7 +493,7 @@ pub fn register(methods: &mut Registry) {
                     "state": "transcribing",
                 }),
                 SpeechEvent::Final { text: raw, engine } => {
-                    lock(&ACTIVE).1 = None;
+                    lock(&ACTIVE).clear_if_current(session_id);
                     json!({
                         "kind": "voice",
                         "paneId": event_pane,
@@ -361,7 +503,7 @@ pub fn register(methods: &mut Registry) {
                     })
                 }
                 SpeechEvent::Cancelled => {
-                    lock(&ACTIVE).1 = None;
+                    lock(&ACTIVE).clear_if_current(session_id);
                     json!({
                         "kind": "voice",
                         "paneId": event_pane,
@@ -369,7 +511,7 @@ pub fn register(methods: &mut Registry) {
                     })
                 }
                 SpeechEvent::PermissionDenied { kind } => {
-                    lock(&ACTIVE).1 = None;
+                    lock(&ACTIVE).clear_if_current(session_id);
                     json!({
                         "kind": "voice",
                         "paneId": event_pane,
@@ -378,7 +520,7 @@ pub fn register(methods: &mut Registry) {
                     })
                 }
                 SpeechEvent::Error(error) => {
-                    lock(&ACTIVE).1 = None;
+                    lock(&ACTIVE).clear_if_current(session_id);
                     json!({
                         "kind": "voice",
                         "paneId": event_pane,
@@ -394,41 +536,40 @@ pub fn register(methods: &mut Registry) {
         let started = port.start(SpeechRequest { language, hints: caller_hints }, callback);
         match started {
             Ok(session) => {
-                let mut guard = lock(&ACTIVE);
-                if guard.0 == session_id {
-                    guard.1 = Some(ActiveVoice { pane_id: pane_id.clone(), session });
-                } else {
-                    session.cancel();
+                let outcome = lock(&ACTIVE).finish_start(session_id, pane_id.clone(), session);
+                match outcome {
+                    StartFinishOutcome::Recording => {
+                        let recording_msg = json!({"kind": "voice", "paneId": pane_id, "state": "recording"});
+                        host.push(&host.view(), "voice", recording_msg.to_string());
+                        Ok(json!({"started": true, "engine": port.engine_name()}))
+                    }
+                    StartFinishOutcome::StopImmediately(active) => {
+                        let transcribing_msg = json!({"kind": "voice", "paneId": pane_id, "state": "transcribing"});
+                        host.push(&host.view(), "voice", transcribing_msg.to_string());
+                        active.stop();
+                        Ok(json!({"started": true, "stopped": true, "engine": port.engine_name()}))
+                    }
+                    StartFinishOutcome::Cancelled(cancelled) => {
+                        cancelled.cancel();
+                        Ok(json!({"started": false, "reason": "cancelled"}))
+                    }
                 }
-                drop(guard);
-                let recording_msg = json!({"kind": "voice", "paneId": pane_id, "state": "recording"});
-                host.push(&host.view(), "voice", recording_msg.to_string());
-                Ok(json!({"started": true, "engine": port.engine_name()}))
             }
-            Err(error) => Ok(json!({"started": false, "reason": error.to_string()})),
+            Err(error) => {
+                lock(&ACTIVE).fail_start(session_id);
+                Ok(json!({"started": false, "reason": error.to_string()}))
+            }
         }
     });
 
     methods.add("voiceStop", |_host: Arc<Host>, args| async move {
         let cancel = flag(&args, "cancel");
         let pane_filter = text(&args, "paneId");
-        let target = {
-            let mut guard = lock(&ACTIVE);
-            let matches_pane = guard.1.as_ref().is_some_and(|active| pane_filter.is_none_or(|wanted| active.pane_id == wanted));
-            if !matches_pane {
-                None
-            } else if cancel {
-                guard.1.take()
-            } else {
-                // Keep in `ACTIVE` during `Transcribing` so a follow-up `voiceStop({ cancel: true })` can still abort STT!
-                if let Some(active) = &guard.1 {
-                    active.session.stop();
-                }
-                None
-            }
-        };
-        if let Some(cancelled) = target {
-            cancelled.session.cancel();
+        let action = lock(&ACTIVE).request_stop(pane_filter, cancel);
+        match action {
+            StopAction::CancelNow(cancelled) => cancelled.cancel(),
+            StopAction::StopNow(active) => active.stop(),
+            StopAction::DeferredToStart | StopAction::Noop => {}
         }
         Ok(Value::Null)
     });

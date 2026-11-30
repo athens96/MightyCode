@@ -929,7 +929,7 @@ fn upsert_json_mcp_entry(path: &Path, name: &str, entry: Value, mode_0600: bool)
 }
 
 /// The keys that say how an MCP server is reached, replaced together when it is registered again.
-const TRANSPORT_KEYS: &[&str] = &["type", "url", "httpUrl", "serverUrl", "command", "args"];
+const TRANSPORT_KEYS: &[&str] = &["type", "url", "httpUrl", "serverUrl", "bearerTokenEnvVar", "command", "args"];
 
 fn remove_json_mcp_entry(path: &Path, name: &str, mode_0600: bool) -> Result<bool, String> {
     if !path.exists() {
@@ -995,7 +995,7 @@ fn upsert_toml_mcp_entry(path: &Path, name: &str, spec: &McpUpsertSpec) -> Resul
         return Err(format!("'mcp_servers.{name}' in {} is not a TOML table.", path.display()));
     };
     // What this form does not set (env, http_headers, timeouts, enabled_tools) stays; only how the server is reached changes.
-    for key in ["url", "command", "args"] {
+    for key in ["url", "bearer_token_env_var", "command", "args"] {
         server.remove(key);
     }
     match spec {

@@ -465,7 +465,8 @@ fn needs_you(host: &Arc<Host>, record: &RunRecord, reason: Option<BlockReason>) 
     crate::notifications::notify_custom(host, title.clone(), body.clone());
     if let Some(push) = crate::mobile::push(host) {
         let kind = if question { mighty_remote::push::message::QUESTION } else { mighty_remote::push::message::PERMISSION };
-        let _ = push.send_custom(kind, &title, &body, record.pane.as_deref().unwrap_or(""));
+        let session = record.pane.as_deref().filter(|p| !p.is_empty()).unwrap_or(crate::phone_bots::APPROVAL_PUSH);
+        let _ = push.send_custom(kind, &title, &body, session);
     }
 }
 
@@ -475,33 +476,30 @@ pub fn on_event(host: &Arc<Host>, event: &ControlEvent) {
     if pane.is_empty() || event.is_automation() {
         return;
     }
-    let Some(record_id) = open_record(pane) else { return };
     match &event.body {
         EventBody::State { from, to, event: announced, reason } => {
-            if *announced == Some(StateEvent::Started) {
-                awaiting_start().remove(&record_id);
-                super::lock(&QUEUED).remove(&record_id);
+            if *announced == Some(StateEvent::Started)
+                && let Some(starting_id) = oldest_awaiting(pane)
+            {
+                awaiting_start().remove(&starting_id);
+                super::lock(&QUEUED).remove(&starting_id);
             }
-            if awaiting_start().contains(&record_id) {
-                return;
-            }
+            let Some(record_id) = oldest_active(pane) else { return };
             if *to == PaneState::Blocked {
-                if let Some(record) = with_history(host, |h| engine::blocked(h, pane)) {
+                if let Some(record) = with_history(host, |h| engine::blocked_record(h, &record_id)) {
                     needs_you(host, &record, *reason);
                     publish(host, "blocked", &record);
                 }
             } else if *from == PaneState::Blocked && *to == PaneState::Running {
-                with_history(host, |h| engine::resumed(h, pane));
+                with_history(host, |h| engine::resumed_record(h, &record_id));
             }
         }
         EventBody::RunCompleted { status, cost_usd, .. } => {
-            if awaiting_start().contains(&record_id) {
-                return;
-            }
+            let Some(record_id) = oldest_active(pane) else { return };
             let (host, pane, status, cost) = (host.clone(), pane.to_string(), status.clone(), *cost_usd);
             tauri::async_runtime::spawn(async move {
                 let words = last_words(&host, &pane).await;
-                if let Some(record) = with_history(&host, |h| engine::finish(h, &pane, &status, cost, &words, Utc::now())) {
+                if let Some(record) = with_history(&host, |h| engine::finish_record(h, &record_id, &status, cost, &words, Utc::now())) {
                     publish(&host, "finished", &record);
                     // MC-73: the bot's report of the run: the one it filed, or one made from its answer.
                     crate::bot_report::on_record(&host, &record);
@@ -513,16 +511,32 @@ pub fn on_event(host: &Arc<Host>, event: &ControlEvent) {
     }
 }
 
-/// MC-73: the unsettled record running in `pane`, whole.
+/// MC-73: the unsettled record running in `pane`, whole (FIFO: oldest active first).
 pub(crate) fn open_record_of(host: &Host, pane: &str) -> Option<RunRecord> {
-    let id = open_record(pane)?;
+    let id = oldest_active(pane).or_else(|| oldest_awaiting(pane))?;
     with_history(host, |h| h.records.iter().find(|r| r.id == id).cloned())
 }
 
-/// The id of the unsettled record running in `pane`.
-fn open_record(pane: &str) -> Option<String> {
+/// The id of the oldest unsettled record in `pane` still waiting for its run to start.
+fn oldest_awaiting(pane: &str) -> Option<String> {
     let history = super::lock(&super::automation().history);
-    history.records.iter().rev().find(|r| !r.state.finished() && r.pane.as_deref() == Some(pane)).map(|r| r.id.clone())
+    let awaiting = awaiting_start();
+    history
+        .records
+        .iter()
+        .find(|r| !r.state.finished() && r.pane.as_deref() == Some(pane) && awaiting.contains(&r.id))
+        .map(|r| r.id.clone())
+}
+
+/// The id of the oldest unsettled record currently executing in `pane` (not still queued/awaiting start).
+fn oldest_active(pane: &str) -> Option<String> {
+    let history = super::lock(&super::automation().history);
+    let awaiting = awaiting_start();
+    history
+        .records
+        .iter()
+        .find(|r| !r.state.finished() && r.pane.as_deref() == Some(pane) && !awaiting.contains(&r.id))
+        .map(|r| r.id.clone())
 }
 
 /// The pane's last words (a pull request link is looked for in them).

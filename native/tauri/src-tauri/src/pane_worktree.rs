@@ -1244,7 +1244,7 @@ async fn pane_action(host: &Arc<Host>, id: &str, action: &str) {
         "terminal" => {
             let (folder, title) =
                 (pane.run_folder().to_string(), locale.get_with("paneWorktree.terminal.title", &[("branch", pane.branch())]));
-            if let Err(error) = frame::add_pane(host, "shell", "claude", None, move |shell| RunSession {
+            if let Err(error) = frame::add_pane_to(host, Some(session.workspace_id()), "shell", "claude", None, move |shell| RunSession {
                 working_folder: Some(folder),
                 title: Some(title),
                 ..shell
@@ -1555,10 +1555,15 @@ async fn ask_to_resolve(host: &Arc<Host>, session: &RunSession, pane: &PaneWorkt
         Err(error) => Err(error),
     };
     match started {
-        Ok(_) => {
+        Ok(Some(_)) => {
             lock(&STATE).conflicts.remove(session.id());
             crate::phone::changed(host);
             (true, None)
+        }
+        Ok(None) => {
+            let text = host.locale.get_with("paneWorktree.conflict.notSent", &[("reason", &host.locale.get("remote.error.startFailed"))]);
+            note_pane(host, session.id(), text.clone());
+            (false, Some(text))
         }
         Err(reason) => {
             let text = host.locale.get_with("paneWorktree.conflict.notSent", &[("reason", &reason)]);

@@ -90,10 +90,16 @@ export function GitWorkbenchPanel(props: GitWorkbenchPanelProps) {
   const [diffRefreshNonce, setDiffRefreshNonce] = useState(0);
   const [tab, setTab] = useState<GitWorkbenchTab>(initialTab ?? 'changes');
   const [checksNonce, setChecksNonce] = useState(0);
+  const loadSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (open && initialTab) setTab(initialTab);
+  }, [open, initialTab]);
 
   const loadAll = useCallback(
     async (silent = false) => {
       if (!resolvedWorkspaceId) return;
+      const seq = ++loadSeqRef.current;
       if (!silent) {
         setStatusLoading(true);
         setPrLoading(true);
@@ -103,6 +109,7 @@ export function GitWorkbenchPanel(props: GitWorkbenchPanelProps) {
           workspaceId: resolvedWorkspaceId,
           paneId: resolvedPaneId,
         });
+        if (seq !== loadSeqRef.current) return;
         if (nextStatus) {
           setStatus(nextStatus);
           setSelectedPaths((prev) => {
@@ -117,9 +124,10 @@ export function GitWorkbenchPanel(props: GitWorkbenchPanelProps) {
           setDiffRefreshNonce((n) => n + 1);
         }
       } catch (reason: unknown) {
+        if (seq !== loadSeqRef.current) return;
         setError(reason instanceof Error ? reason.message : String(reason));
       } finally {
-        setStatusLoading(false);
+        if (seq === loadSeqRef.current) setStatusLoading(false);
       }
 
       try {
@@ -127,13 +135,15 @@ export function GitWorkbenchPanel(props: GitWorkbenchPanelProps) {
           workspaceId: resolvedWorkspaceId,
           paneId: resolvedPaneId,
         });
+        if (seq !== loadSeqRef.current) return;
         if (nextPr) {
           setPrStatus(nextPr);
         }
       } catch {
+        if (seq !== loadSeqRef.current) return;
         setPrStatus((prev) => prev ?? { hosting: 'none', pr: null });
       } finally {
-        setPrLoading(false);
+        if (seq === loadSeqRef.current) setPrLoading(false);
       }
     },
     [bridge, resolvedWorkspaceId, resolvedPaneId],
@@ -910,7 +920,7 @@ export function GitWorkbenchPanel(props: GitWorkbenchPanelProps) {
                       <div key={hunk.index} className="git-wb-hunk" data-testid={`git-hunk-${hunk.index}`}>
                         <div className="git-wb-hunk-bar">
                           <span className="git-wb-hunk-header mono">{hunk.header}</span>
-                          {!activeFile.conflicted && (
+                          {!activeFile.conflicted && !diff.truncated && hunk.rawPatch.length > 0 && (
                             <button
                               type="button"
                               className="btn git-wb-hunk-btn"

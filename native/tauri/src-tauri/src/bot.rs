@@ -641,7 +641,6 @@ fn put_jobs(host: &Arc<Host>, workspace: &str, spec: &BotSpec, handle: &str) -> 
 /// Changes the bot the spec names: its instructions, budget and permission when given, and its own (the app's) schedules and
 /// triggers replaced by the spec's (MC-140: or, with `addJobs`, the spec's added to them).
 pub async fn update_from_spec(host: &Arc<Host>, spec: &BotSpec) -> Result<String, String> {
-    spec.validate(&mighty_core::wire::PROVIDERS, mighty_core::normalize::permission_modes)?;
     let handle = spec.handle().ok_or_else(|| host.locale.get("bot.error.updateNeedsName"))?;
     let (pane, mut workspace, provider) = {
         let view = host.view();
@@ -654,14 +653,15 @@ pub async fn update_from_spec(host: &Arc<Host>, spec: &BotSpec) -> Result<String
         let watched = folder.and_then(|f| mighty_core::shell::folder_workspace(&view.snapshot, f)).map(|w| w.id().to_string());
         (pane.id().to_string(), watched.unwrap_or_else(|| pane.workspace_id().to_string()), pane.provider().to_string())
     };
-    // MC-140: what is added goes beside the bot's own jobs, named apart from them, and never over another bot's.
     let mut spec = spec.clone();
+    spec.agent = spec.agent.take().or(Some(provider));
+    spec.validate(&mighty_core::wire::PROVIDERS, mighty_core::normalize::permission_modes)?;
+    // MC-140: what is added goes beside the bot's own jobs, named apart from them, and never over another bot's.
     if spec.add_jobs {
         let own = crate::automation::jobs_of_bot(&handle);
         if let Some(job) = own.iter().find(|j| j.origin == crate::automation::Origin::App) {
             workspace = job.workspace.clone();
         }
-        spec.agent = spec.agent.take().or(Some(provider));
         let there: Vec<crate::automation::Job> = crate::automation::jobs()
             .into_iter()
             .filter(|j| j.workspace == workspace && j.origin == crate::automation::Origin::App)
@@ -717,17 +717,21 @@ fn permission_of_spec(host: &Host, spec: &BotSpec, update: bool) -> String {
 /// spec checked, then the approval sheet shown, and made only if the person allows it. Returns once the sheet is up (or why not).
 pub fn propose(host: &Arc<Host>, text: &str, update: bool, origin: String) -> Result<(), String> {
     let mut spec = BotSpec::parse(text)?;
-    spec.validate(&mighty_core::wire::PROVIDERS, mighty_core::normalize::permission_modes)?;
     match (update, spec.handle()) {
         (true, None) => return Err(host.locale.get("bot.error.updateNeedsName")),
-        (true, Some(handle)) if host.view().snapshot.bot_pane(&handle).is_none() => {
-            return Err(host.locale.get_with("bot.ask.noBot", &[("handle", &handle)]));
+        (true, Some(handle)) => {
+            let existing = host.view().snapshot.bot_pane(&handle).map(|p| p.provider().to_string());
+            let Some(provider) = existing else {
+                return Err(host.locale.get_with("bot.ask.noBot", &[("handle", &handle)]));
+            };
+            spec.agent = spec.agent.take().or(Some(provider));
         }
         (false, Some(handle)) if host.view().snapshot.bot_pane(&handle).is_some() => {
             return Err(host.locale.get_with("bot.error.taken", &[("handle", &handle)]));
         }
         _ => {}
     }
+    spec.validate(&mighty_core::wire::PROVIDERS, mighty_core::normalize::permission_modes)?;
     if let Some(named) = &spec.workspace
         && workspace_named(host, named).is_none()
     {

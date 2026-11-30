@@ -522,7 +522,7 @@ pub fn form(
                 add_button: strings::get("settings.phaseModels.addButton"),
                 supports_effort_label: strings::get("settings.phaseModels.supportsEffortLabel"),
                 effort_levels_label: strings::get("settings.phaseModels.effortLevelsLabel"),
-                effort_levels: wire::EFFORTS.iter().map(|s| s.to_string()).collect(),
+                effort_levels: wire::run_efforts(provider).iter().map(|s| s.to_string()).collect(),
             }
         })
         .collect();
@@ -565,7 +565,7 @@ fn update_registered(
 /// The add row (`Add()`): a name registered for a provider ([`crate::phase_models::registration`]'s refusal as the error the row
 /// shows), the state with it.
 pub fn register(state: &AppSnapshot, provider: &str, name: &str, supports_effort: bool, levels: &[&str]) -> crate::Result<AppSnapshot> {
-    let entry = phase_models::registration(name, &registered_of(state, provider), supports_effort, levels)?;
+    let entry = phase_models::registration_for(provider, name, &registered_of(state, provider), supports_effort, levels)?;
     Ok(update_registered(state, provider, |entries| {
         if entries.iter().any(|e| e.name == entry.name) {
             entries

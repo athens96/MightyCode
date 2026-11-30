@@ -112,14 +112,18 @@ function UsagePopover({ usage, onClose }: { usage: UsageDetails; onClose: () => 
   const { t } = useServices();
   const call = useCall();
   const element = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   usePageOverlay(true);
   useEffect(() => {
     call('usageRefresh', { force: false });
-    const close = (event: Event) => { if (!(event.target instanceof Node && element.current?.contains(event.target)) && !(event.target instanceof Element && event.target.closest('[data-usage-chips]'))) onClose(); };
-    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
+  }, [call]);
+  useEffect(() => {
+    const close = (event: Event) => { if (!(event.target instanceof Node && element.current?.contains(event.target)) && !(event.target instanceof Element && event.target.closest('[data-usage-chips]'))) onCloseRef.current(); };
+    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') onCloseRef.current(); };
     window.addEventListener('mousedown', close, true); window.addEventListener('keydown', key, true);
     return () => { window.removeEventListener('mousedown', close, true); window.removeEventListener('keydown', key, true); };
-  }, [call, onClose]);
+  }, []);
   return (
     <div className="usage-popover popover width-s" ref={element} role="dialog" data-page-overlay="" aria-label={usage.title} data-testid="usage-popover">
       <div className="usage-head">

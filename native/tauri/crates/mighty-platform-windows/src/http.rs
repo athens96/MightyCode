@@ -329,7 +329,11 @@ fn split_post(url: &str) -> Result<(bool, String, u16, String)> {
     let (host, port) = if let Some(inside) = authority.strip_prefix('[') {
         let (address, after) = inside.split_once(']').ok_or_else(refused)?;
         address.parse::<std::net::Ipv6Addr>().map_err(|_| refused())?;
-        (address.to_string(), after.strip_prefix(':'))
+        let port = match after {
+            "" => None,
+            rest => Some(rest.strip_prefix(':').ok_or_else(refused)?),
+        };
+        (address.to_string(), port)
     } else {
         match authority.rsplit_once(':') {
             Some((host, port)) => (host.to_ascii_lowercase(), Some(port)),

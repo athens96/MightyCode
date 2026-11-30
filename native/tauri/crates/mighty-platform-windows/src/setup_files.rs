@@ -155,8 +155,8 @@ fn owned_by(path: &Path, user: &User) -> Result<bool> {
 }
 
 /// The rights C# `StyleTrustStore.Private` refuses another account: `FileSystemRights.Write` (write data, append, write the extended
-/// attributes and the attributes), `Delete`, `ChangePermissions` and `TakeOwnership`.
-const FOREIGN_WRITE: u32 = 0x0116 | 0x0001_0000 | 0x0004_0000 | 0x0008_0000;
+/// attributes and the attributes), `FILE_DELETE_CHILD`, `Delete`, `ChangePermissions`, `TakeOwnership`, and unmapped generic write/all.
+const FOREIGN_WRITE: u32 = 0x0116 | 0x0040 | 0x0001_0000 | 0x0004_0000 | 0x0008_0000 | 0x1000_0000 | 0x4000_0000;
 
 /// C# `StyleTrustStore.Private` on Windows (StyleRegistry.cs:65-81; W9-D, the style trust store): not a link or other reparse point,
 /// owned by this user, and no allowing entry of the access list (inherited ones included) gives another account than this user,
