@@ -188,6 +188,39 @@ export function createVoiceController(host: VoiceControllerHost): VoiceControlle
     host.onClearErrors();
     host.onResetVisuals();
 
+    const runWebStart = async (bcp47: string) => {
+      let webStarted = false;
+      try {
+        webStarted = await host.startWeb(bcp47, hints);
+      } catch {
+        if (seq === sessionSeq) {
+          setPhase('idle');
+          host.onResetVisuals();
+        }
+        return;
+      }
+      if (!webStarted) return;
+      const cancelledDuringWebStart = seq !== sessionSeq || currentPendingStop() === 'cancel';
+      const stoppedDuringWebStart = currentPendingStop() === 'transcribe';
+      if (cancelledDuringWebStart) {
+        if (latestStartSeq === seq) {
+          host.stopWeb(true);
+        }
+        if (seq === sessionSeq) {
+          setPhase('idle');
+          host.onResetVisuals();
+        }
+        return;
+      }
+      mode = 'web';
+      if (stoppedDuringWebStart) {
+        setPhase('transcribing');
+        host.stopWeb(false);
+        return;
+      }
+      setPhase('recording');
+    };
+
     try {
       const bcp47 = host.getLanguage();
       try {
@@ -223,10 +256,7 @@ export function createVoiceController(host: VoiceControllerHost): VoiceControlle
           }
           setPhase('idle');
           mode = null;
-          if (await host.startWeb(bcp47, hints)) {
-            mode = 'web';
-            setPhase('recording');
-          }
+          await runWebStart(bcp47);
           return;
         }
 
@@ -262,18 +292,12 @@ export function createVoiceController(host: VoiceControllerHost): VoiceControlle
         if (!started?.started) {
           setPhase('idle');
           mode = null;
-          if (await host.startWeb(bcp47, hints)) {
-            mode = 'web';
-            setPhase('recording');
-          }
+          await runWebStart(bcp47);
         }
         return;
       }
 
-      if (await host.startWeb(bcp47, hints)) {
-        mode = 'web';
-        setPhase('recording');
-      }
+      await runWebStart(bcp47);
     } finally {
       if (seq === sessionSeq) {
         starting = false;

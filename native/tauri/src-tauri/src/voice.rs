@@ -16,7 +16,6 @@ use crate::methods::{flag, text};
 pub(crate) enum PendingStop {
     None,
     Stop,
-    Cancel,
 }
 
 pub(crate) enum VoiceSlotState {
@@ -76,11 +75,6 @@ impl VoiceState {
                 self.slot = VoiceSlotState::Active { pane_id, session };
                 StartFinishOutcome::StopImmediately(to_stop)
             }
-            VoiceSlotState::Starting { pending_stop: PendingStop::Cancel, .. } => {
-                self.seq += 1;
-                self.slot = VoiceSlotState::Idle;
-                StartFinishOutcome::Cancelled(session)
-            }
             VoiceSlotState::Idle | VoiceSlotState::Active { .. } => StartFinishOutcome::Cancelled(session),
         }
     }
@@ -95,7 +89,8 @@ impl VoiceState {
         match &mut self.slot {
             VoiceSlotState::Starting { pane_id, pending_stop } if pane_filter.is_none_or(|wanted| pane_id == wanted) => {
                 if cancel {
-                    *pending_stop = PendingStop::Cancel;
+                    self.seq += 1;
+                    self.slot = VoiceSlotState::Idle;
                 } else if *pending_stop == PendingStop::None {
                     *pending_stop = PendingStop::Stop;
                 }
@@ -103,6 +98,7 @@ impl VoiceState {
             }
             VoiceSlotState::Active { pane_id, .. } if pane_filter.is_none_or(|wanted| pane_id == wanted) => {
                 if cancel {
+                    self.seq += 1;
                     if let VoiceSlotState::Active { session, .. } = std::mem::replace(&mut self.slot, VoiceSlotState::Idle) {
                         StopAction::CancelNow(session)
                     } else {

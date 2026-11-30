@@ -24,6 +24,8 @@ mod ask;
 mod attention;
 #[cfg(test)]
 mod audit_fixes_tests;
+#[cfg(test)]
+mod correctness_audit_tests;
 mod automation;
 mod bodies;
 mod bot;

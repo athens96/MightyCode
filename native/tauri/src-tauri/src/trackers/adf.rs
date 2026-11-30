@@ -232,8 +232,9 @@ pub(crate) fn from_markdown(markdown: &str) -> Value {
         }
     }
     if let Some((lang, lines)) = code {
-        // An unclosed fence: its lines as a code block all the same.
-        let mut block = json!({ "type": "codeBlock", "content": [{ "type": "text", "text": lines.join("\n") }] });
+        // An unclosed fence: its lines as a code block all the same (without emitting an invalid empty text node).
+        let text = lines.join("\n");
+        let mut block = json!({ "type": "codeBlock", "content": if text.is_empty() { json!([]) } else { json!([{ "type": "text", "text": text }]) } });
         if !lang.is_empty() {
             block["attrs"] = json!({ "language": lang });
         }
@@ -241,6 +242,17 @@ pub(crate) fn from_markdown(markdown: &str) -> Value {
     }
     flush(&mut paragraph, &mut nodes);
     json!({ "type": "doc", "version": 1, "content": nodes })
+}
+
+fn has_http_host(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else {
+        return false;
+    };
+    if rest.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty()
 }
 
 /// One line's text nodes, its links as link marks.
@@ -261,7 +273,7 @@ fn inline_nodes(line: &str) -> Vec<Value> {
                     {
                         let end = close + 2 + rel_end;
                         let href = &rest[close + 2..end];
-                        if href.starts_with("https://") || href.starts_with("http://") {
+                        if has_http_host(href) {
                             return Some((open, label, href, end + 1));
                         }
                     }
@@ -290,7 +302,11 @@ fn inline_nodes(line: &str) -> Vec<Value> {
                     url = &url[..url.len() - 1];
                 }
                 let end = start + url.len();
-                out.push(link(url, url));
+                if has_http_host(url) {
+                    out.push(link(url, url));
+                } else {
+                    out.push(text(url));
+                }
                 rest = &rest[end..];
             }
             _ => {
