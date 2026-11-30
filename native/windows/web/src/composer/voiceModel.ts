@@ -112,3 +112,284 @@ export function insertDictatedText(
   const cursor = Math.min(merged.length, before.length + (needsLeadSpace ? 1 : 0) + clean.length);
   return { text: merged, cursor };
 }
+
+export type VoicePhase = 'idle' | 'recording' | 'transcribing';
+export type VoiceMode = 'native' | 'web' | null;
+export type PendingStartStop = 'none' | 'transcribe' | 'cancel';
+
+export interface VoiceStartResult {
+  started: boolean;
+  stopped?: boolean;
+}
+
+export interface NativeVoiceMessage {
+  state?: string;
+  level?: number;
+  text?: string;
+  error?: string;
+}
+
+export interface VoiceControllerHost {
+  getDisabled(): boolean;
+  getLanguage(): string;
+  fetchHints(): Promise<string[] | undefined>;
+  fetchNativeAvailable(): Promise<boolean>;
+  startNative(language: string, hints: string[]): Promise<VoiceStartResult>;
+  stopNative(cancel: boolean): Promise<void>;
+  startWeb(language: string, hints: string[]): Promise<boolean>;
+  stopWeb(cancel: boolean): void;
+  onPhaseChange(phase: VoicePhase): void;
+  onResetVisuals(): void;
+  onClearErrors(): void;
+  onPermissionDenied(): void;
+  onError(message?: string): void;
+  onLevel(level: number): void;
+  onPartial(text: string): void;
+  onDictated(text: string): void;
+}
+
+export interface VoiceController {
+  getPhase(): VoicePhase;
+  isStarting(): boolean;
+  startVoice(): Promise<void>;
+  stopVoice(cancel?: boolean): void;
+  releasePushToTalk(heldMs: number): void;
+  handleNativeEvent(msg: NativeVoiceMessage): void;
+  onWebEnded(): void;
+  dispose(): void;
+}
+
+/**
+ * Pure async state machine for composer voice dictation & Push-to-Talk.
+ * Coordinates in-flight `voiceHints` / `voiceStatus` / `voiceStart` RPCs with
+ * early PTT releases, stop clicks, Escape cancellations, and host push events.
+ */
+export function createVoiceController(host: VoiceControllerHost): VoiceController {
+  let phase: VoicePhase = 'idle';
+  let mode: VoiceMode = null;
+  let hints: string[] = [];
+  let starting = false;
+  let sessionSeq = 0;
+  let latestStartSeq = 0;
+  let pendingStopDuringStart: PendingStartStop = 'none';
+  const currentPendingStop = (): PendingStartStop => pendingStopDuringStart;
+
+  const setPhase = (next: VoicePhase) => {
+    phase = next;
+    host.onPhaseChange(next);
+  };
+
+  const startVoice = async () => {
+    if (host.getDisabled() || phase !== 'idle' || starting) return;
+    starting = true;
+    pendingStopDuringStart = 'none';
+    const seq = ++sessionSeq;
+    latestStartSeq = seq;
+    host.onClearErrors();
+    host.onResetVisuals();
+
+    try {
+      const bcp47 = host.getLanguage();
+      try {
+        const nextHints = await host.fetchHints();
+        if (seq !== sessionSeq || pendingStopDuringStart !== 'none') return;
+        if (nextHints) hints = nextHints;
+      } catch {
+        // Optional hints call.
+      }
+      if (seq !== sessionSeq || pendingStopDuringStart !== 'none') return;
+
+      let nativeAvailable = false;
+      try {
+        nativeAvailable = await host.fetchNativeAvailable();
+      } catch {
+        nativeAvailable = false;
+      }
+      if (seq !== sessionSeq || pendingStopDuringStart !== 'none') return;
+
+      if (nativeAvailable) {
+        mode = 'native';
+        setPhase('recording');
+        let started: VoiceStartResult | undefined;
+        try {
+          started = await host.startNative(bcp47, hints);
+        } catch {
+          if (seq !== sessionSeq || pendingStopDuringStart !== 'none') {
+            if (seq === sessionSeq) {
+              setPhase('idle');
+              host.onResetVisuals();
+            }
+            return;
+          }
+          setPhase('idle');
+          mode = null;
+          if (await host.startWeb(bcp47, hints)) {
+            mode = 'web';
+            setPhase('recording');
+          }
+          return;
+        }
+
+        const cancelledDuringStart = seq !== sessionSeq || currentPendingStop() === 'cancel';
+        const stoppedDuringStart = currentPendingStop() === 'transcribe';
+        if (cancelledDuringStart) {
+          if (started?.started && !started.stopped && latestStartSeq === seq) {
+            void host.stopNative(true).catch(() => {});
+          }
+          if (seq === sessionSeq) {
+            setPhase('idle');
+            host.onResetVisuals();
+          }
+          return;
+        }
+        if (stoppedDuringStart) {
+          if (started?.started) {
+            setPhase('transcribing');
+            if (!started.stopped) {
+              void host.stopNative(false).catch(() => {
+                if (seq === sessionSeq) {
+                  setPhase('idle');
+                  host.onResetVisuals();
+                }
+              });
+            }
+          } else {
+            setPhase('idle');
+            host.onResetVisuals();
+          }
+          return;
+        }
+        if (!started?.started) {
+          setPhase('idle');
+          mode = null;
+          if (await host.startWeb(bcp47, hints)) {
+            mode = 'web';
+            setPhase('recording');
+          }
+        }
+        return;
+      }
+
+      if (await host.startWeb(bcp47, hints)) {
+        mode = 'web';
+        setPhase('recording');
+      }
+    } finally {
+      if (seq === sessionSeq) {
+        starting = false;
+        pendingStopDuringStart = 'none';
+      }
+    }
+  };
+
+  const stopVoice = (cancel = false) => {
+    if (starting) {
+      if (cancel) {
+        pendingStopDuringStart = 'cancel';
+        sessionSeq += 1;
+        starting = false;
+        setPhase('idle');
+        host.onResetVisuals();
+      } else {
+        if (pendingStopDuringStart === 'none') {
+          pendingStopDuringStart = 'transcribe';
+        }
+        if (mode === 'native' && phase === 'recording') {
+          setPhase('transcribing');
+        }
+      }
+      return;
+    }
+    if (phase === 'idle') return;
+    if (cancel) {
+      sessionSeq += 1;
+    }
+    if (mode === 'native') {
+      if (cancel) {
+        setPhase('idle');
+        host.onResetVisuals();
+      } else {
+        setPhase('transcribing');
+      }
+      void host.stopNative(cancel).catch(() => {
+        setPhase('idle');
+        host.onResetVisuals();
+      });
+      return;
+    }
+    host.stopWeb(cancel);
+    if (cancel) {
+      setPhase('idle');
+      host.onResetVisuals();
+    } else {
+      setPhase('transcribing');
+    }
+  };
+
+  const releasePushToTalk = (heldMs: number) => {
+    if (heldMs >= PTT_HOLD_THRESHOLD_MS && (starting || phase === 'recording')) {
+      stopVoice(false);
+    }
+  };
+
+  const handleNativeEvent = (msg: NativeVoiceMessage) => {
+    if (msg.state === 'recording') {
+      if (pendingStopDuringStart !== 'none' || (!starting && phase !== 'recording')) {
+        return;
+      }
+      setPhase('recording');
+      host.onClearErrors();
+    } else if (msg.state === 'level' && typeof msg.level === 'number') {
+      host.onLevel(msg.level);
+    } else if (msg.state === 'partial') {
+      host.onPartial(msg.text ?? '');
+    } else if (msg.state === 'transcribing') {
+      if (phase !== 'idle' || starting) {
+        setPhase('transcribing');
+      }
+    } else if (msg.state === 'result') {
+      setPhase('idle');
+      host.onResetVisuals();
+      const text = (msg.text ?? '').trim();
+      if (text.length > 0) host.onDictated(text);
+    } else if (msg.state === 'cancelled') {
+      setPhase('idle');
+      host.onResetVisuals();
+    } else if (msg.state === 'permissionDenied') {
+      setPhase('idle');
+      host.onResetVisuals();
+      host.onPermissionDenied();
+    } else if (msg.state === 'error') {
+      setPhase('idle');
+      host.onResetVisuals();
+      host.onError(msg.error);
+    }
+  };
+
+  const onWebEnded = () => {
+    setPhase('idle');
+    host.onResetVisuals();
+  };
+
+  const dispose = () => {
+    sessionSeq += 1;
+    starting = false;
+    pendingStopDuringStart = 'cancel';
+    host.stopWeb(true);
+    if (mode === 'native' && phase !== 'idle') {
+      void host.stopNative(true).catch(() => {});
+    }
+    phase = 'idle';
+  };
+
+  return {
+    getPhase: () => phase,
+    isStarting: () => starting,
+    startVoice,
+    stopVoice,
+    releasePushToTalk,
+    handleNativeEvent,
+    onWebEnded,
+    dispose,
+  };
+}

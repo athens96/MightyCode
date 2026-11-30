@@ -145,7 +145,7 @@ pub fn parse(text: &str) -> Vec<AnsiSegment> {
                     }
                     i += 2;
                     let mut sequence = String::new();
-                    while i < chars.len() && !matches!(chars[i], 'm' | 'A' | 'B' | 'C' | 'D' | 'H' | 'J' | 'K') {
+                    while i < chars.len() && !('@'..='~').contains(&chars[i]) {
                         sequence.push(chars[i]);
                         i += 1;
                     }

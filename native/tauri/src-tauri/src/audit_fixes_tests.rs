@@ -120,6 +120,111 @@ fn shared_memory_deleted_entry_is_not_resurrected_from_remote_cache() {
 }
 
 #[test]
+fn voice_state_defers_stop_and_cancel_arriving_during_port_start() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::voice::{StartFinishOutcome, StopAction, VoiceState};
+
+    struct FakeSession {
+        stops: Arc<AtomicUsize>,
+        cancels: Arc<AtomicUsize>,
+    }
+
+    impl mighty_platform::SpeechSession for FakeSession {
+        fn stop(&self) {
+            self.stops.fetch_add(1, Ordering::SeqCst);
+        }
+        fn cancel(&self) {
+            self.cancels.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    // Case 1: voiceStop(cancel: false) arrives while port.start() is still running.
+    let mut state = VoiceState::new();
+    let (seq1, prev) = state.begin_start("pane-1".into());
+    assert!(prev.is_none());
+    assert!(matches!(state.request_stop(Some("pane-1"), false), StopAction::DeferredToStart));
+
+    let stops = Arc::new(AtomicUsize::new(0));
+    let cancels = Arc::new(AtomicUsize::new(0));
+    let session = Box::new(FakeSession { stops: stops.clone(), cancels: cancels.clone() });
+    match state.finish_start(seq1, "pane-1".into(), session) {
+        StartFinishOutcome::StopImmediately(active) => active.stop(),
+        _ => panic!("expected StopImmediately when voiceStop arrived during start"),
+    }
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert_eq!(cancels.load(Ordering::SeqCst), 0);
+
+    // Case 2: voiceStop(cancel: true) arrives while port.start() is still running.
+    let (seq2, prev) = state.begin_start("pane-2".into());
+    assert!(prev.is_some(), "starting new session cancels previous active session");
+    assert!(matches!(state.request_stop(Some("pane-2"), true), StopAction::DeferredToStart));
+
+    let stops2 = Arc::new(AtomicUsize::new(0));
+    let cancels2 = Arc::new(AtomicUsize::new(0));
+    let session2 = Box::new(FakeSession { stops: stops2.clone(), cancels: cancels2.clone() });
+    match state.finish_start(seq2, "pane-2".into(), session2) {
+        StartFinishOutcome::Cancelled(cancelled) => cancelled.cancel(),
+        _ => panic!("expected Cancelled when voiceStop(cancel: true) arrived during start"),
+    }
+    assert_eq!(stops2.load(Ordering::SeqCst), 0);
+    assert_eq!(cancels2.load(Ordering::SeqCst), 1);
+
+    // Case 3: superseded voiceStart must cancel its session instead of overwriting the newer one.
+    let (seq3, _) = state.begin_start("pane-3".into());
+    let (_seq4, _) = state.begin_start("pane-4".into());
+    let cancels3 = Arc::new(AtomicUsize::new(0));
+    let session3 = Box::new(FakeSession { stops: Arc::new(AtomicUsize::new(0)), cancels: cancels3.clone() });
+    match state.finish_start(seq3, "pane-3".into(), session3) {
+        StartFinishOutcome::Cancelled(cancelled) => cancelled.cancel(),
+        _ => panic!("superseded voiceStart must be cancelled"),
+    }
+    assert_eq!(cancels3.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn usage_report_normalize_budget_usd_never_overflows_to_infinity() {
+    assert_eq!(crate::usage_report::normalize_budget_usd(12.345), 12.35);
+    assert_eq!(crate::usage_report::normalize_budget_usd(-5.0), 0.0);
+    assert_eq!(crate::usage_report::normalize_budget_usd(f64::NAN), 0.0);
+    assert_eq!(crate::usage_report::normalize_budget_usd(f64::INFINITY), 0.0);
+    let huge = crate::usage_report::normalize_budget_usd(1e307);
+    assert!(huge.is_finite(), "huge finite budget must clamp instead of overflowing to infinity");
+    assert_eq!(huge, 1_000_000_000.0);
+}
+
+#[test]
+fn app_update_launch_helper_fails_closed_when_staged_dir_exists_without_package() {
+    use chrono::Utc;
+    use mighty_core::locale::Locale;
+    use mighty_platform::fake::FakeProcessHost;
+    use mighty_updates::app_update::plan::InstallPlan;
+
+    let dir = std::env::temp_dir().join(format!("mighty-launch-fail-closed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let staged = dir.join("staged");
+    std::fs::create_dir_all(&staged).unwrap();
+    std::fs::write(staged.join("MightyCode.exe"), b"tampered").unwrap();
+
+    let plan = InstallPlan::create(
+        &staged,
+        &dir.join("install"),
+        &dir.join("MightyCode-windows.zip"),
+        &"a".repeat(64),
+        1024,
+        4242,
+        None,
+        Utc::now(),
+    );
+    let processes = FakeProcessHost::default();
+    let result = crate::app_update::launch_helper(&processes, &Locale::new("en"), &plan, &|| {});
+    assert!(result.is_err(), "launch_helper must fail closed when staged dir exists without package_path");
+    assert!(processes.detached().is_empty(), "tampered helper must not be launched");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn shell_command_script_routes_inline_profile_flag_to_cli() {
     assert!(crate::shell_command::SCRIPT.contains("--profile=*"));
 }

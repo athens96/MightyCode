@@ -199,6 +199,40 @@ pub fn resolve(relative: &str, root: &Path) -> Option<PathBuf> {
     (contains(&candidate, &real_root) && candidate.exists()).then_some(candidate)
 }
 
+/// Like [`resolve`], but refuses paths whose final component is itself a symlink (checked before dereferencing the leaf).
+pub fn resolve_no_final_symlink(relative: &str, root: &Path) -> Option<PathBuf> {
+    if relative.contains('\0') || relative.contains(':') || relative.len() > MAXIMUM_PATH_BYTES {
+        return None;
+    }
+    if relative.starts_with('/') || relative.starts_with('\\') || Path::new(relative).has_root() {
+        return None;
+    }
+    if !normalize::fully_qualified(&root.to_string_lossy()) {
+        return None;
+    }
+    let real_root = real_path(root)?;
+    if relative.is_empty() {
+        return real_root.exists().then_some(real_root);
+    }
+    let joined = full_path(&real_root.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR)))?;
+    if joined == real_root {
+        return real_root.exists().then_some(real_root);
+    }
+    let file_name = joined.file_name()?;
+    let parent = joined.parent()?;
+    let real_parent = real_path(parent)?;
+    if !contains(&real_parent, &real_root) {
+        return None;
+    }
+    let direct = real_parent.join(file_name);
+    match link_target(&direct) {
+        Ok(None) => {}
+        _ => return None,
+    }
+    let candidate = real_path(&direct)?;
+    (contains(&candidate, &real_root) && candidate.exists()).then_some(candidate)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;

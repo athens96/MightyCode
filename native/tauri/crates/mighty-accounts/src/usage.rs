@@ -546,7 +546,7 @@ pub fn claude_credential(
 ) -> ClaudeSignIn {
     let mut denied = false;
     if let Some(store) = keychain {
-        let config = crate::env_get(environment, "CLAUDE_CONFIG_DIR");
+        let config = crate::env_get(environment, "CLAUDE_CONFIG_DIR").filter(|dir| !dir.trim().is_empty());
         if config.is_some_and(|dir| !dir.starts_with('/') || dir.contains('\0')) {
             return ClaudeSignIn::Missing;
         }

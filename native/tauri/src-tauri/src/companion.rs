@@ -361,7 +361,18 @@ pub async fn reload(host: &Arc<Host>) {
     let preferences = lock(&companion.state).prefs.clone();
     let mut overlay = Companion::new(window.clone(), &preferences);
     overlay.set_atlas(atlas);
-    *lock(&companion.overlay) = Some(Overlay { window: window.clone(), companion: overlay, last: None, shown: false, generation });
+    let replaced = {
+        let mut slot = lock(&companion.overlay);
+        if generation != companion.generation.load(Ordering::SeqCst) || host.closing() || !lock(&companion.state).prefs.enabled {
+            drop(slot);
+            let _ = window.close();
+            return;
+        }
+        slot.replace(Overlay { window: window.clone(), companion: overlay, last: None, shown: false, generation })
+    };
+    if let Some(earlier) = replaced {
+        let _ = earlier.window.close();
+    }
     {
         let mut state = lock(&companion.state);
         state.loaded = loaded;

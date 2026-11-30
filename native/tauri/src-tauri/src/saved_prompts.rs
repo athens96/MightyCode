@@ -156,12 +156,12 @@ pub fn register(methods: &mut Registry) {
         let name = text(&args, "name").unwrap_or("").to_string();
         let body = text(&args, "text").unwrap_or("").to_string();
         let ws_id = text(&args, "workspaceId").map(str::to_string);
-        let (saved, snapshot) = with_items(&host, |items| {
-            let item = saved_prompts::upsert(items, id.as_deref(), &name, &body, ws_id)?;
-            Ok::<_, &'static str>((item, items.clone()))
-        })
-        .map_err(String::from)?;
-        persist_if_allowed(&host, &snapshot)?;
+        // Serialize mutation + disk persistence under the book lock so concurrent saves/deletes cannot overwrite out of order.
+        let saved = with_items(&host, |items| {
+            let item = saved_prompts::upsert(items, id.as_deref(), &name, &body, ws_id).map_err(String::from)?;
+            persist_if_allowed(&host, items)?;
+            Ok::<_, String>(item)
+        })?;
         Ok(json!({ "prompt": saved }))
     });
 
@@ -169,14 +169,15 @@ pub fn register(methods: &mut Registry) {
         let Some(target) = text(&args, "id").map(str::to_string) else {
             return Err("Missing prompt id.".into());
         };
-        let (removed, snapshot) = with_items(&host, |items| {
+        let removed = with_items(&host, |items| {
             let before = items.len();
             items.retain(|p| p.id != target);
-            (items.len() != before, items.clone())
-        });
-        if removed {
-            persist_if_allowed(&host, &snapshot)?;
-        }
+            let changed = items.len() != before;
+            if changed {
+                persist_if_allowed(&host, items)?;
+            }
+            Ok::<_, String>(changed)
+        })?;
         Ok(json!({ "ok": removed }))
     });
 

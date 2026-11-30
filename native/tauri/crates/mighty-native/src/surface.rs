@@ -87,13 +87,25 @@ impl Surfaces {
     pub fn open(&self, id: &str, place: Place, model: Box<dyn SurfaceModel>) {
         let surface =
             Surface { id: id.to_string(), place, model, locals: Locals::default(), acts: Acts::default(), sent: None, closed: false };
-        let replaced = self.take(id);
-        if let Some(old) = &replaced {
+        let replaced = {
+            let mut open = lock(&self.open);
+            let mut removed = Vec::new();
+            let mut i = 0;
+            while i < open.len() {
+                if open[i].0 == id {
+                    removed.push(open.remove(i).1);
+                } else {
+                    i += 1;
+                }
+            }
+            lock(&self.ids).forget(id);
+            open.push((id.to_string(), Arc::new(Mutex::new(surface))));
+            removed
+        };
+        for old in &replaced {
             lock(old).closed = true;
         }
-        lock(&self.open).push((id.to_string(), Arc::new(Mutex::new(surface))));
-        lock(&self.ids).forget(id);
-        // A replaced model is let go of outside the list's lock (dropping it may take the host's locks).
+        // Replaced models are let go of outside the list's lock (dropping them may take the host's locks).
         drop(replaced);
     }
 
@@ -353,7 +365,7 @@ impl DialogSurface {
     }
 
     fn enabled(button: &Option<DialogButton>) -> bool {
-        button.as_ref().is_none_or(|b| (b.enabled)())
+        button.as_ref().is_some_and(|b| (b.enabled)())
     }
 
     fn can_close(&self) -> Option<bool> {

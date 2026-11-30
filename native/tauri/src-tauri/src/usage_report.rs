@@ -20,6 +20,26 @@ struct LedgerBook {
 #[derive(Default)]
 pub struct UsageReportState {
     book: Mutex<LedgerBook>,
+    saving: Mutex<()>,
+}
+
+/// Clamps and rounds a daily USD budget to cents without allowing `f64::INFINITY` overflow.
+pub(crate) fn normalize_budget_usd(raw: f64) -> f64 {
+    if raw.is_finite() && raw > 0.0 {
+        let clamped = raw.min(1_000_000_000.0);
+        (clamped * 100.0).round() / 100.0
+    } else {
+        0.0
+    }
+}
+
+fn save_latest(st: Arc<UsageReportState>, dir: std::path::PathBuf, today: chrono::NaiveDate) {
+    let _guard = lock(&st.saving);
+    let snapshot_ledger = {
+        let book = lock(&st.book);
+        book.ledger.clone()
+    };
+    let _ = snapshot_ledger.save(&dir, today);
 }
 
 fn state(host: &Host) -> Arc<UsageReportState> {
@@ -77,13 +97,10 @@ pub fn on_run_finished(host: &Arc<Host>, session_id: &str) -> Option<f64> {
         crate::automation::add_bot_spend(host, &handle, &today_str, recorded_cost);
     }
 
-    if host.writes()
-        && let Some(snapshot_ledger) = to_save
-    {
+    if host.writes() && to_save.is_some() {
+        let st = state(host);
         let dir = host.data_dir.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let _ = snapshot_ledger.save(&dir, today_date);
-        });
+        tauri::async_runtime::spawn_blocking(move || save_latest(st, dir, today_date));
     }
 
     if crossed {
@@ -113,12 +130,13 @@ pub fn record_advisor(host: &Arc<Host>, workspace_id: &str, provider: &str, mode
         let crossed = rec.as_ref().is_some_and(|r| ledger.crossed_budget(budget, r));
         (rec.is_some().then(|| ledger.clone()), crossed, ledger.cost_on(&today_str), budget)
     });
-    let Some(snapshot_ledger) = to_save else { return };
+    if to_save.is_none() {
+        return;
+    }
     if host.writes() {
+        let st = state(host);
         let dir = host.data_dir.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let _ = snapshot_ledger.save(&dir, today_date);
-        });
+        tauri::async_runtime::spawn_blocking(move || save_latest(st, dir, today_date));
     }
     if crossed {
         let body = host
@@ -145,13 +163,11 @@ pub fn forget_pane(host: &Host, pane_id: &str) {
 /// Drops the deduplication baselines of panes that are no longer open from the ledger this module owns, and saves it when any went
 /// (under the ledger's lock, so no older copy of it can land over a newer save). Returns how many went.
 pub fn prune_closed_panes(host: &Host, live_session_ids: &HashSet<String>) -> usize {
-    with_ledger(host, |ledger| {
-        let pruned = ledger.prune_closed_sessions(live_session_ids);
-        if pruned > 0 && host.writes() {
-            let _ = ledger.save(&host.data_dir, Local::now().date_naive());
-        }
-        pruned
-    })
+    let pruned = with_ledger(host, |ledger| ledger.prune_closed_sessions(live_session_ids));
+    if pruned > 0 && host.writes() {
+        save_latest(state(host), host.data_dir.clone(), Local::now().date_naive());
+    }
+    pruned
 }
 
 fn provider_display_name(provider: &str) -> &str {
@@ -239,15 +255,15 @@ pub fn register(methods: &mut Registry) {
 
     methods.add("usageSetBudget", |host: Arc<Host>, args| async move {
         let raw = args.get("budgetUsd").and_then(Value::as_f64).unwrap_or(0.0);
-        let budget = if raw.is_finite() && raw > 0.0 { (raw * 100.0).round() / 100.0 } else { 0.0 };
+        let budget = normalize_budget_usd(raw);
         let today = Local::now().date_naive();
-        let snapshot_ledger = with_ledger(&host, |ledger| {
+        with_ledger(&host, |ledger| {
             ledger.daily_budget_usd = (budget > 0.0).then_some(budget);
-            ledger.clone()
         });
         if host.writes() {
+            let st = state(&host);
             let dir = host.data_dir.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || snapshot_ledger.save(&dir, today)).await;
+            let _ = tauri::async_runtime::spawn_blocking(move || save_latest(st, dir, today)).await;
         }
         Ok(json!({ "budgetUsd": budget }))
     });

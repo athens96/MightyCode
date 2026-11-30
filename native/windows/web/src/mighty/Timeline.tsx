@@ -12,7 +12,7 @@ import { inkVar, ToneDot } from './FlowParts';
 import { Pending } from '../pending/Pending';
 import type { PendingState } from '../pending/display';
 import { holding, pendingRunId, requestState, runsFor, type PendingRequest } from '../pending/requests';
-import { quietNotice } from './notice';
+import { quietNotice, shownRuns } from './notice';
 import { timelineResultTitle } from './resultTitle';
 import { animateScrollTop, isNearBottom, submitScroll } from '../pending/submitScroll';
 import { Motion, reducesMotion } from '../theme/tokens';
@@ -98,7 +98,7 @@ const Row = memo(function Row({ row, run, paneId, provider, open, onToggle, firs
           </span>
           {row.statusWord && <span className={'mighty-pill tone-' + row.tone}>{row.statusWord}</span>}
         </button>
-        {open && entries && <RowBody entries={entries} paneId={paneId} provider={provider} input={row.input} />}
+        {open && (entries || row.input) && <RowBody entries={entries ?? []} paneId={paneId} provider={provider} input={row.input} />}
       </div>
     </div>
   );
@@ -186,7 +186,7 @@ export function Timeline({ session, groups: hostGroups, older, history, onOpenRo
 }) {
   const { bridge, t } = useServices();
   const scroller = useRef<HTMLDivElement>(null);
-  const runs = useMemo(() => new Map([...older, ...(session.graphRuns ?? [])].map((r) => [r.id, r])), [older, session.graphRuns]);
+  const runs = useMemo(() => new Map(shownRuns([...older, ...(session.graphRuns ?? [])]).map((r) => [r.id, r])), [older, session.graphRuns]);
   // The stand-in group stays until the host's groups hold the request's run (they come a moment after the run itself).
   const arrived = sent && sent.phase !== 'failed' ? runsFor(sent, session) : [];
   const held = arrived.length > 0 && (hostGroups ?? []).some((group) => arrived.includes(group.runId));

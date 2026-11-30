@@ -45,9 +45,10 @@ pub fn locate(source: &str, root: Option<&str>) -> AgentImageLocation {
     }
 }
 
-/// `LocalPath(Workspace)`: the pane's folder on this computer; none for a remote workspace's pane.
+/// `LocalPath(DelegationPanes.RunWorkspace(pane, Workspace))`: the pane's run folder on this computer (a worktree/delegated
+/// child's working folder when set, else the workspace's); none for a remote workspace's pane.
 fn root_of(view: &View, pane: &RunSession) -> Option<String> {
-    view.snapshot.workspace(pane.workspace_id()).filter(|w| w.remote.is_none()).map(|w| w.path().to_string())
+    run_root_of(view, pane)
 }
 
 /// C# `WebImageUrl`: a picture as a data URL the page's policy allows (an SVG drawn to PNG, files.rs), or none (nothing read, more

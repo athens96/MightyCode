@@ -151,9 +151,10 @@ pub fn snippet(text: &str, terms: &[String]) -> String {
     format!("{}{}{}", if start > 0 { "…" } else { "" }, middle.trim(), if end < chars.len() { "…" } else { "" })
 }
 
-/// A term that JSON writes as it is: one that may be looked for in a raw line before it is parsed.
+/// A term that JSON encoders never escape (plain printable ASCII without quotes, backslashes, or HTML-escapable characters):
+/// safe to pre-filter on the raw JSONL line before JSON decoding. Non-ASCII terms (e.g. Korean/CJK) may be `\uXXXX`-escaped in JSON.
 fn raw(term: &str) -> bool {
-    !term.chars().any(|c| c == '"' || c == '\\' || c.is_control())
+    term.chars().all(|c| c.is_ascii() && !c.is_ascii_control() && !matches!(c, '"' | '\\' | '<' | '>' | '&' | '\'' | '+'))
 }
 
 /// Searches one record's lines: the snippet of its first matching message and how many matched; None when none did.

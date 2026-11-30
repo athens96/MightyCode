@@ -22,6 +22,7 @@ import { LoopCreateHost } from '../loops/LoopCreateSheet';
 import { LoopDetail } from '../loops/LoopDetail';
 import { closeLoopDetailEvent, openLoopDetailEvent } from '../loops/events';
 import type { LoopListAnswer } from '../loops/types';
+import { pruneClosedTerminals } from '../panes/terminal/entries';
 
 const LazySurfaces = lazy(() => import('../native/Surfaces').then((m) => ({ default: m.Surfaces })));
 const LazyReviewPanel = lazy(() => import('../review/ReviewPanel').then((m) => ({ default: m.ReviewPanel })));
@@ -157,6 +158,11 @@ export function Shell() {
       window.removeEventListener(closeLoopDetailEvent, onCloseLoop);
     };
   }, []);
+  useEffect(() => store.subscribe(() => {
+    const sessions = store.getState().snapshot?.sessions;
+    if (!sessions) return;
+    pruneClosedTerminals(new Set(sessions.map((pane) => pane.id)));
+  }), [store]);
   const reviewOpen = useReviewOpen();
   const [live, setLive] = useState<number | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);

@@ -726,15 +726,15 @@ pub fn launch_helper(processes: &dyn ProcessHost, locale: &Locale, plan: &Instal
         if staged_meta.file_type().is_symlink() || is_reparse_point(&staged_meta) || !staged_meta.is_dir() {
             return Err(locale.get("appUpdate.error.packageRecheckFailed"));
         }
-        if let Ok(pkg_meta) = std::fs::symlink_metadata(&plan.package_path) {
-            if pkg_meta.file_type().is_symlink() || is_reparse_point(&pkg_meta) || !pkg_meta.is_file() {
-                return Err(locale.get("appUpdate.error.packageRecheckFailed"));
-            }
-            let digest = mighty_updates::app_update::service::sha256(&plan.package_path)
-                .map_err(|_| locale.get("appUpdate.error.packageRecheckFailed"))?;
-            if !digest.eq_ignore_ascii_case(&plan.sha256) {
-                return Err(locale.get("appUpdate.error.packageRecheckFailed"));
-            }
+        let pkg_meta = std::fs::symlink_metadata(&plan.package_path)
+            .map_err(|_| locale.get("appUpdate.error.packageRecheckFailed"))?;
+        if pkg_meta.file_type().is_symlink() || is_reparse_point(&pkg_meta) || !pkg_meta.is_file() {
+            return Err(locale.get("appUpdate.error.packageRecheckFailed"));
+        }
+        let digest = mighty_updates::app_update::service::sha256(&plan.package_path)
+            .map_err(|_| locale.get("appUpdate.error.packageRecheckFailed"))?;
+        if !digest.eq_ignore_ascii_case(&plan.sha256) {
+            return Err(locale.get("appUpdate.error.packageRecheckFailed"));
         }
         let valid = mighty_updates::app_update::stage::verify_staged_tree(&plan.staged_directory, &plan.package_path)
             .map_err(|_| locale.get("appUpdate.error.packageRecheckFailed"))?;

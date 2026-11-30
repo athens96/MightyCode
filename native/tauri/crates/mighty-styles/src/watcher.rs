@@ -8,8 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -74,7 +73,7 @@ fn differences(root: &Path, before: &Option<Snapshot>, after: &Option<Snapshot>,
 /// C# `StyleChangeWatcher(root, changed, latency)`; stops when dropped.
 pub struct StyleChangeWatcher {
     latency: Duration,
-    stop: Arc<AtomicBool>,
+    stop: Arc<(Mutex<bool>, Condvar)>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -87,23 +86,30 @@ impl std::fmt::Debug for StyleChangeWatcher {
 impl StyleChangeWatcher {
     pub fn new(root: &Path, changed: impl Fn(Vec<PathBuf>) + Send + 'static, latency: Option<Duration>) -> Self {
         let latency = latency.unwrap_or(Duration::from_millis(500));
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
         let root = mighty_core::workspace_files::full_path(root).unwrap_or_else(|| root.to_path_buf());
         let poll = (latency / 4).clamp(Duration::from_millis(10), Duration::from_millis(500));
-        let flag = stop.clone();
+        let signal = stop.clone();
         let thread = std::thread::Builder::new()
             .name("style-watcher".into())
             .spawn(move || {
                 let mut last = look(&root);
                 let mut pending: BTreeSet<PathBuf> = BTreeSet::new();
                 let mut since: Option<Instant> = None;
-                while !flag.load(Ordering::Acquire) {
+                let (lock, cv) = &*signal;
+                loop {
                     // A folder that is not there (most workspaces have no style folder) is looked for once per latency, not
                     // four times: nothing in it can change, and its appearing is still reported within two latencies.
-                    std::thread::sleep(if last.is_none() && pending.is_empty() { latency.max(poll) } else { poll });
-                    if flag.load(Ordering::Acquire) {
+                    let wait = if last.is_none() && pending.is_empty() { latency.max(poll) } else { poll };
+                    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if *guard {
                         return;
                     }
+                    let (guard, _) = cv.wait_timeout_while(guard, wait, |stopped| !*stopped).unwrap_or_else(|e| e.into_inner());
+                    if *guard {
+                        return;
+                    }
+                    drop(guard);
                     let now = look(&root);
                     let before = pending.len();
                     differences(&root, &last, &now, &mut pending);
@@ -131,7 +137,9 @@ impl StyleChangeWatcher {
 
 impl Drop for StyleChangeWatcher {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        let (lock, cv) = &*self.stop;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cv.notify_all();
         if let Some(thread) = self.thread.take()
             && thread.thread().id() != std::thread::current().id()
         {
@@ -159,10 +167,11 @@ pub fn touches(changed: &Path, folder: &Path) -> bool {
         if trimmed.is_empty() || trimmed.ends_with(':') { text } else { trimmed.to_string() }
     }
     fn under(path: &str, parent: &str) -> bool {
+        let ends_with_sep = parent.ends_with('/') || parent.ends_with('\\');
         path.len() > parent.len()
             && path.is_char_boundary(parent.len())
             && path[..parent.len()].to_uppercase() == parent.to_uppercase()
-            && matches!(path.as_bytes()[parent.len()], b'\\' | b'/')
+            && (ends_with_sep || matches!(path.as_bytes()[parent.len()], b'\\' | b'/'))
     }
     let changed = normal(changed);
     let folder = normal(folder);

@@ -793,6 +793,9 @@ impl TerminalPane {
         pane.flush();
         let effects = {
             let mut state = lock(&pane.state);
+            if state.closed || state.running.as_ref().is_none_or(|running| running.generation != generation) {
+                return;
+            }
             state.flushing = false;
             // MC-33: an SSH pane's ssh ending with 255 is a lost connection, not its shell's exit.
             state.lost = pane.options.remote.is_some() && matches!(&code, Ok(c) if mighty_core::ssh::failure::lost_connection(*c));

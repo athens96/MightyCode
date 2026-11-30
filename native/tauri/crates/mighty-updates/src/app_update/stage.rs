@@ -117,6 +117,7 @@ pub fn verify_staged_tree(staged: &Path, package: &Path) -> std::io::Result<bool
         return Ok(false);
     };
     let actual_digest = digest_of_map(&actual);
+    let mut verified_source = false;
 
     if let Some(sidecar) = staged_digest_path(package)
         && let Ok(meta) = std::fs::symlink_metadata(&sidecar)
@@ -129,75 +130,85 @@ pub fn verify_staged_tree(staged: &Path, package: &Path) -> std::io::Result<bool
         if !recorded.trim().eq_ignore_ascii_case(&actual_digest) {
             return Ok(false);
         }
+        verified_source = true;
     }
 
-    if let Ok(pkg_meta) = std::fs::symlink_metadata(package)
-        && !pkg_meta.file_type().is_symlink()
-        && !is_reparse_point(&pkg_meta)
-        && pkg_meta.is_file()
-        && let Ok(mut zip) = zip::ZipArchive::new(File::open(package)?)
-    {
-        if zip.len() > MAX_ENTRIES {
+    if let Ok(pkg_meta) = std::fs::symlink_metadata(package) {
+        if pkg_meta.file_type().is_symlink() || is_reparse_point(&pkg_meta) || !pkg_meta.is_file() {
             return Ok(false);
         }
-        let mut total_bytes = 0u64;
-        let mut zip_files = BTreeMap::new();
-        for index in 0..zip.len() {
-            let entry = zip.by_index(index).map_err(std::io::Error::other)?;
-            let name = String::from_utf8_lossy(entry.name_raw()).into_owned();
-            if name.is_empty() || name.ends_with('/') {
-                continue;
-            }
-            if name.starts_with(['/', '\\'])
-                || name.chars().nth(1) == Some(':')
-                || name.split(['/', '\\']).any(|segment| segment == "..")
-                || (entry.external_attributes() >> 16) & 0xF000 == 0xA000
-            {
-                return Ok(false);
-            }
-            let normalized = name.replace('\\', "/");
-            let remaining = MAX_UNCOMPRESSED_BYTES.saturating_sub(total_bytes);
-            let mut bounded = entry.take(remaining.saturating_add(1));
-            let mut digest = Sha256::new();
-            let mut buf = vec![0u8; 64 * 1024];
-            loop {
-                match bounded.read(&mut buf)? {
-                    0 => break,
-                    n => {
-                        total_bytes = total_bytes.saturating_add(n as u64);
-                        if total_bytes > MAX_UNCOMPRESSED_BYTES {
-                            return Ok(false);
+        let mut header = [0u8; 2];
+        let is_zip_magic = File::open(package).and_then(|mut f| f.read_exact(&mut header)).is_ok() && &header == b"PK";
+        match zip::ZipArchive::new(File::open(package)?) {
+            Ok(mut zip) => {
+                if zip.len() > MAX_ENTRIES {
+                    return Ok(false);
+                }
+                let mut total_bytes = 0u64;
+                let mut zip_files = BTreeMap::new();
+                for index in 0..zip.len() {
+                    let entry = zip.by_index(index).map_err(std::io::Error::other)?;
+                    let name = String::from_utf8_lossy(entry.name_raw()).into_owned();
+                    if name.is_empty() || name.ends_with('/') {
+                        continue;
+                    }
+                    if name.starts_with(['/', '\\'])
+                        || name.chars().nth(1) == Some(':')
+                        || name.split(['/', '\\']).any(|segment| segment == "..")
+                        || (entry.external_attributes() >> 16) & 0xF000 == 0xA000
+                    {
+                        return Ok(false);
+                    }
+                    let normalized = name.replace('\\', "/");
+                    let remaining = MAX_UNCOMPRESSED_BYTES.saturating_sub(total_bytes);
+                    let mut bounded = entry.take(remaining.saturating_add(1));
+                    let mut digest = Sha256::new();
+                    let mut buf = vec![0u8; 64 * 1024];
+                    loop {
+                        match bounded.read(&mut buf)? {
+                            0 => break,
+                            n => {
+                                total_bytes = total_bytes.saturating_add(n as u64);
+                                if total_bytes > MAX_UNCOMPRESSED_BYTES {
+                                    return Ok(false);
+                                }
+                                digest.update(&buf[..n]);
+                            }
                         }
-                        digest.update(&buf[..n]);
+                    }
+                    let hash: String = digest.finalize().iter().map(|b| format!("{b:02x}")).collect();
+                    zip_files.insert(normalized, hash);
+                }
+                // Locate the single MightyCode.exe inside the zip (either at root or one folder down).
+                let exes: Vec<&String> = zip_files
+                    .keys()
+                    .filter(|k| k.rsplit('/').next().is_some_and(|name| dotnet::eq_ignore_case(name, super::EXECUTABLE_NAME)))
+                    .collect();
+                if exes.len() != 1 {
+                    return Ok(false);
+                }
+                let prefix = match exes[0].rsplit_once('/') {
+                    None => String::new(),
+                    Some((dir, _)) if !dir.contains('/') => format!("{dir}/"),
+                    Some(_) => return Ok(false),
+                };
+                let mut expected = BTreeMap::new();
+                for (path, hash) in zip_files {
+                    if let Some(stripped) = path.strip_prefix(&prefix) {
+                        expected.insert(stripped.to_string(), hash);
                     }
                 }
+                return Ok(actual == expected);
             }
-            let hash: String = digest.finalize().iter().map(|b| format!("{b:02x}")).collect();
-            zip_files.insert(normalized, hash);
-        }
-        // Locate the single MightyCode.exe inside the zip (either at root or one folder down).
-        let exes: Vec<&String> = zip_files
-            .keys()
-            .filter(|k| k.rsplit('/').next().is_some_and(|name| dotnet::eq_ignore_case(name, super::EXECUTABLE_NAME)))
-            .collect();
-        if exes.len() != 1 {
-            return Ok(false);
-        }
-        let prefix = match exes[0].rsplit_once('/') {
-            None => String::new(),
-            Some((dir, _)) if !dir.contains('/') => format!("{dir}/"),
-            Some(_) => return Ok(false),
-        };
-        let mut expected = BTreeMap::new();
-        for (path, hash) in zip_files {
-            if let Some(stripped) = path.strip_prefix(&prefix) {
-                expected.insert(stripped.to_string(), hash);
+            Err(_) if is_zip_magic => return Ok(false),
+            Err(_) => {
+                // Non-ZIP package file whose SHA-256 is verified separately by the caller (e.g., synthetic replacement fixtures).
+                verified_source = true;
             }
         }
-        return Ok(actual == expected);
     }
 
-    Ok(true)
+    Ok(verified_source)
 }
 
 fn write_staged_digest(package: &Path, digest: &str) -> std::io::Result<()> {

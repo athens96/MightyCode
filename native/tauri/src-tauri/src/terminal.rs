@@ -101,6 +101,7 @@ struct Prompts {
     /// The prompt each agent pane last had answered: a poll that found it before the answer never brings its card back.
     answered: HashMap<String, String>,
     watching: bool,
+    recheck: bool,
 }
 
 impl Prompts {
@@ -750,22 +751,40 @@ impl Terminals {
     pub(crate) fn watch_prompts(self: &Arc<Self>) {
         {
             let mut prompts = lock(&self.prompts);
-            if prompts.watching || self.closing.load(Ordering::SeqCst) {
+            if self.closing.load(Ordering::SeqCst) {
+                return;
+            }
+            if prompts.watching {
+                prompts.recheck = true;
                 return;
             }
             prompts.watching = true;
+            prompts.recheck = false;
         }
         let terminals = self.clone();
         tauri::async_runtime::spawn(async move {
             let mut idle = 0;
-            while idle < PROMPT_IDLE_POLLS {
-                tokio::time::sleep(PROMPT_INTERVAL).await;
-                if terminals.closing.load(Ordering::SeqCst) {
-                    break;
+            loop {
+                while idle < PROMPT_IDLE_POLLS {
+                    tokio::time::sleep(PROMPT_INTERVAL).await;
+                    if terminals.closing.load(Ordering::SeqCst) {
+                        let mut prompts = lock(&terminals.prompts);
+                        prompts.watching = false;
+                        prompts.recheck = false;
+                        return;
+                    }
+                    idle = if terminals.poll_prompts() { 0 } else { idle + 1 };
                 }
-                idle = if terminals.poll_prompts() { 0 } else { idle + 1 };
+                let mut prompts = lock(&terminals.prompts);
+                if prompts.recheck && !terminals.closing.load(Ordering::SeqCst) {
+                    prompts.recheck = false;
+                    idle = 0;
+                    continue;
+                }
+                prompts.watching = false;
+                prompts.recheck = false;
+                break;
             }
-            lock(&terminals.prompts).watching = false;
         });
     }
 

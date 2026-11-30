@@ -33,6 +33,16 @@ fn tag(body: &str, name: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
+pub(super) struct TaskNotification {
+    pub(super) task_id: Option<String>,
+    pub(super) tool_use_id: Option<String>,
+    pub(super) run_id: Option<String>,
+    pub(super) output_file: Option<String>,
+    pub(super) status: Option<String>,
+    pub(super) event: Option<String>,
+    pub(super) summary: Option<String>,
+}
+
 impl ExecutionGraphTracker {
     /// The `result` of a notice turn (ExecutionGraphTracker.cs:648): its answer is its own run's result, goes on in an earlier notice run,
     /// or opens a run of its own; it never replaces the request's result.
@@ -154,95 +164,111 @@ impl ExecutionGraphTracker {
             let Some(end) = remaining[start + OPEN.len()..].find(CLOSE).map(|at| at + start + OPEN.len()) else { break };
             let body = remaining[start + OPEN.len()..end].to_string();
             remaining = &remaining[end + CLOSE.len()..];
-            // A Monitor's event (no status, an <event>) does not end its watch, unless it says the watch expired: the turn it opens is
-            // a notice turn of its own, as for work this run never started.
-            let event = tag(&body, "event");
-            let summary = tag(&body, "summary");
-            if tag(&body, "status").is_none()
-                && (event.is_some() || summary.as_deref().is_some_and(|s| s.starts_with(MONITOR_EVENT)))
-                && !event.as_deref().is_some_and(|e| e.starts_with(MONITOR_EXPIRED))
+            self.settle_task_notification(
+                TaskNotification {
+                    task_id: tag(&body, "task-id"),
+                    tool_use_id: tag(&body, "tool-use-id"),
+                    run_id: tag(&body, "run-id"),
+                    output_file: tag(&body, "output-file"),
+                    status: tag(&body, "status"),
+                    event: tag(&body, "event"),
+                    summary: tag(&body, "summary"),
+                },
+                notice,
+            );
+        }
+    }
+
+    pub(super) fn settle_task_notification(&mut self, item: TaskNotification, notice: bool) {
+        // A Monitor's event (no status, an <event>) does not end its watch, unless it says the watch expired: the turn it opens is
+        // a notice turn of its own, as for work this run never started.
+        let event = item.event.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let summary = item.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let status = item.status.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if status.is_none()
+            && (event.is_some() || summary.as_deref().is_some_and(|s| s.starts_with(MONITOR_EVENT)))
+            && !event.is_some_and(|e| e.starts_with(MONITOR_EXPIRED))
+        {
+            if notice {
+                self.join_turn(Opener::Work, None, summary.as_deref(), None);
+            }
+            return;
+        }
+        let tool_use_id = item.tool_use_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let by_tool = tool_use_id.map(|t| node::agent_node_id(&self.run_id, t)).filter(|n| self.nodes.contains_key(n));
+        // The tool use's block while it is open; once it ended, the task id's.
+        let aliased = item.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).and_then(|t| self.task_aliases.get(t).cloned());
+        let id = match &by_tool {
+            Some(launched) if !node::terminal(&self.nodes[launched].state) => Some(launched.clone()),
+            _ => aliased.or(by_tool),
+        };
+        let kind = id.as_ref().and_then(|i| self.kind_of(i)).map(str::to_string);
+        let (Some(id), Some(kind)) = (id, kind.filter(|k| matches!(k.as_str(), "task" | "agent"))) else {
+            // Work this run never started (an earlier process's) has no block to copy: its line names the turn's run.
+            if notice {
+                let line = summary.or_else(|| status.map(str::to_string));
+                self.join_turn(Opener::Work, None, line.as_deref(), None);
+            }
+            return;
+        };
+        if let Some(task_run) = item.run_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && (self.task_runs.contains_key(task_run) || self.task_runs.len() < 512)
+        {
+            self.task_runs.insert(task_run.to_string(), id.clone());
+        }
+        // A foreground sub-agent's end is reported as a background task's, right before the Agent call's own result: no finished
+        // background work here, so the notification settles nothing, copies nothing and opens no notice run.
+        if kind == "agent"
+            && let Some(foreground) = tool_use_id
+            && id == node::agent_node_id(&self.run_id, foreground)
+            && !self.background_tools.contains(foreground)
+        {
+            return;
+        }
+        let status_lower = status.map(str::to_lowercase).unwrap_or_else(|| "completed".into());
+        let state = match status_lower.as_str() {
+            "completed" => "completed",
+            "failed" | "error" => "error",
+            _ => "stopped",
+        };
+        if kind == "agent" {
+            // An agent's result is its report; the summary only fills an empty one until the report comes.
+            let empty = self.nodes[&id].output.as_deref().is_none_or(str::is_empty);
+            let fill = summary.clone().filter(|_| empty);
+            self.update(&id, |n| ExecutionGraphNode {
+                state: if node::terminal(&n.state) { n.state.clone() } else { state.into() },
+                output: fill.or(n.output.clone()),
+                ..n
+            });
+            if empty
+                && summary.is_some()
+                && let Some(output) = self.nodes[&id].output.clone()
             {
-                if notice {
-                    self.join_turn(Opener::Work, None, summary.as_deref(), None);
+                self.agent_summaries.insert(id.clone(), output);
+            }
+            self.add_notice(&id, notice);
+        } else {
+            let file = item.output_file.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            // "Background command "…" completed (exit code 0)", "… failed with exit code 3".
+            let code = summary.as_deref().and_then(|s| EXIT_CODE.captures(s)).and_then(|c| c["code"].parse::<i32>().ok());
+            let claude = self.provider == "claude";
+            self.update(&id, |mut n| {
+                if let Some(file) = file {
+                    n.output_file = Some(file);
                 }
-                continue;
-            }
-            let by_tool = tag(&body, "tool-use-id").map(|t| node::agent_node_id(&self.run_id, &t)).filter(|n| self.nodes.contains_key(n));
-            // The tool use's block while it is open; once it ended, the task id's.
-            let aliased = tag(&body, "task-id").and_then(|t| self.task_aliases.get(&t).cloned());
-            let id = match &by_tool {
-                Some(launched) if !node::terminal(&self.nodes[launched].state) => Some(launched.clone()),
-                _ => aliased.or(by_tool),
-            };
-            let kind = id.as_ref().and_then(|i| self.kind_of(i)).map(str::to_string);
-            let (Some(id), Some(kind)) = (id, kind.filter(|k| matches!(k.as_str(), "task" | "agent"))) else {
-                // Work this run never started (an earlier process's) has no block to copy: its line names the turn's run.
-                if notice {
-                    let line = tag(&body, "summary").or_else(|| tag(&body, "status"));
-                    self.join_turn(Opener::Work, None, line.as_deref(), None);
+                if node::terminal(&n.state) {
+                    return n;
                 }
-                continue;
-            };
-            if let Some(task_run) = tag(&body, "run-id")
-                && (self.task_runs.contains_key(&task_run) || self.task_runs.len() < 512)
-            {
-                self.task_runs.insert(task_run, id.clone());
-            }
-            // A foreground sub-agent's end is reported as a background task's, right before the Agent call's own result: no finished
-            // background work here, so the notification settles nothing, copies nothing and opens no notice run.
-            if kind == "agent"
-                && let Some(foreground) = tag(&body, "tool-use-id")
-                && id == node::agent_node_id(&self.run_id, &foreground)
-                && !self.background_tools.contains(&foreground)
-            {
-                continue;
-            }
-            let status = tag(&body, "status").map(|s| s.to_lowercase()).unwrap_or_else(|| "completed".into());
-            let state = match status.as_str() {
-                "completed" => "completed",
-                "failed" | "error" => "error",
-                _ => "stopped",
-            };
-            let summary = tag(&body, "summary");
-            if kind == "agent" {
-                // An agent's result is its report; the summary only fills an empty one until the report comes.
-                let empty = self.nodes[&id].output.as_deref().is_none_or(str::is_empty);
-                let fill = summary.clone().filter(|_| empty);
-                self.update(&id, |n| ExecutionGraphNode {
-                    state: if node::terminal(&n.state) { n.state.clone() } else { state.into() },
-                    output: fill.or(n.output.clone()),
-                    ..n
-                });
-                if empty
-                    && summary.is_some()
-                    && let Some(output) = self.nodes[&id].output.clone()
-                {
-                    self.agent_summaries.insert(id.clone(), output);
+                n.state = state.into();
+                n.output = summary.or(n.output);
+                if claude && let Some(code) = code {
+                    let mut figures = n.figures.take().unwrap_or_default();
+                    figures.exit_code = Some(code);
+                    n.figures = Some(figures);
                 }
-                self.add_notice(&id, notice);
-            } else {
-                let file = tag(&body, "output-file");
-                // "Background command "…" completed (exit code 0)", "… failed with exit code 3".
-                let code = summary.as_deref().and_then(|s| EXIT_CODE.captures(s)).and_then(|c| c["code"].parse::<i32>().ok());
-                let claude = self.provider == "claude";
-                self.update(&id, |mut n| {
-                    if let Some(file) = file {
-                        n.output_file = Some(file);
-                    }
-                    if node::terminal(&n.state) {
-                        return n;
-                    }
-                    n.state = state.into();
-                    n.output = summary.or(n.output);
-                    if claude && let Some(code) = code {
-                        let mut figures = n.figures.take().unwrap_or_default();
-                        figures.exit_code = Some(code);
-                        n.figures = Some(figures);
-                    }
-                    n
-                });
-                self.add_notice(&id, notice);
-            }
+                n
+            });
+            self.add_notice(&id, notice);
         }
     }
 

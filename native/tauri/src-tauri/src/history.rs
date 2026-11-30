@@ -366,9 +366,19 @@ async fn resume_rows(host: Arc<Host>, search: String, all: bool) -> Result<Value
     let Some(crate::frame::OpenResume { provider, workspace_id, .. }) = crate::frame::open_resume(&host) else { return Ok(Value::Null) };
     let history = of(&host);
     let (serial, cached, cached_all) = {
-        let list = lock(&history.resume);
-        let Some(list) = list.as_ref() else { return Ok(Value::Null) };
-        (list.serial, list.listing.clone(), list.all)
+        let mut list = lock(&history.resume);
+        let Some(list) = list.as_mut() else { return Ok(Value::Null) };
+        let needs_read = list.listing.is_none() || list.all != all;
+        if needs_read {
+            let mut next = lock(&history.serial);
+            *next += 1;
+            list.serial = *next;
+            list.all = all;
+            list.listing = None;
+            (list.serial, None, all)
+        } else {
+            (list.serial, list.listing.clone(), list.all)
+        }
     };
     let listing = match cached {
         Some(listing) if cached_all == all => listing,
