@@ -670,7 +670,18 @@ async fn the_person_at_the_host_allows_or_refuses_a_new_device() {
     let phone_link = silent_host.pairing_url();
     let phone_id = new_client_id();
     let auth = json!({"type":"auth","pairingKey":member(&phone_link, "key"),"clientId":phone_id,"clientName":"Phone"});
-    let (answer, _, _) = phone(&relay.url, &phone_link, auth).await.unwrap();
+    // 4404: the link seen attached was the last host's, going; this host's is coming.
+    let mut tries = 0;
+    let (answer, _, _) = loop {
+        match phone(&relay.url, &phone_link, auth.clone()).await {
+            Ok(done) => break done,
+            Err(None | Some(4404)) if tries < 50 => {
+                tries += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Err(code) => panic!("the phone was not answered: {code:?}"),
+        }
+    };
     assert_eq!(answer["reason"], "approval-denied", "not answered in time is refused");
     until(|| dropped.load(Ordering::SeqCst) == 1, 2000, "the question dropped (its dialog closes)").await;
     assert!(identity.devices().is_empty());

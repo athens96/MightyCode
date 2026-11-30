@@ -15,6 +15,7 @@ param(
     [string]$Exe
 )
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 if (-not $Exe) {
     $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $PSScriptRoot '..\target' }
     $Exe = Join-Path $target 'debug\MightyCode.exe'
@@ -39,7 +40,8 @@ function New-Layout([string]$name) {
     Copy-Item -LiteralPath $Exe -Destination (Join-Path $layout.Staged 'MightyCode.exe')
     New-Item -ItemType Directory -Force (Join-Path $layout.Staged 'claude-mods') | Out-Null
     [IO.File]::WriteAllText((Join-Path $layout.Staged 'claude-mods\mod.json'), '{}')
-    [IO.File]::WriteAllBytes($layout.Package, [Text.Encoding]::ASCII.GetBytes('PK the package the 0.4.x app downloaded'))
+    # The package it was staged from: the helper checks the staged files against it.
+    [IO.Compression.ZipFile]::CreateFromDirectory($layout.Staged, $layout.Package)
     $layout
 }
 

@@ -100,8 +100,6 @@ impl Layout {
         for folder in [&layout.install, &layout.staged] {
             std::fs::create_dir_all(folder).unwrap();
         }
-        // The package's bytes are only re-checked (SHA-256 and size), never unpacked, by the helper.
-        std::fs::write(&layout.package, b"PK\x05\x06 the package the 0.4.x app downloaded and staged").unwrap();
         layout
     }
 
@@ -111,12 +109,20 @@ impl Layout {
         std::fs::write(self.install.join("old.txt"), b"old").unwrap();
     }
 
-    /// The new app in the staged folder: `exe` as `MightyCode.exe`, with a file and a folder only the new version has.
+    /// The new app in the staged folder: `exe` as `MightyCode.exe`, with a file and a folder only the new version has; and the package it
+    /// was staged from (the helper checks the staged files against it).
     fn new_app(&self, exe: &[u8]) {
         std::fs::write(self.staged.join("MightyCode.exe"), exe).unwrap();
         std::fs::write(self.staged.join("new.txt"), b"new").unwrap();
         std::fs::create_dir_all(self.staged.join("claude-mods")).unwrap();
         std::fs::write(self.staged.join("claude-mods").join("mod.json"), b"{}").unwrap();
+        let mut package = zip::ZipWriter::new(std::fs::File::create(&self.package).unwrap());
+        let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (name, bytes) in [("MightyCode.exe", exe), ("new.txt", &b"new"[..]), ("claude-mods/mod.json", &b"{}"[..])] {
+            package.start_file(name, stored).unwrap();
+            std::io::Write::write_all(&mut package, bytes).unwrap();
+        }
+        package.finish().unwrap();
     }
 
     fn log(&self) -> String {
