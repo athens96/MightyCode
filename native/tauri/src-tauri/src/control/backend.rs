@@ -113,14 +113,17 @@ impl Backend for HostBackend {
                     // MC-149: an older script's: refused rather than not kept.
                     Err(ControlError::bad("maxCostUsd is gone: a loop has no cost limit"))
                 }
-                Command::LoopStart { pane, goal, checks, max_iterations, max_minutes, max_cost_usd: None } => {
+                Command::LoopStart { max_minutes: Some(_), .. } => {
+                    Err(ControlError::bad("maxMinutes is gone: a loop has no time limit (warnMinutes sets when the app warns)"))
+                }
+                Command::LoopStart { pane, goal, checks, max_iterations, warn_minutes, max_minutes: None, max_cost_usd: None } => {
                     let pane = self.resolve(&pane)?;
                     let criteria =
                         checks.iter().map(|(name, command)| mighty_delegation::loops::command_criterion(name, command)).collect();
                     let defaults = mighty_delegation::loops::Limits::default();
                     let limits = mighty_delegation::loops::Limits {
                         max_iterations: max_iterations.unwrap_or(defaults.max_iterations),
-                        max_minutes: max_minutes.unwrap_or(defaults.max_minutes),
+                        max_minutes: warn_minutes.unwrap_or(defaults.max_minutes),
                         max_cost_usd: defaults.max_cost_usd,
                     };
                     let record = crate::loops::start(&host, &pane, &goal, criteria, limits).await.map_err(failed)?;

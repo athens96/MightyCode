@@ -164,6 +164,9 @@ pub enum Command {
         goal: String,
         checks: Vec<(String, String)>,
         max_iterations: Option<u32>,
+        /// MC-150: when the page warns that the loop has run long.
+        warn_minutes: Option<u32>,
+        /// An older script's time limit: refused.
         max_minutes: Option<u32>,
         max_cost_usd: Option<f64>,
     },
@@ -241,12 +244,15 @@ impl Command {
             Command::ServerStop { stop_all } => {
                 out.insert("stopAll".into(), json!(stop_all));
             }
-            Command::LoopStart { pane, goal, checks, max_iterations, max_minutes, max_cost_usd } => {
+            Command::LoopStart { pane, goal, checks, max_iterations, warn_minutes, max_minutes, max_cost_usd } => {
                 out.insert("pane".into(), json!(pane));
                 out.insert("goal".into(), json!(goal));
                 out.insert("checks".into(), json!(checks.iter().map(|(n, c)| json!({ "name": n, "command": c })).collect::<Vec<_>>()));
                 if let Some(n) = max_iterations {
                     out.insert("maxIterations".into(), json!(n));
+                }
+                if let Some(m) = warn_minutes {
+                    out.insert("warnMinutes".into(), json!(m));
                 }
                 if let Some(m) = max_minutes {
                     out.insert("maxMinutes".into(), json!(m));
@@ -493,6 +499,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, ControlError> {
                 goal,
                 checks,
                 max_iterations: whole("maxIterations"),
+                warn_minutes: whole("warnMinutes"),
                 max_minutes: whole("maxMinutes"),
                 max_cost_usd: object.get("maxCostUsd").and_then(Value::as_f64),
             }
@@ -635,6 +642,7 @@ mod tests {
                 goal: "CI 초록불까지".into(),
                 checks: vec![("test".into(), "npm test".into())],
                 max_iterations: Some(5),
+                warn_minutes: Some(90),
                 max_minutes: None,
                 max_cost_usd: Some(2.5),
             },

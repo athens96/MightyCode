@@ -170,6 +170,11 @@ export function drivenMinutes(loop: Pick<LoopRecord, 'state' | 'startedAt' | 'fi
   return Math.max(0, Math.floor(loop.activeMinutes + since));
 }
 
+/** MC-150: a loop that is not finished and has run past the time it was to warn at (it goes on all the same). */
+export function ranLong(loop: Pick<LoopRecord, 'state' | 'startedAt' | 'finishedAt' | 'activeMinutes' | 'activeAt' | 'limits'>, now = Date.now()): boolean {
+  return (loop.state === 'running' || loop.state === 'paused') && loop.limits.maxMinutes > 0 && drivenMinutes(loop, now) >= loop.limits.maxMinutes;
+}
+
 /** Formats a minute count using `loop.ui.duration.*` keys. */
 export function formatMinutes(minutes: number, t: Translate): string {
   const safe = Math.max(0, Math.floor(minutes));
@@ -422,8 +427,9 @@ export function loopRowText(loop: LoopRecord, t: Translate, now = Date.now()): {
   }
 
   // MC-141: what it does now says more than what failed last.
+  const long = ranLong(loop, now) ? ` · ${t('loop.ui.long.short', { time: formatMinutes(drivenMinutes(loop, now), t) })}` : '';
   const doing = progressLine(loop, t, now);
-  if (doing) return { iterations, detail: `${doing} · ${iterations}`, cost };
+  if (doing) return { iterations, detail: `${doing} · ${iterations}${long}`, cost };
 
   if (hasGuardFlags(loop)) {
     const firstFlag = guardFlagWords(loop.guard.flags[0]!, t);

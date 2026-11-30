@@ -89,6 +89,7 @@ pub enum LoopStop {
 #[serde(rename_all = "camelCase")]
 pub struct Limits {
     pub max_iterations: u32,
+    /// MC-150: no limit: past it the page warns that the loop has run long, and the loop goes on.
     pub max_minutes: u32,
     pub max_cost_usd: f64,
 }
@@ -477,7 +478,7 @@ pub struct LoopRecord {
     /// The person asked to pause; the loop stops after the current turn and its checks (the page shows "멈추는 중").
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pausing: bool,
-    /// Minutes the loop has been driven, paused time left out: what `maxMinutes` is measured against.
+    /// Minutes the loop has been driven, paused time left out: what the page warns by (`maxMinutes`).
     #[serde(default)]
     pub active_minutes: f64,
     /// MC-149: when `active_minutes` was counted: a page adds what a running loop ran since.
@@ -597,6 +598,19 @@ impl LoopRecord {
     }
 
     /// Whether the criteria still are the ones approved at start.
+    /// MC-151: the runs of its turns, oldest first.
+    pub fn run_ids(&self) -> Vec<String> {
+        let turns = self.iterations.iter().map(|i| (&i.started_at, &i.run_id));
+        let mut all: Vec<_> = turns.chain(self.improvements.iter().map(|i| (&i.started_at, &i.run_id))).collect();
+        all.sort_by_key(|(at, _)| at.as_str());
+        all.into_iter().filter_map(|(_, run)| run.clone()).collect()
+    }
+
+    /// The newest turn's run.
+    pub fn last_run(&self) -> Option<String> {
+        self.run_ids().pop()
+    }
+
     pub fn criteria_intact(&self) -> bool {
         self.criteria_hash == criteria_hash(&self.criteria)
     }
@@ -1765,10 +1779,6 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
             if host.person_acted() {
                 return Improved::Left(LoopState::Stopped, Some(LoopStop::Person));
             }
-            if host.elapsed_minutes() >= f64::from(record.limits.max_minutes) {
-                end = ImproveEnd::MaxMinutes;
-                break 'rounds;
-            }
             if !host.budget_allows() {
                 end = ImproveEnd::Budget;
                 break 'rounds;
@@ -2152,8 +2162,7 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             Control::Stop => Some((LoopState::Stopped, LoopStop::Person)),
             _ if previous_hash.as_deref() == Some(hash.as_str()) => Some((LoopState::Failed, LoopStop::SameFailure)),
             _ if record.iterations.len() as u32 >= record.limits.max_iterations => Some((LoopState::Failed, LoopStop::MaxIterations)),
-            _ if host.elapsed_minutes() >= f64::from(record.limits.max_minutes) => Some((LoopState::Failed, LoopStop::MaxMinutes)),
-            // MC-132: no cost limit for now; `maxCost` stays a word old records may carry.
+            // MC-132: no cost limit; MC-150: nor a time limit (`maxMinutes` is when the page warns). Both stay words old records may carry.
             _ if !host.budget_allows() => Some((LoopState::Failed, LoopStop::Budget)),
             _ => None,
         };
@@ -2874,8 +2883,9 @@ mod tests {
         let mut host = Fake { budget: true, minutes: 500.0, ..Fake::default() };
         host.checks.push_back(vec![result("c1", false, "x")]);
         let mut record = running(vec![command("c1", "t")]);
+        record.limits.max_iterations = 1;
         block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
-        assert_eq!(record.stop_reason, Some(LoopStop::MaxMinutes));
+        assert_ne!(record.stop_reason, Some(LoopStop::MaxMinutes), "MC-150: the time is warned about, never a stop");
     }
 
     #[test]
@@ -3451,7 +3461,7 @@ mod after_pass_tests {
     }
 
     #[test]
-    fn a_failed_turn_and_the_time_end_the_improvements_with_the_pass() {
+    fn a_failed_turn_ends_the_improvements_with_the_pass_and_the_time_does_not() {
         let mut host = folder(&[1]);
         host.turns.push_back((2, TurnOutcome::Ended { run_id: None, cost_usd: None }));
         let mut record = record(&[Lens::Security, Lens::Correctness], 1, false);
@@ -3459,11 +3469,15 @@ mod after_pass_tests {
         assert_eq!((record.state, record.improve_end, host.now), (LoopState::Passed, Some(ImproveEnd::TurnEnded), 1));
         assert_eq!(outcomes(&record), [ImprovementOutcome::Reverted]);
 
-        let mut host = folder(&[1]);
+        let mut host = folder(&[1, 2]);
         host.minutes = 500.0;
         let mut record = self::record(&[Lens::Security], 1, false);
         run(&mut host, &mut record, goal());
-        assert_eq!((record.state, record.improve_end), (LoopState::Passed, Some(ImproveEnd::MaxMinutes)));
+        assert_eq!(
+            (record.state, record.improve_end),
+            (LoopState::Passed, Some(ImproveEnd::Rounds)),
+            "MC-150: run long, improved all the same"
+        );
     }
 
     #[test]

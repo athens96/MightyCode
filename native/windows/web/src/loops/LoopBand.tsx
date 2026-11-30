@@ -4,7 +4,9 @@ import { useEffect, useState } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
 import { openLoopDetail } from './events';
-import { activeLoopForPane, criterionDetail, criterionTitle, firstFailingCriterion, guardFlagWords, hasGuardFlags, iterationProgress, progressLine } from './model';
+import {
+  activeLoopForPane, criterionDetail, criterionTitle, drivenMinutes, firstFailingCriterion, formatMinutes, guardFlagWords, hasGuardFlags, iterationProgress, progressLine, ranLong,
+} from './model';
 import { StatusGlyph } from '../shell/parts';
 import { useNow } from './useNow';
 import './loops.css';
@@ -79,6 +81,14 @@ export function LoopBand({ paneId }: { paneId: string }) {
           </span>
         </>
       ) : null}
+      {ranLong(loop, now) && (
+        <>
+          <span className="loop-band-sep" aria-hidden="true">·</span>
+          <span className="loop-band-long" data-testid="pane-loop-band-long" title={t('loop.ui.long.banner', { time: formatMinutes(drivenMinutes(loop, now), t), set: formatMinutes(loop.limits.maxMinutes, t) })}>
+            {t('loop.ui.long.short', { time: formatMinutes(drivenMinutes(loop, now), t) })}
+          </span>
+        </>
+      )}
       <span className="loop-band-actions">
         {error && <span className="loop-band-err" role="alert">{error}</span>}
         <button

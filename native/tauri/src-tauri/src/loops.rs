@@ -306,9 +306,25 @@ struct AppLoopHost {
     before_minutes: f64,
     /// The loop made its own bot: it may only work in that bot's worktree.
     bot: bool,
+    /// MC-151: the newest turn's run: what the checks after it are put to.
+    turn_run: Option<String>,
 }
 
 impl AppLoopHost {
+    /// MC-151: the turn `run_id` as it is now, kept as the loop's round.
+    fn keep_round(&self, run_id: &str) {
+        let read = {
+            let view = self.host.view();
+            let pane = view.snapshot.session(&self.ctx.pane);
+            pane.and_then(|p| p.graph_runs().iter().find(|r| r.id.as_deref() == Some(run_id)).map(|r| crate::loop_rounds::read(r, false)))
+        };
+        let Some(read) = read else { return };
+        crate::loop_rounds::keep(&self.host, &self.id, run_id, |round| {
+            let checks = std::mem::take(&mut round.checks);
+            *round = crate::loop_rounds::Round { checks, ..read };
+        });
+    }
+
     fn control_now(&self) -> Control {
         lock(&LIVE).get(&self.id).map_or(Control::Stop, |l| l.control)
     }
@@ -362,6 +378,10 @@ impl LoopHost for AppLoopHost {
         };
         if let Some(live) = lock(&LIVE).get_mut(&self.id) {
             live.waiting = None;
+        }
+        if let TurnOutcome::Done { run_id: Some(run), .. } | TurnOutcome::Ended { run_id: Some(run), .. } = &outcome {
+            self.turn_run = Some(run.clone());
+            self.keep_round(run);
         }
         // The person sent something while the turn ran: the loop is theirs to stop.
         if matches!(outcome, TurnOutcome::Done { .. }) && self.person_acted() {
@@ -436,6 +456,9 @@ impl LoopHost for AppLoopHost {
             });
             out.push(result);
         }
+        if let Some(run) = &self.turn_run {
+            crate::loop_rounds::keep(&self.host, &self.id, run, |round| crate::loop_rounds::checked(round, &out));
+        }
         out
     }
 
@@ -481,6 +504,8 @@ impl LoopHost for AppLoopHost {
                 (checkpoints.iter().any(|c| c.kind == "end" || c.kind == "turn"), changes)
             };
             if ended || Instant::now() >= deadline {
+                // Its last snapshot is in: the files it changed.
+                self.keep_round(run_id);
                 return changes;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1391,6 +1416,7 @@ async fn drive_to_end(host: &Arc<Host>, ctx: Context, mut record: LoopRecord, ba
             started: Instant::now(),
             before_minutes,
             bot: record.bot.is_some(),
+            turn_run: record.last_run(),
         };
         loops::drive(&mut driver, &mut record, start, &words).await;
         record.active_minutes = driver.elapsed_minutes();
@@ -1657,8 +1683,33 @@ pub fn forget(host: &Arc<Host>, id: &str) -> Result<(), String> {
         ((), true)
     });
     let _ = std::fs::remove_file(guard_path(host, id));
+    crate::loop_rounds::forget(host, id);
     push(host);
     Ok(())
+}
+
+/// MC-151: what each turn of the loop `id` planned, did, answered and changed, by run id: as kept, else read from its pane while that is
+/// there; the turn under way (an iteration or improvement without its run id yet) is `live`.
+fn rounds_value(host: &Host, id: &str) -> Option<Value> {
+    let record = find(host, id)?;
+    let mut rounds = crate::loop_rounds::load(host, id);
+    let view = host.view();
+    let runs = view.snapshot.session(&record.pane_id).map(|p| p.graph_runs()).unwrap_or_default();
+    for run_id in record.run_ids() {
+        if !rounds.get(&run_id).is_some_and(|r| !r.asked.is_empty())
+            && let Some(run) = runs.iter().find(|r| r.id.as_deref() == Some(run_id.as_str()))
+        {
+            let checks = rounds.remove(&run_id).map(|r| r.checks).unwrap_or_default();
+            rounds.insert(run_id, crate::loop_rounds::Round { checks, ..crate::loop_rounds::read(run, false) });
+        }
+    }
+    let turning = lock(&LIVE).get(id).is_some_and(|l| l.waiting.is_some());
+    let live = turning
+        .then(|| mighty_graph::support::newest_request_run(runs))
+        .flatten()
+        .filter(|r| r.id.as_ref().is_some_and(|run| !rounds.contains_key(run)))
+        .map(|r| crate::loop_rounds::read(r, true));
+    Some(json!({ "rounds": rounds, "live": live }))
 }
 
 // ── the page's methods ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1727,6 +1778,11 @@ pub fn register(methods: &mut Registry) {
             None => start(&host, &arg(&args, "paneId")?, &goal, criteria, limits).await?,
         };
         serde_json::to_value(record).map_err(|e| e.to_string())
+    });
+
+    methods.add("loopRounds", |host: Arc<Host>, args| async move {
+        let id = arg(&args, "id")?;
+        rounds_value(&host, &id).ok_or_else(|| host.locale.get("loop.host.error.notFound"))
     });
 
     methods.add("loopPause", |host: Arc<Host>, args| async move {

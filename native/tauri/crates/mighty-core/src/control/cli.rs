@@ -36,7 +36,7 @@ usage: mighty <command> [options]
   mighty bot pause|resume <@bot>                  put a bot to sleep, or wake it
   mighty bot run <@bot> [--job <name>]            run a bot's schedule or trigger now
   mighty event emit <name> [--data <json>]        wake the triggers listening for an event (release.done)
-  mighty loop start <pane> --goal <text> --check <name=command>… [--max-iterations N] [--max-minutes M]
+  mighty loop start <pane> --goal <text> --check <name=command>… [--max-iterations N] [--warn-minutes M]
                                                   drive a pane until every check passes (Loops (beta) on)
   mighty loop status [<id>]                       the loops, or one
   mighty loop stop <id>                           stop a loop
@@ -97,6 +97,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
                 | "--check"
                 | "--max-iterations"
                 | "--max-minutes"
+                | "--warn-minutes"
                 | "--max-cost"
         )
     };
@@ -264,7 +265,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
         }
         // MC-118
         ["loop", "start", ..] => {
-            allowed(&["--goal", "--check", "--max-iterations", "--max-minutes", "--max-cost"])?;
+            allowed(&["--goal", "--check", "--max-iterations", "--warn-minutes", "--max-minutes", "--max-cost"])?;
             extra(3)?;
             let pane = pane_at(2)?;
             let goal = option("--goal").filter(|g| !g.trim().is_empty()).ok_or_else(|| usage("--goal <text> is needed"))?;
@@ -287,12 +288,17 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
             if option("--max-cost").is_some() {
                 return Err(usage("--max-cost is gone: a loop has no cost limit (the daily budget in Settings stops it)"));
             }
+            // MC-150: nor to a time: it is warned about (`--warn-minutes`).
+            if option("--max-minutes").is_some() {
+                return Err(usage("--max-minutes is gone: a loop has no time limit (--warn-minutes sets when the app warns)"));
+            }
             Command::LoopStart {
                 pane,
                 goal: goal.to_string(),
                 checks,
                 max_iterations: whole("--max-iterations")?,
-                max_minutes: whole("--max-minutes")?,
+                warn_minutes: whole("--warn-minutes")?,
+                max_minutes: None,
                 max_cost_usd: None,
             }
         }
@@ -391,6 +397,7 @@ mod tests {
                 goal: "CI 초록불까지".into(),
                 checks: vec![("test".into(), "npm test".into()), ("lint".into(), "npm run lint".into())],
                 max_iterations: None,
+                warn_minutes: None,
                 max_minutes: None,
                 max_cost_usd: None,
             }
@@ -402,6 +409,8 @@ mod tests {
         assert!(error(&["loop", "start", "p1", "--check", "t=x"]).contains("--goal"));
         assert!(error(&["loop", "start", "p1", "--goal", "g", "--check", "t=x", "--max-cost", "2"]).contains("no cost limit"));
         assert!(!USAGE.contains("--max-cost"));
+        assert!(error(&["loop", "start", "p1", "--goal", "g", "--check", "t=x", "--max-minutes", "60"]).contains("no time limit"));
+        assert!(!USAGE.contains("--max-minutes"));
         assert!(error(&["loop", "start", "p1", "--goal", "g"]).contains("--check"));
         assert!(error(&["loop", "start", "p1", "--goal", "g", "--check", "npm test"]).contains("name=command"));
         assert!(error(&["loop", "start", "p1", "--goal", "g", "--check", "t=x", "--max-iterations", "many"]).contains("whole number"));

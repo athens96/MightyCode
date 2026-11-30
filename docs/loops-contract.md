@@ -26,11 +26,11 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "phase": "verify",             // "prepare" | "build" | "verify" | "repair" | "judge" | "improve" | "done"
   "criteria": [ /* Criterion */ ],
   "criteriaHash": "ab12…",       // sha256 (16 hex) of the approved criteria; they are locked while the loop runs
-  "limits": { "maxIterations": 10, "maxMinutes": 360, "maxCostUsd": 5 }, // 1–50, 1–1440, 0.1–500; outside these the start is refused
+  "limits": { "maxIterations": 10, "maxMinutes": 360, "maxCostUsd": 5 }, // 1–50, 1–1440, 0.1–500; outside these the start is refused. MC-150: maxMinutes is when the page warns, never a stop
   "iterations": [ /* Iteration */ ],
   "guard": { /* Guard */ },
   "costUsd": 1.20,               // the loop's turns, from the usage ledger
-  "activeMinutes": 14.5,         // minutes the loop has actually run (paused time not counted); maxMinutes is measured against it
+  "activeMinutes": 14.5,         // minutes the loop has actually run (paused time not counted); past maxMinutes the page warns (MC-150)
   "activeAt": "…",               // MC-149: when activeMinutes was counted; a page adds the time since for a running loop
   "pausing": false,              // true from loopPause until the current turn and its checks end (state stays running)
   "startedAt": "2026-11-28T10:00:00Z",
@@ -152,7 +152,7 @@ loop; anything else in them refuses the start):
    works in; without a snapshot nothing is improved (`improveEnd: "noSnapshot"`). A restore that fails pauses the loop
    (`restoreFailed`) and is never a pass. Files or a branch that changed after the turn (while it was checked) are somebody else's:
    nothing is taken back and the loop pauses (`filesChanged`, MC-149). While a loop drives a pane, its worktree is neither merged, undone,
-   discarded nor made a pull request of (MC-149). The time limit and the daily budget end the improvements, not the pass (`improveEnd`).
+   discarded nor made a pull request of (MC-149). The daily budget ends the improvements, not the pass (`improveEnd`); the time does not (MC-150; `maxMinutes` stays a word old records carry).
    A restart or stop in the middle leaves that improvement `unfinished`; resuming runs every criterion, and it counts as kept only with no
    fewer tests than before it (`nothing` when it changed nothing).
 3. When an improvement was kept, the judge judges again. `notMet` then goes back to a repair.
@@ -216,7 +216,7 @@ The goal turn lists each criterion with its command and, for a `command` one wit
 
 ## Stop reasons
 
-`prepareFailed` (MC-136), `passed`, `maxIterations`, `maxMinutes`, `maxCost` (MC-132: no longer used: a loop has no cost limit for now; `limits.maxCostUsd`
+`prepareFailed` (MC-136), `passed`, `maxIterations`, `maxMinutes` (MC-150: no longer used: a loop has no time limit), `maxCost` (MC-132: no longer used: a loop has no cost limit for now; `limits.maxCostUsd`
 is still read and written, the sheet no longer asks for it, and the cost shows without a limit), `budget` (the daily budget), `sameFailure` (the same failure twice), `person`
 (the person sent something to the pane or stopped its run), `repairEnded` (a turn failed or waits for the person), `paneClosed`,
 `criterionUnrunnable` (MC-129: the baseline found a deciding criterion's command cannot run here at all — exit 127, a process that
@@ -240,8 +240,20 @@ Errors the page shows as they come: no such pane, the pane already has a running
 criterion, loops are off, a limit out of range (`loop.host.error.limits`; a mistyped limit is refused, never replaced by the default).
 
 `loopPause` takes effect after the current turn and its checks; `loopStop` stops at once (the agent's turn that is running goes on as
-an ordinary request; a check's command that is running is ended, MC-149). The time limit is read between steps: a check under way ends first. `loopResume` on a paused loop checks the folder as it is first, then repairs; pressed while the record is still
+an ordinary request; a check's command that is running is ended, MC-149).  `loopResume` on a paused loop checks the folder as it is first, then repairs; pressed while the record is still
 `pausing`, it cancels the pause. A paused loop does not hold the pane: an ordinary request in it gets the usual verify.
+
+## Rounds (MC-151)
+
+`loopRounds { id }` answers `{ rounds: { <run id>: Round }, live: Round | null }`: what each turn (iteration or improvement, by its
+`runId`) was asked (`asked`), planned (`plan`: the agent's own steps with their times and the files their snapshots saw changed), said on
+the way (`said`), used (`uses` by kind, `helpers`), answered (`answer`), and changed (`files` between the snapshots `base` and `tree`, read
+with `mightyCheckpointDiff`; `more` not listed), and the last result of each of the app's checks after it (`checks`). Texts are redacted
+and cut. They are kept in `<data>/loop-rounds/<loop id>.json`, apart from `loops.json` (pushed whole on every change), and go with
+`loopForget`. A turn not kept (from before MC-151) is read from its pane while that is there. `live` is the turn under way.
+
+The page draws the loop's turns as one line of time, the newest first and open: each judgement with the turn it came after, and why the
+turn was asked for (the goal, the checks that had failed, the judge, the guard).
 
 ## Push
 
@@ -253,7 +265,7 @@ The pane model is not changed.
 
 ## CLI
 
-`mighty loop start <pane> --goal "…" [--check "name=command"]… [--max-iterations N] [--max-minutes M]` (`--max-cost` is refused, MC-149: no loop is held to a cost),
+`mighty loop start <pane> --goal "…" [--check "name=command"]… [--max-iterations N] [--warn-minutes M]` (`--max-cost` and `--max-minutes` are refused, MC-149, MC-150: no loop is held to a cost or a time),
 `mighty loop status [<id>]`, `mighty loop stop <id>` (JSON out, like the other `mighty` commands).
 
 ## Persistence
