@@ -488,7 +488,7 @@ pub fn smoke_section(host: &Arc<Host>, ui: &mut Ui) -> Vec<&'static str> {
     tree_aids(&el, &mut aids);
     for p in ["claude", "codex"] {
         let chips = aids.iter().filter(|a| a.starts_with(&format!("phaseModels-addLevel-{p}-"))).count();
-        if by(&format!("phaseModels-add-{p}")).is_none() || chips != mighty_core::wire::EFFORTS.len() {
+        if by(&format!("phaseModels-add-{p}")).is_none() || chips != mighty_core::wire::run_efforts(p).len() {
             failed.push("addRow");
         }
     }

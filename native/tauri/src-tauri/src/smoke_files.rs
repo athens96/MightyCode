@@ -82,9 +82,10 @@ const PROBE: &str = r#"(async () => {
       if (heads.length) { heads.forEach((h) => h.click()); break; }
       await new Promise((r) => setTimeout(r, 100));
     }
-    const click = () => { const c = room()?.querySelector('.timeline-transcript'); if (!c) return false; const w = document.createTreeWalker(c, NodeFilter.SHOW_TEXT); let n;
+    // Every open row has a transcript (the request's own row too, an empty one); the reply's holds the reference.
+    const click = () => { for (const c of room()?.querySelectorAll('.timeline-transcript') ?? []) { const w = document.createTreeWalker(c, NodeFilter.SHOW_TEXT); let n;
       while ((n = w.nextNode())) { const i = n.textContent.indexOf('src/a.ts:3'); if (i < 0) continue; n.parentElement.scrollIntoView({ block: 'center' }); const r = document.createRange(); r.setStart(n, i + 2); r.setEnd(n, i + 3); const b = r.getBoundingClientRect();
-        n.parentElement.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 })); return true; } return false; };
+        n.parentElement.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 })); return true; } } return false; };
     report.referenceClicked = !!(await until(() => click(), 10000));
     const bubble = () => room()?.querySelector('[data-testid=reference-bubble]');
     report.referenceOpened = !!(await until(() => { const b = bubble(); return !!b && b.dataset.referenceKind === 'source' && b.dataset.referenceLine === '3' && sourceText(b).includes('referenceMarker') && firstLine(b) === '1'; }, 15000));
