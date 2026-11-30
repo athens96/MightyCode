@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::identity::{Identity, PushRegistrationResult, RotationSubscription};
-use crate::push::message::PushMessage;
+use crate::push::message::{self, PushMessage, PushPermission};
 use crate::push::planner::{Planner, PushPane};
 use crate::push::recipients::{self, VIEWING_WINDOW, Viewing};
 use crate::push::seal;
@@ -290,17 +290,23 @@ impl PushHub {
             return None;
         }
         let now = (seams.clock)();
+        let clip = |text: &str, limit: usize| -> String { text.chars().take(limit).collect() };
+        let permission = (kind == message::PERMISSION).then(|| PushPermission {
+            request_id: String::new(),
+            run_id: String::new(),
+            buttons: message::BUTTONS_NONE.to_string(),
+        });
         let msg = PushMessage {
             v: 1,
             id: format!("host:{kind}:{now}"),
             kind: kind.to_string(),
             host_id: self.identity.host_id(),
-            host_name: self.host_name.clone(),
+            host_name: clip(&self.host_name, 80),
             workspace: String::new(),
-            title: title.to_string(),
-            summary: summary.to_string(),
-            session_id: session_id.to_string(),
-            permission: None,
+            title: clip(title, 80),
+            summary: clip(summary, 200),
+            session_id: clip(session_id, 128),
+            permission,
             at: at_text(now),
         };
         let hub = self.clone();

@@ -629,8 +629,13 @@ async fn scheduler(weak: Weak<Host>) {
         let now = Utc::now();
         let jobs = jobs();
         let slots = slots(&jobs);
-        let due = with_state(|state| plan::due(&slots, &mut state.slots, now, &LocalZone));
-        if !due.is_empty() {
+        let (due, slots_changed) = with_state(|state| {
+            let before = state.slots.clone();
+            let due = plan::due(&slots, &mut state.slots, now, &LocalZone);
+            let changed = state.slots != before;
+            (due, changed)
+        });
+        if !due.is_empty() || slots_changed {
             save_state(&host);
         }
         for found in due {

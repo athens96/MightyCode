@@ -78,7 +78,13 @@ export async function startRelay(options: StartRelayOptions = {}): Promise<Relay
   const wss = new WebSocketServer({ noServer: true, maxPayload: config.maxPayload });
 
   httpServer.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    const url = new URL(req.url ?? '/', 'http://relay.invalid');
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', 'http://relay.invalid');
+    } catch {
+      rejectUpgrade(socket);
+      return;
+    }
     if (url.pathname !== WS_PATH) {
       rejectUpgrade(socket);
       return;

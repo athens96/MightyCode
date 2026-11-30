@@ -358,7 +358,8 @@ pub fn efforts(provider: &str, model: &str, catalog: &ModelCatalog, registered: 
         if !entry.supports_effort {
             return vec![];
         }
-        return entry.supported_effort_levels.iter().flatten().flatten().filter(|l| wire::EFFORTS.contains(&l.as_str())).cloned().collect();
+        let known: &[&str] = if provider == "codex" { &wire::CODEX_EFFORTS } else { &wire::EFFORTS };
+        return entry.supported_effort_levels.iter().flatten().flatten().filter(|l| known.contains(&l.as_str())).cloned().collect();
     }
     if provider == "codex"
         || silent_haiku(model, row.and_then(|r| r.supports_effort), row.and_then(|r| r.supported_effort_levels.as_deref()))

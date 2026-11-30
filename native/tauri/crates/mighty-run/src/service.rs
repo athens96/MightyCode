@@ -910,6 +910,8 @@ impl RunService {
         let remote;
         let run_id;
         let holder;
+        let mut prev_note_given: Option<Option<bool>> = None;
+        let mut prev_forked: Option<(Option<mighty_core::model::ForkedFrom>, Option<String>)> = None;
         {
             let mut state = lock(&self.shared.state);
             if state.closing {
@@ -993,6 +995,7 @@ impl RunService {
                 && request.kind == "claude"
                 && let Some(worktree) = pane.pane_worktree.as_ref().filter(|worktree| worktree.note_applies(&request.input))
             {
+                prev_note_given = Some(worktree.note_given);
                 request.input = worktree.with_note(&request.input);
                 for session in state.snapshot.sessions_mut().iter_mut() {
                     if session.id() == request.session_id && session.pane_worktree.is_some() {
@@ -1033,6 +1036,7 @@ impl RunService {
                     }
                 }
                 if next != *link {
+                    prev_forked = Some((pane.forked_from.clone(), pane.resume_id.clone()));
                     let forgets_source = link.pending() && !forks;
                     for session in state.snapshot.sessions_mut().iter_mut() {
                         if session.id() == request.session_id {
@@ -1091,6 +1095,26 @@ impl RunService {
         let session_id = request.session_id.clone();
         // An allowed Antigravity card's rules are in place before its run starts; a remote pane's host puts them in its own settings.
         let held = if remote { Ok(()) } else { self.hold_antigravity_rules(&request).await };
+        let restore_first_run = |state: &mut State| {
+            if prev_note_given.is_none() && prev_forked.is_none() {
+                return;
+            }
+            for session in state.snapshot.sessions_mut().iter_mut() {
+                if session.id() == session_id {
+                    let mut held = RunSession::clone(session);
+                    if let Some(note_given) = prev_note_given
+                        && let Some(wt) = held.pane_worktree.as_mut()
+                    {
+                        wt.note_given = note_given;
+                    }
+                    if let Some((ref forked, ref resume_id)) = prev_forked {
+                        held.forked_from = forked.clone();
+                        held.resume_id = resume_id.clone();
+                    }
+                    *session = Arc::new(held);
+                }
+            }
+        };
         let started = match held {
             Err(error) => Err(error),
             Ok(()) => {
@@ -1098,6 +1122,7 @@ impl RunService {
                     let mut state = lock(&self.shared.state);
                     let cancelled = state.closing || state.routes.get(&session_id).is_none_or(|r| r.cancelled);
                     if cancelled {
+                        restore_first_run(&mut state);
                         let stopped = RunEvent::state(&session_id, "stopped", None);
                         let received = self.shared.receive_locked(&mut state, &stopped);
                         drop(state);
@@ -1130,14 +1155,17 @@ impl RunService {
         match started {
             Ok(Some(())) => Ok(Some(run_id)),
             Ok(None) => {
+                restore_first_run(&mut lock(&self.shared.state));
                 self.shared.receive(RunEvent::state(&session_id, "stopped", None));
                 Ok(None)
             }
             Err(RunError::Cancelled(message)) => {
+                restore_first_run(&mut lock(&self.shared.state));
                 self.shared.receive(RunEvent::state(&session_id, "stopped", None));
                 Err(RunError::Cancelled(message))
             }
             Err(error) => {
+                restore_first_run(&mut lock(&self.shared.state));
                 self.shared.receive(RunEvent::log(&session_id, "error", error.message(), None));
                 self.shared.receive(RunEvent::state(&session_id, "error", None));
                 self.shared.continuation_failed(&request, error.message());
@@ -1418,7 +1446,12 @@ impl RunService {
         if self.mirror_of(session_id).is_some() || self.remote_pane(session_id) || !self.manager.try_steer(session_id, text) {
             return false;
         }
-        self.shared.receive(RunEvent::log(session_id, "user", text, Some("claude")));
+        let provider = lock(&self.shared.state)
+            .snapshot
+            .session(session_id)
+            .and_then(|s| s.provider.clone())
+            .unwrap_or_else(|| "claude".to_string());
+        self.shared.receive(RunEvent::log(session_id, "user", text, Some(provider.as_str())));
         true
     }
 

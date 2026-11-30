@@ -969,7 +969,12 @@ export class RelayConnection {
           this.dropSocket(socket, 'unpaired');
           return;
         }
-        this.sendEncrypted(next);
+        try {
+          this.sendEncrypted(next);
+        } catch {
+          this.releaseAuthLease();
+          if (this.socket === socket) this.dropSocket(socket, 'closed');
+        }
       },
       () => {
         if (this.socket === socket) this.dropSocket(socket, 'closed');
@@ -1105,9 +1110,11 @@ export class RelayConnection {
     // The key stays leased until the token is stored, so whoever is waiting behind us
     // reads the token rather than asking the host for a second one.
     if (stored) {
+      const release = this.authLease;
+      this.authLease = undefined;
       void stored.then(
-        () => this.releaseAuthLease(),
-        () => this.releaseAuthLease(),
+        () => release?.(),
+        () => release?.(),
       );
     } else {
       this.releaseAuthLease();
@@ -1312,7 +1319,10 @@ export class RelayConnection {
     }
     this.pending.clear();
     const queued = this.queue.splice(0, this.queue.length);
-    for (const entry of queued) entry.reject(error);
+    for (const entry of queued) {
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.reject(error);
+    }
   }
 
   private teardown(error: Error): void {

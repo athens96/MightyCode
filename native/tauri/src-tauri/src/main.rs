@@ -22,6 +22,8 @@ mod app_update;
 mod args;
 mod ask;
 mod attention;
+#[cfg(test)]
+mod audit_fixes_tests;
 mod automation;
 mod bodies;
 mod bot;

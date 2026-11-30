@@ -370,7 +370,7 @@ pub fn on_run_event(host: &Arc<Host>, event: &RunEvent) {
     let (provider, remote) = {
         let view = host.view();
         let pane = view.snapshot.session(&event.session_id).cloned();
-        let remote = pane.as_ref().and_then(|p| view.snapshot.workspace(p.workspace_id())).is_some_and(|w| w.remote.is_some());
+        let remote = pane.as_ref().and_then(|p| view.snapshot.workspace(p.workspace_id())).is_some_and(|w| w.remote.is_some() || w.is_ssh());
         (pane.map(|p| p.provider().to_string()), remote)
     };
     // A remote run signs in on its host: this PC's sign-in did not fail.

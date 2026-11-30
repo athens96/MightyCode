@@ -85,6 +85,9 @@ export function useComposerVoice({
   const webAudioCleanupRef = useRef<(() => void) | null>(null);
   const holdStartRef = useRef<number | null>(null);
   const keyHoldActiveRef = useRef(false);
+  const startingRef = useRef(false);
+  const sessionSeqRef = useRef(0);
+  const pttReleasedDuringStartRef = useRef(false);
   const onDictatedRef = useRef(onDictated);
   onDictatedRef.current = onDictated;
 
@@ -146,6 +149,8 @@ export function useComposerVoice({
 
   // Cleanup any live session if the pane unmounts.
   useEffect(() => () => {
+    sessionSeqRef.current += 1;
+    startingRef.current = false;
     stopWebAudioMeter();
     if (webRecRef.current) {
       webCancelledRef.current = true;
@@ -257,43 +262,79 @@ export function useComposerVoice({
   }, [pushLevel, resetVisuals, stopWebAudioMeter, t]);
 
   const startVoice = useCallback(async () => {
-    if (disabled || phaseRef.current !== 'idle') return;
+    if (disabled || phaseRef.current !== 'idle' || startingRef.current) return;
+    startingRef.current = true;
+    pttReleasedDuringStartRef.current = false;
+    const seq = ++sessionSeqRef.current;
     setPermissionDenied(false);
     setVoiceError(null);
     resetVisuals();
 
-    const bcp47 = bcp47ForAppLanguage(activeAppLanguage(store.getState().snapshot?.languagePreference));
-    let hints = hintsRef.current;
     try {
-      const hintReply = await bridge.call<{ hints?: string[] }>('voiceHints', { paneId });
-      if (hintReply?.hints) {
-        hints = hintReply.hints;
-        hintsRef.current = hints;
-      }
-    } catch {
-      // Optional hints call.
-    }
-
-    try {
-      const status = await bridge.call<VoiceStatusResponse>('voiceStatus');
-      if (status?.nativeAvailable) {
-        modeRef.current = 'native';
-        setPhase('recording');
-        const started = await bridge.call<{ started: boolean }>('voiceStart', { paneId, language: bcp47, hints });
-        if (!started?.started) {
-          setPhase('idle');
-          await startWebSpeech(bcp47, hints);
+      const bcp47 = bcp47ForAppLanguage(activeAppLanguage(store.getState().snapshot?.languagePreference));
+      let hints = hintsRef.current;
+      try {
+        const hintReply = await bridge.call<{ hints?: string[] }>('voiceHints', { paneId });
+        if (seq !== sessionSeqRef.current) return;
+        if (hintReply?.hints) {
+          hints = hintReply.hints;
+          hintsRef.current = hints;
         }
-        return;
+      } catch {
+        // Optional hints call.
       }
-    } catch {
-      // Host without voiceStatus falls back to Web Speech.
+      if (seq !== sessionSeqRef.current || pttReleasedDuringStartRef.current) return;
+
+      try {
+        const status = await bridge.call<VoiceStatusResponse>('voiceStatus');
+        if (seq !== sessionSeqRef.current || pttReleasedDuringStartRef.current) return;
+        if (status?.nativeAvailable) {
+          modeRef.current = 'native';
+          setPhase('recording');
+          const started = await bridge.call<{ started: boolean }>('voiceStart', { paneId, language: bcp47, hints });
+          if (seq !== sessionSeqRef.current || pttReleasedDuringStartRef.current) {
+            if (started?.started) {
+              void bridge.call('voiceStop', { paneId, cancel: seq !== sessionSeqRef.current }).catch(() => {});
+            }
+            if (seq === sessionSeqRef.current) {
+              setPhase('idle');
+              resetVisuals();
+            }
+            return;
+          }
+          if (!started?.started) {
+            setPhase('idle');
+            await startWebSpeech(bcp47, hints);
+          }
+          return;
+        }
+      } catch {
+        if (seq !== sessionSeqRef.current || pttReleasedDuringStartRef.current) return;
+        // Host without voiceStatus falls back to Web Speech.
+      }
+      if (seq !== sessionSeqRef.current || pttReleasedDuringStartRef.current) return;
+      await startWebSpeech(bcp47, hints);
+    } finally {
+      if (seq === sessionSeqRef.current) {
+        startingRef.current = false;
+        pttReleasedDuringStartRef.current = false;
+      }
     }
-    await startWebSpeech(bcp47, hints);
   }, [disabled, resetVisuals, store, bridge, paneId, startWebSpeech]);
 
   const stopVoice = useCallback((cancel = false) => {
+    if (startingRef.current && phaseRef.current === 'idle') {
+      sessionSeqRef.current += 1;
+      startingRef.current = false;
+      pttReleasedDuringStartRef.current = false;
+      resetVisuals();
+      return;
+    }
     if (phaseRef.current === 'idle') return;
+    if (cancel) {
+      sessionSeqRef.current += 1;
+      startingRef.current = false;
+    }
     if (modeRef.current === 'native') {
       if (cancel) {
         setPhase('idle');
@@ -371,8 +412,9 @@ export function useComposerVoice({
       const heldMs = Date.now() - (holdStartRef.current ?? Date.now());
       holdStartRef.current = null;
       // Hold >= threshold acts as Push-to-Talk (release to transcribe); a quick tap toggles hands-free dictation!
-      if (heldMs >= PTT_HOLD_THRESHOLD_MS && phaseRef.current === 'recording') {
-        stopVoice(false);
+      if (heldMs >= PTT_HOLD_THRESHOLD_MS) {
+        if (phaseRef.current === 'recording') stopVoice(false);
+        else if (startingRef.current) pttReleasedDuringStartRef.current = true;
       }
     };
     window.addEventListener('keyup', onWindowKeyUp);
@@ -397,8 +439,9 @@ export function useComposerVoice({
     if (holdStartRef.current === null) return;
     const heldMs = Date.now() - holdStartRef.current;
     holdStartRef.current = null;
-    if (heldMs >= PTT_HOLD_THRESHOLD_MS && phaseRef.current === 'recording') {
-      stopVoice(false);
+    if (heldMs >= PTT_HOLD_THRESHOLD_MS) {
+      if (phaseRef.current === 'recording') stopVoice(false);
+      else if (startingRef.current) pttReleasedDuringStartRef.current = true;
     }
   }, [stopVoice]);
 

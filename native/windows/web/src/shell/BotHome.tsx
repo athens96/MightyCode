@@ -175,7 +175,7 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
     onClose();
   };
   return (
-    <aside className="report-box bot-home" role="dialog" aria-label={t('botHome.title', { handle: home.handle })} data-testid="bot-home">
+    <aside className="report-box bot-home" role="dialog" data-page-overlay="" aria-label={t('botHome.title', { handle: home.handle })} data-testid="bot-home">
       <BotHomeView home={home} note={note} busy={busy} actions={{
         onRun: (key) => ask(key, 'botHomeRun', { paneId: pane, key }, null),
         onTurn: (key, on) => ask(key, 'botHomeJob', { paneId: pane, key, on }, null),

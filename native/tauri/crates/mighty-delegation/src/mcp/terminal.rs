@@ -254,7 +254,11 @@ impl TerminalServer {
                 out.end_object();
             })
         };
-        let Some(input) = args.get("arguments") else { return refused() };
+        let empty = Value::Object(serde_json::Map::new());
+        let input = match args.get("arguments") {
+            Some(Value::Null) | None => &empty,
+            Some(value) => value,
+        };
         if tools::validate_in(document, name, input).is_err() {
             return refused();
         }

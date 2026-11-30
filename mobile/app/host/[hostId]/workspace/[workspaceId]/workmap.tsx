@@ -53,6 +53,7 @@ export default function WorkMapScreen() {
   const [map, setMap] = useState<WorkMap | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [reload, setReload] = useState(0);
+  const [settled, setSettled] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [picked, setPicked] = useState<string | undefined>(undefined);
   const [topicIndex, setTopicIndex] = useState<number | undefined>(undefined);
@@ -79,7 +80,10 @@ export default function WorkMapScreen() {
         setError(describeError(reason));
       })
       .finally(() => {
-        if (!controller.signal.aborted) setRefreshing(false);
+        if (!controller.signal.aborted) {
+          setRefreshing(false);
+          setSettled((count) => count + 1);
+        }
       });
     return () => controller.abort();
   }, [client, reload, workspaceId]);
@@ -89,7 +93,7 @@ export default function WorkMapScreen() {
     if (summarizing === null) return undefined;
     const timer = setTimeout(() => setReload((count) => count + 1), SUMMARY_POLL_MS);
     return () => clearTimeout(timer);
-  }, [map, summarizing]);
+  }, [map, settled, summarizing]);
 
   // A read that failed while the tunnel was down is tried again once it is back.
   useEffect(

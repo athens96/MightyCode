@@ -268,20 +268,25 @@ async fn remove(git: &Git, root: &str, found: &[Leftover]) -> Vec<String> {
         }
         if let Some(folder) = &leftover.folder {
             let path = Path::new(folder);
+            let mut git_err: Option<String> = None;
             let listed = leftover.repo.is_some();
             if listed {
                 let repo = leftover.repo.as_deref().unwrap_or_default();
                 let removed = run(git, &["worktree", "remove", "--force", "--force", folder], repo, GIT_TIMEOUT).await;
                 if removed.as_ref().is_none_or(|r| r.exit_code != 0) && path.exists() {
-                    failed.push(match &removed {
+                    git_err = Some(match &removed {
                         Some(r) => format!("{} ({})", leftover.id, mighty_delegation::git::message(r)),
                         None => leftover.id.clone(),
                     });
                 }
             }
             let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-            if path.exists() && !is_link && path.parent() == Some(root_path.as_path()) && std::fs::remove_dir_all(path).is_err() {
-                failed.push(leftover.id.clone());
+            if path.exists() && !is_link && path.parent() == Some(root_path.as_path()) {
+                if std::fs::remove_dir_all(path).is_err() {
+                    failed.push(git_err.unwrap_or_else(|| leftover.id.clone()));
+                }
+            } else if let Some(err) = git_err {
+                failed.push(err);
             }
         }
     }

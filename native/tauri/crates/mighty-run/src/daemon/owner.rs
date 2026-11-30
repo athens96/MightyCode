@@ -173,6 +173,11 @@ impl Route {
         lock(&self.adoptions).insert(key.to_string(), adoption);
     }
 
+    /// Removes a pending adoption entry for `key` if adoption failed before consuming it.
+    pub fn forget_expected(&self, key: &str) {
+        lock(&self.adoptions).remove(key);
+    }
+
     fn take_adoption(&self, key: &str) -> Option<Adoption> {
         lock(&self.adoptions).remove(key)
     }

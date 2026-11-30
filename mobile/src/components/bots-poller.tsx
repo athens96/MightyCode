@@ -60,7 +60,13 @@ export function BotsPoller({ hostId, everyMs }: { hostId: string; everyMs?: numb
   }, [everyMs, read, supported]);
 
   useEffect(() => registerBotsRefresh(hostId, read), [hostId, read]);
-  useEffect(() => () => inflight.current?.abort(), []);
+  useEffect(() => () => {
+    if (inflight.current) {
+      inflight.current.abort();
+      inflight.current = null;
+      mark(hostId, { loading: false });
+    }
+  }, [hostId, mark]);
 
   return null;
 }

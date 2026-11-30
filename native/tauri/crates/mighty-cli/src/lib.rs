@@ -35,7 +35,7 @@ pub enum Route {
 pub fn route(args: &[OsString]) -> Route {
     match args.first().and_then(|first| first.to_str()) {
         None if args.is_empty() => Route::Cli,
-        Some(first) if CONTROL_WORDS.contains(&first) => Route::Cli,
+        Some(first) if CONTROL_WORDS.contains(&first) || first.starts_with("--profile=") => Route::Cli,
         _ => Route::Open,
     }
 }

@@ -583,15 +583,13 @@ pub fn folder_of(snapshot: &mighty_core::model::AppSnapshot, session_id: &str) -
     if pane.mirror.is_some() {
         return None;
     }
+    let workspace = snapshot.workspace(pane.workspace_id())?;
+    if workspace.remote.is_some() || workspace.is_ssh() {
+        return None;
+    }
     let folder = match pane.working_folder.as_deref().filter(|f| !f.is_empty()) {
         Some(folder) => folder.to_string(),
-        None => {
-            let workspace = snapshot.workspace(pane.workspace_id())?;
-            if workspace.remote.is_some() {
-                return None;
-            }
-            workspace.path.clone().filter(|p| !p.is_empty())?
-        }
+        None => workspace.path.clone().filter(|p| !p.is_empty())?,
     };
     let folder = PathBuf::from(folder);
     folder.is_absolute().then_some(folder)

@@ -205,7 +205,7 @@ pub async fn open(host: &Arc<Host>, provider: &str) {
 /// C# `ShowPluginBrowser`: the window over `workspace`, read once it shows, until it closes; its browser then (none when another
 /// sheet held the window). A remote workspace is refused with C#'s sentence.
 pub async fn show(host: &Arc<Host>, provider: &str, workspace: Workspace) -> Result<Option<Arc<ClaudePluginBrowser>>, String> {
-    if workspace.remote().is_some() {
+    if workspace.remote().is_some() || workspace.is_ssh() {
         return Err(get("remote.workspace.pluginsOnHost"));
     }
     let updates = crate::updates::of(host).ok_or_else(|| "the run engine is not ready".to_string())?;

@@ -292,7 +292,7 @@ impl WorkMapSummaryStore {
             let (Some(range_end), Some(topics)) = (property(value, "rangeEnd").and_then(Value::as_str), property(value, "topics")) else {
                 continue;
             };
-            let Ok(topics) = serde_json::from_value::<Vec<StoredTopic>>(topics.clone()) else { return IndexMap::new() };
+            let Ok(topics) = serde_json::from_value::<Vec<StoredTopic>>(topics.clone()) else { continue };
             out.insert(
                 key.clone(),
                 WorkMapStoredSummary {

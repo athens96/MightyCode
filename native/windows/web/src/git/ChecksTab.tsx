@@ -218,27 +218,29 @@ export function ChecksTab({ workspaceId, paneId, active, refreshNonce, busy, onF
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const reading = useRef(false);
+  const reqSeqRef = useRef(0);
 
   useEffect(() => {
     if (!active || !workspaceId) return undefined;
     let live = true;
+    let inFlight = false;
     const read = () => {
-      if (reading.current || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
-      reading.current = true;
+      if (inFlight || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+      const seq = ++reqSeqRef.current;
+      inFlight = true;
       setLoading(true);
       void bridge.call<ChecksModel>('gitWorkbenchChecks', { workspaceId, paneId }).then(
         (next) => {
-          if (!live || !next) return;
+          if (!live || seq !== reqSeqRef.current || !next) return;
           setModel(next);
           setError(null);
           const ids = new Set(next.threads.ok ? next.threads.value.map((thread) => thread.id) : []);
           setSelected((prev) => new Set([...prev].filter((id) => ids.has(id))));
         },
-        (reason: unknown) => { if (live) setError(reason instanceof Error ? reason.message : String(reason)); },
+        (reason: unknown) => { if (live && seq === reqSeqRef.current) setError(reason instanceof Error ? reason.message : String(reason)); },
       ).finally(() => {
-        reading.current = false;
-        if (live) setLoading(false);
+        inFlight = false;
+        if (live && seq === reqSeqRef.current) setLoading(false);
       });
     };
     read();

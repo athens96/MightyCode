@@ -611,34 +611,50 @@ async fn submit(
     probe.settings = pane.settings.clone();
     probe.attachments = (!files.is_empty()).then(|| files.clone());
     probe.validate().map_err(|_| MobileError::Invalid)?;
-    if busy(host, id) {
-        // A busy pane always queues the text as its next request, whatever mode the phone sent; a full queue refuses first.
-        let drained = {
-            let mut view = host.view();
+    enum Decision {
+        Queued,
+        Start(u64),
+    }
+    let decision = {
+        let mut view = host.view();
+        let is_busy = {
+            let Some(live_pane) = view.snapshot.session(id) else { return Err(not_found_session()) };
+            let flags = view.panes.get(id).is_some_and(|u| u.view.starting || u.view.queue_starting);
+            flags || live_pane.status() == "running" || running(host, id) || crate::updates::holds(host, &view.snapshot, live_pane)
+        };
+        if is_busy {
+            if queue_id.is_some() {
+                return Err(request(409, "Session is still running."));
+            }
             let ui = panes::ui(&mut view, id).map_err(|_| not_found_session())?;
             if ui.queue.items().len() >= queue::MAXIMUM_ITEMS {
                 return Err(request(409, l.get("remote.error.queueFull")));
             }
             let override_mode = queue::background::queued_override(ui.view.launches_in_plan_mode);
-            ui.queue.add(&text, files, override_mode, prepared, false, &l).map_err(|e| request(409, e.to_string()))?;
+            ui.queue.add(&text, files.clone(), override_mode, prepared, false, &l).map_err(|e| request(409, e.to_string()))?;
             ui.dirty = true;
-            true
-        };
-        if drained && !busy(host, id) {
-            crate::composer::drain_queue(host.clone(), id.to_string());
+            Decision::Queued
+        } else {
+            let ui = panes::ui(&mut view, id).map_err(|_| not_found_session())?;
+            ui.submission += 1;
+            ui.view.starting = true;
+            ui.dirty = true;
+            Decision::Start(ui.submission)
         }
-        return Ok(SubmitReceipt::new("queued"));
-    }
-    let submission = {
-        let mut view = host.view();
-        let ui = panes::ui(&mut view, id).map_err(|_| not_found_session())?;
-        ui.submission += 1;
-        ui.view.starting = true;
-        ui.dirty = true;
-        ui.submission
+    };
+    let submission = match decision {
+        Decision::Queued => {
+            if !busy(host, id) {
+                crate::composer::drain_queue(host.clone(), id.to_string());
+            }
+            return Ok(SubmitReceipt::new("queued"));
+        }
+        Decision::Start(submission) => submission,
     };
     let outcome = start(host, id, &text, files, prepared, queue_id, submission).await;
-    if let Some(ui) = host.view().panes.get_mut(id) {
+    if let Some(ui) = host.view().panes.get_mut(id)
+        && ui.submission == submission
+    {
         ui.view.starting = false;
         ui.dirty = true;
     }

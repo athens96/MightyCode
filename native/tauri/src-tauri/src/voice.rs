@@ -190,6 +190,45 @@ fn is_distinctive_code_term(term: &str) -> bool {
     has_mixed || has_punct
 }
 
+/// Replaces all case-insensitive occurrences of `needle` in `haystack` with `replacement` using exact UTF-8 char boundaries.
+fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return haystack.to_string();
+    }
+    let needle_lower: Vec<char> = needle.to_lowercase().chars().collect();
+    if needle_lower.is_empty() {
+        return haystack.to_string();
+    }
+    let mut lowered: Vec<char> = Vec::with_capacity(haystack.len());
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(haystack.len());
+    for (start, ch) in haystack.char_indices() {
+        let end = start + ch.len_utf8();
+        for lc in ch.to_lowercase() {
+            lowered.push(lc);
+            ranges.push((start, end));
+        }
+    }
+    let mut out = String::with_capacity(haystack.len());
+    let mut last_byte = 0usize;
+    let mut i = 0usize;
+    while i + needle_lower.len() <= lowered.len() {
+        if lowered[i..i + needle_lower.len()] == needle_lower[..] {
+            let match_start = ranges[i].0;
+            let match_end = ranges[i + needle_lower.len() - 1].1;
+            if match_start >= last_byte {
+                out.push_str(&haystack[last_byte..match_start]);
+                out.push_str(replacement);
+                last_byte = match_end;
+                i += needle_lower.len();
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&haystack[last_byte..]);
+    out
+}
+
 /// Normalizes spoken file-extension phrases (`"dot tsx"`, localized spoken dot) and restores exact identifier/filename casing from `hints`.
 pub fn apply_code_term_hints(transcript: &str, hints: &[String], spoken_dot: &str) -> String {
     if transcript.trim().is_empty() {
@@ -203,12 +242,7 @@ pub fn apply_code_term_hints(transcript: &str, hints: &[String], spoken_dot: &st
             patterns.push(format!(" {dot_word} {ext}"));
         }
         for pat in patterns {
-            let lower_pat = pat.to_lowercase();
-            loop {
-                let lower_norm = normalized.to_lowercase();
-                let Some(idx) = lower_norm.find(&lower_pat) else { break };
-                normalized.replace_range(idx..idx + pat.len(), &format!(".{ext}"));
-            }
+            normalized = replace_case_insensitive(&normalized, &pat, &format!(".{ext}"));
         }
     }
 

@@ -838,13 +838,19 @@ pub(crate) async fn discard_confirmed(host: &Arc<Host>, ids: &[String]) -> bool 
             all = false;
             continue;
         }
+        let worktree_path = child_worktree_path(&app, id);
         let Some(mut pending) = app.merged_discard_offer(id).await else {
             all = false;
             continue;
         };
         loop {
             match app.discard_child(&pending).await.map(|note| note.result) {
-                Some(DelegationCardResult::Done) => break,
+                Some(DelegationCardResult::Done | DelegationCardResult::DoneUnsaved(_)) => {
+                    if let Some((checkout, path)) = worktree_path.as_ref() {
+                        crate::worktree_lifecycle::release_local_worktree(host, checkout, path);
+                    }
+                    break;
+                }
                 Some(DelegationCardResult::Reconfirm(nested)) => {
                     pending.nested = Some(nested);
                     if !confirm_discard(host, &pending).await {
@@ -915,6 +921,7 @@ pub(crate) async fn phone_discard_children(host: &Arc<Host>, ids: &[String]) -> 
             refused.get_or_insert(why);
             continue;
         }
+        let worktree_path = child_worktree_path(&app, id);
         let Some(pending) = app.ask_to_discard_child(id).await else {
             refused.get_or_insert(host.locale.get("phone.worktree.busy"));
             continue;
@@ -931,7 +938,11 @@ pub(crate) async fn phone_discard_children(host: &Arc<Host>, ids: &[String]) -> 
             Some(_) => {}
         }
         match app.discard_child(&pending).await {
-            Some(note) if matches!(note.result, DelegationCardResult::Done | DelegationCardResult::DoneUnsaved(_)) => {}
+            Some(note) if matches!(note.result, DelegationCardResult::Done | DelegationCardResult::DoneUnsaved(_)) => {
+                if let Some((checkout, path)) = worktree_path.as_ref() {
+                    crate::worktree_lifecycle::release_local_worktree(host, checkout, path);
+                }
+            }
             Some(note) if matches!(note.result, DelegationCardResult::Reconfirm(_)) => {
                 refused.get_or_insert(host.locale.get("phone.compare.nested"));
             }
@@ -966,15 +977,29 @@ fn child_may_be_touched(host: &Host, app: &DelegationApp, id: &str) -> bool {
         && child.parent_checkout.as_deref().is_none_or(|checkout| may_touch(host, Path::new(checkout)))
 }
 
+fn child_worktree_path(app: &DelegationApp, id: &str) -> Option<(String, String)> {
+    let file = app.coordinator()?.file();
+    let child = file.children.iter().find(|child| child.id == id)?;
+    let checkout = child.parent_checkout.clone().unwrap_or_else(|| child.worktree_path.clone());
+    Some((checkout, child.worktree_path.clone()))
+}
+
 /// C# `DiscardChild`: the confirmation names the worktrees nested in the child's that go with it; when more are nested by the time it
 /// runs, nothing is removed and it asks again naming them all.
 async fn discard_child(host: &Arc<Host>, app: &DelegationApp, id: &str) {
     if host.view().dialog_open {
         return;
     }
+    let worktree_path = child_worktree_path(app, id);
     let Some(mut pending) = app.ask_to_discard_child(id).await else { return };
     while confirm_discard(host, &pending).await {
         match app.discard_child(&pending).await.map(|note| note.result) {
+            Some(DelegationCardResult::Done | DelegationCardResult::DoneUnsaved(_)) => {
+                if let Some((checkout, path)) = worktree_path.as_ref() {
+                    crate::worktree_lifecycle::release_local_worktree(host, checkout, path);
+                }
+                break;
+            }
             Some(DelegationCardResult::Reconfirm(nested)) => pending.nested = Some(nested),
             _ => break,
         }
@@ -1002,6 +1027,7 @@ async fn offer_discard_after_merge(host: &Arc<Host>, app: &DelegationApp, id: &s
     if host.view().dialog_open {
         return;
     }
+    let worktree_path = child_worktree_path(app, id);
     let Some(mut pending) = app.merged_discard_offer(id).await else { return };
     let locale = host.locale;
     let nothing_nested = pending.nested.as_ref().is_some_and(Vec::is_empty);
@@ -1025,10 +1051,21 @@ async fn offer_discard_after_merge(host: &Arc<Host>, app: &DelegationApp, id: &s
     {
         return;
     }
-    while let Some(DelegationCardResult::Reconfirm(nested)) = app.discard_child(&pending).await.map(|note| note.result) {
-        pending.nested = Some(nested);
-        if !confirm_discard(host, &pending).await {
-            break;
+    loop {
+        match app.discard_child(&pending).await.map(|note| note.result) {
+            Some(DelegationCardResult::Done | DelegationCardResult::DoneUnsaved(_)) => {
+                if let Some((checkout, path)) = worktree_path.as_ref() {
+                    crate::worktree_lifecycle::release_local_worktree(host, checkout, path);
+                }
+                break;
+            }
+            Some(DelegationCardResult::Reconfirm(nested)) => {
+                pending.nested = Some(nested);
+                if !confirm_discard(host, &pending).await {
+                    break;
+                }
+            }
+            _ => break,
         }
     }
 }

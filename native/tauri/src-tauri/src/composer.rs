@@ -1230,6 +1230,7 @@ pub fn register(methods: &mut Registry) {
         let mut combined_scanned = crate::saved_prompts::slash_commands(&host, Some(pane.workspace_id()), &host.locale);
         combined_scanned.extend(scanned);
         let view = host.view();
+        let ssh_session = view.snapshot.workspace(pane.workspace_id()).is_some_and(|w| w.is_ssh());
         Ok(with_menu_inputs(&host, &view, &pane, |i| {
             let mut cat = menus::slash_catalog(i, &combined_scanned);
             if pane.kind() != "shell" {
@@ -1287,7 +1288,7 @@ pub fn register(methods: &mut Registry) {
                 }
 
                 // MC-28: another agent's read-only opinion (advisor.rs), one or two side by side; the agent and question follow.
-                if !i.remote_session {
+                if !i.remote_session && !ssh_session {
                     for (name, key) in [("advisor", "slash.builtin.advisor"), ("committee", "slash.builtin.committee")] {
                         let description = host.locale.get(key);
                         let command = mighty_composer::slash::SlashCommand::new(

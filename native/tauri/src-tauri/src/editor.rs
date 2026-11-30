@@ -63,6 +63,8 @@ pub fn set_choice(host: &Host, value: &str) {
             if let Err(error) = prefs.set(PREF, PrefValue::Text(value.clone())) {
                 host.log.line(&format!("external editor not saved: {error}"));
                 lock(&STATE).held = Some(value);
+            } else {
+                lock(&STATE).held = None;
             }
         }
         None => lock(&STATE).held = Some(value),
@@ -225,7 +227,7 @@ pub async fn open_remote(host: &Host, workspace: &mighty_core::model::Workspace,
         return Ok(());
     }
     let name = editor.name.clone();
-    match tauri::async_runtime::spawn_blocking(move || crate::platform::open_url(&uri)).await {
+    match tauri::async_runtime::spawn_blocking(move || crate::platform::open_editor_uri(&uri)).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(error)) => Err(locale.get_with("editor.error.failed", &[("editor", &name), ("reason", &error)])),
         Err(error) => Err(error.to_string()),

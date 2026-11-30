@@ -1825,6 +1825,7 @@ pub fn phase_models(value: Option<&PhaseModelsSnapshot>) -> Option<PhaseModelsSn
     let v = value?;
     let model = |name: &Option<String>| Some(if is_model(name.as_deref()) { name.clone().unwrap_or_default() } else { "default".into() });
     let effort = |e: &Option<String>| e.clone().filter(|e| EFFORTS.contains(&e.as_str()));
+    let codex_effort = |e: &Option<String>| e.clone().filter(|e| wire::CODEX_EFFORTS.contains(&e.as_str()));
     Some(PhaseModelsSnapshot {
         claude_main: model(&v.claude_main),
         claude_opus_alias: model(&v.claude_opus_alias),
@@ -1833,10 +1834,10 @@ pub fn phase_models(value: Option<&PhaseModelsSnapshot>) -> Option<PhaseModelsSn
         claude_subagent_default: model(&v.claude_subagent_default),
         codex_review_model: model(&v.codex_review_model),
         codex_subagent_default: model(&v.codex_subagent_default),
-        codex_plan_mode_reasoning_effort: Some(effort(&v.codex_plan_mode_reasoning_effort).unwrap_or_else(|| "default".into())),
+        codex_plan_mode_reasoning_effort: Some(codex_effort(&v.codex_plan_mode_reasoning_effort).unwrap_or_else(|| "default".into())),
         claude_main_effort: effort(&v.claude_main_effort),
-        codex_main_effort: effort(&v.codex_main_effort),
-        codex_subagent_effort: effort(&v.codex_subagent_effort),
+        codex_main_effort: codex_effort(&v.codex_main_effort),
+        codex_subagent_effort: codex_effort(&v.codex_subagent_effort),
     })
 }
 

@@ -739,7 +739,7 @@ impl OutputRing {
             self.partial.push_str(segment);
             if self.partial.len() > 4096 {
                 let keep_from =
-                    self.partial.char_indices().rev().find(|(idx, _)| self.partial.len() - *idx <= 4096).map(|(idx, _)| idx).unwrap_or(0);
+                    self.partial.char_indices().find(|(idx, _)| self.partial.len() - *idx <= 4096).map(|(idx, _)| idx).unwrap_or(0);
                 self.partial.drain(..keep_from);
             }
             if parts.peek().is_some() {

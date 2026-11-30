@@ -152,6 +152,10 @@ pub fn phase_models(value: &PhaseModelsSnapshot) -> bool {
         let e = e.as_deref().unwrap_or("default");
         e == "default" || wire::EFFORTS.contains(&e)
     };
+    let codex_effort = |e: &Option<String>| {
+        let e = e.as_deref().unwrap_or("default");
+        e == "default" || wire::CODEX_EFFORTS.contains(&e)
+    };
     [
         &value.claude_main,
         &value.claude_opus_alias,
@@ -163,9 +167,10 @@ pub fn phase_models(value: &PhaseModelsSnapshot) -> bool {
     ]
     .into_iter()
     .all(model)
-        && [&value.codex_plan_mode_reasoning_effort, &value.claude_main_effort, &value.codex_main_effort, &value.codex_subagent_effort]
+        && effort(&value.claude_main_effort)
+        && [&value.codex_plan_mode_reasoning_effort, &value.codex_main_effort, &value.codex_subagent_effort]
             .into_iter()
-            .all(effort)
+            .all(codex_effort)
 }
 
 /// `CapabilityProblem(request, caps)`: what the host's CLI cannot run (M/CoreValidation.validateCapabilities); None when it can.

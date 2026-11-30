@@ -186,7 +186,7 @@ export function EventCard({ record: r, expanded, onToggle, onReplay, onOpenUrl }
 
 /** MC-99: an action waiting for the person: the event (type and subject, its title), the rule and where, what will run, and
  *  실행 / 건너뛰기. Waiting shows as the header's dot and words, never a colored edge. */
-export function ApprovalCard({ approval: a, busy, onDecide }: { approval: Approval; busy: boolean; onDecide: (run: boolean) => void }) {
+export function ApprovalCard({ approval: a, busy, paused = false, onDecide }: { approval: Approval; busy: boolean; paused?: boolean; onDecide: (run: boolean) => void }) {
   const { t } = useServices();
   return (
     <article className="report-card approval-card" data-testid="approval-card">
@@ -204,7 +204,7 @@ export function ApprovalCard({ approval: a, busy, onDecide }: { approval: Approv
         <div><dt>{t('automation.approvals.when')}</dt><dd>{clockOf(a.at)}</dd></div>
       </dl>
       <div className="report-actions">
-        <button type="button" className="btn primary" disabled={busy} data-testid="approval-run" onClick={() => onDecide(true)}>{t('automation.approvals.run')}</button>
+        <button type="button" className="btn primary" disabled={busy || paused} data-testid="approval-run" onClick={() => onDecide(true)}>{t('automation.approvals.run')}</button>
         <button type="button" className="btn" disabled={busy} data-testid="approval-skip" onClick={() => onDecide(false)}>{t('automation.approvals.skip')}</button>
       </div>
     </article>
@@ -228,6 +228,7 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
   const reportsUnread = useStoreSelector((state) => state.shell?.botReportsUnread ?? 0);
   const noticesUnread = useStoreSelector((state) => state.shell?.noticesUnread ?? 0);
   const eventsVersion = useStoreSelector((state) => state.shell?.eventInboxVersion ?? 0);
+  const automationPaused = useStoreSelector((state) => state.shell?.automationPaused ?? false);
   const approvalsWaiting = useStoreSelector((state) => state.shell?.automationApprovals ?? 0);
   const [tab, setTab] = useState<NoticeTab>(() => asked ?? (approvalsWaiting > 0 ? 'events' : openingTab(noticesUnread, reportsUnread)));
   const [approvals, setApprovals] = useState<Approval[]>([]);
@@ -352,7 +353,10 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
   const decide = (approval: Approval, run: boolean) => {
     setDeciding(approval.id);
     void bridge.call<{ ok?: boolean; note?: string; error?: string }>('automationApprovalDecide', { id: approval.id, run }).then(
-      (answer) => { setNote(answer.error ?? answer.note ?? null); setApprovals((list) => list.filter((a) => a.id !== approval.id)); },
+      (answer) => {
+        setNote(answer.error ?? answer.note ?? null);
+        if (answer.ok === true) setApprovals((list) => list.filter((a) => a.id !== approval.id));
+      },
       () => setNote(t('automation.policy.approvalGone')),
     ).finally(() => setDeciding(null));
   };
@@ -430,7 +434,7 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
         {tab === 'events' && approvals.length > 0 && (
           <section data-testid="approvals">
             <h4 className="report-day">{t('automation.approvals.title')}</h4>
-            {approvals.map((a) => <ApprovalCard key={a.id} approval={a} busy={deciding === a.id} onDecide={(run) => decide(a, run)} />)}
+            {approvals.map((a) => <ApprovalCard key={a.id} approval={a} busy={deciding === a.id} paused={automationPaused} onDecide={(run) => decide(a, run)} />)}
           </section>
         )}
         {tab === 'events'

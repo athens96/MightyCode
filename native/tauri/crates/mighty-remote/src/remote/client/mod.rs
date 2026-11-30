@@ -364,7 +364,7 @@ impl RemoteClient {
             endpoint: link.endpoint.clone(),
             credential: Credential::PairingKey { client_id: new_client_id(), key: link.pairing_key.clone() },
         };
-        let (relay, info) = self.reach_relay(&id, &secret).await?;
+        let (relay, info) = self.reach_relay(&id, &secret, false).await?;
         // The token the host gave back (or, when it could not save it, the key again) is what the vault keeps.
         let kept = PairedSecret { credential: relay.credential(), ..secret }.encode();
         let label = if label.is_empty() && !link.name.is_empty() { link.name.as_str() } else { label };
@@ -507,14 +507,15 @@ impl RemoteClient {
         };
         let _connecting = Connecting { client: self.clone(), address: address.clone() };
         let result = async {
-            let (link, info) = if paired::is_relay_address(&address) {
+            let (link, info, updated_key) = if paired::is_relay_address(&address) {
                 let secret = PairedSecret::decode(&key).ok_or_else(|| message(get("remote.pair.error.secretDamaged")))?;
-                let (relay, info) = self.reach_relay(id, &secret).await?;
-                (Link::Relay(relay), info)
+                let (relay, info) = self.reach_relay(id, &secret, true).await?;
+                let kept = PairedSecret { credential: relay.credential(), ..secret }.encode().to_string();
+                (Link::Relay(relay), info, Some(kept))
             } else {
                 let parsed = RemoteAddress::parse(&address).map_err(message)?;
                 let (target, info) = self.reach(&parsed, &key).await?;
-                (Link::Http(target), info)
+                (Link::Http(target), info, None)
             };
             let result = {
                 let mut gate = lock(&self.0.gate);
@@ -522,6 +523,9 @@ impl RemoteClient {
                 // Disconnected, removed, replaced or lost while this one waited on the host: that newer state stands.
                 match gate.connections.get_mut(id) {
                     Some(current) if current_now => {
+                        if let Some(kept) = updated_key {
+                            current.key = Some(kept);
+                        }
                         let (target, relay) = link.into_parts();
                         current.target = target;
                         if let Some(old) = std::mem::replace(&mut current.relay, relay) {
@@ -758,15 +762,18 @@ impl RemoteClient {
     /// A paired host reached through its relay: the link started with `secret` (a token the host gives back on the way is kept in the
     /// vault under `id` at once), its first session up, and its /info read and checked as over Tailscale. The link is closed on any
     /// failure.
-    async fn reach_relay(&self, id: &str, secret: &PairedSecret) -> Result<(RelayClient, RemoteWireInfo), ClientError> {
+    async fn reach_relay(&self, id: &str, secret: &PairedSecret, persist_token: bool) -> Result<(RelayClient, RemoteWireInfo), ClientError> {
         let options = &self.0.options;
         let proxy = options.relay_proxy.clone().unwrap_or_else(|| Arc::new(paired::DirectProxy));
         let (keys, saved_id, endpoint) = (self.0.keys.clone(), id.to_string(), secret.endpoint.clone());
-        // Only a connection already saved keeps a later token here; a pairing keeps the one it gets when it saves the connection.
-        let known = lock(&self.0.gate).connections.contains_key(id);
-        let on_token: Option<TokenSink> = known.then(|| {
+        let gate_ref = self.0.clone();
+        // Only an existing connection refresh persists a token upgrade directly; a pairing/re-pairing keeps the one it gets when it saves.
+        let on_token: Option<TokenSink> = persist_token.then(|| {
             let sink: TokenSink = Arc::new(move |credential: &Credential| {
                 let text = PairedSecret { endpoint: endpoint.clone(), credential: credential.clone() }.encode();
+                if let Some(current) = lock(&gate_ref.gate).connections.get_mut(&saved_id) {
+                    current.key = Some(text.to_string());
+                }
                 let (keys, id) = (keys.clone(), saved_id.clone());
                 tokio::task::spawn_blocking(move || {
                     let _ = keys.save(&id, &text);

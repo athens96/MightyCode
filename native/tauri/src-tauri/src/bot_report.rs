@@ -314,7 +314,9 @@ pub fn file(host: &Arc<Host>, caller: &str, value: &str) -> Value {
         run: newest_run(host, Some(caller)),
     };
     let kept = keep(host, report);
-    lock(&FILED).insert(caller.to_string(), kept.id.clone());
+    if let Some(rec) = &record {
+        lock(&FILED).insert(rec.id.clone(), kept.id.clone());
+    }
     let mut answer = json!({ "kept": true, "status": kept.status });
     if !(remember.is_empty() && forget.is_empty()) {
         answer["remembered"] = json!(kept_notes);
@@ -360,7 +362,7 @@ pub fn on_record(host: &Arc<Host>, record: &RunRecord) {
         u64::try_from((b - a).num_seconds()).ok()
     });
     // The report the bot filed during this run: its cost and time.
-    let filed = record.pane.as_deref().and_then(|pane| lock(&FILED).remove(pane));
+    let filed = lock(&FILED).remove(&record.id);
     if let Some(id) = filed {
         let found = with_store(host, |store| match store.reports.iter_mut().find(|r| r.id == id) {
             Some(report) => {

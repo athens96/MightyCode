@@ -111,13 +111,19 @@ const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pen
 }) {
   const { bridge, t } = useServices();
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const openRef = useRef(open);
+  openRef.current = open;
   const [full, setFull] = useState(false);
   // Opening a row aims the diagram at its block (MainWindow.MightyTimeline.cs ToggleTimelineRow).
-  const toggle = useMemo(() => (id: string) => setOpen((s) => {
-    const n = new Set(s);
-    if (!n.delete(id)) { n.add(id); onOpenRow?.(id); }
-    return n;
-  }), [onOpenRow]);
+  const toggle = useMemo(() => (id: string) => {
+    const opening = !openRef.current.has(id);
+    setOpen((s) => {
+      const n = new Set(s);
+      if (!n.delete(id)) n.add(id);
+      return n;
+    });
+    if (opening) onOpenRow?.(id);
+  }, [onOpenRow]);
   const prompt = group.input.split(/\r?\n/).join(' ').trim();
   const resultTone = group.resultTone ?? 'done';
   // M/MightyGraphView.swift timelineGroup: the header, the rows while the request is open, and its result card either way.

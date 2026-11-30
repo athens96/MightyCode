@@ -1006,17 +1006,24 @@ export function closeHostClient(hostId: string): void {
  */
 export async function probeHost(
   credentials: HostCredentials,
-  options: HostLeaseOptions = {},
+  options: HostLeaseOptions & { signal?: AbortSignal } = {},
 ): Promise<RelayHostInfo> {
+  const { signal, ...leaseOptions } = options;
+  if (signal?.aborted) {
+    throw new RelayError('closed');
+  }
   const connection = new RelayConnection(credentials, {
-    ...connectionOptions(options),
+    ...connectionOptions(leaseOptions),
     autoReconnect: false,
   });
+  const onAbort = () => connection.close();
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
     const info = await connection.ready();
     const route = connection.route;
     return route ? { ...info, route } : info;
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     connection.close();
   }
 }

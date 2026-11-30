@@ -177,6 +177,20 @@ mod imp {
         shell_open(url)
     }
 
+    /// Remote-SSH editor URI (`vscode://vscode-remote/...` or `cursor://vscode-remote/...`) opened without widening [`open_url`].
+    pub fn open_editor_uri(url: &str) -> std::result::Result<(), String> {
+        let valid = !url.chars().any(|c| c.is_control() || c.is_whitespace())
+            && url
+                .split_once("://")
+                .is_some_and(|(scheme, rest)| {
+                    matches!(scheme.to_ascii_lowercase().as_str(), "vscode" | "cursor") && rest.starts_with("vscode-remote/")
+                });
+        if !valid {
+            return Err("not an editor Remote-SSH address".into());
+        }
+        shell_open(url)
+    }
+
     /// Windows' Settings at one of its own pages (`ms-settings:notifications`): only an `ms-settings:` address, which [`open_url`]
     /// refuses.
     pub fn open_settings_page(address: &str) -> std::result::Result<(), String> {

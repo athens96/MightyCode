@@ -88,9 +88,9 @@ function report(
       if (metadata.event === 'tool.complete' || metadata.event === 'tool.waiting') return
       const { event, turnId, tool, durationMs, reason } = metadata
       payload = { event, turnId, tool, durationMs, reason }
-    } else if (graph !== '1' && metadata.event.startsWith('tool.')) {
+    } else if (graph !== '1') {
       // Child ownership is a graph addition. Older rich-activity receivers
-      // continue to receive their previous tool envelope unchanged.
+      // continue to receive their previous envelope without agentId.
       const { agentId: _agentId, ...existing } = metadata
       payload = { ...existing, sequence: order }
     }
@@ -230,10 +230,10 @@ export const register: Register = (on, _options) => {
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    report({ event: 'turn.complete', turnId: e.turnId, durationMs: e.durationMs, reason: e.reason, agentId: e.agentId },
-      () => Promise.all([$.env.get('MIGHTY_CLAUDE_BRIDGE_URL'), $.env.get('MIGHTY_CLAUDE_BRIDGE_TOKEN'), $.env.get('MIGHTY_CLAUDE_RUN_ID'), $.session.id(), $.env.get('MIGHTY_CLAUDE_ACTIVITY')]),
-      (url, init) => $.http.fetch(url, init))
     const agentId = identity(e.agentId)
+    report({ event: 'turn.complete', turnId: e.turnId, durationMs: e.durationMs, reason: e.reason, agentId },
+      () => Promise.all([$.env.get('MIGHTY_CLAUDE_BRIDGE_URL'), $.env.get('MIGHTY_CLAUDE_BRIDGE_TOKEN'), $.env.get('MIGHTY_CLAUDE_RUN_ID'), $.session.id(), $.env.get('MIGHTY_CLAUDE_ACTIVITY'), $.env.get('MIGHTY_CLAUDE_GRAPH')]),
+      (url, init) => $.http.fetch(url, init))
     if (agentId) {
       reportGraph('agent.complete', { ...graphAgents.get(agentId), version: 1,
         phase: e.reason === 'aborted' ? 'stopped' : e.reason === 'error' || e.reason === 'refusal' ? 'error' : 'completed',
@@ -259,7 +259,7 @@ export const register: Register = (on, _options) => {
       const result = await next(e)
       const agentId = identity(result.agentId)
       if (agentId) {
-        const started = { ...fields, agentId, model: clean(result.model, 200, true) }
+        const started = { ...fields, agentId, model: clean(result.model, 200, true) || fields.model }
         remember(graphAgents, agentId, started)
         if (parentToolUseId) reportGraph('agent.spawn', { ...started, version: 1, phase: 'running' }, context, send)
       } else if (parentToolUseId) {

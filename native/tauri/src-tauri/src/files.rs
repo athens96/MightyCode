@@ -1206,6 +1206,7 @@ pub fn register(methods: &mut Registry) {
                 value
             })
             .collect();
+        crate::review::changed(&host);
         Ok(json!({"outcomes": outcomes, "items": items.iter().map(mighty_files::revert::Item::to_json).collect::<Vec<_>>()}))
     });
     // 바뀐 부분별 받기·버리기 (MC-30): one file of the request, its diff against the original and each hunk's fingerprint, decision and

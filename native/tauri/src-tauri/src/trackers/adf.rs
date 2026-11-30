@@ -250,12 +250,26 @@ fn inline_nodes(line: &str) -> Vec<Value> {
     let text = |s: &str| json!({ "type": "text", "text": s });
     let link = |label: &str, href: &str| json!({ "type": "text", "text": label, "marks": [{ "type": "link", "attrs": { "href": href } }] });
     while !rest.is_empty() {
-        let markdown_link = rest.find('[').and_then(|open| {
-            let close = rest[open..].find("](")? + open;
-            let end = rest[close + 2..].find(')')? + close + 2;
-            let href = &rest[close + 2..end];
-            (href.starts_with("https://") || href.starts_with("http://")).then_some((open, &rest[open + 1..close], href, end + 1))
-        });
+        let markdown_link = (|| {
+            let mut search = 0usize;
+            while let Some(rel_close) = rest[search..].find("](") {
+                let close = search + rel_close;
+                if let Some(open) = rest[..close].rfind('[') {
+                    let label = &rest[open + 1..close];
+                    if !label.is_empty() && !label.contains(']') && !label.contains('[')
+                        && let Some(rel_end) = rest[close + 2..].find(')')
+                    {
+                        let end = close + 2 + rel_end;
+                        let href = &rest[close + 2..end];
+                        if href.starts_with("https://") || href.starts_with("http://") {
+                            return Some((open, label, href, end + 1));
+                        }
+                    }
+                }
+                search = close + 2;
+            }
+            None
+        })();
         let bare = ["https://", "http://"].iter().filter_map(|scheme| rest.find(scheme)).min();
         match (markdown_link, bare) {
             (Some((open, label, href, after)), b) if b.is_none_or(|b| open <= b) => {

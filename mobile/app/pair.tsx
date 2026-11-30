@@ -54,16 +54,33 @@ export default function PairScreen() {
     setError(parsed.ok ? undefined : parsed.error);
   }, [deepLinkUrl]);
 
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const probeAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      probeAbortRef.current?.abort();
+      probeAbortRef.current = null;
+    };
+  }, []);
+
   const pair = useCallback(
     async (payload: PairingPayload) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
       setBusy(true);
       setError(undefined);
+      const controller = new AbortController();
+      probeAbortRef.current = controller;
       try {
         // iOS allows plain `ws://` only inside the local network, so a public relay
         // behind `ws://` would fail as a silent connection timeout. Say so instead.
         const blocked = relayTransportError(payload.relayUrl, Platform.OS);
         if (blocked) {
-          setError(blocked);
+          if (mountedRef.current) setError(blocked);
           return;
         }
         // `clientId` travels with the pairing key so the Mac can register this phone and
@@ -71,6 +88,7 @@ export default function PairScreen() {
         // is read here rather than from the store, so a cold start or a deep link into
         // this screen can never pair without one.
         const clientId = await ensureClientId();
+        if (!mountedRef.current || controller.signal.aborted) return;
         const info = await probeHost(
           {
             serverId: payload.serverId,
@@ -82,8 +100,14 @@ export default function PairScreen() {
             ...(payload.directEndpoints ? { directEndpoints: payload.directEndpoints } : {}),
           },
           // The computer asks its user before it lets a new phone in: say so meanwhile.
-          { onAwaitingApproval: () => setAwaiting(true) },
+          {
+            onAwaitingApproval: () => {
+              if (mountedRef.current) setAwaiting(true);
+            },
+            signal: controller.signal,
+          },
         );
+        if (!mountedRef.current || controller.signal.aborted) return;
         const saved = await addHost(
           { ...payload, name: payload.name || info.hostName || payload.serverId },
           {
@@ -94,16 +118,21 @@ export default function PairScreen() {
             route: info.route,
           },
         );
+        if (!mountedRef.current) return;
         showToast(t('phone.pair.paired', { name: saved.name }), 'success');
         // Back down to the tabs — or onto them, after a pairing link opened this screen
         // alone — and then into the new host, so its back button leads to the tabs.
         router.dismissTo('/');
         router.push(`/host/${saved.id}`);
       } catch (caught) {
-        setError(describeError(caught));
+        if (mountedRef.current && !controller.signal.aborted) setError(describeError(caught));
       } finally {
-        setBusy(false);
-        setAwaiting(false);
+        if (probeAbortRef.current === controller) probeAbortRef.current = null;
+        busyRef.current = false;
+        if (mountedRef.current) {
+          setBusy(false);
+          setAwaiting(false);
+        }
       }
     },
     [addHost, ensureClientId],
@@ -111,7 +140,7 @@ export default function PairScreen() {
 
   const onScanned = useCallback(
     (value: string) => {
-      if (busy) return;
+      if (busyRef.current) return;
       const parsed = parsePairingUrl(value);
       if (!parsed.ok) {
         setError(parsed.error);
@@ -119,7 +148,7 @@ export default function PairScreen() {
       }
       void pair(parsed.value);
     },
-    [busy, pair],
+    [pair],
   );
 
   const onManualSubmit = useCallback(() => {

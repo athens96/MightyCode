@@ -492,7 +492,7 @@ impl DelegationApp {
         let service = self.service()?;
         let snapshot = service.snapshot();
         let pane = snapshot.session(session_id)?;
-        let workspace = snapshot.workspace(pane.workspace_id()).filter(|workspace| workspace.remote.is_none())?;
+        let workspace = snapshot.workspace(pane.workspace_id()).filter(|workspace| workspace.remote.is_none() && !workspace.is_ssh())?;
         let activity = self.runs.activity(session_id, pane.status() == "running" || service.has_route(session_id));
         let run_id = self.runs.run_id(session_id);
         let refused = activity == DelegationPaneActivity::Finished
@@ -559,7 +559,7 @@ impl DelegationApp {
 
     /// C# `WorktreeHostFolder`: the folder a top-level agent pane's runs work in; None for a remote workspace's pane.
     fn worktree_host_folder(&self, snapshot: &AppSnapshot, session: &RunSession) -> Option<String> {
-        let workspace = snapshot.workspace(session.workspace_id()).filter(|workspace| workspace.remote.is_none())?;
+        let workspace = snapshot.workspace(session.workspace_id()).filter(|workspace| workspace.remote.is_none() && !workspace.is_ssh())?;
         Some(app_host::run_workspace(session, workspace).path().to_string())
     }
 
@@ -574,7 +574,7 @@ impl DelegationApp {
     }
 
     fn remote(snapshot: &AppSnapshot, session: &RunSession) -> bool {
-        snapshot.workspace(session.workspace_id()).is_some_and(|workspace| workspace.remote.is_some())
+        snapshot.workspace(session.workspace_id()).is_some_and(|workspace| workspace.remote.is_some() || workspace.is_ssh())
     }
 
     /// C# `SecondSend`: a new child worktree for a pane that may have children (delegation on, loaded and live, its folder last checked
@@ -923,7 +923,7 @@ impl DelegationApp {
     pub fn workspace_removal_refusal(&self, workspace_id: &str) -> Option<DelegationReasonCode> {
         let coordinator = self.coordinator()?;
         let snapshot = self.snapshot();
-        let workspace = snapshot.workspace(workspace_id).filter(|workspace| workspace.remote.is_none())?;
+        let workspace = snapshot.workspace(workspace_id).filter(|workspace| workspace.remote.is_none() && !workspace.is_ssh())?;
         let panes: HashSet<String> =
             snapshot.sessions().iter().filter(|s| s.workspace_id() == workspace_id).map(|s| s.id().to_string()).collect();
         coordinator.workspace_removal_refusal(&panes, workspace.path())

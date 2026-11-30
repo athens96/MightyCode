@@ -229,7 +229,7 @@ export function Shell() {
       setGitWorkbenchState({
         open: true,
         workspaceId: detail?.workspaceId ?? activeWorkspaceId,
-        paneId: detail?.paneId ?? activePaneId,
+        paneId: detail?.paneId !== undefined ? detail.paneId : activePaneId,
         tab: detail?.tab === 'checks' ? 'checks' : 'changes',
       });
     };
@@ -358,7 +358,7 @@ export function Shell() {
           <LazyGitWorkbenchPanel
             open={gitWorkbenchState.open}
             workspaceId={gitWorkbenchState.workspaceId ?? activeWorkspaceId}
-            paneId={gitWorkbenchState.paneId ?? activePaneId}
+            paneId={gitWorkbenchState.paneId}
             initialTab={gitWorkbenchState.tab}
             onClose={() => setGitWorkbenchState((prev) => ({ ...prev, open: false }))}
           />

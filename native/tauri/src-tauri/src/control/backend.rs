@@ -51,6 +51,9 @@ fn workspace_json(snapshot: &mighty_core::model::AppSnapshot, workspace: &mighty
 
 impl Backend for HostBackend {
     fn resolve(&self, pane: &str) -> Result<String, ControlError> {
+        if !pane.starts_with('@') {
+            return Ok(pane.to_string());
+        }
         let host = self.host()?;
         let view = host.view();
         view.snapshot.bot_pane(pane).map(|p| p.id().to_string()).ok_or_else(|| ControlError::not_found("bot"))

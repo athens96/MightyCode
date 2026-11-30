@@ -195,11 +195,11 @@ export function Composer({ session }: { session: RunSession }) {
     if (element) { element.focus(); requestAnimationFrame(() => element.setSelectionRange(element.value.length, element.value.length)); }
   }, [fill, change]);
 
-  const send = useCallback(async (second: boolean) => {
+  const send = useCallback(async (second: boolean, overrideText?: string) => {
     if (sending.current) return;
     sending.current = true;
     setError(null);
-    const sent = editor.current?.value ?? text;
+    const sent = overrideText ?? editor.current?.value ?? text;
     const attachments = state?.attachments ?? [];
     // The words go with the send, which sets the host's draft itself: the write still waiting is dropped, then the editor empties.
     cancelDraft();
@@ -665,12 +665,7 @@ export function Composer({ session }: { session: RunSession }) {
           onChanged={() => setCatalog(null)}
           onPutInComposer={(expanded, sendNow) => {
             if (sendNow) {
-              store.dispatch({ kind: 'fill', paneId, text: expanded, append: false });
-              setTimeout(() => {
-                void bridge.call('send', { paneId, text: expanded, second: false }).then(() => {
-                  change('');
-                }, () => {});
-              }, 0);
+              void send(false, expanded);
             } else {
               const merged = text.trim().length > 0 ? `${text.trimEnd()}\n\n${expanded}` : expanded;
               change(merged);

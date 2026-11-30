@@ -25,8 +25,10 @@ pub(crate) fn placeholders(text: &str) -> Vec<String> {
         let name = after[..close].trim();
         if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-')) {
             out.push(name.to_string());
+            rest = &after[close + 2..];
+        } else {
+            rest = after;
         }
-        rest = &after[close + 2..];
     }
     out
 }
