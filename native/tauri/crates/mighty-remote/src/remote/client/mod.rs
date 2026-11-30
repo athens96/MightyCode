@@ -762,7 +762,12 @@ impl RemoteClient {
     /// A paired host reached through its relay: the link started with `secret` (a token the host gives back on the way is kept in the
     /// vault under `id` at once), its first session up, and its /info read and checked as over Tailscale. The link is closed on any
     /// failure.
-    async fn reach_relay(&self, id: &str, secret: &PairedSecret, persist_token: bool) -> Result<(RelayClient, RemoteWireInfo), ClientError> {
+    async fn reach_relay(
+        &self,
+        id: &str,
+        secret: &PairedSecret,
+        persist_token: bool,
+    ) -> Result<(RelayClient, RemoteWireInfo), ClientError> {
         let options = &self.0.options;
         let proxy = options.relay_proxy.clone().unwrap_or_else(|| Arc::new(paired::DirectProxy));
         let (keys, saved_id, endpoint) = (self.0.keys.clone(), id.to_string(), secret.endpoint.clone());

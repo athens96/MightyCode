@@ -383,7 +383,8 @@ fn download_now(request: &DownloadRequest) -> Result<Downloaded> {
     }
     let slot = Slot::default();
     let watchdog = Watchdog::start(slot.clone(), request.cancel.clone(), deadline)?;
-    let answer = send(&target, request.timeout.min(PHASE_LIMIT), slot, &request.cancel, deadline).map_err(|error| watchdog.explain(error))?;
+    let answer =
+        send(&target, request.timeout.min(PHASE_LIMIT), slot, &request.cancel, deadline).map_err(|error| watchdog.explain(error))?;
     if !(200..300).contains(&answer.status) {
         return Ok(Downloaded { status: answer.status, location: answer.location.clone(), written: 0 });
     }

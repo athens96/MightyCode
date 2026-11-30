@@ -1446,11 +1446,8 @@ impl RunService {
         if self.mirror_of(session_id).is_some() || self.remote_pane(session_id) || !self.manager.try_steer(session_id, text) {
             return false;
         }
-        let provider = lock(&self.shared.state)
-            .snapshot
-            .session(session_id)
-            .and_then(|s| s.provider.clone())
-            .unwrap_or_else(|| "claude".to_string());
+        let provider =
+            lock(&self.shared.state).snapshot.session(session_id).and_then(|s| s.provider.clone()).unwrap_or_else(|| "claude".to_string());
         self.shared.receive(RunEvent::log(session_id, "user", text, Some(provider.as_str())));
         true
     }

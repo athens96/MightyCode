@@ -199,13 +199,7 @@ pub fn sync_snapshot(host: &Host, snapshot: &AppSnapshot, shows_dashboard: bool)
     }
 }
 
-fn sync_board(
-    host: &Host,
-    snapshot: &AppSnapshot,
-    shows_dashboard: bool,
-    board: &mut AttentionBoard,
-    at: i64,
-) -> bool {
+fn sync_board(host: &Host, snapshot: &AppSnapshot, shows_dashboard: bool, board: &mut AttentionBoard, at: i64) -> bool {
     let mut changed = board.retain(|pane| snapshot.session(pane).is_some());
     for session in snapshot.sessions() {
         if session.kind() != "claude" {

@@ -234,7 +234,8 @@ pub(crate) fn from_markdown(markdown: &str) -> Value {
     if let Some((lang, lines)) = code {
         // An unclosed fence: its lines as a code block all the same (without emitting an invalid empty text node).
         let text = lines.join("\n");
-        let mut block = json!({ "type": "codeBlock", "content": if text.is_empty() { json!([]) } else { json!([{ "type": "text", "text": text }]) } });
+        let mut block =
+            json!({ "type": "codeBlock", "content": if text.is_empty() { json!([]) } else { json!([{ "type": "text", "text": text }]) } });
         if !lang.is_empty() {
             block["attrs"] = json!({ "language": lang });
         }
@@ -268,7 +269,9 @@ fn inline_nodes(line: &str) -> Vec<Value> {
                 let close = search + rel_close;
                 if let Some(open) = rest[..close].rfind('[') {
                     let label = &rest[open + 1..close];
-                    if !label.is_empty() && !label.contains(']') && !label.contains('[')
+                    if !label.is_empty()
+                        && !label.contains(']')
+                        && !label.contains('[')
                         && let Some(rel_end) = rest[close + 2..].find(')')
                     {
                         let end = close + 2 + rel_end;

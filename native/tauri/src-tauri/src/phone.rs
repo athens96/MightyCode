@@ -658,9 +658,8 @@ async fn submit(
         Decision::Start(submission) => submission,
     };
     let outcome = start(host, id, &text, files, prepared, queue_id, submission).await;
-    if let Some(ui) = host.view().panes.get_mut(id)
-        && ui.submission == submission
-    {
+    // Whatever came of it: a stop meanwhile moved `submission` on and left `starting` to this.
+    if let Some(ui) = host.view().panes.get_mut(id) {
         ui.view.starting = false;
         ui.dirty = true;
     }

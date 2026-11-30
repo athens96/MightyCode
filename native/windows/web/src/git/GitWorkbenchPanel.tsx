@@ -920,7 +920,7 @@ export function GitWorkbenchPanel(props: GitWorkbenchPanelProps) {
                       <div key={hunk.index} className="git-wb-hunk" data-testid={`git-hunk-${hunk.index}`}>
                         <div className="git-wb-hunk-bar">
                           <span className="git-wb-hunk-header mono">{hunk.header}</span>
-                          {!activeFile.conflicted && !diff.truncated && hunk.rawPatch.length > 0 && (
+                          {!activeFile.conflicted && hunk.rawPatch.length > 0 && (
                             <button
                               type="button"
                               className="btn git-wb-hunk-btn"

@@ -2,17 +2,15 @@
 
 use std::path::Path;
 
-use mighty_core::shared_memory::{
-    CachedRemoteState, MemoryScope, SharedMemoryBook, SharedMemoryEntry, write_cached_remote_state,
-};
+use mighty_core::shared_memory::{CachedRemoteState, MemoryScope, SharedMemoryBook, SharedMemoryEntry, write_cached_remote_state};
 
 #[test]
 fn voice_apply_code_term_hints_handles_utf8_case_expansion_without_panicking() {
     // `İ` (U+0130, 2 bytes) lowercases to `i\u{0307}` (3 bytes); `K` (U+212A, 3 bytes) lowercases to `k` (1 byte).
-    let out1 = crate::voice::apply_code_term_hints("İ dot tsx", &[], "점");
+    let out1 = crate::voice::apply_code_term_hints("İ dot tsx", &[], "点");
     assert_eq!(out1, "İ.tsx");
 
-    let out2 = crate::voice::apply_code_term_hints("K dot rs and app 점 json", &[], "점");
+    let out2 = crate::voice::apply_code_term_hints("K dot rs and app 点 json", &[], "点");
     assert_eq!(out2, "K.rs and app.json");
 }
 
@@ -90,11 +88,7 @@ fn shared_memory_deleted_entry_is_not_resurrected_from_remote_cache() {
         updated_by_device_name: "Remote".into(),
         deleted: false,
     };
-    let tombstone = SharedMemoryEntry {
-        updated_at: "2026-11-02T00:00:00Z".into(),
-        deleted: true,
-        ..cached_entry.clone()
-    };
+    let tombstone = SharedMemoryEntry { updated_at: "2026-11-02T00:00:00Z".into(), deleted: true, ..cached_entry.clone() };
 
     write_cached_remote_state(
         &dir,
@@ -121,9 +115,9 @@ fn shared_memory_deleted_entry_is_not_resurrected_from_remote_cache() {
 
 #[test]
 fn voice_state_defers_stop_and_cancel_arriving_during_port_start() {
+    use crate::voice::{StartFinishOutcome, StopAction, VoiceState};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use crate::voice::{StartFinishOutcome, StopAction, VoiceState};
 
     struct FakeSession {
         stops: Arc<AtomicUsize>,

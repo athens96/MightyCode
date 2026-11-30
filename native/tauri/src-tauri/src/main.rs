@@ -24,8 +24,6 @@ mod ask;
 mod attention;
 #[cfg(test)]
 mod audit_fixes_tests;
-#[cfg(test)]
-mod correctness_audit_tests;
 mod automation;
 mod bodies;
 mod bot;
@@ -41,6 +39,8 @@ mod compare;
 mod composer;
 mod control;
 mod conversation_search;
+#[cfg(test)]
+mod correctness_audit_tests;
 mod daemon;
 mod deep_link;
 mod delegation;

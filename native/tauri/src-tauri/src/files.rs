@@ -956,11 +956,10 @@ pub fn register(methods: &mut Registry) {
                 },
             };
             let worker_path = path.clone();
-            let rendered = bounded(move || {
-                model::file_preview(&worker_path, &data, &locale, files.formats.as_ref(), files.ports.pdf.as_ref())
-            })
-            .await
-            .unwrap_or_else(|| model::failed_preview(&path, "", &locale.get("files.preview.failed")));
+            let rendered =
+                bounded(move || model::file_preview(&worker_path, &data, &locale, files.formats.as_ref(), files.ports.pdf.as_ref()))
+                    .await
+                    .unwrap_or_else(|| model::failed_preview(&path, "", &locale.get("files.preview.failed")));
             return Ok(rendered);
         }
         Ok(file_preview(files, host.locale, root, path).await)

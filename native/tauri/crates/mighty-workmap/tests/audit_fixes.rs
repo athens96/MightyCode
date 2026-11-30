@@ -1,5 +1,5 @@
-use mighty_workmap::summary::WorkMapSummaryStore;
 use mighty_workmap::WorkMapTopic;
+use mighty_workmap::summary::WorkMapSummaryStore;
 
 #[test]
 fn summary_store_skips_one_malformed_version_without_discarding_valid_ones() {

@@ -24,11 +24,8 @@ fn codex_session_watcher_does_not_discard_valid_line_at_exact_maximum_line_bytes
     let _ = std::fs::remove_dir_all(&dir);
     let now = DateTimeOffset::now();
     let local = now.to_chrono().with_timezone(&chrono::Local).date_naive();
-    let day_dir = dir
-        .join("sessions")
-        .join(local.format("%Y").to_string())
-        .join(local.format("%m").to_string())
-        .join(local.format("%d").to_string());
+    let day_dir =
+        dir.join("sessions").join(local.format("%Y").to_string()).join(local.format("%m").to_string()).join(local.format("%d").to_string());
     std::fs::create_dir_all(&day_dir).unwrap();
 
     let parent_id = "10000000-0000-4000-8000-000000000001";
@@ -83,15 +80,9 @@ fn codex_session_watcher_does_not_discard_valid_line_at_exact_maximum_line_bytes
     assert_eq!(padded_msg.len(), limit);
     std::fs::write(&file, format!("{meta}\n{start}\n{padded_msg}")).unwrap();
 
-    let mut watcher = CodexSessionWatcher::new(
-        &dir,
-        parent_id,
-        now,
-        "run-1",
-        None,
-        Some(Limits { maximum_line_bytes: limit, ..Limits::default() }),
-    )
-    .expect("watcher");
+    let mut watcher =
+        CodexSessionWatcher::new(&dir, parent_id, now, "run-1", None, Some(Limits { maximum_line_bytes: limit, ..Limits::default() }))
+            .expect("watcher");
     let _ = watcher.poll();
 
     // Now flush the trailing newline.

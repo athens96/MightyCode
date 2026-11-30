@@ -199,8 +199,9 @@ pub fn resolve(relative: &str, root: &Path) -> Option<PathBuf> {
     (contains(&candidate, &real_root) && candidate.exists()).then_some(candidate)
 }
 
-/// Like [`resolve`], but refuses paths whose final component is itself a symlink (checked before dereferencing the leaf).
-pub fn resolve_no_final_symlink(relative: &str, root: &Path) -> Option<PathBuf> {
+/// Like [`resolve`], but a path that leaves the root on its way is refused even when a link brings it back in (`../elsewhere/file`). A
+/// link inside the workspace to a file inside it (`CLAUDE.md` to `AGENTS.md`) is that file; one that leaves it is refused.
+pub fn resolve_within(relative: &str, root: &Path) -> Option<PathBuf> {
     if relative.contains('\0') || relative.contains(':') || relative.len() > MAXIMUM_PATH_BYTES {
         return None;
     }
@@ -227,12 +228,7 @@ pub fn resolve_no_final_symlink(relative: &str, root: &Path) -> Option<PathBuf> 
     if !contains(&real_parent, &real_root) {
         return None;
     }
-    let direct = real_parent.join(file_name);
-    match link_target(&direct) {
-        Ok(None) => {}
-        _ => return None,
-    }
-    let candidate = real_path(&direct)?;
+    let candidate = real_path(&real_parent.join(file_name))?;
     (contains(&candidate, &real_root) && candidate.exists()).then_some(candidate)
 }
 

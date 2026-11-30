@@ -151,10 +151,9 @@ pub fn snippet(text: &str, terms: &[String]) -> String {
     format!("{}{}{}", if start > 0 { "…" } else { "" }, middle.trim(), if end < chars.len() { "…" } else { "" })
 }
 
-/// A term that JSON encoders never escape (plain printable ASCII without quotes, backslashes, or HTML-escapable characters):
-/// safe to pre-filter on the raw JSONL line before JSON decoding. Non-ASCII terms (e.g. Korean/CJK) may be `\uXXXX`-escaped in JSON.
+/// A term that JSON writes as it is, or as `\uXXXX`: one that may be looked for in a raw line without such an escape before it is parsed.
 fn raw(term: &str) -> bool {
-    term.chars().all(|c| c.is_ascii() && !c.is_ascii_control() && !matches!(c, '"' | '\\' | '<' | '>' | '&' | '\'' | '+'))
+    !term.chars().any(|c| c == '"' || c == '\\' || c.is_control())
 }
 
 /// Searches one record's lines: the snippet of its first matching message and how many matched; None when none did.
@@ -168,8 +167,8 @@ pub fn search_lines<'a>(lines: impl IntoIterator<Item = &'a str>, terms: &[Strin
         if index % 4096 == 4095 && cancel.cancelled() {
             return None;
         }
-        // Cheap test before the JSON parse: every term must be somewhere on the line.
-        if !cheap.is_empty() {
+        // Cheap test before the JSON parse: every term must be somewhere on the line (one with `\u` escapes may hold it unseen).
+        if !cheap.is_empty() && !line.contains("\\u") {
             let lower = line.to_lowercase();
             if !cheap.iter().all(|t| lower.contains(t.as_str())) {
                 continue;

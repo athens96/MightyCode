@@ -586,7 +586,7 @@ pub(crate) fn same_file(_expected: &std::fs::Metadata, _opened: &std::fs::Metada
 
 /// The real path of the regular file at `relative` inside `root`; None when it is gone, a link, a folder or leaves the root.
 pub fn regular_file(relative: &str, root: &str) -> Option<PathBuf> {
-    let real = workspace_files::resolve_no_final_symlink(relative, Path::new(root))?;
+    let real = workspace_files::resolve_within(relative, Path::new(root))?;
     let meta = std::fs::symlink_metadata(&real).ok()?;
     (!meta.file_type().is_symlink() && !is_reparse_point(&meta) && meta.file_type().is_file()).then_some(real)
 }

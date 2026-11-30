@@ -137,12 +137,13 @@ pub fn start(host: &Arc<Host>) {
         return;
     }
     let host = host.clone();
+    let generation = app().generation.load(Ordering::SeqCst);
     tauri::async_runtime::spawn(async move {
         // What a crashed daemon left running is ended first, whatever the setting says now (a running one's is left alone).
         let groups = files::folder(&host.data_dir).join(files::GROUPS_FOLDER);
         let _ = tauri::async_runtime::spawn_blocking(move || crate::platform::reap_daemon_groups(&groups)).await;
         if enabled(&host) {
-            connect(&host, true).await;
+            connect(&host, true, generation).await;
         }
     });
 }
@@ -158,11 +159,11 @@ pub fn set_enabled(host: &Arc<Host>, on: bool) {
     {
         host.log.line(&format!("daemon setting not saved: {error}"));
     }
-    app().generation.fetch_add(1, Ordering::SeqCst);
+    let generation = app().generation.fetch_add(1, Ordering::SeqCst) + 1;
     if on {
         let host = host.clone();
         tauri::async_runtime::spawn(async move {
-            connect(&host, true).await;
+            connect(&host, true, generation).await;
         });
     } else {
         app().route.set(None);
@@ -194,9 +195,11 @@ fn launch(host: &Host) -> Result<u32, String> {
 }
 
 /// Connects to the profile's daemon, starting one first when none answers and `start` says so; then takes back what an earlier app
-/// left and routes new work to it.
-async fn connect(host: &Arc<Host>, start: bool) {
-    let generation = app().generation.load(Ordering::SeqCst);
+/// left and routes new work to it. `generation` is the setting's when it was asked for: one turned off (or stopped) since does nothing.
+async fn connect(host: &Arc<Host>, start: bool, generation: u64) {
+    if app().generation.load(Ordering::SeqCst) != generation || !enabled(host) {
+        return;
+    }
     set_phase(host, Phase::Starting);
     let mut client = reach(&host.data_dir, REACH).await;
     if client.is_none() && start {
@@ -253,7 +256,8 @@ async fn connect(host: &Arc<Host>, start: bool) {
 
 /// [`connect`] again (starting a daemon when none answers), as a future of its own type (it is awaited inside `connect`'s own tasks).
 fn connect_again(host: Arc<Host>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-    Box::pin(async move { connect(&host, true).await })
+    let generation = app().generation.load(Ordering::SeqCst);
+    Box::pin(async move { connect(&host, true, generation).await })
 }
 
 /// A daemon that goes: new work runs in the app again (what it held reads as ended); one that died is started again once.

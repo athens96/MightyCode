@@ -1037,7 +1037,17 @@ async fn recent_workspace_activity(host: &Arc<Host>, snapshot: &AppSnapshot, req
             }
             let status_req = SpawnRequest::new(
                 git,
-                ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.quotepath=false", "status", "--porcelain=v1", "-z"],
+                [
+                    "-c",
+                    "core.fsmonitor=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "core.quotepath=false",
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                ],
                 root,
             )
             .env("GIT_TERMINAL_PROMPT", "0");
@@ -1054,11 +1064,7 @@ async fn recent_workspace_activity(host: &Arc<Host>, snapshot: &AppSnapshot, req
                     let xy = String::from_utf8_lossy(&entry[..2]).into_owned();
                     let path = String::from_utf8_lossy(&entry[3..]).into_owned();
                     let is_rename = xy.contains('R') || xy.contains('C');
-                    let orig = if is_rename {
-                        fields.next().map(|b| String::from_utf8_lossy(b).into_owned())
-                    } else {
-                        None
-                    };
+                    let orig = if is_rename { fields.next().map(|b| String::from_utf8_lossy(b).into_owned()) } else { None };
                     if is_sensitive_relative_path(Path::new(&path))
                         || orig.as_deref().is_some_and(|p| is_sensitive_relative_path(Path::new(p)))
                     {

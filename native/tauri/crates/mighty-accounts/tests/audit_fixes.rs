@@ -26,8 +26,5 @@ fn empty_claude_config_dir_does_not_break_keychain_lookup() {
     env.insert("CLAUDE_CONFIG_DIR".to_string(), "".to_string());
 
     let result = claude_credential("/nonexistent-home", &env, Utc::now(), Some(&keychain), false);
-    assert!(
-        matches!(result, ClaudeSignIn::Found(_)),
-        "empty CLAUDE_CONFIG_DIR must fall back to default keychain lookup"
-    );
+    assert!(matches!(result, ClaudeSignIn::Found(_)), "empty CLAUDE_CONFIG_DIR must fall back to default keychain lookup");
 }

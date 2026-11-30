@@ -168,9 +168,7 @@ pub fn phase_models(value: &PhaseModelsSnapshot) -> bool {
     .into_iter()
     .all(model)
         && effort(&value.claude_main_effort)
-        && [&value.codex_plan_mode_reasoning_effort, &value.codex_main_effort, &value.codex_subagent_effort]
-            .into_iter()
-            .all(codex_effort)
+        && [&value.codex_plan_mode_reasoning_effort, &value.codex_main_effort, &value.codex_subagent_effort].into_iter().all(codex_effort)
 }
 
 /// `CapabilityProblem(request, caps)`: what the host's CLI cannot run (M/CoreValidation.validateCapabilities); None when it can.

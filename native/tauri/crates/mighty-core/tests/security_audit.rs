@@ -1,8 +1,8 @@
-use mighty_core::workspace_files::resolve_no_final_symlink;
+use mighty_core::workspace_files::resolve_within;
 
 #[cfg(unix)]
 #[test]
-fn resolve_no_final_symlink_refuses_traversal_bouncing_through_external_symlink() {
+fn resolve_within_refuses_traversal_bouncing_through_external_symlink() {
     let base = std::env::temp_dir().join(format!("mighty-core-sec-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let root = base.join("workspace");
@@ -17,13 +17,13 @@ fn resolve_no_final_symlink_refuses_traversal_bouncing_through_external_symlink(
 
     // Traversing out via `..` and bouncing back through an external symlink must be refused.
     assert_eq!(
-        resolve_no_final_symlink("../bounce/secret.txt", &root),
+        resolve_within("../bounce/secret.txt", &root),
         None,
         "traversal escaping root via '..' must be refused before dereferencing external symlinks"
     );
 
     // Normal in-root traversal that stays inside `root` continues to resolve.
-    assert!(resolve_no_final_symlink("sub/../secret.txt", &root).is_some());
+    assert!(resolve_within("sub/../secret.txt", &root).is_some());
 
     let _ = std::fs::remove_dir_all(&base);
 }

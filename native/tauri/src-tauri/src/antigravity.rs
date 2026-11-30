@@ -196,8 +196,7 @@ pub async fn answer(host: &Arc<Host>, id: &str, request: &PermissionRequest, dec
         // Atomically check busy and claim `ui.view.starting = true` under one view lock so a concurrent send cannot race.
         let claimed = {
             let mut view = host.view();
-            let running = view.snapshot.session(id).is_some_and(|p| p.status() == "running")
-                || service.is_session_running(id);
+            let running = view.snapshot.session(id).is_some_and(|p| p.status() == "running") || service.is_session_running(id);
             let Ok(ui) = panes::ui(&mut view, id) else { return Some(not_pending) };
             let is_busy = running || ui.view.starting || ui.view.queue_starting;
             if is_busy {

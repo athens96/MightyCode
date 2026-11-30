@@ -436,7 +436,8 @@ pub async fn start(host: &Arc<Host>, pane_id: &str, command: AdvisorCommand) {
         let workspace = view.snapshot.workspace(pane.workspace_id()).cloned();
         (pane, workspace)
     };
-    let Some(workspace) = workspace.filter(|w| w.remote.is_none() && !w.is_ssh() && !crate::mirror::is_mirror_workspace(&host.view().snapshot, w.id()))
+    let Some(workspace) =
+        workspace.filter(|w| w.remote.is_none() && !w.is_ssh() && !crate::mirror::is_mirror_workspace(&host.view().snapshot, w.id()))
     else {
         return note(host, pane_id, locale.get("advisor.note.remote"));
     };

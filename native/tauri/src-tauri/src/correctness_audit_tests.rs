@@ -2,9 +2,9 @@
 
 #[test]
 fn voice_state_cancel_immediately_invalidates_session_seq_for_trailing_callbacks() {
+    use crate::voice::{StartFinishOutcome, StopAction, VoiceState};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use crate::voice::{StartFinishOutcome, StopAction, VoiceState};
 
     struct FakeSession {
         cancels: Arc<AtomicUsize>,
@@ -31,20 +31,14 @@ fn voice_state_cancel_immediately_invalidates_session_seq_for_trailing_callbacks
         _ => panic!("expected CancelNow for active session"),
     }
     assert_eq!(cancels.load(Ordering::SeqCst), 1);
-    assert!(
-        !state.is_current(seq_active),
-        "cancelled active voice session must no longer match is_current(seq)"
-    );
+    assert!(!state.is_current(seq_active), "cancelled active voice session must no longer match is_current(seq)");
 
     // Starting session cancelled -> seq must advance immediately before finish_start runs,
     // and finish_start must still cancel the session when port.start() returns.
     let (seq_starting, _) = state.begin_start("pane-2".into());
     assert!(state.is_current(seq_starting));
     assert!(matches!(state.request_stop(Some("pane-2"), true), StopAction::DeferredToStart));
-    assert!(
-        !state.is_current(seq_starting),
-        "cancelled starting voice session must immediately stop matching is_current(seq)"
-    );
+    assert!(!state.is_current(seq_starting), "cancelled starting voice session must immediately stop matching is_current(seq)");
 
     let cancels2 = Arc::new(AtomicUsize::new(0));
     let session2 = Box::new(FakeSession { cancels: cancels2.clone() });
@@ -82,8 +76,5 @@ fn jira_adf_from_markdown_handles_empty_unclosed_fence_and_hostless_urls() {
         })
         .collect();
     assert_eq!(links, vec![("https://example.com/ok", "https://example.com/ok")]);
-    assert_eq!(
-        crate::trackers::adf::to_markdown(&doc),
-        "Use https://. or [bad](https://) and https://example.com/ok."
-    );
+    assert_eq!(crate::trackers::adf::to_markdown(&doc), "Use https://. or [bad](https://) and https://example.com/ok.");
 }

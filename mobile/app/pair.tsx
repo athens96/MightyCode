@@ -56,14 +56,11 @@ export default function PairScreen() {
 
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
-  const probeAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      probeAbortRef.current?.abort();
-      probeAbortRef.current = null;
     };
   }, []);
 
@@ -73,8 +70,6 @@ export default function PairScreen() {
       busyRef.current = true;
       setBusy(true);
       setError(undefined);
-      const controller = new AbortController();
-      probeAbortRef.current = controller;
       try {
         // iOS allows plain `ws://` only inside the local network, so a public relay
         // behind `ws://` would fail as a silent connection timeout. Say so instead.
@@ -88,7 +83,6 @@ export default function PairScreen() {
         // is read here rather than from the store, so a cold start or a deep link into
         // this screen can never pair without one.
         const clientId = await ensureClientId();
-        if (!mountedRef.current || controller.signal.aborted) return;
         const info = await probeHost(
           {
             serverId: payload.serverId,
@@ -104,10 +98,9 @@ export default function PairScreen() {
             onAwaitingApproval: () => {
               if (mountedRef.current) setAwaiting(true);
             },
-            signal: controller.signal,
           },
         );
-        if (!mountedRef.current || controller.signal.aborted) return;
+        // Approved on the computer: kept even when the person went back meanwhile, or the computer would list a phone that forgot it.
         const saved = await addHost(
           { ...payload, name: payload.name || info.hostName || payload.serverId },
           {
@@ -118,16 +111,15 @@ export default function PairScreen() {
             route: info.route,
           },
         );
-        if (!mountedRef.current) return;
         showToast(t('phone.pair.paired', { name: saved.name }), 'success');
+        if (!mountedRef.current) return;
         // Back down to the tabs — or onto them, after a pairing link opened this screen
         // alone — and then into the new host, so its back button leads to the tabs.
         router.dismissTo('/');
         router.push(`/host/${saved.id}`);
       } catch (caught) {
-        if (mountedRef.current && !controller.signal.aborted) setError(describeError(caught));
+        if (mountedRef.current) setError(describeError(caught));
       } finally {
-        if (probeAbortRef.current === controller) probeAbortRef.current = null;
         busyRef.current = false;
         if (mountedRef.current) {
           setBusy(false);

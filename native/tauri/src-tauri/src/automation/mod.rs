@@ -175,6 +175,10 @@ struct Automation {
     wake: tokio::sync::Notify,
     /// Records whose prompt was queued behind a running request: their pane's next run is theirs.
     awaiting_start: Mutex<HashSet<String>>,
+    /// MC-154: the records an earlier app left unsettled: one of them is a pane's only when none of this app's is (a run the daemon kept).
+    left: Mutex<HashSet<String>>,
+    /// MC-154: the records whose run ended, until they are settled: the pane's next run is the next one's.
+    ending: Mutex<HashSet<String>>,
     /// What the last action of the jobs box said.
     message: Mutex<Option<String>>,
     resume: Mutex<Option<mighty_platform::net::Subscription>>,
@@ -214,7 +218,9 @@ pub fn start(host: &Arc<Host>, platform: &mighty_platform::Platform) {
     }
     *lock(&automation().settings) = store::load_settings(&host.data_dir);
     *lock(&automation().state) = store::load_state(&host.data_dir);
-    *lock(&automation().history) = History::load(&store::history_path(&host.data_dir));
+    let history = History::load(&store::history_path(&host.data_dir));
+    *lock(&automation().left) = history.records.iter().filter(|r| !r.state.finished()).map(|r| r.id.clone()).collect();
+    *lock(&automation().history) = history;
     // MC-39's record read here, so Settings draws from memory.
     let _ = wake::record(host);
     // The computer woke: fires due while it slept are looked for now.

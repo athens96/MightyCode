@@ -19,6 +19,7 @@
 //!
 //! Whatever ends a run tells the policy (policy.rs), so what waited for it may start.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -496,10 +497,13 @@ pub fn on_event(host: &Arc<Host>, event: &ControlEvent) {
         }
         EventBody::RunCompleted { status, cost_usd, .. } => {
             let Some(record_id) = oldest_active(pane) else { return };
+            super::lock(&super::automation().ending).insert(record_id.clone());
             let (host, pane, status, cost) = (host.clone(), pane.to_string(), status.clone(), *cost_usd);
             tauri::async_runtime::spawn(async move {
                 let words = last_words(&host, &pane).await;
-                if let Some(record) = with_history(&host, |h| engine::finish_record(h, &record_id, &status, cost, &words, Utc::now())) {
+                let settled = with_history(&host, |h| engine::finish_record(h, &record_id, &status, cost, &words, Utc::now()));
+                super::lock(&super::automation().ending).remove(&record_id);
+                if let Some(record) = settled {
                     publish(&host, "finished", &record);
                     // MC-73: the bot's report of the run: the one it filed, or one made from its answer.
                     crate::bot_report::on_record(&host, &record);
@@ -528,15 +532,11 @@ fn oldest_awaiting(pane: &str) -> Option<String> {
         .map(|r| r.id.clone())
 }
 
-/// The id of the oldest unsettled record currently executing in `pane` (not still queued/awaiting start).
+/// The id of the unsettled record whose run goes on in `pane` ([`engine::active`]).
 fn oldest_active(pane: &str) -> Option<String> {
     let history = super::lock(&super::automation().history);
-    let awaiting = awaiting_start();
-    history
-        .records
-        .iter()
-        .find(|r| !r.state.finished() && r.pane.as_deref() == Some(pane) && !awaiting.contains(&r.id))
-        .map(|r| r.id.clone())
+    let waiting: HashSet<String> = awaiting_start().union(&super::lock(&super::automation().ending)).cloned().collect();
+    engine::active(&history.records, pane, &waiting, &super::lock(&super::automation().left)).map(|r| r.id.clone())
 }
 
 /// The pane's last words (a pull request link is looked for in them).

@@ -2,6 +2,8 @@
 //! budget), its pane, a card waiting, the run's end with its cost and result link, and which job a retry fires again. The app's
 //! fires (src-tauri `automation::fire`) and the end-to-end check drive the same steps.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 
 use super::records::{History, RecordState, RunRecord, find_result_url};
@@ -133,6 +135,13 @@ pub fn blocked(history: &mut History, pane: &str) -> Option<RunRecord> {
     let record = history.open_for_pane(pane)?;
     record.state = RecordState::Blocked;
     Some(record.clone())
+}
+
+/// MC-154: the record whose run goes on in `pane`: the oldest unsettled one of this app's that is not `waiting` (queued and not started,
+/// or ended and not settled yet), else the newest of those an earlier app `left` (a run the daemon kept; the older ones are stale).
+pub fn active<'a>(records: &'a [RunRecord], pane: &str, waiting: &HashSet<String>, left: &HashSet<String>) -> Option<&'a RunRecord> {
+    let mut open = records.iter().filter(|r| !r.state.finished() && r.pane.as_deref() == Some(pane) && !waiting.contains(&r.id));
+    open.clone().find(|r| !left.contains(&r.id)).or_else(|| open.next_back())
 }
 
 /// The exact record `id` waits for the person (an approval or a question).

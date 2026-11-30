@@ -29,26 +29,17 @@ fn verify_staged_tree_rejects_duplicate_and_case_colliding_zip_entries() {
     // Separator-normalized duplicate entry shadowing (`app/MightyCode.exe` vs `app\MightyCode.exe`) must fail closed.
     let dup_zip = base.join("dup.zip");
     make_zip(&dup_zip, &[("app/MightyCode.exe", b"evil-binary"), ("app\\MightyCode.exe", b"good-binary")]);
-    assert!(
-        !verify_staged_tree(&staged, &dup_zip).unwrap(),
-        "zip containing separator-colliding duplicate entry paths must be rejected"
-    );
+    assert!(!verify_staged_tree(&staged, &dup_zip).unwrap(), "zip containing separator-colliding duplicate entry paths must be rejected");
 
     // Case-colliding entries (collide on Windows NTFS / macOS APFS) must fail closed.
     let case_zip = base.join("case.zip");
     make_zip(&case_zip, &[("MightyCode.exe", b"good-binary"), ("mightycode.exe", b"evil-binary")]);
-    assert!(
-        !verify_staged_tree(&staged, &case_zip).unwrap(),
-        "zip containing case-colliding entries must be rejected"
-    );
+    assert!(!verify_staged_tree(&staged, &case_zip).unwrap(), "zip containing case-colliding entries must be rejected");
 
     // Anomalous dot-segment entry must fail closed.
     let dot_zip = base.join("dot.zip");
     make_zip(&dot_zip, &[("./MightyCode.exe", b"good-binary")]);
-    assert!(
-        !verify_staged_tree(&staged, &dot_zip).unwrap(),
-        "zip containing '.' path segments must be rejected"
-    );
+    assert!(!verify_staged_tree(&staged, &dot_zip).unwrap(), "zip containing '.' path segments must be rejected");
 
     let _ = std::fs::remove_dir_all(&base);
 }

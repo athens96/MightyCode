@@ -88,19 +88,16 @@ fn plan_mode_apply_retains_todos_for_antigravity_opencode_and_hermes() {
         event.todos = Some(todos);
 
         let updated = plan_mode::apply(session, &event);
-        assert!(
-            updated.todo_progress.is_some(),
-            "plan_mode::apply must preserve todo_progress for {provider}"
-        );
+        assert!(updated.todo_progress.is_some(), "plan_mode::apply must preserve todo_progress for {provider}");
         assert_eq!(updated.todo_progress.unwrap().items.unwrap().len(), 1);
     }
 }
 
 #[test]
 fn antigravity_lease_rollback_clears_newly_created_markers_on_save_failure() {
-    use std::path::Path;
     use mighty_run::antigravity::leases::AntigravityRuleLeases;
     use mighty_run::antigravity::permissions::AllowGrant;
+    use std::path::Path;
 
     fn failing_replace(_from: &Path, _to: &Path) -> std::io::Result<()> {
         Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "injected save failure"))
@@ -143,17 +140,9 @@ fn phase_section_codex_registration_form_includes_ultra_effort() {
 
     let config = empty_phase_models();
     let tools = PhaseModelTools::default();
-    let form = phase_section::form(
-        &config,
-        &tools,
-        &|provider| ModelCatalog::new(provider, vec![], ""),
-        &|_| vec![],
-    );
+    let form = phase_section::form(&config, &tools, &|provider| ModelCatalog::new(provider, vec![], ""), &|_| vec![]);
     let codex_form = form.providers.iter().find(|p| p.provider == "codex").expect("codex provider form");
-    assert!(
-        codex_form.effort_levels.iter().any(|e| e == "ultra"),
-        "Codex model registration UI must include ultra effort level"
-    );
+    assert!(codex_form.effort_levels.iter().any(|e| e == "ultra"), "Codex model registration UI must include ultra effort level");
     let claude_form = form.providers.iter().find(|p| p.provider == "claude").expect("claude provider form");
     assert!(!claude_form.effort_levels.iter().any(|e| e == "ultra"));
 }

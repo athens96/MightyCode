@@ -370,7 +370,8 @@ pub fn on_run_event(host: &Arc<Host>, event: &RunEvent) {
     let (provider, remote) = {
         let view = host.view();
         let pane = view.snapshot.session(&event.session_id).cloned();
-        let remote = pane.as_ref().and_then(|p| view.snapshot.workspace(p.workspace_id())).is_some_and(|w| w.remote.is_some() || w.is_ssh());
+        let remote =
+            pane.as_ref().and_then(|p| view.snapshot.workspace(p.workspace_id())).is_some_and(|w| w.remote.is_some() || w.is_ssh());
         (pane.map(|p| p.provider().to_string()), remote)
     };
     // A remote run signs in on its host: this PC's sign-in did not fail.
@@ -537,7 +538,6 @@ fn start_background_login(host: &Arc<Host>, provider: &str, automatic: bool, ses
             Some(Ok(true)) if current => login_succeeded(&host, &provider).await,
             Some(Err(failure)) if current && !host.closing() => {
                 lock(&accounts.jobs).remove(&provider);
-                lock(&accounts.busy).remove(&provider);
                 lock(&accounts.gate).stopped(&provider, mighty_core::time::clock_now());
                 lock(&accounts.failures).insert(provider.clone(), failure);
             }
@@ -545,8 +545,9 @@ fn start_background_login(host: &Arc<Host>, provider: &str, automatic: bool, ses
         }
         if accounts.is_job(&provider, serial) {
             lock(&accounts.jobs).remove(&provider);
-            lock(&accounts.busy).remove(&provider);
         }
+        // A job taken off by a cancel lets its provider go too (no other begins while it is busy).
+        lock(&accounts.busy).remove(&provider);
         redraw(&host);
     });
     // Kept on the job for the exit to wait on; a task that already ended took its job with it.
@@ -983,7 +984,8 @@ async fn await_terminal_sign_in(host: &Arc<Host>, provider: &str, closed: Option
         if host.closing() || accounts.closed.load(Ordering::SeqCst) {
             return;
         }
-        if let Some(prev) = lock(&accounts.waits).insert(provider.to_string(), cancel.clone()) {
+        let before = lock(&accounts.waits).insert(provider.to_string(), cancel.clone());
+        if let Some(prev) = before {
             prev.send_replace(true);
         }
         if host.closing() || accounts.closed.load(Ordering::SeqCst) {

@@ -63,7 +63,7 @@ describe('web UI audit fixes', () => {
     expect(botHomeSource).toContain('data-page-overlay=""');
     expect(reportBoxSource).toContain('if (answer.ok === true)');
     expect(shellSource).toContain("detail?.paneId !== undefined ? detail.paneId : activePaneId");
-    expect(gitWorkbenchSource).toContain('!diff.truncated && hunk.rawPatch.length > 0');
+    expect(gitWorkbenchSource).toContain('!activeFile.conflicted && hunk.rawPatch.length > 0');
     expect(timelineSource).not.toMatch(/setOpen\(\(s\)\s*=>\s*\{[^}]*onOpenRow/);
   });
 

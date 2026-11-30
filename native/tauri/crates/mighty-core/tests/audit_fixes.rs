@@ -45,6 +45,32 @@ fn literal_open_braces_cannot_bypass_command_injection_guard_or_fill_strict() {
 }
 
 #[test]
+fn a_run_is_its_record_s_whatever_an_earlier_app_left() {
+    let record = |id: &str, state: &str, pane: &str| -> RunRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "workspace": "w", "name": id, "origin": "app", "kind": "schedule", "firedAt": "2026-11-30T09:00:00Z",
+            "state": state, "pane": pane
+        }))
+        .unwrap()
+    };
+    let set = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<std::collections::HashSet<_>>();
+    let records = [
+        record("stale", "running", "p"),
+        record("kept", "blocked", "p"),
+        record("over", "done", "p"),
+        record("a", "running", "p"),
+        record("b", "running", "p"),
+        record("elsewhere", "running", "q"),
+    ];
+    let of = |waiting: &[&str], left: &[&str]| engine::active(&records, "p", &set(waiting), &set(left)).map(|r| r.id.as_str());
+    assert_eq!(of(&["b"], &["stale", "kept"]), Some("a"), "this app's, not one left");
+    assert_eq!(of(&["a"], &["stale", "kept"]), Some("b"), "the first one ended and is being settled");
+    assert_eq!(of(&["a", "b"], &["stale", "kept"]), Some("kept"), "a run the daemon kept, with others queued behind it");
+    assert_eq!(of(&[], &[]), Some("stale"), "the oldest of this app's");
+    assert!(engine::active(&records, "none", &set(&[]), &set(&[])).is_none());
+}
+
+#[test]
 fn engine_record_targeted_transitions_update_exact_fifo_record_not_newest_queued() {
     let mut history = History::default();
     let now = Utc::now();

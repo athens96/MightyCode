@@ -35,10 +35,7 @@ fn active_workspace_key(host: &Host) -> Option<String> {
         .and_then(|id| view.snapshot.session(id))
         .map(|s| s.workspace_id().to_string())
         .or_else(|| view.snapshot.active_workspace_id.clone());
-    ws_id
-        .and_then(|id| view.snapshot.workspace(&id))
-        .filter(|w| w.remote.is_none())
-        .map(|w| w.path().to_string())
+    ws_id.and_then(|id| view.snapshot.workspace(&id)).filter(|w| w.remote.is_none()).map(|w| w.path().to_string())
 }
 
 /// Reads the registry again and draws the box with it (C# `Populate`).
