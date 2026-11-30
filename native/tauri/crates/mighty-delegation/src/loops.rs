@@ -480,6 +480,9 @@ pub struct LoopRecord {
     /// Minutes the loop has been driven, paused time left out: what `maxMinutes` is measured against.
     #[serde(default)]
     pub active_minutes: f64,
+    /// MC-149: when `active_minutes` was counted: a page adds what a running loop ran since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_at: Option<String>,
     /// MC-128: the criteria before the goal turn; absent for a loop started before it (or one that has not checked yet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<Baseline>,
@@ -557,6 +560,7 @@ impl LoopRecord {
             base_commit: None,
             pausing: false,
             active_minutes: 0.0,
+            active_at: None,
             baseline: None,
             require_new_test: false,
             pause_reason: None,
@@ -1821,7 +1825,9 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
             record.improvements[at].changed_files = changes.files;
             record.improvements[at].added = changes.added;
             record.improvements[at].removed = changes.removed;
-            let same = host.snapshot().await.is_some_and(|now| same_files(&now, &before));
+            // MC-149: what the turn left, files and branch: only that is taken back, never what a person did there since.
+            let left = host.snapshot().await;
+            let same = left.as_ref().is_some_and(|now| same_files(now, &before));
             let holds = if same || turn_failed {
                 false
             } else {
@@ -1869,6 +1875,10 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                 recheck = true;
                 record.improvements[at].outcome = ImprovementOutcome::Nothing;
             } else {
+                if host.snapshot().await != left {
+                    record.pause_reason = Some("filesChanged".into());
+                    return Improved::Left(LoopState::Paused, None);
+                }
                 match host.restore(&before).await {
                     Some(taken_back) => {
                         recheck = true;
@@ -3192,6 +3202,8 @@ mod after_pass_tests {
         checks: usize,
         /// The person sends something once this many checks ran.
         acted_after: Option<usize>,
+        /// The person writes this value while this check (counted) runs.
+        written_at_check: Option<(usize, i32)>,
         /// The values written while a judge judges.
         written_under: VecDeque<i32>,
         judge_cut: bool,
@@ -3219,6 +3231,7 @@ mod after_pass_tests {
             minutes: 0.0,
             checks: 0,
             acted_after: None,
+            written_at_check: None,
             written_under: VecDeque::new(),
             judge_cut: false,
             breaks_after: None,
@@ -3242,6 +3255,11 @@ mod after_pass_tests {
         async fn check(&mut self, criteria: &[Criterion]) -> Vec<CheckResult> {
             self.checks += 1;
             let passed = !self.bad.contains(&self.now) && self.breaks_after.is_none_or(|n| self.checks < n);
+            if let Some((at, value)) = self.written_at_check
+                && at == self.checks
+            {
+                self.now = value;
+            }
             criteria
                 .iter()
                 .map(|c| CheckResult {
@@ -3398,6 +3416,19 @@ mod after_pass_tests {
         assert_eq!(outcomes(&record), [ImprovementOutcome::Reverted]);
         assert_eq!(record.improvements[0].flags, [GuardFlag::TestsRemoved]);
         assert_eq!((host.now, record.guard.tests_now), (1, 10));
+    }
+
+    /// MC-149: the person edited the worktree while the improvement was checked: their edit is not taken back with it.
+    #[test]
+    fn what_a_person_wrote_during_the_checks_is_not_taken_back() {
+        let mut host = folder(&[1, 2]);
+        host.bad = vec![2, 7];
+        host.written_at_check = Some((2, 7));
+        let mut record = record(&[Lens::Security], 1, false);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.pause_reason.as_deref()), (LoopState::Paused, Some("filesChanged")));
+        assert_eq!(host.now, 7, "left as the person has it");
+        assert_eq!(outcomes(&record), [ImprovementOutcome::Unfinished]);
     }
 
     #[test]

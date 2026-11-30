@@ -5096,9 +5096,9 @@
   "loop.ui.improve.end.turnEnded": "エージェントのターンが終わらず終了",
   "loop.ui.improve.end.noSnapshot": "戻せないフォルダのため改善しません",
   "loop.host.prompt.guardBranchChanged": "ボットのワークツリーが自分のブランチにないか、マージやリベースが終わっていません。最初のブランチに戻り、途中のマージは中止してください。作業内容はそのブランチのファイルに残っている必要があります。",
-  "loop.host.note.pausedChanged": "ループ「{title}」を一時停止しました。判定中にボットのワークツリーのファイルが変わり続け、何を判定したか確定できません。そのフォルダに書き込んでいるもの（エディタ、開発サーバー）を止めてから続けてください。",
+  "loop.host.note.pausedChanged": "ループ「{title}」を一時停止しました。確認または判定の間にボットのワークツリーのファイルが変わったため、何を確認したか確定できず、元にも戻していません。そのフォルダーに書き込んでいるもの（エディター、開発サーバー）を止めてから続けてください。",
   "loop.ui.guard.branchChanged": "ボットのブランチから外れた",
-  "loop.ui.pause.filesChanged": "判定中にファイルが変わり停止",
+  "loop.ui.pause.filesChanged": "確認中にファイルが変わり停止",
   "loop.ui.progress.title": "今していること",
   "loop.ui.progress.prepare": "ワークツリーを準備中",
   "loop.ui.progress.baseline": "開始時の確認中",
@@ -5175,5 +5175,6 @@
   "botHome.started": "@{handle} に送りました。",
   "botHome.lastRun": "前回の実行: {state}",
   "loop.ui.detail.merged": "マージしました（{sha}）",
-  "loop.ui.detail.reviewClosed": "ボットの画面は閉じられています。変更はマージ済みか破棄済み、または残したワークツリーにあります。"
+  "loop.ui.detail.reviewClosed": "ボットの画面は閉じられています。変更はマージ済みか破棄済み、または残したワークツリーにあります。",
+  "paneWorktree.error.loopRuns": "このペインではループが実行中です。停止するか、終わってから行ってください。"
 }

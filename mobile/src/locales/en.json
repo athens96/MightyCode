@@ -5096,9 +5096,9 @@
   "loop.ui.improve.end.turnEnded": "Ended: a turn did not finish",
   "loop.ui.improve.end.noSnapshot": "Not improved: the folder could not be put back",
   "loop.host.prompt.guardBranchChanged": "The bot's worktree is not on its own branch, or a merge or rebase is unfinished. Go back to the branch it started on and abort what is unfinished. The work must be in the files of that branch.",
-  "loop.host.note.pausedChanged": "Loop '{title}' paused. The files of the bot's worktree kept changing while they were judged, so what was judged is not what is there. Stop what writes there (an editor, a dev server), then go on.",
+  "loop.host.note.pausedChanged": "Loop '{title}' paused. The files of the bot's worktree changed while they were checked or judged, so what was confirmed is not what is there, and nothing was taken back. Stop what writes there (an editor, a dev server), then go on.",
   "loop.ui.guard.branchChanged": "Off the bot's branch",
-  "loop.ui.pause.filesChanged": "Paused: files changed while judged",
+  "loop.ui.pause.filesChanged": "Paused: files changed while checked",
   "loop.ui.progress.title": "Right now",
   "loop.ui.progress.prepare": "Preparing the worktree",
   "loop.ui.progress.baseline": "Checking the start",
@@ -5175,5 +5175,6 @@
   "botHome.started": "Sent to @{handle}.",
   "botHome.lastRun": "Last run: {state}",
   "loop.ui.detail.merged": "Merged ({sha})",
-  "loop.ui.detail.reviewClosed": "The bot's pane is closed. Its changes were merged or discarded, or are in a worktree you kept."
+  "loop.ui.detail.reviewClosed": "The bot's pane is closed. Its changes were merged or discarded, or are in a worktree you kept.",
+  "paneWorktree.error.loopRuns": "A loop is running in this pane. Stop it, or wait until it ends."
 }

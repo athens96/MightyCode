@@ -277,10 +277,19 @@ pub(crate) fn admit(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: Str
     act(host, job, event, inbox, verdict);
 }
 
-/// MC-144: the permission mode `job`'s run would take: its bot's, else a fresh pane's (manual).
+/// MC-144: the permission mode `job`'s run would take: its bot's or its pane's, else (MC-149) what a fresh pane inherits from the last
+/// one used, as the run's own pane will.
 fn permission_of(host: &Host, job: &Job) -> String {
-    let pane = job.action().bot().and_then(|handle| host.view().snapshot.bot_pane(&handle).map(|p| p.id().to_string()));
-    pane.map_or_else(|| "manual".into(), |id| super::permission_of(host, &id))
+    let action = job.action();
+    let titled = || action.pane.as_deref().filter(|_| action.mode == FireMode::Heartbeat);
+    let pane = match action.bot() {
+        Some(handle) => host.view().snapshot.bot_pane(&handle).map(|p| p.id().to_string()),
+        None => titled().and_then(|title| super::fire::heartbeat_pane(host, &job.workspace, title)),
+    };
+    match pane {
+        Some(id) => super::permission_of(host, &id),
+        None => crate::phone::automation_permission(host, &job.workspace, action.agent(), action.model.clone()),
+    }
 }
 
 fn act(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String, verdict: Verdict) {

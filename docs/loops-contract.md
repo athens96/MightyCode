@@ -31,6 +31,7 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "guard": { /* Guard */ },
   "costUsd": 1.20,               // the loop's turns, from the usage ledger
   "activeMinutes": 14.5,         // minutes the loop has actually run (paused time not counted); maxMinutes is measured against it
+  "activeAt": "…",               // MC-149: when activeMinutes was counted; a page adds the time since for a running loop
   "pausing": false,              // true from loopPause until the current turn and its checks end (state stays running)
   "startedAt": "2026-11-28T10:00:00Z",
   "finishedAt": null,
@@ -149,7 +150,9 @@ loop; anything else in them refuses the start):
    them), and files the snapshot's ignore rules ignore left alone. After a revert, or a turn that changed no file (its branch and what git does not see may have changed, MC-148), the criteria run once more on what is left before the
    loop passes: what git does not see (installed packages) is not taken back. No change: `nothing`. Files are only ever put back in the worktree the loop's own bot
    works in; without a snapshot nothing is improved (`improveEnd: "noSnapshot"`). A restore that fails pauses the loop
-   (`restoreFailed`) and is never a pass. The time limit and the daily budget end the improvements, not the pass (`improveEnd`).
+   (`restoreFailed`) and is never a pass. Files or a branch that changed after the turn (while it was checked) are somebody else's:
+   nothing is taken back and the loop pauses (`filesChanged`, MC-149). While a loop drives a pane, its worktree is neither merged, undone,
+   discarded nor made a pull request of (MC-149). The time limit and the daily budget end the improvements, not the pass (`improveEnd`).
    A restart or stop in the middle leaves that improvement `unfinished`; resuming runs every criterion, and it counts as kept only with no
    fewer tests than before it (`nothing` when it changed nothing).
 3. When an improvement was kept, the judge judges again. `notMet` then goes back to a repair.
@@ -237,7 +240,7 @@ Errors the page shows as they come: no such pane, the pane already has a running
 criterion, loops are off, a limit out of range (`loop.host.error.limits`; a mistyped limit is refused, never replaced by the default).
 
 `loopPause` takes effect after the current turn and its checks; `loopStop` stops at once (the agent's turn that is running goes on as
-an ordinary request). `loopResume` on a paused loop checks the folder as it is first, then repairs; pressed while the record is still
+an ordinary request; a check's command that is running is ended, MC-149). The time limit is read between steps: a check under way ends first. `loopResume` on a paused loop checks the folder as it is first, then repairs; pressed while the record is still
 `pausing`, it cancels the pause. A paused loop does not hold the pane: an ordinary request in it gets the usual verify.
 
 ## Push
@@ -250,7 +253,7 @@ The pane model is not changed.
 
 ## CLI
 
-`mighty loop start <pane> --goal "…" [--check "name=command"]… [--max-iterations N] [--max-minutes M] [--max-cost USD]`,
+`mighty loop start <pane> --goal "…" [--check "name=command"]… [--max-iterations N] [--max-minutes M]` (`--max-cost` is refused, MC-149: no loop is held to a cost),
 `mighty loop status [<id>]`, `mighty loop stop <id>` (JSON out, like the other `mighty` commands).
 
 ## Persistence

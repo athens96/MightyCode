@@ -8,7 +8,7 @@ import { clockOf } from '../shell/reportRules';
 import { closeLoopDetail } from './events';
 import { LoopProgressCard } from './LoopProgressCard';
 import {
-  criterionDetail, criterionTitle, elapsedMinutes, failedCriterionLabel, formatDurationMs, formatMinutes,
+  criterionDetail, criterionTitle, drivenMinutes, failedCriterionLabel, formatDurationMs, formatMinutes,
   formatUsd, guardFlagWords, hasGuardFlags, improveEndWords, improvementChip, isFinished, iterationProgress, judgeName, lensWords, loopReview,
   meterFraction, pauseReasonWords, phaseWords, stateChip, stopReasonWords, verdictChip,
 } from './model';
@@ -85,7 +85,7 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
   const chip = stateChip(loop, t);
   const { current, max } = iterationProgress(loop);
   const iterShare = meterFraction(current, max);
-  const elapsed = elapsedMinutes(loop.startedAt, loop.finishedAt, now);
+  const elapsed = drivenMinutes(loop, now);
   const finished = isFinished(loop);
   const guardFlags = loop.guard?.flags ?? [];
   const touched = loop.guard?.touched ?? [];

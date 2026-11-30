@@ -221,6 +221,14 @@ async fn a_teardown_past_its_limit_is_stopped_and_one_that_ends_reports_its_code
     assert!(began.elapsed() < Duration::from_secs(15), "stopped at the limit, not after the script: {:?}", began.elapsed());
     assert!(outcome.output.contains("started"), "the output before the stop is kept: {:?}", outcome.output);
 
+    // MC-149: a person's stop ends it long before its limit.
+    let (program, args) = shell(slow);
+    let (began, request) = (Instant::now(), SpawnRequest::new(program, args, &folder));
+    let stop = tokio::time::sleep(Duration::from_secs(1));
+    let outcome = run_actions::run_stoppable_into(processes.as_ref(), request, Duration::from_secs(60), Default::default(), stop).await;
+    assert!(!outcome.timed_out && !outcome.succeeded() && outcome.exit_code.is_none(), "{outcome:?}");
+    assert!(began.elapsed() < Duration::from_secs(15), "ended by the stop: {:?}", began.elapsed());
+
     let (program, args) = shell("echo cleaned && exit 3");
     let outcome = run_actions::run_bounded(processes.as_ref(), SpawnRequest::new(program, args, &folder), Duration::from_secs(30)).await;
     assert!(!outcome.timed_out);

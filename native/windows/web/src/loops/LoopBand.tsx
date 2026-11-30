@@ -20,7 +20,7 @@ export function LoopBand({ paneId }: { paneId: string }) {
   );
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const now = useNow(enabled && loop?.state === 'running', 15_000);
+  const now = useNow(loop?.state === 'running', 15_000);
   // A new loop in the pane starts with a clean band (no earlier loop's error or pending stop).
   const loopId = loop?.id;
   useEffect(() => {
@@ -28,7 +28,8 @@ export function LoopBand({ paneId }: { paneId: string }) {
     setStopping(false);
   }, [loopId]);
 
-  if (!enabled || !loop) return null;
+  // MC-149: one that runs is shown, and can be stopped, when loops were turned off meanwhile.
+  if (!loop || (!enabled && loop.state !== 'running')) return null;
 
   const { current, max } = iterationProgress(loop);
   const failing = firstFailingCriterion(loop);

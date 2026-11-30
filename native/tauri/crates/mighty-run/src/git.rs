@@ -212,7 +212,7 @@ impl Git {
     /// The work map's run with more variables laid over the cleaned environment (the snapshots' `GIT_INDEX_FILE`,
     /// `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES`, checkpoints.rs).
     pub async fn run_with(&self, arguments: &[&str], directory: &Path, timeout: f64, variables: &[(&str, String)]) -> Option<GitResult> {
-        Box::pin(self.execute_with(Settings::WorkMap, arguments, directory, timeout, None, variables)).await.ok()
+        Box::pin(self.execute_with(Settings::WorkMap, arguments, directory, timeout, None, variables, MAXIMUM_BYTES)).await.ok()
     }
 
     /// `DelegationGit.RunDetailed`: runs git with delegation's settings and says why it gave no result. `input` is written to git's
@@ -224,10 +224,16 @@ impl Git {
         Box::pin(self.execute(Settings::Delegation, arguments, directory, timeout, input)).await
     }
 
-    async fn execute(&self, settings: Settings, arguments: &[&str], directory: &Path, timeout: f64, input: Option<&str>) -> GitRun {
-        self.execute_with(settings, arguments, directory, timeout, input, &[]).await
+    /// MC-149: [`Git::run_detailed`] without input for a list that may be long (a big repository's files), up to `maximum` bytes.
+    pub async fn run_long(&self, arguments: &[&str], directory: &Path, timeout: f64, maximum: usize) -> GitRun {
+        Box::pin(self.execute_with(Settings::Delegation, arguments, directory, timeout, None, &[], maximum)).await
     }
 
+    async fn execute(&self, settings: Settings, arguments: &[&str], directory: &Path, timeout: f64, input: Option<&str>) -> GitRun {
+        self.execute_with(settings, arguments, directory, timeout, input, &[], MAXIMUM_BYTES).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn execute_with(
         &self,
         settings: Settings,
@@ -236,6 +242,7 @@ impl Git {
         timeout: f64,
         input: Option<&str>,
         variables: &[(&str, String)],
+        maximum: usize,
     ) -> GitRun {
         let Some(program) = self.program().map(Path::to_path_buf) else { return GitRun::failed(GitFailure::NotStarted) };
         if !self.hooks_empty() {
@@ -295,8 +302,8 @@ impl Git {
             // pipe.
             let ((), out, err) = tokio::join!(
                 write(stdin, input, pipe),
-                read(stdout, total.clone(), out_over, out_control),
-                read(stderr, total, err_over, err_control)
+                read(stdout, total.clone(), maximum, out_over, out_control),
+                read(stderr, total, maximum, err_over, err_control)
             );
             let exit = waiting.wait().await;
             (exit, out, err)
@@ -376,11 +383,12 @@ async fn write(stdin: Option<ChildWriter>, input: Option<Vec<u8>>, broken_pipe: 
     }
 }
 
-/// Reads one output to its end; past [`MAXIMUM_BYTES`] for both together it marks `over`, kills git and stops. None when the read
+/// Reads one output to its end; past `maximum` bytes for both together it marks `over`, kills git and stops. None when the read
 /// failed.
 async fn read(
     reader: Option<ChildReader>,
     total: Arc<AtomicUsize>,
+    maximum: usize,
     over: Arc<AtomicBool>,
     control: Arc<dyn ChildControl>,
 ) -> Option<Vec<u8>> {
@@ -392,7 +400,7 @@ async fn read(
         if read == 0 {
             return Some(kept);
         }
-        if total.fetch_add(read, Ordering::SeqCst) + read > MAXIMUM_BYTES {
+        if total.fetch_add(read, Ordering::SeqCst) + read > maximum {
             over.store(true, Ordering::SeqCst);
             control.kill();
             return Some(kept);

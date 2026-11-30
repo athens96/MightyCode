@@ -716,7 +716,7 @@ fn permission_of_spec(host: &Host, spec: &BotSpec, update: bool) -> String {
 /// MC-65: a bot made or changed from a spec someone else gave (another agent's `create_bot` / `update_bot`, `mighty bot new`): the
 /// spec checked, then the approval sheet shown, and made only if the person allows it. Returns once the sheet is up (or why not).
 pub fn propose(host: &Arc<Host>, text: &str, update: bool, origin: String) -> Result<(), String> {
-    let spec = BotSpec::parse(text)?;
+    let mut spec = BotSpec::parse(text)?;
     spec.validate(&mighty_core::wire::PROVIDERS, mighty_core::normalize::permission_modes)?;
     match (update, spec.handle()) {
         (true, None) => return Err(host.locale.get("bot.error.updateNeedsName")),
@@ -734,6 +734,10 @@ pub fn propose(host: &Arc<Host>, text: &str, update: bool, origin: String) -> Re
         return Err(host.locale.get_with("bot.error.noWorkspace", &[("name", named)]));
     }
     let locale = host.locale;
+    // MC-149: a new bot gets the permission its sheet shows: without one its pane would take that of the last pane used.
+    if !update {
+        spec.permission = Some(permission_of_spec(host, &spec, false));
+    }
     // MC-144: everything the bot would be told and do, its warnings first (bot_guard.rs); one sheet at a time.
     let open = crate::bot_guard::Sheet::open().ok_or_else(|| locale.get("bot.approve.busy"))?;
     let replaced: Vec<String> = match spec.handle().filter(|_| update && !(spec.schedules.is_empty() && spec.triggers.is_empty())) {

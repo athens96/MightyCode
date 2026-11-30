@@ -109,7 +109,11 @@ impl Backend for HostBackend {
             let host = self.host()?;
             let failed = |words: String| ControlError::new(ErrorCode::Failed, words);
             match command {
-                Command::LoopStart { pane, goal, checks, max_iterations, max_minutes, max_cost_usd } => {
+                Command::LoopStart { max_cost_usd: Some(_), .. } => {
+                    // MC-149: an older script's: refused rather than not kept.
+                    Err(ControlError::bad("maxCostUsd is gone: a loop has no cost limit"))
+                }
+                Command::LoopStart { pane, goal, checks, max_iterations, max_minutes, max_cost_usd: None } => {
                     let pane = self.resolve(&pane)?;
                     let criteria =
                         checks.iter().map(|(name, command)| mighty_delegation::loops::command_criterion(name, command)).collect();
@@ -117,7 +121,7 @@ impl Backend for HostBackend {
                     let limits = mighty_delegation::loops::Limits {
                         max_iterations: max_iterations.unwrap_or(defaults.max_iterations),
                         max_minutes: max_minutes.unwrap_or(defaults.max_minutes),
-                        max_cost_usd: max_cost_usd.unwrap_or(defaults.max_cost_usd),
+                        max_cost_usd: defaults.max_cost_usd,
                     };
                     let record = crate::loops::start(&host, &pane, &goal, criteria, limits).await.map_err(failed)?;
                     serde_json::to_value(record).map_err(|e| failed(e.to_string()))

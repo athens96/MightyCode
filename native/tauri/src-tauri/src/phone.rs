@@ -556,6 +556,12 @@ fn automation_pane(host: &Host, workspace_id: &str, provider: &str, model: Optio
     created
 }
 
+/// MC-149: the permission mode a pane [`automation_create`] makes would have.
+pub(crate) fn automation_permission(host: &Host, workspace_id: &str, provider: &str, model: Option<String>) -> String {
+    let pane = automation_pane(host, workspace_id, provider, model, None);
+    mighty_core::normalize::settings(provider, pane.settings.as_ref()).permission_mode
+}
+
 /// MC-136: a loop's bot: a new agent pane as [`automation_create`] makes one, that may only work in its own worktree (refused, nothing
 /// made, where one cannot be). With the task that makes the worktree ready.
 pub(crate) async fn loop_create(

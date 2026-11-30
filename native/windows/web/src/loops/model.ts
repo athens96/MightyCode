@@ -162,6 +162,14 @@ export function elapsedMinutes(startedAt: string, finishedAt?: string | null, no
   return Math.max(0, Math.floor((end - start) / 60_000));
 }
 
+/** MC-149: whole minutes the loop was driven, the time it was paused left out: what its limit is measured against. */
+export function drivenMinutes(loop: Pick<LoopRecord, 'state' | 'startedAt' | 'finishedAt' | 'activeMinutes' | 'activeAt'>, now = Date.now()): number {
+  if (loop.activeMinutes === undefined) return elapsedMinutes(loop.startedAt, loop.finishedAt, now);
+  const counted = loop.activeAt ? Date.parse(loop.activeAt) : NaN;
+  const since = loop.state === 'running' && !Number.isNaN(counted) ? Math.max(0, now - counted) / 60_000 : 0;
+  return Math.max(0, Math.floor(loop.activeMinutes + since));
+}
+
 /** Formats a minute count using `loop.ui.duration.*` keys. */
 export function formatMinutes(minutes: number, t: Translate): string {
   const safe = Math.max(0, Math.floor(minutes));

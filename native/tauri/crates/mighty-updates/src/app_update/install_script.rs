@@ -25,7 +25,9 @@ use super::plan::InstallPlan;
 /// `PaneMCPServerLocation.headlessArgument`, `DelegationMCPServer.headlessArgument`, `--verify-resources`, and MC-123's `--daemon`: the
 /// process daemon keeps the agents' work running after the app quits, by design, and an update's restart keeps it too; counted as the
 /// app, it held every install on quit back for good).
-pub const HEADLESS_ARGUMENTS: [&str; 4] = ["--agent-io-mcp", "--agent-delegation-mcp", "--verify-resources", "--daemon"];
+/// MC-149: and the workspace MCP server, which a run the daemon keeps holds open as well.
+pub const HEADLESS_ARGUMENTS: [&str; 5] =
+    ["--agent-io-mcp", "--agent-delegation-mcp", "--agent-workspace-mcp", "--verify-resources", "--daemon"];
 
 /// LaunchServices' tool, as the script names it.
 pub const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";

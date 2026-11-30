@@ -144,6 +144,12 @@ fn outside_author(item: &Value) -> bool {
     is_outside_association(text(item, "author_association"))
 }
 
+/// MC-149: a review request does not say who opened its pull request: what the pull request's own answer says, and outside when it
+/// could not be read or says nothing.
+pub fn review_is_outside(pr: Option<&Value>) -> bool {
+    pr.is_none_or(|pr| text(pr, "author_association").is_empty() || outside_author(pr))
+}
+
 /// MC-144: whether a workflow run is of a fork's code (a fork deleted since leaves no head repository).
 fn of_a_fork(run: &Value) -> bool {
     let name = |key: &str| run.get(key).map(|r| text(r, "full_name")).unwrap_or("");
@@ -359,6 +365,9 @@ mod tests {
              "subject": {"title": "Fix cache", "url": "https://api.github.com/repos/a/b/pulls/9"}},
             {"id": "12", "reason": "mention", "updated_at": "2026-11-23T01:00:00Z", "subject": {"title": "x", "url": ""}}
         ]);
+        let by = |a: &str| serde_json::json!({ "author_association": a });
+        assert!(!review_is_outside(Some(&by("MEMBER"))) && review_is_outside(Some(&by("NONE"))));
+        assert!(review_is_outside(Some(&Value::Null)) && review_is_outside(None), "not known: outside");
         let events = events_of(GitHubEvent::ReviewRequested, "a/b", &notifications);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].id, "rr:11:2026-11-23T01:00:00Z");

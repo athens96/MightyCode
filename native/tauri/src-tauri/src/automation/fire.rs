@@ -112,7 +112,7 @@ fn over_budget(host: &Arc<Host>, job: &Job) -> Option<String> {
 
 /// The pane a heartbeat wakes: the workspace's agent pane with that title; MC-58: or, for `@handle`, the bot of that name in any
 /// workspace.
-fn heartbeat_pane(host: &Host, workspace: &str, title: &str) -> Option<String> {
+pub(crate) fn heartbeat_pane(host: &Host, workspace: &str, title: &str) -> Option<String> {
     let view = host.view();
     if title.trim_start().starts_with('@') {
         return view.snapshot.bot_pane(title).map(|s| s.id().to_string());
@@ -325,6 +325,7 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
         }
     };
     with_history(host, |h| engine::attach(h, &id, &pane));
+    super::chain::sent(&pane, &prompt, event.as_ref().is_some_and(mighty_core::automation::outside::is_outsider));
     let outcome = send(host, &id, &pane, &prompt).await;
     Fired { id, outcome }
 }
