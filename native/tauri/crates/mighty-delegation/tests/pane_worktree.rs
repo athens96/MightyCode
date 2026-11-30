@@ -375,6 +375,22 @@ mod git {
         pw::from_made(&made, &start.repository, 4141, None)
     }
 
+    /// MC-154: a worktree with no commit of its own, brought up to its base, was never merged.
+    #[tokio::test]
+    async fn a_worktree_brought_up_to_its_base_was_never_merged() {
+        let _lane = lane::enter().await;
+        let place = DelegationPlace::new();
+        let git = place.git();
+        let pane = pane_in(&place, "pane-ff").await;
+        std::fs::write(std::path::PathBuf::from(place.repo()).join("base.txt"), "base\n").unwrap();
+        place.fixture_git(&["add", "-A"]).await;
+        place.fixture_git(&["commit", "-q", "-m", "base moved"]).await;
+        place.git_in(pane.worktree_path(), &["merge", "-q", "--ff-only", &format!("refs/heads/{}", pane.base_branch())]).await;
+        let status = pw::status(&place.machine(), &pane).await.unwrap();
+        assert_eq!((status.ahead, status.behind, status.changed_files), (0, 0, 0));
+        assert_eq!(pw::merged_head(&git, &pane, status).await, None);
+    }
+
     /// "pane worktree: merge, commit and merge, undo, status and discard with real git".
     #[tokio::test]
     async fn git_merge_commit_undo_status_and_discard() {

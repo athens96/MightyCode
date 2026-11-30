@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use mighty_core::workspace_files::resolve_within;
 
 #[cfg(unix)]

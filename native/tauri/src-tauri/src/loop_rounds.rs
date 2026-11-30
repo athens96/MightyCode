@@ -149,6 +149,10 @@ fn merge(found: &mut BTreeMap<String, File>, file: &CheckpointFile) {
         // Made and taken away in the same turn: nothing of it is left.
         (Some("A"), "D") => return,
         (Some("A"), _) => "A".to_string(),
+        // Taken away and written again: it was there before the turn and is there after it.
+        (Some("D"), "A") => "M".to_string(),
+        // Named anew, then changed: still named anew.
+        (Some("R"), "M") => "R".to_string(),
         _ => file.status.clone(),
     };
     let old_path = match &earlier {
@@ -157,10 +161,20 @@ fn merge(found: &mut BTreeMap<String, File>, file: &CheckpointFile) {
         None => file.old_path.clone(),
     };
     let (added, removed) = earlier.map_or((None, None), |e| (e.added, e.removed));
-    found.insert(
-        file.path.clone(),
-        File { path: file.path.clone(), old_path, status, added: sum(added, file.added), removed: sum(removed, file.removed) },
-    );
+    let (added, removed) = (sum(added, file.added), sum(removed, file.removed));
+    let (path, old_path, status) = match old_path {
+        // Named anew, then taken away: the old one is gone; the new name was never there before the turn.
+        Some(old) if status == "D" => (old, None, status),
+        // Named back: the same file, changed if a line of it was.
+        Some(old) if old == file.path => {
+            if added.unwrap_or(0) + removed.unwrap_or(0) == 0 {
+                return;
+            }
+            (old, None, "M".to_string())
+        }
+        old_path => (file.path.clone(), old_path, status),
+    };
+    found.insert(path.clone(), File { path, old_path, status, added, removed });
 }
 
 /// The turn `run` as a round; its checks are put to it later ([`checked`]).
@@ -374,5 +388,31 @@ mod tests {
         checked(&mut round, &[result(false, "1 failed")]);
         checked(&mut round, &[result(true, "all passed")]);
         assert_eq!(round.checks.iter().map(|c| (c.passed, c.summary.as_str())).collect::<Vec<_>>(), [(Some(true), "all passed")]);
+    }
+
+    #[test]
+    fn a_file_touched_twice_is_listed_as_it_first_and_last_was() {
+        let renamed = |path: &str, old: &str| CheckpointFile {
+            path: path.into(),
+            old_path: Some(old.into()),
+            status: "R".into(),
+            added: Some(0),
+            removed: Some(0),
+        };
+        let listed = |first: CheckpointFile, then: CheckpointFile| {
+            let mut run = run();
+            run.checkpoints = Some(vec![
+                checkpoint("start", "t0", None, vec![]),
+                checkpoint("step", "t1", Some("1"), vec![first]),
+                checkpoint("end", "t2", None, vec![then]),
+            ]);
+            read(&run, false).files.into_iter().map(|f| (f.path, f.old_path, f.status)).collect::<Vec<_>>()
+        };
+        let is = |path: &str, old: Option<&str>, status: &str| vec![(path.to_string(), old.map(str::to_string), status.to_string())];
+        assert_eq!(listed(file("lib.rs", "D", 0, 40), file("lib.rs", "A", 42, 0)), is("lib.rs", None, "M"));
+        assert_eq!(listed(renamed("b.rs", "a.rs"), renamed("a.rs", "b.rs")), []);
+        assert_eq!(listed(renamed("b.rs", "a.rs"), file("b.rs", "D", 0, 10)), is("a.rs", None, "D"));
+        assert_eq!(listed(renamed("b.rs", "a.rs"), file("b.rs", "M", 2, 1)), is("b.rs", Some("a.rs"), "R"));
+        assert_eq!(listed(file("n.rs", "A", 3, 0), renamed("m.rs", "n.rs")), is("m.rs", None, "A"));
     }
 }

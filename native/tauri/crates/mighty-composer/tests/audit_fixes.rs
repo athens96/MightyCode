@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+#[cfg(unix)]
 use mighty_composer::files::{OpenError, file_handles, open_file};
 use mighty_composer::images::AgentImageCache;
 

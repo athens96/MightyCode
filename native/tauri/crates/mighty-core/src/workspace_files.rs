@@ -199,7 +199,7 @@ pub fn resolve(relative: &str, root: &Path) -> Option<PathBuf> {
     (contains(&candidate, &real_root) && candidate.exists()).then_some(candidate)
 }
 
-/// Like [`resolve`], but a path that leaves the root on its way is refused even when a link brings it back in (`../elsewhere/file`). A
+/// Like [`resolve`], but a path written to leave the root (`../elsewhere/file`) is refused even when a link brings it back in. A
 /// link inside the workspace to a file inside it (`CLAUDE.md` to `AGENTS.md`) is that file; one that leaves it is refused.
 pub fn resolve_within(relative: &str, root: &Path) -> Option<PathBuf> {
     if relative.contains('\0') || relative.contains(':') || relative.len() > MAXIMUM_PATH_BYTES {

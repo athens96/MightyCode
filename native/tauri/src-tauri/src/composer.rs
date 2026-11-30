@@ -972,6 +972,7 @@ pub fn register(methods: &mut Registry) {
         };
         // From here `stopping` is cleared however the stop ends: done, refused, or a panic on the way.
         let _stopping = Stopping { host: host.clone(), id: id.clone() };
+        crate::automation::fire::unqueued(&host, &id, None);
         noted?;
         host.engine()?.service.stop(&id).await.map(|_| Value::Null).map_err(|e| e.message().to_string())
     });
@@ -984,9 +985,14 @@ pub fn register(methods: &mut Registry) {
         let mut view = host.view();
         let id = ensure(&mut view, pane_id(&args))?;
         let ui = panes::ui(&mut view, &id)?;
-        if ui.queue.remove(text(&args, "itemId").unwrap_or("")) {
+        let words = ui.queue.items().iter().find(|i| i.id == item).map(|i| i.text.clone());
+        if ui.queue.remove(&item) {
             ui.forget_unqueued();
             ui.dirty = true;
+        }
+        drop(view);
+        if let Some(words) = words {
+            crate::automation::fire::unqueued(&host, &id, Some(&words));
         }
         Ok(Value::Null)
     });

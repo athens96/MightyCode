@@ -311,8 +311,7 @@ pub fn normalized_background(value: Option<&BackgroundWork>, restoring: bool) ->
 /// approved plan also sets the pane's own permission mode — only a pane the user put in plan mode, and never for a run a plan-mode
 /// style started in plan.
 pub fn apply(session: RunSession, event: &RunEvent) -> RunSession {
-    let accepts_todos = matches!(session.provider(), "claude" | "codex" | "gemini" | "opencode" | "hermes");
-    if session.kind() != "claude" || (session.provider() != "claude" && !(accepts_todos && event.kind == "todos")) {
+    if session.kind() != "claude" || session.provider() != "claude" && !(session.provider() == "codex" && event.kind == "todos") {
         return session;
     }
     match event.kind.as_str() {

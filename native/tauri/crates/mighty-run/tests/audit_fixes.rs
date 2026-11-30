@@ -63,33 +63,45 @@ fn codex_ultra_effort_supported_in_registered_models_and_phase_settings() {
     assert!(picker.iter().any(|e| e == "ultra"));
 }
 
+/// A carried list is Claude's and Codex's alone: kept for another, a step one request finished would hide the next request's own.
 #[test]
-fn plan_mode_apply_retains_todos_for_antigravity_opencode_and_hermes() {
+fn another_request_s_steps_are_drawn_whatever_the_last_one_finished() {
+    use mighty_core::graph::MightyGraphRun;
     use mighty_core::model::{TodoItem, TodoProgress};
-    use mighty_run::{RunEvent, plan_mode};
+    use mighty_core::time::DateTimeOffset;
+    use mighty_run::{RunEvent, apply};
 
+    let item = |text: &str, status: &str| TodoItem { id: None, content: Some(text.into()), active_form: None, status: Some(status.into()) };
+    let run = |id: &str| MightyGraphRun {
+        id: Some(id.into()),
+        input: Some("q".into()),
+        status: Some("running".into()),
+        source_run_id: Some(id.into()),
+        ..MightyGraphRun::default()
+    };
+    let todos = |run: &str, items: Vec<TodoItem>| {
+        let mut event = RunEvent::new("p", "todos");
+        event.todos = Some(TodoProgress { run_id: Some(run.into()), items: Some(items) });
+        event
+    };
     for provider in ["gemini", "opencode", "hermes"] {
-        let session = RunSession {
-            id: Some(format!("pane-{provider}")),
+        let pane = RunSession {
+            id: Some("p".into()),
+            workspace_id: Some("w".into()),
             kind: Some("claude".into()),
             provider: Some(provider.into()),
+            graph_runs: Some(vec![run("r1")]),
             ..RunSession::default()
         };
-        let todos = TodoProgress {
-            run_id: Some("run-1".into()),
-            items: Some(vec![TodoItem {
-                id: Some("t1".into()),
-                content: Some("Verify audit".into()),
-                active_form: None,
-                status: Some("in_progress".into()),
-            }]),
-        };
-        let mut event = RunEvent::new(&format!("pane-{provider}"), "todos");
-        event.todos = Some(todos);
-
-        let updated = plan_mode::apply(session, &event);
-        assert!(updated.todo_progress.is_some(), "plan_mode::apply must preserve todo_progress for {provider}");
-        assert_eq!(updated.todo_progress.unwrap().items.unwrap().len(), 1);
+        let mut state = AppSnapshot { sessions: Some(vec![Arc::new(pane)]), ..AppSnapshot::default() };
+        let now = DateTimeOffset::now();
+        state = apply::apply(&state, &todos("r1", vec![item("code", "completed"), item("run tests", "completed")]), now);
+        let mut next = RunSession::clone(state.session("p").unwrap());
+        next.graph_runs.as_mut().unwrap().push(run("r2"));
+        state.sessions = Some(vec![Arc::new(next)]);
+        state = apply::apply(&state, &todos("r2", vec![item("docs", "in_progress"), item("run tests", "pending")]), now);
+        let steps = state.session("p").unwrap().graph_runs.as_ref().unwrap()[1].steps.clone().unwrap();
+        assert_eq!(steps.len(), 2, "{provider}");
     }
 }
 

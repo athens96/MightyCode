@@ -36,10 +36,13 @@ fn verify_staged_tree_rejects_duplicate_and_case_colliding_zip_entries() {
     make_zip(&case_zip, &[("MightyCode.exe", b"good-binary"), ("mightycode.exe", b"evil-binary")]);
     assert!(!verify_staged_tree(&staged, &case_zip).unwrap(), "zip containing case-colliding entries must be rejected");
 
-    // Anomalous dot-segment entry must fail closed.
+    // The update-stage contract's `dot-segment` is staged and verified alike; with another of the same name beside it, neither is.
     let dot_zip = base.join("dot.zip");
     make_zip(&dot_zip, &[("./MightyCode.exe", b"good-binary")]);
-    assert!(!verify_staged_tree(&staged, &dot_zip).unwrap(), "zip containing '.' path segments must be rejected");
+    assert!(verify_staged_tree(&staged, &dot_zip).unwrap());
+    let both_zip = base.join("both.zip");
+    make_zip(&both_zip, &[("./MightyCode.exe", b"good-binary"), ("MightyCode.exe", b"evil-binary")]);
+    assert!(!verify_staged_tree(&staged, &both_zip).unwrap());
 
     let _ = std::fs::remove_dir_all(&base);
 }

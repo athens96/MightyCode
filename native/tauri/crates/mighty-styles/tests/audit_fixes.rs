@@ -1,9 +1,12 @@
 //! Regression tests for audit fixes in mighty-styles.
 
+#[cfg(unix)]
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use mighty_styles::watcher::{StyleChangeWatcher, touches};
+use mighty_styles::watcher::StyleChangeWatcher;
+#[cfg(unix)]
+use mighty_styles::watcher::touches;
 
 #[test]
 fn style_change_watcher_drop_returns_promptly_for_missing_directory() {

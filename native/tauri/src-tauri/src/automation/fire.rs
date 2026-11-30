@@ -480,7 +480,7 @@ pub fn on_event(host: &Arc<Host>, event: &ControlEvent) {
     match &event.body {
         EventBody::State { from, to, event: announced, reason } => {
             if *announced == Some(StateEvent::Started)
-                && let Some(starting_id) = oldest_awaiting(pane)
+                && let Some(starting_id) = starting(pane)
             {
                 awaiting_start().remove(&starting_id);
                 super::lock(&QUEUED).remove(&starting_id);
@@ -521,6 +521,37 @@ pub(crate) fn open_record_of(host: &Host, pane: &str) -> Option<RunRecord> {
     with_history(host, |h| h.records.iter().find(|r| r.id == id).cloned())
 }
 
+/// The queued record whose run starts in `pane` now: the oldest one waiting; none while another of this app's goes on there (it was sent
+/// to an idle pane, so this start is its own).
+fn starting(pane: &str) -> Option<String> {
+    let going = oldest_active(pane).is_some_and(|id| !super::lock(&super::automation().left).contains(&id));
+    if going { None } else { oldest_awaiting(pane) }
+}
+
+/// MC-154: a person took requests out of `pane`'s queue (`text`, or all of them): the records they were stop, so no later run is theirs.
+pub(crate) fn unqueued(host: &Arc<Host>, pane: &str, text: Option<&str>) {
+    let queued: Vec<(String, String)> = super::lock(&QUEUED).iter().map(|(id, prompt)| (id.clone(), prompt.clone())).collect();
+    for (id, prompt) in queued {
+        let here = {
+            let history = super::lock(&super::automation().history);
+            history.records.iter().any(|r| r.id == id && !r.state.finished() && r.pane.as_deref() == Some(pane))
+        };
+        if !here || text.is_some_and(|t| t.trim() != prompt.trim()) {
+            continue;
+        }
+        let waits = host.view().panes.get(pane).is_some_and(|ui| ui.queue.items().iter().any(|i| i.text.trim() == prompt.trim()));
+        if waits {
+            continue;
+        }
+        super::lock(&QUEUED).remove(&id);
+        awaiting_start().remove(&id);
+        if let Some(record) = with_history(host, |h| engine::stop(h, &id, Utc::now())) {
+            publish(host, "finished", &record);
+            ended(host, &record);
+        }
+    }
+}
+
 /// The id of the oldest unsettled record in `pane` still waiting for its run to start.
 fn oldest_awaiting(pane: &str) -> Option<String> {
     let history = super::lock(&super::automation().history);
@@ -549,4 +580,39 @@ async fn last_words(host: &Arc<Host>, pane: &str) -> String {
     let logs = session.logs();
     let from = logs.len().saturating_sub(40);
     logs[from..].iter().map(|e| e.text()).collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(id: &str, pane: &str) -> RunRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "workspace": "w", "name": id, "origin": "app", "kind": "schedule",
+            "firedAt": "2026-11-30T00:00:00Z", "pane": pane, "state": "running",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_request_taken_out_of_the_queue_does_not_take_the_next_run() {
+        let pane = "fire-test-pane";
+        let push = |id: &str| super::super::lock(&super::super::automation().history).records.push(record(id, pane));
+        let settle = |id: &str| {
+            let mut history = super::super::lock(&super::super::automation().history);
+            engine::finish_record(&mut history, id, "completed", None, "", Utc::now());
+        };
+        // One waits in the queue; another is sent to the idle pane and starts: the start is its own.
+        push("fire-test-queued");
+        awaiting_start().insert("fire-test-queued".into());
+        assert_eq!(starting(pane).as_deref(), Some("fire-test-queued"));
+        push("fire-test-sent");
+        assert_eq!((starting(pane), oldest_active(pane).as_deref()), (None, Some("fire-test-sent")));
+        // It ended: the next start is the queued one's.
+        settle("fire-test-sent");
+        assert_eq!((starting(pane).as_deref(), oldest_active(pane)), (Some("fire-test-queued"), None));
+        awaiting_start().remove("fire-test-queued");
+        assert_eq!(oldest_active(pane).as_deref(), Some("fire-test-queued"));
+        settle("fire-test-queued");
+    }
 }

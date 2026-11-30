@@ -665,12 +665,17 @@ pub async fn status(git: &dyn Machine, pane: &PaneWorktree) -> Option<Status> {
 }
 
 /// MC-153: the head of a worktree whose commits are all in its base while nothing is left in it: merged here, or with git by a person or
-/// another agent. None while there is work left, when it never had a commit of its own, and when git could not tell.
+/// another agent. None while there is work left, when it never had a commit of its own (its branch was only made, or brought up to its
+/// base), and when git could not tell.
 pub async fn merged_head<G: GitRunner + ?Sized>(git: &G, pane: &PaneWorktree, status: Status) -> Option<String> {
     if status.ahead > 0 || status.changed_files > 0 {
         return None;
     }
-    branch_head(git, pane).await.filter(|head| !head.eq_ignore_ascii_case(pane.base_commit()))
+    let head = branch_head(git, pane).await.filter(|head| !head.eq_ignore_ascii_case(pane.base_commit()))?;
+    let branch = format!("refs/heads/{}", pane.branch());
+    let moves = run(git, &["reflog", "show", "--format=%gs", &branch], pane.checkout(), STEP_TIMEOUT).await.filter(|r| r.exit_code == 0)?;
+    let own = |subject: &str| !subject.starts_with("branch:") && !subject.starts_with("reset:") && !subject.ends_with(": Fast-forward");
+    moves.stdout.lines().map(str::trim).any(|subject| !subject.is_empty() && own(subject)).then_some(head)
 }
 
 /// `MergeBase`: the commit the pane shares with its base.

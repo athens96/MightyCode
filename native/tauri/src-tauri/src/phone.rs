@@ -1037,7 +1037,7 @@ pub(crate) async fn automation_stop(host: &Arc<Host>, id: &str) -> bool {
     was && runs.service.stop(id).await.is_ok()
 }
 
-fn stop_queue(host: &Host, id: &str) {
+fn stop_queue(host: &Arc<Host>, id: &str) {
     let mut view = host.view();
     let work = view.snapshot.session(id).and_then(|p| p.background_work.clone());
     if let Some(ui) = view.panes.get_mut(id) {
@@ -1049,6 +1049,8 @@ fn stop_queue(host: &Host, id: &str) {
         }
         ui.dirty = true;
     }
+    drop(view);
+    crate::automation::fire::unqueued(host, id, None);
 }
 
 /// `MobileSettings(body)`: the pane's model, permission mode and effort as the phone picked them, checked against what the composer
@@ -1239,11 +1241,14 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
             let item = text("id").unwrap_or_default();
             let mut view = host.view();
             let ui = panes::ui(&mut view, &id).map_err(|_| not_found_session())?;
+            let words = ui.queue.items().iter().find(|i| i.id == item).map(|i| i.text.clone());
             if !ui.queue.remove(&item) {
                 return Err(request(404, "Queued request not found."));
             }
             ui.forget_unqueued();
             ui.dirty = true;
+            drop(view);
+            crate::automation::fire::unqueued(&host, &id, words.as_deref());
             ActionAnswer::Value(Value::Null)
         }
         // MC-49: a queued request's words or place, by the queue's own rules (the page's 고치기 and ↑/↓ do the same).

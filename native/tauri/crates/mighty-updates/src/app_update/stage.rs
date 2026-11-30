@@ -161,7 +161,7 @@ pub fn verify_staged_tree(staged: &Path, package: &Path) -> std::io::Result<bool
                     }
                     if name.starts_with(['/', '\\'])
                         || name.chars().nth(1) == Some(':')
-                        || name.split(['/', '\\']).any(|segment| segment.is_empty() || segment == "." || segment == "..")
+                        || name.split(['/', '\\']).any(|segment| segment.is_empty() || segment == "..")
                         || (entry.external_attributes() >> 16) & 0xF000 == 0xA000
                     {
                         return Ok(false);
