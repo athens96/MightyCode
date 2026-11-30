@@ -146,20 +146,30 @@ pub fn verify_staged_tree(staged: &Path, package: &Path) -> std::io::Result<bool
                 }
                 let mut total_bytes = 0u64;
                 let mut zip_files = BTreeMap::new();
+                let mut seen_lower = std::collections::HashSet::new();
                 for index in 0..zip.len() {
                     let entry = zip.by_index(index).map_err(std::io::Error::other)?;
                     let name = String::from_utf8_lossy(entry.name_raw()).into_owned();
-                    if name.is_empty() || name.ends_with('/') {
+                    if name.contains('\0') {
+                        return Ok(false);
+                    }
+                    if name.is_empty() || name.ends_with(['/', '\\']) {
+                        if entry.size() > 0 {
+                            return Ok(false);
+                        }
                         continue;
                     }
                     if name.starts_with(['/', '\\'])
                         || name.chars().nth(1) == Some(':')
-                        || name.split(['/', '\\']).any(|segment| segment == "..")
+                        || name.split(['/', '\\']).any(|segment| segment.is_empty() || segment == "." || segment == "..")
                         || (entry.external_attributes() >> 16) & 0xF000 == 0xA000
                     {
                         return Ok(false);
                     }
                     let normalized = name.replace('\\', "/");
+                    if !seen_lower.insert(normalized.to_ascii_lowercase()) {
+                        return Ok(false);
+                    }
                     let remaining = MAX_UNCOMPRESSED_BYTES.saturating_sub(total_bytes);
                     let mut bounded = entry.take(remaining.saturating_add(1));
                     let mut digest = Sha256::new();

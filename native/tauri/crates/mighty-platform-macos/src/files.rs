@@ -684,13 +684,20 @@ pub fn open_url(url: &str) -> std::result::Result<(), String> {
 /// The schemes [`open_editor_uri`] hands to their default handler: Remote-SSH URIs for VS Code and Cursor only.
 const EDITOR_URI_SCHEMES: [&str; 2] = ["vscode", "cursor"];
 
-/// Validates that `url` is a Remote-SSH editor URI (`vscode://vscode-remote/...` or `cursor://vscode-remote/...`).
+/// Validates that `url` is a Remote-SSH editor URI (`vscode://vscode-remote/ssh-remote+<authority>/<path>` or `cursor://...`).
 pub fn is_valid_editor_uri(url: &str) -> bool {
-    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '?' | '#' | '\\' | '"' | '\'' | '`')) {
         return false;
     }
     let Some((scheme, rest)) = url.split_once("://") else { return false };
-    EDITOR_URI_SCHEMES.iter().any(|allowed| scheme.eq_ignore_ascii_case(allowed)) && rest.starts_with("vscode-remote/")
+    if !EDITOR_URI_SCHEMES.iter().any(|allowed| scheme.eq_ignore_ascii_case(allowed)) {
+        return false;
+    }
+    let Some(after_prefix) = rest.strip_prefix("vscode-remote/ssh-remote+") else { return false };
+    let Some((authority, _path)) = after_prefix.split_once('/') else { return false };
+    !authority.is_empty()
+        && !authority.starts_with('-')
+        && authority.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'@'))
 }
 
 /// A Remote-SSH editor address (`vscode://vscode-remote/...` or `cursor://vscode-remote/...`) handed to its handler without widening [`open_url`].

@@ -215,6 +215,9 @@ pub fn resolve_no_final_symlink(relative: &str, root: &Path) -> Option<PathBuf> 
         return real_root.exists().then_some(real_root);
     }
     let joined = full_path(&real_root.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR)))?;
+    if !contains(&joined, &real_root) {
+        return None;
+    }
     if joined == real_root {
         return real_root.exists().then_some(real_root);
     }
