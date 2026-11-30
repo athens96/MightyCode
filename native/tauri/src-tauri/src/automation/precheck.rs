@@ -33,6 +33,12 @@ pub fn read(outcome: &ScriptOutcome) -> Verdict {
     }
     match outcome.exit_code {
         Some(0) => Verdict::Go,
+        // MC-147: the shell found no such command, or may not run it (cmd.exe's 9009): a mistyped check never quietly stops a schedule.
+        Some(code @ (126 | 127 | 9009)) => {
+            let last = outcome.output.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+            let last: String = last.chars().take(160).collect();
+            Verdict::Broken(if last.is_empty() { format!("exit {code}") } else { format!("{last} (exit {code})") })
+        }
         Some(code) => Verdict::Nothing(code),
         None => Verdict::Broken("-".into()),
     }
@@ -56,6 +62,19 @@ pub async fn check(host: &Arc<Host>, job: &Job) -> Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_check_whose_command_is_not_there_says_so() {
+        let outcome =
+            |code: i32, output: &str| ScriptOutcome { exit_code: Some(code), timed_out: false, output: output.into(), error: None };
+        for code in [126, 127, 9009] {
+            assert!(
+                matches!(read(&outcome(code, "sh: gh-open: command not found\n")), Verdict::Broken(why) if why.contains("command not found"))
+            );
+        }
+        assert!(matches!(read(&outcome(127, "")), Verdict::Broken(why) if why == "exit 127"));
+        assert!(matches!(read(&outcome(1, "")), Verdict::Nothing(1)));
+    }
 
     #[test]
     fn only_exit_zero_runs_the_schedule() {

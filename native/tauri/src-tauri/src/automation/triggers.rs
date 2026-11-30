@@ -590,8 +590,12 @@ impl webhook::Router for AppRouter {
 
     fn timestamp_required(&self, id: &str) -> bool {
         // GitHub signs its body alone and cannot send a time.
+        super::webhook_timestamp() && !self.told_by_body(id)
+    }
+
+    fn told_by_body(&self, id: &str) -> bool {
         let github = |job: &Job| matches!(&job.item, Item::Trigger(t) if matches!(&t.on, TriggerSource::Webhook { preset: WebhookPreset::Github, .. }));
-        super::webhook_timestamp() && !lock(&watches().secrets).get(id).and_then(|(key, _)| super::job(key)).is_some_and(|j| github(&j))
+        lock(&watches().secrets).get(id).and_then(|(key, _)| super::job(key)).is_some_and(|j| github(&j))
     }
 
     fn first(&self, id: &str, keys: &[String]) -> bool {

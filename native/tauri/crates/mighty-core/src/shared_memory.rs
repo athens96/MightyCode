@@ -917,6 +917,25 @@ pub fn sanitize_secrets(text: &str) -> (String, usize) {
     (final_text, redacted)
 }
 
+/// [`sanitize_secrets`], and an assignment in the middle of a line too ("use DB_PASSWORD=… on staging"): for what an agent writes in
+/// sentences (a bot's notes and reports, MC-147).
+pub fn sanitize_secrets_in_words(text: &str) -> (String, usize) {
+    let (text, mut redacted) = sanitize_secrets(text);
+    let mut out = String::with_capacity(text.len());
+    for piece in text.split_inclusive(char::is_whitespace) {
+        let word = piece.trim_end();
+        match redact_single_env_line(word) {
+            Some(replaced) => {
+                out.push_str(&replaced);
+                out.push_str(&piece[word.len()..]);
+                redacted += 1;
+            }
+            None => out.push_str(piece),
+        }
+    }
+    (out, redacted)
+}
+
 fn redact_pem_blocks(text: &str, count: &mut usize) -> String {
     const BEGIN: &str = "-----BEGIN ";
     const PRIV_SUFFIX: &str = "PRIVATE KEY-----";
@@ -938,7 +957,7 @@ fn redact_pem_blocks(text: &str, count: &mut usize) -> String {
         out.push_str(&text[cursor..abs_start]);
         let header_end = after_begin + priv_pos + PRIV_SUFFIX.len();
         // Find matching `-----END ... PRIVATE KEY-----` if present.
-        let mut end_cursor = header_end;
+        let end_cursor;
         if let Some(rel_end_tag) = text[header_end..].find("-----END ") {
             let end_tag_start = header_end + rel_end_tag;
             let end_line_limit = text[end_tag_start..].find('\n').map_or(text.len(), |i| end_tag_start + i);
@@ -947,6 +966,9 @@ fn redact_pem_blocks(text: &str, count: &mut usize) -> String {
             } else {
                 end_cursor = end_line_limit;
             }
+        } else {
+            // MC-147: no end: whatever follows may be the key.
+            end_cursor = text.len();
         }
         out.push_str(REDACTED_SECRET);
         *count += 1;

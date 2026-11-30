@@ -146,7 +146,7 @@ loop; anything else in them refuses the start):
    round that kept nothing being the last. Before it the worktree is snapshotted; after it **every** criterion and the guard run again
    and the tests may not be fewer than before it. All passing: `kept`. Otherwise the worktree is put back as it was: `reverted`
    (`revertedTree` holds what was taken back), its commits and a half-way merge taken back with it (MC-139; the branch's reflog keeps
-   them), and files the snapshot's ignore rules ignore left alone. After a revert the criteria run once more on what is left before the
+   them), and files the snapshot's ignore rules ignore left alone. After a revert, or a turn that changed no file (its branch and what git does not see may have changed, MC-147), the criteria run once more on what is left before the
    loop passes: what git does not see (installed packages) is not taken back. No change: `nothing`. Files are only ever put back in the worktree the loop's own bot
    works in; without a snapshot nothing is improved (`improveEnd: "noSnapshot"`). A restore that fails pauses the loop
    (`restoreFailed`) and is never a pass. The time limit and the daily budget end the improvements, not the pass (`improveEnd`).

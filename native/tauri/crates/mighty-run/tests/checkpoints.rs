@@ -405,3 +405,31 @@ async fn a_changed_ignore_file_neither_removes_nor_leaves_what_it_should_not() {
     assert_eq!(snapshots.snapshot(&work).await.unwrap().1, kept);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// MC-147: each worktree has its own index in the store: a committed file git ignores that the main folder deleted is still in the
+/// other worktree's snapshots, put back there, and in what is written out for a judge.
+#[tokio::test]
+async fn one_worktrees_snapshot_does_not_lose_anothers_files() {
+    let (base, main) = repository("shared").await;
+    std::fs::write(main.join("kept.log"), "kept\n").unwrap();
+    git(&base, &main, &["add", "-f", "kept.log"]).await;
+    git(&base, &main, &["commit", "-q", "-m", "kept"]).await;
+    let work = base.join("work");
+    git(&base, &main, &["worktree", "add", "-q", "-b", "loop", work.to_str().unwrap()]).await;
+    let snapshots = Snapshots::new(base.join("snapshots"), Git::new(processes(), hooks(&base)));
+    std::fs::remove_file(main.join("kept.log")).unwrap();
+    snapshots.snapshot(&main).await.unwrap();
+
+    let (_, kept) = snapshots.snapshot(&work).await.unwrap();
+    let head = git(&base, &work, &["rev-parse", "HEAD"]).await;
+    let diff = snapshots.diff_from_commit(&work, head.trim(), &kept).await.unwrap();
+    assert!(!diff.contains("kept.log"), "{diff}");
+    std::fs::write(work.join("kept.log"), "an improvement\n").unwrap();
+    assert_ne!(snapshots.snapshot(&work).await.unwrap().1, kept);
+    snapshots.restore(&work, &kept).await.unwrap();
+    assert_eq!(std::fs::read_to_string(work.join("kept.log")).unwrap(), "kept\n");
+    let copy = base.join("copy");
+    snapshots.export(&work, &kept, &copy).await.unwrap();
+    assert!(copy.join("kept.log").is_file());
+    let _ = std::fs::remove_dir_all(&base);
+}

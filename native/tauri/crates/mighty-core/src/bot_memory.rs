@@ -4,7 +4,7 @@
 //! a bot writes down may come from a web page or a pull request.
 
 use crate::automation::outside;
-use crate::shared_memory::sanitize_secrets;
+use crate::shared_memory::sanitize_secrets_in_words;
 
 /// The most notes one bot keeps (the oldest go first).
 pub const MAX_NOTES: usize = 100;
@@ -22,6 +22,8 @@ pub struct Notes(Vec<String>);
 /// A note as it is kept: one line, its spaces single, without a list mark or a control character, secrets taken out, at most
 /// [`NOTE_CHARS`] characters; None when nothing is left.
 pub fn clean(text: &str) -> Option<String> {
+    // MC-147: by its own lines first: joined into one, an assignment or a key block is no longer at a line's start.
+    let (text, _) = sanitize_secrets_in_words(text);
     let words: Vec<&str> = text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect();
     // MC-144: nor what no one sees.
     let line = outside::clean(&words.join(" "));
@@ -29,7 +31,7 @@ pub fn clean(text: &str) -> Option<String> {
     if line.is_empty() || matches!(line, "-" | "*") {
         return None;
     }
-    let (line, _) = sanitize_secrets(line);
+    let (line, _) = sanitize_secrets_in_words(line);
     if line.chars().count() <= NOTE_CHARS {
         return Some(line);
     }
@@ -121,6 +123,17 @@ mod tests {
         assert!(long.ends_with('…'));
         let secret = clean("deploy with GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789").unwrap();
         assert!(!secret.contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"), "{secret}");
+    }
+
+    #[test]
+    fn a_secret_on_a_later_line_or_in_a_sentence_is_not_kept() {
+        for text in ["staging env:\nDB_PASSWORD=hunter2hunter2", "use DB_PASSWORD=hunter2hunter2 on staging"] {
+            let note = clean(text).unwrap();
+            assert!(!note.contains("hunter2") && note.contains("DB_PASSWORD="), "{note}");
+        }
+        let key = clean("the key\n-----BEGIN RSA PRIVATE KEY-----\nMIIEabc\ndef").unwrap();
+        assert!(!key.contains("MIIE") && !key.contains("def"), "{key}");
+        assert_eq!(clean("set x=1 and path=/tmp").as_deref(), Some("set x=1 and path=/tmp"));
     }
 
     #[test]

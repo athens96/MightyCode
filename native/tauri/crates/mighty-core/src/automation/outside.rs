@@ -29,13 +29,20 @@ fn invisible(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
-            | '\u{180E}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
-            | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0000}'..='\u{E0FFF}'
     )
 }
 
@@ -197,6 +204,26 @@ mod tests {
 
     fn event(pairs: &[(&str, &str)]) -> TriggerEvent {
         TriggerEvent { fields: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..TriggerEvent::default() }
+    }
+
+    #[test]
+    fn nothing_a_person_cannot_see_is_left() {
+        for c in [
+            '\u{034F}',
+            '\u{061C}',
+            '\u{115F}',
+            '\u{17B4}',
+            '\u{180B}',
+            '\u{200B}',
+            '\u{3164}',
+            '\u{FE0F}',
+            '\u{FFA0}',
+            '\u{E0100}',
+            '\u{E01EF}',
+        ] {
+            assert_eq!(clean(&format!("a{c}b")), "ab", "{:04X}", c as u32);
+        }
+        assert_eq!(clean("한글 日本語 é 🙂\n\t"), "한글 日本語 é 🙂\n\t");
     }
 
     #[test]

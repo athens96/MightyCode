@@ -123,14 +123,23 @@ fn cut(text: &str, max: usize) -> String {
 
 /// MC-144: a bot's words without a line that holds a secret or what no one sees.
 fn safe_text(text: &str) -> String {
-    crate::git_workbench::redact_secret_text(&mighty_core::automation::outside::clean(text))
+    // MC-147: assignments, bearer values and key blocks too, as a bot's notes are kept.
+    let (text, _) = mighty_core::shared_memory::sanitize_secrets_in_words(&mighty_core::automation::outside::clean(text));
+    crate::git_workbench::redact_secret_text(&text)
 }
 
 /// MC-144: a link a report may carry: http or https, on one line, no secret in it.
 fn safe_url(url: &str) -> Option<String> {
     let url = url.trim();
     let web = url.starts_with("https://") || url.starts_with("http://");
-    (web && url.len() <= 2_000 && !url.contains(char::is_whitespace) && safe_text(url) == url).then(|| url.to_string())
+    // MC-147: a value handed over in the address, and a name and password before the host.
+    let named = ["token", "password", "passwd", "secret", "api_key", "apikey", "key", "sig", "signature", "auth"];
+    let secret = url.split(['?', '&', '#', ';']).skip(1).filter_map(|part| part.split_once('=')).any(|(name, value)| {
+        let name = name.to_ascii_lowercase();
+        !value.is_empty() && named.iter().any(|n| name == *n || name.ends_with(&format!("_{n}")) || name.ends_with(&format!("-{n}")))
+    });
+    let login = url.split_once("://").is_some_and(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default().contains('@'));
+    (web && !secret && !login && url.len() <= 2_000 && !url.contains(char::is_whitespace) && safe_text(url) == url).then(|| url.to_string())
 }
 
 /// The status a word names, `report` when it names none.
@@ -539,6 +548,24 @@ pub fn register(methods: &mut Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_keeps_no_secret_in_its_words_or_links() {
+        for (words, secret) in [
+            ("token ghp_abcdefghijklmnopqrstuvwxyz0123456789", "ghp_abcdef"),
+            ("Called it with Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln", "eyJhbGciOiJIUzI1NiJ9"),
+            ("DB_PASSWORD=Tr0ub4dor-3xyz-99", "Tr0ub4dor"),
+            ("the env has DEPLOY_TOKEN=9f8e7d6c5b4a39281706 set", "9f8e7d6c5b4a39281706"),
+        ] {
+            assert!(!safe_text(words).contains(secret), "{words} → {}", safe_text(words));
+        }
+        for url in ["https://h.example/d?token=9f8e7d6c", "https://h.example/d?a=1&access_token=x", "https://me:pw@h.example/"] {
+            assert_eq!(safe_url(url), None, "{url}");
+        }
+        for url in ["https://github.com/a/b/pull/3", "https://h.example/d?page=2#token", "https://h.example/@me?x=a@b"] {
+            assert_eq!(safe_url(url).as_deref(), Some(url));
+        }
+    }
 
     #[test]
     fn an_answer_makes_a_quiet_report_or_one_with_its_first_sentence_and_links() {

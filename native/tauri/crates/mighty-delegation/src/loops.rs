@@ -763,6 +763,9 @@ pub fn is_test_path(path: &str) -> bool {
         && (stem.ends_with(".test")
             || stem.ends_with(".spec")
             || stem.ends_with("_test")
+            // MC-147: `mod tests;` in a file of its own.
+            || stem.ends_with("_tests")
+            || (file.ends_with(".rs") && matches!(stem, "test" | "tests"))
             || (spec_is_a_test && stem.ends_with("_spec"))
             || (stem.ends_with("tests") && original_case_suffix(path, "Tests"))
             || (stem.ends_with("test") && original_case_suffix(path, "Test"))
@@ -786,6 +789,8 @@ fn is_source_like(file: &str) -> bool {
             | "jsx"
             | "mjs"
             | "cjs"
+            | "mts"
+            | "cts"
             | "py"
             | "go"
             | "java"
@@ -1045,6 +1050,14 @@ pub fn tests_ran(output: &str) -> Option<usize> {
     };
     let mut go_ok = false;
     let mut go_none = false;
+    // MC-147: what passed or failed ran; what was skipped, ignored or filtered out did not.
+    let ran = |line: &str| -> Option<usize> {
+        let passed = number_before(line, " passed");
+        let failed = number_before(line, " failed");
+        (passed.is_some() || failed.is_some()).then(|| passed.unwrap_or(0) + failed.unwrap_or(0))
+    };
+    // cargo's announced count, until its result says how many of them ran.
+    let mut announced = 0usize;
     for line in text.lines() {
         let t = line.trim();
         // cargo test: "running 12 tests" per binary (doc tests too).
@@ -1053,6 +1066,15 @@ pub fn tests_ran(output: &str) -> Option<usize> {
         {
             found = true;
             total += n;
+            announced = n;
+            continue;
+        }
+        if t.starts_with("test result: ")
+            && let Some(n) = ran(t)
+        {
+            found = true;
+            total = total - announced + n;
+            announced = 0;
             continue;
         }
         // nextest: "Summary [   1.2s] 42 tests run: 42 passed".
@@ -1065,10 +1087,8 @@ pub fn tests_ran(output: &str) -> Option<usize> {
         }
         // vitest: "Tests  3 failed | 40 passed (43)"; jest: "Tests:       1 failed, 41 passed, 42 total".
         if t.starts_with("Tests:") || t.starts_with("Tests ") {
-            let n = number_before(t, " total")
-                .or_else(|| t.rsplit_once('(').and_then(|(_, r)| r.trim_end_matches(')').trim().parse().ok()))
-                .or_else(|| number_before(t, " passed"));
-            if let Some(n) = n {
+            let counted = t.contains(" total") || t.ends_with(')') || t.contains("no tests");
+            if let Some(n) = ran(t).or(counted.then_some(0)) {
                 found = true;
                 total += n;
                 continue;
@@ -1080,7 +1100,11 @@ pub fn tests_ran(output: &str) -> Option<usize> {
             continue;
         }
         // pytest: "===== 12 passed, 1 skipped in 0.42s =====".
-        if t.starts_with('=') && t.ends_with('=') && (t.contains(" passed") || t.contains(" failed")) && t.contains(" in ") {
+        if t.starts_with('=')
+            && t.ends_with('=')
+            && [" passed", " failed", " skipped", " deselected"].iter().any(|w| t.contains(w))
+            && t.contains(" in ")
+        {
             let n = number_before(t, " passed").unwrap_or(0) + number_before(t, " failed").unwrap_or(0);
             found = true;
             total += n;
@@ -1095,7 +1119,9 @@ pub fn tests_ran(output: &str) -> Option<usize> {
             continue;
         }
         // go test: "ok  \tpkg 0.1s" per package with tests, "?   \tpkg [no test files]" without.
-        if t.starts_with("ok ") || t.starts_with("--- PASS") || t.starts_with("--- FAIL") || t.starts_with("FAIL\t") {
+        if t.ends_with("[no tests to run]") {
+            go_none = true;
+        } else if t.starts_with("ok ") || t.starts_with("--- PASS") || t.starts_with("--- FAIL") || t.starts_with("FAIL\t") {
             go_ok = true;
         } else if t.ends_with("[no test files]") {
             go_none = true;
@@ -1839,6 +1865,8 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                 recheck = false;
                 record.improvements[at].outcome = ImprovementOutcome::Kept;
             } else if same {
+                // MC-147: the files are the same; the branch, and what git does not see, may not be.
+                recheck = true;
                 record.improvements[at].outcome = ImprovementOutcome::Nothing;
             } else {
                 match host.restore(&before).await {
@@ -2217,7 +2245,16 @@ mod tests {
         ] {
             assert!(is_protected(path), "{path}");
         }
-        for path in ["spec/models/user_spec.rb", "src/app_spec.js", "crates/a/tests/bot_spec.rs", "src/a_test.rs"] {
+        for path in [
+            "spec/models/user_spec.rb",
+            "src/app_spec.js",
+            "crates/a/tests/bot_spec.rs",
+            "src/a_test.rs",
+            "src/control/tests.rs",
+            "src/foo_tests.rs",
+            "src/test.rs",
+            "src/a.test.mts",
+        ] {
             assert!(is_protected(path), "{path}");
         }
         for path in ["crates/mighty-core/src/bot_spec.rs", "src/automation/spec.rs", "src/spec/mod.rs", "pkg/spec/api.go"] {
@@ -2551,6 +2588,22 @@ mod tests {
         assert_eq!(tests_ran("running 0 tests\n\ntest result: ok. 0 passed\nrunning 0 tests\n"), Some(0));
         assert_eq!(tests_ran(" Test Files  2 passed (2)\n      Tests  40 passed (40)\n"), Some(40));
         assert_eq!(tests_ran("No test files found, exiting with code 0\n"), Some(0));
+        // MC-147: skipped, ignored and filtered out is not run.
+        assert_eq!(
+            tests_ran("running 1 test\ntest a ... ignored\n\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured\n"),
+            Some(0)
+        );
+        assert_eq!(
+            tests_ran(
+                "running 3 tests\ntest result: ok. 2 passed; 0 failed; 1 ignored\nrunning 2 tests\ntest result: FAILED. 1 passed; 1 failed\n"
+            ),
+            Some(4)
+        );
+        assert_eq!(tests_ran("      Tests  2 skipped (2)\n"), Some(0));
+        assert_eq!(tests_ran("      Tests  1 failed | 4 passed | 2 skipped (7)\n"), Some(5));
+        assert_eq!(tests_ran("Tests:       2 skipped, 2 total\n"), Some(0));
+        assert_eq!(tests_ran("======== 3 skipped in 0.10s ========\n"), Some(0));
+        assert_eq!(tests_ran("ok  \texample.com/a\t0.1s [no tests to run]\n"), Some(0));
         assert_eq!(tests_ran("Tests:       1 failed, 41 passed, 42 total\n"), Some(42));
         assert_eq!(tests_ran("No tests found, exiting with code 0\n"), Some(0));
         assert_eq!(tests_ran("========== 12 passed, 1 skipped in 0.42s ==========\n"), Some(12));
@@ -3144,6 +3197,8 @@ mod after_pass_tests {
         judge_cut: bool,
         /// A value's check fails from this many checks on (what a reverted improvement left behind that git does not see).
         breaks_after: Option<usize>,
+        /// The guard finds the bot off its branch once this many checks ran.
+        flagged_after: Option<usize>,
         steps: Vec<Step>,
     }
 
@@ -3167,6 +3222,7 @@ mod after_pass_tests {
             written_under: VecDeque::new(),
             judge_cut: false,
             breaks_after: None,
+            flagged_after: None,
             steps: vec![],
         }
     }
@@ -3208,7 +3264,8 @@ mod after_pass_tests {
                 .collect()
         }
         async fn guard(&mut self) -> Guard {
-            Guard { tests_at_start: 5, tests_now: self.tests.get(&self.now).copied().unwrap_or(10), ..Guard::default() }
+            let flags = if self.flagged_after.is_some_and(|n| self.checks >= n) { vec![GuardFlag::BranchChanged] } else { vec![] };
+            Guard { tests_at_start: 5, tests_now: self.tests.get(&self.now).copied().unwrap_or(10), flags, ..Guard::default() }
         }
         async fn changes(&mut self, _run_id: Option<&str>) -> Changes {
             Changes { files: 1, added: 2, removed: 3 }
@@ -3329,7 +3386,7 @@ mod after_pass_tests {
         run(&mut host, &mut record, goal());
         assert_eq!(outcomes(&record), [ImprovementOutcome::Nothing; 2]);
         assert_eq!((record.state, record.improve_end), (LoopState::Passed, Some(ImproveEnd::NothingKept)));
-        assert_eq!(host.checks, 1, "nothing changed, nothing is checked again");
+        assert_eq!(host.checks, 2, "what git does not see may have changed: everything once more, at the end");
     }
 
     #[test]
@@ -3574,6 +3631,24 @@ mod after_pass_tests {
         record.limits.max_iterations = 1;
         run(&mut host, &mut record, goal());
         assert_eq!((record.state, record.stop_reason), (LoopState::Failed, Some(LoopStop::MaxIterations)));
+    }
+
+    #[test]
+    fn a_turn_that_changed_no_file_is_no_pass_off_its_branch_or_broken() {
+        // It left the bot's branch: the guard says so before the loop passes.
+        let mut host = folder(&[1, 1]);
+        host.flagged_after = Some(2);
+        let mut record = record(&[Lens::Security], 1, false);
+        record.limits.max_iterations = 1;
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.guard.flags.clone()), (LoopState::Failed, vec![GuardFlag::BranchChanged]));
+        // It broke something git does not see.
+        let mut host = folder(&[1, 1]);
+        host.breaks_after = Some(2);
+        let mut record = self::record(&[Lens::Security], 1, false);
+        record.limits.max_iterations = 1;
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, outcomes(&record)), (LoopState::Failed, vec![ImprovementOutcome::Nothing]));
     }
 
     #[test]
