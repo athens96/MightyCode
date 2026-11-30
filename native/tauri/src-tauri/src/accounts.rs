@@ -1162,12 +1162,26 @@ pub struct TabActions {
 impl TabActions {
     fn then(&self, provider: &str, work: impl std::future::Future<Output = Result<(), String>> + Send + 'static) {
         let (host, provider) = (self.host.clone(), provider.to_string());
-        lock(&of(&host).working).insert(provider.clone());
+        if !lock(&of(&host).working).insert(provider.clone()) {
+            return;
+        }
         redraw(&host);
         crate::native::act(&self.host, async move {
+            struct WorkingGuard {
+                host: Arc<Host>,
+                provider: String,
+            }
+            impl Drop for WorkingGuard {
+                fn drop(&mut self) {
+                    lock(&of(&self.host).working).remove(&self.provider);
+                    redraw(&self.host);
+                }
+            }
+            let _guard = WorkingGuard { host: host.clone(), provider: provider.clone() };
             let outcome = work.await;
-            lock(&of(&host).working).remove(&provider);
-            redraw(&host);
+            if let Err(ref error) = outcome {
+                say(&host, &provider, Some(error.clone()));
+            }
             outcome
         });
     }

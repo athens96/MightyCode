@@ -522,7 +522,7 @@ pub fn form(
                 add_button: strings::get("settings.phaseModels.addButton"),
                 supports_effort_label: strings::get("settings.phaseModels.supportsEffortLabel"),
                 effort_levels_label: strings::get("settings.phaseModels.effortLevelsLabel"),
-                effort_levels: wire::EFFORTS.iter().map(|s| s.to_string()).collect(),
+                effort_levels: wire::run_efforts(provider).iter().map(|s| s.to_string()).collect(),
             }
         })
         .collect();

@@ -1084,7 +1084,16 @@ pub fn set_automatic(host: &Arc<Host>, on: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The saved switch written as the smoke flips and restores it (C#'s `service.UpdateAsync(AppUpdateAutoCheck)`), the mirror kept; the
+/// Wakes the automatic update loop when the user enters or changes the manifest URL override in Settings.
+pub fn manifest_url_changed(host: &Arc<Host>) {
+    let automatic = host.view().snapshot.app_update_auto_check;
+    if let Some(update) = of(host) {
+        update.core.seams.changed();
+        if automatic {
+            update.send(|core| core.automatic_changed(true));
+        }
+    }
+}
 /// loop is not told (a smoke has none).
 #[cfg(feature = "dev-harness")]
 pub fn write_automatic(host: &Host, on: bool) {

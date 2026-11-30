@@ -70,7 +70,7 @@ fn with_store<T>(host: &Host, edit: impl FnOnce(&mut Store) -> (T, bool)) -> T {
         store
     });
     let (out, changed) = edit(store);
-    if changed && let Ok(bytes) = serde_json::to_vec(store) {
+    if changed && host.writes() && let Ok(bytes) = serde_json::to_vec(store) {
         let _ = mighty_core::automation::write_atomic(&path(host), &bytes);
     }
     out

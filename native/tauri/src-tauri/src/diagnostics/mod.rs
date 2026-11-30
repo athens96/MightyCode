@@ -95,17 +95,28 @@ async fn pick_place(host: &Host) -> Option<PathBuf> {
 
 /// 진단 묶음 내보내기: the place asked, the bundle made and written off the async workers, the row told how it went.
 pub async fn export(host: Arc<Host>) -> Result<(), String> {
-    if status().running {
-        return Ok(());
+    {
+        let mut s = lock(&STATUS);
+        if s.running {
+            return Ok(());
+        }
+        s.running = true;
+        s.error = None;
     }
+    crate::native::touch(&host, crate::settings::SURFACE);
+    struct ExportGuard(Arc<Host>, bool);
+    impl Drop for ExportGuard {
+        fn drop(&mut self) {
+            if self.1 {
+                set(&self.0, |s| s.running = false);
+            }
+        }
+    }
+    let mut guard = ExportGuard(host.clone(), true);
     let Some(mut path) = pick_place(&host).await else { return Ok(()) };
     if path.extension().is_none() {
         path.set_extension("zip");
     }
-    set(&host, |s| {
-        s.running = true;
-        s.error = None;
-    });
     let inputs = inputs(&host);
     let target = path.clone();
     let made = tauri::async_runtime::spawn_blocking(move || {
@@ -115,6 +126,7 @@ pub async fn export(host: Arc<Host>) -> Result<(), String> {
     .await
     .map_err(|error| error.to_string())
     .and_then(|made| made);
+    guard.1 = false;
     match made {
         Ok((files, redacted)) => {
             host.log.line(&format!("diagnostics: bundle saved ({files} files, {redacted} values redacted)"));

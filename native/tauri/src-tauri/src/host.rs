@@ -804,6 +804,9 @@ impl Host {
                         pane.dirty = true;
                     }
                     view.mighty.dirty(&request.run_id);
+                    if !view.ready {
+                        crate::attention::sync_snapshot(self, &view.snapshot, view.shows_dashboard);
+                    }
                     self.shell_dirty();
                 }
             }
@@ -812,7 +815,12 @@ impl Host {
             ServiceEvent::SaveNow => self.saver.queue(self.current()),
             ServiceEvent::SaveSoon => self.saver.schedule(),
             ServiceEvent::Changed => {
-                self.view().sync();
+                let mut view = self.view();
+                view.sync();
+                if !view.ready {
+                    crate::attention::sync_snapshot(self, &view.snapshot, view.shows_dashboard);
+                }
+                drop(view);
                 self.schedule();
             }
             // A request starting needs nothing more here.

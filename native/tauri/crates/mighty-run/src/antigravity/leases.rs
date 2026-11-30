@@ -427,12 +427,13 @@ impl AntigravityRuleLeases {
             }
         }
         if !added.is_empty() {
+            let mut recorded_created: Vec<String> = Vec::new();
             let outcome = inner.changed(&current, &added).and_then(|(data, created)| {
-                inner.record(&added, &created)?;
+                recorded_created = inner.record(&added, &created)?;
                 inner.save(&data)
             });
             if let Err(error) = outcome {
-                let _ = inner.forget(&added);
+                let _ = inner.forget_rollback(&added, &recorded_created);
                 for rule in &incremented {
                     let count = state.counts.get(rule).copied().unwrap_or(1);
                     state.counts.insert(rule.clone(), count - 1);
@@ -909,9 +910,9 @@ impl Inner {
         outcome
     }
 
-    /// `Record`: the rules added for a while and what that created, in the ledger before the settings change.
-    fn record(&self, rules: &[String], created: &[String]) -> Result<(), SettingsError> {
-        let Some(path) = &self.ledger_path else { return Ok(()) };
+    /// `Record`: appends `rules` and `created` to the ledger, returning the subset of `created` parts newly added by this call.
+    fn record(&self, rules: &[String], created: &[String]) -> Result<Vec<String>, SettingsError> {
+        let Some(path) = &self.ledger_path else { return Ok(Vec::new()) };
         let mut ledger = self.read_ledger().unwrap_or(Ledger { version: 1, entries: vec![], created: None });
         for rule in rules {
             let entry = LedgerEntry { settings: self.settings_path.clone(), rule: rule.clone() };
@@ -920,23 +921,38 @@ impl Inner {
             }
         }
         let mut parts = ledger.created.take().unwrap_or_default();
+        let mut newly_created = Vec::new();
         for part in created {
             let entry = CreatedEntry { settings: self.settings_path.clone(), part: part.clone() };
             if !parts.contains(&entry) {
                 parts.push(entry);
+                newly_created.push(part.clone());
             }
         }
         ledger.created = (!parts.is_empty()).then_some(parts);
-        self.write_ledger(&ledger).map_err(|e| SettingsError::of("writeFailed", Some(&path.to_string_lossy()), Some(&e.to_string())))
+        self.write_ledger(&ledger)
+            .map(|()| newly_created)
+            .map_err(|e| SettingsError::of("writeFailed", Some(&path.to_string_lossy()), Some(&e.to_string())))
     }
 
     /// `Forget`: the rules no longer recorded.
     fn forget(&self, rules: &[String]) -> std::io::Result<()> {
-        if self.ledger_path.is_none() || rules.is_empty() {
+        self.forget_rollback(rules, &[])
+    }
+
+    /// Removes `rules` and any newly recorded `created` parts from the ledger (used when rolling back a failed `save()`).
+    fn forget_rollback(&self, rules: &[String], created: &[String]) -> std::io::Result<()> {
+        if self.ledger_path.is_none() || (rules.is_empty() && created.is_empty()) {
             return Ok(());
         }
         let Some(mut ledger) = self.read_ledger() else { return Ok(()) };
         ledger.entries.retain(|e| !(e.settings == self.settings_path && rules.contains(&e.rule)));
+        if !created.is_empty()
+            && let Some(mut parts) = ledger.created.take()
+        {
+            parts.retain(|c| !(c.settings == self.settings_path && created.contains(&c.part)));
+            ledger.created = (!parts.is_empty()).then_some(parts);
+        }
         self.write_ledger(&ledger)
     }
 }

@@ -225,6 +225,32 @@ fn app_update_launch_helper_fails_closed_when_staged_dir_exists_without_package(
 }
 
 #[test]
+fn styled_card_requests_prioritizes_question_before_approval() {
+    use mighty_composer::cards::card_requests;
+    use mighty_run::permissions::ToolPermissionRequest;
+
+    let mut approval = ToolPermissionRequest::new("req-approval", "pane-1", "tu-1", "Bash", "{}", "run test");
+    approval.can_allow = true;
+
+    let mut question = ToolPermissionRequest::new(
+        "req-question",
+        "pane-1",
+        "tu-2",
+        "AskUserQuestion",
+        r#"{"questions":[{"question":"Which?","header":"Q","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}],"multiSelect":false}]}"#,
+        "Pick one",
+    );
+    question.can_allow = false;
+    question.can_answer_questions = true;
+
+    let list = vec![approval, question];
+    let styled_order = card_requests(&list, true);
+    assert_eq!(styled_order[0].id, "req-question");
+    let unstyled_order = card_requests(&list, false);
+    assert_eq!(unstyled_order[0].id, "req-approval");
+}
+
+#[test]
 fn shell_command_script_routes_inline_profile_flag_to_cli() {
     assert!(crate::shell_command::SCRIPT.contains("--profile=*"));
 }

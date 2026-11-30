@@ -1446,6 +1446,14 @@ pub async fn register_file(host: &Arc<Host>, file: PathBuf) -> Result<(), String
         .ok_or_else(|| "Cannot read style manifest.".to_string())?;
     let manifest = decoder::decode(&bytes, "user", None).map_err(|e| e.message)?;
     let candidate = RegisteredStyle::decoded(manifest, "user", &file.to_string_lossy(), None, "pending", &bytes);
+    // Reject duplicates before showing the full approval sheet.
+    let pre_registry = settings_registry(host).await;
+    if pre_registry.trust_locked {
+        return Err(host.locale.get("settings.styles.lockBanner"));
+    }
+    if pre_registry.styles.iter().any(|s| s.id() == candidate.id()) {
+        return Err(host.locale.get("styles.registration.duplicate"));
+    }
     if !show_approval(host, &candidate, false).await {
         return Ok(());
     }
@@ -1479,9 +1487,14 @@ pub async fn register_file(host: &Arc<Host>, file: PathBuf) -> Result<(), String
         }
         let installed = RegisteredStyle { path: destination.to_string_lossy().into_owned(), ..candidate };
         if !StyleRegistry::unchanged(&installed) {
+            let _ = std::fs::remove_file(&destination);
             return Err(l.get("guidedPanel.approvalRequired"));
         }
-        trust(&writer).decide(&installed, "approved").map_err(|e| e.0)
+        if let Err(err) = trust(&writer).decide(&installed, "approved") {
+            let _ = std::fs::remove_file(&destination);
+            return Err(err.0);
+        }
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())??;

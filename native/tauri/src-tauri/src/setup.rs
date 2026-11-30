@@ -422,7 +422,19 @@ impl SetupActions for Actions {
 /// C# `RequestSetupInstall`: the screen's refusals, then the confirmation (D10), then the install when it is answered Run. A run of
 /// the app that may not change the machine says so first (the verification mode's words) and shows no confirmation it would refuse.
 /// `only`: Settings › 구성 요소' row — that item alone with the prerequisites it is missing, the screen's picks left as they are.
+static CONFIRMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 async fn request_install(host: &Arc<Host>, only: Option<&str>) -> Result<(), String> {
+    if CONFIRMING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Ok(());
+    }
+    struct ConfirmGuard;
+    impl Drop for ConfirmGuard {
+        fn drop(&mut self) {
+            CONFIRMING.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _confirm_guard = ConfirmGuard;
     let state = of(host);
     if gate(host) == Gate::ReadOnly {
         host.log.line("setup: the install was refused (no --allow-state-write)");

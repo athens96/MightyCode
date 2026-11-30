@@ -15,23 +15,73 @@ use mighty_styles::{RegisteredStyle, StyleRegistry, presentation};
 
 use crate::host::Host;
 
-/// The registry the box shows, and whether a read is out.
-static SHOWN: Mutex<(Option<Arc<StyleRegistry>>, bool)> = Mutex::new((None, false));
+#[derive(Default)]
+struct ShownState {
+    workspace: Option<String>,
+    registry: Option<Arc<StyleRegistry>>,
+    scanning: bool,
+    again: bool,
+}
+
+/// The registry the box shows, keyed by active workspace, with single-flight + re-scan coalescing.
+static SHOWN: Mutex<ShownState> = Mutex::new(ShownState { workspace: None, registry: None, scanning: false, again: false });
+
+fn active_workspace_key(host: &Host) -> Option<String> {
+    let view = host.view();
+    let ws_id = view
+        .snapshot
+        .active_session_id
+        .as_deref()
+        .and_then(|id| view.snapshot.session(id))
+        .map(|s| s.workspace_id().to_string())
+        .or_else(|| view.snapshot.active_workspace_id.clone());
+    ws_id
+        .and_then(|id| view.snapshot.workspace(&id))
+        .filter(|w| w.remote.is_none())
+        .map(|w| w.path().to_string())
+}
 
 /// Reads the registry again and draws the box with it (C# `Populate`).
 pub fn rescan(host: &Arc<Host>) {
     {
         let mut shown = SHOWN.lock().unwrap_or_else(|p| p.into_inner());
-        if shown.1 {
+        if shown.scanning {
+            shown.again = true;
             return;
         }
-        shown.1 = true;
+        shown.scanning = true;
+        shown.again = false;
     }
     let host = host.clone();
     tauri::async_runtime::spawn(async move {
-        let registry = crate::styles::settings_registry(&host).await;
-        *SHOWN.lock().unwrap_or_else(|p| p.into_inner()) = (Some(Arc::new(registry)), false);
-        crate::native::touch(&host, crate::settings::SURFACE);
+        struct ScanGuard;
+        impl Drop for ScanGuard {
+            fn drop(&mut self) {
+                let mut shown = SHOWN.lock().unwrap_or_else(|p| p.into_inner());
+                shown.scanning = false;
+            }
+        }
+        let _guard = ScanGuard;
+        loop {
+            let ws = active_workspace_key(&host);
+            let registry = crate::styles::settings_registry(&host).await;
+            let rerun = {
+                let mut shown = SHOWN.lock().unwrap_or_else(|p| p.into_inner());
+                shown.workspace = ws;
+                shown.registry = Some(Arc::new(registry));
+                if shown.again {
+                    shown.again = false;
+                    true
+                } else {
+                    shown.scanning = false;
+                    false
+                }
+            };
+            crate::native::touch(&host, crate::settings::SURFACE);
+            if !rerun {
+                break;
+            }
+        }
     });
 }
 
@@ -62,7 +112,7 @@ where
         let task = run(host.clone());
         crate::native::act(&host.clone(), async move {
             let result = task.await;
-            SHOWN.lock().unwrap_or_else(|p| p.into_inner()).0 = None;
+            SHOWN.lock().unwrap_or_else(|p| p.into_inner()).registry = None;
             rescan(&host);
             result
         });
@@ -73,8 +123,12 @@ where
 pub fn styles(host: &Arc<Host>, ui: &mut Ui) -> El {
     let locale = ui.locale();
     let writes = host.writes();
-    let registry = SHOWN.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
-    if registry.is_none() {
+    let current_ws = active_workspace_key(host);
+    let (registry, stale_workspace) = {
+        let shown = SHOWN.lock().unwrap_or_else(|p| p.into_inner());
+        (shown.registry.clone(), shown.registry.is_some() && shown.workspace != current_ws)
+    };
+    if registry.is_none() || stale_workspace {
         rescan(host);
     }
     let locked = registry.as_ref().is_some_and(|r| r.trust_locked);
@@ -110,7 +164,7 @@ pub fn styles(host: &Arc<Host>, ui: &mut Ui) -> El {
     let rescan_button = ui
         .settings_push(
             ui.button(locale.get("settings.styles.rescanButton"), move || {
-                SHOWN.lock().unwrap_or_else(|p| p.into_inner()).0 = None;
+                SHOWN.lock().unwrap_or_else(|p| p.into_inner()).registry = None;
                 rescan(&again);
                 crate::styles::reload_all(&again);
             }),

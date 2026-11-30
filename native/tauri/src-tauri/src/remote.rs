@@ -502,7 +502,7 @@ pub fn remember_sharing(host: &Arc<Host>, port: Option<u16>) {
     let saved = SavedSharing {
         sharing: state.enabled,
         workspace_ids: if state.enabled { state.workspace_ids.clone() } else { before.workspace_ids.clone() },
-        port: port.or(state.port).unwrap_or(before.port.max(protocol::DEFAULT_PORT)),
+        port: port.or(state.port).unwrap_or(if before.port >= 1024 { before.port } else { protocol::DEFAULT_PORT }),
         relay: sharing.relay(),
     };
     if saved == before && path.exists() {

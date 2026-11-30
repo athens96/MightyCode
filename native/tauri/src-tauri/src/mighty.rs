@@ -138,8 +138,9 @@ fn projection(host: &Arc<Host>, view: &mut View, pane: &Arc<RunSession>) -> Opti
     let id = pane.id().to_string();
     let root = root_of(view, pane);
     let requests = panes::requests(host, &id);
+    let styled_cards = crate::styles::card_flags(pane).0;
     let pending_plan =
-        mighty_composer::cards::card_requests(&requests, false).first().is_some_and(|r| r.can_answer_plan && r.plan().is_some());
+        mighty_composer::cards::card_requests(&requests, styled_cards).first().is_some_and(|r| r.can_answer_plan && r.plan().is_some());
     let catalog: Vec<_> =
         host.runs().map(|r| r.catalog_of(pane.provider()).models.iter().map(|m| m.label_option()).collect()).unwrap_or_default();
     // `owner.BackgroundOutputFor(pane.Id)`: the background runs' last output lines (tails.rs).

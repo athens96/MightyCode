@@ -78,6 +78,8 @@ impl ConditionRow {
 struct Form {
     /// The job edited (whether a trigger, its name); None for a new one.
     editing: Option<(bool, String)>,
+    /// Preserves the job's enabled state across edits (None = new job, defaults to true).
+    enabled: Option<bool>,
     kind: usize,
     name: String,
     /// The cron line or RRULE; GitHub's events; Linear's states; a standing order's command.
@@ -154,6 +156,7 @@ impl Form {
         let action = job.action();
         let mut form = Form {
             editing: Some((matches!(job.item, Item::Trigger(_)), job.name().to_string())),
+            enabled: Some(job.enabled()),
             name: job.name().to_string(),
             prompt: action.prompt.clone(),
             agent: PROVIDERS.iter().position(|p| *p == action.agent()).unwrap_or(0),
@@ -379,7 +382,7 @@ impl Form {
                 rrule: rule.then(|| when.to_string()),
                 catch_up: if self.skip_missed { CatchUp::Skip } else { CatchUp::Once },
                 precheck: Some(self.precheck.trim().to_string()).filter(|c| !c.is_empty()),
-                enabled: true,
+                enabled: self.enabled.unwrap_or(true),
                 action: self.action(&host.locale)?,
             };
             return automation::put_schedule(host, workspace, replacing.filter(|_| !self.editing_trigger()), spec);
@@ -416,12 +419,19 @@ impl Form {
             "mcp" => self.mcp_source(&host.locale)?,
             _ => TriggerSource::Standing {
                 command: self.when.trim().to_string(),
-                every_minutes: self.every.trim().parse().unwrap_or(0),
-                daily_cap: self.cap.trim().parse().unwrap_or(0),
+                every_minutes: if self.every.trim().is_empty() { DEFAULT_EVERY_MINUTES } else { self.every.trim().parse().unwrap_or(0) },
+                daily_cap: if self.cap.trim().is_empty() { DEFAULT_DAILY_CAP } else { self.cap.trim().parse().unwrap_or(0) },
             },
         };
         let conditions = self.conditions.iter().filter_map(ConditionRow::condition).collect();
-        let spec = TriggerSpec { name, on, enabled: true, conditions, action: self.action(&host.locale)?, policy: self.policy() };
+        let spec = TriggerSpec {
+            name,
+            on,
+            enabled: self.enabled.unwrap_or(true),
+            conditions,
+            action: self.action(&host.locale)?,
+            policy: self.policy(),
+        };
         automation::put_trigger(host, workspace, replacing.filter(|_| self.editing_trigger()), spec)
     }
 
@@ -532,21 +542,24 @@ pub fn jobs(host: &Arc<Host>, ui: &mut Ui) -> El {
     let active = host.view().snapshot.active_workspace_id.clone();
     let chosen = ui.local("automation-jobs-workspace", || active.clone().unwrap_or_default());
     let form = ui.local("automation-jobs-form", || None::<Form>);
+    let form_open = ui.local("settings-jobs-form", || false);
     // MC-64: a bot sheet's 일정·트리거 추가…: its workspace and its form.
     let preset = PRESET.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     if let Some((preset_workspace, preset_form)) = preset {
         chosen.set(preset_workspace);
         form.set(Some(preset_form));
+        form_open.set(true);
     }
     let index = workspaces.iter().position(|(id, _)| *id == chosen.get()).unwrap_or(0);
     let workspace = workspaces[index].0.clone();
     let ids: Vec<String> = workspaces.iter().map(|(id, _)| id.clone()).collect();
-    let (to, picked) = (host.clone(), chosen.clone());
+    let (to, picked, clear_form) = (host.clone(), chosen.clone(), form.clone());
     let picker = ui
         .settings_popup(
             El::combo_box(index as i32, workspaces.iter().map(|(_, name)| name.clone().into()).collect()).on_select(move |i| {
                 if let Some(id) = usize::try_from(i).ok().and_then(|i| ids.get(i)) {
                     picked.set(id.clone());
+                    clear_form.set(None);
                     redraw(&to);
                 }
             }),
@@ -634,7 +647,7 @@ pub fn jobs(host: &Arc<Host>, ui: &mut Ui) -> El {
         }),
     )
     .aid("settings-jobs-port-save")
-    .enabled(typed_port.get().trim() != settings.port.to_string());
+    .enabled(host.writes() && typed_port.get().trim() != settings.port.to_string());
     rows.add(El::stack(true, metrics::SPACING_SM, vec![port_field, save_port]));
     let state = match (triggers::listening(), triggers::listener_error()) {
         (Some(port), _) => locale.get_with("automation.listener.on", &[("port", &port.to_string())]),
@@ -825,9 +838,12 @@ fn job_row(
     }
     if job.origin == Origin::App {
         let (to, ws, name) = (host.clone(), workspace.to_string(), job.name().to_string());
-        let switch = ui.settings_switch(job.name(), job.enabled(), Some(&format!("{aid}-on")), move |on| {
-            automation::set_enabled(&to, &ws, trigger, &name, on);
-        });
+        let switch = ui
+            .settings_switch(job.name(), job.enabled(), Some(&format!("{aid}-on")), move |on| {
+                automation::set_enabled(&to, &ws, trigger, &name, on);
+            })
+            .enabled(host.writes());
+        let form_open = ui.local("settings-jobs-form", || false);
         let (to, editing, opened) = (host.clone(), form.clone(), Form::of(job));
         controls.push(
             small(
@@ -835,6 +851,7 @@ fn job_row(
                 locale.get("automation.jobs.edit"),
                 Box::new(move || {
                     editing.set(Some(opened.clone()));
+                    form_open.set(true);
                     redraw(&to);
                 }),
             )
@@ -843,7 +860,8 @@ fn job_row(
         let (to, ws, name) = (host.clone(), workspace.to_string(), job.name().to_string());
         controls.push(
             small(ui, locale.get("automation.webhooks.remove"), Box::new(move || automation::remove_own(&to, &ws, trigger, &name)))
-                .aid(format!("{aid}-remove")),
+                .aid(format!("{aid}-remove"))
+                .enabled(host.writes()),
         );
         controls.push(switch);
     } else {

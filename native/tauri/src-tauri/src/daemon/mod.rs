@@ -390,6 +390,7 @@ async fn offer_stop_old(host: &Arc<Host>, client: Arc<DaemonClient>) {
 
 /// 데몬 중지: every process the daemon holds ends and it exits (whatever its version). Work the app runs from then on runs in the app.
 pub async fn stop(host: &Arc<Host>) {
+    app().generation.fetch_add(1, Ordering::SeqCst);
     let held = lock(&app().client).clone().filter(|client| !client.is_closed());
     let client = match held {
         Some(client) => Some(client),

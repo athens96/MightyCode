@@ -120,7 +120,7 @@ pub fn signal(host: &Arc<Host>, pane: &str, signal: Signal) {
         let Some(session) = view.snapshot.session(pane) else { return };
         (session.title().to_string(), viewed(&view.snapshot, view.shows_dashboard, pane))
     };
-    if !lock(&state().limiter).allow(pane, Instant::now()) || looked_at {
+    if looked_at || !lock(&state().limiter).allow(pane, Instant::now()) {
         return;
     }
     let (kind, text) = match &signal {
@@ -187,23 +187,46 @@ pub fn pane_ports(pane: &str) -> Vec<u16> {
     lock(&state().ports).get(pane).cloned().unwrap_or_default()
 }
 
+/// Syncs pending approval/question marks and prunes closed panes on the board (used both by `decorate` and headless `--server` mode).
+pub fn sync_snapshot(host: &Host, snapshot: &AppSnapshot, shows_dashboard: bool) {
+    let at = now_ms();
+    let changed = {
+        let mut board = lock(&state().board);
+        sync_board(host, snapshot, shows_dashboard, &mut board, at)
+    };
+    if changed {
+        crate::phone::changed(host);
+    }
+}
+
+fn sync_board(
+    host: &Host,
+    snapshot: &AppSnapshot,
+    shows_dashboard: bool,
+    board: &mut AttentionBoard,
+    at: i64,
+) -> bool {
+    let mut changed = board.retain(|pane| snapshot.session(pane).is_some());
+    for session in snapshot.sessions() {
+        if session.kind() != "claude" {
+            continue;
+        }
+        let latest = latest_request(host, session.id());
+        changed |= board.sync_request(session.id(), latest.as_ref().map(|(kind, id, text)| (*kind, id.as_str(), text.as_str())), at);
+    }
+    if let Some(active) = snapshot.active_session_id.as_deref().filter(|pane| viewed(snapshot, shows_dashboard, pane)) {
+        changed |= board.clear(active);
+    }
+    changed
+}
+
 /// The frame model's marks, ports and pull requests (host.rs' `shell_model_with`, the view locked): the cards waiting are read into
 /// the board, the pane being looked at is cleared, and the panes that are gone are dropped.
 pub fn decorate(host: &Host, snapshot: &AppSnapshot, shows_dashboard: bool, model: &mut ShellModel) {
     let at = now_ms();
     let changed = {
         let mut board = lock(&state().board);
-        let mut changed = board.retain(|pane| snapshot.session(pane).is_some());
-        for session in snapshot.sessions() {
-            if session.kind() != "claude" {
-                continue;
-            }
-            let latest = latest_request(host, session.id());
-            changed |= board.sync_request(session.id(), latest.as_ref().map(|(kind, id, text)| (*kind, id.as_str(), text.as_str())), at);
-        }
-        if let Some(active) = snapshot.active_session_id.as_deref().filter(|pane| viewed(snapshot, shows_dashboard, pane)) {
-            changed |= board.clear(active);
-        }
+        let changed = sync_board(host, snapshot, shows_dashboard, &mut board, at);
         for pane in &mut model.panes {
             pane.attention = board.get(&pane.id).map(|attention| attention.info(&host.locale));
         }

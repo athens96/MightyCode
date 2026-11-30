@@ -18,10 +18,11 @@ use crate::host::{Host, Registry};
 use crate::methods::{flag, text};
 use crate::panes::{self, ensure};
 
-/// `WebCardRequests.FirstOrDefault()`: the request the page's card answers.
+/// `WebCardRequests.FirstOrDefault()`: the request the page's card answers, using the same style priority as `panes::cards_of`.
 fn current(host: &Host, id: &str) -> Option<mighty_run::permissions::ToolPermissionRequest> {
+    let styled = host.view().snapshot.session(id).is_some_and(|pane| crate::styles::card_flags(pane).0);
     let requests = panes::requests(host, id);
-    cards::card_requests(&requests, false).first().map(|r| (*r).clone())
+    cards::card_requests(&requests, styled).first().map(|r| (*r).clone())
 }
 
 fn not_pending(host: &Host) -> String {

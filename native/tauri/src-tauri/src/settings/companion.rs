@@ -170,7 +170,12 @@ pub fn companion(host: &Arc<Host>, ui: &mut Ui) -> El {
                 if let Some(companion) = companion::app(&host) {
                     match installed {
                         Ok(pet) => {
-                            lock_state(&companion).prefs.selected_pet = pet.id;
+                            *lock(&PREVIEW) = None;
+                            {
+                                let mut state = lock_state(&companion);
+                                state.error = None;
+                                state.prefs.selected_pet = pet.id;
+                            }
                             companion.save(&host);
                             companion::reload(&host).await;
                         }

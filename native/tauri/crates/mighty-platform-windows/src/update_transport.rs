@@ -245,7 +245,7 @@ fn header(request: *mut c_void, level: u32) -> Result<Option<String>> {
 
 /// Opens a session without a proxy, sends the GET and receives the status and headers, each WinHTTP phase within `phase`; the request
 /// handle goes into `slot` as soon as it exists, for the watchdog.
-fn send(target: &Target, phase: Duration, slot: Slot) -> Result<Answer> {
+fn send(target: &Target, phase: Duration, slot: Slot, cancel: &AtomicBool, deadline: Instant) -> Result<Answer> {
     let mut handles = Handles(vec![]);
     // SAFETY: no agent (no User-Agent header, as C#'s HttpClient), no proxy at all.
     let session = opened(&mut handles, unsafe {
@@ -276,6 +276,12 @@ fn send(target: &Target, phase: Duration, slot: Slot) -> Result<Answer> {
     *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(request as usize);
     // From here the answer owns the request: dropped on any failure below, it closes the request before the connection and session.
     let mut answer = Answer { _handles: handles, slot, status: 0, location: None };
+    if cancel.load(Ordering::SeqCst) {
+        return Err(Stop::Cancelled.into());
+    }
+    if Instant::now() >= deadline {
+        return Err(Stop::TimedOut.into());
+    }
     option(request, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER)?;
     option(request, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS)?;
     option(request, WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH)?;
@@ -360,7 +366,7 @@ fn get_capped_now(url: &str, cap: usize, timeout: Duration) -> Result<UpdateResp
     let slot = Slot::default();
     let never = Arc::new(AtomicBool::new(false));
     let watchdog = Watchdog::start(slot.clone(), never.clone(), deadline)?;
-    let answer = send(&target, timeout.min(PHASE_LIMIT), slot).map_err(|error| watchdog.explain(error))?;
+    let answer = send(&target, timeout.min(PHASE_LIMIT), slot, &never, deadline).map_err(|error| watchdog.explain(error))?;
     let mut body = Vec::new();
     if (200..300).contains(&answer.status) {
         take_body(|buffer| answer.read(buffer), &mut body, cap as u64, &|_| {}, &never, deadline)
@@ -377,7 +383,7 @@ fn download_now(request: &DownloadRequest) -> Result<Downloaded> {
     }
     let slot = Slot::default();
     let watchdog = Watchdog::start(slot.clone(), request.cancel.clone(), deadline)?;
-    let answer = send(&target, request.timeout.min(PHASE_LIMIT), slot).map_err(|error| watchdog.explain(error))?;
+    let answer = send(&target, request.timeout.min(PHASE_LIMIT), slot, &request.cancel, deadline).map_err(|error| watchdog.explain(error))?;
     if !(200..300).contains(&answer.status) {
         return Ok(Downloaded { status: answer.status, location: answer.location.clone(), written: 0 });
     }

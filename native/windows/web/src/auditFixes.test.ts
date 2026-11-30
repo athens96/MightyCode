@@ -15,6 +15,7 @@ import reportBoxSource from './shell/ReportBox.tsx?raw';
 import shellSource from './shell/Shell.tsx?raw';
 import gitWorkbenchSource from './git/GitWorkbenchPanel.tsx?raw';
 import timelineSource from './mighty/Timeline.tsx?raw';
+import cardsSource from './cards/Cards.tsx?raw';
 
 const t = translator([en]);
 
@@ -296,5 +297,11 @@ describe('web UI audit fixes', () => {
   it('Timeline uses shownRuns for agentIndex parity and renders main rows when row.input is present', () => {
     expect(timelineSource).toContain('shownRuns([...older, ...(session.graphRuns ?? [])])');
     expect(timelineSource).toContain('{open && (entries || row.input) && <RowBody entries={entries ?? []}');
+  });
+
+  it('Cards guards TerminalPrompt against double submit, clears stale error when cards empty, and cancels stale initial fetch', () => {
+    expect(cardsSource).toContain('if (cards.length === 0) setError(null)');
+    expect(cardsSource).toContain('if (!cancelled && !pushed && value)');
+    expect(cardsSource).toContain('if (sendingRef.current) return;');
   });
 });

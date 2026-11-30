@@ -61,8 +61,9 @@ pub fn launch_plan(
             tab.extend(["-d".to_string(), directory.to_string()]);
         }
         tab.push("--".into());
-        match resolved.filter(|_| shim) {
-            Some(binary) => tab.extend(through_shim(binary)),
+        match resolved {
+            Some(binary) if shim => tab.extend(through_shim(binary)),
+            Some(binary) => tab.extend(std::iter::once(binary.to_string()).chain(rest.iter().cloned())),
             None => tab.extend(argv.iter().cloned()),
         }
         return Ok((terminal.to_string(), tab));

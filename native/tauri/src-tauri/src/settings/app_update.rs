@@ -141,6 +141,7 @@ pub fn section(host: &Arc<Host>, ui: &mut Ui) -> El {
         .enabled(view.address_field_enabled && view.section_enabled)
         .on_text(move |typed| {
             let _ = to.view().update(|state| state.app_update_manifest_url_override = (!typed.is_empty()).then_some(typed));
+            crate::app_update::manifest_url_changed(&to);
         });
     let hint = view.built_in_address_line.clone().unwrap_or_else(|| text_in(&locale, crate::app_update::words(), "ManifestUrlHint"));
     let typed = El::stack(false, metrics::SPACING_SM, vec![address, ui.settings_text(hint, TextStyle::size(11.0).ink(Token::Ink2))])

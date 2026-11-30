@@ -243,7 +243,8 @@ pub fn cards_of(host: &Host, view: &mut View, id: &str) -> Option<(Vec<Card>, bo
     let ui = view.panes.get_mut(id)?;
     let busy = pane.status() == "running" || ui.view.starting || ui.view.queue_starting || holds;
     // The plan card's draft follows the first waiting request (RenderPlan makes one for each new plan).
-    let first = cards::card_requests(&requests, false).first().map(|r| (*r).clone());
+    let styled = crate::styles::card_flags(&pane).0;
+    let first = cards::card_requests(&requests, styled).first().map(|r| (*r).clone());
     let plan = first.as_ref().filter(|r| r.can_answer_plan && r.plan().is_some());
     match plan {
         Some(request) if ui.plan_draft.as_ref().is_none_or(|d| d.request_id != request.id) => {

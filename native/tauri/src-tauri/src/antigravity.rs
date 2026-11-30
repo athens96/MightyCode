@@ -159,6 +159,17 @@ pub async fn answer(host: &Arc<Host>, id: &str, request: &PermissionRequest, dec
     if !service.begin_antigravity_answer(id, &card) {
         return Some(not_pending);
     }
+    struct AnswerGuard {
+        service: Arc<mighty_run::RunService>,
+        id: String,
+        card: PermissionRequest,
+    }
+    impl Drop for AnswerGuard {
+        fn drop(&mut self) {
+            self.service.end_antigravity_answer(&self.id, &self.card);
+        }
+    }
+    let _answer_guard = AnswerGuard { service: service.clone(), id: id.to_string(), card: card.clone() };
     let outcome = async {
         // A local pane's rules go in this computer's settings: one that cannot take them is refused here, before anything is sent.
         if !service.is_remote_session(id)
@@ -182,11 +193,14 @@ pub async fn answer(host: &Arc<Host>, id: &str, request: &PermissionRequest, dec
         if let Some(blocked) = run_block(host, id) {
             return refuse(blocked);
         }
-        if busy(host, id) {
-            // The composer's rule for a busy pane: it waits in the queue, and its rules go in place when that run starts.
-            let queued = {
-                let mut view = host.view();
-                let Ok(ui) = panes::ui(&mut view, id) else { return Some(not_pending) };
+        // Atomically check busy and claim `ui.view.starting = true` under one view lock so a concurrent send cannot race.
+        let claimed = {
+            let mut view = host.view();
+            let running = view.snapshot.session(id).is_some_and(|p| p.status() == "running")
+                || service.is_session_running(id);
+            let Ok(ui) = panes::ui(&mut view, id) else { return Some(not_pending) };
+            let is_busy = running || ui.view.starting || ui.view.queue_starting;
+            if is_busy {
                 if ui.queue.items().len() >= queue::MAXIMUM_ITEMS {
                     Err(host.locale.get_with("queue.fullCount", &[("count", &queue::MAXIMUM_ITEMS.to_string())]))
                 } else {
@@ -196,21 +210,58 @@ pub async fn answer(host: &Arc<Host>, id: &str, request: &PermissionRequest, dec
                             ui.continuations.retain(|item, _| kept.contains(item));
                             ui.continuations.insert(item.id, (continuation.grant.clone(), card.clone()));
                             ui.dirty = true;
-                            Ok(())
+                            Ok(false)
                         }
                         Err(error) => Err(error.to_string()),
                     }
                 }
-            };
-            if let Err(reason) = queued {
-                return refuse(reason);
+            } else {
+                ui.view.starting = true;
+                ui.dirty = true;
+                Ok(true)
             }
-            service.take_antigravity_card(id);
-            if !busy(host, id) {
-                crate::composer::drain_queue(host.clone(), id.to_string());
+        };
+        match claimed {
+            Err(reason) => return refuse(reason),
+            Ok(false) => {
+                service.take_antigravity_card(id);
+                if !busy(host, id) {
+                    crate::composer::drain_queue(host.clone(), id.to_string());
+                }
+                return None;
             }
-            return None;
+            Ok(true) => {}
         }
+        struct StartingGuard {
+            host: Arc<Host>,
+            service: Arc<mighty_run::RunService>,
+            id: String,
+            restore_card: Option<PermissionRequest>,
+            active: bool,
+        }
+        impl Drop for StartingGuard {
+            fn drop(&mut self) {
+                if self.active {
+                    if let Some(ui) = self.host.view().panes.get_mut(&self.id) {
+                        ui.view.starting = false;
+                        ui.dirty = true;
+                    }
+                    if let Some(card) = self.restore_card.take()
+                        && !self.host.closing()
+                        && panes::alive(&self.host.view(), &self.id)
+                    {
+                        self.service.restore_antigravity_card(&self.id, card);
+                    }
+                }
+            }
+        }
+        let mut starting_guard = StartingGuard {
+            host: host.clone(),
+            service: service.clone(),
+            id: id.to_string(),
+            restore_card: Some(card.clone()),
+            active: true,
+        };
         let mut run = {
             let view = host.view();
             let workspace = view.snapshot.workspace(pane.workspace_id()).cloned();
@@ -225,11 +276,9 @@ pub async fn answer(host: &Arc<Host>, id: &str, request: &PermissionRequest, dec
         run.antigravity_grant = Some(continuation.grant.clone());
         run.antigravity_card = Some(card.clone());
         service.take_antigravity_card(id);
-        if let Ok(ui) = panes::ui(&mut host.view(), id) {
-            ui.view.starting = true;
-            ui.dirty = true;
-        }
         let started = service.start_reached(run).await;
+        starting_guard.restore_card = None;
+        starting_guard.active = false;
         if let Some(ui) = host.view().panes.get_mut(id) {
             ui.view.starting = false;
             ui.dirty = true;
@@ -249,7 +298,7 @@ pub async fn answer(host: &Arc<Host>, id: &str, request: &PermissionRequest, dec
         }
     }
     .await;
-    service.end_antigravity_answer(id, &card);
+    drop(_answer_guard);
     outcome
 }
 
