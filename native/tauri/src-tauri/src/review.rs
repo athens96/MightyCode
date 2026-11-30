@@ -120,7 +120,7 @@ pub fn worktree_state(seed: &WorktreeSeed) -> Option<Shown> {
         return None;
     }
     let work = seed.reading.is_some_and(|(status, stat)| status.ahead > 0 || stat.files > 0);
-    if seed.conflict && seed.reading.is_some() {
+    if seed.conflict && work {
         return Some(Shown::Conflict);
     }
     if work && !(seed.kind == Kind::Child && seed.merged) {
@@ -434,6 +434,11 @@ mod tests {
         assert_eq!(worktree_state(&worktree(Kind::Worktree, "c", None)), None, "git could not say");
         assert_eq!(worktree_state(&WorktreeSeed { conflict: true, ..ready.clone() }), Some(Shown::Conflict));
         let merged = WorktreeSeed { merged: true, ..worktree(Kind::Worktree, "d", Some((0, 0))) };
+        assert_eq!(
+            worktree_state(&WorktreeSeed { conflict: true, ..worktree(Kind::Worktree, "b", Some((0, 0))) }),
+            None,
+            "merged with git since"
+        );
         assert_eq!(worktree_state(&merged), Some(Shown::Merged));
         assert_eq!(worktree_state(&WorktreeSeed { merged: true, ..ready }), Some(Shown::Ready), "a pane with work after its merge");
         let child = WorktreeSeed { merged: true, ..worktree(Kind::Child, "e", None) };

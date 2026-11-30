@@ -24,7 +24,7 @@ import {
   defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, stateChip, toggleDraftCriterion, toggleLens,
   formatElapsed, loopReview, loopStages, progressLine, progressWords, verdictChip,
 } from './model';
-import type { LoopRecord } from './types';
+import type { LoopIteration, LoopRecord } from './types';
 
 const t = translator([{
   'loop.ui.tab': '루프',
@@ -647,7 +647,9 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
   });
 
   it('MC-145: a merged loop offers no merge; one whose bot is gone says so', () => {
-    const passed = { bot: 'cloud', state: 'passed' as const, mergedCommit: null };
+    const iteration: LoopIteration = { n: 1, kind: 'build', runId: 'r1', startedAt: '', finishedAt: '', outcome: 'passed', failed: [], changedFiles: 2, added: 1, removed: 0, costUsd: 0 };
+    const passed = { bot: 'cloud', state: 'passed' as const, mergedCommit: null, iterations: [iteration] };
+    expect(loopReview({ ...passed, iterations: [{ ...iteration, changedFiles: 0 }] }, true), 'MC-153: nothing changed').toBeNull();
     expect(loopReview(passed, true)).toBe('open');
     expect(loopReview(passed, false)).toBe('closed');
     expect(loopReview({ ...passed, mergedCommit: 'abc' }, true)).toBe('merged');

@@ -27,6 +27,9 @@ describe('a pane that works in its own worktree', () => {
   });
 
   it('asks before a discard and refuses it while children branch from the pane', () => {
+    const merged = { ...base, ahead: 0, changed: 0, canUndo: true, conflict: true };
+    expect(primaryOffers(merged)).toEqual([]);
+    expect(menuOffers(merged).map((offer) => offer.action)).toEqual(['undo', 'discard']);
     const discard = menuOffers(base).find((offer) => offer.action === 'discard');
     expect(discard?.confirm).toBe(true);
     expect(discard?.disabledReason).toBeUndefined();

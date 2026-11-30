@@ -37,7 +37,7 @@ export function turnLabel(turn: LoopTurn, t: ReturnType<typeof useServices>['t']
     name: t('loop.ui.iterationNumber', { n: turn.it.n }),
     kind,
     // The checks passed and a judge said no: said as that, not as a pass.
-    chip: rejected && turn.it.outcome === 'passed'
+    chip: rejected && (turn.it.outcome === 'passed' || (turn.it.outcome === 'failed' && turn.it.failed.length === 0))
       ? { label: t('loop.ui.round.judgedLacking'), tone: 'wait' }
       : { label: t(outcomeKeys[turn.it.outcome] ?? 'loop.ui.outcome.stopped'), tone: outcomeTone[turn.it.outcome] ?? 'stop' },
   };

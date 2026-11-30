@@ -57,7 +57,7 @@ type Translate = (key: string, vars?: Record<string, string | number>) => string
  * could not tell.
  */
 export function hasToMerge(status: WorktreeStatus | null): boolean {
-  return status !== null && (!status.known || status.ahead > 0 || status.changed > 0 || status.conflict);
+  return status !== null && (!status.known || status.ahead > 0 || status.changed > 0);
 }
 
 /** The bar's words and actions: Merge, or Commit and merge while files are changed; Ask to resolve after a conflict. */
@@ -103,7 +103,7 @@ export function worktreeBar(pane: PaneWorktree, status: WorktreeStatus | null, t
   if (pane.setupStatus === 'running') model.setup = { tone: 'run', text: t('paneWorktree.bar.setupRunning') };
   else if (pane.setupStatus === 'done') model.setup = { tone: 'done', text: t('paneWorktree.bar.setupDone') };
   else if (pane.setupStatus === 'failed') model.setup = { tone: 'err', text: t('paneWorktree.bar.setupFailed') };
-  if (status?.conflict) model.resolve = { action: 'resolve', label: t('paneWorktree.bar.resolve'), help: t('paneWorktree.bar.resolveHelp', { base }) };
+  if (status?.conflict && hasToMerge(status)) model.resolve = { action: 'resolve', label: t('paneWorktree.bar.resolve'), help: t('paneWorktree.bar.resolveHelp', { base }) };
   if (status?.canUndo) model.menu.push({ action: 'undo', label: t('paneWorktree.bar.undo', { base }) });
   model.menu.push({ action: 'pr', label: t('paneWorktree.bar.pr') }, { action: 'discard', label: t('paneWorktree.bar.discard') });
   return model;

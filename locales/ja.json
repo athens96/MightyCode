@@ -5071,7 +5071,7 @@
   "loop.ui.create.improveRounds": "改善の回数",
   "loop.ui.create.improveOff": "改善しない",
   "loop.ui.create.improveRoundsOption": "{n}回",
-  "loop.ui.create.improveNote": "観点ごとに1ターン追加で作業し、すべての確認をやり直します。失敗した改善だけを戻すので、通過した状態は保たれます。最大時間に達したらそこで終わります。",
+  "loop.ui.create.improveNote": "観点ごとに1ターン追加で作業し、すべての確認をやり直します。失敗した改善だけを戻すので、通過した状態は保たれます。",
   "loop.ui.create.judge": "目標を達成したかの独立判定",
   "loop.ui.create.judgeAuto": "自動（別のエージェントを優先）",
   "loop.ui.create.judgeOff": "判定しない",

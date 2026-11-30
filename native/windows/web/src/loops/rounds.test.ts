@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ServicesContext, type AppServices } from '../app/context';
 import { Store } from '../store/store';
-import { LoopRoundCard } from './LoopRoundCard';
+import { LoopRoundCard, turnLabel } from './LoopRoundCard';
 import { drivenMinutes, ranLong } from './model';
 import { answerLine, loopTurns, planDone, roundOf, roundsKey, turning, whyTurn, type LoopRound } from './rounds';
 import type { LoopIteration, LoopRecord } from './types';
@@ -49,6 +49,10 @@ describe('MC-151: a loop as its turns', () => {
     const rejected = loop({ iterations: failed.iterations.map((it) => ({ ...it, outcome: 'passed' as const, failed: [] })), judgements: [judged('2026-11-30T01:30:00Z', 'notMet')] });
     expect(of(rejected, 1)).toBe('loop.ui.round.why.judge');
     expect(of(loop({ iterations: rejected.iterations }), 1)).toBe('loop.ui.round.why.repair');
+    // The guard's newest words are the newest turn's while it runs, never an older one's.
+    const guarded = loop({ iterations: [...rejected.iterations, iteration(3, '2026-11-30T03:00:00Z', { outcome: 'running' })], guard: { ...loop().guard, flags: ['testsRemoved'] } });
+    expect(of(guarded, 1)).toBe('loop.ui.round.why.repair');
+    expect(of(guarded, 2)).toContain('loop.ui.round.why.guard');
   });
 
   it('finds the round of a turn, the one under way only for the turn that runs', () => {
@@ -81,6 +85,9 @@ describe('MC-151: a loop as its turns', () => {
     for (const name of ['why', 'plan', 'work', 'result', 'changes', 'judged']) expect(html, name).toContain(`data-testid="loop-round-${name}"`);
     for (const words of ['the goal', 'Read', 'Reading first.', '12 passed', 'src/a.ts', 'because', 'loop.ui.round.judgedLacking']) expect(html, words).toContain(words);
     expect(html).toContain('aria-expanded="true"');
+    // The judge refused it: the host writes it failed, with no check that failed.
+    expect(turnLabel({ ...turn, it: iteration(1, '2026-11-30T01:00:00Z', { outcome: 'failed' }) } as typeof turn, t as never).chip.label).toBe('loop.ui.round.judgedLacking');
+    expect(turnLabel({ ...turn, it: iteration(1, '2026-11-30T01:00:00Z', { outcome: 'failed', failed: ['c1'] }) } as typeof turn, t as never).chip.label).not.toBe('loop.ui.round.judgedLacking');
     const folded = draw(false);
     expect(folded).not.toContain('loop-round-body"');
     expect(folded).toContain('Done');

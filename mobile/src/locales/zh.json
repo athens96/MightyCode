@@ -5071,7 +5071,7 @@
   "loop.ui.create.improveRounds": "改进轮数",
   "loop.ui.create.improveOff": "不改进",
   "loop.ui.create.improveRoundsOption": "{n} 轮",
-  "loop.ui.create.improveNote": "每个视角多执行一轮并重新进行所有检查。失败的改进会单独撤回，因此通过的状态会保留。到达时间上限即结束。",
+  "loop.ui.create.improveNote": "每个视角多执行一轮并重新进行所有检查。失败的改进会单独撤回，因此通过的状态会保留。",
   "loop.ui.create.judge": "对目标是否达成的独立评判",
   "loop.ui.create.judgeAuto": "自动（优先其他智能体）",
   "loop.ui.create.judgeOff": "不评判",

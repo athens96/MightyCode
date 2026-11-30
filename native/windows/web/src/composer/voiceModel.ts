@@ -120,6 +120,8 @@ export type PendingStartStop = 'none' | 'transcribe' | 'cancel';
 export interface VoiceStartResult {
   started: boolean;
   stopped?: boolean;
+  /** `cancelled`: it ended while it started (voice.rs). */
+  reason?: string;
 }
 
 export interface NativeVoiceMessage {
@@ -171,6 +173,8 @@ export function createVoiceController(host: VoiceControllerHost): VoiceControlle
   let starting = false;
   let sessionSeq = 0;
   let latestStartSeq = 0;
+  /** The last start that reached the host: only a newer one takes the microphone from it. */
+  let nativeStartSeq = 0;
   let pendingStopDuringStart: PendingStartStop = 'none';
   const currentPendingStop = (): PendingStartStop => pendingStopDuringStart;
 
@@ -244,6 +248,7 @@ export function createVoiceController(host: VoiceControllerHost): VoiceControlle
         mode = 'native';
         setPhase('recording');
         let started: VoiceStartResult | undefined;
+        nativeStartSeq = seq;
         try {
           started = await host.startNative(bcp47, hints);
         } catch {
@@ -263,7 +268,7 @@ export function createVoiceController(host: VoiceControllerHost): VoiceControlle
         const cancelledDuringStart = seq !== sessionSeq || currentPendingStop() === 'cancel';
         const stoppedDuringStart = currentPendingStop() === 'transcribe';
         if (cancelledDuringStart) {
-          if (started?.started && !started.stopped && latestStartSeq === seq) {
+          if (started?.started && !started.stopped && nativeStartSeq === seq) {
             void host.stopNative(true).catch(() => {});
           }
           if (seq === sessionSeq) {
@@ -292,6 +297,11 @@ export function createVoiceController(host: VoiceControllerHost): VoiceControlle
         if (!started?.started) {
           setPhase('idle');
           mode = null;
+          // It ended while it started (the microphone denied, an input error): said by its own push, and no other engine takes over.
+          if (started?.reason === 'cancelled') {
+            host.onResetVisuals();
+            return;
+          }
           await runWebStart(bcp47);
         }
         return;

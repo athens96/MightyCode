@@ -5071,7 +5071,7 @@
   "loop.ui.create.improveRounds": "Rounds of improvement",
   "loop.ui.create.improveOff": "No improvement",
   "loop.ui.create.improveRoundsOption": "{n}",
-  "loop.ui.create.improveNote": "Each point of view takes one more turn and every check again. An improvement that fails is taken back alone, so what passed stays. It ends when the time limit is reached.",
+  "loop.ui.create.improveNote": "Each point of view takes one more turn and every check again. An improvement that fails is taken back alone, so what passed stays.",
   "loop.ui.create.judge": "Independent judgement of the goal",
   "loop.ui.create.judgeAuto": "Automatic (another agent first)",
   "loop.ui.create.judgeOff": "No judgement",

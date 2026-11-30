@@ -223,9 +223,11 @@ export function pauseReasonWords(loop: Pick<LoopRecord, 'state' | 'pauseReason'>
 /** MC-145: what a passed loop's bot leaves the person to do: review and merge, nothing (merged), or nothing here (its pane is closed). */
 export type LoopReview = 'open' | 'merged' | 'closed';
 
-export function loopReview(loop: Pick<LoopRecord, 'bot' | 'state' | 'mergedCommit'>, paneOpen: boolean): LoopReview | null {
+export function loopReview(loop: Pick<LoopRecord, 'bot' | 'state' | 'mergedCommit' | 'iterations' | 'improvements'>, paneOpen: boolean): LoopReview | null {
   if (!loop.bot || loop.state !== 'passed') return null;
   if (loop.mergedCommit) return 'merged';
+  // MC-153: it passed without a change: there is nothing to review or merge.
+  if (![...loop.iterations, ...(loop.improvements ?? [])].some((turn) => turn.changedFiles > 0)) return null;
   return paneOpen ? 'open' : 'closed';
 }
 

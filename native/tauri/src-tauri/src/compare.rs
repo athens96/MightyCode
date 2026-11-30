@@ -912,7 +912,7 @@ async fn view(host: &Arc<Host>, pane: &str, group: &str) -> Value {
             "test": child.test_state.as_ref().map(|state| json!({ "state": state, "exitCode": child.test_exit_code, "output": child.test_output })),
             "canOpen": open,
             "canDiff": record.is_some(),
-            "canMerge": rules::can_merge(child, state),
+            "canMerge": rules::can_merge(child, state) && stat.is_none_or(|s| s.files > 0),
             "canDiscard": state.is_some_and(|s| s != ChildState::Discarded) && (ssh.is_none() || open),
             "branch": record.map(|(_, _, branch)| branch.clone()),
         }));

@@ -1177,6 +1177,10 @@ async fn status_model(host: &Arc<Host>, id: &str) -> Value {
     };
     let (busy, conflict, moved) = {
         let mut state = lock(&STATE);
+        // MC-153: merged with git after a conflict here: there is nothing left to resolve.
+        if status.is_some_and(|s| s.ahead == 0 && s.changed_files == 0) {
+            state.conflicts.remove(id);
+        }
         let moved = match status {
             Some(status) => state.statuses.insert(id.to_string(), status) != Some(status),
             None => state.statuses.remove(id).is_some(),

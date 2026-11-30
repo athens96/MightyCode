@@ -50,12 +50,18 @@ export interface WorktreeOffer {
   disabledReason?: string;
 }
 
+/** MC-153: whether the worktree has something to merge; true until the host read its counts. */
+function hasToMerge(worktree: MobilePaneWorktree): boolean {
+  return worktree.ahead === undefined || worktree.changed === undefined || worktree.ahead > 0 || worktree.changed > 0;
+}
+
 /**
  * The bar's main button: **커밋하고 병합** while the worktree has changes not committed (the Mac would refuse a plain
- * merge), else **병합**. A conflict adds **충돌 해결 요청** before it.
+ * merge), else **병합**; none when there is nothing to merge. A conflict adds **충돌 해결 요청** before it.
  */
 export function primaryOffers(worktree: MobilePaneWorktree): WorktreeOffer[] {
   const offers: WorktreeOffer[] = [];
+  if (!hasToMerge(worktree)) return offers;
   if (worktree.conflict) {
     offers.push({ action: 'resolveConflict', label: t('paneWorktree.bar.resolve'), confirm: false });
   }
@@ -70,7 +76,9 @@ export function primaryOffers(worktree: MobilePaneWorktree): WorktreeOffer[] {
 /** The bar's menu: the other merge, undo while the last merge can be undone, and discard (refused while children branch from the pane). */
 export function menuOffers(worktree: MobilePaneWorktree): WorktreeOffer[] {
   const offers: WorktreeOffer[] = [];
-  if ((worktree.changed ?? 0) > 0) offers.push({ action: 'merge', label: t('paneWorktree.bar.merge'), confirm: false });
+  if (!hasToMerge(worktree)) {
+    // Nothing to merge: neither way of merging is offered.
+  } else if ((worktree.changed ?? 0) > 0) offers.push({ action: 'merge', label: t('paneWorktree.bar.merge'), confirm: false });
   else offers.push({ action: 'commitMerge', label: t('paneWorktree.bar.commitMerge'), confirm: false });
   if (worktree.canUndo) {
     offers.push({ action: 'undo', label: t('paneWorktree.bar.undo', { base: worktree.base }), confirm: false });

@@ -70,7 +70,8 @@ export function whyTurn(loop: LoopRecord, turns: readonly LoopTurn[], index: num
     return t('loop.ui.round.why.failed', { names: last.it.failed.map((id) => failedCriterionLabel(id, loop.criteria)).join(', ') });
   }
   if (before[0]?.judgements[0]?.verdict === 'notMet') return t('loop.ui.round.why.judge');
-  const flag = loop.guard?.flags?.[0];
+  // The guard's words are the loop's newest ones: said only of the newest turn, as an older one was asked for by what it said then.
+  const flag = index === turns.length - 1 && turn.running ? loop.guard?.flags?.[0] : undefined;
   return flag ? t('loop.ui.round.why.guard', { flag: guardFlagWords(flag, t) }) : t('loop.ui.round.why.repair');
 }
 

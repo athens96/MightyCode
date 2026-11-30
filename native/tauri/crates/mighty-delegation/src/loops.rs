@@ -538,7 +538,7 @@ impl LoopRecord {
         self.bot.is_some()
             && self.state == LoopState::Passed
             && self.merged_commit.is_none()
-            && self.iterations.iter().any(|it| it.changed_files > 0)
+            && (self.iterations.iter().any(|it| it.changed_files > 0) || self.improvements.iter().any(|it| it.changed_files > 0))
     }
 }
 

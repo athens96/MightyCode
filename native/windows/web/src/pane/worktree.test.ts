@@ -20,6 +20,8 @@ describe('the worktree bar', () => {
     expect(undoable.primary, 'merged from the bar').toBeUndefined();
     expect(undoable.menu.map((m) => m.action)).toContain('undo');
     expect(worktreeBar(pane, { ...merged, changed: 1, canUndo: true }, t).primary?.action, 'new work after the merge').toBe('commitMerge');
+    const conflicted = worktreeBar(pane, { ...merged, conflict: true }, t);
+    expect([conflicted.primary, conflicted.resolve], 'merged with git after a conflict').toEqual([undefined, undefined]);
     expect(worktreeBar(pane, null, t).primary, 'not read yet').toBeUndefined();
     expect(worktreeBar(pane, { ...merged, known: false }, t).primary?.action, 'git could not tell').toBe('merge');
   });

@@ -5071,7 +5071,7 @@
   "loop.ui.create.improveRounds": "개선 회차",
   "loop.ui.create.improveOff": "개선 안 함",
   "loop.ui.create.improveRoundsOption": "{n}회",
-  "loop.ui.create.improveNote": "관점마다 한 턴씩 더 일하고 모든 확인을 다시 합니다. 실패하면 그 개선만 되돌리므로 통과한 상태가 유지됩니다. 최대 시간에 닿으면 거기까지로 끝냅니다.",
+  "loop.ui.create.improveNote": "관점마다 한 턴씩 더 일하고 모든 확인을 다시 합니다. 실패하면 그 개선만 되돌리므로 통과한 상태가 유지됩니다.",
   "loop.ui.create.judge": "목표를 이뤘는지 독립 판정",
   "loop.ui.create.judgeAuto": "자동 (다른 에이전트 먼저)",
   "loop.ui.create.judgeOff": "판정 안 함",

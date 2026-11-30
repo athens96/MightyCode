@@ -67,6 +67,37 @@ describe('web UI audit fixes', () => {
     expect(timelineSource).not.toMatch(/setOpen\(\(s\)\s*=>\s*\{[^}]*onOpenRow/);
   });
 
+  it('starts no other engine after the host said a start ended while it started, and stops one left behind by two quick starts (MC-154)', async () => {
+    const log: string[] = [];
+    let answer: (value: VoiceStartResult) => void = () => {};
+    const controller = createVoiceController({
+      getDisabled: () => false, getLanguage: () => 'ko-KR', fetchHints: async () => [], fetchNativeAvailable: async () => true,
+      startNative: () => new Promise((resolve) => { log.push('start'); answer = resolve; }),
+      stopNative: async (cancel) => { log.push('stop ' + cancel); },
+      startWeb: async () => { log.push('web'); return true; },
+      stopWeb: () => {}, onPhaseChange: () => {}, onResetVisuals: () => {}, onClearErrors: () => {}, onPermissionDenied: () => { log.push('denied'); },
+      onError: () => {}, onLevel: () => {}, onPartial: () => {}, onDictated: () => {},
+    });
+    const settle = async () => { for (let n = 0; n < 6; n += 1) await Promise.resolve(); };
+    const denied = controller.startVoice();
+    await settle();
+    controller.handleNativeEvent({ state: 'permissionDenied' });
+    answer({ started: false, reason: 'cancelled' });
+    await denied;
+    expect(log).toEqual(['start', 'denied']);
+    expect(controller.getPhase()).toBe('idle');
+
+    log.length = 0;
+    const first = controller.startVoice();
+    await settle();
+    controller.stopVoice(true);
+    const second = controller.startVoice();
+    controller.stopVoice(true);
+    answer({ started: true });
+    await Promise.all([first, second]);
+    expect(log).toEqual(['start', 'stop true']);
+  });
+
   it('VoiceController stops native recording when PTT key/pointer is released while voiceStart is in-flight', async () => {
     let resolveStart!: (result: VoiceStartResult) => void;
     const startDeferred = new Promise<VoiceStartResult>((resolve) => {
