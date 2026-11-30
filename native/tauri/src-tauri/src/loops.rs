@@ -1672,6 +1672,11 @@ pub fn worktree_merged(host: &Host, pane: &str, commit: Option<&str>) {
     }
 }
 
+/// MC-153: a finished loop's bot in `pane` still waits for its branch to be merged.
+pub fn waits_for_merge(host: &Host, pane: &str) -> bool {
+    with_store(host, |s| (s.loops.iter().any(|r| r.pane_id == pane && r.waits_for_merge()), false))
+}
+
 pub fn forget(host: &Arc<Host>, id: &str) -> Result<(), String> {
     let l = host.locale;
     let record = find(host, id).ok_or_else(|| l.get("loop.host.error.notFound"))?;

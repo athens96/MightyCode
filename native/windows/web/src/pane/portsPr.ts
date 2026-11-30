@@ -8,9 +8,13 @@ export function portsText(ports: readonly number[], compact: boolean): string {
   return ':' + ports[0] + (ports.length > 1 ? ' +' + (ports.length - 1) : '');
 }
 
+/** The pull request a pane's chip shows: none once it is merged (MC-153). */
+export function shownPr(pr: PanePr | null | undefined): PanePr | null {
+  return pr && pr.state !== 'merged' ? pr : null;
+}
+
 /** The tone a pull request reads in: its checks first (failed, pending, passed), else its state. */
 export function prTone(pr: PanePr): 'err' | 'wait' | 'done' | 'run' | 'idle' {
-  if (pr.state === 'merged') return 'done';
   if (pr.state === 'closed') return 'idle';
   if (pr.checks === 'failed') return 'err';
   if (pr.checks === 'pending') return 'wait';

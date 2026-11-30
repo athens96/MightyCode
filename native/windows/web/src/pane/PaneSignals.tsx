@@ -3,13 +3,13 @@
 import { useServices } from '../app/context';
 import { Icon } from '../icons/Icon';
 import type { PaneInfo } from '../shell/types';
-import { portsText, portUrl, prTone } from './portsPr';
+import { portsText, portUrl, prTone, shownPr } from './portsPr';
 import './worktree.css';
 
 export function PaneSignals({ info, compact, interactive }: { info: PaneInfo; compact: boolean; interactive: boolean }) {
   const { t, bridge } = useServices();
   const ports = info.ports ?? [];
-  const pr = info.pr ?? null;
+  const pr = shownPr(info.pr);
   if (ports.length === 0 && !pr) return null;
   const open = (url: string) => void bridge.call('openUrl', { url }).catch(() => {});
   const portsHelp = t('panePorts.help', { ports: ports.join(', ') });

@@ -7,10 +7,21 @@ const pane: PaneWorktree = { worktreePath: 'C:\\wt\\p', branch: 'mighty/p', base
 
 describe('the worktree bar', () => {
   it('merges when nothing is changed and offers commit and merge while files are', () => {
-    expect(worktreeBar(pane, null, t).primary.action).toBe('merge');
     const changed = worktreeBar(pane, { ahead: 2, behind: 1, changed: 3, known: true, busy: false, conflict: false, canUndo: false }, t);
-    expect(changed.primary.action).toBe('commitMerge');
+    expect(worktreeBar(pane, { ahead: 2, behind: 0, changed: 0, known: true, busy: false, conflict: false, canUndo: false }, t).primary?.action).toBe('merge');
+    expect(changed.primary?.action).toBe('commitMerge');
     expect([changed.ahead?.text, changed.behind?.text, changed.changed?.text]).toEqual(['↑2', '↓1', '±3']);
+  });
+
+  it('offers no merge once there is nothing to merge (MC-153)', () => {
+    const merged = { ahead: 0, behind: 6, changed: 0, known: true, busy: false, conflict: false, canUndo: false };
+    expect(worktreeBar(pane, merged, t).primary, 'merged with git').toBeUndefined();
+    const undoable = worktreeBar(pane, { ...merged, canUndo: true }, t);
+    expect(undoable.primary, 'merged from the bar').toBeUndefined();
+    expect(undoable.menu.map((m) => m.action)).toContain('undo');
+    expect(worktreeBar(pane, { ...merged, changed: 1, canUndo: true }, t).primary?.action, 'new work after the merge').toBe('commitMerge');
+    expect(worktreeBar(pane, null, t).primary, 'not read yet').toBeUndefined();
+    expect(worktreeBar(pane, { ...merged, known: false }, t).primary?.action, 'git could not tell').toBe('merge');
   });
 
   it('asks to resolve after a conflict and offers undo after a merge', () => {

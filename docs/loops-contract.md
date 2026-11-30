@@ -125,7 +125,8 @@ failed one ends it: `prepareFailed`), copies the workspace's installed `node_mod
 workspace has uncommitted changes (the worktree starts from the last commit), and only then reads the guard's baseline and runs the
 criteria. A bot whose worktree is gone is not run (`paneClosed`), checked or resumed in the workspace's folder. When it passes, the
 changes stay on the bot's worktree branch for the person to review and merge with the worktree's own merge; the record then says
-`mergedCommit` (MC-145; gone again when that merge is undone) and the detail offers no merge. `loopDraft` with
+`mergedCommit` (MC-145; gone again when that merge is undone; MC-153: also when the worktree is read and its commits are all in its base,
+merged with git) and the detail offers no merge. `loopDraft` with
 `workspaceId` proposes the criteria from the workspace's folder. `loopStart`/`loopDraft` with `paneId` (the CLI's `mighty loop start
 <pane>`) still run in that pane.
 

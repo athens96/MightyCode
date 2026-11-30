@@ -389,6 +389,8 @@ mod git {
             MergeOutcome::Refused(refusal::NOTHING_TO_MERGE),
             "nothing to merge yet"
         );
+        let idle = pw::status(&place.machine(), &pane).await.unwrap();
+        assert_eq!(pw::merged_head(&git, &pane, idle).await, None, "never had a commit of its own");
         // A new file blocks the merge; commit-and-merge commits it, leaving a secret-looking one out.
         std::fs::write(worktree.join("feature.txt"), "feature\n").unwrap();
         std::fs::write(worktree.join("id_rsa"), "secret\n").unwrap();
@@ -425,6 +427,8 @@ mod git {
             pre_merge == before && place.fixture_git(&["rev-parse", "HEAD"]).await == commit && repo.join("feature.txt").exists(),
             "a fast-forward into main"
         );
+        let merged = pw::status(&place.machine(), &pane).await.unwrap();
+        assert_eq!(pw::merged_head(&git, &pane, merged).await, Some(commit.clone()), "its commits are all in main");
         // Undo puts main back and keeps the pane's commits.
         let recorded = PaneWorktree { merged_commit: Some(commit.clone()), pre_merge_commit: Some(pre_merge.clone()), ..pane.clone() };
         assert!(
@@ -445,6 +449,7 @@ mod git {
         place.fixture_git(&["commit", "-q", "-m", "base"]).await;
         let status = pw::status(&place.machine(), &pane).await.unwrap();
         assert!(status.ahead == 1 && status.behind == 1, "ahead and behind: {status:?}");
+        assert_eq!(pw::merged_head(&git, &pane, status).await, None, "a commit is left to merge");
         let MergeOutcome::Merged { commit: second, .. } = pw::merge(&place.machine(), &pane, &locale).await else {
             panic!("no merge commit")
         };

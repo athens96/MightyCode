@@ -664,6 +664,15 @@ pub async fn status(git: &dyn Machine, pane: &PaneWorktree) -> Option<Status> {
     Some(Status { ahead: numbers[1], behind: numbers[0], changed_files })
 }
 
+/// MC-153: the head of a worktree whose commits are all in its base while nothing is left in it: merged here, or with git by a person or
+/// another agent. None while there is work left, when it never had a commit of its own, and when git could not tell.
+pub async fn merged_head<G: GitRunner + ?Sized>(git: &G, pane: &PaneWorktree, status: Status) -> Option<String> {
+    if status.ahead > 0 || status.changed_files > 0 {
+        return None;
+    }
+    branch_head(git, pane).await.filter(|head| !head.eq_ignore_ascii_case(pane.base_commit()))
+}
+
 /// `MergeBase`: the commit the pane shares with its base.
 pub async fn merge_base<G: GitRunner + ?Sized>(git: &G, pane: &PaneWorktree) -> Option<String> {
     let base = format!("refs/heads/{}", pane.base_branch());

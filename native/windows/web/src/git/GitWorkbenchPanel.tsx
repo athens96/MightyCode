@@ -629,7 +629,7 @@ export function GitWorkbenchPanel(props: GitWorkbenchPanelProps) {
         </div>
 
         <div className="git-wb-pr-bar" data-testid="git-pr-bar">
-          <Icon name="git-merge" size={14} weight={2} />
+          <Icon name={activePr?.state === 'merged' ? 'circle-check' : 'git-merge'} size={14} weight={2} />
           {prLoading && !prStatus ? (
             <span className="git-wb-pr-muted">{t('dialog.loading')}</span>
           ) : activePr ? (

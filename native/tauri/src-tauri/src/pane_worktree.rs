@@ -1162,7 +1162,17 @@ fn setup_lines_tail(output: &str, errors: &str, max_lines: usize) -> String {
 async fn status_model(host: &Arc<Host>, id: &str) -> Value {
     let Some(pane) = pane_record(host, id) else { return Value::Null };
     let status = match place_of(host, id).await {
-        Some(place) => own_status(&place, &pane).await,
+        Some(place) => {
+            let status = own_status(&place, &pane).await;
+            // MC-153: merged with git rather than the app: the loop that worked here says so too.
+            if let Some(status) = status
+                && crate::loops::waits_for_merge(host, id)
+                && let Some(head) = core::merged_head(place.machine(), &pane, status).await
+            {
+                crate::loops::worktree_merged(host, id, Some(&head));
+            }
+            status
+        }
         None => None,
     };
     let (busy, conflict, moved) = {
@@ -1986,23 +1996,23 @@ async fn show_list(host: &Arc<Host>, workspace: Workspace) {
     }
 }
 
-/// C# `RowActions`: an open pane's row shows it; a kept or found one reopens, merges (commits first while files are changed) or
-/// deletes.
+/// C# `RowActions`: an open pane's row shows it; a kept or found one reopens, merges (commits first while files are changed; MC-153: not
+/// when there is nothing to merge) or deletes.
 fn row_actions(host: &Host, row: &Row, status: Option<Status>) -> Value {
     let locale = host.locale;
     if row.origin == core::OPEN {
         return json!([{"action": "show", "label": locale.get("paneWorktree.list.show")}]);
     }
-    let merge = if status.is_some_and(|s| s.changed_files > 0) {
-        json!({"action": "commitMerge", "label": locale.get("paneWorktree.bar.commitMerge")})
-    } else {
-        json!({"action": "merge", "label": locale.get("paneWorktree.bar.merge")})
-    };
-    json!([
-        {"action": "reopen", "label": locale.get("paneWorktree.list.reopen")},
-        merge,
-        {"action": "delete", "label": locale.get("paneWorktree.list.delete")},
-    ])
+    let mut actions = vec![json!({"action": "reopen", "label": locale.get("paneWorktree.list.reopen")})];
+    match status {
+        Some(s) if s.changed_files > 0 => {
+            actions.push(json!({"action": "commitMerge", "label": locale.get("paneWorktree.bar.commitMerge")}));
+        }
+        Some(s) if s.ahead == 0 => {}
+        _ => actions.push(json!({"action": "merge", "label": locale.get("paneWorktree.bar.merge")})),
+    }
+    actions.push(json!({"action": "delete", "label": locale.get("paneWorktree.list.delete")}));
+    Value::Array(actions)
 }
 
 /// C# `WorktreeRows`: the rows with their status: open panes, kept ones, and those git has under the root (delegated children's left

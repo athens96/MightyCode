@@ -43,12 +43,22 @@ export interface WorktreeBarModel {
   /** Run actions running in it, each with its address when one was found. */
   actions: { name: string; url: string | null; help: string }[];
   setup?: { tone: 'run' | 'done' | 'err'; text: string };
-  primary: BarAction;
+  /** Merge, or Commit and merge; none while there is nothing to merge (MC-153). */
+  primary?: BarAction;
   resolve?: BarAction;
   menu: BarAction[];
 }
 
 type Translate = (key: string, vars?: Record<string, string | number>) => string;
+
+/**
+ * MC-153: whether the worktree has something to merge. A merged one (from here or with git) and one nothing was done in have neither
+ * commits ahead nor files changed. False until the host read it, so a merged pane's bar does not show the button first; true when git
+ * could not tell.
+ */
+export function hasToMerge(status: WorktreeStatus | null): boolean {
+  return status !== null && (!status.known || status.ahead > 0 || status.changed > 0 || status.conflict);
+}
 
 /** The bar's words and actions: Merge, or Commit and merge while files are changed; Ask to resolve after a conflict. */
 export function worktreeBar(pane: PaneWorktree, status: WorktreeStatus | null, t: Translate): WorktreeBarModel {
@@ -58,7 +68,7 @@ export function worktreeBar(pane: PaneWorktree, status: WorktreeStatus | null, t
     branch: t('paneWorktree.bar.branch', { branch: pane.branch, base }),
     help: pane.workingFolder ?? pane.worktreePath,
     port: { text: 'PORT ' + pane.port, help: t('paneWorktree.bar.portHelp', { port: pane.port }) },
-    primary: changed > 0
+    primary: !hasToMerge(status) ? undefined : changed > 0
       ? { action: 'commitMerge', label: t('paneWorktree.bar.commitMerge'), help: t('paneWorktree.bar.commitMergeHelp', { base }) }
       : { action: 'merge', label: t('paneWorktree.bar.merge'), help: t('paneWorktree.bar.mergeHelp', { base }) },
     menu: [

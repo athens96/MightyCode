@@ -48,6 +48,7 @@ export function WorktreeBar({ session }: { session: RunSession }) {
     void bridge.call('paneWorktreeAction', { id: session.id, action }).finally(() => { setWorking(false); refresh(); });
   };
   const model = worktreeBar(pane, status, t);
+  const primary = model.primary;
   const busy = working || !!status?.busy;
   const linked = pane.linkedTask ?? session.linkedTask ?? null;
   return (
@@ -104,7 +105,7 @@ export function WorktreeBar({ session }: { session: RunSession }) {
       )}
       <span className="spacer" />
       {model.resolve && <button type="button" className="btn small" title={model.resolve.help} disabled={busy} onClick={() => act('resolve')} data-testid="pane-worktree-resolve">{model.resolve.label}</button>}
-      <button type="button" className="btn small primary" title={model.primary.help} disabled={busy} onClick={() => act(model.primary.action)} data-testid="pane-worktree-merge">{model.primary.label}</button>
+      {primary && <button type="button" className="btn small primary" title={primary.help} disabled={busy} onClick={() => act(primary.action)} data-testid="pane-worktree-merge">{primary.label}</button>}
       <button type="button" className="icon-button" title={t('paneWorktree.bar.more')} aria-label={t('paneWorktree.bar.more')} disabled={busy}
         onClick={(event) => menu.under(event.currentTarget, model.menu.map((item) => ({ label: item.label, action: () => act(item.action) })))}><Icon name="ellipsis" size={14} weight={2.4} /></button>
     </div>

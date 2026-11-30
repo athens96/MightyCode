@@ -56,7 +56,7 @@ section: delegation
 - **创建方式**:与子窗格规则相同。从工作区分支的最新提交创建分支 `mighty/<窗格 id>`,worktree 位于 `~/.mightycode/worktrees/<窗格 id>`。无法创建时(例如不是 git 仓库)会说明原因,只能在同一文件夹中打开。
 - **SSH 工作区**:worktree 建在该主机的 `~/.mightycode/worktrees/<窗格 id>`,合并、提交、撤销、丢弃以及复制和准备命令也在该主机上按相同规则进行([SSH 主机](remote.md#ssh))。
 - **告知代理**:窗格的第一个请求会附上应用的说明,让代理知道自己的 worktree、分支和 PORT,并在完成后提交。合并由你在应用中进行。
-- **栏**:窗格上方显示分支和基础分支、基础分支没有的提交数(↑)、之后基础分支前进的提交数(↓)、未提交的更改文件数(±,点击查看)和 PORT(点击打开 localhost)。有未提交的更改时按钮变为 {{ui:paneWorktree.bar.commitMerge}},会连同新文件一起提交后合并。看起来像密钥的新文件或超过 5 MB 的新文件不会提交,并会提示。从栏中合并完成后，若没有未提交的文件，会删除 worktree 和分支并关闭窗格；若有剩余文件，会连同列表询问是否一起删除（在手机上合并时只在没有剩余文件时清理）。
+- **栏**:窗格上方显示分支和基础分支、基础分支没有的提交数(↑)、之后基础分支前进的提交数(↓)、未提交的更改文件数(±,点击查看)和 PORT(点击打开 localhost)。有未提交的更改时按钮变为 {{ui:paneWorktree.bar.commitMerge}},会连同新文件一起提交后合并。没有可合并的内容时不显示该按钮。看起来像密钥的新文件或超过 5 MB 的新文件不会提交,并会提示。从栏中合并完成后，若没有未提交的文件，会删除 worktree 和分支并关闭窗格；若有剩余文件，会连同列表询问是否一起删除（在手机上合并时只在没有剩余文件时清理）。
 - **清理残留的 worktree**：应用启动后不久，若发现没有任何窗格或记录在使用的 worktree 文件夹或 `mighty/*` 分支，会列出它们（标出未合并的提交和未提交的文件），询问是否{{ui:worktree.leftovers.confirm}}。
 - **冲突**:合并因冲突被拒绝时会出现 {{ui:paneWorktree.bar.resolve}} 按钮,点击后请代理合入基础分支、解决冲突并提交。
 - **栏的菜单**:{{ui:paneWorktree.bar.changes}}(相对基础分支更改的文件及差异)、{{ui:paneWorktree.bar.terminal}}、{{ui:paneWorktree.bar.finder}} (Windows: {{ui:menu.showInExplorer}})、撤销最近一次合并(仅当工作区文件夹此后没有变化时)、{{ui:paneWorktree.bar.pr}}(确认后将分支推送到 origin,从不强制;如果是 GitHub 则打开创建拉取请求的页面)、{{ui:paneWorktree.bar.discard}}(有子窗格基于此窗格的分支时会拒绝)。

@@ -38,7 +38,7 @@ const actionIcons: Partial<Record<ReviewAction, IconName>> = {
   focus: 'square-arrow-out-up-right', dismiss: 'check',
 };
 
-const statusIcons: Record<ReviewItem['status'], IconName> = { ready: 'circle-check', conflict: 'triangle-alert', merged: 'git-merge' };
+const statusIcons: Record<ReviewItem['status'], IconName> = { ready: 'circle-check', conflict: 'triangle-alert', merged: 'check' };
 
 /** One row: the pane's title over its agent, kind, workspace and branch; its size and state; its actions. */
 export function ReviewRow({ item, t, working, onAction, onChecks }: {
@@ -49,7 +49,7 @@ export function ReviewRow({ item, t, working, onAction, onChecks }: {
   const place = [item.agent, t(kindKey[item.kind]), item.workspace].filter((part) => part !== '').join(' · ');
   return (
     <div className={'review-row status-' + item.status} role="listitem" data-testid={'review-row-' + item.key} data-kind={item.kind} data-status={item.status}>
-      <span className={'review-status-icon tone-text-' + (item.status === 'conflict' ? 'err' : item.status === 'merged' ? 'wait' : 'done')} aria-hidden="true">
+      <span className={'review-status-icon tone-text-' + (item.status === 'conflict' ? 'err' : item.status === 'merged' ? 'idle' : 'done')} aria-hidden="true">
         <Icon name={statusIcons[item.status]} size={15} weight={1.9} />
       </span>
       <div className="review-words">

@@ -532,6 +532,14 @@ impl LoopRecord {
         self.merged_commit = commit;
         true
     }
+
+    /// MC-153: whether it waits for its bot's branch to be merged: passed with changes, none of them said to be merged.
+    pub fn waits_for_merge(&self) -> bool {
+        self.bot.is_some()
+            && self.state == LoopState::Passed
+            && self.merged_commit.is_none()
+            && self.iterations.iter().any(|it| it.changed_files > 0)
+    }
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -3642,7 +3650,16 @@ mod after_pass_tests {
         record.bot = Some("cloud".into());
         assert!(!record.set_merged(Some("abc".into())), "not while it runs");
         record.state = LoopState::Passed;
+        assert!(!record.waits_for_merge(), "it changed nothing");
+        record.iterations = vec![
+            serde_json::from_value(
+                serde_json::json!({"n": 1, "kind": "build", "startedAt": "2026-11-30T00:00:00Z", "outcome": "passed", "changedFiles": 2}),
+            )
+            .unwrap(),
+        ];
+        assert!(record.waits_for_merge());
         assert!(record.set_merged(Some("abc".into())) && !record.set_merged(Some("abc".into())));
+        assert!(!record.waits_for_merge(), "merged");
         let kept: LoopRecord = serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
         assert_eq!(kept.merged_commit.as_deref(), Some("abc"));
         assert!(record.set_merged(None) && serde_json::to_value(&record).unwrap().get("mergedCommit").is_none());

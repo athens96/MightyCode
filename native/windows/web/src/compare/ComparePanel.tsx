@@ -51,10 +51,10 @@ function Column({ column, chosenTest, working, act, open }: {
         <button type="button" className="btn small" disabled={!column.canDiff || working} title={t('compare.action.diff')} onClick={() => act('diff')}>
           <Icon name="file-search" size={12} weight={2} /><span>{t('compare.action.diff')}</span>
         </button>
-        <button type="button" className="btn small primary" data-testid={'compare-merge-' + column.id} disabled={!column.canMerge || working}
+        {column.phase !== 'merged' && <button type="button" className="btn small primary" data-testid={'compare-merge-' + column.id} disabled={!column.canMerge || working}
           title={column.canMerge ? t('compare.action.merge') : t('compare.action.mergeHelp')} onClick={() => act('merge')}>
           <Icon name="git-merge" size={12} weight={2} /><span>{t('compare.action.merge')}</span>
-        </button>
+        </button>}
         <button type="button" className="btn small danger" disabled={!column.canDiscard || working} title={t('compare.action.discard')} onClick={() => act('discard')}>
           <Icon name="trash" size={12} weight={2} /><span>{t('compare.action.discard')}</span>
         </button>

@@ -42,6 +42,12 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
   // Clear stale action error when switching to another loop.
   useEffect(() => { setError(null); }, [loop.id]);
 
+  // MC-153: merged with git rather than the app: the host sees it as it reads the worktree, and the loop then says so.
+  const review = loopReview(loop, paneOpen);
+  useEffect(() => {
+    if (review === 'open') void bridge.call('paneWorktreeStatus', { id: loop.paneId }).catch(() => {});
+  }, [bridge, loop.paneId, review]);
+
   const runAction = async (kind: 'pause' | 'resume' | 'stop' | 'forget', method: string) => {
     if (busy) return;
     setBusy(kind);
@@ -68,7 +74,6 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
     store.dispatch({ kind: 'aim', paneId: loop.paneId, ...(runId ? { runId } : {}) });
   };
 
-  const review = loopReview(loop, paneOpen);
   const chip = stateChip(loop, t);
   const { current, max } = iterationProgress(loop);
   const iterShare = meterFraction(current, max);
