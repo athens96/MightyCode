@@ -738,6 +738,10 @@ pub fn propose(host: &Arc<Host>, text: &str, update: bool, origin: String) -> Re
         return Err(host.locale.get_with("bot.error.noWorkspace", &[("name", named)]));
     }
     let locale = host.locale;
+    // MC-149: a new bot gets the permission its sheet shows: without one its pane would take that of the last pane used.
+    if !update {
+        spec.permission = Some(permission_of_spec(host, &spec, false));
+    }
     // MC-144: everything the bot would be told and do, its warnings first (bot_guard.rs); one sheet at a time.
     let open = crate::bot_guard::Sheet::open().ok_or_else(|| locale.get("bot.approve.busy"))?;
     let replaced: Vec<String> = match spec.handle().filter(|_| update && !(spec.schedules.is_empty() && spec.triggers.is_empty())) {

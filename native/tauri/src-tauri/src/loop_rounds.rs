@@ -1,0 +1,378 @@
+//! MC-151: what each turn of a loop planned, did, answered and changed, for the loop's detail (docs/loops-contract.md "Rounds").
+//!
+//! - A [`Round`] is read from the turn's own run (its steps, snapshots, words and answer; mighty-core graph.rs) when the turn ends, and the
+//!   results of its checks are put to it as they end. Secrets are redacted and every text is cut.
+//! - They are kept in `<data>/loop-rounds/<loop id>.json` by run id, apart from `loops.json`: that list is pushed whole on every change.
+//!   A loop forgotten takes its file along.
+//! - The page asks for them (`loopRounds`) when a detail opens and as the loop moves; the turn under way is read live, and a turn from
+//!   before this file existed is read from its pane while that is there.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use mighty_core::graph::{CheckpointFile, MightyGraphRun, RunCheckpoint};
+use mighty_delegation::loops::CheckResult;
+use mighty_delegation::verify::cap_chars;
+use serde::{Deserialize, Serialize};
+
+use crate::host::Host;
+
+/// The most of a request, an answer and one of the agent's words on the way.
+const ASKED_CHARS: usize = 2_000;
+const ANSWER_CHARS: usize = 12_000;
+const SAID_CHARS: usize = 400;
+/// The most steps, words on the way and files of one turn.
+const MAXIMUM_STEPS: usize = 60;
+const MAXIMUM_SAID: usize = 40;
+const MAXIMUM_FILES: usize = 300;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Round {
+    pub run_id: String,
+    /// What the turn was asked.
+    pub asked: String,
+    /// The agent's own plan, as its steps stood.
+    pub plan: Vec<Step>,
+    /// What it said on the way, oldest first.
+    pub said: Vec<Said>,
+    /// Its tool uses by kind (`read`, `edit`, `command`, `tool`), and its sub-agents.
+    pub uses: BTreeMap<String, u32>,
+    pub helpers: Vec<Helper>,
+    /// Its final answer.
+    pub answer: String,
+    /// What it changed: the files between the snapshots `base` and `tree`, and how many more there are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tree: Option<String>,
+    pub files: Vec<File>,
+    pub more: i64,
+    /// The app's checks after it, the last result of each.
+    pub checks: Vec<Check>,
+    /// Still under way.
+    pub live: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Step {
+    pub text: String,
+    /// `pending`, `in_progress`, `completed`, …
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
+    /// The files its snapshot saw changed.
+    pub files: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Said {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Helper {
+    pub title: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct File {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Check {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passed: Option<bool>,
+    pub summary: String,
+    pub duration_ms: u64,
+}
+
+fn words(text: &str, most: usize) -> String {
+    cap_chars(crate::verify::redact(text).trim(), most)
+}
+
+/// The words of a run as its result shows them: its final answer, else the last of its result, else the last it said.
+fn answer_of(run: &MightyGraphRun) -> String {
+    let said = |entries: &[mighty_core::model::LogEntry]| {
+        entries.iter().rev().find(|e| e.kind() == "assistant" && !e.text().trim().is_empty()).map(|e| e.text().to_string())
+    };
+    run.final_output
+        .clone()
+        .filter(|f| !f.trim().is_empty())
+        .or_else(|| said(run.result_entries.as_deref().unwrap_or_default()))
+        .or_else(|| said(run.root_entries.as_deref().unwrap_or_default()))
+        .unwrap_or_default()
+}
+
+/// The files of every snapshot of the turn, one entry a path, as it first and last was.
+fn files_of(checkpoints: &[RunCheckpoint]) -> (Vec<File>, i64) {
+    let mut found: BTreeMap<String, File> = BTreeMap::new();
+    let mut more = 0;
+    for checkpoint in checkpoints.iter().filter(|c| c.kind != "start") {
+        more += checkpoint.more.unwrap_or(0);
+        for file in &checkpoint.files {
+            merge(&mut found, file);
+        }
+    }
+    let mut files: Vec<File> = found.into_values().collect();
+    more += files.len().saturating_sub(MAXIMUM_FILES) as i64;
+    files.truncate(MAXIMUM_FILES);
+    (files, more)
+}
+
+fn merge(found: &mut BTreeMap<String, File>, file: &CheckpointFile) {
+    let sum = |a: Option<i64>, b: Option<i64>| match (a, b) {
+        (None, None) => None,
+        (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
+    };
+    let earlier = file.old_path.as_ref().and_then(|old| found.remove(old)).or_else(|| found.remove(&file.path));
+    let status = match (earlier.as_ref().map(|e| e.status.as_str()), file.status.as_str()) {
+        // Made and taken away in the same turn: nothing of it is left.
+        (Some("A"), "D") => return,
+        (Some("A"), _) => "A".to_string(),
+        _ => file.status.clone(),
+    };
+    let old_path = match &earlier {
+        Some(e) if e.status == "A" => None,
+        Some(e) => e.old_path.clone().or_else(|| file.old_path.clone()),
+        None => file.old_path.clone(),
+    };
+    let (added, removed) = earlier.map_or((None, None), |e| (e.added, e.removed));
+    found.insert(
+        file.path.clone(),
+        File { path: file.path.clone(), old_path, status, added: sum(added, file.added), removed: sum(removed, file.removed) },
+    );
+}
+
+/// The turn `run` as a round; its checks are put to it later ([`checked`]).
+pub fn read(run: &MightyGraphRun, live: bool) -> Round {
+    let checkpoints = run.checkpoints.as_deref().unwrap_or_default();
+    let (files, more) = files_of(checkpoints);
+    let plan = run
+        .steps
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .take(MAXIMUM_STEPS)
+        .map(|s| Step {
+            text: words(s.content.as_deref().unwrap_or_default(), SAID_CHARS),
+            status: s.status.clone().unwrap_or_default(),
+            started_at: s.started_at.clone(),
+            ended_at: s.ended_at.clone(),
+            files: checkpoints
+                .iter()
+                .filter(|c| c.kind == "step" && c.step_key.is_some() && c.step_key == s.key)
+                .map(|c| c.files.len() as u32 + c.more.unwrap_or(0).max(0) as u32)
+                .sum(),
+        })
+        .filter(|s| !s.text.is_empty())
+        .collect();
+    let answer = answer_of(run);
+    let root = run.root_entries.as_deref().unwrap_or_default();
+    let mut uses: BTreeMap<String, u32> = BTreeMap::new();
+    for activity in root.iter().filter_map(|e| e.activity.as_ref()) {
+        *uses.entry(activity.kind.clone()).or_default() += 1;
+    }
+    let mut said: Vec<Said> = root
+        .iter()
+        .filter(|e| e.kind() == "assistant" && !e.text().trim().is_empty() && e.text().trim() != answer.trim())
+        .map(|e| Said { at: e.timestamp.clone(), text: words(e.text(), SAID_CHARS) })
+        .collect();
+    let over = said.len().saturating_sub(MAXIMUM_SAID);
+    said.drain(..over);
+    let helpers = run
+        .agents
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .take(MAXIMUM_STEPS)
+        .map(|a| Helper { title: words(a.title.as_deref().unwrap_or_default(), 120), status: a.status.clone().unwrap_or_default() })
+        .filter(|h| !h.title.is_empty())
+        .collect();
+    Round {
+        run_id: run.id.clone().unwrap_or_default(),
+        asked: words(run.input.as_deref().unwrap_or_default(), ASKED_CHARS),
+        plan,
+        said,
+        uses,
+        helpers,
+        answer: if live { String::new() } else { words(&answer, ANSWER_CHARS) },
+        base: checkpoints.iter().find(|c| c.kind == "start").map(|c| c.tree.clone()).or_else(|| checkpoints.first()?.base.clone()),
+        tree: checkpoints.iter().rev().find(|c| c.kind != "start").map(|c| c.tree.clone()),
+        files,
+        more,
+        checks: Vec::new(),
+        live,
+    }
+}
+
+/// `results` put to the round's checks, the last of each kept.
+pub fn checked(round: &mut Round, results: &[CheckResult]) {
+    for result in results {
+        let check = Check {
+            id: result.id.clone(),
+            passed: result.passed,
+            summary: words(&result.summary, SAID_CHARS),
+            duration_ms: result.duration_ms,
+        };
+        match round.checks.iter_mut().find(|c| c.id == check.id) {
+            Some(slot) => *slot = check,
+            None => round.checks.push(check),
+        }
+    }
+}
+
+// ── the store ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+fn path(host: &Host, id: &str) -> Option<PathBuf> {
+    let plain = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    plain.then(|| host.data_dir.join("loop-rounds").join(format!("{id}.json")))
+}
+
+/// The kept rounds of the loop `id`, by run id.
+pub fn load(host: &Host, id: &str) -> BTreeMap<String, Round> {
+    let bytes = path(host, id).and_then(|p| std::fs::read(p).ok());
+    bytes.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// One round of the loop `id` made or changed. Only its driver writes a loop's file.
+pub fn keep(host: &Host, id: &str, run_id: &str, edit: impl FnOnce(&mut Round)) {
+    let Some(file) = path(host, id) else { return };
+    let mut rounds = load(host, id);
+    let round = rounds.entry(run_id.to_string()).or_insert_with(|| Round { run_id: run_id.to_string(), ..Round::default() });
+    edit(round);
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(bytes) = serde_json::to_vec(&rounds) {
+        let _ = mighty_core::automation::write_atomic(&file, &bytes);
+    }
+}
+
+pub fn forget(host: &Host, id: &str) {
+    if let Some(file) = path(host, id) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mighty_core::graph::FlowStep;
+    use mighty_core::model::{AgentActivity, LogEntry};
+
+    use super::*;
+
+    fn file(path: &str, status: &str, added: i64, removed: i64) -> CheckpointFile {
+        CheckpointFile { path: path.into(), old_path: None, status: status.into(), added: Some(added), removed: Some(removed) }
+    }
+
+    fn checkpoint(kind: &str, tree: &str, key: Option<&str>, files: Vec<CheckpointFile>) -> RunCheckpoint {
+        RunCheckpoint {
+            kind: kind.into(),
+            at: None,
+            label: None,
+            step_key: key.map(str::to_string),
+            tree: tree.into(),
+            base: None,
+            files,
+            more: None,
+        }
+    }
+
+    fn entry(kind: &str, text: &str, tool: Option<&str>) -> LogEntry {
+        let activity = tool.map(|kind| AgentActivity {
+            id: "a".into(),
+            provider: "claude".into(),
+            kind: kind.into(),
+            state: "completed".into(),
+            summary: String::new(),
+            tool_name: None,
+            output: None,
+            duration_ms: None,
+        });
+        LogEntry { kind: Some(kind.into()), text: Some(text.into()), activity, ..LogEntry::default() }
+    }
+
+    fn run() -> MightyGraphRun {
+        let step = |key: &str, text: &str| FlowStep {
+            key: Some(key.into()),
+            content: Some(text.into()),
+            active_form: None,
+            status: Some("completed".into()),
+            started_at: None,
+            ended_at: None,
+        };
+        MightyGraphRun {
+            id: Some("r1".into()),
+            input: Some("fix it".into()),
+            status: Some("completed".into()),
+            steps: Some(vec![step("1", "read"), step("2", "write"), step("3", "  ")]),
+            root_entries: Some(vec![
+                entry("system", "", Some("read")),
+                entry("assistant", "Reading first.", None),
+                entry("system", "", Some("edit")),
+                entry("system", "", Some("edit")),
+                entry("assistant", "Done: both fixed.", None),
+            ]),
+            final_output: Some("Done: both fixed.".into()),
+            checkpoints: Some(vec![
+                checkpoint("start", "t0", None, vec![]),
+                checkpoint("step", "t1", Some("1"), vec![file("new.rs", "A", 10, 0), file("gone.rs", "A", 3, 0)]),
+                checkpoint("end", "t2", None, vec![file("new.rs", "M", 2, 1), file("gone.rs", "D", 0, 3), file("old.rs", "M", 4, 4)]),
+            ]),
+            ..MightyGraphRun::default()
+        }
+    }
+
+    #[test]
+    fn a_turn_reads_as_its_plan_its_words_its_answer_and_what_is_left_of_its_changes() {
+        let round = read(&run(), false);
+        assert_eq!(round.plan.iter().map(|s| (s.text.as_str(), s.files)).collect::<Vec<_>>(), [("read", 2), ("write", 0)]);
+        assert_eq!(round.said.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Reading first."], "the answer is not said twice");
+        assert_eq!((round.uses.get("read"), round.uses.get("edit")), (Some(&1), Some(&2)));
+        assert_eq!(round.answer, "Done: both fixed.");
+        assert_eq!((round.base.as_deref(), round.tree.as_deref()), (Some("t0"), Some("t2")));
+        let files: Vec<_> = round.files.iter().map(|f| (f.path.as_str(), f.status.as_str(), f.added, f.removed)).collect();
+        assert_eq!(files, [("new.rs", "A", Some(12), Some(1)), ("old.rs", "M", Some(4), Some(4))], "made and taken away: not a change");
+        let live = read(&run(), true);
+        assert!(live.live && live.answer.is_empty(), "no answer while it works");
+    }
+
+    #[test]
+    fn secrets_are_redacted_and_a_check_run_again_keeps_its_last_result() {
+        let mut run = run();
+        run.final_output = Some("the key is ghp_abcdefghijklmnopqrstuvwxyz0123456789".into());
+        let mut round = read(&run, false);
+        assert!(!round.answer.contains("ghp_abcdefghij"), "{}", round.answer);
+        let result = |passed: bool, summary: &str| CheckResult {
+            id: "c1".into(),
+            passed: Some(passed),
+            commands: vec![],
+            browser: None,
+            summary: summary.into(),
+            duration_ms: 5,
+        };
+        checked(&mut round, &[result(false, "1 failed")]);
+        checked(&mut round, &[result(true, "all passed")]);
+        assert_eq!(round.checks.iter().map(|c| (c.passed, c.summary.as_str())).collect::<Vec<_>>(), [(Some(true), "all passed")]);
+    }
+}

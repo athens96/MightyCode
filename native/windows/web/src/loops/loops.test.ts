@@ -18,7 +18,7 @@ import { LoopDetail } from './LoopDetail';
 import { LoopProgressCard } from './LoopProgressCard';
 import { LoopTab } from './LoopTab';
 import {
-  activeLoopForPane, addCustomCriterion, buildLoopStartArgs, buildWorkspaceLoopStartArgs, criterionDetail, normalizeCheckFolder, editDraftCriterionText, elapsedMinutes,
+  activeLoopForPane, addCustomCriterion, buildLoopStartArgs, buildWorkspaceLoopStartArgs, criterionDetail, normalizeCheckFolder, editDraftCriterionText, drivenMinutes, elapsedMinutes,
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
   iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
   defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, stateChip, toggleDraftCriterion, toggleLens,
@@ -255,6 +255,11 @@ describe('loop row text and formatters (MC-119)', () => {
     expect(formatMinutes(120, t)).toBe('2시간');
     expect(formatMinutes(95, t)).toBe('1시간 35분');
     expect(elapsedMinutes('2026-11-28T00:00:00Z', '2026-11-28T00:15:00Z')).toBe(15);
+    const at = (state: 'running' | 'paused', activeAt?: string) => drivenMinutes(
+      { state, startedAt: '2026-11-28T00:00:00Z', activeMinutes: 20.5, activeAt }, Date.parse('2026-11-28T14:00:00Z'));
+    expect(at('paused', '2026-11-28T00:20:30Z')).toBe(20); // the night it was paused is not counted
+    expect(at('running', '2026-11-28T13:55:00Z')).toBe(25);
+    expect(at('running')).toBe(20);
   });
 });
 

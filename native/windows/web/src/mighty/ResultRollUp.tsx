@@ -205,7 +205,7 @@ function Rows({ files, section, paneId, t, onOpen }: {
 }
 
 /** What one step changed in one file: the snapshots' diff, read from the host when opened. */
-function StepDiff({ paneId, section, file, t }: { paneId: string; section: RollUpSection; file: CheckpointFile; t: Translate }) {
+export function StepDiff({ paneId, section, file, t }: { paneId: string; section: Pick<RollUpSection, 'base' | 'tree'>; file: CheckpointFile; t: Translate }) {
   const { bridge } = useServices();
   const theme = useAppTheme();
   const [patch, setPatch] = useState<string | null | undefined>(undefined);

@@ -52,8 +52,15 @@ fn from_outside(source: &TriggerSource) -> bool {
 fn wide_folder(folder: &str, home: &str) -> bool {
     let plain = |p: &str| {
         let p = p.trim().replace('\\', "/");
-        let p = p.trim_end_matches('/').to_lowercase();
-        if p.ends_with(':') || p.is_empty() { format!("{p}/") } else { p }
+        // MC-148: the same folder however it is written: no empty and no `.` part.
+        let parts: Vec<&str> = p.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
+        let p = format!("{}{}", if p.starts_with('/') { "/" } else { "" }, parts.join("/")).to_lowercase();
+        // Where the Mac keeps them.
+        let p = match p.strip_prefix("/private") {
+            Some(rest) if ["/etc", "/var"].iter().any(|root| rest == *root || rest.starts_with(&format!("{root}/"))) => rest.to_string(),
+            _ => p,
+        };
+        if p.ends_with(':') { format!("{p}/") } else { p }
     };
     let home = plain(home);
     let raw = folder.trim();
@@ -172,6 +179,9 @@ mod tests {
             ["~", "~/", "/", "/Users", "/Users/kim/", "/users/KIM", "~/.claude", "/Users/kim/.aws/x", "/etc", "~/code/../.ssh", "/System/x"]
         {
             assert!(wide_folder(wide, "/Users/kim"), "{wide}");
+        }
+        for same in ["~/.", "/Users/kim/.", "/Users//kim", "~/./.ssh", "~//.ssh", "/private/etc", "/private/etc/x", "//"] {
+            assert!(wide_folder(same, "/Users/kim"), "{same}");
         }
         for fine in ["~/code/shop", "/Users/kim/code", "/tmp/x", "~/.claudette", "/etcetera", "/Users/kimberly/x"] {
             assert!(!wide_folder(fine, "/Users/kim"), "{fine}");

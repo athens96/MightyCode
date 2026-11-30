@@ -324,6 +324,7 @@ async fn github(host: &Arc<Host>, job: &Job, events: &[GitHubEvent], repo: Optio
     };
     let (mut changed, mut failed) = (false, 0);
     for event in events {
+        let asked = *event;
         let key = format!("{}#{}", job.key, event.name());
         let endpoint = super::github::endpoint(*event, &gh.repo);
         let etag = super::with_state(|state| state.etags.get(&key).and_then(|e| e.get(&endpoint)).map(str::to_string));
@@ -346,7 +347,17 @@ async fn github(host: &Arc<Host>, job: &Job, events: &[GitHubEvent], repo: Optio
         super::save_state(host);
         // Oldest first; MC-97: each new one reaches the inbox, the ones the trigger's `where` takes fire, a few a look.
         let mut passed = 0;
-        for event in found.into_iter().rev().filter(|e| fresh.contains(&e.id)) {
+        for mut event in found.into_iter().rev().filter(|e| fresh.contains(&e.id)) {
+            if asked == GitHubEvent::ReviewRequested {
+                let pr = match event.fields.get("pr.number") {
+                    Some(number) => gh.look(host, &format!("repos/{}/pulls/{number}", gh.repo), None).await.ok(),
+                    None => None,
+                };
+                let pr = pr.filter(|answer| answer.status == 200);
+                if super::github::review_is_outside(pr.as_ref().map(|answer| &answer.body)) {
+                    mighty_core::automation::outside::mark_outside(&mut event);
+                }
+            }
             passed += deliver(host, std::slice::from_ref(job), event, passed >= MAX_FIRES_A_LOOK, |_, _| {});
         }
         changed |= passed > 0;
@@ -590,8 +601,12 @@ impl webhook::Router for AppRouter {
 
     fn timestamp_required(&self, id: &str) -> bool {
         // GitHub signs its body alone and cannot send a time.
+        super::webhook_timestamp() && !self.told_by_body(id)
+    }
+
+    fn told_by_body(&self, id: &str) -> bool {
         let github = |job: &Job| matches!(&job.item, Item::Trigger(t) if matches!(&t.on, TriggerSource::Webhook { preset: WebhookPreset::Github, .. }));
-        super::webhook_timestamp() && !lock(&watches().secrets).get(id).and_then(|(key, _)| super::job(key)).is_some_and(|j| github(&j))
+        lock(&watches().secrets).get(id).and_then(|(key, _)| super::job(key)).is_some_and(|j| github(&j))
     }
 
     fn first(&self, id: &str, keys: &[String]) -> bool {

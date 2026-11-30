@@ -38,6 +38,8 @@ async fn repository(name: &str) -> (PathBuf, PathBuf) {
     let folder = base.join("repo");
     std::fs::create_dir_all(&folder).unwrap();
     git(&base, &folder, &["init", "-q"]).await;
+    // The repository's own setting, not only the fixture's commands': a restore writes files as that git checks them out.
+    git(&base, &folder, &["config", "core.autocrlf", "false"]).await;
     std::fs::write(folder.join("a.txt"), "one\ntwo\n").unwrap();
     std::fs::write(folder.join("old.txt"), "a file that moves\nwith some lines\nso the rename is seen\n").unwrap();
     std::fs::write(folder.join(".gitignore"), "*.log\n").unwrap();
@@ -274,6 +276,22 @@ fn every_agents_steps_and_end_are_due_for_a_snapshot() {
     }
 }
 
+/// MC-149: where git checks text out with CRLF (Windows' usual setting), a restored file has it too, and an unchanged one is no change.
+#[tokio::test]
+async fn a_file_is_put_back_with_its_repositorys_line_endings() {
+    let (base, folder) = repository("crlf").await;
+    git(&base, &folder, &["config", "core.autocrlf", "true"]).await;
+    std::fs::write(folder.join("a.txt"), "one\r\ntwo\r\n").unwrap();
+    let snapshots = Snapshots::new(base.join("snapshots"), Git::new(processes(), hooks(&base)));
+    let (repository, kept) = snapshots.snapshot(&folder).await.unwrap();
+    let head = git(&base, &folder, &["rev-parse", "HEAD^{tree}"]).await;
+    assert!(snapshots.changes(&repository, head.trim(), &kept).await.unwrap().0.is_empty(), "only the endings differ from the commit");
+    std::fs::write(folder.join("a.txt"), "an improvement\r\n").unwrap();
+    snapshots.restore(&folder, &kept).await.unwrap();
+    assert_eq!(std::fs::read(folder.join("a.txt")).unwrap(), b"one\r\ntwo\r\n");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// MC-137: a loop's improvement that did not hold is taken back: edits, new files, deletions and renames go, in the loop's own worktree
 /// only; ignored files, the branch and the repository's other checkout stay, and the tree taken back can itself be put back.
 #[tokio::test]
@@ -403,5 +421,33 @@ async fn a_changed_ignore_file_neither_removes_nor_leaves_what_it_should_not() {
     assert_eq!(std::fs::read_to_string(work.join(".gitignore")).unwrap(), "*.log\n.env\n");
     assert!(!work.join("out/x").exists());
     assert_eq!(snapshots.snapshot(&work).await.unwrap().1, kept);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// MC-148: each worktree has its own index in the store: a committed file git ignores that the main folder deleted is still in the
+/// other worktree's snapshots, put back there, and in what is written out for a judge.
+#[tokio::test]
+async fn one_worktrees_snapshot_does_not_lose_anothers_files() {
+    let (base, main) = repository("shared").await;
+    std::fs::write(main.join("kept.log"), "kept\n").unwrap();
+    git(&base, &main, &["add", "-f", "kept.log"]).await;
+    git(&base, &main, &["commit", "-q", "-m", "kept"]).await;
+    let work = base.join("work");
+    git(&base, &main, &["worktree", "add", "-q", "-b", "loop", work.to_str().unwrap()]).await;
+    let snapshots = Snapshots::new(base.join("snapshots"), Git::new(processes(), hooks(&base)));
+    std::fs::remove_file(main.join("kept.log")).unwrap();
+    snapshots.snapshot(&main).await.unwrap();
+
+    let (_, kept) = snapshots.snapshot(&work).await.unwrap();
+    let head = git(&base, &work, &["rev-parse", "HEAD"]).await;
+    let diff = snapshots.diff_from_commit(&work, head.trim(), &kept).await.unwrap();
+    assert!(!diff.contains("kept.log"), "{diff}");
+    std::fs::write(work.join("kept.log"), "an improvement\n").unwrap();
+    assert_ne!(snapshots.snapshot(&work).await.unwrap().1, kept);
+    snapshots.restore(&work, &kept).await.unwrap();
+    assert_eq!(std::fs::read_to_string(work.join("kept.log")).unwrap(), "kept\n");
+    let copy = base.join("copy");
+    snapshots.export(&work, &kept, &copy).await.unwrap();
+    assert!(copy.join("kept.log").is_file());
     let _ = std::fs::remove_dir_all(&base);
 }

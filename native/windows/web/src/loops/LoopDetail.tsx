@@ -1,6 +1,6 @@
 // MC-119: main-area loop detail view (mockup section A): header, stats, criteria chips (L1–L4), guard flags,
 // and iteration timeline with 창에서 보기 revealing each iteration's runId in its pane.
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import { SidebarToggle } from '../dashboard/Dashboard';
 import { Icon } from '../icons/Icon';
@@ -8,31 +8,18 @@ import { clockOf } from '../shell/reportRules';
 import { closeLoopDetail } from './events';
 import { LoopProgressCard } from './LoopProgressCard';
 import {
-  criterionDetail, criterionTitle, elapsedMinutes, failedCriterionLabel, formatDurationMs, formatMinutes,
-  formatUsd, guardFlagWords, hasGuardFlags, improveEndWords, improvementChip, isFinished, iterationProgress, judgeName, lensWords, loopReview,
-  meterFraction, pauseReasonWords, phaseWords, stateChip, stopReasonWords, verdictChip,
+  criterionDetail, criterionTitle, drivenMinutes, formatDurationMs, formatMinutes, formatUsd, guardFlagWords, hasGuardFlags, improveEndWords, isFinished, iterationProgress, loopReview, meterFraction, pauseReasonWords, phaseWords, ranLong, stateChip, stopReasonWords,
 } from './model';
-import type { CriterionStatus, IterationOutcome, LoopIteration, LoopRecord } from './types';
+import { JudgementCard, LoopRoundCard, turnLabel } from './LoopRoundCard';
+import { loopTurns, roundOf, whyTurn } from './rounds';
+import type { CriterionStatus, LoopRecord } from './types';
+import { useLoopRounds } from './useLoopRounds';
 import './loops.css';
 
 const criterionMark: Record<CriterionStatus, string> = {
   passed: '✓',
   failed: '✗',
   pending: '◌',
-};
-
-const outcomeTone: Record<IterationOutcome, 'run' | 'done' | 'err' | 'stop'> = {
-  running: 'run',
-  passed: 'done',
-  failed: 'err',
-  stopped: 'stop',
-};
-
-const outcomeKeys: Record<IterationOutcome, string> = {
-  running: 'loop.ui.outcome.running',
-  passed: 'loop.ui.outcome.passed',
-  failed: 'loop.ui.outcome.failed',
-  stopped: 'loop.ui.outcome.stopped',
 };
 
 export function LoopDetail({ loop }: { loop: LoopRecord }) {
@@ -85,7 +72,8 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
   const chip = stateChip(loop, t);
   const { current, max } = iterationProgress(loop);
   const iterShare = meterFraction(current, max);
-  const elapsed = elapsedMinutes(loop.startedAt, loop.finishedAt, now);
+  const elapsed = drivenMinutes(loop, now);
+  const long = ranLong(loop, now);
   const finished = isFinished(loop);
   const guardFlags = loop.guard?.flags ?? [];
   const touched = loop.guard?.touched ?? [];
@@ -94,24 +82,15 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
   // MC-132: a loop that paused itself says why, where a finished one says its stop reason.
   const stopLabel = pauseReasonWords(loop, t) || stopReasonWords(loop.stopReason, t);
   const checking = loop.state === 'running' && (loop.progress?.checks?.length ?? 0) > 0;
-  const improvements = [...(loop.improvements ?? [])].reverse();
-  const judgements = [...(loop.judgements ?? [])].reverse();
-
-  // Newest iteration first, matching the mockup's timeline.
-  const timeline = [...loop.iterations].sort((a, b) => b.n - a.n);
-
-  const kindLabel = (kind: LoopIteration['kind']) => {
-    if (kind === 'build') return t('loop.ui.kind.build');
-    if (kind === 'repair') return t('loop.ui.kind.repair');
-    return kind;
-  };
-
-  const iterationDuration = (it: Pick<LoopIteration, 'startedAt' | 'finishedAt'> & { outcome: string }): string | null => {
-    if (!it.startedAt) return null;
-    const start = Date.parse(it.startedAt);
-    const end = it.finishedAt ? Date.parse(it.finishedAt) : it.outcome === 'running' ? now : NaN;
-    if (Number.isNaN(start) || Number.isNaN(end) || end < start) return null;
-    return formatDurationMs(end - start);
+  const judgements = loop.judgements ?? [];
+  // MC-151: every turn in one line of time, the newest first.
+  const { turns, loose } = useMemo(() => loopTurns(loop), [loop]);
+  const newest = [...turns].reverse();
+  const rounds = useLoopRounds(loop);
+  const [openTurns, setOpenTurns] = useState<Record<string, boolean>>({});
+  const jumpTo = (key: string) => {
+    setOpenTurns((was) => ({ ...was, [key]: true }));
+    document.getElementById('loop-turn-' + key)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
   };
 
   return (
@@ -198,6 +177,12 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
           )}
         </div>
 
+        {long && (
+          <div className="loop-detail-long" role="status" data-testid="loop-detail-long">
+            <span className="loop-dot tone-wait" aria-hidden="true" />
+            <span>{t('loop.ui.long.banner', { time: formatMinutes(elapsed, t), set: formatMinutes(loop.limits.maxMinutes, t) })}</span>
+          </div>
+        )}
         {error && <div className="loop-detail-error" role="alert" data-testid="loop-detail-error">{error}</div>}
 
         <div className="loop-detail-stats">
@@ -219,7 +204,7 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
           <div className="loop-stat">
             <span className="loop-stat-label">{t('loop.ui.stat.elapsed')}</span>
             <div className="loop-stat-value">
-              <span>{formatMinutes(elapsed, t)} / {formatMinutes(loop.limits.maxMinutes, t)}</span>
+              <span className={long ? 'tone-text-wait' : undefined} data-testid="loop-elapsed">{formatMinutes(elapsed, t)}</span>
             </div>
           </div>
           <div className="loop-stat">
@@ -297,126 +282,37 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
           </article>
         )}
 
-        {loop.judge && (
-          <section className="loop-after" data-testid="loop-judgements">
-            <h3 className="loop-after-title">{t('loop.ui.judge.title')}</h3>
-            {judgements.length === 0 && <p className="loop-after-empty">{t('loop.ui.judge.waiting')}</p>}
-            {judgements.map((j, index) => {
-              const verdict = verdictChip(j, t);
+        {newest.length > 1 && (
+          <nav className="loop-strip" data-testid="loop-strip" aria-label={t('loop.ui.round.strip')}>
+            {turns.map((turn) => {
+              const label = turnLabel(turn, t);
               return (
-                <article key={j.at + String(index)} className="loop-iteration" data-testid="loop-judgement">
-                  <div className="loop-iteration-head">
-                    <span className={'loop-dot tone-' + verdict.tone} aria-hidden="true" />
-                    <span className={'loop-state-chip tone-' + verdict.tone}>{verdict.label}</span>
-                    {j.agent && <span className="loop-iteration-kind">{[judgeName(j.agent), j.model].filter(Boolean).join(' · ')}</span>}
-                    {j.sameAgent && <span className="loop-iteration-meta">{t('loop.ui.judge.sameAgent')}</span>}
-                    <span className="spacer" />
-                    <span className="loop-iteration-meta">{clockOf(j.at) || j.at}</span>
-                  </div>
-                  {j.reason && <p className="loop-judgement-reason">{j.reason}</p>}
-                </article>
+                <button key={turn.key} type="button" className={'loop-strip-item' + (turn.running ? ' now' : '')} title={label.chip.label} onClick={() => jumpTo(turn.key)}>
+                  <span className={'loop-dot tone-' + label.chip.tone} aria-hidden="true" />{label.name}
+                </button>
               );
             })}
-          </section>
+          </nav>
         )}
-
-        {improvements.length > 0 && (
-          <section className="loop-after" data-testid="loop-improvements">
-            <h3 className="loop-after-title">
-              {t('loop.ui.improve.title')}
-              {loop.improveEnd && <span className="loop-iteration-meta">{improveEndWords(loop.improveEnd, t)}</span>}
-            </h3>
-            {improvements.map((it) => {
-              const outcome = improvementChip(it, t);
-              const dur = iterationDuration(it);
-              const why = [...(it.failed ?? []).map((id) => failedCriterionLabel(id, loop.criteria)), ...(it.flags ?? []).map((f) => guardFlagWords(f, t))];
-              return (
-                <article key={`${it.round}-${it.lens}-${it.startedAt}`} className={'loop-iteration' + (it.outcome === 'running' ? ' current' : '')} data-testid="loop-improvement">
-                  <div className="loop-iteration-head">
-                    <span className={'loop-dot tone-' + outcome.tone} aria-hidden="true" />
-                    <span className="loop-iteration-n">{lensWords(it.lens, t)}</span>
-                    <span className="loop-iteration-kind">{t('loop.ui.improve.round', { n: it.round })}</span>
-                    <span className={'loop-state-chip tone-' + outcome.tone}>{outcome.label}</span>
-                    {dur && <span className="loop-iteration-meta">{dur}</span>}
-                    <span className="loop-iteration-meta mono">{formatUsd(it.costUsd)}</span>
-                    <span className="spacer" />
-                    {it.runId && (
-                      <button type="button" className="link-button" onClick={() => viewInPane(it.runId)}>
-                        {t('loop.ui.action.viewInPane')} →
-                      </button>
-                    )}
-                  </div>
-                  {(it.changedFiles > 0 || why.length > 0) && (
-                    <div className="loop-iteration-body">
-                      {it.changedFiles > 0 && (
-                        <>
-                          <span>{t('loop.ui.iteration.changedFiles', { count: it.changedFiles })}</span>
-                          <span className="loop-diff-add">+{it.added}</span>
-                          <span className="loop-diff-del">−{it.removed}</span>
-                        </>
-                      )}
-                      {why.map((label) => <span key={label} className="loop-criterion-chip status-failed">✗ {label}</span>)}
-                    </div>
-                  )}
-                </article>
-              );
-            })}
-          </section>
-        )}
-        {improvements.length === 0 && loop.improveEnd && (
+        {loop.judge && judgements.length === 0 && <p className="loop-after-empty">{t('loop.ui.judge.title')} · {t('loop.ui.judge.waiting')}</p>}
+        {loop.improveEnd && (
           <p className="loop-after-empty" data-testid="loop-improve-end">{t('loop.ui.improve.title')} · {improveEndWords(loop.improveEnd, t)}</p>
         )}
-
-        {timeline.length === 0 ? (
-          <div className="loop-timeline-empty">{t('loop.ui.timeline.empty')}</div>
-        ) : (
-          timeline.map((it) => {
-            const tone = outcomeTone[it.outcome] ?? 'stop';
-            const dur = iterationDuration(it);
-            return (
-              <article key={it.n} className={'loop-iteration' + (it.outcome === 'running' ? ' current' : '')} data-testid="loop-iteration">
-                <div className="loop-iteration-head">
-                  <span className={'loop-dot tone-' + tone} aria-hidden="true" />
-                  <span className="loop-iteration-n">{t('loop.ui.iterationNumber', { n: it.n })}</span>
-                  <span className="loop-iteration-kind">{kindLabel(it.kind)}</span>
-                  <span className={'loop-state-chip tone-' + tone}>{t(outcomeKeys[it.outcome] ?? 'loop.ui.outcome.stopped')}</span>
-                  {dur && <span className="loop-iteration-meta">{dur}</span>}
-                  <span className="loop-iteration-meta mono">{formatUsd(it.costUsd)}</span>
-                  <span className="spacer" />
-                  <button
-                    type="button"
-                    className="link-button"
-                    data-testid="loop-iteration-reveal"
-                    onClick={() => viewInPane(it.runId)}
-                  >
-                    {t('loop.ui.action.viewInPane')} →
-                  </button>
-                </div>
-                {(it.changedFiles > 0 || it.added > 0 || it.removed > 0 || it.failed.length > 0 || (it.flaky?.length ?? 0) > 0) && (
-                  <div className="loop-iteration-body">
-                    {(it.changedFiles > 0 || it.added > 0 || it.removed > 0) && (
-                      <>
-                        <span>{t('loop.ui.iteration.changedFiles', { count: it.changedFiles })}</span>
-                        <span className="loop-diff-add">+{it.added}</span>
-                        <span className="loop-diff-del">−{it.removed}</span>
-                      </>
-                    )}
-                    {(it.flaky?.length ?? 0) > 0 && (
-                      <span className="loop-iteration-flaky" data-testid="loop-iteration-flaky" title={(it.flaky ?? []).map((id) => failedCriterionLabel(id, loop.criteria)).join('\n')}>
-                        {t('loop.ui.iteration.flaky', { count: it.flaky?.length ?? 0 })}
-                      </span>
-                    )}
-                    {it.failed.map((id) => (
-                      <span key={id} className="loop-criterion-chip status-failed">
-                        ✗ {failedCriterionLabel(id, loop.criteria)}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </article>
-            );
-          })
-        )}
+        {loose.map((judgement, index) => <JudgementCard key={judgement.at + String(index)} judgement={judgement} />)}
+        {newest.length === 0 && <div className="loop-timeline-empty">{t('loop.ui.timeline.empty')}</div>}
+        {newest.map((turn) => (
+          <LoopRoundCard
+            key={turn.key}
+            loop={loop}
+            turn={turn}
+            why={whyTurn(loop, turns, turns.indexOf(turn), t)}
+            round={roundOf(rounds, turn)}
+            open={openTurns[turn.key] ?? (turn.running || turn === newest[0])}
+            now={now}
+            onToggle={() => setOpenTurns((was) => ({ ...was, [turn.key]: !(was[turn.key] ?? (turn.running || turn === newest[0])) }))}
+            onReveal={() => viewInPane(turn.runId)}
+          />
+        ))}
 
         <div className="loop-timeline-start">
           <span>{t('loop.ui.timeline.started', { at: clockOf(loop.startedAt) || loop.startedAt })}</span>

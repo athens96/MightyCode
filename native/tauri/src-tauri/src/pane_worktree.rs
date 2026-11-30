@@ -1313,6 +1313,10 @@ async fn writes_refused(host: &Arc<Host>, id: &str, pane: &PaneWorktree) -> bool
 /// Why a git step that writes may not touch the worktree `pane` of the pane or kept row `id` now ([`writes_refused`]'s words), None
 /// when it may. MC-47: its place is asked on its machine (a link or a misplaced folder over there refuses too).
 async fn write_refusal(host: &Arc<Host>, id: &str, pane: &PaneWorktree) -> Option<String> {
+    // MC-149: a loop checks, keeps and takes back what is there: what it has not settled is neither merged nor discarded under it.
+    if crate::loops::drives(id) {
+        return Some(host.locale.get("paneWorktree.error.loopRuns"));
+    }
     let place = match place_of(host, id).await {
         Some(place) => place,
         None => return Some(host.locale.get("delegation.card.error.worktreeMisplaced")),
@@ -1561,6 +1565,9 @@ async fn ask_to_resolve(host: &Arc<Host>, session: &RunSession, pane: &PaneWorkt
 
 /// C# `CreatePullRequest`: asks, then pushes the branch to `origin` and opens GitHub's compare page, or says it was pushed.
 async fn create_pull_request(host: &Arc<Host>, id: &str, pane: &PaneWorktree) {
+    if crate::loops::drives(id) {
+        return banner(host, host.locale.get("paneWorktree.error.loopRuns"));
+    }
     let Some(place) = place_of(host, id).await else { return };
     let locale = host.locale;
     let Some(origin) = core::origin(place.machine(), pane).await else {

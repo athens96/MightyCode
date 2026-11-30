@@ -36,6 +36,26 @@ const ANSWER_CHARS: usize = 4_000;
 /// on them).
 static CHAINED: LazyLock<Mutex<HashMap<String, (u32, String)>>> = LazyLock::new(Default::default);
 
+/// MC-149: the requests someone outside began, by the pane they went to, newest last: what the bot answers one carries their words on.
+static FROM_OUTSIDE: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(Default::default);
+/// The most of them kept for a pane.
+const MAX_FROM_OUTSIDE: usize = 64;
+
+/// A trigger's request `prompt` goes to `pane`; `outside`: someone outside began it.
+pub(crate) fn sent(pane: &str, prompt: &str, outside: bool) {
+    keep_sent(lock(&FROM_OUTSIDE).entry(pane.to_string()).or_default(), prompt, outside);
+}
+
+fn keep_sent(kept: &mut Vec<String>, prompt: &str, outside: bool) {
+    let prompt = prompt.trim();
+    kept.retain(|p| p != prompt);
+    if outside {
+        kept.push(prompt.to_string());
+        let over = kept.len().saturating_sub(MAX_FROM_OUTSIDE);
+        kept.drain(..over);
+    }
+}
+
 /// The triggers of `jobs` an event named `name` fires.
 fn listening<'a>(jobs: &'a [Job], name: &str) -> Vec<&'a Job> {
     jobs.iter()
@@ -157,6 +177,7 @@ pub fn on_event(host: &Arc<Host>, event: &ControlEvent) {
         host.log.line(&format!("automation: @{source}'s chain stops at {MAX_CHAIN_DEPTH} hand-offs"));
         return;
     }
+    let outside = latest.as_deref().is_some_and(|words| lock(&FROM_OUTSIDE).get(&pane).is_some_and(|kept| kept.iter().any(|p| p == words)));
     let host = host.clone();
     tauri::async_runtime::spawn(async move {
         let answer = crate::bot::answer(&host, &pane).await;
@@ -169,7 +190,7 @@ pub fn on_event(host: &Arc<Host>, event: &ControlEvent) {
         .into_iter()
         .collect();
         let handle = format!("@{source}");
-        let event = TriggerEvent {
+        let mut event = TriggerEvent {
             id: uuid::Uuid::new_v4().simple().to_string(),
             title: format!("{handle} {}", outcome.name()),
             detail: words,
@@ -177,6 +198,10 @@ pub fn on_event(host: &Arc<Host>, event: &ControlEvent) {
             ..TriggerEvent::default()
         }
         .with_envelope(&format!("bot:{handle}"), &format!("bot.run.{}", outcome.name()), &handle, Some(&handle));
+        // MC-149: what someone outside began stays theirs through the bot that answered it.
+        if outside {
+            outside::mark_outside(&mut event);
+        }
         // The bot it wakes works on this request one level deeper.
         let deeper = |job: &Job, event: &TriggerEvent| {
             let action = job.action();
@@ -207,6 +232,20 @@ mod tests {
     use mighty_core::automation::spec::BotOutcome;
 
     use super::*;
+
+    #[test]
+    fn a_request_from_outside_is_remembered_until_the_same_words_come_from_inside() {
+        let mut kept = vec![];
+        keep_sent(&mut kept, " review PR 7 ", true);
+        keep_sent(&mut kept, "review PR 8", true);
+        assert_eq!(kept, ["review PR 7", "review PR 8"], "two that wait in a queue are both known");
+        keep_sent(&mut kept, "review PR 7", false);
+        assert_eq!(kept, ["review PR 8"]);
+        for n in 0..100 {
+            keep_sent(&mut kept, &n.to_string(), true);
+        }
+        assert_eq!((kept.len(), kept.last().map(String::as_str)), (MAX_FROM_OUTSIDE, Some("99")));
+    }
 
     #[test]
     fn a_chain_wakes_the_named_bot_never_itself_and_stops_after_two_hand_offs() {

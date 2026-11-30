@@ -6,6 +6,7 @@ import type { HostPort } from './bridge';
 import type { CallMessage, HostMessage } from './protocol';
 import type { ShellModel } from '../shell/types';
 import type { Criterion, LoopImprove, LoopLimits, LoopRecord } from '../loops/types';
+import type { LoopRoundsAnswer } from '../loops/rounds';
 import { devWorkMap } from './devWorkMap';
 
 const noCounts = { questions: 0, permissions: 0, errors: 0, running: 0, done: 0, stopped: 0, idle: 0 };
@@ -177,6 +178,44 @@ export function devLoops(): LoopRecord[] {
   ];
 }
 
+/** MC-151: what the turns of the dev loops planned, did, answered and changed. */
+function devRounds(loop: LoopRecord): LoopRoundsAnswer {
+  const rounds: LoopRoundsAnswer['rounds'] = {};
+  for (const it of loop.iterations) {
+    if (!it.runId || it.outcome === 'running') continue;
+    rounds[it.runId] = {
+      runId: it.runId,
+      asked: it.n === 1 ? loop.goal : `Iteration ${it.n}: repair what failed.`,
+      plan: [
+        { text: 'Read the parser and its tests', status: 'completed', startedAt: it.startedAt ?? undefined, endedAt: it.startedAt ?? undefined, files: 0 },
+        { text: 'Keep the last line when it ends with CRLF', status: 'completed', files: it.changedFiles },
+        { text: 'Run the unit tests', status: it.failed.length > 0 ? 'in_progress' : 'completed', files: 0 },
+      ],
+      said: [
+        { at: it.startedAt ?? undefined, text: 'Reading the tokenizer first: the failing case is the last line of a file.' },
+        { at: it.startedAt ?? undefined, text: 'The CRLF branch drops the carriage return before it counts the line.' },
+      ],
+      uses: { read: 9, edit: 4, command: 6 },
+      helpers: it.n === 1 ? [{ title: 'Explore the tokenizer', status: 'completed' }] : [],
+      answer: 'The last line is kept when it ends with CRLF.\n\n- `parser.ts`: the branch counts the line before it trims.\n- A new test covers the case.',
+      base: 'dev-base',
+      tree: 'dev-tree',
+      files: Array.from({ length: it.changedFiles }, (_, i) => ({ path: `src/parser/${['parser', 'tokens', 'lines', 'index', 'crlf'][i] ?? 'more' + i}.ts`, status: i === 1 ? 'A' : 'M', added: 6 + i, removed: i })),
+      more: 0,
+      checks: loop.criteria.map((c) => ({ id: c.id, passed: !it.failed.includes(c.id), summary: it.failed.includes(c.id) ? '1 failed' : 'all passed', durationMs: 1400 })),
+      live: false,
+    };
+  }
+  const live = loop.iterations.find((it) => it.outcome === 'running');
+  if (live?.runId) {
+    rounds[live.runId] = {
+      runId: live.runId, asked: 'Repair what failed.', plan: [{ text: 'Find why the snapshot differs', status: 'in_progress', files: 0 }, { text: 'Fix it', status: 'pending', files: 0 }],
+      said: [{ text: 'Looking at the snapshot.' }], uses: { read: 2 }, helpers: [], answer: '', files: [], more: 0, checks: [], live: true,
+    };
+  }
+  return { rounds, live: null };
+}
+
 export function devHost(): HostPort {
   const listeners: ((event: { data: unknown }) => void)[] = [];
   const first = devSnapshot();
@@ -223,6 +262,12 @@ export function devHost(): HostPort {
       }
       if (call.method === 'loopList') {
         send({ kind: 'result', id: call.id, ok: true, value: { enabled: loopsEnabled, loops: [...loops] } });
+        return;
+      }
+      if (call.method === 'loopRounds') {
+        const found = loops.find((l) => l.id === args.id);
+        if (!found) { send({ kind: 'result', id: call.id, ok: false, error: 'no such loop' }); return; }
+        send({ kind: 'result', id: call.id, ok: true, value: devRounds(found) });
         return;
       }
       if (call.method === 'loopSetEnabled') {

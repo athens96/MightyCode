@@ -60,6 +60,7 @@ mod history;
 mod host;
 mod integrations;
 mod logfile;
+mod loop_rounds;
 mod loops;
 mod mcp_client;
 mod menu;

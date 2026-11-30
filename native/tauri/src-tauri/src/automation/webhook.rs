@@ -134,6 +134,11 @@ pub trait Router: Send + Sync {
     fn timestamp_required(&self, _id: &str) -> bool {
         false
     }
+    /// MC-148: whether the calls at `id` are told apart by their bodies (GitHub's each have their own ids and times), whatever header
+    /// brings the signature: the same one under the app's own header is the same call.
+    fn told_by_body(&self, _id: &str) -> bool {
+        false
+    }
     /// MC-144: whether none of `keys` was seen before this run of the app; they are kept either way.
     fn first(&self, _id: &str, _keys: &[String]) -> bool {
         true
@@ -321,7 +326,7 @@ async fn serve_one(mut stream: TcpStream, router: Arc<dyn Router>, deliveries: A
     // The delivery id is the sender's word; a signed time and GitHub's bodies (each has its own ids and times) are told apart by
     // what was signed as well.
     let mut keys = vec![delivery.clone()];
-    if timestamp.is_some() || own.is_none() {
+    if timestamp.is_some() || own.is_none() || router.told_by_body(&id) {
         keys.push(format!("signed:{}", hex(&Sha256::digest(&signed))));
     }
     // Refused before it is remembered, so the sender may send it again later; a duplicate uses up nothing.
@@ -456,6 +461,34 @@ mod tests {
         assert_eq!((delivered[0].delivery.as_str(), delivered[0].event.as_deref()), ("d-1", Some("deploy")));
         assert_eq!(delivered[0].body, body);
         assert_eq!(delivered[1].delivery.len(), 64, "the body's hash");
+        task.abort();
+    }
+
+    /// MC-148: GitHub's body and signature, caught and sent again under the app's own header and new ids, are the same call.
+    #[tokio::test]
+    async fn a_caught_github_call_is_not_taken_again_under_another_header() {
+        struct Github(Mutex<usize>);
+        impl Router for Github {
+            fn secret(&self, _id: &str) -> Option<String> {
+                Some("s3cret".into())
+            }
+            fn told_by_body(&self, _id: &str) -> bool {
+                true
+            }
+            fn deliver(&self, _delivery: Delivery) {
+                *self.0.lock().unwrap() += 1;
+            }
+        }
+        let router = Arc::new(Github(Mutex::default()));
+        let (listener, port) = bind(0).await.unwrap();
+        let task = tokio::spawn(serve(listener, router.clone(), Arc::new(Deliveries::default())));
+        let body = br#"{"action":"opened","pull_request":{"number":7}}"#;
+        let caught = format!("sha256={}", hex(&hmac_sha256(b"s3cret", body)));
+        let call = |header: &'static str, id_header: &'static str, id: &str| vec![(header, caught.clone()), (id_header, id.to_string())];
+        assert_eq!(post(port, "/hooks/abc", &call("X-Hub-Signature-256", "X-GitHub-Delivery", "g-1"), body, None).await, 202);
+        assert_eq!(post(port, "/hooks/abc", &call("X-Hub-Signature-256", "X-GitHub-Delivery", "g-2"), body, None).await, 200);
+        assert_eq!(post(port, "/hooks/abc", &call("X-Mighty-Signature-256", "X-Mighty-Delivery", "r-1"), body, None).await, 200);
+        assert_eq!(*router.0.lock().unwrap(), 1);
         task.abort();
     }
 

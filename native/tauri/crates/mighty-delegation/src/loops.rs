@@ -89,6 +89,7 @@ pub enum LoopStop {
 #[serde(rename_all = "camelCase")]
 pub struct Limits {
     pub max_iterations: u32,
+    /// MC-150: no limit: past it the page warns that the loop has run long, and the loop goes on.
     pub max_minutes: u32,
     pub max_cost_usd: f64,
 }
@@ -477,9 +478,12 @@ pub struct LoopRecord {
     /// The person asked to pause; the loop stops after the current turn and its checks (the page shows "멈추는 중").
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pausing: bool,
-    /// Minutes the loop has been driven, paused time left out: what `maxMinutes` is measured against.
+    /// Minutes the loop has been driven, paused time left out: what the page warns by (`maxMinutes`).
     #[serde(default)]
     pub active_minutes: f64,
+    /// MC-149: when `active_minutes` was counted: a page adds what a running loop ran since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_at: Option<String>,
     /// MC-128: the criteria before the goal turn; absent for a loop started before it (or one that has not checked yet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<Baseline>,
@@ -557,6 +561,7 @@ impl LoopRecord {
             base_commit: None,
             pausing: false,
             active_minutes: 0.0,
+            active_at: None,
             baseline: None,
             require_new_test: false,
             pause_reason: None,
@@ -593,6 +598,19 @@ impl LoopRecord {
     }
 
     /// Whether the criteria still are the ones approved at start.
+    /// MC-151: the runs of its turns, oldest first.
+    pub fn run_ids(&self) -> Vec<String> {
+        let turns = self.iterations.iter().map(|i| (&i.started_at, &i.run_id));
+        let mut all: Vec<_> = turns.chain(self.improvements.iter().map(|i| (&i.started_at, &i.run_id))).collect();
+        all.sort_by_key(|(at, _)| at.as_str());
+        all.into_iter().filter_map(|(_, run)| run.clone()).collect()
+    }
+
+    /// The newest turn's run.
+    pub fn last_run(&self) -> Option<String> {
+        self.run_ids().pop()
+    }
+
     pub fn criteria_intact(&self) -> bool {
         self.criteria_hash == criteria_hash(&self.criteria)
     }
@@ -763,6 +781,9 @@ pub fn is_test_path(path: &str) -> bool {
         && (stem.ends_with(".test")
             || stem.ends_with(".spec")
             || stem.ends_with("_test")
+            // MC-148: `mod tests;` in a file of its own.
+            || stem.ends_with("_tests")
+            || (file.ends_with(".rs") && matches!(stem, "test" | "tests"))
             || (spec_is_a_test && stem.ends_with("_spec"))
             || (stem.ends_with("tests") && original_case_suffix(path, "Tests"))
             || (stem.ends_with("test") && original_case_suffix(path, "Test"))
@@ -786,6 +807,8 @@ fn is_source_like(file: &str) -> bool {
             | "jsx"
             | "mjs"
             | "cjs"
+            | "mts"
+            | "cts"
             | "py"
             | "go"
             | "java"
@@ -1045,6 +1068,14 @@ pub fn tests_ran(output: &str) -> Option<usize> {
     };
     let mut go_ok = false;
     let mut go_none = false;
+    // MC-148: what passed or failed ran; what was skipped, ignored or filtered out did not.
+    let ran = |line: &str| -> Option<usize> {
+        let passed = number_before(line, " passed");
+        let failed = number_before(line, " failed");
+        (passed.is_some() || failed.is_some()).then(|| passed.unwrap_or(0) + failed.unwrap_or(0))
+    };
+    // cargo's announced count, until its result says how many of them ran.
+    let mut announced = 0usize;
     for line in text.lines() {
         let t = line.trim();
         // cargo test: "running 12 tests" per binary (doc tests too).
@@ -1053,6 +1084,15 @@ pub fn tests_ran(output: &str) -> Option<usize> {
         {
             found = true;
             total += n;
+            announced = n;
+            continue;
+        }
+        if t.starts_with("test result: ")
+            && let Some(n) = ran(t)
+        {
+            found = true;
+            total = total - announced + n;
+            announced = 0;
             continue;
         }
         // nextest: "Summary [   1.2s] 42 tests run: 42 passed".
@@ -1065,10 +1105,8 @@ pub fn tests_ran(output: &str) -> Option<usize> {
         }
         // vitest: "Tests  3 failed | 40 passed (43)"; jest: "Tests:       1 failed, 41 passed, 42 total".
         if t.starts_with("Tests:") || t.starts_with("Tests ") {
-            let n = number_before(t, " total")
-                .or_else(|| t.rsplit_once('(').and_then(|(_, r)| r.trim_end_matches(')').trim().parse().ok()))
-                .or_else(|| number_before(t, " passed"));
-            if let Some(n) = n {
+            let counted = t.contains(" total") || t.ends_with(')') || t.contains("no tests");
+            if let Some(n) = ran(t).or(counted.then_some(0)) {
                 found = true;
                 total += n;
                 continue;
@@ -1080,7 +1118,11 @@ pub fn tests_ran(output: &str) -> Option<usize> {
             continue;
         }
         // pytest: "===== 12 passed, 1 skipped in 0.42s =====".
-        if t.starts_with('=') && t.ends_with('=') && (t.contains(" passed") || t.contains(" failed")) && t.contains(" in ") {
+        if t.starts_with('=')
+            && t.ends_with('=')
+            && [" passed", " failed", " skipped", " deselected"].iter().any(|w| t.contains(w))
+            && t.contains(" in ")
+        {
             let n = number_before(t, " passed").unwrap_or(0) + number_before(t, " failed").unwrap_or(0);
             found = true;
             total += n;
@@ -1095,7 +1137,9 @@ pub fn tests_ran(output: &str) -> Option<usize> {
             continue;
         }
         // go test: "ok  \tpkg 0.1s" per package with tests, "?   \tpkg [no test files]" without.
-        if t.starts_with("ok ") || t.starts_with("--- PASS") || t.starts_with("--- FAIL") || t.starts_with("FAIL\t") {
+        if t.ends_with("[no tests to run]") {
+            go_none = true;
+        } else if t.starts_with("ok ") || t.starts_with("--- PASS") || t.starts_with("--- FAIL") || t.starts_with("FAIL\t") {
             go_ok = true;
         } else if t.ends_with("[no test files]") {
             go_none = true;
@@ -1735,10 +1779,6 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
             if host.person_acted() {
                 return Improved::Left(LoopState::Stopped, Some(LoopStop::Person));
             }
-            if host.elapsed_minutes() >= f64::from(record.limits.max_minutes) {
-                end = ImproveEnd::MaxMinutes;
-                break 'rounds;
-            }
             if !host.budget_allows() {
                 end = ImproveEnd::Budget;
                 break 'rounds;
@@ -1795,7 +1835,9 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
             record.improvements[at].changed_files = changes.files;
             record.improvements[at].added = changes.added;
             record.improvements[at].removed = changes.removed;
-            let same = host.snapshot().await.is_some_and(|now| same_files(&now, &before));
+            // MC-149: what the turn left, files and branch: only that is taken back, never what a person did there since.
+            let left = host.snapshot().await;
+            let same = left.as_ref().is_some_and(|now| same_files(now, &before));
             let holds = if same || turn_failed {
                 false
             } else {
@@ -1839,8 +1881,14 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                 recheck = false;
                 record.improvements[at].outcome = ImprovementOutcome::Kept;
             } else if same {
+                // MC-148: the files are the same; the branch, and what git does not see, may not be.
+                recheck = true;
                 record.improvements[at].outcome = ImprovementOutcome::Nothing;
             } else {
+                if host.snapshot().await != left {
+                    record.pause_reason = Some("filesChanged".into());
+                    return Improved::Left(LoopState::Paused, None);
+                }
                 match host.restore(&before).await {
                     Some(taken_back) => {
                         recheck = true;
@@ -2114,8 +2162,7 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             Control::Stop => Some((LoopState::Stopped, LoopStop::Person)),
             _ if previous_hash.as_deref() == Some(hash.as_str()) => Some((LoopState::Failed, LoopStop::SameFailure)),
             _ if record.iterations.len() as u32 >= record.limits.max_iterations => Some((LoopState::Failed, LoopStop::MaxIterations)),
-            _ if host.elapsed_minutes() >= f64::from(record.limits.max_minutes) => Some((LoopState::Failed, LoopStop::MaxMinutes)),
-            // MC-132: no cost limit for now; `maxCost` stays a word old records may carry.
+            // MC-132: no cost limit; MC-150: nor a time limit (`maxMinutes` is when the page warns). Both stay words old records may carry.
             _ if !host.budget_allows() => Some((LoopState::Failed, LoopStop::Budget)),
             _ => None,
         };
@@ -2217,7 +2264,16 @@ mod tests {
         ] {
             assert!(is_protected(path), "{path}");
         }
-        for path in ["spec/models/user_spec.rb", "src/app_spec.js", "crates/a/tests/bot_spec.rs", "src/a_test.rs"] {
+        for path in [
+            "spec/models/user_spec.rb",
+            "src/app_spec.js",
+            "crates/a/tests/bot_spec.rs",
+            "src/a_test.rs",
+            "src/control/tests.rs",
+            "src/foo_tests.rs",
+            "src/test.rs",
+            "src/a.test.mts",
+        ] {
             assert!(is_protected(path), "{path}");
         }
         for path in ["crates/mighty-core/src/bot_spec.rs", "src/automation/spec.rs", "src/spec/mod.rs", "pkg/spec/api.go"] {
@@ -2551,6 +2607,22 @@ mod tests {
         assert_eq!(tests_ran("running 0 tests\n\ntest result: ok. 0 passed\nrunning 0 tests\n"), Some(0));
         assert_eq!(tests_ran(" Test Files  2 passed (2)\n      Tests  40 passed (40)\n"), Some(40));
         assert_eq!(tests_ran("No test files found, exiting with code 0\n"), Some(0));
+        // MC-148: skipped, ignored and filtered out is not run.
+        assert_eq!(
+            tests_ran("running 1 test\ntest a ... ignored\n\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured\n"),
+            Some(0)
+        );
+        assert_eq!(
+            tests_ran(
+                "running 3 tests\ntest result: ok. 2 passed; 0 failed; 1 ignored\nrunning 2 tests\ntest result: FAILED. 1 passed; 1 failed\n"
+            ),
+            Some(4)
+        );
+        assert_eq!(tests_ran("      Tests  2 skipped (2)\n"), Some(0));
+        assert_eq!(tests_ran("      Tests  1 failed | 4 passed | 2 skipped (7)\n"), Some(5));
+        assert_eq!(tests_ran("Tests:       2 skipped, 2 total\n"), Some(0));
+        assert_eq!(tests_ran("======== 3 skipped in 0.10s ========\n"), Some(0));
+        assert_eq!(tests_ran("ok  \texample.com/a\t0.1s [no tests to run]\n"), Some(0));
         assert_eq!(tests_ran("Tests:       1 failed, 41 passed, 42 total\n"), Some(42));
         assert_eq!(tests_ran("No tests found, exiting with code 0\n"), Some(0));
         assert_eq!(tests_ran("========== 12 passed, 1 skipped in 0.42s ==========\n"), Some(12));
@@ -2811,8 +2883,9 @@ mod tests {
         let mut host = Fake { budget: true, minutes: 500.0, ..Fake::default() };
         host.checks.push_back(vec![result("c1", false, "x")]);
         let mut record = running(vec![command("c1", "t")]);
+        record.limits.max_iterations = 1;
         block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
-        assert_eq!(record.stop_reason, Some(LoopStop::MaxMinutes));
+        assert_ne!(record.stop_reason, Some(LoopStop::MaxMinutes), "MC-150: the time is warned about, never a stop");
     }
 
     #[test]
@@ -3139,11 +3212,15 @@ mod after_pass_tests {
         checks: usize,
         /// The person sends something once this many checks ran.
         acted_after: Option<usize>,
+        /// The person writes this value while this check (counted) runs.
+        written_at_check: Option<(usize, i32)>,
         /// The values written while a judge judges.
         written_under: VecDeque<i32>,
         judge_cut: bool,
         /// A value's check fails from this many checks on (what a reverted improvement left behind that git does not see).
         breaks_after: Option<usize>,
+        /// The guard finds the bot off its branch once this many checks ran.
+        flagged_after: Option<usize>,
         steps: Vec<Step>,
     }
 
@@ -3164,9 +3241,11 @@ mod after_pass_tests {
             minutes: 0.0,
             checks: 0,
             acted_after: None,
+            written_at_check: None,
             written_under: VecDeque::new(),
             judge_cut: false,
             breaks_after: None,
+            flagged_after: None,
             steps: vec![],
         }
     }
@@ -3186,6 +3265,11 @@ mod after_pass_tests {
         async fn check(&mut self, criteria: &[Criterion]) -> Vec<CheckResult> {
             self.checks += 1;
             let passed = !self.bad.contains(&self.now) && self.breaks_after.is_none_or(|n| self.checks < n);
+            if let Some((at, value)) = self.written_at_check
+                && at == self.checks
+            {
+                self.now = value;
+            }
             criteria
                 .iter()
                 .map(|c| CheckResult {
@@ -3208,7 +3292,8 @@ mod after_pass_tests {
                 .collect()
         }
         async fn guard(&mut self) -> Guard {
-            Guard { tests_at_start: 5, tests_now: self.tests.get(&self.now).copied().unwrap_or(10), ..Guard::default() }
+            let flags = if self.flagged_after.is_some_and(|n| self.checks >= n) { vec![GuardFlag::BranchChanged] } else { vec![] };
+            Guard { tests_at_start: 5, tests_now: self.tests.get(&self.now).copied().unwrap_or(10), flags, ..Guard::default() }
         }
         async fn changes(&mut self, _run_id: Option<&str>) -> Changes {
             Changes { files: 1, added: 2, removed: 3 }
@@ -3329,7 +3414,7 @@ mod after_pass_tests {
         run(&mut host, &mut record, goal());
         assert_eq!(outcomes(&record), [ImprovementOutcome::Nothing; 2]);
         assert_eq!((record.state, record.improve_end), (LoopState::Passed, Some(ImproveEnd::NothingKept)));
-        assert_eq!(host.checks, 1, "nothing changed, nothing is checked again");
+        assert_eq!(host.checks, 2, "what git does not see may have changed: everything once more, at the end");
     }
 
     #[test]
@@ -3341,6 +3426,19 @@ mod after_pass_tests {
         assert_eq!(outcomes(&record), [ImprovementOutcome::Reverted]);
         assert_eq!(record.improvements[0].flags, [GuardFlag::TestsRemoved]);
         assert_eq!((host.now, record.guard.tests_now), (1, 10));
+    }
+
+    /// MC-149: the person edited the worktree while the improvement was checked: their edit is not taken back with it.
+    #[test]
+    fn what_a_person_wrote_during_the_checks_is_not_taken_back() {
+        let mut host = folder(&[1, 2]);
+        host.bad = vec![2, 7];
+        host.written_at_check = Some((2, 7));
+        let mut record = record(&[Lens::Security], 1, false);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.pause_reason.as_deref()), (LoopState::Paused, Some("filesChanged")));
+        assert_eq!(host.now, 7, "left as the person has it");
+        assert_eq!(outcomes(&record), [ImprovementOutcome::Unfinished]);
     }
 
     #[test]
@@ -3363,7 +3461,7 @@ mod after_pass_tests {
     }
 
     #[test]
-    fn a_failed_turn_and_the_time_end_the_improvements_with_the_pass() {
+    fn a_failed_turn_ends_the_improvements_with_the_pass_and_the_time_does_not() {
         let mut host = folder(&[1]);
         host.turns.push_back((2, TurnOutcome::Ended { run_id: None, cost_usd: None }));
         let mut record = record(&[Lens::Security, Lens::Correctness], 1, false);
@@ -3371,11 +3469,15 @@ mod after_pass_tests {
         assert_eq!((record.state, record.improve_end, host.now), (LoopState::Passed, Some(ImproveEnd::TurnEnded), 1));
         assert_eq!(outcomes(&record), [ImprovementOutcome::Reverted]);
 
-        let mut host = folder(&[1]);
+        let mut host = folder(&[1, 2]);
         host.minutes = 500.0;
         let mut record = self::record(&[Lens::Security], 1, false);
         run(&mut host, &mut record, goal());
-        assert_eq!((record.state, record.improve_end), (LoopState::Passed, Some(ImproveEnd::MaxMinutes)));
+        assert_eq!(
+            (record.state, record.improve_end),
+            (LoopState::Passed, Some(ImproveEnd::Rounds)),
+            "MC-150: run long, improved all the same"
+        );
     }
 
     #[test]
@@ -3574,6 +3676,24 @@ mod after_pass_tests {
         record.limits.max_iterations = 1;
         run(&mut host, &mut record, goal());
         assert_eq!((record.state, record.stop_reason), (LoopState::Failed, Some(LoopStop::MaxIterations)));
+    }
+
+    #[test]
+    fn a_turn_that_changed_no_file_is_no_pass_off_its_branch_or_broken() {
+        // It left the bot's branch: the guard says so before the loop passes.
+        let mut host = folder(&[1, 1]);
+        host.flagged_after = Some(2);
+        let mut record = record(&[Lens::Security], 1, false);
+        record.limits.max_iterations = 1;
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.guard.flags.clone()), (LoopState::Failed, vec![GuardFlag::BranchChanged]));
+        // It broke something git does not see.
+        let mut host = folder(&[1, 1]);
+        host.breaks_after = Some(2);
+        let mut record = self::record(&[Lens::Security], 1, false);
+        record.limits.max_iterations = 1;
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, outcomes(&record)), (LoopState::Failed, vec![ImprovementOutcome::Nothing]));
     }
 
     #[test]

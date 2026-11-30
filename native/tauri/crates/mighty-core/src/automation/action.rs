@@ -23,6 +23,8 @@ pub(crate) fn placeholders(text: &str) -> Vec<String> {
         let after = &rest[open + 2..];
         let Some(close) = after.find("}}") else { break };
         let name = after[..close].trim();
+        // MC-148: read as `fill_fields` fills: after a `{{` that opens no name, the next one is looked for inside it (a JSON argument's
+        // `{{"t": "{{pr.title}}"}}`), so a value it fills is always one that was checked.
         if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-')) {
             out.push(name.to_string());
             rest = &after[close + 2..];
@@ -146,6 +148,20 @@ mod tests {
             ..TriggerEvent::default()
         }
         .with_envelope("mcp:mightywork", "mightywork.task.stage_changed", "MC-12", None)
+    }
+
+    #[test]
+    fn every_placeholder_that_is_filled_is_named() {
+        for text in ["jq '{{\"t\": \"{{pr.title}}\"}}'", "echo {{ {{pr.title}}", "a {{pr.title}} {{ b }} {{x y}} {{ {{n}} }}"] {
+            let names = placeholders(text);
+            let fields: BTreeMap<String, String> = names.iter().map(|n| (n.clone(), String::new())).collect();
+            let marked: BTreeMap<String, String> =
+                [("pr.title", "OUTSIDE"), ("b", "B"), ("n", "N")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+            assert!(names.contains(&"pr.title".to_string()), "{text}: {names:?}");
+            for (name, value) in &marked {
+                assert_eq!(fill_fields(text, &marked).contains(value.as_str()), fields.contains_key(name), "{text}: {name}");
+            }
+        }
     }
 
     #[test]

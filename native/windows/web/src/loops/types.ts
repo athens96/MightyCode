@@ -154,8 +154,10 @@ export interface LoopRecord {
   baseCommit?: string | null;
   /** The person asked to pause; the loop stops after its current turn and checks. */
   pausing?: boolean;
-  /** Minutes the loop has been driven, paused time left out (what maxMinutes is measured against). */
+  /** Minutes the loop has been driven, paused time left out (the page warns past limits.maxMinutes; MC-150: never a stop). */
   activeMinutes?: number;
+  /** MC-149: when activeMinutes was counted (a running loop has run on since). */
+  activeAt?: string | null;
   /** MC-128: the criteria before the goal turn (ids that passed and failed already). */
   baseline?: { at: string; passed: string[]; failed: string[] } | null;
   /** MC-128: every deciding criterion already passed at the start, so a pass also needs a new test. */

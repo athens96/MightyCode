@@ -306,9 +306,25 @@ struct AppLoopHost {
     before_minutes: f64,
     /// The loop made its own bot: it may only work in that bot's worktree.
     bot: bool,
+    /// MC-151: the newest turn's run: what the checks after it are put to.
+    turn_run: Option<String>,
 }
 
 impl AppLoopHost {
+    /// MC-151: the turn `run_id` as it is now, kept as the loop's round.
+    fn keep_round(&self, run_id: &str) {
+        let read = {
+            let view = self.host.view();
+            let pane = view.snapshot.session(&self.ctx.pane);
+            pane.and_then(|p| p.graph_runs().iter().find(|r| r.id.as_deref() == Some(run_id)).map(|r| crate::loop_rounds::read(r, false)))
+        };
+        let Some(read) = read else { return };
+        crate::loop_rounds::keep(&self.host, &self.id, run_id, |round| {
+            let checks = std::mem::take(&mut round.checks);
+            *round = crate::loop_rounds::Round { checks, ..read };
+        });
+    }
+
     fn control_now(&self) -> Control {
         lock(&LIVE).get(&self.id).map_or(Control::Stop, |l| l.control)
     }
@@ -362,6 +378,10 @@ impl LoopHost for AppLoopHost {
         };
         if let Some(live) = lock(&LIVE).get_mut(&self.id) {
             live.waiting = None;
+        }
+        if let TurnOutcome::Done { run_id: Some(run), .. } | TurnOutcome::Ended { run_id: Some(run), .. } = &outcome {
+            self.turn_run = Some(run.clone());
+            self.keep_round(run);
         }
         // The person sent something while the turn ran: the loop is theirs to stop.
         if matches!(outcome, TurnOutcome::Done { .. }) && self.person_acted() {
@@ -436,6 +456,9 @@ impl LoopHost for AppLoopHost {
             });
             out.push(result);
         }
+        if let Some(run) = &self.turn_run {
+            crate::loop_rounds::keep(&self.host, &self.id, run, |round| crate::loop_rounds::checked(round, &out));
+        }
         out
     }
 
@@ -481,6 +504,8 @@ impl LoopHost for AppLoopHost {
                 (checkpoints.iter().any(|c| c.kind == "end" || c.kind == "turn"), changes)
             };
             if ended || Instant::now() >= deadline {
+                // Its last snapshot is in: the files it changed.
+                self.keep_round(run_id);
                 return changes;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -523,6 +548,7 @@ impl LoopHost for AppLoopHost {
     fn update(&mut self, record: &LoopRecord) {
         let mut record = record.clone();
         record.active_minutes = self.elapsed_minutes();
+        record.active_at = Some(time::now_o());
         // MC-139: a loop that pauses itself (a check that outran its time, a judge that keeps refusing, a failed restore) is paused as one
         // the person paused: its control still says go, which read as 계속 and started it again at once, for ever.
         if let Some(live) = lock(&LIVE).get_mut(&self.id) {
@@ -599,7 +625,13 @@ impl AppLoopHost {
     /// A check's command, its newest line shown while it runs.
     async fn run_shown(&self, id: &str, name: &str, spec: &VerifyCommandSpec, secrets: &[String]) -> CommandResult {
         let kept: Arc<Mutex<Vec<u8>>> = Arc::default();
-        let run = crate::verify::run_command_into(&self.host, &self.ctx, name, spec, secrets, kept.clone());
+        // MC-149: the person's stop ends the command itself, not only what would come after it.
+        let stop = async {
+            while self.control_now() != Control::Stop {
+                tokio::time::sleep(STOP_EVERY).await;
+            }
+        };
+        let run = crate::verify::run_command_into(&self.host, &self.ctx, name, spec, secrets, kept.clone(), stop);
         tokio::pin!(run);
         loop {
             tokio::select! {
@@ -647,6 +679,8 @@ fn unavailable(reason: String) -> Judgement {
 
 /// How often a running check's newest line is looked at (the page is told only when it changed).
 const LINE_EVERY: Duration = Duration::from_secs(3);
+/// How often a running check looks whether the person stopped the loop.
+const STOP_EVERY: Duration = Duration::from_millis(500);
 
 /// How long a judge may take.
 const JUDGE_LIMIT: Duration = Duration::from_secs(600);
@@ -910,21 +944,25 @@ fn refused(id: &str, name: &str, reason: String) -> CheckResult {
 
 // ── the guard's files ────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/// The most of git's file list the guard reads (some 500,000 files).
+const MAXIMUM_LIST_BYTES: usize = 64 * 1024 * 1024;
+
 /// The protected files of `folder` now (git's tracked and unignored files that [`loops::is_protected`] names, plus `also`, the
 /// baseline's and the scripts the checks run), each read. None when git cannot list the folder (MC-128: the guard says it is off).
 async fn scan(folder: &Path, also: Vec<String>) -> Option<BTreeMap<String, loops::FileMark>> {
     let places = crate::pane_worktree::places()?;
     let dir = folder.to_string_lossy().to_string();
-    let listed = mighty_delegation::git::run(&places.git, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"], &dir, 30.0)
-        .await
-        .filter(|r| r.exit_code == 0);
-    let listed = listed?;
+    let arguments = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
+    // MC-149: a big repository's list is longer than git's usual output here, and the guard was off there.
+    let listed = places.git.run_long(&arguments, Path::new(&dir), 30.0, MAXIMUM_LIST_BYTES).await.ok().filter(|r| r.exit_code == 0)?;
     let all: Vec<&str> = listed.stdout.split('\0').filter(|p| !p.is_empty()).collect();
     let mut paths: Vec<String> = all.iter().filter(|p| loops::is_protected(p)).map(|p| p.to_string()).collect();
+    paths.sort();
+    paths.truncate(loops::MAXIMUM_PROTECTED_FILES);
+    // MC-149: never cut: a file of the baseline that is not read again reads as one that went.
     paths.extend(also);
     paths.sort();
     paths.dedup();
-    paths.truncate(loops::MAXIMUM_PROTECTED_FILES);
     // Rust sources that may hold inline tests: counted (tests and skips), never locked.
     let mut sources: Vec<String> = all.iter().filter(|p| p.ends_with(".rs") && !loops::is_protected(p)).map(|p| p.to_string()).collect();
     sources.truncate(loops::MAXIMUM_PROTECTED_FILES);
@@ -1378,9 +1416,11 @@ async fn drive_to_end(host: &Arc<Host>, ctx: Context, mut record: LoopRecord, ba
             started: Instant::now(),
             before_minutes,
             bot: record.bot.is_some(),
+            turn_run: record.last_run(),
         };
         loops::drive(&mut driver, &mut record, start, &words).await;
         record.active_minutes = driver.elapsed_minutes();
+        record.active_at = Some(time::now_o());
         let control = lock(&LIVE).get(&record.id).map(|l| l.control);
         // 계속 pressed after the driver had already decided to pause: it goes on, checking first (its Ok must not leave it paused).
         if restart_after_pause(record.state, control) && !host.closing() {
@@ -1526,28 +1566,59 @@ pub async fn resume(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
     if !worktree_stands(record.bot.is_some(), &ctx) {
         return Err(l.get("loop.host.prepare.worktreeGone"));
     }
+    // MC-149: what came meanwhile (a stop, another 계속) decides, not the copy read above.
+    let Some(record) = take_up(host, id) else { return Err(l.get("loop.host.error.notPaused")) };
     if record.iterations.is_empty() {
         // MC-136: stopped before its first turn: made ready again (what is there already is left alone), its goal still to send.
-        record.state = LoopState::Running;
-        record.pausing = false;
-        record.phase = loops::LoopPhase::Prepare;
-        save(host, &record);
         let preparation = record.bot.is_some().then(|| Preparation { task: None, source: PathBuf::from(ctx.workspace.path()) });
         begin(host, ctx, record.clone(), preparation);
         return Ok(record);
     }
     let baseline: GuardBaseline =
         std::fs::read(guard_path(host, id)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-    record.state = LoopState::Running;
-    record.pausing = false;
-    save(host, &record);
     spawn(host, ctx, record.clone(), baseline, Start::Check);
     Ok(record)
 }
 
+/// MC-149: the paused loop `id` made running again, for the one caller that gets it; None when it is paused no more.
+fn take_up(host: &Arc<Host>, id: &str) -> Option<LoopRecord> {
+    let taken = with_store(host, |s| {
+        let taken = taken_up(&mut s.loops, id);
+        let changed = taken.is_some();
+        (taken, changed)
+    });
+    push(host);
+    taken
+}
+
+fn taken_up(records: &mut [LoopRecord], id: &str) -> Option<LoopRecord> {
+    let record = records.iter_mut().find(|r| r.id == id && r.state == LoopState::Paused)?;
+    record.state = LoopState::Running;
+    record.pausing = false;
+    if record.iterations.is_empty() {
+        record.phase = loops::LoopPhase::Prepare;
+    }
+    Some(record.clone())
+}
+
+/// MC-149: the paused loop `id` stopped by the person; None when it is paused no more (it was taken up meanwhile).
+fn stopped_while_paused(records: &mut [LoopRecord], id: &str, at: String) -> Option<LoopRecord> {
+    let record = records.iter_mut().find(|r| r.id == id && r.state == LoopState::Paused)?;
+    record.state = LoopState::Stopped;
+    record.phase = loops::LoopPhase::Done;
+    record.stop_reason = Some(LoopStop::Person);
+    record.finished_at = Some(at);
+    Some(record.clone())
+}
+
+/// MC-149: whether a loop drives the pane `id` now (one that is paused does not).
+pub fn drives(id: &str) -> bool {
+    lock(&LIVE).values().any(|live| live.pane == id)
+}
+
 pub async fn stop(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
     let l = host.locale;
-    let mut record = find(host, id).ok_or_else(|| l.get("loop.host.error.notFound"))?;
+    let record = find(host, id).ok_or_else(|| l.get("loop.host.error.notFound"))?;
     let waiting = {
         let mut live = lock(&LIVE);
         match live.get_mut(id) {
@@ -1564,15 +1635,25 @@ pub async fn stop(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
             let _ = sender.send(TurnOutcome::Interrupted);
         }
         Some(None) => {}
-        None if record.state == LoopState::Paused => {
-            record.state = LoopState::Stopped;
-            record.phase = loops::LoopPhase::Done;
-            record.stop_reason = Some(LoopStop::Person);
-            record.finished_at = Some(time::now_o());
-            save(host, &record);
-            finished(host, &record);
+        None => {
+            let stopped = with_store(host, |s| {
+                let stopped = stopped_while_paused(&mut s.loops, id, time::now_o());
+                let changed = stopped.is_some();
+                (stopped, changed)
+            });
+            match stopped {
+                Some(record) => {
+                    push(host);
+                    finished(host, &record);
+                }
+                // Taken up between the two: its driver reads the stop at its first step.
+                None => {
+                    if let Some(entry) = lock(&LIVE).get_mut(id) {
+                        entry.control = Control::Stop;
+                    }
+                }
+            }
         }
-        None => {}
     }
     Ok(find(host, id).unwrap_or(record))
 }
@@ -1602,8 +1683,33 @@ pub fn forget(host: &Arc<Host>, id: &str) -> Result<(), String> {
         ((), true)
     });
     let _ = std::fs::remove_file(guard_path(host, id));
+    crate::loop_rounds::forget(host, id);
     push(host);
     Ok(())
+}
+
+/// MC-151: what each turn of the loop `id` planned, did, answered and changed, by run id: as kept, else read from its pane while that is
+/// there; the turn under way (an iteration or improvement without its run id yet) is `live`.
+fn rounds_value(host: &Host, id: &str) -> Option<Value> {
+    let record = find(host, id)?;
+    let mut rounds = crate::loop_rounds::load(host, id);
+    let view = host.view();
+    let runs = view.snapshot.session(&record.pane_id).map(|p| p.graph_runs()).unwrap_or_default();
+    for run_id in record.run_ids() {
+        if !rounds.get(&run_id).is_some_and(|r| !r.asked.is_empty())
+            && let Some(run) = runs.iter().find(|r| r.id.as_deref() == Some(run_id.as_str()))
+        {
+            let checks = rounds.remove(&run_id).map(|r| r.checks).unwrap_or_default();
+            rounds.insert(run_id, crate::loop_rounds::Round { checks, ..crate::loop_rounds::read(run, false) });
+        }
+    }
+    let turning = lock(&LIVE).get(id).is_some_and(|l| l.waiting.is_some());
+    let live = turning
+        .then(|| mighty_graph::support::newest_request_run(runs))
+        .flatten()
+        .filter(|r| r.id.as_ref().is_some_and(|run| !rounds.contains_key(run)))
+        .map(|r| crate::loop_rounds::read(r, true));
+    Some(json!({ "rounds": rounds, "live": live }))
 }
 
 // ── the page's methods ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1672,6 +1778,11 @@ pub fn register(methods: &mut Registry) {
             None => start(&host, &arg(&args, "paneId")?, &goal, criteria, limits).await?,
         };
         serde_json::to_value(record).map_err(|e| e.to_string())
+    });
+
+    methods.add("loopRounds", |host: Arc<Host>, args| async move {
+        let id = arg(&args, "id")?;
+        rounds_value(&host, &id).ok_or_else(|| host.locale.get("loop.host.error.notFound"))
     });
 
     methods.add("loopPause", |host: Arc<Host>, args| async move {
@@ -1904,6 +2015,14 @@ mod tests {
     #[test]
     fn the_pages_limits_are_read_whole_or_refused() {
         assert_eq!(parse_limits(&Value::Null), Some(Limits::default()));
+        // MC-149: a paused loop is taken up, or stopped, once.
+        let mut kept = vec![LoopRecord::draft("l".into(), "p", "w", "goal", vec![])];
+        kept[0].state = LoopState::Paused;
+        assert_eq!(taken_up(&mut kept, "l").map(|r| r.state), Some(LoopState::Running));
+        assert!(taken_up(&mut kept, "l").is_none() && stopped_while_paused(&mut kept, "l", String::new()).is_none());
+        kept[0].state = LoopState::Paused;
+        assert!(stopped_while_paused(&mut kept, "l", String::new()).is_some());
+        assert_eq!((kept[0].state, taken_up(&mut kept, "l").is_none()), (LoopState::Stopped, true));
         let good = json!({ "maxIterations": 5, "maxMinutes": 30, "maxCostUsd": 1.0 });
         assert_eq!(parse_limits(&good), Some(Limits { max_iterations: 5, max_minutes: 30, max_cost_usd: 1.0 }));
         for bad in [

@@ -138,6 +138,17 @@ pub async fn run_bounded_into(
     timeout: Duration,
     kept: Arc<Mutex<Vec<u8>>>,
 ) -> ScriptOutcome {
+    run_stoppable_into(processes, request, timeout, kept, std::future::pending()).await
+}
+
+/// MC-149: [`run_bounded_into`], ended (with everything it started) as soon as `stop` is ready; its exit code is then none.
+pub async fn run_stoppable_into(
+    processes: &dyn ProcessHost,
+    request: SpawnRequest,
+    timeout: Duration,
+    kept: Arc<Mutex<Vec<u8>>>,
+    stop: impl Future<Output = ()>,
+) -> ScriptOutcome {
     let mut child = match processes.spawn(request).await {
         Ok(child) => child,
         Err(error) => return ScriptOutcome { exit_code: None, timed_out: false, output: String::new(), error: Some(error.to_string()) },
@@ -167,20 +178,26 @@ pub async fn run_bounded_into(
     };
     tokio::pin!(reading);
     let mut read_all = false;
+    tokio::pin!(stop);
     let waited = tokio::time::timeout(timeout, async {
         let wait = control.wait();
         tokio::pin!(wait);
         loop {
             tokio::select! {
-                code = &mut wait => break code,
+                code = &mut wait => break Some(code),
+                () = &mut stop => break None,
                 () = &mut reading, if !read_all => read_all = true,
             }
         }
     })
     .await;
     let (exit_code, timed_out) = match waited {
-        Ok(Ok(code)) => (Some(code), false),
-        Ok(Err(_)) => (None, false),
+        Ok(Some(Ok(code))) => (Some(code), false),
+        Ok(Some(Err(_))) => (None, false),
+        Ok(None) => {
+            control.kill();
+            (None, false)
+        }
         Err(_) => {
             control.kill();
             (None, true)

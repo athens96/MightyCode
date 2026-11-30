@@ -383,7 +383,9 @@ fn install_on_quit_neither_relaunches_nor_swaps_under_a_running_app() {
     let quiet = install_script(staged, destination, None, "MightyCode", 42, false);
     assert!(!quiet.contains("open -n"));
     assert!(quiet.contains("pgrep -lf '^/Applications/Mighty \\(it'\\''s\\) \\[1\\]\\.app/Contents/MacOS/MightyCode( |$)'"), "{quiet}");
-    assert!(quiet.contains("grep -Ev -- ' (--agent-io-mcp|--agent-delegation-mcp|--verify-resources|--daemon)( |$)'"));
+    assert!(
+        quiet.contains("grep -Ev -- ' (--agent-io-mcp|--agent-delegation-mcp|--agent-workspace-mcp|--verify-resources|--daemon)( |$)'")
+    );
     for part in ["OLD=\"$DESTINATION.update-old\"", "mv \"$DESTINATION\" \"$OLD\"", "mv \"$NEW\" \"$DESTINATION\"", "rm -rf \"$OLD\""] {
         assert!(quiet.contains(part), "{part}");
     }

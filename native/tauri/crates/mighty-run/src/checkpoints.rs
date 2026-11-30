@@ -82,6 +82,9 @@ pub struct Repository {
     pub index: PathBuf,
     /// The store for this repository.
     pub store: PathBuf,
+    /// MC-148: this working tree's own index in the store: with one for all of them, a file one tree had deleted and git ignores was
+    /// missed in the others.
+    pub own_index: PathBuf,
 }
 
 /// The snapshot store of one profile.
@@ -113,17 +116,20 @@ impl Snapshots {
         let common = PathBuf::from(common);
         let hash = Sha256::digest(common.to_string_lossy().as_bytes());
         let name: String = hash.iter().take(16).map(|b| format!("{b:02x}")).collect();
+        let store = self.root.join(name);
+        let tree: String = Sha256::digest(top.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
         Some(Repository {
             top: PathBuf::from(top),
             objects: common.join("objects"),
             index: PathBuf::from(index),
-            store: self.root.join(name),
+            own_index: store.join(format!("index-{tree}")),
+            store,
         })
     }
 
     fn variables(repository: &Repository) -> Vec<(&'static str, String)> {
         vec![
-            ("GIT_INDEX_FILE", repository.store.join("index").to_string_lossy().into_owned()),
+            ("GIT_INDEX_FILE", repository.own_index.to_string_lossy().into_owned()),
             ("GIT_OBJECT_DIRECTORY", repository.store.join("objects").to_string_lossy().into_owned()),
             ("GIT_ALTERNATE_OBJECT_DIRECTORIES", repository.objects.to_string_lossy().into_owned()),
         ]
@@ -134,9 +140,9 @@ impl Snapshots {
         let repository = self.repository(folder).await?;
         // Held to the end: the sweep leaves a store alone while one is being written (and one the sweep is removing is made anew).
         let _lock = lock_store(&repository.store).await?;
-        let index = repository.store.join("index");
+        let index = repository.own_index.clone();
         // Snapshots run one at a time: a lock left behind is a crash's.
-        let _ = std::fs::remove_file(repository.store.join("index.lock"));
+        let _ = std::fs::remove_file(repository.own_index.with_extension("lock"));
         if !index.exists() && repository.index.is_file() {
             let _ = std::fs::copy(&repository.index, &index);
         }

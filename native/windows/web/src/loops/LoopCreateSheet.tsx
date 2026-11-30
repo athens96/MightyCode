@@ -319,7 +319,7 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
             />
           </label>
           <label className="loop-create-limit">
-            <span>{t('loop.ui.create.maxMinutes')}</span>
+            <span title={t('loop.ui.create.maxMinutesHelp')}>{t('loop.ui.create.maxMinutes')}</span>
             <input
               className="dialog-field"
               inputMode="numeric"

@@ -573,10 +573,10 @@ pub(crate) async fn run_command(
     spec: &VerifyCommandSpec,
     secrets: &[String],
 ) -> CommandResult {
-    run_command_into(host, ctx, name, spec, secrets, Arc::default()).await
+    run_command_into(host, ctx, name, spec, secrets, Arc::default(), std::future::pending()).await
 }
 
-/// [`run_command`], its output in `kept` as it comes (raw: [`last_line`] reads it for showing).
+/// [`run_command`], its output in `kept` as it comes (raw: [`last_line`] reads it for showing), ended as soon as `stop` is ready.
 pub(crate) async fn run_command_into(
     host: &Arc<Host>,
     ctx: &Context,
@@ -584,6 +584,7 @@ pub(crate) async fn run_command_into(
     spec: &VerifyCommandSpec,
     secrets: &[String],
     kept: Arc<std::sync::Mutex<Vec<u8>>>,
+    stop: impl Future<Output = ()>,
 ) -> CommandResult {
     let began = Instant::now();
     let failed = |error: String| CommandResult {
@@ -600,7 +601,7 @@ pub(crate) async fn run_command_into(
         Ok(made) => made,
         Err(error) => return failed(error),
     };
-    let outcome = run_actions::run_bounded_into(host.processes.as_ref(), request, spec.timeout(), kept).await;
+    let outcome = run_actions::run_stoppable_into(host.processes.as_ref(), request, spec.timeout(), kept, stop).await;
     if let Some(sandbox) = sandbox {
         sandbox.close();
     }

@@ -304,7 +304,8 @@ export function Shell() {
   useMenu(blocked || modalPanelOpen, openUsageReportFromMenu);
   if (!hasSnapshot || !shell) return <div className="shell-loading" data-testid="loading">{t('launch.preparing')}</div>;
   const width = live ?? savedWidth;
-  const selectedLoop = loopsEnabled && selectedLoopId ? loops.find((l) => l.id === selectedLoopId) ?? null : null;
+  // MC-149: a running one stays open (its pane's band leads to it) when loops were turned off.
+  const selectedLoop = loops.find((l) => l.id === selectedLoopId && (loopsEnabled || l.state === 'running')) ?? null;
   const header = selectedLoop || shell.dashboard ? undefined : shell.header;
   const counts = header ? shell.workspaces.find((w) => w.id === header.id)?.counts : undefined;
   const main = selectedLoop ? <LoopDetail key={selectedLoop.id} loop={selectedLoop} />
