@@ -60,7 +60,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
@@ -343,7 +343,7 @@ jobs:
           $candidate = "$($v[0]).$($v[1]).$([int]$v[2] + 1)-rc.${{ github.run_number }}"
           "CANDIDATE=$candidate" >> $env:GITHUB_ENV
           Write-Output "CANDIDATE=$candidate"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
@@ -443,7 +443,7 @@ jobs:
           candidate="${major}.${minor}.$((patch + 1))-rc.${{ github.run_number }}"
           echo "CANDIDATE=$candidate" >> "$GITHUB_ENV"
           echo "CANDIDATE=$candidate"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
@@ -608,7 +608,7 @@ jobs:
           candidate="${major}.${minor}.$((patch + 1))-rc.${{ github.run_number }}"
           echo "CANDIDATE=$candidate" >> "$GITHUB_ENV"
           echo "CANDIDATE=$candidate"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - uses: dtolnay/rust-toolchain@stable
