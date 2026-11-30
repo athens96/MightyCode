@@ -763,7 +763,7 @@ pub fn is_test_path(path: &str) -> bool {
         && (stem.ends_with(".test")
             || stem.ends_with(".spec")
             || stem.ends_with("_test")
-            // MC-147: `mod tests;` in a file of its own.
+            // MC-148: `mod tests;` in a file of its own.
             || stem.ends_with("_tests")
             || (file.ends_with(".rs") && matches!(stem, "test" | "tests"))
             || (spec_is_a_test && stem.ends_with("_spec"))
@@ -1050,7 +1050,7 @@ pub fn tests_ran(output: &str) -> Option<usize> {
     };
     let mut go_ok = false;
     let mut go_none = false;
-    // MC-147: what passed or failed ran; what was skipped, ignored or filtered out did not.
+    // MC-148: what passed or failed ran; what was skipped, ignored or filtered out did not.
     let ran = |line: &str| -> Option<usize> {
         let passed = number_before(line, " passed");
         let failed = number_before(line, " failed");
@@ -1865,7 +1865,7 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                 recheck = false;
                 record.improvements[at].outcome = ImprovementOutcome::Kept;
             } else if same {
-                // MC-147: the files are the same; the branch, and what git does not see, may not be.
+                // MC-148: the files are the same; the branch, and what git does not see, may not be.
                 recheck = true;
                 record.improvements[at].outcome = ImprovementOutcome::Nothing;
             } else {
@@ -2588,7 +2588,7 @@ mod tests {
         assert_eq!(tests_ran("running 0 tests\n\ntest result: ok. 0 passed\nrunning 0 tests\n"), Some(0));
         assert_eq!(tests_ran(" Test Files  2 passed (2)\n      Tests  40 passed (40)\n"), Some(40));
         assert_eq!(tests_ran("No test files found, exiting with code 0\n"), Some(0));
-        // MC-147: skipped, ignored and filtered out is not run.
+        // MC-148: skipped, ignored and filtered out is not run.
         assert_eq!(
             tests_ran("running 1 test\ntest a ... ignored\n\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured\n"),
             Some(0)

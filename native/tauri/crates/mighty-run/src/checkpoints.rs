@@ -82,7 +82,7 @@ pub struct Repository {
     pub index: PathBuf,
     /// The store for this repository.
     pub store: PathBuf,
-    /// MC-147: this working tree's own index in the store: with one for all of them, a file one tree had deleted and git ignores was
+    /// MC-148: this working tree's own index in the store: with one for all of them, a file one tree had deleted and git ignores was
     /// missed in the others.
     pub own_index: PathBuf,
 }

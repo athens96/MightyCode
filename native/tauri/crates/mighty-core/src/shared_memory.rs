@@ -918,7 +918,7 @@ pub fn sanitize_secrets(text: &str) -> (String, usize) {
 }
 
 /// [`sanitize_secrets`], and an assignment in the middle of a line too ("use DB_PASSWORD=… on staging"): for what an agent writes in
-/// sentences (a bot's notes and reports, MC-147).
+/// sentences (a bot's notes and reports, MC-148).
 pub fn sanitize_secrets_in_words(text: &str) -> (String, usize) {
     let (text, mut redacted) = sanitize_secrets(text);
     let mut out = String::with_capacity(text.len());
@@ -967,7 +967,7 @@ fn redact_pem_blocks(text: &str, count: &mut usize) -> String {
                 end_cursor = end_line_limit;
             }
         } else {
-            // MC-147: no end: whatever follows may be the key.
+            // MC-148: no end: whatever follows may be the key.
             end_cursor = text.len();
         }
         out.push_str(REDACTED_SECRET);

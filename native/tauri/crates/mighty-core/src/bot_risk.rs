@@ -52,7 +52,7 @@ fn from_outside(source: &TriggerSource) -> bool {
 fn wide_folder(folder: &str, home: &str) -> bool {
     let plain = |p: &str| {
         let p = p.trim().replace('\\', "/");
-        // MC-147: the same folder however it is written: no empty and no `.` part.
+        // MC-148: the same folder however it is written: no empty and no `.` part.
         let parts: Vec<&str> = p.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
         let p = format!("{}{}", if p.starts_with('/') { "/" } else { "" }, parts.join("/")).to_lowercase();
         // Where the Mac keeps them.

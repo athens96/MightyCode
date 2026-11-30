@@ -123,7 +123,7 @@ fn cut(text: &str, max: usize) -> String {
 
 /// MC-144: a bot's words without a line that holds a secret or what no one sees.
 fn safe_text(text: &str) -> String {
-    // MC-147: assignments, bearer values and key blocks too, as a bot's notes are kept.
+    // MC-148: assignments, bearer values and key blocks too, as a bot's notes are kept.
     let (text, _) = mighty_core::shared_memory::sanitize_secrets_in_words(&mighty_core::automation::outside::clean(text));
     crate::git_workbench::redact_secret_text(&text)
 }
@@ -132,7 +132,7 @@ fn safe_text(text: &str) -> String {
 fn safe_url(url: &str) -> Option<String> {
     let url = url.trim();
     let web = url.starts_with("https://") || url.starts_with("http://");
-    // MC-147: a value handed over in the address, and a name and password before the host.
+    // MC-148: a value handed over in the address, and a name and password before the host.
     let named = ["token", "password", "passwd", "secret", "api_key", "apikey", "key", "sig", "signature", "auth"];
     let secret = url.split(['?', '&', '#', ';']).skip(1).filter_map(|part| part.split_once('=')).any(|(name, value)| {
         let name = name.to_ascii_lowercase();

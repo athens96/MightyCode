@@ -22,7 +22,7 @@ pub struct Notes(Vec<String>);
 /// A note as it is kept: one line, its spaces single, without a list mark or a control character, secrets taken out, at most
 /// [`NOTE_CHARS`] characters; None when nothing is left.
 pub fn clean(text: &str) -> Option<String> {
-    // MC-147: by its own lines first: joined into one, an assignment or a key block is no longer at a line's start.
+    // MC-148: by its own lines first: joined into one, an assignment or a key block is no longer at a line's start.
     let (text, _) = sanitize_secrets_in_words(text);
     let words: Vec<&str> = text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect();
     // MC-144: nor what no one sees.

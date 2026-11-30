@@ -406,7 +406,7 @@ async fn a_changed_ignore_file_neither_removes_nor_leaves_what_it_should_not() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// MC-147: each worktree has its own index in the store: a committed file git ignores that the main folder deleted is still in the
+/// MC-148: each worktree has its own index in the store: a committed file git ignores that the main folder deleted is still in the
 /// other worktree's snapshots, put back there, and in what is written out for a judge.
 #[tokio::test]
 async fn one_worktrees_snapshot_does_not_lose_anothers_files() {

@@ -23,7 +23,7 @@ pub(crate) fn placeholders(text: &str) -> Vec<String> {
         let after = &rest[open + 2..];
         let Some(close) = after.find("}}") else { break };
         let name = after[..close].trim();
-        // MC-147: read as `fill_fields` fills: after a `{{` that opens no name, the next one is looked for inside it (a JSON argument's
+        // MC-148: read as `fill_fields` fills: after a `{{` that opens no name, the next one is looked for inside it (a JSON argument's
         // `{{"t": "{{pr.title}}"}}`), so a value it fills is always one that was checked.
         if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-')) {
             out.push(name.to_string());

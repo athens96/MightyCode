@@ -134,7 +134,7 @@ pub trait Router: Send + Sync {
     fn timestamp_required(&self, _id: &str) -> bool {
         false
     }
-    /// MC-147: whether the calls at `id` are told apart by their bodies (GitHub's each have their own ids and times), whatever header
+    /// MC-148: whether the calls at `id` are told apart by their bodies (GitHub's each have their own ids and times), whatever header
     /// brings the signature: the same one under the app's own header is the same call.
     fn told_by_body(&self, _id: &str) -> bool {
         false
@@ -464,7 +464,7 @@ mod tests {
         task.abort();
     }
 
-    /// MC-147: GitHub's body and signature, caught and sent again under the app's own header and new ids, are the same call.
+    /// MC-148: GitHub's body and signature, caught and sent again under the app's own header and new ids, are the same call.
     #[tokio::test]
     async fn a_caught_github_call_is_not_taken_again_under_another_header() {
         struct Github(Mutex<usize>);

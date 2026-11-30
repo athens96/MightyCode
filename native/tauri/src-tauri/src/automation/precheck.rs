@@ -33,7 +33,7 @@ pub fn read(outcome: &ScriptOutcome) -> Verdict {
     }
     match outcome.exit_code {
         Some(0) => Verdict::Go,
-        // MC-147: the shell found no such command, or may not run it (cmd.exe's 9009): a mistyped check never quietly stops a schedule.
+        // MC-148: the shell found no such command, or may not run it (cmd.exe's 9009): a mistyped check never quietly stops a schedule.
         Some(code @ (126 | 127 | 9009)) => {
             let last = outcome.output.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
             let last: String = last.chars().take(160).collect();
