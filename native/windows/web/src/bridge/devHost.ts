@@ -382,7 +382,7 @@ export function devHost(): HostPort {
       if (call.method === 'loopForget') {
         const id = args.id;
         loops = loops.filter((l) => l.id !== id);
-        send({ kind: 'result', id: call.id, ok: true, value: {} });
+        send({ kind: 'result', id: call.id, ok: true, value: { forgotten: true } });
         pushLoops();
         return;
       }

@@ -84,7 +84,7 @@ const t = translator([{
   'loop.ui.action.resumeHelp': '확인을 먼저 돌린 뒤 필요하면 고칩니다',
   'loop.ui.action.stop': '멈추기',
   'loop.ui.action.stopHelp': '지금 바로 멈춥니다',
-  'loop.ui.action.forget': '목록에서 지우기',
+  'loop.ui.action.forget': '루프 지우기',
   'loop.ui.action.viewInPane': '창에서 보기',
   'loop.ui.action.closeDetail': '닫기',
   'loop.ui.band.label': '루프',
@@ -713,7 +713,7 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect([resumed.state, resumed.pausing]).toEqual(['running', false]);
     const stopped = await bridge.call<LoopRecord>('loopStop', { id: 'loop-ci-214' });
     expect(stopped.state).toBe('stopped');
-    await bridge.call('loopForget', { id: 'loop-ci-214' });
+    expect(await bridge.call('loopForget', { id: 'loop-ci-214' })).toEqual({ forgotten: true });
     const after = await bridge.call<{ enabled: boolean; loops: LoopRecord[] }>('loopList', {});
     expect(after.loops.some((l) => l.id === 'loop-ci-214')).toBe(false);
   });

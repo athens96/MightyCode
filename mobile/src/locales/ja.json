@@ -4876,7 +4876,7 @@
   "loop.host.error.notFound": "ループが見つかりません。",
   "loop.host.error.notPaused": "一時停止中のループではありません。",
   "loop.host.error.criteriaChanged": "承認した基準が変わったため続行できません。新しいループを開始してください。",
-  "loop.host.error.notFinished": "一覧から消せるのは終わったループだけです。",
+  "loop.host.error.notFinished": "終わったループだけ削除できます。",
   "loop.host.note.started": "ループ開始: {title}",
   "loop.host.note.passed": "ループ合格: {title}（反復 {n} 回）",
   "loop.host.note.passedReview": "変更はこのボットのワークツリーにあります。確認してからマージしてください。",
@@ -4947,7 +4947,7 @@
   "loop.ui.action.resumeHelp": "先に確認を実行し、失敗すれば修正します",
   "loop.ui.action.stop": "停止",
   "loop.ui.action.stopHelp": "ループを直ちに停止します",
-  "loop.ui.action.forget": "一覧から削除",
+  "loop.ui.action.forget": "ループを削除",
   "loop.ui.action.viewInPane": "ペインで表示",
   "loop.ui.action.closeDetail": "ループ詳細を閉じる",
   "loop.ui.detail.pane": "ペイン: {pane}",
@@ -5216,5 +5216,10 @@
   "loop.ui.round.filesNotListed": "一覧にないファイル {count} 件",
   "loop.ui.round.starting": "開始しています。",
   "loop.ui.round.none": "この反復の記録がありません。この機能より前のものか、ペインが閉じています。",
-  "loop.ui.round.lacking": "判定：{reason}"
+  "loop.ui.round.lacking": "判定：{reason}",
+  "loop.ui.action.forgetHelp": "ループが作ったボットと、ワークスペースのエージェントペインも削除します",
+  "loop.host.error.botBusy": "このループのボットは別のループを実行中です。先にそのループを止めてください。",
+  "loop.host.forget.title": "このループを削除しますか？ {title}",
+  "loop.host.forget.detail": "ループの記録とともに、ボット @{bot} と、ワークスペース {workspace} のエージェントペイン「{pane}」が会話ごと削除されます。実行中なら停止します。worktree にマージしていない作業がある場合、その worktree は削除せず、ワークスペースの worktree 一覧に残します。",
+  "loop.host.forget.confirm": "削除"
 }

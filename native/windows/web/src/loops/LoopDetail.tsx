@@ -53,8 +53,9 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
     setBusy(kind);
     setError(null);
     try {
-      await bridge.call(method, { id: loop.id });
-      if (kind === 'forget') closeLoopDetail();
+      const answer = await bridge.call<{ forgotten?: boolean } | null>(method, { id: loop.id });
+      // MC-190: the host asks first when the loop's own bot goes with it; kept, the loop stays open here.
+      if (kind === 'forget' && answer?.forgotten !== false) closeLoopDetail();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
@@ -143,7 +144,7 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
             )}
             {finished && (
               <button type="button" className="loop-btn" data-testid="loop-forget" disabled={busy !== null}
-                onClick={() => void runAction('forget', 'loopForget')}>
+                title={loop.bot && paneOpen ? t('loop.ui.action.forgetHelp') : undefined} onClick={() => void runAction('forget', 'loopForget')}>
                 {t('loop.ui.action.forget')}
               </button>
             )}

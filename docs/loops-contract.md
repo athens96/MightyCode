@@ -234,7 +234,7 @@ goal is sent, so no turn is spent and the agent is not led to make the missing f
 | `loopPause` | `{ "id" }` | the record |
 | `loopResume` | `{ "id" }` | the record |
 | `loopStop` | `{ "id" }` | the record |
-| `loopForget` | `{ "id" }` | `{}`; a finished loop leaves the list |
+| `loopForget` | `{ "id" }` | `{ "forgotten" }`; a finished loop leaves the list. A loop with its own bot whose pane is open asks first (a dialog), then closes that pane as the person would, so the bot and the agent pane go too; a worktree with unmerged work is kept on the workspace's list. `forgotten` is false when the person kept it. Refused while another loop runs or is paused in that pane. A loop without `bot` (the CLI's) leaves the person's pane alone |
 | `loopSetEnabled` | `{ "on": bool }` | `{ "enabled": bool }`; the same switch Settings › 에이전트 › 루프 (베타) sets |
 
 Errors the page shows as they come: no such pane, the pane already has a running or paused loop, the pane is busy, no command

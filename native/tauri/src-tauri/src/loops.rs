@@ -1680,11 +1680,34 @@ pub fn waits_for_merge(host: &Host, pane: &str) -> bool {
     with_store(host, |s| (s.loops.iter().any(|r| r.pane_id == pane && r.waits_for_merge()), false))
 }
 
-pub fn forget(host: &Arc<Host>, id: &str) -> Result<(), String> {
+/// A finished loop leaves the list. MC-190: the bot it made for itself goes with it ([`own_bot_pane`]): asked first, then its pane is
+/// closed as the person closes one (a worktree with unmerged work is kept on the workspace's list, never thrown away). A loop in a
+/// pane of the person's own, or whose bot's pane is closed already, just leaves the list. False when the person kept it.
+pub async fn forget(host: &Arc<Host>, id: &str) -> Result<bool, String> {
     let l = host.locale;
     let record = find(host, id).ok_or_else(|| l.get("loop.host.error.notFound"))?;
     if !record.state.finished() {
         return Err(l.get("loop.host.error.notFinished"));
+    }
+    if let Some(pane) = own_bot_pane(host, &record) {
+        if has_loop(&pane) {
+            return Err(l.get("loop.host.error.botBusy"));
+        }
+        let Some(dialog) = forget_dialog(host, &record, &pane) else { return Ok(false) };
+        if crate::pane_worktree::ask(host, dialog).await != Value::Bool(true) {
+            return Ok(false);
+        }
+        // As it was when asked: a loop started in it, or resumed, since then keeps both.
+        if has_loop(&pane) {
+            return Err(l.get("loop.host.error.botBusy"));
+        }
+        if host.view().snapshot.session(&pane).is_some() {
+            crate::frame::close_session(host, &pane).await?;
+            // The close asks about a parent's open children, and may keep the pane: then the loop stays too.
+            if host.view().snapshot.session(&pane).is_some() {
+                return Ok(false);
+            }
+        }
     }
     with_store(host, |s| {
         s.loops.retain(|r| r.id != id);
@@ -1693,7 +1716,27 @@ pub fn forget(host: &Arc<Host>, id: &str) -> Result<(), String> {
     let _ = std::fs::remove_file(guard_path(host, id));
     crate::loop_rounds::forget(host, id);
     push(host);
-    Ok(())
+    Ok(true)
+}
+
+/// MC-190: the pane of the bot the loop made for itself, while it is open; None for a loop that ran in a pane of the person's own.
+fn own_bot_pane(host: &Host, record: &LoopRecord) -> Option<String> {
+    let own = record.own_pane()?;
+    host.view().snapshot.session(own).map(|p| p.id().to_string())
+}
+
+/// The question [`forget`] asks: which bot, agent pane and workspace go with the loop, and what stays.
+fn forget_dialog(host: &Host, record: &LoopRecord, pane: &str) -> Option<Value> {
+    let l = host.locale;
+    let view = host.view();
+    let session = view.snapshot.session(pane)?;
+    let handle = session.bot.as_ref().map(|b| b.handle.clone()).or_else(|| record.bot.clone()).unwrap_or_default();
+    let workspace = view.snapshot.workspace(session.workspace_id()).map(|w| w.name().to_string()).unwrap_or_default();
+    let message = l.get_with("loop.host.forget.detail", &[("bot", &handle), ("pane", session.title()), ("workspace", &workspace)]);
+    Some(json!({
+        "type": "confirm", "title": l.get_with("loop.host.forget.title", &[("title", &record.title)]), "message": message,
+        "primary": l.get("loop.host.forget.confirm"), "close": l.get("settings.run.cancelButton"), "defaultPrimary": false, "destructive": true,
+    }))
 }
 
 /// MC-151: what each turn of the loop `id` planned, did, answered and changed, by run id: as kept, else read from its pane while that is
@@ -1809,8 +1852,8 @@ pub fn register(methods: &mut Registry) {
     });
 
     methods.add("loopForget", |host: Arc<Host>, args| async move {
-        forget(&host, &arg(&args, "id")?)?;
-        Ok(json!({}))
+        let forgotten = forget(&host, &arg(&args, "id")?).await?;
+        Ok(json!({ "forgotten": forgotten }))
     });
 }
 

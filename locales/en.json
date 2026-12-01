@@ -4876,7 +4876,7 @@
   "loop.host.error.notFound": "Loop not found.",
   "loop.host.error.notPaused": "The loop is not paused.",
   "loop.host.error.criteriaChanged": "The approved criteria changed, so the loop can't go on. Start a new loop.",
-  "loop.host.error.notFinished": "Only a finished loop can be removed from the list.",
+  "loop.host.error.notFinished": "Only a finished loop can be deleted.",
   "loop.host.note.started": "Loop started: {title}",
   "loop.host.note.passed": "Loop passed: {title} ({n} iterations)",
   "loop.host.note.passedReview": "The changes are in this bot's worktree. Review them, then merge.",
@@ -4947,7 +4947,7 @@
   "loop.ui.action.resumeHelp": "Runs checks first, then repairs if needed",
   "loop.ui.action.stop": "Stop",
   "loop.ui.action.stopHelp": "Stops the loop immediately",
-  "loop.ui.action.forget": "Remove from list",
+  "loop.ui.action.forget": "Delete loop",
   "loop.ui.action.viewInPane": "View in pane",
   "loop.ui.action.closeDetail": "Close loop detail",
   "loop.ui.detail.pane": "Pane: {pane}",
@@ -5216,5 +5216,10 @@
   "loop.ui.round.filesNotListed": "{count} files not listed",
   "loop.ui.round.starting": "Starting.",
   "loop.ui.round.none": "Nothing is recorded of this turn: it is from before this was kept, or its pane is closed.",
-  "loop.ui.round.lacking": "Judge: {reason}"
+  "loop.ui.round.lacking": "Judge: {reason}",
+  "loop.ui.action.forgetHelp": "Also deletes the bot the loop made and its agent pane in the workspace",
+  "loop.host.error.botBusy": "This loop's bot is running another loop. Stop that one first.",
+  "loop.host.forget.title": "Delete this loop? {title}",
+  "loop.host.forget.detail": "The loop's record goes, and with it the bot @{bot} and its agent pane “{pane}” in the workspace {workspace}, conversation included. A run in progress stops. If its worktree holds unmerged work, that worktree is not deleted: it stays on the workspace's worktree list.",
+  "loop.host.forget.confirm": "Delete"
 }

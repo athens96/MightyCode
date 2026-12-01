@@ -4876,7 +4876,7 @@
   "loop.host.error.notFound": "루프를 찾을 수 없습니다.",
   "loop.host.error.notPaused": "멈춰 있는 루프가 아닙니다.",
   "loop.host.error.criteriaChanged": "승인한 기준이 바뀌어 이어 갈 수 없습니다. 새 루프로 시작해 주세요.",
-  "loop.host.error.notFinished": "끝난 루프만 목록에서 지울 수 있습니다.",
+  "loop.host.error.notFinished": "끝난 루프만 지울 수 있습니다.",
   "loop.host.note.started": "루프 시작: {title}",
   "loop.host.note.passed": "루프 통과: {title} (반복 {n}번)",
   "loop.host.note.passedReview": "변경은 이 봇의 워크트리에 있습니다. 검토한 뒤 병합하세요.",
@@ -4947,7 +4947,7 @@
   "loop.ui.action.resumeHelp": "확인을 먼저 돌린 뒤 실패하면 고칩니다",
   "loop.ui.action.stop": "멈추기",
   "loop.ui.action.stopHelp": "루프를 지금 바로 멈춥니다",
-  "loop.ui.action.forget": "목록에서 지우기",
+  "loop.ui.action.forget": "루프 지우기",
   "loop.ui.action.viewInPane": "창에서 보기",
   "loop.ui.action.closeDetail": "루프 상세 닫기",
   "loop.ui.detail.pane": "창: {pane}",
@@ -5216,5 +5216,10 @@
   "loop.ui.round.filesNotListed": "목록에 없는 파일 {count}개",
   "loop.ui.round.starting": "시작하고 있습니다.",
   "loop.ui.round.none": "이 반복의 기록이 없습니다. 이 기능이 생기기 전이거나 봇 창이 닫혔습니다.",
-  "loop.ui.round.lacking": "판정: {reason}"
+  "loop.ui.round.lacking": "판정: {reason}",
+  "loop.ui.action.forgetHelp": "루프가 만든 봇과 워크스페이스의 에이전트 창도 함께 지웁니다",
+  "loop.host.error.botBusy": "이 루프의 봇이 다른 루프를 돌리고 있습니다. 그 루프를 멈춘 뒤 지워 주세요.",
+  "loop.host.forget.title": "루프를 지울까요? {title}",
+  "loop.host.forget.detail": "루프 기록과 함께 봇 @{bot}, 그리고 워크스페이스 {workspace}의 에이전트 창 “{pane}”이 대화까지 지워집니다. 일하는 중이면 멈춥니다. 워크트리에 병합하지 않은 작업이 있으면 그 워크트리는 지우지 않고 워크스페이스의 worktree 목록에 남깁니다.",
+  "loop.host.forget.confirm": "지우기"
 }
