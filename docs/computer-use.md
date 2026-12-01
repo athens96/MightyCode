@@ -1,6 +1,6 @@
 # 컴퓨터 유즈: 지금 있는 것과 할 일 (MC-161)
 
-에이전트가 화면을 보고(눈) 다루는(손) 기능의 현재 상태와 계획이다. 다른 AI 앱과 스킬·MCP를 조사한 내용, 출처, 위험은 MightyWork 위키 "컴퓨터 유즈 조사와 할 일 (2026-12)"에 있다. 이 문서의 표는 `native/tauri/crates/mighty-delegation/tests/computer_use_doc.rs`가 코드와 견준다. 기능을 더하거나 바꾸면 이 문서도 고친다.
+에이전트가 화면을 보고(눈) 다루는(손) 기능의 현재 상태와 계획이다. 다른 AI 앱과 스킬·MCP를 조사한 내용, 출처, 위험, 일감·위키 기록은 [computer-use-research.md](computer-use-research.md)에 있고, 같은 내용이 MightyWork 위키 "컴퓨터 유즈 조사와 할 일 (2026-12)"에 있다. 이 문서의 표는 `native/tauri/crates/mighty-delegation/tests/computer_use_doc.rs`가 코드와 견준다. 기능을 더하거나 바꾸면 이 문서도 고친다.
 
 ## 왜 앱이 도구로 내는가
 
