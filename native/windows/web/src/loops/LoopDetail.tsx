@@ -2,6 +2,7 @@
 // verification matrix, consolidated outcome summary, and interactive turn-by-turn journey.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
+import type { Bridge } from '../bridge/bridge';
 import { SidebarToggle } from '../dashboard/Dashboard';
 import { Icon } from '../icons/Icon';
 import { clockOf } from '../shell/reportRules';
@@ -23,32 +24,25 @@ import type { LoopRecord } from './types';
 import { useLoopRounds } from './useLoopRounds';
 import './loops.css';
 
-async function copyText(text: string): Promise<boolean> {
+/**
+ * Copies the loop report Markdown through the host's `auditCopy` RPC so secrets, credentials,
+ * emails, and local user paths are redacted before reaching the system clipboard.
+ * Fails closed (never falls back to unredacted browser clipboard APIs) if the host call fails.
+ */
+export async function copyLoopReport(
+  bridge: Pick<Bridge, 'call'>,
+  markdown: string,
+): Promise<{ copied: boolean; redacted: number; error?: string }> {
+  if (!markdown) return { copied: false, redacted: 0 };
   try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
+    const answer = await bridge.call<{ copied?: boolean; redacted?: number } | null>('auditCopy', { text: markdown });
+    if (answer?.copied) {
+      return { copied: true, redacted: typeof answer.redacted === 'number' ? answer.redacted : 0 };
     }
-  } catch {
-    // Fall through to legacy textarea copy.
+    return { copied: false, redacted: 0 };
+  } catch (failure) {
+    return { copied: false, redacted: 0, error: failure instanceof Error ? failure.message : String(failure) };
   }
-  if (typeof document === 'undefined' || !document.body) return false;
-  const field = document.createElement('textarea');
-  field.value = text;
-  field.setAttribute('readonly', '');
-  field.style.position = 'fixed';
-  field.style.opacity = '0';
-  document.body.appendChild(field);
-  field.select();
-  let ok = false;
-  try {
-    ok = document.execCommand('copy');
-  } catch {
-    ok = false;
-  } finally {
-    document.body.removeChild(field);
-  }
-  return ok;
 }
 
 export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; initialRounds?: LoopRoundsAnswer | null }) {
@@ -60,6 +54,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   const [filter, setFilter] = useState<TurnFilter>('all');
   const [openTurns, setOpenTurns] = useState<Record<string, boolean>>({});
   const copiedTimer = useRef<number | null>(null);
+  const mounted = useRef(true);
 
   const paneOpen = useStoreSelector((state) => state.snapshot?.sessions.some((s) => s.id === loop.paneId) ?? false);
   const paneTitle = useStoreSelector((state) => state.snapshot?.sessions.find((s) => s.id === loop.paneId)?.title);
@@ -81,8 +76,12 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     setOpenTurns({});
   }, [loop.id]);
 
-  useEffect(() => () => {
-    if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+    };
   }, []);
 
   const loadedRounds = useLoopRounds(loop);
@@ -123,8 +122,13 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
 
   const handleCopyReport = async () => {
     const md = formatLoopReportMarkdown(loop, rounds, t, { now, paneOpen, branch });
-    const ok = await copyText(md);
-    if (!ok) return;
+    const result = await copyLoopReport(bridge, md);
+    if (!mounted.current) return;
+    if (!result.copied) {
+      if (result.error) setError(result.error);
+      return;
+    }
+    setError(null);
     setCopied(true);
     if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
     copiedTimer.current = window.setTimeout(() => setCopied(false), 2000);

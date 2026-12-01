@@ -458,6 +458,75 @@ export function buildLoopReport(
   };
 }
 
+// Control characters (excluding \t, \n, \r) plus Unicode bidirectional overrides/isolates (Trojan Source).
+const CONTROL_AND_BIDI_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
+function stripControlAndBidi(text: string): string {
+  return text.replace(CONTROL_AND_BIDI_RE, '');
+}
+
+/**
+ * Formats untrusted single-line text for Markdown export: strips control & Bidi override chars,
+ * collapses line breaks so it cannot forge new Markdown blocks or checklist rows, and escapes
+ * `[`, `]`, `<`, `>`, and `` ` `` (preserving preceding backslashes without creating escape bypasses).
+ */
+function markdownInlineText(text: string): string {
+  const oneLine = stripControlAndBidi(text).replace(/[\r\n]+/g, ' ').trim();
+  return oneLine.replace(/(\\*)(?=[[\]<>`])/g, '$1$1').replace(/[[\]<>`]/g, '\\$&');
+}
+
+/**
+ * Wraps untrusted text in a CommonMark code span fenced longer than any contained backtick run,
+ * preventing code-span breakout, line-break injection, and Bidi spoofing.
+ */
+function markdownCodeSpan(text: string, max = 1000): string {
+  let one = stripControlAndBidi(text).replace(/\s*\r?\n\s*|\s*\r\s*/g, ' ⏎ ');
+  if (one.length === 0) return '';
+  if (one.length > max) one = one.slice(0, max) + '…';
+  const longest = Math.max(0, ...(one.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = '`'.repeat(longest + 1);
+  const needsPad =
+    one.startsWith('`') ||
+    one.endsWith('`') ||
+    (one.startsWith(' ') && one.endsWith(' ') && one.trim().length > 0);
+  const pad = needsPad ? ' ' : '';
+  return fence + pad + one + pad + fence;
+}
+
+/** Closes an unclosed CommonMark fenced code block so subsequent report sections cannot be swallowed. */
+function closeUnclosedFence(text: string): string {
+  let openChar: '`' | '~' | null = null;
+  let openLen = 0;
+  for (const line of text.split('\n')) {
+    if (openChar === null) {
+      const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (m) {
+        const fence = m[1]!;
+        const info = m[2] ?? '';
+        if (fence[0] === '~' || !info.includes('`')) {
+          openChar = fence[0] as '`' | '~';
+          openLen = fence.length;
+        }
+      }
+    } else {
+      const closeRe = openChar === '`' ? /^ {0,3}(`{3,})[ \t]*$/ : /^ {0,3}(~{3,})[ \t]*$/;
+      const m = closeRe.exec(line);
+      if (m && m[1]!.length >= openLen) {
+        openChar = null;
+        openLen = 0;
+      }
+    }
+  }
+  return openChar ? `${text}\n${openChar.repeat(openLen)}` : text;
+}
+
+function truncateMarkdownExcerpt(text: string, max = 1500): string {
+  const clean = stripControlAndBidi(text).replace(/\r\n?/g, '\n');
+  if (clean.length <= max) return closeUnclosedFence(clean);
+  const sliced = clean.slice(0, max).trimEnd();
+  return `${closeUnclosedFence(sliced)}\n…`;
+}
+
 /** Generates a clean, shareable Markdown summary of the loop report for clipboard export. */
 export function formatLoopReportMarkdown(
   loop: LoopRecord,
@@ -470,17 +539,19 @@ export function formatLoopReportMarkdown(
   const chip = stateChip(loop, t);
   const { current, max } = iterationProgress(loop);
   const elapsed = formatMinutes(drivenMinutes(loop, now), t);
-  const reason = pauseReasonWords(loop, t) || stopReasonWords(loop.stopReason, t);
+  const rawReason = pauseReasonWords(loop, t) || stopReasonWords(loop.stopReason, t);
+  const reason = rawReason ? markdownInlineText(rawReason) : '';
 
   const lines: string[] = [];
-  lines.push(`# ${loop.title}`);
+  lines.push(`# ${markdownInlineText(loop.title)}`);
   lines.push('');
   lines.push(`**${chip.label}** — ${t(report.headlineKey)}${reason ? ` (${reason})` : ''}`);
   lines.push('');
 
-  if (loop.goal.trim().length > 0) {
+  const cleanGoal = stripControlAndBidi(loop.goal).replace(/\r\n?/g, '\n').trim();
+  if (cleanGoal.length > 0) {
     lines.push(`## ${t('loop.ui.report.goalLabel')}`);
-    for (const line of loop.goal.trim().split('\n')) {
+    for (const line of cleanGoal.split('\n')) {
       lines.push(`> ${line}`);
     }
     lines.push('');
@@ -516,8 +587,10 @@ export function formatLoopReportMarkdown(
         : t('loop.ui.guard.flagCount', { count: report.guard.flagCount });
     metricRows.push(`- **${t('loop.ui.stat.guard')}**: ${guardLabel}`);
   }
-  if (options.branch) metricRows.push(`- ${t('loop.ui.detail.branch', { branch: options.branch })}`);
-  if (loop.baseCommit) metricRows.push(`- ${t('loop.ui.detail.baseCommit', { sha: loop.baseCommit.slice(0, 7) })}`);
+  const safeBranch = options.branch ? markdownCodeSpan(options.branch) : '';
+  if (safeBranch) metricRows.push(`- ${t('loop.ui.detail.branch', { branch: safeBranch })}`);
+  const safeSha = loop.baseCommit ? markdownCodeSpan(loop.baseCommit.slice(0, 7)) : '';
+  if (safeSha) metricRows.push(`- ${t('loop.ui.detail.baseCommit', { sha: safeSha })}`);
   lines.push(...metricRows, '');
 
   // Criteria scorecard
@@ -525,11 +598,12 @@ export function formatLoopReportMarkdown(
     lines.push(`## ${t('loop.ui.report.criteriaTitle')}`);
     for (const c of loop.criteria) {
       const box = c.status === 'passed' ? '[x]' : '[ ]';
-      const detail = criterionDetail(c, t);
-      const ev = c.evidence?.summary ? ` — ${c.evidence.summary}` : '';
+      const detail = markdownCodeSpan(criterionDetail(c, t));
+      const summary = c.evidence?.summary ? markdownInlineText(c.evidence.summary) : '';
+      const ev = summary ? ` — ${summary}` : '';
       const dur = formatDurationMs(c.evidence?.durationMs);
-      const tail = [detail ? `\`${detail}\`` : '', dur ? `(${dur})` : ''].filter(Boolean).join(' ');
-      lines.push(`- ${box} ${criterionTitle(c)}${ev}${tail ? ' ' + tail : ''}`);
+      const tail = [detail, dur ? `(${dur})` : ''].filter(Boolean).join(' ');
+      lines.push(`- ${box} ${markdownInlineText(criterionTitle(c))}${ev}${tail ? ' ' + tail : ''}`);
     }
     lines.push('');
   }
@@ -538,10 +612,20 @@ export function formatLoopReportMarkdown(
   if (report.latestJudgement) {
     const j = report.latestJudgement.judgement;
     const verdict = verdictChip(j, t);
-    const who = [judgeName(j.agent), j.model].filter(Boolean).join(' · ');
+    const who = [judgeName(j.agent), j.model].filter(Boolean).map((s) => markdownInlineText(String(s))).filter(Boolean).join(' · ');
     lines.push(`## ${t('loop.ui.judge.title')}`);
     lines.push(`- **${verdict.label}**${who ? ` (${who})` : ''}`);
-    if (j.reason.trim()) lines.push(`- ${j.reason.trim()}`);
+    const reasonText = stripControlAndBidi(j.reason).replace(/\r\n?/g, '\n').trim();
+    if (reasonText) {
+      const reasonLines = reasonText.split('\n');
+      if (reasonLines.length === 1) {
+        lines.push(`- ${markdownInlineText(reasonLines[0]!)}`);
+      } else {
+        for (const line of reasonLines) {
+          lines.push(`> ${markdownInlineText(line)}`);
+        }
+      }
+    }
     lines.push('');
   }
 
@@ -552,21 +636,19 @@ export function formatLoopReportMarkdown(
     for (const item of report.improvements.items) {
       const itemChip = improvementChip(item, t);
       const diff = item.changedFiles > 0 ? ` (${t('loop.ui.iteration.changedFiles', { count: item.changedFiles })}, +${item.added}/-${item.removed})` : '';
-      const flags = (item.flags ?? []).length > 0 ? ` [${(item.flags ?? []).map((f) => guardFlagWords(f, t)).join(', ')}]` : '';
-      const note = noteByKey.get(`m${item.round}-${item.lens}`);
-      lines.push(`- ${lensWords(item.lens, t)} (${t('loop.ui.improve.round', { n: item.round })}): **${itemChip.label}**${diff}${flags}${note ? ` — ${note}` : ''}`);
+      const flags = (item.flags ?? []).length > 0 ? ` [${(item.flags ?? []).map((f) => markdownInlineText(guardFlagWords(f, t))).join(', ')}]` : '';
+      const rawNote = noteByKey.get(`m${item.round}-${item.lens}`);
+      const note = rawNote ? markdownInlineText(rawNote) : '';
+      lines.push(`- ${markdownInlineText(lensWords(item.lens, t))} (${t('loop.ui.improve.round', { n: item.round })}): **${itemChip.label}**${diff}${flags}${note ? ` — ${note}` : ''}`);
     }
-    if (loop.improveEnd) lines.push(`- ${improveEndWords(loop.improveEnd, t)}`);
+    if (loop.improveEnd) lines.push(`- ${markdownInlineText(improveEndWords(loop.improveEnd, t))}`);
     lines.push('');
   }
 
   // Final conclusion (goal implementation summary)
   if (report.conclusion) {
     lines.push(`## ${t('loop.ui.report.conclusionTitle')}`);
-    const excerpt = report.conclusion.answer.length > 1500
-      ? report.conclusion.answer.slice(0, 1500).trimEnd() + '\n…'
-      : report.conclusion.answer;
-    lines.push(excerpt);
+    lines.push(truncateMarkdownExcerpt(report.conclusion.answer, 1500));
     lines.push('');
   }
 
@@ -576,8 +658,10 @@ export function formatLoopReportMarkdown(
     const shown = report.changes.uniqueFiles.slice(0, 30);
     for (const file of shown) {
       const pathText = file.status === 'R' && file.oldPath ? `${file.oldPath} → ${file.path}` : file.path;
+      const safeStatus = markdownCodeSpan(file.status) || '`?`';
+      const safePath = markdownCodeSpan(pathText) || '`?`';
       const counts = file.added !== undefined || file.removed !== undefined ? ` (+${file.added ?? 0}/-${file.removed ?? 0})` : '';
-      lines.push(`- \`${file.status}\` \`${pathText}\`${counts}`);
+      lines.push(`- ${safeStatus} ${safePath}${counts}`);
     }
     const remaining = report.changes.uniqueFiles.length - shown.length + report.changes.extraUnlisted;
     if (remaining > 0) lines.push(`- ${t('loop.ui.round.filesNotListed', { count: remaining })}`);
@@ -589,11 +673,11 @@ export function formatLoopReportMarkdown(
     lines.push(`## ${t('loop.ui.report.timelineTitle')}`);
     for (const turn of report.turns) {
       const round = roundOf(rounds, turn);
-      const summary = answerLine(round?.answer ?? '');
+      const summary = markdownInlineText(answerLine(round?.answer ?? ''));
       const title = turn.kind === 'improvement'
-        ? `${lensWords(turn.it.lens, t)} (${t('loop.ui.improve.round', { n: turn.it.round })})`
+        ? `${markdownInlineText(lensWords(turn.it.lens, t))} (${t('loop.ui.improve.round', { n: turn.it.round })})`
         : t('loop.ui.iterationNumber', { n: turn.it.n });
-      const status = turn.kind === 'improvement' ? improvementChip(turn.it, t).label : turn.it.outcome;
+      const status = markdownInlineText(turn.kind === 'improvement' ? improvementChip(turn.it, t).label : turn.it.outcome);
       lines.push(`- ${title} · ${status}${summary ? ` — ${summary}` : ''}`);
     }
     lines.push('');
