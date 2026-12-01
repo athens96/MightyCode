@@ -139,8 +139,7 @@ function LoopProgressSection({ loop }: { loop: MobileLoop }) {
 export default function LoopDetailScreen() {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
-  const { hostId, loopId: rawLoopId } = useLocalSearchParams<{ hostId: string; loopId: string }>();
-  const loopId = rawLoopId ? decodeURIComponent(rawLoopId) : undefined;
+  const { hostId, loopId } = useLocalSearchParams<{ hostId: string; loopId: string }>();
   const host = useHostsStore((state) => state.hosts.find((entry) => entry.id === hostId));
   const state = useHostState(hostId);
   const client = useHostClient(hostId);
@@ -153,6 +152,7 @@ export default function LoopDetailScreen() {
   const [confirmStop, setConfirmStop] = useState(false);
   const [rounds, setRounds] = useState<MobileLoopRounds | null>(null);
   const [roundsLoading, setRoundsLoading] = useState(false);
+  const [roundsError, setRoundsError] = useState<string | null>(null);
   const [openTurns, setOpenTurns] = useState<Record<string, boolean>>({});
   const roundsAbort = useRef<AbortController | null>(null);
   const now = useNow(loop?.state === 'running' ? 15_000 : 60_000);
@@ -169,10 +169,14 @@ export default function LoopDetailScreen() {
     client
       .loopRounds(loopId, controller.signal)
       .then((raw) => {
-        if (!controller.signal.aborted) setRounds(parseLoopRounds(raw));
+        if (!controller.signal.aborted) {
+          setRounds(parseLoopRounds(raw));
+          setRoundsError(null);
+        }
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted || isAbortError(error)) return;
+        setRoundsError(describeError(error));
       })
       .finally(() => {
         if (!controller.signal.aborted) setRoundsLoading(false);
@@ -181,6 +185,7 @@ export default function LoopDetailScreen() {
 
   useEffect(() => {
     setRounds(null);
+    setRoundsError(null);
     setOpenTurns({});
   }, [hostId, loopId]);
 
@@ -541,6 +546,7 @@ export default function LoopDetailScreen() {
               <JudgementCard key={`${judgement.at}:${index}`} judgement={judgement} />
             ))}
 
+            {roundsError ? <ErrorBanner message={roundsError} /> : null}
             {roundsLoading && !rounds && newest.length > 0 ? (
               <Text style={styles.note}>{t('phone.loops.roundsLoading')}</Text>
             ) : null}

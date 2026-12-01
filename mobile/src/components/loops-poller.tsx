@@ -33,7 +33,21 @@ export function LoopsPoller({ hostId, everyMs }: { hostId: string; everyMs?: num
     client
       .loops(controller.signal)
       .then((raw) => {
-        if (!controller.signal.aborted) apply(hostId, parseLoops(raw), asked);
+        if (controller.signal.aborted) return;
+        const parsed = parseLoops(raw);
+        const heldRevision = useLoopsStore.getState().hosts[hostId]?.revision;
+        const liveRevision = useLiveStore.getState().states[hostId]?.loopsRevision;
+        // When a host restarts, `/m1/state` resets `loopsRevision` back to 1; clear the stale high
+        // revision so the restarted host's fresh loops are not dropped as out-of-order.
+        if (
+          asked !== undefined &&
+          liveRevision === asked &&
+          heldRevision !== undefined &&
+          asked < heldRevision
+        ) {
+          apply(hostId, parsed, undefined);
+        }
+        apply(hostId, parsed, asked);
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted || isAbortError(error)) return;

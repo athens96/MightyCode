@@ -1026,8 +1026,9 @@ async fn ask_judge(host: &Arc<Host>, ctx: &Context, agent: &str, prompt: &str, p
     }
 }
 
-/// MC-156: reads the pane's newest plan items for [`CheckKind::Checklist`] criteria: the newest turn's (or newest non-notice run's)
-/// steps first, with the pane's live `todo_progress` items as fallback (so tasks carried across turns still show their latest state).
+/// MC-156: reads the pane's newest plan items for [`CheckKind::Checklist`] criteria: when the newest turn (or newest non-notice run)
+/// recorded plan steps, those are checked first with live `todo_progress` as fallback; when that turn did not write plan steps, live
+/// `todo_progress` is checked first and the newest earlier non-notice run that has plan steps serves as fallback.
 fn pane_plan_steps(session: &RunSession, turn_run: Option<&str>) -> (Vec<loops::PlanStep>, Vec<loops::PlanStep>) {
     let from_steps = |steps: &[mighty_core::graph::FlowStep]| -> Vec<loops::PlanStep> {
         steps
@@ -1040,20 +1041,10 @@ fn pane_plan_steps(session: &RunSession, turn_run: Option<&str>) -> (Vec<loops::
             .collect()
     };
     let runs = session.graph_runs();
-    let run_steps = turn_run
+    let newest_run = turn_run
         .and_then(|id| runs.iter().rev().find(|r| r.notice_run != Some(true) && r.id.as_deref() == Some(id)))
-        .and_then(|r| r.steps.as_deref())
-        .map(from_steps)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            runs.iter()
-                .rev()
-                .find(|r| r.notice_run != Some(true))
-                .and_then(|r| r.steps.as_deref())
-                .map(from_steps)
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_default();
+        .or_else(|| runs.iter().rev().find(|r| r.notice_run != Some(true)));
+    let newest_steps = newest_run.and_then(|r| r.steps.as_deref()).map(from_steps).filter(|s| !s.is_empty());
     let todo_steps = session
         .todo_progress
         .as_ref()
@@ -1071,7 +1062,16 @@ fn pane_plan_steps(session: &RunSession, turn_run: Option<&str>) -> (Vec<loops::
                 .collect()
         })
         .unwrap_or_default();
-    (run_steps, todo_steps)
+    if let Some(steps) = newest_steps {
+        return (steps, todo_steps);
+    }
+    let earlier_steps = runs
+        .iter()
+        .rev()
+        .filter(|r| r.notice_run != Some(true))
+        .find_map(|r| r.steps.as_deref().map(from_steps).filter(|s| !s.is_empty()))
+        .unwrap_or_default();
+    (todo_steps, earlier_steps)
 }
 
 /// MC-156: evaluates a [`CheckKind::Checklist`] criterion against the pane's newest plan (`primary`, falling back to `fallback`).
@@ -1405,9 +1405,12 @@ fn check_script_candidates(ctx: &Context, criteria: &[Criterion]) -> Vec<String>
             CheckKind::Checklist => (None, None),
         };
         let Some(command) = command else { continue };
-        let base = cwd.filter(|d| !d.is_empty() && !d.starts_with('/') && !d.contains("..")).unwrap_or_default();
+        let base = cwd
+            .filter(|d| !d.is_empty() && !d.starts_with('/') && !d.contains(".."))
+            .map(|d| d.split('/').filter(|part| !part.is_empty() && *part != ".").collect::<Vec<_>>().join("/"))
+            .unwrap_or_default();
         for script in loops::script_paths(&command) {
-            let relative = if base.is_empty() { script } else { format!("{}/{script}", base.trim_end_matches('/')) };
+            let relative = if base.is_empty() { script } else { format!("{base}/{script}") };
             if !out.contains(&relative) {
                 out.push(relative);
             }
@@ -2700,5 +2703,104 @@ mod tests {
             Err(SshScanError::Ssh)
         );
         assert!(marks.is_empty());
+    }
+
+    #[test]
+    fn checklist_falls_back_to_earlier_plan_when_repair_turn_has_no_steps_and_prefers_live_todos() {
+        use mighty_core::graph::{FlowStep, MightyGraphRun};
+        use mighty_core::model::{TodoItem, TodoProgress};
+        let step = |text: &str, status: &str| FlowStep {
+            key: Some(text.into()),
+            content: Some(text.into()),
+            active_form: None,
+            status: Some(status.into()),
+            started_at: None,
+            ended_at: None,
+        };
+        let criterion = Criterion {
+            id: "cl".into(),
+            text: "Update docs".into(),
+            check: loops::Check { kind: CheckKind::Checklist, name: None, command: None, cwd: None },
+            level: loops::Level::L1,
+            status: loops::CriterionStatus::Pending,
+            evidence: None,
+        };
+        let en = mighty_core::locale::Locale::new("en");
+
+        // 1. Repair turn `r2` has no plan steps and `todo_progress` is None: falls back to `r1`'s completed step.
+        let without_todos = RunSession {
+            graph_runs: Some(vec![
+                MightyGraphRun { id: Some("r1".into()), steps: Some(vec![step("Update docs", "completed")]), ..MightyGraphRun::default() },
+                MightyGraphRun { id: Some("r2".into()), steps: None, ..MightyGraphRun::default() },
+                MightyGraphRun {
+                    id: Some("n1".into()),
+                    notice_run: Some(true),
+                    steps: Some(vec![step("Update docs", "pending")]),
+                    ..MightyGraphRun::default()
+                },
+            ]),
+            todo_progress: None,
+            ..RunSession::default()
+        };
+        let (primary, fallback) = pane_plan_steps(&without_todos, Some("r2"));
+        let res = checklist_result(&criterion, &primary, &fallback, &en);
+        assert_eq!(res.passed, Some(true), "must recover r1's plan when repair turn r2 has no steps and no live todos");
+        assert_eq!(res.summary, en.get("loop.host.check.checklistDone"));
+
+        // 2. Repair turn `r2` has no plan steps, `r1` had pending, live `todo_progress` updated it to completed -> live todos win.
+        let with_live_todos = RunSession {
+            graph_runs: Some(vec![
+                MightyGraphRun { id: Some("r1".into()), steps: Some(vec![step("Update docs", "pending")]), ..MightyGraphRun::default() },
+                MightyGraphRun { id: Some("r2".into()), steps: None, ..MightyGraphRun::default() },
+            ]),
+            todo_progress: Some(TodoProgress {
+                items: Some(vec![TodoItem {
+                    content: Some("Update docs".into()),
+                    status: Some("completed".into()),
+                    active_form: None,
+                    id: None,
+                }]),
+                run_id: Some("r2".into()),
+            }),
+            ..RunSession::default()
+        };
+        let (primary, fallback) = pane_plan_steps(&with_live_todos, Some("r2"));
+        let res = checklist_result(&criterion, &primary, &fallback, &en);
+        assert_eq!(res.passed, Some(true), "live todo_progress must beat stale earlier run steps");
+    }
+
+    #[test]
+    fn check_script_candidates_normalizes_dot_cwd_for_ssh_guard() {
+        let ctx = Context {
+            pane: "p1".into(),
+            workspace: mighty_core::model::Workspace::default(),
+            provider: "claude".into(),
+            model: None,
+            record: None,
+            config: mighty_delegation::mighty_yaml::LoadedRepoConfig {
+                config: mighty_delegation::mighty_yaml::MightyRepoConfig::default(),
+                files: Vec::new(),
+                content_hash: String::new(),
+            },
+            approved: true,
+        };
+        let make = |id: &str, cmd: &str, cwd: Option<&str>| Criterion {
+            id: id.into(),
+            text: id.into(),
+            check: loops::Check { kind: CheckKind::Command, name: None, command: Some(cmd.into()), cwd: cwd.map(str::to_string) },
+            level: loops::Level::L2,
+            status: loops::CriterionStatus::Pending,
+            evidence: None,
+        };
+        let criteria = vec![
+            make("c1", "bash ./scripts/root.sh", Some(".")),
+            make("c2", "bash ./scripts/app.sh", Some("./app/")),
+            make("c3", "node tools/check.mjs", Some("packages//sub/")),
+        ];
+        let paths = check_script_candidates(&ctx, &criteria);
+        assert_eq!(paths, vec!["scripts/root.sh", "app/scripts/app.sh", "packages/sub/tools/check.mjs"]);
+        for path in &paths {
+            assert!(mighty_core::ssh::files::valid_relative(path), "SSH guard must accept {path:?}");
+        }
     }
 }

@@ -831,10 +831,11 @@ else echo -; fi
 }}
 rd() {{
 p=./$1
-if [ -h \"$p\" ] || [ ! -f \"$p\" ]; then printf 'M\\n'; return; fi
+if [ -h \"$p\" ] || [ ! -f \"$p\" ] || [ ! -r \"$p\" ]; then printf 'M\\n'; return; fi
 q=$(cd -P -- \"$(dirname -- \"$p\")\" 2>/dev/null && pwd -P) || {{ printf 'M\\n'; return; }}
 case \"$q/\" in \"$r\"/*) ;; *) printf 'M\\n'; return ;; esac
-s=$(wc -c < \"$p\" 2>/dev/null | tr -d ' ') || {{ printf 'M\\n'; return; }}
+s=$(wc -c < \"$p\" 2>/dev/null | tr -d ' \\t\\r\\n')
+case \"$s\" in ''|*[!0-9]*) printf 'M\\n'; return ;; esac
 if [ \"$2\" = 1 ]; then
 if [ \"$s\" -gt {max_bytes} ] || ! grep -qF '#[cfg(test)]' -- \"$p\" 2>/dev/null; then printf 'S\\n'; return; fi
 elif [ \"$s\" -gt {max_bytes} ]; then
@@ -945,7 +946,8 @@ GIT_INDEX_FILE=\"$idx\" G add -A -- . 2>/dev/null || exit 1
 tree=$(GIT_INDEX_FILE=\"$idx\" G write-tree 2>/dev/null) || exit 1
 printf 'tree=%s\\n' \"$tree\"
 G diff --no-color --no-ext-diff --no-textconv {base} \"$tree\" -- . > \"$td/diff\" 2>/dev/null || exit 1
-s=$(wc -c < \"$td/diff\" 2>/dev/null | tr -d ' ')
+s=$(wc -c < \"$td/diff\" 2>/dev/null | tr -d ' \\t\\r\\n')
+case \"$s\" in ''|*[!0-9]*) exit 1 ;; esac
 if [ \"$s\" -gt {max_diff_bytes} ]; then dd if=\"$td/diff\" bs={max_diff_bytes} count=1 2>/dev/null
 elif [ \"$s\" -gt 0 ]; then cat -- \"$td/diff\"; fi",
         dir = quote_dir(dir),
@@ -1023,7 +1025,8 @@ clean=$(GIT_DIR=\"$td/g\" GIT_OBJECT_DIRECTORY=\"$od\" GIT_INDEX_FILE=\"$idx\" G
 spec=\"$clean\"
 if [ -n \"$pfx\" ]; then spec=\"$clean:$pfx\"; fi
 GIT_DIR=\"$td/g\" GIT_OBJECT_DIRECTORY=\"$od\" G -c core.attributesfile=/dev/null archive --format=zip -o \"$td/out.zip\" \"$spec\" 2>/dev/null || exit 1
-s=$(wc -c < \"$td/out.zip\" 2>/dev/null | tr -d ' ') || exit 1
+s=$(wc -c < \"$td/out.zip\" 2>/dev/null | tr -d ' \\t\\r\\n')
+case \"$s\" in ''|*[!0-9]*) exit 1 ;; esac
 if [ \"$s\" -gt {max_bytes} ]; then exit {ARCHIVE_TOO_LARGE}; fi
 cat -- \"$td/out.zip\"",
         dir = quote_dir(dir),
@@ -1648,6 +1651,39 @@ tcp4       0      0  10.0.0.2.50000         1.2.3.4.443            ESTABLISHED";
             assert!(sub_out.status.success(), "{}", String::from_utf8_lossy(&sub_out.stderr));
             assert!(sub_out.stdout.windows(b"nested.rs".len()).any(|w| w == b"nested.rs"));
             assert!(!sub_out.stdout.windows(b"secret.rs".len()).any(|w| w == b"secret.rs"), "subdir archive stays scoped to sub/");
+        }
+
+        #[test]
+        fn ssh_guard_read_treats_unreadable_file_as_missing_without_breaking_batch() {
+            use std::os::unix::fs::PermissionsExt as _;
+            let here = place("ssh-guard-unreadable");
+            let repo = here.0.join("repo");
+            std::fs::create_dir_all(repo.join("tests")).unwrap();
+            let good = repo.join("tests/good.test.ts");
+            let unreadable = repo.join("tests/unreadable.test.ts");
+            let after = repo.join("tests/after.test.ts");
+            std::fs::write(&good, "it('a', () => {})\n").unwrap();
+            std::fs::write(&unreadable, "it('locked', () => {})\n").unwrap();
+            std::fs::write(&after, "it('b', () => {})\n").unwrap();
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let enforced = std::fs::read(&unreadable).is_err();
+
+            let dir = text(&repo);
+            let paths: Vec<String> =
+                ["tests/good.test.ts", "tests/unreadable.test.ts", "tests/after.test.ts"].into_iter().map(String::from).collect();
+            let script = guard_read_script(&dir, &paths, 1024, false).unwrap();
+            let out = {
+                #[allow(clippy::disallowed_methods, reason = "the check's far side is a real shell here")]
+                std::process::Command::new("/bin/sh").arg("-c").arg(sh(&script)).output().unwrap()
+            };
+            let _ = std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644));
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let parsed = parse_guard_read(&out.stdout, paths.len()).expect("unreadable file must not corrupt batch stream");
+            assert_eq!(parsed[0], GuardRemoteFile::Bytes(b"it('a', () => {})\n".to_vec()));
+            if enforced {
+                assert_eq!(parsed[1], GuardRemoteFile::Missing);
+            }
+            assert_eq!(parsed[2], GuardRemoteFile::Bytes(b"it('b', () => {})\n".to_vec()));
         }
     }
 }

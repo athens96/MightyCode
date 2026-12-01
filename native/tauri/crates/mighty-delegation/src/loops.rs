@@ -2149,10 +2149,10 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             last.flaky = flaky;
         }
         if timed_out_twice {
+            let at = host.now();
             for c in record.criteria.iter_mut() {
-                if let Some(r) = results.iter().find(|r| r.id == c.id && r.passed.is_some()) {
-                    c.status = if r.passed == Some(true) { CriterionStatus::Passed } else { CriterionStatus::Failed };
-                    c.evidence = Some(Evidence { level: c.level, summary: r.summary.clone(), at: host.now(), duration_ms: r.duration_ms });
+                if let Some(r) = results.iter().find(|r| r.id == c.id) {
+                    apply_check_result(c, r, &at);
                 }
             }
             record.pause_reason = Some("checkTimedOut".into());
@@ -4119,5 +4119,100 @@ mod after_pass_tests {
             &PromptWords::default(),
         ));
         assert_eq!((rec.state, rec.pause_reason.as_deref()), (LoopState::Paused, Some("filesChanged")));
+    }
+
+    #[test]
+    fn checklist_status_updates_when_round_pauses_on_double_timeout() {
+        struct TimedOutHost {
+            checks: std::collections::VecDeque<Vec<CheckResult>>,
+        }
+        impl LoopHost for TimedOutHost {
+            async fn turn(&mut self, _prompt: String) -> TurnOutcome {
+                TurnOutcome::Done { run_id: Some("r".into()), cost_usd: Some(0.1) }
+            }
+            async fn check(&mut self, _criteria: &[Criterion]) -> Vec<CheckResult> {
+                self.checks.pop_front().unwrap_or_default()
+            }
+            async fn guard(&mut self) -> Guard {
+                Guard::default()
+            }
+            async fn changes(&mut self, _run_id: Option<&str>) -> Changes {
+                Changes::default()
+            }
+            fn control(&mut self) -> Control {
+                Control::Go
+            }
+            fn budget_allows(&mut self) -> bool {
+                true
+            }
+            fn elapsed_minutes(&mut self) -> f64 {
+                1.0
+            }
+            fn now(&mut self) -> String {
+                "2026-12-01T10:00:00Z".into()
+            }
+            fn summarize(&mut self, round: &RoundResult) -> String {
+                verify::failure_summary(round, &|t| t.to_string())
+            }
+            fn update(&mut self, _record: &LoopRecord) {}
+        }
+
+        let cmd_fail = |timed_out: bool| CheckResult {
+            id: "c1".into(),
+            passed: Some(false),
+            commands: vec![CommandResult {
+                name: "c1".into(),
+                command: "npm test".into(),
+                passed: false,
+                exit_code: (!timed_out).then_some(1),
+                timed_out,
+                duration_ms: 100,
+                output: if timed_out { String::new() } else { "1 failed".into() },
+                error: timed_out.then(|| "timed out".into()),
+            }],
+            browser: None,
+            summary: if timed_out { "timed out".into() } else { "1 failed".into() },
+            duration_ms: 100,
+        };
+        let cl_res = |passed: Option<bool>, summary: &str| CheckResult {
+            id: "c2".into(),
+            passed,
+            commands: vec![],
+            browser: None,
+            summary: summary.into(),
+            duration_ms: 0,
+        };
+
+        let mut host = TimedOutHost { checks: std::collections::VecDeque::new() };
+        // Round 1: command fails normally (rechecked), checklist is Done -> checklist becomes Passed.
+        host.checks.push_back(vec![cmd_fail(false), cl_res(Some(true), "Marked done in the plan")]);
+        host.checks.push_back(vec![cmd_fail(false)]);
+        // Round 2: command times out twice -> pauses with checkTimedOut, while checklist moved back to InProgress (passed: None).
+        host.checks.push_back(vec![cmd_fail(true), cl_res(None, "In progress in the plan")]);
+        host.checks.push_back(vec![cmd_fail(true)]);
+
+        let mut c1 = command_criterion("c1", "npm test");
+        c1.id = "c1".into();
+        let c2 = Criterion {
+            id: "c2".into(),
+            text: "Update docs".into(),
+            check: Check { kind: CheckKind::Checklist, name: None, command: None, cwd: None },
+            level: Level::L1,
+            status: CriterionStatus::Pending,
+            evidence: None,
+        };
+        let mut rec = LoopRecord::draft("l-to".into(), "p", "w", "goal", vec![c1, c2]);
+        rec.criteria_hash = criteria_hash(&rec.criteria);
+        rec.state = LoopState::Running;
+        rec.baseline = Some(Baseline::default());
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(drive(
+            &mut host,
+            &mut rec,
+            Start::Goal("g".into()),
+            &PromptWords::default(),
+        ));
+        assert_eq!((rec.state, rec.pause_reason.as_deref()), (LoopState::Paused, Some("checkTimedOut")));
+        assert_eq!(rec.criteria[1].status, CriterionStatus::Pending, "checklist must not remain stale Passed on double timeout");
+        assert_eq!(rec.criteria[1].evidence.as_ref().map(|e| e.summary.as_str()), Some("In progress in the plan"));
     }
 }

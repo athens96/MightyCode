@@ -25,7 +25,9 @@ export function applyLoops(
   revision: number | undefined,
 ): LoopsByHost {
   const held = state[hostId] ?? EMPTY;
-  if (revision !== undefined && held.revision !== undefined && revision < held.revision && held.data) return state;
+  if (revision !== undefined && held.revision !== undefined && revision < held.revision && held.data) {
+    return held.loading ? { ...state, [hostId]: { ...held, loading: false } } : state;
+  }
   const next: HostLoops = { data, loading: false, unsupported: false };
   if (revision !== undefined) next.revision = revision;
   return { ...state, [hostId]: next };
