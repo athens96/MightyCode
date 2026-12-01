@@ -254,7 +254,9 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
             <span key={c.id} className={'loop-criterion-chip status-' + c.status} data-testid="loop-criterion-chip" title={tip}>
               <span aria-hidden="true">{criterionMark[c.status] ?? '◌'}</span>
               <span>{criterionTitle(c)}</span>
-              {c.status === 'failed' && ev?.summary && <span className="loop-criterion-evidence">· {ev.summary}</span>}
+              {(c.status === 'failed' || c.check.kind === 'checklist') && ev?.summary && (
+                <span className="loop-criterion-evidence">· {ev.summary}</span>
+              )}
             </span>
           );
         })}

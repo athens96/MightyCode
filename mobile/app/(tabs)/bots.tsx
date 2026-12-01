@@ -13,7 +13,7 @@ import { useDashboardStore } from '@/store/dashboard';
 import { useHostsStore, type PairedHost } from '@/store/hosts';
 import { useLiveStore } from '@/store/live';
 import { refreshLoops, useLoopsStore, type HostLoops } from '@/store/loops';
-import { layout, spacing, useStyles, type Palette } from '@/theme';
+import { layout, spacing, usePalette, useStyles, type Palette } from '@/theme';
 
 type BotsView = 'bots' | 'reports' | 'loops';
 
@@ -145,6 +145,7 @@ function HostLoopsSection({ host, name, several }: { host: PairedHost; name: str
  * bots waiting.
  */
 export default function BotsTab() {
+  const palette = usePalette();
   const styles = useStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ view?: string }>();
@@ -175,9 +176,13 @@ export default function BotsTab() {
     () => hosts.reduce((total, host) => total + activeLoopCount(loopsByHost[host.id]?.data), 0),
     [hosts, loopsByHost],
   );
-  const refreshing = hosts.some((host) =>
-    view === 'loops' ? loopsByHost[host.id]?.loading === true : byHost[host.id]?.loading === true,
-  );
+  const [pullingLoops, setPullingLoops] = useState(false);
+  const loopsLoading = hosts.some((host) => loopsByHost[host.id]?.loading === true);
+  const botsLoading = hosts.some((host) => byHost[host.id]?.loading === true);
+  useEffect(() => {
+    if (pullingLoops && !loopsLoading) setPullingLoops(false);
+  }, [loopsLoading, pullingLoops]);
+  const refreshing = view === 'loops' ? pullingLoops : botsLoading;
   const several = hosts.length > 1;
 
   return (
@@ -187,12 +192,14 @@ export default function BotsTab() {
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={() =>
+            tintColor={palette.accent}
+            onRefresh={() => {
+              if (view === 'loops') setPullingLoops(true);
               hosts.forEach((host) => {
                 if (view === 'loops') refreshLoops(host.id);
                 else refreshBots(host.id);
-              })
-            }
+              });
+            }}
           />
         }
       >

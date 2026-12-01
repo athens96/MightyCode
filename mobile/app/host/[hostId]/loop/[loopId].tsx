@@ -153,6 +153,7 @@ export default function LoopDetailScreen() {
   const [rounds, setRounds] = useState<MobileLoopRounds | null>(null);
   const [roundsLoading, setRoundsLoading] = useState(false);
   const [roundsError, setRoundsError] = useState<string | null>(null);
+  const [pulling, setPulling] = useState(false);
   const [openTurns, setOpenTurns] = useState<Record<string, boolean>>({});
   const roundsAbort = useRef<AbortController | null>(null);
   const now = useNow(15_000, loop?.state === 'running');
@@ -186,8 +187,13 @@ export default function LoopDetailScreen() {
   useEffect(() => {
     setRounds(null);
     setRoundsError(null);
+    setPulling(false);
     setOpenTurns({});
   }, [hostId, loopId]);
+
+  useEffect(() => {
+    if (pulling && entry?.loading !== true && !roundsLoading) setPulling(false);
+  }, [entry?.loading, pulling, roundsLoading]);
 
   useEffect(() => {
     if (!loop) return;
@@ -262,8 +268,10 @@ export default function LoopDetailScreen() {
         contentContainerStyle={styles.content}
         refreshControl={
           <RefreshControl
-            refreshing={entry?.loading === true}
+            refreshing={pulling}
+            tintColor={palette.accent}
             onRefresh={() => {
+              setPulling(true);
               refreshLoops(hostId);
               fetchRounds();
             }}
@@ -480,10 +488,13 @@ export default function LoopDetailScreen() {
                   );
                 })}
                 {loop.requireNewTest ? (
-                  <View style={[styles.pill, { backgroundColor: palette.waitSoft, alignSelf: 'flex-start' }]}>
-                    <Text style={[styles.pillText, { color: palette.warning }]}>
-                      ＋ {t('loop.ui.criteria.needsNewTest')}
-                    </Text>
+                  <View style={styles.checkBody}>
+                    <View style={[styles.pill, { backgroundColor: palette.waitSoft, alignSelf: 'flex-start' }]}>
+                      <Text style={[styles.pillText, { color: palette.warning }]}>
+                        ＋ {t('loop.ui.criteria.needsNewTest')}
+                      </Text>
+                    </View>
+                    <Text style={styles.metaText}>{t('loop.ui.criteria.needsNewTestHelp')}</Text>
                   </View>
                 ) : null}
               </View>

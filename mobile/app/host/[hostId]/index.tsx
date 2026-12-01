@@ -14,8 +14,10 @@ import { useLongPoll } from '@/hooks/use-long-poll';
 import { parseAppUpdate } from '@/lib/app-update';
 import { hasCapability } from '@/lib/capabilities';
 import { t } from '@/lib/i18n';
+import { activeLoopCount } from '@/lib/loops';
 import { useForgetRefusedSecret, useHostsStore } from '@/store/hosts';
 import { useHostClient, useHostState, useLiveStore } from '@/store/live';
+import { useLoopsStore } from '@/store/loops';
 import { spacing, useStyles, usePalette, type Palette } from '@/theme';
 
 /**
@@ -33,6 +35,8 @@ export default function HostScreen() {
   const applyState = useLiveStore((store) => store.applyState);
   const insets = useSafeAreaInsets();
   const capabilities = useCapabilities(hostId, client);
+  const loopsData = useLoopsStore((store) => (hostId ? store.hosts[hostId]?.data : undefined));
+  const activeLoops = activeLoopCount(loopsData);
 
   const fetchPage = useCallback(
     (since: number | undefined, signal: AbortSignal) => {
@@ -112,7 +116,11 @@ export default function HostScreen() {
       <View style={styles.actions}>
         <ScreenShareEntry hostId={host.id} hostName={state?.hostName ?? host.name} />
         {hasCapability(capabilities, 'loops') ? (
-          <Button compact label={t('loop.ui.tab')} onPress={() => router.push('/bots?view=loops')} />
+          <Button
+            compact
+            label={activeLoops > 0 ? t('phone.loops.view.loopsCount', { count: activeLoops }) : t('loop.ui.tab')}
+            onPress={() => router.push('/bots?view=loops')}
+          />
         ) : null}
       </View>
 
