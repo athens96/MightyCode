@@ -128,9 +128,41 @@ pub(crate) fn list_snapshot(host: &Host) -> (bool, Vec<LoopRecord>) {
     with_store(host, |s| ((s.enabled, s.loops.clone()), false))
 }
 
-/// MC-158: what a running loop is doing right now, as JSON (for `/m1/loops` and its digest).
+/// MC-158: borrows the loop store without cloning every [`LoopRecord`], for cheap `/m1/state` digest reads.
+pub(crate) fn with_list_snapshot<R>(host: &Host, f: impl FnOnce(bool, &[LoopRecord]) -> R) -> R {
+    with_store(host, |s| (f(s.enabled, &s.loops), false))
+}
+
+/// MC-158: the workspace id of loop `id` without cloning the store.
+pub(crate) fn workspace_of(host: &Host, id: &str) -> Option<String> {
+    with_store(host, |s| (s.loops.iter().find(|r| r.id == id).map(|r| r.workspace_id.clone()), false))
+}
+
+/// MC-158: what a running loop is doing right now, as JSON (for `/m1/loops`).
 pub(crate) fn progress_value(id: &str) -> Option<Value> {
     lock(&PROGRESS).get(id).and_then(|p| serde_json::to_value(p).ok())
+}
+
+/// MC-158: hashes a running loop's live [`Progress`] directly without cloning or JSON-serializing it.
+pub(crate) fn hash_progress(id: &str, hash: &mut impl std::hash::Hasher) {
+    use std::hash::Hash as _;
+    let guard = lock(&PROGRESS);
+    match guard.get(id) {
+        None => false.hash(hash),
+        Some(p) => {
+            true.hash(hash);
+            match p.step.as_str() {
+                Some(s) => s.hash(hash),
+                None => p.step.to_string().hash(hash),
+            }
+            p.since.hash(hash);
+            p.agent.hash(hash);
+            p.checks.len().hash(hash);
+            for c in &p.checks {
+                (&c.id, c.state, &c.started_at, c.duration_ms, &c.summary, &c.line).hash(hash);
+            }
+        }
+    }
 }
 
 /// `mighty loop status <id>`.
@@ -1253,6 +1285,52 @@ fn remote_marks_from_read(
     Ok(())
 }
 
+/// MC-157: maximum remote guard read chunks kept in flight at once (well below OpenSSH's default `MaxSessions = 10`).
+const SSH_GUARD_CONCURRENCY: usize = 4;
+
+/// Runs remote guard read chunks with bounded concurrency (`max_in_flight`) and merges all marks into one map.
+/// Aborts remaining chunks immediately on the first error.
+async fn run_guard_chunks<F, Fut>(
+    batches: Vec<(Vec<String>, bool)>,
+    max_in_flight: usize,
+    exec: F,
+) -> Result<BTreeMap<String, loops::FileMark>, SshScanError>
+where
+    F: Fn(Vec<String>, bool) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<mighty_core::ssh::worktree::GuardRemoteFile>, SshScanError>> + Send + 'static,
+{
+    let limit = max_in_flight.max(1);
+    let mut marks = BTreeMap::new();
+    let mut pending = batches.into_iter();
+    let mut set = tokio::task::JoinSet::new();
+    let spawn_one = |set: &mut tokio::task::JoinSet<_>, chunk_vec: Vec<String>, inline_only: bool| {
+        let fut = exec(chunk_vec.clone(), inline_only);
+        set.spawn(async move {
+            let parsed = fut.await?;
+            Ok::<_, SshScanError>((chunk_vec, inline_only, parsed))
+        });
+    };
+    for _ in 0..limit {
+        let Some((chunk_vec, inline_only)) = pending.next() else { break };
+        spawn_one(&mut set, chunk_vec, inline_only);
+    }
+    while let Some(joined) = set.join_next().await {
+        let result = match joined {
+            Ok(Ok((chunk_vec, inline_only, parsed))) => remote_marks_from_read(&chunk_vec, &parsed, inline_only, &mut marks),
+            Ok(Err(err)) => Err(err),
+            Err(_) => Err(SshScanError::Ssh),
+        };
+        if let Err(err) = result {
+            set.abort_all();
+            return Err(err);
+        }
+        if let Some((chunk_vec, inline_only)) = pending.next() {
+            spawn_one(&mut set, chunk_vec, inline_only);
+        }
+    }
+    Ok(marks)
+}
+
 /// MC-157: scans an SSH workspace's run folder for protected files (hashes, tests, skips) and `.rs` inline tests.
 async fn scan_ssh(
     host: &Host,
@@ -1289,23 +1367,26 @@ async fn scan_ssh(
     sources.retain(|p| p.ends_with(".rs") && !loops::is_protected(p) && mighty_core::ssh::files::valid_relative(p));
     sources.sort();
     sources.dedup();
-    let mut marks: BTreeMap<String, loops::FileMark> = BTreeMap::new();
     let batch_cap = ssh_wt::GUARD_READ_CHUNK.saturating_mul(loops::MAXIMUM_COUNTED_BYTES + 64);
+    let mut batches: Vec<(Vec<String>, bool)> = Vec::new();
     for (list, inline_only) in [(&paths, false), (&sources, true)] {
         for chunk in list.chunks(ssh_wt::GUARD_READ_CHUNK) {
-            let chunk_vec: Vec<String> = chunk.to_vec();
-            let Some(script) = ssh_wt::guard_read_script(&dir, &chunk_vec, loops::MAXIMUM_COUNTED_BYTES, inline_only) else {
-                continue;
-            };
+            batches.push((chunk.to_vec(), inline_only));
+        }
+    }
+    run_guard_chunks(batches, SSH_GUARD_CONCURRENCY, move |chunk_vec, inline_only| {
+        let folder = folder.clone();
+        let dir = dir.clone();
+        async move {
+            let script = ssh_wt::guard_read_script(&dir, &chunk_vec, loops::MAXIMUM_COUNTED_BYTES, inline_only).ok_or(SshScanError::Ssh)?;
             let ended = folder.exec(&script, None, Duration::from_secs(60), batch_cap).await.map_err(|_| SshScanError::Ssh)?;
             if ended.code != 0 {
                 return Err(SshScanError::Ssh);
             }
-            let parsed = ssh_wt::parse_guard_read(&ended.stdout, chunk_vec.len()).ok_or(SshScanError::Ssh)?;
-            remote_marks_from_read(&chunk_vec, &parsed, inline_only, &mut marks)?;
+            ssh_wt::parse_guard_read(&ended.stdout, chunk_vec.len()).ok_or(SshScanError::Ssh)
         }
-    }
-    Ok(marks)
+    })
+    .await
 }
 
 async fn head_commit_ssh(host: &Host, ctx: &Context) -> Option<String> {
@@ -2802,5 +2883,86 @@ mod tests {
         for path in &paths {
             assert!(mighty_core::ssh::files::valid_relative(path), "SSH guard must accept {path:?}");
         }
+    }
+
+    #[test]
+    fn ssh_guard_chunks_run_concurrently_within_cap_and_abort_on_error() {
+        use mighty_core::ssh::worktree::GuardRemoteFile;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let active = Arc::new(AtomicUsize::new(0));
+            let peak = Arc::new(AtomicUsize::new(0));
+            let batches: Vec<(Vec<String>, bool)> = (0..6).map(|i| (vec![format!("tests/t{i}.test.ts")], false)).collect();
+            let marks = run_guard_chunks(batches, 3, {
+                let active = active.clone();
+                let peak = peak.clone();
+                move |paths, _| {
+                    let active = active.clone();
+                    let peak = peak.clone();
+                    async move {
+                        let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        Ok(paths.into_iter().map(|p| GuardRemoteFile::Bytes(format!("it('{p}', () => {{}})\n").into_bytes())).collect())
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(marks.len(), 6);
+            assert_eq!(peak.load(Ordering::SeqCst), 3, "chunks must run concurrently up to max_in_flight");
+
+            // Failing chunk returns Err(SshScanError::Ssh) immediately.
+            let failing: Vec<(Vec<String>, bool)> = (0..4).map(|i| (vec![format!("tests/f{i}.test.ts")], false)).collect();
+            let err = run_guard_chunks(failing, 2, |paths, _| async move {
+                if paths[0].contains("f1") {
+                    Err(SshScanError::Ssh)
+                } else {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    Ok(vec![GuardRemoteFile::Missing])
+                }
+            })
+            .await;
+            assert_eq!(err, Err(SshScanError::Ssh));
+        });
+    }
+
+    #[test]
+    fn hash_progress_tracks_live_progress_changes_without_serialization() {
+        use std::hash::{DefaultHasher, Hasher as _};
+        let digest_of = |id: &str| {
+            let mut h = DefaultHasher::new();
+            hash_progress(id, &mut h);
+            h.finish()
+        };
+        let id = "perf-progress-test";
+        lock(&PROGRESS).remove(id);
+        let d_none = digest_of(id);
+        lock(&PROGRESS).insert(id.into(), Progress::new(json!("build"), "2026-12-01T00:00:00Z".into()));
+        let d_build = digest_of(id);
+        assert_ne!(d_none, d_build);
+        assert_eq!(d_build, digest_of(id));
+
+        let mut check_prog = Progress::new(json!("check"), "2026-12-01T00:00:05Z".into());
+        check_prog.checks.push(CheckProgress {
+            id: "c1".into(),
+            state: "running",
+            started_at: Some("2026-12-01T00:00:05Z".into()),
+            duration_ms: None,
+            summary: String::new(),
+            line: Some("running 1/5".into()),
+        });
+        lock(&PROGRESS).insert(id.into(), check_prog.clone());
+        let d_check_1 = digest_of(id);
+        assert_ne!(d_build, d_check_1);
+
+        check_prog.checks[0].line = Some("running 4/5".into());
+        lock(&PROGRESS).insert(id.into(), check_prog);
+        let d_check_2 = digest_of(id);
+        assert_ne!(d_check_1, d_check_2);
+        lock(&PROGRESS).remove(id);
     }
 }

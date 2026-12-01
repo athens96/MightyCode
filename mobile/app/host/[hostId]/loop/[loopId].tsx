@@ -58,7 +58,7 @@ function LoopProgressSection({ loop }: { loop: MobileLoop }) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
   const progress = loop.progress;
-  const now = useNow(loop.state === 'running' && Boolean(progress) ? 1_000 : 60_000);
+  const now = useNow(1_000, loop.state === 'running' && Boolean(progress));
   const words = progressWords(loop, t);
   if (!progress || !words) return null;
   const elapsed = sinceMs(progress.since, now);
@@ -155,7 +155,7 @@ export default function LoopDetailScreen() {
   const [roundsError, setRoundsError] = useState<string | null>(null);
   const [openTurns, setOpenTurns] = useState<Record<string, boolean>>({});
   const roundsAbort = useRef<AbortController | null>(null);
-  const now = useNow(loop?.state === 'running' ? 15_000 : 60_000);
+  const now = useNow(15_000, loop?.state === 'running');
 
   const key = loop ? roundsKey(loop) : '';
   const liveTurn = loop ? isTurning(loop) : false;

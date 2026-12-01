@@ -59,7 +59,7 @@ export function LoopRow({
 }) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
-  const now = useNow(loop.state === 'running' ? 15_000 : 60_000);
+  const now = useNow(15_000, loop.state === 'running');
   const chip = stateChip(loop, t);
   const { detail } = loopRowDetail(loop, t, now);
   const long = ranLong(loop, now);
@@ -506,7 +506,6 @@ export function LoopsSummaryBanner() {
   const styles = useStyles(makeStyles);
   const hosts = useHostsStore((store) => store.hosts);
   const byHost = useLoopsStore((store) => store.hosts);
-  const now = useNow(30_000);
 
   const active: { hostId: string; loop: MobileLoop }[] = [];
   for (const host of hosts) {
@@ -514,6 +513,8 @@ export function LoopsSummaryBanner() {
       if (loop.state === 'running' || loop.state === 'paused') active.push({ hostId: host.id, loop });
     }
   }
+  const hasRunning = active.some(({ loop }) => loop.state === 'running');
+  const now = useNow(30_000, hasRunning);
   if (active.length === 0) return null;
 
   const waiting = active.filter(({ loop }) => loop.state === 'paused').length;

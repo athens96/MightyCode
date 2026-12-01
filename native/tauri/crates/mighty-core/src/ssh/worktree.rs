@@ -823,6 +823,7 @@ pub fn guard_read_script(dir: &str, paths: &[String], max_bytes: usize, inline_o
     Some(format!(
         "cd {dir} 2>/dev/null || exit 3
 r=$(pwd -P)
+ld=
 h256() {{
 if command -v sha256sum >/dev/null 2>&1; then sha256sum -- \"$1\" 2>/dev/null | awk '{{print $1}}'
 elif command -v shasum >/dev/null 2>&1; then shasum -a 256 -- \"$1\" 2>/dev/null | awk '{{print $1}}'
@@ -831,16 +832,21 @@ else echo -; fi
 }}
 rd() {{
 p=./$1
+inl=$2
 if [ -h \"$p\" ] || [ ! -f \"$p\" ] || [ ! -r \"$p\" ]; then printf 'M\\n'; return; fi
-q=$(cd -P -- \"$(dirname -- \"$p\")\" 2>/dev/null && pwd -P) || {{ printf 'M\\n'; return; }}
-case \"$q/\" in \"$r\"/*) ;; *) printf 'M\\n'; return ;; esac
-s=$(wc -c < \"$p\" 2>/dev/null | tr -d ' \\t\\r\\n')
+d=${{p%/*}}
+if [ \"$d\" != \"$ld\" ]; then
+q=$(cd -P -- \"$d\" 2>/dev/null && pwd -P) || {{ printf 'M\\n'; return; }}
+case \"$q/\" in \"$r\"/*) ld=$d ;; *) printf 'M\\n'; return ;; esac
+fi
+set -- $(wc -c < \"$p\" 2>/dev/null)
+s=${{1-}}
 case \"$s\" in ''|*[!0-9]*) printf 'M\\n'; return ;; esac
-if [ \"$2\" = 1 ]; then
+if [ \"$inl\" = 1 ]; then
 if [ \"$s\" -gt {max_bytes} ] || ! grep -qF '#[cfg(test)]' -- \"$p\" 2>/dev/null; then printf 'S\\n'; return; fi
 elif [ \"$s\" -gt {max_bytes} ]; then
-d=$(h256 \"$p\")
-printf 'H %s\\n' \"${{d:--}}\"
+h=$(h256 \"$p\")
+printf 'H %s\\n' \"${{h:--}}\"
 return
 fi
 printf 'B %s\\n' \"$s\"
@@ -1684,6 +1690,47 @@ tcp4       0      0  10.0.0.2.50000         1.2.3.4.443            ESTABLISHED";
                 assert_eq!(parsed[1], GuardRemoteFile::Missing);
             }
             assert_eq!(parsed[2], GuardRemoteFile::Bytes(b"it('b', () => {})\n".to_vec()));
+        }
+
+        #[test]
+        fn ssh_guard_read_avoids_dirname_and_tr_forks_while_enforcing_symlink_dir_boundary() {
+            let here = place("ssh-guard-perf");
+            let repo = here.0.join("repo");
+            let outside = here.0.join("outside");
+            std::fs::create_dir_all(repo.join("tests/unit")).unwrap();
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(repo.join("tests/unit/a.test.ts"), "it('a', () => {})\n").unwrap();
+            std::fs::write(repo.join("tests/unit/b.test.ts"), "it('b', () => {})\n").unwrap();
+            std::fs::write(outside.join("x.test.ts"), "secret-x").unwrap();
+            std::fs::write(outside.join("y.test.ts"), "secret-y").unwrap();
+            std::os::unix::fs::symlink(&outside, repo.join("tests/linkdir")).unwrap();
+
+            let dir = text(&repo);
+            let paths: Vec<String> = [
+                "tests/unit/a.test.ts",
+                "tests/unit/b.test.ts",
+                "tests/linkdir/x.test.ts",
+                "tests/linkdir/y.test.ts",
+                "tests/unit/b.test.ts",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect();
+            let script = guard_read_script(&dir, &paths, 1024, false).unwrap();
+            assert!(!script.contains("dirname"), "must use POSIX parameter expansion instead of forking dirname");
+            assert!(!script.contains("tr -d"), "must avoid forking tr per file");
+
+            let out = {
+                #[allow(clippy::disallowed_methods, reason = "the check's far side is a real shell here")]
+                std::process::Command::new("/bin/sh").arg("-c").arg(sh(&script)).output().unwrap()
+            };
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let parsed = parse_guard_read(&out.stdout, paths.len()).unwrap();
+            assert_eq!(parsed[0], GuardRemoteFile::Bytes(b"it('a', () => {})\n".to_vec()));
+            assert_eq!(parsed[1], GuardRemoteFile::Bytes(b"it('b', () => {})\n".to_vec()));
+            assert_eq!(parsed[2], GuardRemoteFile::Missing, "first file inside escaping symlink dir is rejected");
+            assert_eq!(parsed[3], GuardRemoteFile::Missing, "second file inside escaping symlink dir is never cached as safe");
+            assert_eq!(parsed[4], GuardRemoteFile::Bytes(b"it('b', () => {})\n".to_vec()));
         }
     }
 }

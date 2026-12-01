@@ -133,6 +133,7 @@ pub fn payload(
 }
 
 /// Digest of what `GET /m1/loops` shows, so `/m1/state`'s `loopsRevision` moves whenever any visible loop changes.
+#[allow(dead_code, reason = "pure digest helper kept for direct unit testing; read_digest hashes live progress in place")]
 pub fn digest(
     enabled: bool,
     records: &[LoopRecord],
@@ -140,16 +141,28 @@ pub fn digest(
     allowed: Option<&[String]>,
     mut progress_of: impl FnMut(&str) -> Option<Value>,
 ) -> String {
+    hash_records(enabled, records, snapshot, allowed, |id, hash| {
+        progress_of(id).map(|v| v.to_string()).hash(hash);
+    })
+}
+
+fn hash_records(
+    enabled: bool,
+    records: &[LoopRecord],
+    snapshot: &AppSnapshot,
+    allowed: Option<&[String]>,
+    mut hash_running_progress: impl FnMut(&str, &mut DefaultHasher),
+) -> String {
     let mut hash = DefaultHasher::new();
     enabled.hash(&mut hash);
     for r in records.iter().filter(|r| sees(snapshot, allowed, &r.workspace_id)) {
         (
             &r.id,
             &r.title,
-            serde_json::to_string(&r.state).ok(),
-            serde_json::to_string(&r.phase).ok(),
+            std::mem::discriminant(&r.state),
+            std::mem::discriminant(&r.phase),
             r.pausing,
-            serde_json::to_string(&r.stop_reason).ok(),
+            r.stop_reason.as_ref().map(std::mem::discriminant),
             &r.pause_reason,
             &r.merged_commit,
             r.require_new_test,
@@ -157,29 +170,26 @@ pub fn digest(
             .hash(&mut hash);
         r.iterations.len().hash(&mut hash);
         if let Some(it) = r.iterations.last() {
-            (it.n, serde_json::to_string(&it.outcome).ok(), &it.failed, it.changed_files, it.added, it.removed, &it.finished_at)
+            (it.n, std::mem::discriminant(&it.outcome), &it.failed, it.changed_files, it.added, it.removed, &it.finished_at)
                 .hash(&mut hash);
         }
         r.improvements.len().hash(&mut hash);
         if let Some(imp) = r.improvements.last() {
-            (
-                imp.round,
-                serde_json::to_string(&imp.lens).ok(),
-                serde_json::to_string(&imp.outcome).ok(),
-                imp.changed_files,
-                &imp.finished_at,
-            )
+            (imp.round, std::mem::discriminant(&imp.lens), std::mem::discriminant(&imp.outcome), imp.changed_files, &imp.finished_at)
                 .hash(&mut hash);
         }
         r.judgements.len().hash(&mut hash);
         if let Some(j) = r.judgements.last() {
-            (&j.at, serde_json::to_string(&j.verdict).ok(), &j.reason).hash(&mut hash);
+            (&j.at, std::mem::discriminant(&j.verdict), &j.reason).hash(&mut hash);
         }
         for c in &r.criteria {
-            (&c.id, serde_json::to_string(&c.status).ok(), c.evidence.as_ref().map(|e| (&e.at, &e.summary))).hash(&mut hash);
+            (&c.id, std::mem::discriminant(&c.status), c.evidence.as_ref().map(|e| (&e.at, &e.summary))).hash(&mut hash);
+        }
+        r.guard.flags.len().hash(&mut hash);
+        for flag in &r.guard.flags {
+            std::mem::discriminant(flag).hash(&mut hash);
         }
         (
-            serde_json::to_string(&r.guard.flags).ok(),
             r.guard.touched.len(),
             r.guard.tests_at_start,
             r.guard.tests_now,
@@ -193,7 +203,7 @@ pub fn digest(
             snapshot.session(&r.pane_id).is_some_and(|p| snapshot.workspace(p.workspace_id()).is_some_and(|w| w.remote.is_none()));
         pane_open.hash(&mut hash);
         if r.state == LoopState::Running {
-            progress_of(&r.id).map(|v| v.to_string()).hash(&mut hash);
+            hash_running_progress(&r.id, &mut hash);
         }
     }
     format!("{:016x}", hash.finish())
@@ -209,8 +219,9 @@ pub fn read(host: &Host, snapshot: &AppSnapshot, allowed: Option<&[String]>) -> 
 
 /// [`mighty_remote::phone::desk::PhoneDesk::loops_digest`].
 pub fn read_digest(host: &Host, snapshot: &AppSnapshot, allowed: Option<&[String]>) -> String {
-    let (enabled, records) = crate::loops::list_snapshot(host);
-    digest(enabled, &records, snapshot, allowed, crate::loops::progress_value)
+    crate::loops::with_list_snapshot(host, |enabled, records| {
+        hash_records(enabled, records, snapshot, allowed, crate::loops::hash_progress)
+    })
 }
 
 /// [`mighty_remote::phone::desk::PhoneDesk::loop_rounds`].
@@ -220,8 +231,7 @@ pub fn rounds(host: &Host, snapshot: &AppSnapshot, id: &str, allowed: Option<&[S
     if id.is_empty() {
         return Err(unknown());
     }
-    let (_, records) = crate::loops::list_snapshot(host);
-    let visible = records.iter().any(|r| r.id == id && sees(snapshot, allowed, &r.workspace_id));
+    let visible = crate::loops::workspace_of(host, id).is_some_and(|ws| sees(snapshot, allowed, &ws));
     if !visible {
         return Err(refusal(404, l.get("loop.host.error.notFound")));
     }
@@ -376,5 +386,94 @@ mod tests {
         paused.state = LoopState::Paused;
         let d4 = digest(true, &[paused], &snap, Some(&allowed), |_| None);
         assert_ne!(d1, d4, "digest moves when loop state changes");
+    }
+
+    #[test]
+    fn digest_distinguishes_enum_transitions_without_json_serialization() {
+        use mighty_delegation::loops::{
+            GuardFlag, Improvement, ImprovementOutcome, Iteration, IterationKind, IterationOutcome, Judgement, Lens, LoopPhase, LoopStop,
+            Verdict,
+        };
+        let snap = snapshot_with_workspaces();
+        let base = record("l1", "p1", "ws-1", LoopState::Running);
+        let d_base = digest(true, std::slice::from_ref(&base), &snap, None, |_| None);
+
+        let mut phase_changed = base.clone();
+        phase_changed.phase = LoopPhase::Verify;
+        assert_ne!(d_base, digest(true, &[phase_changed], &snap, None, |_| None));
+
+        let mut stopped = base.clone();
+        stopped.state = LoopState::Stopped;
+        stopped.stop_reason = Some(LoopStop::Person);
+        let mut stopped_max = stopped.clone();
+        stopped_max.stop_reason = Some(LoopStop::MaxIterations);
+        assert_ne!(
+            digest(true, &[stopped], &snap, None, |_| None),
+            digest(true, &[stopped_max], &snap, None, |_| None),
+            "different stop reasons produce distinct digests"
+        );
+
+        let mut iter_pass = base.clone();
+        iter_pass.iterations.push(Iteration {
+            n: 1,
+            kind: IterationKind::Build,
+            run_id: Some("r1".into()),
+            started_at: "2026-12-01T00:00:00Z".into(),
+            finished_at: Some("2026-12-01T00:01:00Z".into()),
+            outcome: IterationOutcome::Passed,
+            failed: vec![],
+            changed_files: 1,
+            added: 2,
+            removed: 1,
+            cost_usd: 0.1,
+            flaky: vec![],
+        });
+        let mut iter_fail = iter_pass.clone();
+        iter_fail.iterations[0].outcome = IterationOutcome::Failed;
+        assert_ne!(digest(true, &[iter_pass], &snap, None, |_| None), digest(true, &[iter_fail], &snap, None, |_| None));
+
+        let mut imp_sec = base.clone();
+        imp_sec.improvements.push(Improvement {
+            round: 1,
+            lens: Lens::Security,
+            run_id: None,
+            started_at: "2026-12-01T00:02:00Z".into(),
+            finished_at: None,
+            outcome: ImprovementOutcome::Kept,
+            changed_files: 1,
+            added: 1,
+            removed: 0,
+            cost_usd: 0.1,
+            failed: vec![],
+            flags: vec![],
+            reverted_tree: None,
+            before: None,
+            tests_before: 0,
+        });
+        let mut imp_perf = imp_sec.clone();
+        imp_perf.improvements[0].lens = Lens::Performance;
+        assert_ne!(digest(true, &[imp_sec], &snap, None, |_| None), digest(true, &[imp_perf], &snap, None, |_| None));
+
+        let mut judge_met = base.clone();
+        judge_met.judgements.push(Judgement {
+            at: "2026-12-01T00:03:00Z".into(),
+            verdict: Verdict::Met,
+            reason: "ok".into(),
+            agent: Some("codex".into()),
+            model: None,
+            same_agent: false,
+            cost_usd: 0.05,
+        });
+        let mut judge_no = judge_met.clone();
+        judge_no.judgements[0].verdict = Verdict::NotMet;
+        assert_ne!(digest(true, &[judge_met], &snap, None, |_| None), digest(true, &[judge_no], &snap, None, |_| None));
+
+        let mut crit_pass = base.clone();
+        crit_pass.criteria[0].status = CriterionStatus::Passed;
+        assert_ne!(d_base, digest(true, &[crit_pass], &snap, None, |_| None));
+
+        let mut flagged = base.clone();
+        flagged.guard.flags.push(GuardFlag::ProtectedChanged);
+        assert_ne!(d_base, digest(true, &[flagged], &snap, None, |_| None));
     }
 }
