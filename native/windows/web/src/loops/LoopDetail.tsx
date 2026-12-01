@@ -55,6 +55,8 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   const [openTurns, setOpenTurns] = useState<Record<string, boolean>>({});
   const copiedTimer = useRef<number | null>(null);
   const mounted = useRef(true);
+  const activeLoopId = useRef(loop.id);
+  const copySeq = useRef(0);
 
   const paneOpen = useStoreSelector((state) => state.snapshot?.sessions.some((s) => s.id === loop.paneId) ?? false);
   const paneTitle = useStoreSelector((state) => state.snapshot?.sessions.find((s) => s.id === loop.paneId)?.title);
@@ -68,8 +70,14 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     return () => window.clearInterval(timer);
   }, [loop.state]);
 
-  // Reset per-loop local UI state when switching to another loop.
+  // Reset per-loop local UI state and cancel any pending copy feedback when switching loops.
   useEffect(() => {
+    activeLoopId.current = loop.id;
+    copySeq.current += 1;
+    if (copiedTimer.current !== null) {
+      window.clearTimeout(copiedTimer.current);
+      copiedTimer.current = null;
+    }
     setError(null);
     setCopied(false);
     setFilter('all');
@@ -121,17 +129,22 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   };
 
   const handleCopyReport = async () => {
+    const seq = ++copySeq.current;
+    const loopId = loop.id;
     const md = formatLoopReportMarkdown(loop, rounds, t, { now, paneOpen, branch });
     const result = await copyLoopReport(bridge, md);
-    if (!mounted.current) return;
+    if (!mounted.current || activeLoopId.current !== loopId || copySeq.current !== seq) return;
     if (!result.copied) {
-      if (result.error) setError(result.error);
+      if (result.error) setError(t('turnAudit.copyFailed', { reason: result.error }));
       return;
     }
     setError(null);
     setCopied(true);
     if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
-    copiedTimer.current = window.setTimeout(() => setCopied(false), 2000);
+    copiedTimer.current = window.setTimeout(() => {
+      copiedTimer.current = null;
+      if (mounted.current && activeLoopId.current === loopId) setCopied(false);
+    }, 2000);
   };
 
   const chip = stateChip(loop, t);
@@ -149,8 +162,14 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   // MC-151: every turn in one line of time, the newest first.
   const { turns, looseJudgements } = report;
   const newest = useMemo(() => [...turns].reverse(), [turns]);
-  const filteredNewest = useMemo(() => filterTurns(newest, filter), [newest, filter]);
   const showFilters = turns.length > 1 && (report.issueTurnCount > 0 || report.improvementTurnCount > 0);
+  const activeFilter: TurnFilter =
+    !showFilters ||
+    (filter === 'issues' && report.issueTurnCount === 0) ||
+    (filter === 'improvements' && report.improvementTurnCount === 0)
+      ? 'all'
+      : filter;
+  const filteredNewest = useMemo(() => filterTurns(newest, activeFilter), [newest, activeFilter]);
 
   const isTurnOpen = (turn: LoopTurn) => openTurns[turn.key] ?? (turn.running || turn === newest[0]);
   const allShownOpen = filteredNewest.length > 0 && filteredNewest.every(isTurnOpen);
@@ -165,7 +184,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   };
 
   const jumpTo = (key: string) => {
-    const needsReset = filter !== 'all' && !filteredNewest.some((turn) => turn.key === key);
+    const needsReset = activeFilter !== 'all' && !filteredNewest.some((turn) => turn.key === key);
     if (needsReset) setFilter('all');
     setOpenTurns((was) => ({ ...was, [key]: true }));
     const scroll = () => document.getElementById('loop-turn-' + key)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -310,9 +329,9 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
                 <div className="loop-filter-segmented" role="group" aria-label={t('loop.ui.report.timelineTitle')}>
                   <button
                     type="button"
-                    className={'loop-filter-btn' + (filter === 'all' ? ' active' : '')}
+                    className={'loop-filter-btn' + (activeFilter === 'all' ? ' active' : '')}
                     data-testid="loop-filter-all"
-                    aria-pressed={filter === 'all'}
+                    aria-pressed={activeFilter === 'all'}
                     onClick={() => setFilter('all')}
                   >
                     {t('loop.ui.report.filter.all')}
@@ -320,9 +339,9 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
                   {report.issueTurnCount > 0 && (
                     <button
                       type="button"
-                      className={'loop-filter-btn' + (filter === 'issues' ? ' active' : '')}
+                      className={'loop-filter-btn' + (activeFilter === 'issues' ? ' active' : '')}
                       data-testid="loop-filter-issues"
-                      aria-pressed={filter === 'issues'}
+                      aria-pressed={activeFilter === 'issues'}
                       onClick={() => setFilter('issues')}
                     >
                       {t('loop.ui.report.filter.issues')} ({report.issueTurnCount})
@@ -331,9 +350,9 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
                   {report.improvementTurnCount > 0 && (
                     <button
                       type="button"
-                      className={'loop-filter-btn' + (filter === 'improvements' ? ' active' : '')}
+                      className={'loop-filter-btn' + (activeFilter === 'improvements' ? ' active' : '')}
                       data-testid="loop-filter-improvements"
-                      aria-pressed={filter === 'improvements'}
+                      aria-pressed={activeFilter === 'improvements'}
                       onClick={() => setFilter('improvements')}
                     >
                       {t('loop.ui.report.filter.improvements')} ({report.improvementTurnCount})

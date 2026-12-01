@@ -175,7 +175,7 @@ export function LoopMetricCards({
 
   const criteriaTone = criteria.failed > 0 ? 'err' : criteria.total > 0 && criteria.passed === criteria.total ? 'done' : 'run';
   const passPct = criteria.total > 0 ? Math.round((criteria.passed / criteria.total) * 100) : 0;
-  const failPct = criteria.total > 0 ? Math.round((criteria.failed / criteria.total) * 100) : 0;
+  const failPct = criteria.total > 0 ? Math.min(100 - passPct, Math.round((criteria.failed / criteria.total) * 100)) : 0;
 
   return (
     <div className="loop-detail-stats" data-testid="loop-metric-cards">
@@ -286,7 +286,7 @@ export function LoopCriteriaCard({
   if (checking && !loop.requireNewTest) return null;
   const { criteria, flakyCriteriaIds } = report;
   const passPct = criteria.total > 0 ? Math.round((criteria.passed / criteria.total) * 100) : 0;
-  const failPct = criteria.total > 0 ? Math.round((criteria.failed / criteria.total) * 100) : 0;
+  const failPct = criteria.total > 0 ? Math.min(100 - passPct, Math.round((criteria.failed / criteria.total) * 100)) : 0;
   const chipTone = criteria.failed > 0 ? 'err' : criteria.total > 0 && criteria.passed === criteria.total ? 'done' : 'run';
 
   return (
@@ -576,13 +576,15 @@ function AggregatedFilesCard({
     setShowingPath((prev) => (prev && files.some((f) => f.path === prev) ? prev : null));
   }, [files]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return files;
-    return files.filter((f) => f.path.toLowerCase().includes(q) || (f.oldPath?.toLowerCase().includes(q) ?? false));
-  }, [files, query]);
+  const searchVisible = files.length > FILES_SEARCH_THRESHOLD;
+  const activeQuery = searchVisible ? query.trim().toLowerCase() : '';
 
-  const shown = showAll || query.trim() !== '' ? filtered : filtered.slice(0, AGGREGATED_FILES_LIMIT);
+  const filtered = useMemo(() => {
+    if (!activeQuery) return files;
+    return files.filter((f) => f.path.toLowerCase().includes(activeQuery) || (f.oldPath?.toLowerCase().includes(activeQuery) ?? false));
+  }, [files, activeQuery]);
+
+  const shown = showAll || activeQuery !== '' ? filtered : filtered.slice(0, AGGREGATED_FILES_LIMIT);
   const totalCount = files.length + extraUnlisted;
 
   return (
@@ -600,7 +602,7 @@ function AggregatedFilesCard({
         </span>
       </div>
 
-      {files.length > FILES_SEARCH_THRESHOLD && (
+      {searchVisible && (
         <div className="loop-report-files-search">
           <Icon name="search" size={12} weight={2} />
           <input
@@ -686,7 +688,7 @@ function AggregatedFilesCard({
         </ul>
       )}
 
-      {filtered.length > AGGREGATED_FILES_LIMIT && query.trim() === '' && (
+      {filtered.length > AGGREGATED_FILES_LIMIT && activeQuery === '' && (
         <button type="button" className="link-button" onClick={() => setShowAll((v) => !v)}>
           {showAll ? t('loop.ui.round.fewer') : t('loop.ui.round.moreFiles', { count: filtered.length - AGGREGATED_FILES_LIMIT })}
         </button>

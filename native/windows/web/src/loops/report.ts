@@ -115,9 +115,9 @@ export function isKeptTurn(turn: LoopTurn): boolean {
   return turn.it.outcome === 'kept';
 }
 
-/** Whether a turn had a failure, guard flag, flaky check, revert, or judge refusal. */
+/** Whether a turn had a failure, guard flag, flaky check, revert, or judge refusal/error. */
 export function isIssueTurn(turn: LoopTurn): boolean {
-  if (turn.judgements.some((j) => j.verdict === 'notMet')) return true;
+  if (turn.judgements.some((j) => j.verdict === 'notMet' || j.verdict === 'unavailable')) return true;
   if (turn.kind === 'improvement') {
     return (
       turn.it.outcome === 'reverted' ||
@@ -129,7 +129,7 @@ export function isIssueTurn(turn: LoopTurn): boolean {
   return (
     turn.it.outcome === 'failed' ||
     turn.it.outcome === 'stopped' ||
-    turn.it.failed.length > 0 ||
+    (turn.it.failed?.length ?? 0) > 0 ||
     (turn.it.flaky?.length ?? 0) > 0
   );
 }
@@ -271,10 +271,15 @@ export function aggregateChangedFiles(
         base = earlier.base;
         tree = round.tree;
         diffSpan = 'full';
-      } else {
+      } else if (path === file.path && nextOldPath === file.oldPath) {
+        // Only offer a latest-turn snapshot diff when the net path/oldPath still matches the latest turn's snapshot pair.
         base = round.base;
         tree = round.tree;
         diffSpan = 'latestOnly';
+      } else {
+        base = undefined;
+        tree = undefined;
+        diffSpan = 'none';
       }
 
       byPath.set(path, {
@@ -359,9 +364,9 @@ export function keptImprovementNotes(
 
 /** Formats a signed delta (`+4`, `-2`, `0`). */
 export function formatSignedDelta(delta: number): string {
+  if (!Number.isFinite(delta) || delta === 0) return '0';
   if (delta > 0) return `+${delta}`;
-  if (delta < 0) return `−${Math.abs(delta)}`;
-  return '0';
+  return `−${Math.abs(delta)}`;
 }
 
 /** Builds the complete derived report model for `LoopDetail`. */
@@ -403,11 +408,12 @@ export function buildLoopReport(
   };
 
   const guardFlags = loop.guard?.flags ?? [];
+  const touchedCount = loop.guard?.touched?.length ?? 0;
   const guard: LoopGuardSummary = {
     available: guardAvailable,
     unavailableReason: loop.guard?.unavailableReason,
-    clean: guardAvailable && guardFlags.length === 0 && (loop.guard?.touched?.length ?? 0) === 0,
-    flagCount: guardFlags.length,
+    clean: guardAvailable && guardFlags.length === 0 && touchedCount === 0,
+    flagCount: guardAvailable ? Math.max(guardFlags.length, touchedCount > 0 ? 1 : 0) : 0,
     protectedFiles: loop.guard?.protectedFiles ?? 0,
     testsAtStart,
     testsNow,
@@ -437,8 +443,11 @@ export function buildLoopReport(
   };
 
   const flakyCriteriaIds = new Set<string>();
-  const latestIter = [...loop.iterations].reverse()[0];
-  for (const id of latestIter?.flaky ?? []) flakyCriteriaIds.add(id);
+  const reversedIters = [...loop.iterations].reverse();
+  // While a new iteration is still running, keep the most recent completed iteration's flaky tags
+  // so criteria evidence from the last check does not lose its flaky indicator mid-run.
+  const latestCheckedIter = reversedIters.find((it) => it.outcome !== 'running') ?? reversedIters[0];
+  for (const id of latestCheckedIter?.flaky ?? []) flakyCriteriaIds.add(id);
 
   return {
     tone,
@@ -571,21 +580,21 @@ export function formatLoopReportMarkdown(
   } else {
     metricRows.push(`- **${t('loop.ui.report.metric.changes')}**: ${t('loop.ui.report.metric.noChanges')}`);
   }
-  if (report.guard.hasTestCounts) {
-    metricRows.push(
-      `- **${t('loop.ui.stat.guard')}**: ${t('loop.ui.report.metric.testsDelta', {
-        start: report.guard.testsAtStart,
-        now: report.guard.testsNow,
-        delta: formatSignedDelta(report.guard.testsDelta),
-      })}`,
-    );
-  } else {
-    const guardLabel = !report.guard.available
-      ? t(report.guard.unavailableReason === 'noGit' ? 'loop.ui.guard.unavailableNoGit' : 'loop.ui.guard.unavailable')
-      : report.guard.flagCount === 0
-        ? t('loop.ui.guard.clean')
-        : t('loop.ui.guard.flagCount', { count: report.guard.flagCount });
+  const testsDeltaLabel = report.guard.hasTestCounts
+    ? t('loop.ui.report.metric.testsDelta', {
+      start: report.guard.testsAtStart,
+      now: report.guard.testsNow,
+      delta: formatSignedDelta(report.guard.testsDelta),
+    })
+    : '';
+  if (!report.guard.available) {
+    const guardLabel = t(report.guard.unavailableReason === 'noGit' ? 'loop.ui.guard.unavailableNoGit' : 'loop.ui.guard.unavailable');
     metricRows.push(`- **${t('loop.ui.stat.guard')}**: ${guardLabel}`);
+  } else if (report.guard.flagCount > 0) {
+    const flagLabel = t('loop.ui.guard.flagCount', { count: report.guard.flagCount });
+    metricRows.push(`- **${t('loop.ui.stat.guard')}**: ${flagLabel}${testsDeltaLabel ? ` (${testsDeltaLabel})` : ''}`);
+  } else {
+    metricRows.push(`- **${t('loop.ui.stat.guard')}**: ${testsDeltaLabel || t('loop.ui.guard.clean')}`);
   }
   const safeBranch = options.branch ? markdownCodeSpan(options.branch) : '';
   if (safeBranch) metricRows.push(`- ${t('loop.ui.detail.branch', { branch: safeBranch })}`);
@@ -604,6 +613,24 @@ export function formatLoopReportMarkdown(
       const dur = formatDurationMs(c.evidence?.durationMs);
       const tail = [detail, dur ? `(${dur})` : ''].filter(Boolean).join(' ');
       lines.push(`- ${box} ${markdownInlineText(criterionTitle(c))}${ev}${tail ? ' ' + tail : ''}`);
+    }
+    lines.push('');
+  }
+
+  // Guard warnings (always surfaced even when test counts are present)
+  const guardFlags = loop.guard?.flags ?? [];
+  const guardTouched = loop.guard?.touched ?? [];
+  if (report.guard.available && (guardFlags.length > 0 || guardTouched.length > 0 || report.guard.skipsAdded > 0)) {
+    lines.push(`## ${t('loop.ui.guard.title')}`);
+    for (const flag of guardFlags) {
+      lines.push(`- ${markdownInlineText(guardFlagWords(flag, t))}`);
+    }
+    if (report.guard.skipsAdded > 0) {
+      lines.push(`- ${t('loop.ui.guard.skips', { count: report.guard.skipsAdded })}`);
+    }
+    if (guardTouched.length > 0) {
+      const files = guardTouched.map((file) => markdownCodeSpan(file) || '`?`').join(', ');
+      lines.push(`- ${t('loop.ui.guard.touched')}: ${files}`);
     }
     lines.push('');
   }
