@@ -5255,5 +5255,12 @@
   "loop.ui.report.filter.improvements": "개선",
   "loop.ui.report.filterEmpty": "선택한 조건에 맞는 턴이 없습니다.",
   "loop.ui.report.expandAll": "모두 펼치기",
-  "loop.ui.report.collapseAll": "모두 접기"
+  "loop.ui.report.collapseAll": "모두 접기",
+  "loop.ui.report.headline.failedPrepare": "작업 환경을 준비하지 못해 끝났습니다",
+  "loop.ui.report.headline.failedUnrunnable": "완료 기준을 실행하지 못해 끝났습니다",
+  "loop.ui.report.headline.failedJudge": "기준은 통과했지만 목표 판정을 넘지 못했습니다",
+  "loop.ui.report.headline.failedUnmet": "루프가 통과하지 못하고 끝났습니다",
+  "loop.ui.report.fileTurns": "{count}턴",
+  "loop.ui.report.fileMultiTurnHelp": "반영된 {count}개 턴을 합친 증감 수이며, 열면 첫 변경 전부터 마지막 변경까지의 누적 diff를 보여줍니다",
+  "loop.ui.report.diffLatestOnly": "이전 턴의 스냅샷이 없어 마지막 변경 턴의 diff만 표시합니다"
 }

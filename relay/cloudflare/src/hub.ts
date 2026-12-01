@@ -117,7 +117,6 @@ export class Hub extends DurableObject<HubEnv> {
   readonly #helloTimeoutMs: number;
   readonly #maxPendingPerIp: number;
   readonly #pending = new Map<string, Pending>();
-  #alarmSync: Promise<void> = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: HubEnv) {
     super(ctx, env);
@@ -410,7 +409,7 @@ export class Hub extends DurableObject<HubEnv> {
         this.#teardown(me.connectionId ?? '', CloseCode.attachTimeout, 'host data socket timeout', null);
       }
     }
-    await this.#syncAlarm(true);
+    await this.#syncAlarm();
   }
 
   // --- control ---------------------------------------------------------------
@@ -477,26 +476,17 @@ export class Hub extends DurableObject<HubEnv> {
     return earliest;
   }
 
-  /**
-   * Keeps the DO alarm aligned with the earliest persisted deadline, or deletes it when none remain.
-   * Serialized so concurrent socket events cannot interleave `getAlarm` and `setAlarm`/`deleteAlarm`.
-   * Inside `alarm()`, `forceSet` re-arms any surviving deadline even if `getAlarm()` still returns it.
-   */
-  #syncAlarm(forceSet = false): Promise<void> {
-    const run = async (): Promise<void> => {
-      const current = await this.ctx.storage.getAlarm();
-      const earliest = this.#nextDeadline();
-      if (earliest === null) {
-        if (current !== null) await this.ctx.storage.deleteAlarm();
-        return;
-      }
-      if (forceSet || current !== earliest) {
-        await this.ctx.storage.setAlarm(earliest);
-      }
-    };
-    const next = this.#alarmSync.then(run, run);
-    this.#alarmSync = next.catch(() => {});
-    return next;
+  /** Keeps the DO alarm aligned with the earliest persisted deadline, or deletes it when none remain. */
+  async #syncAlarm(): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    const earliest = this.#nextDeadline();
+    if (earliest === null) {
+      if (current !== null) await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    if (current !== earliest) {
+      await this.ctx.storage.setAlarm(earliest);
+    }
   }
 
   #notify(notice: ControlNotice): void {

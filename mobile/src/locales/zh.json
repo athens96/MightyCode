@@ -5255,5 +5255,12 @@
   "loop.ui.report.filter.improvements": "改进",
   "loop.ui.report.filterEmpty": "没有符合筛选条件的轮次。",
   "loop.ui.report.expandAll": "全部展开",
-  "loop.ui.report.collapseAll": "全部收起"
+  "loop.ui.report.collapseAll": "全部收起",
+  "loop.ui.report.headline.failedPrepare": "未能准备好工作环境而结束",
+  "loop.ui.report.headline.failedUnrunnable": "无法运行完成条件而结束",
+  "loop.ui.report.headline.failedJudge": "已通过条件，但未通过目标判定",
+  "loop.ui.report.headline.failedUnmet": "循环未能通过而结束",
+  "loop.ui.report.fileTurns": "{count}轮",
+  "loop.ui.report.fileMultiTurnHelp": "增减行数为 {count} 个已保留轮次的累计值，展开后显示从首次更改前到最后一次更改的累计 diff",
+  "loop.ui.report.diffLatestOnly": "缺少早期轮次快照，仅显示最后一次更改轮次的 diff"
 }

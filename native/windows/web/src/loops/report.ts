@@ -11,6 +11,8 @@ import type { LoopImprovement, LoopJudgement, LoopRecord } from './types';
 
 export type TurnFilter = 'all' | 'issues' | 'improvements';
 
+export type FileDiffSpan = 'full' | 'latestOnly' | 'none';
+
 export interface AggregatedFile {
   path: string;
   oldPath?: string;
@@ -18,9 +20,16 @@ export interface AggregatedFile {
   added?: number;
   removed?: number;
   turnKeys: string[];
-  /** Latest kept round's snapshot pair so inline diff can load on click. */
+  /**
+   * Snapshot pair passed to `StepDiff`:
+   * - `diffSpan === 'full'`: earliest kept touching turn's `base` to latest kept touching turn's `tree`
+   *   (cumulative net diff across all kept turns that edited the file).
+   * - `diffSpan === 'latestOnly'`: earlier turn lacked snapshots, so only the latest touching turn's pair is available.
+   * - `diffSpan === 'none'`: latest touching turn lacked snapshots, so diff cannot be shown.
+   */
   base?: string;
   tree?: string;
+  diffSpan: FileDiffSpan;
 }
 
 export interface LoopCriteriaSummary {
@@ -61,6 +70,13 @@ export interface LoopConclusion {
   answer: string;
 }
 
+export interface KeptImprovementNote {
+  turn: LoopTurn;
+  lens: string;
+  round: number;
+  summary: string;
+}
+
 export interface LoopImproveSummary {
   total: number;
   kept: number;
@@ -69,6 +85,7 @@ export interface LoopImproveSummary {
   running: number;
   unfinished: number;
   items: LoopImprovement[];
+  keptNotes: KeptImprovementNote[];
 }
 
 export interface LoopReportSummary {
@@ -88,9 +105,14 @@ export interface LoopReportSummary {
   flakyCriteriaIds: Set<string>;
 }
 
-/** Whether a turn's edits remain in the worktree (reverted improvements were rolled back). */
+/**
+ * Whether a turn's edits are confirmed kept in the worktree:
+ * iterations stay on the branch; improvements only stay when `outcome === 'kept'`
+ * (`reverted`, `nothing`, `unfinished`, and in-flight `running` improvements are excluded).
+ */
 export function isKeptTurn(turn: LoopTurn): boolean {
-  return !(turn.kind === 'improvement' && turn.it.outcome === 'reverted');
+  if (turn.kind === 'iteration') return true;
+  return turn.it.outcome === 'kept';
 }
 
 /** Whether a turn had a failure, guard flag, flaky check, revert, or judge refusal. */
@@ -143,14 +165,33 @@ export function isLongGoal(goal: string): boolean {
   return trimmed.length > 240 || trimmed.split('\n').length > 3;
 }
 
-/** Picks the verdict headline locale key matching the loop's state and review status. */
-export function reportHeadlineKey(loop: Pick<LoopRecord, 'state'>, review: LoopReview | null): string {
+/**
+ * Picks the verdict headline locale key matching the loop's state, stop reason, criteria status,
+ * and review status — ensuring a failure headline never contradicts all-passed criteria or setup errors.
+ */
+export function reportHeadlineKey(
+  loop: Pick<LoopRecord, 'state'> & Partial<Pick<LoopRecord, 'stopReason' | 'criteria' | 'judgements'>>,
+  review: LoopReview | null,
+): string {
   if (loop.state === 'passed') {
     if (review === 'open') return 'loop.ui.report.headline.passedReview';
     if (review === 'merged') return 'loop.ui.report.headline.passedMerged';
     return 'loop.ui.report.headline.passed';
   }
-  if (loop.state === 'failed') return 'loop.ui.report.headline.failed';
+  if (loop.state === 'failed') {
+    if (loop.stopReason === 'prepareFailed') return 'loop.ui.report.headline.failedPrepare';
+    if (loop.stopReason === 'criterionUnrunnable') return 'loop.ui.report.headline.failedUnrunnable';
+    const criteria = loop.criteria ?? [];
+    const allCriteriaPassed = criteria.length > 0 && criteria.every((c) => c.status === 'passed');
+    if (allCriteriaPassed) {
+      const judgements = loop.judgements ?? [];
+      if (judgements[judgements.length - 1]?.verdict === 'notMet') {
+        return 'loop.ui.report.headline.failedJudge';
+      }
+      return 'loop.ui.report.headline.failedUnmet';
+    }
+    return 'loop.ui.report.headline.failed';
+  }
   if (loop.state === 'stopped') return 'loop.ui.report.headline.stopped';
   if (loop.state === 'paused') return 'loop.ui.report.headline.paused';
   return 'loop.ui.report.headline.running';
@@ -161,7 +202,7 @@ function sumOptional(a: number | undefined, b: number | undefined): number | und
   return (a ?? 0) + (b ?? 0);
 }
 
-/** Aggregates unique changed files across kept turns in chronological order. */
+/** Aggregates unique changed files across kept turns in chronological order, keeping cumulative `firstBase → lastTree` snapshots. */
 export function aggregateChangedFiles(
   turns: readonly LoopTurn[],
   rounds: LoopRoundsAnswer | null,
@@ -176,6 +217,8 @@ export function aggregateChangedFiles(
     if (!round || (round.files.length === 0 && round.more === 0)) continue;
     sawRoundFiles = true;
     extraUnlisted += Math.max(0, round.more);
+    const hasSnapshot = Boolean(round.base && round.tree);
+
     for (const file of round.files) {
       const earlier = (file.oldPath ? byPath.get(file.oldPath) : undefined) ?? byPath.get(file.path);
       if (file.oldPath && byPath.has(file.oldPath)) byPath.delete(file.oldPath);
@@ -207,8 +250,33 @@ export function aggregateChangedFiles(
         status = 'M';
       }
 
-      const turnKeys = earlier ? (earlier.turnKeys.includes(turn.key) ? earlier.turnKeys : [...earlier.turnKeys, turn.key]) : [turn.key];
-      const readable = !!round.base && !!round.tree;
+      const turnKeys = earlier
+        ? (earlier.turnKeys.includes(turn.key) ? earlier.turnKeys : [...earlier.turnKeys, turn.key])
+        : [turn.key];
+
+      // Preserve the earliest kept touching turn's `base` and advance `tree` to the latest kept touching turn
+      // so `mightyCheckpointDiff(base, tree, path, oldPath)` returns the true cumulative net diff across turns.
+      let base: string | undefined;
+      let tree: string | undefined;
+      let diffSpan: FileDiffSpan;
+      if (!hasSnapshot) {
+        base = undefined;
+        tree = undefined;
+        diffSpan = 'none';
+      } else if (!earlier) {
+        base = round.base;
+        tree = round.tree;
+        diffSpan = 'full';
+      } else if (earlier.diffSpan === 'full' && earlier.base) {
+        base = earlier.base;
+        tree = round.tree;
+        diffSpan = 'full';
+      } else {
+        base = round.base;
+        tree = round.tree;
+        diffSpan = 'latestOnly';
+      }
+
       byPath.set(path, {
         path,
         oldPath: nextOldPath,
@@ -216,8 +284,9 @@ export function aggregateChangedFiles(
         added,
         removed,
         turnKeys,
-        base: readable ? round.base : earlier?.base,
-        tree: readable ? round.tree : earlier?.tree,
+        base,
+        tree,
+        diffSpan,
       });
     }
   }
@@ -248,7 +317,11 @@ export function aggregateChangedFiles(
   return { files, added, removed, uniqueFiles: [], extraUnlisted: 0, fromRounds: false };
 }
 
-/** Picks the final answer from the newest kept turn that answered, falling back to any answered turn. */
+/**
+ * Picks the primary goal conclusion from the newest iteration (build/repair) turn that answered,
+ * so post-pass improvement turns (`nothing`, `reverted`, `unfinished`, or single-lens `kept` tweaks)
+ * never replace the main goal's own summary. Falls back to a `kept` improvement only when no iteration answered.
+ */
 export function latestKeptConclusion(
   turns: readonly LoopTurn[],
   rounds: LoopRoundsAnswer | null,
@@ -262,7 +335,26 @@ export function latestKeptConclusion(
     }
     return null;
   };
-  return findIn(newestFirst.filter(isKeptTurn)) ?? findIn(newestFirst);
+  return (
+    findIn(newestFirst.filter((turn) => turn.kind === 'iteration')) ??
+    findIn(newestFirst.filter((turn) => turn.kind === 'improvement' && turn.it.outcome === 'kept'))
+  );
+}
+
+/** Collects one-line summaries for each `kept` improvement turn that produced an answer. */
+export function keptImprovementNotes(
+  turns: readonly LoopTurn[],
+  rounds: LoopRoundsAnswer | null,
+): KeptImprovementNote[] {
+  const notes: KeptImprovementNote[] = [];
+  for (const turn of turns) {
+    if (turn.kind !== 'improvement' || turn.it.outcome !== 'kept') continue;
+    const round = roundOf(rounds, turn);
+    const summary = answerLine(round?.answer ?? '');
+    if (!summary) continue;
+    notes.push({ turn, lens: turn.it.lens, round: turn.it.round, summary });
+  }
+  return notes;
 }
 
 /** Formats a signed delta (`+4`, `-2`, `0`). */
@@ -341,6 +433,7 @@ export function buildLoopReport(
     running: items.filter((i) => i.outcome === 'running').length,
     unfinished: items.filter((i) => i.outcome === 'unfinished').length,
     items,
+    keptNotes: keptImprovementNotes(turns, rounds),
   };
 
   const flakyCriteriaIds = new Set<string>();
@@ -360,7 +453,7 @@ export function buildLoopReport(
     turns,
     looseJudgements: loose,
     issueTurnCount: turns.filter(isIssueTurn).length,
-    improvementTurnCount: turns.filter((t) => t.kind === 'improvement').length,
+    improvementTurnCount: turns.filter((turn) => turn.kind === 'improvement').length,
     flakyCriteriaIds,
   };
 }
@@ -452,20 +545,22 @@ export function formatLoopReportMarkdown(
     lines.push('');
   }
 
-  // Improvements
+  // Improvements (including each kept lens's concise takeaway)
   if (report.improvements.total > 0) {
+    const noteByKey = new Map(report.improvements.keptNotes.map((n) => [n.turn.key, n.summary]));
     lines.push(`## ${t('loop.ui.improve.title')}`);
     for (const item of report.improvements.items) {
       const itemChip = improvementChip(item, t);
       const diff = item.changedFiles > 0 ? ` (${t('loop.ui.iteration.changedFiles', { count: item.changedFiles })}, +${item.added}/-${item.removed})` : '';
       const flags = (item.flags ?? []).length > 0 ? ` [${(item.flags ?? []).map((f) => guardFlagWords(f, t)).join(', ')}]` : '';
-      lines.push(`- ${lensWords(item.lens, t)} (${t('loop.ui.improve.round', { n: item.round })}): **${itemChip.label}**${diff}${flags}`);
+      const note = noteByKey.get(`m${item.round}-${item.lens}`);
+      lines.push(`- ${lensWords(item.lens, t)} (${t('loop.ui.improve.round', { n: item.round })}): **${itemChip.label}**${diff}${flags}${note ? ` — ${note}` : ''}`);
     }
     if (loop.improveEnd) lines.push(`- ${improveEndWords(loop.improveEnd, t)}`);
     lines.push('');
   }
 
-  // Final conclusion
+  // Final conclusion (goal implementation summary)
   if (report.conclusion) {
     lines.push(`## ${t('loop.ui.report.conclusionTitle')}`);
     const excerpt = report.conclusion.answer.length > 1500

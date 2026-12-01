@@ -5255,5 +5255,12 @@
   "loop.ui.report.filter.improvements": "Improvements",
   "loop.ui.report.filterEmpty": "No turns match this filter.",
   "loop.ui.report.expandAll": "Expand all",
-  "loop.ui.report.collapseAll": "Collapse all"
+  "loop.ui.report.collapseAll": "Collapse all",
+  "loop.ui.report.headline.failedPrepare": "Could not prepare the workspace",
+  "loop.ui.report.headline.failedUnrunnable": "Could not run a done criterion",
+  "loop.ui.report.headline.failedJudge": "Criteria passed, but goal judgement did not",
+  "loop.ui.report.headline.failedUnmet": "Loop ended without passing",
+  "loop.ui.report.fileTurns": "{count} turns",
+  "loop.ui.report.fileMultiTurnHelp": "Counts sum edits across {count} kept turns; expanding shows the cumulative diff from before the first edit to the last",
+  "loop.ui.report.diffLatestOnly": "Earlier snapshots are unavailable; showing only the latest turn diff"
 }

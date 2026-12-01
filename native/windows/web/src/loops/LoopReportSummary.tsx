@@ -477,6 +477,18 @@ export function LoopOutcomeSummary({
                   })}
                 </div>
               )}
+              {report.improvements.keptNotes.length > 0 && (
+                <ul className="loop-lens-notes" data-testid="loop-report-lens-notes">
+                  {report.improvements.keptNotes.map((note) => (
+                    <li key={note.turn.key} className="loop-lens-note">
+                      <button type="button" className="link-button loop-lens-note-link" onClick={() => onJumpToTurn(note.turn.key)}>
+                        {lensWords(note.lens, t)}
+                      </button>
+                      <span className="loop-lens-note-text">{note.summary}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
               {loop.improveEnd && (
                 <p className="loop-after-empty" data-testid="loop-improve-end">
                   {t('loop.ui.improve.title')} · {improveEndWords(loop.improveEnd, t)}
@@ -607,18 +619,25 @@ function AggregatedFilesCard({
       ) : (
         <ul className="loop-round-files">
           {shown.map((file) => {
-            const readable = Boolean(file.base && file.tree);
+            const readable = file.diffSpan !== 'none' && Boolean(file.base && file.tree);
             const { dir, name } = splitFilePath(file.path);
             const isOpen = showingPath === file.path;
+            const multiTurn = file.turnKeys.length > 1;
+            const diffTitle = [
+              t(isOpen ? 'graph.rollUp.hideDiff' : 'graph.rollUp.showDiff'),
+              multiTurn ? t('loop.ui.report.fileMultiTurnHelp', { count: file.turnKeys.length }) : '',
+              file.diffSpan === 'latestOnly' ? t('loop.ui.report.diffLatestOnly') : '',
+            ].filter(Boolean).join('\n');
             return (
               <li key={file.path}>
                 <button
                   type="button"
                   className={'loop-round-file' + (isOpen ? ' open' : '')}
                   data-testid="loop-report-file"
+                  data-diff-span={file.diffSpan}
                   disabled={!readable}
                   aria-expanded={isOpen}
-                  title={t(isOpen ? 'graph.rollUp.hideDiff' : 'graph.rollUp.showDiff')}
+                  title={diffTitle}
                   onClick={() => setShowingPath(isOpen ? null : file.path)}
                 >
                   <span className={'loop-round-file-status status-' + file.status}>{file.status}</span>
@@ -635,6 +654,11 @@ function AggregatedFilesCard({
                       </>
                     )}
                   </span>
+                  {multiTurn && (
+                    <span className="loop-file-turns" data-testid="loop-report-file-turns">
+                      {t('loop.ui.report.fileTurns', { count: file.turnKeys.length })}
+                    </span>
+                  )}
                   {file.added !== undefined && file.removed !== undefined && (
                     <DiffBar added={file.added} removed={file.removed} />
                   )}
@@ -642,12 +666,19 @@ function AggregatedFilesCard({
                   {file.removed !== undefined && <span className="loop-diff-del">−{file.removed}</span>}
                 </button>
                 {isOpen && readable && (
-                  <StepDiff
-                    paneId={paneId}
-                    section={{ base: file.base!, tree: file.tree! }}
-                    file={file}
-                    t={t}
-                  />
+                  <>
+                    {file.diffSpan === 'latestOnly' && (
+                      <div className="loop-diff-partial-note" data-testid="loop-report-diff-partial">
+                        {t('loop.ui.report.diffLatestOnly')}
+                      </div>
+                    )}
+                    <StepDiff
+                      paneId={paneId}
+                      section={{ base: file.base!, tree: file.tree! }}
+                      file={file}
+                      t={t}
+                    />
+                  </>
                 )}
               </li>
             );

@@ -5255,5 +5255,12 @@
   "loop.ui.report.filter.improvements": "改善",
   "loop.ui.report.filterEmpty": "このフィルターに一致するターンがありません。",
   "loop.ui.report.expandAll": "すべて展開",
-  "loop.ui.report.collapseAll": "すべて折りたたむ"
+  "loop.ui.report.collapseAll": "すべて折りたたむ",
+  "loop.ui.report.headline.failedPrepare": "作業環境を準備できず終了しました",
+  "loop.ui.report.headline.failedUnrunnable": "完了条件を実行できず終了しました",
+  "loop.ui.report.headline.failedJudge": "条件は通過しましたが目標判定を満たせませんでした",
+  "loop.ui.report.headline.failedUnmet": "ループは通過できずに終了しました",
+  "loop.ui.report.fileTurns": "{count}ターン",
+  "loop.ui.report.fileMultiTurnHelp": "増減数は反映済み {count} ターンの合計で、開くと最初の変更前から最後の変更までの累積 diff を表示します",
+  "loop.ui.report.diffLatestOnly": "以前のスナップショットがないため最後の変更ターンの diff のみ表示します"
 }
