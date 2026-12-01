@@ -336,7 +336,7 @@ button { font: inherit; color: inherit; }
 /* MC-28: a forked pane's mark in the sidebar and its source on the dashboard row. */
 .sidebar-fork-mark { color: var(--accent); display: inline-flex; flex: none; }
 /* MC-68: the sidebar's two tabs, 워크스페이스 and 봇: a segmented track (the chosen tab raised) and the + of the tab shown. */
-.sidebar-tabs { display: flex; align-items: center; gap: var(--space-xs); padding: var(--space-sm) var(--inset-sidebar-section-h) var(--space-xs); }
+.sidebar-tabs { container: sidebar-tabs / inline-size; display: flex; align-items: center; gap: var(--space-xs); padding: var(--space-sm) var(--inset-sidebar-section-h) var(--space-xs); }
 .sidebar-tabs-track { display: flex; flex: 1; min-width: 0; gap: 2px; padding: 2px; border-radius: var(--radius-row); background: var(--segment-track); }
 .sidebar-tabs-track button {
   display: flex; flex: 1 1 0; min-width: 0; align-items: center; justify-content: center; gap: var(--space-xs); height: 24px; padding: 0 var(--space-sm);
@@ -350,6 +350,20 @@ button { font: inherit; color: inherit; }
 .sidebar-tabs-track button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .sidebar-tab-count { flex: none; font-family: var(--font-mono); font-weight: 400; font-size: 11px; color: var(--sidebar-ink2); font-variant-numeric: tabular-nums; }
 .sidebar-tab-count.working { color: var(--accent); }
+/* MC-160: with the 루프 tab there are three, two with a beta badge: each takes what its words need and the workspaces' name gives way first. */
+.sidebar-tabs-track.three button { flex: 0 0 auto; padding: 0 5px; gap: 3px; }
+.sidebar-tabs-track.three button:first-child { flex: 1 1 0; }
+/* Too narrow for all of it: the quiet marks and counts go (a running glyph and a waiting count stay), and in the narrowest sidebar the
+   workspaces' name gives its place to its folder, whose tooltip says it. */
+@container sidebar-tabs (max-width: 320px) {
+  .sidebar-tabs-track.three svg.sidebar-tab-icon, .sidebar-tabs-track.three .sidebar-tab-count { display: none; }
+}
+@container sidebar-tabs (max-width: 215px) {
+  .sidebar-tabs-track.three button { padding: 0 3px; }
+  .sidebar-tabs-track.three .beta-badge { padding: 1px 3px; }
+  .sidebar-tabs-track.three button:first-child .sidebar-tab-label { display: none; }
+  .sidebar-tabs-track.three button:first-child svg.sidebar-tab-icon { display: inline; }
+}
 /* A bot waiting for the user: a yellow count on the 봇 tab, seen from the other tab too. */
 .sidebar-tab-badge {
   flex: none; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px;

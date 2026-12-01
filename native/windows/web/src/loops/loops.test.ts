@@ -494,6 +494,8 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     const sidebarOn = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(Sidebar)));
     expect(sidebarOn).toContain('data-testid="sidebar-tab-loops"');
     expect(sidebarOn).toContain('data-testid="sidebar-tab-loops-badge"');
+    // MC-160: loops are beta, and the tab says so.
+    expect(sidebarOn.slice(sidebarOn.indexOf('data-testid="sidebar-tab-loops"'))).toMatch(/^[^]*?sidebar-tab-label[^]*?beta-badge[^]*?sidebar-tab-loops-badge/);
 
     const tabHtml = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopTab, { search: '', selectedLoopId: 'loop-run' })));
     expect(tabHtml).toContain('data-testid="sidebar-loop-group-waiting"');

@@ -550,7 +550,7 @@ function SidebarTabs({ tab, onTab, workspaceCount, botCount, needsYou, working, 
   const key = (n: number) => (mac ? '⌘' : 'Ctrl+') + n;
   return (
     <div className="sidebar-tabs" data-testid="sidebar-tabs">
-      <div className="sidebar-tabs-track" role="tablist" aria-label={t('sidebar.tabs')}>
+      <div className={'sidebar-tabs-track' + (loopsEnabled ? ' three' : '')} role="tablist" aria-label={t('sidebar.tabs')}>
         <button type="button" role="tab" aria-selected={tab === 'workspaces'} className={tab === 'workspaces' ? 'on' : ''} data-testid="sidebar-tab-workspaces"
           title={t('sidebar.tab.workspacesHelp', { key: key(1) })} onClick={() => onTab('workspaces')}>
           <Icon name="folder" size={13} weight={2} className="sidebar-tab-icon" />
@@ -578,6 +578,7 @@ function SidebarTabs({ tab, onTab, workspaceCount, botCount, needsYou, working, 
               ? <span className="sidebar-tab-icon" data-testid="sidebar-tab-loops-running" aria-label={t('loop.ui.tabRunning', { count: loopsRunning })}><StatusGlyph tone="run" size={13} /></span>
               : <Icon name="refresh-cw" size={13} weight={2} className="sidebar-tab-icon" />}
             <span className="sidebar-tab-label">{t('loop.ui.tab')}</span>
+            <BetaBadge />
             {loopsWaiting > 0
               ? <span className="sidebar-tab-badge" data-testid="sidebar-tab-loops-badge" aria-label={t('loop.ui.tabWaiting', { count: loopsWaiting })}>{loopsWaiting}</span>
               : <span className={'sidebar-tab-count' + (loopsRunning > 0 ? ' working' : '')}>{loopCount}</span>}

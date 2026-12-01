@@ -6,6 +6,7 @@ import { useServices, useStoreSelector } from '../app/context';
 import { DialogLoading, DialogShell } from '../dialogs/DialogShell';
 import { Icon } from '../icons/Icon';
 import { usePageOverlay } from '../shell/overlay';
+import { BetaBadge } from '../shell/parts';
 import type { WizardModel } from '../shell/botWizardRules';
 import { openLoopCreateEvent, openLoopDetail, type OpenLoopCreateDetail } from './events';
 import {
@@ -354,7 +355,7 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
       width={560}
       closable
       label={t('loop.ui.create.title')}
-      title={t('loop.ui.create.title')}
+      title={<>{t('loop.ui.create.title')} <BetaBadge /></>}
       icon={<Icon name="refresh-cw" size={16} weight={2} />}
       busy={busy}
       onCancel={onClose}
