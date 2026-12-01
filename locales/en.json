@@ -5217,9 +5217,20 @@
   "loop.ui.round.starting": "Starting.",
   "loop.ui.round.none": "Nothing is recorded of this turn: it is from before this was kept, or its pane is closed.",
   "loop.ui.round.lacking": "Judge: {reason}",
-  "loop.ui.action.forgetHelp": "Also deletes the bot the loop made and its agent pane in the workspace",
+  "loop.ui.action.forgetHelp": "Also deletes the bot and agent pane the loop made. With unmerged work, all of it stays",
   "loop.host.error.botBusy": "This loop's bot is running another loop. Stop that one first.",
   "loop.host.forget.title": "Delete this loop? {title}",
-  "loop.host.forget.detail": "The loop's record goes, and with it the bot @{bot} and its agent pane “{pane}” in the workspace {workspace}, conversation included. A run in progress stops. If its worktree holds unmerged work, that worktree is not deleted: it stays on the workspace's worktree list.",
-  "loop.host.forget.confirm": "Delete"
+  "loop.host.forget.detail": "The loop's record goes, and with it the bot @{bot} and its agent pane “{pane}” in the workspace {workspace}, conversation and worktree included. It holds no unmerged work.",
+  "loop.host.forget.confirm": "Delete",
+  "loop.host.discard.title": "This loop has unmerged work: {title}",
+  "loop.host.discard.detail": "Work here is not merged yet: {work}. Keep it, and the loop, the bot @{bot} and its agent pane “{pane}” in the workspace {workspace} all stay. Discard it, and all of them go with this work, the worktree and its branch; that cannot be undone. A run in progress stops.",
+  "loop.host.discard.work": "{commits} commits, {files} uncommitted files",
+  "loop.host.discard.workUnknown": "how much is unknown, as git could not tell",
+  "loop.host.discard.confirm": "Discard and delete",
+  "loop.host.discard.keep": "Keep",
+  "loop.host.error.botWorking": "This loop's bot is working. Delete it when it is done.",
+  "loop.host.error.workAppeared": "Unmerged work appeared meanwhile, so nothing was deleted.",
+  "loop.host.error.discardFailed": "It could not be discarded, so the loop stays. The bot's pane or the banner says why.",
+  "loop.ui.action.discard": "Discard",
+  "loop.ui.action.discardHelp": "Throws the unmerged changes away and deletes the loop, its bot and its agent pane (asks first)"
 }

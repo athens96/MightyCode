@@ -22,7 +22,7 @@ import {
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
   iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
   defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, stateChip, toggleDraftCriterion, toggleLens,
-  formatElapsed, loopReview, loopStages, progressLine, progressWords, verdictChip,
+  formatElapsed, loopReview, offersDiscard, loopStages, progressLine, progressWords, verdictChip,
 } from './model';
 import type { LoopIteration, LoopRecord } from './types';
 
@@ -672,6 +672,19 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect(merged).not.toContain(button);
     expect(merged).toContain('loop.ui.detail.merged');
     expect(draw(makeLoop({ state: 'passed', bot: 'cloud', paneId: 'gone' }))).not.toContain(button);
+
+    // MC-191: beside merging, the changes can be discarded; a loop that failed with changes too.
+    expect(offersDiscard(passed, true)).toBe(true);
+    expect(offersDiscard({ ...passed, state: 'failed' }, true)).toBe(true);
+    expect(offersDiscard({ ...passed, state: 'running' }, true)).toBe(false);
+    expect(offersDiscard(passed, false)).toBe(false);
+    expect(offersDiscard({ ...passed, mergedCommit: 'abc' }, true)).toBe(false);
+    expect(offersDiscard({ ...passed, bot: null }, true)).toBe(false);
+    expect(offersDiscard({ ...passed, iterations: [] }, true)).toBe(false);
+    const discard = /data-testid="loop-discard"/g;
+    expect(draw(makeLoop({ state: 'passed', bot: 'cloud' })).match(discard)).toHaveLength(1);
+    expect(draw(makeLoop({ state: 'failed', bot: 'cloud' })).match(discard)).toHaveLength(1);
+    expect(merged).not.toMatch(discard);
   });
 
   it('MC-138: the sheet says where the goal and changes go, unless nobody judges', () => {

@@ -527,6 +527,7 @@ mod git {
         let pane = pane_in(&place, "pane-b").await;
         let worktree = std::path::PathBuf::from(pane.worktree_path());
         assert_eq!(pw::has_unmerged_work(&place.machine(), &pane).await, Some(false), "a fresh pane has no work");
+        assert_eq!(pw::work_left(&place.machine(), &pane).await, pw::WorkLeft::Nothing);
         std::fs::write(worktree.join("new.txt"), "one\r\ntwo").unwrap();
         assert_eq!(
             pw::file_diff(&place.machine(), &pane, "new.txt").await.as_deref(),
@@ -537,6 +538,7 @@ mod git {
             assert!(pw::file_diff(&place.machine(), &pane, outside).await.is_none(), "no diff of {outside:?}");
         }
         assert_eq!(pw::has_unmerged_work(&place.machine(), &pane).await, Some(true), "a new file is work");
+        assert!(matches!(pw::work_left(&place.machine(), &pane).await, pw::WorkLeft::Unmerged(s) if (s.ahead, s.changed_files) == (0, 1)));
         assert_eq!(pw::commit_all(&place.machine(), &pane, &locale).await, CommitOutcome::Committed { left_out: vec![] });
         assert_eq!(place.git_in(pane.worktree_path(), &["log", "-1", "--format=%s"]).await, "mighty: commit mighty/pane-b for its merge");
         assert_eq!(
@@ -546,6 +548,12 @@ mod git {
         );
         let files = pw::changed_files(&git, &pane).await.unwrap();
         assert!(files.len() == 1 && files[0].path == "new.txt" && files[0].status == "A");
+        // MC-191: a commit the base does not have is work, until it is merged; a folder that is gone is not "no work".
+        assert!(matches!(pw::work_left(&place.machine(), &pane).await, pw::WorkLeft::Unmerged(s) if (s.ahead, s.changed_files) == (1, 0)));
+        assert!(matches!(pw::merge(&place.machine(), &pane, &locale).await, MergeOutcome::Merged { .. }));
+        assert_eq!(pw::work_left(&place.machine(), &pane).await, pw::WorkLeft::Nothing, "merged");
+        std::fs::remove_dir_all(&worktree).unwrap();
+        assert_eq!(pw::work_left(&place.machine(), &pane).await, pw::WorkLeft::Unknown, "gone");
         assert!(pw::origin(&git, &pane).await.is_none(), "no origin");
     }
 
