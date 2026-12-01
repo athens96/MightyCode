@@ -14,21 +14,18 @@ fn repo() -> PathBuf {
 /// The cells of the table's rows under the `## heading`, without its header and its rule.
 fn rows(heading: &str) -> Vec<Vec<String>> {
     let doc = std::fs::read_to_string(repo().join("docs/computer-use.md")).unwrap();
-    let section: Vec<&str> =
-        doc.lines().skip_while(|line| *line != format!("## {heading}")).skip(1).take_while(|line| !line.starts_with("## ")).collect();
-    let rows: Vec<Vec<String>> = section
-        .iter()
-        .filter(|line| line.starts_with('|'))
-        .skip(2)
-        .map(|line| line.trim_matches('|').split('|').map(|cell| cell.trim().to_string()).collect())
-        .collect();
+    let section = doc.split("\n## ").find(|part| part.lines().next() == Some(heading)).unwrap_or_default();
+    let mut table = section.lines().filter(|line| line.starts_with('|'));
+    let (_header, _rule) = (table.next(), table.next());
+    let rows: Vec<Vec<String>> =
+        table.map(|line| line.trim_matches('|').split('|').map(|cell| cell.trim().to_string()).collect()).collect();
     assert!(!rows.is_empty(), "the table under '{heading}' is gone");
     rows
 }
 
 /// The texts between backticks.
 fn quoted(cell: &str) -> Vec<&str> {
-    cell.split('`').skip(1).step_by(2).collect()
+    cell.split('`').enumerate().filter(|(at, _)| at % 2 == 1).map(|(_, text)| text).collect()
 }
 
 /// The text of the file, or of every Rust file under the folder.
