@@ -1,4 +1,4 @@
-// MC-151: one turn of a loop: a line that says how it went, and opened, what it was asked for, planned, did, answered and changed.
+// MC-151: one turn of a loop: a line that says how it went, and opened, its result, judgement, changes, reason, plan and work.
 import { useEffect, useState, type ReactNode } from 'react';
 import { useServices } from '../app/context';
 import { Markdown } from '../conversation/MarkdownView';
@@ -7,6 +7,7 @@ import { StepDiff } from '../mighty/ResultRollUp';
 import { clockOf } from '../shell/reportRules';
 import { StatusGlyph } from '../shell/parts';
 import { failedCriterionLabel, formatDurationMs, formatUsd, guardFlagWords, improvementChip, judgeName, lensWords, verdictChip } from './model';
+import { diffShare, splitFilePath } from './report';
 import { answerLine, planDone, type LoopRound, type LoopTurn } from './rounds';
 import type { IterationOutcome, LoopJudgement, LoopRecord } from './types';
 
@@ -61,12 +62,29 @@ export function JudgementCard({ judgement }: { judgement: LoopJudgement }) {
   );
 }
 
-function Section({ name, label, note, children }: { name: string; label: string; note?: string; children: ReactNode }) {
+function Section({ name, label, note, compact, children }: {
+  name: string;
+  label: string;
+  note?: string;
+  compact?: boolean;
+  children: ReactNode;
+}) {
   return (
-    <section className="loop-round-section" data-testid={'loop-round-' + name}>
+    <section className={'loop-round-section' + (compact ? ' compact' : '')} data-testid={'loop-round-' + name}>
       <h4 className="loop-round-label">{label}{note && <span className="loop-round-note">{note}</span>}</h4>
       <div className="loop-round-content">{children}</div>
     </section>
+  );
+}
+
+function InlineDiffBar({ added, removed }: { added: number; removed: number }) {
+  const { addPct, delPct } = diffShare(added, removed);
+  if (addPct === 0 && delPct === 0) return null;
+  return (
+    <span className="loop-diff-bar" aria-hidden="true">
+      {addPct > 0 && <span className="loop-diff-bar-add" style={{ width: `${addPct}%` }} />}
+      {delPct > 0 && <span className="loop-diff-bar-del" style={{ width: `${delPct}%` }} />}
+    </span>
   );
 }
 
@@ -94,31 +112,52 @@ export function LoopRoundCard({ loop, turn, why, round, open, now, onToggle, onR
   const lacking = turn.judgements[0]?.verdict === 'notMet' ? answerLine(turn.judgements[0].reason) : '';
   // The snapshots' own count when the round is here (it is what its list shows), else the record's.
   const files = round && round.files.length > 0 ? round.files.length + round.more : it.changedFiles;
+  const showFoldedRow = failed.length > 0 || flags.length > 0 || flaky.length > 0 || (!open && (line || lacking || plan.all > 0));
+
   return (
-    <article className={'loop-iteration loop-round' + (turn.running ? ' current' : '')} id={'loop-turn-' + turn.key}
-      data-testid={iteration ? 'loop-iteration' : 'loop-improvement'} data-turn={turn.key}>
+    <article
+      className={'loop-iteration loop-round tone-' + chip.tone + (turn.running ? ' current' : '') + (open ? ' open' : '')}
+      id={'loop-turn-' + turn.key}
+      data-testid={iteration ? 'loop-iteration' : 'loop-improvement'}
+      data-turn={turn.key}
+    >
       <div className="loop-iteration-head">
-        <button type="button" className="loop-round-toggle" data-testid="loop-round-toggle" aria-expanded={open} aria-controls={'loop-round-body-' + turn.key}
-          title={t(open ? 'loop.ui.round.close' : 'loop.ui.round.open')} onClick={onToggle}>
-          <Icon name={open ? 'chevron-down' : 'chevron-right'} size={11} weight={2.6} />
+        <button
+          type="button"
+          className="loop-round-toggle"
+          data-testid="loop-round-toggle"
+          aria-expanded={open}
+          aria-controls={'loop-round-body-' + turn.key}
+          title={t(open ? 'loop.ui.round.close' : 'loop.ui.round.open')}
+          onClick={onToggle}
+        >
+          <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} weight={2.4} className="loop-round-chevron" />
           {turn.running ? <StatusGlyph tone="run" size={13} /> : <span className={'loop-dot tone-' + chip.tone} aria-hidden="true" />}
           <span className="loop-iteration-n">{name}</span>
         </button>
         <span className="loop-iteration-kind">{kind}</span>
         <span className={'loop-state-chip tone-' + chip.tone}>{chip.label}</span>
-        {took && <span className="loop-iteration-meta">{took}</span>}
-        <span className="loop-iteration-meta mono">{formatUsd(it.costUsd)}</span>
-        {files > 0 && (
-          <span className="loop-iteration-meta">
-            {t('loop.ui.iteration.changedFiles', { count: files })} <span className="loop-diff-add">+{it.added}</span> <span className="loop-diff-del">−{it.removed}</span>
-          </span>
-        )}
+        <div className="loop-iteration-metrics">
+          {took && <span className="loop-iteration-meta">{took}</span>}
+          <span className="loop-iteration-meta mono">{formatUsd(it.costUsd)}</span>
+          {files > 0 && (
+            <span className="loop-iteration-meta loop-iteration-diff">
+              <span>{t('loop.ui.iteration.changedFiles', { count: files })}</span>
+              <InlineDiffBar added={it.added} removed={it.removed} />
+              <span className="loop-diff-add">+{it.added}</span>{' '}
+              <span className="loop-diff-del">−{it.removed}</span>
+            </span>
+          )}
+        </div>
         <span className="spacer" />
         {(iteration || turn.runId) && (
-          <button type="button" className="link-button" data-testid="loop-iteration-reveal" onClick={onReveal}>{t('loop.ui.action.viewInPane')} →</button>
+          <button type="button" className="link-button loop-round-reveal" data-testid="loop-iteration-reveal" onClick={onReveal}>
+            {t('loop.ui.action.viewInPane')} →
+          </button>
         )}
       </div>
-      {(failed.length > 0 || flags.length > 0 || flaky.length > 0 || (!open && (line || lacking || plan.all > 0))) && (
+
+      {showFoldedRow && (
         <div className="loop-iteration-body">
           {flaky.length > 0 && (
             <span className="loop-iteration-flaky" data-testid="loop-iteration-flaky" title={flaky.map((id) => failedCriterionLabel(id, loop.criteria)).join('\n')}>
@@ -127,20 +166,31 @@ export function LoopRoundCard({ loop, turn, why, round, open, now, onToggle, onR
           )}
           {failed.map((id) => <span key={id} className="loop-criterion-chip status-failed">✗ {failedCriterionLabel(id, loop.criteria)}</span>)}
           {flags.map((flag) => <span key={flag} className="loop-criterion-chip status-failed">✗ {guardFlagWords(flag, t)}</span>)}
-          {!open && lacking && <span className="loop-criterion-chip status-pending loop-round-lacking" data-testid="loop-round-lacking" title={turn.judgements[0]?.reason}>{t('loop.ui.round.lacking', { reason: lacking })}</span>}
+          {!open && lacking && (
+            <span className="loop-criterion-chip status-pending loop-round-lacking" data-testid="loop-round-lacking" title={turn.judgements[0]?.reason}>
+              {t('loop.ui.round.lacking', { reason: lacking })}
+            </span>
+          )}
           {!open && (line
             ? <span className="loop-round-line" data-testid="loop-round-line">{line}</span>
             : plan.all > 0 && <span className="loop-round-line">{t('loop.ui.round.planCount', { done: plan.done, all: plan.all })}</span>)}
         </div>
       )}
+
       {open && (
         <div className="loop-round-body" id={'loop-round-body-' + turn.key} data-testid="loop-round-body">
-          <Asked why={why} asked={round?.asked ?? ''} />
-          {round ? <RoundBody loop={loop} round={round} /> : <p className="loop-after-empty">{t(turn.running ? 'loop.ui.round.starting' : 'loop.ui.round.none')}</p>}
-          {turn.judgements.length > 0 && (
-            <Section name="judged" label={t('loop.ui.judge.title')}>
-              {turn.judgements.map((judgement, index) => <JudgementCard key={judgement.at + String(index)} judgement={judgement} />)}
-            </Section>
+          {round ? (
+            <RoundBody loop={loop} round={round} judgements={turn.judgements} why={why} />
+          ) : (
+            <>
+              <Asked why={why} asked="" />
+              <p className="loop-after-empty">{t(turn.running ? 'loop.ui.round.starting' : 'loop.ui.round.none')}</p>
+              {turn.judgements.length > 0 && (
+                <Section name="judged" label={t('loop.ui.judge.title')}>
+                  {turn.judgements.map((judgement, index) => <JudgementCard key={judgement.at + String(index)} judgement={judgement} />)}
+                </Section>
+              )}
+            </>
           )}
         </div>
       )}
@@ -152,51 +202,40 @@ function Asked({ why, asked }: { why: string; asked: string }) {
   const { t } = useServices();
   const [whole, setWhole] = useState(false);
   return (
-    <Section name="why" label={t('loop.ui.round.why')}>
-      <span>{why}</span>
-      {asked && (
-        <button type="button" className="link-button" aria-expanded={whole} onClick={() => setWhole(!whole)}>
-          {t(whole ? 'loop.ui.round.hideAsked' : 'loop.ui.round.showAsked')}
-        </button>
-      )}
+    <Section name="why" label={t('loop.ui.round.why')} compact>
+      <div className="loop-round-why-row">
+        <span>{why}</span>
+        {asked && (
+          <button type="button" className="link-button" aria-expanded={whole} onClick={() => setWhole(!whole)}>
+            {t(whole ? 'loop.ui.round.hideAsked' : 'loop.ui.round.showAsked')}
+          </button>
+        )}
+      </div>
       {whole && <p className="loop-round-asked">{asked}</p>}
     </Section>
   );
 }
 
-function RoundBody({ loop, round }: { loop: LoopRecord; round: LoopRound }) {
+/** Inverted-pyramid turn details: Result & Judgement & Changes first, followed by Why, Plan and Work. */
+function RoundBody({
+  loop,
+  round,
+  judgements,
+  why,
+}: {
+  loop: LoopRecord;
+  round: LoopRound;
+  judgements: readonly LoopJudgement[];
+  why: string;
+}) {
   const { t } = useServices();
   const plan = planDone(round);
   const uses = Object.entries(round.uses).sort((a, b) => b[1] - a[1]);
+  const workEmpty = uses.length === 0 && round.said.length === 0 && round.helpers.length === 0;
+  const planPct = plan.all > 0 ? Math.round((plan.done / plan.all) * 100) : 0;
+
   return (
     <>
-      <Section name="plan" label={t('loop.ui.round.plan')} note={plan.all > 0 ? `${plan.done}/${plan.all}` : undefined}>
-        {plan.all === 0 ? <span className="loop-after-empty">{t('loop.ui.round.noPlan')}</span> : (
-          <ol className="loop-round-steps">
-            {round.plan.map((step, index) => {
-              const took = step.startedAt && step.endedAt ? formatDurationMs(Date.parse(step.endedAt) - Date.parse(step.startedAt)) : null;
-              return (
-                <li key={index} className={'loop-round-step ' + step.status}>
-                  <span className="loop-round-mark" aria-hidden="true">{stepMarks[step.status] ?? '○'}</span>
-                  <span className="loop-round-step-text">{step.text}</span>
-                  {took && <span className="loop-iteration-meta">{took}</span>}
-                  {step.files > 0 && <span className="loop-iteration-meta">{t('loop.ui.iteration.changedFiles', { count: step.files })}</span>}
-                </li>
-              );
-            })}
-          </ol>
-        )}
-      </Section>
-      <Section name="work" label={t('loop.ui.round.work')}>
-        {(uses.length > 0 || round.helpers.length > 0) && (
-          <div className="loop-round-uses">
-            {uses.map(([kind, count]) => <span key={kind} className="loop-iteration-kind">{useWords(kind, t)} {count}</span>)}
-            {round.helpers.length > 0 && <span className="loop-iteration-kind" title={round.helpers.map((h) => h.title).join('\n')}>{t('loop.ui.round.helpers', { count: round.helpers.length })}</span>}
-          </div>
-        )}
-        <Said said={round.said} />
-        {uses.length === 0 && round.said.length === 0 && round.helpers.length === 0 && <span className="loop-after-empty">{t('loop.ui.round.noWork')}</span>}
-      </Section>
       <Section name="result" label={t('loop.ui.round.result')}>
         {round.checks.length > 0 && (
           <ul className="loop-round-checks">
@@ -205,7 +244,7 @@ function RoundBody({ loop, round }: { loop: LoopRecord; round: LoopRound }) {
                 <span className="loop-progress-mark" aria-hidden="true">{check.passed === true ? '✓' : check.passed === false ? '✗' : '◌'}</span>
                 <span className="loop-progress-name">{failedCriterionLabel(check.id, loop.criteria)}</span>
                 <span className="loop-progress-line" title={check.summary}>{check.summary}</span>
-                <span className="loop-progress-time">{formatDurationMs(check.durationMs) ?? ''}</span>
+                <span className="loop-progress-time mono">{formatDurationMs(check.durationMs) ?? ''}</span>
               </li>
             ))}
           </ul>
@@ -213,7 +252,50 @@ function RoundBody({ loop, round }: { loop: LoopRecord; round: LoopRound }) {
         {round.answer ? <Answer text={round.answer} /> : round.live && <span className="loop-after-empty">{t('loop.ui.round.working')}</span>}
         {!round.answer && !round.live && round.checks.length === 0 && <span className="loop-after-empty">{t('loop.ui.round.noAnswer')}</span>}
       </Section>
+
+      {judgements.length > 0 && (
+        <Section name="judged" label={t('loop.ui.judge.title')}>
+          {judgements.map((judgement, index) => <JudgementCard key={judgement.at + String(index)} judgement={judgement} />)}
+        </Section>
+      )}
+
       <Files loop={loop} round={round} />
+
+      <div className="loop-round-process">
+        <Asked why={why} asked={round.asked} />
+        <Section name="plan" label={t('loop.ui.round.plan')} note={plan.all > 0 ? `${plan.done}/${plan.all}` : undefined} compact={plan.all === 0}>
+          {plan.all === 0 ? <span className="loop-after-empty">{t('loop.ui.round.noPlan')}</span> : (
+            <>
+              <span className={'loop-meter loop-round-plan-meter' + (plan.done === plan.all ? ' done' : '')} aria-hidden="true">
+                <span className="loop-meter-fill" style={{ width: `${planPct}%` }} />
+              </span>
+              <ol className="loop-round-steps">
+                {round.plan.map((step, index) => {
+                  const took = step.startedAt && step.endedAt ? formatDurationMs(Date.parse(step.endedAt) - Date.parse(step.startedAt)) : null;
+                  return (
+                    <li key={index} className={'loop-round-step ' + step.status}>
+                      <span className="loop-round-mark" aria-hidden="true">{stepMarks[step.status] ?? '○'}</span>
+                      <span className="loop-round-step-text">{step.text}</span>
+                      {took && <span className="loop-iteration-meta">{took}</span>}
+                      {step.files > 0 && <span className="loop-iteration-meta">{t('loop.ui.iteration.changedFiles', { count: step.files })}</span>}
+                    </li>
+                  );
+                })}
+              </ol>
+            </>
+          )}
+        </Section>
+        <Section name="work" label={t('loop.ui.round.work')} compact={workEmpty}>
+          {(uses.length > 0 || round.helpers.length > 0) && (
+            <div className="loop-round-uses">
+              {uses.map(([kind, count]) => <span key={kind} className="loop-iteration-kind">{useWords(kind, t)} {count}</span>)}
+              {round.helpers.length > 0 && <span className="loop-iteration-kind" title={round.helpers.map((h) => h.title).join('\n')}>{t('loop.ui.round.helpers', { count: round.helpers.length })}</span>}
+            </div>
+          )}
+          <Said said={round.said} />
+          {workEmpty && <span className="loop-after-empty">{t('loop.ui.round.noWork')}</span>}
+        </Section>
+      </div>
     </>
   );
 }
@@ -267,22 +349,48 @@ function Files({ loop, round }: { loop: LoopRecord; round: LoopRound }) {
   const shown = all ? round.files : round.files.slice(0, ROWS);
   const readable = !!round.base && !!round.tree;
   return (
-    <Section name="changes" label={t('loop.ui.round.changes')} note={round.files.length > 0 ? String(round.files.length + round.more) : undefined}>
+    <Section name="changes" label={t('loop.ui.round.changes')} note={round.files.length > 0 ? String(round.files.length + round.more) : undefined} compact={round.files.length === 0}>
       {round.files.length === 0 && <span className="loop-after-empty">{t(round.live ? 'loop.ui.round.noChangesYet' : 'loop.ui.round.noChanges')}</span>}
       {round.files.length > 0 && (
         <ul className="loop-round-files">
-          {shown.map((file) => (
-            <li key={file.path}>
-              <button type="button" className="loop-round-file" data-testid="loop-round-file" disabled={!readable} aria-expanded={showing === file.path}
-                title={t(showing === file.path ? 'graph.rollUp.hideDiff' : 'graph.rollUp.showDiff')} onClick={() => setShowing(showing === file.path ? null : file.path)}>
-                <span className={'loop-round-file-status status-' + file.status}>{file.status}</span>
-                <span className="loop-round-file-path mono">{file.status === 'R' && file.oldPath ? file.oldPath + ' → ' + file.path : file.path}</span>
-                {file.added !== undefined && <span className="loop-diff-add">+{file.added}</span>}
-                {file.removed !== undefined && <span className="loop-diff-del">−{file.removed}</span>}
-              </button>
-              {showing === file.path && readable && <StepDiff paneId={loop.paneId} section={{ base: round.base!, tree: round.tree! }} file={file} t={t} />}
-            </li>
-          ))}
+          {shown.map((file) => {
+            const { dir, name } = splitFilePath(file.path);
+            const isOpen = showing === file.path;
+            return (
+              <li key={file.path}>
+                <button
+                  type="button"
+                  className={'loop-round-file' + (isOpen ? ' open' : '')}
+                  data-testid="loop-round-file"
+                  disabled={!readable}
+                  aria-expanded={isOpen}
+                  title={t(isOpen ? 'graph.rollUp.hideDiff' : 'graph.rollUp.showDiff')}
+                  onClick={() => setShowing(isOpen ? null : file.path)}
+                >
+                  <span className={'loop-round-file-status status-' + file.status}>{file.status}</span>
+                  <span className="loop-round-file-path mono" title={file.status === 'R' && file.oldPath ? file.oldPath + ' → ' + file.path : file.path}>
+                    {file.status === 'R' && file.oldPath ? (
+                      <>
+                        <span className="loop-file-dir">{file.oldPath} → </span>
+                        <span className="loop-file-name">{file.path}</span>
+                      </>
+                    ) : (
+                      <>
+                        {dir && <span className="loop-file-dir">{dir}</span>}
+                        <span className="loop-file-name">{name}</span>
+                      </>
+                    )}
+                  </span>
+                  {file.added !== undefined && file.removed !== undefined && (
+                    <InlineDiffBar added={file.added} removed={file.removed} />
+                  )}
+                  {file.added !== undefined && <span className="loop-diff-add">+{file.added}</span>}
+                  {file.removed !== undefined && <span className="loop-diff-del">−{file.removed}</span>}
+                </button>
+                {isOpen && readable && <StepDiff paneId={loop.paneId} section={{ base: round.base!, tree: round.tree! }} file={file} t={t} />}
+              </li>
+            );
+          })}
         </ul>
       )}
       {round.files.length > ROWS && (

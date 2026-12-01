@@ -1,32 +1,66 @@
-// MC-119: main-area loop detail view (mockup section A): header, stats, criteria chips (L1–L4), guard flags,
-// and iteration timeline with 창에서 보기 revealing each iteration's runId in its pane.
-import { useEffect, useMemo, useState } from 'react';
+// MC-119 / MC-151: main-area loop result report: slim sticky bar, verdict hero, KPI scorecard,
+// verification matrix, consolidated outcome summary, and interactive turn-by-turn journey.
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import { SidebarToggle } from '../dashboard/Dashboard';
 import { Icon } from '../icons/Icon';
 import { clockOf } from '../shell/reportRules';
+import { StatusGlyph } from '../shell/parts';
 import { closeLoopDetail } from './events';
 import { LoopProgressCard } from './LoopProgressCard';
+import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero } from './LoopReportSummary';
 import {
-  criterionDetail, criterionTitle, drivenMinutes, formatDurationMs, formatMinutes, formatUsd, guardFlagWords, hasGuardFlags, improveEndWords, isFinished, iterationProgress, loopReview, meterFraction, pauseReasonWords, phaseWords, ranLong, stateChip, stopReasonWords,
+  drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished,
+  pauseReasonWords, phaseWords, ranLong, stateChip, stopReasonWords,
 } from './model';
 import { JudgementCard, LoopRoundCard, turnLabel } from './LoopRoundCard';
-import { loopTurns, roundOf, whyTurn } from './rounds';
-import type { CriterionStatus, LoopRecord } from './types';
+import {
+  buildLoopReport, filterTurns, formatLoopReportMarkdown,
+  type TurnFilter,
+} from './report';
+import { roundOf, whyTurn, type LoopRoundsAnswer, type LoopTurn } from './rounds';
+import type { LoopRecord } from './types';
 import { useLoopRounds } from './useLoopRounds';
 import './loops.css';
 
-const criterionMark: Record<CriterionStatus, string> = {
-  passed: '✓',
-  failed: '✗',
-  pending: '◌',
-};
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to legacy textarea copy.
+  }
+  if (typeof document === 'undefined' || !document.body) return false;
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.setAttribute('readonly', '');
+  field.style.position = 'fixed';
+  field.style.opacity = '0';
+  document.body.appendChild(field);
+  field.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  } finally {
+    document.body.removeChild(field);
+  }
+  return ok;
+}
 
-export function LoopDetail({ loop }: { loop: LoopRecord }) {
+export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; initialRounds?: LoopRoundsAnswer | null }) {
   const { t, bridge, store } = useServices();
   const [busy, setBusy] = useState<'pause' | 'resume' | 'stop' | 'forget' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [copied, setCopied] = useState(false);
+  const [filter, setFilter] = useState<TurnFilter>('all');
+  const [openTurns, setOpenTurns] = useState<Record<string, boolean>>({});
+  const copiedTimer = useRef<number | null>(null);
+
   const paneOpen = useStoreSelector((state) => state.snapshot?.sessions.some((s) => s.id === loop.paneId) ?? false);
   const paneTitle = useStoreSelector((state) => state.snapshot?.sessions.find((s) => s.id === loop.paneId)?.title);
   // MC-135: the loop's own bot works on a branch of its own worktree.
@@ -39,14 +73,27 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
     return () => window.clearInterval(timer);
   }, [loop.state]);
 
-  // Clear stale action error when switching to another loop.
-  useEffect(() => { setError(null); }, [loop.id]);
+  // Reset per-loop local UI state when switching to another loop.
+  useEffect(() => {
+    setError(null);
+    setCopied(false);
+    setFilter('all');
+    setOpenTurns({});
+  }, [loop.id]);
+
+  useEffect(() => () => {
+    if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+  }, []);
+
+  const loadedRounds = useLoopRounds(loop);
+  const rounds = loadedRounds ?? initialRounds;
+
+  const report = useMemo(() => buildLoopReport(loop, rounds, paneOpen), [loop, rounds, paneOpen]);
 
   // MC-153: merged with git rather than the app: the host sees it as it reads the worktree, and the loop then says so.
-  const review = loopReview(loop, paneOpen);
   useEffect(() => {
-    if (review === 'open') void bridge.call('paneWorktreeStatus', { id: loop.paneId }).catch(() => {});
-  }, [bridge, loop.paneId, review]);
+    if (report.review === 'open') void bridge.call('paneWorktreeStatus', { id: loop.paneId }).catch(() => {});
+  }, [bridge, loop.paneId, report.review]);
 
   const runAction = async (kind: 'pause' | 'resume' | 'stop' | 'forget', method: string) => {
     if (busy) return;
@@ -74,9 +121,16 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
     store.dispatch({ kind: 'aim', paneId: loop.paneId, ...(runId ? { runId } : {}) });
   };
 
+  const handleCopyReport = async () => {
+    const md = formatLoopReportMarkdown(loop, rounds, t, { now, paneOpen, branch });
+    const ok = await copyText(md);
+    if (!ok) return;
+    setCopied(true);
+    if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+    copiedTimer.current = window.setTimeout(() => setCopied(false), 2000);
+  };
+
   const chip = stateChip(loop, t);
-  const { current, max } = iterationProgress(loop);
-  const iterShare = meterFraction(current, max);
   const elapsed = drivenMinutes(loop, now);
   const long = ranLong(loop, now);
   const finished = isFinished(loop);
@@ -87,15 +141,32 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
   // MC-132: a loop that paused itself says why, where a finished one says its stop reason.
   const stopLabel = pauseReasonWords(loop, t) || stopReasonWords(loop.stopReason, t);
   const checking = loop.state === 'running' && (loop.progress?.checks?.length ?? 0) > 0;
-  const judgements = loop.judgements ?? [];
+
   // MC-151: every turn in one line of time, the newest first.
-  const { turns, loose } = useMemo(() => loopTurns(loop), [loop]);
-  const newest = [...turns].reverse();
-  const rounds = useLoopRounds(loop);
-  const [openTurns, setOpenTurns] = useState<Record<string, boolean>>({});
+  const { turns, looseJudgements } = report;
+  const newest = useMemo(() => [...turns].reverse(), [turns]);
+  const filteredNewest = useMemo(() => filterTurns(newest, filter), [newest, filter]);
+  const showFilters = turns.length > 1 && (report.issueTurnCount > 0 || report.improvementTurnCount > 0);
+
+  const isTurnOpen = (turn: LoopTurn) => openTurns[turn.key] ?? (turn.running || turn === newest[0]);
+  const allShownOpen = filteredNewest.length > 0 && filteredNewest.every(isTurnOpen);
+
+  const toggleAllTurns = () => {
+    const nextOpen = !allShownOpen;
+    setOpenTurns((was) => {
+      const updated = { ...was };
+      for (const turn of filteredNewest) updated[turn.key] = nextOpen;
+      return updated;
+    });
+  };
+
   const jumpTo = (key: string) => {
+    const needsReset = filter !== 'all' && !filteredNewest.some((turn) => turn.key === key);
+    if (needsReset) setFilter('all');
     setOpenTurns((was) => ({ ...was, [key]: true }));
-    document.getElementById('loop-turn-' + key)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    const scroll = () => document.getElementById('loop-turn-' + key)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    if (needsReset && typeof requestAnimationFrame === 'function') requestAnimationFrame(scroll);
+    else scroll();
   };
 
   return (
@@ -103,13 +174,25 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
       <header className="loop-detail-header">
         <div className="loop-detail-title-row">
           <SidebarToggle />
-          <span className={'loop-dot tone-' + chip.tone} aria-hidden="true" />
+          {loop.state === 'running'
+            ? <StatusGlyph tone="run" size={14} />
+            : <span className={'loop-dot tone-' + chip.tone} aria-hidden="true" />}
           <h2 className="loop-detail-title" title={loop.title}>{loop.title}</h2>
           <span className={'loop-state-chip tone-' + chip.tone} data-testid="loop-detail-state">
             {phaseLabel ? `${chip.label} · ${phaseLabel}` : chip.label}
           </span>
           <span className="spacer" />
           <div className="loop-detail-actions">
+            <button
+              type="button"
+              className="loop-btn"
+              data-testid="loop-copy-report"
+              title={t('loop.ui.report.copyHelp')}
+              onClick={() => void handleCopyReport()}
+            >
+              <Icon name={copied ? 'check' : 'copy'} size={12} weight={2} />
+              <span>{t(copied ? 'loop.ui.report.copied' : 'loop.ui.report.copy')}</span>
+            </button>
             {loop.state === 'running' && (
               <>
                 {loop.pausing ? (
@@ -153,175 +236,176 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
             </button>
           </div>
         </div>
-
-        <p className="loop-detail-goal" data-testid="loop-detail-goal">{loop.goal}</p>
-        {review && (
-          <div className="loop-detail-review" data-testid="loop-detail-review" data-review={review}>
-            {review === 'merged' && <span className="loop-dot tone-done" aria-hidden="true" />}
-            <span className="loop-detail-review-words">
-              {review === 'open' ? t('loop.ui.detail.review')
-                : review === 'merged' ? t('loop.ui.detail.merged', { sha: (loop.mergedCommit ?? '').slice(0, 8) })
-                  : t('loop.ui.detail.reviewClosed')}
-            </span>
-            {review === 'open' && <button type="button" className="loop-btn primary" data-testid="loop-detail-review-open" onClick={() => viewInPane(null)}>{t('loop.ui.detail.reviewOpen')}</button>}
-          </div>
-        )}
-
-        <div className="loop-detail-meta">
-          {paneTitle && (
-            <button type="button" className="link-button" data-testid="loop-detail-pane" onClick={() => viewInPane(null)}>
-              {loop.bot ? t('loop.ui.detail.bot', { bot: loop.bot }) : t('loop.ui.detail.pane', { pane: paneTitle })}
-            </button>
-          )}
-          {loop.bot && branch && <span className="mono" data-testid="loop-detail-branch">{t('loop.ui.detail.branch', { branch })}</span>}
-          {loop.baseCommit && (
-            <span className="mono">{t('loop.ui.detail.baseCommit', { sha: loop.baseCommit.slice(0, 7) })}</span>
-          )}
-          {stopLabel && (
-            <span className={'loop-state-chip tone-' + chip.tone}>{stopLabel}</span>
-          )}
-        </div>
-
-        {long && (
-          <div className="loop-detail-long" role="status" data-testid="loop-detail-long">
-            <span className="loop-dot tone-wait" aria-hidden="true" />
-            <span>{t('loop.ui.long.banner', { time: formatMinutes(elapsed, t), set: formatMinutes(loop.limits.maxMinutes, t) })}</span>
-          </div>
-        )}
-        {error && <div className="loop-detail-error" role="alert" data-testid="loop-detail-error">{error}</div>}
-
-        <div className="loop-detail-stats">
-          <div className="loop-stat">
-            <span className="loop-stat-label">{t('loop.ui.stat.iterations')}</span>
-            <div className="loop-stat-value">
-              <span>{current} / {max}</span>
-              <span className="loop-meter" aria-hidden="true">
-                <span className="loop-meter-fill" style={{ width: `${Math.round(iterShare * 100)}%` }} />
-              </span>
-            </div>
-          </div>
-          <div className="loop-stat">
-            <span className="loop-stat-label">{t('loop.ui.stat.cost')}</span>
-            <div className="loop-stat-value">
-              <span>{formatUsd(loop.costUsd)}</span>
-            </div>
-          </div>
-          <div className="loop-stat">
-            <span className="loop-stat-label">{t('loop.ui.stat.elapsed')}</span>
-            <div className="loop-stat-value">
-              <span className={long ? 'tone-text-wait' : undefined} data-testid="loop-elapsed">{formatMinutes(elapsed, t)}</span>
-            </div>
-          </div>
-          <div className="loop-stat">
-            <span className="loop-stat-label">{t('loop.ui.stat.guard')}</span>
-            <div className="loop-stat-value">
-              <span className={loop.guard?.unavailable || guardFlags.length > 0 ? 'tone-text-wait' : 'tone-text-done'} data-testid="loop-guard-summary">
-                {loop.guard?.unavailable
-                  ? t(loop.guard.unavailableReason === 'noGit' ? 'loop.ui.guard.unavailableNoGit' : 'loop.ui.guard.unavailable')
-                  : guardFlags.length === 0 ? t('loop.ui.guard.clean') : t('loop.ui.guard.flagCount', { count: guardFlags.length })}
-              </span>
-            </div>
-          </div>
-        </div>
       </header>
 
-      <LoopProgressCard loop={loop} onOpenBot={() => viewInPane(null)} />
-
-      {/* MC-141: while a round runs, its checks are above; what the chips know is the round before. */}
-      {(!checking || loop.requireNewTest) && <div className="loop-criteria-bar" data-testid="loop-criteria">
-        <span className="loop-criteria-label">{t('loop.ui.criteria.label')}</span>
-        {!checking && loop.criteria.map((c) => {
-          const ev = c.evidence;
-          const dur = formatDurationMs(ev?.durationMs);
-          // MC-130: the chip says the check in words; where it runs and what, on hover.
-          const tip = [
-            criterionTitle(c),
-            criterionDetail(c, t),
-            loop.baseline?.passed.includes(c.id) ? t('loop.ui.criteria.passedAtStart') : '',
-            ev?.summary ?? '',
-            dur ?? '',
-          ].filter(Boolean).join('\n');
-          return (
-            <span key={c.id} className={'loop-criterion-chip status-' + c.status} data-testid="loop-criterion-chip" title={tip}>
-              <span aria-hidden="true">{criterionMark[c.status] ?? '◌'}</span>
-              <span>{criterionTitle(c)}</span>
-              {c.status === 'failed' && ev?.summary && <span className="loop-criterion-evidence">· {ev.summary}</span>}
-            </span>
-          );
-        })}
-        {loop.requireNewTest && (
-          <span className="loop-criterion-chip status-pending" data-testid="loop-criterion-new-test" title={t('loop.ui.criteria.needsNewTestHelp')}>
-            <span aria-hidden="true">＋</span>
-            <span>{t('loop.ui.criteria.needsNewTest')}</span>
-          </span>
-        )}
-      </div>}
-
       <div className="loop-detail-body">
-        {showGuardCard && (
-          <article className="loop-guard-card" data-testid="loop-guard-card">
-            <div className="loop-guard-head">
-              <span className="loop-dot tone-wait" aria-hidden="true" />
-              <span>{t('loop.ui.guard.title')}</span>
-              <span className="spacer" />
-              <span className="loop-state-chip tone-wait">{t('loop.ui.guard.flagCount', { count: Math.max(guardFlags.length, touched.length > 0 ? 1 : 0) })}</span>
-            </div>
-            {guardFlags.length > 0 && (
-              <div className="loop-guard-flags">
-                {guardFlags.map((flag) => (
-                  <span key={flag} className="loop-state-chip tone-wait" data-testid="loop-guard-flag">{guardFlagWords(flag, t)}</span>
-                ))}
-              </div>
-            )}
-            <div className="loop-guard-meta">
-              <span>{t('loop.ui.guard.protectedFiles', { count: loop.guard.protectedFiles })}</span>
-              <span>{t('loop.ui.guard.tests', { start: loop.guard.testsAtStart, now: loop.guard.testsNow })}</span>
-              {loop.guard.skipsAdded > 0 && <span>{t('loop.ui.guard.skips', { count: loop.guard.skipsAdded })}</span>}
-            </div>
-            {touched.length > 0 && (
-              <div className="loop-guard-touched">
-                <span>{t('loop.ui.guard.touched')}:</span>
-                {touched.map((file) => <span key={file} className="loop-guard-path">{file}</span>)}
-              </div>
-            )}
-          </article>
-        )}
-
-        {newest.length > 1 && (
-          <nav className="loop-strip" data-testid="loop-strip" aria-label={t('loop.ui.round.strip')}>
-            {turns.map((turn) => {
-              const label = turnLabel(turn, t);
-              return (
-                <button key={turn.key} type="button" className={'loop-strip-item' + (turn.running ? ' now' : '')} title={label.chip.label} onClick={() => jumpTo(turn.key)}>
-                  <span className={'loop-dot tone-' + label.chip.tone} aria-hidden="true" />{label.name}
-                </button>
-              );
-            })}
-          </nav>
-        )}
-        {loop.judge && judgements.length === 0 && <p className="loop-after-empty">{t('loop.ui.judge.title')} · {t('loop.ui.judge.waiting')}</p>}
-        {loop.improveEnd && (
-          <p className="loop-after-empty" data-testid="loop-improve-end">{t('loop.ui.improve.title')} · {improveEndWords(loop.improveEnd, t)}</p>
-        )}
-        {loose.map((judgement, index) => <JudgementCard key={judgement.at + String(index)} judgement={judgement} />)}
-        {newest.length === 0 && <div className="loop-timeline-empty">{t('loop.ui.timeline.empty')}</div>}
-        {newest.map((turn) => (
-          <LoopRoundCard
-            key={turn.key}
+        <div className="loop-detail-container">
+          <LoopReportHero
             loop={loop}
-            turn={turn}
-            why={whyTurn(loop, turns, turns.indexOf(turn), t)}
-            round={roundOf(rounds, turn)}
-            open={openTurns[turn.key] ?? (turn.running || turn === newest[0])}
-            now={now}
-            onToggle={() => setOpenTurns((was) => ({ ...was, [turn.key]: !(was[turn.key] ?? (turn.running || turn === newest[0])) }))}
-            onReveal={() => viewInPane(turn.runId)}
+            report={report}
+            stopLabel={stopLabel}
+            paneTitle={paneTitle}
+            branch={branch}
+            onViewPane={() => viewInPane(null)}
           />
-        ))}
 
-        <div className="loop-timeline-start">
-          <span>{t('loop.ui.timeline.started', { at: clockOf(loop.startedAt) || loop.startedAt })}</span>
-          {loop.baseCommit && <span className="mono">{t('loop.ui.detail.baseCommit', { sha: loop.baseCommit.slice(0, 7) })}</span>}
+          {long && (
+            <div className="loop-detail-long" role="status" data-testid="loop-detail-long">
+              <span className="loop-dot tone-wait" aria-hidden="true" />
+              <span>{t('loop.ui.long.banner', { time: formatMinutes(elapsed, t), set: formatMinutes(loop.limits.maxMinutes, t) })}</span>
+            </div>
+          )}
+          {error && <div className="loop-detail-error" role="alert" data-testid="loop-detail-error">{error}</div>}
+
+          <LoopProgressCard loop={loop} onOpenBot={() => viewInPane(null)} />
+
+          <LoopMetricCards loop={loop} report={report} elapsed={elapsed} long={long} />
+
+          <LoopCriteriaCard loop={loop} report={report} checking={checking} />
+
+          {showGuardCard && (
+            <article className="loop-guard-card" data-testid="loop-guard-card">
+              <div className="loop-guard-head">
+                <Icon name="shield" size={14} weight={2} className="tone-text-wait" />
+                <span>{t('loop.ui.guard.title')}</span>
+                <span className="spacer" />
+                <span className="loop-state-chip tone-wait">{t('loop.ui.guard.flagCount', { count: Math.max(guardFlags.length, touched.length > 0 ? 1 : 0) })}</span>
+              </div>
+              {guardFlags.length > 0 && (
+                <div className="loop-guard-flags">
+                  {guardFlags.map((flag) => (
+                    <span key={flag} className="loop-state-chip tone-wait" data-testid="loop-guard-flag">{guardFlagWords(flag, t)}</span>
+                  ))}
+                </div>
+              )}
+              <div className="loop-guard-meta">
+                <span>{t('loop.ui.guard.protectedFiles', { count: loop.guard.protectedFiles })}</span>
+                <span>{t('loop.ui.guard.tests', { start: loop.guard.testsAtStart, now: loop.guard.testsNow })}</span>
+                {loop.guard.skipsAdded > 0 && <span>{t('loop.ui.guard.skips', { count: loop.guard.skipsAdded })}</span>}
+              </div>
+              {touched.length > 0 && (
+                <div className="loop-guard-touched">
+                  <span>{t('loop.ui.guard.touched')}:</span>
+                  {touched.map((file) => <span key={file} className="loop-guard-path">{file}</span>)}
+                </div>
+              )}
+            </article>
+          )}
+
+          <LoopOutcomeSummary loop={loop} report={report} onJumpToTurn={jumpTo} />
+
+          <section className="loop-timeline-section" aria-label={t('loop.ui.report.timelineTitle')}>
+            <div className="loop-timeline-header">
+              <Icon name="list-checks" size={14} weight={1.9} className="loop-report-card-icon" />
+              <h3 className="loop-report-card-title">{t('loop.ui.report.timelineTitle')}</h3>
+              {turns.length > 0 && (
+                <span className="loop-iteration-kind mono">{t('loop.ui.report.turnsCount', { count: turns.length })}</span>
+              )}
+              <span className="spacer" />
+              {showFilters && (
+                <div className="loop-filter-segmented" role="group" aria-label={t('loop.ui.report.timelineTitle')}>
+                  <button
+                    type="button"
+                    className={'loop-filter-btn' + (filter === 'all' ? ' active' : '')}
+                    data-testid="loop-filter-all"
+                    aria-pressed={filter === 'all'}
+                    onClick={() => setFilter('all')}
+                  >
+                    {t('loop.ui.report.filter.all')}
+                  </button>
+                  {report.issueTurnCount > 0 && (
+                    <button
+                      type="button"
+                      className={'loop-filter-btn' + (filter === 'issues' ? ' active' : '')}
+                      data-testid="loop-filter-issues"
+                      aria-pressed={filter === 'issues'}
+                      onClick={() => setFilter('issues')}
+                    >
+                      {t('loop.ui.report.filter.issues')} ({report.issueTurnCount})
+                    </button>
+                  )}
+                  {report.improvementTurnCount > 0 && (
+                    <button
+                      type="button"
+                      className={'loop-filter-btn' + (filter === 'improvements' ? ' active' : '')}
+                      data-testid="loop-filter-improvements"
+                      aria-pressed={filter === 'improvements'}
+                      onClick={() => setFilter('improvements')}
+                    >
+                      {t('loop.ui.report.filter.improvements')} ({report.improvementTurnCount})
+                    </button>
+                  )}
+                </div>
+              )}
+              {filteredNewest.length > 1 && (
+                <button
+                  type="button"
+                  className="loop-btn ghost loop-toggle-all"
+                  data-testid="loop-toggle-all"
+                  onClick={toggleAllTurns}
+                >
+                  <Icon name={allShownOpen ? 'fold-vertical' : 'unfold-vertical'} size={12} weight={2} />
+                  <span>{t(allShownOpen ? 'loop.ui.report.collapseAll' : 'loop.ui.report.expandAll')}</span>
+                </button>
+              )}
+            </div>
+
+            {newest.length > 1 && (
+              <nav className="loop-strip" data-testid="loop-strip" aria-label={t('loop.ui.round.strip')}>
+                {turns.map((turn, idx) => {
+                  const label = turnLabel(turn, t);
+                  const open = isTurnOpen(turn);
+                  return (
+                    <span key={turn.key} className="loop-strip-node">
+                      {idx > 0 && <span className="loop-strip-connector" aria-hidden="true" />}
+                      <button
+                        type="button"
+                        className={'loop-strip-item tone-' + label.chip.tone + (turn.running ? ' now' : '') + (open ? ' open' : '')}
+                        title={`${label.name} · ${label.kind} · ${label.chip.label}`}
+                        onClick={() => jumpTo(turn.key)}
+                      >
+                        <span className={'loop-dot tone-' + label.chip.tone} aria-hidden="true" />
+                        <span className="loop-strip-name">{label.name}</span>
+                        <span className="loop-strip-sub">{label.chip.label}</span>
+                      </button>
+                    </span>
+                  );
+                })}
+              </nav>
+            )}
+
+            {looseJudgements.map((judgement, index) => (
+              <div key={judgement.at + String(index)} className="loop-report-card">
+                <JudgementCard judgement={judgement} />
+              </div>
+            ))}
+
+            {newest.length === 0 ? (
+              <div className="loop-timeline-empty">{t('loop.ui.timeline.empty')}</div>
+            ) : filteredNewest.length === 0 ? (
+              <div className="loop-timeline-empty">{t('loop.ui.report.filterEmpty')}</div>
+            ) : (
+              filteredNewest.map((turn) => (
+                <LoopRoundCard
+                  key={turn.key}
+                  loop={loop}
+                  turn={turn}
+                  why={whyTurn(loop, turns, turns.indexOf(turn), t)}
+                  round={roundOf(rounds, turn)}
+                  open={isTurnOpen(turn)}
+                  now={now}
+                  onToggle={() => setOpenTurns((was) => ({ ...was, [turn.key]: !(was[turn.key] ?? (turn.running || turn === newest[0])) }))}
+                  onReveal={() => viewInPane(turn.runId)}
+                />
+              ))
+            )}
+
+            <div className="loop-timeline-start">
+              <Icon name="clock" size={12} weight={1.9} />
+              <span>{t('loop.ui.timeline.started', { at: clockOf(loop.startedAt) || loop.startedAt })}</span>
+              {loop.baseCommit && <span className="mono">{t('loop.ui.detail.baseCommit', { sha: loop.baseCommit.slice(0, 7) })}</span>}
+            </div>
+          </section>
         </div>
       </div>
     </section>
