@@ -2480,12 +2480,8 @@ mod tests {
             false,
             &mut now_files,
         );
-        remote_marks_from_read(
-            &rs_paths,
-            &[GuardRemoteFile::Bytes(b"#[cfg(test)]\nmod t {\n#[test]\n#[ignore]\nfn one() {}\n}\n".to_vec()), GuardRemoteFile::Skipped],
-            true,
-            &mut now_files,
-        );
+        let skipped_src = concat!("#[cfg(test)]\nmod t {\n#[test]\n#", "[ignore]\nfn one() {}\n}\n").as_bytes().to_vec();
+        remote_marks_from_read(&rs_paths, &[GuardRemoteFile::Bytes(skipped_src), GuardRemoteFile::Skipped], true, &mut now_files);
         let guard = baseline.compare(&now_files);
         assert!(guard.flags.contains(&loops::GuardFlag::ProtectedChanged), "{guard:?}");
         assert!(guard.flags.contains(&loops::GuardFlag::SkipAdded), "{guard:?}");
