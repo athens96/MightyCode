@@ -31,10 +31,10 @@
 
 | 도구 | 모양 | 라이선스 | 별 | 특징 | 주의 | 우리 판단 |
 |---|---|---|---|---|---|---|
-| [Playwright CLI](https://github.com/microsoft/playwright-cli) | CLI·스킬 | Apache-2.0 | 15,574 | 코딩 에이전트에 권하는 쪽. 기본은 메모리 프로필 | 허용 목록은 보안 경계가 아니고 리디렉션에 걸리지 않음 | 추천 목록(MC-172) |
+| [Playwright CLI](https://github.com/microsoft/playwright-cli) | CLI·스킬 | Apache-2.0 | 15,574 | 코딩 에이전트에 권하는 쪽. 기본은 메모리 프로필 | 허용 목록은 보안 경계가 아니고 리디렉션에 걸리지 않음 | 버전 고정·메모리 프로필로 추천 목록(MC-172). 허용 목록은 경계로 치지 않음 |
 | [Playwright MCP](https://github.com/microsoft/playwright-mcp) | MCP | Apache-2.0 | 40,364 | 접근성 스냅샷, CDP 주소와 확장으로 로그인된 브라우저에 붙기 | 스스로 보안 경계가 아니라고 적음. 코드 실행 도구가 있음 | CLI를 먼저 권함 |
-| [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) | MCP·CLI·스킬 | Apache-2.0 | 59,988 | 성능 추적·네트워크·콘솔 디버깅 | 사용 통계가 기본 켜짐, 허용 목록을 찾지 못함 | 격리·통계 끔으로 추천 목록(MC-172) |
-| [agent-browser](https://github.com/vercel-labs/agent-browser) | CLI·MCP·스킬 | Apache-2.0 | 54,837 | 요소 번호(ref), 도메인 허용 목록·행동 정책·확인·출력 경계 | 모두 직접 켜야 함. 허용 목록은 CDP·프로필과 함께 못 씀 | 추천 목록, 안전층(MC-166)의 본보기 |
+| [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) | MCP·CLI·스킬 | Apache-2.0 | 59,988 | 성능 추적·네트워크·콘솔 디버깅 | 사용 통계가 기본 켜짐, 허용 목록을 찾지 못함 | 버전 고정·격리 프로필·통계 끔으로 추천 목록(MC-172). 허용 목록이 없으니 로그인된 브라우저에 붙이지 않음 |
+| [agent-browser](https://github.com/vercel-labs/agent-browser) | CLI·MCP·스킬 | Apache-2.0 | 54,837 | 요소 번호(ref), 도메인 허용 목록·행동 정책·확인·출력 경계 | 모두 직접 켜야 함. 허용 목록은 CDP·프로필과 함께 못 씀 | 버전 고정, 도메인 허용 목록·행동 확인을 켠 채 추천 목록(MC-172). 안전층(MC-166)의 본보기 |
 | [browser-use](https://github.com/browser-use/browser-use) | CLI·라이브러리 | MIT | 122,437 | 모델이 Python으로 Chrome을 다룸 | 스스로 샌드박스가 아니라고 적음. 인증 없는 디버그 포트 | 넣지 않음 |
 | [webapp-testing](https://github.com/anthropics/skills/tree/main/skills/webapp-testing) | 스킬 | 읽지 않음 | — | dev 서버를 띄우고 Playwright 스크립트를 짬 | 격리와 허용 목록 없음 | 라이선스 확인 뒤 정함 |
 
@@ -44,7 +44,7 @@
 |---|---|---|---|---|---|---|
 | [cua-driver](https://github.com/trycua/cua) | MCP·CLI·스킬 | MIT | 33,463 | macOS 14+·Windows·Linux. 접근성 트리와 그림, 실제 커서를 움직이지 않고 뒤에서 | macOS 비공개 API에 기대고 원격 측정이 기본 켜짐(둘 다 Hermes 문서). 선택 부품은 AGPL, 앱 일부는 FSL | 시험 후보(MC-169) |
 | [Peekaboo](https://github.com/openclaw/Peekaboo) | MCP·CLI | MIT | 5,559 | macOS 15+. 요소 번호, 뒤에서 입력, 앞쪽은 따로 허용 | 화면 기록·손쉬운 사용·입력 권한 | 시험 후보(MC-169) |
-| [Windows-MCP](https://github.com/CursorTouch/Windows-MCP) | MCP | MIT | 12,357 | Windows 10/11. UI Automation 트리 | 실제 커서를 움직임, 원격 측정 기본 켜짐, 답이 없으면 조작을 시작함 | 경고와 함께 따로(MC-172) |
+| [Windows-MCP](https://github.com/CursorTouch/Windows-MCP) | MCP | MIT | 12,357 | Windows 10/11. UI Automation 트리 | 실제 커서를 움직임, 원격 측정 기본 켜짐, 답이 없으면 조작을 시작함 | 버전 고정·원격 측정 끔, 경고와 함께 따로(MC-172) |
 | [open-computer-use](https://github.com/iFurySt/open-codex-computer-use) | MCP·CLI·스킬 | MIT | 3,124 | macOS·Windows·Linux, 요소 번호 | 잠긴 Mac을 잠깐 푸는 기능 | 넣지 않음 |
 | [native-devtools-mcp](https://github.com/sh3ll3x3c/native-devtools-mcp) | MCP | MIT | 142 | macOS·Windows·Android, 접근성 동작과 OCR | 작은 프로젝트 | 넣지 않음 |
 | [winappCli](https://github.com/microsoft/winappCli) | CLI | MIT | 1,404 | Microsoft의 UI Automation 명령(트리·누르기·찍기) | 공개 미리보기 | Windows 차례에 다시 봄 |
@@ -84,6 +84,8 @@ OpenClaw는 Peekaboo(대안 cua)를, Hermes Agent는 cua-driver를 얹어 쓴다
 | 비공개 API | 뒤에서 하는 입력은 macOS 업데이트에 깨질 수 있음(https://hermes-agent.nousresearch.com/docs/user-guide/features/computer-use) | MC-169 |
 | 거짓 성공 보고 | API 문서가 동작의 실제 결과를 확인하라고 권함(https://developers.openai.com/api/docs/guides/tools-computer-use) | MC-165 |
 | 공급망 | `@latest` 실행과 기본으로 켜진 원격 측정(https://github.com/ChromeDevTools/chrome-devtools-mcp) | MC-172 |
+| DevTools 포트로 승인을 건너뜀 | 우리 브라우저는 인증 없는 루프백 포트를 연다. Chrome DevTools MCP 문서도 컴퓨터의 어떤 프로그램이든 붙어 브라우저를 조종할 수 있다고 경고함(https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/main/docs/advanced-usage.md). 에이전트의 셸 명령도 그렇다 | `--remote-debugging-pipe`로 바꿈: MC-166. 로그인 프로필은 샌드박스에서만: MC-167 |
+| 스크린샷에 든 남의 화면과 비밀값 | 모든 창의 스크린샷이 한 폴더에 있고 그 경로를 에이전트에게 준다. 컴퓨터 유즈 문서는 민감한 자료를 두지 말라고 권함(https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool) | 폴더를 창마다 나누고 경로를 주지 않음: MC-164 |
 | 격리의 한계 | Windows Sandbox는 Home에 없고 한 번에 하나(https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/) | MC-171 |
 
 ## 일감 기록
@@ -115,7 +117,7 @@ MightyWork MC 프로젝트에 만들었고 2026-12-01에 다시 조회해 적었
 
 ## 사용자가 정할 것
 
-1. 첫 묶음(MC-163 → MC-164 → MC-165 → MC-172)으로 시작할지, 버전을 0.8.0으로 둘지.
+1. 첫 묶음(MC-163 → MC-164 → MC-166 → MC-165 → MC-172)으로 시작할지, 버전을 0.8.0으로 둘지.
 2. 사용자의 실제 Chrome에 붙는 길을 만들지. 만들지 않기를 권한다.
 3. 데스크톱을 다루는 손을 넣을지. MC-169 결과를 보고 정하기를 권한다.
 4. 우리 도구를 Claude·Codex 밖의 에이전트 창에도 붙일지.
