@@ -2,7 +2,7 @@
 
 다른 AI 앱에서 되는 컴퓨터 유즈, 스킬·MCP·CLI로 나온 컴퓨터 유즈, 그래서 우리가 고른 것이다. 지금 앱에 있는 것과 할 일 순서는 [computer-use.md](computer-use.md)에 있다.
 
-조사 방법과 한계: 공식 문서와 저장소 README를 하위 에이전트가 읽어 요약했다. 별 수·라이선스·마지막 푸시는 GitHub API로 2026-12-01에 읽었다. 긴 페이지는 뒤쪽이 잘려 요약본만 봤다. 어떤 앱이나 도구도 실제로 돌려 보지 않았다.
+조사 방법과 한계: 공식 문서와 저장소 README를 하위 에이전트가 읽어 요약했다. 별 수와 라이선스는 GitHub API로 2026-12-01에 읽었다(webapp-testing의 라이선스는 그 폴더의 LICENSE.txt, 별 수는 저장소 전체의 것이라 적지 않음). 저장소 이름은 그날 GitHub가 답한 이름이다. 긴 페이지는 뒤쪽이 잘려 요약본만 봤다. 어떤 앱이나 도구도 실제로 돌려 보지 않았다.
 
 ## 다른 AI 앱
 
@@ -36,7 +36,7 @@
 | [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) | MCP·CLI·스킬 | Apache-2.0 | 59,988 | 성능 추적·네트워크·콘솔 디버깅 | 사용 통계가 기본 켜짐, 허용 목록을 찾지 못함 | 버전 고정·격리 프로필·통계 끔으로 추천 목록(MC-172). 허용 목록이 없으니 로그인된 브라우저에 붙이지 않음 |
 | [agent-browser](https://github.com/vercel-labs/agent-browser) | CLI·MCP·스킬 | Apache-2.0 | 54,837 | 요소 번호(ref), 도메인 허용 목록·행동 정책·확인·출력 경계 | 모두 직접 켜야 함. 허용 목록은 CDP·프로필과 함께 못 씀 | 버전 고정, 도메인 허용 목록·행동 확인을 켠 채 추천 목록(MC-172). 안전층(MC-166)의 본보기 |
 | [browser-use](https://github.com/browser-use/browser-use) | CLI·라이브러리 | MIT | 122,437 | 모델이 Python으로 Chrome을 다룸 | 스스로 샌드박스가 아니라고 적음. 인증 없는 디버그 포트 | 넣지 않음 |
-| [webapp-testing](https://github.com/anthropics/skills/tree/main/skills/webapp-testing) | 스킬 | 읽지 않음 | — | dev 서버를 띄우고 Playwright 스크립트를 짬 | 격리와 허용 목록 없음 | 라이선스 확인 뒤 정함 |
+| [webapp-testing](https://github.com/anthropics/skills/tree/main/skills/webapp-testing) | 스킬 | Apache-2.0 | — | dev 서버를 띄우고 Playwright 스크립트를 짬 | 격리와 허용 목록 없음 | 넣지 않음. 격리가 있는 도구를 권함 |
 
 ## 스킬·MCP·CLI: 데스크톱
 
@@ -45,8 +45,8 @@
 | [cua-driver](https://github.com/trycua/cua) | MCP·CLI·스킬 | MIT | 33,463 | macOS 14+·Windows·Linux. 접근성 트리와 그림, 실제 커서를 움직이지 않고 뒤에서 | macOS 비공개 API에 기대고 원격 측정이 기본 켜짐(둘 다 Hermes 문서). 선택 부품은 AGPL, 앱 일부는 FSL | 시험 후보(MC-169) |
 | [Peekaboo](https://github.com/openclaw/Peekaboo) | MCP·CLI | MIT | 5,559 | macOS 15+. 요소 번호, 뒤에서 입력, 앞쪽은 따로 허용 | 화면 기록·손쉬운 사용·입력 권한 | 시험 후보(MC-169) |
 | [Windows-MCP](https://github.com/CursorTouch/Windows-MCP) | MCP | MIT | 12,357 | Windows 10/11. UI Automation 트리 | 실제 커서를 움직임, 원격 측정 기본 켜짐, 답이 없으면 조작을 시작함 | 버전 고정·원격 측정 끔, 경고와 함께 따로(MC-172) |
-| [open-computer-use](https://github.com/iFurySt/open-codex-computer-use) | MCP·CLI·스킬 | MIT | 3,124 | macOS·Windows·Linux, 요소 번호 | 잠긴 Mac을 잠깐 푸는 기능 | 넣지 않음 |
-| [native-devtools-mcp](https://github.com/sh3ll3x3c/native-devtools-mcp) | MCP | MIT | 142 | macOS·Windows·Android, 접근성 동작과 OCR | 작은 프로젝트 | 넣지 않음 |
+| [open-computer-use](https://github.com/iFurySt/open-computer-use) | MCP·CLI·스킬 | MIT | 3,124 | macOS·Windows·Linux, 요소 번호 | 잠긴 Mac을 잠깐 푸는 기능 | 넣지 않음 |
+| [native-devtools-mcp](https://github.com/vectora-foundry/native-devtools-mcp) | MCP | MIT | 142 | macOS·Windows·Android, 접근성 동작과 OCR | 작은 프로젝트 | 넣지 않음 |
 | [winappCli](https://github.com/microsoft/winappCli) | CLI | MIT | 1,404 | Microsoft의 UI Automation 명령(트리·누르기·찍기) | 공개 미리보기 | Windows 차례에 다시 봄 |
 
 OpenClaw는 Peekaboo(대안 cua)를, Hermes Agent는 cua-driver를 얹어 쓴다(https://docs.openclaw.ai/plan/computer-use, https://hermes-agent.nousresearch.com/docs/user-guide/features/computer-use).
@@ -58,7 +58,7 @@ OpenClaw는 Peekaboo(대안 cua)를, Hermes Agent는 cua-driver를 얹어 쓴다
 | [mcp-server-tauri](https://github.com/hypothesi/mcp-server-tauri) | MCP·CLI | MIT | 339 | 도는 Tauri 앱의 화면·DOM·IPC | 앱에 플러그인과 포트 9223이 필요 | 디버그 빌드에서만 비교(MC-171) |
 | [WebdriverIO Tauri 서비스](https://tauri.app/develop/tests/webdriver/) | 라이브러리 | 읽지 않음 | — | 앱 안 WebDriver 서버로 macOS도 지원 | `tauri-driver`를 직접 쓰면 macOS는 안 됨 | 비교(MC-171) |
 | [mobile-mcp](https://github.com/mobile-next/mobile-mcp) | MCP·스킬 | Apache-2.0 | 11,013 | iOS 시뮬레이터·Android 에뮬레이터·실제 기기 | 원격 측정 있음. HTTP 모드는 인증을 정하지 않으면 열려 있음 | 비교(MC-173) |
-| [MobileBuildMCP](https://github.com/getsentry/XcodeBuildMCP) | MCP·CLI·스킬 | MIT | 6,617 | 옛 XcodeBuildMCP. 빌드와 시뮬레이터 | 오류 원격 측정 | 비교(MC-173) |
+| [MobileBuildMCP](https://github.com/getsentry/MobileBuildMCP) | MCP·CLI·스킬 | MIT | 6,617 | 옛 XcodeBuildMCP. 빌드와 시뮬레이터 | 오류 원격 측정 | 비교(MC-173) |
 
 ### 고르는 기준
 

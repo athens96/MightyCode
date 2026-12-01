@@ -8,12 +8,33 @@
 
 ## 에이전트가 쓰는 웹·화면 도구
 
-mighty-terminal MCP 서버의 도구 가운데 웹이나 화면에 닿는 것이다. Claude와 Codex 창에만 붙는다.
+mighty-terminal MCP 서버의 도구 가운데 웹이나 화면에 닿는 것이다. 이 컴퓨터의 워크스페이스에 있는 Claude와 Codex 창에만 붙고, 붙어도 쓸 수 없는 때가 있다(아래 표).
 
 | 도구 | 보기 | 손 | 범위 |
 |---|---|---|---|
 | `open_url` | 아니요 | 아니요 | 사용자의 기본 브라우저로 http(s) 주소를 열기만 한다 |
 | `mighty_browser_check` | 오류·접근성 요약 | 아니요 | 창의 dev 서버를 창 없는 비공개 프로필 브라우저로 연다. 스크린샷은 저장하고 파일 이름과 모든 창이 함께 쓰는 폴더의 절대 경로를 돌려준다. 답에 그림은 없다 |
+
+## 브라우저 점검을 쓸 수 없거나 덜 보는 때
+
+| 때 | 결과 |
+|---|---|
+| Codex 창의 `acceptEdits` | 거절. 미리 허용하는 도구가 `read_latest_output`뿐이고 `codex exec`는 물을 수 없다 |
+| Codex 창의 `manual` | 거절. 미리 허용하는 도구가 없다 |
+| Codex 창의 `onRequest` | 승인 카드로 묻는다 |
+| Codex 창의 `fullAccess` | 묻지 않고 쓴다 |
+| Claude 창 | 창의 권한 모드를 따른다 |
+| SSH 워크스페이스 | 도구가 붙지 않고, 불러도 거절 |
+| 원격(페어링) 워크스페이스 | 도구가 붙지 않고, 불러도 거절 |
+| 주소를 주지 않았고 도는 실행 액션의 주소가 없음 | 거절 |
+| 창에 포트 범위도 실행 액션도 없음 | 어떤 주소도 거절 |
+| 경로가 3개를 넘거나 `/`로 시작하지 않음 | 거절 |
+| 브라우저가 설치되지 않음 | 실패가 아니라 `available: false`와 이유 |
+| 브라우저가 시작되지 않음 | 실패가 아니라 `available: false`와 이유 |
+| 페이지가 5초 안에 열리지 않음 | 그 페이지의 오류로 적고 다음 경로로 간다 |
+| 스크린샷을 찍지 못함 | 답에서 파일 이름이 빠짐. 나머지 결과는 그대로다 |
+
+그래서 MC-165의 도구도 Codex에서 쓰려면 모드마다 무엇을 미리 허용할지 정해야 한다. 정하지 않으면 `acceptEdits`의 Codex는 읽기조차 못 한다.
 
 ## 빈 곳
 
@@ -23,7 +44,7 @@ mighty-terminal MCP 서버의 도구 가운데 웹이나 화면에 닿는 것이
 |---|---|---|---|
 | 도구 답의 그림 | 없음 | `native/tauri/crates/mighty-delegation/src/mcp`의 `"image"` | MC-164 |
 | 브라우저 점검의 이동 차단 | 없음 | `native/tauri/src-tauri/src/verify/cdp.rs`의 `"Fetch.enable"` | MC-164 |
-| 라이브 프리뷰의 이동 차단 | 있음 | `native/tauri/src-tauri/src/preview/session.rs`의 `"Fetch.enable"` | MC-7 |
+| 라이브 프리뷰의 이동 차단(맨 위 프레임만, 페이지 안 프레임과 하위 요청은 막지 않음) | 있음 | `native/tauri/src-tauri/src/preview/session.rs`의 `"Fetch.enable"` | MC-7 |
 | macOS 화면 캡처 | 없음 | `native/tauri/crates/mighty-platform-macos/src`의 `impl ScreenCapture for` | MC-170 |
 | macOS 화면 입력 | 없음 | `native/tauri/crates/mighty-platform-macos/src`의 `impl RemoteInput for` | MC-170 |
 | Windows 화면 캡처 | 없음 | `native/tauri/crates/mighty-platform-windows/src`의 `impl ScreenCapture for` | MC-170 |
@@ -44,6 +65,16 @@ DevTools 포트: 앱이 띄운 브라우저(점검·프리뷰)의 포트에는 �
 | `http://localhost:4100/` | 허용 |
 | `http://127.0.0.1:4109/settings` | 허용 |
 | `http://localhost:5173/` | 허용 |
+| `http://[::1]:4100/` | 허용 |
+| `HTTP://LOCALHOST:4100/` | 허용 |
+| `https://localhost:4100/` | 허용 |
+| `http://2130706433:4100/` | 허용 |
+| `http://localhost:4099/` | 거절 |
+| `http://localhost/` | 거절 |
+| `http://localhost.:4100/` | 거절 |
+| `http://0.0.0.0:4100/` | 거절 |
+| `http://localhost:65536/` | 거절 |
+| `localhost:4100` | 거절 |
 | `http://localhost:4110/` | 거절 |
 | `https://example.com/` | 거절 |
 | `http://localhost.example.com:4100/` | 거절 |
@@ -51,7 +82,7 @@ DevTools 포트: 앱이 띄운 브라우저(점검·프리뷰)의 포트에는 �
 | `http://192.168.0.10:4100/` | 거절 |
 | `file:///etc/passwd` | 거절 |
 
-이 규칙은 처음 여는 주소에만 적용된다. 점검이 연 페이지가 다른 주소로 옮겨 가는 것은 아직 막지 않는다(MC-164).
+`2130706433`은 `127.0.0.1`을 숫자 하나로 쓴 것이라 읽은 뒤에는 같은 주소다. 포트를 쓰지 않으면 80(https는 443)으로 본다. 이 규칙은 처음 여는 주소에만 적용된다. 점검이 연 페이지가 다른 주소로 옮겨 가는 것은 아직 막지 않는다(MC-164).
 
 ## 할 일
 
