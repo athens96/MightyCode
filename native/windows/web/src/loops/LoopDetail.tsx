@@ -1,6 +1,6 @@
 // MC-119 / MC-151: main-area loop result report: slim sticky bar, verdict hero, KPI scorecard,
 // verification matrix, consolidated outcome summary, and interactive turn-by-turn journey.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import type { Bridge } from '../bridge/bridge';
 import { SidebarToggle } from '../dashboard/Dashboard';
@@ -117,7 +117,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   };
 
   // Reveals `runId` in its pane the exact way the notices box (ReportBox.tsx) does.
-  const viewInPane = (runId?: string | null) => {
+  const viewInPane = useCallback((runId?: string | null) => {
     if (!store.getState().snapshot?.sessions.some((s) => s.id === loop.paneId)) {
       setError(t('loop.ui.paneGone'));
       return;
@@ -126,7 +126,9 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     store.dispatch({ kind: 'choose', paneId: loop.paneId });
     void bridge.call('selectSession', { id: loop.paneId }).catch(() => {});
     store.dispatch({ kind: 'aim', paneId: loop.paneId, ...(runId ? { runId } : {}) });
-  };
+  }, [bridge, loop.paneId, store, t]);
+
+  const handleViewPane = useCallback(() => viewInPane(null), [viewInPane]);
 
   const handleCopyReport = async () => {
     const seq = ++copySeq.current;
@@ -161,6 +163,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
 
   // MC-151: every turn in one line of time, the newest first.
   const { turns, looseJudgements } = report;
+  const turnIndexByKey = useMemo(() => new Map(turns.map((turn, idx) => [turn.key, idx])), [turns]);
   const newest = useMemo(() => [...turns].reverse(), [turns]);
   const showFilters = turns.length > 1 && (report.issueTurnCount > 0 || report.improvementTurnCount > 0);
   const activeFilter: TurnFilter =
@@ -170,6 +173,9 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
       ? 'all'
       : filter;
   const filteredNewest = useMemo(() => filterTurns(newest, activeFilter), [newest, activeFilter]);
+
+  const filterStateRef = useRef({ activeFilter, filteredNewest });
+  filterStateRef.current = { activeFilter, filteredNewest };
 
   const isTurnOpen = (turn: LoopTurn) => openTurns[turn.key] ?? (turn.running || turn === newest[0]);
   const allShownOpen = filteredNewest.length > 0 && filteredNewest.every(isTurnOpen);
@@ -183,14 +189,15 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     });
   };
 
-  const jumpTo = (key: string) => {
-    const needsReset = activeFilter !== 'all' && !filteredNewest.some((turn) => turn.key === key);
+  const jumpTo = useCallback((key: string) => {
+    const { activeFilter: curFilter, filteredNewest: curShown } = filterStateRef.current;
+    const needsReset = curFilter !== 'all' && !curShown.some((turn) => turn.key === key);
     if (needsReset) setFilter('all');
-    setOpenTurns((was) => ({ ...was, [key]: true }));
+    setOpenTurns((was) => (was[key] === true ? was : { ...was, [key]: true }));
     const scroll = () => document.getElementById('loop-turn-' + key)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
     if (needsReset && typeof requestAnimationFrame === 'function') requestAnimationFrame(scroll);
     else scroll();
-  };
+  }, []);
 
   return (
     <section className="loop-detail" data-testid="loop-detail" data-loop-id={loop.id}>
@@ -269,7 +276,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
             stopLabel={stopLabel}
             paneTitle={paneTitle}
             branch={branch}
-            onViewPane={() => viewInPane(null)}
+            onViewPane={handleViewPane}
           />
 
           {long && (
@@ -280,7 +287,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
           )}
           {error && <div className="loop-detail-error" role="alert" data-testid="loop-detail-error">{error}</div>}
 
-          <LoopProgressCard loop={loop} onOpenBot={() => viewInPane(null)} />
+          <LoopProgressCard loop={loop} onOpenBot={handleViewPane} />
 
           <LoopMetricCards loop={loop} report={report} elapsed={elapsed} long={long} />
 
@@ -408,19 +415,22 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
             ) : filteredNewest.length === 0 ? (
               <div className="loop-timeline-empty">{t('loop.ui.report.filterEmpty')}</div>
             ) : (
-              filteredNewest.map((turn) => (
-                <LoopRoundCard
-                  key={turn.key}
-                  loop={loop}
-                  turn={turn}
-                  why={whyTurn(loop, turns, turns.indexOf(turn), t)}
-                  round={roundOf(rounds, turn)}
-                  open={isTurnOpen(turn)}
-                  now={now}
-                  onToggle={() => setOpenTurns((was) => ({ ...was, [turn.key]: !(was[turn.key] ?? (turn.running || turn === newest[0])) }))}
-                  onReveal={() => viewInPane(turn.runId)}
-                />
-              ))
+              filteredNewest.map((turn) => {
+                const open = isTurnOpen(turn);
+                return (
+                  <LoopRoundCard
+                    key={turn.key}
+                    loop={loop}
+                    turn={turn}
+                    why={open ? whyTurn(loop, turns, turnIndexByKey.get(turn.key) ?? -1, t) : ''}
+                    round={roundOf(rounds, turn)}
+                    open={open}
+                    now={now}
+                    onToggle={() => setOpenTurns((was) => ({ ...was, [turn.key]: !(was[turn.key] ?? (turn.running || turn === newest[0])) }))}
+                    onReveal={() => viewInPane(turn.runId)}
+                  />
+                );
+              })
             )}
 
             <div className="loop-timeline-start">

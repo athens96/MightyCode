@@ -1,5 +1,5 @@
 // Executive summary, KPI scorecard, verification matrix, and consolidated outcome blocks for the loop result report.
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { useServices } from '../app/context';
 import { Markdown } from '../conversation/MarkdownView';
 import { Icon, type IconName } from '../icons/Icon';
@@ -48,7 +48,7 @@ export function DiffBar({ added, removed }: { added: number; removed: number }) 
 }
 
 /** Executive verdict banner: status headline, collapsible goal, context meta, and review/merge CTA. */
-export function LoopReportHero({
+export const LoopReportHero = memo(function LoopReportHero({
   loop,
   report,
   stopLabel,
@@ -154,10 +154,10 @@ export function LoopReportHero({
       )}
     </section>
   );
-}
+});
 
 /** Responsive KPI scorecard tiles: criteria pass rate, net code changes, iterations, time, cost, guard & test delta. */
-export function LoopMetricCards({
+export const LoopMetricCards = memo(function LoopMetricCards({
   loop,
   report,
   elapsed,
@@ -270,10 +270,10 @@ export function LoopMetricCards({
       </div>
     </div>
   );
-}
+});
 
 /** Structured verification scorecard showing each criterion's status, command, inline evidence, and duration. */
-export function LoopCriteriaCard({
+export const LoopCriteriaCard = memo(function LoopCriteriaCard({
   loop,
   report,
   checking,
@@ -283,6 +283,7 @@ export function LoopCriteriaCard({
   checking: boolean;
 }) {
   const { t } = useServices();
+  const baselinePassed = useMemo(() => new Set(loop.baseline?.passed ?? []), [loop.baseline?.passed]);
   if (checking && !loop.requireNewTest) return null;
   const { criteria, flakyCriteriaIds } = report;
   const passPct = criteria.total > 0 ? Math.round((criteria.passed / criteria.total) * 100) : 0;
@@ -313,7 +314,7 @@ export function LoopCriteriaCard({
           const ev = c.evidence;
           const dur = formatDurationMs(ev?.durationMs);
           const detail = criterionDetail(c, t);
-          const passedAtStart = loop.baseline?.passed.includes(c.id) ?? false;
+          const passedAtStart = baselinePassed.has(c.id);
           const isFlaky = flakyCriteriaIds.has(c.id);
           const tip = [
             criterionTitle(c),
@@ -374,10 +375,10 @@ export function LoopCriteriaCard({
       </ul>
     </section>
   );
-}
+});
 
 /** Consolidated final report: latest kept conclusion, judge verdict, improvement lens ledger, and deduplicated changed files. */
-export function LoopOutcomeSummary({
+export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
   loop,
   report,
   onJumpToTurn,
@@ -510,7 +511,7 @@ export function LoopOutcomeSummary({
       )}
     </section>
   );
-}
+});
 
 function ConclusionCard({
   conclusion,
@@ -576,13 +577,24 @@ function AggregatedFilesCard({
     setShowingPath((prev) => (prev && files.some((f) => f.path === prev) ? prev : null));
   }, [files]);
 
+  const indexedFiles = useMemo(
+    () =>
+      files.map((file) => ({
+        file,
+        pathLower: file.path.toLowerCase(),
+        oldPathLower: file.oldPath?.toLowerCase() ?? '',
+        parts: splitFilePath(file.path),
+      })),
+    [files],
+  );
+
   const searchVisible = files.length > FILES_SEARCH_THRESHOLD;
   const activeQuery = searchVisible ? query.trim().toLowerCase() : '';
 
   const filtered = useMemo(() => {
-    if (!activeQuery) return files;
-    return files.filter((f) => f.path.toLowerCase().includes(activeQuery) || (f.oldPath?.toLowerCase().includes(activeQuery) ?? false));
-  }, [files, activeQuery]);
+    if (!activeQuery) return indexedFiles;
+    return indexedFiles.filter((entry) => entry.pathLower.includes(activeQuery) || entry.oldPathLower.includes(activeQuery));
+  }, [indexedFiles, activeQuery]);
 
   const shown = showAll || activeQuery !== '' ? filtered : filtered.slice(0, AGGREGATED_FILES_LIMIT);
   const totalCount = files.length + extraUnlisted;
@@ -620,9 +632,8 @@ function AggregatedFilesCard({
         <p className="loop-after-empty">{t('loop.ui.report.filesNoMatch')}</p>
       ) : (
         <ul className="loop-round-files">
-          {shown.map((file) => {
+          {shown.map(({ file, parts: { dir, name } }) => {
             const readable = file.diffSpan !== 'none' && Boolean(file.base && file.tree);
-            const { dir, name } = splitFilePath(file.path);
             const isOpen = showingPath === file.path;
             const multiTurn = file.turnKeys.length > 1;
             const diffTitle = [

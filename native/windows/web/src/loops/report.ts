@@ -475,24 +475,34 @@ function stripControlAndBidi(text: string): string {
 }
 
 /**
- * Formats untrusted single-line text for Markdown export: strips control & Bidi override chars,
- * collapses line breaks so it cannot forge new Markdown blocks or checklist rows, and escapes
- * `[`, `]`, `<`, `>`, and `` ` `` (preserving preceding backslashes without creating escape bypasses).
+ * Formats untrusted single-line text for Markdown export in linear O(N) time without regex
+ * backtracking: strips control & Bidi override chars, collapses line breaks so it cannot forge
+ * new Markdown blocks or checklist rows, and escapes `[`, `]`, `<`, `>`, and `` ` `` while
+ * doubling immediately preceding backslashes to prevent escape bypasses.
  */
 function markdownInlineText(text: string): string {
   const oneLine = stripControlAndBidi(text).replace(/[\r\n]+/g, ' ').trim();
-  return oneLine.replace(/(\\*)(?=[[\]<>`])/g, '$1$1').replace(/[[\]<>`]/g, '\\$&');
+  return oneLine.replace(/\\+([[\]<>`]?)|[[\]<>`]/g, (match, special: string | undefined) => {
+    if (special === undefined) return '\\' + match;
+    if (special === '') return match;
+    const slashes = match.slice(0, -1);
+    return slashes + slashes + '\\' + special;
+  });
 }
 
 /**
- * Wraps untrusted text in a CommonMark code span fenced longer than any contained backtick run,
- * preventing code-span breakout, line-break injection, and Bidi spoofing.
+ * Wraps untrusted text in a CommonMark code span fenced longer than any contained backtick run
+ * in linear O(N) time without regex backtracking, preventing code-span breakout, line-break
+ * injection, and Bidi spoofing.
  */
 function markdownCodeSpan(text: string, max = 1000): string {
-  let one = stripControlAndBidi(text).replace(/\s*\r?\n\s*|\s*\r\s*/g, ' ⏎ ');
+  let one = stripControlAndBidi(text).replace(/\s+/g, (ws) => (ws.includes('\n') || ws.includes('\r') ? ' ⏎ ' : ws));
   if (one.length === 0) return '';
   if (one.length > max) one = one.slice(0, max) + '…';
-  const longest = Math.max(0, ...(one.match(/`+/g) ?? []).map((run) => run.length));
+  let longest = 0;
+  for (const run of one.match(/`+/g) ?? []) {
+    if (run.length > longest) longest = run.length;
+  }
   const fence = '`'.repeat(longest + 1);
   const needsPad =
     one.startsWith('`') ||
