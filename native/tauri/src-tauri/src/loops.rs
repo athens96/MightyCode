@@ -123,6 +123,16 @@ pub fn list_value(host: &Host) -> Value {
     list_json(host)
 }
 
+/// MC-158: the switch and every loop record kept on this host, for the phone's `/m1/loops`.
+pub(crate) fn list_snapshot(host: &Host) -> (bool, Vec<LoopRecord>) {
+    with_store(host, |s| ((s.enabled, s.loops.clone()), false))
+}
+
+/// MC-158: what a running loop is doing right now, as JSON (for `/m1/loops` and its digest).
+pub(crate) fn progress_value(id: &str) -> Option<Value> {
+    lock(&PROGRESS).get(id).and_then(|p| serde_json::to_value(p).ok())
+}
+
 /// `mighty loop status <id>`.
 pub fn record_value(host: &Host, id: &str) -> Option<Value> {
     let mut record = find(host, id).and_then(|record| serde_json::to_value(record).ok())?;
@@ -241,6 +251,7 @@ fn push(host: &Host) {
     let mut message = list_json(host);
     message["kind"] = json!("loops");
     host.push(&host.view(), "loops", message.to_string());
+    crate::phone::changed(host);
 }
 
 /// Whether `pane` has a loop being driven: its turns are the loop's, not the verification gate's. A paused loop is not (the contract:
@@ -2018,7 +2029,7 @@ pub fn forget(host: &Arc<Host>, id: &str) -> Result<(), String> {
 
 /// MC-151: what each turn of the loop `id` planned, did, answered and changed, by run id: as kept, else read from its pane while that is
 /// there; the turn under way (an iteration or improvement without its run id yet) is `live`.
-fn rounds_value(host: &Host, id: &str) -> Option<Value> {
+pub(crate) fn rounds_value(host: &Host, id: &str) -> Option<Value> {
     let record = find(host, id)?;
     let mut rounds = crate::loop_rounds::load(host, id);
     let view = host.view();

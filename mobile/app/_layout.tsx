@@ -139,6 +139,7 @@ export default function RootLayout() {
             <Stack.Screen name="host/[hostId]/index" options={{ title: t('phone.workspaces.title') }} />
             <Stack.Screen name="host/[hostId]/session/[sessionId]" options={{ title: t('phone.session.title') }} />
             <Stack.Screen name="host/[hostId]/bot/[botId]" options={{ title: t('phone.bots.title') }} />
+            <Stack.Screen name="host/[hostId]/loop/[loopId]" options={{ title: t('loop.ui.tab') }} />
             {/* The only screen that may turn sideways; it unlocks landscape itself. */}
             <Stack.Screen
               name="host/[hostId]/screen"

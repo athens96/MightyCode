@@ -79,10 +79,12 @@ pub const EXTRA_CAPABILITIES: &[&str] = &["savedPrompts", "mergeChecks", "compar
 pub const RUN_ACTION_CAPABILITIES: &[&str] = &["runActions"];
 /// MC-107: `bots`: `GET /m1/bots`, the bot actions and `/m1/state`'s `botsRevision` (phone_bots.rs).
 pub const BOT_CAPABILITIES: &[&str] = &[crate::phone_bots::CAPABILITY];
+/// MC-158: `loops`: `GET /m1/loops`, `GET /m1/loops/{id}/rounds`, the loop actions and `/m1/state`'s `loopsRevision` (phone_loops.rs).
+pub const LOOP_CAPABILITIES: &[&str] = &[crate::phone_loops::CAPABILITY];
 
 /// The Tauri host's capabilities beyond the router's baseline: [`EXTRA_CAPABILITIES`] and the later lists.
 fn extra_capabilities() -> impl Iterator<Item = &'static &'static str> {
-    EXTRA_CAPABILITIES.iter().chain(RUN_ACTION_CAPABILITIES.iter()).chain(BOT_CAPABILITIES.iter())
+    EXTRA_CAPABILITIES.iter().chain(RUN_ACTION_CAPABILITIES.iter()).chain(BOT_CAPABILITIES.iter()).chain(LOOP_CAPABILITIES.iter())
 }
 
 /// Full capability list advertised by `/m1/info` and relay `auth_ok`.
@@ -1720,6 +1722,30 @@ impl PhoneDesk for Desk {
             tauri::async_runtime::spawn(async move { crate::phone_bots::act(&host, &snapshot, request).await })
                 .await
                 .map_err(|_| MobileError::Failed("the bot action stopped".into()))?
+        })
+    }
+    fn loops(&self, allowed: Option<&[String]>) -> Option<Value> {
+        let host = self.host().ok()?;
+        Some(crate::phone_loops::read(&host, &Desk::snapshot_of(&host), allowed))
+    }
+    fn loops_digest(&self, allowed: Option<&[String]>) -> Option<String> {
+        let host = self.host().ok()?;
+        Some(crate::phone_loops::read_digest(&host, &Desk::snapshot_of(&host), allowed))
+    }
+    fn loop_rounds(&self, id: &str, allowed: Option<&[String]>) -> Option<Result<Value, MobileError>> {
+        let host = self.host().ok()?;
+        Some(crate::phone_loops::rounds(&host, &Desk::snapshot_of(&host), id, allowed))
+    }
+    fn loop_action(&self, request: mighty_remote::phone::desk::MobileLoopRequest) -> BoxFuture<'_, Result<Value, MobileError>> {
+        Box::pin(async move {
+            let host = self.host()?;
+            if host.closing() {
+                return Err(cancelled());
+            }
+            let snapshot = Desk::snapshot_of(&host);
+            tauri::async_runtime::spawn(async move { crate::phone_loops::act(&host, &snapshot, request).await })
+                .await
+                .map_err(|_| MobileError::Failed("the loop action stopped".into()))?
         })
     }
 }

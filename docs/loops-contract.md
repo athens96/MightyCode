@@ -280,7 +280,18 @@ The pane model is not changed.
 `<data>/loop-guards/<id>.json`. On start the app reads it; a loop that was `running` comes back `paused` (`stopReason` unset), so the
 person resumes it.
 
+## Mobile (MC-158)
+
+The host advertises the `loops` capability in `/m1/info`, advances `/m1/state`'s `loopsRevision` whenever any visible loop moves,
+and serves three routes over the existing end-to-end encrypted `/m1/*` tunnel (no relay protocol changes or relay deployment needed):
+
+| route | answer |
+|---|---|
+| `GET /m1/loops` | `{ "protocol": 1, "enabled": bool, "loops": LoopRecord[] }` filtered to the phone's allowed workspaces, enriched with `progress`, `workspace`, `branch`, `paneOpen` |
+| `GET /m1/loops/{id}/rounds` | `{ "protocol": 1, "rounds": { <run id>: Round }, "live"?: Round }` (404 outside allowed workspaces) |
+| `POST /m1/loops/{id}/{pause\|resume\|stop}` | the updated loop record (`resume` requires a non-legacy paired device, else 403 `legacyClient`) |
+
 ## Locale keys
 
-Host notes and errors use `loop.host.*`; the page's words use `loop.ui.*`. Each side adds only its own prefix, in all four
+Host notes and errors use `loop.host.*`; the page's words use `loop.ui.*`; mobile-only words use `phone.loops.*`. Each side adds only its own prefix, in all four
 `locales/*.json` (and the mirrors), so the two branches do not edit the same lines.

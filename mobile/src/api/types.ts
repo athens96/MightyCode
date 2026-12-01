@@ -128,7 +128,12 @@ export type Capability =
    * MC-107: the host shows its bots, their reports and the approvals waiting (`GET /m1/bots`, `/m1/state`'s `botsRevision`) and
    * takes their actions (`POST /m1/bots/{handle}/run|sleep|wake`, `/m1/bot-reports/{id}/read|rerun`, `/m1/bot-approvals/{id}/approve|skip`).
    */
-  | 'bots';
+  | 'bots'
+  /**
+   * MC-158: the host shows its loops, live progress and per-turn records (`GET /m1/loops`, `GET /m1/loops/{id}/rounds`,
+   * `/m1/state`'s `loopsRevision`) and takes pause/resume/stop actions (`POST /m1/loops/{id}/pause|resume|stop`).
+   */
+  | 'loops';
 
 export const CAPABILITIES: readonly Capability[] = [
   'submit-mode',
@@ -158,6 +163,7 @@ export const CAPABILITIES: readonly Capability[] = [
   'bodyDelta',
   'runActions',
   'bots',
+  'loops',
 ] as const;
 
 export interface HostInfo {
@@ -482,6 +488,8 @@ export interface MobileState {
   appUpdate?: MobileAppUpdate;
   /** MC-107: moves whenever the host's bots, their reports or the approvals waiting change; absent on a host without bots. */
   botsRevision?: number;
+  /** MC-158: moves whenever the host's loops change; absent on a host without loops. */
+  loopsRevision?: number;
 }
 
 /** MC-107: where a bot stands, as the desktop's 봇 tab says it. */
@@ -577,6 +585,209 @@ export interface MobileBotAnswer {
 export type BotVerb = 'run' | 'sleep' | 'wake';
 export type BotReportVerb = 'read' | 'rerun';
 export type BotApprovalVerb = 'approve' | 'skip';
+
+// ── MC-158: loops ───────────────────────────────────────────────────────────
+
+export type LoopState = 'draft' | 'running' | 'paused' | 'passed' | 'failed' | 'stopped';
+export type LoopPhase = 'prepare' | 'build' | 'verify' | 'repair' | 'judge' | 'improve' | 'done';
+export type CriterionStatus = 'pending' | 'passed' | 'failed';
+export type IterationOutcome = 'running' | 'passed' | 'failed' | 'stopped';
+export type ImprovementOutcome = 'running' | 'kept' | 'reverted' | 'nothing' | 'unfinished';
+export type LoopVerdict = 'met' | 'notMet' | 'unavailable';
+export type LoopVerb = 'pause' | 'resume' | 'stop';
+
+export interface MobileLoopCriterionCheck {
+  kind: string;
+  name?: string | null;
+  command?: string | null;
+  cwd?: string | null;
+}
+
+export interface MobileLoopEvidence {
+  level: string;
+  summary: string;
+  at: string;
+  durationMs?: number;
+}
+
+export interface MobileLoopCriterion {
+  id: string;
+  text: string;
+  check: MobileLoopCriterionCheck;
+  level: string;
+  status: CriterionStatus;
+  evidence?: MobileLoopEvidence | null;
+}
+
+export interface MobileLoopLimits {
+  maxIterations: number;
+  maxMinutes: number;
+  maxCostUsd: number;
+}
+
+export interface MobileLoopIteration {
+  n: number;
+  kind: string;
+  runId?: string | null;
+  startedAt: string;
+  finishedAt?: string | null;
+  outcome: IterationOutcome;
+  failed: string[];
+  flaky?: string[];
+  changedFiles: number;
+  added: number;
+  removed: number;
+  costUsd: number;
+}
+
+export interface MobileLoopImprovement {
+  round: number;
+  lens: string;
+  runId?: string | null;
+  startedAt: string;
+  finishedAt?: string | null;
+  outcome: ImprovementOutcome;
+  changedFiles: number;
+  added: number;
+  removed: number;
+  costUsd: number;
+  failed?: string[];
+  flags?: string[];
+}
+
+export interface MobileLoopJudgement {
+  at: string;
+  verdict: LoopVerdict;
+  reason: string;
+  agent?: string | null;
+  model?: string | null;
+  sameAgent?: boolean;
+  costUsd: number;
+}
+
+export interface MobileLoopGuard {
+  protectedFiles: number;
+  touched: string[];
+  testsAtStart: number;
+  testsNow: number;
+  skipsAdded: number;
+  flags: string[];
+  unavailable?: boolean;
+  unavailableReason?: string | null;
+}
+
+export interface MobileLoopCheckProgress {
+  id: string;
+  state: string;
+  startedAt?: string;
+  durationMs?: number;
+  summary?: string;
+  line?: string;
+}
+
+export interface MobileLoopProgress {
+  step: string;
+  since: string;
+  agent?: string;
+  checks?: MobileLoopCheckProgress[];
+}
+
+export interface MobileLoop {
+  id: string;
+  paneId: string;
+  workspaceId: string;
+  workspace?: string;
+  branch?: string;
+  paneOpen?: boolean;
+  title: string;
+  goal: string;
+  state: LoopState;
+  phase: LoopPhase | string;
+  criteria: MobileLoopCriterion[];
+  limits: MobileLoopLimits;
+  iterations: MobileLoopIteration[];
+  improvements?: MobileLoopImprovement[];
+  improveEnd?: string | null;
+  improve?: { lenses: string[]; rounds: number } | null;
+  judge?: string | null;
+  judgements?: MobileLoopJudgement[];
+  guard: MobileLoopGuard;
+  costUsd: number;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  stopReason?: string | null;
+  pauseReason?: string | null;
+  baseCommit?: string | null;
+  pausing?: boolean;
+  activeMinutes?: number;
+  activeAt?: string | null;
+  requireNewTest?: boolean;
+  baseline?: { at: string; passed: string[]; failed: string[] } | null;
+  bot?: string | null;
+  mergedCommit?: string | null;
+  progress?: MobileLoopProgress;
+}
+
+export interface MobileLoops {
+  protocol: number;
+  enabled: boolean;
+  loops: MobileLoop[];
+}
+
+export interface MobileLoopRoundStep {
+  text: string;
+  status: string;
+  startedAt?: string;
+  endedAt?: string;
+  files: number;
+}
+
+export interface MobileLoopRoundSaid {
+  at?: string;
+  text: string;
+}
+
+export interface MobileLoopRoundHelper {
+  title: string;
+  status: string;
+}
+
+export interface MobileLoopRoundFile {
+  path: string;
+  oldPath?: string;
+  status: string;
+  added?: number;
+  removed?: number;
+}
+
+export interface MobileLoopRoundCheck {
+  id: string;
+  passed?: boolean;
+  summary: string;
+  durationMs: number;
+}
+
+export interface MobileLoopRound {
+  runId: string;
+  asked: string;
+  plan: MobileLoopRoundStep[];
+  said: MobileLoopRoundSaid[];
+  uses: Record<string, number>;
+  helpers: MobileLoopRoundHelper[];
+  answer: string;
+  base?: string;
+  tree?: string;
+  files: MobileLoopRoundFile[];
+  more: number;
+  checks: MobileLoopRoundCheck[];
+  live: boolean;
+}
+
+export interface MobileLoopRounds {
+  protocol: number;
+  rounds: Record<string, MobileLoopRound>;
+  live?: MobileLoopRound | null;
+}
 
 export type AppUpdatePhase =
   | 'idle'

@@ -372,6 +372,31 @@ pub trait PhoneDesk: Send + Sync {
         let _ = request;
         Box::pin(async { Err(MobileError::request(404, "Mobile route not found.", None)) })
     }
+
+    // ── MC-158: the loops ──
+
+    /// The phone's 루프 tab (`GET /m1/loops`): `{ enabled, loops }` held to the workspaces the phone sees (`allowed`, None: every
+    /// one). None: this desktop has no loop routes (the routes answer 404, `/m1/state` carries no `loopsRevision`).
+    fn loops(&self, allowed: Option<&[String]>) -> Option<Value> {
+        let _ = allowed;
+        None
+    }
+    /// What [`PhoneDesk::loops`] is read from, cheaply: when it changes, `/m1/state`'s `loopsRevision` moves and the phone reads the
+    /// loops again. None as for [`PhoneDesk::loops`].
+    fn loops_digest(&self, allowed: Option<&[String]>) -> Option<String> {
+        let _ = allowed;
+        None
+    }
+    /// Per-turn records of one loop (`GET /m1/loops/{id}/rounds`), held to `allowed`. None when this desktop has no loop routes.
+    fn loop_rounds(&self, id: &str, allowed: Option<&[String]>) -> Option<Result<Value, MobileError>> {
+        let _ = (id, allowed);
+        None
+    }
+    /// A phone's loop action (`POST /m1/loops/{id}/pause|resume|stop`), checked by the desktop's own rules; its answer.
+    fn loop_action(&self, request: MobileLoopRequest) -> BoxFuture<'_, Result<Value, MobileError>> {
+        let _ = request;
+        Box::pin(async { Err(MobileError::request(404, "Mobile route not found.", None)) })
+    }
 }
 
 /// MC-107: one bot action from a phone: the route after `/m1/` (`["bots", handle, verb]` and the like, each segment unescaped), the
@@ -379,6 +404,16 @@ pub trait PhoneDesk: Send + Sync {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MobileBotRequest {
     pub route: Vec<String>,
+    pub body: serde_json::Map<String, Value>,
+    pub device: String,
+    pub allowed: Option<Vec<String>>,
+}
+
+/// MC-158: one loop action from a phone (`POST /m1/loops/{id}/{verb}`), with the authenticated device and allowed workspaces.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MobileLoopRequest {
+    pub id: String,
+    pub verb: String,
     pub body: serde_json::Map<String, Value>,
     pub device: String,
     pub allowed: Option<Vec<String>>,

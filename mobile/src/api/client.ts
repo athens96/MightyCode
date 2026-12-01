@@ -49,6 +49,10 @@ import {
   type BotApprovalVerb,
   type BotReportVerb,
   type BotVerb,
+  type LoopVerb,
+  type MobileLoop,
+  type MobileLoopRounds,
+  type MobileLoops,
   type MobilePromptSendResponse,
   type MobileSavedPrompt,
   type MobileSavedPromptsResponse,
@@ -419,6 +423,12 @@ export interface MobileClient {
   botReport(reportId: string, verb: BotReportVerb, signal?: AbortSignal): Promise<MobileBotAnswer>;
   /** MC-107: 실행 or 건너뛰기 on an approval waiting. */
   botApproval(approvalId: string, verb: BotApprovalVerb, signal?: AbortSignal): Promise<MobileBotAnswer>;
+  /** MC-158 ("loops"): the host's loops and whether the feature switch is on. */
+  loops(signal?: AbortSignal): Promise<MobileLoops>;
+  /** MC-158: per-turn plan, work, checks, answer and changed files for one loop. */
+  loopRounds(loopId: string, signal?: AbortSignal): Promise<MobileLoopRounds>;
+  /** MC-158: pause, resume or stop one loop on the host. */
+  loopAction(loopId: string, verb: LoopVerb, signal?: AbortSignal): Promise<MobileLoop>;
   /** Screen-share signalling arriving inside the E2EE channel. */
   onScreenSignal(listener: (signal: ScreenSignal) => void): () => void;
   /** Puts one signalling frame on the E2EE channel; false when the tunnel is down. */
@@ -895,6 +905,14 @@ export function createClient(channel: RelayChannel): MobileClient {
 
     botApproval: (approvalId, verb, signal) =>
       request<MobileBotAnswer>('POST', `/m1/bot-approvals/${encodeURIComponent(approvalId)}/${verb}`, {}, signal),
+
+    loops: (signal) => request<MobileLoops>('GET', '/m1/loops', undefined, signal),
+
+    loopRounds: (loopId, signal) =>
+      request<MobileLoopRounds>('GET', `/m1/loops/${encodeURIComponent(loopId)}/rounds`, undefined, signal),
+
+    loopAction: (loopId, verb, signal) =>
+      request<MobileLoop>('POST', `/m1/loops/${encodeURIComponent(loopId)}/${verb}`, {}, signal),
 
     onScreenSignal: (listener) => {
       if (!channel.onMessage) return () => undefined;

@@ -6,6 +6,7 @@ import { describeRepairNeeded } from '@/api/relay/transport';
 import { LiveDot, reachabilityKeys } from '@/components/host-status';
 import { HostWorkspaces } from '@/components/host-workspaces';
 import { Icon } from '@/components/icons';
+import { LoopsSummaryBanner } from '@/components/loops';
 import { EmptyState, ErrorBanner, ScreenTitle } from '@/components/ui';
 import { countStats, sumStats } from '@/lib/dashboard';
 import { countMarked, newestMarked } from '@/lib/pane-marks';
@@ -186,6 +187,8 @@ export default function DashboardTab() {
             <Icon name="chevronRight" color={palette.textMuted} size={16} />
           </Pressable>
         ) : null}
+
+        {hosts.length > 0 ? <LoopsSummaryBanner /> : null}
 
         {hosts.length > 0 ? (
           hosts.map((host) => <HostSection key={host.id} host={host} />)
