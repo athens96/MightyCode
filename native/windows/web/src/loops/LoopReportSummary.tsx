@@ -24,6 +24,12 @@ const criterionMark: Record<CriterionStatus, string> = {
   pending: '◌',
 };
 
+const criterionRank: Record<CriterionStatus, number> = {
+  failed: 0,
+  pending: 1,
+  passed: 2,
+};
+
 const heroIcons: Record<LoopTone, IconName> = {
   done: 'circle-check',
   err: 'circle-x',
@@ -284,7 +290,16 @@ export const LoopCriteriaCard = memo(function LoopCriteriaCard({
 }) {
   const { t } = useServices();
   const baselinePassed = useMemo(() => new Set(loop.baseline?.passed ?? []), [loop.baseline?.passed]);
+  // Surface failing and pending checks first while preserving original order within each status group.
+  const orderedCriteria = useMemo(
+    () =>
+      [...loop.criteria].sort(
+        (a, b) => (criterionRank[a.status] ?? 1) - (criterionRank[b.status] ?? 1),
+      ),
+    [loop.criteria],
+  );
   if (checking && !loop.requireNewTest) return null;
+  if (loop.criteria.length === 0 && !loop.requireNewTest) return null;
   const { criteria, flakyCriteriaIds } = report;
   const passPct = criteria.total > 0 ? Math.round((criteria.passed / criteria.total) * 100) : 0;
   const failPct = criteria.total > 0 ? Math.min(100 - passPct, Math.round((criteria.failed / criteria.total) * 100)) : 0;
@@ -310,7 +325,7 @@ export const LoopCriteriaCard = memo(function LoopCriteriaCard({
       </div>
 
       <ul className="loop-criteria-list" aria-label={t('loop.ui.criteria.label')}>
-        {!checking && loop.criteria.map((c) => {
+        {!checking && orderedCriteria.map((c) => {
           const ev = c.evidence;
           const dur = formatDurationMs(ev?.durationMs);
           const detail = criterionDetail(c, t);
@@ -388,6 +403,8 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
   onJumpToTurn: (turnKey: string) => void;
 }) {
   const { t } = useServices();
+  const [judgeExpanded, setJudgeExpanded] = useState(false);
+  useEffect(() => { setJudgeExpanded(false); }, [loop.id, report.latestJudgement?.judgement.at]);
   const judgeWaiting = Boolean(loop.judge && !report.latestJudgement);
   const hasAny = Boolean(
     report.conclusion ||
@@ -420,6 +437,7 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
               {report.latestJudgement ? (() => {
                 const j = report.latestJudgement.judgement;
                 const verdict = verdictChip(j, t);
+                const longReason = j.reason.length > 360 || j.reason.split('\n').length > 6;
                 return (
                   <div className="loop-report-judge-body">
                     <div className="loop-iteration-head">
@@ -430,7 +448,24 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
                       <span className="spacer" />
                       <span className="loop-iteration-meta">{clockOf(j.at) || j.at}</span>
                     </div>
-                    {j.reason && <p className="loop-judgement-reason">{j.reason}</p>}
+                    {j.reason && (
+                      <>
+                        <div className={longReason && !judgeExpanded ? 'loop-round-answer-cut' : undefined}>
+                          <p className="loop-judgement-reason">{j.reason}</p>
+                        </div>
+                        {longReason && (
+                          <button
+                            type="button"
+                            className="link-button"
+                            data-testid="loop-judge-toggle"
+                            aria-expanded={judgeExpanded}
+                            onClick={() => setJudgeExpanded((open) => !open)}
+                          >
+                            {t(judgeExpanded ? 'loop.ui.round.fewer' : 'loop.ui.round.wholeAnswer')}
+                          </button>
+                        )}
+                      </>
+                    )}
                   </div>
                 );
               })() : (
@@ -485,7 +520,7 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
                       <button type="button" className="link-button loop-lens-note-link" onClick={() => onJumpToTurn(note.turn.key)}>
                         {lensWords(note.lens, t)}
                       </button>
-                      <span className="loop-lens-note-text">{note.summary}</span>
+                      <span className="loop-lens-note-text" title={note.summary}>{note.summary}</span>
                     </li>
                   ))}
                 </ul>
@@ -637,7 +672,7 @@ function AggregatedFilesCard({
             const isOpen = showingPath === file.path;
             const multiTurn = file.turnKeys.length > 1;
             const diffTitle = [
-              t(isOpen ? 'graph.rollUp.hideDiff' : 'graph.rollUp.showDiff'),
+              readable ? t(isOpen ? 'graph.rollUp.hideDiff' : 'graph.rollUp.showDiff') : '',
               multiTurn ? t('loop.ui.report.fileMultiTurnHelp', { count: file.turnKeys.length }) : '',
               file.diffSpan === 'latestOnly' ? t('loop.ui.report.diffLatestOnly') : '',
             ].filter(Boolean).join('\n');
@@ -649,8 +684,8 @@ function AggregatedFilesCard({
                   data-testid="loop-report-file"
                   data-diff-span={file.diffSpan}
                   disabled={!readable}
-                  aria-expanded={isOpen}
-                  title={diffTitle}
+                  aria-expanded={readable ? isOpen : undefined}
+                  title={diffTitle || undefined}
                   onClick={() => setShowingPath(isOpen ? null : file.path)}
                 >
                   <span className={'loop-round-file-status status-' + file.status}>{file.status}</span>

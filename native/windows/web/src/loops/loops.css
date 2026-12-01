@@ -261,6 +261,11 @@
   background: var(--subtle);
   color: var(--ink);
 }
+.loop-btn.copied {
+  background: var(--done-soft);
+  border-color: color-mix(in srgb, var(--done) 40%, var(--line));
+  color: var(--done-text);
+}
 
 /* Scrollable report canvas with optimal reading measure */
 .loop-detail-body {
@@ -714,9 +719,11 @@
 .loop-lens-note-text {
   flex: 1;
   min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .loop-file-turns {
   flex: none;
@@ -861,6 +868,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
+  scroll-margin-top: var(--space-md);
 }
 .loop-iteration.current {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));

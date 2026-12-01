@@ -363,8 +363,8 @@ function Files({ loop, round }: { loop: LoopRecord; round: LoopRound }) {
                   className={'loop-round-file' + (isOpen ? ' open' : '')}
                   data-testid="loop-round-file"
                   disabled={!readable}
-                  aria-expanded={isOpen}
-                  title={t(isOpen ? 'graph.rollUp.hideDiff' : 'graph.rollUp.showDiff')}
+                  aria-expanded={readable ? isOpen : undefined}
+                  title={readable ? t(isOpen ? 'graph.rollUp.hideDiff' : 'graph.rollUp.showDiff') : undefined}
                   onClick={() => setShowing(isOpen ? null : file.path)}
                 >
                   <span className={'loop-round-file-status status-' + file.status}>{file.status}</span>

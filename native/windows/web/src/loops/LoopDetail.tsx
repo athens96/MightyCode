@@ -7,6 +7,7 @@ import { SidebarToggle } from '../dashboard/Dashboard';
 import { Icon } from '../icons/Icon';
 import { clockOf } from '../shell/reportRules';
 import { StatusGlyph } from '../shell/parts';
+import { reducesMotion } from '../theme/tokens';
 import { closeLoopDetail } from './events';
 import { LoopProgressCard } from './LoopProgressCard';
 import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero } from './LoopReportSummary';
@@ -50,6 +51,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   const [busy, setBusy] = useState<'pause' | 'resume' | 'stop' | 'forget' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState(false);
   const [filter, setFilter] = useState<TurnFilter>('all');
   const [openTurns, setOpenTurns] = useState<Record<string, boolean>>({});
@@ -79,6 +81,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
       copiedTimer.current = null;
     }
     setError(null);
+    setCopying(false);
     setCopied(false);
     setFilter('all');
     setOpenTurns({});
@@ -131,11 +134,14 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   const handleViewPane = useCallback(() => viewInPane(null), [viewInPane]);
 
   const handleCopyReport = async () => {
+    if (copying) return;
     const seq = ++copySeq.current;
     const loopId = loop.id;
+    setCopying(true);
     const md = formatLoopReportMarkdown(loop, rounds, t, { now, paneOpen, branch });
     const result = await copyLoopReport(bridge, md);
     if (!mounted.current || activeLoopId.current !== loopId || copySeq.current !== seq) return;
+    setCopying(false);
     if (!result.copied) {
       if (result.error) setError(t('turnAudit.copyFailed', { reason: result.error }));
       return;
@@ -194,7 +200,11 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     const needsReset = curFilter !== 'all' && !curShown.some((turn) => turn.key === key);
     if (needsReset) setFilter('all');
     setOpenTurns((was) => (was[key] === true ? was : { ...was, [key]: true }));
-    const scroll = () => document.getElementById('loop-turn-' + key)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    const scroll = () =>
+      document.getElementById('loop-turn-' + key)?.scrollIntoView({
+        block: 'start',
+        behavior: reducesMotion() ? 'auto' : 'smooth',
+      });
     if (needsReset && typeof requestAnimationFrame === 'function') requestAnimationFrame(scroll);
     else scroll();
   }, []);
@@ -215,13 +225,14 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
           <div className="loop-detail-actions">
             <button
               type="button"
-              className="loop-btn"
+              className={'loop-btn' + (copied ? ' copied' : '')}
               data-testid="loop-copy-report"
+              disabled={copying}
               title={t('loop.ui.report.copyHelp')}
               onClick={() => void handleCopyReport()}
             >
               <Icon name={copied ? 'check' : 'copy'} size={12} weight={2} />
-              <span>{t(copied ? 'loop.ui.report.copied' : 'loop.ui.report.copy')}</span>
+              <span aria-live="polite">{t(copied ? 'loop.ui.report.copied' : 'loop.ui.report.copy')}</span>
             </button>
             {loop.state === 'running' && (
               <>
