@@ -967,6 +967,36 @@ pub fn parse_judge_diff(stdout: &[u8]) -> Option<(String, String)> {
     Some((tree.to_string(), diff))
 }
 
+/// MC-157: fingerprints `dir`'s current working files into a temporary git index (never touching the repo's real index) and prints
+/// `tree=<sha>\n`. Used before and after SSH judgement to detect remote file changes while being judged.
+pub fn tree_fingerprint_script(dir: &str) -> Option<String> {
+    if !valid_remote_dir(dir) {
+        return None;
+    }
+    Some(format!(
+        "cd {dir} 2>/dev/null || exit {FOLDER_GONE}
+command -v git >/dev/null 2>&1 || exit {NO_GIT}
+{environment}
+{git_fn}
+td=$(mktemp -d 2>/dev/null) || exit 1
+trap 'rm -rf -- \"$td\"' EXIT HUP INT TERM
+idx=\"$td/index\"
+GIT_INDEX_FILE=\"$idx\" G read-tree HEAD 2>/dev/null || true
+GIT_INDEX_FILE=\"$idx\" G add -A -- . 2>/dev/null || exit 1
+tree=$(GIT_INDEX_FILE=\"$idx\" G write-tree 2>/dev/null) || exit 1
+printf 'tree=%s\\n' \"$tree\"",
+        dir = quote_dir(dir),
+        environment = git_environment(GitKind::Delegation),
+        git_fn = git_function(GitKind::Delegation),
+    ))
+}
+
+/// Parses [`tree_fingerprint_script`]'s `tree=<sha>` line.
+pub fn parse_tree_fingerprint(stdout: &str) -> Option<String> {
+    let tree = stdout.lines().find_map(|line| line.strip_prefix("tree="))?.trim();
+    valid_git_hex(tree).then(|| tree.to_string())
+}
+
 /// MC-157: exports `tree` of `dir` (only `.`) as a zip stream via `git archive --format=zip`, refusing with [`ARCHIVE_TOO_LARGE`]
 /// when the archive exceeds `max_bytes`.
 pub fn judge_archive_script(dir: &str, tree: &str, max_bytes: usize) -> Option<String> {
@@ -1510,6 +1540,39 @@ tcp4       0      0  10.0.0.2.50000         1.2.3.4.443            ESTABLISHED";
                 std::process::Command::new("/bin/sh").arg("-c").arg(sh(&tiny_script)).output().unwrap()
             };
             assert_eq!(tiny_out.status.code(), Some(ARCHIVE_TOO_LARGE));
+        }
+
+        #[test]
+        fn ssh_tree_fingerprint_script_detects_remote_working_tree_changes() {
+            if !has_git() {
+                return;
+            }
+            let here = place("ssh-tree-fp");
+            let repo = here.0.join("repo");
+            std::fs::create_dir_all(repo.join("src")).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.email", "t@example.com"]);
+            git(&repo, &["config", "user.name", "T"]);
+            std::fs::write(repo.join("src/app.rs"), "pub fn v1() {}\n").unwrap();
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-q", "-m", "init"]);
+
+            let dir = text(&repo);
+            let script = tree_fingerprint_script(&dir).unwrap();
+            let (c1, out1, _) = run(&script, None);
+            let (c2, out2, _) = run(&script, None);
+            assert_eq!((c1, c2), (0, 0));
+            let fp1 = parse_tree_fingerprint(&out1).unwrap();
+            let fp2 = parse_tree_fingerprint(&out2).unwrap();
+            assert_eq!(fp1, fp2, "unchanged working tree produces identical fingerprint");
+
+            // Editing a file changes the fingerprint without mutating the real git index.
+            std::fs::write(repo.join("src/app.rs"), "pub fn v2() {}\n").unwrap();
+            let (c3, out3, _) = run(&script, None);
+            assert_eq!(c3, 0);
+            let fp3 = parse_tree_fingerprint(&out3).unwrap();
+            assert_ne!(fp1, fp3, "modified file changes fingerprint");
+            assert_eq!(git(&repo, &["diff", "--cached"]), "", "real git index stays untouched");
         }
     }
 }

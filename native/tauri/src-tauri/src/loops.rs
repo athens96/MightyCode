@@ -479,16 +479,23 @@ impl LoopHost for AppLoopHost {
         if self.baseline.unavailable.is_some() {
             return self.baseline.initial();
         }
-        let now = if self.ctx.ssh() {
+        if self.ctx.ssh() {
             let locked: Vec<String> = self.baseline.files.iter().filter(|(_, m)| m.locked).map(|(p, _)| p.clone()).collect();
             let counted: Vec<String> = self.baseline.files.iter().filter(|(_, m)| !m.locked).map(|(p, _)| p.clone()).collect();
-            // A folder git cannot list now reads as every protected file gone, which the guard rightly flags.
-            scan_ssh(&self.host, &self.ctx, locked, counted).await.unwrap_or_default()
-        } else {
-            let folder = self.ctx.local_folder();
-            // A folder git cannot list now reads as every protected file gone, which the guard rightly flags.
-            scan(&folder, self.baseline.files.keys().cloned().collect()).await.unwrap_or_default()
-        };
+            let scanned = scan_ssh(&self.host, &self.ctx, locked, counted).await;
+            let branch = if matches!(scanned, Err(SshScanError::Ssh)) {
+                Ok(false)
+            } else {
+                match self.ctx.record.as_ref().filter(|_| self.bot) {
+                    Some(record) => left_its_branch_ssh(&self.host, &self.ctx, record.branch()).await,
+                    None => Ok(false),
+                }
+            };
+            return guard_after_ssh_scan(&self.baseline, scanned, branch);
+        }
+        let folder = self.ctx.local_folder();
+        // A folder git cannot list now reads as every protected file gone, which the guard rightly flags.
+        let now = scan(&folder, self.baseline.files.keys().cloned().collect()).await.unwrap_or_default();
         let mut guard = self.baseline.compare(&now);
         if self.left_its_branch().await {
             guard.flags.push(loops::GuardFlag::BranchChanged);
@@ -585,6 +592,10 @@ impl LoopHost for AppLoopHost {
         Some(format!("{tree} {head} {branch}"))
     }
 
+    async fn judge_fingerprint(&mut self) -> Option<String> {
+        if self.ctx.ssh() { tree_fingerprint_ssh(&self.host, &self.ctx).await } else { self.snapshot_to_judge().await }
+    }
+
     async fn restore(&mut self, snapshot: &str) -> Option<String> {
         let folder = self.own_worktree()?;
         let snapshots = crate::runs::SNAPSHOTS.get()?;
@@ -663,12 +674,8 @@ impl AppLoopHost {
         }
     }
 
-    /// MC-139/MC-157: whether the bot's worktree is off its own branch or has a merge half-way: its merge takes that branch, not what is there.
+    /// MC-139: whether the local bot worktree is off its own branch or has a merge half-way: its merge takes that branch, not what is there.
     async fn left_its_branch(&self) -> bool {
-        if self.ctx.ssh() {
-            let Some(record) = self.ctx.record.as_ref().filter(|_| self.bot) else { return false };
-            return left_its_branch_ssh(&self.host, &self.ctx, record.branch()).await;
-        }
         let Some(folder) = self.own_worktree() else { return false };
         let (Some(snapshots), Some(record)) = (crate::runs::SNAPSHOTS.get(), self.ctx.record.as_ref()) else { return false };
         match snapshots.position(&folder).await {
@@ -1295,20 +1302,78 @@ async fn head_commit_ssh(host: &Host, ctx: &Context) -> Option<String> {
     Some(res.stdout.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-async fn left_its_branch_ssh(host: &Host, ctx: &Context, expected_branch: &str) -> bool {
+/// MC-157: combines a mid-loop SSH guard scan and branch check against `baseline`.
+/// A transient SSH connectivity failure (`SshScanError::Ssh`) marks the guard `unavailable` ("ssh") instead of treating the remote
+/// folder as empty and raising false `protectedChanged`/`testsRemoved`/`branchChanged` violations; `NoGit` still flags missing files.
+fn guard_after_ssh_scan(
+    baseline: &GuardBaseline,
+    scanned: Result<BTreeMap<String, loops::FileMark>, SshScanError>,
+    branch: Result<bool, SshScanError>,
+) -> Guard {
+    let ssh_unavailable = || Guard {
+        protected_files: baseline.locked_files(),
+        touched: Vec::new(),
+        tests_at_start: baseline.tests(),
+        tests_now: baseline.tests(),
+        skips_added: 0,
+        flags: Vec::new(),
+        unavailable: true,
+        unavailable_reason: Some("ssh".into()),
+    };
+    let now = match scanned {
+        Ok(now) => now,
+        Err(SshScanError::Ssh) => return ssh_unavailable(),
+        Err(SshScanError::NoGit) => BTreeMap::new(),
+    };
+    let mut guard = baseline.compare(&now);
+    match branch {
+        Ok(true) | Err(SshScanError::NoGit) => {
+            guard.flags.push(loops::GuardFlag::BranchChanged);
+            guard.flags.sort();
+            guard.flags.dedup();
+        }
+        Ok(false) => {}
+        Err(SshScanError::Ssh) => {
+            if guard.flags.is_empty() {
+                guard.unavailable = true;
+                guard.unavailable_reason = Some("ssh".into());
+            }
+        }
+    }
+    guard
+}
+
+async fn left_its_branch_ssh(host: &Host, ctx: &Context, expected_branch: &str) -> Result<bool, SshScanError> {
     use mighty_core::ssh::worktree as ssh_wt;
-    let Ok(launch) = crate::ssh::launch_for(host, &ctx.workspace) else { return true };
+    let launch = crate::ssh::launch_for(host, &ctx.workspace).map_err(|_| SshScanError::Ssh)?;
     let dir = ctx.remote_folder();
-    let Some(script) = ssh_wt::branch_state_script(&dir) else { return true };
+    let script = ssh_wt::branch_state_script(&dir).ok_or(SshScanError::Ssh)?;
     let folder = mighty_run::ssh_git::SshFolder::new(host.processes.clone(), launch);
-    let Ok(ended) = folder.exec(&script, None, Duration::from_secs(20), 64 * 1024).await else { return true };
-    if ended.code != 0 {
-        return true;
+    let ended = folder.exec(&script, None, Duration::from_secs(20), 64 * 1024).await.map_err(|_| SshScanError::Ssh)?;
+    match ended.code {
+        0 => {}
+        ssh_wt::NO_GIT => return Err(SshScanError::NoGit),
+        _ => return Err(SshScanError::Ssh),
     }
     match ssh_wt::parse_branch_state(&String::from_utf8_lossy(&ended.stdout)) {
-        Some((Some(branch), in_progress)) => branch != format!("refs/heads/{expected_branch}") || in_progress,
-        _ => true,
+        Some((Some(branch), in_progress)) => Ok(branch != format!("refs/heads/{expected_branch}") || in_progress),
+        Some((None, _)) => Ok(true),
+        None => Err(SshScanError::Ssh),
     }
+}
+
+/// MC-157: fingerprints the remote working tree via a temporary git index, used before and after judgement to detect concurrent edits.
+async fn tree_fingerprint_ssh(host: &Host, ctx: &Context) -> Option<String> {
+    use mighty_core::ssh::worktree as ssh_wt;
+    let launch = crate::ssh::launch_for(host, &ctx.workspace).ok()?;
+    let dir = ctx.remote_folder();
+    let script = ssh_wt::tree_fingerprint_script(&dir)?;
+    let folder = mighty_run::ssh_git::SshFolder::new(host.processes.clone(), launch);
+    let ended = folder.exec(&script, None, Duration::from_secs(30), 16 * 1024).await.ok()?;
+    if ended.code != 0 {
+        return None;
+    }
+    ssh_wt::parse_tree_fingerprint(&String::from_utf8_lossy(&ended.stdout))
 }
 
 /// MC-128/MC-157: candidate relative script paths referenced by the criteria's commands (`bash scripts/verify.sh`).
@@ -2535,5 +2600,35 @@ mod tests {
             let loc = mighty_core::locale::Locale::new(lang);
             assert_ne!(loc.get("loop.host.judge.sshTooLarge"), "loop.host.judge.sshTooLarge", "{lang}");
         }
+    }
+
+    #[test]
+    fn ssh_guard_mid_loop_disconnect_marks_unavailable_instead_of_false_flags() {
+        use mighty_core::ssh::worktree::GuardRemoteFile;
+        let paths = vec!["tests/a.test.ts".into()];
+        let bytes = vec![GuardRemoteFile::Bytes(b"it('a', () => {})\n".to_vec())];
+        let mut baseline_files = BTreeMap::new();
+        remote_marks_from_read(&paths, &bytes, false, &mut baseline_files);
+        let baseline = GuardBaseline { files: baseline_files.clone(), unavailable: None };
+
+        // Transient SSH drop during file scan -> unavailable ("ssh"), never false protectedChanged / testsRemoved / branchChanged.
+        let disconnected = guard_after_ssh_scan(&baseline, Err(SshScanError::Ssh), Err(SshScanError::Ssh));
+        assert!(disconnected.unavailable && disconnected.unavailable_reason.as_deref() == Some("ssh"), "{disconnected:?}");
+        assert!(disconnected.flags.is_empty() && disconnected.touched.is_empty(), "{disconnected:?}");
+        assert_eq!((disconnected.tests_at_start, disconnected.tests_now), (1, 1));
+
+        // Transient SSH drop during branch check -> unavailable ("ssh"), never false branchChanged.
+        let branch_drop = guard_after_ssh_scan(&baseline, Ok(baseline_files.clone()), Err(SshScanError::Ssh));
+        assert!(branch_drop.unavailable && branch_drop.unavailable_reason.as_deref() == Some("ssh"), "{branch_drop:?}");
+        assert!(branch_drop.flags.is_empty(), "{branch_drop:?}");
+
+        // Actual branch switch over SSH -> BranchChanged flag, guard still available.
+        let switched = guard_after_ssh_scan(&baseline, Ok(baseline_files), Ok(true));
+        assert!(!switched.unavailable && switched.flags == [loops::GuardFlag::BranchChanged], "{switched:?}");
+
+        // Remote git disappeared (NoGit) -> still flags ProtectedChanged and TestsRemoved.
+        let no_git = guard_after_ssh_scan(&baseline, Err(SshScanError::NoGit), Ok(false));
+        assert!(!no_git.unavailable, "{no_git:?}");
+        assert!(no_git.flags.contains(&loops::GuardFlag::ProtectedChanged) && no_git.flags.contains(&loops::GuardFlag::TestsRemoved));
     }
 }

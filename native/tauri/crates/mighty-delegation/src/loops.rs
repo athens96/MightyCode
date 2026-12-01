@@ -1570,6 +1570,11 @@ pub trait LoopHost {
     fn snapshot(&mut self) -> impl Future<Output = Option<String>> + Send {
         async { None }
     }
+    /// MC-157: a fingerprint of the working files as they are now, read before and after judgement so files modified while being judged
+    /// are caught even where [`LoopHost::restore`] is unavailable (such as over SSH). Defaults to [`LoopHost::snapshot`].
+    fn judge_fingerprint(&mut self) -> impl Future<Output = Option<String>> + Send {
+        self.snapshot()
+    }
     /// MC-137: the files as the snapshot had them; the name of what they were, None when they could not all be put back.
     fn restore(&mut self, _snapshot: &str) -> impl Future<Output = Option<String>> + Send {
         async { None }
@@ -1792,7 +1797,7 @@ async fn judged<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Judged {
     record.phase = LoopPhase::Judge;
     host.step(Step::Judge, record);
     host.update(record);
-    let before = host.snapshot().await;
+    let before = host.judge_fingerprint().await;
     let judgement = host.judge(record).await;
     if host.control() == Control::Stop {
         return Judged::Left(LoopState::Stopped, Some(LoopStop::Person));
@@ -1808,7 +1813,7 @@ async fn judged<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Judged {
     match verdict {
         Verdict::NotMet => Judged::Rejected(reason),
         Verdict::Met | Verdict::Unavailable => {
-            let now = host.snapshot().await;
+            let now = host.judge_fingerprint().await;
             match (before, now) {
                 (Some(before), Some(now)) if !same_files(&now, &before) => Judged::Changed,
                 _ => Judged::Accepted,
@@ -4007,5 +4012,112 @@ mod after_pass_tests {
         assert_eq!(record.state, LoopState::Passed);
         assert_eq!(record.criteria[1].status, CriterionStatus::Passed);
         assert_eq!(record.criteria[1].evidence.as_ref().map(|e| e.summary.as_str()), Some("Marked done in the plan"));
+    }
+
+    #[test]
+    fn judge_fingerprint_catches_changes_even_without_restorable_snapshots() {
+        struct SshLike {
+            tree: u32,
+            writes_during_judge: std::collections::VecDeque<u32>,
+            checks: usize,
+            judged_at: Vec<u32>,
+        }
+        impl LoopHost for SshLike {
+            async fn turn(&mut self, _prompt: String) -> TurnOutcome {
+                TurnOutcome::Done { run_id: Some("r1".into()), cost_usd: Some(0.1) }
+            }
+            async fn check(&mut self, criteria: &[Criterion]) -> Vec<CheckResult> {
+                self.checks += 1;
+                criteria
+                    .iter()
+                    .map(|c| CheckResult {
+                        id: c.id.clone(),
+                        passed: Some(true),
+                        commands: vec![],
+                        browser: None,
+                        summary: format!("tree {}", self.tree),
+                        duration_ms: 1,
+                    })
+                    .collect()
+            }
+            async fn guard(&mut self) -> Guard {
+                Guard::default()
+            }
+            async fn changes(&mut self, _run_id: Option<&str>) -> Changes {
+                Changes::default()
+            }
+            fn control(&mut self) -> Control {
+                Control::Go
+            }
+            fn budget_allows(&mut self) -> bool {
+                true
+            }
+            fn elapsed_minutes(&mut self) -> f64 {
+                1.0
+            }
+            fn now(&mut self) -> String {
+                "2026-12-01T00:00:00Z".into()
+            }
+            fn summarize(&mut self, _round: &RoundResult) -> String {
+                String::new()
+            }
+            fn update(&mut self, _record: &LoopRecord) {}
+            // SSH cannot snapshot/restore for improvements (`snapshot()` returns None),
+            // yet `judge_fingerprint()` still catches remote edits while judging.
+            async fn judge_fingerprint(&mut self) -> Option<String> {
+                Some(format!("tree-{}", self.tree))
+            }
+            async fn judge(&mut self, _record: &LoopRecord) -> Option<Judgement> {
+                self.judged_at.push(self.tree);
+                if let Some(next) = self.writes_during_judge.pop_front() {
+                    self.tree = next;
+                }
+                Some(Judgement {
+                    at: "2026-12-01T00:01:00Z".into(),
+                    verdict: Verdict::Met,
+                    reason: "ok".into(),
+                    agent: Some("codex".into()),
+                    model: None,
+                    same_agent: false,
+                    cost_usd: 0.05,
+                })
+            }
+        }
+
+        let make_rec = || {
+            let mut c = command_criterion("c1", "npm test");
+            c.id = "c1".into();
+            let mut r = LoopRecord::draft("l".into(), "p", "w", "goal", vec![c]);
+            r.criteria_hash = criteria_hash(&r.criteria);
+            r.state = LoopState::Running;
+            r.baseline = Some(Baseline::default());
+            r.judge = Some("auto".into());
+            r.improve = Improve { lenses: vec![Lens::Security], rounds: 1 }.checked();
+            r
+        };
+
+        // 1. Remote file changes once during judgement -> re-checked and re-judged before passing,
+        //    and improvement still ends with NoSnapshot (never attempts restore on SSH).
+        let mut host = SshLike { tree: 1, writes_during_judge: std::collections::VecDeque::from([2]), checks: 0, judged_at: vec![] };
+        let mut rec = make_rec();
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(drive(
+            &mut host,
+            &mut rec,
+            Start::Goal("g".into()),
+            &PromptWords::default(),
+        ));
+        assert_eq!((rec.state, host.checks, host.judged_at.as_slice()), (LoopState::Passed, 2, &[1, 2][..]));
+        assert_eq!(rec.improve_end, Some(ImproveEnd::NoSnapshot));
+
+        // 2. Remote files keep changing under every judgement -> pauses with filesChanged.
+        let mut host = SshLike { tree: 1, writes_during_judge: std::collections::VecDeque::from([2, 3, 4]), checks: 0, judged_at: vec![] };
+        let mut rec = make_rec();
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(drive(
+            &mut host,
+            &mut rec,
+            Start::Goal("g".into()),
+            &PromptWords::default(),
+        ));
+        assert_eq!((rec.state, rec.pause_reason.as_deref()), (LoopState::Paused, Some("filesChanged")));
     }
 }
