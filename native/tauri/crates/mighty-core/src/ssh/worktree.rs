@@ -29,8 +29,12 @@ pub const FOLDER_GONE: i32 = 250;
 pub const NO_GIT: i32 = 251;
 /// The far side's deadline ended git.
 pub const TIMED_OUT: i32 = 252;
+/// MC-157: the remote git archive exceeded the judge copy's size cap.
+pub const ARCHIVE_TOO_LARGE: i32 = 248;
 /// The most paths one probe names (a longer list goes in several).
 pub const PROBE_CHUNK: usize = 200;
+/// MC-157: the most paths one remote guard batch reads at once.
+pub const GUARD_READ_CHUNK: usize = 64;
 
 /// POSIX paths of the far side, read the same on every OS this app runs on.
 pub mod posix {
@@ -789,6 +793,204 @@ cat -- \"$s\" >> \"$f\" || {{ rm -f -- \"$f\"; exit 5; }}"
     ))
 }
 
+/// MC-157: one file read from an SSH workspace for the loop guard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuardRemoteFile {
+    /// Not there, a symlink, not a regular file, or escapes the folder.
+    Missing,
+    /// Skipped (for inline-test `.rs` scans: no `#[cfg(test)]` or over `max_bytes`).
+    Skipped,
+    /// Full file bytes (at most `max_bytes`).
+    Bytes(Vec<u8>),
+    /// SHA-256 hex digest computed remotely for a locked file larger than `max_bytes` (or `"-"` if no sha256 tool).
+    Hash(String),
+}
+
+fn valid_git_hex(sha: &str) -> bool {
+    (7..=64).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// MC-157: reads up to [`GUARD_READ_CHUNK`] relative files inside `dir` for the loop guard in one remote call.
+/// Each file is checked to be a plain file (never a symlink) whose parent stays inside `dir`. When `inline_only` is true, files
+/// larger than `max_bytes` or without `#[cfg(test)]` print `S` instead of their bytes; otherwise files larger than `max_bytes`
+/// print their remote SHA-256 (`H <hex>`). Exit 3 when `dir` is gone.
+pub fn guard_read_script(dir: &str, paths: &[String], max_bytes: usize, inline_only: bool) -> Option<String> {
+    if !valid_remote_dir(dir) || paths.len() > GUARD_READ_CHUNK || paths.iter().any(|p| p.is_empty() || !super::files::valid_relative(p)) {
+        return None;
+    }
+    let inline = if inline_only { "1" } else { "0" };
+    let calls: Vec<String> = paths.iter().map(|p| format!("rd {} {inline}", quote(p))).collect();
+    Some(format!(
+        "cd {dir} 2>/dev/null || exit 3
+r=$(pwd -P)
+h256() {{
+if command -v sha256sum >/dev/null 2>&1; then sha256sum -- \"$1\" 2>/dev/null | awk '{{print $1}}'
+elif command -v shasum >/dev/null 2>&1; then shasum -a 256 -- \"$1\" 2>/dev/null | awk '{{print $1}}'
+elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 -- \"$1\" 2>/dev/null | awk '{{print $NF}}'
+else echo -; fi
+}}
+rd() {{
+p=./$1
+if [ -h \"$p\" ] || [ ! -f \"$p\" ]; then printf 'M\\n'; return; fi
+q=$(cd -P -- \"$(dirname -- \"$p\")\" 2>/dev/null && pwd -P) || {{ printf 'M\\n'; return; }}
+case \"$q/\" in \"$r\"/*) ;; *) printf 'M\\n'; return ;; esac
+s=$(wc -c < \"$p\" 2>/dev/null | tr -d ' ') || {{ printf 'M\\n'; return; }}
+if [ \"$2\" = 1 ]; then
+if [ \"$s\" -gt {max_bytes} ] || ! grep -qF '#[cfg(test)]' -- \"$p\" 2>/dev/null; then printf 'S\\n'; return; fi
+elif [ \"$s\" -gt {max_bytes} ]; then
+d=$(h256 \"$p\")
+printf 'H %s\\n' \"${{d:--}}\"
+return
+fi
+printf 'B %s\\n' \"$s\"
+if [ \"$s\" -gt 0 ]; then dd if=\"$p\" bs=\"$s\" count=1 2>/dev/null; fi
+}}
+{calls}",
+        dir = quote_dir(dir),
+        calls = calls.join("\n"),
+    ))
+}
+
+/// Parses [`guard_read_script`]'s stdout for `count` files; None if truncated or malformed.
+pub fn parse_guard_read(stdout: &[u8], count: usize) -> Option<Vec<GuardRemoteFile>> {
+    let mut out = Vec::with_capacity(count);
+    let mut at = 0usize;
+    for _ in 0..count {
+        let nl = stdout[at..].iter().position(|b| *b == b'\n')?;
+        let line = std::str::from_utf8(&stdout[at..at + nl]).ok()?;
+        at += nl + 1;
+        if line == "M" {
+            out.push(GuardRemoteFile::Missing);
+        } else if line == "S" {
+            out.push(GuardRemoteFile::Skipped);
+        } else if let Some(hex) = line.strip_prefix("H ") {
+            out.push(GuardRemoteFile::Hash(hex.trim().to_string()));
+        } else {
+            let size_text = line.strip_prefix("B ")?;
+            let size: usize = size_text.trim().parse().ok()?;
+            let end = at.checked_add(size)?;
+            if end > stdout.len() {
+                return None;
+            }
+            out.push(GuardRemoteFile::Bytes(stdout[at..end].to_vec()));
+            at = end;
+        }
+    }
+    (at == stdout.len()).then_some(out)
+}
+
+/// MC-157: reads a remote worktree's symbolic HEAD ref and whether a merge/rebase/cherry-pick/revert is in progress.
+/// Exit [`FOLDER_GONE`] when `dir` is gone, [`NO_GIT`] without git.
+pub fn branch_state_script(dir: &str) -> Option<String> {
+    if !valid_remote_dir(dir) {
+        return None;
+    }
+    Some(format!(
+        "cd {dir} 2>/dev/null || exit {FOLDER_GONE}
+command -v git >/dev/null 2>&1 || exit {NO_GIT}
+{environment}
+{git_fn}
+b=$(G symbolic-ref -q HEAD 2>/dev/null || true)
+ip=0
+for n in MERGE_HEAD REBASE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
+gp=$(G rev-parse --git-path \"$n\" 2>/dev/null || true)
+if [ -n \"$gp\" ] && [ -e \"$gp\" ]; then ip=1; break; fi
+done
+printf 'branch=%s\\nin_progress=%s\\ndone=1\\n' \"$b\" \"$ip\"",
+        dir = quote_dir(dir),
+        environment = git_environment(GitKind::Delegation),
+        git_fn = git_function(GitKind::Delegation),
+    ))
+}
+
+/// Parses [`branch_state_script`]'s answer: `(Some("refs/heads/..."), in_progress)` (`None` when detached).
+pub fn parse_branch_state(stdout: &str) -> Option<(Option<String>, bool)> {
+    let mut branch: Option<String> = None;
+    let mut in_progress: Option<bool> = None;
+    let mut done = false;
+    for line in stdout.lines() {
+        if let Some(rest) = line.strip_prefix("branch=") {
+            branch = Some(rest.to_string());
+        } else if let Some(rest) = line.strip_prefix("in_progress=") {
+            in_progress = Some(rest == "1");
+        } else if line == "done=1" {
+            done = true;
+        }
+    }
+    if !done {
+        return None;
+    }
+    let branch = branch?.trim().to_string();
+    Some(((!branch.is_empty()).then_some(branch), in_progress?))
+}
+
+/// MC-157: snapshots `dir`'s working files into a temporary git index (never touching the repo's real index), writes its tree, and
+/// outputs `tree=<sha>\n` followed by up to `max_diff_bytes` of `git diff` from `base_commit` to that tree for `.`.
+/// Exit 4 if `base_commit` is not a valid commit in the repo, [`FOLDER_GONE`] if `dir` is gone, [`NO_GIT`] without git.
+pub fn judge_diff_script(dir: &str, base_commit: &str, max_diff_bytes: usize) -> Option<String> {
+    if !valid_remote_dir(dir) || !valid_git_hex(base_commit) || max_diff_bytes == 0 {
+        return None;
+    }
+    Some(format!(
+        "cd {dir} 2>/dev/null || exit {FOLDER_GONE}
+command -v git >/dev/null 2>&1 || exit {NO_GIT}
+{environment}
+{git_fn}
+td=$(mktemp -d 2>/dev/null) || exit 1
+trap 'rm -rf -- \"$td\"' EXIT HUP INT TERM
+G rev-parse --verify -q {base}^{{commit}} >/dev/null 2>&1 || exit 4
+idx=\"$td/index\"
+GIT_INDEX_FILE=\"$idx\" G read-tree HEAD 2>/dev/null || true
+GIT_INDEX_FILE=\"$idx\" G add -A -- . 2>/dev/null || exit 1
+tree=$(GIT_INDEX_FILE=\"$idx\" G write-tree 2>/dev/null) || exit 1
+printf 'tree=%s\\n' \"$tree\"
+G diff --no-color --no-ext-diff --no-textconv {base} \"$tree\" -- . > \"$td/diff\" 2>/dev/null || exit 1
+s=$(wc -c < \"$td/diff\" 2>/dev/null | tr -d ' ')
+if [ \"$s\" -gt {max_diff_bytes} ]; then dd if=\"$td/diff\" bs={max_diff_bytes} count=1 2>/dev/null
+elif [ \"$s\" -gt 0 ]; then cat -- \"$td/diff\"; fi",
+        dir = quote_dir(dir),
+        environment = git_environment(GitKind::Delegation),
+        git_fn = git_function(GitKind::Delegation),
+        base = quote(base_commit),
+    ))
+}
+
+/// Parses [`judge_diff_script`]'s output into `(tree_sha, diff_text)`.
+pub fn parse_judge_diff(stdout: &[u8]) -> Option<(String, String)> {
+    let nl = stdout.iter().position(|b| *b == b'\n')?;
+    let head = std::str::from_utf8(&stdout[..nl]).ok()?;
+    let tree = head.strip_prefix("tree=")?.trim();
+    if !valid_git_hex(tree) {
+        return None;
+    }
+    let diff = String::from_utf8_lossy(&stdout[nl + 1..]).into_owned();
+    Some((tree.to_string(), diff))
+}
+
+/// MC-157: exports `tree` of `dir` (only `.`) as a zip stream via `git archive --format=zip`, refusing with [`ARCHIVE_TOO_LARGE`]
+/// when the archive exceeds `max_bytes`.
+pub fn judge_archive_script(dir: &str, tree: &str, max_bytes: usize) -> Option<String> {
+    if !valid_remote_dir(dir) || !valid_git_hex(tree) || max_bytes == 0 {
+        return None;
+    }
+    Some(format!(
+        "cd {dir} 2>/dev/null || exit {FOLDER_GONE}
+command -v git >/dev/null 2>&1 || exit {NO_GIT}
+{environment}
+{git_fn}
+td=$(mktemp -d 2>/dev/null) || exit 1
+trap 'rm -rf -- \"$td\"' EXIT HUP INT TERM
+G archive --format=zip -o \"$td/out.zip\" {tree} -- . 2>/dev/null || exit 1
+s=$(wc -c < \"$td/out.zip\" 2>/dev/null | tr -d ' ') || exit 1
+if [ \"$s\" -gt {max_bytes} ]; then exit {ARCHIVE_TOO_LARGE}; fi
+cat -- \"$td/out.zip\"",
+        dir = quote_dir(dir),
+        environment = git_environment(GitKind::Delegation),
+        git_fn = git_function(GitKind::Delegation),
+        tree = quote(tree),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1216,6 +1418,98 @@ tcp4       0      0  10.0.0.2.50000         1.2.3.4.443            ESTABLISHED";
             assert!(code == 0 && b == text(&std::fs::canonicalize(repo.join(".git")).unwrap()) && a != b && t == top, "{out}");
             assert_eq!(run(&exclude_script(&[b.clone(), a], &marker).unwrap(), None).0, 0);
             assert!(!std::fs::read_to_string(&common).unwrap().contains(&marker));
+        }
+
+        /// MC-157: remote guard file reads, branch state checks, and judge diff/archive scripts run against a real git repo.
+        #[test]
+        fn ssh_loop_guard_and_judge_scripts_read_remote_repo_safely() {
+            if !has_git() {
+                return;
+            }
+            let here = place("loop-ssh");
+            let repo = here.0.join("repo");
+            std::fs::create_dir_all(repo.join("src")).unwrap();
+            std::fs::create_dir_all(repo.join("tests")).unwrap();
+            std::fs::write(repo.join("tests/a.test.ts"), "it('a', () => {})\n").unwrap();
+            std::fs::write(repo.join("src/lib.rs"), "pub fn f() {}\n#[cfg(test)]\nmod t {\n#[test]\nfn x() {}\n}\n").unwrap();
+            std::fs::write(repo.join("src/plain.rs"), "pub fn g() {}\n").unwrap();
+            std::fs::write(repo.join("tests/big.snap"), vec![b'x'; 200]).unwrap();
+            std::fs::write(here.0.join("outside.txt"), "secret").unwrap();
+            std::os::unix::fs::symlink(here.0.join("outside.txt"), repo.join("tests/escape.test.ts")).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.email", "t@example.com"]);
+            git(&repo, &["config", "user.name", "t"]);
+            git(&repo, &["add", "tests/a.test.ts", "src/lib.rs", "src/plain.rs", "tests/big.snap"]);
+            git(&repo, &["commit", "-q", "-m", "init"]);
+            let base = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            let dir = text(&repo);
+
+            // 1. guard_read_script for protected files (including missing, symlink outside, and >max_bytes hash).
+            let paths: Vec<String> =
+                ["tests/a.test.ts", "tests/escape.test.ts", "tests/missing.ts", "tests/big.snap"].into_iter().map(String::from).collect();
+            let script = guard_read_script(&dir, &paths, 100, false).unwrap();
+            let out = {
+                #[allow(clippy::disallowed_methods, reason = "the check's far side is a real shell here")]
+                std::process::Command::new("/bin/sh").arg("-c").arg(sh(&script)).output().unwrap()
+            };
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let parsed = parse_guard_read(&out.stdout, paths.len()).unwrap();
+            assert_eq!(parsed[0], GuardRemoteFile::Bytes(b"it('a', () => {})\n".to_vec()));
+            assert_eq!(parsed[1], GuardRemoteFile::Missing, "symlink is never read");
+            assert_eq!(parsed[2], GuardRemoteFile::Missing);
+            match &parsed[3] {
+                GuardRemoteFile::Hash(hex) => assert!(hex.len() >= 24 && hex.bytes().all(|b| b.is_ascii_hexdigit()), "{hex}"),
+                other => panic!("expected Hash for >max_bytes file, got {other:?}"),
+            }
+
+            // 2. guard_read_script with inline_only=true skips plain.rs and returns lib.rs bytes.
+            let rs_paths = vec!["src/lib.rs".to_string(), "src/plain.rs".to_string()];
+            let rs_script = guard_read_script(&dir, &rs_paths, 1000, true).unwrap();
+            let rs_out = {
+                #[allow(clippy::disallowed_methods, reason = "the check's far side is a real shell here")]
+                std::process::Command::new("/bin/sh").arg("-c").arg(sh(&rs_script)).output().unwrap()
+            };
+            assert!(rs_out.status.success());
+            let rs_parsed = parse_guard_read(&rs_out.stdout, 2).unwrap();
+            assert!(matches!(&rs_parsed[0], GuardRemoteFile::Bytes(b) if b.windows(12).any(|w| w == b"#[cfg(test)]")));
+            assert_eq!(rs_parsed[1], GuardRemoteFile::Skipped);
+
+            // 3. branch_state_script reads branch and merge-in-progress state.
+            let (code, out_str, _) = run(&branch_state_script(&dir).unwrap(), None);
+            assert_eq!(code, 0);
+            assert_eq!(parse_branch_state(&out_str), Some((Some("refs/heads/main".into()), false)));
+            std::fs::write(repo.join(".git/MERGE_HEAD"), &base).unwrap();
+            let (code, out_str, _) = run(&branch_state_script(&dir).unwrap(), None);
+            assert_eq!(code, 0);
+            assert_eq!(parse_branch_state(&out_str), Some((Some("refs/heads/main".into()), true)));
+            let _ = std::fs::remove_file(repo.join(".git/MERGE_HEAD"));
+
+            // 4. judge_diff_script + judge_archive_script snapshot working changes without mutating git status.
+            std::fs::write(repo.join("src/new.rs"), "pub fn added() {}\n").unwrap();
+            let diff_script = judge_diff_script(&dir, &base, 65_536).unwrap();
+            let diff_out = {
+                #[allow(clippy::disallowed_methods, reason = "the check's far side is a real shell here")]
+                std::process::Command::new("/bin/sh").arg("-c").arg(sh(&diff_script)).output().unwrap()
+            };
+            assert!(diff_out.status.success(), "{}", String::from_utf8_lossy(&diff_out.stderr));
+            let (tree, diff) = parse_judge_diff(&diff_out.stdout).unwrap();
+            assert!(diff.contains("src/new.rs") && diff.contains("+pub fn added()"), "{diff}");
+            assert_eq!(git(&repo, &["diff", "--cached"]), "", "real git index is untouched");
+
+            let arch_script = judge_archive_script(&dir, &tree, 1024 * 1024).unwrap();
+            let arch_out = {
+                #[allow(clippy::disallowed_methods, reason = "the check's far side is a real shell here")]
+                std::process::Command::new("/bin/sh").arg("-c").arg(sh(&arch_script)).output().unwrap()
+            };
+            assert!(arch_out.status.success());
+            assert!(arch_out.stdout.starts_with(b"PK"), "valid zip stream");
+
+            let tiny_script = judge_archive_script(&dir, &tree, 8).unwrap();
+            let tiny_out = {
+                #[allow(clippy::disallowed_methods, reason = "the check's far side is a real shell here")]
+                std::process::Command::new("/bin/sh").arg("-c").arg(sh(&tiny_script)).output().unwrap()
+            };
+            assert_eq!(tiny_out.status.code(), Some(ARCHIVE_TOO_LARGE));
         }
     }
 }

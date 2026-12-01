@@ -92,6 +92,7 @@ export function LoopRoundCard({ loop, turn, why, round, open, now, onToggle, onR
   const line = answerLine(round?.answer ?? '');
   const plan = planDone(round);
   const lacking = turn.judgements[0]?.verdict === 'notMet' ? answerLine(turn.judgements[0].reason) : '';
+  const judgeUnavailable = turn.judgements[0]?.verdict === 'unavailable' ? answerLine(turn.judgements[0].reason) : '';
   // The snapshots' own count when the round is here (it is what its list shows), else the record's.
   const files = round && round.files.length > 0 ? round.files.length + round.more : it.changedFiles;
   return (
@@ -118,7 +119,7 @@ export function LoopRoundCard({ loop, turn, why, round, open, now, onToggle, onR
           <button type="button" className="link-button" data-testid="loop-iteration-reveal" onClick={onReveal}>{t('loop.ui.action.viewInPane')} →</button>
         )}
       </div>
-      {(failed.length > 0 || flags.length > 0 || flaky.length > 0 || (!open && (line || lacking || plan.all > 0))) && (
+      {(failed.length > 0 || flags.length > 0 || flaky.length > 0 || (!open && (line || lacking || judgeUnavailable || plan.all > 0))) && (
         <div className="loop-iteration-body">
           {flaky.length > 0 && (
             <span className="loop-iteration-flaky" data-testid="loop-iteration-flaky" title={flaky.map((id) => failedCriterionLabel(id, loop.criteria)).join('\n')}>
@@ -128,6 +129,7 @@ export function LoopRoundCard({ loop, turn, why, round, open, now, onToggle, onR
           {failed.map((id) => <span key={id} className="loop-criterion-chip status-failed">✗ {failedCriterionLabel(id, loop.criteria)}</span>)}
           {flags.map((flag) => <span key={flag} className="loop-criterion-chip status-failed">✗ {guardFlagWords(flag, t)}</span>)}
           {!open && lacking && <span className="loop-criterion-chip status-pending loop-round-lacking" data-testid="loop-round-lacking" title={turn.judgements[0]?.reason}>{t('loop.ui.round.lacking', { reason: lacking })}</span>}
+          {!open && judgeUnavailable && <span className="loop-criterion-chip status-pending loop-round-lacking" data-testid="loop-round-judge-unavailable" title={turn.judgements[0]?.reason}>{t('loop.ui.round.judgeUnavailable', { reason: judgeUnavailable })}</span>}
           {!open && (line
             ? <span className="loop-round-line" data-testid="loop-round-line">{line}</span>
             : plan.all > 0 && <span className="loop-round-line">{t('loop.ui.round.planCount', { done: plan.done, all: plan.all })}</span>)}

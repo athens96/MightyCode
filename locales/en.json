@@ -4992,7 +4992,7 @@
   "loop.ui.create.commandRequired": "Select at least one command or verify check.",
   "loop.ui.create.limitsInvalid": "Enter 1–50 iterations, 1–1440 minutes and $0.1–$500.",
   "loop.host.error.limits": "A limit is out of range. Use 1–50 iterations, 1–1440 minutes and $0.1–$500.",
-  "loop.host.note.guardOff": "In an SSH workspace the guard (locking test and verify files) is off. The criteria are still checked.",
+  "loop.host.note.guardOff": "Could not read files over SSH, so the guard (locking test and verify files) is off. The criteria are still checked.",
   "loop.ui.state.pausing": "Pausing",
   "loop.ui.guard.unavailable": "Off (SSH)",
   "graph.progress.working": "Working",
@@ -5054,7 +5054,8 @@
   "loop.host.lens.performance": "performance",
   "loop.host.lens.ux": "usability (UX)",
   "loop.host.prompt.judgeRejected": "Iteration {n}/{max}: every criterion's command passes, but the independent judge says the goal is not fully reached yet. Check the reasons below in the files yourself and fix what is right. Where one is wrong, say in which file and where it is already done.\n\nThe judge's reasons:\n{reason}",
-  "loop.host.judge.ssh": "There is no independent judgement in an SSH workspace.",
+  "loop.host.judge.ssh": "Could not reach the SSH repository for independent judgement.",
+  "loop.host.judge.sshTooLarge": "The remote repository copy is too large (over 32 MB) for independent judgement.",
   "loop.host.judge.noAgent": "No agent is there to judge (check that one is installed and signed in).",
   "loop.host.judge.noDiff": "The changes could not be read, so nothing was judged (no git base commit).",
   "loop.host.judge.noVerdict": "The judge's answer held no clear verdict.",
@@ -5219,5 +5220,6 @@
   "loop.ui.round.filesNotListed": "{count} files not listed",
   "loop.ui.round.starting": "Starting.",
   "loop.ui.round.none": "Nothing is recorded of this turn: it is from before this was kept, or its pane is closed.",
-  "loop.ui.round.lacking": "Judge: {reason}"
+  "loop.ui.round.lacking": "Judge: {reason}",
+  "loop.ui.round.judgeUnavailable": "No judgement: {reason}"
 }

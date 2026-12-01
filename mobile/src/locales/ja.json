@@ -4992,7 +4992,7 @@
   "loop.ui.create.commandRequired": "実行可能な確認コマンドを1つ以上選択してください。",
   "loop.ui.create.limitsInvalid": "反復は 1–50 回、時間は 1–1440 分、費用は $0.1–$500 の間で入力してください。",
   "loop.host.error.limits": "上限が範囲外です。反復は 1–50 回、時間は 1–1440 分、費用は $0.1–$500 の間にしてください。",
-  "loop.host.note.guardOff": "SSH ワークスペースではガード（テスト・検証ファイルのロック）がオフになります。基準の確認はそのまま行います。",
+  "loop.host.note.guardOff": "リモート（SSH）でファイル一覧を読み取れなかったため、ガード（テスト・検証ファイルのロック）はオフになります。基準の確認はそのまま行います。",
   "loop.ui.state.pausing": "停止中",
   "loop.ui.guard.unavailable": "オフ (SSH)",
   "graph.progress.working": "作業中",
@@ -5054,7 +5054,8 @@
   "loop.host.lens.performance": "性能",
   "loop.host.lens.ux": "使いやすさ（UX）",
   "loop.host.prompt.judgeRejected": "反復 {n}/{max}: 基準のコマンドはすべて通りましたが、独立判定は目標がまだすべて達成されていないと判断しました。下の理由をファイルで直接確かめ、正しい指摘なら直してください。誤った指摘なら、どのファイルのどこですでに達成されているかを伝えてください。\n\n判定の理由:\n{reason}",
-  "loop.host.judge.ssh": "SSHワークスペースでは独立判定を行いません。",
+  "loop.host.judge.ssh": "SSH リモートリポジトリに接続できず、独立判定を行えませんでした。",
+  "loop.host.judge.sshTooLarge": "リモートリポジトリのコピーが大きすぎるため（32MB 超）、独立判定を行えませんでした。",
   "loop.host.judge.noAgent": "判定を任せるエージェントがありません（インストールとログインを確認してください）。",
   "loop.host.judge.noDiff": "変更を読み取れず判定できませんでした（gitの基準コミットがありません）。",
   "loop.host.judge.noVerdict": "判定エージェントの答えに明確な結論がありませんでした。",
@@ -5219,5 +5220,6 @@
   "loop.ui.round.filesNotListed": "一覧にないファイル {count} 件",
   "loop.ui.round.starting": "開始しています。",
   "loop.ui.round.none": "この反復の記録がありません。この機能より前のものか、ペインが閉じています。",
-  "loop.ui.round.lacking": "判定：{reason}"
+  "loop.ui.round.lacking": "判定：{reason}",
+  "loop.ui.round.judgeUnavailable": "判定なし：{reason}"
 }

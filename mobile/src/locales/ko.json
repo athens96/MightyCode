@@ -4992,7 +4992,7 @@
   "loop.ui.create.commandRequired": "실행 가능한 확인 명령을 하나 이상 선택해 주세요.",
   "loop.ui.create.limitsInvalid": "반복은 1–50번, 시간은 1–1440분, 비용은 $0.1–$500 사이로 입력해 주세요.",
   "loop.host.error.limits": "한도가 범위를 벗어났습니다. 반복은 1–50번, 시간은 1–1440분, 비용은 $0.1–$500 사이로 정해 주세요.",
-  "loop.host.note.guardOff": "SSH 워크스페이스에서는 꼼수 막기(테스트·검증 파일 잠그기)가 꺼집니다. 기준 확인은 그대로 합니다.",
+  "loop.host.note.guardOff": "원격(SSH)에서 파일 목록을 읽지 못해 꼼수 막기(테스트·검증 파일 잠그기)가 꺼집니다. 기준 확인은 그대로 합니다.",
   "loop.ui.state.pausing": "멈추는 중",
   "loop.ui.guard.unavailable": "꺼짐 (SSH)",
   "graph.progress.working": "작업 중",
@@ -5054,7 +5054,8 @@
   "loop.host.lens.performance": "성능",
   "loop.host.lens.ux": "사용성(UX)",
   "loop.host.prompt.judgeRejected": "반복 {n}/{max}: 기준 명령은 모두 통과했지만, 독립 판정이 목표를 아직 다 이루지 못했다고 했습니다. 아래 이유를 파일에서 직접 확인하고, 맞는 지적이면 고쳐 주세요. 틀린 지적이면 어느 파일 어디에서 이미 이뤄졌는지 알려 주세요.\n\n판정 이유:\n{reason}",
-  "loop.host.judge.ssh": "SSH 워크스페이스에서는 독립 판정을 하지 않습니다.",
+  "loop.host.judge.ssh": "SSH 원격 저장소에 연결하지 못해 독립 판정을 하지 못했습니다.",
+  "loop.host.judge.sshTooLarge": "원격 저장소 사본이 너무 커서(32MB 초과) 독립 판정을 하지 못했습니다.",
   "loop.host.judge.noAgent": "판정을 맡길 에이전트가 없습니다(설치와 로그인을 확인하세요).",
   "loop.host.judge.noDiff": "변경을 읽을 수 없어 판정하지 못했습니다(git 기준 커밋이 없음).",
   "loop.host.judge.noVerdict": "판정 에이전트의 답에 분명한 결론이 없었습니다.",
@@ -5219,5 +5220,6 @@
   "loop.ui.round.filesNotListed": "목록에 없는 파일 {count}개",
   "loop.ui.round.starting": "시작하고 있습니다.",
   "loop.ui.round.none": "이 반복의 기록이 없습니다. 이 기능이 생기기 전이거나 봇 창이 닫혔습니다.",
-  "loop.ui.round.lacking": "판정: {reason}"
+  "loop.ui.round.lacking": "판정: {reason}",
+  "loop.ui.round.judgeUnavailable": "판정 없음: {reason}"
 }

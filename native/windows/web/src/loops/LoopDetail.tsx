@@ -88,6 +88,9 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
   const stopLabel = pauseReasonWords(loop, t) || stopReasonWords(loop.stopReason, t);
   const checking = loop.state === 'running' && (loop.progress?.checks?.length ?? 0) > 0;
   const judgements = loop.judgements ?? [];
+  const latestJudgeUnavailable = judgements.length > 0 && judgements[judgements.length - 1]?.verdict === 'unavailable'
+    ? judgements[judgements.length - 1]
+    : null;
   // MC-151: every turn in one line of time, the newest first.
   const { turns, loose } = useMemo(() => loopTurns(loop), [loop]);
   const newest = [...turns].reverse();
@@ -186,6 +189,12 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
           <div className="loop-detail-long" role="status" data-testid="loop-detail-long">
             <span className="loop-dot tone-wait" aria-hidden="true" />
             <span>{t('loop.ui.long.banner', { time: formatMinutes(elapsed, t), set: formatMinutes(loop.limits.maxMinutes, t) })}</span>
+          </div>
+        )}
+        {latestJudgeUnavailable?.reason && (
+          <div className="loop-detail-long" role="status" data-testid="loop-judge-unavailable">
+            <span className="loop-dot tone-wait" aria-hidden="true" />
+            <span>{t('loop.ui.judge.title')} · {t('loop.ui.judge.unavailable')}: {latestJudgeUnavailable.reason}</span>
           </div>
         )}
         {error && <div className="loop-detail-error" role="alert" data-testid="loop-detail-error">{error}</div>}

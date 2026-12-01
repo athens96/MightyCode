@@ -4992,7 +4992,7 @@
   "loop.ui.create.commandRequired": "请至少选择一项可执行检查命令。",
   "loop.ui.create.limitsInvalid": "请输入 1–50 轮、1–1440 分钟和 $0.1–$500。",
   "loop.host.error.limits": "上限超出范围。轮数请设为 1–50，时间 1–1440 分钟，费用 $0.1–$500。",
-  "loop.host.note.guardOff": "在 SSH 工作区中，防作弊（锁定测试和验证文件）处于关闭状态。标准检查照常进行。",
+  "loop.host.note.guardOff": "无法通过 SSH 读取文件列表，因此防作弊（锁定测试和验证文件）处于关闭状态。标准检查照常进行。",
   "loop.ui.state.pausing": "正在暂停",
   "loop.ui.guard.unavailable": "已关闭 (SSH)",
   "graph.progress.working": "工作中",
@@ -5054,7 +5054,8 @@
   "loop.host.lens.performance": "性能",
   "loop.host.lens.ux": "易用性（UX）",
   "loop.host.prompt.judgeRejected": "第 {n}/{max} 次：所有条件的命令都通过了，但独立评判认为目标尚未完全达成。请在文件中亲自核实下面的理由，正确的就修复；如果有误，请说明已在哪个文件的哪里完成。\n\n评判理由：\n{reason}",
-  "loop.host.judge.ssh": "SSH 工作区不进行独立评判。",
+  "loop.host.judge.ssh": "无法连接到 SSH 远程仓库，未能进行独立评判。",
+  "loop.host.judge.sshTooLarge": "远程仓库副本过大（超过 32 MB），未能进行独立评判。",
   "loop.host.judge.noAgent": "没有可进行评判的智能体（请检查安装和登录）。",
   "loop.host.judge.noDiff": "无法读取改动，未能评判（没有 git 基准提交）。",
   "loop.host.judge.noVerdict": "评判智能体的回答没有明确结论。",
@@ -5219,5 +5220,6 @@
   "loop.ui.round.filesNotListed": "另有 {count} 个文件未列出",
   "loop.ui.round.starting": "正在开始。",
   "loop.ui.round.none": "没有此次迭代的记录：可能早于此功能，或其窗格已关闭。",
-  "loop.ui.round.lacking": "判定：{reason}"
+  "loop.ui.round.lacking": "判定：{reason}",
+  "loop.ui.round.judgeUnavailable": "无判定：{reason}"
 }
