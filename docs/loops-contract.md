@@ -67,8 +67,11 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   except that a test command whose output says it ran no test (cargo's `running 0 tests` everywhere, vitest/jest "No test files
   found", pytest/mocha/nextest/go summaries of zero) fails with "테스트가 하나도 실행되지 않았습니다" (MC-128).
 - `verifyConfig`: the approved `.mighty.yaml` `verify` commands and browser check, all of them; `name` is the command's key.
-- `checklist`: the agent's own checklist item (`text`), passes when the pane's newest plan marks it done. Level L0/L1 only: it never
-  makes a loop pass on its own; at least one `command` or `verifyConfig` criterion is required.
+- `checklist`: the agent's own checklist item (`text`), evaluated against the pane's newest plan (the newest non-notice turn's steps,
+  falling back to the pane's live `todoProgress` items, matched case-insensitively after whitespace normalization by exact match or step
+  containing `text`): `passed` when marked `completed`, otherwise `pending` (with `in_progress`/`pending` evidence when present; MC-156).
+  Level L1 informational only: it never makes a loop pass on its own (at least one `command` or `verifyConfig` criterion is required) and
+  never blocks a pass or triggers a repair/recheck.
 
 Levels (the wiki's evidence ladder; 0.7.0 runs L1–L4, L5 comes in 0.7.1): L1 build/type/lint, L2 existing tests, L3 a test written for
 this goal, L4 running it for real (a command's output, the browser check).

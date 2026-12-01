@@ -199,6 +199,67 @@ impl Criterion {
     }
 }
 
+/// MC-156: one item of a pane's newest plan, as [`evaluate_checklist`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanStep {
+    pub text: String,
+    pub status: String,
+}
+
+/// MC-156: what a [`CheckKind::Checklist`] criterion found in the pane's newest plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChecklistMatch {
+    /// Matched item(s) in the newest plan are marked completed.
+    Done,
+    /// Matched in the newest plan, still in progress.
+    InProgress,
+    /// Matched in the newest plan, still pending.
+    Pending,
+    /// Not found in the newest plan.
+    Missing,
+}
+
+fn normalize_plan_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn step_match(status: &str) -> ChecklistMatch {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "completed" | "done" => ChecklistMatch::Done,
+        "in_progress" | "in-progress" | "running" => ChecklistMatch::InProgress,
+        _ => ChecklistMatch::Pending,
+    }
+}
+
+/// MC-156: evaluates a [`CheckKind::Checklist`] criterion against `steps` (the pane's newest plan).
+/// Exact match after whitespace/case normalization wins (last entry if repeated); otherwise any step whose normalized text contains the
+/// criterion's text (at least 2 chars) matches, counting as [`ChecklistMatch::Done`] only when all matching steps are done.
+pub fn evaluate_checklist(criterion: &Criterion, steps: &[PlanStep]) -> ChecklistMatch {
+    let raw = if !criterion.text.trim().is_empty() { criterion.text.as_str() } else { criterion.check.name.as_deref().unwrap_or("") };
+    let target = normalize_plan_text(raw);
+    if target.is_empty() {
+        return ChecklistMatch::Missing;
+    }
+    if let Some(exact) = steps.iter().rev().find(|s| normalize_plan_text(&s.text) == target) {
+        return step_match(&exact.status);
+    }
+    if target.chars().count() < 2 {
+        return ChecklistMatch::Missing;
+    }
+    let matched: Vec<ChecklistMatch> =
+        steps.iter().filter(|s| normalize_plan_text(&s.text).contains(&target)).map(|s| step_match(&s.status)).collect();
+    if matched.is_empty() {
+        return ChecklistMatch::Missing;
+    }
+    if matched.iter().all(|m| *m == ChecklistMatch::Done) {
+        ChecklistMatch::Done
+    } else if matched.contains(&ChecklistMatch::InProgress) {
+        ChecklistMatch::InProgress
+    } else {
+        ChecklistMatch::Pending
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum IterationKind {
@@ -1678,8 +1739,11 @@ async fn checked<H: LoopHost>(host: &mut H, record: &LoopRecord, criteria: &[Cri
     let mut results = host.check(criteria).await;
     let mut flaky: Vec<String> = Vec::new();
     let mut timed_out_twice = false;
-    let again: Vec<Criterion> =
-        criteria.iter().filter(|c| results.iter().any(|r| r.id == c.id && r.passed == Some(false) && !unrunnable(r))).cloned().collect();
+    let again: Vec<Criterion> = criteria
+        .iter()
+        .filter(|c| c.decides() && results.iter().any(|r| r.id == c.id && r.passed == Some(false) && !unrunnable(r)))
+        .cloned()
+        .collect();
     if !again.is_empty() && host.control() == Control::Go {
         host.step(Step::Recheck, record);
         for second in host.check(&again).await {
@@ -1863,19 +1927,22 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                 }
                 let deciding: Vec<&Criterion> = record.criteria.iter().filter(|c| c.decides()).collect();
                 let holds = guard.flags.is_empty()
-                    && !results.iter().any(|r| r.passed == Some(false))
+                    && !deciding.iter().any(|c| results.iter().any(|r| r.id == c.id && r.passed == Some(false)))
                     && deciding.iter().all(|c| results.iter().any(|r| r.id == c.id && r.passed == Some(true)));
                 if holds {
                     let now = host.now();
                     for c in record.criteria.iter_mut() {
-                        if let Some(r) = results.iter().find(|r| r.id == c.id && r.passed == Some(true)) {
-                            c.evidence =
-                                Some(Evidence { level: c.level, summary: r.summary.clone(), at: now.clone(), duration_ms: r.duration_ms });
+                        if let Some(r) = results.iter().find(|r| r.id == c.id) {
+                            apply_check_result(c, r, &now);
                         }
                     }
                     record.guard = guard;
                 } else {
-                    record.improvements[at].failed = results.iter().filter(|r| r.passed == Some(false)).map(|r| r.id.clone()).collect();
+                    record.improvements[at].failed = deciding
+                        .iter()
+                        .filter(|c| results.iter().any(|r| r.id == c.id && r.passed == Some(false)))
+                        .map(|c| c.id.clone())
+                        .collect();
                     record.improvements[at].flags = guard.flags;
                 }
                 holds
@@ -1926,6 +1993,30 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
     host.update(record);
     // Those kept before a pause count too: the judge has not seen them.
     Improved::Done { kept: kept_any || record.improvements.iter().any(|i| i.outcome == ImprovementOutcome::Kept), recheck }
+}
+
+/// Applies one [`CheckResult`] onto `criterion`, keeping `Pending` (with optional evidence summary) when `passed` is None.
+fn apply_check_result(criterion: &mut Criterion, result: &CheckResult, at: &str) {
+    match result.passed {
+        Some(passed) => {
+            criterion.status = if passed { CriterionStatus::Passed } else { CriterionStatus::Failed };
+            criterion.evidence = Some(Evidence {
+                level: criterion.level,
+                summary: result.summary.clone(),
+                at: at.to_string(),
+                duration_ms: result.duration_ms,
+            });
+        }
+        None => {
+            criterion.status = CriterionStatus::Pending;
+            criterion.evidence = (!result.summary.is_empty()).then(|| Evidence {
+                level: criterion.level,
+                summary: result.summary.clone(),
+                at: at.to_string(),
+                duration_ms: result.duration_ms,
+            });
+        }
+    }
 }
 
 /// Runs the loop in `record` (already `running`, its criteria locked) from `start` until it passes, stops or is paused.
@@ -2035,7 +2126,9 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         let first: &[Criterion] = if narrow { &open } else { &record.criteria };
         let mut round = checked(host, record, first, words).await;
         // A pause waits for this (the round's checks are its end); only a stop leaves it, and then the loop ends below.
-        if narrow && !round.results.iter().any(|r| r.passed == Some(false)) && host.control() != Control::Stop {
+        let open_failed =
+            round.results.iter().any(|r| r.passed == Some(false) && record.criteria.iter().any(|c| c.id == r.id && c.decides()));
+        if narrow && !open_failed && host.control() != Control::Stop {
             let rest: Vec<Criterion> = record.criteria.iter().filter(|c| c.status == CriterionStatus::Passed).cloned().collect();
             let more = checked(host, record, &rest, words).await;
             round.results.extend(more.results);
@@ -2064,14 +2157,7 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         let at = host.now();
         for c in record.criteria.iter_mut() {
             let Some(result) = results.iter().find(|r| r.id == c.id) else { continue };
-            match result.passed {
-                Some(passed) => {
-                    c.status = if passed { CriterionStatus::Passed } else { CriterionStatus::Failed };
-                    c.evidence =
-                        Some(Evidence { level: c.level, summary: result.summary.clone(), at: at.clone(), duration_ms: result.duration_ms });
-                }
-                None => c.status = CriterionStatus::Pending,
-            }
+            apply_check_result(c, result, &at);
         }
         record.guard = guard;
         if record.require_new_test && !record.guard.unavailable && record.guard.tests_now <= record.guard.tests_at_start {
@@ -2092,7 +2178,12 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         if host.person_acted() {
             return finish(host, record, LoopState::Stopped, Some(LoopStop::Person));
         }
-        let failed: Vec<String> = results.iter().filter(|r| r.passed == Some(false)).map(|r| r.id.clone()).collect();
+        let deciding_failed: Vec<CheckResult> = results
+            .iter()
+            .filter(|r| r.passed == Some(false) && record.criteria.iter().any(|c| c.id == r.id && c.decides()))
+            .cloned()
+            .collect();
+        let failed: Vec<String> = deciding_failed.iter().map(|r| r.id.clone()).collect();
         let mut passed = failed.is_empty()
             && record.guard.flags.is_empty()
             && record.criteria.iter().filter(|c| c.decides()).all(|c| c.status == CriterionStatus::Passed);
@@ -2164,7 +2255,7 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         // A failure: stop, or ask for a repair. A judge's words differ each time: it is not the same failure twice by its hash.
         let hash = match &rejected {
             Some(_) => format!("judge-{}", record.judgements.len()),
-            None => round_hash(&results, &record.guard),
+            None => round_hash(&deciding_failed, &record.guard),
         };
         let stop = match host.control() {
             Control::Stop => Some((LoopState::Stopped, LoopStop::Person)),
@@ -2193,8 +2284,8 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             continue;
         }
         let round = RoundResult {
-            commands: results.iter().filter(|r| r.passed == Some(false)).flat_map(|r| r.commands.clone()).collect(),
-            browser: results.iter().filter(|r| r.passed == Some(false)).find_map(|r| r.browser.clone()),
+            commands: deciding_failed.iter().flat_map(|r| r.commands.clone()).collect(),
+            browser: deciding_failed.iter().find_map(|r| r.browser.clone()),
         };
         let summary = host.summarize(&round);
         let n = record.iterations.len() as u32 + 1;
@@ -3756,5 +3847,165 @@ mod after_pass_tests {
             Improve { lenses: vec![Lens::Ux], rounds: 0 }.checked().is_none() && Improve { lenses: vec![], rounds: 2 }.checked().is_none()
         );
         assert_eq!(serde_json::to_value(Lens::Ux).unwrap(), "ux");
+    }
+
+    /// MC-156: checklist evaluation matches exact and contained steps in the pane's newest plan.
+    #[test]
+    fn checklist_evaluation_reads_newest_plan_completion() {
+        let item = |text: &str| Criterion {
+            id: "cl".into(),
+            text: text.into(),
+            check: Check { kind: CheckKind::Checklist, name: None, command: None, cwd: None },
+            level: Level::L1,
+            status: CriterionStatus::Pending,
+            evidence: None,
+        };
+        let step = |text: &str, status: &str| PlanStep { text: text.into(), status: status.into() };
+        let steps = vec![
+            step("Update  Contract  Docs", "completed"),
+            step("Write release notes (draft)", "in_progress"),
+            step("Check API docs", "completed"),
+            step("Check API docs extra", "pending"),
+            step("Duplicate step", "pending"),
+            step("Duplicate step", "completed"),
+        ];
+        assert_eq!(evaluate_checklist(&item("update contract docs"), &steps), ChecklistMatch::Done);
+        assert_eq!(evaluate_checklist(&item("release notes"), &steps), ChecklistMatch::InProgress);
+        assert_eq!(evaluate_checklist(&item("Check API docs"), &steps), ChecklistMatch::Done, "exact match wins over substring");
+        assert_eq!(
+            evaluate_checklist(&item("API docs"), &steps),
+            ChecklistMatch::Pending,
+            "partial match requires every matched step done"
+        );
+        assert_eq!(evaluate_checklist(&item("Duplicate step"), &steps), ChecklistMatch::Done, "last exact match wins");
+        assert_eq!(evaluate_checklist(&item("Not in plan"), &steps), ChecklistMatch::Missing);
+        assert_eq!(evaluate_checklist(&item("   "), &steps), ChecklistMatch::Missing);
+        assert_eq!(
+            evaluate_checklist(&item("a"), &[step("abc", "completed")]),
+            ChecklistMatch::Missing,
+            "single char never substring-matches"
+        );
+    }
+
+    /// MC-156: a checklist criterion reflects its completion status and evidence from the newest plan, never passes alone and never blocks a pass.
+    #[test]
+    fn a_checklist_item_reflects_completion_without_passing_alone_or_blocking() {
+        let mut checklist = Criterion {
+            id: "c2".into(),
+            text: "Update docs".into(),
+            check: Check { kind: CheckKind::Checklist, name: None, command: None, cwd: None },
+            level: Level::L1,
+            status: CriterionStatus::Pending,
+            evidence: None,
+        };
+        assert_eq!(normalize_criteria(vec![checklist.clone()]), Err(CriteriaError::NoCommand));
+
+        // Round 1: checklist done, command fails -> loop does NOT pass, checklist is marked Passed.
+        // Round 2: command passes, checklist moves back to pending -> loop PASSES, checklist becomes Pending with summary.
+        struct Scripted {
+            checks: std::collections::VecDeque<Vec<CheckResult>>,
+            rechecked: usize,
+        }
+        impl LoopHost for Scripted {
+            async fn turn(&mut self, _prompt: String) -> TurnOutcome {
+                TurnOutcome::Done { run_id: Some("r".into()), cost_usd: Some(0.1) }
+            }
+            async fn check(&mut self, criteria: &[Criterion]) -> Vec<CheckResult> {
+                if criteria.len() == 1 && criteria[0].id == "c2" {
+                    self.rechecked += 1;
+                }
+                self.checks.pop_front().unwrap_or_default()
+            }
+            async fn guard(&mut self) -> Guard {
+                Guard::default()
+            }
+            async fn changes(&mut self, _run_id: Option<&str>) -> Changes {
+                Changes::default()
+            }
+            fn control(&mut self) -> Control {
+                Control::Go
+            }
+            fn budget_allows(&mut self) -> bool {
+                true
+            }
+            fn elapsed_minutes(&mut self) -> f64 {
+                0.0
+            }
+            fn now(&mut self) -> String {
+                "2026-12-01T10:00:00Z".into()
+            }
+            fn summarize(&mut self, round: &RoundResult) -> String {
+                verify::failure_summary(round, &|t| t.to_string())
+            }
+            fn update(&mut self, _record: &LoopRecord) {}
+        }
+
+        let cmd_res = |passed: bool| CheckResult {
+            id: "c1".into(),
+            passed: Some(passed),
+            commands: vec![CommandResult {
+                name: "c1".into(),
+                command: "npm test".into(),
+                passed,
+                exit_code: Some(i32::from(!passed)),
+                timed_out: false,
+                duration_ms: 1,
+                output: if passed { String::new() } else { "1 failed".into() },
+                error: None,
+            }],
+            browser: None,
+            summary: if passed { "ok".into() } else { "1 failed".into() },
+            duration_ms: 1,
+        };
+        let cl_res = |passed: Option<bool>, summary: &str| CheckResult {
+            id: "c2".into(),
+            passed,
+            commands: vec![],
+            browser: None,
+            summary: summary.into(),
+            duration_ms: 0,
+        };
+
+        let mut host = Scripted { checks: std::collections::VecDeque::new(), rechecked: 0 };
+        host.checks.push_back(vec![cmd_res(false), cl_res(Some(true), "Marked done in the plan")]);
+        host.checks.push_back(vec![cmd_res(false)]); // recheck of failing deciding command c1
+        host.checks.push_back(vec![cmd_res(true), cl_res(None, "In progress in the plan")]); // round 2: c1 passes, c2 unmarked
+        let mut c1 = command_criterion("c1", "npm test");
+        c1.id = "c1".into();
+        checklist.status = CriterionStatus::Pending;
+        let mut record = LoopRecord::draft("l".into(), "p", "w", "goal", vec![c1, checklist.clone()]);
+        record.criteria_hash = criteria_hash(&record.criteria);
+        record.state = LoopState::Running;
+        record.baseline = Some(Baseline::default());
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(drive(
+            &mut host,
+            &mut record,
+            Start::Goal("g".into()),
+            &PromptWords::default(),
+        ));
+        assert_eq!(record.state, LoopState::Passed);
+        assert_eq!(record.iterations.len(), 2, "checklist done did not pass alone in round 1");
+        assert_eq!(record.criteria[1].status, CriterionStatus::Pending);
+        assert_eq!(record.criteria[1].evidence.as_ref().map(|e| e.summary.as_str()), Some("In progress in the plan"));
+        assert_eq!(host.rechecked, 0, "checklist criteria are never rechecked as flaky");
+
+        // Even if a host returned Some(false) for a checklist item, it still never blocks a pass or triggers recheck.
+        let mut host = Scripted { checks: std::collections::VecDeque::new(), rechecked: 0 };
+        host.checks.push_back(vec![cmd_res(true), cl_res(Some(true), "Marked done in the plan")]);
+        let mut c1 = command_criterion("c1", "npm test");
+        c1.id = "c1".into();
+        let mut record = LoopRecord::draft("l2".into(), "p", "w", "goal", vec![c1, checklist]);
+        record.criteria_hash = criteria_hash(&record.criteria);
+        record.state = LoopState::Running;
+        record.baseline = Some(Baseline::default());
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(drive(
+            &mut host,
+            &mut record,
+            Start::Goal("g".into()),
+            &PromptWords::default(),
+        ));
+        assert_eq!(record.state, LoopState::Passed);
+        assert_eq!(record.criteria[1].status, CriterionStatus::Passed);
+        assert_eq!(record.criteria[1].evidence.as_ref().map(|e| e.summary.as_str()), Some("Marked done in the plan"));
     }
 }

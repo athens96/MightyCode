@@ -412,14 +412,13 @@ impl LoopHost for AppLoopHost {
                 *p = CheckProgress { id: p.id.clone(), state: "running", started_at: Some(at), ..CheckProgress::default() };
             });
             let result = match c.check.kind {
-                CheckKind::Checklist => CheckResult {
-                    id: c.id.clone(),
-                    passed: None,
-                    commands: Vec::new(),
-                    browser: None,
-                    summary: String::new(),
-                    duration_ms: 0,
-                },
+                CheckKind::Checklist => {
+                    let (primary, fallback) = {
+                        let view = self.host.view();
+                        view.snapshot.session(&self.ctx.pane).map(|s| pane_plan_steps(s, self.turn_run.as_deref())).unwrap_or_default()
+                    };
+                    checklist_result(c, &primary, &fallback, &l)
+                }
                 CheckKind::Command => {
                     let spec = VerifyCommandSpec {
                         command: c.check.command.clone().unwrap_or_default(),
@@ -882,6 +881,74 @@ async fn ask_judge(host: &Arc<Host>, ctx: &Context, agent: &str, prompt: &str, p
         same_agent,
         cost_usd: answer.cost_usd.unwrap_or(0.0),
     }
+}
+
+/// MC-156: reads the pane's newest plan items for [`CheckKind::Checklist`] criteria: the newest turn's (or newest non-notice run's)
+/// steps first, with the pane's live `todo_progress` items as fallback (so tasks carried across turns still show their latest state).
+fn pane_plan_steps(session: &RunSession, turn_run: Option<&str>) -> (Vec<loops::PlanStep>, Vec<loops::PlanStep>) {
+    let from_steps = |steps: &[mighty_core::graph::FlowStep]| -> Vec<loops::PlanStep> {
+        steps
+            .iter()
+            .filter_map(|step| {
+                let text = step.content.as_deref().unwrap_or("").trim();
+                (!text.is_empty())
+                    .then(|| loops::PlanStep { text: text.to_string(), status: step.status.clone().unwrap_or_else(|| "pending".into()) })
+            })
+            .collect()
+    };
+    let runs = session.graph_runs();
+    let run_steps = turn_run
+        .and_then(|id| runs.iter().rev().find(|r| r.notice_run != Some(true) && r.id.as_deref() == Some(id)))
+        .and_then(|r| r.steps.as_deref())
+        .map(from_steps)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            runs.iter()
+                .rev()
+                .find(|r| r.notice_run != Some(true))
+                .and_then(|r| r.steps.as_deref())
+                .map(from_steps)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default();
+    let todo_steps = session
+        .todo_progress
+        .as_ref()
+        .and_then(|p| p.items.as_ref())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let text = item.content.as_deref().unwrap_or("").trim();
+                    (!text.is_empty()).then(|| loops::PlanStep {
+                        text: text.to_string(),
+                        status: item.status.clone().unwrap_or_else(|| "pending".into()),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (run_steps, todo_steps)
+}
+
+/// MC-156: evaluates a [`CheckKind::Checklist`] criterion against the pane's newest plan (`primary`, falling back to `fallback`).
+fn checklist_result(
+    criterion: &Criterion,
+    primary: &[loops::PlanStep],
+    fallback: &[loops::PlanStep],
+    l: &mighty_core::locale::Locale,
+) -> CheckResult {
+    let found = match loops::evaluate_checklist(criterion, primary) {
+        loops::ChecklistMatch::Missing => loops::evaluate_checklist(criterion, fallback),
+        other => other,
+    };
+    let (passed, summary) = match found {
+        loops::ChecklistMatch::Done => (Some(true), l.get("loop.host.check.checklistDone")),
+        loops::ChecklistMatch::InProgress => (None, l.get("loop.host.check.checklistInProgress")),
+        loops::ChecklistMatch::Pending => (None, l.get("loop.host.check.checklistPending")),
+        loops::ChecklistMatch::Missing => (None, String::new()),
+    };
+    CheckResult { id: criterion.id.clone(), passed, commands: Vec::new(), browser: None, summary, duration_ms: 0 }
 }
 
 fn command_result(id: &str, mut command: CommandResult, l: &mighty_core::locale::Locale) -> CheckResult {
@@ -2056,5 +2123,66 @@ mod tests {
         assert!(!restart_after_pause(LoopState::Paused, None));
         assert!(!restart_after_pause(LoopState::Passed, Some(Control::Go)), "a finished loop stays finished");
         assert!(!restart_after_pause(LoopState::Stopped, Some(Control::Go)));
+    }
+
+    #[test]
+    fn checklist_criterion_reads_newest_run_steps_and_falls_back_to_todo_progress() {
+        use mighty_core::graph::{FlowStep, MightyGraphRun};
+        use mighty_core::model::{TodoItem, TodoProgress};
+        let step = |text: &str, status: &str| FlowStep {
+            key: Some(text.into()),
+            content: Some(text.into()),
+            active_form: None,
+            status: Some(status.into()),
+            started_at: None,
+            ended_at: None,
+        };
+        let session = RunSession {
+            graph_runs: Some(vec![
+                MightyGraphRun { id: Some("r1".into()), steps: Some(vec![step("Update docs", "completed")]), ..MightyGraphRun::default() },
+                MightyGraphRun { id: Some("r2".into()), steps: Some(vec![step("Fix test", "in_progress")]), ..MightyGraphRun::default() },
+                MightyGraphRun {
+                    id: Some("n1".into()),
+                    notice_run: Some(true),
+                    steps: Some(vec![step("Fix test", "completed")]),
+                    ..MightyGraphRun::default()
+                },
+            ]),
+            todo_progress: Some(TodoProgress {
+                items: Some(vec![
+                    TodoItem { content: Some("Update docs".into()), status: Some("completed".into()), active_form: None, id: None },
+                    TodoItem { content: Some("Check changelog".into()), status: Some("pending".into()), active_form: None, id: None },
+                ]),
+                run_id: Some("r2".into()),
+            }),
+            ..RunSession::default()
+        };
+        let (primary, fallback) = pane_plan_steps(&session, Some("r2"));
+        let make = |text: &str| Criterion {
+            id: "cl".into(),
+            text: text.into(),
+            check: loops::Check { kind: CheckKind::Checklist, name: None, command: None, cwd: None },
+            level: loops::Level::L1,
+            status: loops::CriterionStatus::Pending,
+            evidence: None,
+        };
+        let ko = mighty_core::locale::Locale::new("ko");
+        let in_prog = checklist_result(&make("Fix test"), &primary, &fallback, &ko);
+        assert_eq!(in_prog.passed, None, "notice run is ignored and newest turn's in_progress wins");
+        assert_eq!(in_prog.summary, ko.get("loop.host.check.checklistInProgress"));
+        let carried = checklist_result(&make("Update docs"), &primary, &fallback, &ko);
+        assert_eq!(carried.passed, Some(true), "falls back to live todo_progress for items completed in earlier turns");
+        assert_eq!(carried.summary, ko.get("loop.host.check.checklistDone"));
+        let pending = checklist_result(&make("Check changelog"), &primary, &fallback, &ko);
+        assert_eq!(pending.passed, None);
+        assert_eq!(pending.summary, ko.get("loop.host.check.checklistPending"));
+        let missing = checklist_result(&make("Unmentioned item"), &primary, &fallback, &ko);
+        assert_eq!((missing.passed, missing.summary.as_str()), (None, ""));
+        for lang in ["ko", "en", "ja", "zh"] {
+            let loc = mighty_core::locale::Locale::new(lang);
+            for key in ["loop.host.check.checklistDone", "loop.host.check.checklistInProgress", "loop.host.check.checklistPending"] {
+                assert_ne!(loc.get(key), key, "{lang} {key}");
+            }
+        }
     }
 }
