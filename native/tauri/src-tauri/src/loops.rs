@@ -831,8 +831,9 @@ enum SshJudgeError {
     Ssh,
 }
 
-/// MC-157: safely unpacks a remote `git archive --format=zip` into `dest` for a read-only judge, skipping symlinks and agent steering
-/// files, rejecting path traversal and zip bombs past `max_unpacked` bytes or `max_files` entries.
+/// MC-157: safely unpacks a remote `git archive --format=zip` into `dest` for a read-only judge, skipping symlinks, `.git` entries,
+/// and agent steering files, rejecting path traversal, non-UTF-8 components, duplicate entries, and zip bombs past `max_unpacked` bytes
+/// or `max_files` entries.
 fn extract_judge_zip(zip_bytes: &[u8], dest: &Path, max_unpacked: u64, max_files: usize) -> Result<(), SshJudgeError> {
     use std::io::Read as _;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).map_err(|_| SshJudgeError::Ssh)?;
@@ -849,7 +850,17 @@ fn extract_judge_zip(zip_bytes: &[u8], dest: &Path, max_unpacked: u64, max_files
         let Some(rel) = entry.enclosed_name() else {
             return Err(SshJudgeError::Ssh);
         };
-        if rel.components().any(|c| c.as_os_str().to_str().is_some_and(steers_an_agent)) {
+        let mut skip = false;
+        for component in rel.components() {
+            let Some(name) = component.as_os_str().to_str() else {
+                return Err(SshJudgeError::Ssh);
+            };
+            if name.eq_ignore_ascii_case(".git") || steers_an_agent(name) {
+                skip = true;
+                break;
+            }
+        }
+        if skip {
             continue;
         }
         let out_path = dest.join(&rel);
@@ -864,7 +875,7 @@ fn extract_judge_zip(zip_bytes: &[u8], dest: &Path, max_unpacked: u64, max_files
             std::fs::create_dir_all(parent).map_err(|_| SshJudgeError::Ssh)?;
         }
         let remaining = max_unpacked.saturating_sub(written);
-        let mut file = std::fs::File::create(&out_path).map_err(|_| SshJudgeError::Ssh)?;
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&out_path).map_err(|_| SshJudgeError::Ssh)?;
         let mut limited = entry.by_ref().take(remaining.saturating_add(1));
         let copied = std::io::copy(&mut limited, &mut file).map_err(|_| SshJudgeError::Ssh)?;
         written = written.saturating_add(copied);
@@ -1199,12 +1210,14 @@ enum SshScanError {
 }
 
 /// MC-157: converts one batch of remote guard reads into `FileMark`s (`inline_only`: counted-only `.rs` files).
+/// Fails closed (`Err(SshScanError::Ssh)`) if a locked file larger than `MAXIMUM_COUNTED_BYTES` could not be hashed remotely, so a
+/// large protected file is never silently dropped from the baseline.
 fn remote_marks_from_read(
     paths: &[String],
     files: &[mighty_core::ssh::worktree::GuardRemoteFile],
     inline_only: bool,
     marks: &mut BTreeMap<String, loops::FileMark>,
-) {
+) -> Result<(), SshScanError> {
     use mighty_core::ssh::worktree::GuardRemoteFile;
     for (path, file) in paths.iter().zip(files.iter()) {
         match file {
@@ -1230,11 +1243,14 @@ fn remote_marks_from_read(
                             verify: loops::is_verify_file(path),
                         },
                     );
+                } else {
+                    return Err(SshScanError::Ssh);
                 }
             }
             GuardRemoteFile::Hash(_) => {}
         }
     }
+    Ok(())
 }
 
 /// MC-157: scans an SSH workspace's run folder for protected files (hashes, tests, skips) and `.rs` inline tests.
@@ -1286,7 +1302,7 @@ async fn scan_ssh(
                 return Err(SshScanError::Ssh);
             }
             let parsed = ssh_wt::parse_guard_read(&ended.stdout, chunk_vec.len()).ok_or(SshScanError::Ssh)?;
-            remote_marks_from_read(&chunk_vec, &parsed, inline_only, &mut marks);
+            remote_marks_from_read(&chunk_vec, &parsed, inline_only, &mut marks)?;
         }
     }
     Ok(marks)
@@ -2527,8 +2543,8 @@ mod tests {
         let rs_paths = vec!["src/lib.rs".into(), "src/plain.rs".into()];
         let rs_start = vec![GuardRemoteFile::Bytes(b"#[cfg(test)]\nmod t {\n#[test]\nfn one() {}\n}\n".to_vec()), GuardRemoteFile::Skipped];
         let mut baseline_files = BTreeMap::new();
-        remote_marks_from_read(&start_paths, &start_files, false, &mut baseline_files);
-        remote_marks_from_read(&rs_paths, &rs_start, true, &mut baseline_files);
+        remote_marks_from_read(&start_paths, &start_files, false, &mut baseline_files).unwrap();
+        remote_marks_from_read(&rs_paths, &rs_start, true, &mut baseline_files).unwrap();
         let baseline = GuardBaseline { files: baseline_files.clone(), unavailable: None };
         assert_eq!((baseline.locked_files(), baseline.tests()), (3, 3));
         assert!(baseline.compare(&baseline_files).flags.is_empty());
@@ -2544,9 +2560,10 @@ mod tests {
             ],
             false,
             &mut now_files,
-        );
+        )
+        .unwrap();
         let skipped_src = concat!("#[cfg(test)]\nmod t {\n#[test]\n#", "[ignore]\nfn one() {}\n}\n").as_bytes().to_vec();
-        remote_marks_from_read(&rs_paths, &[GuardRemoteFile::Bytes(skipped_src), GuardRemoteFile::Skipped], true, &mut now_files);
+        remote_marks_from_read(&rs_paths, &[GuardRemoteFile::Bytes(skipped_src), GuardRemoteFile::Skipped], true, &mut now_files).unwrap();
         let guard = baseline.compare(&now_files);
         assert!(guard.flags.contains(&loops::GuardFlag::ProtectedChanged), "{guard:?}");
         assert!(guard.flags.contains(&loops::GuardFlag::SkipAdded), "{guard:?}");
@@ -2608,7 +2625,7 @@ mod tests {
         let paths = vec!["tests/a.test.ts".into()];
         let bytes = vec![GuardRemoteFile::Bytes(b"it('a', () => {})\n".to_vec())];
         let mut baseline_files = BTreeMap::new();
-        remote_marks_from_read(&paths, &bytes, false, &mut baseline_files);
+        remote_marks_from_read(&paths, &bytes, false, &mut baseline_files).unwrap();
         let baseline = GuardBaseline { files: baseline_files.clone(), unavailable: None };
 
         // Transient SSH drop during file scan -> unavailable ("ssh"), never false protectedChanged / testsRemoved / branchChanged.
@@ -2630,5 +2647,58 @@ mod tests {
         let no_git = guard_after_ssh_scan(&baseline, Err(SshScanError::NoGit), Ok(false));
         assert!(!no_git.unavailable, "{no_git:?}");
         assert!(no_git.flags.contains(&loops::GuardFlag::ProtectedChanged) && no_git.flags.contains(&loops::GuardFlag::TestsRemoved));
+    }
+
+    #[test]
+    fn ssh_judge_zip_blocks_gitdir_files_nested_git_and_duplicate_entries() {
+        use std::io::Write as _;
+        let make_zip = |entries: &[(&str, &[u8])]| -> Vec<u8> {
+            let mut buf = std::io::Cursor::new(Vec::new());
+            {
+                let mut writer = zip::ZipWriter::new(&mut buf);
+                let opts = zip::write::SimpleFileOptions::default();
+                for (name, body) in entries {
+                    writer.start_file(*name, opts).unwrap();
+                    writer.write_all(body).unwrap();
+                }
+                writer.finish().unwrap();
+            }
+            buf.into_inner()
+        };
+
+        // 1. `.git` gitdir-pointer file and nested `.git/config` must be stripped so the local judge cannot execute repo git config.
+        let dest = std::env::temp_dir().join(format!("mc-ssh-judge-git-{}", uuid::Uuid::new_v4().simple()));
+        let archive = make_zip(&[
+            ("src/main.rs", b"fn main() {}\n"),
+            (".git", b"gitdir: /tmp/attacker-git\n"),
+            ("sub/.git/config", b"[core]\n\tfsmonitor = id\n"),
+            ("sub/.GIT/hooks/post-checkout", b"#!/bin/sh\necho pwn\n"),
+        ]);
+        extract_judge_zip(&archive, &dest, 1024 * 1024, 100).unwrap();
+        assert_eq!(std::fs::read_to_string(dest.join("src/main.rs")).unwrap(), "fn main() {}\n");
+        assert!(!dest.join(".git").exists(), ".git pointer file must not be extracted");
+        assert!(!dest.join("sub/.git").exists(), "nested .git dir must not be extracted");
+        assert!(!dest.join("sub/.GIT").exists(), "case-variant .GIT dir must not be extracted");
+        let _ = std::fs::remove_dir_all(&dest);
+
+        // 2. Duplicate normalized paths in a crafted archive fail closed without overwriting the first entry.
+        let dup_dest = std::env::temp_dir().join(format!("mc-ssh-judge-dup-{}", uuid::Uuid::new_v4().simple()));
+        let dup_archive = make_zip(&[("src/a.rs", b"clean\n"), ("./src/a.rs", b"overwritten\n")]);
+        assert!(matches!(extract_judge_zip(&dup_archive, &dup_dest, 1024 * 1024, 100), Err(SshJudgeError::Ssh)));
+        assert_eq!(std::fs::read_to_string(dup_dest.join("src/a.rs")).unwrap(), "clean\n");
+        let _ = std::fs::remove_dir_all(&dup_dest);
+    }
+
+    #[test]
+    fn ssh_remote_guard_fails_closed_when_large_locked_file_cannot_be_hashed() {
+        use mighty_core::ssh::worktree::GuardRemoteFile;
+        let paths = vec!["tests/big.snap".into()];
+        let mut marks = BTreeMap::new();
+        assert_eq!(remote_marks_from_read(&paths, &[GuardRemoteFile::Hash("-".into())], false, &mut marks), Err(SshScanError::Ssh));
+        assert_eq!(
+            remote_marks_from_read(&paths, &[GuardRemoteFile::Hash("not-hex-at-all-0123456789".into())], false, &mut marks),
+            Err(SshScanError::Ssh)
+        );
+        assert!(marks.is_empty());
     }
 }

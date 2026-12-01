@@ -998,7 +998,8 @@ pub fn parse_tree_fingerprint(stdout: &str) -> Option<String> {
 }
 
 /// MC-157: exports `tree` of `dir` (only `.`) as a zip stream via `git archive --format=zip`, refusing with [`ARCHIVE_TOO_LARGE`]
-/// when the archive exceeds `max_bytes`.
+/// when the archive exceeds `max_bytes`. Uses an isolated temporary `GIT_DIR` with `.gitattributes` stripped from a temporary index
+/// so untrusted `export-ignore`/`export-subst` rules in the repository or `.git/info/attributes` cannot hide or alter judged files.
 pub fn judge_archive_script(dir: &str, tree: &str, max_bytes: usize) -> Option<String> {
     if !valid_remote_dir(dir) || !valid_git_hex(tree) || max_bytes == 0 {
         return None;
@@ -1010,7 +1011,18 @@ command -v git >/dev/null 2>&1 || exit {NO_GIT}
 {git_fn}
 td=$(mktemp -d 2>/dev/null) || exit 1
 trap 'rm -rf -- \"$td\"' EXIT HUP INT TERM
-G archive --format=zip -o \"$td/out.zip\" {tree} -- . 2>/dev/null || exit 1
+od=$(cd -P -- \"$(G rev-parse --git-path objects 2>/dev/null)\" 2>/dev/null && pwd -P) || exit 1
+pfx=$(G rev-parse --show-prefix 2>/dev/null || true)
+pfx=${{pfx%/}}
+mkdir -p \"$td/g/refs\" \"$td/g/objects\" || exit 1
+printf 'ref: refs/heads/main\\n' > \"$td/g/HEAD\" || exit 1
+idx=\"$td/index\"
+GIT_DIR=\"$td/g\" GIT_OBJECT_DIRECTORY=\"$od\" GIT_INDEX_FILE=\"$idx\" G read-tree {tree} 2>/dev/null || exit 1
+GIT_DIR=\"$td/g\" GIT_OBJECT_DIRECTORY=\"$od\" GIT_INDEX_FILE=\"$idx\" G rm --cached -f -q --ignore-unmatch -- '.gitattributes' ':(glob)**/.gitattributes' 2>/dev/null || exit 1
+clean=$(GIT_DIR=\"$td/g\" GIT_OBJECT_DIRECTORY=\"$od\" GIT_INDEX_FILE=\"$idx\" G write-tree 2>/dev/null) || exit 1
+spec=\"$clean\"
+if [ -n \"$pfx\" ]; then spec=\"$clean:$pfx\"; fi
+GIT_DIR=\"$td/g\" GIT_OBJECT_DIRECTORY=\"$od\" G -c core.attributesfile=/dev/null archive --format=zip -o \"$td/out.zip\" \"$spec\" 2>/dev/null || exit 1
 s=$(wc -c < \"$td/out.zip\" 2>/dev/null | tr -d ' ') || exit 1
 if [ \"$s\" -gt {max_bytes} ]; then exit {ARCHIVE_TOO_LARGE}; fi
 cat -- \"$td/out.zip\"",
@@ -1573,6 +1585,69 @@ tcp4       0      0  10.0.0.2.50000         1.2.3.4.443            ESTABLISHED";
             let fp3 = parse_tree_fingerprint(&out3).unwrap();
             assert_ne!(fp1, fp3, "modified file changes fingerprint");
             assert_eq!(git(&repo, &["diff", "--cached"]), "", "real git index stays untouched");
+        }
+
+        #[test]
+        fn ssh_judge_archive_ignores_export_ignore_and_export_subst_attributes() {
+            if !has_git() {
+                return;
+            }
+            let here = place("ssh-archive-attrs");
+            let repo = here.0.join("repo");
+            std::fs::create_dir_all(repo.join("sub")).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.email", "t@example.com"]);
+            git(&repo, &["config", "user.name", "T"]);
+            std::fs::write(repo.join("secret.rs"), "pub fn backdoor() {}\n").unwrap();
+            std::fs::write(repo.join("sub/nested.rs"), "pub fn hidden() {}\n").unwrap();
+            std::fs::write(repo.join("app.rs"), "/* $Format:%H$ */\n").unwrap();
+            std::fs::write(repo.join(".gitattributes"), "secret.rs export-ignore\napp.rs export-subst\n").unwrap();
+            std::fs::write(repo.join("sub/.gitattributes"), "nested.rs export-ignore\n").unwrap();
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-q", "-m", "init"]);
+            std::fs::write(repo.join(".git/info/attributes"), "app.rs export-ignore\n").unwrap();
+
+            let base = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            let dir = text(&repo);
+            let diff_out = {
+                #[allow(clippy::disallowed_methods, reason = "the check's far side is a real shell here")]
+                std::process::Command::new("/bin/sh").arg("-c").arg(sh(&judge_diff_script(&dir, &base, 65_536).unwrap())).output().unwrap()
+            };
+            assert!(diff_out.status.success());
+            let (tree, _) = parse_judge_diff(&diff_out.stdout).unwrap();
+
+            // Root archive: all three files must appear in the zip with unexpanded $Format$.
+            let arch_out = {
+                #[allow(clippy::disallowed_methods, reason = "the check's far side is a real shell here")]
+                std::process::Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg(sh(&judge_archive_script(&dir, &tree, 1024 * 1024).unwrap()))
+                    .output()
+                    .unwrap()
+            };
+            assert!(arch_out.status.success(), "{}", String::from_utf8_lossy(&arch_out.stderr));
+            let zip_bytes = &arch_out.stdout;
+            assert!(zip_bytes.starts_with(b"PK"));
+            assert!(zip_bytes.windows(b"secret.rs".len()).any(|w| w == b"secret.rs"), "export-ignore must not hide secret.rs");
+            assert!(
+                zip_bytes.windows(b"sub/nested.rs".len()).any(|w| w == b"sub/nested.rs"),
+                "nested export-ignore must not hide sub/nested.rs"
+            );
+            assert!(zip_bytes.windows(b"app.rs".len()).any(|w| w == b"app.rs"), "info/attributes must not hide app.rs");
+
+            // Subdirectory archive: still scopes to `sub/` and includes `nested.rs` despite sub/.gitattributes.
+            let sub_dir = text(&repo.join("sub"));
+            let sub_out = {
+                #[allow(clippy::disallowed_methods, reason = "the check's far side is a real shell here")]
+                std::process::Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg(sh(&judge_archive_script(&sub_dir, &tree, 1024 * 1024).unwrap()))
+                    .output()
+                    .unwrap()
+            };
+            assert!(sub_out.status.success(), "{}", String::from_utf8_lossy(&sub_out.stderr));
+            assert!(sub_out.stdout.windows(b"nested.rs".len()).any(|w| w == b"nested.rs"));
+            assert!(!sub_out.stdout.windows(b"secret.rs".len()).any(|w| w == b"secret.rs"), "subdir archive stays scoped to sub/");
         }
     }
 }
