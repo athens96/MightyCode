@@ -189,11 +189,22 @@ pub fn register(methods: &mut Registry) {
     });
     methods.add("paneWorktreeAction", |host: Arc<Host>, args| async move {
         let (Some(id), Some(action)) = (arg(&args, "id"), arg(&args, "action")) else { return Ok(Value::Null) };
+        // MC-206: what a merge or a resolve request said when it did not do what it was asked (a refusal, a failure) comes back,
+        // so a caller away from the pane (the loop report) can show it too; the pane's log has it as before.
+        let mut said = None;
         act(&host, async {
-            pane_action(&host, id, action).await;
+            said = match action {
+                "merge" | "commitMerge" => merge_action(&host, id, action).await,
+                "resolve" => resolve_action(&host, id).await,
+                _ => {
+                    pane_action(&host, id, action).await;
+                    None
+                }
+            };
             Ok(())
         })
-        .await
+        .await?;
+        Ok(said.map_or(Value::Null, |text| json!({ "said": text })))
     });
     methods.add("paneWorktreeDiff", |host: Arc<Host>, args| async move {
         let (Some(id), Some(path)) = (arg(&args, "id"), arg(&args, "path")) else { return Ok(Value::Null) };
@@ -1203,6 +1214,44 @@ async fn status_model(host: &Arc<Host>, id: &str) -> Value {
     })
 }
 
+/// 병합, or 커밋하고 병합, from the pane's bar (or the loop report, MC-203): the pre-merge checks ask first, then the merge, then the
+/// tidy-up. Returns what the merge said when it did not merge (a refusal such as a conflict, or a failure); none when it merged, the
+/// checks were declined, or the pane cannot be written to (that says so itself).
+async fn merge_action(host: &Arc<Host>, id: &str, action: &str) -> Option<String> {
+    let pane = host.view().snapshot.session(id).and_then(|session| session.pane_worktree.clone())?;
+    if writes_refused(host, id, &pane).await {
+        return None;
+    }
+    let locale = host.locale;
+    let commit_first = action == "commitMerge";
+    let mut said: Said = (false, None);
+    busy(host, id, async {
+        // 머지 전 점검 (merge_checks.rs): what still warns is asked once more; it never blocks.
+        let target = crate::merge_checks::target_of(id, &pane);
+        if let Some(reasons) = crate::merge_checks::merge_warning_text(host, &target, commit_first).await
+            && !confirm(host, locale.get("git.checks.merge.title"), reasons, locale.get("git.checks.merge.confirm")).await
+        {
+            return;
+        }
+        said = merge_pane(host, id, &pane, commit_first).await;
+    })
+    .await;
+    if said.0 {
+        Box::pin(clean_up_after_merge(host, id, true)).await;
+        return None;
+    }
+    said.1
+}
+
+/// 충돌 해결 요청: the pane's agent is asked to bring its base in and resolve the conflict (MC-206: from the loop report too). Returns
+/// why the request was not sent, when it was not.
+async fn resolve_action(host: &Arc<Host>, id: &str) -> Option<String> {
+    let session = host.view().snapshot.session(id).cloned()?;
+    let pane = session.pane_worktree.clone()?;
+    let (sent, said) = Box::pin(ask_to_resolve(host, &session, &pane)).await;
+    if sent { None } else { said }
+}
+
 /// C# `PaneWorktreeAction`: one of the bar's actions on the worktree pane `id`.
 async fn pane_action(host: &Arc<Host>, id: &str, action: &str) {
     let Some(session) = host.view().snapshot.session(id).cloned() else { return };
@@ -1210,28 +1259,10 @@ async fn pane_action(host: &Arc<Host>, id: &str, action: &str) {
     let locale = host.locale;
     match action {
         "merge" | "commitMerge" => {
-            if writes_refused(host, id, &pane).await {
-                return;
-            }
-            let commit_first = action == "commitMerge";
-            let mut merged = false;
-            busy(host, id, async {
-                // 머지 전 점검 (merge_checks.rs): what still warns is asked once more; it never blocks.
-                let target = crate::merge_checks::target_of(id, &pane);
-                if let Some(reasons) = crate::merge_checks::merge_warning_text(host, &target, commit_first).await
-                    && !confirm(host, locale.get("git.checks.merge.title"), reasons, locale.get("git.checks.merge.confirm")).await
-                {
-                    return;
-                }
-                merged = merge_pane(host, id, &pane, commit_first).await.0;
-            })
-            .await;
-            if merged {
-                Box::pin(clean_up_after_merge(host, id, true)).await;
-            }
+            Box::pin(merge_action(host, id, action)).await;
         }
         "resolve" => {
-            Box::pin(ask_to_resolve(host, &session, &pane)).await;
+            Box::pin(resolve_action(host, id)).await;
         }
         "undo" => {
             if writes_refused(host, id, &pane).await {

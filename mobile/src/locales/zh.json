@@ -5304,5 +5304,11 @@
   "loop.ui.detail.commitMerge": "提交并合并",
   "loop.ui.detail.mergeHelp": "与机器人窗格的合并相同，将机器人的分支合并到 {base}：合并前检查会先询问，没有剩余更改时会清理机器人的窗格和工作树。",
   "loop.ui.detail.closeLoop": "关闭循环",
-  "loop.ui.detail.closeLoopHelp": "工作已合并：从列表中删除该循环，如果机器人的窗格仍打开，也一并关闭。"
+  "loop.ui.detail.closeLoopHelp": "工作已合并：从列表中删除该循环，如果机器人的窗格仍打开，也一并关闭。",
+  "loop.ui.detail.resolve": "让机器人解决冲突",
+  "loop.ui.detail.resolveHelp": "请机器人把 {base} 并入它的分支，保留双方的更改解决冲突并提交。机器人完成后请重新合并。",
+  "loop.ui.detail.mergeAgain": "重新合并",
+  "loop.ui.detail.conflict": "与 {base} 冲突，无法合并。请让机器人解决冲突，或在机器人窗格中自行解决，然后重新合并。",
+  "loop.ui.detail.resolving": "机器人正在解决冲突。完成后请重新合并。",
+  "loop.ui.detail.mergeRefused": "无法合并：{reason}"
 }

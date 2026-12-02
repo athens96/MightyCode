@@ -5304,5 +5304,11 @@
   "loop.ui.detail.commitMerge": "커밋하고 병합",
   "loop.ui.detail.mergeHelp": "봇 창의 병합과 같이 봇의 브랜치를 {base}에 병합합니다. 머지 전 점검이 먼저 묻고, 남은 변경이 없으면 봇 창과 워크트리를 정리합니다.",
   "loop.ui.detail.closeLoop": "루프 닫기",
-  "loop.ui.detail.closeLoopHelp": "작업이 병합되었습니다. 루프를 목록에서 지우고, 봇 창이 남아 있으면 함께 닫습니다."
+  "loop.ui.detail.closeLoopHelp": "작업이 병합되었습니다. 루프를 목록에서 지우고, 봇 창이 남아 있으면 함께 닫습니다.",
+  "loop.ui.detail.resolve": "봇에게 충돌 해결 맡기기",
+  "loop.ui.detail.resolveHelp": "봇에게 {base}를 봇의 브랜치로 가져와 양쪽 변경을 살려 충돌을 풀고 커밋하라고 요청합니다. 봇이 끝나면 다시 병합하세요.",
+  "loop.ui.detail.mergeAgain": "다시 병합",
+  "loop.ui.detail.conflict": "{base}와 충돌해서 병합하지 못했습니다. 봇에게 충돌 해결을 맡기거나, 봇 창에서 직접 푼 뒤 다시 병합하세요.",
+  "loop.ui.detail.resolving": "봇이 충돌을 푸는 중입니다. 끝나면 다시 병합하세요.",
+  "loop.ui.detail.mergeRefused": "병합하지 못했습니다: {reason}"
 }
