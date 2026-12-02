@@ -97,6 +97,7 @@
 
 - **체크리스트 도구, 서브에이전트, MCP 도구도 같다.** `TaskCreate`·`TaskUpdate`, `Agent`(서브에이전트의 호출은 평소처럼 `parent_tool_use_id`가 붙는다), `mcp__<서버>__<도구>`가 모두 원래 이름으로 나온다. 보통 모드와 달리 `ToolSearch`를 먼저 부르지 않았다.
 - **질문과 계획도 같다 (MC-209).** Claude의 코드가 부른 `AskUserQuestion`과 `ExitPlanMode`(`--permission-mode plan`)는 보통 모드와 같은 `can_use_tool` 요청으로 온다(`requires_user_interaction: true`, id만 `toolu_cc_<hex>`). 앱의 질문 카드가 보내는 답(`updatedInput`의 `answers`)과 계획 카드의 승인(`updatedPermissions`의 `setMode`)을 Claude Code가 그대로 받아, 질문의 결과에 고른 답이 들어가고 계획 승인 뒤 세션이 `acceptEdits`로 바뀌었다(`system`/`status` 줄). 계획 모드에서 계획 파일(`~/.claude/plans/…md`)을 쓰는 `Write`는 승인을 묻지 않았다. 픽스처 `claude-stream-code-mode-question.jsonl`, `claude-stream-code-mode-plan.jsonl`, 테스트 `mighty-run/tests/code_mode_cards.rs`.
+- **계획의 취소와 다시 쓰기도 같다 (MC-212).** 계획 카드의 취소(`behavior: deny`, `interrupt: true`)를 보내면 `ExitPlanMode` 호출이 실패하고 Claude의 코드는 거기서 멈춘다. 승인 뒤에 하려던 파일 쓰기는 일어나지 않고, 실행은 `result`/`error_during_execution`(종료 코드 1)으로 끝난다. 코드 모드 없이 같은 답을 보낸 실행과 결과 문구, 마지막 줄이 같았다. 다시 쓰기(`deny`와 사용자의 말)를 보내면 그 말이 호출의 결과로 Claude에게 가고, 계획 모드에 머문 채 계획을 고쳐 다시 묻고, 두 번째 승인 뒤에야 세션이 `acceptEdits`로 바뀌어 파일을 썼다. 픽스처 `claude-stream-code-mode-plan-cancelled.jsonl`, `claude-stream-code-mode-plan-revised.jsonl`, 테스트 `mighty-run/tests/code_mode_plan_answers.rs`.
 - **앱의 Mods 연결도 같다 (MC-209).** `mighty-bridge` 플러그인을 붙인 코드 모드 실행에서 `tool.call`·`tool.complete`가 안쪽 호출마다 원래 도구 이름과 스트림과 같은 id(`toolu_cc_<hex>`)로 온다. `REPL`에 대해서는 오지 않는다. 서브에이전트의 `agent.spawn`·`agent.complete`는 `parentToolUseId`가 스트림의 `Agent` 호출 id이고, 서브에이전트 안의 호출에는 `agentId`가 붙는다. 그래서 창의 진행 목록에 호출마다 줄이 하나만 생긴다. 픽스처 `claude-stream-code-mode-agent.jsonl`, `claude-bridge-code-mode-agent.jsonl`, 테스트 `mighty-run/tests/code_mode_bridge.rs`.
 
 **보통 모드와 비교 (같은 요청을 한 번씩, 2026-12-02)**
@@ -154,5 +155,5 @@ clean CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --print --max-turns 1 --resume
 ## 아직 모르는 것
 
 - 실제 SSH 기기에서의 동작. 먼 쪽 스크립트는 이 컴퓨터의 `sh`·`bash`·`zsh`와 stand-in `ssh`로만 돌려 봤다.
-- 코드 모드 실행에서 승인을 **거절**했을 때 질문 카드·계획 카드 쪽의 동작(다시 계획하기, 질문 취소). 승인과 답만 쟀다.
+- 코드 모드 실행에서 **질문 카드를 답하지 않고 거절**했을 때. 질문의 답, 계획의 승인·취소·다시 쓰기, 보통 도구의 거절은 쟀다.
 - 긴 작업에서의 이득. 위 비교는 1분 안쪽의 작은 요청이다.
