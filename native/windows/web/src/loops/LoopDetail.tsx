@@ -12,7 +12,7 @@ import { closeLoopDetail } from './events';
 import { LoopProgressCard } from './LoopProgressCard';
 import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero } from './LoopReportSummary';
 import {
-  drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, offersDiscard,
+  drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, loopMergeAction, offersDiscard,
   pauseReasonWords, phaseWords, ranLong, stateChip, stopReasonWords,
 } from './model';
 import { JudgementCard, LoopRoundCard, turnLabel } from './LoopRoundCard';
@@ -21,6 +21,7 @@ import {
   type TurnFilter,
 } from './report';
 import { roundOf, whyTurn, type LoopRoundsAnswer, type LoopTurn } from './rounds';
+import type { WorktreeStatus } from '../pane/worktree';
 import type { LoopRecord } from './types';
 import { useLoopRounds } from './useLoopRounds';
 import './loops.css';
@@ -48,7 +49,8 @@ export async function copyLoopReport(
 
 export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; initialRounds?: LoopRoundsAnswer | null }) {
   const { t, bridge, store } = useServices();
-  const [busy, setBusy] = useState<'pause' | 'resume' | 'stop' | 'forget' | null>(null);
+  const [busy, setBusy] = useState<'pause' | 'resume' | 'stop' | 'forget' | 'merge' | null>(null);
+  const [worktreeStatus, setWorktreeStatus] = useState<WorktreeStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [copying, setCopying] = useState(false);
@@ -64,6 +66,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   const paneTitle = useStoreSelector((state) => state.snapshot?.sessions.find((s) => s.id === loop.paneId)?.title);
   // MC-135: the loop's own bot works on a branch of its own worktree.
   const branch = useStoreSelector((state) => state.snapshot?.sessions.find((s) => s.id === loop.paneId)?.paneWorktree?.branch);
+  const baseBranch = useStoreSelector((state) => state.snapshot?.sessions.find((s) => s.id === loop.paneId)?.paneWorktree?.baseBranch);
 
   // Refresh elapsed time while the loop is running.
   useEffect(() => {
@@ -101,9 +104,15 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   const report = useMemo(() => buildLoopReport(loop, rounds, paneOpen), [loop, rounds, paneOpen]);
 
   // MC-153: merged with git rather than the app: the host sees it as it reads the worktree, and the loop then says so.
+  // MC-203: the same status tells the report which merge the bot pane would offer.
+  const refreshWorktree = useCallback(() => {
+    void bridge.call<WorktreeStatus | null>('paneWorktreeStatus', { id: loop.paneId })
+      .then((value) => { if (mounted.current) setWorktreeStatus(value ?? null); }, () => {});
+  }, [bridge, loop.paneId]);
   useEffect(() => {
-    if (report.review === 'open') void bridge.call('paneWorktreeStatus', { id: loop.paneId }).catch(() => {});
-  }, [bridge, loop.paneId, report.review]);
+    if (report.review === 'open') refreshWorktree();
+    else setWorktreeStatus(null);
+  }, [refreshWorktree, report.review]);
 
   const runAction = async (kind: 'pause' | 'resume' | 'stop' | 'forget', method: string) => {
     if (busy) return;
@@ -122,6 +131,26 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
 
   const runActionRef = useRef(runAction);
   runActionRef.current = runAction;
+
+  // MC-203: the bot pane's own merge, from here: the host checks and asks first, records the merge on the loop and tidies the pane.
+  const mergeAction = report.review === 'open' ? loopMergeAction(worktreeStatus) : null;
+  const handleMerge = async () => {
+    if (busy || !mergeAction) return;
+    setBusy('merge');
+    setError(null);
+    try {
+      await bridge.call('paneWorktreeAction', { id: loop.paneId, action: mergeAction });
+    } catch (failure) {
+      if (mounted.current) setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      if (mounted.current) setBusy(null);
+      refreshWorktree();
+    }
+  };
+  const handleMergeRef = useRef(handleMerge);
+  handleMergeRef.current = handleMerge;
+  const onMerge = useCallback(() => { void handleMergeRef.current(); }, []);
+  const onCloseLoop = useCallback(() => { void runActionRef.current('forget', 'loopForget'); }, []);
 
   // Reveals `runId` in its pane the exact way the notices box (ReportBox.tsx) does.
   const viewInPane = useCallback((runId?: string | null) => {
@@ -307,6 +336,10 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
             onViewPane={handleViewPane}
             onDiscard={discards ? handleDiscard : undefined}
             discardBusy={busy !== null}
+            mergeAction={mergeAction}
+            baseBranch={baseBranch}
+            onMerge={onMerge}
+            onCloseLoop={onCloseLoop}
           />
 
           {long && (

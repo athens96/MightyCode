@@ -14,6 +14,7 @@ import { dispatchMenu, isMenuPush } from './shell/menu';
 import { dispatchReview, isReviewPush } from './review/queue';
 import { installTokens, savedTheme } from './theme/tokens';
 import { installAutoTooltips } from './shell/autoTooltip';
+import { installReversedTapFix } from './shell/reversedTap';
 import './styles.css';
 import './conversation/conversation.css';
 import './composer/composer.css';
@@ -34,6 +35,8 @@ async function start(bridge: Bridge): Promise<void> {
   installTokens(document);
   // Every button shows a tooltip on hover: its own title, else the words it already shows or speaks (shell/autoTooltip.ts).
   installAutoTooltips(document);
+  // MC-193: a Mac tap-to-click that WebKit hands over reversed (with a non-Latin input source) loses its click; it is pressed anyway.
+  installReversedTapFix(document);
   const store = new Store();
   // A terminal's output and the work map's state go to the pane that listens, not through the store (panes/channel.ts). The Rust
   // host's `host` push (what it draws natively) goes to its own slice (slot/host.ts); the C# build has no such branch.

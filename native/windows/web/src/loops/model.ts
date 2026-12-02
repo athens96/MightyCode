@@ -1,5 +1,6 @@
 // MC-119: pure rules for the loop sidebar tab, detail view, pane band, and create sheet.
 import type { Translate } from '../i18n/locale';
+import type { WorktreeStatus } from '../pane/worktree';
 import type {
   Criterion, CriterionCheck, CriterionLevel, LoopImprovement, LoopJudgement, LoopLens, LoopLimits, LoopRecord, LoopStartArgs,
   WorkspaceLoopStartArgs,
@@ -229,6 +230,14 @@ export function loopReview(loop: Pick<LoopRecord, 'bot' | 'state' | 'mergedCommi
   // MC-153: it passed without a change: there is nothing to review or merge.
   if (![...loop.iterations, ...(loop.improvements ?? [])].some((turn) => turn.changedFiles > 0)) return null;
   return paneOpen ? 'open' : 'closed';
+}
+
+/** MC-203: the bot pane's merge the loop report offers for its worktree as the host read it: 커밋하고 병합 while files are changed,
+ *  병합 while commits are ahead; none before the host read it, while it works, or with nothing left to merge. */
+export function loopMergeAction(status: Pick<WorktreeStatus, 'known' | 'ahead' | 'changed' | 'busy'> | null): 'merge' | 'commitMerge' | null {
+  if (!status || !status.known || status.busy) return null;
+  if (status.changed > 0) return 'commitMerge';
+  return status.ahead > 0 ? 'merge' : null;
 }
 
 /** MC-191: whether a finished loop's bot may hold unmerged changes to discard, beside merging them. */
