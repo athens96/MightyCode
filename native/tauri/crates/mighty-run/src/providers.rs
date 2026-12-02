@@ -398,7 +398,7 @@ pub fn effort_refusal(
 }
 
 /// The first `x.y.z` in `version` with no digit before it and no digit or `-` after it (`(?<!\d)(\d+)\.(\d+)\.(\d+)(?![\d-])`).
-fn version_triple(version: Option<&str>) -> Option<(u64, u64, u64)> {
+pub(crate) fn version_triple(version: Option<&str>) -> Option<(u64, u64, u64)> {
     let bytes = version?.as_bytes();
     let digits = |at: usize| bytes[at..].iter().take_while(|b| b.is_ascii_digit()).count();
     for start in 0..bytes.len() {
@@ -815,6 +815,8 @@ pub fn claude_headless_environment(environment: &dyn ShellEnvironment) -> BTreeM
     ] {
         values.insert(key.into(), "1".into());
     }
+    // MC-195: a one-shot read is headless: Code Mode stays off whatever the person's shell or settings say.
+    crate::code_mode::Launch::headless().apply(&mut values);
     values
 }
 

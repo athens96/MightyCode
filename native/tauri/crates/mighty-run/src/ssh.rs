@@ -20,7 +20,8 @@ use mighty_platform::{PtyRequest, PtySize, SpawnRequest};
 /// The environment values a remote run gets: switches the run engine sets, none of them a secret — these, the quiet switches every
 /// CLI gets ([`crate::providers::QUIET_SWITCHES`]) and `NO_COLOR=1`, which a local spawn always sets last. Everything else (the user's
 /// local environment, tokens of the app's local bridges) stays here.
-pub const FORWARDED_ENV: [&str; 3] = ["NO_COLOR", "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "CLAUDE_CODE_EFFORT_LEVEL"];
+pub const FORWARDED_ENV: [&str; 4] =
+    ["NO_COLOR", "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "CLAUDE_CODE_EFFORT_LEVEL", crate::code_mode::ENV];
 
 /// The providers whose CLI runs on an SSH machine in this version: the ones that speak over plain stdin and stdout. The ACP agents
 /// (OpenCode, Hermes) are refused with a sentence.

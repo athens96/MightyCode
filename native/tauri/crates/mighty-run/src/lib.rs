@@ -37,6 +37,7 @@ pub mod bot;
 pub mod checklist;
 pub mod checkpoints;
 pub mod claude_tasks;
+pub mod code_mode;
 pub mod codex_approval;
 pub mod compaction;
 pub mod daemon;

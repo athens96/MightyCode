@@ -2023,6 +2023,11 @@ impl Exec {
             let keys = crate::model::PANE_ENVIRONMENT_KEYS.iter().filter(|key| !environment.contains_key(**key));
             dropped.extend(keys.map(|key| key.to_string()));
         }
+        // MC-195: the app's Claude runs are headless, here and on an SSH machine: Code Mode stays off whatever the person's shell or
+        // settings say (a shell pane's command is the person's own and keeps what they set).
+        if provider == "claude" && request.kind != "shell" {
+            crate::code_mode::Launch::headless().apply(&mut environment);
+        }
         {
             let mut children = lock(&self.children);
             if request.kind != "shell" {
