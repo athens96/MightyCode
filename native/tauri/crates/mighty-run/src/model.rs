@@ -83,6 +83,10 @@ pub struct StartRunRequest {
     /// never resumes. Set when the run is accepted for a forked pane's first run ([`crate::providers::cli_fork`]); never saved,
     /// never read from a remote's JSON.
     pub fork_session: bool,
+    /// MC-196: `resume_id` is a session that ran in Claude Code's Code Mode, which Claude Code continues only with Code Mode on: this
+    /// run has it on ([`crate::code_mode::Surface::Continued`]). Set as the run starts, from the session's record on this computer
+    /// ([`crate::code_mode::recorded`]); never saved, never read from a remote's JSON.
+    pub code_mode: bool,
     /// MC-3: the pane takes back a run an earlier app kept running in the background daemon ([`crate::service::RunService::adopt`]):
     /// the child is the daemon's (attached, not started), its output read from where that app stopped reading, and nothing is written
     /// to it before the person answers (no prompt, no handshake's prompt). Never saved, never read from a remote's JSON.
@@ -150,6 +154,7 @@ impl StartRunRequest {
             receipt: None,
             memory_context: None,
             fork_session: false,
+            code_mode: false,
             adopted: false,
             kept: None,
         }

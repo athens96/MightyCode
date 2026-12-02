@@ -1,7 +1,7 @@
 # Claude 코드 모드 (실험): 쓸 때와 안 쓸 때
 
-> 코드: `native/tauri/crates/mighty-run/src/code_mode.rs`. 테스트: `native/tauri/crates/mighty-run/tests/code_mode.rs`, `native/tauri/crates/mighty-core/tests/terminal_code_mode.rs`. 일감: MC-194(묶음), MC-195(판단), MC-197(터미널 창 스위치).
-> 조사일 2026-12-02, Claude Code 2.1.334. 출처: [공식 문서](https://code.claude.com/docs/en/code-mode).
+> 코드: `native/tauri/crates/mighty-run/src/code_mode.rs`. 테스트: `native/tauri/crates/mighty-run/tests/code_mode.rs`, `native/tauri/crates/mighty-run/tests/code_mode_continued.rs`, `native/tauri/crates/mighty-core/tests/terminal_code_mode.rs`. 일감: MC-194(묶음), MC-195(판단), MC-196(코드 모드 세션 이어가기), MC-197(터미널 창 스위치), MC-199(실물 표본).
+> 조사일 2026-12-02, Claude Code 2.1.334. 출처: [공식 문서](https://code.claude.com/docs/en/code-mode)와 아래 "재 본 것".
 
 코드 모드는 Claude Code 2.1.323에 들어온 실험 기능이다. Claude가 도구를 하나씩 부르는 대신 JavaScript 한 덩어리를 써서 여러 도구 호출을 한 번에 실행한다. 그 코드는 `REPL`이라는 도구 하나로 실행되고, 코드 안의 셸 명령·파일 편집·MCP 호출은 원래 도구 이름(`Bash`, `Edit` 등)으로 권한 규칙과 `PreToolUse` 훅을 거친다. 실험 기능이라 언제든 바뀌거나 없어질 수 있다.
 
@@ -11,26 +11,35 @@
 - 사용자 범위(셸, `~/.claude/settings.json`의 `env`)에서만 켤 수 있다. 프로젝트 설정 파일의 값은 무시된다.
 - 한 곳이라도 `0`이면 다른 곳의 `1`보다 우선한다.
 - 세션을 새로 시작해야 바뀐다. 코드 모드로 진행한 세션은 코드 모드를 켠 채로만 이어갈 수 있다.
+- `claude --print`(앱이 쓰는 헤드리스 실행)는 변수가 **`--settings`의 `env`** 로 올 때만 코드 모드를 연다. 프로세스 환경에 `1`이 있는 것만으로는 열리지 않는다.
 
-그래서 앱은 사용자의 `~/.claude/settings.json`을 바꾸지 않는다. 바꾸면 앱 밖의 모든 세션이 함께 바뀐다. 앱은 **실행마다** 그 실행의 환경 변수로 정한다.
+그래서 앱은 사용자의 `~/.claude/settings.json`을 바꾸지 않는다. 바꾸면 앱 밖의 모든 세션이 함께 바뀐다. 앱은 **실행마다** 그 실행의 환경 변수와 `--settings`로 정한다.
 
 ## 판단
 
 `code_mode::Launch`가 한 실행을 나타내고, `decide()`가 쓴다(`Use`)와 안 쓴다(`Skip(이유)`)를 돌려준다. `apply()`는 그 판단을 실행의 환경에 적는다.
 
-| 실행 | 판단 | 환경에 적는 값 |
+| 실행 | 판단 | 실행에 적는 값 |
 | --- | --- | --- |
-| 헤드리스: 에이전트 창, 루프 (베타), 봇, 위임 자식, 한 번짜리 읽기(모델 목록, 조언, 작업 지도, 커밋 메시지) | `Skip(Headless)` | `0` |
+| 헤드리스: 에이전트 창, 루프 (베타), 봇, 위임 자식, 한 번짜리 읽기(모델 목록, 조언, 작업 지도, 커밋 메시지) | `Skip(Headless)` | 환경에 `0` |
+| 코드 모드로 진행한 세션을 이어가는 에이전트 창 실행 (MC-196) | `Use` | 환경에 `1`, `--settings`의 `env`에 `1` |
 | SSH 워크스페이스의 Claude 실행 | `Skip(Headless)` | `0`을 먼 쪽에 전달(`ssh::FORWARDED_ENV`) |
-| 이 컴퓨터의 터미널 창, 사용자가 스위치를 켰고 앱이 찾은 CLI가 2.1.323 이상이거나 버전을 모름 | `Use` | `1` |
+| 이 컴퓨터의 터미널 창, 사용자가 스위치를 켰고 앱이 찾은 CLI가 2.1.323 이상이거나 버전을 모름 | `Use` | 환경에 `1` |
 | 터미널 창, 스위치가 꺼짐(기본) | `Skip(NotChosen)` | 건드리지 않음 |
 | 터미널 창, 스위치를 켰지만 앱이 찾은 CLI가 2.1.323 미만 | `Skip(VersionTooOld)` | 건드리지 않음 |
 | SSH 기기의 터미널 창, 에이전트 창에 딸린 터미널 | 판단하지 않음 | 건드리지 않음 |
 
-- **헤드리스는 왜 항상 끄나.** Claude Code는 터미널의 대화형 세션에서만 코드 모드를 연다. 2.1.334를 `--print`로, 변수를 `1`로 두고 돌리면 도구 목록에 `REPL`이 없고 경고도 없다. 지금은 `0`을 넣어도 동작이 같다. 그래도 넣는 이유는, 앱의 도구 카드·승인 카드·파일 변경 추적·샌드박스 검토가 `Bash`/`Edit`/`Write` 이름으로 동작하기 때문이다. CLI가 헤드리스에서 코드 모드를 열기 시작하면 사용자의 셸에 있던 `1`이 앱 실행에 들어와 이 기능들이 말없이 멈춘다. 앱이 `REPL`을 읽게 되면(MC-198) 이 줄을 푼다.
+- **헤드리스는 왜 끄나.** 아무도 그 실행에 코드 모드를 고르지 않았기 때문이다. 코드 모드로 만든 세션은 그 뒤로 코드 모드로만 이어갈 수 있어서, 앱이 말없이 켜면 그 세션의 앞날이 묶인다. 그리고 `0`은 다른 곳의 `1`을 이기므로, 사용자의 셸이나 설정에 있는 값이 앱 실행에 새어 들지 않는다. 기술적으로 못 여는 것은 아니다(아래 "재 본 것"). 에이전트 창에서 고를 수 있게 하는 일은 MC-204이다.
+- **이어가는 실행은 왜 켜나 (MC-196).** Claude Code는 코드 모드 세션을 코드 모드 없이 이어가기를 거절한다. 그 세션을 이어갈 길이 그것뿐이다. 실행을 시작할 때 `code_mode::recorded`가 이어갈 세션의 기록(`<Claude 폴더>/projects/*/<세션>.jsonl`)에서 `{"type":"repl-mode","replMode":true}` 줄을 찾는다. 기록의 앞뒤 1 MiB씩만 읽고, 읽은 마지막 줄이 기준이다. 포크한 창의 첫 실행(`--fork-session`)도 원본 세션의 기록으로 같은 판단을 한다.
 - **터미널에서 안 쓸 때는 왜 건드리지 않나.** 터미널 창은 사용자의 셸이다. 사용자가 직접 켠 값은 그대로 둔다.
 - **버전을 모르면 왜 쓰나.** 앱이 CLI를 아직 찾지 않았거나 못 찾았어도 터미널의 `PATH`에는 `claude`가 있을 수 있다. 코드 모드가 없는 CLI는 이 변수를 무시하므로 넣어서 잃는 것이 없다. 반대로 건너뛰면 스위치를 켰는데도 조용히 안 켜지는 경우가 생긴다.
 - **다른 CLI와 셸 창의 명령**(Codex, pi, `kind == "shell"`)에는 아무것도 넣지 않는다.
+
+### 이어가지 못하는 경우
+
+- **SSH 워크스페이스.** 세션 기록이 먼 쪽에 있어 앱이 읽지 못한다. 실행은 `0`으로 시작하고 Claude Code가 거절한다(MC-205).
+- **사용자의 `~/.claude/settings.json`에 `0`이 있을 때.** `0`이 이긴다. Claude Code가 거절한다.
+- 거절 문구는 영어이고 `--settings`를 고치라고 안내해서 앱 사용자에게 맞지 않는다. 앱의 말로 바꾸는 일은 MC-200이다.
 
 ## 터미널 창의 스위치 (MC-197)
 
@@ -48,25 +57,67 @@
 
 맞지 않는 경우:
 
-- **에이전트 창에서 이어갈 세션.** 코드 모드 세션은 에이전트 창(헤드리스)에서 이어갈 수 없다(MC-196, MC-200).
-- **한 단계씩 승인하며 보고 싶은 작업.** 자동 모드의 분류기는 도구 호출마다가 아니라 코드 한 덩어리를 검토하고, 실행 중에 계산되는 값은 보지 못한다.
+- **코드 모드 없이도 이어가야 할 세션.** 코드 모드 세션은 그 뒤로 코드 모드로만 이어갈 수 있다. 이 컴퓨터의 에이전트 창은 그렇게 이어가지만(MC-196), SSH 워크스페이스와 코드 모드를 끈 다른 도구에서는 이어가지 못한다.
+- **한 단계씩 승인하며 보고 싶은 작업.** 자동 모드의 분류기는 도구 호출마다가 아니라 코드 한 덩어리를 검토하고, 실행 중에 계산되는 값은 보지 못한다. (앱의 승인 카드는 코드가 부르는 호출마다 그대로 뜬다. 아래 "재 본 것".)
 - **Claude Code 샌드박스에 기대는 작업.** 샌드박스는 코드가 실행하는 셸 명령에만 적용된다. JavaScript 자체와 그 파일·웹·MCP 호출은 샌드박스 밖에서 돈다.
 - **Remote Control, Claude in Chrome, 컴퓨터 유즈가 필요한 세션.** 코드 모드 세션에서는 쓸 수 없다.
 - **게이트웨이·프록시, API 키 도우미, HIPAA·ZDR 조직 계정.** 코드 모드가 열리지 않는다.
 
-## 헤드리스 지원을 다시 확인하는 방법
+## 재 본 것 (MC-199, Claude Code 2.1.334, 2026-12-02)
 
-코드 모드는 릴리스마다 바뀔 수 있다. CLI가 바뀌면 아래를 돌려 본다(MC-201). `True`가 나오면 헤드리스에서도 열리기 시작한 것이므로, 앱이 `REPL`을 읽게 만든 뒤(MC-198) 헤드리스 판단을 다시 정한다. 2.1.334에서는 `False`다.
+모두 깨끗한 환경(`env -i HOME USER LOGNAME PATH TERM LANG`)에서 실제 CLI로 쟀다. 앱이나 다른 Claude 세션 안에서 띄운 `claude`는 자식 세션 표시(`CLAUDE_CODE_CHILD_SESSION`)를 물려받아 코드 모드가 열리지 않고 기록도 남지 않으므로, 거기서 잰 값은 믿지 않는다.
+
+**헤드리스(`claude --print`)**
+
+| 변수를 준 곳 | 코드 모드 |
+| --- | --- |
+| 프로세스 환경에 `1` | 열리지 않음. 텍스트 출력일 때는 표준 오류에 경고 한 줄(`Code Mode (experimental) isn't available: claude -p and Agent SDK apps get it only when … is in the env block of --settings`), stream-json 출력일 때는 경고도 없음 |
+| `--settings '{"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"}}'` | 열림 |
+| `--settings`에 `1`, 프로세스 환경에 `0` | 열리지 않음 (`0`이 이김) |
+
+- 코드 모드가 열린 `--print` 실행의 **스트림(stream-json)에는 `REPL`이 없다.** 시작 줄(`system`/`init`)의 `tools`에도 없다. 코드가 부른 호출이 하나씩 `Bash`·`Read`·`Edit`·`Write` 이름의 `tool_use`로 나오고 결과도 평소 모양(`tool_use_result`의 `stdout`, `structuredPatch` 등)이다. 다른 점은 id가 `toolu_cc_<hex>`이고 `tool_use`에 `caller`가 없다는 것뿐이다. 그래서 앱의 도구 카드, 파일 변경 추적, 샌드박스 검토가 그대로 읽는다(픽스처 `native/contracts/fixtures/claude-stream-code-mode.jsonl`, 테스트 `a_code_mode_runs_stream_is_read_as_any_runs`).
+- **승인도 호출마다 온다.** `--permission-prompt-tool stdio`로 받으면 `can_use_tool` 요청이 `Bash`, `Edit` 이름과 그 입력으로 온다. `REPL` 자체에 대한 요청은 없다. 거절하면 그 호출만 실패하고 코드는 이어진다.
+- **`PreToolUse` 훅도 호출마다** 원래 도구 이름으로 불린다. `REPL`로는 불리지 않는다.
+
+**세션 기록(`~/.claude/projects/<폴더>/<세션>.jsonl`)**
+
+- `{"type":"repl-mode","replMode":true,"sessionId":"…"}` 줄이 맨 앞 몇 줄 안에 있고(대화형은 4번째 줄, `--print`는 첫 줄) 차례마다 다시 쓰인다. 코드 모드가 아닌 세션에는 이 줄이 없다.
+- 바깥 호출: `assistant` 줄의 `tool_use`, `name`이 `REPL`, id는 `toolu_01…`, `input`은 `code`와 `description`. 그 결과 줄의 `toolUseResult`에는 `code`, `evalId`, `stdout`, `stderr`, `result`, `asyncDispatched`가 있다.
+- 안쪽 호출: 줄에 `isVirtual: true`가 붙은 `assistant`/`user` 쌍, 도구 이름은 원래 이름, id는 대화형에서 `repl_<uuid>`, `--print`에서 `toolu_cc_<hex>`.
+- 픽스처 `native/contracts/fixtures/claude-code-mode-record.jsonl`이 대화형 세션의 기록을 줄인 것이다.
+
+**코드 모드 없이 이어가기**
+
+`claude --print --resume <코드 모드 세션>`은 종료 코드 1로 끝나고 표준 오류에 한 줄을 쓴다.
+
+```
+Failed to resume session: This session was started in Code Mode (experimental), which is off in this run, so it can't be resumed. To resume it, set CLAUDE_CODE_EXPERIMENTAL_CODE_MODE to 1 in the env block of --settings (the Agent SDK's settings option).
+```
+
+프로세스 환경이나 설정에 `0`이 있으면 끝에 `Also remove its off value from the environment or your settings.`가 붙는다. `--settings`의 `env`에 `1`을 주면 이어진다.
+
+## 다시 확인하는 방법
+
+코드 모드는 릴리스마다 바뀔 수 있다. CLI가 바뀌면 아래 둘을 돌려 본다(MC-201). 앱이나 Claude 세션 밖의 터미널에서 돌린다.
 
 ```sh
-cd "$(mktemp -d)" && CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --print --verbose --output-format stream-json \
-  --no-session-persistence --max-turns 1 "Reply with the single word: ok" </dev/null \
-  | python3 -c 'import json,sys; print(any("REPL" in json.loads(l).get("tools", []) for l in sys.stdin if l.startswith("{")))'
+clean() { env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" PATH="$PATH" TERM=xterm-256color LANG=en_US.UTF-8 "$@"; }
+cd "$(mktemp -d)"
+
+# 1. --settings의 env로 연 --print의 스트림에 REPL이 나오는가. 2.1.334에서는 False다.
+#    True가 되면 앱이 REPL을 읽도록 고쳐야 한다(MC-198).
+clean claude --print --verbose --output-format stream-json --max-turns 3 \
+  --settings '{"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"}}' "Run ls and tell me what it printed." </dev/null \
+  | grep '^{' | tee stream.jsonl | python3 -c 'import sys; print("\"REPL\"" in sys.stdin.read())'
+
+# 2. 프로세스 환경의 1만으로 --print가 코드 모드 세션을 이어가는가. 2.1.334에서는 거절한다(exit=1).
+#    이어가기 시작하면 사용자의 셸 값만으로 앱 실행에 코드 모드가 들어올 수 있으므로 헤드리스의 0이 더 중요해진다.
+SESSION=$(python3 -c 'import json; print(json.loads(open("stream.jsonl").readline())["session_id"])')
+clean CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --print --max-turns 1 --resume "$SESSION" "ok" </dev/null; echo "exit=$?"
 ```
 
 ## 아직 모르는 것
 
-- 코드 모드 세션의 기록(JSONL) 모양. 문서에는 도구 이름 `REPL`과 `tool_input.code`만 있다.
-- 코드 모드 없이 이어가려 할 때 Claude Code가 내는 거절 문구와 종료 코드.
-
-둘 다 실물 표본이 필요하다(MC-199). 코드 모드는 처음 켤 때 Claude Code가 계정에 한 번 확인을 받으므로, 사용자가 터미널에서 직접 켠다.
+- SSH 기기에서 코드 모드 세션을 알아보는 방법(MC-205).
+- 서브에이전트(`Task`)가 코드 모드 세션 안에서 도는 모양. 에이전트 팀은 2.1.326부터 지원한다고만 문서에 있다.
+- 코드 모드 세션에서 앱의 MCP 도구(위임, 봇, 터미널)가 코드 안에서 불릴 때의 스트림 모양. `Bash`·`Read`·`Edit`·`Write`만 쟀다.

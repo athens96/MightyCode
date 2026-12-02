@@ -206,7 +206,8 @@ pub fn agents(host: &Arc<Host>, ui: &mut Ui) -> El {
     rows.add(ui.settings_labeled(words, switch, true));
 
     // MC-197: 터미널 창의 Claude에서 코드 모드 사용 (실험): a shell a terminal pane starts from now on has Claude Code's Code Mode
-    // on (mighty_run::code_mode); an agent pane's run never uses it. A CLI known to be too old says so here.
+    // on (mighty_run::code_mode); an agent pane's run uses it only to continue a session that ran in it. A CLI known to be too old says
+    // so here.
     let label = locale.get("settings.agents.codeModeToggle");
     let code_mode = host.view().snapshot.terminal_code_mode_on();
     let to = host.clone();

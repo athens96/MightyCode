@@ -2026,7 +2026,18 @@ impl Exec {
         // MC-195: the app's Claude runs are headless, here and on an SSH machine: Code Mode stays off whatever the person's shell or
         // settings say (a shell pane's command is the person's own and keeps what they set).
         if provider == "claude" && request.kind != "shell" {
-            crate::code_mode::Launch::headless().apply(&mut environment);
+            // MC-196: except the run that continues a session that ran in Code Mode, which Claude Code continues no other way. The
+            // session's record is read on this computer; an SSH machine's is not here to read.
+            if ssh.is_none()
+                && let Some(session) = request.resume_id.clone()
+            {
+                let read = environment.clone();
+                let recorded = tokio::task::spawn_blocking(move || crate::code_mode::recorded(&read, &session));
+                request.code_mode = recorded.await.unwrap_or(false);
+                self.cancelled()?;
+            }
+            let launch = if request.code_mode { crate::code_mode::Launch::continued() } else { crate::code_mode::Launch::headless() };
+            launch.apply(&mut environment);
         }
         {
             let mut children = lock(&self.children);

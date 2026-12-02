@@ -3436,7 +3436,7 @@
   "settings.agents.crossWorkspaceToggle": "跨工作区按需查询 (mighty-workspace)",
   "settings.agents.crossWorkspaceDescription": "允许智能体在需要时通过只读 MCP 工具按需查询应用中已注册的其他本地工作区代码、文档与最近会话摘要（自动排除 .env、私钥等敏感文件）。",
   "settings.agents.codeModeToggle": "在终端窗格的 Claude 中使用代码模式（实验性）",
-  "settings.agents.codeModeDescription": "此后终端窗格启动的 shell 中，claude 会使用代码模式（用一段代码执行多次工具调用）。需要 Claude Code 2.1.323 或更高版本，首次使用时 Claude Code 会请你确认。以代码模式进行的会话无法在智能体窗格中继续。智能体窗格的运行不使用代码模式。",
+  "settings.agents.codeModeDescription": "此后终端窗格启动的 shell 中，claude 会使用代码模式（用一段代码执行多次工具调用）。需要 Claude Code 2.1.323 或更高版本，首次使用时 Claude Code 会请你确认。在智能体窗格中继续以代码模式进行的会话时，该次运行也会使用代码模式。智能体窗格的其他运行不使用代码模式。",
   "settings.agents.codeModeOldCli": "已安装的 Claude Code（{version}）没有代码模式。更新到 2.1.323 或更高版本后，终端窗格启动的 shell 中的 claude 会使用代码模式。",
   "composer.workspaceMention.hint": "只读按需引用 ({folder})",
   "composer.workspaceMention.count": "{count} 个可引用工作区",

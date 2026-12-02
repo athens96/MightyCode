@@ -5,18 +5,23 @@
 //! for a change to take, and a session that ran in Code Mode is continued only with it on. So the app never edits the person's
 //! `~/.claude/settings.json` (that would change every session outside the app too): each launch carries its own value.
 //!
-//! - A **headless** launch (an agent pane's run, a loop's, a bot's, a delegated child's, the one-shot reads) never uses it: Claude
-//!   Code opens Code Mode only in an interactive terminal session (2.1.334 run with `--print` and the variable set lists no `REPL`
-//!   tool), and the tool cards, the approval cards, the file changes and the sandbox reviewer all read `Bash`, `Edit` and `Write`
-//!   by name. These launches carry `0`, whatever the person's shell or settings say.
+//! - A **headless** launch (an agent pane's run, a loop's, a bot's, a delegated child's, the one-shot reads) does not use it. These
+//!   launches carry `0`, whatever the person's shell or settings say. (`claude --print` does have Code Mode, but only when the
+//!   variable comes in `--settings`' `env`: 2.1.334 run with the variable in the process's environment lists the ordinary tools.)
+//! - A **continued** launch (MC-196) is a headless one that continues a session that ran in Code Mode: Claude Code refuses to
+//!   continue such a session with Code Mode off, so this run has it on, in `--settings` ([`crate::providers::arguments`]) and in
+//!   its environment. Its stream names the calls Claude's code makes as an ordinary run names them (`Bash`, `Edit`, `Write`; `REPL`
+//!   is not in the stream), and each still asks for approval by its own name, so the tool cards, the approval cards, the file
+//!   changes and the sandbox reviewer read it as they read any run. [`recorded`] reads whether a session ran in Code Mode.
 //! - A **terminal** launch (the person's own interactive `claude` in a terminal pane) uses it when the person chose it (MC-197:
 //!   에이전트 창's switch, off until they turn it on), unless the CLI the app found is known to be too old. Otherwise the app leaves
 //!   the variable alone: the person's own setting stands in their own shell. [`TerminalShell`] is a terminal pane's environment.
 //!
-//! docs/code-mode.md has the table and what is still unknown.
+//! docs/code-mode.md has the table, what was measured and what is still unknown.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mighty_platform::{BoxFuture, CliEnvironment, ShellEnvironment};
@@ -33,6 +38,8 @@ pub const MINIMUM_VERSION: (u64, u64, u64) = (2, 1, 323);
 pub enum Surface {
     /// `claude --print`: every Claude run the app itself starts.
     Headless,
+    /// MC-196: a headless run that continues a session that ran in Code Mode.
+    Continued,
     /// The person's interactive `claude` in a terminal pane.
     Terminal,
 }
@@ -40,7 +47,8 @@ pub enum Surface {
 /// Why a launch does not use Code Mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
-    /// The app's own runs are headless, where Code Mode does not open and the app could not read its `REPL` calls.
+    /// The app's own runs do not use it: nobody chose it for them, and a session one of them made in Code Mode could be continued
+    /// only in Code Mode ever after.
     Headless,
     /// The person did not choose it: an experimental feature is never on by itself.
     NotChosen,
@@ -72,10 +80,18 @@ impl Launch<'_> {
         Launch { surface: Surface::Headless, chosen: false, version: None }
     }
 
+    /// A run the app starts itself to continue a session that ran in Code Mode.
+    pub fn continued() -> Launch<'static> {
+        Launch { surface: Surface::Continued, chosen: false, version: None }
+    }
+
     /// Whether this launch uses Code Mode, and why not.
     pub fn decide(&self) -> Decision {
-        if self.surface == Surface::Headless {
-            return Decision::Skip(Reason::Headless);
+        match self.surface {
+            Surface::Headless => return Decision::Skip(Reason::Headless),
+            // The session's own past decides: it is continued in Code Mode or not at all.
+            Surface::Continued => return Decision::Use,
+            Surface::Terminal => {}
         }
         if !self.chosen {
             return Decision::Skip(Reason::NotChosen);
@@ -106,6 +122,61 @@ impl Decision {
             Decision::Skip(_) => None,
         }
     }
+}
+
+/// How much of a session's record is read from each end for its Code Mode lines.
+const RECORD_END_BYTES: u64 = 1024 * 1024;
+
+/// MC-196: whether the record at `path` (Claude Code's JSONL of one session) is of a session that ran in Code Mode. Claude Code
+/// writes `{"type":"repl-mode","replMode":true,…}` among the record's first lines and again as the session goes on; the last one read
+/// stands. Read from the record's two ends (a record under twice [`RECORD_END_BYTES`] is read whole), so a long session costs no
+/// more than a short one. A record that cannot be read is not a Code Mode session's: the run then starts as every other does, and
+/// Claude Code says so itself if it was one.
+pub fn ran_in_code_mode(path: &Path) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    let length = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut ends: Vec<Vec<u8>> = Vec::new();
+    let mut take = |file: &mut std::fs::File, from: u64, bytes: u64| {
+        let mut end = Vec::new();
+        if file.seek(SeekFrom::Start(from)).is_ok() && file.take(bytes).read_to_end(&mut end).is_ok() {
+            ends.push(end);
+        }
+    };
+    if length <= RECORD_END_BYTES * 2 {
+        take(&mut file, 0, length);
+    } else {
+        take(&mut file, 0, RECORD_END_BYTES);
+        take(&mut file, length - RECORD_END_BYTES, RECORD_END_BYTES);
+    }
+    let mut ran = false;
+    for end in &ends {
+        // A line cut by an end's edge is not JSON and is passed over.
+        for line in end.split(|b| *b == b'\n').filter(|line| line.windows(11).any(|w| w == b"\"repl-mode\"")) {
+            let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+            if value.get("type").and_then(|t| t.as_str()) == Some("repl-mode") {
+                ran = value.get("replMode").and_then(|r| r.as_bool()) == Some(true);
+            }
+        }
+    }
+    ran
+}
+
+/// MC-196: the records Claude Code keeps of `session` under `config` (`<config>/projects/<a folder's name>/<session>.jsonl`): the
+/// folder is not asked for, so a session made in another folder (a worktree, a forked pane's source) is found too. None for an id
+/// that could name another file.
+pub fn records(config: &Path, session: &str) -> Vec<PathBuf> {
+    if !mighty_core::wire::session_identifier(session) {
+        return vec![];
+    }
+    let Ok(folders) = std::fs::read_dir(config.join("projects")) else { return vec![] };
+    folders.flatten().map(|folder| folder.path().join(format!("{session}.jsonl"))).filter(|record| record.is_file()).collect()
+}
+
+/// MC-196: whether `session` is one Claude Code recorded on this computer as having run in Code Mode, for a run with `environment`
+/// (its `CLAUDE_CONFIG_DIR` and home name Claude's folder).
+pub fn recorded(environment: &BTreeMap<String, String>, session: &str) -> bool {
+    let Some(home) = crate::claude_tasks::home_of(environment) else { return false };
+    records(&crate::claude_tasks::config_folder(environment, &home), session).iter().any(|record| ran_in_code_mode(record))
 }
 
 /// What a terminal launch is now: the person's choice and the version of the Claude CLI the app found.
