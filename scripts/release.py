@@ -773,10 +773,12 @@ def ci_manifest(state, a, notes):
     deadline = time.time() + a.timeout_min * 60
     seen = None
     while True:
-        runs = json.loads(sh(["gh", "run", "list", "--workflow", MANIFEST_WORKFLOW, "--event", "workflow_dispatch", "--branch", "main",
-                              "--json", "databaseId,displayTitle,status,conclusion,url,createdAt,headBranch,headSha",
+        # Filtered here, not with --event/--branch: GitHub's filtered run list can miss a new run for most of an hour (0.6.9).
+        runs = json.loads(sh(["gh", "run", "list", "--workflow", MANIFEST_WORKFLOW,
+                              "--json", "databaseId,displayTitle,status,conclusion,url,createdAt,headBranch,headSha,event",
                               "--limit", "20"]) or "[]")
-        mine = [r for r in runs if r.get("headBranch") == "main" and f"[{token}]" in r.get("displayTitle", "")]
+        mine = [r for r in runs if r.get("headBranch") == "main" and r.get("event") == "workflow_dispatch"
+                and f"[{token}]" in r.get("displayTitle", "")]
         if len(mine) > 1:
             raise ReleaseError(f"요청 {token}의 실행이 {len(mine)}개입니다: " + ", ".join(str(r["databaseId"]) for r in mine))
         run = mine[0] if mine else None
