@@ -90,32 +90,54 @@ const IMPORTANCE_LOW = ((AndroidImportance as unknown as Record<string, number>)
 /** Numeric value of `AndroidGroupAlertBehavior.CHILDREN` (2). */
 const GROUP_ALERT_CHILDREN = 2;
 
+let lastEnsuredChannelKey: string | null = null;
+let ensuringChannels: { key: string; promise: Promise<void> } | null = null;
+
 export async function ensureChannels(): Promise<void> {
-  await notifee.createChannel({
-    id: CHANNEL_ATTENTION,
-    name: channelName(CHANNEL_ATTENTION),
-    importance: AndroidImportance.HIGH,
-    visibility: VISIBILITY,
-  });
-  await notifee.createChannel({
-    id: CHANNEL_WORK,
-    name: channelName(CHANNEL_WORK),
-    importance: AndroidImportance.DEFAULT,
-    visibility: VISIBILITY,
-  });
-  await notifee.createChannel({
-    id: CHANNEL_LIVE,
-    name: channelName(CHANNEL_LIVE),
-    description: channelDescription(CHANNEL_LIVE),
-    importance: IMPORTANCE_LOW,
-    visibility: VISIBILITY,
-    badge: false,
-    vibration: false,
-    lights: false,
-  });
-  if (isLiveProgressNativeSupported()) {
-    ensureLiveProgressChannel(CHANNEL_LIVE, channelName(CHANNEL_LIVE), channelDescription(CHANNEL_LIVE), 2);
-    ensureLiveProgressChannel(CHANNEL_WORK, channelName(CHANNEL_WORK), '', 3);
+  const nativeSupported = Platform.OS === 'android' && isLiveProgressNativeSupported();
+  const attentionName = channelName(CHANNEL_ATTENTION);
+  const workName = channelName(CHANNEL_WORK);
+  const liveName = channelName(CHANNEL_LIVE);
+  const liveDesc = channelDescription(CHANNEL_LIVE);
+  const key = JSON.stringify([nativeSupported, attentionName, workName, liveName, liveDesc]);
+  if (lastEnsuredChannelKey === key) return;
+  if (ensuringChannels !== null && ensuringChannels.key === key) {
+    return ensuringChannels.promise;
+  }
+  const run = (async () => {
+    await notifee.createChannel({
+      id: CHANNEL_ATTENTION,
+      name: attentionName,
+      importance: AndroidImportance.HIGH,
+      visibility: VISIBILITY,
+    });
+    await notifee.createChannel({
+      id: CHANNEL_WORK,
+      name: workName,
+      importance: AndroidImportance.DEFAULT,
+      visibility: VISIBILITY,
+    });
+    await notifee.createChannel({
+      id: CHANNEL_LIVE,
+      name: liveName,
+      description: liveDesc,
+      importance: IMPORTANCE_LOW,
+      visibility: VISIBILITY,
+      badge: false,
+      vibration: false,
+      lights: false,
+    });
+    if (nativeSupported) {
+      ensureLiveProgressChannel(CHANNEL_LIVE, liveName, liveDesc, 2);
+      ensureLiveProgressChannel(CHANNEL_WORK, workName, '', 3);
+    }
+    lastEnsuredChannelKey = key;
+  })();
+  ensuringChannels = { key, promise: run };
+  try {
+    await run;
+  } finally {
+    if (ensuringChannels?.promise === run) ensuringChannels = null;
   }
 }
 

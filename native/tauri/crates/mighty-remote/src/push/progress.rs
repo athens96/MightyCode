@@ -13,7 +13,7 @@ use mighty_core::model::{AgentActivity, RunSession, TodoProgress, Workspace};
 use mighty_core::shared_memory::sanitize_secrets_in_words;
 use sha2::{Digest, Sha256};
 
-use crate::push::planner::{clip, one_line};
+use crate::push::planner::{COUNT_MEMORY, clip, one_line};
 use crate::push::seal::MAXIMUM_PLAINTEXT;
 
 /// Wire `kind` for live progress updates.
@@ -278,37 +278,42 @@ fn todo_metrics(todos: Option<&TodoProgress>) -> Option<(u32, u32, u8, Option<St
     let total = items.len().min(1000) as u32;
     let mut completed = 0u32;
     let mut in_progress = 0u32;
-    let mut active_label: Option<String> = None;
-    let mut next_pending: Option<String> = None;
+    let mut active_raw: Option<&str> = None;
+    let mut next_pending_raw: Option<&str> = None;
     for item in items.iter().take(1000) {
         let status = item.status.as_deref().unwrap_or("pending");
-        let text = item
-            .active_form
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| item.content.as_deref().filter(|s| !s.trim().is_empty()))
-            .map(|s| sanitize_preview(s, MAX_LABEL_SCALARS))
-            .filter(|s| !s.is_empty());
         match status {
             "completed" => completed += 1,
             "in_progress" => {
                 in_progress += 1;
-                if active_label.is_none() {
-                    active_label = text;
+                if active_raw.is_none() {
+                    active_raw = item
+                        .active_form
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| item.content.as_deref().filter(|s| !s.trim().is_empty()));
                 }
             }
             _ => {
-                if next_pending.is_none() {
-                    next_pending = text;
+                if next_pending_raw.is_none() {
+                    next_pending_raw = item
+                        .active_form
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| item.content.as_deref().filter(|s| !s.trim().is_empty()));
                 }
             }
         }
     }
+    let label = active_raw
+        .or(next_pending_raw)
+        .map(|s| sanitize_preview(s, MAX_LABEL_SCALARS))
+        .filter(|s| !s.is_empty());
     let all_completed = completed == total && in_progress == 0;
     let step = (completed + u32::from(in_progress > 0 || completed < total)).min(total).max(1);
     let weighted = (completed as f64) + if in_progress > 0 { 0.5 } else { 0.0 };
     let percent = ((weighted / total as f64) * 100.0).round().clamp(8.0, 95.0) as u8;
-    Some((step, total, percent, active_label.or(next_pending), all_completed))
+    Some((step, total, percent, label, all_completed))
 }
 
 fn phase_percent(phase: &str, activity_steps: usize) -> u8 {
@@ -432,12 +437,19 @@ struct ActiveRunState {
     title: String,
 }
 
+#[derive(Default)]
+struct RunCounter {
+    runs: u32,
+    seen: u64,
+}
+
 /// Decides when to emit throttled, monotonic `kind: "progress"` updates across ticks.
 #[derive(Default)]
 pub struct LiveProgressPlanner {
     baseline: bool,
     active: HashMap<String, ActiveRunState>,
-    run_counters: HashMap<String, u32>,
+    run_counters: HashMap<String, RunCounter>,
+    observation: u64,
 }
 
 impl LiveProgressPlanner {
@@ -450,6 +462,30 @@ impl LiveProgressPlanner {
         self.active.clear();
     }
 
+    fn next_run_seq(&mut self, session_id: &str) -> u32 {
+        let counter = self.run_counters.entry(session_id.to_string()).or_default();
+        counter.runs = counter.runs.saturating_add(1);
+        counter.seen = self.observation;
+        counter.runs
+    }
+
+    fn evict_stale_counters(&mut self) {
+        if self.run_counters.len() <= COUNT_MEMORY {
+            return;
+        }
+        let mut absent: Vec<(String, u64)> = self
+            .run_counters
+            .iter()
+            .filter(|(id, c)| c.seen != self.observation && !self.active.contains_key(*id))
+            .map(|(k, c)| (k.clone(), c.seen))
+            .collect();
+        absent.sort_by_key(|(_, seen)| *seen);
+        let excess = self.run_counters.len() - COUNT_MEMORY;
+        for (session, _) in absent.into_iter().take(excess) {
+            self.run_counters.remove(&session);
+        }
+    }
+
     /// Evaluates the current panes and returns only the meaningful progress updates to send.
     pub fn observe(
         &mut self,
@@ -460,16 +496,16 @@ impl LiveProgressPlanner {
         at: &str,
     ) -> Vec<LiveProgressMessage> {
         let mut messages = Vec::new();
+        self.observation = self.observation.saturating_add(1);
         let present: HashSet<&str> = snapshots.iter().map(|s| s.session_id.as_str()).collect();
 
         if !self.baseline {
             for snap in snapshots {
+                if let Some(counter) = self.run_counters.get_mut(&snap.session_id) {
+                    counter.seen = self.observation;
+                }
                 if let Some(progress) = &snap.progress {
-                    let run_seq = {
-                        let c = self.run_counters.entry(snap.session_id.clone()).or_insert(0);
-                        *c += 1;
-                        *c
-                    };
+                    let run_seq = self.next_run_seq(&snap.session_id);
                     self.active.insert(
                         snap.session_id.clone(),
                         ActiveRunState {
@@ -488,6 +524,7 @@ impl LiveProgressPlanner {
                 }
             }
             self.baseline = true;
+            self.evict_stale_counters();
             return messages;
         }
 
@@ -521,6 +558,9 @@ impl LiveProgressPlanner {
         }
 
         for snap in snapshots {
+            if let Some(counter) = self.run_counters.get_mut(&snap.session_id) {
+                counter.seen = self.observation;
+            }
             let Some(raw_progress) = &snap.progress else {
                 // Settled: `completed` / `error` are already sent by `Planner`; only `stopped`/`idle` needs a cleanup push.
                 if let Some(prev) = self.active.remove(&snap.session_id)
@@ -553,106 +593,110 @@ impl LiveProgressPlanner {
                 continue;
             };
 
-            let summary = sanitize_preview(&snap.summary, 200);
-            let sanitized_label = raw_progress
-                .label
-                .as_deref()
-                .map(|l| sanitize_preview(l, MAX_LABEL_SCALARS))
-                .filter(|l| !l.is_empty());
-            match self.active.get_mut(&snap.session_id) {
-                None => {
-                    // Brand new active run -> emit immediately!
-                    let run_seq = {
-                        let c = self.run_counters.entry(snap.session_id.clone()).or_insert(0);
-                        *c += 1;
-                        *c
-                    };
-                    let progress = LiveProgress {
-                        percent: raw_progress.percent.min(98),
-                        label: sanitized_label,
-                        ..raw_progress.clone()
-                    };
-                    self.active.insert(
-                        snap.session_id.clone(),
-                        ActiveRunState {
-                            run_seq,
-                            tick_seq: 1,
-                            last_sent_ms: now_ms,
-                            last_percent: progress.percent,
-                            last_phase: progress.phase.clone(),
-                            last_step: progress.step,
-                            last_total: progress.total,
-                            last_summary: summary.clone(),
-                            workspace: snap.workspace.clone(),
-                            title: snap.title.clone(),
-                        },
-                    );
-                    messages.push(LiveProgressMessage {
-                        v: 1,
-                        id: format!("progress:{}:{run_seq}:1", snap.session_id),
-                        kind: PROGRESS.to_string(),
-                        host_id: host_id.to_string(),
-                        host_name: clip(host_name, 80),
-                        workspace: clip(&snap.workspace, 80),
-                        title: clip(&snap.title, 80),
-                        summary,
-                        session_id: snap.session_id.clone(),
-                        progress,
-                        at: at.to_string(),
-                    });
+            if !self.active.contains_key(&snap.session_id) {
+                // Brand new active run -> emit immediately!
+                let run_seq = self.next_run_seq(&snap.session_id);
+                let summary = sanitize_preview(&snap.summary, 200);
+                let sanitized_label = raw_progress
+                    .label
+                    .as_deref()
+                    .map(|l| sanitize_preview(l, MAX_LABEL_SCALARS))
+                    .filter(|l| !l.is_empty());
+                let progress = LiveProgress {
+                    percent: raw_progress.percent.min(98),
+                    label: sanitized_label,
+                    ..raw_progress.clone()
+                };
+                self.active.insert(
+                    snap.session_id.clone(),
+                    ActiveRunState {
+                        run_seq,
+                        tick_seq: 1,
+                        last_sent_ms: now_ms,
+                        last_percent: progress.percent,
+                        last_phase: progress.phase.clone(),
+                        last_step: progress.step,
+                        last_total: progress.total,
+                        last_summary: summary.clone(),
+                        workspace: snap.workspace.clone(),
+                        title: snap.title.clone(),
+                    },
+                );
+                messages.push(LiveProgressMessage {
+                    v: 1,
+                    id: format!("progress:{}:{run_seq}:1", snap.session_id),
+                    kind: PROGRESS.to_string(),
+                    host_id: host_id.to_string(),
+                    host_name: clip(host_name, 80),
+                    workspace: clip(&snap.workspace, 80),
+                    title: clip(&snap.title, 80),
+                    summary,
+                    session_id: snap.session_id.clone(),
+                    progress,
+                    at: at.to_string(),
+                });
+            } else if let Some(prev) = self.active.get_mut(&snap.session_id) {
+                // Enforce monotonic forward progress within a single run unless waiting/step count changed.
+                let monotonic_percent = if raw_progress.step.is_some() && raw_progress.total != prev.last_total {
+                    raw_progress.percent.min(98)
+                } else {
+                    raw_progress.percent.max(prev.last_percent).min(98)
+                };
+                let phase_changed = raw_progress.phase != prev.last_phase;
+                let step_changed = raw_progress.step != prev.last_step || raw_progress.total != prev.last_total;
+                let cooled_down = now_ms.saturating_sub(prev.last_sent_ms) >= PROGRESS_COOLDOWN_MS;
+                // Skip string allocations and secret scanning completely on suppressed cooldown ticks.
+                if !phase_changed && !step_changed && !cooled_down {
+                    continue;
                 }
-                Some(prev) => {
-                    // Enforce monotonic forward progress within a single run unless waiting/step count changed.
-                    let monotonic_percent = if raw_progress.step.is_some() && raw_progress.total != prev.last_total {
-                        raw_progress.percent.min(98)
-                    } else {
-                        raw_progress.percent.max(prev.last_percent).min(98)
-                    };
-                    let phase_changed = raw_progress.phase != prev.last_phase;
-                    let step_changed = raw_progress.step != prev.last_step || raw_progress.total != prev.last_total;
-                    let percent_jumped = monotonic_percent.saturating_sub(prev.last_percent) >= PROGRESS_MIN_DELTA;
-                    let summary_changed = !summary.is_empty() && summary != prev.last_summary;
-                    let cooled_down = now_ms.saturating_sub(prev.last_sent_ms) >= PROGRESS_COOLDOWN_MS;
-
-                    let should_emit = phase_changed || step_changed || (cooled_down && (percent_jumped || summary_changed));
-                    if !should_emit {
-                        continue;
-                    }
-
-                    prev.tick_seq += 1;
-                    prev.last_sent_ms = now_ms;
-                    prev.last_percent = monotonic_percent;
-                    prev.last_phase = raw_progress.phase.clone();
-                    prev.last_step = raw_progress.step;
-                    prev.last_total = raw_progress.total;
-                    if !summary.is_empty() {
-                        prev.last_summary = summary.clone();
-                    }
-                    prev.workspace = snap.workspace.clone();
-                    prev.title = snap.title.clone();
-
-                    let progress = LiveProgress {
-                        percent: monotonic_percent,
-                        label: sanitized_label,
-                        ..raw_progress.clone()
-                    };
-                    messages.push(LiveProgressMessage {
-                        v: 1,
-                        id: format!("progress:{}:{}:{}", snap.session_id, prev.run_seq, prev.tick_seq),
-                        kind: PROGRESS.to_string(),
-                        host_id: host_id.to_string(),
-                        host_name: clip(host_name, 80),
-                        workspace: clip(&snap.workspace, 80),
-                        title: clip(&snap.title, 80),
-                        summary,
-                        session_id: snap.session_id.clone(),
-                        progress,
-                        at: at.to_string(),
-                    });
+                let percent_jumped = monotonic_percent.saturating_sub(prev.last_percent) >= PROGRESS_MIN_DELTA;
+                let summary = sanitize_preview(&snap.summary, 200);
+                let summary_changed = !summary.is_empty() && summary != prev.last_summary;
+                let should_emit = phase_changed || step_changed || (cooled_down && (percent_jumped || summary_changed));
+                if !should_emit {
+                    continue;
                 }
+
+                let sanitized_label = raw_progress
+                    .label
+                    .as_deref()
+                    .map(|l| sanitize_preview(l, MAX_LABEL_SCALARS))
+                    .filter(|l| !l.is_empty());
+
+                prev.tick_seq += 1;
+                prev.last_sent_ms = now_ms;
+                prev.last_percent = monotonic_percent;
+                prev.last_phase = raw_progress.phase.clone();
+                prev.last_step = raw_progress.step;
+                prev.last_total = raw_progress.total;
+                if !summary.is_empty() {
+                    prev.last_summary = summary.clone();
+                }
+                prev.workspace = snap.workspace.clone();
+                prev.title = snap.title.clone();
+
+                let progress = LiveProgress {
+                    percent: monotonic_percent,
+                    label: sanitized_label,
+                    ..raw_progress.clone()
+                };
+                messages.push(LiveProgressMessage {
+                    v: 1,
+                    id: format!("progress:{}:{}:{}", snap.session_id, prev.run_seq, prev.tick_seq),
+                    kind: PROGRESS.to_string(),
+                    host_id: host_id.to_string(),
+                    host_name: clip(host_name, 80),
+                    workspace: clip(&snap.workspace, 80),
+                    title: clip(&snap.title, 80),
+                    summary,
+                    session_id: snap.session_id.clone(),
+                    progress,
+                    at: at.to_string(),
+                });
             }
         }
 
+        self.evict_stale_counters();
         messages
     }
 }

@@ -82,19 +82,39 @@ export function PushRoot() {
         cancel: (id, tag) => cancelLiveProgress(id, tag),
       });
       let reconcileSeq = 0;
+      let settingsLoaded = false;
+      let clearedWhileDisabled = false;
       const reconcileNow = async (): Promise<void> => {
         const seq = ++reconcileSeq;
         await liveProgressSettings.ready;
+        settingsLoaded = true;
         if (gone || seq !== reconcileSeq) return;
         if (!liveProgressSettings.get().enabled) {
-          clearAllLiveProgress();
-        } else {
-          const hosts = useHostsStore.getState().hosts;
+          if (!clearedWhileDisabled) {
+            clearedWhileDisabled = true;
+            clearAllLiveProgress();
+          }
+          if (coordinator.activeIds().length > 0) {
+            await coordinator.clearAll();
+          }
+          return;
+        }
+        clearedWhileDisabled = false;
+        const hosts = useHostsStore.getState().hosts;
+        if (hosts.length > 0) {
           await Promise.all(hosts.map((host) => workspaceMute.load(host.id).catch(() => undefined)));
           if (gone || seq !== reconcileSeq) return;
         }
-        const enabled = liveProgressSettings.get().enabled;
-        if (!enabled) clearAllLiveProgress();
+        if (!liveProgressSettings.get().enabled) {
+          if (!clearedWhileDisabled) {
+            clearedWhileDisabled = true;
+            clearAllLiveProgress();
+          }
+          if (coordinator.activeIds().length > 0) {
+            await coordinator.clearAll();
+          }
+          return;
+        }
         const live = useLiveStore.getState();
         await coordinator.reconcile({
           hosts: useHostsStore.getState().hosts,
@@ -102,12 +122,15 @@ export function PushRoot() {
           details: live.details,
           loopsByHost: useLoopsStore.getState().hosts,
           viewing: currentViewingSession(),
-          enabled,
+          enabled: true,
           isWorkspaceMuted: (storageId, workspaceId) =>
             workspaceMute.mutedNow(storageId).includes(workspaceId),
         });
       };
       const scheduleReconcile = (): void => {
+        if (settingsLoaded && !liveProgressSettings.get().enabled && clearedWhileDisabled && coordinator.activeIds().length === 0) {
+          return;
+        }
         if (liveSyncTimer !== undefined) clearTimeout(liveSyncTimer);
         liveSyncTimer = setTimeout(() => {
           liveSyncTimer = undefined;
@@ -121,11 +144,17 @@ export function PushRoot() {
         workspaceMute.subscribe(scheduleReconcile),
         subscribeViewingSession(scheduleReconcile),
         liveProgressSettings.subscribe(() => {
-          if (!liveProgressSettings.get().enabled) clearAllLiveProgress();
+          if (liveProgressSettings.get().enabled) {
+            clearedWhileDisabled = false;
+          } else if (!clearedWhileDisabled) {
+            clearedWhileDisabled = true;
+            clearAllLiveProgress();
+          }
           scheduleReconcile();
         }),
       );
       void liveProgressSettings.ready.then(() => {
+        settingsLoaded = true;
         if (!gone) scheduleReconcile();
       });
     }

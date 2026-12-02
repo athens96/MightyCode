@@ -298,7 +298,7 @@ impl PushHub {
         let now = (seams.clock)();
         let host_id = self.identity.host_id();
         let messages = lock(&self.live_progress).observe(snapshots, &host_id, &self.host_name, now, &at_text(now));
-        if messages.is_empty() {
+        if messages.is_empty() || self.identity.push_devices().is_empty() {
             return vec![];
         }
         let hub = self.clone();
