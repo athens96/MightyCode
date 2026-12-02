@@ -1,18 +1,30 @@
 import { router } from 'expo-router';
 import { useEffect } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import notifee from 'react-native-notify-kit';
 
-import { enabledKinds, pushSettings } from '@/lib/push/settings';
+import { liveProgressSettings } from '@/lib/push/live-progress-settings';
+import { createLiveProgressSync } from '@/lib/push/live-sync';
 import {
+  cancelLiveProgress,
+  clearAllLiveProgress,
+  currentViewingSession,
+  displayLiveProgress,
   handleNotificationEvent,
   openNotification,
   pushViewing,
   requestSync,
   setPushOpener,
   startPush,
+  subscribeViewingSession,
 } from '@/lib/push/runtime';
+import { enabledKinds, pushSettings } from '@/lib/push/settings';
+import { workspaceMute } from '@/lib/push/workspace-mute';
 import { useHostsStore } from '@/store/hosts';
+import { useLiveStore } from '@/store/live';
+import { useLoopsStore } from '@/store/loops';
+
+const LIVE_SYNC_DEBOUNCE_MS = 250;
 
 function openPath(path: string): void {
   try {
@@ -24,7 +36,8 @@ function openPath(path: string): void {
 
 /**
  * Foreground push: start-up, taps, re-registering when the paired hosts or the notification
- * switches change, and pausing the viewing report in the background. Renders nothing.
+ * switches change, syncing Android live progress cards with connected hosts, and pausing the
+ * viewing report in the background. Renders nothing.
  */
 export function PushRoot() {
   // The pairings a push can come through: those holding a device token (the push key comes from it).
@@ -59,6 +72,57 @@ export function PushRoot() {
     const appState = AppState.addEventListener('change', (state) => {
       if (state !== 'inactive') pushViewing.setActive(state === 'active');
     });
+
+    // Sync Android Uber/KakaoMap live progress cards whenever live host/loop state moves.
+    let liveSyncTimer: ReturnType<typeof setTimeout> | undefined;
+    const cleanups: Array<() => void> = [];
+    if (Platform.OS === 'android') {
+      const coordinator = createLiveProgressSync({
+        show: (spec) => displayLiveProgress(spec),
+        cancel: (id, tag) => cancelLiveProgress(id, tag),
+      });
+      const reconcileNow = (): void => {
+        const enabled = liveProgressSettings.get().enabled;
+        if (!enabled) {
+          clearAllLiveProgress();
+        }
+        const live = useLiveStore.getState();
+        void coordinator
+          .reconcile({
+            hosts: useHostsStore.getState().hosts,
+            states: live.states,
+            details: live.details,
+            loopsByHost: useLoopsStore.getState().hosts,
+            viewing: currentViewingSession(),
+            enabled,
+            isWorkspaceMuted: (storageId, workspaceId) =>
+              workspaceMute.mutedNow(storageId).includes(workspaceId),
+          })
+          .catch(() => undefined);
+      };
+      const scheduleReconcile = (): void => {
+        if (liveSyncTimer !== undefined) clearTimeout(liveSyncTimer);
+        liveSyncTimer = setTimeout(() => {
+          liveSyncTimer = undefined;
+          reconcileNow();
+        }, LIVE_SYNC_DEBOUNCE_MS);
+      };
+      cleanups.push(
+        useLiveStore.subscribe(scheduleReconcile),
+        useLoopsStore.subscribe(scheduleReconcile),
+        useHostsStore.subscribe(scheduleReconcile),
+        workspaceMute.subscribe(scheduleReconcile),
+        subscribeViewingSession(scheduleReconcile),
+        liveProgressSettings.subscribe(() => {
+          if (!liveProgressSettings.get().enabled) clearAllLiveProgress();
+          scheduleReconcile();
+        }),
+      );
+      void liveProgressSettings.ready.then(() => {
+        if (!gone) scheduleReconcile();
+      });
+    }
+
     return () => {
       gone = true;
       stop?.();
@@ -66,6 +130,8 @@ export function PushRoot() {
       stopForeground();
       stopSettings();
       appState.remove();
+      if (liveSyncTimer !== undefined) clearTimeout(liveSyncTimer);
+      for (const cleanup of cleanups) cleanup();
     };
   }, []);
 

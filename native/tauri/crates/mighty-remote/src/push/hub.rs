@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 use crate::identity::{Identity, PushRegistrationResult, RotationSubscription};
 use crate::push::message::{self, PushMessage, PushPermission};
 use crate::push::planner::{Planner, PushPane};
+use crate::push::progress::{self, LiveProgressMessage, LiveProgressPlanner, LiveProgressSnapshot};
 use crate::push::recipients::{self, VIEWING_WINDOW, Viewing};
 use crate::push::seal;
 use crate::push::transport::{HttpPushTransport, PushOutcome, PushSendRequest, PushStatus, PushTransport, send_uri};
@@ -90,6 +91,8 @@ pub struct PushHub {
     /// Panes whose run (or shell command) started since the last read: one that already ended is still pushed as a run.
     started: Mutex<HashSet<String>>,
     planning: Mutex<Planning>,
+    /// Throttled Uber/KakaoMap live-progress transition planner.
+    live_progress: Mutex<LiveProgressPlanner>,
     /// Set when something a push depends on was reported; the panes are read again at the next observation.
     moved: AtomicBool,
     /// True once disposed: nothing is sent or tried again after that.
@@ -129,6 +132,7 @@ impl PushHub {
             viewing: Mutex::new(HashMap::new()),
             started: Mutex::new(HashSet::new()),
             planning: Mutex::new(Planning { planner: Planner::new(), last: None }),
+            live_progress: Mutex::new(LiveProgressPlanner::new()),
             moved: AtomicBool::new(true),
             stopping: watch::channel(false).0,
             rotation: Mutex::new(None),
@@ -220,6 +224,7 @@ impl PushHub {
         if !(self.seams().remote_on)() {
             lock(&self.planning).last = None;
             lock(&self.started).clear();
+            lock(&self.live_progress).reset();
             self.changed();
             return vec![];
         }
@@ -283,6 +288,23 @@ impl PushHub {
         vec![tokio::spawn(async move { hub.send(messages, now, seams).await })]
     }
 
+    /// Evaluates live session progress snapshots and emits throttled, collapsible encrypted `kind: "progress"` pushes.
+    pub fn observe_progress(self: &Arc<Self>, snapshots: &[LiveProgressSnapshot]) -> Vec<JoinHandle<()>> {
+        let seams = self.seams();
+        if self.stopped() || !(seams.remote_on)() {
+            lock(&self.live_progress).reset();
+            return vec![];
+        }
+        let now = (seams.clock)();
+        let host_id = self.identity.host_id();
+        let messages = lock(&self.live_progress).observe(snapshots, &host_id, &self.host_name, now, &at_text(now));
+        if messages.is_empty() {
+            return vec![];
+        }
+        let hub = self.clone();
+        vec![tokio::spawn(async move { hub.send_progress(messages, now, seams).await })]
+    }
+
     /// Sends a standalone host-level encrypted push alert (e.g. `kind = "budget"`, `session_id = "budget"`) to subscribed devices.
     pub fn send_custom(self: &Arc<Self>, kind: &str, title: &str, summary: &str, session_id: &str) -> Option<JoinHandle<()>> {
         let seams = self.seams();
@@ -344,7 +366,50 @@ impl PushHub {
                 let request = PushSendRequest { server_id: server_id.clone(), handle: device.handle.clone(), payload };
                 let (hub, url, token, device_id, message_id, seams) =
                     (self.clone(), url.clone(), host_token.to_string(), device.device_id.clone(), message.id.clone(), seams.clone());
-                deliveries.spawn(async move { hub.deliver(request, url, token, device_id, message_id, seams).await });
+                deliveries.spawn(async move { hub.deliver(request, None, url, token, device_id, message_id, seams).await });
+            }
+        }
+        while deliveries.join_next().await.is_some() {}
+    }
+
+    async fn send_progress(self: Arc<Self>, messages: Vec<LiveProgressMessage>, now: i64, seams: PushSeams) {
+        let devices = self.identity.push_devices();
+        if devices.is_empty() {
+            return;
+        }
+        let Some(url) = send_uri(&(seams.relay)()) else {
+            return;
+        };
+        let host_token = self.identity.host_token();
+        let server_id = self.identity.server_id();
+        let host_id = self.identity.host_id();
+        let seen = {
+            let mut viewing = lock(&self.viewing);
+            viewing.retain(|_, view| view.until_ms > now);
+            viewing.clone()
+        };
+        let mut deliveries = tokio::task::JoinSet::new();
+        for message in &messages {
+            let Some(plaintext) = message.encoded_for_push() else {
+                continue;
+            };
+            let collapse = progress::collapse_key(&host_id, &message.session_id);
+            for device in recipients::progress_targets(&message.session_id, &devices, &seen, now) {
+                let Some(key) = seal::key(&device.token_hash, &device.device_id) else {
+                    continue;
+                };
+                let Ok(payload) = seal::seal(&plaintext, &key, &device.handle, None) else { continue };
+                let request = PushSendRequest { server_id: server_id.clone(), handle: device.handle.clone(), payload };
+                let (hub, collapse, url, token, device_id, message_id, seams) = (
+                    self.clone(),
+                    Some(collapse.clone()),
+                    url.clone(),
+                    host_token.to_string(),
+                    device.device_id.clone(),
+                    message.id.clone(),
+                    seams.clone(),
+                );
+                deliveries.spawn(async move { hub.deliver(request, collapse, url, token, device_id, message_id, seams).await });
             }
         }
         while deliveries.join_next().await.is_some() {}
@@ -352,9 +417,11 @@ impl PushHub {
 
     /// One phone's delivery: two retries (2 s, 8 s; a longer Retry-After wins up to 30 s), an exception a retry, a refusal the end,
     /// "gone" forgetting only the handle sent to, and switching off or closing stopping it without a retry.
+    #[allow(clippy::too_many_arguments)]
     async fn deliver(
         &self,
         request: PushSendRequest,
+        collapse_key: Option<String>,
         url: String,
         host_token: String,
         device_id: String,
@@ -368,7 +435,7 @@ impl PushHub {
             if self.stopped() || !(seams.remote_on)() {
                 return;
             }
-            let send = seams.transport.send(request.clone(), url.clone(), host_token.clone());
+            let send = seams.transport.send_with_collapse(request.clone(), collapse_key.clone(), url.clone(), host_token.clone());
             let outcome: PushOutcome = tokio::select! {
                 outcome = send => outcome.unwrap_or_else(|error| {
                     eprintln!("mobile push: {message_id} {}", crate::identity::error_kind(&error));

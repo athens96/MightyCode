@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::identity::PushDevice;
-use crate::push::message::{KINDS, PushMessage};
+use crate::push::message::{COMPLETED, KINDS, PushMessage};
+use crate::push::progress::PROGRESS;
 
 /// `MobilePushRecipients.ViewingWindow`.
 pub const VIEWING_WINDOW: Duration = Duration::from_secs(45);
@@ -29,6 +30,21 @@ pub fn targets<'a>(
         .iter()
         .filter(|d| d.kinds.contains(&message.kind))
         .filter(|d| !viewing.get(&d.device_id).is_some_and(|seen| seen.session_id == message.session_id && seen.until_ms > now_ms))
+        .collect()
+}
+
+/// Phones that should receive live progress updates for `session_id`: any paired phone subscribed to
+/// `completed` or `progress` that is not currently viewing that session on screen.
+pub fn progress_targets<'a>(
+    session_id: &str,
+    devices: &'a [PushDevice],
+    viewing: &HashMap<String, Viewing>,
+    now_ms: i64,
+) -> Vec<&'a PushDevice> {
+    devices
+        .iter()
+        .filter(|d| d.kinds.iter().any(|k| k == COMPLETED || k == PROGRESS))
+        .filter(|d| !viewing.get(&d.device_id).is_some_and(|seen| seen.session_id == session_id && seen.until_ms > now_ms))
         .collect()
 }
 

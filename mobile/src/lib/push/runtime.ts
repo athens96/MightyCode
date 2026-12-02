@@ -11,6 +11,7 @@ import notifee, {
   AndroidImportance,
   AndroidVisibility,
   EventType,
+  type AndroidCategory,
   type Event,
   type Notification,
 } from 'react-native-notify-kit';
@@ -21,14 +22,39 @@ import { setSecretItem } from '@/lib/host-secrets';
 import { answerFromNotification } from '@/lib/push/actions';
 import { isDeviceLocked } from '@/lib/push/device-lock';
 import { loadedHosts, withHostClient } from '@/lib/push/host-lease';
-import { parsePushMessage, type PushKind } from '@/lib/push/message';
+import {
+  buildLiveProgressSpec,
+  buildSettledProgressSpec,
+  LIVE_NOTIFICATION_TAG,
+  liveSlotId,
+  toNativeLiveProgressPayload,
+  type LiveProgressSpec,
+} from '@/lib/push/live-progress';
+import {
+  cancelAllNativeLiveProgress,
+  cancelNativeLiveProgress,
+  ensureLiveProgressChannel,
+  isLiveProgressNativeSupported,
+  showNativeLiveProgress,
+} from '@/lib/push/live-progress-native';
+import { liveProgressSettings } from '@/lib/push/live-progress-settings';
+import {
+  parseAnyPushMessage,
+  PUSH_PROGRESS_KIND,
+  type PushKind,
+  type PushMessage,
+  type PushProgress,
+} from '@/lib/push/message';
 import {
   CHANNEL_ATTENTION,
+  CHANNEL_LIVE,
   CHANNEL_WORK,
+  channelDescription,
   channelName,
   notificationData,
   notificationFor,
   notificationPath,
+  notificationVisualMeta,
   outcomeUpdate,
   type PushAction,
   type PushNotificationSpec,
@@ -59,6 +85,10 @@ const OPEN_DEDUPE_MS = 5_000;
  * PUBLIC; the user's own lock-screen choice decides.
  */
 const VISIBILITY = AndroidVisibility.PRIVATE;
+/** Numeric value of `AndroidImportance.LOW` (2), safe even when a test mocks only DEFAULT/HIGH. */
+const IMPORTANCE_LOW = ((AndroidImportance as unknown as Record<string, number>)['LOW'] ?? 2) as AndroidImportance;
+/** Numeric value of `AndroidGroupAlertBehavior.CHILDREN` (2). */
+const GROUP_ALERT_CHILDREN = 2;
 
 export async function ensureChannels(): Promise<void> {
   await notifee.createChannel({
@@ -73,6 +103,20 @@ export async function ensureChannels(): Promise<void> {
     importance: AndroidImportance.DEFAULT,
     visibility: VISIBILITY,
   });
+  await notifee.createChannel({
+    id: CHANNEL_LIVE,
+    name: channelName(CHANNEL_LIVE),
+    description: channelDescription(CHANNEL_LIVE),
+    importance: IMPORTANCE_LOW,
+    visibility: VISIBILITY,
+    badge: false,
+    vibration: false,
+    lights: false,
+  });
+  if (isLiveProgressNativeSupported()) {
+    ensureLiveProgressChannel(CHANNEL_LIVE, channelName(CHANNEL_LIVE), channelDescription(CHANNEL_LIVE), 2);
+    ensureLiveProgressChannel(CHANNEL_WORK, channelName(CHANNEL_WORK), '', 3);
+  }
 }
 
 /**
@@ -90,7 +134,12 @@ export function plainBody(text: string): string {
   return plainText(text).replace(/\r?\n/g, '<br>');
 }
 
-function toNotification(spec: PushNotificationSpec): Notification {
+function toNotification(spec: PushNotificationSpec, message?: Pick<PushMessage, 'kind' | 'sessionId' | 'at'>): Notification {
+  const storageId = spec.data['storageId'];
+  const visual =
+    message && storageId
+      ? notificationVisualMeta(message.kind, storageId, message.sessionId, message.at)
+      : undefined;
   return {
     id: spec.id,
     title: plainText(spec.title),
@@ -101,13 +150,106 @@ function toNotification(spec: PushNotificationSpec): Notification {
     android: {
       channelId: spec.channelId,
       visibility: VISIBILITY,
+      ...(visual
+        ? {
+            color: visual.color,
+            groupId: visual.groupId,
+            groupAlertBehavior: GROUP_ALERT_CHILDREN,
+            sortKey: visual.sortKey,
+            category: visual.category as AndroidCategory,
+            ...(visual.timestamp !== undefined ? { timestamp: visual.timestamp, showTimestamp: true } : {}),
+          }
+        : {}),
+      autoCancel: true,
       pressAction: { id: 'default', launchActivity: 'default' },
       actions: spec.actions.map((action) => ({ title: action.title, pressAction: { id: action.id } })),
     },
   };
 }
 
+/** Fallback Notifee representation of a `LiveProgressSpec` when the native Android module is absent. */
+export function liveProgressToNotification(spec: LiveProgressSpec): Notification {
+  return {
+    id: spec.id,
+    title: plainText(`${spec.statusLine} · ${spec.progressText}`),
+    subtitle: plainText(spec.subText),
+    body: plainBody(spec.contentLine),
+    data: spec.data,
+    android: {
+      channelId: spec.channelId,
+      tag: spec.tag,
+      visibility: VISIBILITY,
+      color: spec.accentColor,
+      groupId: spec.groupId,
+      groupAlertBehavior: GROUP_ALERT_CHILDREN,
+      sortKey: spec.sortKey,
+      category: 'progress' as AndroidCategory,
+      ongoing: spec.ongoing,
+      onlyAlertOnce: spec.onlyAlertOnce,
+      autoCancel: spec.autoCancel,
+      progress: {
+        max: 100,
+        current: spec.percent,
+        indeterminate: spec.indeterminate,
+      },
+      ...(spec.startedAtMs !== undefined
+        ? {
+            timestamp: spec.startedAtMs,
+            showTimestamp: true,
+            showChronometer: spec.ongoing && spec.phase !== 'waiting',
+          }
+        : {}),
+      pressAction: { id: 'default', launchActivity: 'default' },
+    },
+  };
+}
+
+async function cancelNotifeeSafe(id: string, tag?: string): Promise<void> {
+  const fn = (notifee as unknown as { cancelNotification?: (id: string, tag?: string) => Promise<void> })
+    .cancelNotification;
+  if (typeof fn !== 'function') return;
+  try {
+    await fn.call(notifee, id, tag);
+  } catch {
+    // Best-effort cleanup.
+  }
+}
+
+/** Displays a live progress card via native Android Uber/ProgressStyle module, else Notifee progress bar. */
+export async function displayLiveProgress(spec: LiveProgressSpec): Promise<void> {
+  await ensureChannels();
+  if (Platform.OS === 'android' && isLiveProgressNativeSupported()) {
+    const shown = showNativeLiveProgress(toNativeLiveProgressPayload(spec));
+    if (shown) return;
+  }
+  await notifee.displayNotification(liveProgressToNotification(spec));
+}
+
+/** Cancels one live progress card across both the native renderer and Notifee fallback. */
+export async function cancelLiveProgress(id: string, tag = LIVE_NOTIFICATION_TAG): Promise<void> {
+  if (Platform.OS === 'android' && isLiveProgressNativeSupported()) {
+    cancelNativeLiveProgress(id, tag);
+  }
+  await cancelNotifeeSafe(id, tag);
+}
+
+/** Cancels a specific session's live progress notification cleanly. */
+export async function dismissSessionLiveProgress(storageId: string, sessionId: string): Promise<void> {
+  const key = `${storageId}:${sessionId}`;
+  activeLiveSessions.delete(key);
+  await cancelLiveProgress(liveSlotId(storageId, sessionId), LIVE_NOTIFICATION_TAG);
+}
+
+/** Cancels every active native live progress card (e.g. when the user switches the feature off). */
+export function clearAllLiveProgress(): void {
+  activeLiveSessions.clear();
+  if (Platform.OS === 'android' && isLiveProgressNativeSupported()) {
+    cancelAllNativeLiveProgress();
+  }
+}
+
 const seenPushIds = new SeenPushIds();
+const activeLiveSessions = new Map<string, Pick<PushProgress, 'percent' | 'step' | 'total' | 'startedAtMs'>>();
 
 export interface ShowPushOptions {
   /** Current epoch ms; when supplied, drops pushes older than 24h or >10m in the future. */
@@ -136,16 +278,65 @@ export async function showPush(
     const clientId = state.clientIds[storageId] ?? state.clientId;
     if (!token || !clientId) return;
     const opened = openPush(payload, pushKey(token, clientId), handle);
-    const message = opened === null ? null : parsePushMessage(opened);
+    const message = opened === null ? null : parseAnyPushMessage(opened);
     if (message === null) return;
     if (options?.nowMs !== undefined && !isFreshPushTimestamp(message.at, options.nowMs)) return;
     if (!seenPushIds.add(`${storageId}:${message.id}`)) return;
-    await pushSettings.ready;
-    if (!pushSettings.get().kinds[message.kind]) return;
+
     // A workspace muted on this phone drops every kind; one the phone cannot place is shown.
     if (!(await workspaceMute.shouldShow(storageId, message))) return;
+
+    const sessionKey = `${storageId}:${message.sessionId}`;
+
+    if (message.kind === PUSH_PROGRESS_KIND) {
+      await liveProgressSettings.ready;
+      if (!liveProgressSettings.get().enabled) return;
+      if (message.progress.phase === 'stopped') {
+        await dismissSessionLiveProgress(storageId, message.sessionId);
+        return;
+      }
+      activeLiveSessions.set(sessionKey, {
+        percent: message.progress.percent,
+        step: message.progress.step,
+        total: message.progress.total,
+        startedAtMs: message.progress.startedAtMs,
+      });
+      await displayLiveProgress(buildLiveProgressSpec(message, storageId));
+      return;
+    }
+
+    await pushSettings.ready;
+    if (!pushSettings.get().kinds[message.kind]) return;
     await ensureChannels();
-    await notifee.displayNotification(toNotification(notificationFor(message, storageId, handle)));
+
+    const previousLive = activeLiveSessions.get(sessionKey);
+    const liveEnabled = liveProgressSettings.get().enabled;
+
+    if (message.kind === 'completed' || message.kind === 'failed') {
+      activeLiveSessions.delete(sessionKey);
+      if (Platform.OS === 'android' && isLiveProgressNativeSupported() && liveEnabled) {
+        const settled = buildSettledProgressSpec(message, storageId, previousLive);
+        if (showNativeLiveProgress(toNativeLiveProgressPayload(settled))) {
+          await cancelNotifeeSafe(`${handle}:${message.sessionId}:status`);
+          return;
+        }
+      }
+      if (previousLive !== undefined) {
+        await cancelLiveProgress(liveSlotId(storageId, message.sessionId), LIVE_NOTIFICATION_TAG);
+      }
+    } else if (
+      (message.kind === 'permission' || message.kind === 'question' || message.kind === 'plan') &&
+      previousLive !== undefined &&
+      Platform.OS === 'android' &&
+      liveEnabled
+    ) {
+      // Pause the live progress route in amber while the interactive attention alert is waiting.
+      await displayLiveProgress(buildSettledProgressSpec(message, storageId, previousLive));
+    } else if (message.kind === 'signin' && previousLive !== undefined) {
+      await dismissSessionLiveProgress(storageId, message.sessionId);
+    }
+
+    await notifee.displayNotification(toNotification(notificationFor(message, storageId, handle), message));
   } catch {
     // A push that cannot be shown is dropped.
   }
@@ -166,8 +357,27 @@ export function setPushOpener(open: ((path: string) => void) | null): void {
 
 /** Opens the session a notification is about. */
 export function openNotification(notification: Notification | undefined, open?: (path: string) => void): void {
-  const data = notificationData(notification?.data);
-  if (data === null) return;
+  const rawData = notification?.data;
+  const data = notificationData(rawData);
+  if (data === null) {
+    // Live progress fallback notifications carry kind='progress' and still open their session.
+    if (
+      rawData &&
+      typeof rawData['storageId'] === 'string' &&
+      typeof rawData['sessionId'] === 'string' &&
+      rawData['kind'] === PUSH_PROGRESS_KIND
+    ) {
+      const target = open ?? opener;
+      const path = notificationPath({
+        storageId: rawData['storageId'],
+        sessionId: rawData['sessionId'],
+        kind: 'completed',
+      });
+      if (target === null) pendingPath = path;
+      else target(path);
+    }
+    return;
+  }
   const id = notification?.id;
   if (id !== undefined) {
     const now = Date.now();
@@ -187,7 +397,10 @@ export function openNotification(notification: Notification | undefined, open?: 
 export async function handleNotificationEvent({ type, detail }: Event, open?: (path: string) => void): Promise<void> {
   const notification = detail.notification;
   const data = notificationData(notification?.data);
-  if (data === null || notification === undefined) return;
+  if (data === null || notification === undefined) {
+    if (type === EventType.PRESS && notification !== undefined) openNotification(notification, open);
+    return;
+  }
   if (type === EventType.PRESS) {
     openNotification(notification, open);
     return;
@@ -369,16 +582,53 @@ export async function startPush(): Promise<() => void> {
   };
 }
 
+let currentViewedSession: { storageId: string; sessionId: string } | null = null;
+const viewingListeners = new Set<() => void>();
+
+export function currentViewingSession(): { storageId: string; sessionId: string } | null {
+  return currentViewedSession;
+}
+
+export function subscribeViewingSession(listener: () => void): () => void {
+  viewingListeners.add(listener);
+  return () => {
+    viewingListeners.delete(listener);
+  };
+}
+
+function updateViewedSession(storageId: string, sessionId: string | null): void {
+  const next = sessionId === null ? null : { storageId, sessionId };
+  if (
+    currentViewedSession?.storageId === next?.storageId &&
+    currentViewedSession?.sessionId === next?.sessionId
+  ) {
+    return;
+  }
+  currentViewedSession = next;
+  if (next !== null) {
+    void dismissSessionLiveProgress(next.storageId, next.sessionId);
+  }
+  for (const listener of viewingListeners) {
+    try {
+      listener();
+    } catch {
+      // One broken listener must not keep others from hearing.
+    }
+  }
+}
+
 /** The one viewing reporter: the session screen enters and leaves; app state pauses it. */
 export const pushViewing = createViewingReporter({
-  send: (storageId, sessionId) =>
-    withHostClient(
+  send: (storageId, sessionId) => {
+    updateViewedSession(storageId, sessionId);
+    return withHostClient(
       storageId,
       async (client, signal) => {
         await client.reportViewing(sessionId, signal);
       },
       10_000,
-    ),
+    );
+  },
   setInterval: (run, ms) => setInterval(run, ms),
   clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
 });

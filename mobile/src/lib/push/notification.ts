@@ -3,8 +3,29 @@ import { PUSH_BUTTONS, PUSH_KINDS, type PushButtons, type PushKind, type PushMes
 
 export const CHANNEL_ATTENTION = 'attention';
 export const CHANNEL_WORK = 'work';
+export const CHANNEL_LIVE = 'live';
 
 const ATTENTION: readonly PushKind[] = ['permission', 'question', 'plan', 'budget'];
+
+const KIND_COLOR: Record<PushKind, string> = {
+  completed: '#08804A',
+  failed: '#D42F22',
+  permission: '#FFA81F',
+  question: '#FFA81F',
+  plan: '#FFA81F',
+  signin: '#FFA81F',
+  budget: '#D42F22',
+};
+
+const KIND_CATEGORY: Record<PushKind, 'msg' | 'status'> = {
+  completed: 'status',
+  failed: 'status',
+  permission: 'msg',
+  question: 'msg',
+  plan: 'msg',
+  signin: 'status',
+  budget: 'status',
+};
 
 // Literal keys, so the locale checker sees every one in use.
 const TITLE: Record<PushKind, string> = {
@@ -48,8 +69,42 @@ export interface PushNotificationSpec {
   data: Record<string, string>;
 }
 
+/** Android visual & grouping polish metadata for organizing push notifications cleanly. */
+export interface NotificationVisualMeta {
+  color: string;
+  groupId: string;
+  sortKey: string;
+  category: 'msg' | 'status';
+  timestamp?: number;
+}
+
 export function channelName(id: string): string {
-  return id === CHANNEL_ATTENTION ? t('phone.push.channel.attention') : t('phone.push.channel.work');
+  if (id === CHANNEL_ATTENTION) return t('phone.push.channel.attention');
+  if (id === CHANNEL_LIVE) return t('phone.push.channel.live');
+  return t('phone.push.channel.work');
+}
+
+export function channelDescription(id: string): string {
+  if (id === CHANNEL_LIVE) return t('phone.push.channel.liveDescription');
+  return '';
+}
+
+export function notificationVisualMeta(
+  kind: PushKind,
+  storageId: string,
+  sessionId: string,
+  at?: string,
+): NotificationVisualMeta {
+  const tier = ATTENTION.includes(kind) ? '0' : '2';
+  const parsedAt = at ? Date.parse(at) : Number.NaN;
+  const meta: NotificationVisualMeta = {
+    color: KIND_COLOR[kind],
+    groupId: `mightycode:host:${storageId}`,
+    sortKey: `${tier}-${sessionId}`,
+    category: KIND_CATEGORY[kind],
+  };
+  if (Number.isFinite(parsedAt) && parsedAt > 0) meta.timestamp = parsedAt;
+  return meta;
 }
 
 export function actionsFor(buttons: PushButtons | undefined): Array<{ id: PushAction; title: string }> {

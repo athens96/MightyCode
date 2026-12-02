@@ -5,6 +5,41 @@ export type PushKind = (typeof PUSH_KINDS)[number];
 export const PUSH_BUTTONS = ['claude', 'antigravity', 'antigravityOnce', 'none'] as const;
 export type PushButtons = (typeof PUSH_BUTTONS)[number];
 
+/** Live work-in-progress push kind (not part of the 7 discrete alert switches in `/m1/push/register`). */
+export const PUSH_PROGRESS_KIND = 'progress' as const;
+export type PushProgressKind = typeof PUSH_PROGRESS_KIND;
+
+export const PUSH_PROGRESS_PHASES = [
+  'starting',
+  'analyzing',
+  'working',
+  'verifying',
+  'waiting',
+  'finishing',
+  'completed',
+  'failed',
+  'stopped',
+] as const;
+export type PushProgressPhase = (typeof PUSH_PROGRESS_PHASES)[number];
+
+/** Live progress metadata attached to an active or settled push notification. */
+export interface PushProgress {
+  /** Normalized completion 0..100 (integer). */
+  percent: number;
+  /** Semantic workflow phase driving the Uber/KakaoMap track color, badge, and milestones. */
+  phase: PushProgressPhase;
+  /** Current 1-based step index when known (e.g., todo or loop step). */
+  step?: number;
+  /** Total steps when known (>= step). */
+  total?: number;
+  /** Short stage/step label (<= 80 Unicode scalars). */
+  label?: string;
+  /** Run start epoch ms (powers Android live chronometer). */
+  startedAtMs?: number;
+  /** True when the exact percentage is inferred from workflow phase rather than counted steps. */
+  indeterminate?: boolean;
+}
+
 /** The plaintext a host seals (native/macos/Sources/MightyCore/Remote/MobilePush.swift MobilePushMessage). */
 export interface PushMessage {
   v: 1;
@@ -17,8 +52,26 @@ export interface PushMessage {
   summary: string;
   sessionId: string;
   permission?: { requestId: string; runId: string; buttons: PushButtons };
+  progress?: PushProgress;
   at: string;
 }
+
+/** A live work-in-progress update sealed with the same v1 push envelope. */
+export interface LivePushMessage {
+  v: 1;
+  id: string;
+  kind: PushProgressKind;
+  hostId: string;
+  hostName: string;
+  workspace: string;
+  title: string;
+  summary: string;
+  sessionId: string;
+  progress: PushProgress;
+  at: string;
+}
+
+export type AnyPushMessage = PushMessage | LivePushMessage;
 
 type TextField = 'id' | 'hostId' | 'hostName' | 'workspace' | 'title' | 'summary' | 'sessionId' | 'at';
 
@@ -26,6 +79,9 @@ type TextField = 'id' | 'hostId' | 'hostName' | 'workspace' | 'title' | 'summary
 const LIMITS: Record<TextField, number> = {
   id: 300, hostId: 128, hostName: 80, workspace: 80, title: 80, summary: 200, sessionId: 128, at: 40,
 };
+
+const MAX_PROGRESS_LABEL = 80;
+const MAX_STEP_COUNT = 1_000;
 
 function text(value: unknown, limit: number): value is string {
   return typeof value === 'string' && [...value].length <= limit;
@@ -35,26 +91,50 @@ function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
-/**
- * The message, or null for anything the phone cannot show safely: another version, an unknown
- * kind or buttons, a missing, mistyped or too long field, an empty id or session, or a permission
- * block on anything but a permission (and a permission without one). Such a push is dropped.
- */
-export function parsePushMessage(bytes: Uint8Array): PushMessage | null {
-  let value: unknown;
-  try {
-    value = JSON.parse(utf8Decode(bytes));
-  } catch {
-    return null;
+function finiteInt(value: unknown, min: number, max: number): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value)) return null;
+  return value >= min && value <= max ? value : null;
+}
+
+export function parsePushProgress(value: unknown): PushProgress | null {
+  const p = record(value);
+  if (!p) return null;
+  const percent = finiteInt(p['percent'], 0, 100);
+  const phase = p['phase'];
+  if (percent === null || !PUSH_PROGRESS_PHASES.includes(phase as PushProgressPhase)) return null;
+  const parsed: PushProgress = { percent, phase: phase as PushProgressPhase };
+
+  if (p['step'] !== undefined || p['total'] !== undefined) {
+    const total = finiteInt(p['total'], 1, MAX_STEP_COUNT);
+    const step = finiteInt(p['step'], 0, total ?? MAX_STEP_COUNT);
+    if (total === null || step === null) return null;
+    parsed.step = step;
+    parsed.total = total;
   }
-  const m = record(value);
-  if (!m || m['v'] !== 1 || !PUSH_KINDS.includes(m['kind'] as PushKind)) return null;
+  if (p['label'] !== undefined) {
+    if (!text(p['label'], MAX_PROGRESS_LABEL)) return null;
+    if (p['label'] !== '') parsed.label = p['label'];
+  }
+  if (p['startedAtMs'] !== undefined) {
+    if (typeof p['startedAtMs'] !== 'number' || !Number.isFinite(p['startedAtMs']) || p['startedAtMs'] <= 0) {
+      return null;
+    }
+    parsed.startedAtMs = Math.floor(p['startedAtMs']);
+  }
+  if (p['indeterminate'] !== undefined) {
+    if (typeof p['indeterminate'] !== 'boolean') return null;
+    parsed.indeterminate = p['indeterminate'];
+  }
+  return parsed;
+}
+
+function parseCommonFields(m: Record<string, unknown>): Omit<PushMessage, 'kind' | 'permission' | 'progress'> | null {
+  if (m['v'] !== 1) return null;
   for (const [key, limit] of Object.entries(LIMITS)) if (!text(m[key], limit)) return null;
   if (m['id'] === '' || m['sessionId'] === '') return null;
-  const message: PushMessage = {
+  return {
     v: 1,
     id: m['id'] as string,
-    kind: m['kind'] as PushKind,
     hostId: m['hostId'] as string,
     hostName: m['hostName'] as string,
     workspace: m['workspace'] as string,
@@ -63,6 +143,33 @@ export function parsePushMessage(bytes: Uint8Array): PushMessage | null {
     sessionId: m['sessionId'] as string,
     at: m['at'] as string,
   };
+}
+
+/**
+ * Parses either a standard event push (`PushMessage`) or a live progress update (`LivePushMessage`).
+ * Returns null for anything malformed, mistyped, oversized, or carrying an unknown kind.
+ */
+export function parseAnyPushMessage(bytes: Uint8Array): AnyPushMessage | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(utf8Decode(bytes));
+  } catch {
+    return null;
+  }
+  const m = record(value);
+  if (!m) return null;
+  const common = parseCommonFields(m);
+  if (!common) return null;
+
+  if (m['kind'] === PUSH_PROGRESS_KIND) {
+    if ('permission' in m) return null;
+    const progress = parsePushProgress(m['progress']);
+    if (!progress) return null;
+    return { ...common, kind: PUSH_PROGRESS_KIND, progress };
+  }
+
+  if (!PUSH_KINDS.includes(m['kind'] as PushKind)) return null;
+  const message: PushMessage = { ...common, kind: m['kind'] as PushKind };
   const hasPermission = 'permission' in m;
   if (hasPermission !== (message.kind === 'permission')) return null;
   if (hasPermission) {
@@ -70,5 +177,20 @@ export function parsePushMessage(bytes: Uint8Array): PushMessage | null {
     if (!p || !text(p['requestId'], 128) || !text(p['runId'], 128) || !PUSH_BUTTONS.includes(p['buttons'] as PushButtons)) return null;
     message.permission = { requestId: p['requestId'], runId: p['runId'], buttons: p['buttons'] as PushButtons };
   }
+  if ('progress' in m && m['progress'] !== undefined) {
+    const progress = parsePushProgress(m['progress']);
+    if (progress !== null) message.progress = progress;
+  }
   return message;
+}
+
+/**
+ * The message, or null for anything the phone cannot show safely: another version, an unknown
+ * kind or buttons, a missing, mistyped or too long field, an empty id or session, or a permission
+ * block on anything but a permission (and a permission without one). Such a push is dropped.
+ */
+export function parsePushMessage(bytes: Uint8Array): PushMessage | null {
+  const parsed = parseAnyPushMessage(bytes);
+  if (parsed === null || parsed.kind === PUSH_PROGRESS_KIND) return null;
+  return parsed;
 }

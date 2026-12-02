@@ -23,6 +23,7 @@ use mighty_platform::Platform;
 use mighty_remote::identity::Identity;
 use mighty_remote::push::hub::{PushHub, PushSeams, PushSource};
 use mighty_remote::push::planner::{self, PushPane};
+use mighty_remote::push::progress::{self, LiveProgressSnapshot};
 use mighty_remote::relay::connection::{MobileDevice, MobileReply, RequestHandler};
 use mighty_remote::relay::host::{ApprovalRequest, Approver, RelayHost, RelayOptions, StatusSubscription};
 use mighty_run::service::ServiceEvent;
@@ -321,6 +322,7 @@ async fn tick(host: Arc<Host>, relay: Arc<RelayHost>, push: Arc<PushHub>) {
         ) {
             let source = Panes(host.clone());
             let _ = push.observe(&source);
+            let _ = push.observe_progress(&source.progress());
         }
         if relay.status().connections == 0 {
             continue;
@@ -357,6 +359,28 @@ fn project(service: &mighty_run::service::RunService, sign_in_lost: &dyn Fn(&str
         &|id| service.antigravity_card(id),
         sign_in_lost,
     )
+}
+
+fn project_progress(service: &mighty_run::service::RunService) -> Vec<LiveProgressSnapshot> {
+    let snapshot = service.snapshot();
+    let sessions: Vec<&mighty_core::model::RunSession> = snapshot.sessions().iter().map(|s| s.as_ref()).collect();
+    let mut workspaces = snapshot.workspaces.clone().unwrap_or_default();
+    if let Some(allowed) =
+        mighty_remote::phone::desk::phone_workspace_ids(snapshot.mobile_remote.as_ref(), crate::phone::shared_workspace_ids)
+    {
+        workspaces.retain(|w| allowed.iter().any(|id| id == w.id()));
+    }
+    progress::extract_progress_snapshots(&sessions, &workspaces, &|id| {
+        service.pending_permissions(id).into_iter().any(|p| p.state == "pending" && crate::styles::shows(&p))
+            || service.antigravity_card(id).is_some()
+    })
+}
+
+impl Panes {
+    fn progress(&self) -> Vec<LiveProgressSnapshot> {
+        let Some(runs) = self.0.runs().cloned() else { return vec![] };
+        project_progress(&runs.service)
+    }
 }
 
 impl PushSource for Panes {

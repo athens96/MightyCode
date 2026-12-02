@@ -10,9 +10,15 @@ export type PushSendResult =
   | { readonly kind: 'retry'; readonly retryAfterSecs: number }
   | { readonly kind: 'failed'; readonly status: number; readonly code?: string };
 
+/** Optional per-send FCM delivery hints (opaque collapse key for live progress updates). */
+export interface PushSendOptions {
+  readonly collapseKey?: string;
+  readonly ttlSecs?: number;
+}
+
 /** Delivers one data-only message to one FCM registration token. */
 export interface PushSender {
-  send(fcmToken: string, data: Readonly<Record<string, string>>): Promise<PushSendResult>;
+  send(fcmToken: string, data: Readonly<Record<string, string>>, options?: PushSendOptions): Promise<PushSendResult>;
 }
 
 export interface ServiceAccount {
@@ -140,7 +146,11 @@ export class FcmHttpV1Core implements PushSender {
     this.#log = log;
   }
 
-  async send(fcmToken: string, data: Readonly<Record<string, string>>): Promise<PushSendResult> {
+  async send(
+    fcmToken: string,
+    data: Readonly<Record<string, string>>,
+    options?: PushSendOptions,
+  ): Promise<PushSendResult> {
     let access: string;
     try {
       access = await this.#accessToken();
@@ -153,6 +163,13 @@ export class FcmHttpV1Core implements PushSender {
     this.#tokenFailing = false;
     let response: Awaited<ReturnType<FetchLike>>;
     let error: FcmError = { codes: [], namesToken: false };
+    const ttlSecs = options?.ttlSecs !== undefined && Number.isFinite(options.ttlSecs) && options.ttlSecs > 0
+      ? Math.min(3600, Math.floor(options.ttlSecs))
+      : 3600;
+    const androidConfig: Record<string, string> = { priority: 'HIGH', ttl: `${ttlSecs}s` };
+    if (options?.collapseKey !== undefined && options.collapseKey !== '') {
+      androidConfig['collapse_key'] = options.collapseKey;
+    }
     try {
       response = await this.#fetch(`https://fcm.googleapis.com/v1/projects/${this.#account.projectId}/messages:send`, {
         method: 'POST',
@@ -161,7 +178,7 @@ export class FcmHttpV1Core implements PushSender {
           message: {
             token: fcmToken,
             data,
-            android: { priority: 'HIGH', ttl: '3600s' },
+            android: androidConfig,
             apns: {
               headers: { 'apns-priority': '10' },
               payload: { aps: { 'content-available': 1, 'mutable-content': 1 } },

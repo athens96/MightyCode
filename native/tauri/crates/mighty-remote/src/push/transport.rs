@@ -75,11 +75,19 @@ impl std::fmt::Debug for PushSendRequest {
 impl PushSendRequest {
     /// `JsonSerializer.SerializeToUtf8Bytes(request, Wire.Json)`.
     pub fn body(&self) -> Vec<u8> {
+        self.body_with_collapse(None)
+    }
+
+    /// Serializes the relay send body, appending an opaque `collapseKey` for collapsible live progress updates.
+    pub fn body_with_collapse(&self, collapse_key: Option<&str>) -> Vec<u8> {
         let mut out = JsonOut::new();
         out.begin_object();
         out.prop_str("serverId", Some(&self.server_id));
         out.prop_str("handle", Some(&self.handle));
         out.prop_str("payload", Some(&self.payload));
+        if let Some(key) = collapse_key.filter(|k| !k.is_empty()) {
+            out.prop_str("collapseKey", Some(key));
+        }
         out.end_object();
         out.finish().into_bytes()
     }
@@ -113,6 +121,18 @@ pub fn retry_after(header: Option<&str>) -> Option<Duration> {
 /// give it a recording one.
 pub trait PushTransport: Send + Sync {
     fn send(&self, request: PushSendRequest, url: String, host_token: String) -> BoxFuture<'_, mighty_platform::Result<PushOutcome>>;
+
+    /// Sends with an optional opaque FCM `collapseKey` so queued intermediate live updates collapse in transit.
+    fn send_with_collapse(
+        &self,
+        request: PushSendRequest,
+        collapse_key: Option<String>,
+        url: String,
+        host_token: String,
+    ) -> BoxFuture<'_, mighty_platform::Result<PushOutcome>> {
+        let _ = collapse_key;
+        self.send(request, url, host_token)
+    }
 }
 
 /// `MobilePushHttpTransport` over mighty-platform's `HttpsSend::post`. A relay that answers 3xx is not followed (the port's contract):
@@ -130,13 +150,23 @@ impl HttpPushTransport {
 
 impl PushTransport for HttpPushTransport {
     fn send(&self, request: PushSendRequest, url: String, host_token: String) -> BoxFuture<'_, mighty_platform::Result<PushOutcome>> {
+        self.send_with_collapse(request, None, url, host_token)
+    }
+
+    fn send_with_collapse(
+        &self,
+        request: PushSendRequest,
+        collapse_key: Option<String>,
+        url: String,
+        host_token: String,
+    ) -> BoxFuture<'_, mighty_platform::Result<PushOutcome>> {
         Box::pin(async move {
             let request_head = HttpsRequest {
                 url,
                 headers: vec![("Authorization".into(), format!("Bearer {host_token}")), ("Content-Type".into(), "application/json".into())],
                 timeout: TIMEOUT,
             };
-            Ok(match self.https.post(request_head, request.body(), MAXIMUM_BODY).await {
+            Ok(match self.https.post(request_head, request.body_with_collapse(collapse_key.as_deref()), MAXIMUM_BODY).await {
                 Ok(response) => PushOutcome::from_status(response.status, retry_after(response.retry_after.as_deref())),
                 Err(error) => {
                     eprintln!("mobile push: relay unreachable ({})", crate::identity::error_kind(&error));

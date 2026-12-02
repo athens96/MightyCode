@@ -3,6 +3,7 @@
 pub mod hub;
 pub mod message;
 pub mod planner;
+pub mod progress;
 pub mod recipients;
 pub mod seal;
 pub mod transport;

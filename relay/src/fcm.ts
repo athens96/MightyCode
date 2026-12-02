@@ -3,7 +3,14 @@ import { readFile } from 'node:fs/promises';
 
 import { FcmHttpV1Core, parseServiceAccount, type FetchLike, type Rs256Signer, type ServiceAccount } from './fcm-core.ts';
 
-export { parseServiceAccount, type FetchLike, type PushSender, type PushSendResult, type ServiceAccount } from './fcm-core.ts';
+export {
+  parseServiceAccount,
+  type FetchLike,
+  type PushSender,
+  type PushSendOptions,
+  type PushSendResult,
+  type ServiceAccount,
+} from './fcm-core.ts';
 
 /** Node's RS256 signer. */
 export const nodeRs256: Rs256Signer = async (input, privateKeyPem) => {

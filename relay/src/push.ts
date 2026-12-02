@@ -14,6 +14,9 @@ export { pushIpKey };
 
 /** A sealed push (docs/relay.md "푸시 알림"): base64url, at most 3072 characters. */
 export const PUSH_PAYLOAD_PATTERN = /^[A-Za-z0-9_-]{24,3072}$/;
+/** Optional opaque FCM collapse key for live progress updates (never plaintext session ids). */
+export const PUSH_COLLAPSE_KEY_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const LIVE_PROGRESS_TTL_SECS = 300;
 const PUSH_PAYLOAD_MAX = 3072;
 const BODY_LIMIT = 8 * 1024;
 const DAY_MS = 86_400_000;
@@ -204,13 +207,16 @@ export class PushRoutes {
   async #send(req: IncomingMessage, res: ServerResponse, ip: string): Promise<void> {
     const body = await readBody(req);
     if (!body.ok) return body.status === 413 ? refuseTooLarge(req, res) : failure(res, 400, 'bad-request');
-    const { serverId, handle, payload } = body.value;
+    const { serverId, handle, payload, collapseKey } = body.value;
     const hostToken = bearer(req);
     if (typeof serverId !== 'string' || !SERVER_ID_PATTERN.test(serverId)) return failure(res, 400, 'bad-request');
     if (hostToken === null || !HOST_TOKEN_PATTERN.test(hostToken) || !ownsServerId(serverId, hostToken)) return failure(res, 401, 'unauthorized');
     if (typeof handle !== 'string' || !HANDLE_PATTERN.test(handle)) return failure(res, 400, 'bad-request');
     if (typeof payload === 'string' && payload.length > PUSH_PAYLOAD_MAX) return failure(res, 413, 'too-large');
     if (typeof payload !== 'string' || !PUSH_PAYLOAD_PATTERN.test(payload)) return failure(res, 400, 'bad-request');
+    if (collapseKey !== undefined && (typeof collapseKey !== 'string' || !PUSH_COLLAPSE_KEY_PATTERN.test(collapseKey))) {
+      return failure(res, 400, 'bad-request');
+    }
     if (this.#sender === null) return failure(res, 503, 'push-unavailable');
     const rate = this.#take([[this.#sendByServerId, serverId], [this.#sendByIp, ip]]);
     if (!rate.ok) return failure(res, 429, 'rate-limited', rate.retryAfterSecs);
@@ -225,7 +231,14 @@ export class PushRoutes {
     const bound = await this.#store.bind(handle, serverId, this.#now());
     if (bound.kind === 'unknown') return failure(res, 404, 'unknown-handle');
     if (bound.kind === 'foreign') return failure(res, 403, 'foreign-handle');
-    const result = await this.#sender.send(bound.fcmToken, { v: '1', h: handle, p: payload });
+    const result =
+      collapseKey === undefined
+        ? await this.#sender.send(bound.fcmToken, { v: '1', h: handle, p: payload })
+        : await this.#sender.send(
+            bound.fcmToken,
+            { v: '1', h: handle, p: payload },
+            { collapseKey, ttlSecs: LIVE_PROGRESS_TTL_SECS },
+          );
     switch (result.kind) {
       case 'sent':
         this.#log(`[${shortId(serverId)}] push sent`);
