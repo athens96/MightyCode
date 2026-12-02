@@ -129,7 +129,8 @@ fn the_list_of_sessions_to_continue_names_a_code_mode_session_like_any_other() {
     let now = plus_days(base(), 2.0);
     let listed = |name: &str, session: &str, lines: &[String]| {
         let fixture = Fixture::new(name);
-        let lines: Vec<String> = lines.iter().map(|line| line.replace("/work/sample", &fixture.workspace_text())).collect();
+        let quoted = serde_json::to_string(&fixture.workspace_text()).unwrap();
+        let lines: Vec<String> = lines.iter().map(|line| line.replace("/work/sample", &quoted[1..quoted.len() - 1])).collect();
         fixture.claude_record(session, &lines, None, Some(plus_hours(now, -1.0)));
         let mut query = ResumableSessionQuery::new(&fixture.workspace_text());
         query.home = fixture.home();
