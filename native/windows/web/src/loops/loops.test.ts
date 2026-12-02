@@ -23,7 +23,7 @@ import {
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
   iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
   defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, stateChip, toggleDraftCriterion, toggleLens,
-  formatElapsed, loopMergeAction, loopReview, offersDiscard, loopStages, progressLine, progressWords, verdictChip,
+  formatElapsed, loopMergeAction, loopOfBotPane, loopOffersResolve, loopReview, offersDiscard, loopStages, progressLine, progressWords, verdictChip,
 } from './model';
 import { buildLoopReport } from './report';
 import type { LoopIteration, LoopRecord } from './types';
@@ -726,6 +726,48 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect(closed).toContain('loop.ui.detail.closeLoop');
     expect(closed).not.toContain(merge);
     expect(hero(merged, false, { onCloseLoop: undefined })).not.toContain('data-testid="loop-close-loop"');
+  });
+
+  it('MC-207: a pane is a loop\'s own bot when that loop made it; the newest such loop wins', () => {
+    const older = makeLoop({ id: 'old', bot: 'cloud', paneId: 'p1', startedAt: '2026-12-01T00:00:00Z' });
+    const newer = makeLoop({ id: 'new', bot: 'cloud', paneId: 'p1', startedAt: '2026-12-02T00:00:00Z' });
+    const inPane = makeLoop({ id: 'pane', bot: null, paneId: 'p1' });
+    expect(loopOfBotPane([older, newer, inPane], 'p1')?.id).toBe('new');
+    expect(loopOfBotPane([newer, older], 'p1')?.id).toBe('new');
+    // A loop run in an ordinary pane does not make that pane its bot.
+    expect(loopOfBotPane([inPane], 'p1')).toBeUndefined();
+    expect(loopOfBotPane([older], 'p2')).toBeUndefined();
+  });
+
+  it('MC-206: a merge refused for a conflict says so, and the bot can be asked to resolve it before merging again', () => {
+    const status = { known: true, busy: false, ahead: 2, changed: 0, conflict: false };
+    expect(loopOffersResolve(null)).toBe(false);
+    expect(loopOffersResolve(status)).toBe(false);
+    expect(loopOffersResolve({ ...status, conflict: true })).toBe(true);
+    expect(loopOffersResolve({ ...status, conflict: true, busy: true })).toBe(false);
+    // Merged with git after all: nothing is left to resolve.
+    expect(loopOffersResolve({ ...status, conflict: true, ahead: 0 })).toBe(false);
+
+    const services = { bridge: { call: () => Promise.resolve(null) }, store: new Store(), t: (key: string) => key } as unknown as AppServices;
+    const loop = makeLoop({ state: 'passed', bot: 'cloud' });
+    const hero = (extra: Record<string, unknown>) => renderToStaticMarkup(createElement(
+      ServicesContext.Provider, { value: services },
+      createElement(LoopReportHero, {
+        loop, report: buildLoopReport(loop, null, true), stopLabel: '', onViewPane: () => {}, onMerge: () => {}, mergeAction: 'merge', ...extra,
+      }),
+    ));
+    const conflicted = hero({ onResolve: () => {}, mergeNote: 'loop.ui.detail.conflict' });
+    expect(conflicted).toMatch(/class="loop-btn primary" data-testid="loop-resolve"/);
+    expect(conflicted).toMatch(/class="loop-btn" data-testid="loop-merge"/);
+    expect(conflicted).toContain('loop.ui.detail.mergeAgain');
+    expect(conflicted.indexOf('data-testid="loop-resolve"')).toBeLessThan(conflicted.indexOf('data-testid="loop-merge"'));
+    expect(conflicted).toContain('data-testid="loop-merge-note"');
+    // While the bot works in its pane the merge waits.
+    const working = hero({ mergeBlocked: true, mergeNote: 'loop.ui.detail.resolving' });
+    expect(working).not.toContain('data-testid="loop-resolve"');
+    expect(working).toMatch(/data-testid="loop-merge" data-action="merge" disabled=""/);
+    expect(working).toContain('loop.ui.detail.resolving');
+    expect(hero({})).not.toContain('data-testid="loop-merge-note"');
   });
 
   it('MC-138: the sheet says where the goal and changes go, unless nobody judges', () => {

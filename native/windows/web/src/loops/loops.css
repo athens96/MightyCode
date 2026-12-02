@@ -1198,6 +1198,15 @@
   flex: 1;
   min-width: 0;
 }
+/* MC-206: why the merge did not happen (a conflict), on its own line under the banner's words and buttons. */
+.loop-detail-review {
+  flex-wrap: wrap;
+}
+.loop-detail-review-note {
+  flex-basis: 100%;
+  color: var(--ink2);
+  font-weight: 400;
+}
 
 /* MC-137, MC-138: after a pass: the improvements' ledger and the judge's words (the same cards as the iterations). */
 .loop-after {

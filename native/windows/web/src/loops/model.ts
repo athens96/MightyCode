@@ -240,6 +240,20 @@ export function loopMergeAction(status: Pick<WorktreeStatus, 'known' | 'ahead' |
   return status.ahead > 0 ? 'merge' : null;
 }
 
+/** MC-206: the last merge from the report or the bar was refused for a conflict: the bot can be asked to resolve it (the bar's 충돌 해결 요청). */
+export function loopOffersResolve(status: Pick<WorktreeStatus, 'known' | 'ahead' | 'changed' | 'busy' | 'conflict'> | null): boolean {
+  return !!status && status.conflict && !status.busy && (!status.known || status.ahead > 0 || status.changed > 0);
+}
+
+/** MC-207: the loop whose own bot works in pane `paneId` (MC-135), the newest when there were several; none for any other pane. */
+export function loopOfBotPane(loops: readonly LoopRecord[], paneId: string): LoopRecord | undefined {
+  let found: LoopRecord | undefined;
+  for (const loop of loops) {
+    if (loop.bot && loop.paneId === paneId && (!found || loop.startedAt > found.startedAt)) found = loop;
+  }
+  return found;
+}
+
 /** MC-191: whether a finished loop's bot may hold unmerged changes to discard, beside merging them. */
 export function offersDiscard(loop: Pick<LoopRecord, 'bot' | 'state' | 'mergedCommit' | 'iterations' | 'improvements'>, paneOpen: boolean): boolean {
   return Boolean(loop.bot) && paneOpen && isFinished(loop) && !loop.mergedCommit
