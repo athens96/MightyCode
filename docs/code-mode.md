@@ -88,6 +88,8 @@
 - **`PreToolUse` 훅도 호출마다** 원래 도구 이름으로 불린다. `REPL`로는 불리지 않는다.
 
 - **체크리스트 도구, 서브에이전트, MCP 도구도 같다.** `TaskCreate`·`TaskUpdate`, `Agent`(서브에이전트의 호출은 평소처럼 `parent_tool_use_id`가 붙는다), `mcp__<서버>__<도구>`가 모두 원래 이름으로 나온다. 보통 모드와 달리 `ToolSearch`를 먼저 부르지 않았다.
+- **질문과 계획도 같다 (MC-209).** Claude의 코드가 부른 `AskUserQuestion`과 `ExitPlanMode`(`--permission-mode plan`)는 보통 모드와 같은 `can_use_tool` 요청으로 온다(`requires_user_interaction: true`, id만 `toolu_cc_<hex>`). 앱의 질문 카드가 보내는 답(`updatedInput`의 `answers`)과 계획 카드의 승인(`updatedPermissions`의 `setMode`)을 Claude Code가 그대로 받아, 질문의 결과에 고른 답이 들어가고 계획 승인 뒤 세션이 `acceptEdits`로 바뀌었다(`system`/`status` 줄). 계획 모드에서 계획 파일(`~/.claude/plans/…md`)을 쓰는 `Write`는 승인을 묻지 않았다. 픽스처 `claude-stream-code-mode-question.jsonl`, `claude-stream-code-mode-plan.jsonl`, 테스트 `mighty-run/tests/code_mode_cards.rs`.
+- **앱의 Mods 연결도 같다 (MC-209).** `mighty-bridge` 플러그인을 붙인 코드 모드 실행에서 `tool.call`·`tool.complete`가 안쪽 호출마다 원래 도구 이름과 스트림과 같은 id(`toolu_cc_<hex>`)로 온다. `REPL`에 대해서는 오지 않는다. 서브에이전트의 `agent.spawn`·`agent.complete`는 `parentToolUseId`가 스트림의 `Agent` 호출 id이고, 서브에이전트 안의 호출에는 `agentId`가 붙는다. 그래서 창의 진행 목록에 호출마다 줄이 하나만 생긴다. 픽스처 `claude-stream-code-mode-agent.jsonl`, `claude-bridge-code-mode-agent.jsonl`, 테스트 `mighty-run/tests/code_mode_bridge.rs`.
 
 **보통 모드와 비교 (같은 요청을 한 번씩, 2026-12-02)**
 
@@ -103,8 +105,13 @@
 
 - `{"type":"repl-mode","replMode":true,"sessionId":"…"}` 줄이 맨 앞 몇 줄 안에 있고(대화형은 4번째 줄, `--print`는 첫 줄) 차례마다 다시 쓰인다. 코드 모드가 아닌 세션에는 이 줄이 없다.
 - 바깥 호출: `assistant` 줄의 `tool_use`, `name`이 `REPL`, id는 `toolu_01…`, `input`은 `code`와 `description`. 그 결과 줄의 `toolUseResult`에는 `code`, `evalId`, `stdout`, `stderr`, `result`, `asyncDispatched`가 있다.
-- 안쪽 호출: 줄에 `isVirtual: true`가 붙은 `assistant`/`user` 쌍, 도구 이름은 원래 이름, id는 대화형에서 `repl_<uuid>`, `--print`에서 `toolu_cc_<hex>`.
-- 픽스처 `native/contracts/fixtures/claude-code-mode-record.jsonl`이 대화형 세션의 기록을 줄인 것이다.
+- 안쪽 호출: 줄에 `isVirtual: true`가 붙은 `assistant`/`user` 쌍, 도구 이름은 원래 이름, id는 대화형에서 `repl_<uuid>`, `--print`에서 `toolu_cc_<hex>`. 이 `assistant` 줄의 모델 이름은 `<synthetic>`이고 토큰 사용량은 모두 0이다. `REPL`의 결과 줄 뒤에 쓰인다.
+- 서브에이전트: 코드가 부른 `Agent`도 안쪽 호출 한 쌍으로 남고, 결과 줄의 `toolUseResult`는 보통 모드와 같다(`agentId`, `agentType`, `resolvedModel` 등). 서브에이전트 자신의 기록(`<세션>/subagents/agent-<id>.jsonl`)도 같은 모양이라, 그 안에서도 `REPL`과 안쪽 호출이 쓰인다.
+- 픽스처 `native/contracts/fixtures/claude-code-mode-record.jsonl`이 대화형 세션의 기록을, `claude-code-mode-agent-record.jsonl`이 서브에이전트를 부른 `--print` 세션의 기록을 줄인 것이다.
+
+**앱이 기록을 읽는 곳 (MC-198)**
+
+고칠 것이 없었다. 창이 지난 대화를 불러올 때(`mighty-history`의 `history::load`)는 요청, 답, 서브에이전트 블록만 보여 주고 도구 호출은 보통 세션에서도 보여 주지 않는다. 그래서 `REPL` 호출과 그 코드는 화면에 나오지 않고, 서브에이전트 블록은 안쪽 호출 줄에서 보통 세션과 똑같이 만들어진다. "이어가기…" 목록도 첫 요청, 요청 수, 모델을 보통 세션처럼 읽는다. 기록이 안쪽 호출에서 끊겨도 모델 이름으로 `<synthetic>`을 쓰지 않는다. 같은 기록을 코드 모드 없이 쓴 모양으로 바꿔 불러온 결과와 비교하는 테스트가 `mighty-history/tests/code_mode_history.rs`에 있다.
 
 **코드 모드 없이 이어가기**
 
@@ -125,7 +132,7 @@ clean() { env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" PATH="$PATH" TERM=
 cd "$(mktemp -d)"
 
 # 1. --settings의 env로 연 --print의 스트림에 REPL이 나오는가. 2.1.334에서는 False다.
-#    True가 되면 앱이 REPL을 읽도록 고쳐야 한다(MC-198).
+#    True가 되면 앱의 도구 카드가 REPL을 읽도록 고쳐야 한다.
 clean claude --print --verbose --output-format stream-json --max-turns 3 \
   --settings '{"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"}}' "Run ls and tell me what it printed." </dev/null \
   | grep '^{' | tee stream.jsonl | python3 -c 'import sys; print("\"REPL\"" in sys.stdin.read())'
@@ -139,6 +146,5 @@ clean CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --print --max-turns 1 --resume
 ## 아직 모르는 것
 
 - 실제 SSH 기기에서의 동작. 먼 쪽 스크립트는 이 컴퓨터의 `sh`·`bash`·`zsh`와 stand-in `ssh`로만 돌려 봤다.
-- 계획 모드(`ExitPlanMode`)와 질문(`AskUserQuestion`)이 코드 모드 스트림에서 나오는 모양. 재지 않았다.
-- 앱의 Mods 연결(`mighty-bridge`의 훅)이 코드 모드 실행에서 보내는 이벤트. 훅이 호출마다 불리는 것까지만 쟀다.
+- 코드 모드 실행에서 승인을 **거절**했을 때 질문 카드·계획 카드 쪽의 동작(다시 계획하기, 질문 취소). 승인과 답만 쟀다.
 - 긴 작업에서의 이득. 위 비교는 1분 안쪽의 작은 요청이다.
