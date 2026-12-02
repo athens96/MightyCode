@@ -209,6 +209,7 @@ export function stopReasonWords(reason: string | null | undefined, t: Translate)
 
 const knownPauseKeys: Readonly<Record<string, string>> = {
   checkTimedOut: 'loop.ui.pause.checkTimedOut',
+  guardLost: 'loop.ui.pause.guardLost',
   judgeRejected: 'loop.ui.pause.judgeRejected',
   restoreFailed: 'loop.ui.pause.restoreFailed',
   filesChanged: 'loop.ui.pause.filesChanged',

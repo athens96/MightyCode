@@ -871,7 +871,8 @@ pub fn parse_guard_read(stdout: &[u8], count: usize) -> Option<Vec<GuardRemoteFi
         } else if line == "S" {
             out.push(GuardRemoteFile::Skipped);
         } else if let Some(hex) = line.strip_prefix("H ") {
-            out.push(GuardRemoteFile::Hash(hex.trim().to_string()));
+            // `shasum` and GNU `sha256sum` put a `\` before the digest of a file whose name holds a backslash or a newline.
+            out.push(GuardRemoteFile::Hash(hex.trim().trim_start_matches('\\').to_string()));
         } else {
             let size_text = line.strip_prefix("B ")?;
             let size: usize = size_text.trim().parse().ok()?;
@@ -1732,5 +1733,13 @@ tcp4       0      0  10.0.0.2.50000         1.2.3.4.443            ESTABLISHED";
             assert_eq!(parsed[3], GuardRemoteFile::Missing, "second file inside escaping symlink dir is never cached as safe");
             assert_eq!(parsed[4], GuardRemoteFile::Bytes(b"it('b', () => {})\n".to_vec()));
         }
+    }
+
+    /// `shasum` (and GNU `sha256sum`) start the digest of a file named with a backslash with `\`: still the digest.
+    #[test]
+    fn a_hash_line_escaped_with_a_backslash_is_the_digest() {
+        let digest = "85e4daf4".repeat(8);
+        let parsed = parse_guard_read(format!("H \\{digest}\n").as_bytes(), 1).unwrap();
+        assert_eq!(parsed, [GuardRemoteFile::Hash(digest)]);
     }
 }

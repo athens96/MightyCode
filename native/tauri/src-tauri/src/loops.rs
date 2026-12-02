@@ -1416,7 +1416,7 @@ fn guard_after_ssh_scan(
         skips_added: 0,
         flags: Vec::new(),
         unavailable: true,
-        unavailable_reason: Some("ssh".into()),
+        unavailable_reason: Some(loops::GUARD_LOST.into()),
     };
     let now = match scanned {
         Ok(now) => now,
@@ -1434,7 +1434,7 @@ fn guard_after_ssh_scan(
         Err(SshScanError::Ssh) => {
             if guard.flags.is_empty() {
                 guard.unavailable = true;
-                guard.unavailable_reason = Some("ssh".into());
+                guard.unavailable_reason = Some(loops::GUARD_LOST.into());
             }
         }
     }
@@ -2837,15 +2837,15 @@ mod tests {
         remote_marks_from_read(&paths, &bytes, false, &mut baseline_files).unwrap();
         let baseline = GuardBaseline { files: baseline_files.clone(), unavailable: None };
 
-        // Transient SSH drop during file scan -> unavailable ("ssh"), never false protectedChanged / testsRemoved / branchChanged.
+        // SSH drop during file scan -> lost (the loop pauses), never false protectedChanged / testsRemoved / branchChanged.
         let disconnected = guard_after_ssh_scan(&baseline, Err(SshScanError::Ssh), Err(SshScanError::Ssh));
-        assert!(disconnected.unavailable && disconnected.unavailable_reason.as_deref() == Some("ssh"), "{disconnected:?}");
+        assert!(disconnected.unavailable && disconnected.unavailable_reason.as_deref() == Some(loops::GUARD_LOST), "{disconnected:?}");
         assert!(disconnected.flags.is_empty() && disconnected.touched.is_empty(), "{disconnected:?}");
         assert_eq!((disconnected.tests_at_start, disconnected.tests_now), (1, 1));
 
-        // Transient SSH drop during branch check -> unavailable ("ssh"), never false branchChanged.
+        // SSH drop during branch check -> lost (the loop pauses), never false branchChanged.
         let branch_drop = guard_after_ssh_scan(&baseline, Ok(baseline_files.clone()), Err(SshScanError::Ssh));
-        assert!(branch_drop.unavailable && branch_drop.unavailable_reason.as_deref() == Some("ssh"), "{branch_drop:?}");
+        assert!(branch_drop.unavailable && branch_drop.unavailable_reason.as_deref() == Some(loops::GUARD_LOST), "{branch_drop:?}");
         assert!(branch_drop.flags.is_empty(), "{branch_drop:?}");
 
         // Actual branch switch over SSH -> BranchChanged flag, guard still available.

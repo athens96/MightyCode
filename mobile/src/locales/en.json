@@ -5051,6 +5051,7 @@
   "loop.host.check.flaky": "Flaky — passed when run again",
   "loop.host.note.pausedTimedOut": "Loop '{title}' paused: a check did not finish in time twice in a row (30 minutes). Narrow the tests or go on as it is.",
   "loop.ui.pause.checkTimedOut": "Paused: a check ran out of time",
+  "loop.ui.pause.guardLost": "Paused: the guard could not read the folder again",
   "loop.ui.iteration.flaky": "{count} flaky checks",
   "loop.host.error.workspace": "A loop cannot start in this workspace (it has no folder, or it is another computer's).",
   "loop.host.bot.title": "Loop · {title}",

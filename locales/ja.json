@@ -5051,6 +5051,7 @@
   "loop.host.check.flaky": "不安定 — 再実行で通過",
   "loop.host.note.pausedTimedOut": "ループ「{title}」を一時停止しました。基準の確認が 2 回続けて時間内に終わりませんでした（30 分）。テスト範囲を絞るか、そのまま続けられます。",
   "loop.ui.pause.checkTimedOut": "確認の時間切れで停止",
+  "loop.ui.pause.guardLost": "ガードがフォルダーを読み直せず停止",
   "loop.ui.iteration.flaky": "不安定な確認 {count} 件",
   "loop.host.error.workspace": "このワークスペースではループを開始できません(フォルダーがないか、別のコンピューターのワークスペースです)。",
   "loop.host.bot.title": "ループ · {title}",

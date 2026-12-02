@@ -271,4 +271,29 @@ describe('loop report security', () => {
       .map((b) => b.inline.map((n) => ('text' in n ? n.text : '')).join(''));
     expect(shortHeadings).toContain(t('loop.ui.report.filesTitle'));
   });
+
+  it('escapes an HTML block left open in the conclusion so it cannot swallow the later sections', () => {
+    const loop = makeLoop({});
+    for (const [answer, escaped] of [
+      ['Done.\n\n<!-- hidden', '\\<!-- hidden'],
+      ['Done.\n\n<pre>\nhidden', '\\<pre>'],
+      ['Done.\n\n  <script src="x">', '  \\<script src="x">'],
+      ['Done.\n\n<?php echo 1;', '\\<?php'],
+    ] as const) {
+      const md = formatLoopReportMarkdown(loop, { rounds: { 'run-1': makeRound({ answer }) }, live: null }, t, {
+        now: Date.parse('2026-12-01T01:05:00Z'),
+      });
+      expect(md).toContain(escaped);
+      expect(md).toContain(`## ${t('loop.ui.report.filesTitle')}`);
+    }
+    // Inside fenced code and for blocks that end at a blank line nothing changes.
+    const fenced = formatLoopReportMarkdown(
+      loop,
+      { rounds: { 'run-1': makeRound({ answer: '```html\n<!-- kept -->\n```\n\n<div>ok</div>' }) }, live: null },
+      t,
+      { now: Date.parse('2026-12-01T01:05:00Z') },
+    );
+    expect(fenced).toContain('\n<!-- kept -->\n');
+    expect(fenced).toContain('\n<div>ok</div>');
+  });
 });

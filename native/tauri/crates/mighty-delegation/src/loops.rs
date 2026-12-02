@@ -28,6 +28,9 @@ pub const MAXIMUM_GOAL_CHARS: usize = 20_000;
 pub const MAXIMUM_PROTECTED_FILES: usize = 4_000;
 /// A protected file larger than this is hashed but not counted for tests.
 pub const MAXIMUM_COUNTED_BYTES: usize = 1_000_000;
+/// The guard's `unavailable_reason` when it read the folder at the start and could not after a turn (an SSH folder that stopped
+/// answering, or a file it could not hash): the loop pauses ("guardLost") rather than pass on what it did not see.
+pub const GUARD_LOST: &str = "sshLost";
 /// MC-131: how long a loop's own command check may run. A whole test suite (a Rust workspace's `cargo test`, building first) takes
 /// far longer than the 5 minutes a `.mighty.yaml` verify command gets by default, and a check that always times out can never pass.
 pub const COMMAND_TIMEOUT_SECONDS: u32 = 30 * 60;
@@ -2188,6 +2191,10 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         if host.person_acted() {
             return finish(host, record, LoopState::Stopped, Some(LoopStop::Person));
         }
+        if record.guard.unavailable_reason.as_deref() == Some(GUARD_LOST) {
+            record.pause_reason = Some("guardLost".into());
+            return pause(host, record);
+        }
         let deciding_failed: Vec<CheckResult> = results
             .iter()
             .filter(|r| r.passed == Some(false) && record.criteria.iter().any(|c| c.id == r.id && c.decides()))
@@ -2656,6 +2663,25 @@ mod tests {
         assert_eq!(record.baseline.as_ref().map(|b| b.failed.clone()), Some(vec!["c1".to_string()]));
         assert_eq!((record.state, record.iterations.len()), (LoopState::Passed, 1));
         assert_eq!(host.turns[0], "g");
+    }
+
+    /// A guard that read the folder at the start and cannot after a turn pauses the loop: it never passes on what it did not see.
+    #[test]
+    fn a_guard_lost_after_a_turn_pauses_the_loop() {
+        let mut host = Fake { budget: true, ..Fake::default() };
+        host.checks.push_back(vec![result("c1", true, "")]);
+        host.checks.push_back(vec![result("c1", true, "")]);
+        host.guards.push_back(Guard {
+            tests_at_start: 2,
+            tests_now: 2,
+            unavailable: true,
+            unavailable_reason: Some(GUARD_LOST.into()),
+            ..Guard::default()
+        });
+        let mut record = running(vec![command("c1", "npm test")]);
+        record.baseline = None;
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        assert_eq!((record.state, record.pause_reason.as_deref()), (LoopState::Paused, Some("guardLost")));
     }
 
     /// Without a guard (SSH, no git) the new test cannot be counted, so it is not asked of the pass.

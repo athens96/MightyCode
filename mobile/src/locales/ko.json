@@ -5051,6 +5051,7 @@
   "loop.host.check.flaky": "흔들림 — 다시 돌려 통과",
   "loop.host.note.pausedTimedOut": "루프 '{title}'을(를) 잠시 멈췄습니다. 기준 확인이 두 번 연속 시간 안에 끝나지 않았습니다 (30분). 테스트 범위를 줄이거나 그대로 계속할 수 있습니다.",
   "loop.ui.pause.checkTimedOut": "확인 시간 초과로 멈춤",
+  "loop.ui.pause.guardLost": "가드가 폴더를 다시 읽지 못해 멈춤",
   "loop.ui.iteration.flaky": "흔들린 확인 {count}개",
   "loop.host.error.workspace": "이 워크스페이스에서는 루프를 시작할 수 없습니다(폴더가 없거나 다른 컴퓨터의 워크스페이스입니다).",
   "loop.host.bot.title": "루프 · {title}",

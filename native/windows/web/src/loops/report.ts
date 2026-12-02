@@ -539,8 +539,32 @@ function closeUnclosedFence(text: string): string {
   return openChar ? `${text}\n${openChar.repeat(openLen)}` : text;
 }
 
+/**
+ * Escapes the start of each HTML block that only ends at its own closing mark (`<!--`, `<pre>`, `<script>`, `<style>`,
+ * `<textarea>`, `<?`, `<!X`, `<![CDATA[`), outside fenced code: one left open would swallow the report's later sections where the
+ * export is rendered with HTML on. Blocks that end at a blank line are left as they are.
+ */
+function escapeClosableHtmlBlocks(text: string): string {
+  let fence: string | null = null;
+  return text
+    .split('\n')
+    .map((line) => {
+      const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+      if (fence === null && fenceMatch) {
+        fence = fenceMatch[1]![0]!;
+        return line;
+      }
+      if (fence !== null) {
+        if (fenceMatch && fenceMatch[1]![0] === fence) fence = null;
+        return line;
+      }
+      return line.replace(/^( {0,3})<(?=!--|\?|![A-Za-z]|!\[CDATA\[|(?:pre|script|style|textarea)(?:[\s>]|$))/i, '$1\\<');
+    })
+    .join('\n');
+}
+
 function truncateMarkdownExcerpt(text: string, max = 1500): string {
-  const clean = stripControlAndBidi(text).replace(/\r\n?/g, '\n');
+  const clean = escapeClosableHtmlBlocks(stripControlAndBidi(text).replace(/\r\n?/g, '\n'));
   if (clean.length <= max) return closeUnclosedFence(clean);
   const sliced = clean.slice(0, max).trimEnd();
   return `${closeUnclosedFence(sliced)}\n…`;

@@ -5051,6 +5051,7 @@
   "loop.host.check.flaky": "不稳定 — 重新运行后通过",
   "loop.host.note.pausedTimedOut": "已暂停循环“{title}”：标准检查连续两次未在时限内完成（30 分钟）。可以缩小测试范围，或直接继续。",
   "loop.ui.pause.checkTimedOut": "因检查超时而暂停",
+  "loop.ui.pause.guardLost": "因守护无法再次读取文件夹而暂停",
   "loop.ui.iteration.flaky": "{count} 项不稳定检查",
   "loop.host.error.workspace": "无法在此工作区启动循环(没有文件夹,或是另一台电脑的工作区)。",
   "loop.host.bot.title": "循环 · {title}",
