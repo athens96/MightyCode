@@ -8,7 +8,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use hkdf::Hkdf;
 use mighty_core::model::{AgentActivity, RunSession, TodoProgress, Workspace};
+use mighty_core::shared_memory::sanitize_secrets_in_words;
 use sha2::{Digest, Sha256};
 
 use crate::push::planner::{clip, one_line};
@@ -151,6 +153,38 @@ pub fn collapse_key(host_id: &str, session_id: &str) -> String {
     out
 }
 
+/// Per-device, per-handle cryptographically keyed FCM collapse key (`lp_<16 lowercase hex>`).
+///
+/// Keyed with the device's 32-byte E2EE push key and salted with the push handle so an untrusted
+/// relay or FCM cannot correlate multiple paired phones to the same session, track sessions across
+/// handle rotations, or offline-guess predictable `session_id`s.
+pub(crate) fn scoped_collapse_key(key: &[u8; 32], handle: &str, session_id: &str) -> String {
+    let mut info = Vec::with_capacity(28 + session_id.len());
+    info.extend_from_slice(b"mighty-progress-collapse-v1:");
+    info.extend_from_slice(session_id.as_bytes());
+    let mut bytes = [0u8; 8];
+    Hkdf::<Sha256>::new(Some(handle.as_bytes()), key)
+        .expand(&info, &mut bytes)
+        .expect("8-byte HKDF output is always valid");
+    let mut out = String::with_capacity(19);
+    out.push_str("lp_");
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// Redacts embedded credentials (Bearer tokens, API keys, inline `KEY=value` secrets, PEM blocks)
+/// before live tool activities or todo labels can leave the host in OS notifications.
+fn sanitize_preview(raw: &str, max_scalars: usize) -> String {
+    let bounded = clip(&one_line(raw), 2048);
+    if bounded.is_empty() {
+        return String::new();
+    }
+    let (sanitized, _) = sanitize_secrets_in_words(&bounded);
+    clip(&one_line(&sanitized), max_scalars)
+}
+
 fn field(json: &mut String, name: &str, value: &str, first: bool) {
     json.push_str(if first { "\"" } else { ",\"" });
     json.push_str(name);
@@ -253,7 +287,8 @@ fn todo_metrics(todos: Option<&TodoProgress>) -> Option<(u32, u32, u8, Option<St
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .or_else(|| item.content.as_deref().filter(|s| !s.trim().is_empty()))
-            .map(|s| clip(&one_line(s), MAX_LABEL_SCALARS));
+            .map(|s| sanitize_preview(s, MAX_LABEL_SCALARS))
+            .filter(|s| !s.is_empty());
         match status {
             "completed" => completed += 1,
             "in_progress" => {
@@ -326,7 +361,7 @@ pub fn extract_progress_snapshots(
 
             let activity = session.current_activity.as_ref();
             let activity_summary = activity
-                .map(|a| clip(&one_line(&a.summary), 200))
+                .map(|a| sanitize_preview(&a.summary, 200))
                 .filter(|s| !s.is_empty());
             let recent_activity_count = session
                 .logs
@@ -514,7 +549,12 @@ impl LiveProgressPlanner {
                 continue;
             };
 
-            let summary = clip(&one_line(&snap.summary), 200);
+            let summary = sanitize_preview(&snap.summary, 200);
+            let sanitized_label = raw_progress
+                .label
+                .as_deref()
+                .map(|l| sanitize_preview(l, MAX_LABEL_SCALARS))
+                .filter(|l| !l.is_empty());
             match self.active.get_mut(&snap.session_id) {
                 None => {
                     // Brand new active run -> emit immediately!
@@ -525,6 +565,7 @@ impl LiveProgressPlanner {
                     };
                     let progress = LiveProgress {
                         percent: raw_progress.percent.min(98),
+                        label: sanitized_label,
                         ..raw_progress.clone()
                     };
                     self.active.insert(
@@ -586,7 +627,11 @@ impl LiveProgressPlanner {
                     prev.workspace = snap.workspace.clone();
                     prev.title = snap.title.clone();
 
-                    let progress = LiveProgress { percent: monotonic_percent, ..raw_progress.clone() };
+                    let progress = LiveProgress {
+                        percent: monotonic_percent,
+                        label: sanitized_label,
+                        ..raw_progress.clone()
+                    };
                     messages.push(LiveProgressMessage {
                         v: 1,
                         id: format!("progress:{}:{}:{}", snap.session_id, prev.run_seq, prev.tick_seq),

@@ -248,8 +248,22 @@ export function clearAllLiveProgress(): void {
   }
 }
 
+const MAX_ACTIVE_LIVE_SESSIONS = 128;
 const seenPushIds = new SeenPushIds();
 const activeLiveSessions = new Map<string, Pick<PushProgress, 'percent' | 'step' | 'total' | 'startedAtMs'>>();
+
+function rememberLiveSession(
+  key: string,
+  state: Pick<PushProgress, 'percent' | 'step' | 'total' | 'startedAtMs'>,
+): void {
+  if (activeLiveSessions.has(key)) {
+    activeLiveSessions.delete(key);
+  } else if (activeLiveSessions.size >= MAX_ACTIVE_LIVE_SESSIONS) {
+    const oldest = activeLiveSessions.keys().next().value;
+    if (oldest !== undefined) activeLiveSessions.delete(oldest);
+  }
+  activeLiveSessions.set(key, state);
+}
 
 export interface ShowPushOptions {
   /** Current epoch ms; when supplied, drops pushes older than 24h or >10m in the future. */
@@ -295,7 +309,7 @@ export async function showPush(
         await dismissSessionLiveProgress(storageId, message.sessionId);
         return;
       }
-      activeLiveSessions.set(sessionKey, {
+      rememberLiveSession(sessionKey, {
         percent: message.progress.percent,
         step: message.progress.step,
         total: message.progress.total,
@@ -309,6 +323,7 @@ export async function showPush(
     if (!pushSettings.get().kinds[message.kind]) return;
     await ensureChannels();
 
+    await liveProgressSettings.ready;
     const previousLive = activeLiveSessions.get(sessionKey);
     const liveEnabled = liveProgressSettings.get().enabled;
 

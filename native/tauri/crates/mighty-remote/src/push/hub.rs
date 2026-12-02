@@ -382,7 +382,6 @@ impl PushHub {
         };
         let host_token = self.identity.host_token();
         let server_id = self.identity.server_id();
-        let host_id = self.identity.host_id();
         let seen = {
             let mut viewing = lock(&self.viewing);
             viewing.retain(|_, view| view.until_ms > now);
@@ -393,16 +392,16 @@ impl PushHub {
             let Some(plaintext) = message.encoded_for_push() else {
                 continue;
             };
-            let collapse = progress::collapse_key(&host_id, &message.session_id);
             for device in recipients::progress_targets(&message.session_id, &devices, &seen, now) {
                 let Some(key) = seal::key(&device.token_hash, &device.device_id) else {
                     continue;
                 };
                 let Ok(payload) = seal::seal(&plaintext, &key, &device.handle, None) else { continue };
+                let collapse = progress::scoped_collapse_key(&key, &device.handle, &message.session_id);
                 let request = PushSendRequest { server_id: server_id.clone(), handle: device.handle.clone(), payload };
                 let (hub, collapse, url, token, device_id, message_id, seams) = (
                     self.clone(),
-                    Some(collapse.clone()),
+                    Some(collapse),
                     url.clone(),
                     host_token.to_string(),
                     device.device_id.clone(),

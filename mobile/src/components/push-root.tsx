@@ -81,30 +81,37 @@ export function PushRoot() {
         show: (spec) => displayLiveProgress(spec),
         cancel: (id, tag) => cancelLiveProgress(id, tag),
       });
-      const reconcileNow = (): void => {
-        const enabled = liveProgressSettings.get().enabled;
-        if (!enabled) {
+      let reconcileSeq = 0;
+      const reconcileNow = async (): Promise<void> => {
+        const seq = ++reconcileSeq;
+        await liveProgressSettings.ready;
+        if (gone || seq !== reconcileSeq) return;
+        if (!liveProgressSettings.get().enabled) {
           clearAllLiveProgress();
+        } else {
+          const hosts = useHostsStore.getState().hosts;
+          await Promise.all(hosts.map((host) => workspaceMute.load(host.id).catch(() => undefined)));
+          if (gone || seq !== reconcileSeq) return;
         }
+        const enabled = liveProgressSettings.get().enabled;
+        if (!enabled) clearAllLiveProgress();
         const live = useLiveStore.getState();
-        void coordinator
-          .reconcile({
-            hosts: useHostsStore.getState().hosts,
-            states: live.states,
-            details: live.details,
-            loopsByHost: useLoopsStore.getState().hosts,
-            viewing: currentViewingSession(),
-            enabled,
-            isWorkspaceMuted: (storageId, workspaceId) =>
-              workspaceMute.mutedNow(storageId).includes(workspaceId),
-          })
-          .catch(() => undefined);
+        await coordinator.reconcile({
+          hosts: useHostsStore.getState().hosts,
+          states: live.states,
+          details: live.details,
+          loopsByHost: useLoopsStore.getState().hosts,
+          viewing: currentViewingSession(),
+          enabled,
+          isWorkspaceMuted: (storageId, workspaceId) =>
+            workspaceMute.mutedNow(storageId).includes(workspaceId),
+        });
       };
       const scheduleReconcile = (): void => {
         if (liveSyncTimer !== undefined) clearTimeout(liveSyncTimer);
         liveSyncTimer = setTimeout(() => {
           liveSyncTimer = undefined;
-          reconcileNow();
+          void reconcileNow().catch(() => undefined);
         }, LIVE_SYNC_DEBOUNCE_MS);
       };
       cleanups.push(
