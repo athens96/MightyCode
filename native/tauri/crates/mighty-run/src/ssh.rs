@@ -56,6 +56,60 @@ impl SshLaunch {
     /// The far side's script of a run (what [`SshLaunch::run_request`] sends under `/bin/sh -c`; MC-40's held run starts it
     /// detached): only [`FORWARDED_ENV`] names of `env` go into it.
     pub fn run_script(&self, program: &str, args: &[String], env: &BTreeMap<String, String>) -> Result<String, String> {
+        command::run_script(&self.dir, program, args, &Self::forwarded(env)).map_err(|what| format!("ssh: invalid {what}"))
+    }
+
+    /// MC-205: [`SshLaunch::run_script`] for a Claude run that continues `session`: whether that session ran in Code Mode is in its
+    /// record on the far side, so the far side's script reads it as the run starts ([`command::run_script_continuing`]). A session
+    /// that did is continued with Code Mode on (the variable `1`, and in `--settings`' `env` beside what `args` already set there);
+    /// any other starts exactly as [`SshLaunch::run_script`] would start it, with the variable `0`.
+    pub fn continuing_script(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+        session: &str,
+    ) -> Result<String, String> {
+        if !mighty_core::wire::session_identifier(session) {
+            return Err("ssh: invalid session".into());
+        }
+        let mut args = args.to_vec();
+        let mut settings = String::new();
+        let at = match args.iter().position(|a| a == "--settings").filter(|at| at + 1 < args.len()) {
+            Some(at) => {
+                settings = args.remove(at + 1);
+                args.remove(at);
+                at
+            }
+            None => args.iter().position(|a| a == "--resume").unwrap_or(args.len()),
+        };
+        let mut found =
+            serde_json::from_str::<serde_json::Value>(&settings).ok().filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}));
+        if !found["env"].is_object() {
+            found["env"] = serde_json::json!({});
+        }
+        found["env"][crate::code_mode::ENV] = serde_json::Value::String("1".into());
+        let found = crate::text_json::wire(&found);
+        let continued = command::Continued {
+            record: &format!("{session}.jsonl"),
+            line: crate::code_mode::RECORD_LINE,
+            variable: crate::code_mode::ENV,
+            at,
+            settings: &settings,
+            settings_found: &found,
+        };
+        command::run_script_continuing(&self.dir, program, &args, &Self::forwarded(env), &continued)
+            .map_err(|what| format!("ssh: invalid {what}"))
+    }
+
+    /// The local request of a run whose far side runs `script` (one [`SshLaunch::run_script`] or [`SshLaunch::continuing_script`]
+    /// made), as [`SshLaunch::run_request`] makes it.
+    pub fn script_request(&self, script: &str, env: &BTreeMap<String, String>) -> SpawnRequest {
+        self.request(command::run_args(&self.target, &self.mux, command::sh(script)), env)
+    }
+
+    /// What of a run's environment goes to the far side.
+    fn forwarded(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         // MC-47: a pane worktree's own values (its PORT, port block and folders on the machine) go too; none is a secret.
         let mut forwarded: BTreeMap<String, String> = env
             .iter()
@@ -70,7 +124,7 @@ impl SshLaunch {
         // As a local run: the spawn sets `NO_COLOR=1` after the run's environment (`SpawnRequest::new`, `cli_request`), so the CLI on
         // the far side gets it whether or not this computer's environment has it.
         forwarded.insert("NO_COLOR".into(), "1".into());
-        command::run_script(&self.dir, program, args, &forwarded).map_err(|what| format!("ssh: invalid {what}"))
+        forwarded
     }
 
     /// A shell pane's one-shot command, run by the far side's login shell in the folder.

@@ -1,6 +1,6 @@
 # Claude 코드 모드 (실험): 쓸 때와 안 쓸 때
 
-> 코드: `native/tauri/crates/mighty-run/src/code_mode.rs`. 테스트: `native/tauri/crates/mighty-run/tests/code_mode.rs`, `native/tauri/crates/mighty-run/tests/code_mode_continued.rs`, `native/tauri/crates/mighty-run/tests/code_mode_refusal.rs`, `native/tauri/crates/mighty-core/tests/terminal_code_mode.rs`. 일감: MC-194(묶음), MC-195(판단), MC-196(코드 모드 세션 이어가기), MC-197(터미널 창 스위치), MC-199(실물 표본), MC-200(거절 안내).
+> 코드: `native/tauri/crates/mighty-run/src/code_mode.rs`. 테스트: `native/tauri/crates/mighty-run/tests/code_mode.rs`, `native/tauri/crates/mighty-run/tests/code_mode_continued.rs`, `native/tauri/crates/mighty-run/tests/code_mode_refusal.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh.rs`, `native/tauri/crates/mighty-core/tests/terminal_code_mode.rs`. 일감: MC-194(묶음), MC-195(판단), MC-196(코드 모드 세션 이어가기), MC-197(터미널 창 스위치), MC-199(실물 표본), MC-200(거절 안내), MC-205(SSH 워크스페이스).
 > 조사일 2026-12-02, Claude Code 2.1.334. 출처: [공식 문서](https://code.claude.com/docs/en/code-mode)와 아래 "재 본 것".
 
 코드 모드는 Claude Code 2.1.323에 들어온 실험 기능이다. Claude가 도구를 하나씩 부르는 대신 JavaScript 한 덩어리를 써서 여러 도구 호출을 한 번에 실행한다. 그 코드는 `REPL`이라는 도구 하나로 실행되고, 코드 안의 셸 명령·파일 편집·MCP 호출은 원래 도구 이름(`Bash`, `Edit` 등)으로 권한 규칙과 `PreToolUse` 훅을 거친다. 실험 기능이라 언제든 바뀌거나 없어질 수 있다.
@@ -24,6 +24,7 @@
 | 헤드리스: 에이전트 창, 루프 (베타), 봇, 위임 자식, 한 번짜리 읽기(모델 목록, 조언, 작업 지도, 커밋 메시지) | `Skip(Headless)` | 환경에 `0` |
 | 코드 모드로 진행한 세션을 이어가는 에이전트 창 실행 (MC-196) | `Use` | 환경에 `1`, `--settings`의 `env`에 `1` |
 | SSH 워크스페이스의 Claude 실행 | `Skip(Headless)` | `0`을 먼 쪽에 전달(`ssh::FORWARDED_ENV`) |
+| SSH 워크스페이스에서 세션을 이어가는 Claude 실행 (MC-205) | 먼 쪽이 정함 | 먼 쪽 기록에 코드 모드 줄이 있으면 `1`과 `--settings`의 `env`에 `1`, 없으면 `0` |
 | 이 컴퓨터의 터미널 창, 사용자가 스위치를 켰고 앱이 찾은 CLI가 2.1.323 이상이거나 버전을 모름 | `Use` | 환경에 `1` |
 | 터미널 창, 스위치가 꺼짐(기본) | `Skip(NotChosen)` | 건드리지 않음 |
 | 터미널 창, 스위치를 켰지만 앱이 찾은 CLI가 2.1.323 미만 | `Skip(VersionTooOld)` | 건드리지 않음 |
@@ -35,11 +36,18 @@
 - **버전을 모르면 왜 쓰나.** 앱이 CLI를 아직 찾지 않았거나 못 찾았어도 터미널의 `PATH`에는 `claude`가 있을 수 있다. 코드 모드가 없는 CLI는 이 변수를 무시하므로 넣어서 잃는 것이 없다. 반대로 건너뛰면 스위치를 켰는데도 조용히 안 켜지는 경우가 생긴다.
 - **다른 CLI와 셸 창의 명령**(Codex, pi, `kind == "shell"`)에는 아무것도 넣지 않는다.
 
+### SSH 워크스페이스 (MC-205)
+
+세션 기록이 먼 쪽에 있어 앱이 읽지 못한다. 그래서 세션을 이어가는 Claude 실행은 **먼 쪽에서 실행을 시작하는 스크립트가 직접 본다**(`SshLaunch::continuing_script`, `mighty-core`의 `command::run_script_continuing`). `/bin/sh`가 `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/<세션>.jsonl`에서 `grep -qsF`로 코드 모드 줄(`code_mode::RECORD_LINE`)을 찾고, 있으면 변수 `1`과 `--settings`(실행이 이미 넣던 값에 변수를 더한 것)로, 없으면 원래 실행 그대로 `0`으로 시작한다. 같은 스크립트 안이라 왕복이 늘지 않는다. 새 대화는 볼 기록이 없으므로 스크립트가 전과 같다.
+
+- 이 컴퓨터의 판단(`ran_in_code_mode`)은 읽은 마지막 줄을 따르지만, 먼 쪽은 줄이 하나라도 있으면 켠다.
+- 먼 쪽 로그인 셸의 프로필에서만 `CLAUDE_CONFIG_DIR`을 정했다면 `/bin/sh`가 그 값을 모른다. 그때는 기록을 못 찾아 `0`으로 시작하고 Claude Code가 거절한다.
+- `MIGHTY_CODE_MODE`, `MIGHTY_CODE_MODE_SETTINGS` 두 값이 먼 쪽 CLI의 환경에 남는다. 스크립트가 판단을 로그인 셸에 넘기는 데 쓴다.
+
 ### 이어가지 못하는 경우
 
-- **SSH 워크스페이스.** 세션 기록이 먼 쪽에 있어 앱이 읽지 못한다. 실행은 `0`으로 시작하고 Claude Code가 거절한다(MC-205).
-- **사용자의 `~/.claude/settings.json`에 `0`이 있을 때.** `0`이 이긴다. Claude Code가 거절한다.
-- Claude Code의 거절 문구는 영어이고 `--settings`를 고치라고 안내해서 창에서는 할 수 없는 일이다. 그래서 앱은 그 줄(`code_mode::refused`)을 자기 말(`run.error.codeModeResume`)로 바꿔 보여 준다(MC-200): 코드 모드 세션이라 코드 모드 없이는 이어갈 수 없고, 설정이나 셸의 `0`을 지우거나, SSH 머신의 세션은 그 머신의 터미널에서 이어가라는 안내다. 창은 그 세션을 잊지 않는다(없는 대화를 가리킬 때의 `resume::lost`와 다르다).
+- **사용자의 `~/.claude/settings.json`에 `0`이 있을 때**(SSH 워크스페이스에서는 먼 쪽 기기의 설정). `0`이 이긴다. Claude Code가 거절한다.
+- Claude Code의 거절 문구는 영어이고 `--settings`를 고치라고 안내해서 창에서는 할 수 없는 일이다. 그래서 앱은 그 줄(`code_mode::refused`)을 자기 말(`run.error.codeModeResume`)로 바꿔 보여 준다(MC-200): 코드 모드 세션이라 코드 모드 없이는 이어갈 수 없고, 설정이나 셸의 `0`을 지우고, SSH 머신의 세션이면 그 머신의 설정을 보라는 안내다. 창은 그 세션을 잊지 않는다(없는 대화를 가리킬 때의 `resume::lost`와 다르다).
 
 ## 터미널 창의 스위치 (MC-197)
 
@@ -57,7 +65,7 @@
 
 맞지 않는 경우:
 
-- **코드 모드 없이도 이어가야 할 세션.** 코드 모드 세션은 그 뒤로 코드 모드로만 이어갈 수 있다. 이 컴퓨터의 에이전트 창은 그렇게 이어가지만(MC-196), SSH 워크스페이스와 코드 모드를 끈 다른 도구에서는 이어가지 못한다.
+- **코드 모드 없이도 이어가야 할 세션.** 코드 모드 세션은 그 뒤로 코드 모드로만 이어갈 수 있다. 에이전트 창은 그렇게 이어가지만(MC-196, MC-205), 코드 모드를 끈 다른 도구에서는 이어가지 못한다.
 - **한 단계씩 승인하며 보고 싶은 작업.** 자동 모드의 분류기는 도구 호출마다가 아니라 코드 한 덩어리를 검토하고, 실행 중에 계산되는 값은 보지 못한다. (앱의 승인 카드는 코드가 부르는 호출마다 그대로 뜬다. 아래 "재 본 것".)
 - **Claude Code 샌드박스에 기대는 작업.** 샌드박스는 코드가 실행하는 셸 명령에만 적용된다. JavaScript 자체와 그 파일·웹·MCP 호출은 샌드박스 밖에서 돈다.
 - **Remote Control, Claude in Chrome, 컴퓨터 유즈가 필요한 세션.** 코드 모드 세션에서는 쓸 수 없다.
@@ -130,7 +138,7 @@ clean CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --print --max-turns 1 --resume
 
 ## 아직 모르는 것
 
-- SSH 기기에서 코드 모드 세션을 알아보는 방법(MC-205).
+- 실제 SSH 기기에서의 동작. 먼 쪽 스크립트는 이 컴퓨터의 `sh`·`bash`·`zsh`와 stand-in `ssh`로만 돌려 봤다.
 - 계획 모드(`ExitPlanMode`)와 질문(`AskUserQuestion`)이 코드 모드 스트림에서 나오는 모양. 재지 않았다.
 - 앱의 Mods 연결(`mighty-bridge`의 훅)이 코드 모드 실행에서 보내는 이벤트. 훅이 호출마다 불리는 것까지만 쟀다.
 - 긴 작업에서의 이득. 위 비교는 1분 안쪽의 작은 요청이다.

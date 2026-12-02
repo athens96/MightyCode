@@ -13,6 +13,7 @@
 //!   its environment. Its stream names the calls Claude's code makes as an ordinary run names them (`Bash`, `Edit`, `Write`; `REPL`
 //!   is not in the stream), and each still asks for approval by its own name, so the tool cards, the approval cards, the file
 //!   changes and the sandbox reviewer read it as they read any run. [`recorded`] reads whether a session ran in Code Mode.
+//!   MC-205: an SSH machine's records are over there, so its run's own script looks ([`crate::ssh::SshLaunch::continuing_script`]).
 //! - A **terminal** launch (the person's own interactive `claude` in a terminal pane) uses it when the person chose it (MC-197:
 //!   에이전트 창's switch, off until they turn it on), unless the CLI the app found is known to be too old. Otherwise the app leaves
 //!   the variable alone: the person's own setting stands in their own shell. [`TerminalShell`] is a terminal pane's environment.
@@ -131,11 +132,16 @@ impl Decision {
 pub const REFUSAL: &str = "This session was started in Code Mode";
 
 /// MC-200: whether `line` is Claude Code's refusal to continue a Code Mode session. A continued launch has Code Mode on, so this is
-/// left for a session on an SSH machine (its record is not here to read) and for a `0` in the person's own Claude settings, which
-/// wins over the run's `1`.
+/// left for a `0` in the person's own Claude settings (an SSH machine's own, for its runs), which wins over the run's `1`, and for a
+/// record the launch could not read.
 pub fn refused(line: &str) -> bool {
     line.contains(REFUSAL)
 }
+
+/// The text a line of a session's record has when the session ran in Code Mode, as Claude Code writes it
+/// (`{"type":"repl-mode","replMode":true,"sessionId":"…"}`). MC-205: what an SSH machine's own `grep` looks for, since its records
+/// are not here for [`ran_in_code_mode`] to read. Inside a message's text the quotes would be escaped, so only the line itself has it.
+pub const RECORD_LINE: &str = "\"type\":\"repl-mode\",\"replMode\":true";
 
 /// How much of a session's record is read from each end for its Code Mode lines.
 const RECORD_END_BYTES: u64 = 1024 * 1024;

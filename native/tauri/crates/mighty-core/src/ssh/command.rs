@@ -236,6 +236,86 @@ pub fn run_script(dir: &str, program: &str, args: &[String], env: &BTreeMap<Stri
     Ok(format!("cd {} || exit 1\n{}", quote_dir(dir), login_exec(&inner)))
 }
 
+/// MC-205: what the far side decides as it starts a run that continues a session of Claude Code's: whether that session ran in Code
+/// Mode, which only its record over there says (`<Claude's folder>/projects/<a folder's name>/<record>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Continued<'a> {
+    /// The record's file name (`<session>.jsonl`): a name, never a path.
+    pub record: &'a str,
+    /// The text a line of the record has when the session ran in Code Mode.
+    pub line: &'a str,
+    /// The variable the run starts with: `1` when the line is there, else `0`.
+    pub variable: &'a str,
+    /// Where among `args` the run's `--settings` goes (the words are left out when the value is empty).
+    pub at: usize,
+    /// The `--settings` value of a run without Code Mode (empty for none), and of a run with it.
+    pub settings: &'a str,
+    pub settings_found: &'a str,
+}
+
+/// The two values the far side's `/bin/sh` works out for a continued run, read by the command the login shell runs.
+const CONTINUED_MODE: &str = "MIGHTY_CODE_MODE";
+const CONTINUED_SETTINGS: &str = "MIGHTY_CODE_MODE_SETTINGS";
+
+/// MC-205: [`run_script`] for a run that continues a session: `/bin/sh` on the far side looks at the session's record first (one
+/// `grep` that stops at the first line found, in the same script, so no round trip is added) and the command then starts with what
+/// it found. `args` are the run's without `--settings`; `env`'s own value for the variable is not used.
+pub fn run_script_continuing(
+    dir: &str,
+    program: &str,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+    continued: &Continued<'_>,
+) -> Result<String, &'static str> {
+    if !valid_program(program) {
+        return Err("program");
+    }
+    let name = continued.record;
+    if name.is_empty() || name.contains(['/', '\0']) || name.starts_with('.') || continued.at > args.len() {
+        return Err("session");
+    }
+    if !valid_env_name(continued.variable)
+        || [continued.line, continued.settings, continued.settings_found].iter().any(|t| t.contains('\0'))
+    {
+        return Err("environment");
+    }
+    let mut inner = String::from("exec env");
+    for (name, value) in env.iter().filter(|(name, _)| name.as_str() != continued.variable) {
+        if !valid_env_name(name) || value.contains('\0') {
+            return Err("environment");
+        }
+        inner.push(' ');
+        inner.push_str(&quote(&format!("{name}={value}")));
+    }
+    inner.push_str(&format!(" {}=\"${CONTINUED_MODE}\" {}", continued.variable, quote(program)));
+    for (index, arg) in args.iter().enumerate() {
+        if arg.contains('\0') {
+            return Err("argument");
+        }
+        if index == continued.at {
+            inner.push_str(&format!(" ${{{CONTINUED_SETTINGS}:+--settings}} ${{{CONTINUED_SETTINGS}:+\"${CONTINUED_SETTINGS}\"}}"));
+        }
+        inner.push(' ');
+        inner.push_str(&quote(arg));
+    }
+    if continued.at == args.len() {
+        inner.push_str(&format!(" ${{{CONTINUED_SETTINGS}:+--settings}} ${{{CONTINUED_SETTINGS}:+\"${CONTINUED_SETTINGS}\"}}"));
+    }
+    // A pattern that names no record stays as it is, and `grep -s` says nothing of a file that is not there.
+    let look = format!(
+        "{CONTINUED_MODE}=0\n{CONTINUED_SETTINGS}={off}\n\
+         for r in \"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"/projects/*/{record}; do\n\
+         if grep -qsF -e {line} \"$r\"; then {CONTINUED_MODE}=1; {CONTINUED_SETTINGS}={on}; fi\n\
+         done\n\
+         export {CONTINUED_MODE} {CONTINUED_SETTINGS}",
+        off = quote(continued.settings),
+        on = quote(continued.settings_found),
+        record = quote(name),
+        line = quote(continued.line),
+    );
+    Ok(format!("cd {} || exit 1\n{look}\n{}", quote_dir(dir), login_exec(&inner)))
+}
+
 /// The remote command of a run ([`run_script`] under [`sh`]).
 pub fn run_command(dir: &str, program: &str, args: &[String], env: &BTreeMap<String, String>) -> Result<String, &'static str> {
     run_script(dir, program, args, env).map(|script| sh(&script))

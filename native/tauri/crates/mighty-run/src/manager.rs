@@ -1882,8 +1882,17 @@ impl Exec {
             environment.insert("CLAUDE_CODE_EFFORT_LEVEL".into(), effort);
         }
         // MC-40: the CLI runs held on the far side (it outlives a dropped connection); the direct request is the fallback.
-        *held = Some(ssh.run_script(providers::executable(provider), &arguments, environment).map_err(Failure::Error)?);
-        ssh.run_request(providers::executable(provider), &arguments, environment).map_err(Failure::Error)
+        // MC-205: a Claude run that continues a session lets the far side say whether that session ran in Code Mode (its record is
+        // there, not here) and starts with Code Mode on only then.
+        let program = providers::executable(provider);
+        let script = match request.resume_id.as_deref().filter(|_| provider == "claude") {
+            Some(session) => ssh.continuing_script(program, &arguments, environment, session),
+            None => ssh.run_script(program, &arguments, environment),
+        }
+        .map_err(Failure::Error)?;
+        let launch = ssh.script_request(&script, environment);
+        *held = Some(script);
+        Ok(launch)
     }
 
     /// MC-34: the run's sandbox, when its workspace has it on: its proxy and gate started, its profile written and `launch` wrapped
@@ -2027,7 +2036,7 @@ impl Exec {
         // settings say (a shell pane's command is the person's own and keeps what they set).
         if provider == "claude" && request.kind != "shell" {
             // MC-196: except the run that continues a session that ran in Code Mode, which Claude Code continues no other way. The
-            // session's record is read on this computer; an SSH machine's is not here to read.
+            // session's record is read on this computer; an SSH machine's is not here to read (MC-205: its far side looks).
             if ssh.is_none()
                 && let Some(session) = request.resume_id.clone()
             {

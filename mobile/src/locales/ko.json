@@ -959,7 +959,7 @@
   "run.error.localWorkspaceNotRegistered": "등록된 로컬 워크스페이스가 아닙니다.",
   "run.error.modsResourceMissing": "Mighty bridge Mod 리소스를 찾을 수 없습니다.",
   "run.error.modsVersionRequired": "Claude Mods 연결은 2.1.271 이상의 공개 API를 기준으로 합니다.",
-  "run.error.codeModeResume": "이 세션은 Claude Code의 코드 모드로 진행되어 코드 모드를 켠 채로만 이어갈 수 있는데, 이번 실행은 코드 모드가 꺼져 있었습니다. Claude 설정(~/.claude/settings.json)이나 셸에 CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0이 있으면 지우고 다시 보내세요. SSH 머신의 세션은 그 머신의 터미널에서 이어가세요.",
+  "run.error.codeModeResume": "이 세션은 Claude Code의 코드 모드로 진행되어 코드 모드를 켠 채로만 이어갈 수 있는데, 이번 실행은 코드 모드가 꺼져 있었습니다. Claude 설정(~/.claude/settings.json)이나 셸에 CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0이 있으면 지우고 다시 보내세요. SSH 머신의 세션이면 그 머신의 Claude 설정과 셸을 확인하세요.",
   "run.error.outputTruncated": "출력이 2MB를 넘어서 이후 표시를 생략합니다.",
   "run.error.sessionNotInWorkspace": "현재 워크스페이스의 실행 창이 아닙니다.",
   "run.error.stopTimeout": "프로세스 종료가 지연되고 있습니다.",
