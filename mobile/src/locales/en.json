@@ -4465,6 +4465,7 @@
   "bot.sidebar.workspaceBots": "Workspace bots",
   "bot.sidebar.otherBots": "Independent bots",
   "bot.sidebar.showInList": "Click to show it in the Bots tab",
+  "bot.sidebar.showLoop": "Click to show this bot's loop in the Loops tab",
   "bot.asleep.refused": "@{handle} is asleep and takes no requests.",
   "bot.budget.spent": "@{handle} has spent its budget for today ({spent} of {budget}).",
   "bot.dialog.permission": "Permission (also used when it runs without you)",

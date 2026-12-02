@@ -4465,6 +4465,7 @@
   "bot.sidebar.workspaceBots": "工作区机器人",
   "bot.sidebar.otherBots": "独立机器人",
   "bot.sidebar.showInList": "点击可在机器人标签中查看",
+  "bot.sidebar.showLoop": "点击可在循环标签中查看此机器人的循环",
   "bot.asleep.refused": "@{handle} 正在休眠，不接受请求。",
   "bot.budget.spent": "@{handle} 今天的预算已用完（{spent} / {budget}）。",
   "bot.dialog.permission": "权限（无人值守运行时也使用此权限）",

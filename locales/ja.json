@@ -4465,6 +4465,7 @@
   "bot.sidebar.workspaceBots": "ワークスペースのボット",
   "bot.sidebar.otherBots": "独立したボット",
   "bot.sidebar.showInList": "クリックするとボットタブで表示",
+  "bot.sidebar.showLoop": "クリックするとループタブでこのボットのループを表示",
   "bot.asleep.refused": "@{handle} は休止中のため、リクエストを受け付けません。",
   "bot.budget.spent": "@{handle} は今日の予算を使い切りました（{spent} / {budget}）。",
   "bot.dialog.permission": "権限（人がいないときの実行にも使います）",

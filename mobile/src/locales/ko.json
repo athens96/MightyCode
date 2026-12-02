@@ -4465,6 +4465,7 @@
   "bot.sidebar.workspaceBots": "워크스페이스 봇",
   "bot.sidebar.otherBots": "독립 봇",
   "bot.sidebar.showInList": "누르면 봇 탭에서 보기",
+  "bot.sidebar.showLoop": "누르면 루프 탭에서 이 봇의 루프 보기",
   "bot.asleep.refused": "@{handle} 봇은 자는 중이라 요청을 받지 않습니다.",
   "bot.budget.spent": "@{handle} 봇은 오늘 예산을 다 썼습니다({spent} / {budget}).",
   "bot.dialog.permission": "권한 (사람 없이 실행될 때도 이 권한을 씁니다)",

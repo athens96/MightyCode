@@ -23,7 +23,7 @@ import {
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
   iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
   defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, stateChip, toggleDraftCriterion, toggleLens,
-  formatElapsed, loopMergeAction, loopOffersResolve, loopReview, offersDiscard, loopStages, progressLine, progressWords, verdictChip,
+  formatElapsed, loopMergeAction, loopOfBotPane, loopOffersResolve, loopReview, offersDiscard, loopStages, progressLine, progressWords, verdictChip,
 } from './model';
 import { buildLoopReport } from './report';
 import type { LoopIteration, LoopRecord } from './types';
@@ -726,6 +726,17 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect(closed).toContain('loop.ui.detail.closeLoop');
     expect(closed).not.toContain(merge);
     expect(hero(merged, false, { onCloseLoop: undefined })).not.toContain('data-testid="loop-close-loop"');
+  });
+
+  it('MC-207: a pane is a loop\'s own bot when that loop made it; the newest such loop wins', () => {
+    const older = makeLoop({ id: 'old', bot: 'cloud', paneId: 'p1', startedAt: '2026-12-01T00:00:00Z' });
+    const newer = makeLoop({ id: 'new', bot: 'cloud', paneId: 'p1', startedAt: '2026-12-02T00:00:00Z' });
+    const inPane = makeLoop({ id: 'pane', bot: null, paneId: 'p1' });
+    expect(loopOfBotPane([older, newer, inPane], 'p1')?.id).toBe('new');
+    expect(loopOfBotPane([newer, older], 'p1')?.id).toBe('new');
+    // A loop run in an ordinary pane does not make that pane its bot.
+    expect(loopOfBotPane([inPane], 'p1')).toBeUndefined();
+    expect(loopOfBotPane([older], 'p2')).toBeUndefined();
   });
 
   it('MC-206: a merge refused for a conflict says so, and the bot can be asked to resolve it before merging again', () => {
