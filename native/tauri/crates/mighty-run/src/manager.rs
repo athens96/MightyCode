@@ -1893,6 +1893,10 @@ impl Exec {
         // MC-40: the CLI runs held on the far side (it outlives a dropped connection); the direct request is the fallback.
         // MC-205: a Claude run that continues a session lets the far side say whether that session ran in Code Mode (its record is
         // there, not here) and starts with Code Mode on only then.
+        // Code Mode's switch is the app's to give a Claude run only: another CLI keeps the far side's own value, never this computer's.
+        if provider != "claude" {
+            environment.remove(crate::code_mode::ENV);
+        }
         let program = providers::executable(provider);
         let script = match request.resume_id.as_deref().filter(|_| provider == "claude") {
             Some(session) => ssh.continuing_script(program, &arguments, environment, session),
@@ -2860,7 +2864,7 @@ impl Exec {
                     }
                     // MC-200: Claude Code's refusal to continue a Code Mode session with Code Mode off, in the app's words: its own
                     // tell of `--settings`, which is not the person's to set in a pane.
-                    if request.kind != "shell" && request.provider == "claude" && crate::code_mode::refused(&line) {
+                    if request.kind != "shell" && request.provider == "claude" && crate::code_mode::refused_for_off_value(&line) {
                         Self::log(&exec.run, &exec.emit, "error", &strings::get("run.error.codeModeResume"));
                         continue;
                     }

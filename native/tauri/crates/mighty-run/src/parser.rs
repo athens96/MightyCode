@@ -649,13 +649,21 @@ impl OutputParser {
                 let text = match meta::prop(root, "errors") {
                     Some(Value::Array(errors)) => {
                         let fallback = strings::get("run.activity.error");
-                        errors.iter().map(|e| Self::error_text(Some(e), &fallback)).collect::<Vec<_>>().join("\n")
+                        // MC-200: Claude Code writes its Code Mode refusal on stderr too, where the run says it in the app's words.
+                        errors
+                            .iter()
+                            .map(|e| Self::error_text(Some(e), &fallback))
+                            .filter(|text| !crate::code_mode::refused_for_off_value(text))
+                            .collect::<Vec<_>>()
+                            .join("\n")
                     }
                     _ => meta::text(root, "result")
                         .map(str::to_string)
                         .unwrap_or_else(|| strings::get_with("run.error.providerRun", &claude)),
                 };
-                self.log("error", &text);
+                if !text.is_empty() {
+                    self.log("error", &text);
+                }
             } else if !inner.assistant_seen {
                 let result = meta::text(root, "result").unwrap_or("").to_string();
                 self.assistant(inner, &result, None);

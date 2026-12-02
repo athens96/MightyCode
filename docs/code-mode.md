@@ -1,6 +1,6 @@
 # Claude 코드 모드 (실험): 쓸 때와 안 쓸 때
 
-> 코드: `native/tauri/crates/mighty-run/src/code_mode.rs`. 테스트: `native/tauri/crates/mighty-run/tests/code_mode.rs`, `native/tauri/crates/mighty-run/tests/code_mode_continued.rs`, `native/tauri/crates/mighty-run/tests/code_mode_refusal.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh.rs`, `native/tauri/crates/mighty-core/tests/terminal_code_mode.rs`. 일감: MC-194(묶음), MC-195(판단), MC-196(코드 모드 세션 이어가기), MC-197(터미널 창 스위치), MC-199(실물 표본), MC-200(거절 안내), MC-205(SSH 워크스페이스).
+> 코드: `native/tauri/crates/mighty-run/src/code_mode.rs`. 테스트: `native/tauri/crates/mighty-run/tests/code_mode.rs`, `native/tauri/crates/mighty-run/tests/code_mode_continued.rs`, `native/tauri/crates/mighty-run/tests/code_mode_refusal.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh_other_clis.rs`, `native/tauri/crates/mighty-core/tests/terminal_code_mode.rs`. 일감: MC-194(묶음), MC-195(판단), MC-196(코드 모드 세션 이어가기), MC-197(터미널 창 스위치), MC-199(실물 표본), MC-200(거절 안내), MC-205(SSH 워크스페이스).
 > 조사일 2026-12-02, Claude Code 2.1.334. 출처: [공식 문서](https://code.claude.com/docs/en/code-mode)와 아래 "재 본 것".
 
 코드 모드는 Claude Code 2.1.323에 들어온 실험 기능이다. Claude가 도구를 하나씩 부르는 대신 JavaScript 한 덩어리를 써서 여러 도구 호출을 한 번에 실행한다. 그 코드는 `REPL`이라는 도구 하나로 실행되고, 코드 안의 셸 명령·파일 편집·MCP 호출은 원래 도구 이름(`Bash`, `Edit` 등)으로 권한 규칙과 `PreToolUse` 훅을 거친다. 실험 기능이라 언제든 바뀌거나 없어질 수 있다.
@@ -24,6 +24,7 @@
 | 헤드리스: 에이전트 창, 루프 (베타), 봇, 위임 자식, 한 번짜리 읽기(모델 목록, 조언, 작업 지도, 커밋 메시지) | `Skip(Headless)` | 환경에 `0` |
 | 코드 모드로 진행한 세션을 이어가는 에이전트 창 실행 (MC-196) | `Use` | 환경에 `1`, `--settings`의 `env`에 `1` |
 | SSH 워크스페이스의 Claude 실행 | `Skip(Headless)` | `0`을 먼 쪽에 전달(`ssh::FORWARDED_ENV`) |
+| SSH 워크스페이스의 Codex·pi·Antigravity 실행 | 해당 없음 | 이 컴퓨터의 값은 보내지 않음: 먼 쪽 머신의 값 그대로 |
 | SSH 워크스페이스에서 세션을 이어가는 Claude 실행 (MC-205) | 먼 쪽이 정함 | 먼 쪽 기록에 코드 모드 줄이 있으면 `1`과 `--settings`의 `env`에 `1`, 없으면 `0` |
 | 이 컴퓨터의 터미널 창, 사용자가 스위치를 켰고 앱이 찾은 CLI가 2.1.323 이상이거나 버전을 모름 | `Use` | 환경에 `1` |
 | 터미널 창, 스위치가 꺼짐(기본) | `Skip(NotChosen)` | 건드리지 않음 |
@@ -63,7 +64,7 @@
 ### 이어가지 못하는 경우
 
 - **사용자의 `~/.claude/settings.json`에 `0`이 있을 때**(SSH 워크스페이스에서는 먼 쪽 기기의 설정). `0`이 이긴다. Claude Code가 거절한다.
-- Claude Code의 거절 문구는 영어이고 `--settings`를 고치라고 안내해서 창에서는 할 수 없는 일이다. 그래서 앱은 그 줄(`code_mode::refused`)을 자기 말(`run.error.codeModeResume`)로 바꿔 보여 준다(MC-200): 코드 모드 세션이라 코드 모드 없이는 이어갈 수 없고, 설정이나 셸의 `0`을 지우고, SSH 머신의 세션이면 그 머신의 설정을 보라는 안내다. 창은 그 세션을 잊지 않는다(없는 대화를 가리킬 때의 `resume::lost`와 다르다).
+- Claude Code의 거절 문구는 영어이고 `--settings`를 고치라고 안내해서 창에서는 할 수 없는 일이다. 그래서 앱은 그 줄(`code_mode::refused`)을 자기 말(`run.error.codeModeResume`)로 바꿔 보여 준다(MC-200): 코드 모드 세션이라 코드 모드 없이는 이어갈 수 없고, 설정이나 셸의 `0`을 지우고, SSH 머신의 세션이면 그 머신의 설정을 보라는 안내다. 창은 그 세션을 잊지 않는다(없는 대화를 가리킬 때의 `resume::lost`와 다르다). 바꾸는 것은 코드 모드가 꺼져서 거절한 줄(`code_mode::refused_for_off_value`: `is off in this run`, `has an off value`)뿐이고, 다른 까닭의 거절(조직 설정을 읽지 못함 등)은 Claude Code의 문장 그대로 둔다. stream-json에서 Claude Code는 같은 거절을 stdout의 `result` 줄 `errors`에도 쓰는데, 이 사본은 창에 다시 보이지 않는다(stderr 쪽이 앱의 말로 한 번 말한다).
 
 ## 터미널 창의 스위치 (MC-197)
 

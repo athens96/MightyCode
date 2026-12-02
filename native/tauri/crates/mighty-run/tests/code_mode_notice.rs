@@ -6,7 +6,9 @@
 mod common;
 
 /// The session of `claude-code-mode-record.jsonl`.
+#[cfg(unix)]
 const CODE_MODE_SESSION: &str = "bbd103dc-ad9a-4eeb-9986-e5116246a307";
+#[cfg(unix)]
 const PLAIN_SESSION: &str = "0817e5e9-3c0b-4a51-9d0e-6f7a1b2c3d4e";
 
 #[test]

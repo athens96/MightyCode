@@ -138,6 +138,13 @@ pub fn refused(line: &str) -> bool {
     line.contains(REFUSAL)
 }
 
+/// Whether `line` is the refusal for Code Mode being off (a `0` set somewhere, or a run without the `1`): the one the app's words
+/// (`run.error.codeModeResume`) explain. A refusal for another cause (Claude Code could not read the organization's settings, for one)
+/// is left in Claude Code's own words.
+pub fn refused_for_off_value(line: &str) -> bool {
+    refused(line) && (line.contains("off value") || line.contains("is off in this run"))
+}
+
 /// The text a line of a session's record has when the session ran in Code Mode, as Claude Code writes it
 /// (`{"type":"repl-mode","replMode":true,"sessionId":"…"}`). MC-205: what an SSH machine's own `grep` looks for, since its records
 /// are not here for [`ran_in_code_mode`] to read. Inside a message's text the quotes would be escaped, so only the line itself has it.

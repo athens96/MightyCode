@@ -29,6 +29,21 @@ fn claude_codes_refusal_is_told_apart_from_its_other_words() {
     assert!(!code_mode::refused(""));
 }
 
+/// Only the refusal for Code Mode being off is put in the app's words; one for another cause keeps Claude Code's own reason.
+#[test]
+fn only_the_off_refusal_is_explained_as_code_mode_off() {
+    assert!(code_mode::refused_for_off_value(REFUSAL));
+    assert!(code_mode::refused_for_off_value(REFUSAL_WITH_ZERO));
+    assert!(code_mode::refused_for_off_value(
+        "Failed to resume session: This session was started in Code Mode (experimental), which isn't available because \
+         CLAUDE_CODE_EXPERIMENTAL_CODE_MODE has an off value in the environment, in ~/.claude/settings.json, or in ~/.claude.json, \
+         which overrides --settings, so it can't be resumed."
+    ));
+    let other = "Failed to resume session: This session was started in Code Mode (experimental), which isn't available because Claude \
+                 Code couldn't read your organization's settings or policy (starting Claude Code again may help), so it can't be resumed.";
+    assert!(code_mode::refused(other) && !code_mode::refused_for_off_value(other));
+}
+
 #[test]
 fn the_apps_words_are_in_every_language() {
     let mut seen = std::collections::BTreeSet::new();
@@ -60,10 +75,21 @@ async fn a_refused_run_says_why_in_the_apps_words() {
     common::korean();
     let directory = common::temp("code-mode-refusal");
     let cli = directory.join("cli");
+    // As 2.1.334 in stream-json: the refusal on its error stream, and again in the `errors` of the result it writes on stdout.
+    let result = directory.join("result.jsonl");
+    std::fs::write(
+        &result,
+        format!(
+            "{}\n",
+            serde_json::json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": [REFUSAL_WITH_ZERO]})
+        ),
+    )
+    .unwrap();
     std::fs::write(
         &cli,
         format!(
-            "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' 'another line of the CLI' >&2\nprintf '%s\\n' \"{REFUSAL_WITH_ZERO}\" >&2\nexit 1\n"
+            "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' 'another line of the CLI' >&2\nprintf '%s\\n' \"{REFUSAL_WITH_ZERO}\" >&2\ncat '{}'\nexit 1\n",
+            result.display()
         ),
     )
     .unwrap();
