@@ -3,9 +3,14 @@ import { KEY_SEPARATOR } from '@/lib/keys';
 import {
   buildLiveProgressFromLoop,
   buildLiveProgressFromSession,
+  buildMilestones,
+  buildSegments,
   LIVE_NOTIFICATION_TAG,
   liveProgressSignature,
   MAX_LIVE_NOTIFICATIONS,
+  progressReadoutFor,
+  shortCriticalTextFor,
+  stageCaptionFor,
   type LiveProgressSpec,
 } from '@/lib/push/live-progress';
 
@@ -35,6 +40,32 @@ export interface LiveSyncTransport {
  */
 export function createLiveProgressSync(transport: LiveSyncTransport, maxCards = MAX_LIVE_NOTIFICATIONS) {
   const shown = new Map<string, string>();
+  const highWater = new Map<string, { percent: number; total?: number }>();
+
+  /** Keeps an active card's progress bar gliding forward monotonically (never snapping backwards mid-run). */
+  function stabilizeProgress(spec: LiveProgressSpec): LiveProgressSpec {
+    const prev = highWater.get(spec.id);
+    if (!prev || spec.phase === 'completed') return spec;
+    // Allow exact step-based recalculation when the checklist expands/changes total steps.
+    if (spec.step !== undefined && spec.total !== undefined && spec.total !== prev.total) {
+      return spec;
+    }
+    if (spec.percent >= prev.percent) return spec;
+    const clampedPercent = prev.percent;
+    return {
+      ...spec,
+      percent: clampedPercent,
+      progressText: progressReadoutFor(spec.phase, clampedPercent, spec.step, spec.total),
+      shortCriticalText: shortCriticalTextFor(spec.phase, clampedPercent, spec.step, spec.total),
+      stageCaption: stageCaptionFor(spec.phase, clampedPercent, spec.step, spec.total),
+      segments: buildSegments(spec.phase, clampedPercent, spec.step, spec.total),
+      milestones: buildMilestones(spec.phase, clampedPercent, spec.step, spec.total),
+      data: {
+        ...spec.data,
+        percent: String(clampedPercent),
+      },
+    };
+  }
 
   function collectDesired(snapshot: LiveSyncSnapshot): LiveProgressSpec[] {
     if (!snapshot.enabled) return [];
@@ -110,18 +141,21 @@ export function createLiveProgressSync(transport: LiveSyncTransport, maxCards = 
       try {
         await transport.cancel(id, LIVE_NOTIFICATION_TAG);
         shown.delete(id);
+        highWater.delete(id);
         cancelledCount += 1;
       } catch {
         // Keep `id` tracked in `shown` so the next reconcile retries cancelling the stale card.
       }
     }
 
-    for (const spec of desired) {
+    for (const rawSpec of desired) {
+      const spec = stabilizeProgress(rawSpec);
       const sig = liveProgressSignature(spec);
       if (shown.get(spec.id) === sig) continue;
       try {
         await transport.show(spec);
         shown.set(spec.id, sig);
+        highWater.set(spec.id, { percent: spec.percent, total: spec.total });
         shownCount += 1;
       } catch {
         // Leave `shown` un-updated so a transient display error is retried on the next reconcile.
@@ -138,6 +172,7 @@ export function createLiveProgressSync(transport: LiveSyncTransport, maxCards = 
       try {
         await transport.cancel(id, LIVE_NOTIFICATION_TAG);
         shown.delete(id);
+        highWater.delete(id);
         cancelledCount += 1;
       } catch {
         // Keep failed IDs in `shown` so a subsequent clear/reconcile retries them.

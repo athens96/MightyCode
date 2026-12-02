@@ -25,6 +25,7 @@ import { useLiveStore } from '@/store/live';
 import { useLoopsStore } from '@/store/loops';
 
 const LIVE_SYNC_DEBOUNCE_MS = 250;
+const LIVE_SYNC_MAX_WAIT_MS = 1_000;
 
 function openPath(path: string): void {
   try {
@@ -127,15 +128,21 @@ export function PushRoot() {
             workspaceMute.mutedNow(storageId).includes(workspaceId),
         });
       };
+      let liveSyncWaitStart: number | null = null;
       const scheduleReconcile = (): void => {
         if (settingsLoaded && !liveProgressSettings.get().enabled && clearedWhileDisabled && coordinator.activeIds().length === 0) {
           return;
         }
+        const now = Date.now();
+        if (liveSyncWaitStart === null) liveSyncWaitStart = now;
+        const remainingMaxWait = Math.max(0, LIVE_SYNC_MAX_WAIT_MS - (now - liveSyncWaitStart));
+        const delayMs = Math.min(LIVE_SYNC_DEBOUNCE_MS, remainingMaxWait);
         if (liveSyncTimer !== undefined) clearTimeout(liveSyncTimer);
         liveSyncTimer = setTimeout(() => {
           liveSyncTimer = undefined;
+          liveSyncWaitStart = null;
           void reconcileNow().catch(() => undefined);
-        }, LIVE_SYNC_DEBOUNCE_MS);
+        }, delayMs);
       };
       cleanups.push(
         useLiveStore.subscribe(scheduleReconcile),

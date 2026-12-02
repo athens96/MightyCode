@@ -212,7 +212,7 @@ export function liveProgressToNotification(spec: LiveProgressSpec): Notification
       progress: {
         max: 100,
         current: spec.percent,
-        indeterminate: spec.indeterminate,
+        indeterminate: spec.indeterminate && spec.percent <= 0,
       },
       ...(spec.startedAtMs !== undefined
         ? {

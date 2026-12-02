@@ -130,6 +130,23 @@ export function compactOneLine(raw: string, maxChars = 140): string {
   return `${scalars.slice(0, Math.max(1, maxChars - 1)).join('')}…`;
 }
 
+/** Strips raw Markdown syntax from agent previews so one-line Android notifications read cleanly. */
+function cleanNotificationPreview(raw: string, maxChars = 120): string {
+  const stripped = raw
+    // Remove fenced code block markers (` ```lang ` or ` ``` `) while keeping inner code text.
+    .replace(/```[A-Za-z0-9_-]*\s*/g, ' ')
+    // Unwrap Markdown images and links: `![alt](url)` -> `alt`, `[label](url)` -> `label`.
+    .replace(/!?\[([^\]]+)\]\([^)]*\)/g, '$1')
+    // Strip leading heading hashes, blockquote carets, and list bullets at line starts only (preserves CLI flags like `-p`).
+    .replace(/(^|\r?\n)[ \t]*(?:#{1,6}[ \t]+|>[ \t]*|[-*•][ \t]+)/g, '$1')
+    // Strip bold/strikethrough/inline-code markers while preserving snake_case identifiers.
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/`([^`]+)`/g, '$1');
+  return compactOneLine(stripped, maxChars);
+}
+
 export function phaseLabel(phase: PushProgressPhase): string {
   return t(PHASE_KEY[phase]);
 }
@@ -408,7 +425,11 @@ function assembleSpec(input: BuildCoreInput): LiveProgressSpec {
   const progressText = progressReadoutFor(input.phase, percent, input.step, input.total);
   const shortCriticalText = shortCriticalTextFor(input.phase, percent, input.step, input.total);
   const cleanTitle = compactOneLine(input.title, 64) || 'Mighty Code';
-  const cleanContent = compactOneLine(input.contentLine, 120) || t('phone.push.body.progress');
+  const cleanContent = cleanNotificationPreview(input.contentLine, 120) || t('phone.push.body.progress');
+  const cleanLabel = input.label ? cleanNotificationPreview(input.label, 48) : undefined;
+  // Avoid repeating `contentLine` verbatim in the expanded stage caption; fall back to localized phase summary.
+  const distinctLabel =
+    cleanLabel && cleanLabel.toLowerCase() !== cleanContent.toLowerCase() ? cleanLabel : undefined;
   const statusLine = `${badgeLabel} · ${cleanTitle}`;
   const accentColor = phaseAccentColor(input.phase);
   const tier = input.phase === 'waiting' ? 'attention' : active ? 'live' : 'work';
@@ -427,7 +448,7 @@ function assembleSpec(input: BuildCoreInput): LiveProgressSpec {
     contentLine: cleanContent,
     subText: input.subText,
     stageStart: t('phone.push.stage.start'),
-    stageCaption: stageCaptionFor(input.phase, percent, input.step, input.total, input.label),
+    stageCaption: stageCaptionFor(input.phase, percent, input.step, input.total, distinctLabel),
     stageEnd: t('phone.push.stage.end'),
     percent,
     phase: input.phase,
@@ -583,14 +604,17 @@ export function buildLiveProgressFromSession(
     }
   }
   let latestActivity: NonNullable<NonNullable<MobileSessionDetail['entries']>[number]['activity']> | undefined;
+  let recentActivityCount = 0;
   if (detail?.entries) {
     for (let i = detail.entries.length - 1; i >= 0; i -= 1) {
       const entry = detail.entries[i];
       if (!entry) continue;
       if (entry.kind === 'user') break;
-      if (entry.activity && entry.activity.summary.trim() !== '') {
-        latestActivity = entry.activity;
-        break;
+      if (entry.activity) {
+        recentActivityCount += 1;
+        if (latestActivity === undefined && entry.activity.summary.trim() !== '') {
+          latestActivity = entry.activity;
+        }
       }
     }
   }
@@ -626,8 +650,10 @@ export function buildLiveProgressFromSession(
     if (latestActivity?.summary) contentLine = latestActivity.summary;
   } else {
     if (latestActivity?.summary) contentLine = latestActivity.summary;
-    phase = isWaiting ? 'waiting' : contentLine ? inferPhaseFromText(contentLine) : 'working';
-    percent = defaultPercentForPhase(phase);
+    const justStarted = !isWaiting && recentActivityCount === 0 && contentLine.trim() === '';
+    phase = isWaiting ? 'waiting' : justStarted ? 'starting' : contentLine ? inferPhaseFromText(contentLine) : 'working';
+    const glideBonus = Math.min(14, Math.min(12, recentActivityCount) * 2);
+    percent = Math.min(94, defaultPercentForPhase(phase) + (justStarted ? 0 : glideBonus));
     indeterminate = !isWaiting;
   }
 
