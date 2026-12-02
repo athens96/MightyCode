@@ -959,6 +959,7 @@
   "run.error.localWorkspaceNotRegistered": "登録済みのローカルワークスペースではありません。",
   "run.error.modsResourceMissing": "Mighty bridge Modのリソースが見つかりません。",
   "run.error.modsVersionRequired": "Claude ModsにはCLIバージョン2.1.271以降が必要です。",
+  "run.error.codeModeResume": "このセッションは Claude Code のコードモードで進めたため、コードモードがオンのときだけ続けられますが、今回の実行ではオフでした。Claude の設定（~/.claude/settings.json）やシェルに CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 がある場合は削除してから送り直してください。SSH マシンのセッションは、そのマシンのターミナルで続けてください。",
   "run.error.outputTruncated": "出力が2 MBを超えたため、以降の出力は省略します。",
   "run.error.sessionNotInWorkspace": "このペインは現在のワークスペースに属していません。",
   "run.error.stopTimeout": "プロセスの終了に予想以上に時間がかかっています。",

@@ -2833,6 +2833,12 @@ impl Exec {
                         }
                         exec.parser.antigravity_stderr(&line);
                     }
+                    // MC-200: Claude Code's refusal to continue a Code Mode session with Code Mode off, in the app's words: its own
+                    // tell of `--settings`, which is not the person's to set in a pane.
+                    if request.kind != "shell" && request.provider == "claude" && crate::code_mode::refused(&line) {
+                        Self::log(&exec.run, &exec.emit, "error", &strings::get("run.error.codeModeResume"));
+                        continue;
+                    }
                     // Hermes logs to stderr (INFO lines, a traceback for every failed request): kept out of the pane.
                     if let Some(filter) = hermes.as_mut()
                         && !filter.keep(&line)

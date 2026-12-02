@@ -1,6 +1,6 @@
 # Claude 코드 모드 (실험): 쓸 때와 안 쓸 때
 
-> 코드: `native/tauri/crates/mighty-run/src/code_mode.rs`. 테스트: `native/tauri/crates/mighty-run/tests/code_mode.rs`, `native/tauri/crates/mighty-run/tests/code_mode_continued.rs`, `native/tauri/crates/mighty-core/tests/terminal_code_mode.rs`. 일감: MC-194(묶음), MC-195(판단), MC-196(코드 모드 세션 이어가기), MC-197(터미널 창 스위치), MC-199(실물 표본).
+> 코드: `native/tauri/crates/mighty-run/src/code_mode.rs`. 테스트: `native/tauri/crates/mighty-run/tests/code_mode.rs`, `native/tauri/crates/mighty-run/tests/code_mode_continued.rs`, `native/tauri/crates/mighty-run/tests/code_mode_refusal.rs`, `native/tauri/crates/mighty-core/tests/terminal_code_mode.rs`. 일감: MC-194(묶음), MC-195(판단), MC-196(코드 모드 세션 이어가기), MC-197(터미널 창 스위치), MC-199(실물 표본), MC-200(거절 안내).
 > 조사일 2026-12-02, Claude Code 2.1.334. 출처: [공식 문서](https://code.claude.com/docs/en/code-mode)와 아래 "재 본 것".
 
 코드 모드는 Claude Code 2.1.323에 들어온 실험 기능이다. Claude가 도구를 하나씩 부르는 대신 JavaScript 한 덩어리를 써서 여러 도구 호출을 한 번에 실행한다. 그 코드는 `REPL`이라는 도구 하나로 실행되고, 코드 안의 셸 명령·파일 편집·MCP 호출은 원래 도구 이름(`Bash`, `Edit` 등)으로 권한 규칙과 `PreToolUse` 훅을 거친다. 실험 기능이라 언제든 바뀌거나 없어질 수 있다.
@@ -39,7 +39,7 @@
 
 - **SSH 워크스페이스.** 세션 기록이 먼 쪽에 있어 앱이 읽지 못한다. 실행은 `0`으로 시작하고 Claude Code가 거절한다(MC-205).
 - **사용자의 `~/.claude/settings.json`에 `0`이 있을 때.** `0`이 이긴다. Claude Code가 거절한다.
-- 거절 문구는 영어이고 `--settings`를 고치라고 안내해서 앱 사용자에게 맞지 않는다. 앱의 말로 바꾸는 일은 MC-200이다.
+- Claude Code의 거절 문구는 영어이고 `--settings`를 고치라고 안내해서 창에서는 할 수 없는 일이다. 그래서 앱은 그 줄(`code_mode::refused`)을 자기 말(`run.error.codeModeResume`)로 바꿔 보여 준다(MC-200): 코드 모드 세션이라 코드 모드 없이는 이어갈 수 없고, 설정이나 셸의 `0`을 지우거나, SSH 머신의 세션은 그 머신의 터미널에서 이어가라는 안내다. 창은 그 세션을 잊지 않는다(없는 대화를 가리킬 때의 `resume::lost`와 다르다).
 
 ## 터미널 창의 스위치 (MC-197)
 
@@ -78,6 +78,18 @@
 - 코드 모드가 열린 `--print` 실행의 **스트림(stream-json)에는 `REPL`이 없다.** 시작 줄(`system`/`init`)의 `tools`에도 없다. 코드가 부른 호출이 하나씩 `Bash`·`Read`·`Edit`·`Write` 이름의 `tool_use`로 나오고 결과도 평소 모양(`tool_use_result`의 `stdout`, `structuredPatch` 등)이다. 다른 점은 id가 `toolu_cc_<hex>`이고 `tool_use`에 `caller`가 없다는 것뿐이다. 그래서 앱의 도구 카드, 파일 변경 추적, 샌드박스 검토가 그대로 읽는다(픽스처 `native/contracts/fixtures/claude-stream-code-mode.jsonl`, 테스트 `a_code_mode_runs_stream_is_read_as_any_runs`).
 - **승인도 호출마다 온다.** `--permission-prompt-tool stdio`로 받으면 `can_use_tool` 요청이 `Bash`, `Edit` 이름과 그 입력으로 온다. `REPL` 자체에 대한 요청은 없다. 거절하면 그 호출만 실패하고 코드는 이어진다.
 - **`PreToolUse` 훅도 호출마다** 원래 도구 이름으로 불린다. `REPL`로는 불리지 않는다.
+
+- **체크리스트 도구, 서브에이전트, MCP 도구도 같다.** `TaskCreate`·`TaskUpdate`, `Agent`(서브에이전트의 호출은 평소처럼 `parent_tool_use_id`가 붙는다), `mcp__<서버>__<도구>`가 모두 원래 이름으로 나온다. 보통 모드와 달리 `ToolSearch`를 먼저 부르지 않았다.
+
+**보통 모드와 비교 (같은 요청을 한 번씩, 2026-12-02)**
+
+| 요청 | 코드 모드 | 보통 모드 |
+| --- | --- | --- |
+| 파일 14개에서 낱말 바꾸기 | 16.5초, 3차례, $0.199, 도구 호출 32개(`Read`+`Write`를 파일마다) | 13.3초, 3차례, $0.231, 도구 호출 2개(`Bash`의 `sed` 한 번) |
+| 체크리스트 2개 + 서브에이전트 1개 | 23.1초, 4차례, $0.415 | 20.5초, 9차례, $0.439 |
+| MCP 도구 한 번 | 5.7초, 3차례, $0.179 | 7.5초, 3차례, $0.213 |
+
+한 번씩 잰 값이라 경향만 본다. 비용은 5~16% 낮았고(모델과 오가는 차례가 줄어서) 걸린 시간은 엇갈렸다. 파일을 고칠 때 코드 모드는 `Edit` 대신 파일마다 `Read`+`Write`를 써서 도구 카드가 훨씬 많이 생겼다. 이 정도 이득으로 에이전트 창의 기본값을 바꿀 이유는 없다(MC-204).
 
 **세션 기록(`~/.claude/projects/<폴더>/<세션>.jsonl`)**
 
@@ -119,5 +131,6 @@ clean CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --print --max-turns 1 --resume
 ## 아직 모르는 것
 
 - SSH 기기에서 코드 모드 세션을 알아보는 방법(MC-205).
-- 서브에이전트(`Task`)가 코드 모드 세션 안에서 도는 모양. 에이전트 팀은 2.1.326부터 지원한다고만 문서에 있다.
-- 코드 모드 세션에서 앱의 MCP 도구(위임, 봇, 터미널)가 코드 안에서 불릴 때의 스트림 모양. `Bash`·`Read`·`Edit`·`Write`만 쟀다.
+- 계획 모드(`ExitPlanMode`)와 질문(`AskUserQuestion`)이 코드 모드 스트림에서 나오는 모양. 재지 않았다.
+- 앱의 Mods 연결(`mighty-bridge`의 훅)이 코드 모드 실행에서 보내는 이벤트. 훅이 호출마다 불리는 것까지만 쟀다.
+- 긴 작업에서의 이득. 위 비교는 1분 안쪽의 작은 요청이다.

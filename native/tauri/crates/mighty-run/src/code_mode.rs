@@ -124,6 +124,19 @@ impl Decision {
     }
 }
 
+/// What Claude Code says (on its error stream, before it ends with 1) when it is asked to continue a Code Mode session with Code Mode
+/// off: `Failed to resume session: This session was started in Code Mode (experimental), which is off in this run, so it can't be
+/// resumed. To resume it, set CLAUDE_CODE_EXPERIMENTAL_CODE_MODE to 1 in the env block of --settings (the Agent SDK's settings
+/// option).` (2.1.334), with `Also remove its off value from the environment or your settings.` after it when a `0` is set.
+pub const REFUSAL: &str = "This session was started in Code Mode";
+
+/// MC-200: whether `line` is Claude Code's refusal to continue a Code Mode session. A continued launch has Code Mode on, so this is
+/// left for a session on an SSH machine (its record is not here to read) and for a `0` in the person's own Claude settings, which
+/// wins over the run's `1`.
+pub fn refused(line: &str) -> bool {
+    line.contains(REFUSAL)
+}
+
 /// How much of a session's record is read from each end for its Code Mode lines.
 const RECORD_END_BYTES: u64 = 1024 * 1024;
 
