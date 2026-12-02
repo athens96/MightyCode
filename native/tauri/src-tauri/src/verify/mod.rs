@@ -95,7 +95,7 @@ impl Context {
     }
 
     /// The run's folder on the SSH machine.
-    fn remote_folder(&self) -> String {
+    pub(crate) fn remote_folder(&self) -> String {
         match (&self.record, &self.workspace.ssh) {
             (Some(record), _) => record.run_folder().to_string(),
             (None, Some(reference)) => reference.dir.clone(),

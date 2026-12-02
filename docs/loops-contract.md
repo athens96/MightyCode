@@ -67,8 +67,11 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   except that a test command whose output says it ran no test (cargo's `running 0 tests` everywhere, vitest/jest "No test files
   found", pytest/mocha/nextest/go summaries of zero) fails with "테스트가 하나도 실행되지 않았습니다" (MC-128).
 - `verifyConfig`: the approved `.mighty.yaml` `verify` commands and browser check, all of them; `name` is the command's key.
-- `checklist`: the agent's own checklist item (`text`), passes when the pane's newest plan marks it done. Level L0/L1 only: it never
-  makes a loop pass on its own; at least one `command` or `verifyConfig` criterion is required.
+- `checklist`: the agent's own checklist item (`text`), evaluated against the pane's newest plan (the newest non-notice turn's steps,
+  falling back to the pane's live `todoProgress` items, matched case-insensitively after whitespace normalization by exact match or step
+  containing `text`): `passed` when marked `completed`, otherwise `pending` (with `in_progress`/`pending` evidence when present; MC-156).
+  Level L1 informational only: it never makes a loop pass on its own (at least one `command` or `verifyConfig` criterion is required) and
+  never blocks a pass or triggers a repair/recheck.
 
 Levels (the wiki's evidence ladder; 0.7.0 runs L1–L4, L5 comes in 0.7.1): L1 build/type/lint, L2 existing tests, L3 a test written for
 this goal, L4 running it for real (a command's output, the browser check).
@@ -98,8 +101,8 @@ this goal, L4 running it for real (a command's output, the browser check).
   "skipsAdded": 1,
   "flags": ["testsRemoved", "skipAdded", "protectedChanged"], // empty when clean; also "noNewTest" (MC-128) and, for a bot's worktree,
                                  // "branchChanged" (MC-139: off its own branch, or a merge half-way: its merge would take something else)
-  "unavailable": false,          // true in an SSH workspace or when git cannot list the folder: the guard is off (no lock, no flags)
-  "unavailableReason": "ssh"     // MC-128: "ssh" | "noGit"; absent while the guard runs
+  "unavailable": false,          // true when SSH cannot reach the remote folder (at start or mid-loop) or git cannot list the folder at start: the guard is off rather than raising false flags (MC-157: SSH workspaces run the guard over SSH)
+  "unavailableReason": "ssh"     // MC-128/MC-157: "ssh" (unreachable) | "noGit"; absent while the guard runs
 }
 ```
 
@@ -142,8 +145,12 @@ loop; anything else in them refuses the start):
    Its answer counts only with exactly one line `VERDICT: MET` or `VERDICT: NOT_MET`. `notMet` sends a repair turn with its reasons, as
    a failed round (its own iteration, the same limits); three in a row pause the loop (`pauseReason: "judgeRejected"`); going on asks
    for a repair again and counts anew. Files that changed while they were judged are checked and judged again, twice at most
-   (`filesChanged`). The app closing pauses the loop without a judgement. Where nobody could
-   judge (no agent, no answer, no clear verdict, no base commit, SSH) the loop goes on and the record says `unavailable`: never `met`.
+   (`filesChanged`). The app closing pauses the loop without a judgement. Over SSH (MC-157), the diff from `baseCommit` and a bounded
+   zip archive (up to 32 MB compressed, steering files stripped, no symlinks or traversal) are fetched over SSH so the local read-only
+   judge can judge it, and the remote working tree is fingerprinted via a temporary git index before and after judgement so concurrent
+   remote edits trigger the same re-check/re-judge and `filesChanged` pause; if the copy is too large, SSH is unreachable, or nobody could
+   judge (no agent, no answer, no clear verdict, no base commit), the loop goes on, the record says `unavailable` (never `met`), and the
+   detail shows the reason.
 2. **Improve.** Each lens (`security`, `correctness`, `performance`, `ux`) gets one turn a round (phase `improve`), at most 3 rounds, a
    round that kept nothing being the last. Before it the worktree is snapshotted; after it **every** criterion and the guard run again
    and the tests may not be fewer than before it. All passing: `kept`. Otherwise the worktree is put back as it was: `reverted`
@@ -195,8 +202,8 @@ too (MC-129); a new test file does not.
 Before the goal turn the loop runs its criteria once on the folder as it is and keeps which passed and which failed (`baseline`).
 When every deciding criterion (`command`, `verifyConfig`) already passes, nothing in the criteria tells the goal apart from the
 folder as it was: the loop sets `requireNewTest`, the goal turn says a new test for the goal is needed, and a round passes only
-when the guard counts more tests than at the start (else `noNewTest`). Without a guard (SSH, no git) the count cannot be read and
-the requirement is not applied. A resumed loop does not run the baseline again.
+when the guard counts more tests than at the start (else `noNewTest`). Without a guard (unreachable SSH or no git) the count cannot be
+read and the requirement is not applied. A resumed loop does not run the baseline again.
 
 Test files and verify scripts are locked. A Rust source with inline tests (`#[cfg(test)]`) is counted for `testsAtStart`/`testsNow`
 and `skipsAdded`, but not locked, since the agent must be free to change the code around them.
@@ -234,7 +241,7 @@ goal is sent, so no turn is spent and the agent is not led to make the missing f
 | `loopPause` | `{ "id" }` | the record |
 | `loopResume` | `{ "id" }` | the record |
 | `loopStop` | `{ "id" }` | the record |
-| `loopForget` | `{ "id" }` | `{}`; a finished loop leaves the list |
+| `loopForget` | `{ "id" }` | `{ "forgotten" }`; a finished loop leaves the list. A loop with its own bot whose pane is open asks first (a dialog), then closes that pane as the person would, so the bot and the agent pane go too; while its worktree holds unmerged work (or git cannot tell) the dialog offers only to discard it, and keeping it keeps the loop, the bot and the pane. `forgotten` is false when the person kept it. Refused while another loop runs or is paused in that pane, children branch from it, or (with nothing to discard) its agent works. A loop without `bot` (the CLI's) leaves the person's pane alone |
 | `loopSetEnabled` | `{ "on": bool }` | `{ "enabled": bool }`; the same switch Settings › 에이전트 › 루프 (베타) sets |
 
 Errors the page shows as they come: no such pane, the pane already has a running or paused loop, the pane is busy, no command
@@ -275,7 +282,18 @@ The pane model is not changed.
 `<data>/loop-guards/<id>.json`. On start the app reads it; a loop that was `running` comes back `paused` (`stopReason` unset), so the
 person resumes it.
 
+## Mobile (MC-158)
+
+The host advertises the `loops` capability in `/m1/info`, advances `/m1/state`'s `loopsRevision` whenever any visible loop moves,
+and serves three routes over the existing end-to-end encrypted `/m1/*` tunnel (no relay protocol changes or relay deployment needed):
+
+| route | answer |
+|---|---|
+| `GET /m1/loops` | `{ "protocol": 1, "enabled": bool, "loops": LoopRecord[] }` filtered to the phone's allowed workspaces, enriched with `progress`, `workspace`, `branch`, `paneOpen` |
+| `GET /m1/loops/{id}/rounds` | `{ "protocol": 1, "rounds": { <run id>: Round }, "live"?: Round }` (404 outside allowed workspaces) |
+| `POST /m1/loops/{id}/{pause\|resume\|stop}` | the updated loop record (`resume` requires a non-legacy paired device, else 403 `legacyClient`) |
+
 ## Locale keys
 
-Host notes and errors use `loop.host.*`; the page's words use `loop.ui.*`. Each side adds only its own prefix, in all four
+Host notes and errors use `loop.host.*`; the page's words use `loop.ui.*`; mobile-only words use `phone.loops.*`. Each side adds only its own prefix, in all four
 `locales/*.json` (and the mirrors), so the two branches do not edit the same lines.

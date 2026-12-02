@@ -1,0 +1,479 @@
+//! MC-158: the phone's 루프 tab over the m1 protocol (mighty-remote's router: `GET /m1/loops`, `GET /m1/loops/{id}/rounds`,
+//! `POST /m1/loops/{id}/pause|resume|stop`, `/m1/state`'s `loopsRevision`), built from the host's own loop store (`loops.rs`,
+//! `loop_rounds.rs`).
+//!
+//! - A phone held to some workspaces (휴대폰에서 볼 워크스페이스) sees only loops in those workspaces; rounds and actions on anything
+//!   else answer 404.
+//! - `resume` starts agent work and is refused to a phone paired before device ids (403 `legacyClient`, the app update and bots rule);
+//!   `pause` and `stop` start nothing and remain allowed.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
+
+use mighty_core::model::AppSnapshot;
+use mighty_delegation::loops::{LoopRecord, LoopState};
+use mighty_remote::phone::desk::{MobileError, MobileLoopRequest};
+use serde_json::{Map, Value, json};
+
+use crate::host::Host;
+
+/// The `/m1/info` capability of the loop routes.
+pub const CAPABILITY: &str = "loops";
+
+/// What a phone asked of a loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoopAction {
+    Pause(String),
+    Resume(String),
+    Stop(String),
+}
+
+impl LoopAction {
+    fn id(&self) -> &str {
+        match self {
+            LoopAction::Pause(id) | LoopAction::Resume(id) | LoopAction::Stop(id) => id,
+        }
+    }
+
+    fn starts_work(&self) -> bool {
+        matches!(self, LoopAction::Resume(_))
+    }
+}
+
+fn refusal(status: u16, message: impl Into<String>) -> MobileError {
+    MobileError::request(status, message, None)
+}
+
+fn unknown() -> MobileError {
+    refusal(404, "Mobile route not found.")
+}
+
+/// Parses `POST /m1/loops/{id}/{verb}`: only `pause`, `resume`, `stop`, with an empty body.
+pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopAction, MobileError> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(unknown());
+    }
+    if !body.is_empty() {
+        return Err(refusal(400, "Invalid request body."));
+    }
+    let id = id.to_string();
+    Ok(match verb {
+        "pause" => LoopAction::Pause(id),
+        "resume" => LoopAction::Resume(id),
+        "stop" => LoopAction::Stop(id),
+        _ => return Err(unknown()),
+    })
+}
+
+/// Checks a phone's loop action against device identity and visible loops.
+pub fn check(action: &LoopAction, visible_ids: &[String], device: &str, l: &mighty_core::locale::Locale) -> Result<(), MobileError> {
+    if action.starts_work() && device == mighty_platform::pairing::identity_file::LEGACY {
+        return Err(MobileError::request(403, l.get("phone.screenShare.refusal.legacyClient"), Some("legacyClient")));
+    }
+    if !visible_ids.iter().any(|id| id == action.id()) {
+        return Err(refusal(404, l.get("loop.host.error.notFound")));
+    }
+    Ok(())
+}
+
+/// Whether `workspace_id` is visible to the phone (`allowed` is None when every local workspace is visible).
+fn sees(snapshot: &AppSnapshot, allowed: Option<&[String]>, workspace_id: &str) -> bool {
+    if snapshot.workspace(workspace_id).is_some_and(|w| w.remote.is_some()) {
+        return false;
+    }
+    allowed.is_none_or(|ids| ids.iter().any(|id| id == workspace_id))
+}
+
+/// One loop record enriched with live progress, workspace name, worktree branch, and whether its pane is open on the phone.
+pub fn loop_value(record: &LoopRecord, snapshot: &AppSnapshot, progress: Option<Value>) -> Value {
+    let mut value = serde_json::to_value(record).unwrap_or_else(|_| json!({}));
+    if let Some(map) = value.as_object_mut() {
+        if record.state == LoopState::Running
+            && let Some(progress) = progress
+        {
+            map.insert("progress".into(), progress);
+        }
+        if let Some(workspace) = snapshot.workspace(&record.workspace_id) {
+            let name = workspace.name().trim();
+            if !name.is_empty() {
+                map.insert("workspace".into(), json!(name));
+            }
+        }
+        let pane = snapshot.session(&record.pane_id);
+        let pane_open = pane.is_some_and(|p| snapshot.workspace(p.workspace_id()).is_some_and(|w| w.remote.is_none()));
+        map.insert("paneOpen".into(), json!(pane_open));
+        if let Some(branch) = pane.and_then(|p| p.pane_worktree.as_ref()).and_then(|w| w.branch.clone()).filter(|b| !b.is_empty()) {
+            map.insert("branch".into(), json!(branch));
+        }
+    }
+    value
+}
+
+/// `GET /m1/loops`: `{ enabled, loops }` filtered to the workspaces the phone sees.
+pub fn payload(
+    enabled: bool,
+    records: &[LoopRecord],
+    snapshot: &AppSnapshot,
+    allowed: Option<&[String]>,
+    mut progress_of: impl FnMut(&str) -> Option<Value>,
+) -> Value {
+    let loops: Vec<Value> = records
+        .iter()
+        .filter(|r| sees(snapshot, allowed, &r.workspace_id))
+        .map(|r| {
+            let progress = (r.state == LoopState::Running).then(|| progress_of(&r.id)).flatten();
+            loop_value(r, snapshot, progress)
+        })
+        .collect();
+    json!({
+        "enabled": enabled,
+        "loops": loops,
+    })
+}
+
+/// Digest of what `GET /m1/loops` shows, so `/m1/state`'s `loopsRevision` moves whenever any visible loop changes.
+#[allow(dead_code, reason = "pure digest helper kept for direct unit testing; read_digest hashes live progress in place")]
+pub fn digest(
+    enabled: bool,
+    records: &[LoopRecord],
+    snapshot: &AppSnapshot,
+    allowed: Option<&[String]>,
+    mut progress_of: impl FnMut(&str) -> Option<Value>,
+) -> String {
+    hash_records(enabled, records, snapshot, allowed, |id, hash| {
+        progress_of(id).map(|v| v.to_string()).hash(hash);
+    })
+}
+
+fn hash_records(
+    enabled: bool,
+    records: &[LoopRecord],
+    snapshot: &AppSnapshot,
+    allowed: Option<&[String]>,
+    mut hash_running_progress: impl FnMut(&str, &mut DefaultHasher),
+) -> String {
+    let mut hash = DefaultHasher::new();
+    enabled.hash(&mut hash);
+    for r in records.iter().filter(|r| sees(snapshot, allowed, &r.workspace_id)) {
+        (
+            &r.id,
+            &r.title,
+            std::mem::discriminant(&r.state),
+            std::mem::discriminant(&r.phase),
+            r.pausing,
+            r.stop_reason.as_ref().map(std::mem::discriminant),
+            &r.pause_reason,
+            &r.merged_commit,
+            r.require_new_test,
+        )
+            .hash(&mut hash);
+        r.iterations.len().hash(&mut hash);
+        if let Some(it) = r.iterations.last() {
+            (it.n, std::mem::discriminant(&it.outcome), &it.failed, it.changed_files, it.added, it.removed, &it.finished_at)
+                .hash(&mut hash);
+        }
+        r.improvements.len().hash(&mut hash);
+        if let Some(imp) = r.improvements.last() {
+            (imp.round, std::mem::discriminant(&imp.lens), std::mem::discriminant(&imp.outcome), imp.changed_files, &imp.finished_at)
+                .hash(&mut hash);
+        }
+        r.judgements.len().hash(&mut hash);
+        if let Some(j) = r.judgements.last() {
+            (&j.at, std::mem::discriminant(&j.verdict), &j.reason).hash(&mut hash);
+        }
+        for c in &r.criteria {
+            (&c.id, std::mem::discriminant(&c.status), c.evidence.as_ref().map(|e| (&e.at, &e.summary))).hash(&mut hash);
+        }
+        r.guard.flags.len().hash(&mut hash);
+        for flag in &r.guard.flags {
+            std::mem::discriminant(flag).hash(&mut hash);
+        }
+        (
+            r.guard.touched.len(),
+            r.guard.tests_at_start,
+            r.guard.tests_now,
+            r.guard.skips_added,
+            r.guard.unavailable,
+            &r.guard.unavailable_reason,
+        )
+            .hash(&mut hash);
+        ((r.active_minutes * 10.0) as i64, &r.active_at, (r.cost_usd * 10_000.0) as i64).hash(&mut hash);
+        let pane_open =
+            snapshot.session(&r.pane_id).is_some_and(|p| snapshot.workspace(p.workspace_id()).is_some_and(|w| w.remote.is_none()));
+        pane_open.hash(&mut hash);
+        if r.state == LoopState::Running {
+            hash_running_progress(&r.id, &mut hash);
+        }
+    }
+    format!("{:016x}", hash.finish())
+}
+
+// ── the desk's side (reads the app) ────────────────────────────────────────────────────────────────────────────────────
+
+/// [`mighty_remote::phone::desk::PhoneDesk::loops`].
+pub fn read(host: &Host, snapshot: &AppSnapshot, allowed: Option<&[String]>) -> Value {
+    let (enabled, records) = crate::loops::list_snapshot(host);
+    payload(enabled, &records, snapshot, allowed, crate::loops::progress_value)
+}
+
+/// [`mighty_remote::phone::desk::PhoneDesk::loops_digest`].
+pub fn read_digest(host: &Host, snapshot: &AppSnapshot, allowed: Option<&[String]>) -> String {
+    crate::loops::with_list_snapshot(host, |enabled, records| {
+        hash_records(enabled, records, snapshot, allowed, crate::loops::hash_progress)
+    })
+}
+
+/// [`mighty_remote::phone::desk::PhoneDesk::loop_rounds`].
+pub fn rounds(host: &Host, snapshot: &AppSnapshot, id: &str, allowed: Option<&[String]>) -> Result<Value, MobileError> {
+    let l = host.locale;
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(unknown());
+    }
+    let visible = crate::loops::workspace_of(host, id).is_some_and(|ws| sees(snapshot, allowed, &ws));
+    if !visible {
+        return Err(refusal(404, l.get("loop.host.error.notFound")));
+    }
+    crate::loops::rounds_value(host, id).ok_or_else(|| refusal(404, l.get("loop.host.error.notFound")))
+}
+
+/// [`mighty_remote::phone::desk::PhoneDesk::loop_action`]: pause, resume, or stop one visible loop.
+pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRequest) -> Result<Value, MobileError> {
+    let l = host.locale;
+    let action = parse(&request.id, &request.verb, &request.body)?;
+    let allowed = request.allowed.as_deref();
+    let (_, records) = crate::loops::list_snapshot(host);
+    let visible_ids: Vec<String> = records.iter().filter(|r| sees(snapshot, allowed, &r.workspace_id)).map(|r| r.id.clone()).collect();
+    check(&action, &visible_ids, &request.device, &l)?;
+    let busy = |words: String| refusal(409, words);
+    let record = match action {
+        LoopAction::Pause(id) => {
+            host.log.line(&format!("phone: loop {id} pause"));
+            crate::loops::pause(host, &id).await.map_err(busy)?
+        }
+        LoopAction::Resume(id) => {
+            host.log.line(&format!("phone: loop {id} resume"));
+            crate::loops::resume(host, &id).await.map_err(busy)?
+        }
+        LoopAction::Stop(id) => {
+            host.log.line(&format!("phone: loop {id} stop"));
+            crate::loops::stop(host, &id).await.map_err(busy)?
+        }
+    };
+    let fresh = host.runs().map(|r| r.service.snapshot()).unwrap_or_else(|| host.current());
+    let progress = (record.state == LoopState::Running).then(|| crate::loops::progress_value(&record.id)).flatten();
+    Ok(loop_value(&record, &fresh, progress))
+}
+
+#[cfg(test)]
+mod tests {
+    use mighty_core::model::{PaneWorktree, RunSession, Workspace};
+    use mighty_delegation::loops::{Check, CheckKind, Criterion, CriterionStatus, Level, LoopRecord, LoopState};
+
+    use super::*;
+
+    fn en() -> mighty_core::locale::Locale {
+        mighty_core::locale::Locale::new("en")
+    }
+
+    fn status(result: Result<impl std::fmt::Debug, MobileError>) -> u16 {
+        match result {
+            Err(MobileError::Request { status, .. }) => status,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    fn record(id: &str, pane: &str, workspace: &str, state: LoopState) -> LoopRecord {
+        let mut r = LoopRecord::draft(
+            id.into(),
+            pane,
+            workspace,
+            "Fix failing tests",
+            vec![Criterion {
+                id: "c1".into(),
+                text: "Unit tests pass".into(),
+                check: Check { kind: CheckKind::Command, name: None, command: Some("npm test".into()), cwd: None },
+                level: Level::L2,
+                status: CriterionStatus::Pending,
+                evidence: None,
+            }],
+        );
+        r.state = state;
+        r
+    }
+
+    fn snapshot_with_workspaces() -> AppSnapshot {
+        let mut snap = AppSnapshot::default();
+        snap.workspaces_mut().push(Workspace {
+            id: Some("ws-1".into()),
+            name: Some("App".into()),
+            path: Some("/tmp/app".into()),
+            ..Workspace::default()
+        });
+        snap.workspaces_mut().push(Workspace {
+            id: Some("ws-2".into()),
+            name: Some("Other".into()),
+            path: Some("/tmp/other".into()),
+            ..Workspace::default()
+        });
+        snap.sessions_mut().push(Arc::new(RunSession {
+            id: Some("p1".into()),
+            workspace_id: Some("ws-1".into()),
+            pane_worktree: Some(PaneWorktree { branch: Some("mighty/p1".into()), ..PaneWorktree::default() }),
+            ..RunSession::default()
+        }));
+        snap
+    }
+
+    #[test]
+    fn a_loop_route_parses_verbs_and_rejects_unexpected_bodies() {
+        let empty = Map::new();
+        assert_eq!(parse("l1", "pause", &empty).unwrap(), LoopAction::Pause("l1".into()));
+        assert_eq!(parse("l1", "resume", &empty).unwrap(), LoopAction::Resume("l1".into()));
+        assert_eq!(parse("l1", "stop", &empty).unwrap(), LoopAction::Stop("l1".into()));
+        assert_eq!(status(parse("l1", "delete", &empty)), 404);
+        assert_eq!(status(parse(" ", "pause", &empty)), 404);
+        let non_empty = json!({"force": true}).as_object().cloned().unwrap();
+        assert_eq!(status(parse("l1", "stop", &non_empty)), 400);
+    }
+
+    #[test]
+    fn a_loop_action_enforces_visibility_and_legacy_device_rules() {
+        let l = en();
+        let visible = vec!["l1".to_string()];
+        assert!(check(&LoopAction::Pause("l1".into()), &visible, "phone-1", &l).is_ok());
+        assert!(check(&LoopAction::Resume("l1".into()), &visible, "phone-1", &l).is_ok());
+        assert!(check(&LoopAction::Stop("l1".into()), &visible, "phone-1", &l).is_ok());
+        assert_eq!(status(check(&LoopAction::Pause("l2".into()), &visible, "phone-1", &l)), 404);
+
+        let legacy = mighty_platform::pairing::identity_file::LEGACY;
+        match check(&LoopAction::Resume("l1".into()), &visible, legacy, &l) {
+            Err(MobileError::Request { status: 403, code, .. }) => assert_eq!(code.as_deref(), Some("legacyClient")),
+            other => panic!("legacy resume must fail with 403 legacyClient: {other:?}"),
+        }
+        assert!(check(&LoopAction::Pause("l1".into()), &visible, legacy, &l).is_ok());
+        assert!(check(&LoopAction::Stop("l1".into()), &visible, legacy, &l).is_ok());
+    }
+
+    #[test]
+    fn payload_and_digest_filter_by_workspace_and_reflect_progress() {
+        let snap = snapshot_with_workspaces();
+        let r1 = record("l1", "p1", "ws-1", LoopState::Running);
+        let r2 = record("l2", "p2", "ws-2", LoopState::Paused);
+        let records = vec![r1.clone(), r2];
+
+        let allowed = vec!["ws-1".to_string()];
+        let out = payload(true, &records, &snap, Some(&allowed), |id| {
+            (id == "l1").then(|| json!({ "step": "check", "since": "2026-12-01T00:00:00Z" }))
+        });
+        assert_eq!(out["enabled"], true);
+        let list = out["loops"].as_array().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["id"], "l1");
+        assert_eq!(list[0]["workspace"], "App");
+        assert_eq!(list[0]["branch"], "mighty/p1");
+        assert_eq!(list[0]["paneOpen"], true);
+        assert_eq!(list[0]["progress"]["step"], "check");
+
+        let d1 = digest(true, &records, &snap, Some(&allowed), |_| Some(json!({ "step": "turn" })));
+        let d2 = digest(true, &records, &snap, Some(&allowed), |_| Some(json!({ "step": "check" })));
+        let d3 = digest(false, &records, &snap, Some(&allowed), |_| Some(json!({ "step": "turn" })));
+        assert_ne!(d1, d2, "digest moves when running progress step moves");
+        assert_ne!(d1, d3, "digest moves when enabled switch toggles");
+
+        let mut paused = r1;
+        paused.state = LoopState::Paused;
+        let d4 = digest(true, &[paused], &snap, Some(&allowed), |_| None);
+        assert_ne!(d1, d4, "digest moves when loop state changes");
+    }
+
+    #[test]
+    fn digest_distinguishes_enum_transitions_without_json_serialization() {
+        use mighty_delegation::loops::{
+            GuardFlag, Improvement, ImprovementOutcome, Iteration, IterationKind, IterationOutcome, Judgement, Lens, LoopPhase, LoopStop,
+            Verdict,
+        };
+        let snap = snapshot_with_workspaces();
+        let base = record("l1", "p1", "ws-1", LoopState::Running);
+        let d_base = digest(true, std::slice::from_ref(&base), &snap, None, |_| None);
+
+        let mut phase_changed = base.clone();
+        phase_changed.phase = LoopPhase::Verify;
+        assert_ne!(d_base, digest(true, &[phase_changed], &snap, None, |_| None));
+
+        let mut stopped = base.clone();
+        stopped.state = LoopState::Stopped;
+        stopped.stop_reason = Some(LoopStop::Person);
+        let mut stopped_max = stopped.clone();
+        stopped_max.stop_reason = Some(LoopStop::MaxIterations);
+        assert_ne!(
+            digest(true, &[stopped], &snap, None, |_| None),
+            digest(true, &[stopped_max], &snap, None, |_| None),
+            "different stop reasons produce distinct digests"
+        );
+
+        let mut iter_pass = base.clone();
+        iter_pass.iterations.push(Iteration {
+            n: 1,
+            kind: IterationKind::Build,
+            run_id: Some("r1".into()),
+            started_at: "2026-12-01T00:00:00Z".into(),
+            finished_at: Some("2026-12-01T00:01:00Z".into()),
+            outcome: IterationOutcome::Passed,
+            failed: vec![],
+            changed_files: 1,
+            added: 2,
+            removed: 1,
+            cost_usd: 0.1,
+            flaky: vec![],
+        });
+        let mut iter_fail = iter_pass.clone();
+        iter_fail.iterations[0].outcome = IterationOutcome::Failed;
+        assert_ne!(digest(true, &[iter_pass], &snap, None, |_| None), digest(true, &[iter_fail], &snap, None, |_| None));
+
+        let mut imp_sec = base.clone();
+        imp_sec.improvements.push(Improvement {
+            round: 1,
+            lens: Lens::Security,
+            run_id: None,
+            started_at: "2026-12-01T00:02:00Z".into(),
+            finished_at: None,
+            outcome: ImprovementOutcome::Kept,
+            changed_files: 1,
+            added: 1,
+            removed: 0,
+            cost_usd: 0.1,
+            failed: vec![],
+            flags: vec![],
+            reverted_tree: None,
+            before: None,
+            tests_before: 0,
+        });
+        let mut imp_perf = imp_sec.clone();
+        imp_perf.improvements[0].lens = Lens::Performance;
+        assert_ne!(digest(true, &[imp_sec], &snap, None, |_| None), digest(true, &[imp_perf], &snap, None, |_| None));
+
+        let mut judge_met = base.clone();
+        judge_met.judgements.push(Judgement {
+            at: "2026-12-01T00:03:00Z".into(),
+            verdict: Verdict::Met,
+            reason: "ok".into(),
+            agent: Some("codex".into()),
+            model: None,
+            same_agent: false,
+            cost_usd: 0.05,
+        });
+        let mut judge_no = judge_met.clone();
+        judge_no.judgements[0].verdict = Verdict::NotMet;
+        assert_ne!(digest(true, &[judge_met], &snap, None, |_| None), digest(true, &[judge_no], &snap, None, |_| None));
+
+        let mut crit_pass = base.clone();
+        crit_pass.criteria[0].status = CriterionStatus::Passed;
+        assert_ne!(d_base, digest(true, &[crit_pass], &snap, None, |_| None));
+
+        let mut flagged = base.clone();
+        flagged.guard.flags.push(GuardFlag::ProtectedChanged);
+        assert_ne!(d_base, digest(true, &[flagged], &snap, None, |_| None));
+    }
+}

@@ -231,6 +231,12 @@ export function loopReview(loop: Pick<LoopRecord, 'bot' | 'state' | 'mergedCommi
   return paneOpen ? 'open' : 'closed';
 }
 
+/** MC-191: whether a finished loop's bot may hold unmerged changes to discard, beside merging them. */
+export function offersDiscard(loop: Pick<LoopRecord, 'bot' | 'state' | 'mergedCommit' | 'iterations' | 'improvements'>, paneOpen: boolean): boolean {
+  return Boolean(loop.bot) && paneOpen && isFinished(loop) && !loop.mergedCommit
+    && [...loop.iterations, ...(loop.improvements ?? [])].some((turn) => turn.changedFiles > 0);
+}
+
 // ── What a running loop does now (MC-141) ────────────────────────────────────
 
 export type LoopStage = 'prepare' | 'baseline' | 'work' | 'check' | 'judge' | 'improve';

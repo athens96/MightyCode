@@ -12,7 +12,7 @@ import { closeLoopDetail } from './events';
 import { LoopProgressCard } from './LoopProgressCard';
 import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero } from './LoopReportSummary';
 import {
-  drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished,
+  drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, offersDiscard,
   pauseReasonWords, phaseWords, ranLong, stateChip, stopReasonWords,
 } from './model';
 import { JudgementCard, LoopRoundCard, turnLabel } from './LoopRoundCard';
@@ -110,14 +110,18 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     setBusy(kind);
     setError(null);
     try {
-      await bridge.call(method, { id: loop.id });
-      if (kind === 'forget') closeLoopDetail();
+      const answer = await bridge.call<{ forgotten?: boolean } | null>(method, { id: loop.id });
+      // MC-190: the host asks first when the loop's own bot goes with it; kept, the loop stays open here.
+      if (kind === 'forget' && answer?.forgotten !== false) closeLoopDetail();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
       setBusy(null);
     }
   };
+
+  const runActionRef = useRef(runAction);
+  runActionRef.current = runAction;
 
   // Reveals `runId` in its pane the exact way the notices box (ReportBox.tsx) does.
   const viewInPane = useCallback((runId?: string | null) => {
@@ -155,6 +159,15 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     }, 2000);
   };
 
+  // MC-191: beside merging: the host says what would be lost and asks, then the loop, its bot and its pane go.
+  const discards = offersDiscard(loop, paneOpen);
+  const handleDiscard = useCallback(() => { void runActionRef.current('forget', 'loopForget'); }, []);
+  const discardButton = (
+    <button type="button" className="loop-btn danger" data-testid="loop-discard" disabled={busy !== null}
+      title={t('loop.ui.action.discardHelp')} onClick={handleDiscard}>
+      {t('loop.ui.action.discard')}
+    </button>
+  );
   const chip = stateChip(loop, t);
   const elapsed = drivenMinutes(loop, now);
   const long = ranLong(loop, now);
@@ -166,7 +179,10 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   // MC-132: a loop that paused itself says why, where a finished one says its stop reason.
   const stopLabel = pauseReasonWords(loop, t) || stopReasonWords(loop.stopReason, t);
   const checking = loop.state === 'running' && (loop.progress?.checks?.length ?? 0) > 0;
-
+  const judgements = loop.judgements ?? [];
+  const latestJudgeUnavailable = judgements.length > 0 && judgements[judgements.length - 1]?.verdict === 'unavailable'
+    ? judgements[judgements.length - 1]
+    : null;
   // MC-151: every turn in one line of time, the newest first.
   const { turns, looseJudgements } = report;
   const turnIndexByKey = useMemo(() => new Map(turns.map((turn, idx) => [turn.key, idx])), [turns]);
@@ -265,9 +281,10 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
                 </button>
               </>
             )}
+            {discards && report.review !== 'open' && discardButton}
             {finished && (
               <button type="button" className="loop-btn" data-testid="loop-forget" disabled={busy !== null}
-                onClick={() => void runAction('forget', 'loopForget')}>
+                title={loop.bot && paneOpen ? t('loop.ui.action.forgetHelp') : undefined} onClick={() => void runAction('forget', 'loopForget')}>
                 {t('loop.ui.action.forget')}
               </button>
             )}
@@ -288,12 +305,20 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
             paneTitle={paneTitle}
             branch={branch}
             onViewPane={handleViewPane}
+            onDiscard={discards ? handleDiscard : undefined}
+            discardBusy={busy !== null}
           />
 
           {long && (
             <div className="loop-detail-long" role="status" data-testid="loop-detail-long">
               <span className="loop-dot tone-wait" aria-hidden="true" />
               <span>{t('loop.ui.long.banner', { time: formatMinutes(elapsed, t), set: formatMinutes(loop.limits.maxMinutes, t) })}</span>
+            </div>
+          )}
+          {latestJudgeUnavailable?.reason && (
+            <div className="loop-detail-long" role="status" data-testid="loop-judge-unavailable">
+              <span className="loop-dot tone-wait" aria-hidden="true" />
+              <span>{t('loop.ui.judge.title')} · {t('loop.ui.judge.unavailable')}: {latestJudgeUnavailable.reason}</span>
             </div>
           )}
           {error && <div className="loop-detail-error" role="alert" data-testid="loop-detail-error">{error}</div>}

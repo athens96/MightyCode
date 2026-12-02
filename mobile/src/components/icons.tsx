@@ -17,6 +17,7 @@ export type IconName =
   | 'alertsOff'
   | 'hosts'
   | 'bots'
+  | 'loops'
   | 'plus'
   | 'send'
   | 'queue'
@@ -85,6 +86,12 @@ export function Icon({
         <>
           <Rect {...stroke} height={11} rx={3} width={16} x={4} y={8} />
           <Path {...stroke} d="M12 8V4.5M9 13h.01M15 13h.01M9.5 16.5h5M2 12.5v2M22 12.5v2" />
+        </>
+      ) : name === 'loops' ? (
+        <>
+          <Path {...stroke} d="M21 12a9 9 0 0 1-15.4 6.4L3 16" />
+          <Path {...stroke} d="M3 12a9 9 0 0 1 15.4-6.4L21 8" />
+          <Path {...stroke} d="M17 8h4V4M7 16H3v4" />
         </>
       ) : name === 'plus' ? (
         <Path {...stroke} d="M12 5v14M5 12h14" />

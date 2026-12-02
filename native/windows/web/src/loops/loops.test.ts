@@ -22,7 +22,7 @@ import {
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
   iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
   defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, stateChip, toggleDraftCriterion, toggleLens,
-  formatElapsed, loopReview, loopStages, progressLine, progressWords, verdictChip,
+  formatElapsed, loopReview, offersDiscard, loopStages, progressLine, progressWords, verdictChip,
 } from './model';
 import type { LoopIteration, LoopRecord } from './types';
 
@@ -84,7 +84,7 @@ const t = translator([{
   'loop.ui.action.resumeHelp': '확인을 먼저 돌린 뒤 필요하면 고칩니다',
   'loop.ui.action.stop': '멈추기',
   'loop.ui.action.stopHelp': '지금 바로 멈춥니다',
-  'loop.ui.action.forget': '목록에서 지우기',
+  'loop.ui.action.forget': '루프 지우기',
   'loop.ui.action.viewInPane': '창에서 보기',
   'loop.ui.action.closeDetail': '닫기',
   'loop.ui.band.label': '루프',
@@ -672,6 +672,19 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect(merged).not.toContain(button);
     expect(merged).toContain('loop.ui.detail.merged');
     expect(draw(makeLoop({ state: 'passed', bot: 'cloud', paneId: 'gone' }))).not.toContain(button);
+
+    // MC-191: beside merging, the changes can be discarded; a loop that failed with changes too.
+    expect(offersDiscard(passed, true)).toBe(true);
+    expect(offersDiscard({ ...passed, state: 'failed' }, true)).toBe(true);
+    expect(offersDiscard({ ...passed, state: 'running' }, true)).toBe(false);
+    expect(offersDiscard(passed, false)).toBe(false);
+    expect(offersDiscard({ ...passed, mergedCommit: 'abc' }, true)).toBe(false);
+    expect(offersDiscard({ ...passed, bot: null }, true)).toBe(false);
+    expect(offersDiscard({ ...passed, iterations: [] }, true)).toBe(false);
+    const discard = /data-testid="loop-discard"/g;
+    expect(draw(makeLoop({ state: 'passed', bot: 'cloud' })).match(discard)).toHaveLength(1);
+    expect(draw(makeLoop({ state: 'failed', bot: 'cloud' })).match(discard)).toHaveLength(1);
+    expect(merged).not.toMatch(discard);
   });
 
   it('MC-138: the sheet says where the goal and changes go, unless nobody judges', () => {
@@ -713,7 +726,7 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect([resumed.state, resumed.pausing]).toEqual(['running', false]);
     const stopped = await bridge.call<LoopRecord>('loopStop', { id: 'loop-ci-214' });
     expect(stopped.state).toBe('stopped');
-    await bridge.call('loopForget', { id: 'loop-ci-214' });
+    expect(await bridge.call('loopForget', { id: 'loop-ci-214' })).toEqual({ forgotten: true });
     const after = await bridge.call<{ enabled: boolean; loops: LoopRecord[] }>('loopList', {});
     expect(after.loops.some((l) => l.id === 'loop-ci-214')).toBe(false);
   });

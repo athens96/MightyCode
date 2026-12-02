@@ -61,6 +61,8 @@ export const LoopReportHero = memo(function LoopReportHero({
   paneTitle,
   branch,
   onViewPane,
+  onDiscard,
+  discardBusy = false,
 }: {
   loop: LoopRecord;
   report: ReportData;
@@ -68,6 +70,9 @@ export const LoopReportHero = memo(function LoopReportHero({
   paneTitle?: string;
   branch?: string;
   onViewPane: () => void;
+  /** MC-191: offered beside merging when the loop's own bot holds unmerged work. */
+  onDiscard?: () => void;
+  discardBusy?: boolean;
 }) {
   const { t } = useServices();
   const [goalExpanded, setGoalExpanded] = useState(false);
@@ -154,6 +159,12 @@ export const LoopReportHero = memo(function LoopReportHero({
             <button type="button" className="loop-btn primary" data-testid="loop-detail-review-open" onClick={onViewPane}>
               <Icon name="git-merge" size={12} weight={2.2} />
               <span>{t('loop.ui.detail.reviewOpen')}</span>
+            </button>
+          )}
+          {report.review === 'open' && onDiscard && (
+            <button type="button" className="loop-btn danger" data-testid="loop-discard" disabled={discardBusy}
+              title={t('loop.ui.action.discardHelp')} onClick={onDiscard}>
+              {t('loop.ui.action.discard')}
             </button>
           )}
         </div>

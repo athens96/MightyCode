@@ -612,6 +612,26 @@ pub async fn kept_on_close(git: &dyn Machine, pane: &PaneWorktree, children: boo
     children || has_unmerged_work(git, pane).await != Some(false)
 }
 
+/// MC-191: what throwing a pane's worktree away would lose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkLeft {
+    /// Every commit is in the base and nothing is uncommitted.
+    Nothing,
+    /// Work the base does not have.
+    Unmerged(Status),
+    /// Git could not tell, or the folder is gone (its branch may still hold commits): counts as work.
+    Unknown,
+}
+
+pub async fn work_left(git: &dyn Machine, pane: &PaneWorktree) -> WorkLeft {
+    let Some(status) = status(git, pane).await else { return WorkLeft::Unknown };
+    match has_unmerged_work(git, pane).await {
+        Some(false) if status.ahead == 0 && status.changed_files == 0 => WorkLeft::Nothing,
+        Some(_) => WorkLeft::Unmerged(status),
+        None => WorkLeft::Unknown,
+    }
+}
+
 /// Beyond C# (W7's place rules for a pane's own worktree): whether `pane`'s worktree is its own place `<root>\<id>` for the id its branch
 /// `mighty/<id>` names, and not itself a link or junction. Git that writes in the worktree (a commit, a merge's reads of it) goes only
 /// where this holds; the discard checks the same ([`remove_own_worktree`]).

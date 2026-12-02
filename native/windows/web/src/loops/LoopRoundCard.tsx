@@ -110,9 +110,10 @@ export function LoopRoundCard({ loop, turn, why, round, open, now, onToggle, onR
   const line = answerLine(round?.answer ?? '');
   const plan = planDone(round);
   const lacking = turn.judgements[0]?.verdict === 'notMet' ? answerLine(turn.judgements[0].reason) : '';
+  const judgeUnavailable = turn.judgements[0]?.verdict === 'unavailable' ? answerLine(turn.judgements[0].reason) : '';
   // The snapshots' own count when the round is here (it is what its list shows), else the record's.
   const files = round && round.files.length > 0 ? round.files.length + round.more : it.changedFiles;
-  const showFoldedRow = failed.length > 0 || flags.length > 0 || flaky.length > 0 || (!open && (line || lacking || plan.all > 0));
+  const showFoldedRow = failed.length > 0 || flags.length > 0 || flaky.length > 0 || (!open && (line || lacking || judgeUnavailable || plan.all > 0));
 
   return (
     <article
@@ -171,6 +172,7 @@ export function LoopRoundCard({ loop, turn, why, round, open, now, onToggle, onR
               {t('loop.ui.round.lacking', { reason: lacking })}
             </span>
           )}
+          {!open && judgeUnavailable && <span className="loop-criterion-chip status-pending loop-round-lacking" data-testid="loop-round-judge-unavailable" title={turn.judgements[0]?.reason}>{t('loop.ui.round.judgeUnavailable', { reason: judgeUnavailable })}</span>}
           {!open && (line
             ? <span className="loop-round-line" data-testid="loop-round-line">{line}</span>
             : plan.all > 0 && <span className="loop-round-line">{t('loop.ui.round.planCount', { done: plan.done, all: plan.all })}</span>)}

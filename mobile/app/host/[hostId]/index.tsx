@@ -1,20 +1,23 @@
 import { useCallback } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { describeRepairNeeded, type RelayState } from '@/api/relay/transport';
 import type { MobileState } from '@/api/types';
 import { AppUpdateBanner } from '@/components/app-update-banner';
 import { HostWorkspaces } from '@/components/host-workspaces';
+import { LoopsPoller } from '@/components/loops-poller';
 import { ScreenShareEntry } from '@/components/screen-share-entry';
-import { EmptyState, ErrorBanner } from '@/components/ui';
+import { Button, EmptyState, ErrorBanner } from '@/components/ui';
 import { useCapabilities } from '@/hooks/use-capabilities';
 import { useLongPoll } from '@/hooks/use-long-poll';
 import { parseAppUpdate } from '@/lib/app-update';
 import { hasCapability } from '@/lib/capabilities';
 import { t } from '@/lib/i18n';
+import { activeLoopCount } from '@/lib/loops';
 import { useForgetRefusedSecret, useHostsStore } from '@/store/hosts';
 import { useHostClient, useHostState, useLiveStore } from '@/store/live';
+import { useLoopsStore } from '@/store/loops';
 import { spacing, useStyles, usePalette, type Palette } from '@/theme';
 
 /**
@@ -32,6 +35,8 @@ export default function HostScreen() {
   const applyState = useLiveStore((store) => store.applyState);
   const insets = useSafeAreaInsets();
   const capabilities = useCapabilities(hostId, client);
+  const loopsData = useLoopsStore((store) => (hostId ? store.hosts[hostId]?.data : undefined));
+  const activeLoops = activeLoopCount(loopsData);
 
   const fetchPage = useCallback(
     (since: number | undefined, signal: AbortSignal) => {
@@ -92,6 +97,7 @@ export default function HostScreen() {
   return (
     <View style={styles.screen}>
       <Stack.Screen options={{ title: state?.hostName ?? host.name }} />
+      <LoopsPoller hostId={host.id} />
 
       {poll.needsRepair || needsRepair ? (
         <ErrorBanner message={describeRepairNeeded(poll.error)} />
@@ -109,6 +115,13 @@ export default function HostScreen() {
 
       <View style={styles.actions}>
         <ScreenShareEntry hostId={host.id} hostName={state?.hostName ?? host.name} />
+        {hasCapability(capabilities, 'loops') ? (
+          <Button
+            compact
+            label={activeLoops > 0 ? t('phone.loops.view.loopsCount', { count: activeLoops }) : t('loop.ui.tab')}
+            onPress={() => router.push('/bots?view=loops')}
+          />
+        ) : null}
       </View>
 
       <ScrollView
@@ -132,7 +145,10 @@ const makeStyles = (palette: Palette) =>
     screen: { backgroundColor: palette.background, flex: 1 },
     content: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm },
     actions: {
-      alignItems: 'flex-start',
+      alignItems: 'center',
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: spacing.md,
       paddingHorizontal: spacing.lg,
       paddingTop: spacing.sm,
     },

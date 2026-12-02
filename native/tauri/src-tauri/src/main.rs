@@ -80,6 +80,7 @@ mod panes;
 mod perf;
 mod phone;
 mod phone_bots;
+mod phone_loops;
 mod platform;
 mod plugins;
 mod preview;

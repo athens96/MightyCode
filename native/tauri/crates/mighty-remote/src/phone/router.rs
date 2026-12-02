@@ -121,6 +121,8 @@ struct Notes {
     notifications: Vec<(String, i64)>,
     /// MC-107: the bots' digest last read and its revision (`/m1/state`'s `botsRevision`); None while the desk has no bots.
     bots: Option<(String, i64)>,
+    /// MC-158: the loops' digest last read and its revision (`/m1/state`'s `loopsRevision`); None while the desk has no loops.
+    loops: Option<(String, i64)>,
 }
 
 /// MC-107: the first segment of the bot routes (`/m1/bots`, `/m1/bot-reports/{id}/{verb}`, `/m1/bot-approvals/{id}/{verb}`).
@@ -537,8 +539,19 @@ impl Inner {
                 update.push('\u{1}');
                 update.push_str(bots);
             }
+            // MC-158: loops move the list's revision too, so a phone's state poll wakes and reads the new `loopsRevision`.
+            let loops = self.desk.loops_digest(allowed.as_deref());
+            if let Some(loops) = &loops {
+                update.push('\u{2}');
+                update.push_str(loops);
+            }
             let mut notes = self.notes();
             notes.bots = match (bots, notes.bots.take()) {
+                (None, _) => None,
+                (Some(digest), Some((seen, revision))) if digest == seen => Some((seen, revision)),
+                (Some(digest), before) => Some((digest, before.map_or(1, |(_, revision)| revision + 1))),
+            };
+            notes.loops = match (loops, notes.loops.take()) {
                 (None, _) => None,
                 (Some(digest), Some((seen, revision))) if digest == seen => Some((seen, revision)),
                 (Some(digest), before) => Some((digest, before.map_or(1, |(_, revision)| revision + 1))),
@@ -752,6 +765,10 @@ impl Inner {
         if let Some((_, bots)) = self.notes().bots.as_ref() {
             out.prop_int("botsRevision", *bots);
         }
+        // MC-158: moves whenever the loops change (absent on a desk without loops).
+        if let Some((_, loops)) = self.notes().loops.as_ref() {
+            out.prop_int("loopsRevision", *loops);
+        }
         out.end_object();
         out.finish()
     }
@@ -955,7 +972,63 @@ impl Inner {
         if route.len() >= 2 && BOT_ROUTES.contains(&route[1]) {
             return self.bot_route(method, &route, &query, body, device).await;
         }
+        if route.len() >= 2 && route[1] == "loops" {
+            return self.loop_route(method, &route, &query, body, device).await;
+        }
         Err(not_found())
+    }
+
+    /// MC-158: `GET /m1/loops`, `GET /m1/loops/{id}/rounds`, and `POST /m1/loops/{id}/{pause|resume|stop}`, all held to the
+    /// workspaces the phone sees. A desk without loops answers them as unknown routes.
+    async fn loop_route(self: &Arc<Self>, method: &str, route: &[&str], query: &Query, body: Option<&RawValue>, device: &str) -> Routed {
+        if method == "GET" && route == ["m1", "loops"] {
+            if !query.is_empty() {
+                return Err(request(400, "Unexpected query argument."));
+            }
+            let inner = self.clone();
+            return blocking(move || {
+                let snapshot = inner.desk.snapshot();
+                let allowed = inner.allowed(&snapshot);
+                inner.desk.loops(allowed.as_deref()).map(|value| value_reply(200, &value)).ok_or_else(not_found)
+            })
+            .await;
+        }
+        if method == "GET" && route.len() == 4 && route[3] == "rounds" {
+            if !query.is_empty() {
+                return Err(request(400, "Unexpected query argument."));
+            }
+            let id = route[2].to_string();
+            let inner = self.clone();
+            return blocking(move || {
+                let snapshot = inner.desk.snapshot();
+                let allowed = inner.allowed(&snapshot);
+                match inner.desk.loop_rounds(&id, allowed.as_deref()) {
+                    Some(Ok(value)) => Ok(value_reply(200, &value)),
+                    Some(Err(err)) => Err(err),
+                    None => Err(not_found()),
+                }
+            })
+            .await;
+        }
+        if method != "POST" || route.len() != 4 {
+            return Err(not_found());
+        }
+        let body = match body {
+            None => Map::new(),
+            Some(raw) if raw.get().trim() == "null" => Map::new(),
+            Some(_) => body_object(body, MAXIMUM_BODY)?,
+        };
+        let allowed = self.allowed(&self.desk.snapshot());
+        let request = crate::phone::desk::MobileLoopRequest {
+            id: route[2].to_string(),
+            verb: route[3].to_string(),
+            body,
+            device: device.to_string(),
+            allowed,
+        };
+        let answer = self.desk.loop_action(request).await?;
+        self.changed();
+        Ok(value_reply(200, &answer))
     }
 
     /// MC-107: `GET /m1/bots` (the 봇 tab: bots, reports, approvals) and the bot actions `POST /m1/bots/{handle}/{verb}`,
