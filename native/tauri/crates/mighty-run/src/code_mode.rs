@@ -170,14 +170,24 @@ pub fn ran_in_code_mode(path: &Path) -> bool {
     let mut ran = false;
     for end in &ends {
         // A line cut by an end's edge is not JSON and is passed over.
-        for line in end.split(|b| *b == b'\n').filter(|line| line.windows(11).any(|w| w == b"\"repl-mode\"")) {
-            let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
-            if value.get("type").and_then(|t| t.as_str()) == Some("repl-mode") {
-                ran = value.get("replMode").and_then(|r| r.as_bool()) == Some(true);
+        for line in end.split(|b| *b == b'\n') {
+            if let Some(says) = record_line(line) {
+                ran = says;
             }
         }
     }
     ran
+}
+
+/// What one line of a session's record says of Code Mode: `Some(true)` for Claude Code's `{"type":"repl-mode","replMode":true,…}`,
+/// `Some(false)` for a `repl-mode` line that says otherwise, None for every other line (a line cut short is not JSON and is one).
+/// MC-211: the list of sessions to continue reads a record's last lines with it.
+pub fn record_line(line: &[u8]) -> Option<bool> {
+    if !line.windows(11).any(|w| w == b"\"repl-mode\"") {
+        return None;
+    }
+    let value = serde_json::from_slice::<serde_json::Value>(line).ok()?;
+    (value.get("type").and_then(|t| t.as_str()) == Some("repl-mode")).then(|| value.get("replMode").and_then(|r| r.as_bool()) == Some(true))
 }
 
 /// MC-196: the records Claude Code keeps of `session` under `config` (`<config>/projects/<a folder's name>/<session>.jsonl`): the

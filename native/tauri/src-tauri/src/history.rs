@@ -419,7 +419,7 @@ async fn resume_rows(host: Arc<Host>, search: String, all: bool) -> Result<Value
     let rows: Vec<Value> = items
         .iter()
         .map(|item| {
-            let spoken = resumable::details(item, now, &locale);
+            let spoken = resumable::details_in(&listing, item, now, &locale);
             let busy = resumable::may_be_running(item, now);
             let suffix = format!(" · {warning}");
             let details = if busy && spoken.ends_with(&suffix) { spoken[..spoken.len() - suffix.len()].to_string() } else { spoken };

@@ -1524,6 +1524,7 @@
   "resume.cancel": "취소",
   "resume.untitled": "제목 없는 세션",
   "resume.requests": "요청 {count}개",
+  "resume.codeMode": "코드 모드",
   "resume.error.inUse": "이 세션은 이미 다른 창에서 이어가고 있습니다.",
   "resume.time.now": "방금",
   "resume.time.minutes": "{count}분 전",

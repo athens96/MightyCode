@@ -1524,6 +1524,7 @@
   "resume.cancel": "キャンセル",
   "resume.untitled": "無題のセッション",
   "resume.requests": "リクエスト{count}件",
+  "resume.codeMode": "コードモード",
   "resume.error.inUse": "このセッションはすでに別のペインで続けられています。",
   "resume.time.now": "たった今",
   "resume.time.minutes": "{count}分前",

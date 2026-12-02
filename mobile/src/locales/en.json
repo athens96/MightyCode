@@ -1524,6 +1524,7 @@
   "resume.cancel": "Cancel",
   "resume.untitled": "Untitled session",
   "resume.requests": "{count} requests",
+  "resume.codeMode": "Code Mode",
   "resume.error.inUse": "Another pane already continues this session.",
   "resume.time.now": "just now",
   "resume.time.minutes": "{count} min ago",

@@ -1524,6 +1524,7 @@
   "resume.cancel": "取消",
   "resume.untitled": "无标题会话",
   "resume.requests": "{count} 个请求",
+  "resume.codeMode": "代码模式",
   "resume.error.inUse": "另一个窗格已在继续此会话。",
   "resume.time.now": "刚刚",
   "resume.time.minutes": "{count} 分钟前",

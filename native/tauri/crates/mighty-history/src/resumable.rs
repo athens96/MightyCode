@@ -44,6 +44,16 @@ impl ResumableSession {
 pub struct ResumableSessionListing {
     pub items: Vec<ResumableSession>,
     pub hidden: usize,
+    /// MC-211: the ids (lowercased) of the listed Claude sessions that ran in Claude Code's Code Mode, which a pane continues with
+    /// Code Mode on (MC-196). Read from each record's last lines, so a `head_only` look-up names none.
+    pub code_mode: HashSet<String>,
+}
+
+impl ResumableSessionListing {
+    /// Whether `item` is a session that ran in Claude Code's Code Mode.
+    pub fn ran_in_code_mode(&self, item: &ResumableSession) -> bool {
+        item.provider == "claude" && self.code_mode.contains(&item.session_id.to_lowercase())
+    }
 }
 
 /// `ResumableSessionQuery`.
@@ -148,9 +158,10 @@ pub fn listing(query: &ResumableSessionQuery, cancel: &dyn Cancel) -> ResumableS
         hermes(query, cancel),
     ];
     let hidden = parts.iter().map(|p| p.hidden).sum();
+    let code_mode = parts.iter().flat_map(|p| p.code_mode.iter().cloned()).collect();
     let mut items: Vec<ResumableSession> = parts.into_iter().flat_map(|p| p.items).collect();
     items.sort_by(|a, b| b.modified.utc_ticks().cmp(&a.modified.utc_ticks()).then_with(|| a.id().cmp(&b.id())));
-    ResumableSessionListing { items, hidden }
+    ResumableSessionListing { items, hidden, code_mode }
 }
 
 /// `Listing(query, provider)`: one agent's sessions alone; the other agents' records are not read.
@@ -237,12 +248,25 @@ pub fn relative_time(date: DateTimeOffset, now: DateTimeOffset, locale: &Locale)
 
 /// `Details`: the row's second line — when, how many requests, which model, and the "자동 실행 기록" and "방금 수정됨" notes.
 pub fn details(item: &ResumableSession, now: DateTimeOffset, locale: &Locale) -> String {
+    details_of(item, false, now, locale)
+}
+
+/// MC-211: [`details`] of a row of `listing`'s: a session that ran in Claude Code's Code Mode says "코드 모드" after its model, since
+/// the pane that continues it runs with Code Mode on.
+pub fn details_in(listing: &ResumableSessionListing, item: &ResumableSession, now: DateTimeOffset, locale: &Locale) -> String {
+    details_of(item, listing.ran_in_code_mode(item), now, locale)
+}
+
+fn details_of(item: &ResumableSession, code_mode: bool, now: DateTimeOffset, locale: &Locale) -> String {
     let mut parts = vec![relative_time(item.modified, now, locale)];
     if let Some(requests) = item.requests {
         parts.push(locale.get_with("resume.requests", &[("count", &requests.to_string())]));
     }
     if let Some(model) = item.model.as_deref().filter(|m| !m.is_empty()) {
         parts.push(mighty_core::model_label::text(model, None, None));
+    }
+    if code_mode {
+        parts.push(locale.get("resume.codeMode"));
     }
     if item.automated {
         parts.push(locale.get("resume.automated"));
@@ -466,7 +490,7 @@ fn claude(query: &ResumableSessionQuery, budget: &mut i64, cancel: &dyn Cancel) 
             candidates.push(Candidate { path, id, modified });
         }
     }
-    walk(candidates, query, cancel, false, |candidate, known| {
+    let mut listing = walk(candidates, query, cancel, false, |candidate, known| {
         claude_session(
             &candidate.path,
             &candidate.id,
@@ -477,7 +501,22 @@ fn claude(query: &ResumableSessionQuery, budget: &mut i64, cancel: &dyn Cancel) 
             query.head_only,
             budget,
         )
-    })
+    });
+    if !query.head_only {
+        listing.code_mode =
+            listing.items.iter().filter(|item| claude_code_mode(&item.path)).map(|item| item.session_id.to_lowercase()).collect();
+    }
+    listing
+}
+
+/// MC-211: whether the record's newest `repl-mode` line says the session ran in Claude Code's Code Mode. Claude Code writes the line
+/// again each turn, so it is among the record's last lines ([`files::tail_value`]'s reach); a record whose last turn is longer than
+/// that is not marked, which costs the row its note and nothing else (the run that continues it reads the record itself).
+fn claude_code_mode(path: &Path) -> bool {
+    let Some(mut file) = files::open(path) else { return false };
+    let size = files::length(&file);
+    let says = |line: &[u8]| mighty_run::code_mode::record_line(line).map(|ran| ran.to_string());
+    size > 0 && files::tail_value(&mut file, size, says).as_deref() == Some("true")
 }
 
 /// The head alone decides whether a record is listed: its first working folder and its first request. Only a listed record is read
