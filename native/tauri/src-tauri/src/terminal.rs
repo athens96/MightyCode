@@ -468,6 +468,11 @@ fn is_working_folder(path: &str) -> bool {
     wire::utf16_len(path) <= 4096 && !path.contains('\0') && Path::new(path).is_absolute()
 }
 
+/// The version of the Claude CLI the app found, without waiting (None before the first look).
+pub fn claude_version(host: &Host) -> Option<String> {
+    host.runs().and_then(|runs| runs.catalog.known("claude")).and_then(|command| command.version)
+}
+
 impl Terminals {
     /// The window's terminals, started with the host: managed by the app, the 32 ms output clock (and a pane's teardown when it
     /// leaves the state) and the 500 ms shell-activity reading on threads of their own.
@@ -624,7 +629,18 @@ impl Terminals {
         }
         let enabled = host.smoke.is_none() || lock(&self.smoke_allowed).contains(id);
         let options = PaneOptions { id: id.to_string(), kind, folder, enabled, no_profile: host.smoke.is_some(), remote };
-        let pane = TerminalPane::new(options, self.ports.clone(), self.events.clone());
+        // MC-197: a terminal pane's own shell on this computer starts with Claude Code's Code Mode on once the person chose it. An
+        // agent's terminal keeps the plain environment, and so does an SSH machine's shell (the far side takes none of it).
+        let mut ports = self.ports.clone();
+        if options.kind == PaneKind::Shell && options.remote.is_none() {
+            let host = self.host.clone();
+            let choice: mighty_run::code_mode::TerminalChoice = Arc::new(move || match host.upgrade() {
+                Some(host) => (host.view().snapshot.terminal_code_mode_on(), claude_version(&host)),
+                None => (false, None),
+            });
+            ports.environment = Arc::new(mighty_run::code_mode::TerminalShell::new(ports.environment, choice));
+        }
+        let pane = TerminalPane::new(options, ports, self.events.clone());
         if let Some(earlier) = panes.insert(id.to_string(), pane.clone()) {
             self.close_later(async move { earlier.dispose().await });
         }

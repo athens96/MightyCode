@@ -981,6 +981,14 @@ impl ProviderCatalog {
         if self.finder.is_none() { self.environment.resolve(None, force).await.values } else { self.environment.current().values }
     }
 
+    /// What an earlier [`ProviderCatalog::find`] found for `provider`, without waiting (None before the first one).
+    pub fn known(&self, provider: &str) -> Option<CliCommand> {
+        if let Some(forced) = lock(&self.overrides).get(provider).cloned() {
+            return Some(forced);
+        }
+        lock(&self.commands).get(provider).cloned().flatten()
+    }
+
     /// `ProviderCatalog.FindAsync`.
     pub async fn find(&self, provider: &str) -> Option<CliCommand> {
         if let Some(forced) = lock(&self.overrides).get(provider).cloned() {

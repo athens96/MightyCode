@@ -9,12 +9,17 @@
 //!   Code opens Code Mode only in an interactive terminal session (2.1.334 run with `--print` and the variable set lists no `REPL`
 //!   tool), and the tool cards, the approval cards, the file changes and the sandbox reviewer all read `Bash`, `Edit` and `Write`
 //!   by name. These launches carry `0`, whatever the person's shell or settings say.
-//! - A **terminal** launch (the person's own interactive `claude` in a terminal pane) uses it when the person chose it and the CLI
-//!   is new enough. Otherwise the app leaves the variable alone: the person's own setting stands in their own shell.
+//! - A **terminal** launch (the person's own interactive `claude` in a terminal pane) uses it when the person chose it (MC-197:
+//!   에이전트 창's switch, off until they turn it on), unless the CLI the app found is known to be too old. Otherwise the app leaves
+//!   the variable alone: the person's own setting stands in their own shell. [`TerminalShell`] is a terminal pane's environment.
 //!
 //! docs/code-mode.md has the table and what is still unknown.
 
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use mighty_platform::{BoxFuture, CliEnvironment, ShellEnvironment};
 
 /// The variable Claude Code reads.
 pub const ENV: &str = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE";
@@ -39,9 +44,7 @@ pub enum Reason {
     Headless,
     /// The person did not choose it: an experimental feature is never on by itself.
     NotChosen,
-    /// The CLI's version is not known (a CLI on an SSH machine, a CLI that printed none).
-    VersionUnknown,
-    /// The CLI is older than [`MINIMUM_VERSION`].
+    /// The CLI the app found is older than [`MINIMUM_VERSION`].
     VersionTooOld,
 }
 
@@ -57,7 +60,9 @@ pub struct Launch<'a> {
     pub surface: Surface,
     /// The person's own choice for this launch.
     pub chosen: bool,
-    /// The CLI's version text (`2.1.334 (Claude Code)`).
+    /// The version text of the CLI the app found (`2.1.334 (Claude Code)`); None when it found none or has not looked yet. The
+    /// terminal's own `PATH` may still have one, and a CLI without Code Mode ignores the variable, so an unknown version is no
+    /// reason to skip.
     pub version: Option<&'a str>,
 }
 
@@ -76,9 +81,8 @@ impl Launch<'_> {
             return Decision::Skip(Reason::NotChosen);
         }
         match crate::providers::version_triple(self.version) {
-            None => Decision::Skip(Reason::VersionUnknown),
             Some(version) if version < MINIMUM_VERSION => Decision::Skip(Reason::VersionTooOld),
-            Some(_) => Decision::Use,
+            _ => Decision::Use,
         }
     }
 
@@ -101,5 +105,43 @@ impl Decision {
             Decision::Skip(Reason::Headless) => Some("0"),
             Decision::Skip(_) => None,
         }
+    }
+}
+
+/// What a terminal launch is now: the person's choice and the version of the Claude CLI the app found.
+pub type TerminalChoice = Arc<dyn Fn() -> (bool, Option<String>) + Send + Sync>;
+
+/// MC-197: the environment of a terminal pane's shell on this computer: the person's own, with Code Mode turned on when a terminal
+/// launch uses it. Read as each shell starts, so the switch takes with the next terminal (a shell already running keeps what it
+/// started with, as a Claude Code session does).
+pub struct TerminalShell {
+    inner: Arc<dyn ShellEnvironment>,
+    choice: TerminalChoice,
+}
+
+impl TerminalShell {
+    pub fn new(inner: Arc<dyn ShellEnvironment>, choice: TerminalChoice) -> TerminalShell {
+        TerminalShell { inner, choice }
+    }
+
+    fn with(&self, mut environment: CliEnvironment) -> CliEnvironment {
+        let (chosen, version) = (self.choice)();
+        Launch { surface: Surface::Terminal, chosen, version: version.as_deref() }.apply(&mut environment.values);
+        environment
+    }
+}
+
+impl ShellEnvironment for TerminalShell {
+    fn resolve(&self, workspace: Option<&Path>, force: bool) -> BoxFuture<'_, CliEnvironment> {
+        let workspace = workspace.map(Path::to_path_buf);
+        Box::pin(async move { self.with(self.inner.resolve(workspace.as_deref(), force).await) })
+    }
+
+    fn current(&self) -> CliEnvironment {
+        self.with(self.inner.current())
+    }
+
+    fn invalidate(&self, workspace: Option<&Path>) {
+        self.inner.invalidate(workspace);
     }
 }

@@ -27,8 +27,9 @@ fn a_terminal_launch_uses_it_when_the_person_chose_it_and_the_cli_has_it() {
     assert_eq!(terminal(true, Some("2.1.322 (Claude Code)")).decide(), Decision::Skip(Reason::VersionTooOld));
     assert_eq!(terminal(true, Some("2.0.999")).decide(), Decision::Skip(Reason::VersionTooOld));
     assert_eq!(terminal(true, Some("3.0.0")).decide(), Decision::Use);
-    assert_eq!(terminal(true, None).decide(), Decision::Skip(Reason::VersionUnknown), "an SSH machine's CLI");
-    assert_eq!(terminal(true, Some("claude")).decide(), Decision::Skip(Reason::VersionUnknown));
+    // The app found no CLI or has not looked yet: the terminal's own PATH may have one, and an older CLI ignores the variable.
+    assert_eq!(terminal(true, None).decide(), Decision::Use);
+    assert_eq!(terminal(true, Some("claude")).decide(), Decision::Use);
     assert_eq!(terminal(false, Some("2.1.334")).decide(), Decision::Skip(Reason::NotChosen), "never on by itself");
 }
 
@@ -46,7 +47,7 @@ fn the_environment_says_one_to_use_it_and_zero_only_where_the_app_must_keep_it_o
     assert_eq!(environment.get(ENV).map(String::as_str), Some("1"));
 
     // A terminal is the person's own shell: where the app does not turn Code Mode on, what they set themselves stands.
-    for launch in [terminal(false, Some("2.1.334")), terminal(true, Some("2.1.300")), terminal(true, None)] {
+    for launch in [terminal(false, Some("2.1.334")), terminal(true, Some("2.1.300")), terminal(false, None)] {
         let mut environment = own();
         assert!(matches!(launch.apply(&mut environment), Decision::Skip(_)));
         assert_eq!(environment.get(ENV).map(String::as_str), Some("1"), "{launch:?}");
@@ -80,6 +81,31 @@ fn an_ssh_run_takes_the_zero_to_the_far_side() {
     let script = launch.run_script("claude", &[], &environment).unwrap();
     assert!(script.contains(&format!("{ENV}=0")), "{script}");
     assert!(mighty_run::ssh::FORWARDED_ENV.contains(&ENV));
+}
+
+/// MC-197: a terminal pane's shell reads the person's choice as it starts.
+#[test]
+fn a_terminal_panes_shell_starts_with_code_mode_once_the_person_switched_it_on() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use mighty_platform::ShellEnvironment as _;
+    use mighty_run::code_mode::TerminalShell;
+
+    let own = Arc::new(mighty_platform::fake::FakeShellEnvironment::new(BTreeMap::from([("PATH".to_string(), "/bin".to_string())])));
+    let chosen = Arc::new(AtomicBool::new(false));
+    let read = chosen.clone();
+    let shell = TerminalShell::new(own, Arc::new(move || (read.load(Ordering::SeqCst), Some("2.1.334 (Claude Code)".to_string()))));
+    assert!(!shell.current().values.contains_key(ENV), "off until the person turns it on");
+    assert_eq!(shell.current().values.get("PATH").map(String::as_str), Some("/bin"));
+    chosen.store(true, Ordering::SeqCst);
+    assert_eq!(shell.current().values.get(ENV).map(String::as_str), Some("1"), "the next shell that starts has it");
+    chosen.store(false, Ordering::SeqCst);
+    assert!(!shell.current().values.contains_key(ENV));
+
+    let old = Arc::new(mighty_platform::fake::FakeShellEnvironment::new(BTreeMap::new()));
+    let shell = TerminalShell::new(old, Arc::new(|| (true, Some("2.1.300".to_string()))));
+    assert!(!shell.current().values.contains_key(ENV), "a CLI known to have no Code Mode is left alone");
 }
 
 /// Over real children: a stand-in CLI (a `/bin/sh` script) writes down the value it was started with. The person's environment has

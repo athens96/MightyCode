@@ -62,6 +62,9 @@ pub struct AppSnapshot {
     /// 에이전트 창's "다른 워크스페이스 온디맨드 참조": attaches the read-only `mighty-workspace` MCP server so agents can query other
     /// local workspaces on demand (on unless false; [`AppSnapshot::cross_workspace_lookup_on`]). Saved as `crossWorkspaceLookup`.
     pub cross_workspace_lookup: Option<bool>,
+    /// MC-197: 에이전트 창's "터미널 창의 Claude에서 코드 모드 사용 (실험)": a terminal pane's shell starts with Claude Code's Code
+    /// Mode turned on (off unless true; [`AppSnapshot::terminal_code_mode_on`]). Saved as `terminalCodeMode`, only once it was set.
+    pub terminal_code_mode: Option<bool>,
     pub reference_bubble_width: Option<f64>,
     pub reference_bubble_height: Option<f64>,
     pub claude_direct_usage_lookup_enabled: bool,
@@ -103,6 +106,7 @@ impl Default for AppSnapshot {
             antigravity_migrated: None,
             agent_checklist: None,
             cross_workspace_lookup: None,
+            terminal_code_mode: None,
             reference_bubble_width: None,
             reference_bubble_height: None,
             claude_direct_usage_lookup_enabled: false,
@@ -192,6 +196,7 @@ impl Wire for AppSnapshot {
             antigravity_migrated: lenient_bool(o.get("antigravityMigrated")),
             agent_checklist: lenient_bool(o.get("agentChecklist")).or_else(|| lenient_bool(o.get("antigravityChecklist"))),
             cross_workspace_lookup: lenient_bool(o.get("crossWorkspaceLookup")),
+            terminal_code_mode: lenient_bool(o.get("terminalCodeMode")),
             reference_bubble_width: lenient_double(o.get("referenceBubbleWidth")),
             reference_bubble_height: lenient_double(o.get("referenceBubbleHeight")),
             claude_direct_usage_lookup_enabled: json::boolean(o.get("claudeDirectUsageLookupEnabled"), false)?,
@@ -224,6 +229,12 @@ impl AppSnapshot {
     /// Whether local agent runs get the read-only `mighty-workspace` MCP server for on-demand cross-workspace lookup: on unless false.
     pub fn cross_workspace_lookup_on(&self) -> bool {
         self.cross_workspace_lookup != Some(false)
+    }
+
+    /// Whether a terminal pane's shell starts with Claude Code's Code Mode turned on: off unless the person switched it on (it is
+    /// experimental).
+    pub fn terminal_code_mode_on(&self) -> bool {
+        self.terminal_code_mode == Some(true)
     }
 
     /// Written with or without its `sessions` (the bridge's state text leaves them out), and with or without the graph agents'
@@ -298,6 +309,7 @@ impl AppSnapshot {
         out.prop_opt_bool("antigravityMigrated", self.antigravity_migrated);
         out.prop_opt_bool("agentChecklist", self.agent_checklist);
         out.prop_opt_bool("crossWorkspaceLookup", self.cross_workspace_lookup);
+        out.prop_opt_bool("terminalCodeMode", self.terminal_code_mode);
         write_lenient_double(out, "referenceBubbleWidth", self.reference_bubble_width);
         write_lenient_double(out, "referenceBubbleHeight", self.reference_bubble_height);
         out.prop_bool("claudeDirectUsageLookupEnabled", self.claude_direct_usage_lookup_enabled);
@@ -385,6 +397,7 @@ impl AppSnapshot {
             antigravity_migrated,
             agent_checklist,
             cross_workspace_lookup,
+            terminal_code_mode,
             reference_bubble_width,
             reference_bubble_height,
             claude_direct_usage_lookup_enabled,
@@ -414,6 +427,7 @@ impl AppSnapshot {
             && antigravity_migrated == &other.antigravity_migrated
             && agent_checklist == &other.agent_checklist
             && cross_workspace_lookup == &other.cross_workspace_lookup
+            && terminal_code_mode == &other.terminal_code_mode
             && same_opt_f64(*reference_bubble_width, other.reference_bubble_width)
             && same_opt_f64(*reference_bubble_height, other.reference_bubble_height)
             && *claude_direct_usage_lookup_enabled == other.claude_direct_usage_lookup_enabled
