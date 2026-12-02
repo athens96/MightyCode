@@ -5053,8 +5053,8 @@
   "loop.ui.create.workspaceRequired": "워크스페이스를 고르세요.",
   "loop.ui.detail.bot": "봇 @{bot}",
   "loop.ui.detail.branch": "브랜치 {branch}",
-  "loop.ui.detail.review": "변경은 봇의 워크트리에 있습니다. 봇 창에서 검토하고 병합하세요.",
-  "loop.ui.detail.reviewOpen": "변경 보기·병합",
+  "loop.ui.detail.review": "변경은 봇의 워크트리에 있습니다. 여기서 바로 병합하거나 먼저 봇 창에서 변경을 볼 수 있습니다.",
+  "loop.ui.detail.reviewOpen": "변경 보기",
   "loop.host.error.worktree": "봇의 워크트리를 만들 수 없어 루프를 시작하지 않았습니다: {reason}",
   "loop.host.prepare.setupFailed": "워크트리의 설정 명령이 실패해 루프를 끝냈습니다. 위의 출력을 확인한 뒤 다시 시작하세요.",
   "loop.host.prepare.worktreeGone": "봇의 워크트리가 없습니다. 워크스페이스 폴더에서는 루프를 진행하지 않습니다.",
@@ -5299,5 +5299,10 @@
   "loop.host.error.workAppeared": "그사이 병합하지 않은 작업이 생겨 지우지 않았습니다.",
   "loop.host.error.discardFailed": "폐기하지 못해 루프를 남겨 두었습니다. 이유는 봇의 창이나 알림에 있습니다.",
   "loop.ui.action.discard": "폐기",
-  "loop.ui.action.discardHelp": "병합하지 않은 변경을 버리고 루프와 봇, 에이전트 창을 지웁니다 (먼저 확인합니다)"
+  "loop.ui.action.discardHelp": "병합하지 않은 변경을 버리고 루프와 봇, 에이전트 창을 지웁니다 (먼저 확인합니다)",
+  "loop.ui.detail.merge": "병합",
+  "loop.ui.detail.commitMerge": "커밋하고 병합",
+  "loop.ui.detail.mergeHelp": "봇 창의 병합과 같이 봇의 브랜치를 {base}에 병합합니다. 머지 전 점검이 먼저 묻고, 남은 변경이 없으면 봇 창과 워크트리를 정리합니다.",
+  "loop.ui.detail.closeLoop": "루프 닫기",
+  "loop.ui.detail.closeLoopHelp": "작업이 병합되었습니다. 루프를 목록에서 지우고, 봇 창이 남아 있으면 함께 닫습니다."
 }
