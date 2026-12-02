@@ -11,9 +11,11 @@ import {
   currentViewingSession,
   displayLiveProgress,
   handleNotificationEvent,
+  liveCardSettledAt,
   openNotification,
   pushViewing,
   registerKinds,
+  releaseSettledLiveCard,
   requestSync,
   setLiveSyncHosts,
   setPushOpener,
@@ -91,6 +93,8 @@ export function PushRoot() {
       const coordinator = createLiveProgressSync({
         show: (spec) => displayLiveProgress(spec),
         cancel: (id, tag) => cancelLiveProgress(id, tag),
+        settledAt: (id) => liveCardSettledAt(id),
+        release: (id) => releaseSettledLiveCard(id),
       });
       let reconcileSeq = 0;
       let settingsLoaded = false;

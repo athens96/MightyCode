@@ -27,6 +27,10 @@ export interface LiveSyncSnapshot {
 export interface LiveSyncTransport {
   show(spec: LiveProgressSpec): Promise<void> | void;
   cancel(id: string, tag: string): Promise<void> | void;
+  /** When a completed/failed result push settled the card `id` (it shows that result now); undefined when it did not. */
+  settledAt?(id: string): number | undefined;
+  /** A run that started after the result now owns the card `id`. */
+  release?(id: string): void;
 }
 
 /**
@@ -146,6 +150,13 @@ export function createLiveProgressSync(
 
     for (const id of [...shown.keys()]) {
       if (desiredIds.has(id)) continue;
+      if (transport.settledAt?.(id) !== undefined) {
+        // A result push replaced this card with the run's result: it is not this sync's to take away any more.
+        shown.delete(id);
+        shownAt.delete(id);
+        highWater.delete(id);
+        continue;
+      }
       try {
         await transport.cancel(id, LIVE_NOTIFICATION_TAG);
         shown.delete(id);
@@ -158,6 +169,18 @@ export function createLiveProgressSync(
     }
 
     for (const rawSpec of desired) {
+      const settled = transport.settledAt?.(rawSpec.id);
+      if (settled !== undefined) {
+        // The host state still says running, but the result came first: keep the result unless this is a later run.
+        if ((rawSpec.startedAtMs ?? 0) <= settled) {
+          shown.delete(rawSpec.id);
+          shownAt.delete(rawSpec.id);
+          highWater.delete(rawSpec.id);
+          continue;
+        }
+        transport.release?.(rawSpec.id);
+        highWater.delete(rawSpec.id);
+      }
       const spec = stabilizeProgress(rawSpec);
       const sig = liveProgressSignature(spec);
       if (shown.get(spec.id) === sig && now() - (shownAt.get(spec.id) ?? 0) < LIVE_SYNC_REFRESH_MS) continue;

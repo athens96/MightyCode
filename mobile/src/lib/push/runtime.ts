@@ -280,8 +280,22 @@ const seenPushIds = new SeenPushIds();
 const activeLiveSessions = new Map<string, Pick<PushProgress, 'percent' | 'step' | 'total' | 'startedAtMs'>>();
 /** The newest live update applied per `storageId:sessionId` (its `seq`): an older one arriving late is dropped. */
 const liveSeqs = new Map<string, number>();
-/** Sessions whose card this process last showed as completed or failed: a `stopped` after it must not remove that result. */
-const settledLiveSessions = new Set<string>();
+/**
+ * Cards (by id) this process last showed as completed or failed, with when: a `stopped` after it must not remove that result, and
+ * the foreground live sync neither cancels it nor draws the run it settled over it. A newer run's card (a progress push, or the
+ * live sync drawing a run that started later) takes the mark off.
+ */
+const settledLiveCards = new Map<string, number>();
+
+/** When the card `id` was settled as a result (completed or failed) and still shows it; undefined otherwise. */
+export function liveCardSettledAt(id: string): number | undefined {
+  return settledLiveCards.get(id);
+}
+
+/** A newer run now owns the card `id`: a `stopped` for it may close it again. */
+export function releaseSettledLiveCard(id: string): void {
+  settledLiveCards.delete(id);
+}
 /** Pairings whose cards the foreground live sync draws from the connected host's own state; their progress pushes wait. */
 let liveSyncHosts: ReadonlySet<string> = new Set();
 
@@ -367,12 +381,13 @@ export async function showPush(
       if (!acceptLiveSeq(sessionKey, message.progress.seq)) return;
       // In the foreground the live sync draws this host's cards from its own state: one writer per card.
       if (liveSyncHosts.has(storageId)) return;
+      const slot = liveSlotId(storageId, message.sessionId);
       if (message.progress.phase === 'stopped') {
-        if (settledLiveSessions.has(sessionKey)) return;
+        if (settledLiveCards.has(slot)) return;
         await dismissSessionLiveProgress(storageId, message.sessionId);
         return;
       }
-      settledLiveSessions.delete(sessionKey);
+      settledLiveCards.delete(slot);
       rememberLiveSession(sessionKey, {
         percent: message.progress.percent,
         step: message.progress.step,
@@ -396,11 +411,9 @@ export async function showPush(
       if (Platform.OS === 'android' && isLiveProgressNativeSupported() && liveEnabled) {
         const settled = buildSettledProgressSpec(message, storageId, previousLive);
         if (showNativeLiveProgress(toNativeLiveProgressPayload(settled))) {
-          settledLiveSessions.add(sessionKey);
-          if (settledLiveSessions.size > MAX_ACTIVE_LIVE_SESSIONS) {
-            const oldest = settledLiveSessions.values().next().value;
-            if (oldest !== undefined) settledLiveSessions.delete(oldest);
-          }
+          // The host's time of the result, as the run start the live sync compares it with is the host's too.
+          const settledAt = Date.parse(message.at);
+          boundedSet(settledLiveCards, liveSlotId(storageId, message.sessionId), Number.isFinite(settledAt) ? settledAt : Date.now());
           await cancelNotifeeSafe(`${handle}:${message.sessionId}:status`);
           return;
         }

@@ -2507,6 +2507,7 @@ dependencies = [
  "native-tls",
  "p256",
  "qrcode",
+ "regex",
  "ruzstd",
  "serde",
  "serde_json",

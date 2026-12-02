@@ -113,6 +113,17 @@ pub struct PushHub {
     rotation: Mutex<Option<RotationSubscription>>,
 }
 
+/// Whether a delivery is tried again when the relay cannot take it, and which budget its retries count against.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Retries {
+    /// An alert: retried, counted in the relay's window.
+    Alert,
+    /// A live progress `stopped`: retried, counted against the progress budget too.
+    Progress,
+    /// A live progress update the next one replaces: not retried.
+    None,
+}
+
 /// Send times within the relay's last [`SEND_WINDOW_MS`].
 #[derive(Default)]
 struct SendLog {
@@ -438,7 +449,7 @@ impl PushHub {
                 let request = PushSendRequest { server_id: server_id.clone(), handle: device.handle.clone(), payload };
                 let (hub, url, token, device_id, message_id, seams) =
                     (self.clone(), url.clone(), host_token.to_string(), device.device_id.clone(), message.id.clone(), seams.clone());
-                deliveries.spawn(async move { hub.deliver(request, None, url, token, device_id, message_id, seams).await });
+                deliveries.spawn(async move { hub.deliver(request, None, url, token, device_id, message_id, seams, Retries::Alert).await });
             }
         }
         while deliveries.join_next().await.is_some() {}
@@ -464,6 +475,8 @@ impl PushHub {
             let Some(plaintext) = message.encoded_for_push() else {
                 continue;
             };
+            // A live update the next one replaces is not tried again; a `stopped` is, as it closes the card.
+            let retries = if message.progress.phase == "stopped" { Retries::Progress } else { Retries::None };
             for device in recipients::progress_targets(&message.session_id, &devices, &seen, now) {
                 let Some(key) = seal::key(&device.token_hash, &device.device_id) else {
                     continue;
@@ -480,14 +493,15 @@ impl PushHub {
                     message.id.clone(),
                     seams.clone(),
                 );
-                deliveries.spawn(async move { hub.deliver(request, collapse, url, token, device_id, message_id, seams).await });
+                deliveries.spawn(async move { hub.deliver(request, collapse, url, token, device_id, message_id, seams, retries).await });
             }
         }
         while deliveries.join_next().await.is_some() {}
     }
 
     /// One phone's delivery: two retries (2 s, 8 s; a longer Retry-After wins up to 30 s), an exception a retry, a refusal the end,
-    /// "gone" forgetting only the handle sent to, and switching off or closing stopping it without a retry.
+    /// "gone" forgetting only the handle sent to, and switching off or closing stopping it without a retry. Every retry is a send
+    /// in the relay's window, so it is counted there too (a live progress one against the progress budget as well).
     #[allow(clippy::too_many_arguments)]
     async fn deliver(
         &self,
@@ -498,8 +512,10 @@ impl PushHub {
         device_id: String,
         message_id: String,
         seams: PushSeams,
+        retries: Retries,
     ) {
-        let mut waits: std::collections::VecDeque<Duration> = seams.retry_delays.iter().copied().collect();
+        let mut waits: std::collections::VecDeque<Duration> =
+            if retries == Retries::None { Default::default() } else { seams.retry_delays.iter().copied().collect() };
         let mut stopping = self.stopping.subscribe();
         loop {
             // Switched off or closing meanwhile: nothing more goes out.
@@ -537,6 +553,7 @@ impl PushHub {
                     if self.stopped() || !(seams.remote_on)() {
                         return;
                     }
+                    lock(&self.sends).record((seams.clock)(), 1, retries == Retries::Progress);
                     if let Some(asked) = outcome.retry_after.filter(|asked| *asked > wait) {
                         wait = asked;
                     }

@@ -1,3 +1,4 @@
+import { redactNotificationText } from '@/lib/push/redact';
 import type {
   MobileLoop,
   MobileSessionDetail,
@@ -592,7 +593,10 @@ export function buildLiveProgressFromSession(
   let label: string | undefined;
   let percent: number;
   let phase: PushProgressPhase;
-  let contentLine = session.preview?.text ?? '';
+  // What the card says: a todo label or the attention line, with secrets taken out. Tool activity and the session preview only
+  // pick the phase, as on the host (they can hold a command line with a token).
+  let contentLine = '';
+  let phaseText = '';
   let startedAtMs: number | undefined;
   let indeterminate = false;
 
@@ -638,10 +642,10 @@ export function buildLiveProgressFromSession(
         : 50;
     percent = Math.max(8, Math.min(95, percent));
     if (currentRow) {
-      label = currentRow.text;
-      contentLine = currentRow.text;
+      label = redactNotificationText(currentRow.text);
+      contentLine = label;
     }
-    phase = isWaiting ? 'waiting' : inferPhaseFromText(contentLine);
+    phase = isWaiting ? 'waiting' : inferPhaseFromText(latestActivity?.summary || currentRow?.text || '');
     startedAtMs = rows[0]?.startedAt;
   } else if (detail?.verify && (detail.verify.status === 'running' || detail.verify.status === 'repairing')) {
     phase = isWaiting ? 'waiting' : 'verifying';
@@ -653,18 +657,17 @@ export function buildLiveProgressFromSession(
     } else {
       percent = defaultPercentForPhase(phase);
     }
-    if (latestActivity?.summary) contentLine = latestActivity.summary;
   } else {
-    if (latestActivity?.summary) contentLine = latestActivity.summary;
-    const justStarted = !isWaiting && recentActivityCount === 0 && contentLine.trim() === '';
-    phase = isWaiting ? 'waiting' : justStarted ? 'starting' : contentLine ? inferPhaseFromText(contentLine) : 'working';
+    phaseText = latestActivity?.summary ?? session.preview?.text ?? '';
+    const justStarted = !isWaiting && recentActivityCount === 0 && phaseText.trim() === '';
+    phase = isWaiting ? 'waiting' : justStarted ? 'starting' : phaseText ? inferPhaseFromText(phaseText) : 'working';
     const glideBonus = Math.min(14, Math.min(12, recentActivityCount) * 2);
     percent = Math.min(94, defaultPercentForPhase(phase) + (justStarted ? 0 : glideBonus));
     indeterminate = !isWaiting;
   }
 
   if (isWaiting && session.attention?.text) {
-    contentLine = session.attention.text;
+    contentLine = redactNotificationText(session.attention.text);
   }
   if (!startedAtMs && detail?.elapsedSeconds !== undefined && Number.isFinite(detail.elapsedSeconds) && detail.elapsedSeconds > 0) {
     startedAtMs = Math.max(1, Date.now() - Math.round(detail.elapsedSeconds * 1000));

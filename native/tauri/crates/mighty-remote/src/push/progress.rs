@@ -177,7 +177,65 @@ fn sanitize_preview(raw: &str, max_scalars: usize) -> String {
         return String::new();
     }
     let (sanitized, _) = sanitize_secrets_in_words(&bounded);
-    clip(&one_line(&sanitized), max_scalars)
+    clip(&one_line(&redact_preview_extras(&sanitized)), max_scalars)
+}
+
+/// What a notification line may still carry after [`sanitize_secrets_in_words`]: a URL's password, a JWT, the word after
+/// `password:`, and a long word mixing upper case, lower case and digits (an AWS secret key, a random token). The phone does
+/// the same to what it reads from the host's live state (mobile/src/lib/push/redact.ts).
+pub fn redact_preview_extras(text: &str) -> String {
+    use std::sync::LazyLock;
+
+    use mighty_core::shared_memory::REDACTED_SECRET;
+    use regex::Regex;
+
+    static URL_USER_INFO: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)([a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+@").expect("url user info"));
+    static JWT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?").expect("jwt"));
+    const KEY_WORDS: [&str; 8] = ["password", "passwd", "pwd", "passphrase", "secret", "token", "apikey", "api_key"];
+
+    let text = URL_USER_INFO.replace_all(text, format!("${{1}}{REDACTED_SECRET}@").as_str());
+    let text = JWT.replace_all(&text, REDACTED_SECRET);
+    let mut out = String::with_capacity(text.len());
+    let mut redact_next = false;
+    for piece in text.split_inclusive(char::is_whitespace) {
+        let word = piece.trim_end();
+        let gap = &piece[word.len()..];
+        if word.is_empty() {
+            out.push_str(piece);
+            continue;
+        }
+        if redact_next {
+            redact_next = false;
+            out.push_str(REDACTED_SECRET);
+            out.push_str(gap);
+            continue;
+        }
+        if let Some(label) = word.strip_suffix(':').or_else(|| word.strip_suffix('='))
+            && KEY_WORDS.iter().any(|key| label.eq_ignore_ascii_case(key))
+        {
+            redact_next = true;
+            out.push_str(piece);
+            continue;
+        }
+        if looks_random(word) {
+            out.push_str(REDACTED_SECRET);
+            out.push_str(gap);
+            continue;
+        }
+        out.push_str(piece);
+    }
+    out
+}
+
+fn looks_random(word: &str) -> bool {
+    let bare = word.trim_start_matches(['"', '\'', '(', '[']).trim_end_matches(['"', '\'', ')', ',', '.', ';', ']']);
+    bare.chars().count() >= 32
+        && bare.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '+' | '=' | '_' | '-'))
+        && bare.chars().any(|c| c.is_ascii_uppercase())
+        && bare.chars().any(|c| c.is_ascii_lowercase())
+        && bare.chars().any(|c| c.is_ascii_digit())
 }
 
 fn field(json: &mut String, name: &str, value: &str, first: bool) {
