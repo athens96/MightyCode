@@ -308,6 +308,61 @@ const permissionNotification = {
   android: { channelId: 'attention', actions: [{ title: 'allow', pressAction: { id: 'allow' } }] },
 };
 
+describe('live progress pushes', () => {
+  const progress = (seq: number, phase = 'working', extra: Record<string, unknown> = {}) =>
+    sealFixtureMessage(
+      { kind: 'progress', permission: undefined, id: `progress:pane-1:x.1:${seq}`, progress: { percent: 40, phase, seq, ...extra } },
+      { nonceByte: seq % 250 },
+    );
+  const shownProgress = (m: ReturnType<typeof mocks>) =>
+    m.notifee.displayNotification.mock.calls.filter((call) => call[0].data?.kind === 'progress');
+
+  it('draws the card on Android with a timeout, and nothing on an iPhone', async () => {
+    const { runtime, m } = load();
+    pair(m, 'pair-b', true);
+    await runtime.showPush({ data: { v: '1', h: seal.handle, p: progress(10, 'working', { timeoutMs: 120_000 }) } });
+    expect(shownProgress(m)).toHaveLength(1);
+    expect(shownProgress(m)[0][0].android).toEqual(expect.objectContaining({ ongoing: true, timeoutAfter: 120_000 }));
+
+    const ios = load('ios');
+    pair(ios.m, 'pair-b', true);
+    await ios.runtime.showPush({ data: { v: '1', h: seal.handle, p: progress(10) } });
+    expect(ios.m.notifee.displayNotification).not.toHaveBeenCalled();
+  });
+
+  it('drops an update older than one already applied, so a late tick cannot bring back a stopped card', async () => {
+    const { runtime, m } = load();
+    pair(m, 'pair-b', true);
+    await runtime.showPush({ data: { v: '1', h: seal.handle, p: progress(20) } });
+    await runtime.showPush({ data: { v: '1', h: seal.handle, p: progress(30, 'stopped') } });
+    await runtime.showPush({ data: { v: '1', h: seal.handle, p: progress(25) } });
+    await runtime.showPush({ data: { v: '1', h: seal.handle, p: progress(20) } });
+    expect(shownProgress(m)).toHaveLength(1);
+    await runtime.showPush({ data: { v: '1', h: seal.handle, p: progress(40) } });
+    expect(shownProgress(m)).toHaveLength(2);
+  });
+
+  it('leaves the cards of a host the foreground live sync draws to it', async () => {
+    const { runtime, m } = load();
+    pair(m, 'pair-b', true);
+    runtime.setLiveSyncHosts(['pair-b']);
+    await runtime.showPush({ data: { v: '1', h: seal.handle, p: progress(10) } });
+    expect(shownProgress(m)).toHaveLength(0);
+    runtime.setLiveSyncHosts([]);
+    await runtime.showPush({ data: { v: '1', h: seal.handle, p: progress(11) } });
+    expect(shownProgress(m)).toHaveLength(1);
+  });
+
+  it('keeps the seq order apart from the replay cache', () => {
+    const { runtime } = load();
+    expect(runtime.acceptLiveSeq('a:p', 5)).toBe(true);
+    expect(runtime.acceptLiveSeq('a:p', 5)).toBe(false);
+    expect(runtime.acceptLiveSeq('a:p', 4)).toBe(false);
+    expect(runtime.acceptLiveSeq('a:q', 1)).toBe(true);
+    expect(runtime.acceptLiveSeq('a:p', undefined)).toBe(true);
+  });
+});
+
 describe('handleNotificationEvent', () => {
   it('opens the session on a tap, once, and later when the app is not up yet', async () => {
     const { runtime } = load();
@@ -431,11 +486,31 @@ describe('syncing with the hosts', () => {
     expect(registerPush).toHaveBeenCalledWith(
       {
         handle: seal.handle,
-        kinds: ['completed', 'failed', 'permission', 'question', 'plan', 'signin', 'budget'],
+        kinds: ['completed', 'failed', 'permission', 'question', 'plan', 'signin', 'budget', 'progress'],
       },
       expect.any(AbortSignal),
     );
     expect(info).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for live progress only on Android with the live card on', async () => {
+    for (const [os, live, wanted] of [
+      ['ios', true, false],
+      ['android', false, false],
+      ['android', true, true],
+    ] as const) {
+      const { runtime, m } = load(os);
+      if (!live) {
+        const settings = require('@/lib/push/live-progress-settings') as typeof import('@/lib/push/live-progress-settings');
+        await settings.liveProgressSettings.setEnabled(false);
+      }
+      pair(m, 'pair-a', false);
+      const registerPush = jest.fn(async () => ({ ok: true }));
+      m.lease.clients['pair-a'] = { info: async () => pushInfo, registerPush };
+      expect(await runtime.syncAllHosts()).toBe(true);
+      const kinds = (registerPush.mock.calls[0] as unknown as [{ kinds: string[] }])[0].kinds;
+      expect(kinds.includes('progress')).toBe(wanted);
+    }
   });
 
   it('reports a relay that is busy as not done', async () => {

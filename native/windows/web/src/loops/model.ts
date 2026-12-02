@@ -1,5 +1,6 @@
 // MC-119: pure rules for the loop sidebar tab, detail view, pane band, and create sheet.
 import type { Translate } from '../i18n/locale';
+import type { WorktreeStatus } from '../pane/worktree';
 import type {
   Criterion, CriterionCheck, CriterionLevel, LoopImprovement, LoopJudgement, LoopLens, LoopLimits, LoopRecord, LoopStartArgs,
   WorkspaceLoopStartArgs,
@@ -229,6 +230,34 @@ export function loopReview(loop: Pick<LoopRecord, 'bot' | 'state' | 'mergedCommi
   // MC-153: it passed without a change: there is nothing to review or merge.
   if (![...loop.iterations, ...(loop.improvements ?? [])].some((turn) => turn.changedFiles > 0)) return null;
   return paneOpen ? 'open' : 'closed';
+}
+
+/** MC-203: the bot pane's merge the loop report offers for its worktree as the host read it: 커밋하고 병합 while files are changed,
+ *  병합 while commits are ahead; none before the host read it, while it works, or with nothing left to merge. */
+export function loopMergeAction(status: Pick<WorktreeStatus, 'known' | 'ahead' | 'changed' | 'busy'> | null): 'merge' | 'commitMerge' | null {
+  if (!status || !status.known || status.busy) return null;
+  if (status.changed > 0) return 'commitMerge';
+  return status.ahead > 0 ? 'merge' : null;
+}
+
+/** MC-206: the last merge from the report or the bar was refused for a conflict: the bot can be asked to resolve it (the bar's 충돌 해결 요청). */
+export function loopOffersResolve(status: Pick<WorktreeStatus, 'known' | 'ahead' | 'changed' | 'busy' | 'conflict'> | null): boolean {
+  return !!status && status.conflict && !status.busy && (!status.known || status.ahead > 0 || status.changed > 0);
+}
+
+/** MC-207: the loop whose own bot works in pane `paneId` (MC-135), the newest when there were several; none for any other pane. */
+export function loopOfBotPane(loops: readonly LoopRecord[], paneId: string): LoopRecord | undefined {
+  let found: LoopRecord | undefined;
+  for (const loop of loops) {
+    if (loop.bot && loop.paneId === paneId && (!found || loop.startedAt > found.startedAt)) found = loop;
+  }
+  return found;
+}
+
+/** MC-208: a loop the person stopped, or whose turn ended badly, goes on from its report (checked first, then repaired) while its pane is
+ *  there: the host's `resumable_end`. */
+export function loopContinues(loop: Pick<LoopRecord, 'state' | 'stopReason'>, paneOpen: boolean): boolean {
+  return paneOpen && (loop.state === 'stopped' || loop.state === 'failed') && (loop.stopReason === 'person' || loop.stopReason === 'repairEnded');
 }
 
 /** MC-191: whether a finished loop's bot may hold unmerged changes to discard, beside merging them. */

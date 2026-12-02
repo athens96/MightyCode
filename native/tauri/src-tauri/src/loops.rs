@@ -1975,6 +1975,10 @@ fn finished(host: &Arc<Host>, record: &LoopRecord) {
             let reason = record.stop_reason.map(|r| l.get(stop_key(r))).unwrap_or_default();
             let text = l.get_with("loop.host.note.ended", &[("title", &record.title), ("n", &n), ("reason", &reason)]);
             crate::pane_worktree::append_system_note(host, &record.pane_id, text);
+            // MC-208: what the person does in this pane now is not the loop's; it goes on from the loop's report.
+            if resumable_end(record) {
+                crate::pane_worktree::append_system_note(host, &record.pane_id, l.get("loop.host.note.canContinue"));
+            }
             if record.state == LoopState::Failed {
                 let title = l.get_with("loop.host.notify.title", &[("title", &record.title)]);
                 crate::notifications::notify_custom(host, title, reason);
@@ -2053,7 +2057,9 @@ pub async fn resume(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
         }
         return Ok(record);
     }
-    if record.state != LoopState::Paused {
+    // MC-208: one the person stopped (or whose turn ended badly) goes on too: the person fixed it in the bot's pane meanwhile.
+    let ended = resumable_end(&record);
+    if record.state != LoopState::Paused && !ended {
         return Err(l.get("loop.host.error.notPaused"));
     }
     if !record.criteria_intact() {
@@ -2067,7 +2073,7 @@ pub async fn resume(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
         return Err(l.get("loop.host.prepare.worktreeGone"));
     }
     // MC-149: what came meanwhile (a stop, another 계속) decides, not the copy read above.
-    let Some(record) = take_up(host, id) else { return Err(l.get("loop.host.error.notPaused")) };
+    let Some(record) = take_up(host, id, ended) else { return Err(l.get("loop.host.error.notPaused")) };
     if record.iterations.is_empty() {
         // MC-136: stopped before its first turn: made ready again (what is there already is left alone), its goal still to send.
         let preparation = record.bot.is_some().then(|| Preparation { task: None, source: PathBuf::from(ctx.workspace.path()) });
@@ -2080,10 +2086,18 @@ pub async fn resume(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
     Ok(record)
 }
 
-/// MC-149: the paused loop `id` made running again, for the one caller that gets it; None when it is paused no more.
-fn take_up(host: &Arc<Host>, id: &str) -> Option<LoopRecord> {
+/// MC-208: a loop that ended by the person's hand, or because its turn ended badly, rather than by its own rule: it can go on from
+/// where it is (checked first, then repaired), once the person has fixed what stopped it.
+pub fn resumable_end(record: &LoopRecord) -> bool {
+    matches!(record.state, LoopState::Stopped | LoopState::Failed)
+        && matches!(record.stop_reason, Some(LoopStop::Person | LoopStop::RepairEnded))
+}
+
+/// MC-149: the paused loop `id` made running again, for the one caller that gets it; None when it is paused no more. MC-208: with
+/// `ended`, the loop read as [`resumable_end`] instead (and None when it is not that any more).
+fn take_up(host: &Arc<Host>, id: &str, ended: bool) -> Option<LoopRecord> {
     let taken = with_store(host, |s| {
-        let taken = taken_up(&mut s.loops, id);
+        let taken = taken_up(&mut s.loops, id, ended);
         let changed = taken.is_some();
         (taken, changed)
     });
@@ -2091,10 +2105,16 @@ fn take_up(host: &Arc<Host>, id: &str) -> Option<LoopRecord> {
     taken
 }
 
-fn taken_up(records: &mut [LoopRecord], id: &str) -> Option<LoopRecord> {
-    let record = records.iter_mut().find(|r| r.id == id && r.state == LoopState::Paused)?;
+fn taken_up(records: &mut [LoopRecord], id: &str, ended: bool) -> Option<LoopRecord> {
+    let record = records.iter_mut().find(|r| r.id == id && if ended { resumable_end(r) } else { r.state == LoopState::Paused })?;
     record.state = LoopState::Running;
     record.pausing = false;
+    if ended {
+        // It is not over: what ended it is cleared; it checks the folder as it is first.
+        record.stop_reason = None;
+        record.finished_at = None;
+        record.phase = loops::LoopPhase::Verify;
+    }
     if record.iterations.is_empty() {
         record.phase = loops::LoopPhase::Prepare;
     }
@@ -2609,11 +2629,29 @@ mod tests {
         // MC-149: a paused loop is taken up, or stopped, once.
         let mut kept = vec![LoopRecord::draft("l".into(), "p", "w", "goal", vec![])];
         kept[0].state = LoopState::Paused;
-        assert_eq!(taken_up(&mut kept, "l").map(|r| r.state), Some(LoopState::Running));
-        assert!(taken_up(&mut kept, "l").is_none() && stopped_while_paused(&mut kept, "l", String::new()).is_none());
+        assert_eq!(taken_up(&mut kept, "l", false).map(|r| r.state), Some(LoopState::Running));
+        assert!(taken_up(&mut kept, "l", false).is_none() && stopped_while_paused(&mut kept, "l", String::new()).is_none());
         kept[0].state = LoopState::Paused;
         assert!(stopped_while_paused(&mut kept, "l", String::new()).is_some());
-        assert_eq!((kept[0].state, taken_up(&mut kept, "l").is_none()), (LoopState::Stopped, true));
+        assert_eq!((kept[0].state, taken_up(&mut kept, "l", false).is_none()), (LoopState::Stopped, true));
+        // MC-208: stopped by the person, it goes on when asked as an ended one (and only so); its end is cleared.
+        kept[0].finished_at = Some("t".into());
+        let resumed = taken_up(&mut kept, "l", true).expect("a loop the person stopped goes on");
+        assert_eq!(
+            (resumed.state, resumed.stop_reason, resumed.finished_at, resumed.phase),
+            (LoopState::Running, None, None, loops::LoopPhase::Prepare)
+        );
+        assert!(taken_up(&mut kept, "l", true).is_none());
+        for (state, reason, goes_on) in [
+            (LoopState::Failed, Some(LoopStop::RepairEnded), true),
+            (LoopState::Stopped, Some(LoopStop::PaneClosed), false),
+            (LoopState::Failed, Some(LoopStop::SameFailure), false),
+            (LoopState::Passed, Some(LoopStop::Passed), false),
+        ] {
+            kept[0].state = state;
+            kept[0].stop_reason = reason;
+            assert_eq!(resumable_end(&kept[0]), goes_on, "{state:?} {reason:?}");
+        }
         let good = json!({ "maxIterations": 5, "maxMinutes": 30, "maxCostUsd": 1.0 });
         assert_eq!(parse_limits(&good), Some(Limits { max_iterations: 5, max_minutes: 30, max_cost_usd: 1.0 }));
         for bad in [

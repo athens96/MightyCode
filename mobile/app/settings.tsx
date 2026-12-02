@@ -4,7 +4,9 @@ import Constants from 'expo-constants';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SettingRow, SettingSwitch, SettingsSection } from '@/components/settings-rows';
 import { t } from '@/lib/i18n';
+import { liveProgressSettings } from '@/lib/push/live-progress-settings';
 import { PUSH_KINDS, type PushKind } from '@/lib/push/message';
+import { clearAllLiveProgress } from '@/lib/push/runtime';
 import { pushSettings } from '@/lib/push/settings';
 import { layout, spacing, useStyles, type Palette } from '@/theme';
 
@@ -29,6 +31,7 @@ export default function SettingsScreen() {
   const styles = useStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const settings = useSyncExternalStore(pushSettings.subscribe, pushSettings.get);
+  const liveProgress = useSyncExternalStore(liveProgressSettings.subscribe, liveProgressSettings.get);
   const [allowed, setAllowed] = useState(true);
   const version = Constants.expoConfig?.version;
 
@@ -48,6 +51,10 @@ export default function SettingsScreen() {
   const setKind = (kind: PushKind, value: boolean) => {
     void pushSettings.update((now) => ({ ...now, kinds: { ...now.kinds, [kind]: value } }));
   };
+  const setLiveProgress = (value: boolean) => {
+    if (!value) clearAllLiveProgress();
+    void liveProgressSettings.setEnabled(value);
+  };
   const setCrashReports = (value: boolean) => {
     void pushSettings.update((now) => ({ ...now, crashReports: value }));
   };
@@ -66,6 +73,14 @@ export default function SettingsScreen() {
             caption={t('phone.settings.permissionOff')}
             warning
             onPress={() => void Linking.openSettings()}
+          />
+        ) : null}
+        {Platform.OS === 'android' ? (
+          <SettingSwitch
+            label={t('phone.settings.liveProgress')}
+            caption={t('phone.settings.liveProgressHint')}
+            value={liveProgress.enabled}
+            onChange={setLiveProgress}
           />
         ) : null}
         {PUSH_KINDS.map((kind) => (

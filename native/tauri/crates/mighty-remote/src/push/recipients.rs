@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::identity::PushDevice;
 use crate::push::message::{KINDS, PushMessage};
+use crate::push::progress::PROGRESS;
 
 /// `MobilePushRecipients.ViewingWindow`.
 pub const VIEWING_WINDOW: Duration = Duration::from_secs(45);
@@ -29,6 +30,26 @@ pub fn targets<'a>(
         .iter()
         .filter(|d| d.kinds.contains(&message.kind))
         .filter(|d| !viewing.get(&d.device_id).is_some_and(|seen| seen.session_id == message.session_id && seen.until_ms > now_ms))
+        .collect()
+}
+
+/// Whether a phone asked for live progress (an Android phone with its live card on; never an iPhone or an older app).
+pub fn wants_progress(device: &PushDevice) -> bool {
+    device.kinds.iter().any(|k| k == PROGRESS)
+}
+
+/// Phones that should receive live progress updates for `session_id`: those that registered `progress` and are not viewing that
+/// session on screen now.
+pub fn progress_targets<'a>(
+    session_id: &str,
+    devices: &'a [PushDevice],
+    viewing: &HashMap<String, Viewing>,
+    now_ms: i64,
+) -> Vec<&'a PushDevice> {
+    devices
+        .iter()
+        .filter(|d| wants_progress(d))
+        .filter(|d| !viewing.get(&d.device_id).is_some_and(|seen| seen.session_id == session_id && seen.until_ms > now_ms))
         .collect()
 }
 

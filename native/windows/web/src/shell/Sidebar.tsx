@@ -24,8 +24,8 @@ import { Pending } from '../pending/Pending';
 import { PaneSignals } from '../pane/PaneSignals';
 import { setReviewQueue, toggleReview, useReviewOpen, useReviewQueue, type ReviewQueue } from '../review/queue';
 import { LoopTab } from '../loops/LoopTab';
-import { closeLoopDetail } from '../loops/events';
-import { loopCounts, loopMatches } from '../loops/model';
+import { closeLoopDetail, openLoopDetail } from '../loops/events';
+import { loopCounts, loopMatches, loopOfBotPane } from '../loops/model';
 import { useLoopLines } from '../loops/useLoopLines';
 
 export const sidebarSearchId = 'sidebar-search';
@@ -129,6 +129,8 @@ const PaneRow = memo(function PaneRow({ info, active, child }: { info: PaneInfo;
   const narrow = useStoreSelector((state) => (state.snapshot?.sidebarWidth ?? sidebarDefaultWidth) < narrowSidebar);
   // MC-141: while the app checks or judges, the pane itself is at rest: its row says the loop goes on.
   const doing = useLoopLines()(info.id);
+  // MC-207: a loop's own bot: its `@name` shows the loop in the 루프 tab rather than the bot in the 봇 tab.
+  const botLoopId = useStoreSelector((state) => (info.bot && state.loops.enabled ? loopOfBotPane(state.loops.loops, info.id)?.id : undefined));
   // MC-28: the source's title as it is now (its saved one when it is closed).
   const forkTitle = useStoreSelector((state) => (info.forkedFrom ? state.shell?.panes.find((p) => p.id === info.forkedFrom?.paneId)?.title : undefined));
   // A mirrored pane carries its host's name; its close closes it on that computer.
@@ -150,8 +152,15 @@ const PaneRow = memo(function PaneRow({ info, active, child }: { info: PaneInfo;
           {info.beta && <BetaBadge />}
           {/* MC-58: a bot's handle, the name it is called by. */}
           {/* MC-61, MC-68: a click on it shows the bot in the 봇 tab (and opens the pane, as the row does). */}
-          {info.bot && <span className="sidebar-bot-mark" title={t('bot.label', { handle: info.bot }) + '\n' + t('bot.sidebar.showInList')} data-testid="sidebar-bot-mark"
-            onClick={(event) => { event.stopPropagation(); choose(info.id); showBotInList(info.id); }}>@{info.bot}</span>}
+          {info.bot && <span className="sidebar-bot-mark" title={t('bot.label', { handle: info.bot }) + '\n' + t(botLoopId ? 'bot.sidebar.showLoop' : 'bot.sidebar.showInList')}
+            data-testid="sidebar-bot-mark" data-loop-id={botLoopId}
+            onClick={(event) => {
+              event.stopPropagation();
+              // The loop's report opens in the main area (its bot pane is a click away there); a pane chosen now would close it.
+              if (botLoopId) { openLoopDetail(botLoopId, true); return; }
+              choose(info.id);
+              showBotInList(info.id);
+            }}>@{info.bot}</span>}
           {info.worktree && <span className="sidebar-worktree-mark" title={info.worktree} aria-label={info.worktree} data-testid="sidebar-worktree-mark"><Icon name="git-branch" size={11} weight={2.2} /></span>}
           {/* MC-28: a forked pane carries the fork mark; its source is named on the meta line. */}
           {info.forkedFrom && <span className="sidebar-fork-mark" title={t('fork.label', { title: forkTitle ?? info.forkedFrom.title })} aria-label={t('fork.label', { title: forkTitle ?? info.forkedFrom.title })} data-testid="sidebar-fork-mark"><Icon name="git-fork" size={11} weight={2.2} /></span>}

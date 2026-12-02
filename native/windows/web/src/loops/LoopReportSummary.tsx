@@ -63,6 +63,13 @@ export const LoopReportHero = memo(function LoopReportHero({
   onViewPane,
   onDiscard,
   discardBusy = false,
+  mergeAction = null,
+  baseBranch,
+  onMerge,
+  onCloseLoop,
+  onResolve,
+  mergeBlocked = false,
+  mergeNote = null,
 }: {
   loop: LoopRecord;
   report: ReportData;
@@ -73,6 +80,18 @@ export const LoopReportHero = memo(function LoopReportHero({
   /** MC-191: offered beside merging when the loop's own bot holds unmerged work. */
   onDiscard?: () => void;
   discardBusy?: boolean;
+  /** MC-203: the bot pane's merge the report offers for unmerged work (null: none to offer now). */
+  mergeAction?: 'merge' | 'commitMerge' | null;
+  baseBranch?: string;
+  onMerge?: () => void;
+  /** MC-203: once the work is merged, the loop can be closed from here. */
+  onCloseLoop?: () => void;
+  /** MC-206: offered after a merge was refused for a conflict: the bot is asked to resolve it; the merge then steps back to 다시 병합. */
+  onResolve?: () => void;
+  /** MC-206: the bot is working in its pane: no merge until it is done. */
+  mergeBlocked?: boolean;
+  /** MC-206: why the last merge did not happen, or what happens now (the bot resolving). */
+  mergeNote?: string | null;
 }) {
   const { t } = useServices();
   const [goalExpanded, setGoalExpanded] = useState(false);
@@ -155,9 +174,22 @@ export const LoopReportHero = memo(function LoopReportHero({
                 ? t('loop.ui.detail.merged', { sha: (loop.mergedCommit ?? '').slice(0, 8) })
                 : t('loop.ui.detail.reviewClosed')}
           </span>
-          {report.review === 'open' && (
-            <button type="button" className="loop-btn primary" data-testid="loop-detail-review-open" onClick={onViewPane}>
+          {report.review === 'open' && onResolve && (
+            <button type="button" className="loop-btn primary" data-testid="loop-resolve" disabled={discardBusy}
+              title={t('loop.ui.detail.resolveHelp', { base: baseBranch || 'main' })} onClick={onResolve}>
+              {t('loop.ui.detail.resolve')}
+            </button>
+          )}
+          {report.review === 'open' && mergeAction && onMerge && (
+            <button type="button" className={onResolve ? 'loop-btn' : 'loop-btn primary'} data-testid="loop-merge" data-action={mergeAction}
+              disabled={discardBusy || mergeBlocked} title={t('loop.ui.detail.mergeHelp', { base: baseBranch || 'main' })} onClick={onMerge}>
               <Icon name="git-merge" size={12} weight={2.2} />
+              <span>{t(onResolve ? 'loop.ui.detail.mergeAgain' : mergeAction === 'commitMerge' ? 'loop.ui.detail.commitMerge' : 'loop.ui.detail.merge')}</span>
+            </button>
+          )}
+          {report.review === 'open' && (
+            <button type="button" className={mergeAction && onMerge ? 'loop-btn' : 'loop-btn primary'} data-testid="loop-detail-review-open" onClick={onViewPane}>
+              {!(mergeAction && onMerge) && <Icon name="git-merge" size={12} weight={2.2} />}
               <span>{t('loop.ui.detail.reviewOpen')}</span>
             </button>
           )}
@@ -165,6 +197,15 @@ export const LoopReportHero = memo(function LoopReportHero({
             <button type="button" className="loop-btn danger" data-testid="loop-discard" disabled={discardBusy}
               title={t('loop.ui.action.discardHelp')} onClick={onDiscard}>
               {t('loop.ui.action.discard')}
+            </button>
+          )}
+          {report.review === 'open' && mergeNote && (
+            <span className="loop-detail-review-note" role="status" data-testid="loop-merge-note">{mergeNote}</span>
+          )}
+          {report.review === 'merged' && onCloseLoop && (
+            <button type="button" className="loop-btn primary" data-testid="loop-close-loop" disabled={discardBusy}
+              title={t('loop.ui.detail.closeLoopHelp')} onClick={onCloseLoop}>
+              {t('loop.ui.detail.closeLoop')}
             </button>
           )}
         </div>

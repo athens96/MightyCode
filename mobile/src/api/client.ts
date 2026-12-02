@@ -16,7 +16,7 @@ import type { DeviceAuthState } from '@/lib/device-token';
 import type { ConnectionRoute } from '@/lib/direct';
 import { t } from '@/lib/i18n';
 import { KEY_SEPARATOR } from '@/lib/keys';
-import type { PushKind } from '@/lib/push/message';
+import type { RegisterKind } from '@/lib/push/message';
 import {
   ENTRY_PAGE_SIZE,
   MAX_ENTRY_PAGE,
@@ -353,7 +353,7 @@ export interface MobileClient {
     signal?: AbortSignal,
   ): Promise<MobileAppUpdate>;
   /** Gives this host the relay push handle and the kinds this phone wants ("push" capability). */
-  registerPush(input: { handle: string; kinds: PushKind[] }, signal?: AbortSignal): Promise<OkResponse>;
+  registerPush(input: { handle: string; kinds: RegisterKind[] }, signal?: AbortSignal): Promise<OkResponse>;
   /** Asks this host to stop pushing to this phone. */
   unregisterPush(signal?: AbortSignal): Promise<OkResponse>;
   /** The session on screen, or null; the host skips pushes about it for 45 s. */

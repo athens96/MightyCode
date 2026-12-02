@@ -18,6 +18,8 @@ import { pushIpKey } from './ip.ts';
 export const HANDLE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 export const FCM_TOKEN_PATTERN = /^[\x21-\x7e]{20,4096}$/;
 export const PUSH_PAYLOAD_PATTERN = /^[A-Za-z0-9_-]{24,3072}$/;
+export const PUSH_COLLAPSE_KEY_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const LIVE_PROGRESS_TTL_SECS = 300;
 const PUSH_PAYLOAD_MAX = 3072;
 /** The largest push request body read; the Worker refuses a larger one before it reaches the store. */
 export const BODY_LIMIT = 8 * 1024;
@@ -268,13 +270,16 @@ export class PushStore extends DurableObject<PushEnv> {
   async #send(request: Request, ip: string, now: number): Promise<Response> {
     const body = await readBody(request);
     if (!body.ok) return failure(body.status, body.status === 413 ? 'too-large' : 'bad-request');
-    const { serverId, handle, payload } = body.value;
+    const { serverId, handle, payload, collapseKey } = body.value;
     const hostToken = bearer(request);
     if (typeof serverId !== 'string' || !SERVER_ID_PATTERN.test(serverId)) return failure(400, 'bad-request');
     if (hostToken === null || !HOST_TOKEN_PATTERN.test(hostToken) || !(await ownsServerIdAsync(serverId, hostToken))) return failure(401, 'unauthorized');
     if (typeof handle !== 'string' || !HANDLE_PATTERN.test(handle)) return failure(400, 'bad-request');
     if (typeof payload === 'string' && payload.length > PUSH_PAYLOAD_MAX) return failure(413, 'too-large');
     if (typeof payload !== 'string' || !PUSH_PAYLOAD_PATTERN.test(payload)) return failure(400, 'bad-request');
+    if (collapseKey !== undefined && (typeof collapseKey !== 'string' || !PUSH_COLLAPSE_KEY_PATTERN.test(collapseKey))) {
+      return failure(400, 'bad-request');
+    }
     if (this.#sender === null) return failure(503, 'push-unavailable');
     const rate = this.#take([[this.#sendByServerId, serverId], [this.#sendByIp, ip]], now);
     if (!rate.ok) return failure(429, 'rate-limited', rate.retryAfterSecs);
@@ -289,7 +294,14 @@ export class PushStore extends DurableObject<PushEnv> {
     // usedAt only feeds the idle sweep: written on first use and then at most daily.
     if (row.server_id === null || now - row.used_at > DAY_MS) this.#sql.exec('UPDATE handles SET server_id = ?, used_at = ? WHERE handle = ?', serverId, now, handle);
     const short = serverId.slice(0, 8);
-    const result = await this.#sender.send(row.fcm_token, { v: '1', h: handle, p: payload });
+    const result =
+      collapseKey === undefined
+        ? await this.#sender.send(row.fcm_token, { v: '1', h: handle, p: payload })
+        : await this.#sender.send(
+            row.fcm_token,
+            { v: '1', h: handle, p: payload },
+            { collapseKey, ttlSecs: LIVE_PROGRESS_TTL_SECS },
+          );
     switch (result.kind) {
       case 'sent':
         console.log(`[${short}] push sent`);

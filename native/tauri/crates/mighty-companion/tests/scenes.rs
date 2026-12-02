@@ -91,6 +91,14 @@ fn line(text: &str, state: ProgressState, agent: Option<bool>, time: Option<&str
     ProgressLine { text: text.into(), state, agent, time: time.map(str::to_string) }
 }
 
+/// The card between two steps: none in progress, the "지금" line says what the agent does.
+fn between_steps() -> CompanionProgress {
+    let mut card = progress_card();
+    card.rows[1].state = ProgressState::Done;
+    card.now = Some(line("Bash: cargo test -p mighty-companion", ProgressState::Current, None, Some("7초")));
+    card
+}
+
 /// A request's progress card: a step of each state, two left out, a sub-agent and a command in the background.
 fn progress_card() -> CompanionProgress {
     CompanionProgress {
@@ -116,6 +124,8 @@ fn progress_card() -> CompanionProgress {
             line("cargo test -p mighty-companion", ProgressState::Done, Some(false), Some("41초")),
         ],
         background_more: None,
+        now_label: "지금".into(),
+        now: None,
     }
 }
 
@@ -399,6 +409,17 @@ fn every_row_and_card_kind_draws_its_golden_scene() {
                 ..task("progressFolded", "running")
             },
         ),
+        // MC-210: between steps, the "지금" line under the heading (folded too), as the page's panel draws it.
+        ("progressNow", CompanionCard { state: "실행 중".into(), progress: Some(between_steps()), ..task("progressNow", "running") }),
+        (
+            "progressNowFolded",
+            CompanionCard {
+                state: "실행 중".into(),
+                progress: Some(between_steps()),
+                progress_collapsed: true,
+                ..task("progressNowFolded", "running")
+            },
+        ),
     ];
     for (name, card) in kinds {
         companion.set_card(Some(card), true);
@@ -533,6 +554,18 @@ fn the_progress_card_stands_over_the_task_bubble_and_folds() {
     assert_eq!(companion.progress_rect().map(|a| a.height), Some(progress::HEADER_HEIGHT));
     assert_eq!(companion.target("open"), None);
     assert_eq!(companion.placement().bottom, feet);
+    // MC-210: between steps the "지금" line stands under the heading, folded too, and leads to the pane.
+    let now = between_steps();
+    companion.set_card(Some(CompanionCard { progress: Some(now.clone()), progress_collapsed: true, ..plain.clone() }), true);
+    assert_eq!(companion.progress_rect().map(|a| a.height), Some(progress::HEADER_HEIGHT + progress::NOW_HEIGHT));
+    let texts: Vec<String> = companion.scene().texts().iter().map(|t| t.value.clone()).collect();
+    assert!(texts.contains(&"지금".to_string()) && texts.contains(&"Bash: cargo test -p mighty-companion".to_string()));
+    assert!(companion.target("open").is_some());
+    companion.set_card(Some(CompanionCard { progress: Some(now.clone()), ..plain.clone() }), true);
+    let opened = companion.progress_rect().expect("the card");
+    assert_eq!(opened.height + progress::GAP, now.height(false));
+    let _ = companion.scene();
+    assert_eq!(companion.progress_box().area.y, opened.y + progress::HEADER_HEIGHT + progress::NOW_HEIGHT, "the steps under the line");
     // A clock that ticks redraws the card in place.
     let mut ticked = card.clone();
     ticked.rows[1].time = Some("1분 5초".into());

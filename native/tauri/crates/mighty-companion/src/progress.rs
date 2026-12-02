@@ -1,7 +1,8 @@
 //! The pet's progress card over its bubble (the Mac's CompanionProgress.swift and `CompanionProgressCard` in
 //! AgentCompanionViews.swift): the progress panel of the agent the bubble shows — its newest request (mighty-graph `progress_of`, the
 //! page's own panel) — every step and piece of background work the panel holds, in a list as tall as eight lines at most that scrolls
-//! inside the card (opened on the step in progress, as the page's panel scrolls in its own box); it folds to its heading (`progressCollapsed` in the settings). A request with neither steps nor background work has no card, and the
+//! inside the card (opened on the step in progress, as the page's panel scrolls in its own box); it folds to its heading (`progressCollapsed` in the settings). While no step is in progress
+//! a "지금" line under the heading says what the agent does now, folded too (MC-210, the page's MC-127 line). A request with neither steps, background work nor a 지금 line has no card, and the
 //! card goes with the task bubble: none while a request for the user takes the bubble or the bubble is put away. Its words and clocks
 //! are read by the app once a second, as the bubble's are. Owner: W8-E.
 
@@ -23,6 +24,8 @@ pub const SECTION_HEIGHT: f64 = 18.0;
 /// The card's padding under its last line, and the gap to the bubble.
 pub const PADDING: f64 = 8.0;
 pub const GAP: f64 = 6.0;
+/// The "지금" line under the heading (MC-210, the page's MC-127 line): a line and a little room round it, shown folded too.
+pub const NOW_HEIGHT: f64 = ROW_HEIGHT + 4.0;
 
 /// One line of the card: a step (`agent` None) or a piece of background work (a sub-agent or a command), its state and its time (how
 /// long it took, or the time since it began while it runs).
@@ -56,6 +59,10 @@ pub struct CompanionProgress {
     pub background_count: String,
     pub background: Vec<ProgressLine>,
     pub background_more: Option<String>,
+    /// MC-210: "지금" and what the agent does now while the request runs and no step is in progress (the page's MC-127 line): the newest
+    /// tool call or what it last said, "작업 중", or the background work it waits on, with the time since.
+    pub now_label: String,
+    pub now: Option<ProgressLine>,
 }
 
 fn time(start: Option<DateTimeOffset>, end: Option<DateTimeOffset>, ticking: bool, now: DateTimeOffset, locale: &Locale) -> Option<String> {
@@ -72,9 +79,9 @@ fn more(count: usize, locale: &Locale) -> Option<String> {
 }
 
 impl CompanionProgress {
-    /// The card for `progress` at `now`; None when its request has no steps and no background work.
+    /// The card for `progress` at `now`; None when its request has no steps, no background work and nothing under way.
     pub fn make(progress: &steps::Progress, now: DateTimeOffset, locale: &Locale) -> Option<CompanionProgress> {
-        if progress.rows.is_empty() && progress.background.is_empty() {
+        if progress.rows.is_empty() && progress.background.is_empty() && progress.now.is_none() {
             return None;
         }
         let rows = &progress.rows;
@@ -118,6 +125,13 @@ impl CompanionProgress {
             background_count: format!("{running_background}/{all_background}"),
             background_more: more(progress.background_hidden, locale),
             background,
+            now_label: locale.get("graph.progress.now"),
+            now: progress.now.as_ref().map(|line| ProgressLine {
+                text: line.text.clone(),
+                state: ProgressState::Current,
+                agent: None,
+                time: time(line.started_at, None, progress.running, now, locale),
+            }),
         })
     }
 
@@ -157,17 +171,23 @@ impl CompanionProgress {
 
     /// How tall the card stands over the bubble, the gap to it included: the window grows by this much.
     pub fn height(&self, collapsed: bool) -> f64 {
-        let height = HEADER_HEIGHT + GAP;
+        let height = HEADER_HEIGHT + GAP + self.now_height();
         if collapsed {
             return height;
         }
         height + self.list_height() + PADDING
     }
 
+    /// How tall the "지금" line stands under the heading: none without it.
+    pub fn now_height(&self) -> f64 {
+        if self.now.is_some() { NOW_HEIGHT } else { 0.0 }
+    }
+
     /// The card without its clocks: a clock that ticks redraws the card, nothing more.
     pub fn without_clocks(&self) -> CompanionProgress {
         let still = |lines: &[ProgressLine]| lines.iter().map(|l| ProgressLine { time: None, ..l.clone() }).collect();
-        CompanionProgress { rows: still(&self.rows), background: still(&self.background), ..self.clone() }
+        let now = self.now.as_ref().map(|l| ProgressLine { time: None, ..l.clone() });
+        CompanionProgress { rows: still(&self.rows), background: still(&self.background), now, ..self.clone() }
     }
 }
 
@@ -248,6 +268,21 @@ mod tests {
     }
 
     #[test]
+    fn a_running_request_without_steps_has_a_card_of_its_now_line() {
+        // MC-210: as the page's panel (MC-127), a request under way with no plan still shows what is under way.
+        let running = MightyGraphRun { status: Some("running".into()), ..run("r", 0, 0, 0) };
+        let card = CompanionProgress::newest(&[running], 0, at(60), &ko()).expect("a card");
+        assert!(card.rows.is_empty() && card.background.is_empty());
+        assert_eq!(card.now.as_ref().map(|n| n.text.as_str()), Some("작업 중"));
+        assert_eq!(card.list_height(), 0.0);
+        assert_eq!(card.height(false), HEADER_HEIGHT + GAP + NOW_HEIGHT + PADDING);
+        // A step in progress is the line under way: no "지금" line then.
+        let card = CompanionProgress::newest(&[run("r", 3, 1, 0)], 0, at(60), &ko()).expect("a card");
+        assert_eq!(card.now, None);
+        assert_eq!(card.height(true), HEADER_HEIGHT + GAP);
+    }
+
+    #[test]
     fn the_card_holds_every_step_and_opens_on_the_one_in_progress() {
         let card = CompanionProgress::newest(&[run("r", 9, 6, 0)], 0, at(75), &ko()).expect("a card");
         assert_eq!(card.rows.len(), 9, "every step, no \"외 N개\"");
@@ -290,10 +325,15 @@ mod tests {
         assert_eq!(card.background_more, None);
         assert_eq!((card.background_title.as_str(), card.background_count.as_str()), ("백그라운드", "5/5"));
         assert!(card.background.iter().all(|b| b.agent == Some(false) && b.time.as_deref() == Some("1분 0초")));
+        // No step is in progress: the "지금" line says the turn under way works (it said nothing yet), folded too.
+        let now = card.now.as_ref().expect("a 지금 line");
+        assert_eq!((card.now_label.as_str(), now.text.as_str(), now.time.as_deref()), ("지금", "작업 중", None));
+        assert_eq!(now.state, ProgressState::Current);
         let open = card.height(false);
         let folded = card.height(true);
-        assert_eq!(folded, HEADER_HEIGHT + GAP);
+        assert_eq!(folded, HEADER_HEIGHT + GAP + NOW_HEIGHT);
         assert_eq!(open, folded + SECTION_HEIGHT + 5.0 * ROW_HEIGHT + PADDING);
+        assert_eq!(card.without_clocks().now.and_then(|n| n.time), None);
         assert_eq!(card.opening_scroll(), 0.0, "it fits: nothing to scroll");
     }
 
