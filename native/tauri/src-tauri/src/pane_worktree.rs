@@ -1638,8 +1638,18 @@ async fn discard_pane_worktree(host: &Arc<Host>, session: &RunSession, pane: &Pa
     discard_confirmed(host, session, pane).await;
 }
 
+/// MC-191: what deleting the pane `id` with its worktree would lose; a pane without a worktree of its own loses nothing, and one whose
+/// place cannot be asked may hold work.
+pub(crate) async fn work_left(host: &Arc<Host>, id: &str) -> core::WorkLeft {
+    let Some(pane) = pane_record(host, id) else { return core::WorkLeft::Nothing };
+    match place_of(host, id).await {
+        Some(place) if core::in_own_place(place.machine(), &pane, place.root()).await => core::work_left(place.machine(), &pane).await,
+        _ => core::WorkLeft::Unknown,
+    }
+}
+
 /// Why the pane may not be discarded now (children still branch from it), said in the pane by the caller; None when it may.
-fn discard_blocked(host: &Host, id: &str) -> Option<String> {
+pub(crate) fn discard_blocked(host: &Host, id: &str) -> Option<String> {
     let view = host.view();
     core::discard_blocker(id, view.snapshot.sessions().iter().map(|s| s.as_ref()), &delegation_children(), &host.locale)
 }

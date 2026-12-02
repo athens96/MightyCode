@@ -594,6 +594,11 @@ impl LoopRecord {
         true
     }
 
+    /// MC-190: the pane of the bot it made for itself, which goes with it when it is deleted; None for a loop in the person's own pane.
+    pub fn own_pane(&self) -> Option<&str> {
+        self.bot.as_ref().map(|_| self.pane_id.as_str())
+    }
+
     /// MC-153: whether it waits for its bot's branch to be merged: passed with changes, none of them said to be merged.
     pub fn waits_for_merge(&self) -> bool {
         self.bot.is_some()
@@ -3738,6 +3743,14 @@ mod after_pass_tests {
         run(&mut host, &mut record, goal());
         assert_eq!(record.state, LoopState::Passed);
         assert_eq!(host.steps, [Baseline, Build, Check, Recheck, Repair, Check, Judge, Improve, Check, Judge]);
+    }
+
+    #[test]
+    fn only_the_pane_a_loop_made_for_itself_goes_with_it() {
+        let mut record = LoopRecord::draft("loop-1".into(), "pane-1", "ws-1", "Goal", Vec::new());
+        assert_eq!(record.own_pane(), None, "the person's own pane");
+        record.bot = Some("보리".into());
+        assert_eq!(record.own_pane(), Some("pane-1"));
     }
 
     #[test]

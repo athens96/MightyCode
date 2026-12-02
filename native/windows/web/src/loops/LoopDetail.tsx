@@ -8,7 +8,7 @@ import { clockOf } from '../shell/reportRules';
 import { closeLoopDetail } from './events';
 import { LoopProgressCard } from './LoopProgressCard';
 import {
-  criterionDetail, criterionTitle, drivenMinutes, formatDurationMs, formatMinutes, formatUsd, guardFlagWords, hasGuardFlags, improveEndWords, isFinished, iterationProgress, loopReview, meterFraction, pauseReasonWords, phaseWords, ranLong, stateChip, stopReasonWords,
+  criterionDetail, criterionTitle, drivenMinutes, formatDurationMs, formatMinutes, formatUsd, guardFlagWords, hasGuardFlags, improveEndWords, isFinished, iterationProgress, loopReview, meterFraction, offersDiscard, pauseReasonWords, phaseWords, ranLong, stateChip, stopReasonWords,
 } from './model';
 import { JudgementCard, LoopRoundCard, turnLabel } from './LoopRoundCard';
 import { loopTurns, roundOf, whyTurn } from './rounds';
@@ -53,8 +53,9 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
     setBusy(kind);
     setError(null);
     try {
-      await bridge.call(method, { id: loop.id });
-      if (kind === 'forget') closeLoopDetail();
+      const answer = await bridge.call<{ forgotten?: boolean } | null>(method, { id: loop.id });
+      // MC-190: the host asks first when the loop's own bot goes with it; kept, the loop stays open here.
+      if (kind === 'forget' && answer?.forgotten !== false) closeLoopDetail();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
@@ -74,6 +75,14 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
     store.dispatch({ kind: 'aim', paneId: loop.paneId, ...(runId ? { runId } : {}) });
   };
 
+  // MC-191: beside merging: the host says what would be lost and asks, then the loop, its bot and its pane go.
+  const discards = offersDiscard(loop, paneOpen);
+  const discardButton = (
+    <button type="button" className="loop-btn danger" data-testid="loop-discard" disabled={busy !== null}
+      title={t('loop.ui.action.discardHelp')} onClick={() => void runAction('forget', 'loopForget')}>
+      {t('loop.ui.action.discard')}
+    </button>
+  );
   const chip = stateChip(loop, t);
   const { current, max } = iterationProgress(loop);
   const iterShare = meterFraction(current, max);
@@ -144,9 +153,10 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
                 </button>
               </>
             )}
+            {discards && review !== 'open' && discardButton}
             {finished && (
               <button type="button" className="loop-btn" data-testid="loop-forget" disabled={busy !== null}
-                onClick={() => void runAction('forget', 'loopForget')}>
+                title={loop.bot && paneOpen ? t('loop.ui.action.forgetHelp') : undefined} onClick={() => void runAction('forget', 'loopForget')}>
                 {t('loop.ui.action.forget')}
               </button>
             )}
@@ -167,6 +177,7 @@ export function LoopDetail({ loop }: { loop: LoopRecord }) {
                   : t('loop.ui.detail.reviewClosed')}
             </span>
             {review === 'open' && <button type="button" className="loop-btn primary" data-testid="loop-detail-review-open" onClick={() => viewInPane(null)}>{t('loop.ui.detail.reviewOpen')}</button>}
+            {discards && review === 'open' && discardButton}
           </div>
         )}
 
