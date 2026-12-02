@@ -254,6 +254,12 @@ export function loopOfBotPane(loops: readonly LoopRecord[], paneId: string): Loo
   return found;
 }
 
+/** MC-208: a loop the person stopped, or whose turn ended badly, goes on from its report (checked first, then repaired) while its pane is
+ *  there: the host's `resumable_end`. */
+export function loopContinues(loop: Pick<LoopRecord, 'state' | 'stopReason'>, paneOpen: boolean): boolean {
+  return paneOpen && (loop.state === 'stopped' || loop.state === 'failed') && (loop.stopReason === 'person' || loop.stopReason === 'repairEnded');
+}
+
 /** MC-191: whether a finished loop's bot may hold unmerged changes to discard, beside merging them. */
 export function offersDiscard(loop: Pick<LoopRecord, 'bot' | 'state' | 'mergedCommit' | 'iterations' | 'improvements'>, paneOpen: boolean): boolean {
   return Boolean(loop.bot) && paneOpen && isFinished(loop) && !loop.mergedCommit

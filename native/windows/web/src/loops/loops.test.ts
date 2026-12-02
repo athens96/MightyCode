@@ -23,7 +23,7 @@ import {
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
   iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
   defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, stateChip, toggleDraftCriterion, toggleLens,
-  formatElapsed, loopMergeAction, loopOfBotPane, loopOffersResolve, loopReview, offersDiscard, loopStages, progressLine, progressWords, verdictChip,
+  formatElapsed, loopContinues, loopMergeAction, loopOfBotPane, loopOffersResolve, loopReview, offersDiscard, loopStages, progressLine, progressWords, verdictChip,
 } from './model';
 import { buildLoopReport } from './report';
 import type { LoopIteration, LoopRecord } from './types';
@@ -737,6 +737,27 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     // A loop run in an ordinary pane does not make that pane its bot.
     expect(loopOfBotPane([inPane], 'p1')).toBeUndefined();
     expect(loopOfBotPane([older], 'p2')).toBeUndefined();
+  });
+
+  it('MC-208: a loop the person stopped goes on from its report while its pane is there', () => {
+    const stopped = makeLoop({ state: 'stopped', stopReason: 'person', bot: 'cloud' });
+    expect(loopContinues(stopped, true)).toBe(true);
+    expect(loopContinues({ ...stopped, state: 'failed', stopReason: 'repairEnded' }, true)).toBe(true);
+    expect(loopContinues(stopped, false)).toBe(false);
+    expect(loopContinues({ ...stopped, stopReason: 'paneClosed' }, true)).toBe(false);
+    expect(loopContinues({ ...stopped, state: 'failed', stopReason: 'sameFailure' }, true)).toBe(false);
+    expect(loopContinues({ ...stopped, state: 'passed', stopReason: 'passed' }, true)).toBe(false);
+
+    const store = new Store();
+    store.dispatch({
+      kind: 'snapshot',
+      snapshot: { workspaces: [], sessions: [{ id: 'p1', title: 'Bot', kind: 'claude' }], theme: 'dark' } as unknown as Parameters<Store['dispatch']>[0] extends { kind: 'snapshot'; snapshot: infer S } ? S : never,
+    });
+    const services = { bridge: { call: () => Promise.resolve(null) }, store, t: (key: string) => key } as unknown as AppServices;
+    const draw = (loop: LoopRecord) => renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopDetail, { loop })));
+    expect(draw({ ...stopped, paneId: 'p1' })).toContain('data-testid="loop-continue"');
+    expect(draw({ ...stopped, paneId: 'gone' })).not.toContain('data-testid="loop-continue"');
+    expect(draw({ ...stopped, paneId: 'p1', state: 'passed', stopReason: 'passed' })).not.toContain('data-testid="loop-continue"');
   });
 
   it('MC-206: a merge refused for a conflict says so, and the bot can be asked to resolve it before merging again', () => {

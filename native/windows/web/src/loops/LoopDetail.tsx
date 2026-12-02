@@ -12,7 +12,7 @@ import { closeLoopDetail } from './events';
 import { LoopProgressCard } from './LoopProgressCard';
 import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero } from './LoopReportSummary';
 import {
-  drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, loopMergeAction, loopOffersResolve, offersDiscard,
+  drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, loopContinues, loopMergeAction, loopOffersResolve, offersDiscard,
   pauseReasonWords, phaseWords, ranLong, stateChip, stopReasonWords,
 } from './model';
 import { JudgementCard, LoopRoundCard, turnLabel } from './LoopRoundCard';
@@ -328,6 +328,14 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
               </>
             )}
             {discards && report.review !== 'open' && discardButton}
+            {/* MC-208: stopped by the person (or a turn that ended badly), fixed in the bot's pane: the loop goes on from here. */}
+            {loopContinues(loop, paneOpen) && (
+              <button type="button" className="loop-btn primary" data-testid="loop-continue" disabled={busy !== null || botWorking}
+                title={t(botWorking ? 'loop.ui.action.continueBusy' : 'loop.ui.action.continueHelp')} onClick={() => void runAction('resume', 'loopResume')}>
+                <Icon name="play" size={12} weight={2.2} />
+                <span>{t('loop.ui.action.continue')}</span>
+              </button>
+            )}
             {finished && (
               <button type="button" className="loop-btn" data-testid="loop-forget" disabled={busy !== null}
                 title={loop.bot && paneOpen ? t('loop.ui.action.forgetHelp') : undefined} onClick={() => void runAction('forget', 'loopForget')}>
