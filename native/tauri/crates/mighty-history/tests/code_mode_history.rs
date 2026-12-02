@@ -21,7 +21,10 @@ const SUBAGENT: (&str, &str) = ("claude-code-mode-agent-record.jsonl", "2c0ad9cb
 fn record(name: &str, workspace: &str) -> Vec<String> {
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../contracts/fixtures").join(name);
     let text = std::fs::read_to_string(&file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
-    text.lines().filter(|line| !line.trim().is_empty()).map(|line| line.replace("/work/sample", workspace)).collect()
+    // The path goes inside the record's JSON strings: escaped, so a Windows path's backslashes stay a path.
+    let quoted = serde_json::to_string(workspace).unwrap();
+    let escaped = &quoted[1..quoted.len() - 1];
+    text.lines().filter(|line| !line.trim().is_empty()).map(|line| line.replace("/work/sample", escaped)).collect()
 }
 
 fn blocks(line: &Value) -> Vec<&Value> {
