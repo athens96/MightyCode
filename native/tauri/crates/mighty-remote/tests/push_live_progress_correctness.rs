@@ -11,18 +11,9 @@ use mighty_remote::push::progress::{self, PHASE_STARTING};
 fn extract_progress_snapshots_skips_empty_ids_and_ignores_stale_completed_todos_on_new_turn() {
     let workspaces = vec![Workspace { id: Some("ws-1".into()), name: Some("mightycode".into()), ..Workspace::default() }];
 
-    let missing_id = RunSession {
-        id: None,
-        workspace_id: Some("ws-1".into()),
-        status: Some("running".into()),
-        ..RunSession::default()
-    };
-    let empty_id = RunSession {
-        id: Some(String::new()),
-        workspace_id: Some("ws-1".into()),
-        status: Some("running".into()),
-        ..RunSession::default()
-    };
+    let missing_id = RunSession { id: None, workspace_id: Some("ws-1".into()), status: Some("running".into()), ..RunSession::default() };
+    let empty_id =
+        RunSession { id: Some(String::new()), workspace_id: Some("ws-1".into()), status: Some("running".into()), ..RunSession::default() };
 
     // Resumed session starting Turn 2: Turn 1's todos are still 100% completed, user just sent a new prompt,
     // and no tool activity has happened in Turn 2 yet.

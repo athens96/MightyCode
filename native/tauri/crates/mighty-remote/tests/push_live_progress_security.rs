@@ -13,10 +13,8 @@ use mighty_core::model::{AgentActivity, RunSession, TodoItem, TodoProgress, Work
 use mighty_platform::BoxFuture;
 use mighty_remote::identity::{AuthRequest, Identity, PushRegistrationResult};
 use mighty_remote::push::hub::{PushHub, PushSeams};
-use mighty_remote::push::message;
 use mighty_remote::push::progress::{
-    self, LiveProgress, LiveProgressPlanner, LiveProgressSnapshot, PHASE_FINISHING, PHASE_VERIFYING, PHASE_WORKING,
-    PROGRESS_COOLDOWN_MS,
+    self, LiveProgress, LiveProgressPlanner, LiveProgressSnapshot, PHASE_FINISHING, PHASE_VERIFYING, PHASE_WORKING, PROGRESS_COOLDOWN_MS,
 };
 use mighty_remote::push::transport::{PushOutcome, PushSendRequest, PushStatus, PushTransport};
 use serde_json::json;
@@ -106,8 +104,8 @@ async fn push_hub_collapse_keys_are_keyed_per_device_and_rotate_with_handle() {
     let hub = PushHub::new(identity.clone(), "Test Mac", seams);
     let handle_a_1 = "a".repeat(43);
     let handle_b_1 = "b".repeat(43);
-    assert_eq!(hub.register(client_a, &handle_a_1, &[message::COMPLETED.into()]), PushRegistrationResult::Saved);
-    assert_eq!(hub.register(client_b, &handle_b_1, &[message::COMPLETED.into()]), PushRegistrationResult::Saved);
+    assert_eq!(hub.register(client_a, &handle_a_1, &["progress".into()]), PushRegistrationResult::Saved);
+    assert_eq!(hub.register(client_b, &handle_b_1, &["progress".into()]), PushRegistrationResult::Saved);
 
     // Baseline idle
     for h in hub.observe_progress(&[snap("pane-1", "idle", None, 0, "", None)]) {
@@ -115,17 +113,12 @@ async fn push_hub_collapse_keys_are_keyed_per_device_and_rotate_with_handle() {
     }
 
     // Tick 1: both phones receive updates for the same session, with distinct unlinkable collapse keys.
-    *clock.lock().unwrap() += 2_000;
+    *clock.lock().unwrap() += 6_000;
     for h in hub.observe_progress(&[snap("pane-1", "running", Some(PHASE_WORKING), 45, "Editing files", None)]) {
         h.await.unwrap();
     }
-    let tick1: HashMap<String, String> = transport
-        .sent
-        .lock()
-        .unwrap()
-        .drain(..)
-        .map(|(req, key)| (req.handle, key.expect("collapse key present")))
-        .collect();
+    let tick1: HashMap<String, String> =
+        transport.sent.lock().unwrap().drain(..).map(|(req, key)| (req.handle, key.expect("collapse key present"))).collect();
     assert_eq!(tick1.len(), 2);
     let key_a_1 = tick1.get(&handle_a_1).expect("phone A sent");
     let key_b_1 = tick1.get(&handle_b_1).expect("phone B sent");
@@ -133,39 +126,29 @@ async fn push_hub_collapse_keys_are_keyed_per_device_and_rotate_with_handle() {
     assert!(key_b_1.starts_with("lp_") && key_b_1.len() == 19);
     assert_ne!(key_a_1, key_b_1, "untrusted relay must not correlate two paired phones via shared collapseKey");
 
-    let unkeyed = progress::collapse_key(&identity.host_id(), "pane-1");
-    assert_ne!(key_a_1, &unkeyed, "collapseKey must be keyed by per-device secret, not unkeyed host_id/session_id");
-    assert_ne!(key_b_1, &unkeyed, "collapseKey must be keyed by per-device secret, not unkeyed host_id/session_id");
+    for key in [key_a_1, key_b_1] {
+        assert!(!key.contains("pane-1") && !key.contains(&identity.host_id()), "collapseKey must not carry the ids");
+    }
 
     // Tick 2: same handle & session keeps the exact same collapse key so FCM collapses intermediate updates.
-    *clock.lock().unwrap() += 2_000;
+    *clock.lock().unwrap() += 6_000;
     for h in hub.observe_progress(&[snap("pane-1", "running", Some(PHASE_VERIFYING), 80, "Running tests", None)]) {
         h.await.unwrap();
     }
-    let tick2: HashMap<String, String> = transport
-        .sent
-        .lock()
-        .unwrap()
-        .drain(..)
-        .map(|(req, key)| (req.handle, key.expect("collapse key present")))
-        .collect();
+    let tick2: HashMap<String, String> =
+        transport.sent.lock().unwrap().drain(..).map(|(req, key)| (req.handle, key.expect("collapse key present"))).collect();
     assert_eq!(tick2.get(&handle_a_1), Some(key_a_1));
     assert_eq!(tick2.get(&handle_b_1), Some(key_b_1));
 
     // Tick 3: rotating Phone A's handle yields a fresh unlinkable collapse key for Phone A.
     let handle_a_2 = "c".repeat(43);
-    assert_eq!(hub.register(client_a, &handle_a_2, &[message::COMPLETED.into()]), PushRegistrationResult::Saved);
-    *clock.lock().unwrap() += 2_000;
+    assert_eq!(hub.register(client_a, &handle_a_2, &["progress".into()]), PushRegistrationResult::Saved);
+    *clock.lock().unwrap() += 6_000;
     for h in hub.observe_progress(&[snap("pane-1", "running", Some(PHASE_FINISHING), 92, "Finalizing", None)]) {
         h.await.unwrap();
     }
-    let tick3: HashMap<String, String> = transport
-        .sent
-        .lock()
-        .unwrap()
-        .drain(..)
-        .map(|(req, key)| (req.handle, key.expect("collapse key present")))
-        .collect();
+    let tick3: HashMap<String, String> =
+        transport.sent.lock().unwrap().drain(..).map(|(req, key)| (req.handle, key.expect("collapse key present"))).collect();
     let key_a_2 = tick3.get(&handle_a_2).expect("phone A rotated handle sent");
     assert!(key_a_2.starts_with("lp_") && key_a_2.len() == 19);
     assert_ne!(key_a_2, key_a_1, "collapseKey must rotate when handle changes to prevent cross-handle tracking");
@@ -214,17 +197,10 @@ fn extract_and_planner_redact_secrets_from_activity_and_todo_previews() {
     let extracted = progress::extract_progress_snapshots(&[&session], &workspaces, &|_| false);
     assert_eq!(extracted.len(), 1);
     let snap0 = &extracted[0];
-    assert!(
-        !snap0.summary.contains(bearer_jwt),
-        "raw Bearer token leaked into live progress summary: {}",
-        snap0.summary
-    );
+    assert!(!snap0.summary.contains(bearer_jwt), "raw Bearer token leaked into live progress summary: {}", snap0.summary);
     assert!(snap0.summary.contains("[REDACTED_SECRET]"), "expected redaction marker in summary: {}", snap0.summary);
     let label0 = snap0.progress.as_ref().and_then(|p| p.label.as_deref()).unwrap_or("");
-    assert!(
-        !label0.contains(anthropic_key),
-        "raw API key leaked into live progress todo label: {label0}"
-    );
+    assert!(!label0.contains(anthropic_key), "raw API key leaked into live progress todo label: {label0}");
     assert!(label0.contains("[REDACTED_SECRET]"), "expected redaction marker in todo label: {label0}");
     assert_eq!(snap0.progress.as_ref().unwrap().phase, PHASE_VERIFYING);
 

@@ -6,11 +6,12 @@ import type {
 } from '@/api/types';
 import { t } from '@/lib/i18n';
 import type { NativeLiveProgressPayload } from '@/lib/push/live-progress-native';
-import type {
-  LivePushMessage,
-  PushMessage,
-  PushProgress,
-  PushProgressPhase,
+import {
+  LIVE_TIMEOUT_DEFAULT_MS,
+  type LivePushMessage,
+  type PushMessage,
+  type PushProgress,
+  type PushProgressPhase,
 } from '@/lib/push/message';
 import { CHANNEL_LIVE, CHANNEL_WORK, notificationPath } from '@/lib/push/notification';
 
@@ -95,6 +96,8 @@ export interface LiveProgressSpec {
   startedAtMs?: number;
   indeterminate: boolean;
   ongoing: boolean;
+  /** An ongoing card goes away on its own after this long without a newer update (0: never, for settled cards). */
+  timeoutAfterMs: number;
   onlyAlertOnce: boolean;
   autoCancel: boolean;
   requestPromotedOngoing: boolean;
@@ -416,6 +419,7 @@ interface BuildCoreInput {
   deepLinkPath: string;
   data: Record<string, string>;
   onlyAlertOnce: boolean;
+  timeoutMs?: number;
 }
 
 function assembleSpec(input: BuildCoreInput): LiveProgressSpec {
@@ -458,6 +462,7 @@ function assembleSpec(input: BuildCoreInput): LiveProgressSpec {
     milestones: buildMilestones(input.phase, percent, input.step, input.total),
     indeterminate: input.indeterminate ?? false,
     ongoing: active,
+    timeoutAfterMs: active ? (input.timeoutMs ?? LIVE_TIMEOUT_DEFAULT_MS) : 0,
     onlyAlertOnce: input.onlyAlertOnce,
     autoCancel: !active,
     requestPromotedOngoing: active,
@@ -498,6 +503,7 @@ export function buildLiveProgressSpec(message: LivePushMessage, storageId: strin
       percent: String(clampPercent(progress.percent)),
     },
     onlyAlertOnce: true,
+    timeoutMs: progress.timeoutMs,
   });
 }
 
@@ -801,6 +807,7 @@ export function toNativeLiveProgressPayload(spec: LiveProgressSpec): NativeLiveP
     milestones: spec.milestones,
     startedAtMs: spec.startedAtMs ?? 0,
     ongoing: spec.ongoing,
+    timeoutAfterMs: spec.timeoutAfterMs,
     onlyAlertOnce: spec.onlyAlertOnce,
     autoCancel: spec.autoCancel,
     requestPromotedOngoing: spec.requestPromotedOngoing,

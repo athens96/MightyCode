@@ -22,6 +22,8 @@ internal data class ProgressStylePayload(
   val milestones: List<TrackMilestone>,
   val startedAtMs: Long,
   val ongoing: Boolean,
+  /** An ongoing card the host stopped updating goes away after this long (0: never). */
+  val timeoutAfterMs: Long,
   val onlyAlertOnce: Boolean,
   val autoCancel: Boolean,
   val requestPromotedOngoing: Boolean,
@@ -136,6 +138,9 @@ internal object ProgressStyleCompat {
 
       if (payload.contentIntent != null) {
         builder.setContentIntent(payload.contentIntent)
+      }
+      if (payload.ongoing && payload.timeoutAfterMs > 0L) {
+        builder.setTimeoutAfter(payload.timeoutAfterMs)
       }
       if (payload.startedAtMs > 0L) {
         builder.setWhen(payload.startedAtMs)

@@ -2,7 +2,7 @@ import { ApiError, type MobileClient } from '@/api/client';
 import { hasCapability, parseCapabilities } from '@/lib/capabilities';
 import { setSecretItem, type SecretStore } from '@/lib/host-secrets';
 import { createKeyedMutex } from '@/lib/keyed-mutex';
-import type { PushKind } from '@/lib/push/message';
+import type { RegisterKind } from '@/lib/push/message';
 
 /** SecureStore key per pairing (storage id) for its relay push handle. */
 export const PUSH_HANDLE_PREFIX = 'mightyclaude.push.v1.';
@@ -244,7 +244,7 @@ export async function syncHostPush(
   deps: Deps & { client: Pick<MobileClient, 'info' | 'registerPush'> },
   host: { id: string; relayUrl: string },
   fcmToken: string,
-  kinds: PushKind[],
+  kinds: RegisterKind[],
 ): Promise<'registered' | 'unsupported' | 'failed'> {
   return pairingLocks.run(host.id, async () => {
     try {

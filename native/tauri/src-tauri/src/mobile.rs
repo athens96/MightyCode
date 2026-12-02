@@ -323,6 +323,9 @@ async fn tick(host: Arc<Host>, relay: Arc<RelayHost>, push: Arc<PushHub>) {
             let source = Panes(host.clone());
             let _ = push.observe(&source);
             let _ = push.observe_progress(&source.progress());
+        } else if enabled && paired_devices > 0 && push.progress_due() {
+            // A live run with nothing reported: a held-back update or the heartbeat that keeps the phone's card up.
+            let _ = push.observe_progress(&Panes(host.clone()).progress());
         }
         if relay.status().connections == 0 {
             continue;

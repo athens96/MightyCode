@@ -14,7 +14,6 @@ use mighty_core::model::{AgentActivity, RunSession, TodoItem, TodoProgress, Work
 use mighty_platform::BoxFuture;
 use mighty_remote::identity::{AuthRequest, Identity, PushRegistrationResult};
 use mighty_remote::push::hub::{PushHub, PushSeams};
-use mighty_remote::push::message;
 use mighty_remote::push::planner::COUNT_MEMORY;
 use mighty_remote::push::progress::{
     self, LiveProgress, LiveProgressPlanner, LiveProgressSnapshot, PHASE_VERIFYING, PHASE_WORKING, PROGRESS_COOLDOWN_MS,
@@ -85,7 +84,7 @@ fn snap(session_id: &str, status: &str, phase: Option<&str>, percent: u8, summar
 
 #[test]
 fn live_progress_planner_bounds_run_counters_memory_across_session_churn() {
-    let mut planner = LiveProgressPlanner::new();
+    let mut planner = LiveProgressPlanner::with_epoch(0);
     let mut now = 1_000i64;
     // Baseline
     assert!(planner.observe(&[], "h", "Mac", now, "2026-12-02T00:00:01Z").is_empty());
@@ -93,18 +92,15 @@ fn live_progress_planner_bounds_run_counters_memory_across_session_churn() {
     // Start and complete `old-pane` (run_seq = 1) and `recent-pane` (run_seq = 1).
     now += 1_000;
     let init = planner.observe(
-        &[
-            snap("old-pane", "running", Some(PHASE_WORKING), 40, "Work"),
-            snap("recent-pane", "running", Some(PHASE_WORKING), 40, "Work"),
-        ],
+        &[snap("old-pane", "running", Some(PHASE_WORKING), 40, "Work"), snap("recent-pane", "running", Some(PHASE_WORKING), 40, "Work")],
         "h",
         "Mac",
         now,
         "2026-12-02T00:00:02Z",
     );
     assert_eq!(init.len(), 2);
-    assert!(init.iter().any(|m| m.id == "progress:old-pane:1:1"));
-    assert!(init.iter().any(|m| m.id == "progress:recent-pane:1:1"));
+    assert!(init.iter().any(|m| m.id == "progress:old-pane:0.1:1"));
+    assert!(init.iter().any(|m| m.id == "progress:recent-pane:0.1:1"));
 
     now += 1_000;
     planner.observe(
@@ -120,10 +116,7 @@ fn live_progress_planner_bounds_run_counters_memory_across_session_churn() {
         now += 1_000;
         let transient_id = format!("transient-{i}");
         planner.observe(
-            &[
-                snap("recent-pane", "idle", None, 0, ""),
-                snap(&transient_id, "running", Some(PHASE_WORKING), 50, "Churn"),
-            ],
+            &[snap("recent-pane", "idle", None, 0, ""), snap(&transient_id, "running", Some(PHASE_WORKING), 50, "Churn")],
             "h",
             "Mac",
             now,
@@ -131,10 +124,7 @@ fn live_progress_planner_bounds_run_counters_memory_across_session_churn() {
         );
         now += 1_000;
         planner.observe(
-            &[
-                snap("recent-pane", "idle", None, 0, ""),
-                snap(&transient_id, "completed", None, 100, ""),
-            ],
+            &[snap("recent-pane", "idle", None, 0, ""), snap(&transient_id, "completed", None, 100, "")],
             "h",
             "Mac",
             now,
@@ -145,17 +135,14 @@ fn live_progress_planner_bounds_run_counters_memory_across_session_churn() {
     // Re-running both: `recent-pane` kept its counter (run_seq = 2), while evicted `old-pane` reset to run_seq = 1.
     now += 1_000;
     let restarted = planner.observe(
-        &[
-            snap("recent-pane", "running", Some(PHASE_WORKING), 40, "Again"),
-            snap("old-pane", "running", Some(PHASE_WORKING), 40, "Again"),
-        ],
+        &[snap("recent-pane", "running", Some(PHASE_WORKING), 40, "Again"), snap("old-pane", "running", Some(PHASE_WORKING), 40, "Again")],
         "h",
         "Mac",
         now,
         "2026-12-02T00:05:00Z",
     );
-    assert!(restarted.iter().any(|m| m.id == "progress:recent-pane:2:1"));
-    assert!(restarted.iter().any(|m| m.id == "progress:old-pane:1:1"));
+    assert!(restarted.iter().any(|m| m.id == "progress:recent-pane:0.2:1"));
+    assert!(restarted.iter().any(|m| m.id == "progress:old-pane:0.1:1"));
 }
 
 #[tokio::test]
@@ -183,15 +170,23 @@ async fn push_hub_observe_progress_skips_spawning_tasks_when_no_push_devices_reg
     assert!(hub.observe_progress(&[snap("pane-1", "idle", None, 0, "")]).is_empty());
 
     // Transition while ZERO push handles are registered -> must NOT spawn any async delivery task.
-    *clock.lock().unwrap() += 2_000;
+    *clock.lock().unwrap() += 6_000;
     let handles = hub.observe_progress(&[snap("pane-1", "running", Some(PHASE_WORKING), 50, "Working")]);
     assert!(handles.is_empty(), "must not spawn delivery tasks when no push devices are registered");
     assert!(transport.sent.lock().unwrap().is_empty());
 
     // Once a device registers its push handle, the next transition spawns and delivers normally.
     let push_handle = "h".repeat(43);
-    assert_eq!(hub.register(client, &push_handle, &[message::COMPLETED.into()]), PushRegistrationResult::Saved);
-    *clock.lock().unwrap() += 2_000;
+    assert_eq!(hub.register(client, &push_handle, &["progress".into()]), PushRegistrationResult::Saved);
+    // The planner started over when nobody listened: this look is its baseline, the next one announces the live run.
+    *clock.lock().unwrap() += 6_000;
+    assert!(hub.observe_progress(&[snap("pane-1", "running", Some(PHASE_VERIFYING), 82, "Testing")]).is_empty());
+    assert!(
+        hub.progress_due() || {
+            *clock.lock().unwrap() += 6_000;
+            hub.progress_due()
+        }
+    );
     let handles = hub.observe_progress(&[snap("pane-1", "running", Some(PHASE_VERIFYING), 82, "Testing")]);
     assert_eq!(handles.len(), 1);
     for h in handles {
@@ -221,12 +216,7 @@ fn large_todo_lists_and_high_frequency_cooldown_ticks_stay_accurate() {
         active_form: Some("Checking Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig12345".into()),
         id: None,
     });
-    items.push(TodoItem {
-        content: Some("Final step".into()),
-        status: Some("pending".into()),
-        active_form: None,
-        id: None,
-    });
+    items.push(TodoItem { content: Some("Final step".into()), status: Some("pending".into()), active_form: None, id: None });
 
     let session = RunSession {
         id: Some("pane-1k".into()),
@@ -260,13 +250,8 @@ fn large_todo_lists_and_high_frequency_cooldown_ticks_stay_accurate() {
     // 50 rapid cooldown ticks within 12s emit zero updates, then the cooled-down tick emits cleanly with redaction.
     let mut planner = LiveProgressPlanner::new();
     assert!(planner.observe(&[snap("pane-1k", "idle", None, 0, "")], "h", "Mac", 1_000, "2026-12-02T00:00:01Z").is_empty());
-    let first = planner.observe(
-        &[snap("pane-1k", "running", Some(PHASE_WORKING), 40, "Initial work")],
-        "h",
-        "Mac",
-        2_000,
-        "2026-12-02T00:00:02Z",
-    );
+    let first =
+        planner.observe(&[snap("pane-1k", "running", Some(PHASE_WORKING), 40, "Initial work")], "h", "Mac", 2_000, "2026-12-02T00:00:02Z");
     assert_eq!(first.len(), 1);
 
     for tick in 1..=50 {

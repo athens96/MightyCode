@@ -114,7 +114,7 @@ import {
   LIVE_PROGRESS_SETTINGS_KEY,
   parseLiveProgressSettings,
 } from '@/lib/push/live-progress-settings';
-import { createLiveProgressSync } from '@/lib/push/live-sync';
+import { createLiveProgressSync, LIVE_SYNC_REFRESH_MS } from '@/lib/push/live-sync';
 import {
   parseAnyPushMessage,
   parsePushMessage,
@@ -235,6 +235,17 @@ describe('live progress push parsing', () => {
     expect(parse({ ...baseProgress, progress: { percent: 50, phase: 'working', label: 'a'.repeat(81) } })).toBeNull();
     expect(parse({ ...baseProgress, permission: { requestId: 'r', runId: 'u', buttons: 'claude' } })).toBeNull();
     expect(parsePushProgress({ percent: 40, phase: 'working', startedAtMs: -5 })).toBeNull();
+  });
+
+  it('reads the order number and the card timeout, clamping the timeout', () => {
+    expect(parsePushProgress({ percent: 40, phase: 'working', seq: 7, timeoutMs: 600_000 })).toEqual(
+      expect.objectContaining({ seq: 7, timeoutMs: 600_000 }),
+    );
+    expect(parsePushProgress({ percent: 40, phase: 'working', seq: 0 })).toBeNull();
+    expect(parsePushProgress({ percent: 40, phase: 'working', seq: 1.5 })).toBeNull();
+    expect(parsePushProgress({ percent: 40, phase: 'working', timeoutMs: 1 })?.timeoutMs).toBe(60_000);
+    expect(parsePushProgress({ percent: 40, phase: 'working', timeoutMs: 10 * 60 * 60_000 })?.timeoutMs).toBe(30 * 60_000);
+    expect(parsePushProgress({ percent: 40, phase: 'working' })?.seq).toBeUndefined();
   });
 });
 
@@ -561,6 +572,17 @@ describe('liveProgressSettings & LiveProgressSync coordinator', () => {
     const disabled = await sync.reconcile({ ...snapshot, enabled: false });
     expect(disabled).toEqual({ shown: 0, cancelled: 3 });
     expect(cancelled).toHaveLength(3);
+
+    // An unchanged card is drawn again once the refresh interval passed, so its Android timeout never ends a live run.
+    const shownBefore = shown.length;
+    let clock = 0;
+    const later = createLiveProgressSync({ show: (spec) => void shown.push(spec), cancel: () => undefined }, MAX_LIVE_NOTIFICATIONS, () => clock);
+    await later.reconcile(snapshot);
+    const drawn = shown.length - shownBefore;
+    clock = LIVE_SYNC_REFRESH_MS - 1;
+    expect(await later.reconcile(snapshot)).toEqual({ shown: 0, cancelled: 0 });
+    clock = LIVE_SYNC_REFRESH_MS + 1;
+    expect(await later.reconcile(snapshot)).toEqual({ shown: drawn, cancelled: 0 });
   });
 });
 

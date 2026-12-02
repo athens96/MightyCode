@@ -5,9 +5,17 @@ export type PushKind = (typeof PUSH_KINDS)[number];
 export const PUSH_BUTTONS = ['claude', 'antigravity', 'antigravityOnce', 'none'] as const;
 export type PushButtons = (typeof PUSH_BUTTONS)[number];
 
-/** Live work-in-progress push kind (not part of the 7 discrete alert switches in `/m1/push/register`). */
+/** Live work-in-progress push kind (not one of the 7 alert switches): registered only while Android's live card is on. */
 export const PUSH_PROGRESS_KIND = 'progress' as const;
 export type PushProgressKind = typeof PUSH_PROGRESS_KIND;
+/** What `/m1/push/register` may ask for: the alert kinds, and `progress` from an Android phone with its live card on. */
+export type RegisterKind = PushKind | PushProgressKind;
+
+/** The shortest and longest time the host may ask a live card to stay up without hearing from it. */
+export const LIVE_TIMEOUT_MIN_MS = 60_000;
+export const LIVE_TIMEOUT_MAX_MS = 30 * 60_000;
+/** A live card's lifetime when the host says nothing: it then goes away on its own if the host stops sending. */
+export const LIVE_TIMEOUT_DEFAULT_MS = 10 * 60_000;
 
 export const PUSH_PROGRESS_PHASES = [
   'starting',
@@ -38,6 +46,10 @@ export interface PushProgress {
   startedAtMs?: number;
   /** True when the exact percentage is inferred from workflow phase rather than counted steps. */
   indeterminate?: boolean;
+  /** Strictly increasing per session (the host's send time): an update not newer than one applied is dropped. */
+  seq?: number;
+  /** How long the card may stay up without a newer update (clamped to `LIVE_TIMEOUT_MIN_MS..LIVE_TIMEOUT_MAX_MS`). */
+  timeoutMs?: number;
 }
 
 /** The plaintext a host seals (native/macos/Sources/MightyCore/Remote/MobilePush.swift MobilePushMessage). */
@@ -124,6 +136,14 @@ export function parsePushProgress(value: unknown): PushProgress | null {
   if (p['indeterminate'] !== undefined) {
     if (typeof p['indeterminate'] !== 'boolean') return null;
     parsed.indeterminate = p['indeterminate'];
+  }
+  if (p['seq'] !== undefined) {
+    if (typeof p['seq'] !== 'number' || !Number.isSafeInteger(p['seq']) || p['seq'] <= 0) return null;
+    parsed.seq = p['seq'];
+  }
+  if (p['timeoutMs'] !== undefined) {
+    if (typeof p['timeoutMs'] !== 'number' || !Number.isFinite(p['timeoutMs'])) return null;
+    parsed.timeoutMs = Math.min(LIVE_TIMEOUT_MAX_MS, Math.max(LIVE_TIMEOUT_MIN_MS, Math.floor(p['timeoutMs'])));
   }
   return parsed;
 }

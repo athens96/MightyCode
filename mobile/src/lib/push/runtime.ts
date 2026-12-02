@@ -41,9 +41,9 @@ import { liveProgressSettings } from '@/lib/push/live-progress-settings';
 import {
   parseAnyPushMessage,
   PUSH_PROGRESS_KIND,
-  type PushKind,
   type PushMessage,
   type PushProgress,
+  type RegisterKind,
 } from '@/lib/push/message';
 import {
   CHANNEL_ATTENTION,
@@ -209,6 +209,7 @@ export function liveProgressToNotification(spec: LiveProgressSpec): Notification
       ongoing: spec.ongoing,
       onlyAlertOnce: spec.onlyAlertOnce,
       autoCancel: spec.autoCancel,
+      ...(spec.ongoing && spec.timeoutAfterMs > 0 ? { timeoutAfter: spec.timeoutAfterMs } : {}),
       progress: {
         max: 100,
         current: spec.percent,
@@ -237,8 +238,12 @@ async function cancelNotifeeSafe(id: string, tag?: string): Promise<void> {
   }
 }
 
-/** Displays a live progress card via native Android Uber/ProgressStyle module, else Notifee progress bar. */
+/**
+ * Displays a live progress card via native Android Uber/ProgressStyle module, else Notifee progress bar. Android only:
+ * an iPhone would show every update as a new banner, so nothing is shown there.
+ */
 export async function displayLiveProgress(spec: LiveProgressSpec): Promise<void> {
+  if (Platform.OS !== 'android') return;
   await ensureChannels();
   if (Platform.OS === 'android' && isLiveProgressNativeSupported()) {
     const shown = showNativeLiveProgress(toNativeLiveProgressPayload(spec));
@@ -273,6 +278,35 @@ export function clearAllLiveProgress(): void {
 const MAX_ACTIVE_LIVE_SESSIONS = 128;
 const seenPushIds = new SeenPushIds();
 const activeLiveSessions = new Map<string, Pick<PushProgress, 'percent' | 'step' | 'total' | 'startedAtMs'>>();
+/** The newest live update applied per `storageId:sessionId` (its `seq`): an older one arriving late is dropped. */
+const liveSeqs = new Map<string, number>();
+/** Sessions whose card this process last showed as completed or failed: a `stopped` after it must not remove that result. */
+const settledLiveSessions = new Set<string>();
+/** Pairings whose cards the foreground live sync draws from the connected host's own state; their progress pushes wait. */
+let liveSyncHosts: ReadonlySet<string> = new Set();
+
+/** The foreground live sync owns these pairings' cards (empty when the app is in the background). */
+export function setLiveSyncHosts(hosts: Iterable<string>): void {
+  liveSyncHosts = new Set(hosts);
+}
+
+function boundedSet<K, V>(map: Map<K, V>, key: K, value: V): void {
+  map.delete(key);
+  if (map.size >= MAX_ACTIVE_LIVE_SESSIONS) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+/** Whether a live update is newer than the last one applied for its session; remembers it when it is. */
+export function acceptLiveSeq(sessionKey: string, seq: number | undefined): boolean {
+  if (seq === undefined) return true;
+  const last = liveSeqs.get(sessionKey);
+  if (last !== undefined && seq <= last) return false;
+  boundedSet(liveSeqs, sessionKey, seq);
+  return true;
+}
 
 function rememberLiveSession(
   key: string,
@@ -317,7 +351,9 @@ export async function showPush(
     const message = opened === null ? null : parseAnyPushMessage(opened);
     if (message === null) return;
     if (options?.nowMs !== undefined && !isFreshPushTimestamp(message.at, options.nowMs)) return;
-    if (!seenPushIds.add(`${storageId}:${message.id}`)) return;
+    // Live updates are ordered by `seq` instead of the replay cache, so their stream never pushes alert ids out of it.
+    const ordered = message.kind === PUSH_PROGRESS_KIND && message.progress.seq !== undefined;
+    if (!ordered && !seenPushIds.add(`${storageId}:${message.id}`)) return;
 
     // A workspace muted on this phone drops every kind; one the phone cannot place is shown.
     if (!(await workspaceMute.shouldShow(storageId, message))) return;
@@ -325,12 +361,18 @@ export async function showPush(
     const sessionKey = `${storageId}:${message.sessionId}`;
 
     if (message.kind === PUSH_PROGRESS_KIND) {
+      if (Platform.OS !== 'android') return;
       await liveProgressSettings.ready;
       if (!liveProgressSettings.get().enabled) return;
+      if (!acceptLiveSeq(sessionKey, message.progress.seq)) return;
+      // In the foreground the live sync draws this host's cards from its own state: one writer per card.
+      if (liveSyncHosts.has(storageId)) return;
       if (message.progress.phase === 'stopped') {
+        if (settledLiveSessions.has(sessionKey)) return;
         await dismissSessionLiveProgress(storageId, message.sessionId);
         return;
       }
+      settledLiveSessions.delete(sessionKey);
       rememberLiveSession(sessionKey, {
         percent: message.progress.percent,
         step: message.progress.step,
@@ -354,6 +396,11 @@ export async function showPush(
       if (Platform.OS === 'android' && isLiveProgressNativeSupported() && liveEnabled) {
         const settled = buildSettledProgressSpec(message, storageId, previousLive);
         if (showNativeLiveProgress(toNativeLiveProgressPayload(settled))) {
+          settledLiveSessions.add(sessionKey);
+          if (settledLiveSessions.size > MAX_ACTIVE_LIVE_SESSIONS) {
+            const oldest = settledLiveSessions.values().next().value;
+            if (oldest !== undefined) settledLiveSessions.delete(oldest);
+          }
           await cancelNotifeeSafe(`${handle}:${message.sessionId}:status`);
           return;
         }
@@ -536,7 +583,7 @@ function currentToken(): Promise<string | null> {
   return tokenRequest;
 }
 
-function syncHost(host: { id: string; relayUrl: string }, kinds: PushKind[]): Promise<'registered' | 'unsupported' | 'failed'> {
+function syncHost(host: { id: string; relayUrl: string }, kinds: RegisterKind[]): Promise<'registered' | 'unsupported' | 'failed'> {
   return withHostClient(
     host.id,
     async (client, signal) => {
@@ -562,13 +609,24 @@ export async function syncAllHosts(fcmToken?: string): Promise<boolean> {
   if (fcmToken !== undefined) lastToken = fcmToken;
   const state = await loadedHosts();
   await pushSettings.ready;
-  const kinds = enabledKinds(pushSettings.get());
+  await liveProgressSettings.ready;
+  const kinds = registerKinds();
   const results = await Promise.all(
     state.hosts
       .filter((host) => state.tokens[host.id])
       .map((host) => syncHost(host, kinds).catch(() => 'failed' as const)),
   );
   return !results.includes('failed');
+}
+
+/**
+ * The kinds sent to every host: the alert switches, and `progress` on Android while the live card is on (an iPhone never
+ * asks for it, so its host sends it no live updates at all).
+ */
+export function registerKinds(): RegisterKind[] {
+  const kinds: RegisterKind[] = enabledKinds(pushSettings.get());
+  if (Platform.OS === 'android' && liveProgressSettings.get().enabled) kinds.push(PUSH_PROGRESS_KIND);
+  return kinds;
 }
 
 let syncTimer: ReturnType<typeof setTimeout> | undefined;

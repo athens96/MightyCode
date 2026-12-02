@@ -38,8 +38,16 @@ export interface LiveSyncTransport {
  *   at `MAX_LIVE_NOTIFICATIONS` so multi-agent workloads never spam the notification shade
  * - Deduplicates updates by `liveProgressSignature` and cancels finished/removed cards
  */
-export function createLiveProgressSync(transport: LiveSyncTransport, maxCards = MAX_LIVE_NOTIFICATIONS) {
+/** A card that did not change is shown again this often, so its timeout (`timeoutAfterMs`) never ends it while work runs. */
+export const LIVE_SYNC_REFRESH_MS = 4 * 60_000;
+
+export function createLiveProgressSync(
+  transport: LiveSyncTransport,
+  maxCards = MAX_LIVE_NOTIFICATIONS,
+  now: () => number = Date.now,
+) {
   const shown = new Map<string, string>();
+  const shownAt = new Map<string, number>();
   const highWater = new Map<string, { percent: number; total?: number }>();
 
   /** Keeps an active card's progress bar gliding forward monotonically (never snapping backwards mid-run). */
@@ -141,6 +149,7 @@ export function createLiveProgressSync(transport: LiveSyncTransport, maxCards = 
       try {
         await transport.cancel(id, LIVE_NOTIFICATION_TAG);
         shown.delete(id);
+        shownAt.delete(id);
         highWater.delete(id);
         cancelledCount += 1;
       } catch {
@@ -151,10 +160,11 @@ export function createLiveProgressSync(transport: LiveSyncTransport, maxCards = 
     for (const rawSpec of desired) {
       const spec = stabilizeProgress(rawSpec);
       const sig = liveProgressSignature(spec);
-      if (shown.get(spec.id) === sig) continue;
+      if (shown.get(spec.id) === sig && now() - (shownAt.get(spec.id) ?? 0) < LIVE_SYNC_REFRESH_MS) continue;
       try {
         await transport.show(spec);
         shown.set(spec.id, sig);
+        shownAt.set(spec.id, now());
         highWater.set(spec.id, { percent: spec.percent, total: spec.total });
         shownCount += 1;
       } catch {
@@ -172,6 +182,7 @@ export function createLiveProgressSync(transport: LiveSyncTransport, maxCards = 
       try {
         await transport.cancel(id, LIVE_NOTIFICATION_TAG);
         shown.delete(id);
+        shownAt.delete(id);
         highWater.delete(id);
         cancelledCount += 1;
       } catch {

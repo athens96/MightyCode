@@ -117,6 +117,7 @@ class MightyLiveProgressModule : Module() {
     milestones: List<TrackMilestone>,
     startedAtMs: Long,
     ongoing: Boolean,
+    timeoutAfterMs: Long,
     onlyAlertOnce: Boolean,
     autoCancel: Boolean,
     groupId: String,
@@ -181,6 +182,9 @@ class MightyLiveProgressModule : Module() {
 
     if (contentIntent != null) {
       builder.setContentIntent(contentIntent)
+    }
+    if (ongoing && timeoutAfterMs > 0L) {
+      builder.setTimeoutAfter(timeoutAfterMs)
     }
     if (startedAtMs > 0L) {
       builder.setWhen(startedAtMs)
@@ -250,6 +254,7 @@ class MightyLiveProgressModule : Module() {
       val milestones = parseMilestones(payload["milestones"])
       val startedAtMs = (payload["startedAtMs"] as? Number)?.toLong() ?: 0L
       val ongoing = (payload["ongoing"] as? Boolean) ?: false
+      val timeoutAfterMs = ((payload["timeoutAfterMs"] as? Number)?.toLong() ?: 0L).coerceIn(0L, 30L * 60_000L)
       val onlyAlertOnce = (payload["onlyAlertOnce"] as? Boolean) ?: true
       val autoCancel = (payload["autoCancel"] as? Boolean) ?: !ongoing
       val requestPromotedOngoing = (payload["requestPromotedOngoing"] as? Boolean) ?: ongoing
@@ -277,6 +282,7 @@ class MightyLiveProgressModule : Module() {
             milestones = milestones,
             startedAtMs = startedAtMs,
             ongoing = ongoing,
+            timeoutAfterMs = timeoutAfterMs,
             onlyAlertOnce = onlyAlertOnce,
             autoCancel = autoCancel,
             requestPromotedOngoing = requestPromotedOngoing,
@@ -309,6 +315,7 @@ class MightyLiveProgressModule : Module() {
         milestones = milestones,
         startedAtMs = startedAtMs,
         ongoing = ongoing,
+        timeoutAfterMs = timeoutAfterMs,
         onlyAlertOnce = onlyAlertOnce,
         autoCancel = autoCancel,
         groupId = groupId,

@@ -22,6 +22,8 @@ export interface NativeLiveProgressPayload {
   milestones: Array<{ position: number; reached: boolean; current: boolean }>;
   startedAtMs: number;
   ongoing: boolean;
+  /** `Notification.Builder.setTimeoutAfter`; 0 keeps the card until it is replaced or cancelled. */
+  timeoutAfterMs: number;
   onlyAlertOnce: boolean;
   autoCancel: boolean;
   requestPromotedOngoing: boolean;

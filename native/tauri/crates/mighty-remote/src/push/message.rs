@@ -10,7 +10,8 @@ use mighty_run::questionnaire::UserQuestionnaire;
 use crate::push::seal::MAXIMUM_PLAINTEXT;
 
 /// `MobilePushKinds.All`, in the host's order.
-pub const KINDS: [&str; 7] = ["completed", "failed", "permission", "question", "plan", "signin", "budget"];
+/// `progress` is the Android live card's (`push::progress`): a phone registers it only while its live card is on.
+pub const KINDS: [&str; 8] = ["completed", "failed", "permission", "question", "plan", "signin", "budget", "progress"];
 /// `permission.buttons`.
 pub const BUTTONS: [&str; 4] = ["claude", "antigravity", "antigravityOnce", "none"];
 
