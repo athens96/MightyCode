@@ -22,7 +22,7 @@
 //! A sharing host's commands run in Windows PowerShell (`powershell_commands`, W8-D). The Agent IO / delegation binding (W7) plugs in through
 //! [`RunBinding`]; the file originals (W4) through [`FileOriginals`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -392,6 +392,8 @@ struct Inner {
     runs: Mutex<HashMap<String, Arc<Run>>>,
     disposed: Mutex<bool>,
     bridge: ModBridge,
+    /// MC-214: the panes told that their session is continued in Claude Code's Code Mode, as (pane, session): told once each.
+    code_mode_told: Mutex<HashSet<(String, String)>>,
 }
 
 /// C# `RunManager`.
@@ -460,7 +462,14 @@ impl RunManager {
                     }
                 }));
             }
-            Inner { options, providers, runs: Mutex::new(HashMap::new()), disposed: Mutex::new(false), bridge: ModBridge::new() }
+            Inner {
+                options,
+                providers,
+                runs: Mutex::new(HashMap::new()),
+                disposed: Mutex::new(false),
+                bridge: ModBridge::new(),
+                code_mode_told: Mutex::new(HashSet::new()),
+            }
         });
         RunManager { inner }
     }
@@ -2040,10 +2049,17 @@ impl Exec {
             if ssh.is_none()
                 && let Some(session) = request.resume_id.clone()
             {
-                let read = environment.clone();
-                let recorded = tokio::task::spawn_blocking(move || crate::code_mode::recorded(&read, &session));
+                let (read, looked) = (environment.clone(), session.clone());
+                let recorded = tokio::task::spawn_blocking(move || crate::code_mode::recorded(&read, &looked));
                 request.code_mode = recorded.await.unwrap_or(false);
                 self.cancelled()?;
+                // MC-214: the pane says so, once for a session: the run's cards read as any run's (its stream has no `REPL`), and
+                // a pane that goes on with its session passes no list that marks it (MC-211). A run taken back from the daemon was
+                // started, and told of, by an earlier app.
+                let told = (request.session_id.clone(), session.to_lowercase());
+                if request.code_mode && !request.adopted && lock(&inner.code_mode_told).insert(told) {
+                    Self::log(&run, &self.emit, "system", &strings::get("run.notice.codeModeContinued"));
+                }
             }
             let launch = if request.code_mode { crate::code_mode::Launch::continued() } else { crate::code_mode::Launch::headless() };
             launch.apply(&mut environment);

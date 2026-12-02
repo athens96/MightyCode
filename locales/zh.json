@@ -960,6 +960,7 @@
   "run.error.modsResourceMissing": "找不到 Mighty bridge Mod 资源。",
   "run.error.modsVersionRequired": "Claude Mods 需要 CLI 2.1.271 或更高版本。",
   "run.error.codeModeResume": "此会话是以 Claude Code 的代码模式进行的，只能在开启代码模式时继续，而这次运行未开启代码模式。如果 Claude 设置（~/.claude/settings.json）或 shell 中有 CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0，请删除后重新发送。如果是 SSH 主机上的会话，请检查该主机上的 Claude 设置和 shell。",
+  "run.notice.codeModeContinued": "此会话是以 Claude Code 的代码模式（实验性）进行的，因此本次运行也以代码模式继续。代码模式会话只能在开启代码模式时继续。",
   "run.error.outputTruncated": "输出超过 2 MB；之后的输出已省略。",
   "run.error.sessionNotInWorkspace": "此窗格不属于当前工作区。",
   "run.error.stopTimeout": "进程终止所需时间比预期更长。",

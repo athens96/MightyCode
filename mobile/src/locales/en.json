@@ -960,6 +960,7 @@
   "run.error.modsResourceMissing": "Mighty bridge Mod resource not found.",
   "run.error.modsVersionRequired": "Claude Mods requires CLI version 2.1.271 or later.",
   "run.error.codeModeResume": "This session ran in Claude Code's Code Mode and can be continued only with Code Mode on, and it was off in this run. If your Claude settings (~/.claude/settings.json) or your shell set CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0, remove it and send again. For a session on an SSH machine, check the Claude settings and the shell on that machine.",
+  "run.notice.codeModeContinued": "This session ran in Claude Code's Code Mode (experimental), so this run continues it with Code Mode on. A Code Mode session can be continued only with Code Mode on.",
   "run.error.outputTruncated": "Output exceeded 2 MB; further output is omitted.",
   "run.error.sessionNotInWorkspace": "This session does not belong to the current workspace.",
   "run.error.stopTimeout": "Process termination is taking longer than expected.",
