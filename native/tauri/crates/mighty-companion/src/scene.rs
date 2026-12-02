@@ -44,6 +44,18 @@ pub const MENU_ROW: f64 = 26.0;
 pub const MENU_INSET: f64 = 4.0;
 pub const MENU_ROW_RADIUS: f64 = 4.0;
 pub const MENU_TYPE: f64 = 13.0;
+/// How a line of the progress card stands out (MC-210, the page's MC-127 rows): the step in progress and the "지금" line strongly, a
+/// piece of background work under way lightly.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Emphasis {
+    None,
+    Light,
+    Strong,
+}
+
+/// The corner of the progress card's emphasised row (the page's `--radius-row`).
+const ROW_CORNER: f64 = 5.0;
+
 /// The progress card's corner, its state pill's height, and the press on its heading that folds it.
 pub const PROGRESS_CORNER: f64 = 14.0;
 pub const PILL_HEIGHT: f64 = 18.0;
@@ -739,7 +751,8 @@ impl<'a> Painter<'a> {
 
     /// The progress card over the bubble (the Mac's `CompanionProgressCard`) in `area`: on the bubble's card at radius 14 with its
     /// hairline, a 26-high heading — the clipboard in the accent, "진행 상황", the request's number and the steps done, the state in its
-    /// pill (the spinner before it while the request runs) and the fold's chevron — that folds the card; open, the step lines, "외 N개",
+    /// pill (the spinner before it while the request runs) and the fold's chevron — that folds the card; under it, folded too, the
+    /// "지금" line while no step is in progress (MC-210); open, the step lines, "외 N개",
     /// then the background work under its own small heading, each line a press that opens the pane. The lines stand in a box at most
     /// eight lines tall that scrolls: `scroll` is how far (None: where the list opens, on the step in progress), clipped to the box with a
     /// slim thumb at its right once the list outgrows it, as the plan's box does. Returns the box, how tall the list is and the scroll
@@ -797,9 +810,16 @@ impl<'a> Painter<'a> {
             self.put(count, cursor, (middle - count.height / 2.0).round(), Token::Ink2);
         }
         self.hits.push((PetRect::new(area.x, area.y, area.width, HEADER_HEIGHT), PROGRESS_FOLD.into()));
+        // MC-210: the "지금" line under the heading while no step is in progress (the page's MC-127 line), folded too.
+        if let Some(now) = &progress.now {
+            let y = area.y + HEADER_HEIGHT + (crate::progress::NOW_HEIGHT - ROW_HEIGHT) / 2.0;
+            self.progress_line_with(now, Some(&progress.now_label), x, y, w, Emphasis::Strong);
+            self.hits.push((PetRect::new(area.x, area.y + HEADER_HEIGHT, area.width, progress.now_height()), "open".into()));
+        }
         let mut list_box = PlanBox::default();
         if !collapsed {
-            let list = PetRect::new(area.x, area.y + HEADER_HEIGHT, area.width, progress.list_height());
+            let top = area.y + HEADER_HEIGHT + progress.now_height();
+            let list = PetRect::new(area.x, top, area.width, progress.list_height());
             let extent = progress.list_extent();
             let overflow = (extent - list.height).max(0.0);
             let scrolled = scroll.unwrap_or_else(|| progress.opening_scroll()).clamp(0.0, overflow);
@@ -844,7 +864,7 @@ impl<'a> Painter<'a> {
                 let color = paint(self.palette[Token::Ink], 0.25);
                 self.fill(PetRect::new(area.right() - 5.0, list.y + 2.0 + travel * scrolled / overflow, 3.0, thumb), 1.5, color);
             }
-            let lines = PetRect::new(area.x, area.y + HEADER_HEIGHT, area.width, area.height - HEADER_HEIGHT);
+            let lines = PetRect::new(area.x, top, area.width, area.bottom() - top);
             self.hits.push((lines, "open".into()));
         }
         let drawn = std::mem::replace(&mut self.items, outer);
@@ -853,24 +873,62 @@ impl<'a> Painter<'a> {
     }
 
     /// A line of the progress card: its state's mark in a column of 12, a background piece's symbol (a sub-agent or a command), its words
-    /// on one line (the step in progress semibold, one to come in the secondary ink, a finished one faded) and its time at the right.
+    /// on one line (one to come in the secondary ink, a finished one faded) and its time at the right. The step in progress stands out as
+    /// on the page (MC-127): a stronger tint inside a thin border all round (never a side stripe), bold words and its time in the run
+    /// colour; a piece of background work under way keeps a lighter tint and no border.
     fn progress_line(&mut self, line: &ProgressLine, x: f64, y: f64, w: f64) {
+        let emphasis = match (line.state, line.agent) {
+            (ProgressState::Current, None) => Emphasis::Strong,
+            (ProgressState::Current, Some(_)) => Emphasis::Light,
+            _ => Emphasis::None,
+        };
+        self.progress_line_with(line, None, x, y, w, emphasis);
+    }
+
+    /// [`progress_line`](Self::progress_line) with a `label` before its words ("지금" in the run colour) and how it stands out.
+    fn progress_line_with(&mut self, line: &ProgressLine, label: Option<&str>, x: f64, y: f64, w: f64, emphasis: Emphasis) {
+        use crate::progress::ROW_HEIGHT;
         let gap = metrics::SPACING_XS;
-        let middle = y + crate::progress::ROW_HEIGHT / 2.0;
+        let middle = y + ROW_HEIGHT / 2.0;
+        // The row's tint runs to 4 from the card's edges (the page's 4px margin), its border inside the row.
+        let inset = metrics::SPACING_MD - 4.0;
+        match emphasis {
+            Emphasis::Strong => {
+                let rect = PetRect::new(x - inset, y + 1.0, w + 2.0 * inset, ROW_HEIGHT - 2.0);
+                let accent = self.palette[Token::Accent];
+                self.fill(rect, ROW_CORNER, paint(accent, 0.14));
+                self.hairline(rect, ROW_CORNER, paint(accent, 0.38), metrics::STROKE_LINE);
+            }
+            Emphasis::Light => {
+                let accent = self.palette[Token::Accent];
+                self.fill(PetRect::new(x - metrics::SPACING_MD, y, w + 2.0 * metrics::SPACING_MD, ROW_HEIGHT), 0.0, paint(accent, 0.06));
+            }
+            Emphasis::None => {}
+        }
         self.progress_mark(line.state, x + 6.0, middle);
         let mut cursor = x + 12.0 + gap;
+        if let Some(label) = label {
+            let words = self.text(label, 9.0, 700, WIDE, 1, None, false);
+            self.put(&words, cursor, (middle - words.height / 2.0).round(), Token::Run);
+            cursor += words.width.ceil() + gap;
+        }
         if let Some(agent) = line.agent {
             let ink = self.color(Token::Ink2);
             self.icon(ICONS, if agent { "\u{E77B}" } else { "\u{E756}" }, 9.0, cursor + 4.5, middle, ink, None);
             cursor += 9.0 + gap;
         }
+        let current = line.state == ProgressState::Current;
         let time = line.time.as_deref().map(|t| self.text(t, 9.0, 400, WIDE, 1, None, true));
         let time_width = time.as_ref().map_or(0.0, |t| t.width.ceil() + gap);
         if let Some(time) = &time {
-            self.put(time, x + w - time.width, (middle - time.height / 2.0).round(), Token::Ink2);
+            self.put(time, x + w - time.width, (middle - time.height / 2.0).round(), if current { Token::Run } else { Token::Ink2 });
         }
-        let current = line.state == ProgressState::Current;
-        let words = self.text(&line.text, 10.5, if current { 600 } else { 400 }, (x + w - time_width - cursor).max(1.0), 1, None, false);
+        let weight = match emphasis {
+            Emphasis::Strong => 700,
+            _ if current => 600,
+            _ => 400,
+        };
+        let words = self.text(&line.text, 10.5, weight, (x + w - time_width - cursor).max(1.0), 1, None, false);
         let ink = if line.state == ProgressState::Pending { Token::Ink2 } else { Token::Ink };
         if line.state == ProgressState::Done {
             let outer = std::mem::take(&mut self.items);
@@ -903,9 +961,24 @@ impl<'a> Painter<'a> {
                 self.icon(ICONS, "\u{EC61}", 10.0, x, y, ink, None);
             }
             ProgressState::Current => {
-                let ink = self.color(Token::Run);
-                self.push(PetItem::Ellipse { center, radius_x: 4.4, radius_y: 4.4, color: ink, stroke: Some(1.2) });
-                self.push(PetItem::Ellipse { center, radius_x: 2.4, radius_y: 2.4, color: ink, stroke: None });
+                // The sidebar's running spark (StatusGlyph "run", MC-127): four rays and four fainter diagonals, 11 across.
+                const K: f64 = 11.0 / 16.0;
+                let (ink, faint) = (self.color(Token::Run), paint(self.palette[Token::Run], 0.7));
+                let ray = |painter: &mut Self, (dx, dy): (f64, f64), from: f64, to: f64, color: PetColor| {
+                    painter.push(PetItem::Line {
+                        from: PetPoint { x: x + dx * from * K, y: y + dy * from * K },
+                        to: PetPoint { x: x + dx * to * K, y: y + dy * to * K },
+                        color,
+                        width: 2.0 * K,
+                        round: true,
+                    });
+                };
+                for direction in [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] {
+                    ray(self, direction, 2.4, 6.4, ink);
+                }
+                for direction in [(-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)] {
+                    ray(self, direction, 1.9, 3.4, faint);
+                }
             }
             ProgressState::Pending => {
                 let ink = self.color(Token::Ink2);

@@ -9486,35 +9486,189 @@
                   ]
                 },
                 {
-                  "kind": "ellipse",
-                  "center": {
-                    "x": 26.0,
-                    "y": 64.0
+                  "kind": "fill",
+                  "rect": {
+                    "x": 16.0,
+                    "y": 55.0,
+                    "width": 250.0,
+                    "height": 18.0
                   },
-                  "radius_x": 4.4,
-                  "radius_y": 4.4,
+                  "radius": 5.0,
                   "color": {
-                    "r": 42,
-                    "g": 95,
-                    "b": 238,
-                    "a": 255
-                  },
-                  "stroke": 1.2
+                    "r": 127,
+                    "g": 163,
+                    "b": 255,
+                    "a": 36
+                  }
                 },
                 {
-                  "kind": "ellipse",
-                  "center": {
-                    "x": 26.0,
-                    "y": 64.0
+                  "kind": "stroke",
+                  "rect": {
+                    "x": 16.5,
+                    "y": 55.5,
+                    "width": 249.0,
+                    "height": 17.0
                   },
-                  "radius_x": 2.4,
-                  "radius_y": 2.4,
+                  "radius": 4.5,
+                  "color": {
+                    "r": 127,
+                    "g": 163,
+                    "b": 255,
+                    "a": 97
+                  },
+                  "width": 1.0
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 26.0,
+                    "y": 62.35
+                  },
+                  "to": {
+                    "x": 26.0,
+                    "y": 59.6
+                  },
                   "color": {
                     "r": 42,
                     "g": 95,
                     "b": 238,
                     "a": 255
-                  }
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 26.0,
+                    "y": 65.65
+                  },
+                  "to": {
+                    "x": 26.0,
+                    "y": 68.4
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 255
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 24.35,
+                    "y": 64.0
+                  },
+                  "to": {
+                    "x": 21.6,
+                    "y": 64.0
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 255
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 27.65,
+                    "y": 64.0
+                  },
+                  "to": {
+                    "x": 30.4,
+                    "y": 64.0
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 255
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 24.69375,
+                    "y": 62.69375
+                  },
+                  "to": {
+                    "x": 23.6625,
+                    "y": 61.6625
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 179
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 27.30625,
+                    "y": 65.30625
+                  },
+                  "to": {
+                    "x": 28.3375,
+                    "y": 66.3375
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 179
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 24.69375,
+                    "y": 65.30625
+                  },
+                  "to": {
+                    "x": 23.6625,
+                    "y": 66.3375
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 179
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 27.30625,
+                    "y": 62.69375
+                  },
+                  "to": {
+                    "x": 28.3375,
+                    "y": 61.6625
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 179
+                  },
+                  "width": 1.375,
+                  "round": true
                 },
                 {
                   "kind": "text",
@@ -9535,9 +9689,9 @@
                     {
                       "text": "1분 4초",
                       "color": {
-                        "r": 169,
-                        "g": 177,
-                        "b": 194,
+                        "r": 42,
+                        "g": 95,
+                        "b": 238,
                         "a": 255
                       },
                       "bold": false,
@@ -9553,7 +9707,7 @@
                   "trimmed": false,
                   "align": "leading",
                   "tabular": true,
-                  "ink": "ink2"
+                  "ink": "run"
                 },
                 {
                   "kind": "text",
@@ -9585,8 +9739,8 @@
                   ],
                   "family": "Segoe UI Variable Text, Segoe UI",
                   "size": 10.5,
-                  "weight": 600,
-                  "asked": 600,
+                  "weight": 700,
+                  "asked": 700,
                   "maxLines": 1,
                   "lines": 1,
                   "trimmed": false,
@@ -9978,35 +10132,172 @@
                   "ink": "ink2"
                 },
                 {
-                  "kind": "ellipse",
-                  "center": {
-                    "x": 26.0,
-                    "y": 180.0
+                  "kind": "fill",
+                  "rect": {
+                    "x": 12.0,
+                    "y": 170.0,
+                    "width": 258.0,
+                    "height": 20.0
                   },
-                  "radius_x": 4.4,
-                  "radius_y": 4.4,
+                  "radius": 0.0,
                   "color": {
-                    "r": 42,
-                    "g": 95,
-                    "b": 238,
-                    "a": 255
-                  },
-                  "stroke": 1.2
+                    "r": 127,
+                    "g": 163,
+                    "b": 255,
+                    "a": 15
+                  }
                 },
                 {
-                  "kind": "ellipse",
-                  "center": {
+                  "kind": "line",
+                  "from": {
                     "x": 26.0,
-                    "y": 180.0
+                    "y": 178.35
                   },
-                  "radius_x": 2.4,
-                  "radius_y": 2.4,
+                  "to": {
+                    "x": 26.0,
+                    "y": 175.6
+                  },
                   "color": {
                     "r": 42,
                     "g": 95,
                     "b": 238,
                     "a": 255
-                  }
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 26.0,
+                    "y": 181.65
+                  },
+                  "to": {
+                    "x": 26.0,
+                    "y": 184.4
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 255
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 24.35,
+                    "y": 180.0
+                  },
+                  "to": {
+                    "x": 21.6,
+                    "y": 180.0
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 255
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 27.65,
+                    "y": 180.0
+                  },
+                  "to": {
+                    "x": 30.4,
+                    "y": 180.0
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 255
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 24.69375,
+                    "y": 178.69375
+                  },
+                  "to": {
+                    "x": 23.6625,
+                    "y": 177.6625
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 179
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 27.30625,
+                    "y": 181.30625
+                  },
+                  "to": {
+                    "x": 28.3375,
+                    "y": 182.3375
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 179
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 24.69375,
+                    "y": 181.30625
+                  },
+                  "to": {
+                    "x": 23.6625,
+                    "y": 182.3375
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 179
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 27.30625,
+                    "y": 178.69375
+                  },
+                  "to": {
+                    "x": 28.3375,
+                    "y": 177.6625
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 179
+                  },
+                  "width": 1.375,
+                  "round": true
                 },
                 {
                   "kind": "glyph",
@@ -10047,9 +10338,9 @@
                     {
                       "text": "20초",
                       "color": {
-                        "r": 169,
-                        "g": 177,
-                        "b": 194,
+                        "r": 42,
+                        "g": 95,
+                        "b": 238,
                         "a": 255
                       },
                       "bold": false,
@@ -10065,7 +10356,7 @@
                   "trimmed": false,
                   "align": "leading",
                   "tabular": true,
-                  "ink": "ink2"
+                  "ink": "run"
                 },
                 {
                   "kind": "text",
@@ -11555,6 +11846,3392 @@
           "center": {
             "x": 191.5,
             "y": 70.0
+          },
+          "radius": 4.5,
+          "start": 0.0,
+          "sweep": 4.71238898038469,
+          "color": {
+            "r": 127,
+            "g": 163,
+            "b": 255,
+            "a": 255
+          },
+          "width": 1.5
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 31.5,
+            "y": 113.5
+          },
+          "radius": 4.5,
+          "start": 0.0,
+          "sweep": 4.71238898038469,
+          "color": {
+            "r": 127,
+            "g": 163,
+            "b": 255,
+            "a": 255
+          },
+          "width": 1.5
+        },
+        {
+          "kind": "group",
+          "role": "pet",
+          "rect": {
+            "x": 78.5,
+            "y": 187.0,
+            "width": 125.0,
+            "height": 135.0
+          },
+          "items": [
+            {
+              "kind": "ellipse",
+              "center": {
+                "x": 121.40625,
+                "y": 245.90625
+              },
+              "radius_x": 5.84375,
+              "radius_y": 6.875,
+              "color": {
+                "r": 127,
+                "g": 163,
+                "b": 255,
+                "a": 255
+              }
+            },
+            {
+              "kind": "ellipse",
+              "center": {
+                "x": 134.125,
+                "y": 236.625
+              },
+              "radius_x": 5.84375,
+              "radius_y": 6.875,
+              "color": {
+                "r": 127,
+                "g": 163,
+                "b": 255,
+                "a": 255
+              }
+            },
+            {
+              "kind": "ellipse",
+              "center": {
+                "x": 147.875,
+                "y": 236.625
+              },
+              "radius_x": 5.84375,
+              "radius_y": 6.875,
+              "color": {
+                "r": 127,
+                "g": 163,
+                "b": 255,
+                "a": 255
+              }
+            },
+            {
+              "kind": "ellipse",
+              "center": {
+                "x": 160.59375,
+                "y": 245.90625
+              },
+              "radius_x": 5.84375,
+              "radius_y": 6.875,
+              "color": {
+                "r": 127,
+                "g": 163,
+                "b": 255,
+                "a": 255
+              }
+            },
+            {
+              "kind": "path",
+              "start": {
+                "x": 141.0,
+                "y": 249.34375
+              },
+              "segments": [
+                {
+                  "kind": "cubic",
+                  "first": {
+                    "x": 133.09375,
+                    "y": 249.34375
+                  },
+                  "second": {
+                    "x": 120.375,
+                    "y": 264.125
+                  },
+                  "to": {
+                    "x": 120.375,
+                    "y": 271.0
+                  }
+                },
+                {
+                  "kind": "cubic",
+                  "first": {
+                    "x": 120.375,
+                    "y": 284.40625
+                  },
+                  "second": {
+                    "x": 134.125,
+                    "y": 276.84375
+                  },
+                  "to": {
+                    "x": 141.0,
+                    "y": 276.84375
+                  }
+                },
+                {
+                  "kind": "cubic",
+                  "first": {
+                    "x": 147.875,
+                    "y": 276.84375
+                  },
+                  "second": {
+                    "x": 161.625,
+                    "y": 284.40625
+                  },
+                  "to": {
+                    "x": 161.625,
+                    "y": 271.0
+                  }
+                },
+                {
+                  "kind": "cubic",
+                  "first": {
+                    "x": 161.625,
+                    "y": 264.125
+                  },
+                  "second": {
+                    "x": 148.90625,
+                    "y": 249.34375
+                  },
+                  "to": {
+                    "x": 141.0,
+                    "y": 249.34375
+                  }
+                }
+              ],
+              "color": {
+                "r": 127,
+                "g": 163,
+                "b": 255,
+                "a": 255
+              }
+            }
+          ]
+        }
+      ],
+      "atlas": null
+    },
+    "progressNow": {
+      "width": 282.0,
+      "height": 489.0,
+      "scale": 1.0,
+      "origin": {
+        "x": 1620.0,
+        "y": 527.0
+      },
+      "items": [
+        {
+          "kind": "group",
+          "role": "progress",
+          "rect": {
+            "x": 12.0,
+            "y": 8.0,
+            "width": 258.0,
+            "height": 234.0
+          },
+          "items": [
+            {
+              "kind": "fill",
+              "rect": {
+                "x": 12.0,
+                "y": 8.0,
+                "width": 258.0,
+                "height": 234.0
+              },
+              "radius": 14.0,
+              "color": {
+                "r": 21,
+                "g": 27,
+                "b": 41,
+                "a": 255
+              }
+            },
+            {
+              "kind": "stroke",
+              "rect": {
+                "x": 12.5,
+                "y": 8.5,
+                "width": 257.0,
+                "height": 233.0
+              },
+              "radius": 13.5,
+              "color": {
+                "r": 238,
+                "g": 241,
+                "b": 247,
+                "a": 26
+              },
+              "width": 1.0
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 254.0,
+                "y": 19.2
+              },
+              "to": {
+                "x": 257.5,
+                "y": 22.8
+              },
+              "color": {
+                "r": 169,
+                "g": 177,
+                "b": 194,
+                "a": 255
+              },
+              "width": 1.5,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 257.5,
+                "y": 22.8
+              },
+              "to": {
+                "x": 261.0,
+                "y": 19.2
+              },
+              "color": {
+                "r": 169,
+                "g": 177,
+                "b": 194,
+                "a": 255
+              },
+              "width": 1.5,
+              "round": true
+            },
+            {
+              "kind": "fill",
+              "rect": {
+                "x": 202.0,
+                "y": 12.0,
+                "width": 47.0,
+                "height": 18.0
+              },
+              "radius": 9.0,
+              "color": {
+                "r": 26,
+                "g": 39,
+                "b": 80,
+                "a": 255
+              }
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 208.0,
+                "y": 15.0,
+                "width": 4096.0,
+                "height": 11.97
+              },
+              "bounds": {
+                "x": 208.0,
+                "y": 15.0,
+                "width": 34.662000000000006,
+                "height": 11.97
+              },
+              "value": "실행 중",
+              "runs": [
+                {
+                  "text": "실행 중",
+                  "color": {
+                    "r": 127,
+                    "g": 163,
+                    "b": 255,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 10.0,
+              "weight": 700,
+              "asked": 700,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "accent"
+            },
+            {
+              "kind": "glyph",
+              "family": "Segoe Fluent Icons, Segoe MDL2 Assets",
+              "glyph": "",
+              "center": {
+                "x": 25.0,
+                "y": 21.0
+              },
+              "size": {
+                "kind": "ink",
+                "value": 10.0
+              },
+              "weight": 400,
+              "color": {
+                "r": 127,
+                "g": 163,
+                "b": 255,
+                "a": 255
+              }
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 34.0,
+                "y": 15.0,
+                "width": 4096.0,
+                "height": 11.97
+              },
+              "bounds": {
+                "x": 34.0,
+                "y": 15.0,
+                "width": 45.26200000000001,
+                "height": 11.97
+              },
+              "value": "진행 상황",
+              "runs": [
+                {
+                  "text": "진행 상황",
+                  "color": {
+                    "r": 238,
+                    "g": 241,
+                    "b": 247,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 10.0,
+              "weight": 700,
+              "asked": 700,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink"
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 83.262,
+                "y": 15.0,
+                "width": 77.71799999999999,
+                "height": 11.97
+              },
+              "bounds": {
+                "x": 83.262,
+                "y": 15.0,
+                "width": 33.7,
+                "height": 11.97
+              },
+              "value": "요청 27",
+              "runs": [
+                {
+                  "text": "요청 27",
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 10.0,
+              "weight": 400,
+              "asked": 400,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink2"
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 120.962,
+                "y": 15.0,
+                "width": 4096.0,
+                "height": 11.97
+              },
+              "bounds": {
+                "x": 120.962,
+                "y": 15.0,
+                "width": 18.020000000000003,
+                "height": 11.97
+              },
+              "value": "3/7",
+              "runs": [
+                {
+                  "text": "3/7",
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 10.0,
+              "weight": 600,
+              "asked": 600,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "tabular": true,
+              "ink": "ink2"
+            },
+            {
+              "kind": "fill",
+              "rect": {
+                "x": 16.0,
+                "y": 37.0,
+                "width": 250.0,
+                "height": 18.0
+              },
+              "radius": 5.0,
+              "color": {
+                "r": 127,
+                "g": 163,
+                "b": 255,
+                "a": 36
+              }
+            },
+            {
+              "kind": "stroke",
+              "rect": {
+                "x": 16.5,
+                "y": 37.5,
+                "width": 249.0,
+                "height": 17.0
+              },
+              "radius": 4.5,
+              "color": {
+                "r": 127,
+                "g": 163,
+                "b": 255,
+                "a": 97
+              },
+              "width": 1.0
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 26.0,
+                "y": 44.35
+              },
+              "to": {
+                "x": 26.0,
+                "y": 41.6
+              },
+              "color": {
+                "r": 42,
+                "g": 95,
+                "b": 238,
+                "a": 255
+              },
+              "width": 1.375,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 26.0,
+                "y": 47.65
+              },
+              "to": {
+                "x": 26.0,
+                "y": 50.4
+              },
+              "color": {
+                "r": 42,
+                "g": 95,
+                "b": 238,
+                "a": 255
+              },
+              "width": 1.375,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 24.35,
+                "y": 46.0
+              },
+              "to": {
+                "x": 21.6,
+                "y": 46.0
+              },
+              "color": {
+                "r": 42,
+                "g": 95,
+                "b": 238,
+                "a": 255
+              },
+              "width": 1.375,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 27.65,
+                "y": 46.0
+              },
+              "to": {
+                "x": 30.4,
+                "y": 46.0
+              },
+              "color": {
+                "r": 42,
+                "g": 95,
+                "b": 238,
+                "a": 255
+              },
+              "width": 1.375,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 24.69375,
+                "y": 44.69375
+              },
+              "to": {
+                "x": 23.6625,
+                "y": 43.6625
+              },
+              "color": {
+                "r": 42,
+                "g": 95,
+                "b": 238,
+                "a": 179
+              },
+              "width": 1.375,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 27.30625,
+                "y": 47.30625
+              },
+              "to": {
+                "x": 28.3375,
+                "y": 48.3375
+              },
+              "color": {
+                "r": 42,
+                "g": 95,
+                "b": 238,
+                "a": 179
+              },
+              "width": 1.375,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 24.69375,
+                "y": 47.30625
+              },
+              "to": {
+                "x": 23.6625,
+                "y": 48.3375
+              },
+              "color": {
+                "r": 42,
+                "g": 95,
+                "b": 238,
+                "a": 179
+              },
+              "width": 1.375,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 27.30625,
+                "y": 44.69375
+              },
+              "to": {
+                "x": 28.3375,
+                "y": 43.6625
+              },
+              "color": {
+                "r": 42,
+                "g": 95,
+                "b": 238,
+                "a": 179
+              },
+              "width": 1.375,
+              "round": true
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 36.0,
+                "y": 41.0,
+                "width": 4096.0,
+                "height": 10.773000000000001
+              },
+              "bounds": {
+                "x": 36.0,
+                "y": 41.0,
+                "width": 19.080000000000002,
+                "height": 10.773000000000001
+              },
+              "value": "지금",
+              "runs": [
+                {
+                  "text": "지금",
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 9.0,
+              "weight": 700,
+              "asked": 700,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "run"
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 248.05,
+                "y": 41.0,
+                "width": 4096.0,
+                "height": 10.773000000000001
+              },
+              "bounds": {
+                "x": 248.05,
+                "y": 41.0,
+                "width": 13.95,
+                "height": 10.773000000000001
+              },
+              "value": "7초",
+              "runs": [
+                {
+                  "text": "7초",
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 9.0,
+              "weight": 400,
+              "asked": 400,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "tabular": true,
+              "ink": "run"
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 60.0,
+                "y": 40.0,
+                "width": 184.0,
+                "height": 12.5685
+              },
+              "bounds": {
+                "x": 60.0,
+                "y": 40.0,
+                "width": 184.0,
+                "height": 12.5685
+              },
+              "value": "Bash: cargo test -p mighty-companion",
+              "runs": [
+                {
+                  "text": "Bash: cargo test -p mighty-companion",
+                  "color": {
+                    "r": 238,
+                    "g": 241,
+                    "b": 247,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 10.5,
+              "weight": 700,
+              "asked": 700,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": true,
+              "align": "leading",
+              "ink": "ink"
+            },
+            {
+              "kind": "clip",
+              "rect": {
+                "x": 12.0,
+                "y": 58.0,
+                "width": 258.0,
+                "height": 176.0
+              },
+              "items": [
+                {
+                  "kind": "glyph",
+                  "family": "Segoe Fluent Icons, Segoe MDL2 Assets",
+                  "glyph": "",
+                  "center": {
+                    "x": 26.0,
+                    "y": 68.0
+                  },
+                  "size": {
+                    "kind": "ink",
+                    "value": 10.0
+                  },
+                  "weight": 400,
+                  "color": {
+                    "r": 8,
+                    "g": 128,
+                    "b": 74,
+                    "a": 255
+                  }
+                },
+                {
+                  "kind": "text",
+                  "rect": {
+                    "x": 243.1,
+                    "y": 63.0,
+                    "width": 4096.0,
+                    "height": 10.773000000000001
+                  },
+                  "bounds": {
+                    "x": 243.1,
+                    "y": 63.0,
+                    "width": 18.9,
+                    "height": 10.773000000000001
+                  },
+                  "value": "12초",
+                  "runs": [
+                    {
+                      "text": "12초",
+                      "color": {
+                        "r": 169,
+                        "g": 177,
+                        "b": 194,
+                        "a": 255
+                      },
+                      "bold": false,
+                      "mono": false
+                    }
+                  ],
+                  "family": "Segoe UI Variable Text, Segoe UI",
+                  "size": 9.0,
+                  "weight": 400,
+                  "asked": 400,
+                  "maxLines": 1,
+                  "lines": 1,
+                  "trimmed": false,
+                  "align": "leading",
+                  "tabular": true,
+                  "ink": "ink2"
+                },
+                {
+                  "kind": "group",
+                  "role": "done",
+                  "rect": {
+                    "x": 36.0,
+                    "y": 58.0,
+                    "width": 102.68999999999998,
+                    "height": 20.0
+                  },
+                  "opacity": 0.75,
+                  "items": [
+                    {
+                      "kind": "text",
+                      "rect": {
+                        "x": 36.0,
+                        "y": 62.0,
+                        "width": 203.0,
+                        "height": 12.5685
+                      },
+                      "bounds": {
+                        "x": 36.0,
+                        "y": 62.0,
+                        "width": 102.68999999999998,
+                        "height": 12.5685
+                      },
+                      "value": "3. Read the Swift card",
+                      "runs": [
+                        {
+                          "text": "3. Read the Swift card",
+                          "color": {
+                            "r": 238,
+                            "g": 241,
+                            "b": 247,
+                            "a": 255
+                          },
+                          "bold": false,
+                          "mono": false
+                        }
+                      ],
+                      "family": "Segoe UI Variable Text, Segoe UI",
+                      "size": 10.5,
+                      "weight": 400,
+                      "asked": 400,
+                      "maxLines": 1,
+                      "lines": 1,
+                      "trimmed": false,
+                      "align": "leading",
+                      "ink": "ink"
+                    }
+                  ]
+                },
+                {
+                  "kind": "glyph",
+                  "family": "Segoe Fluent Icons, Segoe MDL2 Assets",
+                  "glyph": "",
+                  "center": {
+                    "x": 26.0,
+                    "y": 88.0
+                  },
+                  "size": {
+                    "kind": "ink",
+                    "value": 10.0
+                  },
+                  "weight": 400,
+                  "color": {
+                    "r": 8,
+                    "g": 128,
+                    "b": 74,
+                    "a": 255
+                  }
+                },
+                {
+                  "kind": "text",
+                  "rect": {
+                    "x": 231.67000000000002,
+                    "y": 83.0,
+                    "width": 4096.0,
+                    "height": 10.773000000000001
+                  },
+                  "bounds": {
+                    "x": 231.67000000000002,
+                    "y": 83.0,
+                    "width": 30.33,
+                    "height": 10.773000000000001
+                  },
+                  "value": "1분 4초",
+                  "runs": [
+                    {
+                      "text": "1분 4초",
+                      "color": {
+                        "r": 169,
+                        "g": 177,
+                        "b": 194,
+                        "a": 255
+                      },
+                      "bold": false,
+                      "mono": false
+                    }
+                  ],
+                  "family": "Segoe UI Variable Text, Segoe UI",
+                  "size": 9.0,
+                  "weight": 400,
+                  "asked": 400,
+                  "maxLines": 1,
+                  "lines": 1,
+                  "trimmed": false,
+                  "align": "leading",
+                  "tabular": true,
+                  "ink": "ink2"
+                },
+                {
+                  "kind": "group",
+                  "role": "done",
+                  "rect": {
+                    "x": 36.0,
+                    "y": 78.0,
+                    "width": 167.89499999999995,
+                    "height": 20.0
+                  },
+                  "opacity": 0.75,
+                  "items": [
+                    {
+                      "kind": "text",
+                      "rect": {
+                        "x": 36.0,
+                        "y": 82.0,
+                        "width": 191.0,
+                        "height": 12.5685
+                      },
+                      "bounds": {
+                        "x": 36.0,
+                        "y": 82.0,
+                        "width": 167.89499999999995,
+                        "height": 12.5685
+                      },
+                      "value": "4. Port the model to the shared crate",
+                      "runs": [
+                        {
+                          "text": "4. Port the model to the shared crate",
+                          "color": {
+                            "r": 238,
+                            "g": 241,
+                            "b": 247,
+                            "a": 255
+                          },
+                          "bold": false,
+                          "mono": false
+                        }
+                      ],
+                      "family": "Segoe UI Variable Text, Segoe UI",
+                      "size": 10.5,
+                      "weight": 400,
+                      "asked": 400,
+                      "maxLines": 1,
+                      "lines": 1,
+                      "trimmed": false,
+                      "align": "leading",
+                      "ink": "ink"
+                    }
+                  ]
+                },
+                {
+                  "kind": "ellipse",
+                  "center": {
+                    "x": 26.0,
+                    "y": 108.0
+                  },
+                  "radius_x": 4.4,
+                  "radius_y": 4.4,
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  },
+                  "stroke": 1.0
+                },
+                {
+                  "kind": "text",
+                  "rect": {
+                    "x": 36.0,
+                    "y": 102.0,
+                    "width": 226.0,
+                    "height": 12.5685
+                  },
+                  "bounds": {
+                    "x": 36.0,
+                    "y": 102.0,
+                    "width": 177.45,
+                    "height": 12.5685
+                  },
+                  "value": "5. Draw it through the pet's display list",
+                  "runs": [
+                    {
+                      "text": "5. Draw it through the pet's display list",
+                      "color": {
+                        "r": 169,
+                        "g": 177,
+                        "b": 194,
+                        "a": 255
+                      },
+                      "bold": false,
+                      "mono": false
+                    }
+                  ],
+                  "family": "Segoe UI Variable Text, Segoe UI",
+                  "size": 10.5,
+                  "weight": 400,
+                  "asked": 400,
+                  "maxLines": 1,
+                  "lines": 1,
+                  "trimmed": false,
+                  "align": "leading",
+                  "ink": "ink2"
+                },
+                {
+                  "kind": "ellipse",
+                  "center": {
+                    "x": 26.0,
+                    "y": 128.0
+                  },
+                  "radius_x": 4.4,
+                  "radius_y": 4.4,
+                  "color": {
+                    "r": 102,
+                    "g": 112,
+                    "b": 133,
+                    "a": 255
+                  },
+                  "stroke": 1.2
+                },
+                {
+                  "kind": "fill",
+                  "rect": {
+                    "x": 24.2,
+                    "y": 126.2,
+                    "width": 3.6,
+                    "height": 3.6
+                  },
+                  "radius": 0.8,
+                  "color": {
+                    "r": 102,
+                    "g": 112,
+                    "b": 133,
+                    "a": 255
+                  }
+                },
+                {
+                  "kind": "text",
+                  "rect": {
+                    "x": 248.05,
+                    "y": 123.0,
+                    "width": 4096.0,
+                    "height": 10.773000000000001
+                  },
+                  "bounds": {
+                    "x": 248.05,
+                    "y": 123.0,
+                    "width": 13.95,
+                    "height": 10.773000000000001
+                  },
+                  "value": "3초",
+                  "runs": [
+                    {
+                      "text": "3초",
+                      "color": {
+                        "r": 169,
+                        "g": 177,
+                        "b": 194,
+                        "a": 255
+                      },
+                      "bold": false,
+                      "mono": false
+                    }
+                  ],
+                  "family": "Segoe UI Variable Text, Segoe UI",
+                  "size": 9.0,
+                  "weight": 400,
+                  "asked": 400,
+                  "maxLines": 1,
+                  "lines": 1,
+                  "trimmed": false,
+                  "align": "leading",
+                  "tabular": true,
+                  "ink": "ink2"
+                },
+                {
+                  "kind": "text",
+                  "rect": {
+                    "x": 36.0,
+                    "y": 122.0,
+                    "width": 208.0,
+                    "height": 12.5685
+                  },
+                  "bounds": {
+                    "x": 36.0,
+                    "y": 122.0,
+                    "width": 71.61,
+                    "height": 12.5685
+                  },
+                  "value": "6. Stopped step",
+                  "runs": [
+                    {
+                      "text": "6. Stopped step",
+                      "color": {
+                        "r": 238,
+                        "g": 241,
+                        "b": 247,
+                        "a": 255
+                      },
+                      "bold": false,
+                      "mono": false
+                    }
+                  ],
+                  "family": "Segoe UI Variable Text, Segoe UI",
+                  "size": 10.5,
+                  "weight": 400,
+                  "asked": 400,
+                  "maxLines": 1,
+                  "lines": 1,
+                  "trimmed": false,
+                  "align": "leading",
+                  "ink": "ink"
+                },
+                {
+                  "kind": "glyph",
+                  "family": "Segoe Fluent Icons, Segoe MDL2 Assets",
+                  "glyph": "",
+                  "center": {
+                    "x": 26.0,
+                    "y": 148.0
+                  },
+                  "size": {
+                    "kind": "ink",
+                    "value": 10.0
+                  },
+                  "weight": 400,
+                  "color": {
+                    "r": 212,
+                    "g": 47,
+                    "b": 34,
+                    "a": 255
+                  },
+                  "over": [
+                    "",
+                    {
+                      "r": 21,
+                      "g": 27,
+                      "b": 41,
+                      "a": 255
+                    }
+                  ]
+                },
+                {
+                  "kind": "text",
+                  "rect": {
+                    "x": 248.05,
+                    "y": 143.0,
+                    "width": 4096.0,
+                    "height": 10.773000000000001
+                  },
+                  "bounds": {
+                    "x": 248.05,
+                    "y": 143.0,
+                    "width": 13.95,
+                    "height": 10.773000000000001
+                  },
+                  "value": "8초",
+                  "runs": [
+                    {
+                      "text": "8초",
+                      "color": {
+                        "r": 169,
+                        "g": 177,
+                        "b": 194,
+                        "a": 255
+                      },
+                      "bold": false,
+                      "mono": false
+                    }
+                  ],
+                  "family": "Segoe UI Variable Text, Segoe UI",
+                  "size": 9.0,
+                  "weight": 400,
+                  "asked": 400,
+                  "maxLines": 1,
+                  "lines": 1,
+                  "trimmed": false,
+                  "align": "leading",
+                  "tabular": true,
+                  "ink": "ink2"
+                },
+                {
+                  "kind": "text",
+                  "rect": {
+                    "x": 36.0,
+                    "y": 142.0,
+                    "width": 208.0,
+                    "height": 12.5685
+                  },
+                  "bounds": {
+                    "x": 36.0,
+                    "y": 142.0,
+                    "width": 62.370000000000005,
+                    "height": 12.5685
+                  },
+                  "value": "7. Failed step",
+                  "runs": [
+                    {
+                      "text": "7. Failed step",
+                      "color": {
+                        "r": 238,
+                        "g": 241,
+                        "b": 247,
+                        "a": 255
+                      },
+                      "bold": false,
+                      "mono": false
+                    }
+                  ],
+                  "family": "Segoe UI Variable Text, Segoe UI",
+                  "size": 10.5,
+                  "weight": 400,
+                  "asked": 400,
+                  "maxLines": 1,
+                  "lines": 1,
+                  "trimmed": false,
+                  "align": "leading",
+                  "ink": "ink"
+                },
+                {
+                  "kind": "text",
+                  "rect": {
+                    "x": 20.0,
+                    "y": 162.0,
+                    "width": 4096.0,
+                    "height": 10.773000000000001
+                  },
+                  "bounds": {
+                    "x": 20.0,
+                    "y": 162.0,
+                    "width": 25.38,
+                    "height": 10.773000000000001
+                  },
+                  "value": "외 2개",
+                  "runs": [
+                    {
+                      "text": "외 2개",
+                      "color": {
+                        "r": 169,
+                        "g": 177,
+                        "b": 194,
+                        "a": 255
+                      },
+                      "bold": false,
+                      "mono": false
+                    }
+                  ],
+                  "family": "Segoe UI Variable Text, Segoe UI",
+                  "size": 9.0,
+                  "weight": 400,
+                  "asked": 400,
+                  "maxLines": 1,
+                  "lines": 1,
+                  "trimmed": false,
+                  "align": "leading",
+                  "ink": "ink2"
+                },
+                {
+                  "kind": "text",
+                  "rect": {
+                    "x": 20.0,
+                    "y": 183.227,
+                    "width": 4096.0,
+                    "height": 10.773000000000001
+                  },
+                  "bounds": {
+                    "x": 20.0,
+                    "y": 183.227,
+                    "width": 47.7,
+                    "height": 10.773000000000001
+                  },
+                  "value": "백그라운드",
+                  "runs": [
+                    {
+                      "text": "백그라운드",
+                      "color": {
+                        "r": 169,
+                        "g": 177,
+                        "b": 194,
+                        "a": 255
+                      },
+                      "bold": false,
+                      "mono": false
+                    }
+                  ],
+                  "family": "Segoe UI Variable Text, Segoe UI",
+                  "size": 9.0,
+                  "weight": 600,
+                  "asked": 600,
+                  "maxLines": 1,
+                  "lines": 1,
+                  "trimmed": false,
+                  "align": "leading",
+                  "ink": "ink2"
+                },
+                {
+                  "kind": "text",
+                  "rect": {
+                    "x": 71.7,
+                    "y": 183.227,
+                    "width": 4096.0,
+                    "height": 10.773000000000001
+                  },
+                  "bounds": {
+                    "x": 71.7,
+                    "y": 183.227,
+                    "width": 15.3,
+                    "height": 10.773000000000001
+                  },
+                  "value": "1/2",
+                  "runs": [
+                    {
+                      "text": "1/2",
+                      "color": {
+                        "r": 169,
+                        "g": 177,
+                        "b": 194,
+                        "a": 255
+                      },
+                      "bold": false,
+                      "mono": false
+                    }
+                  ],
+                  "family": "Segoe UI Variable Text, Segoe UI",
+                  "size": 9.0,
+                  "weight": 400,
+                  "asked": 400,
+                  "maxLines": 1,
+                  "lines": 1,
+                  "trimmed": false,
+                  "align": "leading",
+                  "tabular": true,
+                  "ink": "ink2"
+                },
+                {
+                  "kind": "fill",
+                  "rect": {
+                    "x": 12.0,
+                    "y": 194.0,
+                    "width": 258.0,
+                    "height": 20.0
+                  },
+                  "radius": 0.0,
+                  "color": {
+                    "r": 127,
+                    "g": 163,
+                    "b": 255,
+                    "a": 15
+                  }
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 26.0,
+                    "y": 202.35
+                  },
+                  "to": {
+                    "x": 26.0,
+                    "y": 199.6
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 255
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 26.0,
+                    "y": 205.65
+                  },
+                  "to": {
+                    "x": 26.0,
+                    "y": 208.4
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 255
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 24.35,
+                    "y": 204.0
+                  },
+                  "to": {
+                    "x": 21.6,
+                    "y": 204.0
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 255
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 27.65,
+                    "y": 204.0
+                  },
+                  "to": {
+                    "x": 30.4,
+                    "y": 204.0
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 255
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 24.69375,
+                    "y": 202.69375
+                  },
+                  "to": {
+                    "x": 23.6625,
+                    "y": 201.6625
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 179
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 27.30625,
+                    "y": 205.30625
+                  },
+                  "to": {
+                    "x": 28.3375,
+                    "y": 206.3375
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 179
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 24.69375,
+                    "y": 205.30625
+                  },
+                  "to": {
+                    "x": 23.6625,
+                    "y": 206.3375
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 179
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "line",
+                  "from": {
+                    "x": 27.30625,
+                    "y": 202.69375
+                  },
+                  "to": {
+                    "x": 28.3375,
+                    "y": 201.6625
+                  },
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 179
+                  },
+                  "width": 1.375,
+                  "round": true
+                },
+                {
+                  "kind": "glyph",
+                  "family": "Segoe Fluent Icons, Segoe MDL2 Assets",
+                  "glyph": "",
+                  "center": {
+                    "x": 40.5,
+                    "y": 204.0
+                  },
+                  "size": {
+                    "kind": "ink",
+                    "value": 9.0
+                  },
+                  "weight": 400,
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  }
+                },
+                {
+                  "kind": "text",
+                  "rect": {
+                    "x": 243.1,
+                    "y": 199.0,
+                    "width": 4096.0,
+                    "height": 10.773000000000001
+                  },
+                  "bounds": {
+                    "x": 243.1,
+                    "y": 199.0,
+                    "width": 18.9,
+                    "height": 10.773000000000001
+                  },
+                  "value": "20초",
+                  "runs": [
+                    {
+                      "text": "20초",
+                      "color": {
+                        "r": 42,
+                        "g": 95,
+                        "b": 238,
+                        "a": 255
+                      },
+                      "bold": false,
+                      "mono": false
+                    }
+                  ],
+                  "family": "Segoe UI Variable Text, Segoe UI",
+                  "size": 9.0,
+                  "weight": 400,
+                  "asked": 400,
+                  "maxLines": 1,
+                  "lines": 1,
+                  "trimmed": false,
+                  "align": "leading",
+                  "tabular": true,
+                  "ink": "run"
+                },
+                {
+                  "kind": "text",
+                  "rect": {
+                    "x": 49.0,
+                    "y": 198.0,
+                    "width": 190.0,
+                    "height": 12.5685
+                  },
+                  "bounds": {
+                    "x": 49.0,
+                    "y": 198.0,
+                    "width": 74.23709999999998,
+                    "height": 12.5685
+                  },
+                  "value": "Review the diff",
+                  "runs": [
+                    {
+                      "text": "Review the diff",
+                      "color": {
+                        "r": 238,
+                        "g": 241,
+                        "b": 247,
+                        "a": 255
+                      },
+                      "bold": false,
+                      "mono": false
+                    }
+                  ],
+                  "family": "Segoe UI Variable Text, Segoe UI",
+                  "size": 10.5,
+                  "weight": 600,
+                  "asked": 600,
+                  "maxLines": 1,
+                  "lines": 1,
+                  "trimmed": false,
+                  "align": "leading",
+                  "ink": "ink"
+                },
+                {
+                  "kind": "glyph",
+                  "family": "Segoe Fluent Icons, Segoe MDL2 Assets",
+                  "glyph": "",
+                  "center": {
+                    "x": 26.0,
+                    "y": 224.0
+                  },
+                  "size": {
+                    "kind": "ink",
+                    "value": 10.0
+                  },
+                  "weight": 400,
+                  "color": {
+                    "r": 8,
+                    "g": 128,
+                    "b": 74,
+                    "a": 255
+                  }
+                },
+                {
+                  "kind": "glyph",
+                  "family": "Segoe Fluent Icons, Segoe MDL2 Assets",
+                  "glyph": "",
+                  "center": {
+                    "x": 40.5,
+                    "y": 224.0
+                  },
+                  "size": {
+                    "kind": "ink",
+                    "value": 9.0
+                  },
+                  "weight": 400,
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  }
+                },
+                {
+                  "kind": "text",
+                  "rect": {
+                    "x": 243.1,
+                    "y": 219.0,
+                    "width": 4096.0,
+                    "height": 10.773000000000001
+                  },
+                  "bounds": {
+                    "x": 243.1,
+                    "y": 219.0,
+                    "width": 18.9,
+                    "height": 10.773000000000001
+                  },
+                  "value": "41초",
+                  "runs": [
+                    {
+                      "text": "41초",
+                      "color": {
+                        "r": 169,
+                        "g": 177,
+                        "b": 194,
+                        "a": 255
+                      },
+                      "bold": false,
+                      "mono": false
+                    }
+                  ],
+                  "family": "Segoe UI Variable Text, Segoe UI",
+                  "size": 9.0,
+                  "weight": 400,
+                  "asked": 400,
+                  "maxLines": 1,
+                  "lines": 1,
+                  "trimmed": false,
+                  "align": "leading",
+                  "tabular": true,
+                  "ink": "ink2"
+                },
+                {
+                  "kind": "group",
+                  "role": "done",
+                  "rect": {
+                    "x": 49.0,
+                    "y": 214.0,
+                    "width": 151.30499999999998,
+                    "height": 20.0
+                  },
+                  "opacity": 0.75,
+                  "items": [
+                    {
+                      "kind": "text",
+                      "rect": {
+                        "x": 49.0,
+                        "y": 218.0,
+                        "width": 190.0,
+                        "height": 12.5685
+                      },
+                      "bounds": {
+                        "x": 49.0,
+                        "y": 218.0,
+                        "width": 151.30499999999998,
+                        "height": 12.5685
+                      },
+                      "value": "cargo test -p mighty-companion",
+                      "runs": [
+                        {
+                          "text": "cargo test -p mighty-companion",
+                          "color": {
+                            "r": 238,
+                            "g": 241,
+                            "b": 247,
+                            "a": 255
+                          },
+                          "bold": false,
+                          "mono": false
+                        }
+                      ],
+                      "family": "Segoe UI Variable Text, Segoe UI",
+                      "size": 10.5,
+                      "weight": 400,
+                      "asked": 400,
+                      "maxLines": 1,
+                      "lines": 1,
+                      "trimmed": false,
+                      "align": "leading",
+                      "ink": "ink"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "group",
+          "role": "bubble",
+          "rect": {
+            "x": 12.0,
+            "y": 248.0,
+            "width": 258.0,
+            "height": 96.0
+          },
+          "items": [
+            {
+              "kind": "fill",
+              "rect": {
+                "x": 12.0,
+                "y": 248.0,
+                "width": 258.0,
+                "height": 96.0
+              },
+              "radius": 18.0,
+              "color": {
+                "r": 21,
+                "g": 27,
+                "b": 41,
+                "a": 255
+              }
+            },
+            {
+              "kind": "stroke",
+              "rect": {
+                "x": 12.5,
+                "y": 248.5,
+                "width": 257.0,
+                "height": 95.0
+              },
+              "radius": 17.5,
+              "color": {
+                "r": 238,
+                "g": 241,
+                "b": 247,
+                "a": 26
+              },
+              "width": 1.0
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 46.0,
+                "y": 260.0,
+                "width": 139.0,
+                "height": 10.773000000000001
+              },
+              "bounds": {
+                "x": 46.0,
+                "y": 260.0,
+                "width": 53.73,
+                "height": 10.773000000000001
+              },
+              "value": "MightyClaude",
+              "runs": [
+                {
+                  "text": "MightyClaude",
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 9.0,
+              "weight": 400,
+              "asked": 500,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink2"
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 46.0,
+                "y": 271.773,
+                "width": 139.0,
+                "height": 13.167000000000002
+              },
+              "bounds": {
+                "x": 46.0,
+                "y": 271.773,
+                "width": 34.63020000000001,
+                "height": 13.167000000000002
+              },
+              "value": "Claude",
+              "runs": [
+                {
+                  "text": "Claude",
+                  "color": {
+                    "r": 238,
+                    "g": 241,
+                    "b": 247,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 11.0,
+              "weight": 600,
+              "asked": 600,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink"
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 213.57,
+                "y": 260.0,
+                "width": 4096.0,
+                "height": 10.773000000000001
+              },
+              "bounds": {
+                "x": 213.57,
+                "y": 260.0,
+                "width": 29.43,
+                "height": 10.773000000000001
+              },
+              "value": "실행 중",
+              "runs": [
+                {
+                  "text": "실행 중",
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 9.0,
+              "weight": 400,
+              "asked": 400,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink2"
+            },
+            {
+              "kind": "glyph",
+              "family": "Segoe Fluent Icons, Segoe MDL2 Assets",
+              "glyph": "",
+              "center": {
+                "x": 204.0,
+                "y": 278.62300000000005
+              },
+              "size": {
+                "kind": "ink",
+                "value": 10.0
+              },
+              "weight": 400,
+              "color": {
+                "r": 169,
+                "g": 177,
+                "b": 194,
+                "a": 255
+              }
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 213.0,
+                "y": 272.773,
+                "width": 4096.0,
+                "height": 11.7
+              },
+              "bounds": {
+                "x": 213.0,
+                "y": 272.773,
+                "width": 30.0,
+                "height": 11.7
+              },
+              "value": "00:42",
+              "runs": [
+                {
+                  "text": "00:42",
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Cascadia Mono, Consolas",
+              "size": 10.0,
+              "weight": 400,
+              "asked": 400,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink2"
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 250.0,
+                "y": 270.7
+              },
+              "to": {
+                "x": 253.5,
+                "y": 274.3
+              },
+              "color": {
+                "r": 169,
+                "g": 177,
+                "b": 194,
+                "a": 255
+              },
+              "width": 1.5,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 253.5,
+                "y": 274.3
+              },
+              "to": {
+                "x": 257.0,
+                "y": 270.7
+              },
+              "color": {
+                "r": 169,
+                "g": 177,
+                "b": 194,
+                "a": 255
+              },
+              "width": 1.5,
+              "round": true
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 24.0,
+                "y": 293.0,
+                "width": 4096.0,
+                "height": 10.773000000000001
+              },
+              "bounds": {
+                "x": 24.0,
+                "y": 293.0,
+                "width": 18.0,
+                "height": 10.773000000000001
+              },
+              "value": "요청",
+              "runs": [
+                {
+                  "text": "요청",
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 9.0,
+              "weight": 400,
+              "asked": 500,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink2"
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 48.0,
+                "y": 291.0,
+                "width": 210.0,
+                "height": 13.167000000000002
+              },
+              "bounds": {
+                "x": 48.0,
+                "y": 291.0,
+                "width": 180.51,
+                "height": 13.167000000000002
+              },
+              "value": "Make the pet's bubble follow the Mac",
+              "runs": [
+                {
+                  "text": "Make the pet's bubble follow the Mac",
+                  "color": {
+                    "r": 238,
+                    "g": 241,
+                    "b": 247,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 11.0,
+              "weight": 400,
+              "asked": 400,
+              "maxLines": 2,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink"
+            },
+            {
+              "kind": "fill",
+              "rect": {
+                "x": 24.0,
+                "y": 311.0,
+                "width": 234.0,
+                "height": 1.0
+              },
+              "radius": 0.0,
+              "color": {
+                "r": 40,
+                "g": 48,
+                "b": 67,
+                "a": 255
+              }
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 24.0,
+                "y": 320.0,
+                "width": 4096.0,
+                "height": 10.773000000000001
+              },
+              "bounds": {
+                "x": 24.0,
+                "y": 320.0,
+                "width": 18.0,
+                "height": 10.773000000000001
+              },
+              "value": "작업",
+              "runs": [
+                {
+                  "text": "작업",
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 9.0,
+              "weight": 400,
+              "asked": 500,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink2"
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 48.0,
+                "y": 318.0,
+                "width": 210.0,
+                "height": 13.167000000000002
+              },
+              "bounds": {
+                "x": 48.0,
+                "y": 318.0,
+                "width": 129.91,
+                "height": 13.167000000000002
+              },
+              "value": "사용자 응답을 기다리는 중",
+              "runs": [
+                {
+                  "text": "사용자 응답을 기다리는 중",
+                  "color": {
+                    "r": 238,
+                    "g": 241,
+                    "b": 247,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 11.0,
+              "weight": 400,
+              "asked": 400,
+              "maxLines": 2,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink"
+            }
+          ]
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 191.5,
+            "y": 21.0
+          },
+          "radius": 4.5,
+          "start": 0.0,
+          "sweep": 4.71238898038469,
+          "color": {
+            "r": 127,
+            "g": 163,
+            "b": 255,
+            "a": 255
+          },
+          "width": 1.5
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 31.5,
+            "y": 272.5
+          },
+          "radius": 4.5,
+          "start": 0.0,
+          "sweep": 4.71238898038469,
+          "color": {
+            "r": 127,
+            "g": 163,
+            "b": 255,
+            "a": 255
+          },
+          "width": 1.5
+        },
+        {
+          "kind": "group",
+          "role": "pet",
+          "rect": {
+            "x": 78.5,
+            "y": 346.0,
+            "width": 125.0,
+            "height": 135.0
+          },
+          "items": [
+            {
+              "kind": "ellipse",
+              "center": {
+                "x": 121.40625,
+                "y": 404.90625
+              },
+              "radius_x": 5.84375,
+              "radius_y": 6.875,
+              "color": {
+                "r": 127,
+                "g": 163,
+                "b": 255,
+                "a": 255
+              }
+            },
+            {
+              "kind": "ellipse",
+              "center": {
+                "x": 134.125,
+                "y": 395.625
+              },
+              "radius_x": 5.84375,
+              "radius_y": 6.875,
+              "color": {
+                "r": 127,
+                "g": 163,
+                "b": 255,
+                "a": 255
+              }
+            },
+            {
+              "kind": "ellipse",
+              "center": {
+                "x": 147.875,
+                "y": 395.625
+              },
+              "radius_x": 5.84375,
+              "radius_y": 6.875,
+              "color": {
+                "r": 127,
+                "g": 163,
+                "b": 255,
+                "a": 255
+              }
+            },
+            {
+              "kind": "ellipse",
+              "center": {
+                "x": 160.59375,
+                "y": 404.90625
+              },
+              "radius_x": 5.84375,
+              "radius_y": 6.875,
+              "color": {
+                "r": 127,
+                "g": 163,
+                "b": 255,
+                "a": 255
+              }
+            },
+            {
+              "kind": "path",
+              "start": {
+                "x": 141.0,
+                "y": 408.34375
+              },
+              "segments": [
+                {
+                  "kind": "cubic",
+                  "first": {
+                    "x": 133.09375,
+                    "y": 408.34375
+                  },
+                  "second": {
+                    "x": 120.375,
+                    "y": 423.125
+                  },
+                  "to": {
+                    "x": 120.375,
+                    "y": 430.0
+                  }
+                },
+                {
+                  "kind": "cubic",
+                  "first": {
+                    "x": 120.375,
+                    "y": 443.40625
+                  },
+                  "second": {
+                    "x": 134.125,
+                    "y": 435.84375
+                  },
+                  "to": {
+                    "x": 141.0,
+                    "y": 435.84375
+                  }
+                },
+                {
+                  "kind": "cubic",
+                  "first": {
+                    "x": 147.875,
+                    "y": 435.84375
+                  },
+                  "second": {
+                    "x": 161.625,
+                    "y": 443.40625
+                  },
+                  "to": {
+                    "x": 161.625,
+                    "y": 430.0
+                  }
+                },
+                {
+                  "kind": "cubic",
+                  "first": {
+                    "x": 161.625,
+                    "y": 423.125
+                  },
+                  "second": {
+                    "x": 148.90625,
+                    "y": 408.34375
+                  },
+                  "to": {
+                    "x": 141.0,
+                    "y": 408.34375
+                  }
+                }
+              ],
+              "color": {
+                "r": 127,
+                "g": 163,
+                "b": 255,
+                "a": 255
+              }
+            }
+          ]
+        }
+      ],
+      "atlas": null
+    },
+    "progressNowFolded": {
+      "width": 282.0,
+      "height": 330.0,
+      "scale": 1.0,
+      "origin": {
+        "x": 1620.0,
+        "y": 686.0
+      },
+      "items": [
+        {
+          "kind": "group",
+          "role": "progress",
+          "rect": {
+            "x": 12.0,
+            "y": 33.0,
+            "width": 258.0,
+            "height": 50.0
+          },
+          "items": [
+            {
+              "kind": "fill",
+              "rect": {
+                "x": 12.0,
+                "y": 33.0,
+                "width": 258.0,
+                "height": 50.0
+              },
+              "radius": 14.0,
+              "color": {
+                "r": 21,
+                "g": 27,
+                "b": 41,
+                "a": 255
+              }
+            },
+            {
+              "kind": "stroke",
+              "rect": {
+                "x": 12.5,
+                "y": 33.5,
+                "width": 257.0,
+                "height": 49.0
+              },
+              "radius": 13.5,
+              "color": {
+                "r": 238,
+                "g": 241,
+                "b": 247,
+                "a": 26
+              },
+              "width": 1.0
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 254.0,
+                "y": 47.8
+              },
+              "to": {
+                "x": 257.5,
+                "y": 44.2
+              },
+              "color": {
+                "r": 169,
+                "g": 177,
+                "b": 194,
+                "a": 255
+              },
+              "width": 1.5,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 257.5,
+                "y": 44.2
+              },
+              "to": {
+                "x": 261.0,
+                "y": 47.8
+              },
+              "color": {
+                "r": 169,
+                "g": 177,
+                "b": 194,
+                "a": 255
+              },
+              "width": 1.5,
+              "round": true
+            },
+            {
+              "kind": "fill",
+              "rect": {
+                "x": 202.0,
+                "y": 37.0,
+                "width": 47.0,
+                "height": 18.0
+              },
+              "radius": 9.0,
+              "color": {
+                "r": 26,
+                "g": 39,
+                "b": 80,
+                "a": 255
+              }
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 208.0,
+                "y": 40.0,
+                "width": 4096.0,
+                "height": 11.97
+              },
+              "bounds": {
+                "x": 208.0,
+                "y": 40.0,
+                "width": 34.662000000000006,
+                "height": 11.97
+              },
+              "value": "실행 중",
+              "runs": [
+                {
+                  "text": "실행 중",
+                  "color": {
+                    "r": 127,
+                    "g": 163,
+                    "b": 255,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 10.0,
+              "weight": 700,
+              "asked": 700,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "accent"
+            },
+            {
+              "kind": "glyph",
+              "family": "Segoe Fluent Icons, Segoe MDL2 Assets",
+              "glyph": "",
+              "center": {
+                "x": 25.0,
+                "y": 46.0
+              },
+              "size": {
+                "kind": "ink",
+                "value": 10.0
+              },
+              "weight": 400,
+              "color": {
+                "r": 127,
+                "g": 163,
+                "b": 255,
+                "a": 255
+              }
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 34.0,
+                "y": 40.0,
+                "width": 4096.0,
+                "height": 11.97
+              },
+              "bounds": {
+                "x": 34.0,
+                "y": 40.0,
+                "width": 45.26200000000001,
+                "height": 11.97
+              },
+              "value": "진행 상황",
+              "runs": [
+                {
+                  "text": "진행 상황",
+                  "color": {
+                    "r": 238,
+                    "g": 241,
+                    "b": 247,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 10.0,
+              "weight": 700,
+              "asked": 700,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink"
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 83.262,
+                "y": 40.0,
+                "width": 77.71799999999999,
+                "height": 11.97
+              },
+              "bounds": {
+                "x": 83.262,
+                "y": 40.0,
+                "width": 33.7,
+                "height": 11.97
+              },
+              "value": "요청 27",
+              "runs": [
+                {
+                  "text": "요청 27",
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 10.0,
+              "weight": 400,
+              "asked": 400,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink2"
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 120.962,
+                "y": 40.0,
+                "width": 4096.0,
+                "height": 11.97
+              },
+              "bounds": {
+                "x": 120.962,
+                "y": 40.0,
+                "width": 18.020000000000003,
+                "height": 11.97
+              },
+              "value": "3/7",
+              "runs": [
+                {
+                  "text": "3/7",
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 10.0,
+              "weight": 600,
+              "asked": 600,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "tabular": true,
+              "ink": "ink2"
+            },
+            {
+              "kind": "fill",
+              "rect": {
+                "x": 16.0,
+                "y": 62.0,
+                "width": 250.0,
+                "height": 18.0
+              },
+              "radius": 5.0,
+              "color": {
+                "r": 127,
+                "g": 163,
+                "b": 255,
+                "a": 36
+              }
+            },
+            {
+              "kind": "stroke",
+              "rect": {
+                "x": 16.5,
+                "y": 62.5,
+                "width": 249.0,
+                "height": 17.0
+              },
+              "radius": 4.5,
+              "color": {
+                "r": 127,
+                "g": 163,
+                "b": 255,
+                "a": 97
+              },
+              "width": 1.0
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 26.0,
+                "y": 69.35
+              },
+              "to": {
+                "x": 26.0,
+                "y": 66.6
+              },
+              "color": {
+                "r": 42,
+                "g": 95,
+                "b": 238,
+                "a": 255
+              },
+              "width": 1.375,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 26.0,
+                "y": 72.65
+              },
+              "to": {
+                "x": 26.0,
+                "y": 75.4
+              },
+              "color": {
+                "r": 42,
+                "g": 95,
+                "b": 238,
+                "a": 255
+              },
+              "width": 1.375,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 24.35,
+                "y": 71.0
+              },
+              "to": {
+                "x": 21.6,
+                "y": 71.0
+              },
+              "color": {
+                "r": 42,
+                "g": 95,
+                "b": 238,
+                "a": 255
+              },
+              "width": 1.375,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 27.65,
+                "y": 71.0
+              },
+              "to": {
+                "x": 30.4,
+                "y": 71.0
+              },
+              "color": {
+                "r": 42,
+                "g": 95,
+                "b": 238,
+                "a": 255
+              },
+              "width": 1.375,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 24.69375,
+                "y": 69.69375
+              },
+              "to": {
+                "x": 23.6625,
+                "y": 68.6625
+              },
+              "color": {
+                "r": 42,
+                "g": 95,
+                "b": 238,
+                "a": 179
+              },
+              "width": 1.375,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 27.30625,
+                "y": 72.30625
+              },
+              "to": {
+                "x": 28.3375,
+                "y": 73.3375
+              },
+              "color": {
+                "r": 42,
+                "g": 95,
+                "b": 238,
+                "a": 179
+              },
+              "width": 1.375,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 24.69375,
+                "y": 72.30625
+              },
+              "to": {
+                "x": 23.6625,
+                "y": 73.3375
+              },
+              "color": {
+                "r": 42,
+                "g": 95,
+                "b": 238,
+                "a": 179
+              },
+              "width": 1.375,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 27.30625,
+                "y": 69.69375
+              },
+              "to": {
+                "x": 28.3375,
+                "y": 68.6625
+              },
+              "color": {
+                "r": 42,
+                "g": 95,
+                "b": 238,
+                "a": 179
+              },
+              "width": 1.375,
+              "round": true
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 36.0,
+                "y": 66.0,
+                "width": 4096.0,
+                "height": 10.773000000000001
+              },
+              "bounds": {
+                "x": 36.0,
+                "y": 66.0,
+                "width": 19.080000000000002,
+                "height": 10.773000000000001
+              },
+              "value": "지금",
+              "runs": [
+                {
+                  "text": "지금",
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 9.0,
+              "weight": 700,
+              "asked": 700,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "run"
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 248.05,
+                "y": 66.0,
+                "width": 4096.0,
+                "height": 10.773000000000001
+              },
+              "bounds": {
+                "x": 248.05,
+                "y": 66.0,
+                "width": 13.95,
+                "height": 10.773000000000001
+              },
+              "value": "7초",
+              "runs": [
+                {
+                  "text": "7초",
+                  "color": {
+                    "r": 42,
+                    "g": 95,
+                    "b": 238,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 9.0,
+              "weight": 400,
+              "asked": 400,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "tabular": true,
+              "ink": "run"
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 60.0,
+                "y": 65.0,
+                "width": 184.0,
+                "height": 12.5685
+              },
+              "bounds": {
+                "x": 60.0,
+                "y": 65.0,
+                "width": 184.0,
+                "height": 12.5685
+              },
+              "value": "Bash: cargo test -p mighty-companion",
+              "runs": [
+                {
+                  "text": "Bash: cargo test -p mighty-companion",
+                  "color": {
+                    "r": 238,
+                    "g": 241,
+                    "b": 247,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 10.5,
+              "weight": 700,
+              "asked": 700,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": true,
+              "align": "leading",
+              "ink": "ink"
+            }
+          ]
+        },
+        {
+          "kind": "group",
+          "role": "bubble",
+          "rect": {
+            "x": 12.0,
+            "y": 89.0,
+            "width": 258.0,
+            "height": 96.0
+          },
+          "items": [
+            {
+              "kind": "fill",
+              "rect": {
+                "x": 12.0,
+                "y": 89.0,
+                "width": 258.0,
+                "height": 96.0
+              },
+              "radius": 18.0,
+              "color": {
+                "r": 21,
+                "g": 27,
+                "b": 41,
+                "a": 255
+              }
+            },
+            {
+              "kind": "stroke",
+              "rect": {
+                "x": 12.5,
+                "y": 89.5,
+                "width": 257.0,
+                "height": 95.0
+              },
+              "radius": 17.5,
+              "color": {
+                "r": 238,
+                "g": 241,
+                "b": 247,
+                "a": 26
+              },
+              "width": 1.0
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 46.0,
+                "y": 101.0,
+                "width": 139.0,
+                "height": 10.773000000000001
+              },
+              "bounds": {
+                "x": 46.0,
+                "y": 101.0,
+                "width": 53.73,
+                "height": 10.773000000000001
+              },
+              "value": "MightyClaude",
+              "runs": [
+                {
+                  "text": "MightyClaude",
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 9.0,
+              "weight": 400,
+              "asked": 500,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink2"
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 46.0,
+                "y": 112.773,
+                "width": 139.0,
+                "height": 13.167000000000002
+              },
+              "bounds": {
+                "x": 46.0,
+                "y": 112.773,
+                "width": 34.63020000000001,
+                "height": 13.167000000000002
+              },
+              "value": "Claude",
+              "runs": [
+                {
+                  "text": "Claude",
+                  "color": {
+                    "r": 238,
+                    "g": 241,
+                    "b": 247,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 11.0,
+              "weight": 600,
+              "asked": 600,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink"
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 213.57,
+                "y": 101.0,
+                "width": 4096.0,
+                "height": 10.773000000000001
+              },
+              "bounds": {
+                "x": 213.57,
+                "y": 101.0,
+                "width": 29.43,
+                "height": 10.773000000000001
+              },
+              "value": "실행 중",
+              "runs": [
+                {
+                  "text": "실행 중",
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 9.0,
+              "weight": 400,
+              "asked": 400,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink2"
+            },
+            {
+              "kind": "glyph",
+              "family": "Segoe Fluent Icons, Segoe MDL2 Assets",
+              "glyph": "",
+              "center": {
+                "x": 204.0,
+                "y": 119.62299999999999
+              },
+              "size": {
+                "kind": "ink",
+                "value": 10.0
+              },
+              "weight": 400,
+              "color": {
+                "r": 169,
+                "g": 177,
+                "b": 194,
+                "a": 255
+              }
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 213.0,
+                "y": 113.773,
+                "width": 4096.0,
+                "height": 11.7
+              },
+              "bounds": {
+                "x": 213.0,
+                "y": 113.773,
+                "width": 30.0,
+                "height": 11.7
+              },
+              "value": "00:42",
+              "runs": [
+                {
+                  "text": "00:42",
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Cascadia Mono, Consolas",
+              "size": 10.0,
+              "weight": 400,
+              "asked": 400,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink2"
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 250.0,
+                "y": 111.7
+              },
+              "to": {
+                "x": 253.5,
+                "y": 115.3
+              },
+              "color": {
+                "r": 169,
+                "g": 177,
+                "b": 194,
+                "a": 255
+              },
+              "width": 1.5,
+              "round": true
+            },
+            {
+              "kind": "line",
+              "from": {
+                "x": 253.5,
+                "y": 115.3
+              },
+              "to": {
+                "x": 257.0,
+                "y": 111.7
+              },
+              "color": {
+                "r": 169,
+                "g": 177,
+                "b": 194,
+                "a": 255
+              },
+              "width": 1.5,
+              "round": true
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 24.0,
+                "y": 134.0,
+                "width": 4096.0,
+                "height": 10.773000000000001
+              },
+              "bounds": {
+                "x": 24.0,
+                "y": 134.0,
+                "width": 18.0,
+                "height": 10.773000000000001
+              },
+              "value": "요청",
+              "runs": [
+                {
+                  "text": "요청",
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 9.0,
+              "weight": 400,
+              "asked": 500,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink2"
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 48.0,
+                "y": 132.0,
+                "width": 210.0,
+                "height": 13.167000000000002
+              },
+              "bounds": {
+                "x": 48.0,
+                "y": 132.0,
+                "width": 180.51,
+                "height": 13.167000000000002
+              },
+              "value": "Make the pet's bubble follow the Mac",
+              "runs": [
+                {
+                  "text": "Make the pet's bubble follow the Mac",
+                  "color": {
+                    "r": 238,
+                    "g": 241,
+                    "b": 247,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 11.0,
+              "weight": 400,
+              "asked": 400,
+              "maxLines": 2,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink"
+            },
+            {
+              "kind": "fill",
+              "rect": {
+                "x": 24.0,
+                "y": 152.0,
+                "width": 234.0,
+                "height": 1.0
+              },
+              "radius": 0.0,
+              "color": {
+                "r": 40,
+                "g": 48,
+                "b": 67,
+                "a": 255
+              }
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 24.0,
+                "y": 161.0,
+                "width": 4096.0,
+                "height": 10.773000000000001
+              },
+              "bounds": {
+                "x": 24.0,
+                "y": 161.0,
+                "width": 18.0,
+                "height": 10.773000000000001
+              },
+              "value": "작업",
+              "runs": [
+                {
+                  "text": "작업",
+                  "color": {
+                    "r": 169,
+                    "g": 177,
+                    "b": 194,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 9.0,
+              "weight": 400,
+              "asked": 500,
+              "maxLines": 1,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink2"
+            },
+            {
+              "kind": "text",
+              "rect": {
+                "x": 48.0,
+                "y": 159.0,
+                "width": 210.0,
+                "height": 13.167000000000002
+              },
+              "bounds": {
+                "x": 48.0,
+                "y": 159.0,
+                "width": 129.91,
+                "height": 13.167000000000002
+              },
+              "value": "사용자 응답을 기다리는 중",
+              "runs": [
+                {
+                  "text": "사용자 응답을 기다리는 중",
+                  "color": {
+                    "r": 238,
+                    "g": 241,
+                    "b": 247,
+                    "a": 255
+                  },
+                  "bold": false,
+                  "mono": false
+                }
+              ],
+              "family": "Segoe UI Variable Text, Segoe UI",
+              "size": 11.0,
+              "weight": 400,
+              "asked": 400,
+              "maxLines": 2,
+              "lines": 1,
+              "trimmed": false,
+              "align": "leading",
+              "ink": "ink"
+            }
+          ]
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 191.5,
+            "y": 46.0
           },
           "radius": 4.5,
           "start": 0.0,
