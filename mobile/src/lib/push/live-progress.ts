@@ -155,6 +155,14 @@ export function isActivePhase(phase: PushProgressPhase): boolean {
   return phase !== 'completed' && phase !== 'failed' && phase !== 'stopped';
 }
 
+function normalizeStepTotal(step?: number, total?: number): { step: number; total: number } | null {
+  if (step === undefined || total === undefined) return null;
+  if (!Number.isFinite(step) || !Number.isFinite(total)) return null;
+  const cleanTotal = Math.floor(total);
+  if (cleanTotal <= 0) return null;
+  return { step: Math.max(1, Math.min(Math.floor(step), cleanTotal)), total: cleanTotal };
+}
+
 /**
  * Android 16 Live Update status-bar chip text (`shortCriticalText`), strictly capped at 7
  * Unicode scalars so it never truncates awkwardly in the status bar pill.
@@ -170,8 +178,9 @@ export function shortCriticalTextFor(
   if (phase === 'completed') return clip(t('phone.push.chip.done'));
   if (phase === 'failed') return clip(t('phone.push.chip.failed'));
   if (phase === 'stopped') return clip(t('phone.push.chip.stopped'));
-  if (step !== undefined && total !== undefined && total > 0) {
-    const ratio = `${Math.max(1, Math.min(step, total))}/${total}`;
+  const normalized = normalizeStepTotal(step, total);
+  if (normalized !== null) {
+    const ratio = `${normalized.step}/${normalized.total}`;
     if ([...ratio].length <= 7) return ratio;
   }
   return `${clampPercent(percent)}%`;
@@ -184,8 +193,9 @@ export function progressReadoutFor(
   total?: number,
 ): string {
   if (phase === 'completed') return '100%';
-  if (step !== undefined && total !== undefined && total > 0) {
-    return `${Math.max(1, Math.min(step, total))}/${total}`;
+  const normalized = normalizeStepTotal(step, total);
+  if (normalized !== null) {
+    return `${normalized.step}/${normalized.total}`;
   }
   return `${clampPercent(percent)}%`;
 }
@@ -197,18 +207,19 @@ export function stageCaptionFor(
   total?: number,
   label?: string,
 ): string {
+  const normalized = normalizeStepTotal(step, total);
   if (label && label.trim() !== '') {
     const clean = compactOneLine(label, 48);
-    if (step !== undefined && total !== undefined && total > 0) {
-      return `${Math.max(1, Math.min(step, total))}/${total} · ${clean}`;
+    if (normalized !== null) {
+      return `${normalized.step}/${normalized.total} · ${clean}`;
     }
     return clean;
   }
   const phaseText = phaseLabel(phase);
-  if (step !== undefined && total !== undefined && total > 0) {
+  if (normalized !== null) {
     return t('phone.push.progress.stepSummary', {
-      step: String(Math.max(1, Math.min(step, total))),
-      total: String(total),
+      step: String(normalized.step),
+      total: String(normalized.total),
       phase: phaseText,
     });
   }
@@ -254,15 +265,18 @@ export function buildSegments(
   }
 
   // Discrete step segments (2..8 steps) -> crisp per-step Uber route bars!
-  if (step !== undefined && total !== undefined && total >= 2 && total <= 8) {
-    const baseWeight = Math.floor(100 / total);
-    let remainder = 100 - baseWeight * total;
+  const normalized = normalizeStepTotal(step, total);
+  if (normalized !== null && normalized.total >= 2 && normalized.total <= 8) {
+    const cleanTotal = normalized.total;
+    const cleanStep = normalized.step;
+    const baseWeight = Math.floor(100 / cleanTotal);
+    let remainder = 100 - baseWeight * cleanTotal;
     const segments: LiveProgressSegment[] = [];
-    for (let i = 1; i <= total; i += 1) {
+    for (let i = 1; i <= cleanTotal; i += 1) {
       const weight = baseWeight + (remainder > 0 ? 1 : 0);
       if (remainder > 0) remainder -= 1;
-      const doneStep = i < step;
-      const currentStep = i === step;
+      const doneStep = i < cleanStep;
+      const currentStep = i === cleanStep;
       const color = doneStep ? COLOR_RUN : currentStep ? accent : COLOR_TRACK;
       segments.push({ weight, color });
     }
@@ -297,8 +311,9 @@ export function buildMilestones(
   const clamped = clampPercent(percent);
   let positions: number[];
 
-  if (total !== undefined && total >= 2 && total <= 6) {
-    positions = Array.from({ length: total + 1 }, (_, i) => Math.round((i * 100) / total));
+  const cleanTotal = total !== undefined && Number.isFinite(total) ? Math.floor(total) : undefined;
+  if (cleanTotal !== undefined && cleanTotal >= 2 && cleanTotal <= 6) {
+    positions = Array.from({ length: cleanTotal + 1 }, (_, i) => Math.round((i * 100) / cleanTotal));
   } else {
     // Clean 5-node route: start (0) -> analyze (25) -> work (60) -> verify (85) -> done (100)
     positions = [0, 25, 60, 85, 100];
@@ -558,15 +573,27 @@ export function buildLiveProgressFromSession(
   let latestProgress = undefined;
   if (runs && runs.length > 0) {
     for (let i = runs.length - 1; i >= 0; i -= 1) {
-      if (runs[i]?.progress) {
-        latestProgress = runs[i]!.progress;
+      const run = runs[i];
+      if (!run) continue;
+      if (run.status !== 'running' && run.status !== 'waiting') break;
+      if (run.progress) {
+        latestProgress = run.progress;
         break;
       }
     }
   }
-  const latestActivity = detail?.entries
-    ? [...detail.entries].reverse().find((entry) => entry.activity && entry.activity.summary.trim() !== '')?.activity
-    : undefined;
+  let latestActivity: NonNullable<NonNullable<MobileSessionDetail['entries']>[number]['activity']> | undefined;
+  if (detail?.entries) {
+    for (let i = detail.entries.length - 1; i >= 0; i -= 1) {
+      const entry = detail.entries[i];
+      if (!entry) continue;
+      if (entry.kind === 'user') break;
+      if (entry.activity && entry.activity.summary.trim() !== '') {
+        latestActivity = entry.activity;
+        break;
+      }
+    }
+  }
 
   if (latestProgress && latestProgress.rows.length > 0) {
     const rows = latestProgress.rows;

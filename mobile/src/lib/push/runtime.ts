@@ -336,7 +336,7 @@ export async function showPush(
           return;
         }
       }
-      if (previousLive !== undefined) {
+      if (Platform.OS === 'android' || previousLive !== undefined) {
         await cancelLiveProgress(liveSlotId(storageId, message.sessionId), LIVE_NOTIFICATION_TAG);
       }
     } else if (
@@ -346,8 +346,13 @@ export async function showPush(
       liveEnabled
     ) {
       // Pause the live progress route in amber while the interactive attention alert is waiting.
-      await displayLiveProgress(buildSettledProgressSpec(message, storageId, previousLive));
-    } else if (message.kind === 'signin' && previousLive !== undefined) {
+      // Best-effort: a failure updating the live slot must never drop the critical attention alert.
+      try {
+        await displayLiveProgress(buildSettledProgressSpec(message, storageId, previousLive));
+      } catch {
+        // Proceed to display the interactive attention notification.
+      }
+    } else if (message.kind === 'signin' && (Platform.OS === 'android' || previousLive !== undefined)) {
       await dismissSessionLiveProgress(storageId, message.sessionId);
     }
 
@@ -374,23 +379,26 @@ export function setPushOpener(open: ((path: string) => void) | null): void {
 export function openNotification(notification: Notification | undefined, open?: (path: string) => void): void {
   const rawData = notification?.data;
   const data = notificationData(rawData);
-  if (data === null) {
-    // Live progress fallback notifications carry kind='progress' and still open their session.
-    if (
-      rawData &&
-      typeof rawData['storageId'] === 'string' &&
-      typeof rawData['sessionId'] === 'string' &&
-      rawData['kind'] === PUSH_PROGRESS_KIND
-    ) {
-      const target = open ?? opener;
-      const path = notificationPath({
-        storageId: rawData['storageId'],
-        sessionId: rawData['sessionId'],
-        kind: 'completed',
-      });
-      if (target === null) pendingPath = path;
-      else target(path);
+  let path: string;
+  if (data !== null) {
+    path = notificationPath(data);
+  } else if (
+    rawData &&
+    rawData['kind'] === PUSH_PROGRESS_KIND &&
+    typeof rawData['storageId'] === 'string' &&
+    rawData['storageId'] !== ''
+  ) {
+    const loopId = typeof rawData['loopId'] === 'string' && rawData['loopId'] !== '' ? rawData['loopId'] : null;
+    const sessionId =
+      typeof rawData['sessionId'] === 'string' && rawData['sessionId'] !== '' ? rawData['sessionId'] : null;
+    if (loopId !== null) {
+      path = `/host/${encodeURIComponent(rawData['storageId'])}/loop/${encodeURIComponent(loopId)}`;
+    } else if (sessionId !== null) {
+      path = notificationPath({ storageId: rawData['storageId'], sessionId, kind: 'completed' });
+    } else {
+      return;
     }
+  } else {
     return;
   }
   const id = notification?.id;
@@ -399,7 +407,6 @@ export function openNotification(notification: Notification | undefined, open?: 
     if (lastOpened !== null && lastOpened.id === id && now - lastOpened.at < OPEN_DEDUPE_MS) return;
     lastOpened = { id, at: now };
   }
-  const path = notificationPath(data);
   const target = open ?? opener;
   if (target === null) pendingPath = path;
   else target(path);

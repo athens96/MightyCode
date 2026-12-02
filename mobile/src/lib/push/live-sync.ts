@@ -107,17 +107,25 @@ export function createLiveProgressSync(transport: LiveSyncTransport, maxCards = 
 
     for (const id of [...shown.keys()]) {
       if (desiredIds.has(id)) continue;
-      shown.delete(id);
-      cancelledCount += 1;
-      await transport.cancel(id, LIVE_NOTIFICATION_TAG);
+      try {
+        await transport.cancel(id, LIVE_NOTIFICATION_TAG);
+        shown.delete(id);
+        cancelledCount += 1;
+      } catch {
+        // Keep `id` tracked in `shown` so the next reconcile retries cancelling the stale card.
+      }
     }
 
     for (const spec of desired) {
       const sig = liveProgressSignature(spec);
       if (shown.get(spec.id) === sig) continue;
-      shown.set(spec.id, sig);
-      shownCount += 1;
-      await transport.show(spec);
+      try {
+        await transport.show(spec);
+        shown.set(spec.id, sig);
+        shownCount += 1;
+      } catch {
+        // Leave `shown` un-updated so a transient display error is retried on the next reconcile.
+      }
     }
 
     return { shown: shownCount, cancelled: cancelledCount };
@@ -125,11 +133,17 @@ export function createLiveProgressSync(transport: LiveSyncTransport, maxCards = 
 
   async function clearAll(): Promise<number> {
     const ids = [...shown.keys()];
-    shown.clear();
+    let cancelledCount = 0;
     for (const id of ids) {
-      await transport.cancel(id, LIVE_NOTIFICATION_TAG);
+      try {
+        await transport.cancel(id, LIVE_NOTIFICATION_TAG);
+        shown.delete(id);
+        cancelledCount += 1;
+      } catch {
+        // Keep failed IDs in `shown` so a subsequent clear/reconcile retries them.
+      }
     }
-    return ids.length;
+    return cancelledCount;
   }
 
   return {

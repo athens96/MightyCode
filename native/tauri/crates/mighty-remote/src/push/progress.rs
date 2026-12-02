@@ -270,7 +270,7 @@ fn is_finish_text(lower: &str) -> bool {
     ["git commit", "git merge", "commit", "summary", "cleanup"].iter().any(|needle| lower.contains(needle))
 }
 
-fn todo_metrics(todos: Option<&TodoProgress>) -> Option<(u32, u32, u8, Option<String>)> {
+fn todo_metrics(todos: Option<&TodoProgress>) -> Option<(u32, u32, u8, Option<String>, bool)> {
     let items = todos?.items.as_deref()?;
     if items.is_empty() {
         return None;
@@ -280,7 +280,7 @@ fn todo_metrics(todos: Option<&TodoProgress>) -> Option<(u32, u32, u8, Option<St
     let mut in_progress = 0u32;
     let mut active_label: Option<String> = None;
     let mut next_pending: Option<String> = None;
-    for item in items {
+    for item in items.iter().take(1000) {
         let status = item.status.as_deref().unwrap_or("pending");
         let text = item
             .active_form
@@ -304,10 +304,11 @@ fn todo_metrics(todos: Option<&TodoProgress>) -> Option<(u32, u32, u8, Option<St
             }
         }
     }
+    let all_completed = completed == total && in_progress == 0;
     let step = (completed + u32::from(in_progress > 0 || completed < total)).min(total).max(1);
     let weighted = (completed as f64) + if in_progress > 0 { 0.5 } else { 0.0 };
     let percent = ((weighted / total as f64) * 100.0).round().clamp(8.0, 95.0) as u8;
-    Some((step, total, percent, active_label.or(next_pending)))
+    Some((step, total, percent, active_label.or(next_pending), all_completed))
 }
 
 fn phase_percent(phase: &str, activity_steps: usize) -> u8 {
@@ -339,6 +340,7 @@ pub fn extract_progress_snapshots(
 
     sessions
         .iter()
+        .filter(|s| !s.id.as_deref().unwrap_or("").is_empty())
         .filter(|s| local.contains(s.workspace_id.as_deref().unwrap_or("")))
         .filter(|s| !matches!(s.kind.as_deref().unwrap_or("claude"), "files" | "workmap"))
         .map(|session| {
@@ -374,15 +376,17 @@ pub fn extract_progress_snapshots(
                 .count();
             let started_at_ms = session.run_timing.map(|t| t.started_at.to_chrono().timestamp_millis()).filter(|ms| *ms > 0);
 
-            let (step, total, percent, label, indeterminate, phase) = if let Some((step, total, pct, todo_label)) =
-                todo_metrics(session.todo_progress.as_ref())
+            let turn_just_started = !waiting && activity.is_none() && recent_activity_count == 0;
+            let (step, total, percent, label, indeterminate, phase) = if let Some((step, total, pct, todo_label, all_completed)) =
+                todo_metrics(session.todo_progress.as_ref()).filter(|(_, _, _, _, all_completed)| !(turn_just_started && *all_completed))
             {
+                let _ = all_completed;
                 let hint = activity_summary.as_deref().or(todo_label.as_deref()).unwrap_or("");
                 let phase = infer_phase(activity, hint, waiting);
                 (Some(step), Some(total), pct, todo_label, false, phase)
             } else {
                 let hint = activity_summary.as_deref().unwrap_or("");
-                let phase = if !waiting && activity.is_none() && recent_activity_count == 0 {
+                let phase = if turn_just_started {
                     PHASE_STARTING
                 } else {
                     infer_phase(activity, hint, waiting)
