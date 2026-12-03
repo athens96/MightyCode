@@ -317,6 +317,10 @@ struct Run {
     protocol_failed: AtomicBool,
     authentication_failure: AtomicBool,
     authentication_failure_text: Mutex<Option<String>>,
+    /// MC-224: usage/quota limit signal captured during this run (distinct from authentication failure).
+    usage_limit: Mutex<Option<failure::UsageLimit>>,
+    usage_limit_text: Mutex<Option<String>>,
+    rate_limit_rejected_reset: Mutex<Option<(Option<String>, Option<i64>)>>,
     cli_state: Mutex<Option<String>>,
     last_output: Mutex<Instant>,
     node_gate: Mutex<()>,
@@ -637,6 +641,9 @@ impl RunManager {
                 protocol_failed: AtomicBool::new(false),
                 authentication_failure: AtomicBool::new(false),
                 authentication_failure_text: Mutex::new(None),
+                usage_limit: Mutex::new(None),
+                usage_limit_text: Mutex::new(None),
+                rate_limit_rejected_reset: Mutex::new(None),
                 cli_state: Mutex::new(None),
                 last_output: Mutex::new(Instant::now()),
                 node_gate: Mutex::new(()),
@@ -932,6 +939,11 @@ impl Exec {
             run.authentication_failure.store(failure::antigravity(&text), Ordering::SeqCst);
         } else if kind == "error" && failure::matches(provider, &text) {
             run.authentication_failure.store(true, Ordering::SeqCst);
+        }
+        if kind == "error"
+            && let Some(limit) = failure::usage_limit_text(provider, &text)
+        {
+            *lock(&run.usage_limit) = Some(limit);
         }
         if matches!(kind, "output" | "assistant") {
             if run.truncated.load(Ordering::SeqCst) {
@@ -1723,7 +1735,16 @@ impl Exec {
         // (OutputParser.AuthenticationFailure).
         let authentication =
             state == "error" && (run.authentication_failure.load(Ordering::SeqCst) || self.parser.authentication_failure());
-        (self.emit)(RunEvent::state(&request.session_id, state, authentication.then_some("authentication")));
+        if authentication {
+            (self.emit)(RunEvent::state(&request.session_id, state, Some("authentication")));
+        } else if state == "error"
+            && let Some(mut limit) = lock(&run.usage_limit).clone()
+        {
+            limit.merge_reset(lock(&run.rate_limit_rejected_reset).clone());
+            (self.emit)(RunEvent::state_usage_limit(&request.session_id, state, limit.resets_at, limit.resets_at_epoch));
+        } else {
+            (self.emit)(RunEvent::state(&request.session_id, state, None));
+        }
     }
 
     /// `CloseChannel`: every waiting request settles and the CLI's stdin ends.
@@ -1788,16 +1809,31 @@ impl Exec {
                     // As on the Mac, only the run's own turn decides: never a sub-agent's frame or a background notification's result.
                     if !stream::is_notification_result(&frame) && meta::top_level(&frame) {
                         let kind = meta::text(&frame, "type");
+                        if kind == Some("rate_limit_event")
+                            && let Some(reset) = failure::claude_rate_limit_event_reset(&frame)
+                        {
+                            *lock(&self.run.rate_limit_rejected_reset) = Some(reset);
+                        }
                         if kind == Some("result") {
                             let text = lock(&self.run.authentication_failure_text).clone();
                             let lost = failure::claude(&frame) || failure::claude_repeating(&frame, text.as_deref());
                             self.run.authentication_failure.store(lost, Ordering::SeqCst);
-                        } else if failure::claude(&frame) {
-                            self.run.authentication_failure.store(true, Ordering::SeqCst);
+                            let ul_text = lock(&self.run.usage_limit_text).clone();
+                            let limit = failure::claude_usage_limit_frame(&frame)
+                                .or_else(|| failure::claude_usage_limit_repeating(&frame, ul_text.as_deref()));
+                            *lock(&self.run.usage_limit) = limit;
+                        } else {
+                            if failure::claude(&frame) {
+                                self.run.authentication_failure.store(true, Ordering::SeqCst);
+                            }
+                            if let Some(limit) = failure::claude_usage_limit_frame(&frame) {
+                                *lock(&self.run.usage_limit) = Some(limit);
+                            }
                         }
                         if kind == Some("result") || kind == Some("assistant") && meta::text(&frame, "error").is_some_and(|e| !e.is_empty())
                         {
                             *lock(&self.run.authentication_failure_text) = failure::claude_failure_text(&frame);
+                            *lock(&self.run.usage_limit_text) = failure::claude_usage_limit_failure_text(&frame);
                         }
                     }
                 }
@@ -1806,15 +1842,26 @@ impl Exec {
                 "codex" => {
                     self.read_plan_mode(&frame);
                     match meta::text(&frame, "type") {
-                        Some("turn.completed") => self.run.authentication_failure.store(false, Ordering::SeqCst),
+                        Some("turn.completed") => {
+                            self.run.authentication_failure.store(false, Ordering::SeqCst);
+                            *lock(&self.run.usage_limit) = None;
+                        }
                         Some(kind @ ("turn.failed" | "error")) => {
                             let message = meta::text(&frame, "message")
                                 .or_else(|| meta::text_of(meta::prop(&frame, "error"), "message"))
                                 .unwrap_or("");
+                            let info = meta::text_of(meta::prop(&frame, "error"), "codexErrorInfo").unwrap_or("");
+                            let combined = if info.is_empty() { message.to_string() } else { format!("{message} ({info})") };
                             if kind == "turn.failed" {
-                                self.run.authentication_failure.store(failure::codex(message), Ordering::SeqCst);
-                            } else if failure::codex(message) {
-                                self.run.authentication_failure.store(true, Ordering::SeqCst);
+                                self.run.authentication_failure.store(failure::codex(&combined), Ordering::SeqCst);
+                                *lock(&self.run.usage_limit) = failure::codex_usage_limit_text(&combined);
+                            } else {
+                                if failure::codex(&combined) {
+                                    self.run.authentication_failure.store(true, Ordering::SeqCst);
+                                }
+                                if let Some(limit) = failure::codex_usage_limit_text(&combined) {
+                                    *lock(&self.run.usage_limit) = Some(limit);
+                                }
                             }
                         }
                         _ => {}
@@ -2790,9 +2837,12 @@ impl Exec {
                         if !line.trim_start().starts_with('{') {
                             if failure::antigravity(&line) {
                                 exec.run.authentication_failure.store(true, Ordering::SeqCst);
+                            } else if let Some(limit) = failure::antigravity_usage_limit_text(&line) {
+                                *lock(&exec.run.usage_limit) = Some(limit);
                             }
                         } else if failure::antigravity_succeeded(&line) {
                             exec.run.authentication_failure.store(false, Ordering::SeqCst);
+                            *lock(&exec.run.usage_limit) = None;
                         }
                     }
                     // The CLI's own turn result is marked seen before anything of it reaches the pane (consume shows the turn's end and
@@ -2878,6 +2928,11 @@ impl Exec {
                             exec.run.authentication_failure.store(true, Ordering::SeqCst);
                         }
                         exec.parser.antigravity_stderr(&line);
+                    }
+                    if exec.run.request.kind != "shell"
+                        && let Some(limit) = failure::usage_limit_text(&exec.run.request.provider, &line)
+                    {
+                        *lock(&exec.run.usage_limit) = Some(limit);
                     }
                     // MC-200: Claude Code's refusal to continue a Code Mode session with Code Mode off, in the app's words: its own
                     // tell of `--settings`, which is not the person's to set in a pane.
@@ -2975,6 +3030,9 @@ mod tests {
             protocol_failed: AtomicBool::new(false),
             authentication_failure: AtomicBool::new(false),
             authentication_failure_text: Mutex::new(None),
+            usage_limit: Mutex::new(None),
+            usage_limit_text: Mutex::new(None),
+            rate_limit_rejected_reset: Mutex::new(None),
             cli_state: Mutex::new(None),
             last_output: Mutex::new(Instant::now()),
             node_gate: Mutex::new(()),

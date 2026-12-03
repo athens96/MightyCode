@@ -254,3 +254,340 @@ pub fn bedrock_guidance(text: &str) -> Option<String> {
     }
     scp_denial().is_match(message.trim()).then(|| strings::get("bedrock.scpDenied"))
 }
+
+// ── MC-224: Usage-limit failure detection (distinct from authentication failures and transient 429s) ──────────────────────
+
+/// A usage/quota limit detected on a failed run, with an optional reset hint and Unix epoch seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UsageLimit {
+    /// Human-readable reset time sanitized for UI/notice display (at most 80 chars, no control chars).
+    pub resets_at: Option<String>,
+    /// Unix epoch seconds when the limit resets, when known (e.g. from `rate_limit_event` `resetsAt`, ISO-8601, or relative duration).
+    pub resets_at_epoch: Option<i64>,
+}
+
+impl UsageLimit {
+    /// Fills any missing reset field from `fallback` (e.g. pairing human text with `rate_limit_event` epoch).
+    pub fn merge_reset(&mut self, fallback: Option<(Option<String>, Option<i64>)>) {
+        let Some((text, epoch)) = fallback else { return };
+        if self.resets_at.is_none() {
+            self.resets_at = text;
+        }
+        if self.resets_at_epoch.is_none() {
+            self.resets_at_epoch = epoch;
+        }
+    }
+}
+
+fn ansi_csi() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").expect("ansi pattern"))
+}
+
+fn iso_timestamp_re() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| Regex::new(r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\b").expect("iso pattern"))
+}
+
+fn reset_phrase_re() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(r"(?i)(?:resets?(?:\s+(?:at|in|after))?|try again (?:at|in|after)|available again (?:at|in|after)|quota will reset (?:at|in|after))\s+([^\r\n|·]{2,80})")
+            .expect("reset phrase pattern")
+    })
+}
+
+fn relative_duration_re() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(r"(?i)(?:(?:in|after)\s+)?(?:(\d{1,3})\s*(?:days?|d)\s*)?(?:(\d{1,3})\s*(?:hours?|hrs?|h)\s*)?(?:(\d{1,3})\s*(?:minutes?|mins?|m)\b)")
+            .expect("relative duration pattern")
+    })
+}
+
+fn sanitize_reset_display(raw: &str) -> Option<String> {
+    let stripped = ansi_csi().replace_all(raw, "");
+    let mut cleaned = String::new();
+    let mut prev_space = false;
+    for ch in stripped.chars() {
+        if ch.is_control() || matches!(ch, '\u{200E}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_space && !cleaned.is_empty() {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        prev_space = false;
+        cleaned.push(ch);
+        if cleaned.chars().count() >= 80 {
+            break;
+        }
+    }
+    let trimmed = cleaned.trim().trim_end_matches(['.', ',', ';', ':']).trim();
+    if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+}
+
+/// Parses an ISO-8601 timestamp or human reset hint from `raw` (bounded to 4,096 chars).
+/// Returns `(display_string, optional_epoch_seconds)`.
+pub fn extract_reset_time(raw: &str) -> (Option<String>, Option<i64>) {
+    let slice: String = raw.chars().take(4_096).collect();
+    let cleaned_src = ansi_csi().replace_all(&slice, "");
+    let mut epoch = None;
+    let mut display = None;
+
+    if let Some(m) = iso_timestamp_re().find(&cleaned_src)
+        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(m.as_str())
+    {
+        epoch = Some(dt.timestamp());
+        display = sanitize_reset_display(m.as_str());
+    }
+
+    if let Some(caps) = reset_phrase_re().captures(&cleaned_src)
+        && let Some(m) = caps.get(1)
+    {
+        let raw_hint = m.as_str().split(". ").next().unwrap_or(m.as_str());
+        if let Some(hint) = sanitize_reset_display(raw_hint) {
+            // Prefer the phrase's human form (e.g. "3:10pm (Asia/Seoul)") when no ISO timestamp matched, or when richer.
+            if display.is_none() || epoch.is_none() {
+                display = Some(hint.clone());
+            }
+            if epoch.is_none() {
+                epoch = parse_relative_epoch(&hint);
+            }
+        }
+    } else if epoch.is_none() {
+        epoch = parse_relative_epoch(&cleaned_src);
+    }
+
+    (display, epoch)
+}
+
+fn parse_relative_epoch(text: &str) -> Option<i64> {
+    let caps = relative_duration_re().captures(text)?;
+    let days: i64 = caps.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
+    let hours: i64 = caps.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
+    let mins: i64 = caps.get(3).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
+    let total_secs = days.saturating_mul(86_400).saturating_add(hours.saturating_mul(3_600)).saturating_add(mins.saturating_mul(60));
+    // Only treat durations of at least 1 minute and at most 30 days as a real usage-limit reset window.
+    if !(60..=30 * 86_400).contains(&total_secs) {
+        return None;
+    }
+    Some(chrono::Utc::now().timestamp().saturating_add(total_secs))
+}
+
+fn has_transient_rate_marker(value: &str) -> bool {
+    [
+        "requests per minute",
+        "tokens per minute",
+        "rpm limit",
+        "tpm limit",
+        "overloaded",
+        "temporarily overloaded",
+        "service unavailable",
+        "try again in a few seconds",
+        "try again in a moment",
+        "retry in a few seconds",
+        "concurrent request",
+        "concurrency limit",
+        "reconnecting",
+    ]
+    .iter()
+    .any(|p| value.contains(p))
+}
+
+fn has_claude_usage_limit_phrase(value: &str) -> bool {
+    [
+        "hit your limit",
+        "hit your 5-hour limit",
+        "hit your weekly limit",
+        "hit your session limit",
+        "hit your usage limit",
+        "reached your limit",
+        "reached your usage limit",
+        "usage limit reached",
+        "session limit reached",
+        "out of extra usage",
+        "extra usage limit",
+        "credit balance is too low",
+        "spending cap",
+        "plan usage limit",
+        "rate limit reached",
+    ]
+    .iter()
+    .any(|p| value.contains(p))
+}
+
+fn has_codex_usage_limit_phrase(value: &str) -> bool {
+    [
+        "hit your usage limit",
+        "reached your usage limit",
+        "usage limit has been reached",
+        "usage_limit_reached",
+        "usage_limit_exceeded",
+        "insufficient_quota",
+        "quota exceeded",
+        "exceeded your current quota",
+        "out of credits",
+        "purchase more credits",
+        "plus usage limit",
+        "pro usage limit",
+        "chatgpt usage limit",
+    ]
+    .iter()
+    .any(|p| value.contains(p))
+}
+
+fn has_antigravity_usage_limit_phrase(value: &str) -> bool {
+    [
+        "quota exceeded",
+        "exhausted your quota",
+        "exhausted your capacity",
+        "daily quota",
+        "usage quota",
+        "model quota",
+        "quota will reset",
+        "terminalquotaerror",
+    ]
+    .iter()
+    .any(|p| value.contains(p))
+        || (value.contains("resource_exhausted") && (value.contains("quota") || value.contains("capacity") || value.contains("reset")))
+}
+
+/// Detects a Claude usage/subscription limit in plain error text (excludes auth failures, Bedrock denials, and transient 429 bursts).
+pub fn claude_usage_limit_text(text: &str) -> Option<UsageLimit> {
+    let value = bounded(text);
+    if external_denial(&value) || claude_text(text) || has_transient_rate_marker(&value) {
+        return None;
+    }
+    if !has_claude_usage_limit_phrase(&value) {
+        return None;
+    }
+    let (resets_at, resets_at_epoch) = extract_reset_time(text);
+    Some(UsageLimit { resets_at, resets_at_epoch })
+}
+
+/// Detects a Codex usage/quota limit in plain error text (excludes reconnecting notices, auth failures, and transient 429 bursts).
+pub fn codex_usage_limit_text(text: &str) -> Option<UsageLimit> {
+    let value = bounded(text);
+    if external_denial(&value) || codex(text) || value.trim_start().starts_with("reconnecting") || has_transient_rate_marker(&value) {
+        return None;
+    }
+    if !has_codex_usage_limit_phrase(&value) {
+        return None;
+    }
+    let (resets_at, resets_at_epoch) = extract_reset_time(text);
+    Some(UsageLimit { resets_at, resets_at_epoch })
+}
+
+/// Detects an Antigravity (`gemini`) quota exhaustion in plain error text (excludes auth failures and transient 429 bursts).
+pub fn antigravity_usage_limit_text(text: &str) -> Option<UsageLimit> {
+    let value = bounded(text);
+    if external_denial(&value) || antigravity(text) || has_transient_rate_marker(&value) {
+        return None;
+    }
+    if !has_antigravity_usage_limit_phrase(&value) {
+        return None;
+    }
+    let (resets_at, resets_at_epoch) = extract_reset_time(text);
+    Some(UsageLimit { resets_at, resets_at_epoch })
+}
+
+/// Provider-dispatched usage-limit detector for Claude, Codex, and Antigravity (`gemini`).
+pub fn usage_limit_text(provider: &str, text: &str) -> Option<UsageLimit> {
+    match provider {
+        "claude" => claude_usage_limit_text(text),
+        "codex" => codex_usage_limit_text(text),
+        "gemini" => antigravity_usage_limit_text(text),
+        _ => None,
+    }
+}
+
+/// Detects a usage limit from a Claude stream-json frame (`assistant` with `error: "rate_limit"` or error `result`).
+pub fn claude_usage_limit_frame(value: &Value) -> Option<UsageLimit> {
+    if meta::text(value, "type") == Some("assistant")
+        && let Some(error) = meta::text(value, "error").filter(|e| !e.is_empty())
+    {
+        let texts = assistant_texts(value);
+        let joined = texts.join("\n");
+        let lower = bounded(&joined);
+        if external_denial(&lower) || error == "authentication_failed" || texts.iter().any(|t| claude_text(t)) {
+            return None;
+        }
+        if error == "rate_limit" {
+            // Reject explicit transient RPM/TPM burst messages even when tagged `rate_limit`.
+            if has_transient_rate_marker(&lower) && !has_claude_usage_limit_phrase(&lower) {
+                return None;
+            }
+            let (resets_at, resets_at_epoch) = extract_reset_time(&joined);
+            return Some(UsageLimit { resets_at, resets_at_epoch });
+        }
+        return claude_usage_limit_text(&joined);
+    }
+    if !is_error_result(value) {
+        return None;
+    }
+    let errors = result_texts(value);
+    if errors.iter().any(|t| external_denial(&bounded(t)) || claude_text(t)) {
+        return None;
+    }
+    errors.iter().find_map(|t| claude_usage_limit_text(t))
+}
+
+/// The assistant text of a Claude frame explicitly marked `error: "rate_limit"` (and accepted as a usage limit).
+pub fn claude_usage_limit_failure_text(value: &Value) -> Option<String> {
+    (meta::text(value, "type") == Some("assistant")
+        && meta::text(value, "error") == Some("rate_limit")
+        && claude_usage_limit_frame(value).is_some())
+    .then(|| assistant_texts(value).join("\n").trim().to_string())
+    .filter(|t| !t.is_empty())
+}
+
+/// Matches a Claude error `result` repeating the marked `rate_limit` assistant text.
+pub fn claude_usage_limit_repeating(value: &Value, repeating: Option<&str>) -> Option<UsageLimit> {
+    let repeating = repeating.filter(|r| !r.is_empty())?;
+    if !is_error_result(value) {
+        return None;
+    }
+    let texts = result_texts(value);
+    if texts.iter().any(|t| external_denial(&bounded(t)) || claude_text(t)) {
+        return None;
+    }
+    if texts.iter().any(|t| t.trim() == repeating) {
+        let (resets_at, resets_at_epoch) = extract_reset_time(repeating);
+        return Some(UsageLimit { resets_at, resets_at_epoch });
+    }
+    None
+}
+
+/// Extracts `(iso_utc_string, epoch_seconds)` from a Claude `rate_limit_event` when rejected or exhausted.
+pub fn claude_rate_limit_event_reset(value: &Value) -> Option<(Option<String>, Option<i64>)> {
+    if meta::text(value, "type") != Some("rate_limit_event") {
+        return None;
+    }
+    let info = meta::prop(value, "rate_limit_info")?;
+    let rejected = meta::text(info, "status").is_some_and(|s| s.eq_ignore_ascii_case("rejected"));
+    let mut best_epoch: Option<i64> = None;
+    let take_epoch = |row: &Value, allow: bool, best: &mut Option<i64>| {
+        let exhausted = allow || meta::number(row, "utilization").is_some_and(|u| u >= 1.0);
+        if !exhausted {
+            return;
+        }
+        if let Some(secs) = meta::number(row, "resetsAt").filter(|s| *s > 0.0 && *s < 4_102_444_800.0) {
+            let secs = secs as i64;
+            *best = Some(best.map_or(secs, |prev| prev.max(secs)));
+        }
+    };
+    if let Some(Value::Object(unified)) = meta::prop(info, "unifiedWindows") {
+        for row in unified.values().take(16) {
+            take_epoch(row, rejected, &mut best_epoch);
+        }
+    }
+    take_epoch(info, rejected, &mut best_epoch);
+    best_epoch.map(|epoch| {
+        let iso = chrono::DateTime::from_timestamp(epoch, 0).map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string());
+        (iso, Some(epoch))
+    })
+}

@@ -124,3 +124,187 @@ pub fn handoff_summary(title: &str, point: &ForkPoint, changed_files: &[String],
 pub fn with_handoff(handoff: &str, input: &str) -> String {
     format!("{}\n{input}", handoff.trim_end())
 }
+
+const PARTIAL_STEPS_SHOWN: usize = 25;
+const PARTIAL_STEP_CHARS: usize = 200;
+
+fn is_limit_or_auth_text(provider: &str, text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.is_empty() || crate::failure::usage_limit_text(provider, trimmed).is_some() || crate::failure::matches(provider, trimmed)
+}
+
+/// MC-224: builds a [`ForkPoint`] for handing off an interrupted run after a usage limit.
+///
+/// Unlike [`fork_point`]:
+/// - Never lets the usage-limit (or auth) error text appear as "The last result".
+/// - Captures partial work completed during the interrupted run (non-limit assistant text, concise tool/activity steps, and plan/todo
+///   progress) alongside any prior clean result so the next agent continues seamlessly without redoing completed work.
+pub fn usage_limit_point(pane: &RunSession, provider: &str, interrupted_prompt: Option<&str>) -> ForkPoint {
+    let runs = pane.graph_runs();
+    let requests: Vec<usize> = (0..runs.len()).filter(|i| runs[*i].notice_run != Some(true)).collect();
+
+    let mut prior_request = String::new();
+    let mut prior_result = String::new();
+    let mut partial_notes: Vec<String> = Vec::new();
+    let mut partial_steps: Vec<String> = Vec::new();
+
+    if !requests.is_empty() {
+        let last_idx = *requests.last().unwrap();
+        let last = &runs[last_idx];
+        let interrupted_is_last = interrupted_prompt
+            .map(|p| last.input().trim() == p.trim())
+            .unwrap_or_else(|| last.status.as_deref() == Some("error") || last.final_output.as_deref().unwrap_or("").trim().is_empty());
+
+        // Prior completed turn context (if there is a turn before the interrupted one).
+        if interrupted_is_last && requests.len() >= 2 {
+            let prev = &runs[requests[requests.len() - 2]];
+            prior_request = prev.input().to_string();
+            let candidate = prev
+                .final_output
+                .clone()
+                .filter(|t| !is_limit_or_auth_text(provider, t))
+                .or_else(|| {
+                    prev.result_entries
+                        .as_ref()
+                        .and_then(|entries| entries.iter().rev().find(|e| e.kind() == "assistant" && !is_limit_or_auth_text(provider, e.text())))
+                        .map(|e| e.text().to_string())
+                })
+                .unwrap_or_default();
+            prior_result = candidate;
+        } else if !interrupted_is_last {
+            prior_request = last.input().to_string();
+            prior_result = last
+                .final_output
+                .clone()
+                .filter(|t| !is_limit_or_auth_text(provider, t))
+                .or_else(|| {
+                    last.result_entries
+                        .as_ref()
+                        .and_then(|entries| entries.iter().rev().find(|e| e.kind() == "assistant" && !is_limit_or_auth_text(provider, e.text())))
+                        .map(|e| e.text().to_string())
+                })
+                .unwrap_or_default();
+        }
+
+        // Partial work from the interrupted graph run itself.
+        if interrupted_is_last {
+            if let Some(final_out) = last.final_output.as_deref()
+                && !is_limit_or_auth_text(provider, final_out)
+            {
+                partial_notes.push(final_out.trim().to_string());
+            } else if let Some(entries) = last.result_entries.as_ref() {
+                for entry in entries.iter().filter(|e| e.kind() == "assistant" && !is_limit_or_auth_text(provider, e.text())) {
+                    partial_notes.push(entry.text().trim().to_string());
+                }
+            }
+            if let Some(steps) = last.steps.as_ref() {
+                for step in steps.iter().take(PARTIAL_STEPS_SHOWN) {
+                    let text = step.content.as_deref().or(step.active_form.as_deref()).unwrap_or("").trim();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let status = step.status.as_deref().unwrap_or("pending");
+                    partial_steps.push(format!("[{status}] {}", cut(text, PARTIAL_STEP_CHARS)));
+                }
+            }
+        }
+    }
+
+    // Collect concise tool/activity steps & partial assistant text from the interrupted slice of `pane.logs()`.
+    // Never includes raw tool output (keeps secrets and bloat out of the handoff summary).
+    let logs = pane.logs();
+    if let Some(last_user) = logs.iter().rposition(|e| e.kind() == "user") {
+        let slice = &logs[last_user + 1..];
+        if partial_notes.is_empty() {
+            for entry in slice.iter().filter(|e| e.kind() == "assistant" && !is_limit_or_auth_text(provider, e.text())) {
+                partial_notes.push(entry.text().trim().to_string());
+            }
+        }
+        if partial_steps.len() < PARTIAL_STEPS_SHOWN {
+            for entry in slice {
+                if partial_steps.len() >= PARTIAL_STEPS_SHOWN {
+                    break;
+                }
+                if let Some(activity) = entry.activity.as_ref() {
+                    let kind = activity.kind.as_str();
+                    if kind == "turn" {
+                        continue;
+                    }
+                    let summary = activity.summary.trim();
+                    let status = activity.state.as_str();
+                    if !summary.is_empty() {
+                        let line = if kind.is_empty() {
+                            format!("[{status}] {}", cut(summary, PARTIAL_STEP_CHARS))
+                        } else {
+                            format!("[{status}] {kind}: {}", cut(summary, PARTIAL_STEP_CHARS))
+                        };
+                        if !partial_steps.contains(&line) {
+                            partial_steps.push(line);
+                        }
+                    }
+                }
+            }
+        }
+        if prior_request.is_empty()
+            && interrupted_prompt.is_none_or(|p| logs[last_user].text().trim() != p.trim())
+        {
+            prior_request = logs[last_user].text().to_string();
+        }
+    }
+
+    // Build plan from latest plan_history plus live todo_progress checklist if present.
+    let mut plan_parts: Vec<String> = Vec::new();
+    if let Some(plan) = pane
+        .plan_history
+        .as_deref()
+        .and_then(|list| list.iter().rev().find_map(|p| p.plan.as_deref().filter(|t| !t.trim().is_empty())))
+    {
+        plan_parts.push(plan.trim().to_string());
+    }
+    if let Some(items) = pane.todo_progress.as_ref().and_then(|t| t.items.as_deref()).filter(|i| !i.is_empty()) {
+        let mut lines = Vec::new();
+        for item in items.iter().take(PARTIAL_STEPS_SHOWN) {
+            let text = item.content.as_deref().unwrap_or("").trim();
+            if text.is_empty() {
+                continue;
+            }
+            let status = item.status.as_deref().unwrap_or("pending");
+            lines.push(format!("- [{status}] {}", cut(text, PARTIAL_STEP_CHARS)));
+        }
+        if !lines.is_empty() {
+            plan_parts.push(format!("Checklist:\n{}", lines.join("\n")));
+        }
+    }
+    let plan = (!plan_parts.is_empty()).then(|| plan_parts.join("\n\n"));
+
+    // Assemble clean result: previous clean result + interrupted partial work.
+    let mut result_parts: Vec<String> = Vec::new();
+    if !prior_result.trim().is_empty() {
+        result_parts.push(prior_result.trim().to_string());
+    }
+    if !partial_notes.is_empty() {
+        result_parts.push(format!("Partial progress before usage limit:\n{}", partial_notes.join("\n\n")));
+    }
+    if !partial_steps.is_empty() {
+        result_parts.push(format!(
+            "Work steps already attempted before usage limit:\n{}",
+            partial_steps.iter().map(|s| format!("- {s}")).collect::<Vec<_>>().join("\n")
+        ));
+    }
+
+    ForkPoint { request: prior_request, plan, result: result_parts.join("\n\n"), is_last: true }
+}
+
+/// MC-224: produces the usage-limit continuation summary by delegating to [`handoff_summary`] so secret redaction and the 12,000-char
+/// cap stay identical across fork and usage-limit handoff.
+pub fn usage_limit_handoff_summary(
+    title: &str,
+    pane: &RunSession,
+    provider: &str,
+    interrupted_prompt: Option<&str>,
+    changed_files: &[String],
+    redact: &dyn Fn(&str) -> String,
+) -> String {
+    let point = usage_limit_point(pane, provider, interrupted_prompt);
+    handoff_summary(title, &point, changed_files, redact)
+}

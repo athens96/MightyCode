@@ -358,7 +358,14 @@ impl CodexApprovalChannel {
         let Some(response_method) = state.rpc.remove(&key) else { return };
         let result = meta::prop(root, "result").filter(|r| r.is_object());
         let Some(result) = result.filter(|_| meta::prop(root, "error").is_none()) else {
-            let message = format!("Codex {response_method} failed. Check CLI version, authentication and permissions.");
+            let detail = meta::prop(root, "error")
+                .and_then(|err| meta::text(err, "message"))
+                .map(|m| clean(Some(m), 1024, false))
+                .filter(|m| !m.is_empty());
+            let message = match detail {
+                Some(detail) => format!("Codex {response_method} failed: {detail}"),
+                None => format!("Codex {response_method} failed. Check CLI version, authentication and permissions."),
+            };
             self.fail_closed(state, effects, &message);
             return;
         };
@@ -485,7 +492,12 @@ impl CodexApprovalChannel {
                 return;
             }
             if meta::text_of(result, "status") != Some("completed") {
-                self.fail_closed(state, effects, "Codex turn failed or was interrupted.");
+                let detail = codex_error_detail(result.and_then(|r| meta::prop(r, "error")));
+                let message = match detail {
+                    Some(detail) => format!("Codex turn failed: {detail}"),
+                    None => "Codex turn failed or was interrupted.".to_string(),
+                };
+                self.fail_closed(state, effects, &message);
                 return;
             }
             Self::legacy(effects, &json!({"type": "turn.completed", "usage": state.usage.clone()}));
@@ -499,7 +511,13 @@ impl CodexApprovalChannel {
             return;
         }
         if method == "error" && !matches!(meta::prop(parameters, "willRetry"), Some(Value::Bool(true))) {
-            self.fail_closed(state, effects, "Codex turn returned an error.");
+            let detail = codex_error_detail(meta::prop(parameters, "error"))
+                .or_else(|| meta::text(parameters, "message").map(|m| clean(Some(m), 1024, false)).filter(|m| !m.is_empty()));
+            let message = match detail {
+                Some(detail) => format!("Codex turn returned an error: {detail}"),
+                None => "Codex turn returned an error.".to_string(),
+            };
+            self.fail_closed(state, effects, &message);
             return;
         }
         if method == "thread/tokenUsage/updated"
@@ -811,6 +829,18 @@ impl CodexApprovalChannel {
 
     fn legacy(effects: &mut Vec<Effect>, value: &Value) {
         effects.push(Effect::Consume(text_json::wire(value)));
+    }
+}
+
+fn codex_error_detail(error: Option<&Value>) -> Option<String> {
+    let error = error?;
+    let message = meta::text(error, "message").map(|m| clean(Some(m), 1024, false)).unwrap_or_default();
+    let info = meta::text(error, "codexErrorInfo").map(|m| clean(Some(m), 128, false)).unwrap_or_default();
+    match (message.is_empty(), info.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(message),
+        (true, false) => Some(info),
+        (false, false) => Some(format!("{message} ({info})")),
     }
 }
 

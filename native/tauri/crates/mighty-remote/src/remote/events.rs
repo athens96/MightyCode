@@ -368,6 +368,8 @@ fn run_event(o: &Map<String, Value>) -> Option<RunEvent> {
         todos: member(o, "todos")?,
         background: member(o, "background")?,
         antigravity_permission: member::<PermissionRequest>(o, "antigravityPermission")?,
+        usage_limit_reset: o.get("usageLimitReset").and_then(Value::as_str).map(str::to_string),
+        usage_limit_reset_epoch: o.get("usageLimitResetEpoch").and_then(Value::as_i64),
     })
 }
 

@@ -281,6 +281,10 @@ pub struct RunEvent {
     pub background: Option<BackgroundWork>,
     /// "antigravityPermission": the actions an Antigravity turn was refused, sent once the turn ended and before its run's final status.
     pub antigravity_permission: Option<PermissionRequest>,
+    /// MC-224: human-readable limit reset time when `reason == Some("usage_limit")`.
+    pub usage_limit_reset: Option<String>,
+    /// MC-224: Unix epoch seconds when the limit resets, if known.
+    pub usage_limit_reset_epoch: Option<i64>,
 }
 
 impl RunEvent {
@@ -304,6 +308,17 @@ impl RunEvent {
     /// `RunEvent.State`.
     pub fn state(session_id: &str, state: &str, reason: Option<&str>) -> RunEvent {
         RunEvent { status: Some(state.into()), reason: reason.map(str::to_string), ..RunEvent::new(session_id, "status") }
+    }
+
+    /// MC-224: terminal error status caused by a usage/quota limit, carrying optional reset info.
+    pub fn state_usage_limit(session_id: &str, state: &str, resets_at: Option<String>, resets_at_epoch: Option<i64>) -> RunEvent {
+        RunEvent {
+            status: Some(state.into()),
+            reason: Some("usage_limit".into()),
+            usage_limit_reset: resets_at,
+            usage_limit_reset_epoch: resets_at_epoch,
+            ..RunEvent::new(session_id, "status")
+        }
     }
 
     /// `RunEvent.Valid`: an event the state may apply.

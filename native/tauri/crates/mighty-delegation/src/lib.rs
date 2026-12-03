@@ -62,5 +62,6 @@ pub mod sidebar;
 pub mod store;
 pub mod text;
 pub mod tools;
+pub mod usage_limit;
 pub mod verify;
 pub mod worktree_ports;
