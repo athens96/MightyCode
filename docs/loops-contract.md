@@ -148,9 +148,11 @@ loop; anything else in them refuses the start):
    (`filesChanged`). The app closing pauses the loop without a judgement. Over SSH (MC-157), the diff from `baseCommit` and a bounded
    zip archive (up to 32 MB compressed, steering files stripped, no symlinks or traversal) are fetched over SSH so the local read-only
    judge can judge it, and the remote working tree is fingerprinted via a temporary git index before and after judgement so concurrent
-   remote edits trigger the same re-check/re-judge and `filesChanged` pause; if the copy is too large, SSH is unreachable, or nobody could
-   judge (no agent, no answer, no clear verdict, no base commit), the loop goes on, the record says `unavailable` (never `met`), and the
-   detail shows the reason.
+   remote edits trigger the same re-check/re-judge and `filesChanged` pause. If the copy is too large (MC-218), the loop's own agent can
+   have made it so (one large file it wrote), so this is never a pass: the record says `withheld` (shown as no judgement) and the loop
+   pauses (`pauseReason: "judgeWithheld"`); going on checks and judges again. If SSH is unreachable, or nobody could judge (no agent, no
+   answer, no clear verdict, no base commit), the loop goes on, the record says `unavailable` (never `met`), and the detail shows the
+   reason.
 2. **Improve.** Each lens (`security`, `correctness`, `performance`, `ux`) gets one turn a round (phase `improve`), at most 3 rounds, a
    round that kept nothing being the last. Before it the worktree is snapshotted; after it **every** criterion and the guard run again
    and the tests may not be fewer than before it. All passing: `kept`. Otherwise the worktree is put back as it was: `reverted`
@@ -217,7 +219,7 @@ The goal turn lists each criterion with its command and, for a `command` one wit
 |---|---|
 | `draft` | made by `loopDraft`, not started (only lives in the sheet) |
 | `running` | a turn or a check is under way (`phase` says which) |
-| `paused` | stopped after the current turn by the person, by the app restarting, or by itself (MC-132: `pauseReason: "checkTimedOut"` when a check outran its time twice — no repair of the code makes a check finish sooner, so the person decides; cleared when it goes on; MC-138 `judgeRejected`, MC-137 `restoreFailed`, MC-139 `filesChanged`, MC-157 `guardLost` when a guard that read the folder at the start cannot after a turn — its `unavailableReason` is then `sshLost`); `loopResume` continues |
+| `paused` | stopped after the current turn by the person, by the app restarting, or by itself (MC-132: `pauseReason: "checkTimedOut"` when a check outran its time twice — no repair of the code makes a check finish sooner, so the person decides; cleared when it goes on; MC-138 `judgeRejected`, MC-137 `restoreFailed`, MC-139 `filesChanged`, MC-218 `judgeWithheld` when the work could not be handed to the judge, MC-157 `guardLost` when a guard that read the folder at the start cannot after a turn — its `unavailableReason` is then `sshLost`); `loopResume` continues |
 | `passed` | every criterion passed with a clean guard |
 | `failed` | a stop condition ended it before a pass |
 | `stopped` | the person stopped it |

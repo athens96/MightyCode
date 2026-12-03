@@ -13,7 +13,7 @@ import { LoopProgressCard } from './LoopProgressCard';
 import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero } from './LoopReportSummary';
 import {
   drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, loopContinues, loopMergeAction, loopOffersResolve, offersDiscard,
-  pauseReasonWords, phaseWords, ranLong, stateChip, stopReasonWords,
+  noJudgement, pauseReasonWords, phaseWords, ranLong, stateChip, stopReasonWords,
 } from './model';
 import { JudgementCard, LoopRoundCard, turnLabel } from './LoopRoundCard';
 import {
@@ -226,7 +226,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   const stopLabel = pauseReasonWords(loop, t) || stopReasonWords(loop.stopReason, t);
   const checking = loop.state === 'running' && (loop.progress?.checks?.length ?? 0) > 0;
   const judgements = loop.judgements ?? [];
-  const latestJudgeUnavailable = judgements.length > 0 && judgements[judgements.length - 1]?.verdict === 'unavailable'
+  const latestJudgeUnavailable = judgements.length > 0 && noJudgement(judgements[judgements.length - 1]?.verdict)
     ? judgements[judgements.length - 1]
     : null;
   // MC-151: every turn in one line of time, the newest first.

@@ -6,7 +6,7 @@ import { Icon } from '../icons/Icon';
 import { StepDiff } from '../mighty/ResultRollUp';
 import { clockOf } from '../shell/reportRules';
 import { StatusGlyph } from '../shell/parts';
-import { failedCriterionLabel, formatDurationMs, formatUsd, guardFlagWords, improvementChip, judgeName, lensWords, verdictChip } from './model';
+import { failedCriterionLabel, formatDurationMs, formatUsd, guardFlagWords, improvementChip, judgeName, lensWords, noJudgement, verdictChip } from './model';
 import { diffShare, splitFilePath } from './report';
 import { answerLine, planDone, type LoopRound, type LoopTurn } from './rounds';
 import type { IterationOutcome, LoopJudgement, LoopRecord } from './types';
@@ -110,7 +110,7 @@ export function LoopRoundCard({ loop, turn, why, round, open, now, onToggle, onR
   const line = answerLine(round?.answer ?? '');
   const plan = planDone(round);
   const lacking = turn.judgements[0]?.verdict === 'notMet' ? answerLine(turn.judgements[0].reason) : '';
-  const judgeUnavailable = turn.judgements[0]?.verdict === 'unavailable' ? answerLine(turn.judgements[0].reason) : '';
+  const judgeUnavailable = noJudgement(turn.judgements[0]?.verdict) ? answerLine(turn.judgements[0]?.reason ?? '') : '';
   // The snapshots' own count when the round is here (it is what its list shows), else the record's.
   const files = round && round.files.length > 0 ? round.files.length + round.more : it.changedFiles;
   const showFoldedRow = failed.length > 0 || flags.length > 0 || flaky.length > 0 || (!open && (line || lacking || judgeUnavailable || plan.all > 0));

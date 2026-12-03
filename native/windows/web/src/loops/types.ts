@@ -106,7 +106,7 @@ export interface LoopImprovement {
 /** MC-138: what another agent said about the goal. */
 export interface LoopJudgement {
   at: string;
-  verdict: 'met' | 'notMet' | 'unavailable' | (string & {});
+  verdict: 'met' | 'notMet' | 'unavailable' | 'withheld' | (string & {});
   reason: string;
   agent?: string | null;
   model?: string | null;
@@ -164,7 +164,8 @@ export interface LoopRecord {
   requireNewTest?: boolean;
   /** Why the loop paused by itself; cleared when it goes on. MC-132 "checkTimedOut": a check outran its time twice. MC-137
    *  "restoreFailed": an improvement could not be taken back. MC-138 "judgeRejected": the judge said no three times in a row.
-   *  MC-139 "filesChanged": the files kept changing while they were judged. */
+   *  MC-139 "filesChanged": the files kept changing while they were judged. MC-218 "judgeWithheld": the work could not be
+   *  handed to the judge (an SSH folder too large). */
   pauseReason?: string | null;
   /** MC-135: the handle of the bot the loop made for itself (its pane is `paneId`, in its own worktree). */
   bot?: string | null;

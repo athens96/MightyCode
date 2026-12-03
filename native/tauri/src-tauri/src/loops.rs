@@ -984,7 +984,10 @@ async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Optio
         };
         match ssh_judge_material(host, ctx, base).await {
             Ok(material) => material,
-            Err(SshJudgeError::TooLarge) => return unavailable(l.get("loop.host.judge.sshTooLarge")),
+            // MC-218: the loop's agent can make the folder this large (one file it wrote), so this is no pass: the loop pauses.
+            Err(SshJudgeError::TooLarge) => {
+                return Judgement { verdict: loops::Verdict::Withheld, ..unavailable(l.get("loop.host.judge.sshTooLarge")) };
+            }
             Err(SshJudgeError::NoDiff) => return unavailable(l.get("loop.host.judge.noDiff")),
             Err(SshJudgeError::Ssh) => return unavailable(l.get("loop.host.judge.ssh")),
         }
@@ -1993,6 +1996,7 @@ fn finished(host: &Arc<Host>, record: &LoopRecord) {
                     match record.pause_reason.as_deref() {
                         Some("checkTimedOut") => "loop.host.note.pausedTimedOut",
                         Some("judgeRejected") => "loop.host.note.pausedJudge",
+                        Some("judgeWithheld") => "loop.host.note.pausedWithheld",
                         Some("restoreFailed") => "loop.host.note.pausedRestore",
                         Some("filesChanged") => "loop.host.note.pausedChanged",
                         _ => "loop.host.note.paused",

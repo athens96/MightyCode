@@ -54,6 +54,7 @@ const PAUSE_KEYS: Readonly<Record<string, string>> = {
   checkTimedOut: 'loop.ui.pause.checkTimedOut',
   guardLost: 'loop.ui.pause.guardLost',
   judgeRejected: 'loop.ui.pause.judgeRejected',
+  judgeWithheld: 'loop.ui.pause.judgeWithheld',
   restoreFailed: 'loop.ui.pause.restoreFailed',
   filesChanged: 'loop.ui.pause.filesChanged',
 };

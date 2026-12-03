@@ -211,6 +211,7 @@ const knownPauseKeys: Readonly<Record<string, string>> = {
   checkTimedOut: 'loop.ui.pause.checkTimedOut',
   guardLost: 'loop.ui.pause.guardLost',
   judgeRejected: 'loop.ui.pause.judgeRejected',
+  judgeWithheld: 'loop.ui.pause.judgeWithheld',
   restoreFailed: 'loop.ui.pause.restoreFailed',
   filesChanged: 'loop.ui.pause.filesChanged',
 };
@@ -400,7 +401,14 @@ const verdicts: Readonly<Record<string, { key: string; tone: LoopTone }>> = {
   met: { key: 'loop.ui.judge.met', tone: 'done' },
   notMet: { key: 'loop.ui.judge.notMet', tone: 'err' },
   unavailable: { key: 'loop.ui.judge.unavailable', tone: 'wait' },
+  // MC-218: no judgement because of what the work holds (an SSH folder too large to hand over): shown as one missing; the loop paused.
+  withheld: { key: 'loop.ui.judge.unavailable', tone: 'wait' },
 };
+
+/** MC-218: whether a judgement is none at all ('unavailable', or 'withheld' by what the work holds), never a pass. */
+export function noJudgement(verdict: LoopJudgement['verdict'] | undefined): boolean {
+  return verdict === 'unavailable' || verdict === 'withheld';
+}
 
 /** A judgement's chip. No judgement is said as one that is missing, never as a pass. */
 export function verdictChip(judgement: Pick<LoopJudgement, 'verdict'>, t: Translate): { label: string; tone: LoopTone } {

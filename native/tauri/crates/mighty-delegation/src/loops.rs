@@ -467,6 +467,9 @@ pub enum Verdict {
     NotMet,
     /// No judgement could be had (no agent, no answer, no clear verdict): said as such, never counted as one.
     Unavailable,
+    /// MC-218: no judgement could be had because of what the work itself holds (on an SSH machine, a folder too large to hand to the
+    /// judge): the loop's agent can make this, so it never passes the loop. The loop pauses for the person ("judgeWithheld").
+    Withheld,
 }
 
 /// MC-138: what another agent said about the goal.
@@ -1820,6 +1823,10 @@ async fn judged<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Judged {
     }
     match verdict {
         Verdict::NotMet => Judged::Rejected(reason),
+        Verdict::Withheld => {
+            record.pause_reason = Some("judgeWithheld".into());
+            Judged::Left(LoopState::Paused, None)
+        }
         Verdict::Met | Verdict::Unavailable => {
             let now = host.judge_fingerprint().await;
             match (before, now) {

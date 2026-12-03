@@ -3,7 +3,7 @@ import type { Translate } from '../i18n/locale';
 import {
   criterionDetail, criterionTitle, drivenMinutes, formatDurationMs, formatMinutes, formatUsd,
   guardFlagWords, hasGuardFlags, improveEndWords, improvementChip, iterationProgress, judgeName,
-  lensWords, loopReview, pauseReasonWords, stateChip, stopReasonWords, verdictChip,
+  lensWords, loopReview, noJudgement, pauseReasonWords, stateChip, stopReasonWords, verdictChip,
   type LoopReview, type LoopTone,
 } from './model';
 import { answerLine, loopTurns, roundOf, type LoopRound, type LoopRoundsAnswer, type LoopTurn } from './rounds';
@@ -117,7 +117,7 @@ export function isKeptTurn(turn: LoopTurn): boolean {
 
 /** Whether a turn had a failure, guard flag, flaky check, revert, or judge refusal/error. */
 export function isIssueTurn(turn: LoopTurn): boolean {
-  if (turn.judgements.some((j) => j.verdict === 'notMet' || j.verdict === 'unavailable')) return true;
+  if (turn.judgements.some((j) => j.verdict === 'notMet' || noJudgement(j.verdict))) return true;
   if (turn.kind === 'improvement') {
     return (
       turn.it.outcome === 'reverted' ||
