@@ -261,6 +261,20 @@ impl Continued<'_> {
     }
 }
 
+/// A basic regular expression (`grep -e`, POSIX) for a line that begins as a record's own line does: `{` and then `text`, every
+/// character of it literal. A record's line is one JSON object whose first member Claude Code writes first; inside a message or a tool's
+/// input the same text sits deeper in the line, so it never begins one.
+fn line_start(text: &str) -> String {
+    let mut pattern = String::from("^{");
+    for c in text.chars() {
+        if matches!(c, '\\' | '.' | '[' | ']' | '*' | '^' | '$') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern
+}
+
 /// The two values the far side's `/bin/sh` works out for a continued run, read by the command the login shell runs.
 const CONTINUED_MODE: &str = "MIGHTY_CODE_MODE";
 const CONTINUED_SETTINGS: &str = "MIGHTY_CODE_MODE_SETTINGS";
@@ -316,13 +330,15 @@ pub fn run_script_continuing(
     }
     // A pattern that names no record stays as it is, and `grep -s` says nothing of a file that is not there. MC-219: the first `grep`
     // stops at the first line found, so a record that never says so costs one quick read; a record that does is read once more for
-    // its newest line of the kind, which stands (as `code_mode::ran_in_code_mode` reads it here). MC-215: a record found says so in
+    // its newest line of the kind, which stands (as `code_mode::ran_in_code_mode` reads it here). Only a line that begins as the record's
+    // own does counts: the same text inside a tool's input (a JSON object written into the line unescaped) is no record line, and the
+    // model must not turn Code Mode on or off for the next run by writing it there. MC-215: a record found says so in
     // one line of its own on standard output ([`CONTINUED_TOLD`]) before the CLI starts: it reaches this computer live, a held run's
     // too (whose stderr comes back only as it ends), and its run keeps the line out of the pane.
     let look = format!(
         "{CONTINUED_MODE}=0\n{CONTINUED_SETTINGS}={off}\n\
          for r in \"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"/projects/*/{record}; do\n\
-         if grep -qsF -e {line} \"$r\" && grep -sF -e {kind} \"$r\" | tail -n 1 | grep -qF -e {line}; then \
+         if grep -qsF -e {line} \"$r\" && grep -s -e {kind} \"$r\" | tail -n 1 | grep -q -e {starts}; then \
          {CONTINUED_MODE}=1; {CONTINUED_SETTINGS}={on}; fi\n\
          done\n\
          if [ \"${CONTINUED_MODE}\" = 1 ]; then printf '%s\\n' {told}; fi\n\
@@ -331,7 +347,8 @@ pub fn run_script_continuing(
         on = quote(continued.settings_found),
         record = quote(name),
         line = quote(continued.line),
-        kind = quote(continued.kind()),
+        kind = quote(&line_start(continued.kind())),
+        starts = quote(&line_start(continued.line)),
         told = quote(CONTINUED_TOLD),
     );
     Ok(format!("cd {} || exit 1\n{look}\n{}", quote_dir(dir), login_exec(&inner)))
