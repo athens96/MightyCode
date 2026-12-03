@@ -12,9 +12,10 @@ import { closeLoopDetail } from './events';
 import { LoopProgressCard } from './LoopProgressCard';
 import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero } from './LoopReportSummary';
 import {
-  drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, loopContinues, loopMergeAction, loopOffersResolve, offersDiscard,
-  noJudgement, pauseReasonWords, phaseWords, ranLong, stateChip, stopReasonWords,
+  drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, loopContinues, loopFallbackAgents, loopMergeAction,
+  loopOffersResolve, offersDiscard, noJudgement, pauseReasonWords, phaseWords, ranLong, stateChip, stopReasonWords,
 } from './model';
+import type { WizardModel } from '../shell/botWizardRules';
 import { JudgementCard, LoopRoundCard, turnLabel } from './LoopRoundCard';
 import {
   buildLoopReport, filterTurns, formatLoopReportMarkdown,
@@ -49,7 +50,8 @@ export async function copyLoopReport(
 
 export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; initialRounds?: LoopRoundsAnswer | null }) {
   const { t, bridge, store } = useServices();
-  const [busy, setBusy] = useState<'pause' | 'resume' | 'stop' | 'forget' | 'merge' | 'resolve' | null>(null);
+  const [busy, setBusy] = useState<'pause' | 'resume' | 'stop' | 'forget' | 'merge' | 'resolve' | 'fallback' | null>(null);
+  const [wizardAgents, setWizardAgents] = useState<WizardModel['agents'] | null>(null);
   // MC-206: what the last merge said when it did not merge, and whether the bot was asked to resolve a conflict.
   const [mergeSaid, setMergeSaid] = useState<string | null>(null);
   const [resolveSent, setResolveSent] = useState(false);
@@ -67,6 +69,9 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
 
   const paneOpen = useStoreSelector((state) => state.snapshot?.sessions.some((s) => s.id === loop.paneId) ?? false);
   const paneTitle = useStoreSelector((state) => state.snapshot?.sessions.find((s) => s.id === loop.paneId)?.title);
+  const paneProvider = useStoreSelector((state) => state.snapshot?.sessions.find((s) => s.id === loop.paneId)?.provider ?? '');
+  const labsHandoff = useStoreSelector((state) => state.snapshot?.usageLimitHandoff === true);
+  const loopWorkspace = useStoreSelector((state) => state.snapshot?.workspaces.find((w) => w.id === loop.workspaceId));
   // MC-135: the loop's own bot works on a branch of its own worktree.
   const branch = useStoreSelector((state) => state.snapshot?.sessions.find((s) => s.id === loop.paneId)?.paneWorktree?.branch);
   const baseBranch = useStoreSelector((state) => state.snapshot?.sessions.find((s) => s.id === loop.paneId)?.paneWorktree?.baseBranch);
@@ -218,6 +223,44 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   const elapsed = drivenMinutes(loop, now);
   const long = ranLong(loop, now);
   const finished = isFinished(loop);
+  const showFallbackControl = labsHandoff && !finished && Boolean(loopWorkspace && !loopWorkspace.ssh && !loopWorkspace.remote);
+
+  useEffect(() => {
+    if (!showFallbackControl) return;
+    let active = true;
+    void bridge.call<WizardModel>('botWizard').then(
+      (model) => { if (active && Array.isArray(model?.agents)) setWizardAgents(model.agents); },
+      () => {},
+    );
+    return () => { active = false; };
+  }, [bridge, showFallbackControl]);
+
+  const fallbackOptions = useMemo(() => {
+    const base = wizardAgents
+      ? wizardAgents.filter((a) => ['claude', 'codex', 'gemini'].includes(a.id) && a.available !== false && a.signedIn === true)
+      : loopFallbackAgents;
+    const current = loop.usageLimitFallback ?? '';
+    return base.filter((a) => a.id !== paneProvider || a.id === current);
+  }, [wizardAgents, paneProvider, loop.usageLimitFallback]);
+
+  const updateFallback = useCallback(async (next: string | null) => {
+    setBusy('fallback');
+    setError(null);
+    try {
+      await bridge.call('loopSetUsageLimitFallback', { id: loop.id, fallback: next ?? 'off' });
+    } catch (failure) {
+      if (mounted.current) setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      if (mounted.current) setBusy(null);
+    }
+  }, [bridge, loop.id]);
+
+  const switchedFromLabel = loop.switchedFromProvider
+    ? (loopFallbackAgents.find((a) => a.id === loop.switchedFromProvider)?.label ?? loop.switchedFromProvider)
+    : null;
+  const activeAgentLabel = paneProvider
+    ? (loopFallbackAgents.find((a) => a.id === paneProvider)?.label ?? paneProvider)
+    : null;
   const guardFlags = loop.guard?.flags ?? [];
   const touched = loop.guard?.touched ?? [];
   const showGuardCard = hasGuardFlags(loop) || touched.length > 0;
@@ -380,6 +423,41 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
             <div className="loop-detail-long" role="status" data-testid="loop-judge-unavailable">
               <span className="loop-dot tone-wait" aria-hidden="true" />
               <span>{t('loop.ui.judge.title')} · {t('loop.ui.judge.unavailable')}: {latestJudgeUnavailable.reason}</span>
+            </div>
+          )}
+          {switchedFromLabel && activeAgentLabel && switchedFromLabel !== activeAgentLabel && (
+            <div className="loop-detail-long" role="status" data-testid="loop-detail-switched">
+              <Icon name="refresh-cw" size={12} weight={2} />
+              <span>{t('loop.ui.fallback.switchedNote', { from: switchedFromLabel, to: activeAgentLabel })}</span>
+            </div>
+          )}
+          {showFallbackControl && (
+            <div className="loop-detail-fallback" data-testid="loop-detail-fallback">
+              <label className="loop-detail-fallback-toggle">
+                <input
+                  type="checkbox"
+                  data-testid="loop-detail-fallback-toggle"
+                  checked={Boolean(loop.usageLimitFallback)}
+                  disabled={busy !== null}
+                  onChange={(event) => void updateFallback(event.target.checked ? 'auto' : null)}
+                />
+                <span>{t('loop.ui.fallback.toggle')}</span>
+              </label>
+              {Boolean(loop.usageLimitFallback) && (
+                <select
+                  className="dialog-field loop-detail-fallback-select"
+                  data-testid="loop-detail-fallback-agent"
+                  aria-label={t('loop.ui.fallback.agent')}
+                  value={loop.usageLimitFallback ?? 'auto'}
+                  disabled={busy !== null}
+                  onChange={(event) => void updateFallback(event.target.value)}
+                >
+                  <option value="auto">{t('loop.ui.fallback.auto')}</option>
+                  {fallbackOptions.map((a) => (
+                    <option key={a.id} value={a.id}>{a.label}</option>
+                  ))}
+                </select>
+              )}
             </div>
           )}
           {error && <div className="loop-detail-error" role="alert" data-testid="loop-detail-error">{error}</div>}

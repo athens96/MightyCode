@@ -43,7 +43,10 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "bot": "모카",                  // MC-135: the handle of the loop's own bot
   "improve": { "lenses": ["security"], "rounds": 1 }, "improvements": [ /* the ledger */ ], "improveEnd": "rounds", // MC-137
   "judge": "auto", "judgements": [ /* oldest first */ ], "judgedBefore": 3, // MC-138; judgedBefore: refusals the person went on after
-  "pauseReason": "judgeRejected" // why it paused itself (see States)
+  "pauseReason": "judgeRejected", // why it paused itself (see States; also "usageLimit" in MC-227)
+  "usageLimitFallback": "auto",  // MC-227: optional ("auto" | "claude" | "codex" | "gemini"); absent when off
+  "limitResetsAt": "5:00 PM",    // MC-227: sanitized quota reset hint when paused for "usageLimit"
+  "switchedFromProvider": "claude" // MC-227: previous agent when switched in-place after a usage limit
 }
 ```
 
@@ -223,7 +226,7 @@ The goal turn lists each criterion with its command and, for a `command` one wit
 |---|---|
 | `draft` | made by `loopDraft`, not started (only lives in the sheet) |
 | `running` | a turn or a check is under way (`phase` says which) |
-| `paused` | stopped after the current turn by the person, by the app restarting, or by itself (MC-132: `pauseReason: "checkTimedOut"` when a check outran its time twice — no repair of the code makes a check finish sooner, so the person decides; cleared when it goes on; MC-138 `judgeRejected`, MC-137 `restoreFailed`, MC-139 `filesChanged`, MC-218 `judgeWithheld` when the work could not be handed to the judge, MC-157 `guardLost` when a guard that read the folder at the start cannot after a turn — its `unavailableReason` is then `sshLost`); `loopResume` continues |
+| `paused` | stopped after the current turn by the person, by the app restarting, or by itself (MC-132: `pauseReason: "checkTimedOut"` when a check outran its time twice — no repair of the code makes a check finish sooner, so the person decides; cleared when it goes on; MC-138 `judgeRejected`, MC-137 `restoreFailed`, MC-139 `filesChanged`, MC-218 `judgeWithheld` when the work could not be handed to the judge, MC-157 `guardLost` when a guard that read the folder at the start cannot after a turn — its `unavailableReason` is then `sshLost`, MC-227 `usageLimit` with optional `limitResetsAt` when an agent hits its usage limit and fallback continuation is off or unavailable); `loopResume` continues |
 | `passed` | every criterion passed with a clean guard |
 | `failed` | a stop condition ended it before a pass |
 | `stopped` | the person stopped it |
@@ -243,7 +246,8 @@ goal is sent, so no turn is spent and the agent is not led to make the missing f
 |---|---|---|
 | `loopList` | `{}` | `{ "enabled": bool, "loops": LoopRecord[] }` newest first, at most 50 |
 | `loopDraft` | `{ "paneId", "goal" }` | a `LoopRecord` in `draft`: its `criteria` proposed from the workspace's approved `verify` (one `verifyConfig` criterion per command, plus the browser check), each titled in plain words (MC-130: a verify one by its name, its `command` and `cwd` copied for the detail line only — it still runs the approved config by name; the browser check 화면에 오류가 없음), or without one (MC-129) the checks the folder's projects suggest as `command` criteria with their `cwd`, titled like "Rust 테스트가 모두 통과" (tests, L2; up to six suites, so a deeper app folder is not crowded out by shallower ones, and two that would read alike get their folder after the title: MC-131) then "JS/TS 타입 검사가 통과", "… 린트 검사가 통과", "Rust 빌드가 통과" (`npm run typecheck`, `npm run lint`, `cargo check`: L1, which the sheet leaves unticked while there are tests) (`npm test` where a package.json has a real test script, `cargo test` at the top-most Cargo.toml, `go test ./...`, `pytest`; root first, then up to three levels down), and its default `limits` |
-| `loopStart` | `{ "workspaceId", "agent", "model"?, "goal", "criteria": Criterion[], "limits", "improve"?: {"lenses", "rounds"}, "judge"?: "auto"\|"off"\|agent }` or, in a pane, `{ "paneId", "goal", "criteria", "limits" }` | the started `LoopRecord`. Starting is the person's approval of the criteria; they are locked (hash) from here |
+| `loopStart` | `{ "workspaceId", "agent", "model"?, "goal", "criteria": Criterion[], "limits", "improve"?: {"lenses", "rounds"}, "judge"?: "auto"\|"off"\|agent, "usageLimitFallback"?: "off"\|"auto"\|agent }` or, in a pane, `{ "paneId", "goal", "criteria", "limits" }` | the started `LoopRecord`. Starting is the person's approval of the criteria; they are locked (hash) from here |
+| `loopSetUsageLimitFallback` | `{ "id", "fallback": null \| "off" \| "auto" \| "claude" \| "codex" \| "gemini" }` | MC-227: updates a running or paused local loop's usage-limit continuation target live (requires Settings › Labs switch ON when enabling) |
 | `loopPause` | `{ "id" }` | the record |
 | `loopResume` | `{ "id" }` | the record |
 | `loopStop` | `{ "id" }` | the record |

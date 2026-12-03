@@ -400,9 +400,17 @@ impl Runs {
                             crate::notices::on_run_ended(&pump, session, ended);
                             let cost = crate::usage_report::on_run_finished(&pump, session);
                             crate::control::run_finished(&pump, session, ended, cost);
-                            // MC-118: a loop's turn ended (its checks replace the verification gate); else MC-48's gate (or the end of the
-                            // repair turn it waits for).
-                            if !crate::loops::on_run_finished(&pump, session, ended, cost) {
+                            // MC-118 / MC-227: a loop's turn ended (its checks replace the verification gate, and usage limits either
+                            // switch the loop pane's agent in-place or pause the loop cleanly); else MC-48's gate.
+                            if !crate::loops::on_run_finished(
+                                &pump,
+                                session,
+                                ended,
+                                cost,
+                                reason.as_deref(),
+                                limit_reset.as_deref(),
+                                *limit_reset_epoch,
+                            ) {
                                 crate::verify::on_run_finished(&pump, session, ended);
                             }
                             // MC-52: SSH compare children are regular SSH pane worktrees rather than delegation children, so notify compare.

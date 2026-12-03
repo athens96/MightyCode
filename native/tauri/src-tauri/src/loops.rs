@@ -9,7 +9,7 @@
 //! - A pane with a running or paused loop gets no turn-end verification of its own ([`occupies`]).
 //! - A loop that was running when the app quit comes back paused.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -50,6 +50,8 @@ struct Live {
     control: Control,
     /// The turn being waited for: told how it ended.
     waiting: Option<oneshot::Sender<TurnOutcome>>,
+    /// MC-227: live usage-limit continuation setting (toggleable while running without losing updates on `AppLoopHost::update`).
+    usage_limit_fallback: Option<String>,
 }
 
 static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Default::default);
@@ -303,10 +305,18 @@ fn has_loop(pane: &str) -> bool {
 
 // ── a turn's end ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/// A pane's run ended as `ended` (runs.rs, with the cost the usage ledger gave it): the loop waiting for the turn is told. True when
-/// the pane has a loop (its turn-end verification is then skipped).
-pub fn on_run_finished(host: &Arc<Host>, pane: &str, ended: &str, cost: Option<f64>) -> bool {
-    turn_ended(pane, || turn_outcome(ended, newest_run(host, pane), cost))
+/// A pane's run ended as `ended` (runs.rs, with the cost the usage ledger gave it and any usage-limit reset info): the loop
+/// waiting for the turn is told. True when the pane has a loop (its turn-end verification is then skipped).
+pub fn on_run_finished(
+    host: &Arc<Host>,
+    pane: &str,
+    ended: &str,
+    cost: Option<f64>,
+    reason: Option<&str>,
+    resets_at: Option<&str>,
+    resets_at_epoch: Option<i64>,
+) -> bool {
+    turn_ended(pane, || turn_outcome_with_limit(ended, newest_run(host, pane), cost, reason, resets_at, resets_at_epoch))
 }
 
 /// The turn end of `pane` handed to its live loop (`outcome` read only when one waits). LIVE is let go before `occupies` takes it
@@ -327,6 +337,21 @@ fn turn_outcome(ended: &str, run_id: Option<String>, cost_usd: Option<f64>) -> T
         "stopped" => TurnOutcome::Person,
         _ => TurnOutcome::Ended { run_id, cost_usd },
     }
+}
+
+/// MC-227: classifies `usage_limit` run errors as [`TurnOutcome::UsageLimit`] so the loop driver can switch agents or pause cleanly.
+fn turn_outcome_with_limit(
+    ended: &str,
+    run_id: Option<String>,
+    cost_usd: Option<f64>,
+    reason: Option<&str>,
+    resets_at: Option<&str>,
+    resets_at_epoch: Option<i64>,
+) -> TurnOutcome {
+    if ended == "error" && reason == Some("usage_limit") {
+        return TurnOutcome::UsageLimit { run_id, cost_usd, resets_at: resets_at.map(str::to_string), resets_at_epoch };
+    }
+    turn_outcome(ended, run_id, cost_usd)
 }
 
 fn newest_run(host: &Host, pane: &str) -> Option<String> {
@@ -355,6 +380,10 @@ struct AppLoopHost {
     bot: bool,
     /// MC-151: the newest turn's run: what the checks after it are put to.
     turn_run: Option<String>,
+    /// MC-227: providers that hit a usage limit during this drive (deprioritized by auto judge).
+    limit_hit_providers: Vec<String>,
+    /// MC-227: providers already tried during the current turn (prevents bouncing back in a single turn).
+    turn_tried_providers: HashSet<String>,
 }
 
 impl AppLoopHost {
@@ -401,6 +430,7 @@ impl LoopHost for AppLoopHost {
             if let Some(live) = lock(&LIVE).get_mut(&self.id) {
                 live.waiting = None;
             }
+            let _ = crate::usage_limit::take_inline_handoff(&pane);
             return TurnOutcome::Ended { run_id: None, cost_usd: None };
         }
         self.submission = current_submission(&host, &pane).unwrap_or(self.submission);
@@ -426,9 +456,15 @@ impl LoopHost for AppLoopHost {
         if let Some(live) = lock(&LIVE).get_mut(&self.id) {
             live.waiting = None;
         }
-        if let TurnOutcome::Done { run_id: Some(run), .. } | TurnOutcome::Ended { run_id: Some(run), .. } = &outcome {
+        if let TurnOutcome::Done { run_id: Some(run), .. }
+        | TurnOutcome::Ended { run_id: Some(run), .. }
+        | TurnOutcome::UsageLimit { run_id: Some(run), .. } = &outcome
+        {
             self.turn_run = Some(run.clone());
             self.keep_round(run);
+        }
+        if matches!(outcome, TurnOutcome::Done { .. }) {
+            self.turn_tried_providers.clear();
         }
         // The person sent something while the turn ran: the loop is theirs to stop.
         if matches!(outcome, TurnOutcome::Done { .. }) && self.person_acted() {
@@ -612,6 +648,7 @@ impl LoopHost for AppLoopHost {
             live.control = control_after(record.state, live.control);
             // Asked for and not reached yet: the driver's copy of the record does not know, the page must.
             record.pausing = record.state == LoopState::Running && live.control == Control::Pause;
+            record.usage_limit_fallback = live.usage_limit_fallback.clone();
         }
         save(&self.host, &record);
     }
@@ -650,8 +687,9 @@ impl LoopHost for AppLoopHost {
 
     async fn judge(&mut self, record: &LoopRecord) -> Option<Judgement> {
         let host = self.host.clone();
-        let (ctx, record, snapshot) = (self.ctx.clone(), record.clone(), self.snapshot_to_judge().await);
-        let asked = judge(&host, &ctx, &record, snapshot);
+        let (ctx, record, snapshot, exhausted) =
+            (self.ctx.clone(), record.clone(), self.snapshot_to_judge().await, self.limit_hit_providers.clone());
+        let asked = judge(&host, &ctx, &record, snapshot, &exhausted);
         tokio::pin!(asked);
         loop {
             tokio::select! {
@@ -669,6 +707,103 @@ impl LoopHost for AppLoopHost {
                 }
             }
         }
+    }
+
+    async fn handle_usage_limit(
+        &mut self,
+        record: &mut LoopRecord,
+        prompt: &str,
+        resets_at: Option<&str>,
+        resets_at_epoch: Option<i64>,
+    ) -> bool {
+        if !worktree_stands(self.bot, &self.ctx) || self.ctx.ssh() {
+            return false;
+        }
+        let fallback_raw =
+            lock(&LIVE).get(&self.id).map(|l| l.usage_limit_fallback.clone()).unwrap_or_else(|| record.usage_limit_fallback.clone());
+        record.usage_limit_fallback = fallback_raw.clone();
+        let target = mighty_delegation::usage_limit::FallbackTarget::parse(fallback_raw.as_deref());
+        if !target.is_on() {
+            return false;
+        }
+        let old_provider = self.ctx.provider.clone();
+        if !self.limit_hit_providers.iter().any(|p| p == &old_provider) {
+            self.limit_hit_providers.push(old_provider.clone());
+        }
+        self.turn_tried_providers.insert(old_provider.clone());
+        crate::usage_limit::note_provider_exhausted(&old_provider, resets_at_epoch);
+
+        crate::bodies::ensure(&self.host, &[&self.ctx.pane]);
+        let (pane, workspace) = {
+            let view = self.host.view();
+            if !view.snapshot.usage_limit_handoff_on() {
+                return false;
+            }
+            let Some(pane) = view.snapshot.session(&self.ctx.pane).cloned() else { return false };
+            let Some(ws) = view.snapshot.workspace(pane.workspace_id()).cloned() else { return false };
+            (pane, ws)
+        };
+        let Some(choice) = crate::usage_limit::choose_loop_fallback(&self.host, &workspace, &pane, &target, &self.turn_tried_providers)
+        else {
+            return false;
+        };
+
+        let folder = pane
+            .pane_worktree
+            .as_ref()
+            .map(|w| w.run_folder().to_string())
+            .or_else(|| pane.working_folder.clone())
+            .unwrap_or_else(|| workspace.path().to_string());
+        let files = crate::usage_limit::changed_files_for(&self.host, &workspace, &folder, pane.pane_worktree.as_ref()).await;
+        let handoff = mighty_run::fork::usage_limit_handoff_summary(
+            pane.title(),
+            &pane,
+            &old_provider,
+            Some(prompt),
+            &files,
+            &crate::git_workbench::redact_secret_text,
+        );
+
+        let from_label = mighty_core::model_label::provider_label(&old_provider);
+        let to_label = mighty_core::model_label::provider_label(&choice.provider);
+        let note = match resets_at.filter(|r| !r.is_empty()) {
+            Some(reset) => self.host.locale.get_with(
+                "usageLimit.loop.switchedWithReset",
+                &[("from", from_label), ("to", to_label), ("reset", reset)],
+            ),
+            None => self.host.locale.get_with("usageLimit.loop.switched", &[("from", from_label), ("to", to_label)]),
+        };
+
+        let switched = crate::composer::switch_provider_preserving_permission(
+            &self.host,
+            &pane,
+            &choice.provider,
+            &choice.permission_mode,
+            None,
+            Some(note),
+        );
+        let pane_id = self.ctx.pane.clone();
+        let _ = self.host.view().update(move |snap| {
+            if let Some(sessions) = snap.sessions.as_mut() {
+                for s in sessions.iter_mut() {
+                    if s.id() == pane_id {
+                        *s = Arc::new(switched.clone());
+                        break;
+                    }
+                }
+            }
+        });
+        let snap = self.host.view().snapshot.clone();
+        crate::models::refresh(&self.host, &snap, &self.ctx.pane, true);
+
+        self.ctx.provider = choice.provider.clone();
+        self.ctx.model = None;
+        self.turn_tried_providers.insert(choice.provider.clone());
+        record.switched_from_provider = Some(old_provider);
+        crate::usage_limit::set_inline_handoff(&self.ctx.pane, handoff);
+        self.host.schedule();
+        self.host.log.line(&format!("loop {}: usage limit -> switched to {}", self.id, choice.provider));
+        true
     }
 }
 
@@ -959,14 +1094,16 @@ async fn ssh_judge_material(host: &Arc<Host>, ctx: &Context, base: &str) -> Resu
 }
 
 /// Another agent's judgement of the goal: the one named, else the first installed and signed-in one that did not do the work and gives a
-/// clear verdict, else the agent that did in a conversation of its own (said as such). Read-only ([`crate::advisor::ask_within`]), in a
-/// copy of the work ([`JudgeCopy`]).
-async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Option<String>) -> Judgement {
+/// clear verdict (preferring agents not hit by a usage limit), else the agent that did in a conversation of its own (said as such).
+/// Read-only ([`crate::advisor::ask_within`]), in a copy of the work ([`JudgeCopy`]).
+async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Option<String>, exhausted: &[String]) -> Judgement {
     let l = host.locale;
     let named = record.judge.clone().filter(|j| j != "auto");
     let mut order: Vec<String> = named.into_iter().collect();
     if order.is_empty() {
-        order.extend(crate::advisor::ADVISORS.iter().filter(|a| **a != ctx.provider).map(|a| a.to_string()));
+        let is_exhausted = |a: &str| exhausted.iter().any(|e| e == a) || crate::usage_limit::is_provider_in_cooldown(a);
+        order.extend(crate::advisor::ADVISORS.iter().filter(|a| **a != ctx.provider && !is_exhausted(a)).map(|a| a.to_string()));
+        order.extend(crate::advisor::ADVISORS.iter().filter(|a| **a != ctx.provider && is_exhausted(a)).map(|a| a.to_string()));
         order.extend(crate::advisor::ADVISORS.iter().filter(|a| **a == ctx.provider).map(|a| a.to_string()));
     }
     let mut agents = Vec::new();
@@ -1789,6 +1926,7 @@ async fn start_with(
     });
     record.improve = after.improve;
     record.judge = after.judge;
+    record.usage_limit_fallback = after.usage_limit_fallback.filter(|_| !ctx.ssh() && host.view().snapshot.usage_limit_handoff_on());
     record.phase = loops::LoopPhase::Prepare;
     save(host, &record);
     crate::pane_worktree::append_system_note(host, pane, l.get_with("loop.host.note.started", &[("title", &record.title)]));
@@ -1796,15 +1934,35 @@ async fn start_with(
     Ok(record)
 }
 
-/// What a loop does once its criteria pass (MC-137, MC-138).
+/// What a loop does once its criteria pass (MC-137, MC-138) and whether it falls back on usage limits (MC-227).
 #[derive(Default)]
 pub struct After {
     improve: Option<loops::Improve>,
     judge: Option<String>,
+    usage_limit_fallback: Option<String>,
+}
+
+/// MC-227: parses `usageLimitFallback` (`null` | `"off"` -> None, `"auto"` | supported provider -> Some(..)).
+/// Returns `None` on invalid types or unsupported agent names so invalid input is rejected.
+fn parse_usage_limit_fallback(value: &Value) -> Option<Option<String>> {
+    match value {
+        Value::Null => Some(None),
+        Value::String(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed == "off" {
+                Some(None)
+            } else if trimmed == "auto" || mighty_core::model::USAGE_LIMIT_PROVIDERS.contains(&trimmed) {
+                Some(Some(trimmed.to_string()))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 impl After {
-    /// The page's `improve` and `judge`; None (refused) when one of them is something else than it may be.
+    /// The page's `improve`, `judge`, and optional `usageLimitFallback`; None (refused) when one of them is invalid.
     fn read(args: &Value) -> Option<After> {
         let improve = match &args["improve"] {
             Value::Null => None,
@@ -1816,7 +1974,8 @@ impl After {
             Value::String(who) if who == "auto" || crate::advisor::ADVISORS.contains(&who.as_str()) => Some(who.clone()),
             _ => return None,
         };
-        Some(After { improve, judge })
+        let usage_limit_fallback = parse_usage_limit_fallback(&args["usageLimitFallback"])?;
+        Some(After { improve, judge, usage_limit_fallback })
     }
 }
 
@@ -1905,7 +2064,15 @@ async fn prepare(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, preparati
 /// Makes the loop's folder ready, reads the guard's baseline there (after the setup: what it changed is the start, not the agent's),
 /// then drives it from its goal.
 fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option<Preparation>) {
-    lock(&LIVE).insert(record.id.clone(), Live { pane: ctx.pane.clone(), control: Control::Go, waiting: None });
+    lock(&LIVE).insert(
+        record.id.clone(),
+        Live {
+            pane: ctx.pane.clone(),
+            control: Control::Go,
+            waiting: None,
+            usage_limit_fallback: record.usage_limit_fallback.clone(),
+        },
+    );
     let host = host.clone();
     tauri::async_runtime::spawn(async move {
         let mut record = record;
@@ -1969,12 +2136,20 @@ fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option
 }
 
 fn spawn(host: &Arc<Host>, ctx: Context, record: LoopRecord, baseline: GuardBaseline, start: Start) {
-    lock(&LIVE).insert(record.id.clone(), Live { pane: ctx.pane.clone(), control: Control::Go, waiting: None });
+    lock(&LIVE).insert(
+        record.id.clone(),
+        Live {
+            pane: ctx.pane.clone(),
+            control: Control::Go,
+            waiting: None,
+            usage_limit_fallback: record.usage_limit_fallback.clone(),
+        },
+    );
     let host = host.clone();
     tauri::async_runtime::spawn(async move { drive_to_end(&host, ctx, record, baseline, start).await });
 }
 
-async fn drive_to_end(host: &Arc<Host>, ctx: Context, mut record: LoopRecord, baseline: GuardBaseline, mut start: Start) {
+async fn drive_to_end(host: &Arc<Host>, mut ctx: Context, mut record: LoopRecord, baseline: GuardBaseline, mut start: Start) {
     loop {
         let submission = current_submission(host, &ctx.pane).unwrap_or_default();
         let words = words(host);
@@ -1989,11 +2164,15 @@ async fn drive_to_end(host: &Arc<Host>, ctx: Context, mut record: LoopRecord, ba
             before_minutes,
             bot: record.bot.is_some(),
             turn_run: record.last_run(),
+            limit_hit_providers: Vec::new(),
+            turn_tried_providers: HashSet::new(),
         };
         loops::drive(&mut driver, &mut record, start, &words).await;
+        ctx = driver.ctx.clone();
         record.active_minutes = driver.elapsed_minutes();
         record.active_at = Some(time::now_o());
-        let control = lock(&LIVE).get(&record.id).map(|l| l.control);
+        let (control, live_fallback) = lock(&LIVE).get(&record.id).map(|l| (Some(l.control), l.usage_limit_fallback.clone())).unwrap_or((None, record.usage_limit_fallback.clone()));
+        record.usage_limit_fallback = live_fallback;
         // 계속 pressed after the driver had already decided to pause: it goes on, checking first (its Ok must not leave it paused).
         if restart_after_pause(record.state, control) && !host.closing() {
             record.state = LoopState::Running;
@@ -2006,12 +2185,15 @@ async fn drive_to_end(host: &Arc<Host>, ctx: Context, mut record: LoopRecord, ba
             record.state = LoopState::Stopped;
             record.phase = loops::LoopPhase::Done;
             record.pause_reason = None;
+            record.limit_resets_at = None;
             record.stop_reason = Some(LoopStop::Person);
             record.finished_at = Some(time::now_o());
         }
         break;
     }
-    lock(&LIVE).remove(&record.id);
+    if let Some(live) = lock(&LIVE).remove(&record.id) {
+        record.usage_limit_fallback = live.usage_limit_fallback;
+    }
     lock(&PROGRESS).remove(&record.id);
     save(host, &record);
     finished(host, &record);
@@ -2057,23 +2239,39 @@ fn finished(host: &Arc<Host>, record: &LoopRecord) {
             }
         }
         LoopState::Paused => {
-            crate::pane_worktree::append_system_note(
-                host,
-                &record.pane_id,
-                // MC-132: a loop that paused itself says why: a check that outran its time twice is the person's to decide.
-                l.get_with(
-                    match record.pause_reason.as_deref() {
-                        Some("checkTimedOut") => "loop.host.note.pausedTimedOut",
-                        Some("judgeRejected") => "loop.host.note.pausedJudge",
-                        Some("judgeWithheld") => "loop.host.note.pausedWithheld",
-                        Some("restoreFailed") => "loop.host.note.pausedRestore",
-                        Some("filesChanged") => "loop.host.note.pausedChanged",
-                        _ => "loop.host.note.paused",
-                    },
-                    // MC-218: why the work could not be handed to the judge (the judgement's own reason).
-                    &[("title", &record.title), ("reason", record.judgements.last().map_or("", |j| j.reason.as_str()))],
-                ),
-            );
+            if record.pause_reason.as_deref() == Some("usageLimit") {
+                let (note, body) = match record.limit_resets_at.as_deref().filter(|r| !r.is_empty()) {
+                    Some(reset) => (
+                        l.get_with("loop.host.note.pausedUsageLimit", &[("title", &record.title), ("reset", reset)]),
+                        l.get_with("loop.ui.pause.usageLimitWithReset", &[("reset", reset)]),
+                    ),
+                    None => (
+                        l.get_with("loop.host.note.pausedUsageLimitNoTime", &[("title", &record.title)]),
+                        l.get("loop.ui.pause.usageLimit"),
+                    ),
+                };
+                crate::pane_worktree::append_system_note(host, &record.pane_id, note);
+                let title = l.get_with("loop.host.notify.title", &[("title", &record.title)]);
+                crate::notifications::notify_custom(host, title, body);
+            } else {
+                crate::pane_worktree::append_system_note(
+                    host,
+                    &record.pane_id,
+                    // MC-132: a loop that paused itself says why: a check that outran its time twice is the person's to decide.
+                    l.get_with(
+                        match record.pause_reason.as_deref() {
+                            Some("checkTimedOut") => "loop.host.note.pausedTimedOut",
+                            Some("judgeRejected") => "loop.host.note.pausedJudge",
+                            Some("judgeWithheld") => "loop.host.note.pausedWithheld",
+                            Some("restoreFailed") => "loop.host.note.pausedRestore",
+                            Some("filesChanged") => "loop.host.note.pausedChanged",
+                            _ => "loop.host.note.paused",
+                        },
+                        // MC-218: why the work could not be handed to the judge (the judgement's own reason).
+                        &[("title", &record.title), ("reason", record.judgements.last().map_or("", |j| j.reason.as_str()))],
+                    ),
+                );
+            }
         }
         LoopState::Draft | LoopState::Running => {}
     }
@@ -2148,7 +2346,8 @@ pub async fn resume(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
     }
     // MC-149: what came meanwhile (a stop, another 계속) decides, not the copy read above.
     let Some(record) = take_up(host, id, ended) else { return Err(l.get("loop.host.error.notPaused")) };
-    if record.iterations.is_empty() {
+    let has_saved_baseline = guard_path(host, id).is_file() || record.baseline.is_some();
+    if record.iterations.is_empty() && !has_saved_baseline {
         // MC-136: stopped before its first turn: made ready again (what is there already is left alone), its goal still to send.
         let preparation = record.bot.is_some().then(|| Preparation { task: None, source: PathBuf::from(ctx.workspace.path()) });
         begin(host, ctx, record.clone(), preparation);
@@ -2156,7 +2355,8 @@ pub async fn resume(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
     }
     let baseline: GuardBaseline =
         std::fs::read(guard_path(host, id)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-    spawn(host, ctx, record.clone(), baseline, Start::Check);
+    let start = record.resume_start(&words(host));
+    spawn(host, ctx, record.clone(), baseline, start);
     Ok(record)
 }
 
@@ -2489,6 +2689,44 @@ pub fn register(methods: &mut Registry) {
         let forgotten = forget(&host, &arg(&args, "id")?).await?;
         Ok(json!({ "forgotten": forgotten }))
     });
+
+    methods.add("loopSetUsageLimitFallback", |host: Arc<Host>, args| async move {
+        let id = arg(&args, "id")?;
+        let fallback = parse_usage_limit_fallback(&args["fallback"]).ok_or_else(|| "Invalid request.".to_string())?;
+        let record = set_usage_limit_fallback(&host, &id, fallback).await?;
+        serde_json::to_value(record).map_err(|e| e.to_string())
+    });
+}
+
+/// MC-227: updates a running or paused loop's usage-limit continuation setting live (persisted on `LoopRecord` and mirrored in `LIVE`).
+pub async fn set_usage_limit_fallback(host: &Arc<Host>, id: &str, fallback: Option<String>) -> Result<LoopRecord, String> {
+    let l = host.locale;
+    let existing = find(host, id).ok_or_else(|| l.get("loop.host.error.notFound"))?;
+    if existing.state.finished() {
+        return Err(l.get("loop.host.error.notPaused"));
+    }
+    let ineligible = {
+        let view = host.view();
+        !view.snapshot.usage_limit_handoff_on()
+            || view.snapshot.workspace(&existing.workspace_id).is_some_and(|w| w.is_ssh() || w.remote.is_some())
+    };
+    if fallback.is_some() && ineligible {
+        return Err("Invalid request.".into());
+    }
+    if let Some(live) = lock(&LIVE).get_mut(id) {
+        live.usage_limit_fallback = fallback.clone();
+    }
+    let updated = with_store(host, |s| {
+        let Some(rec) = s.loops.iter_mut().find(|r| r.id == id) else {
+            return (None, false);
+        };
+        let changed = rec.usage_limit_fallback != fallback;
+        rec.usage_limit_fallback = fallback;
+        (Some(rec.clone()), changed)
+    })
+    .ok_or_else(|| l.get("loop.host.error.notFound"))?;
+    push(host);
+    Ok(updated)
 }
 
 #[cfg(test)]

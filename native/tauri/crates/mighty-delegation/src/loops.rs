@@ -587,6 +587,15 @@ pub struct LoopRecord {
     /// is undone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_commit: Option<String>,
+    /// MC-227: usage-limit agent continuation setting for this loop: None (off), "auto", or a provider id ("claude" | "codex" | "gemini").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_limit_fallback: Option<String>,
+    /// MC-227: sanitized quota reset time shown when paused for "usageLimit"; cleared when resumed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_resets_at: Option<String>,
+    /// MC-227: previous agent recorded when this loop switched agents in-place after hitting a usage limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switched_from_provider: Option<String>,
 }
 
 impl LoopRecord {
@@ -653,6 +662,9 @@ impl LoopRecord {
             judgements: Vec::new(),
             judged_before: 0,
             merged_commit: None,
+            usage_limit_fallback: None,
+            limit_resets_at: None,
+            switched_from_provider: None,
         }
     }
 
@@ -1524,6 +1536,13 @@ pub enum TurnOutcome {
     Interrupted,
     /// The pane closed.
     PaneClosed,
+    /// MC-227: the agent hit a usage/quota limit. The host may switch agents in-place and retry, or the loop pauses cleanly.
+    UsageLimit {
+        run_id: Option<String>,
+        cost_usd: Option<f64>,
+        resets_at: Option<String>,
+        resets_at_epoch: Option<i64>,
+    },
 }
 
 /// One criterion's check after a turn.
@@ -1613,7 +1632,21 @@ pub trait LoopHost {
             })
         }
     }
+    /// MC-227: called when a turn ends with [`TurnOutcome::UsageLimit`]. Returns `true` when the host switched the loop pane's agent
+    /// in-place so the driver should retry the same turn immediately; `false` pauses the loop cleanly with reason `"usageLimit"`.
+    fn handle_usage_limit(
+        &mut self,
+        _record: &mut LoopRecord,
+        _prompt: &str,
+        _resets_at: Option<&str>,
+        _resets_at_epoch: Option<i64>,
+    ) -> impl Future<Output = bool> + Send {
+        async { false }
+    }
 }
+
+/// MC-227: upper bound on consecutive in-place agent switches within a single turn (matches the 3 supported handoff providers).
+const MAXIMUM_LIMIT_SWITCHES: usize = 3;
 
 /// MC-141: what a loop is doing, told as it does it, so a person sees it is under way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1901,26 +1934,72 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
             let at = record.improvements.len() - 1;
             host.step(Step::Improve, record);
             host.update(record);
-            let outcome = host.turn(improve_prompt(round, improve.rounds, lens, words)).await;
-            let (run_id, cost) = match &outcome {
-                TurnOutcome::Done { run_id, cost_usd } | TurnOutcome::Ended { run_id, cost_usd } => {
-                    (run_id.clone(), cost_usd.unwrap_or(0.0))
-                }
-                _ => (None, 0.0),
-            };
-            record.cost_usd += cost;
-            record.improvements[at].run_id = run_id.clone();
-            record.improvements[at].cost_usd = cost;
-            let turn_failed = match outcome {
-                TurnOutcome::Done { .. } => false,
-                TurnOutcome::Ended { .. } => true,
-                TurnOutcome::Person => return Improved::Left(LoopState::Stopped, Some(LoopStop::Person)),
-                TurnOutcome::PaneClosed => return Improved::Left(LoopState::Stopped, Some(LoopStop::PaneClosed)),
-                TurnOutcome::Interrupted => {
-                    return match host.control() {
-                        Control::Pause => Improved::Left(LoopState::Paused, None),
-                        _ => Improved::Left(LoopState::Stopped, Some(LoopStop::Person)),
-                    };
+            let improve_text = improve_prompt(round, improve.rounds, lens, words);
+            let mut switches = 0usize;
+            let (run_id, turn_failed) = loop {
+                let outcome = host.turn(improve_text.clone()).await;
+                match outcome {
+                    TurnOutcome::Done { run_id, cost_usd } => {
+                        let cost = cost_usd.unwrap_or(0.0);
+                        record.cost_usd += cost;
+                        record.improvements[at].run_id = run_id.clone();
+                        record.improvements[at].cost_usd += cost;
+                        break (run_id, false);
+                    }
+                    TurnOutcome::Ended { run_id, cost_usd } => {
+                        let cost = cost_usd.unwrap_or(0.0);
+                        record.cost_usd += cost;
+                        record.improvements[at].run_id = run_id.clone();
+                        record.improvements[at].cost_usd += cost;
+                        break (run_id, true);
+                    }
+                    TurnOutcome::UsageLimit { run_id, cost_usd, resets_at, resets_at_epoch } => {
+                        let cost = cost_usd.unwrap_or(0.0);
+                        record.cost_usd += cost;
+                        if run_id.is_some() {
+                            record.improvements[at].run_id = run_id;
+                        }
+                        record.improvements[at].cost_usd += cost;
+                        if host.control() == Control::Stop {
+                            return Improved::Left(LoopState::Stopped, Some(LoopStop::Person));
+                        }
+                        if host.control() == Control::Go
+                            && switches < MAXIMUM_LIMIT_SWITCHES
+                            && host.handle_usage_limit(record, &improve_text, resets_at.as_deref(), resets_at_epoch).await
+                        {
+                            switches += 1;
+                            host.update(record);
+                            continue;
+                        }
+                        if host.person_acted() {
+                            return Improved::Left(LoopState::Stopped, Some(LoopStop::Person));
+                        }
+                        let left = host.snapshot().await;
+                        if !left.as_ref().is_some_and(|now| same_files(now, &before)) {
+                            if host.snapshot().await != left {
+                                record.pause_reason = Some("filesChanged".into());
+                                return Improved::Left(LoopState::Paused, None);
+                            }
+                            if host.restore(&before).await.is_none() {
+                                record.pause_reason = Some("restoreFailed".into());
+                                return Improved::Left(LoopState::Paused, None);
+                            }
+                        }
+                        if record.improvements.last().is_some_and(|imp| imp.outcome == ImprovementOutcome::Running) {
+                            record.improvements.pop();
+                        }
+                        record.pause_reason = Some("usageLimit".into());
+                        record.limit_resets_at = resets_at;
+                        return Improved::Left(LoopState::Paused, None);
+                    }
+                    TurnOutcome::Person => return Improved::Left(LoopState::Stopped, Some(LoopStop::Person)),
+                    TurnOutcome::PaneClosed => return Improved::Left(LoopState::Stopped, Some(LoopStop::PaneClosed)),
+                    TurnOutcome::Interrupted => {
+                        return match host.control() {
+                            Control::Pause => Improved::Left(LoopState::Paused, None),
+                            _ => Improved::Left(LoopState::Stopped, Some(LoopStop::Person)),
+                        };
+                    }
                 }
             };
             let changes = host.changes(run_id.as_deref()).await;
@@ -2047,6 +2126,7 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
     if record.pause_reason.take().as_deref() == Some("judgeRejected") {
         record.judged_before = record.judgements.len();
     }
+    record.limit_resets_at = None;
     let mut prompt = match start {
         Start::Goal(prompt) => {
             // MC-128: the criteria as they stand before the goal: a loop whose deciding criteria all pass already must add a test.
@@ -2101,28 +2181,67 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             });
             host.step(if kind == IterationKind::Build { Step::Build } else { Step::Repair }, record);
             host.update(record);
-            let outcome = host.turn(text).await;
-            let (run_id, cost) = match &outcome {
-                TurnOutcome::Done { run_id, cost_usd } | TurnOutcome::Ended { run_id, cost_usd } => (run_id.clone(), *cost_usd),
-                _ => (None, None),
-            };
-            if let Some(last) = record.iterations.last_mut() {
-                if run_id.is_some() {
-                    last.run_id = run_id.clone();
+            let mut switches = 0usize;
+            let run_id = loop {
+                let outcome = host.turn(text.clone()).await;
+                match outcome {
+                    TurnOutcome::Done { run_id, cost_usd } => {
+                        let cost = cost_usd.unwrap_or(0.0);
+                        if let Some(last) = record.iterations.last_mut() {
+                            if run_id.is_some() {
+                                last.run_id = run_id.clone();
+                            }
+                            last.cost_usd += cost;
+                        }
+                        record.cost_usd += cost;
+                        break run_id;
+                    }
+                    TurnOutcome::Ended { run_id, cost_usd } => {
+                        let cost = cost_usd.unwrap_or(0.0);
+                        if let Some(last) = record.iterations.last_mut() {
+                            if run_id.is_some() {
+                                last.run_id = run_id.clone();
+                            }
+                            last.cost_usd += cost;
+                        }
+                        record.cost_usd += cost;
+                        return finish(host, record, LoopState::Failed, Some(LoopStop::RepairEnded));
+                    }
+                    TurnOutcome::UsageLimit { run_id, cost_usd, resets_at, resets_at_epoch } => {
+                        let cost = cost_usd.unwrap_or(0.0);
+                        if let Some(last) = record.iterations.last_mut() {
+                            if run_id.is_some() {
+                                last.run_id = run_id;
+                            }
+                            last.cost_usd += cost;
+                        }
+                        record.cost_usd += cost;
+                        if host.control() == Control::Stop {
+                            return finish(host, record, LoopState::Stopped, Some(LoopStop::Person));
+                        }
+                        if host.control() == Control::Go
+                            && switches < MAXIMUM_LIMIT_SWITCHES
+                            && host.handle_usage_limit(record, &text, resets_at.as_deref(), resets_at_epoch).await
+                        {
+                            switches += 1;
+                            host.update(record);
+                            continue;
+                        }
+                        if record.iterations.last().is_some_and(|it| it.outcome == IterationOutcome::Running) {
+                            record.iterations.pop();
+                        }
+                        record.pause_reason = Some("usageLimit".into());
+                        record.limit_resets_at = resets_at;
+                        return pause(host, record);
+                    }
+                    TurnOutcome::Person => return finish(host, record, LoopState::Stopped, Some(LoopStop::Person)),
+                    TurnOutcome::PaneClosed => return finish(host, record, LoopState::Stopped, Some(LoopStop::PaneClosed)),
+                    TurnOutcome::Interrupted => match host.control() {
+                        Control::Pause => return pause(host, record),
+                        _ => return finish(host, record, LoopState::Stopped, Some(LoopStop::Person)),
+                    },
                 }
-                last.cost_usd = cost.unwrap_or(0.0);
-            }
-            record.cost_usd += cost.unwrap_or(0.0);
-            match outcome {
-                TurnOutcome::Done { .. } => {}
-                TurnOutcome::Ended { .. } => return finish(host, record, LoopState::Failed, Some(LoopStop::RepairEnded)),
-                TurnOutcome::Person => return finish(host, record, LoopState::Stopped, Some(LoopStop::Person)),
-                TurnOutcome::PaneClosed => return finish(host, record, LoopState::Stopped, Some(LoopStop::PaneClosed)),
-                TurnOutcome::Interrupted => match host.control() {
-                    Control::Pause => return pause(host, record),
-                    _ => return finish(host, record, LoopState::Stopped, Some(LoopStop::Person)),
-                },
-            }
+            };
             let changes = host.changes(run_id.as_deref()).await;
             if let Some(last) = record.iterations.last_mut() {
                 last.changed_files = changes.files;

@@ -214,11 +214,25 @@ const knownPauseKeys: Readonly<Record<string, string>> = {
   judgeWithheld: 'loop.ui.pause.judgeWithheld',
   restoreFailed: 'loop.ui.pause.restoreFailed',
   filesChanged: 'loop.ui.pause.filesChanged',
+  usageLimit: 'loop.ui.pause.usageLimit',
 };
 
-/** MC-132: why a paused loop paused by itself ('' when the person paused it). */
-export function pauseReasonWords(loop: Pick<LoopRecord, 'state' | 'pauseReason'>, t: Translate): string {
+/** MC-227: agents eligible for in-place usage-limit continuation (matches USAGE_LIMIT_PROVIDERS). */
+export const loopFallbackAgents: readonly { id: string; label: string }[] = [
+  { id: 'claude', label: 'Claude' },
+  { id: 'codex', label: 'Codex' },
+  { id: 'gemini', label: 'Antigravity' },
+];
+
+/** MC-132 / MC-227: why a paused loop paused by itself ('' when the person paused it). */
+export function pauseReasonWords(
+  loop: Pick<LoopRecord, 'state' | 'pauseReason'> & Partial<Pick<LoopRecord, 'limitResetsAt'>>,
+  t: Translate,
+): string {
   if (loop.state !== 'paused' || !loop.pauseReason) return '';
+  if (loop.pauseReason === 'usageLimit' && loop.limitResetsAt && loop.limitResetsAt.trim() !== '') {
+    return t('loop.ui.pause.usageLimitWithReset', { reset: loop.limitResetsAt.trim() });
+  }
   const key = knownPauseKeys[loop.pauseReason];
   return key ? t(key) : loop.pauseReason;
 }
@@ -666,6 +680,7 @@ export function buildWorkspaceLoopStartArgs(
   target: { workspaceId: string; agent: string; model: string },
   form: LoopDraftForm,
   after: LoopAfter = defaultAfter,
+  usageLimitFallback?: string | null,
 ): { ok: true; args: WorkspaceLoopStartArgs } | { ok: false; errorKey: string } {
   if (target.workspaceId.trim() === '') return { ok: false, errorKey: 'loop.ui.create.workspaceRequired' };
   const built = buildLoopStartArgs('', form);
@@ -673,8 +688,20 @@ export function buildWorkspaceLoopStartArgs(
   const { paneId: _pane, ...rest } = built.args;
   const model = target.model.trim();
   const improve = after.rounds > 0 && after.lenses.length > 0 ? { lenses: after.lenses, rounds: after.rounds } : null;
+  const fallback =
+    usageLimitFallback && usageLimitFallback.trim() !== '' && usageLimitFallback.trim() !== 'off'
+      ? usageLimitFallback.trim()
+      : undefined;
   return {
     ok: true,
-    args: { ...rest, workspaceId: target.workspaceId, agent: target.agent || 'claude', ...(model ? { model } : {}), improve, judge: after.judge },
+    args: {
+      ...rest,
+      workspaceId: target.workspaceId,
+      agent: target.agent || 'claude',
+      ...(model ? { model } : {}),
+      improve,
+      judge: after.judge,
+      ...(fallback ? { usageLimitFallback: fallback } : {}),
+    },
   };
 }

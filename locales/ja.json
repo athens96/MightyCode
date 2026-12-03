@@ -5377,5 +5377,17 @@
   "bot.dialog.fallbackActiveWithReset": "現在引き継ぎ中 — {agent}の制限が解除されると戻ります（{reset}）。",
   "usageLimit.bot.switched": "{from}の使用制限に達したため、{to}に切り替えて続行します。",
   "usageLimit.bot.switchedWithReset": "{from}の使用制限に達したため、{to}に切り替えて続行します。制限リセット: {reset}",
-  "usageLimit.bot.restored": "元のエージェント（{agent}）の使用制限が解除されたため戻しました。"
+  "usageLimit.bot.restored": "元のエージェント（{agent}）の使用制限が解除されたため戻しました。",
+  "loop.ui.pause.usageLimit": "使用制限のため一時停止中",
+  "loop.ui.pause.usageLimitWithReset": "使用制限のため一時停止中（リセット: {reset}）",
+  "loop.host.note.pausedUsageLimit": "エージェントの使用制限に達したため、ループ「{title}」を一時停止しました（リセット: {reset}）。制限が解除されるか、ループ詳細で別エージェントへの引き継ぎをオンにしてから再開してください。",
+  "loop.host.note.pausedUsageLimitNoTime": "エージェントの使用制限に達したため、ループ「{title}」を一時停止しました。制限が解除されるか、ループ詳細で別エージェントへの引き継ぎをオンにしてから再開してください。",
+  "loop.ui.fallback.toggle": "使用制限に達したら別エージェントで引き継ぐ",
+  "loop.ui.fallback.agent": "引き継ぐエージェント",
+  "loop.ui.fallback.auto": "自動（実験室の順）",
+  "loop.ui.fallback.hint": "オフの場合、使用制限に達しても失敗せずリセット時刻を表示して一時停止します。",
+  "loop.ui.fallback.noneReady": "サインイン済みの他のエージェントがありません。設定 › エージェントで別エージェントにサインインしてください。",
+  "loop.ui.fallback.switchedNote": "使用制限により {from} から {to} に切り替えて続行中です。",
+  "usageLimit.loop.switched": "ループ実行中に {from} の使用制限に達したため、{to} に切り替えて同じターンを続行します。",
+  "usageLimit.loop.switchedWithReset": "ループ実行中に {from} の使用制限に達したため、{to} に切り替えて同じターンを続行します。制限リセット: {reset}"
 }

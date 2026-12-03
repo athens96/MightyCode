@@ -5377,5 +5377,17 @@
   "bot.dialog.fallbackActiveWithReset": "Running on fallback — will return to {agent} after its limit resets ({reset}).",
   "usageLimit.bot.switched": "{from} hit its usage limit. Switched to {to} to continue.",
   "usageLimit.bot.switchedWithReset": "{from} hit its usage limit. Switched to {to} to continue. Limit resets: {reset}",
-  "usageLimit.bot.restored": "Original agent ({agent}) usage limit has reset; switched back."
+  "usageLimit.bot.restored": "Original agent ({agent}) usage limit has reset; switched back.",
+  "loop.ui.pause.usageLimit": "Paused due to usage limit",
+  "loop.ui.pause.usageLimitWithReset": "Paused due to usage limit (resets: {reset})",
+  "loop.host.note.pausedUsageLimit": "Paused loop '{title}' because the agent hit its usage limit (resets: {reset}). Resume after the limit resets, or enable fallback continuation in loop details.",
+  "loop.host.note.pausedUsageLimitNoTime": "Paused loop '{title}' because the agent hit its usage limit. Resume after the limit resets, or enable fallback continuation in loop details.",
+  "loop.ui.fallback.toggle": "Continue with another agent on usage limit",
+  "loop.ui.fallback.agent": "Fallback agent",
+  "loop.ui.fallback.auto": "Auto (Labs order)",
+  "loop.ui.fallback.hint": "When off, hitting a usage limit pauses the loop with the reset time instead of failing.",
+  "loop.ui.fallback.noneReady": "No other signed-in agent is available. Sign in to another agent in Settings › Agents to enable continuation.",
+  "loop.ui.fallback.switchedNote": "Switched from {from} to {to} after hitting a usage limit.",
+  "usageLimit.loop.switched": "{from} hit its usage limit during the loop. Switched to {to} to continue the same turn.",
+  "usageLimit.loop.switchedWithReset": "{from} hit its usage limit during the loop. Switched to {to} to continue the same turn. Limit resets: {reset}"
 }

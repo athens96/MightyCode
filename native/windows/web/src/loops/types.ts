@@ -178,6 +178,12 @@ export interface LoopRecord {
   judgements?: LoopJudgement[];
   /** MC-145: the commit the bot's branch was merged as. */
   mergedCommit?: string | null;
+  /** MC-227: usage-limit agent continuation setting: null/undefined (off), 'auto', or a provider id. */
+  usageLimitFallback?: string | null;
+  /** MC-227: sanitized quota reset time shown when paused for 'usageLimit'. */
+  limitResetsAt?: string | null;
+  /** MC-227: previous agent when this loop switched agents in-place after hitting a usage limit. */
+  switchedFromProvider?: string | null;
   /** MC-141: what it does now. */
   progress?: LoopProgress | null;
 }
@@ -217,4 +223,6 @@ export interface WorkspaceLoopStartArgs {
   /** MC-137, MC-138: what happens after the criteria pass (null and 'off': nothing). */
   improve: LoopImprove | null;
   judge: string;
+  /** MC-227: usage-limit continuation target ('auto' or provider id), omitted when off. */
+  usageLimitFallback?: string;
 }

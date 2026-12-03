@@ -57,6 +57,7 @@ const PAUSE_KEYS: Readonly<Record<string, string>> = {
   judgeWithheld: 'loop.ui.pause.judgeWithheld',
   restoreFailed: 'loop.ui.pause.restoreFailed',
   filesChanged: 'loop.ui.pause.filesChanged',
+  usageLimit: 'loop.ui.pause.usageLimit',
 };
 
 const GUARD_KEYS: Readonly<Record<string, string>> = {
@@ -247,8 +248,14 @@ export function stopReasonWords(reason: string | null | undefined, t: Translate)
   return key ? t(key) : reason;
 }
 
-export function pauseReasonWords(loop: Pick<MobileLoop, 'state' | 'pauseReason'>, t: Translate): string {
+export function pauseReasonWords(
+  loop: Pick<MobileLoop, 'state' | 'pauseReason'> & Partial<Pick<MobileLoop, 'limitResetsAt'>>,
+  t: Translate,
+): string {
   if (loop.state !== 'paused' || !loop.pauseReason) return '';
+  if (loop.pauseReason === 'usageLimit' && loop.limitResetsAt && loop.limitResetsAt.trim() !== '') {
+    return t('loop.ui.pause.usageLimitWithReset', { reset: loop.limitResetsAt.trim() });
+  }
   const key = Object.hasOwn(PAUSE_KEYS, loop.pauseReason) ? PAUSE_KEYS[loop.pauseReason] : undefined;
   return key ? t(key) : loop.pauseReason;
 }
@@ -770,6 +777,12 @@ export function parseLoop(value: unknown): MobileLoop | undefined {
   if (raw.requireNewTest === true) loop.requireNewTest = true;
   const bot = text(raw.bot);
   if (bot) loop.bot = bot;
+  const usageLimitFallback = text(raw.usageLimitFallback);
+  if (usageLimitFallback) loop.usageLimitFallback = usageLimitFallback;
+  const limitResetsAt = text(raw.limitResetsAt);
+  if (limitResetsAt) loop.limitResetsAt = limitResetsAt;
+  const switchedFromProvider = text(raw.switchedFromProvider);
+  if (switchedFromProvider) loop.switchedFromProvider = switchedFromProvider;
   const mergedCommit = text(raw.mergedCommit);
   if (mergedCommit) loop.mergedCommit = mergedCommit;
   const judge = text(raw.judge);

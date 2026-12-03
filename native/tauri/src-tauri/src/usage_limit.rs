@@ -99,6 +99,35 @@ pub(crate) fn note_provider_exhausted(provider: &str, resets_at_epoch: Option<i6
     }
 }
 
+/// Returns `true` when `provider` is currently observed in a usage-limit cooldown window.
+pub(crate) fn is_provider_in_cooldown(provider: &str) -> bool {
+    let now = now_epoch();
+    state().exhausted_until.get(provider).is_some_and(|until| *until > now)
+}
+
+/// Picks a fallback agent for a loop turn (MC-227) using the shared MC-224 rules and the loop's per-turn `tried` set.
+pub(crate) fn choose_loop_fallback(
+    host: &Host,
+    workspace: &Workspace,
+    pane: &RunSession,
+    target: &FallbackTarget,
+    tried: &HashSet<String>,
+) -> Option<FallbackChoice> {
+    let (labs_enabled, labs_order) = {
+        let view = host.view();
+        (view.snapshot.usage_limit_handoff_on(), view.snapshot.usage_limit_agent_order())
+    };
+    let ctx = eligibility(labs_enabled, workspace, pane);
+    if !ctx.is_eligible() {
+        return None;
+    }
+    let current_provider = pane.provider();
+    let current_mode = mighty_core::normalize::settings(current_provider, pane.settings.as_ref()).permission_mode;
+    let now = now_epoch();
+    let statuses = candidate_statuses(host);
+    choose_fallback(&ctx, target, &labs_order, current_provider, &current_mode, tried, &statuses, now)
+}
+
 /// Builds current `CandidateStatus` list from cached `accounts::statuses`, observed cooldowns, and live `usage::of` windows.
 pub(crate) fn candidate_statuses(host: &Host) -> Vec<CandidateStatus> {
     let accounts = crate::accounts::statuses(host);

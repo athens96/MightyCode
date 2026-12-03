@@ -66,6 +66,17 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
   const [target, setTarget] = useState<{ workspaceId: string; agent: string; model: string } | null>(null);
   const [form, setForm] = useState<LoopDraftForm | null>(null);
   const [after, setAfter] = useState<LoopAfter>(defaultAfter);
+  // MC-227: usage-limit continuation (only shown & sent when Settings › Labs switch is ON on a local workspace).
+  const [fallbackOn, setFallbackOn] = useState(false);
+  const [fallbackAgent, setFallbackAgent] = useState('auto');
+  const labsHandoff = useStoreSelector((state) => state.snapshot?.usageLimitHandoff === true) || wizard?.usageLimitHandoff === true;
+  const selectedWorkspace = useStoreSelector((state) =>
+    target?.workspaceId ? state.snapshot?.workspaces.find((w) => w.id === target.workspaceId) : undefined,
+  );
+  const showUsageLimitFallback = labsHandoff && !selectedWorkspace?.ssh && !selectedWorkspace?.remote;
+  const fallbackCandidates = (wizard?.agents ?? []).filter(
+    (a) => ['claude', 'codex', 'gemini'].includes(a.id) && a.id !== target?.agent && a.available !== false && a.signedIn === true,
+  );
   // MC-130: a check of one's own in three fields, not `name=command`.
   const [custom, setCustom] = useState({ description: '', command: '', folder: '' });
   const [cmdError, setCmdError] = useState<string | null>(null);
@@ -130,7 +141,7 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
   const start = async () => {
     if (!form || busy) return;
     if (!target) return;
-    const built = buildWorkspaceLoopStartArgs(target, form, after);
+    const built = buildWorkspaceLoopStartArgs(target, form, after, showUsageLimitFallback && fallbackOn ? fallbackAgent : null);
     if (!built.ok) {
       setError(t(built.errorKey));
       return;
@@ -177,7 +188,11 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
               value={target.agent}
               disabled={busy}
               aria-label={t('loop.ui.create.agent')}
-              onChange={(event) => setTarget({ ...target, agent: event.target.value, model: '' })}
+              onChange={(event) => {
+                const nextAgent = event.target.value;
+                setTarget({ ...target, agent: nextAgent, model: '' });
+                if (fallbackAgent === nextAgent) setFallbackAgent('auto');
+              }}
             >
               {wizard.agents.map((a) => (
                 <option key={a.id} value={a.id} disabled={a.available === false}>{a.label}</option>
@@ -304,6 +319,43 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
       </div>
 
       <LoopAfterFields after={after} busy={busy} onChange={setAfter} />
+
+      {showUsageLimitFallback && (
+        <div className="loop-create-field" data-testid="loop-create-fallback">
+          <label className="loop-create-lens">
+            <input
+              type="checkbox"
+              data-testid="loop-create-fallback-toggle"
+              checked={fallbackOn}
+              disabled={busy}
+              onChange={(event) => setFallbackOn(event.target.checked)}
+            />
+            <span>{t('loop.ui.fallback.toggle')}</span>
+          </label>
+          {fallbackOn && (
+            <div className="loop-create-limits">
+              <label className="loop-create-limit">
+                <span>{t('loop.ui.fallback.agent')}</span>
+                <select
+                  className="dialog-field"
+                  data-testid="loop-create-fallback-agent"
+                  value={fallbackAgent}
+                  disabled={busy}
+                  onChange={(event) => setFallbackAgent(event.target.value)}
+                >
+                  <option value="auto">{t('loop.ui.fallback.auto')}</option>
+                  {fallbackCandidates.map((a) => (
+                    <option key={a.id} value={a.id}>{a.label}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
+          <p className="loop-create-hint">
+            {fallbackOn && fallbackCandidates.length === 0 ? t('loop.ui.fallback.noneReady') : t('loop.ui.fallback.hint')}
+          </p>
+        </div>
+      )}
 
       <div className="loop-create-field">
         <span className="loop-create-label">{t('loop.ui.create.limits')}</span>

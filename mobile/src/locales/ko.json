@@ -5377,5 +5377,17 @@
   "bot.dialog.fallbackActiveWithReset": "현재 한도 이어가기 중 — {agent} 한도가 풀리면 돌아갑니다 ({reset}).",
   "usageLimit.bot.switched": "{from} 사용 한도에 도달하여 {to}(으)로 전환해 이어 갑니다.",
   "usageLimit.bot.switchedWithReset": "{from} 사용 한도에 도달하여 {to}(으)로 전환해 이어 갑니다. 한도 초기화: {reset}",
-  "usageLimit.bot.restored": "원래 에이전트({agent})의 사용 한도가 풀려 다시 전환했습니다."
+  "usageLimit.bot.restored": "원래 에이전트({agent})의 사용 한도가 풀려 다시 전환했습니다.",
+  "loop.ui.pause.usageLimit": "사용 한도에 걸려 잠시 멈춤",
+  "loop.ui.pause.usageLimitWithReset": "사용 한도에 걸려 잠시 멈춤 (초기화: {reset})",
+  "loop.host.note.pausedUsageLimit": "루프 '{title}'을(를) 잠시 멈췄습니다. 에이전트 사용 한도에 도달했습니다 (초기화: {reset}). 한도가 풀리거나 루프 상세에서 다른 에이전트로 이어가기를 켠 뒤 계속하세요.",
+  "loop.host.note.pausedUsageLimitNoTime": "루프 '{title}'을(를) 잠시 멈췄습니다. 에이전트 사용 한도에 도달했습니다. 한도가 풀리거나 루프 상세에서 다른 에이전트로 이어가기를 켠 뒤 계속하세요.",
+  "loop.ui.fallback.toggle": "사용 한도에 걸리면 다른 에이전트로 이어가기",
+  "loop.ui.fallback.agent": "이어갈 에이전트",
+  "loop.ui.fallback.auto": "자동 (실험실 순서)",
+  "loop.ui.fallback.hint": "꺼두면 한도에 걸렸을 때 실패하지 않고 풀리는 시각을 보이며 잠시 멈춥니다.",
+  "loop.ui.fallback.noneReady": "로그인된 다른 에이전트가 없습니다. 설정 › 에이전트에서 다른 에이전트를 로그인하면 이어갈 수 있습니다.",
+  "loop.ui.fallback.switchedNote": "사용 한도로 {from}에서 {to}(으)로 전환해 이어가는 중입니다.",
+  "usageLimit.loop.switched": "루프 진행 중 {from} 사용 한도에 도달하여 {to}(으)로 전환해 같은 작업을 이어 갑니다.",
+  "usageLimit.loop.switchedWithReset": "루프 진행 중 {from} 사용 한도에 도달하여 {to}(으)로 전환해 같은 작업을 이어 갑니다. 한도 초기화: {reset}"
 }

@@ -727,6 +727,9 @@ export interface MobileLoop {
   finishedAt?: string | null;
   stopReason?: string | null;
   pauseReason?: string | null;
+  usageLimitFallback?: string | null;
+  limitResetsAt?: string | null;
+  switchedFromProvider?: string | null;
   baseCommit?: string | null;
   pausing?: boolean;
   activeMinutes?: number;

@@ -164,6 +164,9 @@ fn hash_records(
             r.pausing,
             r.stop_reason.as_ref().map(std::mem::discriminant),
             &r.pause_reason,
+            &r.usage_limit_fallback,
+            &r.limit_resets_at,
+            &r.switched_from_provider,
             &r.merged_commit,
             r.require_new_test,
         )
