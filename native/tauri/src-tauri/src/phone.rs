@@ -508,7 +508,7 @@ pub(crate) async fn control_send(host: &Arc<Host>, id: &str, text: &str) -> Resu
         MobileError::Failed(message) => (500, message),
     };
     mobile_pane(host, id).map_err(refusal)?;
-    submit(host, id, text, vec![], false, None).await.map(|receipt| receipt.outcome).map_err(refusal)
+    submit_with_origin(host, id, text, vec![], false, None, false).await.map(|receipt| receipt.outcome).map_err(refusal)
 }
 
 /// MC-9: `mighty agent new`: a new agent pane of `provider` in the local workspace `workspace_id`, as the phone's `create` makes one
@@ -588,6 +588,18 @@ async fn submit(
     prepared: bool,
     queue_id: Option<&str>,
 ) -> Result<SubmitReceipt, MobileError> {
+    submit_with_origin(host, id, text, files, prepared, queue_id, true).await
+}
+
+async fn submit_with_origin(
+    host: &Arc<Host>,
+    id: &str,
+    text: &str,
+    files: Vec<RunAttachment>,
+    prepared: bool,
+    queue_id: Option<&str>,
+    human: bool,
+) -> Result<SubmitReceipt, MobileError> {
     let l = host.locale;
     let own = !prepared && queue_id.is_none();
     if own && host.view().snapshot.session(id).is_some_and(|p| p.ask_target.is_some()) {
@@ -639,7 +651,11 @@ async fn submit(
                 return Err(request(409, l.get("remote.error.queueFull")));
             }
             let override_mode = queue::background::queued_override(ui.view.launches_in_plan_mode);
-            ui.queue.add(&text, files.clone(), override_mode, prepared, false, &l).map_err(|e| request(409, e.to_string()))?;
+            let added =
+                ui.queue.add(&text, files.clone(), override_mode, prepared, false, &l).map_err(|e| request(409, e.to_string()))?;
+            if !human {
+                crate::usage_limit::mark_control_queued(&added.id);
+            }
             ui.dirty = true;
             Decision::Queued
         } else {
@@ -659,6 +675,7 @@ async fn submit(
         }
         Decision::Start(submission) => submission,
     };
+    crate::usage_limit::note_run_origin(id, &text, human);
     let outcome = start(host, id, &text, files, prepared, queue_id, submission).await;
     // Whatever came of it: a stop meanwhile moved `submission` on and left `starting` to this.
     if let Some(ui) = host.view().panes.get_mut(id) {

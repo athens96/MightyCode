@@ -4,7 +4,7 @@ import { Icon } from '../icons/Icon';
 import { Markdown } from '../conversation/MarkdownView';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { providerLabel } from '../conversation/format';
-import type { ForkedFrom, OpinionCard } from '../store/models';
+import type { ContinuationLink, ForkedFrom, OpinionCard } from '../store/models';
 import { useChoosePane } from '../shell/Sidebar';
 import { opinionFigures, opinionGroups, opinionInsertText } from './opinionCards';
 import './opinionCards.css';
@@ -29,6 +29,57 @@ export const ForkStrip = memo(function ForkStrip({ link }: { link: ForkedFrom })
         <button type="button" className="btn small" data-testid="fork-strip-open" onClick={() => choose(link.paneId)}>{t('fork.strip.open')}</button>
       )}
     </div>
+  );
+});
+
+/**
+ * MC-225: reciprocal continuation strips for usage-limit handoff — shown on both the original pane (`to`) and the newly created
+ * continuation pane (`from`), letting the user jump directly between them while open.
+ */
+export const ContinuationStrip = memo(function ContinuationStrip({
+  from,
+  to,
+}: {
+  from?: ContinuationLink | null;
+  to?: readonly ContinuationLink[] | null;
+}) {
+  const { t } = useServices();
+  const choose = useChoosePane();
+  const latestTo = to && to.length > 0 ? to[to.length - 1] : undefined;
+  const fromTitle = useStoreSelector((state) => (from ? state.shell?.panes.find((p) => p.id === from.paneId)?.title : undefined));
+  const toTitle = useStoreSelector((state) => (latestTo ? state.shell?.panes.find((p) => p.id === latestTo.paneId)?.title : undefined));
+  if (!from && !latestTo) return null;
+  return (
+    <>
+      {from && (
+        <div className="fork-strip" data-testid="continuation-from-strip">
+          <Icon name="arrow-right" size={13} weight={2.2} />
+          <span className="fork-strip-text">{t('usageLimit.strip.from', { title: fromTitle ?? from.title ?? t('fork.strip.closed') })}</span>
+          <span className="spacer" />
+          {fromTitle !== undefined ? (
+            <button type="button" className="btn small" data-testid="continuation-from-open" onClick={() => choose(from.paneId)}>
+              {t('usageLimit.strip.openSource')}
+            </button>
+          ) : (
+            <span className="fork-strip-how">{t('fork.strip.closed')}</span>
+          )}
+        </div>
+      )}
+      {latestTo && (
+        <div className="fork-strip" data-testid="continuation-to-strip">
+          <Icon name="arrow-right" size={13} weight={2.2} />
+          <span className="fork-strip-text">{t('usageLimit.strip.to', { title: toTitle ?? latestTo.title ?? t('fork.strip.closed') })}</span>
+          <span className="spacer" />
+          {toTitle !== undefined ? (
+            <button type="button" className="btn small" data-testid="continuation-to-open" onClick={() => choose(latestTo.paneId)}>
+              {t('usageLimit.strip.openTarget')}
+            </button>
+          ) : (
+            <span className="fork-strip-how">{t('fork.strip.closed')}</span>
+          )}
+        </div>
+      )}
+    </>
   );
 });
 

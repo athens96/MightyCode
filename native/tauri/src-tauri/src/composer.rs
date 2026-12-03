@@ -302,7 +302,10 @@ async fn send(host: &Arc<Host>, id: &str, second: bool) -> Result<SubmitReceipt,
         None
     } else {
         Some(match crate::styles::prepare_submission(host, id, &typed, !files.is_empty()).await {
-            Ok(text) => start_run(host, id, &text, files.clone(), None, false, None).await,
+            Ok(text) => {
+                crate::usage_limit::note_run_origin(id, &text, true);
+                start_run(host, id, &text, files.clone(), None, false, None).await
+            }
             Err(error) => Err(error),
         })
     };
@@ -488,6 +491,8 @@ pub fn drain_queue(host: Arc<Host>, id: String) {
             };
             let outcome = match text {
                 Ok(text) => {
+                    let is_human = crate::usage_limit::take_queued_is_human(&next.id);
+                    crate::usage_limit::note_run_origin(&id, &text, is_human);
                     start_run(&host, &id, &text, next.attachments.clone(), next.permission_mode_override.clone(), true, continuation).await
                 }
                 Err(error) => Err(error),
@@ -704,6 +709,40 @@ fn switch_provider(host: &Host, pane: &RunSession, provider: &str) -> RunSession
     next.session_usage = None;
     next.ask_target = None;
     next.logs.get_or_insert_with(Vec::new).push(LogEntry::new(wire::new_id(), "system", line, time::now_o(), Some(provider.to_string())));
+    next
+}
+
+/// MC-226 / MC-227: switches a pane's provider in-place via `switch_provider` while preserving a compatible permission mode (and safe
+/// turn/budget limits) plus an optional custom model, so bots and loops never stall waiting for manual permission approval.
+#[allow(dead_code)]
+pub(crate) fn switch_provider_preserving_permission(
+    host: &Host,
+    pane: &RunSession,
+    provider: &str,
+    permission_mode: &str,
+    model: Option<&str>,
+    extra_note: Option<String>,
+) -> RunSession {
+    let mut next = switch_provider(host, pane, provider);
+    let mut settings = next.settings.unwrap_or_default();
+    settings.permission_mode = permission_mode.to_string();
+    if let Some(prev) = pane.settings.as_ref() {
+        settings.max_turns = prev.max_turns;
+        settings.max_budget_usd = prev.max_budget_usd;
+    }
+    next.settings = Some(settings);
+    if let Some(m) = model.filter(|m| !m.trim().is_empty()) {
+        next.model = Some(m.to_string());
+    }
+    if let Some(note) = extra_note.filter(|n| !n.trim().is_empty()) {
+        next.logs.get_or_insert_with(Vec::new).push(LogEntry::new(
+            wire::new_id(),
+            "system",
+            note,
+            time::now_o(),
+            Some(provider.to_string()),
+        ));
+    }
     next
 }
 

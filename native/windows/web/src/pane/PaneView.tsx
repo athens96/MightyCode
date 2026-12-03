@@ -18,7 +18,7 @@ import { useCall, useMenu, type MenuItem } from '../shell/parts';
 import { WorktreeBar } from './WorktreeBar';
 import { MirrorStrip } from './MirrorStrip';
 import { SshBar } from './SshBar';
-import { ForkStrip, Opinions } from './Opinions';
+import { ContinuationStrip, ForkStrip, Opinions } from './Opinions';
 import { logText } from './log';
 import { sandboxed } from '../sandbox/sandboxModel';
 import { PreviewButton, PreviewStrip } from '../preview/PreviewStrip';
@@ -190,6 +190,9 @@ export const PaneView = memo(function PaneView({ session: saved }: { session: Ru
       {ssh && <SshBar paneId={session.id} ssh={ssh} />}
       {session.paneWorktree && <WorktreeBar key={'worktree-' + session.id} session={session} />}
       {session.forkedFrom && <ForkStrip link={session.forkedFrom} />}
+      {(session.continuedFrom || (session.continuedTo && session.continuedTo.length > 0)) && (
+        <ContinuationStrip from={session.continuedFrom} to={session.continuedTo} />
+      )}
       {body}
     </section>
   );

@@ -3158,6 +3158,7 @@
   "paneWorktree.pr.pushedOpening": "Pushed the branch {branch} to origin; opening the pull request page.",
   "paneWorktree.pr.title": "Create a pull request?",
   "paneWorktree.refused.hasChildren": "{count} child panes still branch from this pane's branch, so it was not discarded. Merge or discard them first.",
+  "paneWorktree.refused.sharedWithPanes": "{count} other agent pane(s) are still sharing this worktree folder. Close them first.",
   "paneWorktree.refused.unmerged": "The worktree has an unresolved conflict, so nothing was committed.",
   "paneWorktree.terminal.title": "Terminal — {branch}",
   "paneWorktree.undo.refused.notMerged": "There is no merge on record to undo.",
@@ -5361,5 +5362,12 @@
   "phone.push.progress.stepSummary": "Step {step}/{total} · {phase}",
   "phone.push.progress.percentSummary": "{phase} · {percent}%",
   "phone.settings.liveProgress": "Live progress bar",
-  "phone.settings.liveProgressHint": "Shows a compact one-line status and progress track while tasks are running."
+  "phone.settings.liveProgressHint": "Shows a compact one-line status and progress track while tasks are running.",
+  "usageLimit.pane.continuedHere": "{from} hit its usage limit. Continuing work from \"{title}\" with a handoff summary.",
+  "usageLimit.pane.continuedTo": "{from} hit its usage limit. Continuing in a new {to} pane ({title}).",
+  "usageLimit.pane.continuedToWithReset": "{from} hit its usage limit. Continuing in a new {to} pane ({title}). Limit resets: {reset}",
+  "usageLimit.strip.from": "Continued from {title} (usage limit)",
+  "usageLimit.strip.to": "Continued in {title} (usage limit)",
+  "usageLimit.strip.openSource": "Open original pane",
+  "usageLimit.strip.openTarget": "Open continuation pane"
 }

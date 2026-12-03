@@ -1173,6 +1173,44 @@ pub struct ForkedFrom {
 /// MC-28: the most a handoff summary keeps, in characters.
 pub const FORK_HANDOFF_LIMIT: usize = 12_000;
 
+/// MC-225: maximum continuation links kept on a source pane (`continuedTo`).
+pub const CONTINUATION_LINKS_KEPT: usize = 8;
+
+/// MC-225: reciprocal link between a pane that hit a usage limit and the new pane continuing its work.
+/// On the new pane (`continuedFrom`), `handoff` holds the one-time handoff summary until its first run launches.
+/// On the source pane (`continuedTo`), `handoff` is always None.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ContinuationLink {
+    pub pane_id: String,
+    pub title: Option<String>,
+    pub provider: Option<String>,
+    pub handoff: Option<String>,
+}
+
+impl Wire for ContinuationLink {
+    fn read(value: &Value) -> R<Self> {
+        let o = Obj::of(value, "a continuation link")?;
+        let Some(pane_id) = json::opt_string(o.get("paneId"))?.filter(|id| !id.is_empty()) else {
+            return fail("a continuation link without its pane");
+        };
+        Ok(ContinuationLink {
+            pane_id,
+            title: lenient_string(o.get("title")),
+            provider: lenient_string(o.get("provider")),
+            handoff: lenient_string(o.get("handoff")),
+        })
+    }
+
+    fn write(&self, out: &mut JsonOut) {
+        out.begin_object();
+        out.prop_str("paneId", Some(&self.pane_id));
+        out.prop_str("title", self.title.as_deref());
+        out.prop_str("provider", self.provider.as_deref());
+        out.prop_str("handoff", self.handoff.as_deref());
+        out.end_object();
+    }
+}
+
 impl ForkedFrom {
     pub const CLI: &'static str = "cli";
     pub const HANDOFF: &'static str = "handoff";
@@ -1946,6 +1984,10 @@ pub struct RunSession {
     pub ask_target: Option<String>,
     /// MC-28: the pane this one was forked from (`forkedFrom`).
     pub forked_from: Option<ForkedFrom>,
+    /// MC-225: the pane whose usage limit caused this pane to be created (`continuedFrom`).
+    pub continued_from: Option<ContinuationLink>,
+    /// MC-225: new panes created from this pane after a usage limit (`continuedTo`).
+    pub continued_to: Option<Vec<ContinuationLink>>,
     /// MC-58: the bot this agent pane is (`bot`).
     pub bot: Option<PaneBot>,
     /// MC-28: other agents' opinions on the pane's work (`/advisor`), the newest last.
@@ -2104,6 +2146,8 @@ impl Default for RunSession {
             linked_task: None,
             ask_target: None,
             forked_from: None,
+            continued_from: None,
+            continued_to: None,
             bot: None,
             opinions: None,
             compare_runs: None,
@@ -2196,6 +2240,8 @@ impl Wire for RunSession {
             linked_task: lenient_record(o.get("linkedTask")),
             ask_target: lenient_string(o.get("askTarget")),
             forked_from: lenient_record(o.get("forkedFrom")),
+            continued_from: lenient_record(o.get("continuedFrom")),
+            continued_to: lenient_list(o.get("continuedTo")),
             bot: lenient_record(o.get("bot")),
             opinions: lenient_list(o.get("opinions")),
             compare_runs: lenient_list(o.get("compareRuns")),
@@ -2352,6 +2398,8 @@ impl RunSession {
         out.prop("linkedTask", self.linked_task.as_ref());
         out.prop_str("askTarget", self.ask_target.as_deref());
         out.prop("forkedFrom", self.forked_from.as_ref());
+        out.prop("continuedFrom", self.continued_from.as_ref());
+        out.prop_list("continuedTo", self.continued_to.as_ref());
         out.prop("bot", self.bot.as_ref());
         out.prop_list("opinions", self.opinions.as_ref());
         out.prop_list("compareRuns", self.compare_runs.as_ref());
@@ -2507,6 +2555,8 @@ impl RunSession {
             linked_task,
             ask_target,
             forked_from,
+            continued_from,
+            continued_to,
             bot,
             opinions,
             compare_runs,
@@ -2554,6 +2604,8 @@ impl RunSession {
             && pane_worktree == &other.pane_worktree
             && linked_task == &other.linked_task
             && forked_from == &other.forked_from
+            && continued_from == &other.continued_from
+            && continued_to == &other.continued_to
             && bot == &other.bot
             && opinions == &other.opinions
             && compare_runs == &other.compare_runs

@@ -173,6 +173,21 @@ async fn find(host: &Arc<Host>, git: &Git, root: &str) -> Vec<Leftover> {
         known.extend(app.live_child_ids().into_iter().map(|id| id.to_lowercase()));
     }
     let root_path = std::fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
+    // MC-225: any open pane whose working_folder lives inside `<root>/<id>` (e.g. a continuation pane sharing a closed pane's
+    // worktree) keeps that worktree folder from being flagged as an orphan leftover.
+    {
+        let view = host.view();
+        for s in view.snapshot.sessions() {
+            if let Some(folder) = s.working_folder.as_deref() {
+                let candidate = std::fs::canonicalize(folder).unwrap_or_else(|_| PathBuf::from(folder));
+                if let Ok(rel) = candidate.strip_prefix(&root_path)
+                    && let Some(first) = rel.components().next()
+                {
+                    known.insert(first.as_os_str().to_string_lossy().to_lowercase());
+                }
+            }
+        }
+    }
     let mut listed = Vec::new();
     let mut branches = Vec::new();
     for repo in &repos {

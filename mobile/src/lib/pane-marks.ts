@@ -114,3 +114,24 @@ export function forkSource(
   const title = source?.title || link.title || t('phone.card.untitled');
   return { paneId: link.paneId, title, open: source !== undefined };
 }
+
+/** MC-225: reciprocal continuation links for a pane (`continuedFrom` and latest `continuedTo`). */
+export function continuationLinks(
+  session: MobileSessionSummary | undefined,
+  sessions: readonly MobileSessionSummary[],
+): {
+  from?: { paneId: string; title: string; open: boolean };
+  to?: { paneId: string; title: string; open: boolean };
+} {
+  const resolve = (link: { paneId: string; title?: string } | undefined) => {
+    if (!link || typeof link.paneId !== 'string' || link.paneId.length === 0) return undefined;
+    const peer = sessions.find((other) => other.id === link.paneId);
+    const title = peer?.title || link.title || t('phone.card.untitled');
+    return { paneId: link.paneId, title, open: peer !== undefined };
+  };
+  const list = Array.isArray(session?.continuedTo) ? session.continuedTo : [];
+  return {
+    from: resolve(session?.continuedFrom),
+    to: resolve(list.length > 0 ? list[list.length - 1] : undefined),
+  };
+}

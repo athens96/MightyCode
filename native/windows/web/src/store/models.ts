@@ -361,6 +361,13 @@ export interface BackgroundWork {
   turnEnded: boolean;
 }
 
+/** MC-225: reciprocal link between a pane that hit a usage limit and the continuation pane. */
+export interface ContinuationLink {
+  paneId: string;
+  title?: string;
+  provider?: string;
+}
+
 export interface RunSession {
   id: string;
   workspaceId: string;
@@ -401,6 +408,10 @@ export interface RunSession {
   linkedTask?: LinkedTask | null;
   /** MC-28: the pane this one was forked from (새 worktree로 갈라내기, 여기서 갈라내기). */
   forkedFrom?: ForkedFrom | null;
+  /** MC-225: the pane whose usage limit caused this pane to continue its work. */
+  continuedFrom?: ContinuationLink | null;
+  /** MC-225: new panes created from this pane after a usage limit. */
+  continuedTo?: ContinuationLink[] | null;
   /** MC-58: the bot this agent pane is: its handle and standing instructions. */
   bot?: { handle: string; instructions?: string } | null;
   /** MC-28: other agents' read-only opinions on the pane's work (/advisor, /committee), the newest last. */

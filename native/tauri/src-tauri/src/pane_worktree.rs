@@ -1874,16 +1874,23 @@ pub async fn after_close(host: &Arc<Host>, id: &str, closed: Option<Arc<RunSessi
 pub async fn closed(host: &Arc<Host>, closed: &RunSession) {
     let Some(pane) = closed.pane_worktree.clone() else { return };
     let locale = host.locale;
-    let children = host.view().snapshot.sessions().iter().any(|s| s.parent_session_id.as_deref() == Some(closed.id()))
-        || delegation_children().iter().any(|c| {
-            c.parent_session_id == closed.id()
-                && !matches!(
-                    c.state,
-                    mighty_core::shell::ChildState::Failed
-                        | mighty_core::shell::ChildState::Closed
-                        | mighty_core::shell::ChildState::Discarded
-                )
-        });
+    let (children, shared) = {
+        let view = host.view();
+        let children = view.snapshot.sessions().iter().any(|s| s.parent_session_id.as_deref() == Some(closed.id()))
+            || delegation_children().iter().any(|c| {
+                c.parent_session_id == closed.id()
+                    && !matches!(
+                        c.state,
+                        mighty_core::shell::ChildState::Failed
+                            | mighty_core::shell::ChildState::Closed
+                            | mighty_core::shell::ChildState::Discarded
+                    )
+            });
+        // MC-225: keep the worktree whenever any other open pane shares its folder (e.g. a usage-limit continuation pane).
+        let shared = !core::shared_worktree_panes(closed.id(), pane.worktree_path(), view.snapshot.sessions().iter().map(|s| s.as_ref()))
+            .is_empty();
+        (children, shared)
+    };
     // MC-47: the pane is gone already; its worktree's place is its workspace's (an SSH workspace's machine, asked again here: a
     // machine that cannot be reached keeps the worktree, as an answer git cannot give does).
     let workspace = host.view().snapshot.workspace(closed.workspace_id()).cloned();
@@ -1893,7 +1900,7 @@ pub async fn closed(host: &Arc<Host>, closed: &RunSession) {
     };
     if let Some(place) = place
         && place.may_write(host, &[pane.checkout(), pane.worktree_path()])
-        && !core::kept_on_close(place.machine(), &pane, children).await
+        && !core::kept_on_close(place.machine(), &pane, children || shared).await
     {
         crate::worktree_lifecycle::before_remove(host, closed.workspace_id(), closed.id(), &pane, Some(&place)).await;
         match core::discard(place.machine(), &pane, closed.id(), place.root(), &locale).await {
@@ -2188,6 +2195,15 @@ async fn row_action(host: &Arc<Host>, workspace: &Workspace, row: &Row, action: 
             true
         }
         "delete" => {
+            let shared_count = {
+                let view = host.view();
+                core::shared_worktree_panes(&row.session_id, row.worktree.worktree_path(), view.snapshot.sessions().iter().map(|s| s.as_ref()))
+                    .len()
+            };
+            if shared_count > 0 {
+                banner(host, locale.get_with("paneWorktree.refused.sharedWithPanes", &[("count", &shared_count.to_string())]));
+                return true;
+            }
             let detail = locale.get_with("paneWorktree.list.deleteDetail", &[("branch", row.worktree.branch())]);
             if !confirm(host, locale.get("paneWorktree.list.delete"), detail, locale.get("paneWorktree.list.delete")).await {
                 return true;

@@ -148,6 +148,7 @@ mod trackers;
 mod update_helper;
 mod updates;
 mod usage;
+mod usage_limit;
 mod usage_report;
 mod verify;
 #[cfg(feature = "dev-harness")]

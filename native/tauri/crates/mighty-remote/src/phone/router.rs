@@ -668,6 +668,27 @@ impl Inner {
             out.prop_str("title", link.title.as_deref());
             out.end_object();
         }
+        // MC-225: reciprocal continuation links (handoff summary is never exposed to mobile summaries).
+        if let Some(link) = &pane.continued_from {
+            out.name("continuedFrom");
+            out.begin_object();
+            out.prop_str("paneId", Some(&link.pane_id));
+            out.prop_str("title", link.title.as_deref());
+            out.prop_str("provider", link.provider.as_deref());
+            out.end_object();
+        }
+        if let Some(links) = pane.continued_to.as_ref().filter(|l| !l.is_empty()) {
+            out.name("continuedTo");
+            out.begin_array();
+            for link in links {
+                out.begin_object();
+                out.prop_str("paneId", Some(&link.pane_id));
+                out.prop_str("title", link.title.as_deref());
+                out.prop_str("provider", link.provider.as_deref());
+                out.end_object();
+            }
+            out.end_array();
+        }
         // MC-29: the compare runs this pane started (`compareRuns [{ id, request, baseCommit, test, children [{ id, provider, model,
         // failure, costUsd, testState }] }]`), and a child's group (`compareId`). The phone draws none of it yet.
         if let Some(runs) = pane.compare_runs.as_ref().filter(|runs| !runs.is_empty()) {

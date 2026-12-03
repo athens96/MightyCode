@@ -3158,6 +3158,7 @@
   "paneWorktree.pr.pushedOpening": "已将分支 {branch} 推送到 origin,正在打开拉取请求页面。",
   "paneWorktree.pr.title": "要创建拉取请求吗?",
   "paneWorktree.refused.hasChildren": "仍有 {count} 个子窗格基于此窗格的分支,因此未丢弃。请先合并或丢弃它们。",
+  "paneWorktree.refused.sharedWithPanes": "仍有 {count} 个其他代理窗格共用此 worktree 文件夹。请先关闭这些窗格。",
   "paneWorktree.refused.unmerged": "worktree 中有未解决的冲突,未提交。",
   "paneWorktree.terminal.title": "终端 — {branch}",
   "paneWorktree.undo.refused.notMerged": "没有可撤销的合并记录。",
@@ -5361,5 +5362,12 @@
   "phone.push.progress.stepSummary": "第 {step}/{total} 步 · {phase}",
   "phone.push.progress.percentSummary": "{phase} · {percent}%",
   "phone.settings.liveProgress": "实时任务进度条",
-  "phone.settings.liveProgressHint": "任务运行期间，在通知栏以单行状态与进度线实时展示进展。"
+  "phone.settings.liveProgressHint": "任务运行期间，在通知栏以单行状态与进度线实时展示进展。",
+  "usageLimit.pane.continuedHere": "{from} 已达到使用限额，正在携带摘要从原窗格（{title}）继续工作。",
+  "usageLimit.pane.continuedTo": "{from} 已达到使用限额，正在新的 {to} 窗格（{title}）中继续。",
+  "usageLimit.pane.continuedToWithReset": "{from} 已达到使用限额，正在新的 {to} 窗格（{title}）中继续。限额重置：{reset}",
+  "usageLimit.strip.from": "因使用限额接替自：{title}",
+  "usageLimit.strip.to": "因使用限额在新窗格继续：{title}",
+  "usageLimit.strip.openSource": "打开原窗格",
+  "usageLimit.strip.openTarget": "打开接替窗格"
 }

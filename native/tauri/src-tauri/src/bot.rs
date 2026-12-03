@@ -494,6 +494,12 @@ fn answering_a_bot(asked: &std::collections::HashMap<String, String>, caller: &s
     asked.get(caller).is_some_and(|sent| latest == Some(sent.as_str()))
 }
 
+/// MC-225: checks whether `pane_id` is currently answering a bot-to-bot `ask_bot` prompt.
+pub(crate) fn is_answering_a_bot(pane_id: &str, prompt: &str) -> bool {
+    let asked = lock(&ASKED);
+    answering_a_bot(&asked, pane_id, Some(prompt.trim()))
+}
+
 /// The bot pane's state as the control API names it (`idle`, `running`, `blocked`, `done`, `failed`, `stopped`); None when it is gone.
 fn state(host: &Host, pane: &str) -> Option<&'static str> {
     let view = host.view();

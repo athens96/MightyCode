@@ -243,6 +243,10 @@ export interface MobileSessionSummary {
   attention?: MobilePaneAttention;
   /** MC-28: the pane this one was forked from (its id, the request it forked at, its title then). */
   forkedFrom?: MobileForkedFrom;
+  /** MC-225: the pane whose usage limit caused this continuation pane to be created. */
+  continuedFrom?: MobileContinuationLink;
+  /** MC-225: continuation panes created from this pane after a usage limit. */
+  continuedTo?: MobileContinuationLink[];
   /** MC-29: the compare runs this pane started, newest last. */
   compareRuns?: MobileCompareRun[];
   /** MC-29: the compare run this pane is a child of. */
@@ -264,6 +268,12 @@ export interface MobileForkedFrom {
   paneId: string;
   requestId?: string;
   title?: string;
+}
+
+export interface MobileContinuationLink {
+  paneId: string;
+  title?: string;
+  provider?: string;
 }
 
 /** MC-29: one compare run as the pane summary carries it. */

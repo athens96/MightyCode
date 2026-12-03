@@ -912,6 +912,7 @@ impl RunService {
         let holder;
         let mut prev_note_given: Option<Option<bool>> = None;
         let mut prev_forked: Option<(Option<mighty_core::model::ForkedFrom>, Option<String>)> = None;
+        let mut prev_continued: Option<Option<mighty_core::model::ContinuationLink>> = None;
         {
             let mut state = lock(&self.shared.state);
             if state.closing {
@@ -1050,6 +1051,25 @@ impl RunService {
                     }
                 }
             }
+            // MC-225: a usage-limit continuation pane's first run prepends its handoff summary while keeping the transcript clean.
+            if !remote
+                && request.kind == "claude"
+                && !request.input.trim_start().starts_with('/')
+                && let Some(link) = pane.continued_from.as_ref()
+                && let Some(handoff) = link.handoff.as_deref().filter(|h| !h.trim().is_empty())
+            {
+                request.input = crate::fork::with_handoff(handoff, &request.input);
+                let mut next = link.clone();
+                next.handoff = None;
+                prev_continued = Some(pane.continued_from.clone());
+                for session in state.snapshot.sessions_mut().iter_mut() {
+                    if session.id() == request.session_id {
+                        let mut held = RunSession::clone(session);
+                        held.continued_from = Some(next.clone());
+                        *session = Arc::new(held);
+                    }
+                }
+            }
             // MC-58: a bot's new conversation (it resumes no session, and forks none) is told its standing instructions after the
             // request. The transcript keeps the request as sent.
             if !remote
@@ -1096,7 +1116,7 @@ impl RunService {
         // An allowed Antigravity card's rules are in place before its run starts; a remote pane's host puts them in its own settings.
         let held = if remote { Ok(()) } else { self.hold_antigravity_rules(&request).await };
         let restore_first_run = |state: &mut State| {
-            if prev_note_given.is_none() && prev_forked.is_none() {
+            if prev_note_given.is_none() && prev_forked.is_none() && prev_continued.is_none() {
                 return;
             }
             for session in state.snapshot.sessions_mut().iter_mut() {
@@ -1110,6 +1130,9 @@ impl RunService {
                     if let Some((ref forked, ref resume_id)) = prev_forked {
                         held.forked_from = forked.clone();
                         held.resume_id = resume_id.clone();
+                    }
+                    if let Some(ref continued) = prev_continued {
+                        held.continued_from = continued.clone();
                     }
                     *session = Arc::new(held);
                 }

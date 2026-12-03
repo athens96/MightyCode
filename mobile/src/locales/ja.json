@@ -3158,6 +3158,7 @@
   "paneWorktree.pr.pushedOpening": "ブランチ {branch} を origin にプッシュし、プルリクエストのページを開きます。",
   "paneWorktree.pr.title": "プルリクエストを作成しますか?",
   "paneWorktree.refused.hasChildren": "このペインのブランチから分かれた子ペインが {count} 個まだ開いているため、破棄しませんでした。先に子をマージするか破棄してください。",
+  "paneWorktree.refused.sharedWithPanes": "他のエージェントペイン {count} 個がこのワークツリーフォルダを共有しています。先に閉じてください。",
   "paneWorktree.refused.unmerged": "worktree に未解決の競合があるため、コミットしませんでした。",
   "paneWorktree.terminal.title": "ターミナル — {branch}",
   "paneWorktree.undo.refused.notMerged": "取り消せるマージの記録がありません。",
@@ -5361,5 +5362,12 @@
   "phone.push.progress.stepSummary": "{step}/{total}段階 · {phase}",
   "phone.push.progress.percentSummary": "{phase} · {percent}%",
   "phone.settings.liveProgress": "リアルタイム進捗バー",
-  "phone.settings.liveProgressHint": "作業の実行中、現在の状態と進捗ラインを1行通知でリアルタイム表示します。"
+  "phone.settings.liveProgressHint": "作業の実行中、現在の状態と進捗ラインを1行通知でリアルタイム表示します。",
+  "usageLimit.pane.continuedHere": "{from}の使用制限に達したため、元のペイン（{title}）の作業を要約付きで引き継ぎました。",
+  "usageLimit.pane.continuedTo": "{from}の使用制限に達したため、新しい{to}ペイン（{title}）で引き継ぎます。",
+  "usageLimit.pane.continuedToWithReset": "{from}の使用制限に達したため、新しい{to}ペイン（{title}）で引き継ぎます。制限リセット: {reset}",
+  "usageLimit.strip.from": "使用制限から引き継ぎ: {title}",
+  "usageLimit.strip.to": "使用制限のため別ペインで続行: {title}",
+  "usageLimit.strip.openSource": "元のペインを開く",
+  "usageLimit.strip.openTarget": "引き継ぎ先を開く"
 }

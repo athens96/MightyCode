@@ -350,7 +350,7 @@ impl Runs {
                 // start goes to the login recovery (C# `service.RequestStarting`, MainWindow.LoginRecovery.cs:49).
                 // Only what the notification needs is kept past the pane's taking the event (never the whole event: its logs and
                 // usage are not copied for every event).
-                let mut status = None;
+                let mut status: Option<(String, Option<String>, Option<String>, Option<String>, Option<i64>)> = None;
                 // MC-9: the pane the event is about (its state is read again once the window took it) and a log entry's text (new
                 // output for `mighty pane wait-output`).
                 let touched: Option<(String, Option<String>)> = match &event {
@@ -367,31 +367,48 @@ impl Runs {
                     // Delegation's offers and queued merges on a run's start or end (C# DesktopService.cs:261-273; delegation.rs, W7-D).
                     crate::delegation::on_run_event(&pump, run);
                     if run.kind == "status" {
-                        status = Some((run.session_id.clone(), run.status.clone()));
+                        status = Some((
+                            run.session_id.clone(),
+                            run.status.clone(),
+                            run.reason.clone(),
+                            run.usage_limit_reset.clone(),
+                            run.usage_limit_reset_epoch,
+                        ));
                     }
                 }
                 if let ServiceEvent::RequestStarting(request) = &event {
                     crate::accounts::on_request_starting(&pump, request);
+                    crate::usage_limit::on_request_starting(request);
                 }
                 pump.service_event(event);
                 if let Some((pane, text)) = &touched {
                     crate::control::on_run_event(&pump, pane, text.as_deref());
                 }
-                if let Some((session, status)) = &status {
+                if let Some((session, status, reason, limit_reset, limit_reset_epoch)) = &status {
                     crate::notifications::on_status(&pump, session, status.as_deref());
                     if let Some(ended @ ("completed" | "stopped" | "error")) = status.as_deref() {
-                        // MC-90: the 알림 함's notice of the run, read before the automation bus settles a schedule's record.
-                        crate::notices::on_run_ended(&pump, session, ended);
-                        let cost = crate::usage_report::on_run_finished(&pump, session);
-                        crate::control::run_finished(&pump, session, ended, cost);
-                        // MC-118: a loop's turn ended (its checks replace the verification gate); else MC-48's gate (or the end of the
-                        // repair turn it waits for).
-                        if !crate::loops::on_run_finished(&pump, session, ended, cost) {
-                            crate::verify::on_run_finished(&pump, session, ended);
-                        }
-                        // MC-52: SSH compare children are regular SSH pane worktrees rather than delegation children, so notify compare.
-                        if pump.view().snapshot.session(session).is_some_and(|s| s.compare_member.is_some()) {
-                            crate::compare::delegation_changed(&pump);
+                        let handed_off_in_place = crate::usage_limit::on_run_finished(
+                            &pump,
+                            session,
+                            ended,
+                            reason.as_deref(),
+                            limit_reset.as_deref(),
+                            *limit_reset_epoch,
+                        );
+                        if !handed_off_in_place {
+                            // MC-90: the 알림 함's notice of the run, read before the automation bus settles a schedule's record.
+                            crate::notices::on_run_ended(&pump, session, ended);
+                            let cost = crate::usage_report::on_run_finished(&pump, session);
+                            crate::control::run_finished(&pump, session, ended, cost);
+                            // MC-118: a loop's turn ended (its checks replace the verification gate); else MC-48's gate (or the end of the
+                            // repair turn it waits for).
+                            if !crate::loops::on_run_finished(&pump, session, ended, cost) {
+                                crate::verify::on_run_finished(&pump, session, ended);
+                            }
+                            // MC-52: SSH compare children are regular SSH pane worktrees rather than delegation children, so notify compare.
+                            if pump.view().snapshot.session(session).is_some_and(|s| s.compare_member.is_some()) {
+                                crate::compare::delegation_changed(&pump);
+                            }
                         }
                     }
                 }

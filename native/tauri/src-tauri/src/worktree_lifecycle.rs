@@ -93,7 +93,17 @@ pub async fn assign_worktree_at(host: &Host, place: &crate::pane_worktree::Place
 }
 
 /// Gives back the block of the removed worktree `record` (MC-47: kept under its place's keys: an SSH machine's own).
+/// MC-225: refuses to release the port block while any open pane still uses this worktree folder.
 pub fn release_worktree_at(host: &Host, place: &crate::pane_worktree::Place, record: &PaneWorktree) {
+    let still_shared = {
+        let view = host.view();
+        view.snapshot.sessions().iter().any(|s| {
+            s.working_folder.as_deref().is_some_and(|f| mighty_delegation::pane_worktree::path_uses_worktree(f, record.worktree_path()))
+        })
+    };
+    if still_shared {
+        return;
+    }
     let (repo, worktree) = (place.port_key(record.checkout()), place.port_key(record.worktree_path()));
     with_ports(host, |file| file.release(&repo, &worktree));
 }
@@ -162,6 +172,18 @@ pub async fn before_remove(
     record: &PaneWorktree,
     place: Option<&crate::pane_worktree::Place>,
 ) {
+    let shared = {
+        let view = host.view();
+        !mighty_delegation::pane_worktree::shared_worktree_panes(
+            session_id,
+            record.worktree_path(),
+            view.snapshot.sessions().iter().map(|s| s.as_ref()),
+        )
+        .is_empty()
+    };
+    if shared {
+        return;
+    }
     let folder = record.run_folder().to_string();
     let ssh = place.and_then(|place| place.ssh.clone());
     if ssh.is_none() {

@@ -459,6 +459,48 @@ pub fn forked_from(link: Option<&crate::model::ForkedFrom>, own_id: &str) -> Opt
     })
 }
 
+/// MC-225: validates a continuation link (`continuedFrom`).
+pub fn continued_from(link: Option<&crate::model::ContinuationLink>, own_id: &str) -> Option<crate::model::ContinuationLink> {
+    let link = link?;
+    if !wire::identifier(&link.pane_id) || link.pane_id == own_id {
+        return None;
+    }
+    Some(crate::model::ContinuationLink {
+        pane_id: link.pane_id.clone(),
+        title: link.title.as_deref().map(|t| wire::clean(t, 240)).filter(|t| !t.is_empty()),
+        provider: link.provider.as_deref().filter(|p| wire::PROVIDERS.contains(p)).map(str::to_string),
+        handoff: link
+            .handoff
+            .as_deref()
+            .map(|h| h.chars().take(crate::model::FORK_HANDOFF_LIMIT).collect::<String>())
+            .filter(|h| !h.trim().is_empty()),
+    })
+}
+
+/// MC-225: validates outbound continuation links (`continuedTo`), deduplicating by pane id, stripping `handoff`, and capping to the
+/// newest [`crate::model::CONTINUATION_LINKS_KEPT`] entries.
+pub fn continued_to(links: Option<&Vec<crate::model::ContinuationLink>>, own_id: &str) -> Option<Vec<crate::model::ContinuationLink>> {
+    let links = links?;
+    let mut out: Vec<crate::model::ContinuationLink> = Vec::new();
+    for link in links {
+        if !wire::identifier(&link.pane_id) || link.pane_id == own_id {
+            continue;
+        }
+        out.retain(|existing| existing.pane_id != link.pane_id);
+        out.push(crate::model::ContinuationLink {
+            pane_id: link.pane_id.clone(),
+            title: link.title.as_deref().map(|t| wire::clean(t, 240)).filter(|t| !t.is_empty()),
+            provider: link.provider.as_deref().filter(|p| wire::PROVIDERS.contains(p)).map(str::to_string),
+            handoff: None,
+        });
+    }
+    if out.len() > crate::model::CONTINUATION_LINKS_KEPT {
+        let drop_count = out.len() - crate::model::CONTINUATION_LINKS_KEPT;
+        out.drain(0..drop_count);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// MC-28: the opinion cards a pane keeps: the newest [`crate::model::OPINION_CARDS_KEPT`], each body within its limit, a known
 /// state; one still running when the app last closed is left out on restore (its run went with the app).
 pub fn opinions(cards: Option<&Vec<crate::model::OpinionCard>>, restoring: bool) -> Option<Vec<crate::model::OpinionCard>> {
@@ -2085,6 +2127,8 @@ fn normalize_session(
         ask_target: if plan_mode && !remote_ids.contains(s.workspace_id()) { s.ask_target.clone() } else { None },
         linked_task: if kind == "claude" { linked_task(s.linked_task.as_ref()) } else { None },
         forked_from: if kind == "claude" { forked_from(s.forked_from.as_ref(), s.id()) } else { None },
+        continued_from: if kind == "claude" { continued_from(s.continued_from.as_ref(), s.id()) } else { None },
+        continued_to: if kind == "claude" { continued_to(s.continued_to.as_ref(), s.id()) } else { None },
         bot: if kind == "claude" && s.parent_session_id.is_none() && !remote_ids.contains(s.workspace_id()) {
             bot(s.bot.as_ref())
         } else {

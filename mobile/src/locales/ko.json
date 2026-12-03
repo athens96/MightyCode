@@ -3158,6 +3158,7 @@
   "paneWorktree.pr.pushedOpening": "브랜치 {branch}를 origin에 올리고 PR 만들기 화면을 엽니다.",
   "paneWorktree.pr.title": "PR을 만들까요?",
   "paneWorktree.refused.hasChildren": "이 창의 브랜치에서 갈라진 자식 창 {count}개가 아직 열려 있어 버리지 않았습니다. 자식을 먼저 병합하거나 폐기하세요.",
+  "paneWorktree.refused.sharedWithPanes": "다른 에이전트 창 {count}개가 이 워크트리 폴더를 함께 쓰고 있습니다. 그 창을 먼저 닫아 주세요.",
   "paneWorktree.refused.unmerged": "worktree에 풀지 않은 충돌이 있어 커밋하지 않았습니다.",
   "paneWorktree.terminal.title": "터미널 — {branch}",
   "paneWorktree.undo.refused.notMerged": "되돌릴 병합 기록이 없습니다.",
@@ -5361,5 +5362,12 @@
   "phone.push.progress.stepSummary": "{step}/{total}단계 · {phase}",
   "phone.push.progress.percentSummary": "{phase} · {percent}%",
   "phone.settings.liveProgress": "실시간 작업 진행 바",
-  "phone.settings.liveProgressHint": "작업이 실행되는 동안 현재 상태와 진행선을 한 줄 알림으로 실시간 표시합니다."
+  "phone.settings.liveProgressHint": "작업이 실행되는 동안 현재 상태와 진행선을 한 줄 알림으로 실시간 표시합니다.",
+  "usageLimit.pane.continuedHere": "{from} 사용 한도에 도달해 이전 창({title})에서 하던 일을 요약과 함께 이어받았습니다.",
+  "usageLimit.pane.continuedTo": "{from} 사용 한도에 도달하여 {to} 새 창({title})에서 이어 갑니다.",
+  "usageLimit.pane.continuedToWithReset": "{from} 사용 한도에 도달하여 {to} 새 창({title})에서 이어 갑니다. 한도 초기화: {reset}",
+  "usageLimit.strip.from": "사용 한도로 이어받음: {title}",
+  "usageLimit.strip.to": "사용 한도로 새 창에서 이어감: {title}",
+  "usageLimit.strip.openSource": "원래 창 보기",
+  "usageLimit.strip.openTarget": "이어간 창 보기"
 }

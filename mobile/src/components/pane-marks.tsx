@@ -2,7 +2,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import type { MobileSessionDetail, MobileSessionSummary } from '@/api/types';
 import { t } from '@/lib/i18n';
-import { forkSource, latestSandboxBlock, verifyLine } from '@/lib/pane-marks';
+import { continuationLinks, forkSource, latestSandboxBlock, verifyLine } from '@/lib/pane-marks';
 import { radius, spacing, usePalette, useStyles, type Palette } from '@/theme';
 
 /**
@@ -24,10 +24,11 @@ export function PaneMarks({
   const palette = usePalette();
   const styles = useStyles(makeStyles);
   const fork = forkSource(session, sessions);
+  const continuation = continuationLinks(session, sessions);
   const blocked = latestSandboxBlock(detail);
   const boxed = session?.sandboxed === true;
   const verified = verifyLine(detail);
-  if (!fork && !blocked && !boxed && !verified) return null;
+  if (!fork && !continuation.from && !continuation.to && !blocked && !boxed && !verified) return null;
   return (
     <View style={styles.marks}>
       {fork ? (
@@ -42,6 +43,34 @@ export function PaneMarks({
             {t('phone.session.forkedFrom', { title: fork.title })}
           </Text>
           {!fork.open ? <Text style={styles.muted}>{t('fork.strip.closed')}</Text> : null}
+        </Pressable>
+      ) : null}
+      {continuation.from ? (
+        <Pressable
+          accessibilityRole={continuation.from.open ? 'link' : 'text'}
+          accessibilityHint={continuation.from.open ? t('usageLimit.strip.openSource') : t('fork.strip.closed')}
+          disabled={!continuation.from.open}
+          onPress={() => router.push(`/host/${hostId}/session/${continuation.from!.paneId}`)}
+          style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+        >
+          <Text numberOfLines={1} style={[styles.fork, continuation.from.open && { color: palette.accent }]}>
+            {t('usageLimit.strip.from', { title: continuation.from.title })}
+          </Text>
+          {!continuation.from.open ? <Text style={styles.muted}>{t('fork.strip.closed')}</Text> : null}
+        </Pressable>
+      ) : null}
+      {continuation.to ? (
+        <Pressable
+          accessibilityRole={continuation.to.open ? 'link' : 'text'}
+          accessibilityHint={continuation.to.open ? t('usageLimit.strip.openTarget') : t('fork.strip.closed')}
+          disabled={!continuation.to.open}
+          onPress={() => router.push(`/host/${hostId}/session/${continuation.to!.paneId}`)}
+          style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+        >
+          <Text numberOfLines={1} style={[styles.fork, continuation.to.open && { color: palette.accent }]}>
+            {t('usageLimit.strip.to', { title: continuation.to.title })}
+          </Text>
+          {!continuation.to.open ? <Text style={styles.muted}>{t('fork.strip.closed')}</Text> : null}
         </Pressable>
       ) : null}
       {boxed || blocked ? (

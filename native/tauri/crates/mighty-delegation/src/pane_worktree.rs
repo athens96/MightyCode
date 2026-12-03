@@ -345,18 +345,94 @@ fn open_child(state: ChildState) -> bool {
     !matches!(state, ChildState::Failed | ChildState::Closed | ChildState::Discarded)
 }
 
+/// MC-225: normalizes a filesystem path into comparable components (slashes unified, `.` and trailing separators dropped) so
+/// `/worktrees/abc` matches `/worktrees/abc` and `/worktrees/abc/sub` without falsely matching `/worktrees/abc2`.
+fn normalized_components(path: &str) -> Vec<String> {
+    let unified = path.trim().replace('\\', "/");
+    if unified.is_empty() {
+        return Vec::new();
+    }
+    let has_leading_slash = unified.starts_with('/');
+    let mut parts: Vec<String> = Vec::new();
+    if has_leading_slash {
+        parts.push("/".to_string());
+    }
+    for segment in unified.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." {
+            if parts.len() > usize::from(has_leading_slash) {
+                parts.pop();
+            }
+            continue;
+        }
+        parts.push(segment.to_string());
+    }
+    parts
+}
+
+/// MC-225: whether `candidate` is the same directory as `worktree_path` or nested inside it.
+pub fn path_uses_worktree(candidate: &str, worktree_path: &str) -> bool {
+    let wt = normalized_components(worktree_path);
+    if wt.is_empty() || (wt.len() == 1 && wt[0] == "/") {
+        return false;
+    }
+    let cand = normalized_components(candidate);
+    if cand.len() < wt.len() {
+        return false;
+    }
+    cand.iter().take(wt.len()).zip(wt.iter()).all(|(a, b)| a == b)
+}
+
+/// MC-225: IDs of other open panes (excluding `session_id`) whose `working_folder` or `pane_worktree.worktree_path` uses
+/// `worktree_path`.
+pub fn shared_worktree_panes<'a>(
+    session_id: &str,
+    worktree_path: &str,
+    sessions: impl IntoIterator<Item = &'a RunSession>,
+) -> Vec<String> {
+    if worktree_path.trim().is_empty() {
+        return Vec::new();
+    }
+    sessions
+        .into_iter()
+        .filter(|s| s.id() != session_id)
+        .filter(|s| {
+            s.working_folder.as_deref().is_some_and(|f| path_uses_worktree(f, worktree_path))
+                || s.pane_worktree.as_ref().is_some_and(|w| path_uses_worktree(w.worktree_path(), worktree_path))
+        })
+        .map(|s| s.id().to_string())
+        .collect()
+}
+
 /// `PaneWorktreePolicy.DiscardBlocker`: why the pane may not be discarded now, None when it may: children still branch from its branch
-/// (rule 9).
+/// (rule 9) or another open pane shares its worktree folder (MC-225).
 pub fn discard_blocker<'a>(
     session_id: &str,
     sessions: impl IntoIterator<Item = &'a RunSession>,
     children: &[DelegationChildRow],
     locale: &Locale,
 ) -> Option<String> {
-    let panes = sessions.into_iter().filter(|s| s.parent_session_id.as_deref() == Some(session_id)).count();
+    let all: Vec<&'a RunSession> = sessions.into_iter().collect();
+    let panes = all.iter().filter(|s| s.parent_session_id.as_deref() == Some(session_id)).count();
     let rows = children.iter().filter(|c| c.parent_session_id == session_id && open_child(c.state)).count();
     let count = panes.max(rows);
-    (count > 0).then(|| locale.get_with("paneWorktree.refused.hasChildren", &[("count", &count.to_string())]))
+    if count > 0 {
+        return Some(locale.get_with("paneWorktree.refused.hasChildren", &[("count", &count.to_string())]));
+    }
+    if let Some(wt_path) = all
+        .iter()
+        .find(|s| s.id() == session_id)
+        .and_then(|s| s.pane_worktree.as_ref())
+        .map(|w| w.worktree_path())
+    {
+        let shared = shared_worktree_panes(session_id, wt_path, all.iter().copied());
+        if !shared.is_empty() {
+            return Some(locale.get_with("paneWorktree.refused.sharedWithPanes", &[("count", &shared.len().to_string())]));
+        }
+    }
+    None
 }
 
 // ── the PORT (rule 4) ───────────────────────────────────────────────────────────────────────────────────────────────────
