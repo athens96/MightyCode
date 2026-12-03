@@ -59,6 +59,8 @@ pub const DIRECT_PREFIX: &str = "direct-";
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long an answer is kept for the same device's next try.
 pub const APPROVAL_MEMORY: Duration = Duration::from_secs(30);
+/// MC-220: how long [`RelayHost::rotate`] waits for the link to be back on the relay under the new name before it answers.
+const ROTATE_SETTLE: Duration = Duration::from_secs(5);
 
 /// What the person at this computer is asked about: the name the device gave, whether it is a computer (else a phone), and whether
 /// it would replace a device paired under the same id.
@@ -378,6 +380,7 @@ impl RelayHost {
             return self.revoke(&device).await;
         }
         let shared = &self.shared;
+        let mut restarted: Option<u64> = None;
         {
             let lifecycle = shared.lifecycle.lock().await;
             if shared.disposed.load(Ordering::SeqCst) {
@@ -392,6 +395,19 @@ impl RelayHost {
             let settings = shared.settings();
             if shared.link_on(&settings) {
                 shared.clone().restart(settings, lifecycle).await?;
+                restarted = Some(shared.generation.load(Ordering::SeqCst));
+            }
+        }
+        // MC-220: the new link and QR are shown once the host is back on the relay under its new name, so a device that pairs with
+        // them at once finds it (not "offline" while the link still dials). Bounded: an unreachable relay shows them anyway.
+        if let Some(generation) = restarted {
+            let deadline = Instant::now() + ROTATE_SETTLE;
+            while Instant::now() < deadline
+                && !lock(&shared.status).connected
+                && !shared.disposed.load(Ordering::SeqCst)
+                && shared.generation.load(Ordering::SeqCst) == generation
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
         shared.republish();

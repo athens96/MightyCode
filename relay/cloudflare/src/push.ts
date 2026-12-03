@@ -116,8 +116,20 @@ export class SqlWindowLimiter {
     return { ok: false, retryAfterSecs: Math.max(1, Math.ceil((oldest + this.#windowMs - now) / 1000)) };
   }
 
-  record(key: string, now: number): void {
+  /** Records one event for `key` at `now`; its id, for {@link SqlWindowLimiter.restamp}. */
+  record(key: string, now: number): number {
     this.#sql.exec('INSERT INTO rate_events (bucket, key, at) VALUES (?, ?, ?)', this.#bucket, key, now);
+    // The object runs one synchronous stretch at a time, so this is the row just written.
+    return Number(this.#sql.exec<{ id: number }>('SELECT last_insert_rowid() AS id').one().id);
+  }
+
+  /**
+   * MC-220: moves a recorded event to `at` when that is later: an event that took time (a send to FCM) occupies the window from
+   * when it ended, so a slow send does not leave the window already spent by the time it answers. It counted from its start too,
+   * so sends running side by side never get around the limit.
+   */
+  restamp(id: number, at: number): void {
+    this.#sql.exec('UPDATE rate_events SET at = ? WHERE rowid = ? AND bucket = ? AND at < ?', at, id, this.#bucket, at);
   }
 
   sweep(now: number): void {
@@ -288,8 +300,9 @@ export class PushStore extends DurableObject<PushEnv> {
     if (row.server_id !== null && row.server_id !== serverId) return failure(403, 'foreign-handle');
     // Only a send that would reach FCM spends the shared budget, so guessed or foreign handles cannot use it up.
     // Check global rate limit BEFORE mutating bindings or running #makeRoomFor eviction.
-    const global = this.#take([[this.#sendGlobal, '*']], now);
+    const global = this.#sendGlobal.check('*', now);
     if (!global.ok) return failure(429, 'rate-limited', global.retryAfterSecs);
+    const slot = this.#sendGlobal.record('*', now);
     if (row.server_id === null) this.#makeRoomFor(row, serverId);
     // usedAt only feeds the idle sweep: written on first use and then at most daily.
     if (row.server_id === null || now - row.used_at > DAY_MS) this.#sql.exec('UPDATE handles SET server_id = ?, used_at = ? WHERE handle = ?', serverId, now, handle);
@@ -302,6 +315,7 @@ export class PushStore extends DurableObject<PushEnv> {
             { v: '1', h: handle, p: payload },
             { collapseKey, ttlSecs: LIVE_PROGRESS_TTL_SECS },
           );
+    this.#sendGlobal.restamp(slot, Date.now());
     switch (result.kind) {
       case 'sent':
         console.log(`[${short}] push sent`);
