@@ -253,9 +253,22 @@ pub struct Continued<'a> {
     pub settings_found: &'a str,
 }
 
+impl Continued<'_> {
+    /// MC-219: the text every line of `line`'s kind has, Code Mode on or off: `line`'s first member (`"type":"repl-mode"` of
+    /// `"type":"repl-mode","replMode":true`). The newest line with it decides, as Claude Code itself reads its record.
+    pub fn kind(&self) -> &str {
+        self.line.split_once(',').map_or(self.line, |(kind, _)| kind)
+    }
+}
+
 /// The two values the far side's `/bin/sh` works out for a continued run, read by the command the login shell runs.
 const CONTINUED_MODE: &str = "MIGHTY_CODE_MODE";
 const CONTINUED_SETTINGS: &str = "MIGHTY_CODE_MODE_SETTINGS";
+
+/// MC-215: the one line the far side's script writes to standard output, before the CLI starts, when the run continues with Code
+/// Mode on: so this computer, which cannot read the record, can say so in the pane. Never shown itself (no CLI writes it: their lines
+/// there are JSON).
+pub const CONTINUED_TOLD: &str = "mighty-code-mode-continued";
 
 /// MC-205: [`run_script`] for a run that continues a session: `/bin/sh` on the far side looks at the session's record first (one
 /// `grep` that stops at the first line found, in the same script, so no round trip is added) and the command then starts with what
@@ -301,17 +314,25 @@ pub fn run_script_continuing(
     if continued.at == args.len() {
         inner.push_str(&format!(" ${{{CONTINUED_SETTINGS}:+--settings}} ${{{CONTINUED_SETTINGS}:+\"${CONTINUED_SETTINGS}\"}}"));
     }
-    // A pattern that names no record stays as it is, and `grep -s` says nothing of a file that is not there.
+    // A pattern that names no record stays as it is, and `grep -s` says nothing of a file that is not there. MC-219: the first `grep`
+    // stops at the first line found, so a record that never says so costs one quick read; a record that does is read once more for
+    // its newest line of the kind, which stands (as `code_mode::ran_in_code_mode` reads it here). MC-215: a record found says so in
+    // one line of its own on standard output ([`CONTINUED_TOLD`]) before the CLI starts: it reaches this computer live, a held run's
+    // too (whose stderr comes back only as it ends), and its run keeps the line out of the pane.
     let look = format!(
         "{CONTINUED_MODE}=0\n{CONTINUED_SETTINGS}={off}\n\
          for r in \"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"/projects/*/{record}; do\n\
-         if grep -qsF -e {line} \"$r\"; then {CONTINUED_MODE}=1; {CONTINUED_SETTINGS}={on}; fi\n\
+         if grep -qsF -e {line} \"$r\" && grep -sF -e {kind} \"$r\" | tail -n 1 | grep -qF -e {line}; then \
+         {CONTINUED_MODE}=1; {CONTINUED_SETTINGS}={on}; fi\n\
          done\n\
+         if [ \"${CONTINUED_MODE}\" = 1 ]; then printf '%s\\n' {told}; fi\n\
          export {CONTINUED_MODE} {CONTINUED_SETTINGS}",
         off = quote(continued.settings),
         on = quote(continued.settings_found),
         record = quote(name),
         line = quote(continued.line),
+        kind = quote(continued.kind()),
+        told = quote(CONTINUED_TOLD),
     );
     Ok(format!("cd {} || exit 1\n{look}\n{}", quote_dir(dir), login_exec(&inner)))
 }

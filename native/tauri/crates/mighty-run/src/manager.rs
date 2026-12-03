@@ -1739,6 +1739,17 @@ impl Exec {
         channel.cancel_all();
     }
 
+    /// MC-214/MC-215: the pane's one line that this run continues its session in Code Mode, once for the pane and the session. A run
+    /// taken back from the daemon was started, and told of, by an earlier app (an SSH machine's held run read again says it again).
+    fn tell_code_mode_continued(&self) {
+        let request = &self.run.request;
+        let Some(session) = request.resume_id.as_deref() else { return };
+        let told = (request.session_id.clone(), session.to_lowercase());
+        if !request.adopted && lock(&self.inner.code_mode_told).insert(told) {
+            Self::log(&self.run, &self.emit, "system", &strings::get("run.notice.codeModeContinued"));
+        }
+    }
+
     /// `SettleInput`: at a settle point the input closes when the request answered, nothing runs in the background and the CLI is
     /// idle (or never says).
     fn settle_input(&self) {
@@ -2750,6 +2761,12 @@ impl Exec {
                     }
                     if request.kind == "shell" {
                         Self::log(&exec.run, &exec.emit, "output", &line);
+                        continue;
+                    }
+                    // MC-215: an SSH machine's script continues the session in Code Mode and says so in a line of its own, before
+                    // the CLI's first. Never shown; the pane says it in the app's words, once for the pane and session (MC-214).
+                    if request.provider == "claude" && line == mighty_core::ssh::command::CONTINUED_TOLD {
+                        exec.tell_code_mode_continued();
                         continue;
                     }
                     if let Some(codex) = exec.run.codex() {

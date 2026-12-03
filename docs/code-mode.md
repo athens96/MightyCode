@@ -1,6 +1,6 @@
 # Claude 코드 모드 (실험): 쓸 때와 안 쓸 때
 
-> 코드: `native/tauri/crates/mighty-run/src/code_mode.rs`. 테스트: `native/tauri/crates/mighty-run/tests/code_mode.rs`, `native/tauri/crates/mighty-run/tests/code_mode_continued.rs`, `native/tauri/crates/mighty-run/tests/code_mode_refusal.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh_other_clis.rs`, `native/tauri/crates/mighty-core/tests/terminal_code_mode.rs`. 일감: MC-194(묶음), MC-195(판단), MC-196(코드 모드 세션 이어가기), MC-197(터미널 창 스위치), MC-199(실물 표본), MC-200(거절 안내), MC-205(SSH 워크스페이스).
+> 코드: `native/tauri/crates/mighty-run/src/code_mode.rs`. 테스트: `native/tauri/crates/mighty-run/tests/code_mode.rs`, `native/tauri/crates/mighty-run/tests/code_mode_continued.rs`, `native/tauri/crates/mighty-run/tests/code_mode_refusal.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh_told.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh_other_clis.rs`, `native/tauri/crates/mighty-core/tests/terminal_code_mode.rs`. 일감: MC-194(묶음), MC-195(판단), MC-196(코드 모드 세션 이어가기), MC-197(터미널 창 스위치), MC-199(실물 표본), MC-200(거절 안내), MC-205(SSH 워크스페이스), MC-215(SSH 창 알림), MC-219(SSH 가장 새 줄).
 > 조사일 2026-12-02, Claude Code 2.1.334. 출처: [공식 문서](https://code.claude.com/docs/en/code-mode)와 아래 "재 본 것".
 
 코드 모드는 Claude Code 2.1.323에 들어온 실험 기능이다. Claude가 도구를 하나씩 부르는 대신 JavaScript 한 덩어리를 써서 여러 도구 호출을 한 번에 실행한다. 그 코드는 `REPL`이라는 도구 하나로 실행되고, 코드 안의 셸 명령·파일 편집·MCP 호출은 원래 도구 이름(`Bash`, `Edit` 등)으로 권한 규칙과 `PreToolUse` 훅을 거친다. 실험 기능이라 언제든 바뀌거나 없어질 수 있다.
@@ -39,9 +39,10 @@
 
 ### SSH 워크스페이스 (MC-205)
 
-세션 기록이 먼 쪽에 있어 앱이 읽지 못한다. 그래서 세션을 이어가는 Claude 실행은 **먼 쪽에서 실행을 시작하는 스크립트가 직접 본다**(`SshLaunch::continuing_script`, `mighty-core`의 `command::run_script_continuing`). `/bin/sh`가 `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/<세션>.jsonl`에서 `grep -qsF`로 코드 모드 줄(`code_mode::RECORD_LINE`)을 찾고, 있으면 변수 `1`과 `--settings`(실행이 이미 넣던 값에 변수를 더한 것)로, 없으면 원래 실행 그대로 `0`으로 시작한다. 같은 스크립트 안이라 왕복이 늘지 않는다. 새 대화는 볼 기록이 없으므로 스크립트가 전과 같다.
+세션 기록이 먼 쪽에 있어 앱이 읽지 못한다. 그래서 세션을 이어가는 Claude 실행은 **먼 쪽에서 실행을 시작하는 스크립트가 직접 본다**(`SshLaunch::continuing_script`, `mighty-core`의 `command::run_script_continuing`). `/bin/sh`가 `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/<세션>.jsonl`에서 `grep -qsF`로 코드 모드 줄(`code_mode::RECORD_LINE`)을 찾고, 찾으면 `repl-mode` 줄 가운데 가장 새 줄(`grep -F … | tail -n 1`)이 켜짐인지 본다(MC-219). 켜짐이면 변수 `1`과 `--settings`(실행이 이미 넣던 값에 변수를 더한 것)로, 없으면 원래 실행 그대로 `0`으로 시작한다. 같은 스크립트 안이라 왕복이 늘지 않는다. 새 대화는 볼 기록이 없으므로 스크립트가 전과 같다.
 
-- 이 컴퓨터의 판단(`ran_in_code_mode`)은 읽은 마지막 줄을 따르지만, 먼 쪽은 줄이 하나라도 있으면 켠다.
+- 이 컴퓨터의 판단(`ran_in_code_mode`)과 같이 가장 새 `repl-mode` 줄을 따른다(MC-219). 줄의 종류는 `RECORD_LINE`의 첫 항목(`"type":"repl-mode"`, `Continued::kind`)으로 알아본다. 코드 모드 줄이 없는 기록은 전처럼 `grep -q` 한 번만 읽고, 있는 기록만 한 번 더 읽는다.
+- 코드 모드로 이어가면 스크립트가 CLI를 시작하기 전에 표준 출력에 정해진 한 줄(`command::CONTINUED_TOLD`)을 쓴다(MC-215). 아래 "창에서 알아보기"를 보라.
 - 먼 쪽 로그인 셸의 프로필에서만 `CLAUDE_CONFIG_DIR`을 정했다면 `/bin/sh`가 그 값을 모른다. 그때는 기록을 못 찾아 `0`으로 시작하고 Claude Code가 거절한다.
 - `MIGHTY_CODE_MODE`, `MIGHTY_CODE_MODE_SETTINGS` 두 값이 먼 쪽 CLI의 환경에 남는다. 스크립트가 판단을 로그인 셸에 넘기는 데 쓴다.
 
@@ -59,7 +60,7 @@
 
 - 같은 창의 같은 세션에는 한 번만 알린다(실행 관리자가 창과 세션의 쌍을 기억한다). 차례마다 되풀이하지 않는다. 앱을 다시 열면 한 번 다시 알린다.
 - 코드 모드를 쓰지 않는 실행에는 아무 줄도 더하지 않는다. 이전 앱이 남긴 실행을 이어받을 때(백그라운드에서 돌던 실행)도 알리지 않는다.
-- SSH 워크스페이스의 실행은 알리지 않는다. 코드 모드를 쓸지는 먼 쪽 스크립트가 정하고(MC-205) 이쪽은 그 결과를 모른다.
+- SSH 워크스페이스의 실행(MC-215): 코드 모드를 쓸지는 먼 쪽 스크립트가 정하므로(MC-205), 그 스크립트가 코드 모드로 이어갈 때 표준 출력에 `command::CONTINUED_TOLD` 한 줄을 남긴다. 실행 관리자는 그 줄을 창에 보이지 않게 거르고 같은 문구로 같은 규칙(창과 세션마다 한 번, 이어받은 실행은 알리지 않음)에 따라 알린다. 왕복은 늘지 않는다. stderr가 아니라 표준 출력인 까닭: 먼 쪽에 보관된 실행(MC-40)의 stderr는 실행이 끝날 때에야 돌아오고, 표준 출력은 붙어 있는 동안 바로 읽힌다. CLI의 표준 출력 줄은 JSON이라 이 줄과 섞이지 않는다.
 
 ### 이어가지 못하는 경우
 
