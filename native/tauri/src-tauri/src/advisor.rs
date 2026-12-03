@@ -290,16 +290,20 @@ fn sum_tokens(usage: &Value) -> Option<i64> {
 }
 
 /// Why the service refused the run, when `provider` printed that instead of an answer: Claude's JSON result of a failed request holds the
-/// error's text where an answer would be. Only refusals the prompt cannot cause (sign-in, limits, an outage): one it can (a request too
-/// large or turned down for what it holds) stays an answer, so a judge that could not decide on it never lets a loop pass.
+/// error's text where an answer would be. Only refusals the prompt cannot cause (sign-in, limits, an outage, no connection): one it can
+/// (a request too large or turned down for what it holds, which may have no status either) stays an answer, so a judge that could not
+/// decide on it never lets a loop pass.
 fn refusal(provider: &str, stdout: &str) -> Option<String> {
     if provider != "claude" {
         return None;
     }
     let root = serde_json::from_str::<Value>(stdout.trim()).ok()?;
-    let status = root.get("api_error_status").and_then(Value::as_i64)?;
-    (root.get("is_error").and_then(Value::as_bool) == Some(true) && (matches!(status, 401..=404 | 408 | 429) || status >= 500))
-        .then(|| root.get("result").and_then(Value::as_str).unwrap_or("").trim().to_string())
+    let text = root.get("result").and_then(Value::as_str).unwrap_or("").trim();
+    let outside = match root.get("api_error_status").and_then(Value::as_i64) {
+        Some(status) => matches!(status, 401..=404 | 408 | 429) || status >= 500,
+        None => text.starts_with("API Error: Connection"),
+    };
+    (root.get("is_error").and_then(Value::as_bool) == Some(true) && outside).then(|| text.to_string())
 }
 
 /// What `provider` printed, read: Claude's JSON result (its text, cost, tokens and the model that answered), Codex's JSONL events (its
@@ -801,7 +805,13 @@ mod tests {
         for status in [401, 403, 429, 500, 529] {
             assert_eq!(refusal("claude", &result(status, true)).as_deref(), Some("Invalid API key"), "{status}");
         }
+        let unreached =
+            r#"{"type":"result","is_error":true,"api_error_status":null,"result":"API Error: Connection refused (ECONNREFUSED)"}"#;
+        assert!(refusal("claude", unreached).is_some());
         // What the prompt itself can cause stays an answer.
+        let turned_down =
+            r#"{"type":"result","is_error":true,"api_error_status":null,"result":"API Error: unable to respond to this request"}"#;
+        assert_eq!(refusal("claude", turned_down), None);
         assert_eq!(refusal("claude", &result(400, true)), None);
         assert_eq!(refusal("claude", &result(413, true)), None);
         assert_eq!(refusal("claude", r#"{"type":"result","is_error":false,"api_error_status":null,"result":"VERDICT: MET"}"#), None);

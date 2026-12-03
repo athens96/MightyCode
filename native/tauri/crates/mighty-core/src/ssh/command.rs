@@ -337,14 +337,14 @@ pub fn run_script_continuing(
     // end's edge cut, and in the whole record only when its end has none, so a long session does not start later. Only a line that begins
     // as the record's own does counts: the same text inside a tool's input (a JSON object written into the line unescaped) is no record
     // line, and the model must not turn Code Mode on or off for the next run by writing it there. A line cut short (no closing brace)
-    // is none either, and NUL bytes (a disk's, after a crash) are dropped: `grep` would call the record binary and print no line.
+    // is none either, and NUL bytes (a disk's, after a crash) are dropped (and CRs): `grep` would call the record binary and print no line.
     // MC-215: a record found says so in one line of its own on standard output ([`CONTINUED_TOLD`]) before the CLI starts: it reaches
     // this computer live, a held run's too (whose stderr comes back only as it ends), and its run keeps the line out of the pane.
     let look = format!(
         "{CONTINUED_MODE}=0\n{CONTINUED_SETTINGS}={off}\n\
          for r in \"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"/projects/*/{record}; do\n\
-         if grep -qsF -e {line} \"$r\" && {{ tail -c {RECORD_END} \"$r\" | tail -n +2 | LC_ALL=C tr -d '\\000' | grep -e {kind} \
-         || LC_ALL=C tr -d '\\000' < \"$r\" | grep -e {kind}; }} \
+         if grep -qsF -e {line} \"$r\" && {{ tail -c {RECORD_END} \"$r\" | tail -n +2 | LC_ALL=C tr -d '\\000\\r' | grep -e {kind} \
+         || LC_ALL=C tr -d '\\000\\r' < \"$r\" | grep -e {kind}; }} \
          | tail -n 1 | grep -q -e {starts}; then \
          {CONTINUED_MODE}=1; {CONTINUED_SETTINGS}={on}; fi\n\
          done\n\
