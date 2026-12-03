@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use mighty_core::model::USAGE_LIMIT_PROVIDERS;
 
-use crate::providers::widest_child_mode;
+use crate::providers::{capabilities, is_no_wider, is_no_wider_across, starting_modes, widest_child_mode};
 
 /// Initial providers participating in usage-limit handoff (`["claude", "codex", "gemini"]`).
 pub const PROVIDERS: [&str; 3] = USAGE_LIMIT_PROVIDERS;
@@ -265,4 +265,87 @@ pub fn should_restore_bot_origin(origin: &mighty_core::model::BotFallbackOrigin,
         Some(switched) => now_epoch.saturating_sub(switched) >= DEFAULT_BOT_RESTORE_COOLDOWN_SECS,
         None => true,
     }
+}
+
+/// MC-226 security: computes the permission mode a standalone bot may safely restore on `origin_provider` without ever escalating
+/// past a permission downgrade made while running on `current_provider`.
+///
+/// - When `current_mode` is at least as wide as the mode fallback originally derived from `(origin_provider, origin_mode)`
+///   (`widest_child_mode`), restores `origin_mode` losslessly (so normal cross-provider narrowing such as `claude:auto` →
+///   `gemini:acceptEdits` restores back to `claude:auto`).
+/// - When `current_mode` is strictly narrower than expected (the user downgraded permissions while in fallback, or persisted
+///   `origin_mode` is wider/untrusted), caps the restored mode to the widest mode on `origin_provider` covered by BOTH
+///   `(current_provider, current_mode)` and `origin_mode`.
+/// - Returns `None` if every mode on `origin_provider` would grant a capability not covered by `(current_provider, current_mode)`,
+///   refusing auto-restore instead of silently escalating.
+pub fn restored_bot_permission(
+    origin_provider: &str,
+    origin_mode: Option<&str>,
+    current_provider: &str,
+    current_mode: &str,
+) -> Option<String> {
+    if !PROVIDERS.contains(&origin_provider) || !PROVIDERS.contains(&current_provider) {
+        return None;
+    }
+    let origin_modes = starting_modes(origin_provider);
+    if !starting_modes(current_provider).contains(&current_mode) {
+        return None;
+    }
+    let valid_origin = origin_mode.filter(|m| origin_modes.contains(m));
+    if let Some(orig) = valid_origin
+        && let Some(expected_fallback) = widest_child_mode(current_provider, origin_provider, orig)
+        && is_no_wider(expected_fallback, current_mode, current_provider)
+    {
+        return Some(orig.to_string());
+    }
+    // Current permission was narrowed below the original fallback grant (or origin_mode was absent/untrusted):
+    // cap strictly by both current capabilities and origin_mode.
+    let mut fitting: Vec<(usize, &'static str)> = origin_modes
+        .into_iter()
+        .enumerate()
+        .filter(|(_, m)| {
+            is_no_wider_across(m, origin_provider, current_mode, current_provider)
+                && valid_origin.is_none_or(|orig| is_no_wider(m, orig, origin_provider))
+        })
+        .collect();
+    fitting.sort_by_key(|(idx, mode)| (capabilities(origin_provider, mode).len(), *idx));
+    fitting.last().map(|(_, mode)| (*mode).to_string())
+}
+
+/// Live-state snapshot re-checked right before mutating a pane for an in-place usage-limit fallback (closes async TOCTOU windows).
+#[derive(Debug, Clone, Copy)]
+pub struct RevalidateFallbackInput<'a> {
+    pub eligibility: EligibilityContext,
+    pub target: &'a FallbackTarget,
+    pub expected_provider: &'a str,
+    pub live_provider: &'a str,
+    pub live_permission_mode: &'a str,
+    pub planned_provider: &'a str,
+    pub is_running: bool,
+    pub bot_asleep: bool,
+    pub bot_budget_exceeded: bool,
+}
+
+/// Re-validates live pane/bot/loop state after async pre-work (`changed_files_for`) and derives the safe permission mode from the
+/// live `live_permission_mode`. Returns `None` if any security gate changed concurrently (Labs disabled, fallback disabled, pane
+/// busy, provider switched manually, bot put to sleep, daily budget exceeded, or permission downgraded past edit capability).
+pub fn revalidate_in_place_fallback(input: &RevalidateFallbackInput<'_>) -> Option<FallbackChoice> {
+    if !input.eligibility.is_eligible()
+        || !input.target.is_on()
+        || input.is_running
+        || input.bot_asleep
+        || input.bot_budget_exceeded
+        || input.live_provider != input.expected_provider
+        || input.planned_provider == input.live_provider
+        || !PROVIDERS.contains(&input.planned_provider)
+    {
+        return None;
+    }
+    if let FallbackTarget::Specific(wanted) = input.target
+        && wanted != input.planned_provider
+    {
+        return None;
+    }
+    let mode = widest_child_mode(input.planned_provider, input.live_provider, input.live_permission_mode)?;
+    Some(FallbackChoice { provider: input.planned_provider.to_string(), permission_mode: mode.to_string() })
 }

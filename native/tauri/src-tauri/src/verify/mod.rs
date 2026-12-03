@@ -360,7 +360,7 @@ pub(crate) fn redact(text: &str) -> String {
     crate::git_workbench::redact_secret_text(text)
 }
 
-fn redact_with(text: &str, values: &[String]) -> String {
+pub(crate) fn redact_with(text: &str, values: &[String]) -> String {
     let mut out = redact(text);
     for value in values.iter().filter(|v| v.chars().count() >= 6) {
         out = out.replace(value.as_str(), "[redacted]");

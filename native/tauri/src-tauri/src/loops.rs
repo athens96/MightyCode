@@ -755,14 +755,28 @@ impl LoopHost for AppLoopHost {
             .or_else(|| pane.working_folder.clone())
             .unwrap_or_else(|| workspace.path().to_string());
         let files = crate::usage_limit::changed_files_for(&self.host, &workspace, &folder, pane.pane_worktree.as_ref()).await;
+        let env_secrets: Vec<String> = self.ctx.config.config.worktree.env.values().cloned().collect();
+        let redactor = |text: &str| crate::verify::redact_with(text, &env_secrets);
         let handoff = mighty_run::fork::usage_limit_handoff_summary(
             pane.title(),
             &pane,
             &old_provider,
             Some(prompt),
             &files,
-            &crate::git_workbench::redact_secret_text,
+            &redactor,
         );
+
+        // Re-check live loop control & toggle state after async git work before mutating the live RunSession.
+        if self.control_now() != Control::Go || !worktree_stands(self.bot, &self.ctx) {
+            return false;
+        }
+        let live_fallback_raw =
+            lock(&LIVE).get(&self.id).map(|l| l.usage_limit_fallback.clone()).unwrap_or_else(|| record.usage_limit_fallback.clone());
+        record.usage_limit_fallback = live_fallback_raw.clone();
+        let live_target = mighty_delegation::usage_limit::FallbackTarget::parse(live_fallback_raw.as_deref());
+        if !live_target.is_on() {
+            return false;
+        }
 
         let from_label = mighty_core::model_label::provider_label(&old_provider);
         let to_label = mighty_core::model_label::provider_label(&choice.provider);
@@ -774,35 +788,59 @@ impl LoopHost for AppLoopHost {
             None => self.host.locale.get_with("usageLimit.loop.switched", &[("from", from_label), ("to", to_label)]),
         };
 
-        let switched = crate::composer::switch_provider_preserving_permission(
-            &self.host,
-            &pane,
-            &choice.provider,
-            &choice.permission_mode,
-            None,
-            Some(note),
-        );
         let pane_id = self.ctx.pane.clone();
-        let _ = self.host.view().update(move |snap| {
+        let mut applied_choice: Option<mighty_delegation::usage_limit::FallbackChoice> = None;
+        let _ = self.host.view().update(|snap| {
+            let labs_on = snap.usage_limit_handoff_on();
+            let ws = snap.session(&pane_id).and_then(|s| snap.workspace(s.workspace_id())).cloned();
+            let Some(live_ws) = ws else { return };
             if let Some(sessions) = snap.sessions.as_mut() {
                 for s in sessions.iter_mut() {
-                    if s.id() == pane_id {
-                        *s = Arc::new(switched.clone());
-                        break;
+                    if s.id() != pane_id {
+                        continue;
                     }
+                    let live_mode = mighty_core::normalize::settings(s.provider(), s.settings.as_ref()).permission_mode;
+                    let validated = mighty_delegation::usage_limit::revalidate_in_place_fallback(
+                        &mighty_delegation::usage_limit::RevalidateFallbackInput {
+                            eligibility: crate::usage_limit::eligibility(labs_on, &live_ws, s),
+                            target: &live_target,
+                            expected_provider: &old_provider,
+                            live_provider: s.provider(),
+                            live_permission_mode: &live_mode,
+                            planned_provider: &choice.provider,
+                            is_running: s.status() == "running",
+                            bot_asleep: false,
+                            bot_budget_exceeded: false,
+                        },
+                    );
+                    let Some(validated) = validated else { break };
+                    let switched = crate::composer::switch_provider_preserving_permission(
+                        &self.host,
+                        s,
+                        &validated.provider,
+                        &validated.permission_mode,
+                        None,
+                        Some(note.clone()),
+                    );
+                    *s = Arc::new(switched);
+                    applied_choice = Some(validated);
+                    break;
                 }
             }
         });
+        let Some(applied) = applied_choice else {
+            return false;
+        };
         let snap = self.host.view().snapshot.clone();
         crate::models::refresh(&self.host, &snap, &self.ctx.pane, true);
 
-        self.ctx.provider = choice.provider.clone();
+        self.ctx.provider = applied.provider.clone();
         self.ctx.model = None;
-        self.turn_tried_providers.insert(choice.provider.clone());
+        self.turn_tried_providers.insert(applied.provider.clone());
         record.switched_from_provider = Some(old_provider);
         crate::usage_limit::set_inline_handoff(&self.ctx.pane, handoff);
         self.host.schedule();
-        self.host.log.line(&format!("loop {}: usage limit -> switched to {}", self.id, choice.provider));
+        self.host.log.line(&format!("loop {}: usage limit -> switched to {}", self.id, applied.provider));
         true
     }
 }

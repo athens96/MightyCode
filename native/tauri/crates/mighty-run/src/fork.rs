@@ -75,15 +75,48 @@ fn cut(text: &str, limit: usize) -> String {
     format!("{kept}\n[… cut]")
 }
 
+/// Replaces control characters and newlines in a single-line header field (such as a pane title) so it cannot break header framing.
+fn sanitize_header_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev_space = false;
+    for ch in text.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            prev_space = false;
+            out.push(ch);
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Neutralizes lines in untrusted handoff content that try to impersonate the `## The new request` prompt boundary.
+fn neutralize_handoff_headings(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if trimmed.len() >= 18 && trimmed[..18].eq_ignore_ascii_case("## the new request") {
+                format!("> {line}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The handoff summary a forked pane's first request carries: what the source pane (titled `title`) did up to `point`, with the files
 /// its work changed. `redact` replaces each line that looks like a secret (the host's `redact_secret_text`). At most
 /// [`FORK_HANDOFF_LIMIT`] characters.
 pub fn handoff_summary(title: &str, point: &ForkPoint, changed_files: &[String], redact: &dyn Fn(&str) -> String) -> String {
     let mut out = String::new();
-    let title = title.trim();
+    let title = sanitize_header_text(&redact(&sanitize_header_text(&cut(title, 120))));
     out.push_str("[Mighty Code] This pane was forked from another pane");
     if !title.is_empty() {
-        out.push_str(&format!(" (\"{}\")", cut(title, 120)));
+        out.push_str(&format!(" (\"{title}\")"));
     }
     out.push_str(". Its conversation does not come along, so here is what was done there so far. Carry on from it.\n");
     if !point.request.trim().is_empty() {
@@ -296,7 +329,8 @@ pub fn usage_limit_point(pane: &RunSession, provider: &str, interrupted_prompt: 
 }
 
 /// MC-224: produces the usage-limit continuation summary by delegating to [`handoff_summary`] so secret redaction and the 12,000-char
-/// cap stay identical across fork and usage-limit handoff.
+/// cap stay identical across fork and usage-limit handoff, while neutralizing spoofed `## The new request` section headers inside
+/// untrusted handoff content.
 pub fn usage_limit_handoff_summary(
     title: &str,
     pane: &RunSession,
@@ -305,6 +339,10 @@ pub fn usage_limit_handoff_summary(
     changed_files: &[String],
     redact: &dyn Fn(&str) -> String,
 ) -> String {
-    let point = usage_limit_point(pane, provider, interrupted_prompt);
-    handoff_summary(title, &point, changed_files, redact)
+    let mut point = usage_limit_point(pane, provider, interrupted_prompt);
+    point.request = neutralize_handoff_headings(&point.request);
+    point.plan = point.plan.map(|p| neutralize_handoff_headings(&p));
+    point.result = neutralize_handoff_headings(&point.result);
+    let safe_files: Vec<String> = changed_files.iter().map(|f| sanitize_header_text(f)).collect();
+    handoff_summary(title, &point, &safe_files, redact)
 }
