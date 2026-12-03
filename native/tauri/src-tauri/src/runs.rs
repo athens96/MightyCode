@@ -350,7 +350,14 @@ impl Runs {
                 // start goes to the login recovery (C# `service.RequestStarting`, MainWindow.LoginRecovery.cs:49).
                 // Only what the notification needs is kept past the pane's taking the event (never the whole event: its logs and
                 // usage are not copied for every event).
-                let mut status: Option<(String, Option<String>, Option<String>, Option<String>, Option<i64>)> = None;
+                struct RunStatusNotice {
+                    session: String,
+                    status: Option<String>,
+                    reason: Option<String>,
+                    limit_reset: Option<String>,
+                    limit_reset_epoch: Option<i64>,
+                }
+                let mut status: Option<RunStatusNotice> = None;
                 // MC-9: the pane the event is about (its state is read again once the window took it) and a log entry's text (new
                 // output for `mighty pane wait-output`).
                 let touched: Option<(String, Option<String>)> = match &event {
@@ -367,13 +374,13 @@ impl Runs {
                     // Delegation's offers and queued merges on a run's start or end (C# DesktopService.cs:261-273; delegation.rs, W7-D).
                     crate::delegation::on_run_event(&pump, run);
                     if run.kind == "status" {
-                        status = Some((
-                            run.session_id.clone(),
-                            run.status.clone(),
-                            run.reason.clone(),
-                            run.usage_limit_reset.clone(),
-                            run.usage_limit_reset_epoch,
-                        ));
+                        status = Some(RunStatusNotice {
+                            session: run.session_id.clone(),
+                            status: run.status.clone(),
+                            reason: run.reason.clone(),
+                            limit_reset: run.usage_limit_reset.clone(),
+                            limit_reset_epoch: run.usage_limit_reset_epoch,
+                        });
                     }
                 }
                 if let ServiceEvent::RequestStarting(request) = &event {
@@ -384,16 +391,17 @@ impl Runs {
                 if let Some((pane, text)) = &touched {
                     crate::control::on_run_event(&pump, pane, text.as_deref());
                 }
-                if let Some((session, status, reason, limit_reset, limit_reset_epoch)) = &status {
-                    crate::notifications::on_status(&pump, session, status.as_deref());
-                    if let Some(ended @ ("completed" | "stopped" | "error")) = status.as_deref() {
+                if let Some(notice) = &status {
+                    let session = &notice.session;
+                    crate::notifications::on_status(&pump, session, notice.status.as_deref());
+                    if let Some(ended @ ("completed" | "stopped" | "error")) = notice.status.as_deref() {
                         let handed_off_in_place = crate::usage_limit::on_run_finished(
                             &pump,
                             session,
                             ended,
-                            reason.as_deref(),
-                            limit_reset.as_deref(),
-                            *limit_reset_epoch,
+                            notice.reason.as_deref(),
+                            notice.limit_reset.as_deref(),
+                            notice.limit_reset_epoch,
                         );
                         if !handed_off_in_place {
                             // MC-90: the 알림 함's notice of the run, read before the automation bus settles a schedule's record.
@@ -407,9 +415,9 @@ impl Runs {
                                 session,
                                 ended,
                                 cost,
-                                reason.as_deref(),
-                                limit_reset.as_deref(),
-                                *limit_reset_epoch,
+                                notice.reason.as_deref(),
+                                notice.limit_reset.as_deref(),
+                                notice.limit_reset_epoch,
                             ) {
                                 crate::verify::on_run_finished(&pump, session, ended);
                             }

@@ -104,93 +104,95 @@ fn reset_time_sanitizes_control_chars_ansi_and_bidi_overrides() {
 
 #[test]
 fn usage_limit_handoff_excludes_limit_error_and_includes_partial_work_with_redaction() {
-    let mut pane = RunSession::default();
-    pane.graph_runs = Some(vec![
-        MightyGraphRun {
-            id: Some("r1".into()),
-            input: Some("Add login handler".into()),
-            status: Some("completed".into()),
-            final_output: Some("Implemented auth route and passed unit tests.".into()),
-            ..MightyGraphRun::default()
-        },
-        MightyGraphRun {
-            id: Some("r2".into()),
-            input: Some("Now add OAuth refresh flow".into()),
-            status: Some("error".into()),
-            final_output: Some("You've hit your 5-hour limit · resets 3:10pm (Asia/Seoul)".into()),
-            steps: Some(vec![
-                FlowStep {
-                    key: None,
-                    content: Some("Updated src/oauth.rs token parser".into()),
-                    active_form: None,
-                    status: Some("completed".into()),
-                    started_at: None,
-                    ended_at: None,
-                },
-                FlowStep {
-                    key: None,
-                    content: Some("Write refresh tests".into()),
-                    active_form: None,
-                    status: Some("in_progress".into()),
-                    started_at: None,
-                    ended_at: None,
-                },
-            ]),
-            ..MightyGraphRun::default()
-        },
-    ]);
-    pane.plan_history = Some(vec![PlanRecord {
-        id: Some("p1".into()),
-        run_id: None,
-        plan: Some("1. Parse refresh token\n2. Add retry test (secret=sk-ant-12345)".into()),
-        received_at: None,
-        decided_at: None,
-        outcome: None,
-        feedback: None,
-        plan_truncated: None,
-        graph_run_id: Some("r2".into()),
-        launch_override: None,
-    }]);
-    pane.todo_progress = Some(TodoProgress {
-        items: Some(vec![
-            TodoItem { content: Some("Wire refresh endpoint".into()), status: Some("completed".into()), active_form: None, id: None },
-            TodoItem { content: Some("Add regression test".into()), status: Some("pending".into()), active_form: None, id: None },
+    let pane = RunSession {
+        graph_runs: Some(vec![
+            MightyGraphRun {
+                id: Some("r1".into()),
+                input: Some("Add login handler".into()),
+                status: Some("completed".into()),
+                final_output: Some("Implemented auth route and passed unit tests.".into()),
+                ..MightyGraphRun::default()
+            },
+            MightyGraphRun {
+                id: Some("r2".into()),
+                input: Some("Now add OAuth refresh flow".into()),
+                status: Some("error".into()),
+                final_output: Some("You've hit your 5-hour limit · resets 3:10pm (Asia/Seoul)".into()),
+                steps: Some(vec![
+                    FlowStep {
+                        key: None,
+                        content: Some("Updated src/oauth.rs token parser".into()),
+                        active_form: None,
+                        status: Some("completed".into()),
+                        started_at: None,
+                        ended_at: None,
+                    },
+                    FlowStep {
+                        key: None,
+                        content: Some("Write refresh tests".into()),
+                        active_form: None,
+                        status: Some("in_progress".into()),
+                        started_at: None,
+                        ended_at: None,
+                    },
+                ]),
+                ..MightyGraphRun::default()
+            },
         ]),
-        run_id: Some("r2".into()),
-    });
-    pane.logs = Some(vec![
-        LogEntry::new("l1".into(), "user", "Now add OAuth refresh flow".into(), String::new(), Some("claude".into())),
-        LogEntry {
-            id: Some("l2".into()),
-            kind: Some("activity".into()),
-            text: Some(String::new()),
-            activity: Some(AgentActivity {
-                id: "a1".into(),
-                provider: "claude".into(),
-                kind: "edit".into(),
-                state: "completed".into(),
-                summary: "Edit src/oauth.rs".into(),
-                tool_name: Some("Edit".into()),
-                output: Some("RAW_SENSITIVE_FILE_CONTENT_SHOULD_NOT_LEAK".into()),
-                duration_ms: None,
-            }),
-            ..LogEntry::default()
-        },
-        LogEntry::new(
-            "l3".into(),
-            "assistant",
-            "I finished updating src/oauth.rs and am writing tests next.".into(),
-            String::new(),
-            Some("claude".into()),
-        ),
-        LogEntry::new(
-            "l4".into(),
-            "assistant",
-            "You've hit your 5-hour limit · resets 3:10pm (Asia/Seoul)".into(),
-            String::new(),
-            Some("claude".into()),
-        ),
-    ]);
+        plan_history: Some(vec![PlanRecord {
+            id: Some("p1".into()),
+            run_id: None,
+            plan: Some("1. Parse refresh token\n2. Add retry test (secret=sk-ant-12345)".into()),
+            received_at: None,
+            decided_at: None,
+            outcome: None,
+            feedback: None,
+            plan_truncated: None,
+            graph_run_id: Some("r2".into()),
+            launch_override: None,
+        }]),
+        todo_progress: Some(TodoProgress {
+            items: Some(vec![
+                TodoItem { content: Some("Wire refresh endpoint".into()), status: Some("completed".into()), active_form: None, id: None },
+                TodoItem { content: Some("Add regression test".into()), status: Some("pending".into()), active_form: None, id: None },
+            ]),
+            run_id: Some("r2".into()),
+        }),
+        logs: Some(vec![
+            LogEntry::new("l1".into(), "user", "Now add OAuth refresh flow".into(), String::new(), Some("claude".into())),
+            LogEntry {
+                id: Some("l2".into()),
+                kind: Some("activity".into()),
+                text: Some(String::new()),
+                activity: Some(AgentActivity {
+                    id: "a1".into(),
+                    provider: "claude".into(),
+                    kind: "edit".into(),
+                    state: "completed".into(),
+                    summary: "Edit src/oauth.rs".into(),
+                    tool_name: Some("Edit".into()),
+                    output: Some("RAW_SENSITIVE_FILE_CONTENT_SHOULD_NOT_LEAK".into()),
+                    duration_ms: None,
+                }),
+                ..LogEntry::default()
+            },
+            LogEntry::new(
+                "l3".into(),
+                "assistant",
+                "I finished updating src/oauth.rs and am writing tests next.".into(),
+                String::new(),
+                Some("claude".into()),
+            ),
+            LogEntry::new(
+                "l4".into(),
+                "assistant",
+                "You've hit your 5-hour limit · resets 3:10pm (Asia/Seoul)".into(),
+                String::new(),
+                Some("claude".into()),
+            ),
+        ]),
+        ..RunSession::default()
+    };
 
     let redact = |s: &str| s.replace("sk-ant-12345", "[REDACTED]");
     let summary = fork::usage_limit_handoff_summary(

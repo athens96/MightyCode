@@ -2191,7 +2191,8 @@ async fn drive_to_end(host: &Arc<Host>, mut ctx: Context, mut record: LoopRecord
         }
         break;
     }
-    if let Some(live) = lock(&LIVE).remove(&record.id) {
+    let removed = lock(&LIVE).remove(&record.id);
+    if let Some(live) = removed {
         record.usage_limit_fallback = live.usage_limit_fallback;
     }
     lock(&PROGRESS).remove(&record.id);
