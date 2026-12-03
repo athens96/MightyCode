@@ -23,7 +23,13 @@ use support::pairing_relay::PairingRelay;
 struct Nothing;
 
 impl RequestHandler for Nothing {
-    fn handle(&self, _device: MobileDevice, _method: String, _path: String, _body: Option<Box<RawValue>>) -> BoxFuture<'static, MobileReply> {
+    fn handle(
+        &self,
+        _device: MobileDevice,
+        _method: String,
+        _path: String,
+        _body: Option<Box<RawValue>>,
+    ) -> BoxFuture<'static, MobileReply> {
         Box::pin(async { MobileReply::new(404, "{}".into()) })
     }
 }
@@ -67,7 +73,8 @@ async fn a_new_key_answers_once_the_host_is_back_under_its_new_name() {
     // A computer pairs with the new link at once.
     let fresh = PairingLink::parse(&host.desktop_pairing_url()).unwrap();
     assert_eq!(fresh.endpoint.server_id, identity.server_id());
-    let timings = ClientTimings { backoff_min: Duration::from_millis(100), backoff_max: Duration::from_millis(400), ..ClientTimings::default() };
+    let timings =
+        ClientTimings { backoff_min: Duration::from_millis(100), backoff_max: Duration::from_millis(400), ..ClientTimings::default() };
     let client = RelayClient::start(
         fresh.endpoint.clone(),
         Credential::PairingKey { client_id: new_client_id(), key: fresh.pairing_key.clone() },

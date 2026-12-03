@@ -3181,10 +3181,8 @@ mod judge_answer_review {
     #[test]
     fn an_unclear_answer_is_kept_over_a_later_judge_that_failed() {
         let none = judgement(loops::Verdict::Unavailable, "no agent", 0.0);
-        let asked = vec![
-            judgement(loops::Verdict::Withheld, "unclear", 0.25),
-            judgement(loops::Verdict::Unavailable, "the CLI failed", 0.5),
-        ];
+        let asked =
+            vec![judgement(loops::Verdict::Withheld, "unclear", 0.25), judgement(loops::Verdict::Unavailable, "the CLI failed", 0.5)];
         let result = judged_by(asked, none.clone());
         assert_eq!((result.verdict, result.reason.as_str(), result.cost_usd), (loops::Verdict::Withheld, "unclear", 0.75));
         // A judge that decides after an unclear one is the judgement.

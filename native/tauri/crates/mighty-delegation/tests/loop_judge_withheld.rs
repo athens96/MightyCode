@@ -4,8 +4,8 @@
 use std::collections::VecDeque;
 
 use mighty_delegation::loops::{
-    Baseline, Changes, CheckResult, Control, Criterion, Guard, Judgement, LoopHost, LoopRecord, LoopState, LoopStop, PromptWords,
-    Start, TurnOutcome, Verdict, command_criterion, criteria_hash, drive,
+    Baseline, Changes, CheckResult, Control, Criterion, Guard, Judgement, LoopHost, LoopRecord, LoopState, LoopStop, PromptWords, Start,
+    TurnOutcome, Verdict, command_criterion, criteria_hash, drive,
 };
 use mighty_delegation::verify::{CommandResult, RoundResult};
 
