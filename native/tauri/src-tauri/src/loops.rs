@@ -1007,8 +1007,10 @@ async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Optio
             Some(tree) => judge_copy(host, &folder, tree).await,
             None => None,
         };
-        let (Some(diff), Some((copy, place))) = (diff, copy) else { return unavailable(l.get("loop.host.judge.noDiff")) };
-        (diff, copy, place)
+        match local_material(record.base_commit.is_some(), diff, copy, || l.get("loop.host.judge.noDiff")) {
+            Ok((diff, (copy, place))) => (diff, copy, place),
+            Err(judgement) => return judgement,
+        }
     };
     let diff = verify::cap_chars(&crate::git_workbench::redact_secret_lines(&diff), JUDGE_DIFF_CHARS);
     let language = match crate::methods::chosen_language(host.view().snapshot.language_preference()) {
@@ -1033,6 +1035,18 @@ async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Optio
         }
     }
     judged_by(asked, unavailable(l.get("loop.host.judge.noAgent")))
+}
+
+/// What the judge is handed in this computer's folder: the diff from the base commit and a copy of the work. Correctness review of
+/// MC-218: with a base commit recorded at the start, a diff or copy that cannot be had now is the loop agent's doing as much as over SSH
+/// (`.git` removed, the base commit dropped, a folder git cannot read), so it is [`loops::Verdict::Withheld`] and the loop pauses, as the
+/// SSH copy's `NoDiff` does; never a pass. Without one (no git at the start) nobody could judge: `unavailable`, as over SSH.
+fn local_material<C>(base_known: bool, diff: Option<String>, copy: Option<C>, reason: impl FnOnce() -> String) -> Result<(String, C), Judgement> {
+    match (diff, copy) {
+        (Some(diff), Some(copy)) => Ok((diff, copy)),
+        _ if base_known => Err(Judgement { verdict: loops::Verdict::Withheld, ..unavailable(reason()) }),
+        _ => Err(unavailable(reason())),
+    }
 }
 
 /// Whether a judge's answer decides: a verdict of met or not met. Anything else asks the next judge.
@@ -3172,5 +3186,28 @@ mod judge_answer_review {
         assert_eq!(judged_by(vec![], none).reason, "no agent");
         assert!(!settles(&judgement(loops::Verdict::Withheld, "", 0.0)));
         assert!(settles(&judgement(loops::Verdict::Met, "", 0.0)));
+    }
+}
+
+/// Correctness review of MC-218: the work this computer's judge never got is no pass, as over SSH.
+#[cfg(test)]
+mod judge_material_review {
+    use super::*;
+
+    #[test]
+    fn a_diff_or_copy_gone_after_the_base_commit_was_recorded_pauses_the_loop() {
+        // The loop's agent removed `.git` (or dropped the base commit): neither the diff nor the copy can be had.
+        let gone = local_material::<()>(true, None, None, || "no diff".into()).unwrap_err();
+        assert_eq!((gone.verdict, gone.reason.as_str()), (loops::Verdict::Withheld, "no diff"));
+        // Either one missing is enough.
+        assert_eq!(local_material(true, None, Some(()), || "x".into()).unwrap_err().verdict, loops::Verdict::Withheld);
+        assert_eq!(local_material::<()>(true, Some("diff".into()), None, || "x".into()).unwrap_err().verdict, loops::Verdict::Withheld);
+    }
+
+    #[test]
+    fn without_a_base_commit_nobody_could_judge_and_with_both_the_judge_is_asked() {
+        let none = local_material::<()>(false, None, None, || "no diff".into()).unwrap_err();
+        assert_eq!((none.verdict, none.reason.as_str()), (loops::Verdict::Unavailable, "no diff"));
+        assert_eq!(local_material(true, Some("diff".into()), Some(7), || unreachable!()).unwrap(), ("diff".to_string(), 7));
     }
 }

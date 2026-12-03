@@ -154,7 +154,8 @@ loop; anything else in them refuses the start):
    `withheld` (shown as no judgement, its reason the cause) and the loop pauses (`pauseReason: "judgeWithheld"`, as a lost connection
    pauses the guard with `guardLost`); going on checks and judges again. An answer with no clear verdict is `withheld` too (security review
    of MC-218: the judge reads the diff the agent wrote, which can plant verdict lines for it to repeat), and an unclear answer stands
-   over a later judge that only failed. If nobody could judge (no agent, no answer, no base commit recorded at the start), the loop
+   over a later judge that only failed. In this computer's folder the same holds: with a base commit recorded at the start, a diff
+   or copy of the work that cannot be had now (`.git` removed, the base commit dropped) is `withheld` and pauses the loop. If nobody could judge (no agent, no answer, no base commit recorded at the start), the loop
    goes on, the record says `unavailable` (never `met`), and the detail shows the reason.
 2. **Improve.** Each lens (`security`, `correctness`, `performance`, `ux`) gets one turn a round (phase `improve`), at most 3 rounds, a
    round that kept nothing being the last. Before it the worktree is snapshotted; after it **every** criterion and the guard run again
