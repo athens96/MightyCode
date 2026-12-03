@@ -279,6 +279,9 @@ fn line_start(text: &str) -> String {
 const CONTINUED_MODE: &str = "MIGHTY_CODE_MODE";
 const CONTINUED_SETTINGS: &str = "MIGHTY_CODE_MODE_SETTINGS";
 
+/// How much of a record's end (bytes) the far side looks in first for its newest line of the kind.
+const RECORD_END: usize = 1024 * 1024;
+
 /// MC-215: the one line the far side's script writes to standard output, before the CLI starts, when the run continues with Code
 /// Mode on: so this computer, which cannot read the record, can say so in the pane. Never shown itself (no CLI writes it: their lines
 /// there are JSON).
@@ -329,16 +332,18 @@ pub fn run_script_continuing(
         inner.push_str(&format!(" ${{{CONTINUED_SETTINGS}:+--settings}} ${{{CONTINUED_SETTINGS}:+\"${CONTINUED_SETTINGS}\"}}"));
     }
     // A pattern that names no record stays as it is, and `grep -s` says nothing of a file that is not there. MC-219: the first `grep`
-    // stops at the first line found, so a record that never says so costs one quick read; a record that does is read once more for
-    // its newest line of the kind, which stands (as `code_mode::ran_in_code_mode` reads it here). Only a line that begins as the record's
-    // own does counts: the same text inside a tool's input (a JSON object written into the line unescaped) is no record line, and the
-    // model must not turn Code Mode on or off for the next run by writing it there. MC-215: a record found says so in
-    // one line of its own on standard output ([`CONTINUED_TOLD`]) before the CLI starts: it reaches this computer live, a held run's
-    // too (whose stderr comes back only as it ends), and its run keeps the line out of the pane.
+    // stops at the first line found, so a record that never says so costs one quick read; a record that does is looked at once more for
+    // its newest line of the kind, which stands (as `code_mode::ran_in_code_mode` reads it here): in its end first, without the line the
+    // end's edge cut, and in the whole record only when its end has none, so a long session does not start later. Only a line that begins
+    // as the record's own does counts: the same text inside a tool's input (a JSON object written into the line unescaped) is no record
+    // line, and the model must not turn Code Mode on or off for the next run by writing it there. MC-215: a record found says so in one
+    // line of its own on standard output ([`CONTINUED_TOLD`]) before the CLI starts: it reaches this computer live, a held run's too
+    // (whose stderr comes back only as it ends), and its run keeps the line out of the pane.
     let look = format!(
         "{CONTINUED_MODE}=0\n{CONTINUED_SETTINGS}={off}\n\
          for r in \"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"/projects/*/{record}; do\n\
-         if grep -qsF -e {line} \"$r\" && grep -s -e {kind} \"$r\" | tail -n 1 | grep -q -e {starts}; then \
+         if grep -qsF -e {line} \"$r\" && {{ tail -c {RECORD_END} \"$r\" | tail -n +2 | grep -e {kind} || grep -s -e {kind} \"$r\"; }} \
+         | tail -n 1 | grep -q -e {starts}; then \
          {CONTINUED_MODE}=1; {CONTINUED_SETTINGS}={on}; fi\n\
          done\n\
          if [ \"${CONTINUED_MODE}\" = 1 ]; then printf '%s\\n' {told}; fi\n\
