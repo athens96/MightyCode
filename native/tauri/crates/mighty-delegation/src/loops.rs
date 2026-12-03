@@ -1960,10 +1960,12 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                             record.improvements[at].run_id = run_id;
                         }
                         record.improvements[at].cost_usd += cost;
-                        if host.control() == Control::Stop {
+                        if host.control() == Control::Stop || host.person_acted() {
                             return Improved::Left(LoopState::Stopped, Some(LoopStop::Person));
                         }
-                        if host.control() == Control::Go
+                        let budget_ok = host.budget_allows();
+                        if budget_ok
+                            && host.control() == Control::Go
                             && switches < MAXIMUM_LIMIT_SWITCHES
                             && host.handle_usage_limit(record, &improve_text, resets_at.as_deref(), resets_at_epoch).await
                         {
@@ -1987,6 +1989,10 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                         }
                         if record.improvements.last().is_some_and(|imp| imp.outcome == ImprovementOutcome::Running) {
                             record.improvements.pop();
+                        }
+                        if !budget_ok {
+                            end = ImproveEnd::Budget;
+                            break 'rounds;
                         }
                         record.pause_reason = Some("usageLimit".into());
                         record.limit_resets_at = resets_at;
@@ -2216,8 +2222,11 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                             last.cost_usd += cost;
                         }
                         record.cost_usd += cost;
-                        if host.control() == Control::Stop {
+                        if host.control() == Control::Stop || host.person_acted() {
                             return finish(host, record, LoopState::Stopped, Some(LoopStop::Person));
+                        }
+                        if !host.budget_allows() {
+                            return finish(host, record, LoopState::Failed, Some(LoopStop::Budget));
                         }
                         if host.control() == Control::Go
                             && switches < MAXIMUM_LIMIT_SWITCHES
@@ -2226,6 +2235,9 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                             switches += 1;
                             host.update(record);
                             continue;
+                        }
+                        if host.person_acted() {
+                            return finish(host, record, LoopState::Stopped, Some(LoopStop::Person));
                         }
                         if record.iterations.last().is_some_and(|it| it.outcome == IterationOutcome::Running) {
                             record.iterations.pop();

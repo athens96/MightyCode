@@ -1809,10 +1809,15 @@ impl Exec {
                     // As on the Mac, only the run's own turn decides: never a sub-agent's frame or a background notification's result.
                     if !stream::is_notification_result(&frame) && meta::top_level(&frame) {
                         let kind = meta::text(&frame, "type");
-                        if kind == Some("rate_limit_event")
-                            && let Some(reset) = failure::claude_rate_limit_event_reset(&frame)
-                        {
-                            *lock(&self.run.rate_limit_rejected_reset) = Some(reset);
+                        if kind == Some("rate_limit_event") {
+                            if let Some(reset) = failure::claude_rate_limit_event_reset(&frame) {
+                                *lock(&self.run.rate_limit_rejected_reset) = Some(reset);
+                            } else if meta::prop(&frame, "rate_limit_info")
+                                .and_then(|info| meta::text(info, "status"))
+                                .is_some_and(|s| s.eq_ignore_ascii_case("allowed"))
+                            {
+                                *lock(&self.run.rate_limit_rejected_reset) = None;
+                            }
                         }
                         if kind == Some("result") {
                             let text = lock(&self.run.authentication_failure_text).clone();
@@ -1821,6 +1826,9 @@ impl Exec {
                             let ul_text = lock(&self.run.usage_limit_text).clone();
                             let limit = failure::claude_usage_limit_frame(&frame)
                                 .or_else(|| failure::claude_usage_limit_repeating(&frame, ul_text.as_deref()));
+                            if limit.is_none() && frame.get("is_error").and_then(Value::as_bool) != Some(true) {
+                                *lock(&self.run.rate_limit_rejected_reset) = None;
+                            }
                             *lock(&self.run.usage_limit) = limit;
                         } else {
                             if failure::claude(&frame) {

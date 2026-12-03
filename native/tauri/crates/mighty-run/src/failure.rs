@@ -297,12 +297,19 @@ fn reset_phrase_re() -> &'static Regex {
     })
 }
 
-fn relative_duration_re() -> &'static Regex {
+fn relative_span_re() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| {
-        Regex::new(r"(?i)(?:(?:in|after)\s+)?(?:(\d{1,3})\s*(?:days?|d)\s*)?(?:(\d{1,3})\s*(?:hours?|hrs?|h)\s*)?(?:(\d{1,3})\s*(?:minutes?|mins?|m)\b)")
-            .expect("relative duration pattern")
+        Regex::new(
+            r"(?i)(?:^|[^a-z0-9_-])(?:(in|after)\s+)?(\d{1,3}\s*(?:days?|hours?|hrs?|minutes?|mins?|d|h|m)\b(?:[\s,]+(?:and\s+)?\d{1,3}\s*(?:days?|hours?|hrs?|minutes?|mins?|d|h|m)\b){0,2})",
+        )
+        .expect("relative span pattern")
     })
+}
+
+fn duration_part_re() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| Regex::new(r"(?i)(\d{1,3})\s*(days?|hours?|hrs?|minutes?|mins?|d|h|m)\b").expect("duration part pattern"))
 }
 
 fn sanitize_reset_display(raw: &str) -> Option<String> {
@@ -355,27 +362,43 @@ pub fn extract_reset_time(raw: &str) -> (Option<String>, Option<i64>) {
                 display = Some(hint.clone());
             }
             if epoch.is_none() {
-                epoch = parse_relative_epoch(&hint);
+                epoch = parse_relative_epoch(&hint, false);
             }
         }
     } else if epoch.is_none() {
-        epoch = parse_relative_epoch(&cleaned_src);
+        epoch = parse_relative_epoch(&cleaned_src, true);
     }
 
     (display, epoch)
 }
 
-fn parse_relative_epoch(text: &str) -> Option<i64> {
-    let caps = relative_duration_re().captures(text)?;
-    let days: i64 = caps.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
-    let hours: i64 = caps.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
-    let mins: i64 = caps.get(3).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
-    let total_secs = days.saturating_mul(86_400).saturating_add(hours.saturating_mul(3_600)).saturating_add(mins.saturating_mul(60));
-    // Only treat durations of at least 1 minute and at most 30 days as a real usage-limit reset window.
-    if !(60..=30 * 86_400).contains(&total_secs) {
-        return None;
+fn parse_relative_epoch(text: &str, require_preposition: bool) -> Option<i64> {
+    for caps in relative_span_re().captures_iter(text) {
+        if require_preposition && caps.get(1).is_none() {
+            continue;
+        }
+        let Some(span) = caps.get(2).map(|m| m.as_str()) else {
+            continue;
+        };
+        let mut total_secs: i64 = 0;
+        for part in duration_part_re().captures_iter(span) {
+            let value: i64 = part.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
+            let unit = part.get(2).map(|m| m.as_str().to_ascii_lowercase()).unwrap_or_default();
+            let unit_secs = if unit.starts_with('d') {
+                86_400
+            } else if unit.starts_with('h') {
+                3_600
+            } else {
+                60
+            };
+            total_secs = total_secs.saturating_add(value.saturating_mul(unit_secs));
+        }
+        // Only treat durations of at least 1 minute and at most 30 days as a real usage-limit reset window.
+        if (60..=30 * 86_400).contains(&total_secs) {
+            return Some(chrono::Utc::now().timestamp().saturating_add(total_secs));
+        }
     }
-    Some(chrono::Utc::now().timestamp().saturating_add(total_secs))
+    None
 }
 
 fn has_transient_rate_marker(value: &str) -> bool {

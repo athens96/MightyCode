@@ -609,6 +609,28 @@ async fn continue_agent_pane(
     host.schedule();
     if let Err(error) = crate::composer::start_run(host, &new_id, orig_prompt, vec![], None, false, None).await {
         host.log.line(&format!("usage-limit continuation start failed: {error}"));
+        clear_pane(&new_id);
+        let new_id_owned = new_id.clone();
+        let err_provider = choice.provider.clone();
+        let _ = host.view().update(move |snap| {
+            if let Some(sessions) = snap.sessions.as_mut() {
+                for session in sessions.iter_mut() {
+                    if session.id() == new_id_owned {
+                        let mut held = RunSession::clone(session);
+                        held.logs.get_or_insert_with(Vec::new).push(mighty_core::model::LogEntry::new(
+                            wire::new_id(),
+                            "error",
+                            error.clone(),
+                            mighty_core::time::now_o(),
+                            Some(err_provider.clone()),
+                        ));
+                        *session = Arc::new(held);
+                        break;
+                    }
+                }
+            }
+        });
+        host.schedule();
     }
 }
 

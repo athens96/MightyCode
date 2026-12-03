@@ -716,7 +716,15 @@ pub async fn update_from_spec(host: &Arc<Host>, spec: &BotSpec) -> Result<String
         // MC-108: an independent bot working in a workspace's folder keeps its jobs in that workspace.
         let folder = pane.working_folder.as_deref().filter(|_| is_independent);
         let watched = folder.and_then(|f| mighty_core::shell::folder_workspace(&view.snapshot, f)).map(|w| w.id().to_string());
-        (pane.id().to_string(), watched.unwrap_or_else(|| pane.workspace_id().to_string()), pane.provider().to_string(), is_independent)
+        // Validate fallback against the bot's primary provider (preserving fallback_origin while temporarily running on a fallback).
+        let primary_provider = pane
+            .bot
+            .as_ref()
+            .and_then(|b| b.fallback_origin.as_ref())
+            .map(|o| o.provider.as_str())
+            .unwrap_or_else(|| pane.provider())
+            .to_string();
+        (pane.id().to_string(), watched.unwrap_or_else(|| pane.workspace_id().to_string()), primary_provider, is_independent)
     };
     let mut spec = spec.clone();
     spec.agent = spec.agent.take().or(Some(provider));

@@ -345,40 +345,64 @@ fn open_child(state: ChildState) -> bool {
     !matches!(state, ChildState::Failed | ChildState::Closed | ChildState::Discarded)
 }
 
-/// MC-225: normalizes a filesystem path into comparable components (slashes unified, `.` and trailing separators dropped) so
-/// `/worktrees/abc` matches `/worktrees/abc` and `/worktrees/abc/sub` without falsely matching `/worktrees/abc2`.
-fn normalized_components(path: &str) -> Vec<String> {
+fn is_windows_drive(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// MC-225: normalizes a filesystem path into comparable components (slashes unified, Windows `\\?\` verbatim prefix stripped, `.` and
+/// trailing separators dropped, drive/root preserved against `..`) so `/worktrees/abc` matches `/worktrees/abc` and
+/// `/worktrees/abc/sub` without falsely matching `/worktrees/abc2`, and Windows mixed-case drive/path forms (`C:\wt\a` vs `c:\WT\a`)
+/// compare reliably.
+fn normalized_components(path: &str) -> (bool, Vec<String>) {
     let unified = path.trim().replace('\\', "/");
     if unified.is_empty() {
-        return Vec::new();
+        return (false, Vec::new());
     }
-    let has_leading_slash = unified.starts_with('/');
+    let trimmed = unified.strip_prefix("//?/UNC/").map(|rest| format!("//{rest}"));
+    let stripped = match trimmed.as_deref() {
+        Some(unc) => unc,
+        None => unified.strip_prefix("//?/").unwrap_or(&unified),
+    };
+    let is_unc = stripped.starts_with("//");
+    let has_leading_slash = !is_unc && stripped.starts_with('/');
     let mut parts: Vec<String> = Vec::new();
-    if has_leading_slash {
+    if is_unc {
+        parts.push("//".to_string());
+    } else if has_leading_slash {
         parts.push("/".to_string());
     }
-    for segment in unified.split('/') {
+    let mut windows_rooted = is_unc;
+    let mut root_len = usize::from(has_leading_slash || is_unc);
+    for segment in stripped.split('/') {
         if segment.is_empty() || segment == "." {
             continue;
         }
+        if parts.is_empty() && is_windows_drive(segment) {
+            windows_rooted = true;
+            root_len = 1;
+            parts.push(segment.to_ascii_lowercase());
+            continue;
+        }
         if segment == ".." {
-            if parts.len() > usize::from(has_leading_slash) {
+            if parts.len() > root_len {
                 parts.pop();
             }
             continue;
         }
-        parts.push(segment.to_string());
+        parts.push(if windows_rooted { segment.to_ascii_lowercase() } else { segment.to_string() });
     }
-    parts
+    (windows_rooted, parts)
 }
 
 /// MC-225: whether `candidate` is the same directory as `worktree_path` or nested inside it.
 pub fn path_uses_worktree(candidate: &str, worktree_path: &str) -> bool {
-    let wt = normalized_components(worktree_path);
-    if wt.is_empty() || (wt.len() == 1 && wt[0] == "/") {
+    let (wt_win, wt) = normalized_components(worktree_path);
+    // Reject empty paths or bare filesystem roots ("/", "//", "c:") so a malformed worktree path never blocks every pane.
+    if wt.is_empty() || (wt.len() == 1 && (wt[0] == "/" || wt[0] == "//" || (wt_win && is_windows_drive(&wt[0])))) {
         return false;
     }
-    let cand = normalized_components(candidate);
+    let (_, cand) = normalized_components(candidate);
     if cand.len() < wt.len() {
         return false;
     }

@@ -92,13 +92,23 @@ pub async fn assign_worktree_at(host: &Host, place: &crate::pane_worktree::Place
     record.port_count = block.map(|b| i32::from(b.count));
 }
 
+fn canonical_str(path: &str) -> String {
+    std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string())
+}
+
 /// Gives back the block of the removed worktree `record` (MC-47: kept under its place's keys: an SSH machine's own).
 /// MC-225: refuses to release the port block while any open pane still uses this worktree folder.
 pub fn release_worktree_at(host: &Host, place: &crate::pane_worktree::Place, record: &PaneWorktree) {
+    let wt_canon = if place.ssh.is_none() { canonical_str(record.worktree_path()) } else { record.worktree_path().to_string() };
+    let matches_wt = |folder: &str| {
+        mighty_delegation::pane_worktree::path_uses_worktree(folder, record.worktree_path())
+            || (place.ssh.is_none() && mighty_delegation::pane_worktree::path_uses_worktree(&canonical_str(folder), &wt_canon))
+    };
     let still_shared = {
         let view = host.view();
         view.snapshot.sessions().iter().any(|s| {
-            s.working_folder.as_deref().is_some_and(|f| mighty_delegation::pane_worktree::path_uses_worktree(f, record.worktree_path()))
+            s.working_folder.as_deref().is_some_and(&matches_wt)
+                || s.pane_worktree.as_ref().is_some_and(|w| matches_wt(w.worktree_path()))
         })
     };
     if still_shared {
