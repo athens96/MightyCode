@@ -1921,7 +1921,7 @@ pub const SIDEBAR_MIN: f64 = 210.0;
 pub const SIDEBAR_DEFAULT: f64 = 252.0;
 pub const SIDEBAR_MAX: f64 = 360.0;
 const LAYOUTS: [&str; 5] = ["grid", "columns", "focus", "tabs", "custom"];
-const SETTINGS_PANES: [&str; 9] = ["general", "models", "styles", "tools", "cli", "mobile", "remote", "companion", "about"];
+const SETTINGS_PANES: [&str; 10] = ["general", "models", "styles", "tools", "cli", "mobile", "remote", "companion", "about", "labs"];
 /// `TranscriptRetention.MaximumEntries`.
 pub const MAXIMUM_ENTRIES: usize = 400;
 /// The remote mirror's workspaces held at most (C# `RemoteProtocol.MaximumConnections * RemoteProtocol.MaximumSharedWorkspaces`).
@@ -2316,6 +2316,14 @@ pub fn normalize_with(value: &AppSnapshot, restoring: bool, mut cache: Option<&m
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
     });
+    let usage_limit_agents = value.usage_limit_agents.as_ref().map(|items| {
+        let mut seen = HashSet::new();
+        items
+            .iter()
+            .filter(|id| crate::model::USAGE_LIMIT_PROVIDERS.contains(&id.as_str()) && seen.insert(id.as_str()))
+            .cloned()
+            .collect()
+    });
     let (bubble_width, bubble_height) = bubble_size(value.reference_bubble_width, value.reference_bubble_height);
     Ok(AppSnapshot {
         phase_models: phase,
@@ -2336,6 +2344,7 @@ pub fn normalize_with(value: &AppSnapshot, restoring: bool, mut cache: Option<&m
         sidebar_width: if value.sidebar_width.is_finite() { value.sidebar_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX) } else { SIDEBAR_DEFAULT },
         reference_bubble_width: bubble_width,
         reference_bubble_height: bubble_height,
+        usage_limit_agents,
         trusted_status_lines: trusted.filter(|t| !t.is_empty()),
         language_preference: Some(match value.language_preference.as_deref() {
             Some(l) if locale::LANGUAGES.contains(&l) => l.to_string(),

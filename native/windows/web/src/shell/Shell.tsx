@@ -92,6 +92,7 @@ function useShortcuts(blocked: boolean) {
       const snapshot = store.getState().snapshot;
       if (!action || (blockedRef.current && action !== 'help') || !snapshot) return;
       if (action === 'tabLoops' && !store.getState().loops.enabled) return;
+      if (action === 'tabBots' && snapshot.botsEnabled === false) return;
       event.preventDefault();
       switch (action) {
         case 'openFolder': return call('pickFolder');

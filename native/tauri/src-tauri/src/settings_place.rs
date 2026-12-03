@@ -77,7 +77,7 @@ fn check_text(seconds: f64) -> Option<String> {
 }
 
 /// Swift's `SettingsPane` raw values (SettingsViews.swift:155-156), the state file's too.
-const SETTINGS_PANES: [&str; 9] = ["general", "models", "styles", "tools", "cli", "mobile", "remote", "companion", "about"];
+const SETTINGS_PANES: [&str; 10] = ["general", "models", "styles", "tools", "cli", "mobile", "remote", "companion", "about", "labs"];
 
 /// A trusted status line the state file keeps (normalize's rule): a workspace id and a fingerprint of 1 to 64 UTF-16 units.
 fn trusted(workspace: &str, fingerprint: &str) -> bool {

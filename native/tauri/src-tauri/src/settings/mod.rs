@@ -16,6 +16,7 @@ pub mod background;
 pub mod companion;
 pub mod general;
 pub mod jobs;
+pub mod labs;
 pub mod mobile;
 pub mod mobile_direct;
 pub mod models;
@@ -83,6 +84,7 @@ pub fn groups(locale: &Locale, category: &str) -> Vec<Group> {
             slot(sections::APP_INFO, about::app_info),
             titled("diagnostics.settings.sectionTitle", about::diagnostics),
         ],
+        "labs" => vec![slot(sections::LABS, labs::labs)],
         _ => vec![],
     }
 }
@@ -122,6 +124,7 @@ pub fn glyph(id: &str) -> &'static str {
         "styles" => "\u{E790}",
         "tools" => "\u{E7B8}",
         "about" => "\u{E946}",
+        "labs" => "\u{E734}",
         _ => "\u{E713}",
     }
 }
@@ -129,7 +132,7 @@ pub fn glyph(id: &str) -> &'static str {
 /// 구성 요소' account statuses read again as it opens (C# `RefreshVisibleSettingsAccountsAsync`, the CLI tab's then), on a task of its
 /// own so the accounts' read never runs under the surface's lock; never in a smoke.
 fn refresh_accounts(host: &Arc<Host>, category: &str) {
-    if category != "tools" || host.smoke.is_some() {
+    if !matches!(category, "tools" | "labs") || host.smoke.is_some() {
         return;
     }
     let host = host.clone();

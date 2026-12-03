@@ -502,6 +502,10 @@ export interface AppSnapshot {
   antigravityMigrated?: boolean;
   agentChecklist?: boolean;
   crossWorkspaceLookup?: boolean;
+  terminalCodeMode?: boolean;
+  botsEnabled?: boolean;
+  usageLimitHandoff?: boolean;
+  usageLimitAgents?: string[];
   referenceBubbleWidth?: number;
   referenceBubbleHeight?: number;
   claudeDirectUsageLookupEnabled: boolean;

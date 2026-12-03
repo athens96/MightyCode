@@ -13,6 +13,8 @@ pub const REMOTE_WORKSPACES: &str = "remoteWorkspaces";
 pub const COMPANION: &str = "companion";
 pub const APP_UPDATE: &str = "appUpdate";
 pub const APP_INFO: &str = "appInfo";
+/// MC-228: 실험실 — beta and experimental feature switches collected at the bottom of Settings.
+pub const LABS: &str = "labs";
 
 /// The category a saved `SettingsPane` of 0.5.3 and earlier names that no longer has a tab of its own: its tab now (모바일 리모트 is
 /// 원격 연결's 휴대폰 tab; the CLI tab's accounts and updates are 구성 요소' rows). The saved value itself is kept as it is
@@ -52,6 +54,7 @@ pub fn mac_order(locale: &Locale) -> Vec<Slot> {
         slot(COMPONENTS, locale.get("settings.components.sectionTitle")),
         slot(APP_UPDATE, locale.get("settings.appUpdate.sectionTitle")),
         slot(APP_INFO, locale.get("settings.appInfo.sectionTitle")),
+        slot(LABS, locale.get("settings.labs.sectionTitle")),
     ]
 }
 
@@ -89,6 +92,7 @@ pub fn categories(locale: &Locale) -> Vec<Category> {
         category("companion", "settings.nav.companion", vec![COMPANION]),
         category("tools", "settings.nav.tools", vec![COMPONENTS]),
         category("about", "settings.nav.about", vec![APP_UPDATE, APP_INFO]),
+        category("labs", "settings.nav.labs", vec![LABS]),
     ]
 }
 
@@ -181,6 +185,7 @@ mod tests {
                 l.get("settings.components.sectionTitle"),
                 l.get("settings.appUpdate.sectionTitle"),
                 "앱 정보".to_string(),
+                "실험실".to_string(),
             ]
         );
         let mut unique = titles.clone();
@@ -191,7 +196,7 @@ mod tests {
         let positions: Vec<usize> = windows(&l).iter().map(|s| mac.iter().position(|id| *id == s.id).unwrap()).collect();
         assert!(positions.windows(2).all(|w| w[0] < w[1]), "Windows sections keep the macOS relative order");
         for category in categories(&l) {
-            let named = ["styles", "remote", "companion", "tools"];
+            let named = ["styles", "remote", "companion", "tools", "labs"];
             if named.contains(&category.id) {
                 assert_eq!(
                     Some(category.title.clone()),
@@ -298,7 +303,7 @@ mod tests {
     #[test]
     fn every_category_is_available_on_windows() {
         let ids: Vec<&str> = available(&ko()).iter().map(|c| c.id).collect();
-        assert_eq!(ids, vec!["general", "models", "styles", "remote", "companion", "tools", "about"]);
+        assert_eq!(ids, vec!["general", "models", "styles", "remote", "companion", "tools", "about", "labs"]);
     }
 
     /// The CLI tab is folded into 구성 요소 (one row per CLI with its sign-in and update): a saved `cli` (0.5.3 and earlier) opens

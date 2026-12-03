@@ -549,36 +549,40 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
   );
 }
 
-/** MC-68 / MC-119: the sidebar's tabs, 워크스페이스, 봇, and (when loopsEnabled) 루프. */
-function SidebarTabs({ tab, onTab, workspaceCount, botCount, needsYou, working, loopsEnabled, loopCount, loopsWaiting, loopsRunning }: {
-  tab: SidebarTab; onTab: (tab: SidebarTab) => void; workspaceCount: number; botCount: number; needsYou: number; working: number;
+/** MC-68 / MC-119 / MC-228: the sidebar's tabs, 워크스페이스, (when botsEnabled) 봇, and (when loopsEnabled) 루프. */
+function SidebarTabs({ tab, onTab, workspaceCount, botsEnabled, botCount, needsYou, working, loopsEnabled, loopCount, loopsWaiting, loopsRunning }: {
+  tab: SidebarTab; onTab: (tab: SidebarTab) => void; workspaceCount: number; botsEnabled: boolean; botCount: number; needsYou: number; working: number;
   loopsEnabled: boolean; loopCount: number; loopsWaiting: number; loopsRunning: number;
 }) {
   const { t } = useServices();
   const mac = import.meta.env.MODE === 'tauri' && macHost();
   const key = (n: number) => (mac ? '⌘' : 'Ctrl+') + n;
+  const tabCount = 1 + (botsEnabled ? 1 : 0) + (loopsEnabled ? 1 : 0);
+  if (tabCount <= 1) return null;
   return (
     <div className="sidebar-tabs" data-testid="sidebar-tabs">
-      <div className={'sidebar-tabs-track' + (loopsEnabled ? ' three' : '')} role="tablist" aria-label={t('sidebar.tabs')}>
+      <div className={'sidebar-tabs-track' + (tabCount >= 3 ? ' three' : '')} role="tablist" aria-label={t('sidebar.tabs')}>
         <button type="button" role="tab" aria-selected={tab === 'workspaces'} className={tab === 'workspaces' ? 'on' : ''} data-testid="sidebar-tab-workspaces"
           title={t('sidebar.tab.workspacesHelp', { key: key(1) })} onClick={() => onTab('workspaces')}>
           <Icon name="folder" size={13} weight={2} className="sidebar-tab-icon" />
           <span className="sidebar-tab-label">{t('sidebar.workspacesHeader')}</span>
           <span className="sidebar-tab-count" title={t('tooltip.sidebar.workspaceCount', { count: workspaceCount })}>{workspaceCount}</span>
         </button>
-        <button type="button" role="tab" aria-selected={tab === 'bots'} className={tab === 'bots' ? 'on' : ''} data-testid="sidebar-tab-bots"
-          title={t('sidebar.tab.botsHelp', { key: key(2) }) + (needsYou > 0 ? '\n' + t('sidebar.tab.botsNeedYou', { count: needsYou }) : '') + (working > 0 ? '\n' + t('sidebar.tab.botsWorking', { count: working }) : '')}
-          onClick={() => onTab('bots')}>
-          {/* MC-86: a bot at work turns the tab's mark into the running glyph the panes use. */}
-          {working > 0
-            ? <span className="sidebar-tab-icon" data-testid="sidebar-tab-bots-working" aria-label={t('sidebar.tab.botsWorking', { count: working })}><StatusGlyph tone="run" size={13} /></span>
-            : <Icon name="bot" size={13} weight={2} className="sidebar-tab-icon" />}
-          <span className="sidebar-tab-label">{t('bot.sidebar.title')}</span>
-          <BetaBadge />
-          {needsYou > 0
-            ? <span className="sidebar-tab-badge" data-testid="sidebar-tab-bots-badge" aria-label={t('sidebar.tab.botsNeedYou', { count: needsYou })}>{needsYou}</span>
-            : <span className={'sidebar-tab-count' + (working > 0 ? ' working' : '')}>{botCount}</span>}
-        </button>
+        {botsEnabled && (
+          <button type="button" role="tab" aria-selected={tab === 'bots'} className={tab === 'bots' ? 'on' : ''} data-testid="sidebar-tab-bots"
+            title={t('sidebar.tab.botsHelp', { key: key(2) }) + (needsYou > 0 ? '\n' + t('sidebar.tab.botsNeedYou', { count: needsYou }) : '') + (working > 0 ? '\n' + t('sidebar.tab.botsWorking', { count: working }) : '')}
+            onClick={() => onTab('bots')}>
+            {/* MC-86: a bot at work turns the tab's mark into the running glyph the panes use. */}
+            {working > 0
+              ? <span className="sidebar-tab-icon" data-testid="sidebar-tab-bots-working" aria-label={t('sidebar.tab.botsWorking', { count: working })}><StatusGlyph tone="run" size={13} /></span>
+              : <Icon name="bot" size={13} weight={2} className="sidebar-tab-icon" />}
+            <span className="sidebar-tab-label">{t('bot.sidebar.title')}</span>
+            <BetaBadge />
+            {needsYou > 0
+              ? <span className="sidebar-tab-badge" data-testid="sidebar-tab-bots-badge" aria-label={t('sidebar.tab.botsNeedYou', { count: needsYou })}>{needsYou}</span>
+              : <span className={'sidebar-tab-count' + (working > 0 ? ' working' : '')}>{botCount}</span>}
+          </button>
+        )}
         {loopsEnabled && (
           <button type="button" role="tab" aria-selected={tab === 'loops'} className={tab === 'loops' ? 'on' : ''} data-testid="sidebar-tab-loops"
             title={t('loop.ui.tabHelp', { key: key(3) }) + (loopsWaiting > 0 ? '\n' + t('loop.ui.tabWaiting', { count: loopsWaiting }) : '') + (loopsRunning > 0 ? '\n' + t('loop.ui.tabRunning', { count: loopsRunning }) : '')}
@@ -600,12 +604,13 @@ function SidebarTabs({ tab, onTab, workspaceCount, botCount, needsYou, working, 
 
 export function Sidebar({ selectedLoopId = null }: { selectedLoopId?: string | null } = {}) {
   const { t } = useServices();
-  const { hasSnapshot, activeWorkspaceId, theme, activeId, loopsEnabled, loops } = useStoreSelector(
+  const { hasSnapshot, activeWorkspaceId, theme, activeId, botsEnabled, loopsEnabled, loops } = useStoreSelector(
     (state) => ({
       hasSnapshot: state.snapshot !== null,
       activeWorkspaceId: state.snapshot?.activeWorkspaceId,
       theme: state.snapshot?.theme,
       activeId: activeSessionId(state),
+      botsEnabled: state.snapshot?.botsEnabled !== false,
       loopsEnabled: state.loops.enabled,
       loops: state.loops.loops,
     }),
@@ -624,18 +629,24 @@ export function Sidebar({ selectedLoopId = null }: { selectedLoopId?: string | n
   const chooseTab = useCallback((next: SidebarTab) => setTab(next), []);
   useEffect(() => {
     if (!loopsEnabled && tab === 'loops') setTab('workspaces');
-  }, [loopsEnabled, tab]);
+    if (!botsEnabled && tab === 'bots') setTab('workspaces');
+  }, [botsEnabled, loopsEnabled, tab]);
   useEffect(() => {
     const onTab = (event: Event) => {
       const next = (event as CustomEvent<SidebarTab>).detail;
       if (next === 'loops' && !loopsEnabled) return;
+      if (next === 'bots' && !botsEnabled) return;
       chooseTab(next);
     };
-    const onShow = (event: Event) => { chooseTab('bots'); setFocusBot((event as CustomEvent<string>).detail); };
+    const onShow = (event: Event) => {
+      if (!botsEnabled) return;
+      chooseTab('bots');
+      setFocusBot((event as CustomEvent<string>).detail);
+    };
     window.addEventListener(sidebarTabEvent, onTab);
     window.addEventListener(showBotEvent, onShow);
     return () => { window.removeEventListener(sidebarTabEvent, onTab); window.removeEventListener(showBotEvent, onShow); };
-  }, [chooseTab, loopsEnabled]);
+  }, [botsEnabled, chooseTab, loopsEnabled]);
   if (!hasSnapshot || !shell) return <nav className="sidebar" />;
   const dashboard = shell.dashboard !== undefined;
   const groups = sidebarGroups(shell.workspaces, shell.servers, search);
@@ -667,6 +678,7 @@ export function Sidebar({ selectedLoopId = null }: { selectedLoopId?: string | n
         tab={tab}
         onTab={chooseTab}
         workspaceCount={groups.ownCount}
+        botsEnabled={botsEnabled}
         botCount={bots.length}
         needsYou={counts.needsYou}
         working={counts.working}
@@ -680,7 +692,7 @@ export function Sidebar({ selectedLoopId = null }: { selectedLoopId?: string | n
         {tab !== 'workspaces' && searching && workspaceMatches > 0 && (
           <button type="button" className="sidebar-search-elsewhere" data-testid="sidebar-search-in-workspaces" onClick={() => chooseTab('workspaces')}>{t('sidebar.search.inWorkspaces', { count: workspaceMatches })}</button>
         )}
-        {tab !== 'bots' && botMatchCount > 0 && (
+        {botsEnabled && tab !== 'bots' && botMatchCount > 0 && (
           <button type="button" className="sidebar-search-elsewhere" data-testid="sidebar-search-in-bots" onClick={() => chooseTab('bots')}>{t('sidebar.search.inBots', { count: botMatchCount })}</button>
         )}
         {loopsEnabled && tab !== 'loops' && loopMatchCount > 0 && (

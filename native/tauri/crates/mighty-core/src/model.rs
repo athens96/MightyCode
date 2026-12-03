@@ -27,6 +27,9 @@ fn some(text: &str) -> impl FnOnce() -> Option<String> + '_ {
 
 // ── AppSnapshot ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/// Providers that can participate in usage-limit agent handoff (MC-224).
+pub const USAGE_LIMIT_PROVIDERS: [&str; 3] = ["claude", "codex", "gemini"];
+
 /// Two C# properties are left out on purpose, 0.5 having no in-app browser: `agentWebOpenChoices` (where an agent's link opened)
 /// and `browserEngineEnabled`. An older version's file holding them loads as with any unknown field, and a save drops them.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,9 +65,18 @@ pub struct AppSnapshot {
     /// 에이전트 창's "다른 워크스페이스 온디맨드 참조": attaches the read-only `mighty-workspace` MCP server so agents can query other
     /// local workspaces on demand (on unless false; [`AppSnapshot::cross_workspace_lookup_on`]). Saved as `crossWorkspaceLookup`.
     pub cross_workspace_lookup: Option<bool>,
-    /// MC-197: 에이전트 창's "터미널 창의 Claude에서 코드 모드 사용 (실험)": a terminal pane's shell starts with Claude Code's Code
+    /// MC-197: 실험실's "터미널 창의 Claude에서 코드 모드 사용 (실험)": a terminal pane's shell starts with Claude Code's Code
     /// Mode turned on (off unless true; [`AppSnapshot::terminal_code_mode_on`]). Saved as `terminalCodeMode`, only once it was set.
     pub terminal_code_mode: Option<bool>,
+    /// MC-228: 실험실's "봇 (베타)": shows the Bots tab in the sidebar (on unless false; [`AppSnapshot::bots_enabled_on`]).
+    /// Saved as `botsEnabled`, only once it was set.
+    pub bots_enabled: Option<bool>,
+    /// MC-224: 실험실's "사용 한도에 걸리면 다른 에이전트로 이어서 하기": off unless explicitly switched on
+    /// ([`AppSnapshot::usage_limit_handoff_on`]). Saved as `usageLimitHandoff`, only once it was set.
+    pub usage_limit_handoff: Option<bool>,
+    /// MC-224: preferred fallback agent order for usage-limit handoff (subset of [`USAGE_LIMIT_PROVIDERS`]).
+    /// `None` means the default order `["claude", "codex", "gemini"]`; `Some(vec![])` means none selected.
+    pub usage_limit_agents: Option<Vec<String>>,
     pub reference_bubble_width: Option<f64>,
     pub reference_bubble_height: Option<f64>,
     pub claude_direct_usage_lookup_enabled: bool,
@@ -107,6 +119,9 @@ impl Default for AppSnapshot {
             agent_checklist: None,
             cross_workspace_lookup: None,
             terminal_code_mode: None,
+            bots_enabled: None,
+            usage_limit_handoff: None,
+            usage_limit_agents: None,
             reference_bubble_width: None,
             reference_bubble_height: None,
             claude_direct_usage_lookup_enabled: false,
@@ -197,6 +212,9 @@ impl Wire for AppSnapshot {
             agent_checklist: lenient_bool(o.get("agentChecklist")).or_else(|| lenient_bool(o.get("antigravityChecklist"))),
             cross_workspace_lookup: lenient_bool(o.get("crossWorkspaceLookup")),
             terminal_code_mode: lenient_bool(o.get("terminalCodeMode")),
+            bots_enabled: lenient_bool(o.get("botsEnabled")),
+            usage_limit_handoff: lenient_bool(o.get("usageLimitHandoff")),
+            usage_limit_agents: lenient_strings(o.get("usageLimitAgents")),
             reference_bubble_width: lenient_double(o.get("referenceBubbleWidth")),
             reference_bubble_height: lenient_double(o.get("referenceBubbleHeight")),
             claude_direct_usage_lookup_enabled: json::boolean(o.get("claudeDirectUsageLookupEnabled"), false)?,
@@ -235,6 +253,25 @@ impl AppSnapshot {
     /// experimental).
     pub fn terminal_code_mode_on(&self) -> bool {
         self.terminal_code_mode == Some(true)
+    }
+
+    /// Whether the beta Bots tab is shown in the sidebar: on unless explicitly switched off so existing bots and schedules stay
+    /// visible.
+    pub fn bots_enabled_on(&self) -> bool {
+        self.bots_enabled != Some(false)
+    }
+
+    /// Whether experimental usage-limit continuation across agents is enabled (MC-224): off unless explicitly switched on.
+    pub fn usage_limit_handoff_on(&self) -> bool {
+        self.usage_limit_handoff == Some(true)
+    }
+
+    /// Ordered fallback agents configured in Settings › Labs. `None` defaults to [`USAGE_LIMIT_PROVIDERS`].
+    pub fn usage_limit_agent_order(&self) -> Vec<String> {
+        match &self.usage_limit_agents {
+            Some(list) => list.clone(),
+            None => USAGE_LIMIT_PROVIDERS.iter().map(|p| (*p).to_string()).collect(),
+        }
     }
 
     /// Written with or without its `sessions` (the bridge's state text leaves them out), and with or without the graph agents'
@@ -310,6 +347,9 @@ impl AppSnapshot {
         out.prop_opt_bool("agentChecklist", self.agent_checklist);
         out.prop_opt_bool("crossWorkspaceLookup", self.cross_workspace_lookup);
         out.prop_opt_bool("terminalCodeMode", self.terminal_code_mode);
+        out.prop_opt_bool("botsEnabled", self.bots_enabled);
+        out.prop_opt_bool("usageLimitHandoff", self.usage_limit_handoff);
+        out.prop_strings("usageLimitAgents", self.usage_limit_agents.as_ref());
         write_lenient_double(out, "referenceBubbleWidth", self.reference_bubble_width);
         write_lenient_double(out, "referenceBubbleHeight", self.reference_bubble_height);
         out.prop_bool("claudeDirectUsageLookupEnabled", self.claude_direct_usage_lookup_enabled);
@@ -398,6 +438,9 @@ impl AppSnapshot {
             agent_checklist,
             cross_workspace_lookup,
             terminal_code_mode,
+            bots_enabled,
+            usage_limit_handoff,
+            usage_limit_agents,
             reference_bubble_width,
             reference_bubble_height,
             claude_direct_usage_lookup_enabled,
@@ -428,6 +471,9 @@ impl AppSnapshot {
             && agent_checklist == &other.agent_checklist
             && cross_workspace_lookup == &other.cross_workspace_lookup
             && terminal_code_mode == &other.terminal_code_mode
+            && bots_enabled == &other.bots_enabled
+            && usage_limit_handoff == &other.usage_limit_handoff
+            && usage_limit_agents == &other.usage_limit_agents
             && same_opt_f64(*reference_bubble_width, other.reference_bubble_width)
             && same_opt_f64(*reference_bubble_height, other.reference_bubble_height)
             && *claude_direct_usage_lookup_enabled == other.claude_direct_usage_lookup_enabled

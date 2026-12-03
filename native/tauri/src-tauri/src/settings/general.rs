@@ -13,7 +13,6 @@ use mighty_core::text_appearance::{SCALES, TERMINAL_BASE_SIZE, TextAppearance, c
 use mighty_native::kit::{ControlSize, SETTINGS_POPUP_CHIP_INSET, TextStyle};
 use mighty_native::ui::{Border, Content, El, HAlign, Kind, TextBlock, Thickness, Ui, Wrapping};
 use mighty_platform::{PrefValue, PrefsStore};
-use mighty_run::code_mode::{Decision, Launch, Reason, Surface};
 use tauri::Manager;
 
 use crate::host::Host;
@@ -189,38 +188,12 @@ pub fn agents(host: &Arc<Host>, ui: &mut Ui) -> El {
     let words = ui.settings_titled(&label, locale.get("settings.agents.checklistDescription"));
     rows.add(ui.settings_labeled(words, switch, true));
 
-    // MC-118: 루프 (베타): the loop tab, the send menu's 될 때까지 반복… and the loop band appear (loops.rs).
-    let label = locale.get("loop.host.settings.toggle");
-    let loops_on = crate::loops::enabled(host);
-    let to = host.clone();
-    let switch = ui.settings_switch(&label, loops_on, Some("settings-loops"), move |on| crate::loops::set_enabled(&to, on));
-    let words = ui.settings_titled(&label, locale.get("loop.host.settings.description"));
-    rows.add(ui.settings_labeled(words, switch, true));
-
     let label = locale.get("settings.agents.crossWorkspaceToggle");
     let cross_workspace = host.view().snapshot.cross_workspace_lookup_on();
     let to = host.clone();
     let switch =
         ui.settings_switch(&label, cross_workspace, Some("settings-cross-workspace"), move |on| set_cross_workspace_lookup(&to, on));
     let words = ui.settings_titled(&label, locale.get("settings.agents.crossWorkspaceDescription"));
-    rows.add(ui.settings_labeled(words, switch, true));
-
-    // MC-197: 터미널 창의 Claude에서 코드 모드 사용 (실험): a shell a terminal pane starts from now on has Claude Code's Code Mode
-    // on (mighty_run::code_mode); an agent pane's run uses it only to continue a session that ran in it. A CLI known to be too old says
-    // so here.
-    let label = locale.get("settings.agents.codeModeToggle");
-    let code_mode = host.view().snapshot.terminal_code_mode_on();
-    let to = host.clone();
-    let switch = ui.settings_switch(&label, code_mode, Some("settings-terminal-code-mode"), move |on| set_terminal_code_mode(&to, on));
-    let version = crate::terminal::claude_version(host);
-    let launch = Launch { surface: Surface::Terminal, chosen: true, version: version.as_deref() };
-    let description = match (launch.decide(), &version) {
-        (Decision::Skip(Reason::VersionTooOld), Some(version)) => {
-            locale.get_with("settings.agents.codeModeOldCli", &[("version", version.as_str())])
-        }
-        _ => locale.get("settings.agents.codeModeDescription"),
-    };
-    let words = ui.settings_titled(&label, description);
     rows.add(ui.settings_labeled(words, switch, true));
 
     // 외부 편집기: what 편집기에서 열기 starts (editor.rs): 자동, each editor found (looked for as Settings opened), 시스템 기본.
@@ -274,19 +247,6 @@ fn set_agent_checklist(host: &Arc<Host>, on: bool) {
 fn set_cross_workspace_lookup(host: &Arc<Host>, on: bool) {
     let host = host.clone();
     crate::native::act(&host.clone(), async move { host.view().update(|state| state.cross_workspace_lookup = Some(on)) });
-}
-
-/// MC-197: saved; the next shell a terminal pane starts reads it. Turning it on looks the Claude CLI up, so its version is known
-/// to that shell and to this row.
-fn set_terminal_code_mode(host: &Arc<Host>, on: bool) {
-    let host = host.clone();
-    crate::native::act(&host.clone(), async move {
-        host.view().update(|state| state.terminal_code_mode = Some(on))?;
-        if on && let Some(runs) = host.runs() {
-            runs.catalog.find("claude").await;
-        }
-        Ok(())
-    });
 }
 
 /// 글자 (C# `BuildTextSection`): the size from 85% to 150%, the interface, conversation and code fonts each over a line of words in
