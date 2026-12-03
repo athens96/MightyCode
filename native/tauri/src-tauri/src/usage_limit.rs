@@ -27,11 +27,15 @@ use crate::frame;
 use crate::host::Host;
 use crate::pane_worktree as worktrees;
 
+const MAX_ACTIVE_REQUESTS: usize = 256;
+const MAX_PENDING_HANDOFFS: usize = 128;
+
 #[derive(Debug, Clone)]
 struct ActiveRequest {
     prompt: String,
     human: bool,
     chain_id: String,
+    seq: u64,
 }
 
 #[derive(Debug, Default)]
@@ -43,7 +47,56 @@ struct RuntimeState {
     /// Last known quota exhaustion reset epoch per provider.
     exhausted_until: HashMap<String, i64>,
     /// Pending one-shot handoff prefix for in-place retries (standalone bots MC-226 & loops MC-227).
-    pending_inline_handoff: HashMap<String, String>,
+    pending_inline_handoff: HashMap<String, (u64, String)>,
+    next_seq: u64,
+}
+
+impl RuntimeState {
+    fn bump_seq(&mut self) -> u64 {
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.next_seq
+    }
+
+    fn insert_active(&mut self, pane_id: String, prompt: String, human: bool, chain_id: String) {
+        if !self.active.contains_key(&pane_id)
+            && self.active.len() >= MAX_ACTIVE_REQUESTS
+            && let Some(oldest_key) = self.active.iter().min_by_key(|(_, v)| v.seq).map(|(k, _)| k.clone())
+            && let Some(evicted) = self.active.remove(&oldest_key)
+            && !self.active.values().any(|v| v.chain_id == evicted.chain_id)
+        {
+            self.attempts.clear(&evicted.chain_id);
+        }
+        let seq = self.bump_seq();
+        self.active.insert(pane_id, ActiveRequest { prompt, human, chain_id, seq });
+    }
+
+    fn insert_pending_handoff(&mut self, pane_id: String, handoff: String) {
+        if !self.pending_inline_handoff.contains_key(&pane_id) && self.pending_inline_handoff.len() >= MAX_PENDING_HANDOFFS
+            && let Some(oldest_key) = self.pending_inline_handoff.iter().min_by_key(|(_, (seq, _))| *seq).map(|(k, _)| k.clone())
+        {
+            self.pending_inline_handoff.remove(&oldest_key);
+        }
+        let seq = self.bump_seq();
+        self.pending_inline_handoff.insert(pane_id, (seq, handoff));
+    }
+
+    fn record_request_starting(&mut self, request: &StartRunRequest) {
+        // Never clone potentially huge shell/unsupported-provider payloads into usage-limit tracking state.
+        if request.kind != "claude" || !USAGE_LIMIT_PROVIDERS.contains(&request.provider.as_str()) {
+            return;
+        }
+        if self.active.contains_key(&request.session_id) {
+            return;
+        }
+        self.insert_active(request.session_id.clone(), request.input.clone(), false, request.session_id.clone());
+    }
+
+    fn clear_pane(&mut self, pane_id: &str) {
+        if let Some(req) = self.active.remove(pane_id) {
+            self.attempts.clear(&req.chain_id);
+        }
+        self.pending_inline_handoff.remove(pane_id);
+    }
 }
 
 static STATE: OnceLock<Mutex<RuntimeState>> = OnceLock::new();
@@ -80,17 +133,12 @@ pub(crate) fn note_run_origin(pane_id: &str, prompt: &str, human: bool) {
         .filter(|existing| existing.human == human && existing.prompt.trim() == prompt.trim())
         .map(|existing| existing.chain_id.clone())
         .unwrap_or_else(|| pane_id.to_string());
-    s.active.insert(pane_id.to_string(), ActiveRequest { prompt: prompt.to_string(), human, chain_id });
+    s.insert_active(pane_id.to_string(), prompt.to_string(), human, chain_id);
 }
 
 /// Called from `runs.rs` on `ServiceEvent::RequestStarting(request)`: captures prompt if no explicit origin was noted yet.
 pub(crate) fn on_request_starting(request: &StartRunRequest) {
-    let mut s = state();
-    s.active.entry(request.session_id.clone()).or_insert_with(|| ActiveRequest {
-        prompt: request.input.clone(),
-        human: false,
-        chain_id: request.session_id.clone(),
-    });
+    state().record_request_starting(request);
 }
 
 /// Records a provider's quota exhaustion timestamp (if known) so subsequent candidate picks can avoid spawning doomed CLI runs.
@@ -176,12 +224,18 @@ pub(crate) async fn changed_files_for(host: &Arc<Host>, workspace: &Workspace, f
     let Ok(place) = worktrees::place_for(host, workspace).await else {
         return Vec::new();
     };
-    let mut files: Vec<String> = match worktree {
-        Some(wt) => wt_core::changed_files(place.machine(), wt).await.unwrap_or_default().into_iter().map(|f| f.path).collect(),
-        None => Vec::new(),
+    let machine = place.machine();
+    let (changed, uncommitted) = match worktree {
+        Some(wt) => {
+            let (changed_res, uncommitted) = tokio::join!(wt_core::changed_files(machine, wt), wt_core::uncommitted_paths(machine, folder));
+            (changed_res.unwrap_or_default().into_iter().map(|f| f.path).collect::<Vec<_>>(), uncommitted)
+        }
+        None => (Vec::new(), wt_core::uncommitted_paths(machine, folder).await),
     };
-    for path in wt_core::uncommitted_paths(place.machine(), folder).await {
-        if !files.contains(&path) {
+    let mut seen: HashSet<String> = HashSet::with_capacity(changed.len() + uncommitted.len());
+    let mut files: Vec<String> = Vec::with_capacity(changed.len() + uncommitted.len());
+    for path in changed.into_iter().chain(uncommitted) {
+        if seen.insert(path.clone()) {
             files.push(path);
         }
     }
@@ -209,12 +263,12 @@ async fn workspace_env_secrets(workspace: &Workspace, folder: &str) -> Vec<Strin
 
 /// Takes any pending inline handoff prefix registered for `pane_id` (used by standalone bots & loops on in-place retry).
 pub(crate) fn take_inline_handoff(pane_id: &str) -> Option<String> {
-    state().pending_inline_handoff.remove(pane_id)
+    state().pending_inline_handoff.remove(pane_id).map(|(_, handoff)| handoff)
 }
 
 /// Registers an inline handoff prefix for the next turn on `pane_id` (used by standalone bots & loops on in-place retry).
 pub(crate) fn set_inline_handoff(pane_id: &str, handoff: String) {
-    state().pending_inline_handoff.insert(pane_id.to_string(), handoff);
+    state().insert_pending_handoff(pane_id.to_string(), handoff);
 }
 
 /// MC-226: before starting a new run on a standalone bot pane that previously switched to a fallback agent, restores the bot to its
@@ -314,11 +368,7 @@ pub(crate) fn maybe_restore_bot_provider(host: &Arc<Host>, pane_id: &str) {
 
 /// Clears any per-pane attempt/active tracking when a pane ends cleanly or is closed.
 pub(crate) fn clear_pane(pane_id: &str) {
-    let mut s = state();
-    if let Some(req) = s.active.remove(pane_id) {
-        s.attempts.clear(&req.chain_id);
-    }
-    s.pending_inline_handoff.remove(pane_id);
+    state().clear_pane(pane_id);
 }
 
 /// Picks a fallback choice for `pane` using MC-224 shared rules.
@@ -361,18 +411,21 @@ pub(crate) fn on_run_finished(
     resets_at_epoch: Option<i64>,
 ) -> bool {
     if ended != "error" || reason != Some("usage_limit") {
-        if matches!(ended, "completed" | "stopped") {
+        if matches!(ended, "completed" | "stopped" | "error") {
             clear_pane(session_id);
         }
         return false;
     }
 
-    let snapshot = host.view().snapshot.clone();
-    let Some(pane) = snapshot.session(session_id).cloned() else {
-        clear_pane(session_id);
-        return false;
+    let extracted = {
+        let view = host.view();
+        let labs_on = view.snapshot.usage_limit_handoff_on();
+        view.snapshot.session(session_id).and_then(|pane| {
+            let ws = view.snapshot.workspace(pane.workspace_id())?;
+            Some((labs_on, pane.clone(), ws.clone()))
+        })
     };
-    let Some(workspace) = snapshot.workspace(pane.workspace_id()).cloned() else {
+    let Some((labs_on, pane, workspace)) = extracted else {
         clear_pane(session_id);
         return false;
     };
@@ -381,21 +434,25 @@ pub(crate) fn on_run_finished(
 
     // Loops manage usage-limit continuation / pause directly via `AppLoopHost::handle_usage_limit` (MC-227).
     if crate::loops::occupies(session_id) {
+        state().active.remove(session_id);
         return false;
     }
 
     // Master Labs switch must be ON for any automatic continuation.
-    if !snapshot.usage_limit_handoff_on() {
+    if !labs_on {
+        clear_pane(session_id);
         return false;
     }
 
     // MC-226: standalone bots switch agent in-place on the bot's own pane when configured.
     if workspace.is_bot_home() {
         let Some(bot) = pane.bot.as_ref() else {
+            clear_pane(session_id);
             return false;
         };
         let target = FallbackTarget::parse(bot.usage_limit_fallback.as_deref());
         if !target.is_on() {
+            clear_pane(session_id);
             return false;
         }
         let active = {
@@ -407,9 +464,11 @@ pub(crate) fn on_run_finished(
         };
         // Respect bot sleep (for automated runs) and daily spending cap before switching to another paid provider.
         if crate::automation::bot_unavailable_for(host, &bot.handle, !active.human).is_some() {
+            state().attempts.clear(&active.chain_id);
             return false;
         }
         let Some(choice) = select_fallback_for(host, &workspace, &pane, &target, &active.chain_id) else {
+            state().attempts.clear(&active.chain_id);
             return false;
         };
         let host_bg = host.clone();
@@ -439,10 +498,12 @@ pub(crate) fn on_run_finished(
         || crate::automation::fire::open_record_of(host, session_id).is_some()
         || crate::bot::is_answering_a_bot(session_id, &active.prompt)
     {
+        state().attempts.clear(&active.chain_id);
         return false;
     }
 
     let Some(choice) = select_fallback_for(host, &workspace, &pane, &FallbackTarget::Auto, &active.chain_id) else {
+        state().attempts.clear(&active.chain_id);
         return false;
     };
 
@@ -490,8 +551,10 @@ async fn continue_agent_pane(
         .or_else(|| orig_pane.working_folder.clone())
         .unwrap_or_else(|| workspace.path().to_string());
 
-    let files = changed_files_for(host, &workspace, &folder, orig_pane.pane_worktree.as_ref()).await;
-    let env_secrets = workspace_env_secrets(&workspace, &folder).await;
+    let (files, env_secrets) = tokio::join!(
+        changed_files_for(host, &workspace, &folder, orig_pane.pane_worktree.as_ref()),
+        workspace_env_secrets(&workspace, &folder),
+    );
     let redactor = |text: &str| crate::verify::redact_with(text, &env_secrets);
     let handoff = conversation::usage_limit_handoff_summary(
         &orig_title,
@@ -600,10 +663,7 @@ async fn continue_agent_pane(
         let mut s = state();
         let now = now_epoch();
         s.attempts.inherit(orig_chain, &new_id, &choice.provider, now);
-        s.active.insert(
-            new_id.clone(),
-            ActiveRequest { prompt: orig_prompt.to_string(), human: true, chain_id: new_id.clone() },
-        );
+        s.insert_active(new_id.clone(), orig_prompt.to_string(), true, new_id.clone());
     }
 
     host.schedule();
@@ -681,8 +741,10 @@ async fn continue_standalone_bot(
 
     let orig_provider = pane.provider().to_string();
     let folder = pane.working_folder.clone().unwrap_or_else(|| workspace.path().to_string());
-    let files = changed_files_for(host, &workspace, &folder, pane.pane_worktree.as_ref()).await;
-    let env_secrets = workspace_env_secrets(&workspace, &folder).await;
+    let (files, env_secrets) = tokio::join!(
+        changed_files_for(host, &workspace, &folder, pane.pane_worktree.as_ref()),
+        workspace_env_secrets(&workspace, &folder),
+    );
     let redactor = |text: &str| crate::verify::redact_with(text, &env_secrets);
     let handoff = conversation::usage_limit_handoff_summary(
         pane.title(),
@@ -776,11 +838,8 @@ async fn continue_standalone_bot(
     {
         let mut s = state();
         s.attempts.record(chain_id, &applied.provider, now);
-        s.active.insert(
-            pane_id.to_string(),
-            ActiveRequest { prompt: prompt.to_string(), human, chain_id: chain_id.to_string() },
-        );
-        s.pending_inline_handoff.insert(pane_id.to_string(), handoff);
+        s.insert_active(pane_id.to_string(), prompt.to_string(), human, chain_id.to_string());
+        s.insert_pending_handoff(pane_id.to_string(), handoff);
     }
 
     host.schedule();
@@ -788,5 +847,125 @@ async fn continue_standalone_bot(
         host.log.line(&format!("usage-limit bot fallback retry failed: {error}"));
         let _ = take_inline_handoff(pane_id);
         report_aborted();
+    }
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use std::cell::Cell;
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn on_request_starting_skips_shell_and_unsupported_providers() {
+        let mut rt = RuntimeState::default();
+        let big_payload = "x".repeat(64 * 1024);
+
+        let mut shell_req = StartRunRequest::new("shell-pane", "ws-1", "shell", &big_payload);
+        shell_req.provider = "claude".to_string();
+        rt.record_request_starting(&shell_req);
+        assert!(rt.active.is_empty(), "shell runs must never be cloned into usage-limit state");
+
+        for unsupported in ["pi", "opencode", "hermes", "custom"] {
+            let mut req = StartRunRequest::new("pane-other", "ws-1", "claude", &big_payload);
+            req.provider = unsupported.to_string();
+            rt.record_request_starting(&req);
+        }
+        assert!(rt.active.is_empty(), "unsupported providers must never be cloned into usage-limit state");
+
+        let mut claude_req = StartRunRequest::new("pane-claude", "ws-1", "claude", "fix the bug");
+        claude_req.provider = "claude".to_string();
+        rt.record_request_starting(&claude_req);
+        assert_eq!(rt.active.len(), 1);
+        assert_eq!(rt.active.get("pane-claude").map(|r| r.prompt.as_str()), Some("fix the bug"));
+    }
+
+    #[test]
+    fn runtime_state_caps_active_and_pending_handoffs_and_evicts_oldest() {
+        let mut rt = RuntimeState::default();
+        for i in 0..(MAX_ACTIVE_REQUESTS + 50) {
+            let id = format!("pane-{i}");
+            rt.attempts.record(&id, "claude", 1_000);
+            rt.insert_active(id.clone(), format!("prompt-{i}"), true, id);
+        }
+        assert_eq!(rt.active.len(), MAX_ACTIVE_REQUESTS);
+        assert!(!rt.active.contains_key("pane-0"), "oldest active entry should be evicted");
+        assert!(rt.active.contains_key(&format!("pane-{}", MAX_ACTIVE_REQUESTS + 49)), "newest active entry must remain");
+        assert!(rt.attempts.tried("pane-0").is_empty(), "evicted active entry's attempt chain should be cleared");
+
+        for i in 0..(MAX_PENDING_HANDOFFS + 25) {
+            rt.insert_pending_handoff(format!("bot-{i}"), format!("handoff-{i}"));
+        }
+        assert_eq!(rt.pending_inline_handoff.len(), MAX_PENDING_HANDOFFS);
+        assert!(!rt.pending_inline_handoff.contains_key("bot-0"), "oldest pending handoff should be evicted");
+        assert!(rt.pending_inline_handoff.contains_key(&format!("bot-{}", MAX_PENDING_HANDOFFS + 24)));
+
+        // Clearing a pane (as on normal error/completion) releases active prompt, attempts, and pending handoff.
+        let newest = format!("pane-{}", MAX_ACTIVE_REQUESTS + 49);
+        rt.insert_pending_handoff(newest.clone(), "pending".to_string());
+        rt.clear_pane(&newest);
+        assert!(!rt.active.contains_key(&newest));
+        assert!(!rt.pending_inline_handoff.contains_key(&newest));
+        assert!(rt.attempts.tried(&newest).is_empty());
+    }
+
+    #[test]
+    fn worktree_port_release_check_skips_and_deduplicates_canonicalize_calls() {
+        let calls = Cell::new(0usize);
+        let counting_canon = |p: &str| {
+            calls.set(calls.get() + 1);
+            p.to_string()
+        };
+
+        // 1. Lexical match short-circuits with ZERO canonicalize calls.
+        let wt = "/Users/dev/.mightycode/worktrees/wt-1";
+        let folders = vec!["/Users/dev/other".to_string(), wt.to_string(), "/Users/dev/other".to_string()];
+        assert!(crate::worktree_lifecycle::any_folder_matches_worktree(&folders, wt, true, counting_canon));
+        assert_eq!(calls.get(), 0, "lexical match must not perform any canonicalize disk syscalls");
+
+        // 2. SSH (`resolve_symlinks = false`) never calls canonicalize even when there is no lexical match.
+        let unrelated = vec!["/srv/repo-a".to_string(); 20];
+        assert!(!crate::worktree_lifecycle::any_folder_matches_worktree(&unrelated, wt, false, counting_canon));
+        assert_eq!(calls.get(), 0, "SSH worktrees must not call local canonicalize");
+
+        // 3. Duplicate folders are deduplicated before calling canonicalize (20 panes in 2 dirs => 1 wt + 2 unique dirs = 3 calls).
+        let mut repeated = vec!["/Users/dev/repo-a".to_string(); 10];
+        repeated.extend(std::iter::repeat_n("/Users/dev/repo-b".to_string(), 10));
+        assert!(!crate::worktree_lifecycle::any_folder_matches_worktree(&repeated, wt, true, counting_canon));
+        assert_eq!(calls.get(), 3, "duplicate folders must be deduplicated before canonicalize");
+
+        // 4. Symlink alias still resolves accurately when lexical comparison misses.
+        let calls_alias = Cell::new(0usize);
+        let alias_canon = |p: &str| {
+            calls_alias.set(calls_alias.get() + 1);
+            p.replace("/tmp/link", "/private/tmp/real")
+        };
+        let symlink_folders = vec!["/tmp/link/wt-1/sub".to_string()];
+        assert!(crate::worktree_lifecycle::any_folder_matches_worktree(
+            &symlink_folders,
+            "/private/tmp/real/wt-1",
+            true,
+            alias_canon
+        ));
+        assert_eq!(calls_alias.get(), 2);
+    }
+
+    #[test]
+    fn worktree_cleanup_resolves_shared_continuation_ids_outside_lock() {
+        let base = std::env::temp_dir().join(format!("mighty-wt-cleanup-perf-{}", wire::new_id()));
+        let root = base.join("worktrees");
+        let shared = root.join("Pane-Abc12345").join("packages").join("web");
+        std::fs::create_dir_all(&shared).expect("create temp dirs");
+
+        let mut folders = HashSet::new();
+        folders.insert(shared.to_string_lossy().into_owned());
+        folders.insert(base.to_string_lossy().into_owned());
+
+        let (resolved_root, ids) = crate::worktree_cleanup::shared_worktree_ids_under_root(&root.to_string_lossy(), folders);
+        assert!(resolved_root.ends_with("worktrees"));
+        assert_eq!(ids, vec!["pane-abc12345".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

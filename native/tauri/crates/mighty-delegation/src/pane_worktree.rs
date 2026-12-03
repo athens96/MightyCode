@@ -12,6 +12,7 @@
 //! MC-47: every step runs against a [`Machine`] (`crate::machine`): this computer's (`Local`, the runner and file system calls these
 //! steps always made) or an SSH workspace's machine (`Remote`), so an SSH pane's worktree follows the same rules on its machine.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -355,10 +356,12 @@ fn is_windows_drive(segment: &str) -> bool {
 /// `/worktrees/abc/sub` without falsely matching `/worktrees/abc2`, and Windows mixed-case drive/path forms (`C:\wt\a` vs `c:\WT\a`)
 /// compare reliably.
 fn normalized_components(path: &str) -> (bool, Vec<String>) {
-    let unified = path.trim().replace('\\', "/");
-    if unified.is_empty() {
+    let trimmed_raw = path.trim();
+    if trimmed_raw.is_empty() {
         return (false, Vec::new());
     }
+    let unified: Cow<'_, str> =
+        if trimmed_raw.contains('\\') { Cow::Owned(trimmed_raw.replace('\\', "/")) } else { Cow::Borrowed(trimmed_raw) };
     let trimmed = unified.strip_prefix("//?/UNC/").map(|rest| format!("//{rest}"));
     let stripped = match trimmed.as_deref() {
         Some(unc) => unc,
@@ -366,7 +369,7 @@ fn normalized_components(path: &str) -> (bool, Vec<String>) {
     };
     let is_unc = stripped.starts_with("//");
     let has_leading_slash = !is_unc && stripped.starts_with('/');
-    let mut parts: Vec<String> = Vec::new();
+    let mut parts: Vec<String> = Vec::with_capacity(8);
     if is_unc {
         parts.push("//".to_string());
     } else if has_leading_slash {
@@ -395,18 +398,26 @@ fn normalized_components(path: &str) -> (bool, Vec<String>) {
     (windows_rooted, parts)
 }
 
-/// MC-225: whether `candidate` is the same directory as `worktree_path` or nested inside it.
-pub fn path_uses_worktree(candidate: &str, worktree_path: &str) -> bool {
+fn normalized_worktree_prefix(worktree_path: &str) -> Option<Vec<String>> {
     let (wt_win, wt) = normalized_components(worktree_path);
     // Reject empty paths or bare filesystem roots ("/", "//", "c:") so a malformed worktree path never blocks every pane.
     if wt.is_empty() || (wt.len() == 1 && (wt[0] == "/" || wt[0] == "//" || (wt_win && is_windows_drive(&wt[0])))) {
-        return false;
+        return None;
     }
+    Some(wt)
+}
+
+fn candidate_uses_prefix(candidate: &str, wt: &[String]) -> bool {
     let (_, cand) = normalized_components(candidate);
-    if cand.len() < wt.len() {
+    cand.len() >= wt.len() && cand.iter().take(wt.len()).zip(wt.iter()).all(|(a, b)| a == b)
+}
+
+/// MC-225: whether `candidate` is the same directory as `worktree_path` or nested inside it.
+pub fn path_uses_worktree(candidate: &str, worktree_path: &str) -> bool {
+    let Some(wt) = normalized_worktree_prefix(worktree_path) else {
         return false;
-    }
-    cand.iter().take(wt.len()).zip(wt.iter()).all(|(a, b)| a == b)
+    };
+    candidate == worktree_path || candidate_uses_prefix(candidate, &wt)
 }
 
 /// MC-225: IDs of other open panes (excluding `session_id`) whose `working_folder` or `pane_worktree.worktree_path` uses
@@ -416,15 +427,16 @@ pub fn shared_worktree_panes<'a>(
     worktree_path: &str,
     sessions: impl IntoIterator<Item = &'a RunSession>,
 ) -> Vec<String> {
-    if worktree_path.trim().is_empty() {
+    let Some(wt) = normalized_worktree_prefix(worktree_path) else {
         return Vec::new();
-    }
+    };
+    let matches = |folder: &str| folder == worktree_path || candidate_uses_prefix(folder, &wt);
     sessions
         .into_iter()
         .filter(|s| s.id() != session_id)
         .filter(|s| {
-            s.working_folder.as_deref().is_some_and(|f| path_uses_worktree(f, worktree_path))
-                || s.pane_worktree.as_ref().is_some_and(|w| path_uses_worktree(w.worktree_path(), worktree_path))
+            s.working_folder.as_deref().is_some_and(matches)
+                || s.pane_worktree.as_ref().is_some_and(|w| matches(w.worktree_path()))
         })
         .map(|s| s.id().to_string())
         .collect()

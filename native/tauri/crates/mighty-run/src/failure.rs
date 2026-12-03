@@ -9,37 +9,71 @@ use serde_json::Value;
 use crate::meta;
 use crate::strings;
 
+const MAX_BOUNDED_UTF16_UNITS: usize = 16_384;
+/// Every Unicode scalar value satisfies `len_utf8() <= 3 * len_utf16()`, so any ASCII substring within the first
+/// `MAX_BOUNDED_UTF16_UNITS` UTF-16 code units must appear within the first `MAX_BOUNDED_UTF16_UNITS * 3` UTF-8 bytes.
+const MAX_PREFILTER_BYTES: usize = MAX_BOUNDED_UTF16_UNITS * 3;
+
 fn bounded(text: &str) -> String {
-    let mut units = 0;
-    let mut cut = String::new();
-    for c in text.chars() {
-        units += c.len_utf16();
-        if units > 16_384 {
-            break;
+    // Every Unicode scalar value has `len_utf8() >= len_utf16()`, so short strings are already within the UTF-16 bound.
+    let slice = if text.len() <= MAX_BOUNDED_UTF16_UNITS {
+        text
+    } else {
+        let mut units = 0;
+        let mut end = 0;
+        for (idx, c) in text.char_indices() {
+            units += c.len_utf16();
+            if units > MAX_BOUNDED_UTF16_UNITS {
+                break;
+            }
+            end = idx + c.len_utf8();
         }
-        cut.push(c);
+        &text[..end]
+    };
+    slice.to_lowercase()
+}
+
+/// Zero-allocation ASCII case-insensitive prefilter over the bounded prefix of `text`.
+/// Every needle MUST be non-empty lowercase ASCII letters (`b'a'..=b'z'`).
+fn may_contain_any_ascii_ci(text: &str, needles: &[&[u8]]) -> bool {
+    let haystack = &text.as_bytes()[..text.len().min(MAX_PREFILTER_BYTES)];
+    for &needle in needles {
+        let nlen = needle.len();
+        if nlen == 0 || haystack.len() < nlen {
+            continue;
+        }
+        let first = needle[0];
+        let limit = haystack.len() - nlen;
+        let mut i = 0;
+        while i <= limit {
+            if (haystack[i] | 0x20) == first && haystack[i..i + nlen].eq_ignore_ascii_case(needle) {
+                return true;
+            }
+            i += 1;
+        }
     }
-    cut.to_lowercase()
+    false
 }
 
 fn external_denial(text: &str) -> bool {
     text.contains("bedrock") || text.contains("service control policy") || text.contains("explicit deny")
 }
 
-/// `CliAuthFailure.Claude(text)`.
-pub fn claude_text(text: &str) -> bool {
-    let value = bounded(text);
-    !external_denial(&value)
+fn claude_auth_bounded(value: &str) -> bool {
+    !external_denial(value)
         && (["please run /login", "oauth token has expired", "oauth token revoked", "oauth session expired", "invalid api key"]
             .iter()
             .any(|phrase| value.contains(phrase))
             || value.contains("401") && value.contains("authentication_error"))
 }
 
-/// `CliAuthFailure.Codex`.
-pub fn codex(text: &str) -> bool {
-    let value = bounded(text);
-    !external_denial(&value)
+/// `CliAuthFailure.Claude(text)`.
+pub fn claude_text(text: &str) -> bool {
+    claude_auth_bounded(&bounded(text))
+}
+
+fn codex_auth_bounded(value: &str) -> bool {
+    !external_denial(value)
         && !value.trim_start().starts_with("reconnecting")
         && (value.contains("401") && value.contains("unauthorized")
             || ["not logged in", "please log in", "please login", "log in again", "sign in again", "refresh token"]
@@ -47,9 +81,12 @@ pub fn codex(text: &str) -> bool {
                 .any(|phrase| value.contains(phrase)))
 }
 
-/// `CliAuthFailure.Antigravity`.
-pub fn antigravity(text: &str) -> bool {
-    let value = bounded(text);
+/// `CliAuthFailure.Codex`.
+pub fn codex(text: &str) -> bool {
+    codex_auth_bounded(&bounded(text))
+}
+
+fn antigravity_auth_bounded(value: &str) -> bool {
     [
         "authentication required. run ",
         "print mode: auth error",
@@ -61,6 +98,11 @@ pub fn antigravity(text: &str) -> bool {
     ]
     .iter()
     .any(|phrase| value.contains(phrase))
+}
+
+/// `CliAuthFailure.Antigravity`.
+pub fn antigravity(text: &str) -> bool {
+    antigravity_auth_bounded(&bounded(text))
 }
 
 /// `CliAuthFailure.Pi`.
@@ -481,11 +523,15 @@ fn has_antigravity_usage_limit_phrase(value: &str) -> bool {
 
 /// Detects a Claude usage/subscription limit in plain error text (excludes auth failures, Bedrock denials, and transient 429 bursts).
 pub fn claude_usage_limit_text(text: &str) -> Option<UsageLimit> {
-    let value = bounded(text);
-    if external_denial(&value) || claude_text(text) || has_transient_rate_marker(&value) {
+    if !may_contain_any_ascii_ci(text, &[b"limit", b"usage", b"credit", b"cap"]) {
         return None;
     }
-    if !has_claude_usage_limit_phrase(&value) {
+    let value = bounded(text);
+    if !has_claude_usage_limit_phrase(&value)
+        || external_denial(&value)
+        || claude_auth_bounded(&value)
+        || has_transient_rate_marker(&value)
+    {
         return None;
     }
     let (resets_at, resets_at_epoch) = extract_reset_time(text);
@@ -494,11 +540,16 @@ pub fn claude_usage_limit_text(text: &str) -> Option<UsageLimit> {
 
 /// Detects a Codex usage/quota limit in plain error text (excludes reconnecting notices, auth failures, and transient 429 bursts).
 pub fn codex_usage_limit_text(text: &str) -> Option<UsageLimit> {
-    let value = bounded(text);
-    if external_denial(&value) || codex(text) || value.trim_start().starts_with("reconnecting") || has_transient_rate_marker(&value) {
+    if !may_contain_any_ascii_ci(text, &[b"limit", b"quota", b"credit"]) {
         return None;
     }
-    if !has_codex_usage_limit_phrase(&value) {
+    let value = bounded(text);
+    if !has_codex_usage_limit_phrase(&value)
+        || external_denial(&value)
+        || codex_auth_bounded(&value)
+        || value.trim_start().starts_with("reconnecting")
+        || has_transient_rate_marker(&value)
+    {
         return None;
     }
     let (resets_at, resets_at_epoch) = extract_reset_time(text);
@@ -507,11 +558,15 @@ pub fn codex_usage_limit_text(text: &str) -> Option<UsageLimit> {
 
 /// Detects an Antigravity (`gemini`) quota exhaustion in plain error text (excludes auth failures and transient 429 bursts).
 pub fn antigravity_usage_limit_text(text: &str) -> Option<UsageLimit> {
-    let value = bounded(text);
-    if external_denial(&value) || antigravity(text) || has_transient_rate_marker(&value) {
+    if !may_contain_any_ascii_ci(text, &[b"quota", b"exhausted"]) {
         return None;
     }
-    if !has_antigravity_usage_limit_phrase(&value) {
+    let value = bounded(text);
+    if !has_antigravity_usage_limit_phrase(&value)
+        || external_denial(&value)
+        || antigravity_auth_bounded(&value)
+        || has_transient_rate_marker(&value)
+    {
         return None;
     }
     let (resets_at, resets_at_epoch) = extract_reset_time(text);

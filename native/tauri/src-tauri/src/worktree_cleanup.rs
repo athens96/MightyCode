@@ -154,12 +154,34 @@ pub fn start(host: &Arc<Host>) {
     });
 }
 
+/// Resolves unique open-pane working folders against `root` outside any `host.view()` lock so continuation panes sharing a closed
+/// pane's worktree keep its folder from being flagged as an orphan leftover (MC-225).
+pub(crate) fn shared_worktree_ids_under_root(root: &str, session_folders: HashSet<String>) -> (PathBuf, Vec<String>) {
+    let root_path = std::fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
+    let mut shared_ids: Vec<String> = Vec::new();
+    for folder in session_folders {
+        let candidate = std::fs::canonicalize(&folder).unwrap_or_else(|_| PathBuf::from(&folder));
+        if let Ok(rel) = candidate.strip_prefix(&root_path)
+            && let Some(first) = rel.components().next()
+        {
+            shared_ids.push(first.as_os_str().to_string_lossy().to_lowercase());
+        }
+    }
+    (root_path, shared_ids)
+}
+
 /// The leftovers now: the ids that are known (every pane, every kept worktree, every child not discarded), the worktrees and
 /// `mighty/*` branches of the workspaces' repositories on this computer, and the folders under the root.
 async fn find(host: &Arc<Host>, git: &Git, root: &str) -> Vec<Leftover> {
-    let (mut known, repos) = {
+    let (mut known, repos, session_folders) = {
         let view = host.view();
         let mut known: HashSet<String> = view.snapshot.sessions().iter().map(|s| s.id().to_lowercase()).collect();
+        let mut session_folders: HashSet<String> = HashSet::new();
+        for s in view.snapshot.sessions() {
+            if let Some(folder) = s.working_folder.as_deref().filter(|f| !f.trim().is_empty()) {
+                session_folders.insert(folder.to_string());
+            }
+        }
         let mut repos: Vec<String> = Vec::new();
         for w in view.snapshot.workspaces() {
             known.extend(w.kept_pane_worktrees.iter().flatten().map(|k| k.session_id().to_lowercase()));
@@ -167,27 +189,17 @@ async fn find(host: &Arc<Host>, git: &Git, root: &str) -> Vec<Leftover> {
                 repos.push(w.path().to_string());
             }
         }
-        (known, repos)
+        (known, repos, session_folders)
     };
     if let Some(app) = crate::delegation::app() {
         known.extend(app.live_child_ids().into_iter().map(|id| id.to_lowercase()));
     }
-    let root_path = std::fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
-    // MC-225: any open pane whose working_folder lives inside `<root>/<id>` (e.g. a continuation pane sharing a closed pane's
-    // worktree) keeps that worktree folder from being flagged as an orphan leftover.
-    {
-        let view = host.view();
-        for s in view.snapshot.sessions() {
-            if let Some(folder) = s.working_folder.as_deref() {
-                let candidate = std::fs::canonicalize(folder).unwrap_or_else(|_| PathBuf::from(folder));
-                if let Ok(rel) = candidate.strip_prefix(&root_path)
-                    && let Some(first) = rel.components().next()
-                {
-                    known.insert(first.as_os_str().to_string_lossy().to_lowercase());
-                }
-            }
-        }
-    }
+    let root_owned = root.to_string();
+    let (root_path, shared_ids) =
+        tauri::async_runtime::spawn_blocking(move || shared_worktree_ids_under_root(&root_owned, session_folders))
+            .await
+            .unwrap_or_else(|_| (PathBuf::from(root), Vec::new()));
+    known.extend(shared_ids);
     let mut listed = Vec::new();
     let mut branches = Vec::new();
     for repo in &repos {
