@@ -980,7 +980,7 @@ async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Optio
     }
     let (diff, _copy, place) = if ctx.ssh() {
         let Some(base) = record.base_commit.as_deref() else {
-            return unavailable(l.get("loop.host.judge.noDiff"));
+            return unavailable(l.get(no_diff_key(false)));
         };
         match ssh_judge_material(host, ctx, base).await {
             Ok(material) => material,
@@ -991,7 +991,7 @@ async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Optio
             Err(error) => {
                 let reason = match error {
                     SshJudgeError::TooLarge => "loop.host.judge.sshTooLarge",
-                    SshJudgeError::NoDiff => "loop.host.judge.noDiff",
+                    SshJudgeError::NoDiff => no_diff_key(true),
                     SshJudgeError::Ssh => "loop.host.judge.ssh",
                 };
                 return Judgement { verdict: loops::Verdict::Withheld, ..unavailable(l.get(reason)) };
@@ -1007,7 +1007,7 @@ async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Optio
             Some(tree) => judge_copy(host, &folder, tree).await,
             None => None,
         };
-        match local_material(record.base_commit.is_some(), diff, copy, || l.get("loop.host.judge.noDiff")) {
+        match local_material(record.base_commit.is_some(), diff, copy, || l.get(no_diff_key(record.base_commit.is_some()))) {
             Ok((diff, (copy, place))) => (diff, copy, place),
             Err(judgement) => return judgement,
         }
@@ -1037,11 +1037,22 @@ async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Optio
     judged_by(asked, unavailable(l.get("loop.host.judge.noAgent")))
 }
 
+/// Why there is no diff to judge, in words the person can act on: the loop's starting commit was recorded and cannot be compared with now
+/// (`.git` or the commit gone: something to look at), or there never was one.
+fn no_diff_key(base_known: bool) -> &'static str {
+    if base_known { "loop.host.judge.diffGone" } else { "loop.host.judge.noDiff" }
+}
+
 /// What the judge is handed in this computer's folder: the diff from the base commit and a copy of the work. Correctness review of
 /// MC-218: with a base commit recorded at the start, a diff or copy that cannot be had now is the loop agent's doing as much as over SSH
 /// (`.git` removed, the base commit dropped, a folder git cannot read), so it is [`loops::Verdict::Withheld`] and the loop pauses, as the
 /// SSH copy's `NoDiff` does; never a pass. Without one (no git at the start) nobody could judge: `unavailable`, as over SSH.
-fn local_material<C>(base_known: bool, diff: Option<String>, copy: Option<C>, reason: impl FnOnce() -> String) -> Result<(String, C), Judgement> {
+fn local_material<C>(
+    base_known: bool,
+    diff: Option<String>,
+    copy: Option<C>,
+    reason: impl FnOnce() -> String,
+) -> Result<(String, C), Judgement> {
     match (diff, copy) {
         (Some(diff), Some(copy)) => Ok((diff, copy)),
         _ if base_known => Err(Judgement { verdict: loops::Verdict::Withheld, ..unavailable(reason()) }),
@@ -3209,5 +3220,38 @@ mod judge_material_review {
         let none = local_material::<()>(false, None, None, || "no diff".into()).unwrap_err();
         assert_eq!((none.verdict, none.reason.as_str()), (loops::Verdict::Unavailable, "no diff"));
         assert_eq!(local_material(true, Some("diff".into()), Some(7), || unreachable!()).unwrap(), ("diff".to_string(), 7));
+    }
+}
+
+/// Usability review of MC-218: a loop that paused without a judgement says what happened and what going on does.
+#[cfg(test)]
+mod judge_pause_words_review {
+    use super::*;
+
+    /// What going on does, in each language's words.
+    const AGAIN: [(&str, &str); 4] =
+        [("ko", "다시 확인하고 판정"), ("en", "checked and judged again"), ("ja", "もう一度確認して判定"), ("zh", "重新检查并评判")];
+
+    #[test]
+    fn the_pause_says_that_going_on_judges_again_and_asks_for_no_fix_there_may_not_be() {
+        // An answer with no clear verdict leaves nothing to fix: "fix it, then go on" had no meaning there.
+        for (language, again) in AGAIN {
+            let locale = mighty_core::locale::Locale::new(language);
+            let reason = locale.get("loop.host.judge.noVerdict");
+            let note = locale.get_with("loop.host.note.pausedWithheld", &[("title", "t"), ("reason", &reason)]);
+            assert!(note.contains(&reason) && note.contains(again), "{language}: {note}");
+            assert!(!["고친 뒤", "Fix it", "直してから", "修正后"].iter().any(|fix| note.contains(fix)), "{language}: {note}");
+        }
+    }
+
+    #[test]
+    fn a_starting_commit_that_is_gone_is_not_called_one_that_never_was() {
+        assert_eq!(no_diff_key(false), "loop.host.judge.noDiff");
+        for (language, _) in AGAIN {
+            let locale = mighty_core::locale::Locale::new(language);
+            let gone = locale.get(no_diff_key(true));
+            assert!(gone != no_diff_key(true) && gone != locale.get(no_diff_key(false)), "{language}: {gone}");
+            assert!(gone.contains(".git"), "{language} says where to look: {gone}");
+        }
     }
 }
