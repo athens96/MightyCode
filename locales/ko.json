@@ -5369,5 +5369,13 @@
   "usageLimit.strip.from": "사용 한도로 이어받음: {title}",
   "usageLimit.strip.to": "사용 한도로 새 창에서 이어감: {title}",
   "usageLimit.strip.openSource": "원래 창 보기",
-  "usageLimit.strip.openTarget": "이어간 창 보기"
+  "usageLimit.strip.openTarget": "이어간 창 보기",
+  "bot.dialog.usageLimitFallback": "한도에 걸리면 넘길 에이전트",
+  "bot.dialog.fallbackOff": "끔",
+  "bot.dialog.fallbackAuto": "자동 (실험실 순서)",
+  "bot.dialog.fallbackActive": "현재 한도 이어가기 중 — {agent} 한도가 풀리면 돌아갑니다.",
+  "bot.dialog.fallbackActiveWithReset": "현재 한도 이어가기 중 — {agent} 한도가 풀리면 돌아갑니다 ({reset}).",
+  "usageLimit.bot.switched": "{from} 사용 한도에 도달하여 {to}(으)로 전환해 이어 갑니다.",
+  "usageLimit.bot.switchedWithReset": "{from} 사용 한도에 도달하여 {to}(으)로 전환해 이어 갑니다. 한도 초기화: {reset}",
+  "usageLimit.bot.restored": "원래 에이전트({agent})의 사용 한도가 풀려 다시 전환했습니다."
 }

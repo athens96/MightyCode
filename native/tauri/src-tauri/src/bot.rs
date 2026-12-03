@@ -163,13 +163,19 @@ fn refusal(host: &Host, id: &str, handle: &str, instructions: &str) -> Option<St
 /// it sleeps, and its schedules and triggers (일정·트리거 추가… saves and opens them in Settings with the form filled for it). An
 /// agent pane of this computer only, never a delegated child.
 pub fn open(host: &Arc<Host>, id: String) {
-    let Some(pane) = host.view().snapshot.session(&id).cloned() else { return };
+    let (pane, is_independent, labs_handoff_on) = {
+        let view = host.view();
+        let Some(pane) = view.snapshot.session(&id).cloned() else { return };
+        let is_independent = view.snapshot.workspace(pane.workspace_id()).is_some_and(mighty_core::model::Workspace::is_bot_home);
+        (pane, is_independent, view.snapshot.usage_limit_handoff_on())
+    };
     if !can_be_bot(host, &pane) {
         return;
     }
     let locale = host.locale;
     let current = pane.bot.clone();
     let provider = pane.provider().to_string();
+    let primary_provider = current.as_ref().and_then(|b| b.fallback_origin.as_ref()).map(|o| o.provider.as_str()).unwrap_or(&provider).to_string();
     let modes: Vec<&'static str> = mighty_core::normalize::permission_modes(&provider).to_vec();
     let mode_now = pane.settings.as_ref().map(|s| s.permission_mode.clone()).unwrap_or_else(|| "manual".into());
     let handle = Local::new(current.as_ref().map(|b| b.handle.clone()).unwrap_or_default());
@@ -177,6 +183,35 @@ pub fn open(host: &Arc<Host>, id: String) {
     let budget = Local::new(current.as_ref().and_then(|b| b.budget_per_day).map(|b| format!("{b:.2}")).unwrap_or_default());
     let asleep = Local::new(current.as_ref().is_some_and(PaneBot::is_asleep));
     let mode = Local::new(modes.iter().position(|m| *m == mode_now).unwrap_or(0));
+    let show_fallback = is_independent && labs_handoff_on;
+    let saved_fallback = current.as_ref().and_then(|b| b.usage_limit_fallback.clone());
+    let mut fallback_values: Vec<String> = vec![String::new(), "auto".to_string()];
+    let mut fallback_labels: Vec<String> = vec![locale.get("bot.dialog.fallbackOff"), locale.get("bot.dialog.fallbackAuto")];
+    if show_fallback {
+        let statuses = crate::accounts::statuses(host);
+        for &cand in &mighty_core::model::USAGE_LIMIT_PROVIDERS {
+            if cand == primary_provider {
+                continue;
+            }
+            let ready = statuses.iter().find(|s| s.provider == cand).is_some_and(|s| s.installed && mighty_accounts::terminal::terminal_login::signed_in(s));
+            if ready || saved_fallback.as_deref() == Some(cand) {
+                fallback_values.push(cand.to_string());
+                fallback_labels.push(mighty_core::model_label::provider_label(cand).to_string());
+            }
+        }
+    }
+    let fallback_initial = saved_fallback
+        .as_deref()
+        .and_then(|saved| fallback_values.iter().position(|v| v == saved))
+        .unwrap_or(0);
+    let fallback_choice = Local::new(fallback_initial);
+    let active_fallback_note = current.as_ref().and_then(|b| b.fallback_origin.as_ref()).map(|origin| {
+        let orig_name = mighty_core::model_label::provider_label(&origin.provider);
+        match origin.resets_at.as_deref().filter(|r| !r.is_empty()) {
+            Some(reset) => locale.get_with("bot.dialog.fallbackActiveWithReset", &[("agent", orig_name), ("reset", reset)]),
+            None => locale.get_with("bot.dialog.fallbackActive", &[("agent", orig_name)]),
+        }
+    });
     let note = Local::new(String::new());
     // MC-140: the notes it keeps between its conversations, as they were when the sheet opened.
     let memory_was = crate::bot_memory::notes(host, &id).text();
@@ -184,8 +219,9 @@ pub fn open(host: &Arc<Host>, id: String) {
     let memory_field = memory.clone();
     let jobs_lines = current.as_ref().map(|b| job_lines(host, &b.handle)).unwrap_or_default();
     let (handle_field, instructions_field, note_text) = (handle.clone(), instructions.clone(), note.clone());
-    let (budget_field, asleep_field, mode_field) = (budget.clone(), asleep.clone(), mode.clone());
+    let (budget_field, asleep_field, mode_field, fallback_field) = (budget.clone(), asleep.clone(), mode.clone(), fallback_choice.clone());
     let mode_words: Vec<String> = modes.iter().map(|m| mighty_composer::runtime::permission_label(&provider, m, &locale)).collect();
+    let fallback_words = fallback_labels.clone();
     let title = locale.get("bot.dialog.titleEdit");
     let mut spec = DialogSpec::new(title, move |_| {
         let wrapped = |words: String| {
@@ -200,6 +236,7 @@ pub fn open(host: &Arc<Host>, id: String) {
         let into_budget = budget_field.clone();
         let into_asleep = asleep_field.clone();
         let into_mode = mode_field.clone();
+        let into_fallback = fallback_field.clone();
         let name = El::text_box(handle_field.get())
             .header(locale.get("bot.dialog.handle"))
             .placeholder(locale.get("bot.dialog.handleHint"))
@@ -230,10 +267,19 @@ pub fn open(host: &Arc<Host>, id: String) {
             kept,
             wrapped(locale.get("bot.dialog.permission")),
             permission,
-            money,
-            sleep,
-            wrapped(locale.get("bot.dialog.jobs")),
         ];
+        if show_fallback {
+            let fallback_combo = El::combo_box(fallback_field.get() as i32, fallback_words.iter().map(|w| w.clone().into()).collect())
+                .named(locale.get("bot.dialog.usageLimitFallback"))
+                .aid("bot-dialog-usage-limit-fallback")
+                .on_select(move |i| into_fallback.set(usize::try_from(i).unwrap_or(0)));
+            parts.push(wrapped(locale.get("bot.dialog.usageLimitFallback")));
+            parts.push(fallback_combo);
+            if let Some(status) = &active_fallback_note {
+                parts.push(wrapped(status.clone()));
+            }
+        }
+        parts.extend([money, sleep, wrapped(locale.get("bot.dialog.jobs"))]);
         if jobs_lines.is_empty() {
             parts.push(wrapped(locale.get("bot.dialog.noJobs")));
         }
@@ -276,6 +322,11 @@ pub fn open(host: &Arc<Host>, id: String) {
         if memory.get() != memory_was {
             crate::bot_memory::replace(&host, &id, &memory.get());
         }
+        let chosen_fallback = if show_fallback {
+            fallback_values.get(fallback_choice.get()).filter(|v| !v.is_empty()).cloned()
+        } else {
+            saved_fallback.clone()
+        };
         let words = instructions.get().trim().to_string();
         let chosen = PaneBot {
             handle: name.clone(),
@@ -283,6 +334,8 @@ pub fn open(host: &Arc<Host>, id: String) {
             auto: Some(false),
             asleep: asleep.get().then_some(true),
             budget_per_day,
+            usage_limit_fallback: chosen_fallback,
+            fallback_origin: None,
         };
         let permission = modes.get(mode.get()).map(|m| m.to_string());
         let old = current.as_ref().map(|b| b.handle.clone());
@@ -293,11 +346,12 @@ pub fn open(host: &Arc<Host>, id: String) {
             crate::composer::change(&mut view, &id, |pane| {
                 let kept = pane.bot.as_ref().filter(|old| PaneBot::key(&old.handle) == PaneBot::key(&chosen.handle));
                 let auto = if kept.is_some_and(|old| old.auto == Some(true)) { Some(true) } else { Some(false) };
+                let fallback_origin = pane.bot.as_ref().and_then(|old| old.fallback_origin.clone());
                 let mut settings = pane.settings.clone().unwrap_or_default();
                 if let Some(permission) = &permission {
                     settings.permission_mode = permission.clone();
                 }
-                RunSession { bot: Some(PaneBot { auto, ..chosen.clone() }), settings: Some(settings), ..pane.clone() }
+                RunSession { bot: Some(PaneBot { auto, fallback_origin, ..chosen.clone() }), settings: Some(settings), ..pane.clone() }
             })
         })
         .await;
@@ -579,12 +633,19 @@ pub async fn create_from_spec(host: &Arc<Host>, spec: &BotSpec) -> Result<String
     if host.view().snapshot.bot_pane(&handle).is_some() {
         return Err(host.locale.get_with("bot.error.taken", &[("handle", &handle)]));
     }
+    let usage_limit_fallback = if spec.workspace.is_none() {
+        mighty_delegation::usage_limit::FallbackTarget::parse(spec.usage_limit_fallback.as_deref()).as_wire()
+    } else {
+        None
+    };
     let bot = PaneBot {
         handle: handle.clone(),
         instructions: spec.instructions.clone().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
         auto: Some(spec.handle().is_none()),
         asleep: None,
         budget_per_day: spec.budget_per_day,
+        usage_limit_fallback,
+        fallback_origin: None,
     };
     let agent = spec.agent().to_string();
     let model = spec.model.clone().filter(|m| !m.trim().is_empty());
@@ -648,19 +709,20 @@ fn put_jobs(host: &Arc<Host>, workspace: &str, spec: &BotSpec, handle: &str) -> 
 /// triggers replaced by the spec's (MC-140: or, with `addJobs`, the spec's added to them).
 pub async fn update_from_spec(host: &Arc<Host>, spec: &BotSpec) -> Result<String, String> {
     let handle = spec.handle().ok_or_else(|| host.locale.get("bot.error.updateNeedsName"))?;
-    let (pane, mut workspace, provider) = {
+    let (pane, mut workspace, provider, is_independent) = {
         let view = host.view();
         let pane = view.snapshot.bot_pane(&handle).ok_or_else(|| host.locale.get_with("bot.ask.noBot", &[("handle", &handle)]))?;
+        let is_independent = view.snapshot.workspace(pane.workspace_id()).is_some_and(mighty_core::model::Workspace::is_bot_home);
         // MC-108: an independent bot working in a workspace's folder keeps its jobs in that workspace.
-        let folder = pane
-            .working_folder
-            .as_deref()
-            .filter(|_| view.snapshot.workspace(pane.workspace_id()).is_some_and(mighty_core::model::Workspace::is_bot_home));
+        let folder = pane.working_folder.as_deref().filter(|_| is_independent);
         let watched = folder.and_then(|f| mighty_core::shell::folder_workspace(&view.snapshot, f)).map(|w| w.id().to_string());
-        (pane.id().to_string(), watched.unwrap_or_else(|| pane.workspace_id().to_string()), pane.provider().to_string())
+        (pane.id().to_string(), watched.unwrap_or_else(|| pane.workspace_id().to_string()), pane.provider().to_string(), is_independent)
     };
     let mut spec = spec.clone();
     spec.agent = spec.agent.take().or(Some(provider));
+    if !is_independent && spec.workspace.is_none() && spec.usage_limit_fallback.is_some() {
+        spec.workspace = Some(workspace.clone());
+    }
     spec.validate(&mighty_core::wire::PROVIDERS, mighty_core::normalize::permission_modes)?;
     // MC-140: what is added goes beside the bot's own jobs, named apart from them, and never over another bot's.
     if spec.add_jobs {
@@ -679,7 +741,8 @@ pub async fn update_from_spec(host: &Arc<Host>, spec: &BotSpec) -> Result<String
             return Err(host.locale.get_with("bot.error.jobTaken", &[("name", taken.name())]));
         }
     }
-    let (instructions, budget, permission) = (spec.instructions.clone(), spec.budget_per_day, spec.permission.clone());
+    let (instructions, budget, permission, fallback_spec) =
+        (spec.instructions.clone(), spec.budget_per_day, spec.permission.clone(), spec.usage_limit_fallback.clone());
     let _ = crate::frame::act(host, async {
         let mut view = host.view();
         crate::composer::change(&mut view, &pane, |p| {
@@ -689,6 +752,9 @@ pub async fn update_from_spec(host: &Arc<Host>, spec: &BotSpec) -> Result<String
             }
             if budget.is_some() {
                 bot.budget_per_day = budget;
+            }
+            if is_independent && let Some(raw) = &fallback_spec {
+                bot.usage_limit_fallback = mighty_delegation::usage_limit::FallbackTarget::parse(Some(raw)).as_wire();
             }
             let mut settings = p.settings.clone().unwrap_or_default();
             if let Some(permission) = &permission {

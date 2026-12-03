@@ -1248,6 +1248,46 @@ impl Wire for ForkedFrom {
     }
 }
 
+/// MC-226: remembers a standalone bot's primary agent/model/permission and limit reset time while temporarily switched to a fallback
+/// agent, so the next run after the limit resets restores the original agent automatically.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BotFallbackOrigin {
+    pub provider: String,
+    pub model: Option<String>,
+    pub permission_mode: Option<String>,
+    pub resets_at: Option<String>,
+    pub resets_at_epoch: Option<i64>,
+    pub switched_at_epoch: Option<i64>,
+}
+
+impl Wire for BotFallbackOrigin {
+    fn read(value: &Value) -> R<Self> {
+        let o = Obj::of(value, "a bot fallback origin")?;
+        let Some(provider) = json::opt_string(o.get("provider"))?.filter(|p| !p.is_empty()) else {
+            return fail("a bot fallback origin without a provider");
+        };
+        Ok(BotFallbackOrigin {
+            provider,
+            model: lenient_string(o.get("model")),
+            permission_mode: lenient_string(o.get("permissionMode")),
+            resets_at: lenient_string(o.get("resetsAt")),
+            resets_at_epoch: o.get("resetsAtEpoch").and_then(Value::as_i64),
+            switched_at_epoch: o.get("switchedAtEpoch").and_then(Value::as_i64),
+        })
+    }
+
+    fn write(&self, out: &mut JsonOut) {
+        out.begin_object();
+        out.prop_str("provider", Some(&self.provider));
+        out.prop_str("model", self.model.as_deref());
+        out.prop_str("permissionMode", self.permission_mode.as_deref());
+        out.prop_str("resetsAt", self.resets_at.as_deref());
+        out.prop_opt_int("resetsAtEpoch", self.resets_at_epoch);
+        out.prop_opt_int("switchedAtEpoch", self.switched_at_epoch);
+        out.end_object();
+    }
+}
+
 /// MC-58: the bot an agent pane is (`bot`): the name other panes, the command line, schedules and other agents call it by
 /// (`@handle`), and the standing instructions a new conversation of the pane starts with. Lenient: damage loads as None.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -1266,6 +1306,10 @@ pub struct PaneBot {
     pub asleep: Option<bool>,
     /// MC-64: what the bot may spend a day, in US dollars: its schedules and triggers skip and `ask_bot` is refused once it has.
     pub budget_per_day: Option<f64>,
+    /// MC-226: standalone bot's usage-limit fallback choice (`None` = off, `"auto"`, or `"claude" | "codex" | "gemini"`).
+    pub usage_limit_fallback: Option<String>,
+    /// MC-226: original agent state stored while this standalone bot is temporarily running on a fallback agent.
+    pub fallback_origin: Option<BotFallbackOrigin>,
 }
 
 /// MC-58: the longest bot handle, in characters.
@@ -1325,6 +1369,8 @@ impl Wire for PaneBot {
             auto: lenient_bool(o.get("auto")),
             asleep: lenient_bool(o.get("asleep")).filter(|on| *on),
             budget_per_day: lenient_double(o.get("budgetPerDay")).filter(|b| *b > 0.0),
+            usage_limit_fallback: lenient_string(o.get("usageLimitFallback")),
+            fallback_origin: lenient_record(o.get("fallbackOrigin")),
         })
     }
 
@@ -1337,6 +1383,8 @@ impl Wire for PaneBot {
         if let Some(budget) = self.budget_per_day {
             out.prop_float("budgetPerDay", budget);
         }
+        out.prop_str("usageLimitFallback", self.usage_limit_fallback.as_deref());
+        out.prop("fallbackOrigin", self.fallback_origin.as_ref());
         out.end_object();
     }
 }

@@ -12,12 +12,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use mighty_accounts::terminal::terminal_login;
-use mighty_core::model::{ContinuationLink, RunSession, RunSettings, USAGE_LIMIT_PROVIDERS, Workspace};
+use mighty_core::model::{BotFallbackOrigin, ContinuationLink, RunSession, RunSettings, USAGE_LIMIT_PROVIDERS, Workspace};
 use mighty_core::model_label::provider_label;
 use mighty_core::wire;
 use mighty_delegation::pane_worktree as wt_core;
 use mighty_delegation::usage_limit::{
-    AttemptBook, CandidateStatus, EligibilityContext, FallbackChoice, FallbackTarget, choose_fallback,
+    AttemptBook, CandidateStatus, EligibilityContext, FallbackChoice, FallbackTarget, choose_fallback, should_restore_bot_origin,
 };
 use mighty_run::fork as conversation;
 use mighty_run::model::StartRunRequest;
@@ -159,15 +159,88 @@ pub(crate) async fn changed_files_for(host: &Arc<Host>, workspace: &Workspace, f
 }
 
 /// Takes any pending inline handoff prefix registered for `pane_id` (used by standalone bots & loops on in-place retry).
-#[allow(dead_code)]
 pub(crate) fn take_inline_handoff(pane_id: &str) -> Option<String> {
     state().pending_inline_handoff.remove(pane_id)
 }
 
 /// Registers an inline handoff prefix for the next turn on `pane_id` (used by standalone bots & loops on in-place retry).
-#[allow(dead_code)]
 pub(crate) fn set_inline_handoff(pane_id: &str, handoff: String) {
     state().pending_inline_handoff.insert(pane_id.to_string(), handoff);
+}
+
+/// MC-226: before starting a new run on a standalone bot pane that previously switched to a fallback agent, restores the bot to its
+/// original agent once the original provider's limit has reset and is ready again.
+pub(crate) fn maybe_restore_bot_provider(host: &Arc<Host>, pane_id: &str) {
+    let (pane, origin) = {
+        let view = host.view();
+        let Some(pane) = view.snapshot.session(pane_id).cloned() else { return };
+        if !view.snapshot.workspace(pane.workspace_id()).is_some_and(Workspace::is_bot_home) {
+            return;
+        }
+        let Some(origin) = pane.bot.as_ref().and_then(|b| b.fallback_origin.clone()) else {
+            return;
+        };
+        if pane.provider() == origin.provider {
+            // Already back on primary; clear stale marker.
+            drop(view);
+            let id = pane_id.to_string();
+            let _ = host.view().update(move |snap| {
+                if let Some(sessions) = snap.sessions.as_mut() {
+                    for s in sessions.iter_mut() {
+                        if s.id() == id {
+                            let mut held = RunSession::clone(s);
+                            if let Some(b) = held.bot.as_mut() {
+                                b.fallback_origin = None;
+                            }
+                            *s = Arc::new(held);
+                            break;
+                        }
+                    }
+                }
+            });
+            return;
+        }
+        (pane, origin)
+    };
+
+    let now = now_epoch();
+    let statuses = candidate_statuses(host);
+    let origin_ready = statuses.iter().find(|s| s.provider == origin.provider).is_some_and(|s| s.ready_at(now));
+    if !should_restore_bot_origin(&origin, origin_ready, now) {
+        return;
+    }
+
+    let orig_perm = origin
+        .permission_mode
+        .as_deref()
+        .filter(|m| mighty_core::normalize::permission_modes(&origin.provider).contains(m))
+        .unwrap_or("manual");
+    let orig_label = provider_label(&origin.provider);
+    let note = host.locale.get_with("usageLimit.bot.restored", &[("agent", orig_label)]);
+    let mut restored = crate::composer::switch_provider_preserving_permission(
+        host,
+        &pane,
+        &origin.provider,
+        orig_perm,
+        origin.model.as_deref(),
+        Some(note),
+    );
+    if let Some(bot) = restored.bot.as_mut() {
+        bot.fallback_origin = None;
+    }
+    let id = pane_id.to_string();
+    let _ = host.view().update(move |snap| {
+        if let Some(sessions) = snap.sessions.as_mut() {
+            for s in sessions.iter_mut() {
+                if s.id() == id {
+                    *s = Arc::new(restored.clone());
+                    break;
+                }
+            }
+        }
+    });
+    let snap = host.view().snapshot.clone();
+    crate::models::refresh(host, &snap, pane_id, true);
 }
 
 /// Clears any per-pane attempt/active tracking when a pane ends cleanly or is closed.
@@ -247,9 +320,33 @@ pub(crate) fn on_run_finished(
         return false;
     }
 
-    // Standalone bots (MC-226) will be handled separately; MC-225 applies only to workspace agent panes.
+    // MC-226: standalone bots switch agent in-place on the bot's own pane when configured.
     if workspace.is_bot_home() {
-        return false;
+        let target = FallbackTarget::parse(pane.bot.as_ref().and_then(|b| b.usage_limit_fallback.as_deref()));
+        if !target.is_on() {
+            return false;
+        }
+        let active = {
+            let mut s = state();
+            s.active.remove(session_id)
+        };
+        let Some(active) = active.filter(|a| !a.prompt.trim().is_empty()) else {
+            return false;
+        };
+        let Some(choice) = select_fallback_for(host, &workspace, &pane, &target, &active.chain_id) else {
+            return false;
+        };
+        let host_bg = host.clone();
+        let pane_id = session_id.to_string();
+        let prompt = active.prompt;
+        let chain_id = active.chain_id;
+        let resets = resets_at.map(str::to_string);
+        let human = active.human;
+        tauri::async_runtime::spawn(async move {
+            continue_standalone_bot(&host_bg, &pane_id, &prompt, &chain_id, human, choice, resets, resets_at_epoch).await;
+        });
+        // Suppress premature failure reporting while the fallback agent takes over the same bot run.
+        return true;
     }
 
     let active = {
@@ -416,5 +513,112 @@ async fn continue_agent_pane(
     host.schedule();
     if let Err(error) = crate::composer::start_run(host, &new_id, orig_prompt, vec![], None, false, None).await {
         host.log.line(&format!("usage-limit continuation start failed: {error}"));
+    }
+}
+
+/// MC-226: switches a standalone bot pane's agent in-place (preserving handle, instructions, schedules, triggers, budget, and matching
+/// permission via `widest_child_mode`), remembers its original agent for auto-restore after reset, and retries the interrupted request.
+#[allow(clippy::too_many_arguments)]
+async fn continue_standalone_bot(
+    host: &Arc<Host>,
+    pane_id: &str,
+    prompt: &str,
+    chain_id: &str,
+    human: bool,
+    choice: FallbackChoice,
+    resets_at: Option<String>,
+    resets_at_epoch: Option<i64>,
+) {
+    crate::bodies::ensure(host, &[pane_id]);
+    let (pane, workspace) = {
+        let view = host.view();
+        if !view.snapshot.usage_limit_handoff_on() {
+            return;
+        }
+        let Some(pane) = view.snapshot.session(pane_id).cloned() else { return };
+        let Some(ws) = view.snapshot.workspace(pane.workspace_id()).cloned() else { return };
+        if !ws.is_bot_home() {
+            return;
+        }
+        (pane, ws)
+    };
+
+    let orig_provider = pane.provider().to_string();
+    let orig_model = pane.model.clone();
+    let orig_mode = mighty_core::normalize::settings(&orig_provider, pane.settings.as_ref()).permission_mode;
+    let folder = pane.working_folder.clone().unwrap_or_else(|| workspace.path().to_string());
+    let files = changed_files_for(host, &workspace, &folder, pane.pane_worktree.as_ref()).await;
+    let handoff = conversation::usage_limit_handoff_summary(
+        pane.title(),
+        &pane,
+        &orig_provider,
+        Some(prompt),
+        &files,
+        &crate::git_workbench::redact_secret_text,
+    );
+
+    let now = now_epoch();
+    // Preserve the earliest primary origin across multi-hop fallbacks (A -> B -> C still returns to A).
+    let origin = pane.bot.as_ref().and_then(|b| b.fallback_origin.clone()).unwrap_or_else(|| BotFallbackOrigin {
+        provider: orig_provider.clone(),
+        model: orig_model.clone(),
+        permission_mode: Some(orig_mode.clone()),
+        resets_at: resets_at.clone(),
+        resets_at_epoch,
+        switched_at_epoch: Some(now),
+    });
+
+    let from_label = provider_label(&orig_provider);
+    let to_label = provider_label(&choice.provider);
+    let note = match resets_at.as_deref().filter(|r| !r.is_empty()) {
+        Some(reset) => host
+            .locale
+            .get_with("usageLimit.bot.switchedWithReset", &[("from", from_label), ("to", to_label), ("reset", reset)]),
+        None => host.locale.get_with("usageLimit.bot.switched", &[("from", from_label), ("to", to_label)]),
+    };
+
+    let mut switched = crate::composer::switch_provider_preserving_permission(
+        host,
+        &pane,
+        &choice.provider,
+        &choice.permission_mode,
+        None,
+        Some(note),
+    );
+    if let Some(bot) = switched.bot.as_mut() {
+        bot.fallback_origin = Some(origin);
+    }
+
+    let id_owned = pane_id.to_string();
+    let _ = host.view().update(move |snap| {
+        if let Some(sessions) = snap.sessions.as_mut() {
+            for s in sessions.iter_mut() {
+                if s.id() == id_owned {
+                    *s = Arc::new(switched.clone());
+                    break;
+                }
+            }
+        }
+    });
+    let snap = host.view().snapshot.clone();
+    crate::models::refresh(host, &snap, pane_id, true);
+
+    {
+        let mut s = state();
+        s.attempts.record(chain_id, &choice.provider, now);
+        s.active.insert(
+            pane_id.to_string(),
+            ActiveRequest { prompt: prompt.to_string(), human, chain_id: chain_id.to_string() },
+        );
+        s.pending_inline_handoff.insert(pane_id.to_string(), handoff);
+    }
+
+    host.schedule();
+    if let Err(error) = crate::composer::start_run(host, pane_id, prompt, vec![], None, false, None).await {
+        host.log.line(&format!("usage-limit bot fallback retry failed: {error}"));
+        let _ = take_inline_handoff(pane_id);
+        crate::notices::on_run_ended(host, pane_id, "error");
+        let cost = crate::usage_report::on_run_finished(host, pane_id);
+        crate::control::run_finished(host, pane_id, "error", cost);
     }
 }

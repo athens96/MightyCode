@@ -5369,5 +5369,13 @@
   "usageLimit.strip.from": "使用制限から引き継ぎ: {title}",
   "usageLimit.strip.to": "使用制限のため別ペインで続行: {title}",
   "usageLimit.strip.openSource": "元のペインを開く",
-  "usageLimit.strip.openTarget": "引き継ぎ先を開く"
+  "usageLimit.strip.openTarget": "引き継ぎ先を開く",
+  "bot.dialog.usageLimitFallback": "使用制限に達したときに引き継ぐエージェント",
+  "bot.dialog.fallbackOff": "オフ",
+  "bot.dialog.fallbackAuto": "自動（実験室の順）",
+  "bot.dialog.fallbackActive": "現在引き継ぎ中 — {agent}の制限が解除されると戻ります。",
+  "bot.dialog.fallbackActiveWithReset": "現在引き継ぎ中 — {agent}の制限が解除されると戻ります（{reset}）。",
+  "usageLimit.bot.switched": "{from}の使用制限に達したため、{to}に切り替えて続行します。",
+  "usageLimit.bot.switchedWithReset": "{from}の使用制限に達したため、{to}に切り替えて続行します。制限リセット: {reset}",
+  "usageLimit.bot.restored": "元のエージェント（{agent}）の使用制限が解除されたため戻しました。"
 }

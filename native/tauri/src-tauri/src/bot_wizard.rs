@@ -729,10 +729,16 @@ fn model(host: &Arc<Host>) -> Value {
     bots.sort();
     bots.dedup();
     let runs = host.runs();
+    let account_statuses = crate::accounts::statuses(host);
+    let usage_limit_handoff = host.view().snapshot.usage_limit_handoff_on();
     let agents: Vec<Value> = mighty_core::wire::PROVIDERS
         .iter()
         .map(|p| {
             let available = runs.as_ref().and_then(|r| r.runtime(p)).map(|r| r.available);
+            let signed_in = account_statuses
+                .iter()
+                .find(|a| a.provider == *p)
+                .is_some_and(|a| a.installed && mighty_accounts::terminal::terminal_login::signed_in(a));
             // MC-71: the models it offers, as its model picker lists them (the built-in list until its CLI was read).
             let models: Vec<Value> = runs
                 .as_ref()
@@ -746,6 +752,7 @@ fn model(host: &Arc<Host>) -> Value {
                 "id": p,
                 "label": mighty_run::providers::name(p),
                 "available": available,
+                "signedIn": signed_in,
                 "models": models,
                 "permissions": mighty_core::normalize::permission_modes(p)
                     .iter()
@@ -762,6 +769,7 @@ fn model(host: &Arc<Host>) -> Value {
         "agents": agents,
         "bots": bots,
         "name": crate::bot::friendly_name(host),
+        "usageLimitHandoff": usage_limit_handoff,
     })
 }
 
@@ -853,6 +861,10 @@ async fn create(host: &Arc<Host>, args: &Value) -> Value {
     spec.workspace = workspace;
     if spec.workspace.is_none() {
         spec.folder = folder_of;
+        let fallback = text("usageLimitFallback");
+        if !fallback.is_empty() && !fallback.eq_ignore_ascii_case("off") {
+            spec.usage_limit_fallback = Some(fallback);
+        }
     }
     if spec.workspace.is_none() && spec.folder.is_none() && args.get("pickFolder").and_then(Value::as_bool) == Some(true) {
         match crate::frame::pick_folder_path(host).await {

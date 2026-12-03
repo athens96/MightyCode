@@ -113,6 +113,10 @@ pub(crate) async fn start_run(
 ) -> Result<Option<(Option<String>, Option<String>)>, String> {
     let engine = host.engine()?;
     let receipt = Arc::new(Mutex::new(RunStartReceipt::default()));
+    let inline_handoff = crate::usage_limit::take_inline_handoff(id);
+    if inline_handoff.is_none() {
+        crate::usage_limit::maybe_restore_bot_provider(host, id);
+    }
     reset_unavailable_agy_model(host, id)?;
     let request = {
         let view = host.view();
@@ -127,6 +131,7 @@ pub(crate) async fn start_run(
         request.attachments = (!files.is_empty()).then_some(files);
         request.permission_mode_override = permission_override.clone();
         request.receipt = Some(receipt.clone());
+        request.handoff_prefix = inline_handoff;
         if let Some((grant, card)) = continuation {
             request.antigravity_grant = Some(grant);
             request.antigravity_card = Some(card);
@@ -798,7 +803,11 @@ fn run_menu_action(host: &Arc<Host>, view: &mut View, id: &str, action: MenuActi
             if pane.status() == "running" || starting || pane.provider() == value {
                 return Ok(());
             }
-            let next = switch_provider(host, &pane, &value);
+            let mut next = switch_provider(host, &pane, &value);
+            // Respect the user's explicit provider switch: cancel any pending automatic return from fallback.
+            if let Some(bot) = next.bot.as_mut() {
+                bot.fallback_origin = None;
+            }
             change(view, id, |_| next)?;
             // The switch reads the new agent's models; the list in hand is another agent's (models.rs, C# RefreshModels).
             crate::models::refresh(host, &view.snapshot, id, true);

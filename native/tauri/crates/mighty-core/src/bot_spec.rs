@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::automation::condition::Condition;
 use crate::automation::policy::Policy;
 use crate::automation::spec::{Action, ActionKind, CatchUp, FireMode, ScheduleSpec, SourceRead, TriggerSource, TriggerSpec, With};
-use crate::model::{BOT_INSTRUCTIONS_LIMIT, PaneBot};
+use crate::model::{BOT_INSTRUCTIONS_LIMIT, PaneBot, USAGE_LIMIT_PROVIDERS};
 
 /// The most schedules, and triggers, one spec makes.
 pub const MAX_JOBS: usize = 16;
@@ -116,6 +116,9 @@ pub struct BotSpec {
     pub instructions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_per_day: Option<f64>,
+    /// MC-226: fallback agent on usage limit for independent bots (`off` / `auto` / `claude` / `codex` / `gemini`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_limit_fallback: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schedules: Vec<BotSchedule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -242,6 +245,21 @@ impl BotSpec {
             && !(budget.is_finite() && budget > 0.0)
         {
             return Err("budgetPerDay is a number of dollars above 0".into());
+        }
+        if let Some(raw) = self.usage_limit_fallback.as_deref().map(str::trim).filter(|v| !v.is_empty())
+            && !raw.eq_ignore_ascii_case("off")
+        {
+            if self.workspace.is_some() {
+                return Err("usageLimitFallback is only supported for independent bots".into());
+            }
+            if !raw.eq_ignore_ascii_case("auto") {
+                let Some(known) = USAGE_LIMIT_PROVIDERS.iter().find(|p| p.eq_ignore_ascii_case(raw)) else {
+                    return Err(format!("usageLimitFallback must be off, auto, or one of: {}", USAGE_LIMIT_PROVIDERS.join(", ")));
+                };
+                if known.eq_ignore_ascii_case(agent) {
+                    return Err("usageLimitFallback cannot be the same as the bot's agent".into());
+                }
+            }
         }
         if self.folder.as_deref().is_some_and(|f| f.trim().is_empty() || f.chars().any(char::is_control)) {
             return Err("the folder is not a path".into());

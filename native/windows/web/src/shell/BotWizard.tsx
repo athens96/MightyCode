@@ -201,7 +201,12 @@ function BotWizard({ onClose }: { onClose: () => void }) {
             <div className="bot-wizard-agents" role="radiogroup" aria-label={t('bot.new.agent')}>
               {m.agents.map((a) => (
                 <button key={a.id} type="button" role="radio" aria-checked={a.id === c.agent} className={'bot-wizard-agent' + (a.id === c.agent ? ' on' : '')}
-                  onClick={() => set({ agent: a.id, permission: '', model: a.id === c.agent ? c.model : '' })}>
+                  onClick={() => set({
+                    agent: a.id,
+                    permission: '',
+                    model: a.id === c.agent ? c.model : '',
+                    usageLimitFallback: c.usageLimitFallback === a.id ? '' : c.usageLimitFallback,
+                  })}>
                   <ProviderMark provider={a.id} size={16} />
                   <span>{a.label}</span>
                   {a.available === false && <small>{t('bot.wizard.agentMissing')}</small>}
@@ -223,6 +228,26 @@ function BotWizard({ onClose }: { onClose: () => void }) {
               </select>
             ) : (
               <input id="bot-wizard-model" className="dialog-field" value={c.model} placeholder={t('bot.wizard.modelHint')} onChange={(e) => set({ model: e.target.value })} />
+            )}
+            {m.usageLimitHandoff && independent(c.where) && (
+              <>
+                <label className="bot-wizard-label" htmlFor="bot-wizard-usage-limit-fallback">{t('bot.dialog.usageLimitFallback')}</label>
+                <select
+                  id="bot-wizard-usage-limit-fallback"
+                  data-testid="bot-wizard-usage-limit-fallback"
+                  className="dialog-field"
+                  value={c.usageLimitFallback ?? ''}
+                  onChange={(e) => set({ usageLimitFallback: e.target.value })}
+                >
+                  <option value="">{t('bot.dialog.fallbackOff')}</option>
+                  <option value="auto">{t('bot.dialog.fallbackAuto')}</option>
+                  {m.agents
+                    .filter((a) => ['claude', 'codex', 'gemini'].includes(a.id) && a.id !== c.agent && a.available !== false && a.signedIn === true)
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>{a.label}</option>
+                    ))}
+                </select>
+              </>
             )}
           </>
         );
@@ -254,6 +279,16 @@ function BotWizard({ onClose }: { onClose: () => void }) {
               {/* MC-104: the 언제 step's sentence. */}
               <div><dt>{t('bot.wizard.summary.when')}</dt><dd>{summaryWords(tp, c, t) || t('bot.wizard.detail.onCall')}</dd></div>
               <div><dt>{t('bot.wizard.summary.limits')}</dt><dd>{permissionLabel(c.permission)} · {budgetLabel(c.budget)}</dd></div>
+              {m.usageLimitHandoff && independent(c.where) && c.usageLimitFallback && c.usageLimitFallback !== 'off' && (
+                <div>
+                  <dt>{t('bot.dialog.usageLimitFallback')}</dt>
+                  <dd>
+                    {c.usageLimitFallback === 'auto'
+                      ? t('bot.dialog.fallbackAuto')
+                      : (m.agents.find((a) => a.id === c.usageLimitFallback)?.label ?? c.usageLimitFallback)}
+                  </dd>
+                </div>
+              )}
             </dl>
             <label className="bot-wizard-job">
               <input type="checkbox" checked={c.greet} onChange={(e) => set({ greet: e.target.checked })} />

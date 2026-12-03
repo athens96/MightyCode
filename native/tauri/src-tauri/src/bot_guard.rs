@@ -78,6 +78,14 @@ pub fn lines(l: &Locale, spec: &BotSpec, origin: &str, permission: &str, home: &
     if let Some(budget) = spec.budget_per_day {
         lines.push(format!("{}: ${budget:.2}", l.get("bot.dialog.budget")));
     }
+    if let Some(raw) = spec.usage_limit_fallback.as_deref().map(str::trim).filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("off")) {
+        let shown = if raw.eq_ignore_ascii_case("auto") {
+            l.get("bot.dialog.fallbackAuto")
+        } else {
+            mighty_core::model_label::provider_label(raw).to_string()
+        };
+        lines.push(format!("{}: {}", l.get("bot.dialog.usageLimitFallback"), whole(&shown)));
+    }
     if let Some(text) = spec.instructions.as_deref().map(whole).filter(|t| !t.is_empty()) {
         lines.push(format!("{}:\n{text}", l.get("bot.dialog.instructions")));
     }

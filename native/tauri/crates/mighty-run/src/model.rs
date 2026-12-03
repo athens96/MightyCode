@@ -93,6 +93,8 @@ pub struct StartRunRequest {
     pub adopted: bool,
     /// MC-38: what the earlier app left for an adopted run ([`KeptState`]); None for every other run.
     pub kept: Option<KeptState>,
+    /// MC-226 / MC-227: one-shot usage-limit handoff prefix prepended to the runner's prompt without polluting the visible transcript.
+    pub handoff_prefix: Option<String>,
 }
 
 /// MC-38: what an app that let go of a run (the background daemon keeps it) left for the app that takes it back: its protocol's state
@@ -157,6 +159,7 @@ impl StartRunRequest {
             code_mode: false,
             adopted: false,
             kept: None,
+            handoff_prefix: None,
         }
     }
 

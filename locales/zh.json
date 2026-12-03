@@ -5369,5 +5369,13 @@
   "usageLimit.strip.from": "因使用限额接替自：{title}",
   "usageLimit.strip.to": "因使用限额在新窗格继续：{title}",
   "usageLimit.strip.openSource": "打开原窗格",
-  "usageLimit.strip.openTarget": "打开接替窗格"
+  "usageLimit.strip.openTarget": "打开接替窗格",
+  "bot.dialog.usageLimitFallback": "达到限额时接替的代理",
+  "bot.dialog.fallbackOff": "关闭",
+  "bot.dialog.fallbackAuto": "自动（按实验室顺序）",
+  "bot.dialog.fallbackActive": "当前正由接替代理运行 — {agent} 限额重置后将自动切回。",
+  "bot.dialog.fallbackActiveWithReset": "当前正由接替代理运行 — {agent} 限额重置后将自动切回（{reset}）。",
+  "usageLimit.bot.switched": "{from} 已达到使用限额，已切换至 {to} 继续运行。",
+  "usageLimit.bot.switchedWithReset": "{from} 已达到使用限额，已切换至 {to} 继续运行。限额重置：{reset}",
+  "usageLimit.bot.restored": "原代理（{agent}）的使用限额已重置，已自动切回。"
 }

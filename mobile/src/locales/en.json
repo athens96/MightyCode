@@ -5369,5 +5369,13 @@
   "usageLimit.strip.from": "Continued from {title} (usage limit)",
   "usageLimit.strip.to": "Continued in {title} (usage limit)",
   "usageLimit.strip.openSource": "Open original pane",
-  "usageLimit.strip.openTarget": "Open continuation pane"
+  "usageLimit.strip.openTarget": "Open continuation pane",
+  "bot.dialog.usageLimitFallback": "Agent to continue on usage limit",
+  "bot.dialog.fallbackOff": "Off",
+  "bot.dialog.fallbackAuto": "Auto (Labs order)",
+  "bot.dialog.fallbackActive": "Running on fallback — will return to {agent} after its limit resets.",
+  "bot.dialog.fallbackActiveWithReset": "Running on fallback — will return to {agent} after its limit resets ({reset}).",
+  "usageLimit.bot.switched": "{from} hit its usage limit. Switched to {to} to continue.",
+  "usageLimit.bot.switchedWithReset": "{from} hit its usage limit. Switched to {to} to continue. Limit resets: {reset}",
+  "usageLimit.bot.restored": "Original agent ({agent}) usage limit has reset; switched back."
 }

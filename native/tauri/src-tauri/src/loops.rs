@@ -1718,7 +1718,15 @@ pub async fn start_in_workspace(
         .await
         .map_err(|(_, reason)| l.get_with("loop.host.error.worktree", &[("reason", &reason)]))?;
     let handle = crate::bot::friendly_name(host);
-    let bot = PaneBot { handle: handle.clone(), instructions: None, auto: Some(true), asleep: None, budget_per_day: None };
+    let bot = PaneBot {
+        handle: handle.clone(),
+        instructions: None,
+        auto: Some(true),
+        asleep: None,
+        budget_per_day: None,
+        usage_limit_fallback: None,
+        fallback_origin: None,
+    };
     let _ = crate::frame::act(host, async {
         let mut view = host.view();
         crate::composer::change(&mut view, &pane, |p| RunSession { bot: Some(bot.clone()), ..p.clone() })

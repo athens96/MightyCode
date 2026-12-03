@@ -241,3 +241,28 @@ impl AttemptBook {
         }
     }
 }
+
+/// Default cooldown (15 minutes) before automatically restoring a standalone bot to its primary agent when no explicit reset timestamp
+/// was reported in the usage-limit error.
+pub const DEFAULT_BOT_RESTORE_COOLDOWN_SECS: i64 = 15 * 60;
+
+/// MC-226: decides whether a standalone bot currently running on a fallback provider should switch back to its original provider before
+/// starting a new run.
+///
+/// Rules:
+/// 1. The original provider must be installed, verified signed-in, and not currently known exhausted (`origin_ready`).
+/// 2. When `resets_at_epoch` was captured, restore once `now_epoch >= resets_at_epoch`.
+/// 3. Otherwise, restore after `DEFAULT_BOT_RESTORE_COOLDOWN_SECS` since `switched_at_epoch` (or immediately if `switched_at_epoch` is
+///    absent).
+pub fn should_restore_bot_origin(origin: &mighty_core::model::BotFallbackOrigin, origin_ready: bool, now_epoch: i64) -> bool {
+    if !origin_ready {
+        return false;
+    }
+    if let Some(reset_at) = origin.resets_at_epoch {
+        return now_epoch >= reset_at;
+    }
+    match origin.switched_at_epoch {
+        Some(switched) => now_epoch.saturating_sub(switched) >= DEFAULT_BOT_RESTORE_COOLDOWN_SECS,
+        None => true,
+    }
+}

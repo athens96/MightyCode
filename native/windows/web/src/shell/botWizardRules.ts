@@ -230,6 +230,8 @@ export interface WizardAgent {
   label: string;
   /** Whether its CLI is installed (null while the app has not read it yet). */
   available: boolean | null;
+  /** MC-226: whether this CLI is installed and verified signed-in (used for usage-limit fallback selection). */
+  signedIn?: boolean;
   permissions: { value: string; label: string }[];
   /** The models its picker lists (empty: the name is typed). */
   models: { value: string; label: string }[];
@@ -244,6 +246,8 @@ export interface WizardModel {
   /** MC-79: the bots there are, for a trigger on one's request ending. */
   bots: string[];
   name: string;
+  /** MC-226: whether Settings › Labs usage-limit handoff switch is currently ON. */
+  usageLimitHandoff?: boolean;
 }
 
 /** Where the bot works: a workspace's id (a workspace bot), or an independent bot in the app's data folder, in a workspace's folder
@@ -289,6 +293,8 @@ export interface WizardChoices {
   /** Dollars a day; 0 for no limit. */
   budget: number;
   greet: boolean;
+  /** MC-226: independent bot's usage-limit fallback choice ('' | 'off' | 'auto' | 'claude' | 'codex' | 'gemini'). */
+  usageLimitFallback?: string;
 }
 
 /** MC-71 (A, the classic wizard): the steps in order, the rail at the left naming them. MC-101: 지침과 요청 right after the gallery. */
@@ -836,7 +842,8 @@ export function timeWords(rule: TimeRule, t: Translate): string {
 /** The wizard's request to the host (`botWizardCreate`). */
 export function createRequest(choices: WizardChoices): Record<string, unknown> {
   const workspace = independent(choices.where) ? null : choices.where;
-  return {
+  const fallback = choices.usageLimitFallback?.trim();
+  const payload: Record<string, unknown> = {
     template: choices.template,
     workspace,
     pickFolder: choices.where === independentPick,
@@ -859,4 +866,8 @@ export function createRequest(choices: WizardChoices): Record<string, unknown> {
     budget: choices.budget > 0 ? choices.budget : null,
     greet: choices.greet,
   };
+  if (workspace === null && fallback && fallback !== 'off') {
+    payload.usageLimitFallback = fallback;
+  }
+  return payload;
 }

@@ -335,12 +335,33 @@ pub fn bot(bot: Option<&crate::model::PaneBot>) -> Option<crate::model::PaneBot>
         }
         t[..end].to_string()
     });
+    let usage_limit_fallback = bot.usage_limit_fallback.as_deref().map(str::trim).and_then(|raw| {
+        if raw.eq_ignore_ascii_case("auto") {
+            Some("auto".to_string())
+        } else {
+            crate::model::USAGE_LIMIT_PROVIDERS.iter().find(|p| p.eq_ignore_ascii_case(raw)).map(|p| (*p).to_string())
+        }
+    });
+    let fallback_origin = bot.fallback_origin.as_ref().and_then(|orig| {
+        let provider = crate::model::USAGE_LIMIT_PROVIDERS.iter().find(|p| p.eq_ignore_ascii_case(&orig.provider))?;
+        let modes = permission_modes(provider);
+        Some(crate::model::BotFallbackOrigin {
+            provider: (*provider).to_string(),
+            model: orig.model.as_deref().map(|m| wire::clean(m, 120)).filter(|m| !m.is_empty()),
+            permission_mode: orig.permission_mode.as_deref().filter(|m| modes.contains(m)).map(str::to_string),
+            resets_at: orig.resets_at.as_deref().map(|r| wire::clean(r, 80)).filter(|r| !r.is_empty()),
+            resets_at_epoch: orig.resets_at_epoch.filter(|t| *t > 0),
+            switched_at_epoch: orig.switched_at_epoch.filter(|t| *t > 0),
+        })
+    });
     Some(crate::model::PaneBot {
         handle,
         instructions,
         auto: bot.auto,
         asleep: bot.asleep.filter(|on| *on),
         budget_per_day: bot.budget_per_day.filter(|b| b.is_finite() && *b > 0.0),
+        usage_limit_fallback,
+        fallback_origin,
     })
 }
 

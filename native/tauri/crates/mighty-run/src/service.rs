@@ -1070,6 +1070,14 @@ impl RunService {
                     }
                 }
             }
+            // MC-226 / MC-227: one-shot inline usage-limit handoff prefix (kept out of the visible `asked` transcript entry).
+            if !remote
+                && request.kind == "claude"
+                && !request.input.trim_start().starts_with('/')
+                && let Some(prefix) = request.handoff_prefix.take().filter(|h| !h.trim().is_empty())
+            {
+                request.input = crate::fork::with_handoff(&prefix, &request.input);
+            }
             // MC-58: a bot's new conversation (it resumes no session, and forks none) is told its standing instructions after the
             // request. The transcript keeps the request as sent.
             if !remote

@@ -788,6 +788,10 @@ async fn start_request(
     continuation: Option<(mighty_run::antigravity::AllowGrant, PermissionRequest)>,
 ) -> Started {
     let Ok(engine) = host.engine() else { return Started::Failed("the run engine is not ready".into()) };
+    let inline_handoff = crate::usage_limit::take_inline_handoff(id);
+    if inline_handoff.is_none() {
+        crate::usage_limit::maybe_restore_bot_provider(host, id);
+    }
     if let Err(error) = crate::composer::reset_unavailable_agy_model(host, id) {
         return Started::Failed(error);
     }
@@ -805,6 +809,7 @@ async fn start_request(
         request.attachments = (!files.is_empty()).then_some(files);
         request.permission_mode_override = permission_override.clone();
         request.receipt = Some(receipt.clone());
+        request.handoff_prefix = inline_handoff;
         if let Some((grant, card)) = continuation {
             request.antigravity_grant = Some(grant);
             request.antigravity_card = Some(card);
