@@ -5389,5 +5389,9 @@
   "loop.ui.fallback.noneReady": "로그인된 다른 에이전트가 없습니다. 설정 › 에이전트에서 다른 에이전트를 로그인하면 이어갈 수 있습니다.",
   "loop.ui.fallback.switchedNote": "사용 한도로 {from}에서 {to}(으)로 전환해 이어가는 중입니다.",
   "usageLimit.loop.switched": "루프 진행 중 {from} 사용 한도에 도달하여 {to}(으)로 전환해 같은 작업을 이어 갑니다.",
-  "usageLimit.loop.switchedWithReset": "루프 진행 중 {from} 사용 한도에 도달하여 {to}(으)로 전환해 같은 작업을 이어 갑니다. 한도 초기화: {reset}"
+  "usageLimit.loop.switchedWithReset": "루프 진행 중 {from} 사용 한도에 도달하여 {to}(으)로 전환해 같은 작업을 이어 갑니다. 한도 초기화: {reset}",
+  "settings.labs.usageLimitNeedsTwo": "한 에이전트가 한도에 걸렸을 때 이어가려면 설치·로그인된 에이전트를 2개 이상 선택해야 합니다.",
+  "usageLimit.pane.noFallback": "{from} 사용 한도에 도달했지만 지금 이어갈 수 있는 다른 로그인된 에이전트가 없습니다. 설정 › 실험실에서 확인해 주세요.",
+  "usageLimit.pane.noFallbackWithReset": "{from} 사용 한도에 도달했으며(초기화: {reset}) 지금 이어갈 수 있는 다른 로그인된 에이전트가 없습니다. 설정 › 실험실에서 확인해 주세요.",
+  "usageLimit.pane.createFailed": "{to} 이어가기 창을 열지 못했습니다: {reason}"
 }

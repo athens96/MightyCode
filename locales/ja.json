@@ -5389,5 +5389,9 @@
   "loop.ui.fallback.noneReady": "サインイン済みの他のエージェントがありません。設定 › エージェントで別エージェントにサインインしてください。",
   "loop.ui.fallback.switchedNote": "使用制限により {from} から {to} に切り替えて続行中です。",
   "usageLimit.loop.switched": "ループ実行中に {from} の使用制限に達したため、{to} に切り替えて同じターンを続行します。",
-  "usageLimit.loop.switchedWithReset": "ループ実行中に {from} の使用制限に達したため、{to} に切り替えて同じターンを続行します。制限リセット: {reset}"
+  "usageLimit.loop.switchedWithReset": "ループ実行中に {from} の使用制限に達したため、{to} に切り替えて同じターンを続行します。制限リセット: {reset}",
+  "settings.labs.usageLimitNeedsTwo": "使用制限に達したときに引き継ぐには、インストール済みでサインイン済みのエージェントを2つ以上選択してください。",
+  "usageLimit.pane.noFallback": "{from} の使用制限に達しましたが、今すぐ引き継げる他のサインイン済みエージェントがありません。設定 › 実験室で確認してください。",
+  "usageLimit.pane.noFallbackWithReset": "{from} の使用制限に達し（リセット: {reset}）、今すぐ引き継げる他のサインイン済みエージェントがありません。設定 › 実験室で確認してください。",
+  "usageLimit.pane.createFailed": "{to} の引き継ぎペインを開けませんでした: {reason}"
 }

@@ -1609,6 +1609,12 @@
   padding: 0 var(--space-sm);
   font-size: var(--type-small);
 }
+.loop-detail-fallback-hint {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--type-micro);
+  color: var(--ink-2);
+}
 
 @media (max-width: 680px) {
   .loop-detail-header { padding: var(--space-sm) var(--space-md); }

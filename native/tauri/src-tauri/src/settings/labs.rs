@@ -83,22 +83,76 @@ pub fn labs(host: &Arc<Host>, ui: &mut Ui) -> El {
     rows.finish()
 }
 
+fn base_configured_order(configured: Option<&[String]>) -> Vec<String> {
+    match configured {
+        Some(list) => {
+            let mut out = Vec::new();
+            for id in list {
+                if USAGE_LIMIT_PROVIDERS.contains(&id.as_str()) && !out.iter().any(|existing| existing == id) {
+                    out.push(id.clone());
+                }
+            }
+            out
+        }
+        None => USAGE_LIMIT_PROVIDERS.iter().map(|id| (*id).to_string()).collect(),
+    }
+}
+
+/// Toggles `provider` in the saved fallback order while preserving any temporarily unavailable providers already configured.
+fn toggle_configured_agent(configured: Option<&[String]>, provider: &str, on: bool) -> Vec<String> {
+    let mut next = base_configured_order(configured);
+    if on {
+        if USAGE_LIMIT_PROVIDERS.contains(&provider) && !next.iter().any(|p| p == provider) {
+            next.push(provider.to_string());
+        }
+    } else {
+        next.retain(|p| p != provider);
+    }
+    next
+}
+
+/// Moves a ready `provider` up (`delta = -1`) or down (`delta = 1`) relative to other ready selected providers, without erasing
+/// temporarily signed-out providers that sit between them in the saved order.
+fn move_ready_agent(configured: Option<&[String]>, ready_providers: &[String], provider: &str, delta: isize) -> Vec<String> {
+    let mut next = base_configured_order(configured);
+    let ready_positions: Vec<usize> = next
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| ready_providers.iter().any(|r| r == *p))
+        .map(|(idx, _)| idx)
+        .collect();
+    let Some(pos) = ready_positions.iter().position(|&idx| next[idx] == provider) else {
+        return next;
+    };
+    let Some(target_pos) = pos.checked_add_signed(delta).filter(|&i| i < ready_positions.len()) else {
+        return next;
+    };
+    next.swap(ready_positions[pos], ready_positions[target_pos]);
+    next
+}
+
 fn build_agent_order(host: &Arc<Host>, ui: &mut Ui, configured: Option<&[String]>) -> El {
     let locale = ui.locale();
     let statuses = crate::accounts::statuses(host);
     let status_of = |id: &str| statuses.iter().find(|s| s.provider == id);
     let is_ready = |id: &str| status_of(id).is_some_and(|s| s.installed && terminal_login::signed_in(s));
 
-    let effective_selected: Vec<String> = match configured {
-        Some(list) => list.iter().filter(|id| USAGE_LIMIT_PROVIDERS.contains(&id.as_str()) && is_ready(id)).cloned().collect(),
-        None => USAGE_LIMIT_PROVIDERS.iter().filter(|id| is_ready(id)).map(|id| (*id).to_string()).collect(),
-    };
+    let ready_providers: Vec<String> = USAGE_LIMIT_PROVIDERS.iter().filter(|id| is_ready(id)).map(|id| (*id).to_string()).collect();
+    let saved_base = base_configured_order(configured);
+    let effective_selected: Vec<String> = saved_base.iter().filter(|id| is_ready(id)).cloned().collect();
     let display = policy::display_order(configured);
 
     let mut stack = vec![
         crate::settings::sub_heading(ui, locale.get("settings.labs.usageLimitOrderTitle")),
         crate::settings::caption(ui, locale.get("settings.labs.usageLimitOrderHint")),
     ];
+
+    if effective_selected.len() < 2 {
+        stack.push(
+            ui.settings_text(locale.get("settings.labs.usageLimitNeedsTwo"), TextStyle::size(11.0).ink(Token::WaitText))
+                .aid("settings-usage-limit-needs-two"),
+        );
+    }
 
     let up_label = locale.get("settings.labs.moveUp");
     let down_label = locale.get("settings.labs.moveDown");
@@ -118,25 +172,22 @@ fn build_agent_order(host: &Arc<Host>, ui: &mut Ui, configured: Option<&[String]
 
         let to = host.clone();
         let id = provider.clone();
-        let current = effective_selected.clone();
+        let current_configured = configured.map(|c| c.to_vec());
         let checkbox = El::check_box(checked, name)
             .aid(format!("settings-usage-limit-agent-{provider}"))
             .enabled(ready)
-            .on_toggle(move |on| toggle_agent(&to, &current, &id, on));
+            .on_toggle(move |on| toggle_agent(&to, current_configured.as_deref(), &id, on));
 
         let left = El::stack(false, 2.0, vec![checkbox, status_text]);
 
         let to_up = host.clone();
-        let cur_up = effective_selected.clone();
-        let pos_up = selected_pos;
+        let cfg_up = configured.map(|c| c.to_vec());
+        let ready_up = ready_providers.clone();
+        let id_up = provider.clone();
         let up_btn = ui
             .settings_push(
                 ui.button("↑", move || {
-                    if let Some(idx) = pos_up
-                        && idx > 0
-                    {
-                        move_agent(&to_up, &cur_up, idx, idx - 1);
-                    }
+                    move_agent(&to_up, cfg_up.as_deref(), &ready_up, &id_up, -1);
                 }),
                 ControlSize::Small,
                 false,
@@ -147,17 +198,14 @@ fn build_agent_order(host: &Arc<Host>, ui: &mut Ui, configured: Option<&[String]
             .enabled(ready && selected_pos.is_some_and(|idx| idx > 0));
 
         let to_down = host.clone();
-        let cur_down = effective_selected.clone();
-        let pos_down = selected_pos;
+        let cfg_down = configured.map(|c| c.to_vec());
+        let ready_down = ready_providers.clone();
+        let id_down = provider.clone();
         let selected_len = effective_selected.len();
         let down_btn = ui
             .settings_push(
                 ui.button("↓", move || {
-                    if let Some(idx) = pos_down
-                        && idx + 1 < selected_len
-                    {
-                        move_agent(&to_down, &cur_down, idx, idx + 1);
-                    }
+                    move_agent(&to_down, cfg_down.as_deref(), &ready_down, &id_down, 1);
                 }),
                 ControlSize::Small,
                 false,
@@ -174,25 +222,12 @@ fn build_agent_order(host: &Arc<Host>, ui: &mut Ui, configured: Option<&[String]
     El::stack(false, metrics::SPACING_SM, stack)
 }
 
-fn toggle_agent(host: &Arc<Host>, current: &[String], provider: &str, on: bool) {
-    let mut next = current.to_vec();
-    if on {
-        if !next.iter().any(|p| p == provider) {
-            next.push(provider.to_string());
-        }
-    } else {
-        next.retain(|p| p != provider);
-    }
-    save_agent_order(host, next);
+fn toggle_agent(host: &Arc<Host>, configured: Option<&[String]>, provider: &str, on: bool) {
+    save_agent_order(host, toggle_configured_agent(configured, provider, on));
 }
 
-fn move_agent(host: &Arc<Host>, current: &[String], from: usize, to_idx: usize) {
-    if from >= current.len() || to_idx >= current.len() {
-        return;
-    }
-    let mut next = current.to_vec();
-    next.swap(from, to_idx);
-    save_agent_order(host, next);
+fn move_agent(host: &Arc<Host>, configured: Option<&[String]>, ready_providers: &[String], provider: &str, delta: isize) {
+    save_agent_order(host, move_ready_agent(configured, ready_providers, provider, delta));
 }
 
 fn save_agent_order(host: &Arc<Host>, next: Vec<String>) {
@@ -236,4 +271,35 @@ fn set_terminal_code_mode(host: &Arc<Host>, on: bool) {
         }
         Ok(())
     });
+}
+
+#[cfg(test)]
+mod ux_tests {
+    use super::*;
+
+    #[test]
+    fn toggling_or_reordering_ready_agents_preserves_temporarily_signed_out_agents() {
+        let configured = vec!["claude".to_string(), "codex".to_string(), "gemini".to_string()];
+        let ready = vec!["claude".to_string(), "gemini".to_string()];
+
+        // Moving Antigravity up while Codex is temporarily signed out swaps Antigravity ahead of Claude without dropping Codex.
+        let moved = move_ready_agent(Some(&configured), &ready, "gemini", -1);
+        assert_eq!(moved, vec!["gemini", "codex", "claude"]);
+
+        // Moving back down restores original relative order and still preserves Codex.
+        let moved_back = move_ready_agent(Some(&moved), &ready, "gemini", 1);
+        assert_eq!(moved_back, vec!["claude", "codex", "gemini"]);
+
+        // Out-of-bounds moves at top/bottom are no-ops.
+        assert_eq!(move_ready_agent(Some(&configured), &ready, "claude", -1), configured);
+        assert_eq!(move_ready_agent(Some(&configured), &ready, "gemini", 1), configured);
+
+        // Unchecking Claude when starting from default (`None`) preserves Codex & Antigravity instead of erasing Codex.
+        let toggled_off = toggle_configured_agent(None, "claude", false);
+        assert_eq!(toggled_off, vec!["codex", "gemini"]);
+
+        // Re-enabling Claude appends it cleanly without duplicates.
+        let toggled_on = toggle_configured_agent(Some(&toggled_off), "claude", true);
+        assert_eq!(toggled_on, vec!["codex", "gemini", "claude"]);
+    }
 }

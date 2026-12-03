@@ -18,7 +18,7 @@ import { BetaBadge } from './parts';
 import {
   actionKinds, actionNoteKeys, approves, approvesByDefault, choicesFor, clock, conditionChips, conditionPresets, createRequest, dayKeys, doKeys, exampleOn,
   extraKinds, extraLine, extraWatch, extraWords, filterTemplates, folderWorkspace, githubEvents, independent, independentHere, independentPick, intervalChoices, needsOwnRepo, whereChoices, jobLine,
-  jobWatch, jobWords, mightyworkStages, moreExtraKinds, newExtra, opWords, ownWords, ruleOps, stageKeys, stepProblem, steps, summaryWords, triggerRules,
+  jobWatch, jobWords, mightyworkStages, moreExtraKinds, newExtra, opWords, ownWords, ruleOps, stageKeys, stepProblem, steps, summaryWords, supportsUsageLimitFallback, triggerRules,
   watchFields, weekOrder, withExample, withoutChip, withPreset, withTriggerRule,
   type ActionKindName, type ExtraJob, type ExtraKind, type GithubEventName, type RuleCondition, type RuleOp, type Step, type TimeRule, type Watch,
   type WizardChoices, type WizardExample, type WizardModel, type WizardRule, type WizardTemplate,
@@ -205,7 +205,8 @@ function BotWizard({ onClose }: { onClose: () => void }) {
                     agent: a.id,
                     permission: '',
                     model: a.id === c.agent ? c.model : '',
-                    usageLimitFallback: c.usageLimitFallback === a.id ? '' : c.usageLimitFallback,
+                    usageLimitFallback:
+                      !supportsUsageLimitFallback(a.id) || c.usageLimitFallback === a.id ? '' : c.usageLimitFallback,
                   })}>
                   <ProviderMark provider={a.id} size={16} />
                   <span>{a.label}</span>
@@ -229,26 +230,32 @@ function BotWizard({ onClose }: { onClose: () => void }) {
             ) : (
               <input id="bot-wizard-model" className="dialog-field" value={c.model} placeholder={t('bot.wizard.modelHint')} onChange={(e) => set({ model: e.target.value })} />
             )}
-            {m.usageLimitHandoff && independent(c.where) && (
-              <>
-                <label className="bot-wizard-label" htmlFor="bot-wizard-usage-limit-fallback">{t('bot.dialog.usageLimitFallback')}</label>
-                <select
-                  id="bot-wizard-usage-limit-fallback"
-                  data-testid="bot-wizard-usage-limit-fallback"
-                  className="dialog-field"
-                  value={c.usageLimitFallback ?? ''}
-                  onChange={(e) => set({ usageLimitFallback: e.target.value })}
-                >
-                  <option value="">{t('bot.dialog.fallbackOff')}</option>
-                  <option value="auto">{t('bot.dialog.fallbackAuto')}</option>
-                  {m.agents
-                    .filter((a) => ['claude', 'codex', 'gemini'].includes(a.id) && a.id !== c.agent && a.available !== false && a.signedIn === true)
-                    .map((a) => (
+            {m.usageLimitHandoff && independent(c.where) && supportsUsageLimitFallback(c.agent) && (() => {
+              const readyCandidates = m.agents.filter(
+                (a) => supportsUsageLimitFallback(a.id) && a.id !== c.agent && a.available !== false && a.signedIn === true,
+              );
+              return (
+                <>
+                  <label className="bot-wizard-label" htmlFor="bot-wizard-usage-limit-fallback">{t('bot.dialog.usageLimitFallback')}</label>
+                  <select
+                    id="bot-wizard-usage-limit-fallback"
+                    data-testid="bot-wizard-usage-limit-fallback"
+                    className="dialog-field"
+                    value={c.usageLimitFallback ?? ''}
+                    onChange={(e) => set({ usageLimitFallback: e.target.value })}
+                  >
+                    <option value="">{t('bot.dialog.fallbackOff')}</option>
+                    <option value="auto">{t('bot.dialog.fallbackAuto')}</option>
+                    {readyCandidates.map((a) => (
                       <option key={a.id} value={a.id}>{a.label}</option>
                     ))}
-                </select>
-              </>
-            )}
+                  </select>
+                  {readyCandidates.length === 0 && (
+                    <p className="bot-wizard-hint" data-testid="bot-wizard-usage-limit-none-ready">{t('loop.ui.fallback.noneReady')}</p>
+                  )}
+                </>
+              );
+            })()}
           </>
         );
       case 'when':
@@ -279,7 +286,7 @@ function BotWizard({ onClose }: { onClose: () => void }) {
               {/* MC-104: the 언제 step's sentence. */}
               <div><dt>{t('bot.wizard.summary.when')}</dt><dd>{summaryWords(tp, c, t) || t('bot.wizard.detail.onCall')}</dd></div>
               <div><dt>{t('bot.wizard.summary.limits')}</dt><dd>{permissionLabel(c.permission)} · {budgetLabel(c.budget)}</dd></div>
-              {m.usageLimitHandoff && independent(c.where) && c.usageLimitFallback && c.usageLimitFallback !== 'off' && (
+              {m.usageLimitHandoff && independent(c.where) && supportsUsageLimitFallback(c.agent) && c.usageLimitFallback && c.usageLimitFallback !== 'off' && (
                 <div>
                   <dt>{t('bot.dialog.usageLimitFallback')}</dt>
                   <dd>

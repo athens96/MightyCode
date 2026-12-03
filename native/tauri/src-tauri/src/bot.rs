@@ -183,7 +183,9 @@ pub fn open(host: &Arc<Host>, id: String) {
     let budget = Local::new(current.as_ref().and_then(|b| b.budget_per_day).map(|b| format!("{b:.2}")).unwrap_or_default());
     let asleep = Local::new(current.as_ref().is_some_and(PaneBot::is_asleep));
     let mode = Local::new(modes.iter().position(|m| *m == mode_now).unwrap_or(0));
-    let show_fallback = is_independent && labs_handoff_on;
+    let show_fallback = is_independent
+        && labs_handoff_on
+        && mighty_core::model::USAGE_LIMIT_PROVIDERS.contains(&primary_provider.as_str());
     let saved_fallback = current.as_ref().and_then(|b| b.usage_limit_fallback.clone());
     let mut fallback_values: Vec<String> = vec![String::new(), "auto".to_string()];
     let mut fallback_labels: Vec<String> = vec![locale.get("bot.dialog.fallbackOff"), locale.get("bot.dialog.fallbackAuto")];

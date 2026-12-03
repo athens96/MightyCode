@@ -5389,5 +5389,9 @@
   "loop.ui.fallback.noneReady": "No other signed-in agent is available. Sign in to another agent in Settings › Agents to enable continuation.",
   "loop.ui.fallback.switchedNote": "Switched from {from} to {to} after hitting a usage limit.",
   "usageLimit.loop.switched": "{from} hit its usage limit during the loop. Switched to {to} to continue the same turn.",
-  "usageLimit.loop.switchedWithReset": "{from} hit its usage limit during the loop. Switched to {to} to continue the same turn. Limit resets: {reset}"
+  "usageLimit.loop.switchedWithReset": "{from} hit its usage limit during the loop. Switched to {to} to continue the same turn. Limit resets: {reset}",
+  "settings.labs.usageLimitNeedsTwo": "Select at least two installed and signed-in agents so work can continue when one hits its limit.",
+  "usageLimit.pane.noFallback": "{from} hit its usage limit, but no other signed-in fallback agent is available right now. Check Settings › Labs.",
+  "usageLimit.pane.noFallbackWithReset": "{from} hit its usage limit (resets: {reset}), and no other signed-in fallback agent is available right now. Check Settings › Labs.",
+  "usageLimit.pane.createFailed": "Could not open a continuation pane ({to}): {reason}"
 }

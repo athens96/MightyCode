@@ -224,6 +224,40 @@ export const loopFallbackAgents: readonly { id: string; label: string }[] = [
   { id: 'gemini', label: 'Antigravity' },
 ];
 
+/** MC-227: whether `provider` participates in usage-limit detection & continuation (`claude`, `codex`, `gemini`). */
+export function supportsLoopUsageLimitFallback(provider: string | null | undefined): boolean {
+  return typeof provider === 'string' && loopFallbackAgents.some((a) => a.id === provider);
+}
+
+/**
+ * MC-227: computes the selectable explicit fallback agent options for a loop while keeping any currently saved explicit agent
+ * visible (so `<select>` never silently falls back to displaying "Auto" when that agent is temporarily signed out), and reports
+ * whether any other ready (installed & signed-in) agent exists.
+ */
+export function buildLoopFallbackOptions(
+  wizardAgents: readonly { id: string; label: string; available?: boolean | null; signedIn?: boolean }[] | null,
+  currentProvider: string,
+  savedFallback: string | null | undefined,
+): { options: { id: string; label: string }[]; noneReady: boolean } {
+  const saved = savedFallback?.trim() ?? '';
+  if (!wizardAgents) {
+    const options = loopFallbackAgents.filter((a) => a.id !== currentProvider || a.id === saved).map((a) => ({ ...a }));
+    return { options, noneReady: false };
+  }
+  const ready = wizardAgents.filter(
+    (a) => supportsLoopUsageLimitFallback(a.id) && a.id !== currentProvider && a.available !== false && a.signedIn === true,
+  );
+  const options: { id: string; label: string }[] = ready.map((a) => ({ id: a.id, label: a.label }));
+  if (saved && saved !== 'auto' && saved !== 'off' && supportsLoopUsageLimitFallback(saved) && !options.some((o) => o.id === saved)) {
+    const label =
+      wizardAgents.find((a) => a.id === saved)?.label
+      ?? loopFallbackAgents.find((a) => a.id === saved)?.label
+      ?? saved;
+    options.push({ id: saved, label });
+  }
+  return { options, noneReady: ready.length === 0 };
+}
+
 /** MC-132 / MC-227: why a paused loop paused by itself ('' when the person paused it). */
 export function pauseReasonWords(
   loop: Pick<LoopRecord, 'state' | 'pauseReason'> & Partial<Pick<LoopRecord, 'limitResetsAt'>>,

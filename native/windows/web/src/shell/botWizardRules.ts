@@ -839,6 +839,13 @@ export function timeWords(rule: TimeRule, t: Translate): string {
     : t('bot.wizard.time.every', { days, from: rule.from, to: rule.to, minutes: rule.minutes });
 }
 
+const USAGE_LIMIT_PROVIDER_IDS: readonly string[] = ['claude', 'codex', 'gemini'];
+
+/** MC-226: whether an agent supports usage-limit continuation (matches Rust `USAGE_LIMIT_PROVIDERS`). */
+export function supportsUsageLimitFallback(agent: string | undefined | null): boolean {
+  return typeof agent === 'string' && USAGE_LIMIT_PROVIDER_IDS.includes(agent);
+}
+
 /** The wizard's request to the host (`botWizardCreate`). */
 export function createRequest(choices: WizardChoices): Record<string, unknown> {
   const workspace = independent(choices.where) ? null : choices.where;
@@ -866,7 +873,7 @@ export function createRequest(choices: WizardChoices): Record<string, unknown> {
     budget: choices.budget > 0 ? choices.budget : null,
     greet: choices.greet,
   };
-  if (workspace === null && fallback && fallback !== 'off') {
+  if (workspace === null && supportsUsageLimitFallback(choices.agent) && fallback && fallback !== 'off' && fallback !== choices.agent) {
     payload.usageLimitFallback = fallback;
   }
   return payload;

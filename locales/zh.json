@@ -5389,5 +5389,9 @@
   "loop.ui.fallback.noneReady": "没有其他已登录的代理。请在设置 › 代理中登录其他代理后再启用接替。",
   "loop.ui.fallback.switchedNote": "因使用限额已从 {from} 切换至 {to} 继续运行。",
   "usageLimit.loop.switched": "循环运行期间 {from} 达到使用限额，已切换至 {to} 继续当前回合。",
-  "usageLimit.loop.switchedWithReset": "循环运行期间 {from} 达到使用限额，已切换至 {to} 继续当前回合。限额重置：{reset}"
+  "usageLimit.loop.switchedWithReset": "循环运行期间 {from} 达到使用限额，已切换至 {to} 继续当前回合。限额重置：{reset}",
+  "settings.labs.usageLimitNeedsTwo": "请至少选择两个已安装并已登录的代理，以便其中一个达到使用限额时继续工作。",
+  "usageLimit.pane.noFallback": "{from} 已达到使用限额，但当前没有其他已登录的接替代理。请在设置 › 实验室中检查。",
+  "usageLimit.pane.noFallbackWithReset": "{from} 已达到使用限额（重置：{reset}），但当前没有其他已登录的接替代理。请在设置 › 实验室中检查。",
+  "usageLimit.pane.createFailed": "无法打开 {to} 接替窗格：{reason}"
 }

@@ -12,8 +12,8 @@ import { closeLoopDetail } from './events';
 import { LoopProgressCard } from './LoopProgressCard';
 import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero } from './LoopReportSummary';
 import {
-  drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, loopContinues, loopFallbackAgents, loopMergeAction,
-  loopOffersResolve, offersDiscard, noJudgement, pauseReasonWords, phaseWords, ranLong, stateChip, stopReasonWords,
+  buildLoopFallbackOptions, drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, loopContinues, loopFallbackAgents, loopMergeAction,
+  loopOffersResolve, offersDiscard, noJudgement, pauseReasonWords, phaseWords, ranLong, stateChip, stopReasonWords, supportsLoopUsageLimitFallback,
 } from './model';
 import type { WizardModel } from '../shell/botWizardRules';
 import { JudgementCard, LoopRoundCard, turnLabel } from './LoopRoundCard';
@@ -223,7 +223,11 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   const elapsed = drivenMinutes(loop, now);
   const long = ranLong(loop, now);
   const finished = isFinished(loop);
-  const showFallbackControl = labsHandoff && !finished && Boolean(loopWorkspace && !loopWorkspace.ssh && !loopWorkspace.remote);
+  const showFallbackControl =
+    labsHandoff
+    && !finished
+    && supportsLoopUsageLimitFallback(paneProvider)
+    && Boolean(loopWorkspace && !loopWorkspace.ssh && !loopWorkspace.remote);
 
   useEffect(() => {
     if (!showFallbackControl) return;
@@ -235,13 +239,10 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     return () => { active = false; };
   }, [bridge, showFallbackControl]);
 
-  const fallbackOptions = useMemo(() => {
-    const base = wizardAgents
-      ? wizardAgents.filter((a) => ['claude', 'codex', 'gemini'].includes(a.id) && a.available !== false && a.signedIn === true)
-      : loopFallbackAgents;
-    const current = loop.usageLimitFallback ?? '';
-    return base.filter((a) => a.id !== paneProvider || a.id === current);
-  }, [wizardAgents, paneProvider, loop.usageLimitFallback]);
+  const { options: fallbackOptions, noneReady: fallbackNoneReady } = useMemo(
+    () => buildLoopFallbackOptions(wizardAgents, paneProvider, loop.usageLimitFallback),
+    [wizardAgents, paneProvider, loop.usageLimitFallback],
+  );
 
   const updateFallback = useCallback(async (next: string | null) => {
     setBusy('fallback');
@@ -457,6 +458,11 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
                     <option key={a.id} value={a.id}>{a.label}</option>
                   ))}
                 </select>
+              )}
+              {Boolean(loop.usageLimitFallback) && fallbackNoneReady && (
+                <p className="loop-detail-fallback-hint" data-testid="loop-detail-fallback-none-ready">
+                  {t('loop.ui.fallback.noneReady')}
+                </p>
               )}
             </div>
           )}

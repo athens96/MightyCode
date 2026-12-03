@@ -105,6 +105,30 @@ fn state() -> std::sync::MutexGuard<'static, RuntimeState> {
     STATE.get_or_init(|| Mutex::new(RuntimeState::default())).lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Builds a readable continuation pane title without stacking provider suffixes across multi-hop continuations
+/// (e.g. `"Fix auth (Codex)"` continuing to Antigravity becomes `"Fix auth (Antigravity)"`, not `"Fix auth (Codex) (Antigravity)"`).
+fn continuation_pane_title(orig_title: &str, from_provider: &str, to_provider: &str) -> String {
+    let cleaned: String = orig_title
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let mut base = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let from_label = provider_label(from_provider);
+    let to_label = provider_label(to_provider);
+    let mut stripped = true;
+    while stripped {
+        stripped = false;
+        for label in USAGE_LIMIT_PROVIDERS.iter().map(|p| provider_label(p)).chain(std::iter::once(from_label)) {
+            let suffix = format!(" ({label})");
+            if let Some(prefix) = base.strip_suffix(&suffix) {
+                base = prefix.trim_end().to_string();
+                stripped = true;
+            }
+        }
+    }
+    if base.is_empty() { to_label.to_string() } else { format!("{base} ({to_label})") }
+}
+
 fn now_epoch() -> i64 {
     chrono::Utc::now().timestamp()
 }
@@ -504,6 +528,15 @@ pub(crate) fn on_run_finished(
 
     let Some(choice) = select_fallback_for(host, &workspace, &pane, &FallbackTarget::Auto, &active.chain_id) else {
         state().attempts.clear(&active.chain_id);
+        // Surface an actionable explanation on eligible panes so the user knows why automatic continuation did not start.
+        if eligibility(labs_on, &workspace, &pane).is_eligible() {
+            let from_label = provider_label(pane.provider());
+            let note = match resets_at.filter(|r| !r.is_empty()) {
+                Some(reset) => host.locale.get_with("usageLimit.pane.noFallbackWithReset", &[("from", from_label), ("reset", reset)]),
+                None => host.locale.get_with("usageLimit.pane.noFallback", &[("from", from_label)]),
+            };
+            crate::pane_worktree::append_system_note(host, session_id, note);
+        }
         return false;
     };
 
@@ -586,7 +619,7 @@ async fn continue_agent_pane(
     let locale = host.locale;
     let from_label = provider_label(&orig_provider);
     let to_label = provider_label(&choice.provider);
-    let new_title = format!("{orig_title} ({to_label})");
+    let new_title = continuation_pane_title(&orig_title, &orig_provider, &choice.provider);
     let new_id = wire::new_id();
     let continued_from_link = ContinuationLink {
         pane_id: orig_id.to_string(),
@@ -626,6 +659,8 @@ async fn continue_agent_pane(
 
     if let Err(error) = added {
         host.log.line(&format!("usage-limit continuation pane creation failed: {error}"));
+        let note = locale.get_with("usageLimit.pane.createFailed", &[("to", to_label), ("reason", &error)]);
+        crate::pane_worktree::append_system_note(host, orig_id, note);
         return;
     }
 
@@ -967,5 +1002,26 @@ mod perf_tests {
         assert_eq!(ids, vec!["pane-abc12345".to_string()]);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod ux_tests {
+    use super::*;
+
+    #[test]
+    fn continuation_pane_title_replaces_prior_provider_suffix_instead_of_stacking() {
+        assert_eq!(continuation_pane_title("Fix auth", "claude", "codex"), "Fix auth (Codex)");
+        assert_eq!(
+            continuation_pane_title("Fix auth (Codex)", "codex", "gemini"),
+            "Fix auth (Antigravity)"
+        );
+        assert_eq!(
+            continuation_pane_title("Fix auth (Claude) (Codex)", "codex", "gemini"),
+            "Fix auth (Antigravity)"
+        );
+        assert_eq!(continuation_pane_title("  \n  ", "claude", "codex"), "Codex");
+        assert_eq!(continuation_pane_title("Claude", "claude", "codex"), "Claude (Codex)");
+        assert_eq!(continuation_pane_title("Fix\nauth\tflow", "claude", "codex"), "Fix auth flow (Codex)");
     }
 }

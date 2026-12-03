@@ -11,7 +11,7 @@ import type { WizardModel } from '../shell/botWizardRules';
 import { openLoopCreateEvent, openLoopDetail, type OpenLoopCreateDetail } from './events';
 import {
   addCustomCriterion, buildWorkspaceLoopStartArgs, criterionDetail, editDraftCriterionText, formFromDraft,
-  defaultAfter, lensWords, loopJudges, loopLenses, MAXIMUM_IMPROVE_ROUNDS, removeDraftCriterion, toggleDraftCriterion, toggleLens,
+  defaultAfter, lensWords, loopJudges, loopLenses, MAXIMUM_IMPROVE_ROUNDS, removeDraftCriterion, supportsLoopUsageLimitFallback, toggleDraftCriterion, toggleLens,
   type LoopAfter, type LoopDraftForm,
 } from './model';
 import type { LoopRecord } from './types';
@@ -73,9 +73,10 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
   const selectedWorkspace = useStoreSelector((state) =>
     target?.workspaceId ? state.snapshot?.workspaces.find((w) => w.id === target.workspaceId) : undefined,
   );
-  const showUsageLimitFallback = labsHandoff && !selectedWorkspace?.ssh && !selectedWorkspace?.remote;
+  const showUsageLimitFallback =
+    labsHandoff && !selectedWorkspace?.ssh && !selectedWorkspace?.remote && supportsLoopUsageLimitFallback(target?.agent);
   const fallbackCandidates = (wizard?.agents ?? []).filter(
-    (a) => ['claude', 'codex', 'gemini'].includes(a.id) && a.id !== target?.agent && a.available !== false && a.signedIn === true,
+    (a) => supportsLoopUsageLimitFallback(a.id) && a.id !== target?.agent && a.available !== false && a.signedIn === true,
   );
   // MC-130: a check of one's own in three fields, not `name=command`.
   const [custom, setCustom] = useState({ description: '', command: '', folder: '' });
@@ -191,7 +192,12 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
               onChange={(event) => {
                 const nextAgent = event.target.value;
                 setTarget({ ...target, agent: nextAgent, model: '' });
-                if (fallbackAgent === nextAgent) setFallbackAgent('auto');
+                if (!supportsLoopUsageLimitFallback(nextAgent)) {
+                  setFallbackOn(false);
+                  setFallbackAgent('auto');
+                } else if (fallbackAgent === nextAgent) {
+                  setFallbackAgent('auto');
+                }
               }}
             >
               {wizard.agents.map((a) => (
