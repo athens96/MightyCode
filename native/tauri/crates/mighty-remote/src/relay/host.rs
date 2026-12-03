@@ -394,8 +394,7 @@ impl RelayHost {
             // The relay knows this host by its old name and token: the link registers again with the new ones.
             let settings = shared.settings();
             if shared.link_on(&settings) {
-                shared.clone().restart(settings, lifecycle).await?;
-                restarted = Some(shared.generation.load(Ordering::SeqCst));
+                restarted = shared.clone().restarted(settings, lifecycle).await?;
             }
         }
         // MC-220: the new link and QR are shown once the host is back on the relay under its new name, so a device that pairs with
@@ -679,8 +678,18 @@ impl Shared {
     async fn restart(
         self: Arc<Self>,
         value: MobileRemoteSettings,
-        mut guard: tokio::sync::MutexGuard<'_, Lifecycle>,
+        guard: tokio::sync::MutexGuard<'_, Lifecycle>,
     ) -> Result<(), RelayError> {
+        self.restarted(value, guard).await.map(|_| ())
+    }
+
+    /// [`Shared::restart`], and the generation of the link it started (None when the link is off): read under the lifecycle lock, so
+    /// what runs after the lock is let go (another restart) never passes for it.
+    async fn restarted(
+        self: Arc<Self>,
+        value: MobileRemoteSettings,
+        mut guard: tokio::sync::MutexGuard<'_, Lifecycle>,
+    ) -> Result<Option<u64>, RelayError> {
         self.stop_locked(&mut guard).await;
         *self.settings.write().unwrap_or_else(|p| p.into_inner()) = value.clone();
         // The direct path follows its own switch, not the relay's state: off (or the remote off), its phones go.
@@ -694,7 +703,7 @@ impl Shared {
         if !self.link_on(&value) {
             self.stop_watching();
             self.publish(false, "disabled", None, None);
-            return Ok(());
+            return Ok(None);
         }
         let relay = effective_relay(value.relay_url.as_deref(), DEFAULT_RELAY).ok_or(RelayError::InvalidRelay)?;
         self.query_auth.store(false, Ordering::SeqCst);
@@ -706,7 +715,7 @@ impl Shared {
         guard.lifetime = Some(lifetime);
         drop(guard);
         self.start_watching();
-        Ok(())
+        Ok(Some(current))
     }
 
     /// `StopInternal`: the relay link and the relay's phones stopped; the direct phones stay.

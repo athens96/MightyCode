@@ -148,11 +148,12 @@ loop; anything else in them refuses the start):
    (`filesChanged`). The app closing pauses the loop without a judgement. Over SSH (MC-157), the diff from `baseCommit` and a bounded
    zip archive (up to 32 MB compressed, steering files stripped, no symlinks or traversal) are fetched over SSH so the local read-only
    judge can judge it, and the remote working tree is fingerprinted via a temporary git index before and after judgement so concurrent
-   remote edits trigger the same re-check/re-judge and `filesChanged` pause. If the copy is too large (MC-218), the loop's own agent can
-   have made it so (one large file it wrote), so this is never a pass: the record says `withheld` (shown as no judgement) and the loop
-   pauses (`pauseReason: "judgeWithheld"`); going on checks and judges again. If SSH is unreachable, or nobody could judge (no agent, no
-   answer, no clear verdict, no base commit), the loop goes on, the record says `unavailable` (never `met`), and the detail shows the
-   reason.
+   remote edits trigger the same re-check/re-judge and `filesChanged` pause. If the copy cannot be had over SSH (MC-218) — too large or
+   too many files, a read that outruns its time, an archive that cannot be unpacked here (names that differ only in case), `.git` or the
+   base commit gone, or the connection lost — the loop's own agent can have caused it, so this is never a pass: the record says
+   `withheld` (shown as no judgement, its reason the cause) and the loop pauses (`pauseReason: "judgeWithheld"`, as a lost connection
+   pauses the guard with `guardLost`); going on checks and judges again. If nobody could judge (no agent, no answer, no clear verdict, no
+   base commit recorded at the start), the loop goes on, the record says `unavailable` (never `met`), and the detail shows the reason.
 2. **Improve.** Each lens (`security`, `correctness`, `performance`, `ux`) gets one turn a round (phase `improve`), at most 3 rounds, a
    round that kept nothing being the last. Before it the worktree is snapshotted; after it **every** criterion and the guard run again
    and the tests may not be fewer than before it. All passing: `kept`. Otherwise the worktree is put back as it was: `reverted`

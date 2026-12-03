@@ -984,12 +984,18 @@ async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Optio
         };
         match ssh_judge_material(host, ctx, base).await {
             Ok(material) => material,
-            // MC-218: the loop's agent can make the folder this large (one file it wrote), so this is no pass: the loop pauses.
-            Err(SshJudgeError::TooLarge) => {
-                return Judgement { verdict: loops::Verdict::Withheld, ..unavailable(l.get("loop.host.judge.sshTooLarge")) };
+            // MC-218: a copy of the work the judge never got is no pass, so the loop pauses. The loop's agent can cause each of these:
+            // a folder too large (one file it wrote), a copy that cannot be read or unpacked here (two names that differ only in case on
+            // this computer's disk), a read that outruns its time, `.git` or the base commit gone; and a lost connection pauses a loop
+            // as the guard's does (`guardLost`).
+            Err(error) => {
+                let reason = match error {
+                    SshJudgeError::TooLarge => "loop.host.judge.sshTooLarge",
+                    SshJudgeError::NoDiff => "loop.host.judge.noDiff",
+                    SshJudgeError::Ssh => "loop.host.judge.ssh",
+                };
+                return Judgement { verdict: loops::Verdict::Withheld, ..unavailable(l.get(reason)) };
             }
-            Err(SshJudgeError::NoDiff) => return unavailable(l.get("loop.host.judge.noDiff")),
-            Err(SshJudgeError::Ssh) => return unavailable(l.get("loop.host.judge.ssh")),
         }
     } else {
         let folder = ctx.local_folder();
@@ -2001,7 +2007,8 @@ fn finished(host: &Arc<Host>, record: &LoopRecord) {
                         Some("filesChanged") => "loop.host.note.pausedChanged",
                         _ => "loop.host.note.paused",
                     },
-                    &[("title", &record.title)],
+                    // MC-218: why the work could not be handed to the judge (the judgement's own reason).
+                    &[("title", &record.title), ("reason", record.judgements.last().map_or("", |j| j.reason.as_str()))],
                 ),
             );
         }
