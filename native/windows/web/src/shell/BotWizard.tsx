@@ -17,7 +17,7 @@ import { usePageOverlay } from './overlay';
 import { BetaBadge } from './parts';
 import {
   actionKinds, actionNoteKeys, approves, approvesByDefault, choicesFor, clock, conditionChips, conditionPresets, createRequest, dayKeys, doKeys, exampleOn,
-  extraKinds, extraLine, extraWatch, extraWords, filterTemplates, folderWorkspace, githubEvents, independentHere, independentPick, intervalChoices, needsOwnRepo, whereChoices, jobLine,
+  extraKinds, extraLine, extraWatch, extraWords, filterTemplates, folderWorkspace, githubEvents, independent, independentHere, independentPick, intervalChoices, needsOwnRepo, whereChoices, jobLine,
   jobWatch, jobWords, mightyworkStages, moreExtraKinds, newExtra, opWords, ownWords, ruleOps, stageKeys, stepProblem, steps, summaryWords, triggerRules,
   watchFields, weekOrder, withExample, withoutChip, withPreset, withTriggerRule,
   type ActionKindName, type ExtraJob, type ExtraKind, type GithubEventName, type RuleCondition, type RuleOp, type Step, type TimeRule, type Watch,

@@ -10,6 +10,12 @@ function makeSession(id: string, title: string, extra?: Partial<MobileSessionSum
     status: 'idle',
     provider: 'claude',
     model: 'default',
+    revision: 0,
+    updatedAt: '2026-12-03T00:00:00Z',
+    pendingPermissions: 0,
+    pendingQuestions: 0,
+    queued: 0,
+    terminal: false,
     ...extra,
   };
 }
