@@ -249,8 +249,9 @@ class CiManifestTests(unittest.TestCase):
                 return ""
             if args[:3] == ["gh", "run", "list"]:
                 self.assertEqual(args[args.index("--workflow") + 1], "release-manifest.yml")
-                self.assertEqual(args[args.index("--event") + 1], "workflow_dispatch")
-                self.assertEqual(args[args.index("--branch") + 1], "main")
+                # GitHub's filtered list can miss a new run for most of an hour: the runs are filtered here, not by gh.
+                self.assertNotIn("--event", args)
+                self.assertNotIn("--branch", args)
                 token = self.dispatches[-1]["request"]
                 other = {"databaseId": 98, "displayTitle": "Release manifest 0.4.48 [0.4.48-earlier]", "status": "completed",
                          "conclusion": "success", "url": "u98", "createdAt": "t", "headBranch": "main", "headSha": "s98"}

@@ -174,6 +174,8 @@ pub struct AdvisorLaunch {
 pub fn launch(provider: &str, model: Option<&str>, prompt: &str) -> Option<AdvisorLaunch> {
     let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<String>>();
     let model = model.filter(|m| *m != "default" && wire::model(m));
+    // A NUL (a file's, in a diff) cannot be in an argument, where Antigravity and pi take the prompt: the run would not start.
+    let prompt = &prompt.replace('\0', "\u{FFFD}");
     let launch = match provider {
         "claude" => {
             let mut args = strings(&[
@@ -285,6 +287,19 @@ fn sum_tokens(usage: &Value) -> Option<i64> {
     let fields = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "cached_input_tokens"];
     let total: i64 = fields.iter().filter_map(|f| usage.get(*f).and_then(Value::as_i64)).filter(|n| *n >= 0).sum();
     (total > 0).then_some(total)
+}
+
+/// Why the service refused the run, when `provider` printed that instead of an answer: Claude's JSON result of a failed request holds the
+/// error's text where an answer would be. Only refusals the prompt cannot cause (sign-in, limits, an outage): one it can (a request too
+/// large or turned down for what it holds) stays an answer, so a judge that could not decide on it never lets a loop pass.
+fn refusal(provider: &str, stdout: &str) -> Option<String> {
+    if provider != "claude" {
+        return None;
+    }
+    let root = serde_json::from_str::<Value>(stdout.trim()).ok()?;
+    let status = root.get("api_error_status").and_then(Value::as_i64)?;
+    (root.get("is_error").and_then(Value::as_bool) == Some(true) && (matches!(status, 401..=404 | 408 | 429) || status >= 500))
+        .then(|| root.get("result").and_then(Value::as_str).unwrap_or("").trim().to_string())
 }
 
 /// What `provider` printed, read: Claude's JSON result (its text, cost, tokens and the model that answered), Codex's JSONL events (its
@@ -640,6 +655,9 @@ pub async fn ask_within(
         None => String::new(),
     };
     let Ok(stdout) = outcome else { return Err(locale.get("advisor.error.timeout")) };
+    if let Some(why) = refusal(provider, &stdout) {
+        return Err(failed(&cut(&crate::git_workbench::redact_secret_text(&why), 400)));
+    }
     let answer = parse_output(provider, &stdout);
     if answer.body.is_empty() {
         let tail: String = crate::git_workbench::redact_secret_text(error_text.trim())
@@ -764,6 +782,30 @@ mod tests {
         let answer = parse_output("codex", codex);
         assert_eq!((answer.body.as_str(), answer.tokens), ("Use a lock.", Some(65)));
         assert_eq!(parse_output("pi", "  plain text\n").body, "plain text");
+    }
+
+    #[test]
+    fn a_nul_in_the_prompt_never_reaches_the_arguments() {
+        for provider in ["claude", "codex", "gemini", "pi"] {
+            let launch = launch(provider, None, "diff: a\0b").unwrap();
+            assert!(launch.args.iter().chain(&launch.stdin).all(|text| !text.contains('\0')), "{provider}");
+        }
+    }
+
+    /// Claude Code 2.1.335's result of a refused request: its text is the error's, not an answer.
+    #[test]
+    fn a_refused_request_is_no_answer() {
+        let result = |status: i64, error: bool| {
+            format!(r#"{{"type":"result","subtype":"success","is_error":{error},"api_error_status":{status},"result":"Invalid API key"}}"#)
+        };
+        for status in [401, 403, 429, 500, 529] {
+            assert_eq!(refusal("claude", &result(status, true)).as_deref(), Some("Invalid API key"), "{status}");
+        }
+        // What the prompt itself can cause stays an answer.
+        assert_eq!(refusal("claude", &result(400, true)), None);
+        assert_eq!(refusal("claude", &result(413, true)), None);
+        assert_eq!(refusal("claude", r#"{"type":"result","is_error":false,"api_error_status":null,"result":"VERDICT: MET"}"#), None);
+        assert_eq!(refusal("pi", &result(401, true)), None);
     }
 
     /// An opinion card saved with its pane comes back as it was; one still running when the app closed does not.
