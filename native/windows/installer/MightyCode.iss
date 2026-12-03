@@ -4,7 +4,7 @@
 ; in (docs/windows-app-update.md), which needs a folder this user can write and no administrator.
 ;
 ; From 0.5 the folder is the Rust + Tauri app's, made by scripts/build-tauri-windows.ps1 -Installer: MightyCode.exe beside
-; claude-mods, Agents, pets, LICENSE.txt and build-info.json. Only /DSourceDir differs; AppId, the exe's name and the install folder
+; claude-mods, Agents, pets, LICENSE.txt, ThirdPartyLicenses (MC-126: the third-party notices) and build-info.json. Only /DSourceDir differs; AppId, the exe's name and the install folder
 ; stay, so a 0.4.x install and its in-app update land in the same place (W9 plan D10). /DAppVersion is then major.minor.patch.
 ;
 ; MC-43: a folder with bin\mighty.exe (the Windows `mighty` command) gets the task that puts {app}\bin on this user's PATH
@@ -111,7 +111,8 @@ Type: files; Name: "{autoprograms}\Mighty Claude.lnk"
 Type: files; Name: "{autodesktop}\Mighty Claude.lnk"
 
 [Files]
-; The whole publish folder, dot folders included (claude-mods\.claude-plugin\plugin.json): the exe alone does not run.
+; The whole publish folder, dot folders included (claude-mods\.claude-plugin\plugin.json): the exe alone does not run. Its
+; ThirdPartyLicenses folder (MC-126) is installed with it.
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]

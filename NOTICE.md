@@ -45,7 +45,7 @@ react-native-webrtc가 담는 WebRTC 바이너리는 Google이 관리하는 WebR
 
 ## 앱에 함께 들어가는 그 밖의 구성 요소
 
-라이선스 전문은 `native/licenses/`에 있고, Mac 앱은 `Contents/Resources/ThirdPartyLicenses/`에 함께 들어갑니다.
+라이선스 전문은 `native/licenses/`에 있습니다. Mac 앱은 `Contents/Resources/ThirdPartyLicenses/`에, Windows 앱은 설치 폴더(와 zip)의 `ThirdPartyLicenses\`에 함께 들어갑니다. Windows에는 Mac에만 있는 터미널(Ghostty와 그 안에 묶인 것, bash-preexec)의 고지는 넣지 않습니다.
 
 - **Mac 앱**
   - 앱 안 브라우저가 없어 브라우저 엔진(Chromium Embedded Framework)을 담지 않습니다. 웹 페이지는 기본 브라우저에서 열립니다.
@@ -54,7 +54,7 @@ react-native-webrtc가 담는 WebRTC 바이너리는 Google이 관리하는 WebR
   - Node.js는 앱에 담지 않습니다.
 - **Windows 앱**: WebView2 SDK(`WebView2-LICENSE.txt`·`WebView2-NOTICE.txt`). 화면은 따로 설치된 Microsoft Edge WebView2 런타임이 그립니다. 0.4까지의 C# 앱이 담던 .NET·ASP.NET Core 런타임, Windows App SDK, Bouncy Castle, QRCoder, ZstdSharp, Win2D는 MC-125에서 그 앱과 함께 지웠습니다.
 - **릴레이와 모바일 앱**: 릴레이 서버(`relay/`)와 모바일 앱(`mobile/`)의 npm 의존성(`ws`, `@noble/curves`, `@noble/hashes`, `@noble/ciphers`, Expo 등)은 각 패키지의 `LICENSE`를 따르며 `package-lock.json`에 버전이 고정되어 있습니다. Cloudflare 릴레이(`relay/cloudflare/`)의 배포 코드에는 외부 패키지가 없습니다.
-- **앱 화면(맥·Windows 공통)**: 소스 미리보기와 변경사항(diff) 보기는 `@pierre/diffs`·`@pierre/highlights`·`@pierre/theme`·`@pierre/theming`(Apache License 2.0, `pierre-diffs-LICENSE.md`), 색칠은 Shiki(MIT, `shiki-LICENSE`, 문법과 테마는 각 원본의 라이선스를 따르며 `@shikijs/langs`·`@shikijs/themes`에 고지가 있습니다), diff 계산은 jsdiff(BSD 3-Clause, `jsdiff-LICENSE`), 터미널은 xterm.js·addon-fit(MIT), 아이콘은 아래의 Lucide, 그 밖에 hast-util-to-html(MIT, `hast-util-to-html-LICENSE`)·lru_map(MIT)을 씁니다. 버전은 `native/windows/web/package-lock.json`에 고정되어 있습니다.
+- **앱 화면(맥·Windows 공통)**: 소스 미리보기와 변경사항(diff) 보기는 `@pierre/diffs`·`@pierre/highlights`·`@pierre/theme`·`@pierre/theming`(Apache License 2.0, `pierre-diffs-LICENSE.md`), 색칠은 Shiki(MIT, `shiki-LICENSE`, 문법과 테마는 각 원본의 라이선스를 따르며 `@shikijs/langs`·`@shikijs/themes`에 고지가 있습니다), diff 계산은 jsdiff(BSD 3-Clause, `jsdiff-LICENSE`), 터미널은 xterm.js·addon-fit(MIT, `xterm-LICENSE`·`xterm-addon-fit-LICENSE`), 아이콘은 아래의 Lucide, 그 밖에 hast-util-to-html(MIT, `hast-util-to-html-LICENSE`)·lru_map(MIT, `lru_map-LICENSE`)을 씁니다. 버전은 `native/windows/web/package-lock.json`에 고정되어 있습니다.
 - 펫과 앱 아이콘: `assets/`(생성 기록 `generation.md`).
 
 ---
@@ -106,10 +106,10 @@ The screen-share (BETA) clipboard is compressed with zstd. The Android app carri
 
 ## Other components shipped in the apps
 
-The license texts are in `native/licenses/`; the Mac app carries them in `Contents/Resources/ThirdPartyLicenses/`.
+The license texts are in `native/licenses/`. The Mac app carries them in `Contents/Resources/ThirdPartyLicenses/`, the Windows app in `ThirdPartyLicenses\` of its install folder (and zip), without the notices of the Mac-only terminal (Ghostty and what is linked into it, bash-preexec).
 
 - **Mac app**: no browser engine (Chromium Embedded Framework is not shipped: there is no in-app browser, web pages open in the default browser). Ghostty (the terminal, GhosttyKit; its runtime files in `native/tauri/vendor/ghostty/`, MIT) with what is statically linked into it: Oniguruma (BSD 2-Clause), FreeType (under the FreeType License; Portions of this software are copyright © 2026 The FreeType Project (www.freetype.org). All rights reserved.), simdutf and Wuffs (under MIT), Highway (under BSD 3-Clause), libpng and zlib, in `Ghostty-*-LICENSE`. bash-preexec (MIT). Node.js is not shipped.
-- **The app's page (Mac and Windows)**: the source preview and the diff view use `@pierre/diffs`, `@pierre/highlights`, `@pierre/theme` and `@pierre/theming` (Apache License 2.0, `pierre-diffs-LICENSE.md`), Shiki for the colours (MIT, `shiki-LICENSE`; its grammars and themes keep their own licences, noted in `@shikijs/langs` and `@shikijs/themes`), jsdiff for the diff (BSD 3-Clause, `jsdiff-LICENSE`), xterm.js and addon-fit for the terminal (MIT), Lucide for the icons (below), hast-util-to-html (MIT, `hast-util-to-html-LICENSE`) and lru_map (MIT). Their versions are pinned in `native/windows/web/package-lock.json`.
+- **The app's page (Mac and Windows)**: the source preview and the diff view use `@pierre/diffs`, `@pierre/highlights`, `@pierre/theme` and `@pierre/theming` (Apache License 2.0, `pierre-diffs-LICENSE.md`), Shiki for the colours (MIT, `shiki-LICENSE`; its grammars and themes keep their own licences, noted in `@shikijs/langs` and `@shikijs/themes`), jsdiff for the diff (BSD 3-Clause, `jsdiff-LICENSE`), xterm.js and addon-fit for the terminal (MIT, `xterm-LICENSE`, `xterm-addon-fit-LICENSE`), Lucide for the icons (below), hast-util-to-html (MIT, `hast-util-to-html-LICENSE`) and lru_map (MIT, `lru_map-LICENSE`). Their versions are pinned in `native/windows/web/package-lock.json`.
 - **Windows app**: the WebView2 SDK (`WebView2-LICENSE.txt`, `WebView2-NOTICE.txt`); the page is drawn by the separately installed Microsoft Edge WebView2 Runtime. The self-contained .NET and ASP.NET Core runtimes, the Windows App SDK, Bouncy Castle, QRCoder, ZstdSharp and Win2D the 0.4 C# app shipped went with that app in MC-125.
 
 ## Provider marks

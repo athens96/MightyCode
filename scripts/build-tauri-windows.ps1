@@ -14,7 +14,7 @@
 #
 # Steps: the version check; npm ci (the page, the Tauri CLI); `tauri build --target <triple>` and MC-43's `mighty.exe` (crates/mighty-cli),
 # both release with the C runtime static through native/tauri/.cargo/config.toml, so RUSTFLAGS must be unset; both exes' PE machine; the
-# staging folder (MightyCode.exe, bin\mighty.exe, claude-mods, Agents, pets, LICENSE.txt, build-info.json) and its required files, exactly
+# staging folder (MightyCode.exe, bin\mighty.exe, claude-mods, Agents, pets, LICENSE.txt, ThirdPartyLicenses, build-info.json) and its required files, exactly
 # one MightyCode.exe and no link in it; check-imports.ps1 on both exes (no C runtime DLL); release\MightyCode-windows-<arch>.zip with the exe at its root, at most 512 MiB, and its .sha256; with -Installer the setup
 # program from native/windows/installer/MightyCode.iss and its .sha256. Needs Node, the Rust toolchain with the MSVC linker
 # (scripts/env.ps1 on the development PC) and, with -Installer, Inno Setup 6 (ISCC.exe, or MIGHTY_ISCC). Windows PowerShell 5.1 or 7.
@@ -158,6 +158,13 @@ try {
     New-Item -ItemType Directory -Force (Join-Path $OutputDirectory 'Assets') | Out-Null
     Copy-Item -LiteralPath (Join-Path $root 'assets\icons\MightyCode.ico') -Destination (Join-Path $OutputDirectory 'Assets\MightyCode.ico')
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $OutputDirectory 'LICENSE.txt')
+    # MC-126: the third-party notices, as the Mac bundle carries them (Contents/Resources/ThirdPartyLicenses), without the Mac-only
+    # terminal's (Ghostty and what is linked into it, bash-preexec): the WebView2 SDK and the page's libraries (NOTICE.md).
+    $notices = Join-Path $OutputDirectory 'ThirdPartyLicenses'
+    New-Item -ItemType Directory -Force $notices | Out-Null
+    Get-ChildItem -LiteralPath (Join-Path $root 'native\licenses') -File |
+        Where-Object { $_.Name -notlike 'Ghostty-*' -and $_.Name -notlike 'libghostty-*' -and $_.Name -notlike 'bash-preexec-*' } |
+        Copy-Item -Destination $notices
     $rustc = (& rustc --version) -join ' '
     $info = [ordered]@{
         architecture = $Architecture; version = $appVersion; engine = 'tauri'; rustc = $rustc; sourceCommit = $env:GITHUB_SHA
@@ -168,7 +175,9 @@ try {
     [IO.File]::WriteAllText((Join-Path $OutputDirectory 'build-info.json'), ($info | ConvertTo-Json) + "`n", $utf8)
 
     foreach ($required in @('MightyCode.exe', 'bin\mighty.exe', 'LICENSE.txt', 'build-info.json', 'claude-mods\.claude-plugin\plugin.json', 'Agents\pi-ask-user.js',
-            'Agents\opencode-questions.md', 'pets\mighty-raccoon\pet.json', 'pets\mighty-raccoon\spritesheet.webp', 'Assets\MightyCode.ico')) {
+            'Agents\opencode-questions.md', 'pets\mighty-raccoon\pet.json', 'pets\mighty-raccoon\spritesheet.webp', 'Assets\MightyCode.ico',
+            'ThirdPartyLicenses\WebView2-LICENSE.txt', 'ThirdPartyLicenses\WebView2-NOTICE.txt', 'ThirdPartyLicenses\xterm-LICENSE',
+            'ThirdPartyLicenses\lucide-LICENSE')) {
         if (-not (Test-Path (Join-Path $OutputDirectory $required) -PathType Leaf)) { throw "the package lacks $required" }
     }
     # What the 0.4.x stager refuses (AppUpdateService.Stage): a second MightyCode.exe anywhere, or a link.
