@@ -9,7 +9,12 @@ use serde_json::Value;
 
 #[test]
 fn continuation_links_round_trip_and_sanitize() {
-    let ws = Workspace { id: Some("ws1".into()), name: Some("Repo".into()), path: Some("/repo".into()), ..Workspace::default() };
+    let ws = Workspace {
+        id: Some("ws1".into()),
+        name: Some("Repo".into()),
+        path: Some(if cfg!(windows) { r"C:\repo".into() } else { "/repo".into() }),
+        ..Workspace::default()
+    };
     let mut links = Vec::new();
     // Self-link must be dropped; duplicates deduplicated; handoff stripped on continued_to; capped to 8 newest.
     links.push(ContinuationLink { pane_id: "p1".into(), title: Some("self".into()), provider: Some("claude".into()), handoff: None });

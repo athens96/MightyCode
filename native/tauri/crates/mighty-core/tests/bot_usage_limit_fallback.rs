@@ -13,7 +13,7 @@ fn pane_bot_fallback_and_origin_round_trip_and_normalize() {
     let ws = Workspace {
         id: Some("bots".into()),
         name: Some("Bots".into()),
-        path: Some("/bots".into()),
+        path: Some(if cfg!(windows) { r"C:\bots".into() } else { "/bots".into() }),
         bot_home: Some(true),
         ..Workspace::default()
     };
