@@ -1542,10 +1542,12 @@ pub fn count_tests(text: &str) -> usize {
         .count()
 }
 
+const RUST_SKIP_MARKER: &str = "#[ignore";
+
 /// The lines of `text` that skip a test: `#[ignore]`, `.skip(`, `xit(`, `it.todo(`, `@pytest.mark.skip`, `t.Skip(`, `@Disabled`, `XCTSkip`, ….
 pub fn count_skips(text: &str) -> usize {
     const MARKERS: [&str; 11] = [
-        "#[ignore",
+        RUST_SKIP_MARKER,
         ".skip(",
         ".skipIf(",
         ".todo(",
@@ -1561,6 +1563,15 @@ pub fn count_skips(text: &str) -> usize {
         .map(str::trim_start)
         .filter(|l| MARKERS.iter().any(|m| l.contains(m)) || starts_call(l, &["xit", "xtest", "xdescribe"]))
         .count()
+}
+
+/// Skip count scoped to `path`'s language so Rust `Iterator::skip` calls never trip JS/Python test-skip markers.
+pub fn count_skips_for(path: &str, text: &str) -> usize {
+    if path.ends_with(".rs") {
+        text.lines().map(str::trim_start).filter(|l| l.contains(RUST_SKIP_MARKER)).count()
+    } else {
+        count_skips(text)
+    }
 }
 
 /// Whether `line` starts with one of `names` followed by `(` (or a template literal for `.each`).
@@ -1598,7 +1609,7 @@ pub fn mark(path: &str, bytes: &[u8]) -> FileMark {
         return FileMark { hash, tests: 0, skips: 0, locked: true, verify };
     }
     let text = String::from_utf8_lossy(bytes);
-    FileMark { hash, tests: count_tests(&text), skips: count_skips(&text), locked: true, verify }
+    FileMark { hash, tests: count_tests(&text), skips: count_skips_for(path, &text), locked: true, verify }
 }
 
 /// Whether `path`'s `bytes` hold inline tests the guard counts without locking the file: a Rust source with a `#[cfg(test)]` module.
@@ -1610,7 +1621,7 @@ pub fn has_inline_tests(path: &str, bytes: &[u8]) -> bool {
 pub fn mark_counted(bytes: &[u8]) -> FileMark {
     let hash: String = Sha256::digest(bytes).iter().take(12).map(|b| format!("{b:02x}")).collect();
     let text = String::from_utf8_lossy(bytes);
-    FileMark { hash, tests: count_tests(&text), skips: count_skips(&text), locked: false, verify: false }
+    FileMark { hash, tests: count_tests(&text), skips: count_skips_for(".rs", &text), locked: false, verify: false }
 }
 
 /// What the guard locked at the loop's start: each protected file's mark.
@@ -2316,12 +2327,14 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                         }
                         if record.improvements.last().is_some_and(|imp| imp.outcome == ImprovementOutcome::Running) {
                             record.improvements.pop();
-                            for earlier in record.limit_runs.iter_mut().skip(limit_runs_before_turn) {
-                                earlier.in_turn = false;
-                                if reverted_partial {
-                                    earlier.changed_files = 0;
-                                    earlier.added = 0;
-                                    earlier.removed = 0;
+                            if let Some(tail) = record.limit_runs.get_mut(limit_runs_before_turn..) {
+                                for earlier in tail {
+                                    earlier.in_turn = false;
+                                    if reverted_partial {
+                                        earlier.changed_files = 0;
+                                        earlier.added = 0;
+                                        earlier.removed = 0;
+                                    }
                                 }
                             }
                             push_limit_run(
@@ -2632,8 +2645,10 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                         }
                         if record.iterations.last().is_some_and(|it| it.outcome == IterationOutcome::Running) {
                             record.iterations.pop();
-                            for earlier in record.limit_runs.iter_mut().skip(limit_runs_before_turn) {
-                                earlier.in_turn = false;
+                            if let Some(tail) = record.limit_runs.get_mut(limit_runs_before_turn..) {
+                                for earlier in tail {
+                                    earlier.in_turn = false;
+                                }
                             }
                             push_limit_run(
                                 &mut record.limit_runs,

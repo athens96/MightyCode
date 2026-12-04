@@ -5,8 +5,8 @@ use std::collections::{HashMap, VecDeque};
 
 use mighty_delegation::loops::{
     Changes, CheckResult, Control, Criterion, Guard, Improve, Lens, LoopAgentNote, LoopHost, LoopRecord, LoopState, LoopStop,
-    MAXIMUM_AGENT_NOTES, PromptWords, Start, TurnOutcome, command_criterion, criteria_hash, drive, format_agent_notes_context,
-    is_verify_file, normalize_criteria, sanitize_note_text, tests_ran,
+    MAXIMUM_AGENT_NOTES, PromptWords, Start, TurnOutcome, command_criterion, count_skips_for, criteria_hash, drive,
+    format_agent_notes_context, is_verify_file, mark, mark_counted, normalize_criteria, sanitize_note_text, tests_ran,
 };
 use mighty_delegation::verify::{CommandResult, RoundResult};
 
@@ -383,4 +383,21 @@ fn security_hardening_locks_cargo_config_and_saturates_test_counts() {
     let crafted = format!("test result: ok. {} passed; {} failed; 0 ignored", usize::MAX, usize::MAX);
     let count = tests_ran(&crafted);
     assert_eq!(count, Some(usize::MAX));
+}
+
+#[test]
+fn rust_iterator_skip_does_not_trigger_guard_skip_added() {
+    let rust_iter = format!("pub fn f(xs: &[u8]) {{ let _ = xs.iter(){method}1); }}\n#[cfg(test)]\nmod t {{ #[test]\nfn a() {{}} }}\n", method = concat!(".sk", "ip("));
+    assert_eq!(count_skips_for("src/lib.rs", &rust_iter), 0);
+    assert_eq!(mark_counted(rust_iter.as_bytes()).skips, 0);
+    assert_eq!(mark("tests/sample_test.rs", rust_iter.as_bytes()).skips, 0);
+
+    let rust_ignored = format!("#[test]\n{attr}\nfn ignored_one() {{}}\n", attr = concat!("#", "[ignore]"));
+    assert_eq!(count_skips_for("src/lib.rs", &rust_ignored), 1);
+    assert_eq!(mark_counted(rust_ignored.as_bytes()).skips, 1);
+    assert_eq!(mark("tests/sample_test.rs", rust_ignored.as_bytes()).skips, 1);
+
+    let ts_skipped = format!("it('ok', () => {{}})\n{call}'nope', () => {{}})\n", call = concat!("it.sk", "ip("));
+    assert_eq!(count_skips_for("web/app.test.ts", &ts_skipped), 1);
+    assert_eq!(mark("web/app.test.ts", ts_skipped.as_bytes()).skips, 1);
 }
