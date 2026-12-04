@@ -261,7 +261,7 @@ async fn answer(connection: &mut Connection, backend: &dyn Backend, auth: &Auth,
         | Command::BotSleep { .. }
         | Command::BotRun { .. }
         | Command::EventEmit { .. }) => backend.bot_command(command).await,
-        command @ (Command::LoopStart { .. } | Command::LoopStatus { .. } | Command::LoopStop { .. }) => {
+        command @ (Command::LoopStart { .. } | Command::LoopStatus { .. } | Command::LoopStop { .. } | Command::LoopNote { .. }) => {
             backend.loop_command(command).await
         }
         Command::ServerSshPair => backend.ssh_pair().await,

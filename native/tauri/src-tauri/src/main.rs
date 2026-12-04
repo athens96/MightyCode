@@ -41,6 +41,8 @@ mod control;
 mod conversation_search;
 #[cfg(test)]
 mod correctness_audit_tests;
+#[cfg(test)]
+mod loops_v070_tests;
 mod daemon;
 mod deep_link;
 mod delegation;

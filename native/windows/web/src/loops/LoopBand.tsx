@@ -5,7 +5,7 @@ import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
 import { openLoopDetail } from './events';
 import {
-  activeLoopForPane, criterionDetail, criterionTitle, drivenMinutes, firstFailingCriterion, formatMinutes, guardFlagWords, hasGuardFlags, iterationProgress, progressLine, ranLong,
+  activeLoopForPane, criterionDetail, criterionTitle, drivenMinutes, firstFailingCriterion, formatMinutes, guardFlagWords, hasGuardFlags, iterationProgress, progressLine, ranLong, sanitizeDisplayText,
 } from './model';
 import { StatusGlyph } from '../shell/parts';
 import { useNow } from './useNow';
@@ -38,6 +38,7 @@ export function LoopBand({ paneId }: { paneId: string }) {
   const guarded = hasGuardFlags(loop);
   // MC-141: what it does now; while the app checks, the bot itself is at rest and only this says the loop goes on.
   const doing = progressLine(loop, t, now);
+  const safeTitle = sanitizeDisplayText(loop.title);
 
   const stop = async () => {
     if (stopping) return;
@@ -57,7 +58,7 @@ export function LoopBand({ paneId }: { paneId: string }) {
       {loop.state === 'running' ? <StatusGlyph tone="run" size={13} /> : <Icon name="refresh-cw" size={12} weight={2.2} className="loop-band-icon" />}
       <span className="loop-band-label">{t('loop.ui.band.label')}</span>
       <span className="loop-band-sep" aria-hidden="true">·</span>
-      <span className="loop-band-title" title={loop.title}>{loop.title}</span>
+      <span className="loop-band-title" title={safeTitle}>{safeTitle}</span>
       <span className="loop-band-sep" aria-hidden="true">·</span>
       <span className="loop-band-iter">{t('loop.ui.iterationRatio', { n: current, max })}</span>
       {doing && (

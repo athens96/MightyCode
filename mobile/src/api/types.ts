@@ -702,6 +702,29 @@ export interface MobileLoopProgress {
   checks?: MobileLoopCheckProgress[];
 }
 
+export interface MobileLoopLimitRun {
+  kind: string;
+  n: number;
+  lens?: string | null;
+  runId?: string | null;
+  startedAt: string;
+  finishedAt?: string | null;
+  changedFiles: number;
+  added: number;
+  removed: number;
+  costUsd: number;
+  inTurn?: boolean;
+}
+
+export interface MobileLoopAgentNote {
+  id: string;
+  at: string;
+  from: string;
+  fromPaneId?: string | null;
+  text: string;
+  delivered?: boolean;
+}
+
 export interface MobileLoop {
   id: string;
   paneId: string;
@@ -717,6 +740,8 @@ export interface MobileLoop {
   limits: MobileLoopLimits;
   iterations: MobileLoopIteration[];
   improvements?: MobileLoopImprovement[];
+  limitRuns?: MobileLoopLimitRun[];
+  agentNotes?: MobileLoopAgentNote[];
   improveEnd?: string | null;
   improve?: { lenses: string[]; rounds: number } | null;
   judge?: string | null;

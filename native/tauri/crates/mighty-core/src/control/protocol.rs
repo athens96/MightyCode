@@ -178,6 +178,12 @@ pub enum Command {
     LoopStop {
         id: String,
     },
+    /// Peer agent or script status note sent to a loop without interrupting it; returns the loop and its live status.
+    LoopNote {
+        id: String,
+        text: String,
+        from: Option<String>,
+    },
 }
 
 impl Command {
@@ -204,6 +210,7 @@ impl Command {
             Command::LoopStart { .. } => "loop.start",
             Command::LoopStatus { .. } => "loop.status",
             Command::LoopStop { .. } => "loop.stop",
+            Command::LoopNote { .. } => "loop.note",
         }
     }
 
@@ -269,6 +276,13 @@ impl Command {
             }
             Command::LoopStop { id } => {
                 out.insert("loop".into(), json!(id));
+            }
+            Command::LoopNote { id, text, from } => {
+                out.insert("loop".into(), json!(id));
+                out.insert("text".into(), json!(text));
+                if let Some(from) = from {
+                    out.insert("from".into(), json!(from));
+                }
             }
             Command::PaneList { workspace } => {
                 if let Some(w) = workspace {
@@ -511,6 +525,17 @@ pub fn parse_request(line: &[u8]) -> Result<Request, ControlError> {
             },
         },
         "loop.stop" => Command::LoopStop { id: id_field(object, "loop")? },
+        "loop.note" => {
+            let text = text_field(object, "text")?;
+            if text.len() > MAX_TEXT_BYTES {
+                return Err(ControlError::new(ErrorCode::TooLarge, "the text is longer than 64 KB"));
+            }
+            Command::LoopNote {
+                id: id_field(object, "loop")?,
+                text,
+                from: optional_text(object, "from"),
+            }
+        }
         other => return Err(ControlError::bad(format!("unknown command '{}'", other.chars().take(40).collect::<String>()))),
     };
     Ok(Request { id, token, command })

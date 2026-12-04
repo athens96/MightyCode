@@ -48,7 +48,7 @@ pub async fn tool(host: &Arc<Host>, caller: &str, tool: &str, value: &str) -> Re
         LIST_BOTS => Ok(json!({ "bots": list(host, caller) })),
         ASK_BOT => {
             let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or_default();
-            // MC-144: a bot that may do more than the agent asking waits for the person's word.
+            // MC-144: a bot that may do more than the agent asking waits for the person's word (even when it runs a loop).
             let target = host.view().snapshot.bot_pane(&bot).map(|p| p.id().to_string());
             if let Some(target) = target.filter(|target| target != caller && crate::bot_guard::must_ask(host, caller, target)) {
                 // What would be refused anyway does not bother the person.
@@ -60,6 +60,28 @@ pub async fn tool(host: &Arc<Host>, caller: &str, tool: &str, value: &str) -> Re
                     Some(words) => json!({ "bot": shown(&bot), "refused": words }),
                     None => json!({ "bot": shown(&bot), "pending": true, "message": host.locale.get("bot.ask.approve.pending") }),
                 });
+            }
+            // A bot currently running or paused in a loop must never receive `control_send` from another agent
+            // (which would abort the loop as `stopReason: "person"`). Enforce `may_ask` first (budget, pause, asleep, no bot-chain),
+            // then deliver the peer message safely as a non-authoritative loop status note and return the live structured status.
+            if let Some(target_pane) = host.view().snapshot.bot_pane(&bot).map(|p| p.id().to_string())
+                && let Some(active_loop) = crate::loops::active_for_pane(host, &target_pane)
+            {
+                if let Err(refusal) = may_ask(host, caller, &bot) {
+                    return Ok(json!({ "bot": shown(&bot), "refused": refusal.words(host) }));
+                }
+                let (caller_name, target_title) = caller_and_title(host, caller, &target_pane);
+                return match crate::loops::post_agent_note(host, &active_loop.id, &caller_name, Some(caller.to_string()), prompt) {
+                    Ok((updated, loop_status)) => Ok(json!({
+                        "bot": shown(&bot),
+                        "pane": target_title,
+                        "loopId": updated.id,
+                        "deliveredToLoop": true,
+                        "loopStatus": loop_status,
+                        "next": "bot_answer",
+                    })),
+                    Err(words) => Ok(json!({ "bot": shown(&bot), "refused": words })),
+                };
             }
             // A refusal is an answer with its reason: a tool error reaches the agent only as the socket's one fixed sentence.
             let (pane, receipt) = match ask(host, caller, &bot, prompt).await {
@@ -80,6 +102,9 @@ pub async fn tool(host: &Arc<Host>, caller: &str, tool: &str, value: &str) -> Re
             }
             let mut answer = answer(host, &pane).await;
             answer["bot"] = json!(shown(&bot));
+            if let Some(loop_record) = crate::loops::latest_for_pane(host, &pane) {
+                answer["loopStatus"] = crate::loops::status_for_agent(host, &loop_record);
+            }
             Ok(answer)
         }
         _ => Err("Unknown agent tool.".into()),
@@ -446,7 +471,7 @@ impl AskRefusal {
 
 /// The handles of the bots another pane may ask (never the caller itself), with each one's pane title and state.
 pub fn list(host: &Host, caller: &str) -> Vec<Value> {
-    let rows: Vec<(String, Value)> = {
+    let rows: Vec<(String, String, Value)> = {
         let view = host.view();
         view.snapshot
             .bots()
@@ -455,6 +480,7 @@ pub fn list(host: &Host, caller: &str) -> Vec<Value> {
                 let bot = pane.bot.as_ref()?;
                 let workspace = view.snapshot.workspace(pane.workspace_id()).map(|w| w.name().to_string());
                 Some((
+                    pane.id().to_string(),
                     bot.handle.clone(),
                     json!({
                         "bot": format!("@{}", bot.handle),
@@ -469,11 +495,14 @@ pub fn list(host: &Host, caller: &str) -> Vec<Value> {
             })
             .collect()
     };
-    // MC-64: each bot's schedules and triggers, and its next run.
+    // MC-64: each bot's schedules and triggers, and its next run; plus loop status when the bot owns a loop.
     rows.into_iter()
-        .map(|(handle, mut row)| {
+        .map(|(pane_id, handle, mut row)| {
             row["jobs"] = json!(crate::automation::jobs_of_bot(&handle).iter().map(|j| j.name().to_string()).collect::<Vec<_>>());
             row["nextRun"] = json!(crate::automation::next_fire_of_bot(&handle).map(|at| at.to_rfc3339()));
+            if let Some(loop_record) = crate::loops::latest_for_pane(host, &pane_id) {
+                row["loop"] = crate::loops::status_for_agent(host, &loop_record);
+            }
             row
         })
         .collect()
@@ -483,11 +512,29 @@ fn first_line(text: &str, limit: usize) -> String {
     text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(limit).collect()
 }
 
+fn caller_and_title(host: &Host, caller: &str, target_pane: &str) -> (String, Option<String>) {
+    let view = host.view();
+    let from = view
+        .snapshot
+        .session(caller)
+        .map(|p| p.bot.as_ref().map(|b| format!("@{}", b.handle)).unwrap_or_else(|| p.title().to_string()))
+        .unwrap_or_else(|| "agent".to_string());
+    let title = view.snapshot.session(target_pane).map(|p| p.title().to_string());
+    (from, title)
+}
+
 /// Sends `prompt` to the bot `handle` names, for the agent in pane `caller`: refused when the caller is a bot, when it is the bot,
 /// when no pane is that bot and when the day's budget is spent; queued when the bot is busy. The bot's own permission mode and
 /// settings run the request (the caller widens nothing). The bot's pane id on success.
 pub async fn ask(host: &Arc<Host>, caller: &str, handle: &str, prompt: &str) -> Result<(String, String), AskRefusal> {
     let pane = may_ask(host, caller, handle)?;
+    // Even after human approval via `bot_guard`, never call `control_send` on an active loop pane (which would kill the loop).
+    if let Some(active_loop) = crate::loops::active_for_pane(host, &pane) {
+        let (caller_name, _) = caller_and_title(host, caller, &pane);
+        crate::loops::post_agent_note(host, &active_loop.id, &caller_name, Some(caller.to_string()), prompt)
+            .map_err(AskRefusal::Failed)?;
+        return Ok((pane, "loop-note".to_string()));
+    }
     let receipt = crate::phone::control_send(host, &pane, prompt).await.map_err(|(_, words)| AskRefusal::Failed(words))?;
     lock(&ASKED).insert(pane.clone(), prompt.trim().to_string());
     Ok((pane, receipt))

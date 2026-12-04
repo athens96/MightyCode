@@ -26,7 +26,7 @@ import { setReviewQueue, toggleReview, useReviewOpen, useReviewQueue, type Revie
 import { LoopTab } from '../loops/LoopTab';
 import { closeLoopDetail, openLoopDetail } from '../loops/events';
 import { loopCounts, loopMatches, loopOfBotPane } from '../loops/model';
-import { useLoopLines } from '../loops/useLoopLines';
+import { useLoopLine, useLoopLines } from '../loops/useLoopLines';
 
 export const sidebarSearchId = 'sidebar-search';
 
@@ -128,7 +128,7 @@ const PaneRow = memo(function PaneRow({ info, active, child }: { info: PaneInfo;
   const choose = useChoosePane();
   const narrow = useStoreSelector((state) => (state.snapshot?.sidebarWidth ?? sidebarDefaultWidth) < narrowSidebar);
   // MC-141: while the app checks or judges, the pane itself is at rest: its row says the loop goes on.
-  const doing = useLoopLines()(info.id);
+  const doing = useLoopLine(info.id);
   // MC-207: a loop's own bot: its `@name` shows the loop in the 루프 tab rather than the bot in the 봇 tab.
   const botLoopId = useStoreSelector((state) => (info.bot && state.loops.enabled ? loopOfBotPane(state.loops.loops, info.id)?.id : undefined));
   // MC-28: the source's title as it is now (its saved one when it is closed).

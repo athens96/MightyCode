@@ -379,6 +379,58 @@ export function progressWords(loop: LoopRecord, t: Translate): string {
   }
 }
 
+// Trojan-Source Bidi overrides/isolates and C0/C1 control characters (excluding \t, \n, \r).
+const DISPLAY_CONTROL_BIDI_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
+/** Strips Trojan-Source Bidi override and non-printing control chars from untrusted display strings (paths, branches, stdout lines, notes). */
+export function sanitizeDisplayText(text: string): string {
+  return text.replace(DISPLAY_CONTROL_BIDI_RE, '');
+}
+
+/** Explains *why* the running loop is currently at its active step, so developers see the reason at a glance. */
+export function whyProgressNow(loop: LoopRecord, t: Translate): string {
+  const progress = loop.progress;
+  if (!progress || loop.state !== 'running') return '';
+  const improving = (loop.improvements ?? []).find((i) => i.outcome === 'running');
+  switch (progress.step) {
+    case 'prepare': return t('loop.ui.progress.why.prepare');
+    case 'baseline': return t('loop.ui.progress.why.baseline');
+    case 'build': return t('loop.ui.progress.why.build');
+    case 'check': return t('loop.ui.progress.why.check');
+    case 'recheck': return t('loop.ui.progress.why.recheck');
+    case 'judge': return t('loop.ui.progress.why.judge');
+    case 'improve': return t('loop.ui.progress.why.improve', { lens: improving ? lensWords(improving.lens, t) : '' });
+    case 'repair': {
+      const prev = [...loop.iterations].reverse().find((it) => it.outcome !== 'running');
+      if (prev && prev.failed.length > 0) {
+        return t('loop.ui.round.why.failed', { names: prev.failed.map((id) => failedCriterionLabel(id, loop.criteria)).join(', ') });
+      }
+      const latestJudge = (loop.judgements ?? [])[(loop.judgements?.length ?? 0) - 1];
+      if (latestJudge?.verdict === 'notMet') return t('loop.ui.round.why.judge');
+      const flag = loop.guard?.flags?.[0];
+      if (flag) return t('loop.ui.round.why.guard', { flag: guardFlagWords(flag, t) });
+      return t('loop.ui.round.why.repair');
+    }
+    default: return '';
+  }
+}
+
+const pauseGuideKeys: Readonly<Record<string, string>> = {
+  usageLimit: 'loop.ui.pause.guide.usageLimit',
+  judgeRejected: 'loop.ui.pause.guide.judgeRejected',
+  judgeWithheld: 'loop.ui.pause.guide.judgeWithheld',
+  checkTimedOut: 'loop.ui.pause.guide.checkTimedOut',
+  filesChanged: 'loop.ui.pause.guide.filesChanged',
+  guardLost: 'loop.ui.pause.guide.guardLost',
+  restoreFailed: 'loop.ui.pause.guide.restoreFailed',
+};
+
+/** Guided next-step locale key explaining what to do when a loop is paused. */
+export function pauseGuideKey(loop: Pick<LoopRecord, 'pauseReason'>): string {
+  const reason = loop.pauseReason ?? '';
+  return Object.hasOwn(pauseGuideKeys, reason) ? pauseGuideKeys[reason]! : 'loop.ui.pause.guide.manual';
+}
+
 /** The one line the lists and the band show: what it does, the check that runs, and for how long. */
 export function progressLine(loop: LoopRecord, t: Translate, now: number): string {
   const words = progressWords(loop, t);

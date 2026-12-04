@@ -185,6 +185,14 @@ fn hash_records(
         if let Some(j) = r.judgements.last() {
             (&j.at, std::mem::discriminant(&j.verdict), &j.reason).hash(&mut hash);
         }
+        r.limit_runs.len().hash(&mut hash);
+        if let Some(lr) = r.limit_runs.last() {
+            (&lr.run_id, &lr.kind, lr.changed_files, lr.in_turn, &lr.finished_at).hash(&mut hash);
+        }
+        r.agent_notes.len().hash(&mut hash);
+        if let Some(note) = r.agent_notes.last() {
+            (&note.id, &note.from, &note.text, &note.at, note.delivered).hash(&mut hash);
+        }
         for c in &r.criteria {
             (&c.id, std::mem::discriminant(&c.status), c.evidence.as_ref().map(|e| (&e.at, &e.summary))).hash(&mut hash);
         }
@@ -246,8 +254,11 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRe
     let l = host.locale;
     let action = parse(&request.id, &request.verb, &request.body)?;
     let allowed = request.allowed.as_deref();
-    let (_, records) = crate::loops::list_snapshot(host);
-    let visible_ids: Vec<String> = records.iter().filter(|r| sees(snapshot, allowed, &r.workspace_id)).map(|r| r.id.clone()).collect();
+    // Avoid cloning all 50 loop records just to verify workspace visibility for one loop id.
+    let visible_ids: Vec<String> = crate::loops::workspace_of(host, action.id())
+        .filter(|ws| sees(snapshot, allowed, ws))
+        .map(|_| vec![action.id().to_string()])
+        .unwrap_or_default();
     check(&action, &visible_ids, &request.device, &l)?;
     let busy = |words: String| refusal(409, words);
     let record = match action {

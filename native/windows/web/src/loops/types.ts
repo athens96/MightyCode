@@ -134,6 +134,31 @@ export interface LoopProgress {
   checks?: LoopCheckProgress[];
 }
 
+/** MC-230: a run interrupted by a usage limit (switched in-place or paused), preserved for run history & cost parity. */
+export interface LoopLimitRun {
+  runId?: string | null;
+  kind: string;
+  lens?: LoopLens | null;
+  startedAt: string;
+  finishedAt?: string | null;
+  changedFiles: number;
+  added: number;
+  removed: number;
+  costUsd: number;
+  resetsAt?: string | null;
+  inTurn?: boolean;
+}
+
+/** A peer agent status message / coordination note delivered to a loop without interrupting it. */
+export interface LoopAgentNote {
+  id: string;
+  from: string;
+  fromPaneId?: string | null;
+  text: string;
+  at: string;
+  delivered?: boolean;
+}
+
 export interface LoopRecord {
   id: string;
   paneId: string;
@@ -184,6 +209,10 @@ export interface LoopRecord {
   limitResetsAt?: string | null;
   /** MC-227: previous agent when this loop switched agents in-place after hitting a usage limit. */
   switchedFromProvider?: string | null;
+  /** MC-230: runs interrupted by a usage limit, kept so run history and costs reconcile. */
+  limitRuns?: LoopLimitRun[];
+  /** Peer agent status updates / messages sent to this loop without interrupting it. */
+  agentNotes?: LoopAgentNote[];
   /** MC-141: what it does now. */
   progress?: LoopProgress | null;
 }

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import type { MobileLoop, MobileLoopJudgement, MobileLoopRound } from '@/api/types';
@@ -18,7 +18,8 @@ import {
   loopRowDetail,
   planDone,
   ranLong,
-  stateChip,
+  rowChip,
+  sanitizeDisplayText,
   turnLabel,
   useKindLabel,
   verdictChip,
@@ -46,7 +47,7 @@ function clockOf(iso: string | undefined): string {
  * One loop in a grouped list: circular status dot, title, workspace/@bot pill, state label,
  * live detail line, and a time warning pill when driven past `maxMinutes`. Uniform borders, never a coloured edge.
  */
-export function LoopRow({
+export const LoopRow = memo(function LoopRow({
   hostId,
   loop,
   first,
@@ -60,15 +61,17 @@ export function LoopRow({
   const palette = usePalette();
   const styles = useStyles(makeStyles);
   const now = useNow(15_000, loop.state === 'running');
-  const chip = stateChip(loop, t);
+  const chip = rowChip(loop, Boolean(loop.paneOpen), t);
   const { detail } = loopRowDetail(loop, t, now);
+  const safeTitle = sanitizeDisplayText(loop.title);
+  const safeDetail = sanitizeDisplayText(detail);
   const long = ranLong(loop, now);
   const elapsed = drivenMinutes(loop, now);
 
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={t('phone.loops.rowLabel', { title: loop.title, state: chip.label, detail })}
+      accessibilityLabel={t('phone.loops.rowLabel', { title: safeTitle, state: chip.label, detail: safeDetail })}
       onPress={() => router.push(`/host/${hostId}/loop/${encodeURIComponent(loop.id)}`)}
       style={({ pressed }) => [styles.row, first && styles.first, last && styles.last, pressed && styles.pressed]}
     >
@@ -79,7 +82,7 @@ export function LoopRow({
       <View style={styles.body}>
         <View style={styles.headLine}>
           <Text numberOfLines={1} style={styles.title}>
-            {loop.title}
+            {safeTitle}
           </Text>
           <View style={styles.spacer} />
           <Text style={[styles.stateWord, { color: toneColors(palette, chip.tone).ink }]}>{chip.label}</Text>
@@ -89,21 +92,21 @@ export function LoopRow({
             {loop.bot ? (
               <View style={styles.tag}>
                 <Text numberOfLines={1} style={styles.tagText}>
-                  @{loop.bot}
+                  @{sanitizeDisplayText(loop.bot)}
                 </Text>
               </View>
             ) : null}
             {loop.workspace ? (
               <View style={styles.tag}>
                 <Text numberOfLines={1} style={styles.tagText}>
-                  {loop.workspace}
+                  {sanitizeDisplayText(loop.workspace)}
                 </Text>
               </View>
             ) : null}
           </View>
         ) : null}
         <Text numberOfLines={2} style={styles.line}>
-          {detail}
+          {safeDetail}
         </Text>
         {long ? (
           <View style={styles.longChip}>
@@ -116,7 +119,7 @@ export function LoopRow({
       </View>
     </Pressable>
   );
-}
+});
 
 /** One judge verdict inside a turn or standalone before any turn. */
 export function JudgementCard({ judgement }: { judgement: MobileLoopJudgement }) {
@@ -141,7 +144,7 @@ export function JudgementCard({ judgement }: { judgement: MobileLoopJudgement })
         <View style={styles.spacer} />
         <Text style={styles.metaText}>{clockOf(judgement.at) || judgement.at}</Text>
       </View>
-      {judgement.reason ? <Text style={styles.bodyText}>{judgement.reason}</Text> : null}
+      {judgement.reason ? <Text style={styles.bodyText}>{sanitizeDisplayText(judgement.reason)}</Text> : null}
     </View>
   );
 }
@@ -150,7 +153,7 @@ export function JudgementCard({ judgement }: { judgement: MobileLoopJudgement })
  * Collapsible per-turn record for an iteration or improvement: summary header + failed/judge pills when closed,
  * full Why / Plan / Work / Result / Changed files / Judgements when opened.
  */
-export function LoopRoundCard({
+export const LoopRoundCard = memo(function LoopRoundCard({
   loop,
   turn,
   why,
@@ -165,7 +168,7 @@ export function LoopRoundCard({
   round: MobileLoopRound | null;
   open: boolean;
   now: number;
-  onToggle: () => void;
+  onToggle: (turnKey: string) => void;
 }) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
@@ -198,7 +201,7 @@ export function LoopRoundCard({
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
-        onPress={onToggle}
+        onPress={() => onToggle(turn.key)}
         style={({ pressed }) => [styles.roundHead, pressed && styles.pressedSoft]}
       >
         <Icon name={open ? 'chevronDown' : 'chevronRight'} color={palette.textMuted} size={14} strokeWidth={2.4} />
@@ -250,21 +253,21 @@ export function LoopRoundCard({
           {!open && lacking ? (
             <View style={[styles.pill, { backgroundColor: palette.waitSoft }]}>
               <Text numberOfLines={2} style={[styles.pillText, { color: palette.warning }]}>
-                {t('loop.ui.round.lacking', { reason: lacking })}
+                {t('loop.ui.round.lacking', { reason: sanitizeDisplayText(lacking) })}
               </Text>
             </View>
           ) : null}
           {!open && judgeUnavailable ? (
             <View style={[styles.pill, { backgroundColor: palette.waitSoft }]}>
               <Text numberOfLines={2} style={[styles.pillText, { color: palette.warning }]}>
-                {t('loop.ui.round.judgeUnavailable', { reason: judgeUnavailable })}
+                {t('loop.ui.round.judgeUnavailable', { reason: sanitizeDisplayText(judgeUnavailable) })}
               </Text>
             </View>
           ) : null}
           {!open &&
             (line ? (
               <Text numberOfLines={2} style={styles.line}>
-                {line}
+                {sanitizeDisplayText(line)}
               </Text>
             ) : plan.all > 0 ? (
               <Text style={styles.line}>{t('loop.ui.round.planCount', { done: plan.done, all: plan.all })}</Text>
@@ -397,7 +400,7 @@ export function LoopRoundCard({
                               <View style={styles.spacer} />
                               {dur ? <Text style={styles.metaText}>{dur}</Text> : null}
                             </View>
-                            {check.summary ? <Text style={styles.line}>{check.summary}</Text> : null}
+                            {check.summary ? <Text style={styles.line}>{sanitizeDisplayText(check.summary)}</Text> : null}
                           </View>
                         </View>
                       );
@@ -407,7 +410,7 @@ export function LoopRoundCard({
                 {round.answer ? (
                   <View style={styles.listGap}>
                     <Text numberOfLines={longAnswer && !showWholeAnswer ? 10 : undefined} style={styles.bodyText}>
-                      {round.answer}
+                      {sanitizeDisplayText(round.answer)}
                     </Text>
                     {longAnswer ? (
                       <Pressable accessibilityRole="button" onPress={() => setShowWholeAnswer((v) => !v)}>
@@ -448,7 +451,9 @@ export function LoopRoundCard({
                         <View key={file.path} style={styles.fileRow}>
                           <Text style={[styles.fileStatus, { color: statusColor }]}>{file.status}</Text>
                           <Text numberOfLines={1} style={styles.filePath}>
-                            {file.status === 'R' && file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
+                            {file.status === 'R' && file.oldPath
+                              ? `${sanitizeDisplayText(file.oldPath)} → ${sanitizeDisplayText(file.path)}`
+                              : sanitizeDisplayText(file.path)}
                           </Text>
                           {file.added !== undefined ? (
                             <Text style={[styles.monoMeta, { color: palette.success }]}>+{file.added}</Text>
@@ -495,7 +500,7 @@ export function LoopRoundCard({
       ) : null}
     </View>
   );
-}
+});
 
 /**
  * Dashboard strip shown when any paired host has active or paused loops; surfaces running/waiting counts

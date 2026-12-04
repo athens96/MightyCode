@@ -1,8 +1,10 @@
-// MC-231: the end of a loop: the final report's "what it did" and "what changed", and the bar under it that merges, then finishes the loop.
+// MC-231: the end of a loop: the final report's "what it did" and "what changed", and the bar under it that merges, hands off to the main project/release, then finishes the loop.
 import { memo, useEffect, useState } from 'react';
 import { useServices } from '../app/context';
 import { Markdown } from '../conversation/MarkdownView';
+import { useReferenceClick, useReferenceKey } from '../conversation/referenceClick';
 import { Icon } from '../icons/Icon';
+import { sanitizeDisplayText, verdictChip } from './model';
 import { turnLabel } from './LoopRoundCard';
 import { reportSteps, type LoopReportSummary as ReportData } from './report';
 import { whyTurn, type LoopRoundsAnswer } from './rounds';
@@ -12,7 +14,7 @@ import type { LoopRecord } from './types';
 const STEPS_SHOWN = 6;
 
 /** What a finished loop did, turn by turn, then what is different now. */
-export function LoopFinalReport({ loop, report, rounds, onJumpToTurn }: {
+export const LoopFinalReport = memo(function LoopFinalReport({ loop, report, rounds, onJumpToTurn }: {
   loop: LoopRecord;
   report: ReportData;
   rounds: LoopRoundsAnswer | null;
@@ -22,11 +24,15 @@ export function LoopFinalReport({ loop, report, rounds, onJumpToTurn }: {
   const [allSteps, setAllSteps] = useState(false);
   const [wholeResult, setWholeResult] = useState(false);
   useEffect(() => { setAllSteps(false); setWholeResult(false); }, [loop.id]);
+  const onReferenceClick = useReferenceClick();
+  const onReferenceKey = useReferenceKey();
 
   const steps = reportSteps(report.turns, rounds);
   const shown = allSteps ? steps : steps.slice(0, STEPS_SHOWN);
-  const { conclusion, changes } = report;
+  const { conclusion, changes, criteria, improvements, latestJudgement } = report;
   const longResult = conclusion !== null && (conclusion.answer.length > 1800 || conclusion.answer.split('\n').length > 28);
+  const judgeChip = latestJudgement ? verdictChip(latestJudgement.judgement, t) : null;
+  const criteriaTone = criteria.failed > 0 ? 'err' : criteria.total > 0 && criteria.passed === criteria.total ? 'done' : 'stop';
 
   return (
     <>
@@ -41,7 +47,7 @@ export function LoopFinalReport({ loop, report, rounds, onJumpToTurn }: {
                   <button type="button" className="loop-final-step" data-testid="loop-final-step" onClick={() => onJumpToTurn(turn.key)}>
                     <span className={'loop-dot tone-' + label.chip.tone} aria-hidden="true" />
                     <span className="loop-final-step-name">{label.name}</span>
-                    <span className="loop-final-step-text">{summary || whyTurn(loop, report.turns, index, t)}</span>
+                    <span className="loop-final-step-text">{sanitizeDisplayText(summary || whyTurn(loop, report.turns, index, t))}</span>
                     <span className={'loop-state-chip tone-' + label.chip.tone}>{label.chip.label}</span>
                   </button>
                 </li>
@@ -58,8 +64,40 @@ export function LoopFinalReport({ loop, report, rounds, onJumpToTurn }: {
 
       <section className="loop-final-part" data-testid="loop-final-changed">
         <h4 className="loop-final-label">{t('loop.ui.final.changed')}</h4>
+        <div className="loop-final-outcome-strip" data-testid="loop-final-outcome-strip">
+          {criteria.total > 0 && (
+            <span className={'loop-state-chip tone-' + criteriaTone}>
+              {t('loop.ui.report.metric.criteriaPassed', { passed: criteria.passed, total: criteria.total })}
+            </span>
+          )}
+          {criteria.newTestAdded && (
+            <span className="loop-state-chip tone-done">
+              {t('loop.ui.report.newTestAdded', { count: criteria.newTestCount })}
+            </span>
+          )}
+          {judgeChip && (
+            <span className={'loop-state-chip tone-' + judgeChip.tone}>
+              {t('loop.ui.judge.title')} · {judgeChip.label}
+            </span>
+          )}
+          {improvements.kept > 0 && (
+            <span className="loop-state-chip tone-done">
+              {t('loop.ui.report.metric.improveKept', { kept: improvements.kept, total: improvements.total })}
+            </span>
+          )}
+          {changes.files > 0 && (
+            <span className="loop-meta-pill mono">
+              {t('loop.ui.report.metric.filesCount', { count: changes.files })} (+{changes.added} −{changes.removed})
+            </span>
+          )}
+          {loop.mergedCommit && (
+            <span className="loop-state-chip tone-done mono" data-testid="loop-final-merged-sha">
+              {t('loop.ui.state.merged')} · {sanitizeDisplayText(loop.mergedCommit.slice(0, 8))}
+            </span>
+          )}
+        </div>
         {conclusion && (
-          <div className="loop-final-result" data-testid="loop-report-conclusion">
+          <div className="loop-final-result" data-testid="loop-report-conclusion" onClick={onReferenceClick} onKeyDown={onReferenceKey}>
             <div className={longResult && !wholeResult ? 'loop-final-result-cut' : undefined}>
               <Markdown text={conclusion.answer} />
             </div>
@@ -81,11 +119,12 @@ export function LoopFinalReport({ loop, report, rounds, onJumpToTurn }: {
       </section>
     </>
   );
-}
+});
 
-/** Under the report of a loop that passed, always in sight: merge its work, then finish the loop. */
+/** Under the report of a loop that passed, always in sight: merge its work, hand off to main project/release, then finish the loop. */
 export const LoopFinishBar = memo(function LoopFinishBar({
   loop, report, onViewPane, onDiscard, busy = false, mergeAction = null, baseBranch, onMerge, onCloseLoop, onResolve, mergeBlocked = false, mergeNote = null,
+  onCreatePr, onOpenChecks, onOpenGit, onOpenTasks, onOpenWorkMap,
 }: {
   loop: LoopRecord;
   report: ReportData;
@@ -104,14 +143,25 @@ export const LoopFinishBar = memo(function LoopFinishBar({
   mergeBlocked?: boolean;
   /** MC-206: why the last merge did not happen, or what happens now (the bot resolving). */
   mergeNote?: string | null;
+  /** Open a pull request from the loop's branch before merging. */
+  onCreatePr?: () => void;
+  /** Open pre-merge checks in Git Workbench for the loop's worktree. */
+  onOpenChecks?: () => void;
+  /** Handoff after merge: open main project Git Workbench (push/tag/release). */
+  onOpenGit?: () => void;
+  /** Handoff after merge: open main project release tasks. */
+  onOpenTasks?: () => void;
+  /** Handoff after merge: open main project Work Map. */
+  onOpenWorkMap?: () => void;
 }) {
   const { t } = useServices();
   const { review } = report;
   const open = review === 'open';
   const merges = open && mergeAction !== null && onMerge !== undefined;
-  const base = baseBranch || 'main';
+  const base = sanitizeDisplayText(baseBranch || 'main');
+  const hasHandoff = Boolean(onOpenGit || onOpenTasks || onOpenWorkMap);
   const words = open ? t('loop.ui.finish.open', { base })
-    : review === 'merged' ? t('loop.ui.detail.merged', { sha: (loop.mergedCommit ?? '').slice(0, 8) })
+    : review === 'merged' ? t('loop.ui.detail.merged', { sha: sanitizeDisplayText((loop.mergedCommit ?? '').slice(0, 8)) })
       : review === 'closed' ? t('loop.ui.detail.reviewClosed')
         : t(loop.bot ? 'loop.ui.finish.noChanges' : 'loop.ui.finish.inPlace');
 
@@ -125,13 +175,22 @@ export const LoopFinishBar = memo(function LoopFinishBar({
                 {open ? <span className="loop-finish-number">1</span> : <Icon name="circle-check" size={14} weight={2.2} />}
                 {t('loop.ui.finish.stepMerge')}
               </li>
-              <li className={open ? 'later' : 'now'} aria-current={open ? undefined : 'step'}>
-                <span className="loop-finish-number">2</span>
+              {hasHandoff && (
+                <li className={open ? 'later' : 'now'} aria-current={open ? undefined : 'step'}>
+                  <span className="loop-finish-number">2</span>
+                  {t('loop.ui.finish.stepRelease')}
+                </li>
+              )}
+              <li className={open ? 'later' : 'now'} aria-current={!open && !hasHandoff ? 'step' : undefined}>
+                <span className="loop-finish-number">{hasHandoff ? 3 : 2}</span>
                 {t('loop.ui.detail.closeLoop')}
               </li>
             </ol>
           )}
           <p className="loop-finish-text">{words}</p>
+          {!open && review === 'merged' && hasHandoff && (
+            <p className="loop-finish-text" data-testid="loop-finish-merged-next">{t('loop.ui.finish.mergedNext', { base })}</p>
+          )}
           {!open && <p className="loop-finish-text">{t('loop.ui.finish.closeNote')}</p>}
           {open && mergeNote && <p className="loop-finish-note" role="status" data-testid="loop-merge-note">{mergeNote}</p>}
         </div>
@@ -140,6 +199,20 @@ export const LoopFinishBar = memo(function LoopFinishBar({
             <button type="button" className="loop-btn danger" data-testid="loop-discard" disabled={busy}
               title={t('loop.ui.action.discardHelp')} onClick={onDiscard}>
               {t('loop.ui.action.discard')}
+            </button>
+          )}
+          {open && onOpenChecks && (
+            <button type="button" className="loop-btn" data-testid="loop-open-checks" disabled={busy}
+              title={t('loop.ui.finish.checksHelp')} onClick={onOpenChecks}>
+              <Icon name="clipboard-check" size={14} weight={2} />
+              <span>{t('loop.ui.finish.checks')}</span>
+            </button>
+          )}
+          {open && onCreatePr && merges && (
+            <button type="button" className="loop-btn" data-testid="loop-create-pr" disabled={busy || mergeBlocked}
+              title={t('loop.ui.finish.createPrHelp', { base })} onClick={onCreatePr}>
+              <Icon name="git-fork" size={14} weight={2} />
+              <span>{t('loop.ui.finish.createPr')}</span>
             </button>
           )}
           {open && (
@@ -158,6 +231,27 @@ export const LoopFinishBar = memo(function LoopFinishBar({
             <button type="button" className="loop-btn primary" data-testid="loop-resolve" disabled={busy}
               title={t('loop.ui.detail.resolveHelp', { base })} onClick={onResolve}>
               {t('loop.ui.detail.resolve')}
+            </button>
+          )}
+          {!open && onOpenGit && (
+            <button type="button" className="loop-btn" data-testid="loop-handoff-git" disabled={busy}
+              title={t('loop.ui.finish.openGitHelp')} onClick={onOpenGit}>
+              <Icon name="git-branch" size={14} weight={2} />
+              <span>{t('loop.ui.finish.openGit')}</span>
+            </button>
+          )}
+          {!open && onOpenTasks && (
+            <button type="button" className="loop-btn" data-testid="loop-handoff-tasks" disabled={busy}
+              title={t('loop.ui.finish.openTasksHelp')} onClick={onOpenTasks}>
+              <Icon name="play" size={14} weight={2} />
+              <span>{t('loop.ui.finish.openTasks')}</span>
+            </button>
+          )}
+          {!open && onOpenWorkMap && (
+            <button type="button" className="loop-btn" data-testid="loop-handoff-workmap" disabled={busy}
+              title={t('loop.ui.finish.openWorkMapHelp')} onClick={onOpenWorkMap}>
+              <Icon name="map" size={14} weight={2} />
+              <span>{t('loop.ui.finish.openWorkMap')}</span>
             </button>
           )}
           {!open && onCloseLoop && (

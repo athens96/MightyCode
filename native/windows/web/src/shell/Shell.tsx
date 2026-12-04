@@ -128,7 +128,8 @@ function useShortcuts(blocked: boolean) {
 
 export function Shell() {
   const { t, bridge, store } = useServices();
-  const { hasSnapshot, collapsed, savedWidth, hasWorkspaces, snapshotLayout, shell, selected, hasNatives, hasPicture, blocked, loopsEnabled, loops } = useStoreSelector(
+  const [selectedLoopId, setSelectedLoopId] = useState<string | null>(null);
+  const { hasSnapshot, collapsed, savedWidth, hasWorkspaces, snapshotLayout, shell, selected, hasNatives, hasPicture, blocked } = useStoreSelector(
     (state) => ({
       hasSnapshot: state.snapshot !== null,
       collapsed: state.snapshot?.sidebarCollapsed ?? false,
@@ -140,12 +141,13 @@ export function Shell() {
       hasNatives: state.natives.length > 0,
       hasPicture: state.picture !== undefined,
       blocked: state.dialogs.length > 0 || state.natives.length > 0 || state.picture !== undefined || (state.shell?.dialogOpen ?? false),
-      loopsEnabled: state.loops.enabled,
-      loops: state.loops.loops,
     }),
     shallowEqual,
   );
-  const [selectedLoopId, setSelectedLoopId] = useState<string | null>(null);
+  // Subscribe only to the currently open loop (if any) so background loop progress ticks never re-render Shell.
+  const selectedLoop = useStoreSelector(
+    (state) => (selectedLoopId ? state.loops.loops.find((l) => l.id === selectedLoopId && (state.loops.enabled || l.state === 'running')) ?? null : null),
+  );
   useEffect(() => {
     const onOpenLoop = (event: Event) => {
       const id = (event as CustomEvent<string>).detail;
@@ -305,8 +307,6 @@ export function Shell() {
   useMenu(blocked || modalPanelOpen, openUsageReportFromMenu);
   if (!hasSnapshot || !shell) return <div className="shell-loading" data-testid="loading">{t('launch.preparing')}</div>;
   const width = live ?? savedWidth;
-  // MC-149: a running one stays open (its pane's band leads to it) when loops were turned off.
-  const selectedLoop = loops.find((l) => l.id === selectedLoopId && (loopsEnabled || l.state === 'running')) ?? null;
   const header = selectedLoop || shell.dashboard ? undefined : shell.header;
   const counts = header ? shell.workspaces.find((w) => w.id === header.id)?.counts : undefined;
   const main = selectedLoop ? <LoopDetail key={selectedLoop.id} loop={selectedLoop} />

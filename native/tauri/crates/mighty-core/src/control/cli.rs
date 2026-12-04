@@ -39,6 +39,8 @@ usage: mighty <command> [options]
   mighty loop start <pane> --goal <text> --check <name=command>… [--max-iterations N] [--warn-minutes M]
                                                   drive a pane until every check passes (Loops (beta) on)
   mighty loop status [<id>]                       the loops, or one
+  mighty loop note <id|@bot> <message> [--from <name>]
+                                                  send a status note to a loop without interrupting it
   mighty loop stop <id>                           stop a loop
 
   --profile <folder>   the app's data folder when it runs with --profile
@@ -99,6 +101,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
                 | "--max-minutes"
                 | "--warn-minutes"
                 | "--max-cost"
+                | "--from"
         )
     };
     let mut after_dashes = false;
@@ -313,6 +316,15 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
             Command::LoopStop {
                 id: words.get(2).map(|w| w.to_string()).ok_or_else(|| usage("which loop? give its id (mighty loop status)"))?,
             }
+        }
+        ["loop", "note", ..] => {
+            allowed(&["--from"])?;
+            let id = words.get(2).map(|w| w.to_string()).ok_or_else(|| usage("which loop? give its id or @bot"))?;
+            let text = words.get(3..).filter(|rest| !rest.is_empty()).map(|rest| rest.join(" ")).unwrap_or_default();
+            if text.trim().is_empty() {
+                return Err(usage("give a status message after the loop id"));
+            }
+            Command::LoopNote { id, text, from: option("--from").map(str::to_string) }
         }
         ["server", "start", ..] => {
             allowed(&[])?;

@@ -157,6 +157,10 @@ pub fn on_event(host: &Arc<Host>, event: &ControlEvent) {
         _ => return,
     };
     let pane = event.pane.pane.clone();
+    // Intermediate turns of a running loop must not prematurely fire bot chains; loops emit `loop.passed` / `loop.failed` / `loop.merged`.
+    if crate::loops::drives(&pane) {
+        return;
+    }
     let (source, latest) = {
         let view = host.view();
         let Some(session) = view.snapshot.session(&pane) else { return };

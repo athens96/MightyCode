@@ -7,12 +7,14 @@ import type {
   LoopState,
   LoopVerdict,
   MobileLoop,
+  MobileLoopAgentNote,
   MobileLoopCheckProgress,
   MobileLoopCriterion,
   MobileLoopGuard,
   MobileLoopImprovement,
   MobileLoopIteration,
   MobileLoopJudgement,
+  MobileLoopLimitRun,
   MobileLoopProgress,
   MobileLoopRound,
   MobileLoopRoundCheck,
@@ -301,6 +303,32 @@ export function judgeName(agent: string | null | undefined): string {
   return (Object.hasOwn(JUDGE_NAMES, agent) ? JUDGE_NAMES[agent] : undefined) ?? agent;
 }
 
+/** Strips ASCII/C1 control characters (preserving tabs/newlines) and Unicode bidirectional override/isolate chars. */
+const DISPLAY_CONTROL_BIDI_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g;
+
+export function sanitizeDisplayText(value: string): string {
+  return value.replace(DISPLAY_CONTROL_BIDI_RE, '');
+}
+
+const PAUSE_GUIDE_KEYS: Readonly<Record<string, string>> = {
+  usageLimit: 'loop.ui.pause.guide.usageLimit',
+  judgeRejected: 'loop.ui.pause.guide.judgeRejected',
+  judgeWithheld: 'loop.ui.pause.guide.judgeWithheld',
+  checkTimedOut: 'loop.ui.pause.guide.checkTimedOut',
+  filesChanged: 'loop.ui.pause.guide.filesChanged',
+  guardLost: 'loop.ui.pause.guide.guardLost',
+  restoreFailed: 'loop.ui.pause.guide.restoreFailed',
+};
+
+export function pauseGuideKey(loop: Pick<MobileLoop, 'pauseReason'>): string {
+  const reason = loop.pauseReason ?? '';
+  return Object.hasOwn(PAUSE_GUIDE_KEYS, reason) ? PAUSE_GUIDE_KEYS[reason]! : 'loop.ui.pause.guide.manual';
+}
+
+export function isNewTestAdded(loop: Pick<MobileLoop, 'requireNewTest' | 'guard'>): boolean {
+  return Boolean(loop.requireNewTest && loop.guard && loop.guard.testsNow > loop.guard.testsAtStart);
+}
+
 export function stateChip(loop: Pick<MobileLoop, 'state' | 'guard' | 'pausing'>, t: Translate): { label: string; tone: Tone } {
   if (loop.state === 'passed') return { label: t('loop.ui.state.passed'), tone: 'done' };
   if (loop.state === 'failed') return { label: t('loop.ui.state.failed'), tone: 'err' };
@@ -309,6 +337,18 @@ export function stateChip(loop: Pick<MobileLoop, 'state' | 'guard' | 'pausing'>,
   if (loop.pausing) return { label: t('loop.ui.state.pausing'), tone: 'wait' };
   if (hasGuardFlags(loop)) return { label: t('loop.ui.state.guard'), tone: 'wait' };
   return { label: t('loop.ui.state.running'), tone: 'run' };
+}
+
+/** MC-231 parity: row status chip distinguishes merge-waiting and merged bot loops from generic passed state. */
+export function rowChip(
+  loop: Pick<MobileLoop, 'state' | 'guard' | 'pausing' | 'bot' | 'mergedCommit' | 'iterations' | 'improvements'>,
+  paneOpen: boolean,
+  t: Translate,
+): { label: string; tone: Tone } {
+  const review = loopReview(loop, paneOpen);
+  if (review === 'open') return { label: t('loop.ui.state.mergeWaiting'), tone: 'wait' };
+  if (review === 'merged') return { label: t('loop.ui.state.merged'), tone: 'done' };
+  return stateChip(loop, t);
 }
 
 export function verdictChip(judgement: Pick<MobileLoopJudgement, 'verdict'>, t: Translate): { label: string; tone: Tone } {
@@ -393,6 +433,43 @@ export function progressWords(loop: MobileLoop, t: Translate): string {
       return progress.agent ? t('loop.ui.progress.judgeBy', { agent: judgeName(progress.agent) }) : t('loop.ui.progress.judge');
     default:
       return progress.step;
+  }
+}
+
+export function whyProgressNow(loop: MobileLoop, t: Translate): string {
+  const progress = loop.progress;
+  if (!progress || loop.state !== 'running') return '';
+  const improving = (loop.improvements ?? []).find((i) => i.outcome === 'running');
+  switch (progress.step) {
+    case 'prepare':
+      return t('loop.ui.progress.why.prepare');
+    case 'baseline':
+      return t('loop.ui.progress.why.baseline');
+    case 'build':
+      return t('loop.ui.progress.why.build');
+    case 'check':
+      return t('loop.ui.progress.why.check');
+    case 'recheck':
+      return t('loop.ui.progress.why.recheck');
+    case 'judge':
+      return t('loop.ui.progress.why.judge');
+    case 'improve':
+      return t('loop.ui.progress.why.improve', { lens: improving ? lensWords(improving.lens, t) : '' });
+    case 'repair': {
+      const prev = [...loop.iterations].reverse().find((it) => it.outcome !== 'running');
+      if (prev && prev.failed.length > 0) {
+        return t('loop.ui.round.why.failed', {
+          names: prev.failed.map((id) => failedCriterionLabel(id, loop.criteria)).join(', '),
+        });
+      }
+      const latestJudge = (loop.judgements ?? [])[(loop.judgements?.length ?? 0) - 1];
+      if (latestJudge?.verdict === 'notMet') return t('loop.ui.round.why.judge');
+      const flag = loop.guard?.flags?.[0];
+      if (flag) return t('loop.ui.round.why.guard', { flag: guardFlagWords(flag, t) });
+      return t('loop.ui.round.why.repair');
+    }
+    default:
+      return '';
   }
 }
 
@@ -567,9 +644,80 @@ export function roundOf(answer: MobileLoopRounds | null, turn: LoopTurn): Mobile
   return turn.running && !turn.runId ? (answer?.live ?? null) : null;
 }
 
+export interface MobileFinalSummary {
+  criteriaPassed: number;
+  criteriaTotal: number;
+  newTestAdded: boolean;
+  newTestCount: number;
+  keptImprovements: { key: string; lens: string; summary: string }[];
+  totalImprovements: number;
+  changedFiles: number;
+  added: number;
+  removed: number;
+  conclusion: string | null;
+  steps: { turn: LoopTurn; index: number; summary: string }[];
+}
+
+export function buildMobileFinalSummary(
+  loop: MobileLoop,
+  turns: readonly LoopTurn[],
+  rounds: MobileLoopRounds | null,
+): MobileFinalSummary {
+  const criteriaPassed = loop.criteria.filter((c) => c.status === 'passed').length;
+  const criteriaTotal = loop.criteria.length;
+  const newTestCount = Math.max(0, (loop.guard?.testsNow ?? 0) - (loop.guard?.testsAtStart ?? 0));
+  const newTestAdded = isNewTestAdded(loop);
+  const keptImprovements: { key: string; lens: string; summary: string }[] = [];
+  let changedFiles = 0;
+  let added = 0;
+  let removed = 0;
+  let conclusion: string | null = null;
+
+  const steps: { turn: LoopTurn; index: number; summary: string }[] = [];
+  for (let i = 0; i < turns.length; i += 1) {
+    const turn = turns[i]!;
+    const round = roundOf(rounds, turn);
+    const line = answerLine(round?.answer ?? '');
+    steps.push({ turn, index: i, summary: line });
+    const kept = turn.kind === 'iteration' || turn.it.outcome === 'kept';
+    if (kept) {
+      changedFiles += turn.it.changedFiles;
+      added += turn.it.added;
+      removed += turn.it.removed;
+    }
+    if (turn.kind === 'iteration' && round?.answer.trim()) {
+      conclusion = round.answer.trim();
+    }
+    if (turn.kind === 'improvement' && turn.it.outcome === 'kept') {
+      keptImprovements.push({ key: turn.key, lens: turn.it.lens, summary: line });
+    }
+  }
+
+  return {
+    criteriaPassed,
+    criteriaTotal,
+    newTestAdded,
+    newTestCount,
+    keptImprovements,
+    totalImprovements: (loop.improvements ?? []).length,
+    changedFiles,
+    added,
+    removed,
+    conclusion,
+    steps,
+  };
+}
+
 export function roundsKey(loop: MobileLoop): string {
   const turns = [...loop.iterations, ...(loop.improvements ?? [])].map((it) => `${it.runId ?? ''}:${it.outcome}:${it.changedFiles}`);
-  return [loop.id, loop.state, loop.progress?.step ?? '', loop.progress?.since ?? '', ...turns].join('|');
+  return [
+    loop.id,
+    loop.state,
+    loop.progress?.step ?? '',
+    loop.progress?.since ?? '',
+    String(loop.limitRuns?.length ?? 0),
+    ...turns,
+  ].join('|');
 }
 
 export function isTurning(loop: Pick<MobileLoop, 'state' | 'progress'>): boolean {
@@ -709,6 +857,40 @@ function parseGuard(value: unknown): MobileLoopGuard {
   };
 }
 
+function parseLimitRun(value: unknown): MobileLoopLimitRun | undefined {
+  const raw = obj(value);
+  const startedAt = text(raw?.startedAt);
+  if (!raw || !startedAt) return undefined;
+  return {
+    kind: text(raw.kind) ?? 'build',
+    n: num(raw.n),
+    lens: text(raw.lens) ?? null,
+    runId: text(raw.runId) ?? null,
+    startedAt,
+    finishedAt: text(raw.finishedAt) ?? null,
+    changedFiles: num(raw.changedFiles),
+    added: num(raw.added),
+    removed: num(raw.removed),
+    costUsd: num(raw.costUsd),
+    ...(raw.inTurn === true ? { inTurn: true } : {}),
+  };
+}
+
+function parseAgentNote(value: unknown): MobileLoopAgentNote | undefined {
+  const raw = obj(value);
+  const id = text(raw?.id);
+  const body = text(raw?.text);
+  if (!raw || !id || !body) return undefined;
+  return {
+    id,
+    at: text(raw.at) ?? '',
+    from: text(raw.from) ?? 'agent',
+    fromPaneId: text(raw.fromPaneId) ?? null,
+    text: body,
+    ...(raw.delivered === true ? { delivered: true } : {}),
+  };
+}
+
 function parseProgress(value: unknown): MobileLoopProgress | undefined {
   const raw = obj(value);
   const step = text(raw?.step);
@@ -797,6 +979,10 @@ export function parseLoop(value: unknown): MobileLoop | undefined {
   }
   const improvements = list(raw.improvements).flatMap((imp) => parseImprovement(imp) ?? []);
   if (improvements.length > 0) loop.improvements = improvements;
+  const limitRuns = list(raw.limitRuns).flatMap((item) => parseLimitRun(item) ?? []);
+  if (limitRuns.length > 0) loop.limitRuns = limitRuns;
+  const agentNotes = list(raw.agentNotes).flatMap((item) => parseAgentNote(item) ?? []);
+  if (agentNotes.length > 0) loop.agentNotes = agentNotes;
   const judgements = list(raw.judgements).flatMap((j) => parseJudgement(j) ?? []);
   if (judgements.length > 0) loop.judgements = judgements;
   const progress = parseProgress(raw.progress);

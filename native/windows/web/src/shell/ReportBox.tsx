@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices, useStoreSelector } from '../app/context';
+import { safeExternalHttpUrl } from '../git/gitWorkbenchModel';
 import { Icon } from '../icons/Icon';
 import { usePageOverlay } from './overlay';
 import { BetaBadge } from './parts';
@@ -366,7 +367,10 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
   };
   const dayTitle = (key: string) => (key === 'today' ? t('bot.report.today') : key === 'yesterday' ? t('bot.report.yesterday') : key);
 
-  const openUrl = (url: string) => void bridge.call('openUrl', { url }).catch(() => {});
+  const openUrl = (url: string) => {
+    const safe = safeExternalHttpUrl(url);
+    if (safe) void bridge.call('openUrl', { url: safe }).catch(() => {});
+  };
   const card = (r: BotReport) => {
     const expanded = open === r.id;
     return (

@@ -1722,6 +1722,113 @@
   color: var(--ink-2);
 }
 
+/* v0.7.0: live progress why/step rows, final outcome strip, guided pause callout, and peer agent notes */
+.loop-progress-why,
+.loop-progress-step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
+  border: var(--stroke-line) solid var(--line);
+  border-radius: var(--radius-row);
+  background: var(--card-raised);
+  font-size: var(--type-small);
+}
+.loop-progress-why-label {
+  flex: none;
+  font-size: var(--type-badge);
+  font-weight: 600;
+  color: var(--ink3);
+}
+.loop-progress-why-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.loop-final-outcome-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.loop-pause-guide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-md) var(--space-lg);
+  border: var(--stroke-line) solid color-mix(in srgb, var(--wait) 42%, var(--line));
+  border-radius: var(--radius-block);
+  background: color-mix(in srgb, var(--wait-soft) 35%, var(--card));
+}
+.loop-pause-guide-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-size: var(--type-row);
+  color: var(--ink);
+}
+.loop-pause-guide-text {
+  margin: 0;
+  font-size: var(--type-small);
+  color: var(--ink2);
+  line-height: 1.5;
+}
+
+.loop-notes-card {
+  gap: var(--space-sm);
+}
+.loop-notes-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.loop-note-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxs);
+  padding: var(--space-xs) var(--space-sm);
+  border: var(--stroke-line) solid var(--line);
+  border-radius: var(--radius-row);
+  background: var(--card-raised);
+}
+.loop-note-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  font-size: var(--type-badge);
+}
+.loop-note-from {
+  font-weight: 600;
+  color: var(--ink);
+}
+.loop-note-text {
+  margin: 0;
+  font-size: var(--type-small);
+  color: var(--ink2);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.loop-note-form {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+.loop-note-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--space-sm);
+  font-size: var(--type-small);
+}
+
 @media (max-width: 680px) {
   .loop-detail-header { padding: var(--space-sm) var(--space-md); }
   .loop-detail-body { padding: var(--space-md); }

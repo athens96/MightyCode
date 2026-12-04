@@ -3,6 +3,7 @@
 // does the git (MainWindow.PaneWorktree.cs).
 import { useCallback, useEffect, useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
+import { safeExternalHttpUrl } from '../git/gitWorkbenchModel';
 import { Icon } from '../icons/Icon';
 import { useMenu } from '../shell/parts';
 import type { LinkedTask, RunSession } from '../store/models';
@@ -62,7 +63,10 @@ export function WorktreeBar({ session }: { session: RunSession }) {
           data-testid="pane-worktree-linked-task"
           data-tracker={linked.source}
           title={linkedIssueTitle(linked)}
-          onClick={() => { if (linked.url) void bridge.call('openUrl', { url: linked.url }).catch(() => {}); }}
+          onClick={() => {
+            const safe = linked.url ? safeExternalHttpUrl(linked.url) : null;
+            if (safe) void bridge.call('openUrl', { url: safe }).catch(() => {});
+          }}
         >
           {linkedIssueLabel(linked)}
         </button>

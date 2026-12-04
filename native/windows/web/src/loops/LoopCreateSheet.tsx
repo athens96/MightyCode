@@ -116,7 +116,28 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
         setDraftFailed(null);
         setForm((before) => {
           const next = formFromDraft(draft, before?.goal ?? initialGoal);
-          return before ? { ...next, maxIterations: before.maxIterations, maxMinutes: before.maxMinutes } : next;
+          if (!before) return next;
+          // Preserve custom user-added criteria alongside the newly drafted workspace criteria.
+          const usedIds = new Set(next.criteria.map((c) => c.id));
+          let seq = next.criteria.length + 1;
+          const customKept = before.criteria
+            .filter((c) => c.custom)
+            .map((c) => {
+              if (!usedIds.has(c.id)) {
+                usedIds.add(c.id);
+                return c;
+              }
+              while (usedIds.has(`cmd-${seq}`)) seq += 1;
+              const id = `cmd-${seq}`;
+              usedIds.add(id);
+              return { ...c, id };
+            });
+          return {
+            ...next,
+            criteria: [...next.criteria, ...customKept],
+            maxIterations: before.maxIterations,
+            maxMinutes: before.maxMinutes,
+          };
         });
       },
       (failure: unknown) => {

@@ -1,12 +1,13 @@
 // MC-151: one turn of a loop: a line that says how it went, and opened, its result, judgement, changes, reason, plan and work.
-import { useEffect, useState, type ReactNode } from 'react';
+import { memo, useEffect, useState, type ReactNode } from 'react';
 import { useServices } from '../app/context';
 import { Markdown } from '../conversation/MarkdownView';
+import { useReferenceClick, useReferenceKey } from '../conversation/referenceClick';
 import { Icon } from '../icons/Icon';
 import { StepDiff } from '../mighty/ResultRollUp';
 import { clockOf } from '../shell/reportRules';
 import { StatusGlyph } from '../shell/parts';
-import { failedCriterionLabel, formatDurationMs, formatUsd, guardFlagWords, improvementChip, judgeName, lensWords, noJudgement, verdictChip } from './model';
+import { failedCriterionLabel, formatDurationMs, formatUsd, guardFlagWords, improvementChip, judgeName, lensWords, noJudgement, sanitizeDisplayText, verdictChip } from './model';
 import { diffShare, splitFilePath } from './report';
 import { answerLine, planDone, type LoopRound, type LoopTurn } from './rounds';
 import type { IterationOutcome, LoopJudgement, LoopRecord } from './types';
@@ -57,7 +58,7 @@ export function JudgementCard({ judgement }: { judgement: LoopJudgement }) {
         <span className="spacer" />
         <span className="loop-iteration-meta">{clockOf(judgement.at) || judgement.at}</span>
       </div>
-      {judgement.reason && <p className="loop-judgement-reason">{judgement.reason}</p>}
+      {judgement.reason && <p className="loop-judgement-reason">{sanitizeDisplayText(judgement.reason)}</p>}
     </div>
   );
 }
@@ -88,15 +89,15 @@ function InlineDiffBar({ added, removed }: { added: number; removed: number }) {
   );
 }
 
-export function LoopRoundCard({ loop, turn, why, round, open, now, onToggle, onReveal }: {
+export const LoopRoundCard = memo(function LoopRoundCard({ loop, turn, why, round, open, now, onToggle, onReveal }: {
   loop: LoopRecord;
   turn: LoopTurn;
   why: string;
   round: LoopRound | null;
   open: boolean;
   now: number;
-  onToggle: () => void;
-  onReveal: () => void;
+  onToggle: (turnKey: string) => void;
+  onReveal: (runId: string | null) => void;
 }) {
   const { t } = useServices();
   const { name, kind, chip } = turnLabel(turn, t);
@@ -130,7 +131,7 @@ export function LoopRoundCard({ loop, turn, why, round, open, now, onToggle, onR
           aria-expanded={open}
           aria-controls={'loop-round-body-' + turn.key}
           title={t(open ? 'loop.ui.round.close' : 'loop.ui.round.open')}
-          onClick={onToggle}
+          onClick={() => onToggle(turn.key)}
         >
           <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} weight={2.4} className="loop-round-chevron" />
           {turn.running ? <StatusGlyph tone="run" size={13} /> : <span className={'loop-dot tone-' + chip.tone} aria-hidden="true" />}
@@ -152,7 +153,7 @@ export function LoopRoundCard({ loop, turn, why, round, open, now, onToggle, onR
         </div>
         <span className="spacer" />
         {(iteration || turn.runId) && (
-          <button type="button" className="link-button loop-round-reveal" data-testid="loop-iteration-reveal" onClick={onReveal}>
+          <button type="button" className="link-button loop-round-reveal" data-testid="loop-iteration-reveal" onClick={() => onReveal(turn.runId)}>
             {t('loop.ui.action.viewInPane')} →
           </button>
         )}
@@ -168,13 +169,13 @@ export function LoopRoundCard({ loop, turn, why, round, open, now, onToggle, onR
           {failed.map((id) => <span key={id} className="loop-criterion-chip status-failed">✗ {failedCriterionLabel(id, loop.criteria)}</span>)}
           {flags.map((flag) => <span key={flag} className="loop-criterion-chip status-failed">✗ {guardFlagWords(flag, t)}</span>)}
           {!open && lacking && (
-            <span className="loop-criterion-chip status-pending loop-round-lacking" data-testid="loop-round-lacking" title={turn.judgements[0]?.reason}>
-              {t('loop.ui.round.lacking', { reason: lacking })}
+            <span className="loop-criterion-chip status-pending loop-round-lacking" data-testid="loop-round-lacking" title={sanitizeDisplayText(turn.judgements[0]?.reason ?? '')}>
+              {t('loop.ui.round.lacking', { reason: sanitizeDisplayText(lacking) })}
             </span>
           )}
-          {!open && judgeUnavailable && <span className="loop-criterion-chip status-pending loop-round-lacking" data-testid="loop-round-judge-unavailable" title={turn.judgements[0]?.reason}>{t('loop.ui.round.judgeUnavailable', { reason: judgeUnavailable })}</span>}
+          {!open && judgeUnavailable && <span className="loop-criterion-chip status-pending loop-round-lacking" data-testid="loop-round-judge-unavailable" title={sanitizeDisplayText(turn.judgements[0]?.reason ?? '')}>{t('loop.ui.round.judgeUnavailable', { reason: sanitizeDisplayText(judgeUnavailable) })}</span>}
           {!open && (line
-            ? <span className="loop-round-line" data-testid="loop-round-line">{line}</span>
+            ? <span className="loop-round-line" data-testid="loop-round-line">{sanitizeDisplayText(line)}</span>
             : plan.all > 0 && <span className="loop-round-line">{t('loop.ui.round.planCount', { done: plan.done, all: plan.all })}</span>)}
         </div>
       )}
@@ -198,7 +199,7 @@ export function LoopRoundCard({ loop, turn, why, round, open, now, onToggle, onR
       )}
     </article>
   );
-}
+});
 
 function Asked({ why, asked }: { why: string; asked: string }) {
   const { t } = useServices();
@@ -332,10 +333,12 @@ function Said({ said }: { said: LoopRound['said'] }) {
 
 function Answer({ text }: { text: string }) {
   const { t } = useServices();
+  const onReferenceClick = useReferenceClick();
+  const onReferenceKey = useReferenceKey();
   const long = text.length > 900 || text.split('\n').length > 14;
   const [whole, setWhole] = useState(false);
   return (
-    <div className="loop-round-answer" data-testid="loop-round-answer">
+    <div className="loop-round-answer" data-testid="loop-round-answer" onClick={onReferenceClick} onKeyDown={onReferenceKey}>
       <div className={long && !whole ? 'loop-round-answer-cut' : undefined}><Markdown text={text} /></div>
       {long && <button type="button" className="link-button" aria-expanded={whole} onClick={() => setWhole(!whole)}>{t(whole ? 'loop.ui.round.fewer' : 'loop.ui.round.wholeAnswer')}</button>}
     </div>
@@ -370,16 +373,16 @@ function Files({ loop, round }: { loop: LoopRecord; round: LoopRound }) {
                   onClick={() => setShowing(isOpen ? null : file.path)}
                 >
                   <span className={'loop-round-file-status status-' + file.status}>{file.status}</span>
-                  <span className="loop-round-file-path mono" title={file.status === 'R' && file.oldPath ? file.oldPath + ' → ' + file.path : file.path}>
+                  <span className="loop-round-file-path mono" title={file.status === 'R' && file.oldPath ? sanitizeDisplayText(file.oldPath) + ' → ' + sanitizeDisplayText(file.path) : sanitizeDisplayText(file.path)}>
                     {file.status === 'R' && file.oldPath ? (
                       <>
-                        <span className="loop-file-dir">{file.oldPath} → </span>
-                        <span className="loop-file-name">{file.path}</span>
+                        <span className="loop-file-dir">{sanitizeDisplayText(file.oldPath)} → </span>
+                        <span className="loop-file-name">{sanitizeDisplayText(file.path)}</span>
                       </>
                     ) : (
                       <>
-                        {dir && <span className="loop-file-dir">{dir}</span>}
-                        <span className="loop-file-name">{name}</span>
+                        {dir && <span className="loop-file-dir">{sanitizeDisplayText(dir)}</span>}
+                        <span className="loop-file-name">{sanitizeDisplayText(name)}</span>
                       </>
                     )}
                   </span>

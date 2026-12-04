@@ -2,13 +2,14 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import { useServices } from '../app/context';
 import { Markdown } from '../conversation/MarkdownView';
+import { useReferenceClick, useReferenceKey } from '../conversation/referenceClick';
 import { Icon, type IconName } from '../icons/Icon';
 import { StepDiff } from '../mighty/ResultRollUp';
 import { clockOf } from '../shell/reportRules';
 import { StatusGlyph } from '../shell/parts';
 import {
   criterionDetail, criterionTitle, formatDurationMs, formatMinutes, formatUsd, improveEndWords,
-  improvementChip, isFinished, iterationProgress, judgeName, lensWords, meterFraction, verdictChip,
+  improvementChip, isFinished, iterationProgress, judgeName, lensWords, meterFraction, sanitizeDisplayText, verdictChip,
   type LoopTone,
 } from './model';
 import {
@@ -111,7 +112,7 @@ export const LoopReportHero = memo(function LoopReportHero({
             {loop.bot && branch && (
               <span className="loop-meta-pill mono" data-testid="loop-detail-branch">
                 <Icon name="git-branch" size={11} weight={2} />
-                <span>{t('loop.ui.detail.branch', { branch })}</span>
+                <span>{t('loop.ui.detail.branch', { branch: sanitizeDisplayText(branch) })}</span>
               </span>
             )}
             {loop.baseCommit && (
@@ -442,24 +443,27 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
                       <span className="spacer" />
                       <span className="loop-iteration-meta">{clockOf(j.at) || j.at}</span>
                     </div>
-                    {j.reason && (
-                      <>
-                        <div className={longReason && !judgeExpanded ? 'loop-round-answer-cut' : undefined}>
-                          <p className="loop-judgement-reason">{j.reason}</p>
-                        </div>
-                        {longReason && (
-                          <button
-                            type="button"
-                            className="link-button"
-                            data-testid="loop-judge-toggle"
-                            aria-expanded={judgeExpanded}
-                            onClick={() => setJudgeExpanded((open) => !open)}
-                          >
-                            {t(judgeExpanded ? 'loop.ui.round.fewer' : 'loop.ui.round.wholeAnswer')}
-                          </button>
-                        )}
-                      </>
-                    )}
+                    {j.reason && (() => {
+                      const safeReason = sanitizeDisplayText(j.reason);
+                      return (
+                        <>
+                          <div className={longReason && !judgeExpanded ? 'loop-round-answer-cut' : undefined}>
+                            <p className="loop-judgement-reason">{safeReason}</p>
+                          </div>
+                          {longReason && (
+                            <button
+                              type="button"
+                              className="link-button"
+                              data-testid="loop-judge-toggle"
+                              aria-expanded={judgeExpanded}
+                              onClick={() => setJudgeExpanded((open) => !open)}
+                            >
+                              {t(judgeExpanded ? 'loop.ui.round.fewer' : 'loop.ui.round.wholeAnswer')}
+                            </button>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 );
               })() : (
@@ -509,14 +513,17 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
               )}
               {report.improvements.keptNotes.length > 0 && (
                 <ul className="loop-lens-notes" data-testid="loop-report-lens-notes">
-                  {report.improvements.keptNotes.map((note) => (
-                    <li key={note.turn.key} className="loop-lens-note">
-                      <button type="button" className="link-button loop-lens-note-link" onClick={() => onJumpToTurn(note.turn.key)}>
-                        {lensWords(note.lens, t)}
-                      </button>
-                      <span className="loop-lens-note-text" title={note.summary}>{note.summary}</span>
-                    </li>
-                  ))}
+                  {report.improvements.keptNotes.map((note) => {
+                    const safeSummary = sanitizeDisplayText(note.summary);
+                    return (
+                      <li key={note.turn.key} className="loop-lens-note">
+                        <button type="button" className="link-button loop-lens-note-link" onClick={() => onJumpToTurn(note.turn.key)}>
+                          {lensWords(note.lens, t)}
+                        </button>
+                        <span className="loop-lens-note-text" title={safeSummary}>{safeSummary}</span>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
               {loop.improveEnd && (
@@ -551,6 +558,8 @@ function ConclusionCard({
 }) {
   const { t } = useServices();
   const [expanded, setExpanded] = useState(false);
+  const onReferenceClick = useReferenceClick();
+  const onReferenceKey = useReferenceKey();
   const label = turnLabel(conclusion.turn, t);
   const isLong = conclusion.answer.length > 900 || conclusion.answer.split('\n').length > 14;
 
@@ -565,7 +574,7 @@ function ConclusionCard({
           {t('loop.ui.report.fromTurn', { name: label.name })} →
         </button>
       </div>
-      <div className="loop-round-answer">
+      <div className="loop-round-answer" onClick={onReferenceClick} onKeyDown={onReferenceKey}>
         <div className={isLong && !expanded ? 'loop-round-answer-cut' : undefined}>
           <Markdown text={conclusion.answer} />
         </div>
@@ -683,16 +692,16 @@ function AggregatedFilesCard({
                   onClick={() => setShowingPath(isOpen ? null : file.path)}
                 >
                   <span className={'loop-round-file-status status-' + file.status}>{file.status}</span>
-                  <span className="loop-round-file-path mono" title={file.status === 'R' && file.oldPath ? file.oldPath + ' → ' + file.path : file.path}>
+                  <span className="loop-round-file-path mono" title={file.status === 'R' && file.oldPath ? sanitizeDisplayText(file.oldPath) + ' → ' + sanitizeDisplayText(file.path) : sanitizeDisplayText(file.path)}>
                     {file.status === 'R' && file.oldPath ? (
                       <>
-                        <span className="loop-file-dir">{file.oldPath} → </span>
-                        <span className="loop-file-name">{file.path}</span>
+                        <span className="loop-file-dir">{sanitizeDisplayText(file.oldPath)} → </span>
+                        <span className="loop-file-name">{sanitizeDisplayText(file.path)}</span>
                       </>
                     ) : (
                       <>
-                        {dir && <span className="loop-file-dir">{dir}</span>}
-                        <span className="loop-file-name">{name}</span>
+                        {dir && <span className="loop-file-dir">{sanitizeDisplayText(dir)}</span>}
+                        <span className="loop-file-name">{sanitizeDisplayText(name)}</span>
                       </>
                     )}
                   </span>

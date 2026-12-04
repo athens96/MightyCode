@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppState, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { describeError, isAbortError } from '@/api/client';
-import type { CriterionStatus, LoopVerb, MobileLoop, MobileLoopRounds } from '@/api/types';
+import type { CriterionStatus, LoopVerb, MobileLoop, MobileLoopRound, MobileLoopRounds } from '@/api/types';
 import { JudgementCard, LoopRoundCard } from '@/components/loops';
 import { LoopsPoller } from '@/components/loops-poller';
 import { ConfirmDialog } from '@/components/sheets';
@@ -11,6 +11,7 @@ import { BetaBadge, Button, EmptyState, ErrorBanner } from '@/components/ui';
 import { useNow } from '@/hooks/use-now';
 import { t } from '@/lib/i18n';
 import {
+  buildMobileFinalSummary,
   checkProgressStateLabel,
   criterionDetail,
   criterionTitle,
@@ -23,23 +24,32 @@ import {
   guardFlagWords,
   hasGuardFlags,
   improveEndWords,
+  isFinished,
+  isNewTestAdded,
   isTurning,
   iterationProgress,
+  judgeName,
+  lensWords,
   loopReview,
   loopStages,
   loopTurns,
   parseLoop,
   parseLoopRounds,
+  pauseGuideKey,
   pauseReasonWords,
   phaseWords,
+  planDone,
   progressWords,
   ranLong,
   roundOf,
   roundsKey,
+  sanitizeDisplayText,
   sinceMs,
   stageLabel,
   stateChip,
   stopReasonWords,
+  turnLabel,
+  whyProgressNow,
   whyTurn,
 } from '@/lib/loops';
 import { useHostsStore } from '@/store/hosts';
@@ -50,11 +60,12 @@ import { layout, monoText, radius, spacing, toneColors, usePalette, useStyles, t
 
 const REFRESH_MS = 10_000;
 const TURN_ROUNDS_MS = 4_000;
+const FINAL_STEPS_SHOWN = 6;
 
 const CRITERION_MARKS: Record<CriterionStatus, string> = { passed: '✓', failed: '✗', pending: '◌' };
 const CHECK_MARKS: Readonly<Record<string, string>> = { waiting: '◌', running: '▸', passed: '✓', failed: '✗' };
 
-function LoopProgressSection({ loop }: { loop: MobileLoop }) {
+function LoopProgressSection({ loop, liveRound }: { loop: MobileLoop; liveRound: MobileLoopRound | null }) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
   const progress = loop.progress;
@@ -63,6 +74,10 @@ function LoopProgressSection({ loop }: { loop: MobileLoop }) {
   if (!progress || !words) return null;
   const elapsed = sinceMs(progress.since, now);
   const stages = loopStages(loop);
+  const whyNow = whyProgressNow(loop, t);
+  const plan = planDone(liveRound);
+  const activeStep =
+    liveRound?.plan.find((s) => s.status === 'in_progress') ?? liveRound?.plan.find((s) => s.status === 'pending');
 
   return (
     <View style={styles.card}>
@@ -88,6 +103,26 @@ function LoopProgressSection({ loop }: { loop: MobileLoop }) {
           <Text style={styles.metaText}>{t('loop.ui.progress.for', { time: formatElapsed(elapsed, t) })}</Text>
         ) : null}
       </View>
+      {whyNow ? (
+        <View style={styles.infoBox}>
+          <Text style={styles.sectionLabel}>{t('loop.ui.progress.whyLabel')}</Text>
+          <Text style={styles.infoText}>{sanitizeDisplayText(whyNow)}</Text>
+        </View>
+      ) : null}
+      {activeStep ? (
+        <View style={styles.infoBox}>
+          <View style={styles.inlineRow}>
+            <Text style={styles.sectionLabel}>{t('loop.ui.progress.activeStep')}</Text>
+            <View style={styles.spacer} />
+            {plan.all > 0 ? (
+              <Text style={styles.monoLine}>
+                {plan.done}/{plan.all}
+              </Text>
+            ) : null}
+          </View>
+          <Text style={styles.infoText}>{sanitizeDisplayText(activeStep.text)}</Text>
+        </View>
+      ) : null}
       {(progress.checks ?? []).length > 0 ? (
         <View style={styles.listGap}>
           {(progress.checks ?? []).map((check) => {
@@ -114,12 +149,12 @@ function LoopProgressSection({ loop }: { loop: MobileLoop }) {
                   </View>
                   {running && check.line ? (
                     <Text numberOfLines={2} style={styles.monoLine}>
-                      {check.line}
+                      {sanitizeDisplayText(check.line)}
                     </Text>
                   ) : null}
                   {check.state === 'failed' && check.summary ? (
                     <Text numberOfLines={2} style={styles.metaText}>
-                      {check.summary}
+                      {sanitizeDisplayText(check.summary)}
                     </Text>
                   ) : null}
                 </View>
@@ -133,8 +168,8 @@ function LoopProgressSection({ loop }: { loop: MobileLoop }) {
 }
 
 /**
- * One loop detail screen (MC-158): status & phase, goal, time warning, judge unavailable note,
- * pause / resume / stop controls, stats, guard, live progress, criteria, and collapsible per-turn records.
+ * One loop detail screen (MC-158 / MC-231): status & phase, final report for finished loops,
+ * live progress & why, guided pause callout, peer agent notes, stats, guard, criteria, and collapsible per-turn records.
  */
 export default function LoopDetailScreen() {
   const palette = usePalette();
@@ -147,6 +182,7 @@ export default function LoopDetailScreen() {
   const applyRecord = useLoopsStore((store) => store.applyRecord);
   const loop = entry?.data?.loops.find((item) => item.id === loopId);
   const hostName = state?.hostName || host?.name || '';
+  const activeProvider = loop ? state?.sessions.find((s) => s.id === loop.paneId)?.provider : undefined;
 
   const [busy, setBusy] = useState<LoopVerb | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
@@ -156,33 +192,41 @@ export default function LoopDetailScreen() {
   const [pulling, setPulling] = useState(false);
   const [openTurns, setOpenTurns] = useState<Record<string, boolean>>({});
   const roundsAbort = useRef<AbortController | null>(null);
+  const roundsInFlight = useRef(false);
   const now = useNow(15_000, loop?.state === 'running');
 
   const key = loop ? roundsKey(loop) : '';
   const liveTurn = loop ? isTurning(loop) : false;
+  const finished = loop ? isFinished(loop) : false;
 
-  const fetchRounds = useCallback(() => {
-    if (!client || !loopId) return;
-    roundsAbort.current?.abort();
-    const controller = new AbortController();
-    roundsAbort.current = controller;
-    setRoundsLoading(true);
-    client
-      .loopRounds(loopId, controller.signal)
-      .then((raw) => {
-        if (!controller.signal.aborted) {
-          setRounds(parseLoopRounds(raw));
-          setRoundsError(null);
-        }
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted || isAbortError(error)) return;
-        setRoundsError(describeError(error));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setRoundsLoading(false);
-      });
-  }, [client, loopId]);
+  const fetchRounds = useCallback(
+    (force = false) => {
+      if (!client || !loopId) return;
+      if (roundsInFlight.current && !force) return;
+      roundsAbort.current?.abort();
+      const controller = new AbortController();
+      roundsAbort.current = controller;
+      roundsInFlight.current = true;
+      setRoundsLoading(true);
+      client
+        .loopRounds(loopId, controller.signal)
+        .then((raw) => {
+          if (!controller.signal.aborted) {
+            setRounds(parseLoopRounds(raw));
+            setRoundsError(null);
+          }
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted || isAbortError(error)) return;
+          setRoundsError(describeError(error));
+        })
+        .finally(() => {
+          if (roundsAbort.current === controller) roundsInFlight.current = false;
+          if (!controller.signal.aborted) setRoundsLoading(false);
+        });
+    },
+    [client, loopId],
+  );
 
   useEffect(() => {
     setRounds(null);
@@ -197,13 +241,24 @@ export default function LoopDetailScreen() {
 
   useEffect(() => {
     if (!loop) return;
-    fetchRounds();
+    fetchRounds(true);
   }, [fetchRounds, key, Boolean(loop)]);
 
   useEffect(() => {
     if (!liveTurn) return undefined;
-    const timer = setInterval(fetchRounds, TURN_ROUNDS_MS);
-    return () => clearInterval(timer);
+    let active = AppState.currentState === 'active';
+    const timer = setInterval(() => {
+      if (active) fetchRounds(false);
+    }, TURN_ROUNDS_MS);
+    const sub = AppState.addEventListener('change', (nextState) => {
+      const wasActive = active;
+      active = nextState === 'active';
+      if (active && !wasActive) fetchRounds(false);
+    });
+    return () => {
+      clearInterval(timer);
+      sub.remove();
+    };
   }, [fetchRounds, liveTurn]);
 
   useEffect(() => () => roundsAbort.current?.abort(), []);
@@ -236,7 +291,24 @@ export default function LoopDetailScreen() {
     () => (loop ? loopTurns(loop) : { turns: [], loose: [] }),
     [loop],
   );
+  const turnIndexByKey = useMemo(() => new Map(turns.map((turn, idx) => [turn.key, idx])), [turns]);
   const newest = useMemo(() => [...turns].reverse(), [turns]);
+  const newestKey = newest[0]?.key ?? null;
+  const runningKeys = useMemo(() => new Set(turns.filter((turn) => turn.running).map((turn) => turn.key)), [turns]);
+  const finalSummary = useMemo(
+    () => (loop && finished ? buildMobileFinalSummary(loop, turns, rounds) : null),
+    [loop, finished, turns, rounds],
+  );
+
+  const handleToggleTurn = useCallback(
+    (turnKey: string) => {
+      setOpenTurns((prev) => ({
+        ...prev,
+        [turnKey]: !(prev[turnKey] ?? (runningKeys.has(turnKey) || turnKey === newestKey)),
+      }));
+    },
+    [newestKey, runningKeys],
+  );
 
   if (!hostId || !host) {
     return <EmptyState title={t('phone.workspaces.hostNotFound.title')} icon="hosts" />;
@@ -258,11 +330,16 @@ export default function LoopDetailScreen() {
       ? judgements[judgements.length - 1]!
       : null;
   const review = loop ? loopReview(loop, Boolean(loop.paneOpen)) : null;
+  const switchedFromLabel = loop?.switchedFromProvider ? judgeName(loop.switchedFromProvider) : null;
+  const activeAgentLabel = activeProvider ? judgeName(activeProvider) : null;
+  const agentNotes = loop?.agentNotes ?? [];
+  const newTestAdded = loop ? isNewTestAdded(loop) : false;
+  const newTestCount = loop ? Math.max(0, (loop.guard?.testsNow ?? 0) - (loop.guard?.testsAtStart ?? 0)) : 0;
 
   return (
     <>
-      <Stack.Screen options={{ title: loop ? loop.title : t('loop.ui.tab') }} />
-      <LoopsPoller hostId={hostId} everyMs={REFRESH_MS} />
+      <Stack.Screen options={{ title: loop ? sanitizeDisplayText(loop.title) : t('loop.ui.tab') }} />
+      {!loop || !finished ? <LoopsPoller hostId={hostId} everyMs={REFRESH_MS} /> : null}
       <ScrollView
         style={styles.screen}
         contentContainerStyle={styles.content}
@@ -273,7 +350,7 @@ export default function LoopDetailScreen() {
             onRefresh={() => {
               setPulling(true);
               refreshLoops(hostId);
-              fetchRounds();
+              fetchRounds(true);
             }}
           />
         }
@@ -293,7 +370,7 @@ export default function LoopDetailScreen() {
             <View style={styles.card}>
               <View style={styles.headRow}>
                 <StatusDot tone={chip!.tone} />
-                <Text style={styles.title}>{loop.title}</Text>
+                <Text style={styles.title}>{sanitizeDisplayText(loop.title)}</Text>
                 <BetaBadge />
               </View>
 
@@ -310,14 +387,14 @@ export default function LoopDetailScreen() {
                 ) : null}
               </View>
 
-              {loop.goal ? <Text style={styles.goal}>{loop.goal}</Text> : null}
+              {loop.goal ? <Text style={styles.goal}>{sanitizeDisplayText(loop.goal)}</Text> : null}
 
               <Text style={styles.meta}>
                 {[
-                  loop.bot ? t('loop.ui.detail.bot', { bot: loop.bot }) : undefined,
-                  loop.workspace,
+                  loop.bot ? t('loop.ui.detail.bot', { bot: sanitizeDisplayText(loop.bot) }) : undefined,
+                  loop.workspace ? sanitizeDisplayText(loop.workspace) : undefined,
                   hostName,
-                  loop.branch ? t('loop.ui.detail.branch', { branch: loop.branch }) : undefined,
+                  loop.branch ? t('loop.ui.detail.branch', { branch: sanitizeDisplayText(loop.branch) }) : undefined,
                   loop.baseCommit ? t('loop.ui.detail.baseCommit', { sha: loop.baseCommit.slice(0, 7) }) : undefined,
                 ]
                   .filter(Boolean)
@@ -331,7 +408,7 @@ export default function LoopDetailScreen() {
                     {review === 'open'
                       ? t('loop.ui.detail.review')
                       : review === 'merged'
-                        ? t('loop.ui.detail.merged', { sha: (loop.mergedCommit ?? '').slice(0, 8) })
+                        ? t('loop.ui.detail.merged', { sha: sanitizeDisplayText((loop.mergedCommit ?? '').slice(0, 8)) })
                         : t('loop.ui.detail.reviewClosed')}
                   </Text>
                 </View>
@@ -390,6 +467,118 @@ export default function LoopDetailScreen() {
               </View>
             </View>
 
+            {finalSummary ? (
+              <View style={styles.card}>
+                <Text style={styles.sectionLabel}>{t('loop.ui.final.title')}</Text>
+                <View style={styles.chipWrap}>
+                  {finalSummary.criteriaTotal > 0 ? (
+                    <View
+                      style={[
+                        styles.pill,
+                        {
+                          backgroundColor:
+                            finalSummary.criteriaPassed === finalSummary.criteriaTotal ? palette.doneSoft : palette.waitSoft,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.pillText,
+                          {
+                            color:
+                              finalSummary.criteriaPassed === finalSummary.criteriaTotal ? palette.success : palette.warning,
+                          },
+                        ]}
+                      >
+                        {t('loop.ui.report.metric.criteriaPassed', {
+                          passed: finalSummary.criteriaPassed,
+                          total: finalSummary.criteriaTotal,
+                        })}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {finalSummary.newTestAdded ? (
+                    <View style={[styles.pill, { backgroundColor: palette.doneSoft }]}>
+                      <Text style={[styles.pillText, { color: palette.success }]}>
+                        {t('loop.ui.report.newTestAdded', { count: finalSummary.newTestCount })}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {finalSummary.keptImprovements.length > 0 ? (
+                    <View style={[styles.pill, { backgroundColor: palette.doneSoft }]}>
+                      <Text style={[styles.pillText, { color: palette.success }]}>
+                        {t('loop.ui.report.metric.improveKept', {
+                          kept: finalSummary.keptImprovements.length,
+                          total: finalSummary.totalImprovements,
+                        })}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {finalSummary.changedFiles > 0 ? (
+                    <View style={[styles.pill, { backgroundColor: palette.surfaceRaised }]}>
+                      <Text style={[styles.pillText, { color: palette.textMuted }]}>
+                        {t('loop.ui.report.metric.filesCount', { count: finalSummary.changedFiles })} (+{finalSummary.added} −
+                        {finalSummary.removed})
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+
+                {finalSummary.steps.length > 0 ? (
+                  <View style={styles.listGap}>
+                    <Text style={styles.sectionLabel}>{t('loop.ui.final.did')}</Text>
+                    {finalSummary.steps.slice(0, FINAL_STEPS_SHOWN).map(({ turn, index, summary }) => {
+                      const label = turnLabel(turn, t);
+                      return (
+                        <View key={turn.key} style={styles.checkRow}>
+                          <StatusDot tone={label.chip.tone} />
+                          <View style={styles.checkBody}>
+                            <Text style={styles.checkName}>{label.name}</Text>
+                            <Text numberOfLines={2} style={styles.meta}>
+                              {sanitizeDisplayText(summary || whyTurn(loop, turns, index, t))}
+                            </Text>
+                          </View>
+                        </View>
+                      );
+                    })}
+                  </View>
+                ) : null}
+
+                <View style={styles.listGap}>
+                  <Text style={styles.sectionLabel}>{t('loop.ui.final.changed')}</Text>
+                  {finalSummary.conclusion ? (
+                    <Text numberOfLines={10} style={styles.goal}>
+                      {sanitizeDisplayText(finalSummary.conclusion)}
+                    </Text>
+                  ) : (
+                    <Text style={styles.meta}>
+                      {finalSummary.changedFiles > 0
+                        ? `${t('loop.ui.report.metric.filesCount', { count: finalSummary.changedFiles })} (+${finalSummary.added} −${finalSummary.removed})`
+                        : t('loop.ui.report.metric.noChanges')}
+                    </Text>
+                  )}
+                  {finalSummary.keptImprovements.length > 0 ? (
+                    <View style={styles.infoBox}>
+                      <Text style={styles.sectionLabel}>{t('loop.ui.final.improvementsSummary')}</Text>
+                      {finalSummary.keptImprovements.map((imp) => (
+                        <Text key={imp.key} style={styles.meta}>
+                          • {lensWords(imp.lens, t)}
+                          {imp.summary ? `: ${sanitizeDisplayText(imp.summary)}` : ''}
+                        </Text>
+                      ))}
+                    </View>
+                  ) : null}
+                </View>
+              </View>
+            ) : null}
+
+            {loop.state === 'paused' ? (
+              <View style={styles.warnCard}>
+                <StatusDot tone="wait" />
+                <Text style={styles.warnText}>{t(pauseGuideKey(loop))}</Text>
+              </View>
+            ) : null}
+
             {long ? (
               <View style={styles.warnCard}>
                 <StatusDot tone="wait" />
@@ -406,7 +595,17 @@ export default function LoopDetailScreen() {
               <View style={styles.warnCard}>
                 <StatusDot tone="wait" />
                 <Text style={styles.warnText}>
-                  {t('loop.ui.judge.title')} · {t('loop.ui.judge.unavailable')}: {latestJudgeUnavailable.reason}
+                  {t('loop.ui.judge.title')} · {t('loop.ui.judge.unavailable')}:{' '}
+                  {sanitizeDisplayText(latestJudgeUnavailable.reason)}
+                </Text>
+              </View>
+            ) : null}
+
+            {switchedFromLabel && activeAgentLabel && switchedFromLabel !== activeAgentLabel ? (
+              <View style={styles.warnCard}>
+                <StatusDot tone="wait" />
+                <Text style={styles.warnText}>
+                  {t('loop.ui.fallback.switchedNote', { from: switchedFromLabel, to: activeAgentLabel })}
                 </Text>
               </View>
             ) : null}
@@ -454,7 +653,38 @@ export default function LoopDetailScreen() {
               </View>
             </View>
 
-            <LoopProgressSection loop={loop} />
+            <LoopProgressSection loop={loop} liveRound={rounds?.live ?? null} />
+
+            {agentNotes.length > 0 ? (
+              <View style={styles.card}>
+                <Text style={styles.sectionLabel}>{t('loop.ui.notes.title')}</Text>
+                <View style={styles.listGap}>
+                  {agentNotes.map((note) => (
+                    <View key={note.id} style={styles.infoBox}>
+                      <View style={styles.inlineRow}>
+                        <Text style={styles.checkName}>{sanitizeDisplayText(note.from)}</Text>
+                        <View
+                          style={[
+                            styles.pill,
+                            { backgroundColor: note.delivered ? palette.doneSoft : palette.runSoft },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.pillText,
+                              { color: note.delivered ? palette.success : palette.accent },
+                            ]}
+                          >
+                            {t(note.delivered ? 'loop.ui.notes.delivered' : 'loop.ui.notes.pending')}
+                          </Text>
+                        </View>
+                      </View>
+                      <Text style={styles.infoText}>{sanitizeDisplayText(note.text)}</Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ) : null}
 
             <View style={styles.card}>
               <Text style={styles.sectionLabel}>{t('loop.ui.criteria.label')}</Text>
@@ -479,19 +709,31 @@ export default function LoopDetailScreen() {
                         </View>
                         {detail ? (
                           <Text numberOfLines={2} style={styles.monoLine}>
-                            {detail}
+                            {sanitizeDisplayText(detail)}
                           </Text>
                         ) : null}
-                        {c.evidence?.summary ? <Text style={styles.metaText}>{c.evidence.summary}</Text> : null}
+                        {c.evidence?.summary ? (
+                          <Text style={styles.metaText}>{sanitizeDisplayText(c.evidence.summary)}</Text>
+                        ) : null}
                       </View>
                     </View>
                   );
                 })}
                 {loop.requireNewTest ? (
                   <View style={styles.checkBody}>
-                    <View style={[styles.pill, { backgroundColor: palette.waitSoft, alignSelf: 'flex-start' }]}>
-                      <Text style={[styles.pillText, { color: palette.warning }]}>
-                        ＋ {t('loop.ui.criteria.needsNewTest')}
+                    <View
+                      style={[
+                        styles.pill,
+                        {
+                          backgroundColor: newTestAdded ? palette.doneSoft : palette.waitSoft,
+                          alignSelf: 'flex-start',
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.pillText, { color: newTestAdded ? palette.success : palette.warning }]}>
+                        {newTestAdded
+                          ? `✓ ${t('loop.ui.report.newTestAdded', { count: newTestCount })}`
+                          : `＋ ${t('loop.ui.criteria.needsNewTest')}`}
                       </Text>
                     </View>
                     <Text style={styles.metaText}>{t('loop.ui.criteria.needsNewTestHelp')}</Text>
@@ -535,7 +777,7 @@ export default function LoopDetailScreen() {
                     <Text style={styles.sectionLabel}>{t('loop.ui.guard.touched')}</Text>
                     {touched.map((file) => (
                       <Text key={file} style={styles.monoLine}>
-                        {file}
+                        {sanitizeDisplayText(file)}
                       </Text>
                     ))}
                   </View>
@@ -557,7 +799,14 @@ export default function LoopDetailScreen() {
               <JudgementCard key={`${judgement.at}:${index}`} judgement={judgement} />
             ))}
 
-            {roundsError ? <ErrorBanner message={roundsError} /> : null}
+            {roundsError ? (
+              <View style={styles.listGap}>
+                <ErrorBanner message={roundsError} />
+                <View style={styles.actions}>
+                  <Button compact label={t('phone.files.retry')} onPress={() => fetchRounds(true)} />
+                </View>
+              </View>
+            ) : null}
             {roundsLoading && !rounds && newest.length > 0 ? (
               <Text style={styles.note}>{t('phone.loops.roundsLoading')}</Text>
             ) : null}
@@ -573,11 +822,11 @@ export default function LoopDetailScreen() {
                       key={turn.key}
                       loop={loop}
                       turn={turn}
-                      why={whyTurn(loop, turns, turns.indexOf(turn), t)}
+                      why={isOpen ? whyTurn(loop, turns, turnIndexByKey.get(turn.key) ?? -1, t) : ''}
                       round={roundOf(rounds, turn)}
                       open={isOpen}
-                      now={now}
-                      onToggle={() => setOpenTurns((prev) => ({ ...prev, [turn.key]: !isOpen }))}
+                      now={turn.running ? now : 0}
+                      onToggle={handleToggleTurn}
                     />
                   );
                 })}
@@ -587,7 +836,7 @@ export default function LoopDetailScreen() {
             <ConfirmDialog
               visible={confirmStop}
               title={t('phone.loops.stopConfirmTitle')}
-              description={t('phone.loops.stopConfirmBody', { title: loop.title })}
+              description={t('phone.loops.stopConfirmBody', { title: sanitizeDisplayText(loop.title) })}
               confirmLabel={t('loop.ui.action.stop')}
               destructive
               busy={busy === 'stop'}
@@ -624,6 +873,15 @@ const makeStyles = (palette: Palette) =>
       padding: spacing.xl,
     },
     warnText: { color: palette.warning, flex: 1, fontSize: 13.5, fontWeight: '600', lineHeight: 19 },
+    infoBox: {
+      backgroundColor: palette.surfaceRaised,
+      borderColor: palette.border,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      gap: spacing.xs,
+      padding: spacing.md,
+    },
+    infoText: { color: palette.text, fontSize: 13, lineHeight: 18 },
     headRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.md },
     title: { color: palette.text, flex: 1, fontSize: 18, fontWeight: '700', lineHeight: 23 },
     goal: { color: palette.text, fontSize: 14, lineHeight: 20 },

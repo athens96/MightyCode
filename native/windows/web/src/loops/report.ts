@@ -555,20 +555,32 @@ function closeUnclosedFence(text: string): string {
  * export is rendered with HTML on. Blocks that end at a blank line are left as they are.
  */
 function escapeClosableHtmlBlocks(text: string): string {
-  let fence: string | null = null;
+  let openChar: '`' | '~' | null = null;
+  let openLen = 0;
   return text
     .split('\n')
     .map((line) => {
-      const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-      if (fence === null && fenceMatch) {
-        fence = fenceMatch[1]![0]!;
-        return line;
+      if (openChar === null) {
+        const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+        if (m) {
+          const fence = m[1]!;
+          const info = m[2] ?? '';
+          // CommonMark: backtick fence info strings cannot contain backticks; otherwise the line is plain text, not a fence.
+          if (fence[0] === '~' || !info.includes('`')) {
+            openChar = fence[0] as '`' | '~';
+            openLen = fence.length;
+            return line;
+          }
+        }
+        return line.replace(/^( {0,3})<(?=!--|\?|![A-Za-z]|!\[CDATA\[|(?:pre|script|style|textarea)(?:[\s>]|$))/i, '$1\\<');
       }
-      if (fence !== null) {
-        if (fenceMatch && fenceMatch[1]![0] === fence) fence = null;
-        return line;
+      const closeRe = openChar === '`' ? /^ {0,3}(`{3,})[ \t]*$/ : /^ {0,3}(~{3,})[ \t]*$/;
+      const closeMatch = closeRe.exec(line);
+      if (closeMatch && closeMatch[1]!.length >= openLen) {
+        openChar = null;
+        openLen = 0;
       }
-      return line.replace(/^( {0,3})<(?=!--|\?|![A-Za-z]|!\[CDATA\[|(?:pre|script|style|textarea)(?:[\s>]|$))/i, '$1\\<');
+      return line;
     })
     .join('\n');
 }
@@ -601,7 +613,7 @@ export function formatLoopReportMarkdown(
   lines.push(`**${chip.label}** — ${t(report.headlineKey)}${reason ? ` (${reason})` : ''}`);
   lines.push('');
 
-  const cleanGoal = stripControlAndBidi(loop.goal).replace(/\r\n?/g, '\n').trim();
+  const cleanGoal = closeUnclosedFence(escapeClosableHtmlBlocks(stripControlAndBidi(loop.goal).replace(/\r\n?/g, '\n').trim()));
   if (cleanGoal.length > 0) {
     lines.push(`## ${t('loop.ui.report.goalLabel')}`);
     for (const line of cleanGoal.split('\n')) {
@@ -623,6 +635,9 @@ export function formatLoopReportMarkdown(
     );
   } else {
     metricRows.push(`- **${t('loop.ui.report.metric.changes')}**: ${t('loop.ui.report.metric.noChanges')}`);
+  }
+  if (loop.mergedCommit) {
+    metricRows.push(`- **${t('loop.ui.state.merged')}**: ${markdownCodeSpan(loop.mergedCommit.slice(0, 8))}`);
   }
   const testsDeltaLabel = report.guard.hasTestCounts
     ? t('loop.ui.report.metric.testsDelta', {
@@ -736,6 +751,15 @@ export function formatLoopReportMarkdown(
     }
     const remaining = report.changes.uniqueFiles.length - shown.length + report.changes.extraUnlisted;
     if (remaining > 0) lines.push(`- ${t('loop.ui.round.filesNotListed', { count: remaining })}`);
+    lines.push('');
+  }
+
+  // Peer agent notes sent during the loop (if any)
+  if ((loop.agentNotes?.length ?? 0) > 0) {
+    lines.push(`## ${t('loop.ui.notes.title')}`);
+    for (const note of loop.agentNotes ?? []) {
+      lines.push(`- **${markdownInlineText(note.from)}**: ${markdownInlineText(note.text)}`);
+    }
     lines.push('');
   }
 

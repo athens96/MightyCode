@@ -1,12 +1,12 @@
 // MC-119: the sidebar's third tab (루프, ⌘3 / Ctrl+3), shown only when loopsEnabled.
 // Groups loops by state (나를 기다림, 도는 중, 끝남); each row shows title, iteration n/max, cost meter, and state chip.
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
 import { StatusGlyph, useCall, useMenu, type MenuItem } from '../shell/parts';
 import { closeLoopDetail, openLoopCreateIn, openLoopDetail } from './events';
 import {
-  groupLoops, isFinished, iterationProgress, loopGroupKeys, loopMatches, loopRowText, meterFraction, rowChip,
+  groupLoops, isFinished, iterationProgress, loopGroupKeys, loopMatches, loopRowText, meterFraction, rowChip, sanitizeDisplayText,
   type LoopGroup,
 } from './model';
 import type { LoopRecord } from './types';
@@ -31,16 +31,17 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
     const local = snap.workspaces.filter((w) => !w.remote);
     return (local.find((w) => w.id === snap.activeWorkspaceId) ?? local[0])?.id ?? null;
   });
-  // One string, so a push that opens or closes no pane draws nothing here.
-  const openPanes = useStoreSelector((state) => (state.snapshot?.sessions ?? []).map((s) => s.id).join('\n')).split('\n');
+  // One string, so a push that opens or closes no pane draws nothing here; convert once to a Set for O(1) lookup.
+  const openPaneIdsRaw = useStoreSelector((state) => (state.snapshot?.sessions ?? []).map((s) => s.id).join('\n'));
+  const openPanes = useMemo(() => new Set(openPaneIdsRaw ? openPaneIdsRaw.split('\n') : []), [openPaneIdsRaw]);
   const [folded, setFolded] = useState<string[]>([]);
   const toggleGroup = (key: string) => {
     setFolded((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
   };
 
   const now = useNow(loops.some((loop) => loop.state === 'running'), 15_000);
-  const shown = loops.filter((loop) => loopMatches(loop, search));
-  const groups = groupLoops(shown);
+  const shown = useMemo(() => loops.filter((loop) => loopMatches(loop, search)), [loops, search]);
+  const groups = useMemo(() => groupLoops(shown), [shown]);
 
   const openPane = (paneId: string) => {
     closeLoopDetail();
@@ -67,7 +68,7 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
   };
 
   const renderRow = (loop: LoopRecord) => {
-    const chip = rowChip(loop, openPanes.includes(loop.paneId), t);
+    const chip = rowChip(loop, openPanes.has(loop.paneId), t);
     const text = loopRowText(loop, t, now);
     const finished = isFinished(loop);
     // MC-132: the meter shows the iterations used (a loop has no cost limit for now); the cost stays as text.
@@ -75,6 +76,8 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
     const share = meterFraction(progress.current, progress.max);
     const warn = share >= 0.8 && !finished;
     const selected = loop.id === selectedLoopId;
+    const safeTitle = sanitizeDisplayText(loop.title);
+    const safeDetail = sanitizeDisplayText(text.detail);
     return (
       <button
         key={loop.id}
@@ -83,17 +86,17 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
         data-testid="sidebar-loop-row"
         data-loop-id={loop.id}
         aria-current={selected ? 'true' : undefined}
-        title={`${loop.title}\n${text.detail}\n${text.cost}`}
+        title={`${safeTitle}\n${safeDetail}\n${text.cost}`}
         onClick={() => openLoopDetail(loop.id)}
         onContextMenu={(event) => menu.atPointer(event, rowMenu(loop))}
       >
         <span className="sidebar-loop-row-head">
           {loop.state === 'running' ? <StatusGlyph tone="run" size={13} /> : <span className={'loop-dot tone-' + chip.tone} aria-hidden="true" />}
-          <span className="sidebar-loop-row-title">{loop.title}</span>
+          <span className="sidebar-loop-row-title">{safeTitle}</span>
           <span className={'loop-state-chip tone-' + chip.tone} data-testid="sidebar-loop-chip">{chip.label}</span>
         </span>
         <span className="sidebar-loop-row-sub">
-          <span className="sidebar-loop-row-detail" data-testid="sidebar-loop-detail">{text.detail}</span>
+          <span className="sidebar-loop-row-detail" data-testid="sidebar-loop-detail">{safeDetail}</span>
         </span>
         {(
           <span className="sidebar-loop-row-meter">

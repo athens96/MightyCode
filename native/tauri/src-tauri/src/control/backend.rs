@@ -140,6 +140,22 @@ impl Backend for HostBackend {
                     let record = crate::loops::stop(&host, &id).await.map_err(failed)?;
                     serde_json::to_value(record).map_err(|e| failed(e.to_string()))
                 }
+                Command::LoopNote { id, text, from } => {
+                    // Accept either a loop id or a loop bot's @handle.
+                    let resolved_id = if id.starts_with('@') {
+                        let pane = self.resolve(&id)?;
+                        crate::loops::active_for_pane(&host, &pane)
+                            .or_else(|| crate::loops::latest_for_pane(&host, &pane))
+                            .map(|r| r.id)
+                            .ok_or_else(|| ControlError::not_found("loop"))?
+                    } else {
+                        id
+                    };
+                    let sender = from.as_deref().unwrap_or("cli");
+                    let (record, status) =
+                        crate::loops::post_agent_note(&host, &resolved_id, sender, None, &text).map_err(failed)?;
+                    Ok(json!({ "loop": record, "status": status }))
+                }
                 _ => Err(ControlError::bad("not a loop command")),
             }
         })
