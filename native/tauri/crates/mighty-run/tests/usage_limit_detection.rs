@@ -212,3 +212,73 @@ fn usage_limit_handoff_excludes_limit_error_and_includes_partial_work_with_redac
     assert!(summary.contains("I finished updating src/oauth.rs"), "partial assistant progress preserved");
     assert!(summary.contains("src/oauth.rs"), "changed file preserved");
 }
+
+/// A brief 429 the CLI gets over by itself is not a limit to leave the agent for, however its frame is marked.
+#[test]
+fn a_brief_wait_is_not_a_usage_limit() {
+    for text in [
+        "API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited",
+        "API Error: Request rejected (429) · this may be a temporary capacity issue",
+        "API Error: 429 rate_limit_error: Number of request tokens has exceeded your per-minute rate limit",
+        "Rate limit reached. Please try again in 1.2s",
+    ] {
+        let frame = json!({"type": "assistant", "error": "rate_limit", "message": {"content": [{"type": "text", "text": text}]}});
+        assert_eq!(failure::claude_usage_limit_frame(&frame), None, "{text}");
+        assert_eq!(failure::usage_limit_text("claude", text), None, "{text}");
+    }
+    let retry = "You have exhausted your capacity on this model. Your quota will reset after 3s. Retrying after 3000ms...";
+    assert_eq!(failure::usage_limit_text("gemini", retry), None);
+    let hours = "You have exhausted your capacity on this model. Your quota will reset after 3h12m5s.";
+    assert!(failure::usage_limit_text("gemini", hours).is_some());
+}
+
+fn two_requests(answer: &str, step: &str) -> RunSession {
+    RunSession {
+        graph_runs: Some(vec![
+            MightyGraphRun {
+                id: Some("r1".into()),
+                input: Some("로그인 버그 고쳐 줘".into()),
+                status: Some("completed".into()),
+                final_output: Some(answer.into()),
+                ..MightyGraphRun::default()
+            },
+            MightyGraphRun {
+                id: Some("r2".into()),
+                input: Some("now this".into()),
+                status: Some("error".into()),
+                steps: Some(vec![FlowStep {
+                    key: None,
+                    content: Some(step.into()),
+                    active_form: None,
+                    status: Some("completed".into()),
+                    started_at: None,
+                    ended_at: None,
+                }]),
+                ..MightyGraphRun::default()
+            },
+        ]),
+        ..RunSession::default()
+    }
+}
+
+/// Lines whose 18th byte is inside a character (Korean, an em dash) once stopped the handoff.
+#[test]
+fn a_conversation_in_any_language_is_handed_off() {
+    for answer in ["로그인 버그를 고쳤습니다. 테스트도 통과했습니다.", "Fixed the parser — all tests pass.", "짧음"]
+    {
+        let summary =
+            fork::usage_limit_handoff_summary("t", &two_requests(answer, "x"), "claude", Some("now this"), &[], &|t| t.to_string());
+        assert!(summary.contains(answer), "{summary}");
+    }
+}
+
+/// A secret is taken out before its text is cut: half of it would no longer be found.
+#[test]
+fn a_secret_at_a_cut_does_not_leave() {
+    let secret = "Zq7vN2mXw9LkT4rB8sYd3HfJ6gPc1AeU";
+    let redact = |text: &str| text.replace(secret, "[redacted]");
+    let step = format!("{} DEPLOY_KEY={secret} ./deploy.sh", "a".repeat(160));
+    let answer = format!("{} {secret}", "b".repeat(3_980));
+    let summary = fork::usage_limit_handoff_summary("t", &two_requests(&answer, &step), "claude", Some("now this"), &[], &redact);
+    assert!(!summary.contains(&secret[..8]), "{summary}");
+}

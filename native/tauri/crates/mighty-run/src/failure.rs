@@ -443,6 +443,12 @@ fn parse_relative_epoch(text: &str, require_preposition: bool) -> Option<i64> {
     None
 }
 
+/// A wait told in seconds ("reset after 3s", "try again in 1.2s"): the CLI's own retry, not a limit to leave the agent for.
+fn brief_wait_re() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| Regex::new(r"\b(?:after|in)\s+\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?)\b").expect("brief wait pattern"))
+}
+
 fn has_transient_rate_marker(value: &str) -> bool {
     [
         "requests per minute",
@@ -458,9 +464,14 @@ fn has_transient_rate_marker(value: &str) -> bool {
         "concurrent request",
         "concurrency limit",
         "reconnecting",
+        "not your usage limit",
+        "temporarily limiting",
+        "temporary capacity",
+        "per-minute",
     ]
     .iter()
     .any(|p| value.contains(p))
+        || brief_wait_re().is_match(value)
 }
 
 fn has_claude_usage_limit_phrase(value: &str) -> bool {
@@ -593,7 +604,7 @@ pub fn claude_usage_limit_frame(value: &Value) -> Option<UsageLimit> {
         }
         if error == "rate_limit" {
             // Reject explicit transient RPM/TPM burst messages even when tagged `rate_limit`.
-            if has_transient_rate_marker(&lower) && !has_claude_usage_limit_phrase(&lower) {
+            if has_transient_rate_marker(&lower) {
                 return None;
             }
             let (resets_at, resets_at_epoch) = extract_reset_time(&joined);

@@ -10,7 +10,6 @@
 //!   not stop the removal; the result goes to the pane's transcript and the task panel's runs (and the banner when it failed).
 //! - Nothing runs for a remote workspace, nor before the repository config is approved (`repo_tasks::load_workspace_config`).
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -93,62 +92,8 @@ pub async fn assign_worktree_at(host: &Host, place: &crate::pane_worktree::Place
     record.port_count = block.map(|b| i32::from(b.count));
 }
 
-fn canonical_str(path: &str) -> String {
-    std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string())
-}
-
-/// Checks whether any folder in `folders` uses `worktree_path`, running pure in-memory normalization first and only resolving
-/// filesystem symlinks (deduplicated) when `resolve_symlinks` is true and no lexical match was found.
-pub(crate) fn any_folder_matches_worktree<F: Fn(&str) -> String>(
-    folders: &[String],
-    worktree_path: &str,
-    resolve_symlinks: bool,
-    canonicalize: F,
-) -> bool {
-    if folders.iter().any(|f| mighty_delegation::pane_worktree::path_uses_worktree(f, worktree_path)) {
-        return true;
-    }
-    if !resolve_symlinks || folders.is_empty() {
-        return false;
-    }
-    let wt_canon = canonicalize(worktree_path);
-    let mut seen: HashSet<&str> = HashSet::with_capacity(folders.len());
-    for folder in folders {
-        if !seen.insert(folder.as_str()) {
-            continue;
-        }
-        let canon = canonicalize(folder);
-        if mighty_delegation::pane_worktree::path_uses_worktree(&canon, &wt_canon) {
-            return true;
-        }
-    }
-    false
-}
-
 /// Gives back the block of the removed worktree `record` (MC-47: kept under its place's keys: an SSH machine's own).
-/// MC-225: refuses to release the port block while any open pane still uses this worktree folder.
 pub fn release_worktree_at(host: &Host, place: &crate::pane_worktree::Place, record: &PaneWorktree) {
-    let wt_path = record.worktree_path();
-    // Snapshot unique open-pane folders under a minimal lock so neither path normalization nor disk `canonicalize` blocks `host.view()`.
-    let candidate_folders: Vec<String> = {
-        let view = host.view();
-        let mut unique: HashSet<&str> = HashSet::new();
-        for s in view.snapshot.sessions() {
-            if let Some(f) = s.working_folder.as_deref().filter(|f| !f.trim().is_empty()) {
-                unique.insert(f);
-            }
-            if let Some(w) = s.pane_worktree.as_ref() {
-                let wp = w.worktree_path();
-                if !wp.trim().is_empty() {
-                    unique.insert(wp);
-                }
-            }
-        }
-        unique.into_iter().map(str::to_string).collect()
-    };
-    if any_folder_matches_worktree(&candidate_folders, wt_path, place.ssh.is_none(), canonical_str) {
-        return;
-    }
     let (repo, worktree) = (place.port_key(record.checkout()), place.port_key(record.worktree_path()));
     with_ports(host, |file| file.release(&repo, &worktree));
 }

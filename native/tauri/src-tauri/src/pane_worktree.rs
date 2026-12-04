@@ -1388,6 +1388,11 @@ async fn own_status(place: &Place, pane: &PaneWorktree) -> Option<Status> {
     core::status(place.machine(), pane).await
 }
 
+/// Whether an action (a merge, a discard) runs on the pane's worktree now.
+pub(crate) fn worktree_busy(id: &str) -> bool {
+    lock(&STATE).busy.contains(id)
+}
+
 /// C# `Busy`: one action at a time on a pane; the bar reads it busy meanwhile.
 async fn busy(host: &Arc<Host>, id: &str, work: impl std::future::Future<Output = ()>) {
     /// C#'s `finally`: the pane is no longer busy however the work ends (a dropped call or a panic included).
@@ -1693,6 +1698,13 @@ async fn discard_confirmed(host: &Arc<Host>, session: &RunSession, pane: &PaneWo
     let id = session.id().to_string();
     let mut said: Said = (false, None);
     busy(host, &id, async {
+        // Asked again now that it is confirmed: while the question stood open another agent may have started in this folder (MC-225).
+        // None starts from here on (`worktree_busy`).
+        if let Some(blocked) = discard_blocked(host, &id) {
+            note_pane(host, &id, blocked.clone());
+            said = (false, Some(blocked));
+            return;
+        }
         if session.status() == "running"
             && let Some(runs) = host.runs()
         {
@@ -2195,21 +2207,23 @@ async fn row_action(host: &Arc<Host>, workspace: &Workspace, row: &Row, action: 
             true
         }
         "delete" => {
-            let shared_count = {
+            // Read before the question and again after it: an agent may start in the folder while it stands open (MC-225).
+            let shared = || {
                 let view = host.view();
-                core::shared_worktree_panes(
-                    &row.session_id,
-                    row.worktree.worktree_path(),
-                    view.snapshot.sessions().iter().map(|s| s.as_ref()),
-                )
-                .len()
+                let sessions = view.snapshot.sessions().iter().map(|s| s.as_ref());
+                let count = core::shared_worktree_panes(&row.session_id, row.worktree.worktree_path(), sessions).len();
+                (count > 0).then(|| locale.get_with("paneWorktree.refused.sharedWithPanes", &[("count", &count.to_string())]))
             };
-            if shared_count > 0 {
-                banner(host, locale.get_with("paneWorktree.refused.sharedWithPanes", &[("count", &shared_count.to_string())]));
+            if let Some(refused) = shared() {
+                banner(host, refused);
                 return true;
             }
             let detail = locale.get_with("paneWorktree.list.deleteDetail", &[("branch", row.worktree.branch())]);
             if !confirm(host, locale.get("paneWorktree.list.delete"), detail, locale.get("paneWorktree.list.delete")).await {
+                return true;
+            }
+            if let Some(refused) = shared() {
+                banner(host, refused);
                 return true;
             }
             if let Some(why) = write_refusal_at(host, &place, &row.worktree).await {

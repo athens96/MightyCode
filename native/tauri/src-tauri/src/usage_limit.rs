@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use mighty_accounts::terminal::terminal_login;
+use mighty_core::attachment::RunAttachment;
 use mighty_core::model::{BotFallbackOrigin, ContinuationLink, RunSession, RunSettings, USAGE_LIMIT_PROVIDERS, Workspace};
 use mighty_core::model_label::provider_label;
 use mighty_core::wire;
@@ -36,6 +37,10 @@ struct ActiveRequest {
     human: bool,
     chain_id: String,
     seq: u64,
+    /// The run was launched in plan mode (a style's plan-first launch), whatever the pane's own setting is.
+    plan: bool,
+    /// The request's files: the next agent gets the same request. Held only while the Labs switch is on.
+    files: Vec<RunAttachment>,
 }
 
 #[derive(Debug, Default)]
@@ -67,7 +72,7 @@ impl RuntimeState {
             self.attempts.clear(&evicted.chain_id);
         }
         let seq = self.bump_seq();
-        self.active.insert(pane_id, ActiveRequest { prompt, human, chain_id, seq });
+        self.active.insert(pane_id, ActiveRequest { prompt, human, chain_id, seq, plan: false, files: vec![] });
     }
 
     fn insert_pending_handoff(&mut self, pane_id: String, handoff: String) {
@@ -81,15 +86,19 @@ impl RuntimeState {
         self.pending_inline_handoff.insert(pane_id, (seq, handoff));
     }
 
-    fn record_request_starting(&mut self, request: &StartRunRequest) {
+    fn record_request_starting(&mut self, request: &StartRunRequest, keep_files: bool) {
         // Never clone potentially huge shell/unsupported-provider payloads into usage-limit tracking state.
         if request.kind != "claude" || !USAGE_LIMIT_PROVIDERS.contains(&request.provider.as_str()) {
             return;
         }
-        if self.active.contains_key(&request.session_id) {
-            return;
+        if !self.active.contains_key(&request.session_id) {
+            self.insert_active(request.session_id.clone(), request.input.clone(), false, request.session_id.clone());
         }
-        self.insert_active(request.session_id.clone(), request.input.clone(), false, request.session_id.clone());
+        // How this run really started: known only now (a style's launch decides it after the request was sent).
+        if let Some(active) = self.active.get_mut(&request.session_id) {
+            active.plan = request.permission_mode_override.as_deref() == Some("plan");
+            active.files = if keep_files { request.attachments.clone().unwrap_or_default() } else { vec![] };
+        }
     }
 
     fn clear_pane(&mut self, pane_id: &str) {
@@ -158,9 +167,16 @@ pub(crate) fn note_run_origin(pane_id: &str, prompt: &str, human: bool) {
     s.insert_active(pane_id.to_string(), prompt.to_string(), human, chain_id);
 }
 
-/// Called from `runs.rs` on `ServiceEvent::RequestStarting(request)`: captures prompt if no explicit origin was noted yet.
-pub(crate) fn on_request_starting(request: &StartRunRequest) {
-    state().record_request_starting(request);
+/// Called from `runs.rs` on `ServiceEvent::RequestStarting(request)`: captures prompt if no explicit origin was noted yet, and how the
+/// run was launched.
+pub(crate) fn on_request_starting(host: &Host, request: &StartRunRequest) {
+    let keep_files = host.view().snapshot.usage_limit_handoff_on();
+    state().record_request_starting(request, keep_files);
+}
+
+/// The permission mode the interrupted run had: what takes over may not do more than it could.
+fn run_mode(pane: &RunSession, plan: bool) -> String {
+    if plan { "plan".into() } else { mighty_core::normalize::settings(pane.provider(), pane.settings.as_ref()).permission_mode }
 }
 
 /// Records a provider's quota exhaustion timestamp (if known) so subsequent candidate picks can avoid spawning doomed CLI runs.
@@ -406,6 +422,7 @@ pub(crate) fn select_fallback_for(
     pane: &RunSession,
     target: &FallbackTarget,
     chain_id: &str,
+    plan: bool,
 ) -> Option<FallbackChoice> {
     let (labs_enabled, labs_order) = {
         let view = host.view();
@@ -416,7 +433,7 @@ pub(crate) fn select_fallback_for(
         return None;
     }
     let current_provider = pane.provider();
-    let current_mode = mighty_core::normalize::settings(current_provider, pane.settings.as_ref()).permission_mode;
+    let current_mode = run_mode(pane, plan);
     let now = now_epoch();
     let tried = {
         let mut s = state();
@@ -494,18 +511,15 @@ pub(crate) fn on_run_finished(
             state().attempts.clear(&active.chain_id);
             return false;
         }
-        let Some(choice) = select_fallback_for(host, &workspace, &pane, &target, &active.chain_id) else {
+        let Some(choice) = select_fallback_for(host, &workspace, &pane, &target, &active.chain_id, active.plan) else {
             state().attempts.clear(&active.chain_id);
             return false;
         };
         let host_bg = host.clone();
         let pane_id = session_id.to_string();
-        let prompt = active.prompt;
-        let chain_id = active.chain_id;
         let resets = resets_at.map(str::to_string);
-        let human = active.human;
         tauri::async_runtime::spawn(async move {
-            continue_standalone_bot(&host_bg, &pane_id, &prompt, &chain_id, human, choice, resets, resets_at_epoch).await;
+            continue_standalone_bot(&host_bg, &pane_id, active, choice, resets, resets_at_epoch).await;
         });
         // Suppress premature failure reporting while the fallback agent takes over the same bot run.
         return true;
@@ -529,7 +543,7 @@ pub(crate) fn on_run_finished(
         return false;
     }
 
-    let Some(choice) = select_fallback_for(host, &workspace, &pane, &FallbackTarget::Auto, &active.chain_id) else {
+    let Some(choice) = select_fallback_for(host, &workspace, &pane, &FallbackTarget::Auto, &active.chain_id, active.plan) else {
         state().attempts.clear(&active.chain_id);
         // Surface an actionable explanation on eligible panes so the user knows why automatic continuation did not start.
         if eligibility(labs_on, &workspace, &pane).is_eligible() {
@@ -546,11 +560,9 @@ pub(crate) fn on_run_finished(
     // Spawn continuation off the run pump so the event pump is never blocked (MC-127).
     let host_bg = host.clone();
     let orig_id = session_id.to_string();
-    let orig_prompt = active.prompt;
-    let orig_chain = active.chain_id;
     let resets = resets_at.map(str::to_string);
     tauri::async_runtime::spawn(async move {
-        continue_agent_pane(&host_bg, &orig_id, &orig_prompt, &orig_chain, choice, resets.as_deref()).await;
+        continue_agent_pane(&host_bg, &orig_id, active, choice, resets.as_deref()).await;
     });
 
     // Original pane keeps its own error status cleanly; do not suppress normal end bookkeeping for it.
@@ -559,14 +571,9 @@ pub(crate) fn on_run_finished(
 
 /// MC-225: creates a new agent pane in the same working folder (sharing worktree if any), sets reciprocal `continuedFrom` /
 /// `continuedTo` links, attaches the redacted handoff summary, and sends the original prompt.
-async fn continue_agent_pane(
-    host: &Arc<Host>,
-    orig_id: &str,
-    orig_prompt: &str,
-    orig_chain: &str,
-    choice: FallbackChoice,
-    resets_at: Option<&str>,
-) {
+async fn continue_agent_pane(host: &Arc<Host>, orig_id: &str, active: ActiveRequest, choice: FallbackChoice, resets_at: Option<&str>) {
+    let ActiveRequest { prompt: orig_prompt, chain_id: orig_chain, plan, files: attachments, .. } = active;
+    let (orig_prompt, orig_chain) = (orig_prompt.as_str(), orig_chain.as_str());
     crate::bodies::ensure(host, &[orig_id]);
     let (orig_pane, workspace) = {
         let view = host.view();
@@ -605,7 +612,11 @@ async fn continue_agent_pane(
         if !eligibility(true, ws, &pane).is_eligible() || pane.provider() != orig_provider {
             return;
         }
-        let cur_mode = mighty_core::normalize::settings(pane.provider(), pane.settings.as_ref()).permission_mode;
+        // Its worktree is being merged or thrown away now: nothing starts in it.
+        if worktrees::worktree_busy(orig_id) {
+            return;
+        }
+        let cur_mode = run_mode(&pane, plan);
         let Some(safe_mode) = mighty_delegation::providers::widest_child_mode(&choice.provider, pane.provider(), &cur_mode) else {
             return;
         };
@@ -698,7 +709,7 @@ async fn continue_agent_pane(
     }
 
     host.schedule();
-    if let Err(error) = crate::composer::start_run(host, &new_id, orig_prompt, vec![], None, false, None).await {
+    if let Err(error) = crate::composer::start_run(host, &new_id, orig_prompt, attachments, None, false, None).await {
         host.log.line(&format!("usage-limit continuation start failed: {error}"));
         clear_pane(&new_id);
         let new_id_owned = new_id.clone();
@@ -727,17 +738,16 @@ async fn continue_agent_pane(
 
 /// MC-226: switches a standalone bot pane's agent in-place (preserving handle, instructions, schedules, triggers, budget, and matching
 /// permission via `widest_child_mode`), remembers its original agent for auto-restore after reset, and retries the interrupted request.
-#[allow(clippy::too_many_arguments)]
 async fn continue_standalone_bot(
     host: &Arc<Host>,
     pane_id: &str,
-    prompt: &str,
-    chain_id: &str,
-    human: bool,
+    active: ActiveRequest,
     choice: FallbackChoice,
     resets_at: Option<String>,
     resets_at_epoch: Option<i64>,
 ) {
+    let ActiveRequest { prompt, human, chain_id, plan, files: attachments, .. } = active;
+    let (prompt, chain_id) = (prompt.as_str(), chain_id.as_str());
     let report_aborted = || {
         crate::notices::on_run_ended(host, pane_id, "error");
         let cost = crate::usage_report::on_run_finished(host, pane_id);
@@ -812,7 +822,8 @@ async fn continue_standalone_bot(
                 }
                 let Some(live_bot) = s.bot.as_ref() else { break };
                 let live_target = FallbackTarget::parse(live_bot.usage_limit_fallback.as_deref());
-                let live_mode = mighty_core::normalize::settings(s.provider(), s.settings.as_ref()).permission_mode;
+                let own_mode = run_mode(s, false);
+                let live_mode = run_mode(s, plan);
                 let validated = revalidate_in_place_fallback(&RevalidateFallbackInput {
                     eligibility: eligibility(labs_on, &live_ws, s),
                     target: &live_target,
@@ -829,7 +840,7 @@ async fn continue_standalone_bot(
                 let origin = live_bot.fallback_origin.clone().unwrap_or_else(|| BotFallbackOrigin {
                     provider: s.provider().to_string(),
                     model: s.model.clone(),
-                    permission_mode: Some(live_mode.clone()),
+                    permission_mode: Some(own_mode),
                     resets_at: resets_at.clone(),
                     resets_at_epoch,
                     switched_at_epoch: Some(now),
@@ -866,7 +877,7 @@ async fn continue_standalone_bot(
     }
 
     host.schedule();
-    if let Err(error) = crate::composer::start_run(host, pane_id, prompt, vec![], None, false, None).await {
+    if let Err(error) = crate::composer::start_run(host, pane_id, prompt, attachments, None, false, None).await {
         host.log.line(&format!("usage-limit bot fallback retry failed: {error}"));
         let _ = take_inline_handoff(pane_id);
         report_aborted();
@@ -875,7 +886,6 @@ async fn continue_standalone_bot(
 
 #[cfg(test)]
 mod perf_tests {
-    use std::cell::Cell;
     use std::collections::HashSet;
 
     use super::*;
@@ -887,19 +897,19 @@ mod perf_tests {
 
         let mut shell_req = StartRunRequest::new("shell-pane", "ws-1", "shell", &big_payload);
         shell_req.provider = "claude".to_string();
-        rt.record_request_starting(&shell_req);
+        rt.record_request_starting(&shell_req, false);
         assert!(rt.active.is_empty(), "shell runs must never be cloned into usage-limit state");
 
         for unsupported in ["pi", "opencode", "hermes", "custom"] {
             let mut req = StartRunRequest::new("pane-other", "ws-1", "claude", &big_payload);
             req.provider = unsupported.to_string();
-            rt.record_request_starting(&req);
+            rt.record_request_starting(&req, false);
         }
         assert!(rt.active.is_empty(), "unsupported providers must never be cloned into usage-limit state");
 
         let mut claude_req = StartRunRequest::new("pane-claude", "ws-1", "claude", "fix the bug");
         claude_req.provider = "claude".to_string();
-        rt.record_request_starting(&claude_req);
+        rt.record_request_starting(&claude_req, false);
         assert_eq!(rt.active.len(), 1);
         assert_eq!(rt.active.get("pane-claude").map(|r| r.prompt.as_str()), Some("fix the bug"));
     }
@@ -934,42 +944,6 @@ mod perf_tests {
     }
 
     #[test]
-    fn worktree_port_release_check_skips_and_deduplicates_canonicalize_calls() {
-        let calls = Cell::new(0usize);
-        let counting_canon = |p: &str| {
-            calls.set(calls.get() + 1);
-            p.to_string()
-        };
-
-        // 1. Lexical match short-circuits with ZERO canonicalize calls.
-        let wt = "/Users/dev/.mightycode/worktrees/wt-1";
-        let folders = vec!["/Users/dev/other".to_string(), wt.to_string(), "/Users/dev/other".to_string()];
-        assert!(crate::worktree_lifecycle::any_folder_matches_worktree(&folders, wt, true, counting_canon));
-        assert_eq!(calls.get(), 0, "lexical match must not perform any canonicalize disk syscalls");
-
-        // 2. SSH (`resolve_symlinks = false`) never calls canonicalize even when there is no lexical match.
-        let unrelated = vec!["/srv/repo-a".to_string(); 20];
-        assert!(!crate::worktree_lifecycle::any_folder_matches_worktree(&unrelated, wt, false, counting_canon));
-        assert_eq!(calls.get(), 0, "SSH worktrees must not call local canonicalize");
-
-        // 3. Duplicate folders are deduplicated before calling canonicalize (20 panes in 2 dirs => 1 wt + 2 unique dirs = 3 calls).
-        let mut repeated = vec!["/Users/dev/repo-a".to_string(); 10];
-        repeated.extend(std::iter::repeat_n("/Users/dev/repo-b".to_string(), 10));
-        assert!(!crate::worktree_lifecycle::any_folder_matches_worktree(&repeated, wt, true, counting_canon));
-        assert_eq!(calls.get(), 3, "duplicate folders must be deduplicated before canonicalize");
-
-        // 4. Symlink alias still resolves accurately when lexical comparison misses.
-        let calls_alias = Cell::new(0usize);
-        let alias_canon = |p: &str| {
-            calls_alias.set(calls_alias.get() + 1);
-            p.replace("/tmp/link", "/private/tmp/real")
-        };
-        let symlink_folders = vec!["/tmp/link/wt-1/sub".to_string()];
-        assert!(crate::worktree_lifecycle::any_folder_matches_worktree(&symlink_folders, "/private/tmp/real/wt-1", true, alias_canon));
-        assert_eq!(calls_alias.get(), 2);
-    }
-
-    #[test]
     fn worktree_cleanup_resolves_shared_continuation_ids_outside_lock() {
         let base = std::env::temp_dir().join(format!("mighty-wt-cleanup-perf-{}", wire::new_id()));
         let root = base.join("worktrees");
@@ -1000,5 +974,45 @@ mod ux_tests {
         assert_eq!(continuation_pane_title("  \n  ", "claude", "codex"), "Codex");
         assert_eq!(continuation_pane_title("Claude", "claude", "codex"), "Claude (Codex)");
         assert_eq!(continuation_pane_title("Fix\nauth\tflow", "claude", "codex"), "Fix auth flow (Codex)");
+    }
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    fn request() -> StartRunRequest {
+        let mut request = StartRunRequest::new("p", "w", "claude", "fix what this screenshot shows");
+        request.provider = "claude".into();
+        request.permission_mode_override = Some("plan".into());
+        request.attachments = Some(vec![RunAttachment {
+            id: "a1".into(),
+            name: "screenshot.png".into(),
+            media_type: "image/png".into(),
+            data_base64: "AAAA".into(),
+        }]);
+        request
+    }
+
+    /// A plan-first launch is continued in plan mode or not at all, whatever the pane's own setting allows, and with the request's files.
+    #[test]
+    fn the_run_is_kept_as_it_was_launched() {
+        let mut rt = RuntimeState::default();
+        // The origin is noted when the request is sent, before the launch decides its mode.
+        rt.insert_active("p".into(), "fix what this screenshot shows".into(), true, "p".into());
+        rt.record_request_starting(&request(), true);
+        let active = rt.active.get("p").expect("kept");
+        assert!(active.human && active.plan);
+        assert_eq!(active.files.len(), 1);
+        let pane = RunSession {
+            provider: Some("claude".into()),
+            settings: Some(RunSettings { permission_mode: "acceptEdits".into(), ..RunSettings::default() }),
+            ..RunSession::default()
+        };
+        assert_eq!(run_mode(&pane, active.plan), "plan");
+        assert_eq!(run_mode(&pane, false), "acceptEdits");
+        // With the switch off the files are not held.
+        rt.record_request_starting(&request(), false);
+        assert!(rt.active["p"].files.is_empty());
     }
 }

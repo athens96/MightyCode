@@ -420,8 +420,8 @@ pub fn path_uses_worktree(candidate: &str, worktree_path: &str) -> bool {
     candidate == worktree_path || candidate_uses_prefix(candidate, &wt)
 }
 
-/// MC-225: IDs of other open panes (excluding `session_id`) whose `working_folder` or `pane_worktree.worktree_path` uses
-/// `worktree_path`.
+/// MC-225: IDs of other open agent panes (excluding `session_id`) whose `working_folder` or `pane_worktree.worktree_path` uses
+/// `worktree_path`. A terminal opened there (the worktree bar's own button) goes with the worktree and keeps nothing.
 pub fn shared_worktree_panes<'a>(session_id: &str, worktree_path: &str, sessions: impl IntoIterator<Item = &'a RunSession>) -> Vec<String> {
     let Some(wt) = normalized_worktree_prefix(worktree_path) else {
         return Vec::new();
@@ -429,7 +429,7 @@ pub fn shared_worktree_panes<'a>(session_id: &str, worktree_path: &str, sessions
     let matches = |folder: &str| folder == worktree_path || candidate_uses_prefix(folder, &wt);
     sessions
         .into_iter()
-        .filter(|s| s.id() != session_id)
+        .filter(|s| s.id() != session_id && s.kind() != "shell")
         .filter(|s| {
             s.working_folder.as_deref().is_some_and(matches) || s.pane_worktree.as_ref().is_some_and(|w| matches(w.worktree_path()))
         })

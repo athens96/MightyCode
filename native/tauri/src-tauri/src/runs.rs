@@ -385,7 +385,7 @@ impl Runs {
                 }
                 if let ServiceEvent::RequestStarting(request) = &event {
                     crate::accounts::on_request_starting(&pump, request);
-                    crate::usage_limit::on_request_starting(request);
+                    crate::usage_limit::on_request_starting(&pump, request);
                 }
                 pump.service_event(event);
                 if let Some((pane, text)) = &touched {

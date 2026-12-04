@@ -62,3 +62,22 @@ fn discard_blocker_refuses_while_continuation_pane_shares_worktree_and_allows_on
     let unblocked = discard_blocker("pane-orig", [&orig, &unrelated], &[], &locale);
     assert!(unblocked.is_none());
 }
+
+/// The worktree bar's own terminal is a pane in the worktree too: it never keeps the worktree from being discarded.
+#[test]
+fn a_terminal_in_the_worktree_does_not_share_it() {
+    let own = RunSession {
+        id: Some("pane-a".into()),
+        kind: Some("claude".into()),
+        working_folder: Some("/wt/pane-a".into()),
+        pane_worktree: Some(PaneWorktree { worktree_path: Some("/wt/pane-a".into()), ..PaneWorktree::default() }),
+        ..RunSession::default()
+    };
+    let terminal = RunSession {
+        id: Some("shell-1".into()),
+        kind: Some("shell".into()),
+        working_folder: Some("/wt/pane-a".into()),
+        ..RunSession::default()
+    };
+    assert_eq!(discard_blocker("pane-a", [&own, &terminal], &[], &Locale::new("en")), None);
+}

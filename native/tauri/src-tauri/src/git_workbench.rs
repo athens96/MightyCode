@@ -900,11 +900,26 @@ pub fn redact_secret_text(text: &str) -> String {
     out
 }
 
+/// Whether `line` (a diff's marker before it or not) may be a line of a PEM private key after its header.
+fn is_key_line(line: &str) -> bool {
+    let body = line.trim_start_matches(['+', '-', ' ', '>', '\t']).trim_end();
+    line.contains("-----END")
+        || body.starts_with("Proc-Type:")
+        || body.starts_with("DEK-Info:")
+        || body.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+}
+
 fn redact_lines(text: &str, diff: bool) -> String {
     let mut out = String::with_capacity(text.len());
+    // Inside a private key: its header line names it, the key itself is the lines after it.
+    let mut in_key = false;
     for line in text.lines() {
-        match SECRET_PATTERNS.iter().find(|(_, pattern)| pattern.is_match(line)) {
-            Some((kind, _)) => {
+        let found = SECRET_PATTERNS.iter().find(|(_, pattern)| pattern.is_match(line)).map(|(kind, _)| *kind);
+        let of_key = found == Some("Private key") || in_key && is_key_line(line);
+        in_key = of_key && !line.contains("-----END");
+        let secret = if of_key { Some("Private key") } else { found };
+        match secret {
+            Some(kind) => {
                 if diff {
                     out.push(line.chars().next().filter(|c| matches!(c, '+' | '-' | ' ')).unwrap_or('+'));
                 }
@@ -2018,6 +2033,17 @@ mod tests {
             "fatal: unable to access 'https://host.example/x/': 403 and ssh://host/x"
         );
         assert_eq!(strip_url_credentials("git@github.com:a/b.git"), "git@github.com:a/b.git");
+    }
+
+    #[test]
+    fn a_private_key_goes_with_its_header() {
+        let key = "before\n-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\nMIIEvQIBADANBgkqAKIAIOSFODNN7EXAMPLE\nSECRETBODY/+=\n-----END RSA PRIVATE KEY-----\nafter";
+        let text = redact_secret_text(key);
+        assert!(text.starts_with("before\n") && text.ends_with("\nafter"), "{text}");
+        assert!(!text.contains("MIIE") && !text.contains("SECRETBODY") && !text.contains("Proc-Type"), "{text}");
+        // Cut off before its end, and mentioned in prose: what follows stays.
+        let cut = redact_secret_lines("+-----BEGIN PRIVATE KEY-----\n+MIIEvQ\n+let x = 1;");
+        assert_eq!(cut, "+[redacted: Private key]\n+[redacted: Private key]\n+let x = 1;\n");
     }
 
     #[test]

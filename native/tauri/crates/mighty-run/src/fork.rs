@@ -98,7 +98,7 @@ fn neutralize_handoff_headings(text: &str) -> String {
     text.lines()
         .map(|line| {
             let trimmed = line.trim_start();
-            if trimmed.len() >= 18 && trimmed[..18].eq_ignore_ascii_case("## the new request") {
+            if trimmed.get(..18).is_some_and(|start| start.eq_ignore_ascii_case("## the new request")) {
                 format!("> {line}")
             } else {
                 line.to_string()
@@ -109,11 +109,11 @@ fn neutralize_handoff_headings(text: &str) -> String {
 }
 
 /// The handoff summary a forked pane's first request carries: what the source pane (titled `title`) did up to `point`, with the files
-/// its work changed. `redact` replaces each line that looks like a secret (the host's `redact_secret_text`). At most
-/// [`FORK_HANDOFF_LIMIT`] characters.
+/// its work changed. `redact` replaces each line that looks like a secret (the host's `redact_secret_text`), before anything is cut:
+/// half a secret no longer looks like one. At most [`FORK_HANDOFF_LIMIT`] characters.
 pub fn handoff_summary(title: &str, point: &ForkPoint, changed_files: &[String], redact: &dyn Fn(&str) -> String) -> String {
     let mut out = String::new();
-    let title = sanitize_header_text(&redact(&sanitize_header_text(&cut(title, 120))));
+    let title = sanitize_header_text(&cut(&redact(&sanitize_header_text(title)), 120));
     out.push_str("[Mighty Code] This pane was forked from another pane");
     if !title.is_empty() {
         out.push_str(&format!(" (\"{title}\")"));
@@ -121,24 +121,24 @@ pub fn handoff_summary(title: &str, point: &ForkPoint, changed_files: &[String],
     out.push_str(". Its conversation does not come along, so here is what was done there so far. Carry on from it.\n");
     if !point.request.trim().is_empty() {
         out.push_str("\n## The user's last request there\n");
-        out.push_str(&redact(&cut(&point.request, REQUEST_SHARE)));
+        out.push_str(&cut(&redact(&point.request), REQUEST_SHARE));
         out.push('\n');
     }
     if let Some(plan) = point.plan.as_deref().filter(|p| !p.trim().is_empty()) {
         out.push_str("\n## The plan\n");
-        out.push_str(&redact(&cut(plan, PLAN_SHARE)));
+        out.push_str(&cut(&redact(plan), PLAN_SHARE));
         out.push('\n');
     }
     if !point.result.trim().is_empty() {
         out.push_str("\n## The last result\n");
-        out.push_str(&redact(&cut(&point.result, RESULT_SHARE)));
+        out.push_str(&cut(&redact(&point.result), RESULT_SHARE));
         out.push('\n');
     }
     if !changed_files.is_empty() {
         out.push_str("\n## Files changed so far (already in this worktree when they were carried over)\n");
         for file in changed_files.iter().take(FILES_SHOWN) {
             out.push_str("- ");
-            out.push_str(&redact(&cut(file, 300)));
+            out.push_str(&cut(&redact(file), 300));
             out.push('\n');
         }
         if changed_files.len() > FILES_SHOWN {
@@ -172,7 +172,14 @@ fn is_limit_or_auth_text(provider: &str, text: &str) -> bool {
 /// - Never lets the usage-limit (or auth) error text appear as "The last result".
 /// - Captures partial work completed during the interrupted run (non-limit assistant text, concise tool/activity steps, and plan/todo
 ///   progress) alongside any prior clean result so the next agent continues seamlessly without redoing completed work.
-pub fn usage_limit_point(pane: &RunSession, provider: &str, interrupted_prompt: Option<&str>) -> ForkPoint {
+///
+/// `redact` takes the steps' secrets out before they are cut to their length.
+pub fn usage_limit_point(
+    pane: &RunSession,
+    provider: &str,
+    interrupted_prompt: Option<&str>,
+    redact: &dyn Fn(&str) -> String,
+) -> ForkPoint {
     let runs = pane.graph_runs();
     let requests: Vec<usize> = (0..runs.len()).filter(|i| runs[*i].notice_run != Some(true)).collect();
 
@@ -241,7 +248,7 @@ pub fn usage_limit_point(pane: &RunSession, provider: &str, interrupted_prompt: 
                         continue;
                     }
                     let status = step.status.as_deref().unwrap_or("pending");
-                    partial_steps.push(format!("[{status}] {}", cut(text, PARTIAL_STEP_CHARS)));
+                    partial_steps.push(format!("[{status}] {}", cut(&redact(text), PARTIAL_STEP_CHARS)));
                 }
             }
         }
@@ -271,9 +278,9 @@ pub fn usage_limit_point(pane: &RunSession, provider: &str, interrupted_prompt: 
                     let status = activity.state.as_str();
                     if !summary.is_empty() {
                         let line = if kind.is_empty() {
-                            format!("[{status}] {}", cut(summary, PARTIAL_STEP_CHARS))
+                            format!("[{status}] {}", cut(&redact(summary), PARTIAL_STEP_CHARS))
                         } else {
-                            format!("[{status}] {kind}: {}", cut(summary, PARTIAL_STEP_CHARS))
+                            format!("[{status}] {kind}: {}", cut(&redact(summary), PARTIAL_STEP_CHARS))
                         };
                         if !partial_steps.contains(&line) {
                             partial_steps.push(line);
@@ -302,7 +309,7 @@ pub fn usage_limit_point(pane: &RunSession, provider: &str, interrupted_prompt: 
                 continue;
             }
             let status = item.status.as_deref().unwrap_or("pending");
-            lines.push(format!("- [{status}] {}", cut(text, PARTIAL_STEP_CHARS)));
+            lines.push(format!("- [{status}] {}", cut(&redact(text), PARTIAL_STEP_CHARS)));
         }
         if !lines.is_empty() {
             plan_parts.push(format!("Checklist:\n{}", lines.join("\n")));
@@ -339,7 +346,7 @@ pub fn usage_limit_handoff_summary(
     changed_files: &[String],
     redact: &dyn Fn(&str) -> String,
 ) -> String {
-    let mut point = usage_limit_point(pane, provider, interrupted_prompt);
+    let mut point = usage_limit_point(pane, provider, interrupted_prompt, redact);
     point.request = neutralize_handoff_headings(&point.request);
     point.plan = point.plan.map(|p| neutralize_handoff_headings(&p));
     point.result = neutralize_handoff_headings(&point.result);
