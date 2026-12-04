@@ -10,7 +10,13 @@ use serde_json::Value;
 
 #[test]
 fn pane_bot_fallback_and_origin_round_trip_and_normalize() {
-    let ws = Workspace { id: Some("bots".into()), name: Some("Bots".into()), path: Some("/bots".into()), bot_home: Some(true), ..Workspace::default() };
+    let ws = Workspace {
+        id: Some("bots".into()),
+        name: Some("Bots".into()),
+        path: Some("/bots".into()),
+        bot_home: Some(true),
+        ..Workspace::default()
+    };
     let pane = RunSession {
         id: Some("b1".into()),
         workspace_id: Some("bots".into()),

@@ -197,10 +197,7 @@ impl AttemptBook {
     /// Records `provider` as attempted for `chain_id`. Returns `false` if it was already attempted in this chain.
     pub fn record(&mut self, chain_id: &str, provider: &str, now_epoch: i64) -> bool {
         self.prune(now_epoch);
-        let entry = self
-            .chains
-            .entry(chain_id.to_string())
-            .or_insert_with(|| ChainEntry { tried: HashSet::new(), updated_at: now_epoch });
+        let entry = self.chains.entry(chain_id.to_string()).or_insert_with(|| ChainEntry { tried: HashSet::new(), updated_at: now_epoch });
         entry.updated_at = now_epoch;
         entry.tried.insert(provider.to_string())
     }

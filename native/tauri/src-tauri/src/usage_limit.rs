@@ -71,7 +71,8 @@ impl RuntimeState {
     }
 
     fn insert_pending_handoff(&mut self, pane_id: String, handoff: String) {
-        if !self.pending_inline_handoff.contains_key(&pane_id) && self.pending_inline_handoff.len() >= MAX_PENDING_HANDOFFS
+        if !self.pending_inline_handoff.contains_key(&pane_id)
+            && self.pending_inline_handoff.len() >= MAX_PENDING_HANDOFFS
             && let Some(oldest_key) = self.pending_inline_handoff.iter().min_by_key(|(_, (seq, _))| *seq).map(|(k, _)| k.clone())
         {
             self.pending_inline_handoff.remove(&oldest_key);
@@ -108,10 +109,7 @@ fn state() -> std::sync::MutexGuard<'static, RuntimeState> {
 /// Builds a readable continuation pane title without stacking provider suffixes across multi-hop continuations
 /// (e.g. `"Fix auth (Codex)"` continuing to Antigravity becomes `"Fix auth (Antigravity)"`, not `"Fix auth (Codex) (Antigravity)"`).
 fn continuation_pane_title(orig_title: &str, from_provider: &str, to_provider: &str) -> String {
-    let cleaned: String = orig_title
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
+    let cleaned: String = orig_title.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let mut base = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let from_label = provider_label(from_provider);
     let to_label = provider_label(to_provider);
@@ -244,7 +242,12 @@ pub(crate) fn eligibility(labs_enabled: bool, workspace: &Workspace, pane: &RunS
 }
 
 /// Collects git changed + uncommitted files in `folder` for the handoff summary.
-pub(crate) async fn changed_files_for(host: &Arc<Host>, workspace: &Workspace, folder: &str, worktree: Option<&mighty_core::model::PaneWorktree>) -> Vec<String> {
+pub(crate) async fn changed_files_for(
+    host: &Arc<Host>,
+    workspace: &Workspace,
+    folder: &str,
+    worktree: Option<&mighty_core::model::PaneWorktree>,
+) -> Vec<String> {
     let Ok(place) = worktrees::place_for(host, workspace).await else {
         return Vec::new();
     };
@@ -589,14 +592,7 @@ async fn continue_agent_pane(
         workspace_env_secrets(&workspace, &folder),
     );
     let redactor = |text: &str| crate::verify::redact_with(text, &env_secrets);
-    let handoff = conversation::usage_limit_handoff_summary(
-        &orig_title,
-        &orig_pane,
-        &orig_provider,
-        Some(orig_prompt),
-        &files,
-        &redactor,
-    );
+    let handoff = conversation::usage_limit_handoff_summary(&orig_title, &orig_pane, &orig_provider, Some(orig_prompt), &files, &redactor);
 
     // Re-validate live state after async git/config work (closes TOCTOU if Labs was turned off or permissions narrowed).
     let (live_pane, live_mode) = {
@@ -781,31 +777,23 @@ async fn continue_standalone_bot(
         workspace_env_secrets(&workspace, &folder),
     );
     let redactor = |text: &str| crate::verify::redact_with(text, &env_secrets);
-    let handoff = conversation::usage_limit_handoff_summary(
-        pane.title(),
-        &pane,
-        &orig_provider,
-        Some(prompt),
-        &files,
-        &redactor,
-    );
+    let handoff = conversation::usage_limit_handoff_summary(pane.title(), &pane, &orig_provider, Some(prompt), &files, &redactor);
 
     // Check daily budget before acquiring the snapshot update lock (`bot_unavailable_for` reads `host.view()`).
     let bot_handle_now = {
         let view = host.view();
         view.snapshot.session(pane_id).and_then(|s| s.bot.as_ref()).map(|b| b.handle.clone())
     };
-    let budget_or_sleep_blocked = bot_handle_now
-        .as_deref()
-        .is_some_and(|handle| crate::automation::bot_unavailable_for(host, handle, !human).is_some());
+    let budget_or_sleep_blocked =
+        bot_handle_now.as_deref().is_some_and(|handle| crate::automation::bot_unavailable_for(host, handle, !human).is_some());
 
     let now = now_epoch();
     let from_label = provider_label(&orig_provider);
     let to_label = provider_label(&choice.provider);
     let note = match resets_at.as_deref().filter(|r| !r.is_empty()) {
-        Some(reset) => host
-            .locale
-            .get_with("usageLimit.bot.switchedWithReset", &[("from", from_label), ("to", to_label), ("reset", reset)]),
+        Some(reset) => {
+            host.locale.get_with("usageLimit.bot.switchedWithReset", &[("from", from_label), ("to", to_label), ("reset", reset)])
+        }
         None => host.locale.get_with("usageLimit.bot.switched", &[("from", from_label), ("to", to_label)]),
     };
 
@@ -977,12 +965,7 @@ mod perf_tests {
             p.replace("/tmp/link", "/private/tmp/real")
         };
         let symlink_folders = vec!["/tmp/link/wt-1/sub".to_string()];
-        assert!(crate::worktree_lifecycle::any_folder_matches_worktree(
-            &symlink_folders,
-            "/private/tmp/real/wt-1",
-            true,
-            alias_canon
-        ));
+        assert!(crate::worktree_lifecycle::any_folder_matches_worktree(&symlink_folders, "/private/tmp/real/wt-1", true, alias_canon));
         assert_eq!(calls_alias.get(), 2);
     }
 
@@ -1012,14 +995,8 @@ mod ux_tests {
     #[test]
     fn continuation_pane_title_replaces_prior_provider_suffix_instead_of_stacking() {
         assert_eq!(continuation_pane_title("Fix auth", "claude", "codex"), "Fix auth (Codex)");
-        assert_eq!(
-            continuation_pane_title("Fix auth (Codex)", "codex", "gemini"),
-            "Fix auth (Antigravity)"
-        );
-        assert_eq!(
-            continuation_pane_title("Fix auth (Claude) (Codex)", "codex", "gemini"),
-            "Fix auth (Antigravity)"
-        );
+        assert_eq!(continuation_pane_title("Fix auth (Codex)", "codex", "gemini"), "Fix auth (Antigravity)");
+        assert_eq!(continuation_pane_title("Fix auth (Claude) (Codex)", "codex", "gemini"), "Fix auth (Antigravity)");
         assert_eq!(continuation_pane_title("  \n  ", "claude", "codex"), "Codex");
         assert_eq!(continuation_pane_title("Claude", "claude", "codex"), "Claude (Codex)");
         assert_eq!(continuation_pane_title("Fix\nauth\tflow", "claude", "codex"), "Fix auth flow (Codex)");

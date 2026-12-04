@@ -65,10 +65,7 @@ fn non_matching_stderr_lines_perform_zero_heap_allocations() {
         for sample in samples {
             let (result, allocs) = count_allocs(|| failure::usage_limit_text(provider, sample));
             assert!(result.is_none(), "expected None for provider={provider}, sample len={}", sample.len());
-            assert_eq!(
-                allocs, 0,
-                "normal stderr line should take zero-allocation fast path for provider={provider} (got {allocs} allocs)"
-            );
+            assert_eq!(allocs, 0, "normal stderr line should take zero-allocation fast path for provider={provider} (got {allocs} allocs)");
         }
     }
 }
@@ -105,15 +102,9 @@ fn prefilter_preserves_every_usage_limit_phrase_across_cases_and_unicode() {
         "RATE LIMIT REACHED",
     ];
     for phrase in claude_phrases {
-        assert!(
-            failure::usage_limit_text("claude", phrase).is_some(),
-            "Claude phrase missed after prefilter: {phrase}"
-        );
+        assert!(failure::usage_limit_text("claude", phrase).is_some(), "Claude phrase missed after prefilter: {phrase}");
         let padded = format!("안내 🚀 {phrase}");
-        assert!(
-            failure::usage_limit_text("claude", &padded).is_some(),
-            "UTF-8 padded Claude phrase missed: {padded}"
-        );
+        assert!(failure::usage_limit_text("claude", &padded).is_some(), "UTF-8 padded Claude phrase missed: {padded}");
     }
 
     let codex_phrases = [
@@ -132,10 +123,7 @@ fn prefilter_preserves_every_usage_limit_phrase_across_cases_and_unicode() {
         "ChatGPT usage limit",
     ];
     for phrase in codex_phrases {
-        assert!(
-            failure::usage_limit_text("codex", phrase).is_some(),
-            "Codex phrase missed after prefilter: {phrase}"
-        );
+        assert!(failure::usage_limit_text("codex", phrase).is_some(), "Codex phrase missed after prefilter: {phrase}");
     }
 
     let antigravity_phrases = [
@@ -151,10 +139,7 @@ fn prefilter_preserves_every_usage_limit_phrase_across_cases_and_unicode() {
         "resource_exhausted (reset in 1h)",
     ];
     for phrase in antigravity_phrases {
-        assert!(
-            failure::usage_limit_text("gemini", phrase).is_some(),
-            "Antigravity phrase missed after prefilter: {phrase}"
-        );
+        assert!(failure::usage_limit_text("gemini", phrase).is_some(), "Antigravity phrase missed after prefilter: {phrase}");
     }
 }
 

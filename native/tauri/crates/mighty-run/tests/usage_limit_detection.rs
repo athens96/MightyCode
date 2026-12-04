@@ -75,10 +75,7 @@ fn transient_429_and_auth_and_bedrock_are_not_usage_limits() {
         ("gemini", "429 Too Many Requests: requests per minute exceeded"),
         ("gemini", "Authentication required. Run 'agy' to sign in"),
     ] {
-        assert!(
-            failure::usage_limit_text(provider, text).is_none(),
-            "provider={provider} text={text:?} must NOT match as usage limit"
-        );
+        assert!(failure::usage_limit_text(provider, text).is_none(), "provider={provider} text={text:?} must NOT match as usage limit");
     }
 
     // Claude assistant frame marked rate_limit with explicit transient RPM text must be ignored.

@@ -651,8 +651,7 @@ async fn submit_with_origin(
                 return Err(request(409, l.get("remote.error.queueFull")));
             }
             let override_mode = queue::background::queued_override(ui.view.launches_in_plan_mode);
-            let added =
-                ui.queue.add(&text, files.clone(), override_mode, prepared, false, &l).map_err(|e| request(409, e.to_string()))?;
+            let added = ui.queue.add(&text, files.clone(), override_mode, prepared, false, &l).map_err(|e| request(409, e.to_string()))?;
             if !human {
                 crate::usage_limit::mark_control_queued(&added.id);
             }

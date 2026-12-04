@@ -153,7 +153,12 @@ fn pass_check(id: &str) -> CheckResult {
 async fn drive_stops_for_person_without_switching_agent_on_usage_limit() {
     let mut record = sample_record();
     let mut host = EdgeHost::new(
-        vec![TurnOutcome::UsageLimit { run_id: Some("r1".into()), cost_usd: Some(0.1), resets_at: Some("5pm".into()), resets_at_epoch: None }],
+        vec![TurnOutcome::UsageLimit {
+            run_id: Some("r1".into()),
+            cost_usd: Some(0.1),
+            resets_at: Some("5pm".into()),
+            resets_at_epoch: None,
+        }],
         vec![vec![fail_check("c1")]],
     );
     host.person_acted_seq = VecDeque::from([true]);
@@ -169,7 +174,12 @@ async fn drive_stops_for_person_without_switching_agent_on_usage_limit() {
 async fn drive_stops_for_budget_without_switching_to_another_paid_agent_on_usage_limit() {
     let mut record = sample_record();
     let mut host = EdgeHost::new(
-        vec![TurnOutcome::UsageLimit { run_id: Some("r1".into()), cost_usd: Some(5.0), resets_at: Some("5pm".into()), resets_at_epoch: None }],
+        vec![TurnOutcome::UsageLimit {
+            run_id: Some("r1".into()),
+            cost_usd: Some(5.0),
+            resets_at: Some("5pm".into()),
+            resets_at_epoch: None,
+        }],
         vec![vec![fail_check("c1")]],
     );
     host.budget_seq = VecDeque::from([false]);
@@ -188,18 +198,20 @@ async fn improve_restores_and_ends_with_budget_when_budget_exhausted_on_usage_li
     let mut host = EdgeHost::new(
         vec![
             TurnOutcome::Done { run_id: Some("r1".into()), cost_usd: Some(0.1) },
-            TurnOutcome::UsageLimit { run_id: Some("r2".into()), cost_usd: Some(5.0), resets_at: Some("9pm".into()), resets_at_epoch: None },
+            TurnOutcome::UsageLimit {
+                run_id: Some("r2".into()),
+                cost_usd: Some(5.0),
+                resets_at: Some("9pm".into()),
+                resets_at_epoch: None,
+            },
         ],
         vec![vec![fail_check("c1")], vec![pass_check("c1")]],
     );
     // Budget allows starting the improve turn, then is exhausted once the limit-hit turn ends.
     host.budget_seq = VecDeque::from([true, false]);
     // Snapshots: before improve ("t0"), after aborted turn ("t1"), check before restore ("t1").
-    host.snapshots = VecDeque::from([
-        Some("t0 h0 refs/heads/b".into()),
-        Some("t1 h0 refs/heads/b".into()),
-        Some("t1 h0 refs/heads/b".into()),
-    ]);
+    host.snapshots =
+        VecDeque::from([Some("t0 h0 refs/heads/b".into()), Some("t1 h0 refs/heads/b".into()), Some("t1 h0 refs/heads/b".into())]);
 
     drive(&mut host, &mut record, Start::Goal("Goal".into()), &PromptWords::default()).await;
 

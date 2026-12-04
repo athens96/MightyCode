@@ -527,10 +527,7 @@ pub fn claude_usage_limit_text(text: &str) -> Option<UsageLimit> {
         return None;
     }
     let value = bounded(text);
-    if !has_claude_usage_limit_phrase(&value)
-        || external_denial(&value)
-        || claude_auth_bounded(&value)
-        || has_transient_rate_marker(&value)
+    if !has_claude_usage_limit_phrase(&value) || external_denial(&value) || claude_auth_bounded(&value) || has_transient_rate_marker(&value)
     {
         return None;
     }

@@ -8,13 +8,7 @@ use mighty_delegation::usage_limit::{
 };
 
 fn eligible() -> EligibilityContext {
-    EligibilityContext {
-        labs_enabled: true,
-        is_ssh: false,
-        is_remote_mirror: false,
-        is_delegation_child: false,
-        is_compare_member: false,
-    }
+    EligibilityContext { labs_enabled: true, is_ssh: false, is_remote_mirror: false, is_delegation_child: false, is_compare_member: false }
 }
 
 fn ready_all() -> Vec<CandidateStatus> {
@@ -68,29 +62,13 @@ fn selects_only_installed_signed_in_non_exhausted_agent_in_order() {
         CandidateStatus { provider: "codex".into(), installed: true, signed_in: true, exhausted_until_epoch: Some(5000) },
         CandidateStatus { provider: "gemini".into(), installed: true, signed_in: true, exhausted_until_epoch: None },
     ];
-    let skipped = choose_fallback(
-        &eligible(),
-        &FallbackTarget::Auto,
-        &default_order(),
-        "claude",
-        "acceptEdits",
-        &tried,
-        &cooldown_statuses,
-        1000,
-    );
+    let skipped =
+        choose_fallback(&eligible(), &FallbackTarget::Auto, &default_order(), "claude", "acceptEdits", &tried, &cooldown_statuses, 1000);
     assert_eq!(skipped, Some(FallbackChoice { provider: "gemini".into(), permission_mode: "acceptEdits".into() }));
 
     // Once cooldown passes (now == 5000), codex is selectable again.
-    let recovered = choose_fallback(
-        &eligible(),
-        &FallbackTarget::Auto,
-        &default_order(),
-        "claude",
-        "acceptEdits",
-        &tried,
-        &cooldown_statuses,
-        5000,
-    );
+    let recovered =
+        choose_fallback(&eligible(), &FallbackTarget::Auto, &default_order(), "claude", "acceptEdits", &tried, &cooldown_statuses, 5000);
     assert_eq!(recovered, Some(FallbackChoice { provider: "codex".into(), permission_mode: "onRequest".into() }));
 }
 
@@ -127,21 +105,48 @@ fn attempt_book_prevents_ping_pong_and_bounds_memory() {
     assert!(!book.record("req-1", "claude", 1001), "duplicate record returns false");
 
     // Hop 1: claude -> codex
-    let first = choose_fallback(&eligible(), &FallbackTarget::Auto, &default_order(), "claude", "fullAccess", &book.tried("req-1"), &ready_all(), 1001)
-        .expect("hop 1 picks codex");
+    let first = choose_fallback(
+        &eligible(),
+        &FallbackTarget::Auto,
+        &default_order(),
+        "claude",
+        "fullAccess",
+        &book.tried("req-1"),
+        &ready_all(),
+        1001,
+    )
+    .expect("hop 1 picks codex");
     assert_eq!(first.provider, "codex");
     book.inherit("req-1", "req-2", &first.provider, 1002);
 
     // Hop 2: codex -> gemini (never back to claude!)
-    let second = choose_fallback(&eligible(), &FallbackTarget::Auto, &default_order(), "codex", "fullAccess", &book.tried("req-2"), &ready_all(), 1003)
-        .expect("hop 2 picks gemini");
+    let second = choose_fallback(
+        &eligible(),
+        &FallbackTarget::Auto,
+        &default_order(),
+        "codex",
+        "fullAccess",
+        &book.tried("req-2"),
+        &ready_all(),
+        1003,
+    )
+    .expect("hop 2 picks gemini");
     assert_eq!(second.provider, "gemini");
     book.inherit("req-2", "req-3", &second.provider, 1004);
 
     // Hop 3: all 3 providers tried -> stops cleanly.
     assert!(
-        choose_fallback(&eligible(), &FallbackTarget::Auto, &default_order(), "gemini", "fullAccess", &book.tried("req-3"), &ready_all(), 1005)
-            .is_none()
+        choose_fallback(
+            &eligible(),
+            &FallbackTarget::Auto,
+            &default_order(),
+            "gemini",
+            "fullAccess",
+            &book.tried("req-3"),
+            &ready_all(),
+            1005
+        )
+        .is_none()
     );
 
     // Memory bound & TTL eviction.

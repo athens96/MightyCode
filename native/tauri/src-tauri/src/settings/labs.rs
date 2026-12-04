@@ -34,8 +34,7 @@ pub fn labs(host: &Arc<Host>, ui: &mut Ui) -> El {
     let mut rows = ui.settings_rows();
 
     rows.add(
-        ui.settings_text(locale.get("settings.labs.description"), TextStyle::size(11.0).ink(Token::Ink2))
-            .aid("settings-labs-description"),
+        ui.settings_text(locale.get("settings.labs.description"), TextStyle::size(11.0).ink(Token::Ink2)).aid("settings-labs-description"),
     );
 
     // MC-228: 봇 (베타): default on so existing bots and schedules remain visible unless turned off.
@@ -71,8 +70,7 @@ pub fn labs(host: &Arc<Host>, ui: &mut Ui) -> El {
     // MC-224: 사용 한도에 걸리면 다른 에이전트로 이어서 하기 (실험, 기본 꺼짐).
     let label = locale.get("settings.labs.usageLimitToggle");
     let to = host.clone();
-    let switch =
-        ui.settings_switch(&label, handoff_on, Some("settings-usage-limit-handoff"), move |on| set_usage_limit_handoff(&to, on));
+    let switch = ui.settings_switch(&label, handoff_on, Some("settings-usage-limit-handoff"), move |on| set_usage_limit_handoff(&to, on));
     let words = ui.settings_titled(&label, locale.get("settings.labs.usageLimitDescription"));
     rows.add(ui.settings_labeled(words, switch, true));
 
@@ -115,12 +113,8 @@ fn toggle_configured_agent(configured: Option<&[String]>, provider: &str, on: bo
 /// temporarily signed-out providers that sit between them in the saved order.
 fn move_ready_agent(configured: Option<&[String]>, ready_providers: &[String], provider: &str, delta: isize) -> Vec<String> {
     let mut next = base_configured_order(configured);
-    let ready_positions: Vec<usize> = next
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| ready_providers.iter().any(|r| r == *p))
-        .map(|(idx, _)| idx)
-        .collect();
+    let ready_positions: Vec<usize> =
+        next.iter().enumerate().filter(|(_, p)| ready_providers.iter().any(|r| r == *p)).map(|(idx, _)| idx).collect();
     let Some(pos) = ready_positions.iter().position(|&idx| next[idx] == provider) else {
         return next;
     };

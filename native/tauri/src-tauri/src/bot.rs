@@ -175,7 +175,8 @@ pub fn open(host: &Arc<Host>, id: String) {
     let locale = host.locale;
     let current = pane.bot.clone();
     let provider = pane.provider().to_string();
-    let primary_provider = current.as_ref().and_then(|b| b.fallback_origin.as_ref()).map(|o| o.provider.as_str()).unwrap_or(&provider).to_string();
+    let primary_provider =
+        current.as_ref().and_then(|b| b.fallback_origin.as_ref()).map(|o| o.provider.as_str()).unwrap_or(&provider).to_string();
     let modes: Vec<&'static str> = mighty_core::normalize::permission_modes(&provider).to_vec();
     let mode_now = pane.settings.as_ref().map(|s| s.permission_mode.clone()).unwrap_or_else(|| "manual".into());
     let handle = Local::new(current.as_ref().map(|b| b.handle.clone()).unwrap_or_default());
@@ -183,9 +184,7 @@ pub fn open(host: &Arc<Host>, id: String) {
     let budget = Local::new(current.as_ref().and_then(|b| b.budget_per_day).map(|b| format!("{b:.2}")).unwrap_or_default());
     let asleep = Local::new(current.as_ref().is_some_and(PaneBot::is_asleep));
     let mode = Local::new(modes.iter().position(|m| *m == mode_now).unwrap_or(0));
-    let show_fallback = is_independent
-        && labs_handoff_on
-        && mighty_core::model::USAGE_LIMIT_PROVIDERS.contains(&primary_provider.as_str());
+    let show_fallback = is_independent && labs_handoff_on && mighty_core::model::USAGE_LIMIT_PROVIDERS.contains(&primary_provider.as_str());
     let saved_fallback = current.as_ref().and_then(|b| b.usage_limit_fallback.clone());
     let mut fallback_values: Vec<String> = vec![String::new(), "auto".to_string()];
     let mut fallback_labels: Vec<String> = vec![locale.get("bot.dialog.fallbackOff"), locale.get("bot.dialog.fallbackAuto")];
@@ -195,17 +194,17 @@ pub fn open(host: &Arc<Host>, id: String) {
             if cand == primary_provider {
                 continue;
             }
-            let ready = statuses.iter().find(|s| s.provider == cand).is_some_and(|s| s.installed && mighty_accounts::terminal::terminal_login::signed_in(s));
+            let ready = statuses
+                .iter()
+                .find(|s| s.provider == cand)
+                .is_some_and(|s| s.installed && mighty_accounts::terminal::terminal_login::signed_in(s));
             if ready || saved_fallback.as_deref() == Some(cand) {
                 fallback_values.push(cand.to_string());
                 fallback_labels.push(mighty_core::model_label::provider_label(cand).to_string());
             }
         }
     }
-    let fallback_initial = saved_fallback
-        .as_deref()
-        .and_then(|saved| fallback_values.iter().position(|v| v == saved))
-        .unwrap_or(0);
+    let fallback_initial = saved_fallback.as_deref().and_then(|saved| fallback_values.iter().position(|v| v == saved)).unwrap_or(0);
     let fallback_choice = Local::new(fallback_initial);
     let active_fallback_note = current.as_ref().and_then(|b| b.fallback_origin.as_ref()).map(|origin| {
         let orig_name = mighty_core::model_label::provider_label(&origin.provider);
@@ -262,14 +261,8 @@ pub fn open(host: &Arc<Host>, id: String) {
             .placeholder(locale.get("bot.dialog.budgetHint"))
             .on_text(move |words| into_budget.set(words));
         let sleep = El::check_box(asleep_field.get(), locale.get("bot.dialog.asleep")).on_toggle(move |on| into_asleep.set(on));
-        let mut parts = vec![
-            wrapped(locale.get("bot.dialog.message")),
-            name,
-            words,
-            kept,
-            wrapped(locale.get("bot.dialog.permission")),
-            permission,
-        ];
+        let mut parts =
+            vec![wrapped(locale.get("bot.dialog.message")), name, words, kept, wrapped(locale.get("bot.dialog.permission")), permission];
         if show_fallback {
             let fallback_combo = El::combo_box(fallback_field.get() as i32, fallback_words.iter().map(|w| w.clone().into()).collect())
                 .named(locale.get("bot.dialog.usageLimitFallback"))

@@ -422,11 +422,7 @@ pub fn path_uses_worktree(candidate: &str, worktree_path: &str) -> bool {
 
 /// MC-225: IDs of other open panes (excluding `session_id`) whose `working_folder` or `pane_worktree.worktree_path` uses
 /// `worktree_path`.
-pub fn shared_worktree_panes<'a>(
-    session_id: &str,
-    worktree_path: &str,
-    sessions: impl IntoIterator<Item = &'a RunSession>,
-) -> Vec<String> {
+pub fn shared_worktree_panes<'a>(session_id: &str, worktree_path: &str, sessions: impl IntoIterator<Item = &'a RunSession>) -> Vec<String> {
     let Some(wt) = normalized_worktree_prefix(worktree_path) else {
         return Vec::new();
     };
@@ -435,8 +431,7 @@ pub fn shared_worktree_panes<'a>(
         .into_iter()
         .filter(|s| s.id() != session_id)
         .filter(|s| {
-            s.working_folder.as_deref().is_some_and(matches)
-                || s.pane_worktree.as_ref().is_some_and(|w| matches(w.worktree_path()))
+            s.working_folder.as_deref().is_some_and(matches) || s.pane_worktree.as_ref().is_some_and(|w| matches(w.worktree_path()))
         })
         .map(|s| s.id().to_string())
         .collect()
@@ -457,12 +452,7 @@ pub fn discard_blocker<'a>(
     if count > 0 {
         return Some(locale.get_with("paneWorktree.refused.hasChildren", &[("count", &count.to_string())]));
     }
-    if let Some(wt_path) = all
-        .iter()
-        .find(|s| s.id() == session_id)
-        .and_then(|s| s.pane_worktree.as_ref())
-        .map(|w| w.worktree_path())
-    {
+    if let Some(wt_path) = all.iter().find(|s| s.id() == session_id).and_then(|s| s.pane_worktree.as_ref()).map(|w| w.worktree_path()) {
         let shared = shared_worktree_panes(session_id, wt_path, all.iter().copied());
         if !shared.is_empty() {
             return Some(locale.get_with("paneWorktree.refused.sharedWithPanes", &[("count", &shared.len().to_string())]));

@@ -1537,12 +1537,7 @@ pub enum TurnOutcome {
     /// The pane closed.
     PaneClosed,
     /// MC-227: the agent hit a usage/quota limit. The host may switch agents in-place and retry, or the loop pauses cleanly.
-    UsageLimit {
-        run_id: Option<String>,
-        cost_usd: Option<f64>,
-        resets_at: Option<String>,
-        resets_at_epoch: Option<i64>,
-    },
+    UsageLimit { run_id: Option<String>, cost_usd: Option<f64>, resets_at: Option<String>, resets_at_epoch: Option<i64> },
 }
 
 /// One criterion's check after a turn.

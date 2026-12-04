@@ -199,7 +199,9 @@ pub fn usage_limit_point(pane: &RunSession, provider: &str, interrupted_prompt: 
                 .or_else(|| {
                     prev.result_entries
                         .as_ref()
-                        .and_then(|entries| entries.iter().rev().find(|e| e.kind() == "assistant" && !is_limit_or_auth_text(provider, e.text())))
+                        .and_then(|entries| {
+                            entries.iter().rev().find(|e| e.kind() == "assistant" && !is_limit_or_auth_text(provider, e.text()))
+                        })
                         .map(|e| e.text().to_string())
                 })
                 .unwrap_or_default();
@@ -213,7 +215,9 @@ pub fn usage_limit_point(pane: &RunSession, provider: &str, interrupted_prompt: 
                 .or_else(|| {
                     last.result_entries
                         .as_ref()
-                        .and_then(|entries| entries.iter().rev().find(|e| e.kind() == "assistant" && !is_limit_or_auth_text(provider, e.text())))
+                        .and_then(|entries| {
+                            entries.iter().rev().find(|e| e.kind() == "assistant" && !is_limit_or_auth_text(provider, e.text()))
+                        })
                         .map(|e| e.text().to_string())
                 })
                 .unwrap_or_default();
@@ -278,19 +282,15 @@ pub fn usage_limit_point(pane: &RunSession, provider: &str, interrupted_prompt: 
                 }
             }
         }
-        if prior_request.is_empty()
-            && interrupted_prompt.is_none_or(|p| logs[last_user].text().trim() != p.trim())
-        {
+        if prior_request.is_empty() && interrupted_prompt.is_none_or(|p| logs[last_user].text().trim() != p.trim()) {
             prior_request = logs[last_user].text().to_string();
         }
     }
 
     // Build plan from latest plan_history plus live todo_progress checklist if present.
     let mut plan_parts: Vec<String> = Vec::new();
-    if let Some(plan) = pane
-        .plan_history
-        .as_deref()
-        .and_then(|list| list.iter().rev().find_map(|p| p.plan.as_deref().filter(|t| !t.trim().is_empty())))
+    if let Some(plan) =
+        pane.plan_history.as_deref().and_then(|list| list.iter().rev().find_map(|p| p.plan.as_deref().filter(|t| !t.trim().is_empty())))
     {
         plan_parts.push(plan.trim().to_string());
     }

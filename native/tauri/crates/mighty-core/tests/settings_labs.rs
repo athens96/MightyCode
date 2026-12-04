@@ -52,7 +52,9 @@ fn labs_flags_defaults_and_round_trip() {
     assert!(fresh_json.get("usageLimitHandoff").is_none(), "unset usageLimitHandoff is omitted");
     assert!(fresh_json.get("usageLimitAgents").is_none(), "unset usageLimitAgents is omitted");
 
-    let configured = read(r#"{"version":1,"botsEnabled":false,"usageLimitHandoff":true,"usageLimitAgents":["codex","claude","codex","unknown","gemini"]}"#);
+    let configured = read(
+        r#"{"version":1,"botsEnabled":false,"usageLimitHandoff":true,"usageLimitAgents":["codex","claude","codex","unknown","gemini"]}"#,
+    );
     assert!(!configured.bots_enabled_on());
     assert!(configured.usage_limit_handoff_on());
     let normalized = normalize::normalize(&configured, false).unwrap();

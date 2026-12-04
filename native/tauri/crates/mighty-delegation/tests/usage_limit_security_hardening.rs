@@ -8,58 +8,31 @@ use mighty_delegation::usage_limit::{
 #[test]
 fn bot_restore_never_escalates_past_user_permission_downgrade() {
     // 1. Normal cross-provider narrowing (claude:auto -> gemini:acceptEdits) with no user downgrade restores losslessly.
-    assert_eq!(
-        restored_bot_permission("claude", Some("auto"), "gemini", "acceptEdits").as_deref(),
-        Some("auto"),
-    );
+    assert_eq!(restored_bot_permission("claude", Some("auto"), "gemini", "acceptEdits").as_deref(), Some("auto"),);
 
     // 2. Normal symmetric fallback (claude:fullAccess -> codex:fullAccess) restores fullAccess when untouched.
-    assert_eq!(
-        restored_bot_permission("claude", Some("fullAccess"), "codex", "fullAccess").as_deref(),
-        Some("fullAccess"),
-    );
+    assert_eq!(restored_bot_permission("claude", Some("fullAccess"), "codex", "fullAccess").as_deref(), Some("fullAccess"),);
 
     // 3. User downgraded bot while on fallback (codex:fullAccess -> codex:onRequest [WritesUnasked]):
     //    restoring to Claude MUST cap at acceptEdits ([WritesUnasked]), NEVER escalating back to fullAccess or auto.
-    assert_eq!(
-        restored_bot_permission("claude", Some("fullAccess"), "codex", "onRequest").as_deref(),
-        Some("acceptEdits"),
-    );
+    assert_eq!(restored_bot_permission("claude", Some("fullAccess"), "codex", "onRequest").as_deref(), Some("acceptEdits"),);
 
     // 4. User downgraded bot to codex:manual ([RunsUnasked], no write access):
     //    Claude has plan ([]) which grants no extra capabilities; must never restore manual/acceptEdits/fullAccess.
-    assert_eq!(
-        restored_bot_permission("claude", Some("fullAccess"), "codex", "manual").as_deref(),
-        Some("plan"),
-    );
+    assert_eq!(restored_bot_permission("claude", Some("fullAccess"), "codex", "manual").as_deref(), Some("plan"),);
 
     // 5. User downgraded Codex-origin bot to claude:manual ([WritesAsking]):
     //    Every Codex mode grants RunsUnasked or WritesUnasked, which claude:manual does NOT allow.
     //    Must refuse auto-restore (`None`) instead of silently escalating capabilities.
-    assert_eq!(
-        restored_bot_permission("codex", Some("fullAccess"), "claude", "manual"),
-        None,
-    );
+    assert_eq!(restored_bot_permission("codex", Some("fullAccess"), "claude", "manual"), None,);
 
     // 6. Tampered/missing origin_mode must still be bounded strictly by current_mode.
-    assert_eq!(
-        restored_bot_permission("claude", None, "codex", "onRequest").as_deref(),
-        Some("acceptEdits"),
-    );
-    assert_eq!(
-        restored_bot_permission("claude", Some("bogusMode"), "codex", "onRequest").as_deref(),
-        Some("acceptEdits"),
-    );
+    assert_eq!(restored_bot_permission("claude", None, "codex", "onRequest").as_deref(), Some("acceptEdits"),);
+    assert_eq!(restored_bot_permission("claude", Some("bogusMode"), "codex", "onRequest").as_deref(), Some("acceptEdits"),);
 }
 
 fn eligible() -> EligibilityContext {
-    EligibilityContext {
-        labs_enabled: true,
-        is_ssh: false,
-        is_remote_mirror: false,
-        is_delegation_child: false,
-        is_compare_member: false,
-    }
+    EligibilityContext { labs_enabled: true, is_ssh: false, is_remote_mirror: false, is_delegation_child: false, is_compare_member: false }
 }
 
 #[test]
@@ -83,21 +56,12 @@ fn in_place_fallback_revalidation_closes_toctou_sleep_budget_and_downgrade_races
     assert_eq!(ok.permission_mode, "fullAccess");
 
     // Concurrent permission downgrade during async git check narrows the fallback mode instead of using stale fullAccess.
-    let downgraded = revalidate_in_place_fallback(&RevalidateFallbackInput {
-        live_permission_mode: "acceptEdits",
-        ..base
-    })
-    .expect("downgraded acceptEdits still maps safely to codex:onRequest");
+    let downgraded = revalidate_in_place_fallback(&RevalidateFallbackInput { live_permission_mode: "acceptEdits", ..base })
+        .expect("downgraded acceptEdits still maps safely to codex:onRequest");
     assert_eq!(downgraded.permission_mode, "onRequest");
 
     // Concurrent downgrade to non-editing mode (`plan`) aborts fallback cleanly.
-    assert!(
-        revalidate_in_place_fallback(&RevalidateFallbackInput {
-            live_permission_mode: "plan",
-            ..base
-        })
-        .is_none()
-    );
+    assert!(revalidate_in_place_fallback(&RevalidateFallbackInput { live_permission_mode: "plan", ..base }).is_none());
 
     // Bot put to sleep or daily spending cap exhausted blocks automatic switch to another paid provider.
     assert!(revalidate_in_place_fallback(&RevalidateFallbackInput { bot_asleep: true, ..base }).is_none());

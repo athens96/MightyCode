@@ -50,11 +50,7 @@ fn count_allocs<R>(f: impl FnOnce() -> R) -> (R, usize) {
 }
 
 fn session_with_folder(id: &str, folder: &str) -> RunSession {
-    RunSession {
-        id: Some(id.to_string()),
-        working_folder: Some(folder.to_string()),
-        ..RunSession::default()
-    }
+    RunSession { id: Some(id.to_string()), working_folder: Some(folder.to_string()), ..RunSession::default() }
 }
 
 #[test]
@@ -65,10 +61,7 @@ fn malformed_root_worktree_path_short_circuits_without_scanning_sessions() {
     for root in ["", "   ", "/", "//", "C:\\", "\\\\?\\C:\\"] {
         let (found, allocs) = count_allocs(|| shared_worktree_panes("origin", root, sessions.iter()));
         assert!(found.is_empty(), "root {root:?} must never match any session");
-        assert!(
-            allocs <= 8,
-            "malformed root {root:?} must exit before scanning 1,000 sessions (got {allocs} allocs)"
-        );
+        assert!(allocs <= 8, "malformed root {root:?} must exit before scanning 1,000 sessions (got {allocs} allocs)");
     }
 }
 

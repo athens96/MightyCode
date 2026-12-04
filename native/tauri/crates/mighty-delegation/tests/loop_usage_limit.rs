@@ -286,11 +286,8 @@ async fn improve_phase_usage_limit_restores_partial_edits_and_pauses_cleanly() {
         vec![false],
     );
     // Snapshot sequence: before improve ("t0"), left after aborted improve ("t1"), check before restore ("t1").
-    host.snapshots = VecDeque::from([
-        Some("t0 h0 refs/heads/b".into()),
-        Some("t1 h0 refs/heads/b".into()),
-        Some("t1 h0 refs/heads/b".into()),
-    ]);
+    host.snapshots =
+        VecDeque::from([Some("t0 h0 refs/heads/b".into()), Some("t1 h0 refs/heads/b".into()), Some("t1 h0 refs/heads/b".into())]);
 
     drive(&mut host, &mut record, Start::Goal("Fix login bug".into()), &PromptWords::default()).await;
 

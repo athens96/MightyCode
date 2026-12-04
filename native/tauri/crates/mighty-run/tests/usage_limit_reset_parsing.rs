@@ -15,8 +15,7 @@ fn parses_hours_only_days_only_and_compound_relative_reset_durations() {
     let epoch = codex_hours.resets_at_epoch.expect("2 hours must produce an epoch");
     assert!((epoch - (now + 2 * 3_600)).abs() <= 15, "expected ~2h from now, got delta {}", epoch - now);
 
-    let antigravity_days =
-        usage_limit_text("gemini", "Quota exceeded. Quota will reset in 1 day.").expect("antigravity limit");
+    let antigravity_days = usage_limit_text("gemini", "Quota exceeded. Quota will reset in 1 day.").expect("antigravity limit");
     assert_eq!(antigravity_days.resets_at.as_deref(), Some("1 day"));
     let epoch = antigravity_days.resets_at_epoch.expect("1 day must produce an epoch");
     assert!((epoch - (now + 86_400)).abs() <= 15, "expected ~1d from now, got delta {}", epoch - now);

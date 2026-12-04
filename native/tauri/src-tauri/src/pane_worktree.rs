@@ -1887,8 +1887,8 @@ pub async fn closed(host: &Arc<Host>, closed: &RunSession) {
                     )
             });
         // MC-225: keep the worktree whenever any other open pane shares its folder (e.g. a usage-limit continuation pane).
-        let shared = !core::shared_worktree_panes(closed.id(), pane.worktree_path(), view.snapshot.sessions().iter().map(|s| s.as_ref()))
-            .is_empty();
+        let shared =
+            !core::shared_worktree_panes(closed.id(), pane.worktree_path(), view.snapshot.sessions().iter().map(|s| s.as_ref())).is_empty();
         (children, shared)
     };
     // MC-47: the pane is gone already; its worktree's place is its workspace's (an SSH workspace's machine, asked again here: a
@@ -2197,8 +2197,12 @@ async fn row_action(host: &Arc<Host>, workspace: &Workspace, row: &Row, action: 
         "delete" => {
             let shared_count = {
                 let view = host.view();
-                core::shared_worktree_panes(&row.session_id, row.worktree.worktree_path(), view.snapshot.sessions().iter().map(|s| s.as_ref()))
-                    .len()
+                core::shared_worktree_panes(
+                    &row.session_id,
+                    row.worktree.worktree_path(),
+                    view.snapshot.sessions().iter().map(|s| s.as_ref()),
+                )
+                .len()
             };
             if shared_count > 0 {
                 banner(host, locale.get_with("paneWorktree.refused.sharedWithPanes", &[("count", &shared_count.to_string())]));

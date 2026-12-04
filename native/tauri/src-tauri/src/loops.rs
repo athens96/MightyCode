@@ -757,14 +757,7 @@ impl LoopHost for AppLoopHost {
         let files = crate::usage_limit::changed_files_for(&self.host, &workspace, &folder, pane.pane_worktree.as_ref()).await;
         let env_secrets: Vec<String> = self.ctx.config.config.worktree.env.values().cloned().collect();
         let redactor = |text: &str| crate::verify::redact_with(text, &env_secrets);
-        let handoff = mighty_run::fork::usage_limit_handoff_summary(
-            pane.title(),
-            &pane,
-            &old_provider,
-            Some(prompt),
-            &files,
-            &redactor,
-        );
+        let handoff = mighty_run::fork::usage_limit_handoff_summary(pane.title(), &pane, &old_provider, Some(prompt), &files, &redactor);
 
         // Re-check live loop control & toggle state after async git work before mutating the live RunSession.
         if self.control_now() != Control::Go || !worktree_stands(self.bot, &self.ctx) {
@@ -781,10 +774,9 @@ impl LoopHost for AppLoopHost {
         let from_label = mighty_core::model_label::provider_label(&old_provider);
         let to_label = mighty_core::model_label::provider_label(&choice.provider);
         let note = match resets_at.filter(|r| !r.is_empty()) {
-            Some(reset) => self.host.locale.get_with(
-                "usageLimit.loop.switchedWithReset",
-                &[("from", from_label), ("to", to_label), ("reset", reset)],
-            ),
+            Some(reset) => {
+                self.host.locale.get_with("usageLimit.loop.switchedWithReset", &[("from", from_label), ("to", to_label), ("reset", reset)])
+            }
             None => self.host.locale.get_with("usageLimit.loop.switched", &[("from", from_label), ("to", to_label)]),
         };
 
@@ -2104,12 +2096,7 @@ async fn prepare(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, preparati
 fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option<Preparation>) {
     lock(&LIVE).insert(
         record.id.clone(),
-        Live {
-            pane: ctx.pane.clone(),
-            control: Control::Go,
-            waiting: None,
-            usage_limit_fallback: record.usage_limit_fallback.clone(),
-        },
+        Live { pane: ctx.pane.clone(), control: Control::Go, waiting: None, usage_limit_fallback: record.usage_limit_fallback.clone() },
     );
     let host = host.clone();
     tauri::async_runtime::spawn(async move {
@@ -2176,12 +2163,7 @@ fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option
 fn spawn(host: &Arc<Host>, ctx: Context, record: LoopRecord, baseline: GuardBaseline, start: Start) {
     lock(&LIVE).insert(
         record.id.clone(),
-        Live {
-            pane: ctx.pane.clone(),
-            control: Control::Go,
-            waiting: None,
-            usage_limit_fallback: record.usage_limit_fallback.clone(),
-        },
+        Live { pane: ctx.pane.clone(), control: Control::Go, waiting: None, usage_limit_fallback: record.usage_limit_fallback.clone() },
     );
     let host = host.clone();
     tauri::async_runtime::spawn(async move { drive_to_end(&host, ctx, record, baseline, start).await });
@@ -2209,7 +2191,10 @@ async fn drive_to_end(host: &Arc<Host>, mut ctx: Context, mut record: LoopRecord
         ctx = driver.ctx.clone();
         record.active_minutes = driver.elapsed_minutes();
         record.active_at = Some(time::now_o());
-        let (control, live_fallback) = lock(&LIVE).get(&record.id).map(|l| (Some(l.control), l.usage_limit_fallback.clone())).unwrap_or((None, record.usage_limit_fallback.clone()));
+        let (control, live_fallback) = lock(&LIVE)
+            .get(&record.id)
+            .map(|l| (Some(l.control), l.usage_limit_fallback.clone()))
+            .unwrap_or((None, record.usage_limit_fallback.clone()));
         record.usage_limit_fallback = live_fallback;
         // 계속 pressed after the driver had already decided to pause: it goes on, checking first (its Ok must not leave it paused).
         if restart_after_pause(record.state, control) && !host.closing() {

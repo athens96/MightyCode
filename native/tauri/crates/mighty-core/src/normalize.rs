@@ -2383,11 +2383,7 @@ pub fn normalize_with(value: &AppSnapshot, restoring: bool, mut cache: Option<&m
     });
     let usage_limit_agents = value.usage_limit_agents.as_ref().map(|items| {
         let mut seen = HashSet::new();
-        items
-            .iter()
-            .filter(|id| crate::model::USAGE_LIMIT_PROVIDERS.contains(&id.as_str()) && seen.insert(id.as_str()))
-            .cloned()
-            .collect()
+        items.iter().filter(|id| crate::model::USAGE_LIMIT_PROVIDERS.contains(&id.as_str()) && seen.insert(id.as_str())).cloned().collect()
     });
     let (bubble_width, bubble_height) = bubble_size(value.reference_bubble_width, value.reference_bubble_height);
     Ok(AppSnapshot {
