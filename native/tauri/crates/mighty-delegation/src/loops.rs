@@ -286,6 +286,9 @@ pub struct Iteration {
     pub kind: IterationKind,
     #[serde(default)]
     pub run_id: Option<String>,
+    /// MC-230: the runs of this turn that reached their agent's usage limit, oldest first: `run_id` went on from what they left.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_runs: Vec<String>,
     pub started_at: String,
     #[serde(default)]
     pub finished_at: Option<String>,
@@ -416,6 +419,9 @@ pub struct Improvement {
     pub lens: Lens,
     #[serde(default)]
     pub run_id: Option<String>,
+    /// MC-230: the runs of this turn that reached their agent's usage limit, oldest first: `run_id` went on from what they left.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_runs: Vec<String>,
     pub started_at: String,
     #[serde(default)]
     pub finished_at: Option<String>,
@@ -596,6 +602,8 @@ pub struct LoopRecord {
     /// MC-227: previous agent recorded when this loop switched agents in-place after hitting a usage limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switched_from_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_off: Option<CutOff>,
 }
 
 impl LoopRecord {
@@ -665,6 +673,7 @@ impl LoopRecord {
             usage_limit_fallback: None,
             limit_resets_at: None,
             switched_from_provider: None,
+            cut_off: None,
         }
     }
 
@@ -677,6 +686,7 @@ impl LoopRecord {
                 && last.outcome == IterationOutcome::Running
             {
                 last.outcome = IterationOutcome::Stopped;
+                last_run_kept(&mut last.run_id, &mut last.earlier_runs);
             }
             unfinished(&mut self);
         }
@@ -692,10 +702,10 @@ impl LoopRecord {
     /// Whether the criteria still are the ones approved at start.
     /// MC-151: the runs of its turns, oldest first.
     pub fn run_ids(&self) -> Vec<String> {
-        let turns = self.iterations.iter().map(|i| (&i.started_at, &i.run_id));
-        let mut all: Vec<_> = turns.chain(self.improvements.iter().map(|i| (&i.started_at, &i.run_id))).collect();
-        all.sort_by_key(|(at, _)| at.as_str());
-        all.into_iter().filter_map(|(_, run)| run.clone()).collect()
+        let turns = self.iterations.iter().map(|i| (&i.started_at, &i.earlier_runs, &i.run_id));
+        let mut all: Vec<_> = turns.chain(self.improvements.iter().map(|i| (&i.started_at, &i.earlier_runs, &i.run_id))).collect();
+        all.sort_by_key(|(at, ..)| at.as_str());
+        all.into_iter().flat_map(|(_, earlier, run)| earlier.iter().chain(run)).cloned().collect()
     }
 
     /// The newest turn's run.
@@ -719,6 +729,14 @@ fn unfinished(record: &mut LoopRecord) {
         && last.outcome == ImprovementOutcome::Running
     {
         last.outcome = ImprovementOutcome::Unfinished;
+        last_run_kept(&mut last.run_id, &mut last.earlier_runs);
+    }
+}
+
+/// A turn that ended without a run of its own after a usage limit: the run before it is its run.
+fn last_run_kept(run_id: &mut Option<String>, earlier: &mut Vec<String>) {
+    if run_id.is_none() {
+        *run_id = earlier.pop();
     }
 }
 
@@ -1572,6 +1590,17 @@ pub struct Changes {
     pub removed: u32,
 }
 
+/// MC-230: what a pause for the usage limit cut off: it counts as no turn of its own, so the turn that goes on from it takes it over, and
+/// the loop's cost stays the sum of its parts.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CutOff {
+    pub started_at: String,
+    /// Its runs, oldest first; none for an improvement, whose changes were taken back.
+    pub runs: Vec<String>,
+    pub cost_usd: f64,
+}
+
 /// What the person asked of a running loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
@@ -1588,8 +1617,8 @@ pub trait LoopHost {
     fn check(&mut self, criteria: &[Criterion]) -> impl Future<Output = Vec<CheckResult>> + Send;
     /// Reads the protected files and compares them with the start.
     fn guard(&mut self) -> impl Future<Output = Guard> + Send;
-    /// What the newest turn changed.
-    fn changes(&mut self, run_id: Option<&str>) -> impl Future<Output = Changes> + Send;
+    /// What the runs of the newest turn changed, a file once.
+    fn changes(&mut self, runs: &[String]) -> impl Future<Output = Changes> + Send;
     /// What the person asked (read between steps).
     fn control(&mut self) -> Control;
     /// Whether one more turn fits in today's budget.
@@ -1752,6 +1781,7 @@ fn finish<H: LoopHost>(host: &mut H, record: &mut LoopRecord, state: LoopState, 
         && last.outcome == IterationOutcome::Running
     {
         last.outcome = if state == LoopState::Passed { IterationOutcome::Passed } else { IterationOutcome::Stopped };
+        last_run_kept(&mut last.run_id, &mut last.earlier_runs);
         last.finished_at = record.finished_at.clone();
     }
     host.update(record);
@@ -1766,6 +1796,7 @@ fn pause<H: LoopHost>(host: &mut H, record: &mut LoopRecord) {
         && last.outcome == IterationOutcome::Running
     {
         last.outcome = IterationOutcome::Stopped;
+        last_run_kept(&mut last.run_id, &mut last.earlier_runs);
         last.finished_at = Some(host.now());
     }
     host.update(record);
@@ -1919,18 +1950,20 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                 break 'rounds;
             };
             let tests_before = record.guard.tests_now;
+            let cut_off = record.cut_off.take().unwrap_or_default();
             record.phase = LoopPhase::Improve;
             record.improvements.push(Improvement {
                 round,
                 lens,
                 run_id: None,
+                earlier_runs: cut_off.runs,
                 started_at: host.now(),
                 finished_at: None,
                 outcome: ImprovementOutcome::Running,
                 changed_files: 0,
                 added: 0,
                 removed: 0,
-                cost_usd: 0.0,
+                cost_usd: cut_off.cost_usd,
                 failed: Vec::new(),
                 flags: Vec::new(),
                 reverted_tree: None,
@@ -1942,22 +1975,22 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
             host.update(record);
             let improve_text = improve_prompt(round, improve.rounds, lens, words);
             let mut switches = 0usize;
-            let (run_id, turn_failed) = loop {
+            let turn_failed = loop {
                 let outcome = host.turn(improve_text.clone()).await;
                 match outcome {
                     TurnOutcome::Done { run_id, cost_usd } => {
                         let cost = cost_usd.unwrap_or(0.0);
                         record.cost_usd += cost;
-                        record.improvements[at].run_id = run_id.clone();
+                        record.improvements[at].run_id = run_id;
                         record.improvements[at].cost_usd += cost;
-                        break (run_id, false);
+                        break false;
                     }
                     TurnOutcome::Ended { run_id, cost_usd } => {
                         let cost = cost_usd.unwrap_or(0.0);
                         record.cost_usd += cost;
-                        record.improvements[at].run_id = run_id.clone();
+                        record.improvements[at].run_id = run_id;
                         record.improvements[at].cost_usd += cost;
-                        break (run_id, true);
+                        break true;
                     }
                     TurnOutcome::UsageLimit { run_id, cost_usd, resets_at, resets_at_epoch } => {
                         let cost = cost_usd.unwrap_or(0.0);
@@ -1976,6 +2009,8 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                             && host.handle_usage_limit(record, &improve_text, resets_at.as_deref(), resets_at_epoch).await
                         {
                             switches += 1;
+                            let improvement = &mut record.improvements[at];
+                            improvement.earlier_runs.extend(improvement.run_id.take());
                             host.update(record);
                             continue;
                         }
@@ -1993,8 +2028,8 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                                 return Improved::Left(LoopState::Paused, None);
                             }
                         }
-                        if record.improvements.last().is_some_and(|imp| imp.outcome == ImprovementOutcome::Running) {
-                            record.improvements.pop();
+                        if let Some(cut) = record.improvements.pop_if(|imp| imp.outcome == ImprovementOutcome::Running) {
+                            record.cut_off = Some(CutOff { started_at: cut.started_at, runs: Vec::new(), cost_usd: cut.cost_usd });
                         }
                         if !budget_ok {
                             end = ImproveEnd::Budget;
@@ -2014,7 +2049,10 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                     }
                 }
             };
-            let changes = host.changes(run_id.as_deref()).await;
+            let improvement = &mut record.improvements[at];
+            last_run_kept(&mut improvement.run_id, &mut improvement.earlier_runs);
+            let runs: Vec<String> = improvement.earlier_runs.iter().chain(&improvement.run_id).cloned().collect();
+            let changes = host.changes(&runs).await;
             record.improvements[at].changed_files = changes.files;
             record.improvements[at].added = changes.added;
             record.improvements[at].removed = changes.removed;
@@ -2130,6 +2168,17 @@ fn apply_check_result(criterion: &mut Criterion, result: &CheckResult, at: &str)
     }
 }
 
+/// What the runs of the newest iteration changed, put to it.
+async fn changed<H: LoopHost>(host: &mut H, record: &mut LoopRecord) {
+    let Some(last) = record.iterations.last_mut() else { return };
+    last_run_kept(&mut last.run_id, &mut last.earlier_runs);
+    let runs: Vec<String> = last.earlier_runs.iter().chain(&last.run_id).cloned().collect();
+    let changes = host.changes(&runs).await;
+    last.changed_files = changes.files;
+    last.added = changes.added;
+    last.removed = changes.removed;
+}
+
 /// Runs the loop in `record` (already `running`, its criteria locked) from `start` until it passes, stops or is paused.
 pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: Start, words: &PromptWords) {
     let mut previous_hash: Option<String> = None;
@@ -2177,10 +2226,12 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             repaired = kind == IterationKind::Repair;
             judge_it = true;
             record.phase = if kind == IterationKind::Build { LoopPhase::Build } else { LoopPhase::Repair };
+            let cut_off = record.cut_off.take().unwrap_or_default();
             record.iterations.push(Iteration {
                 n,
                 kind,
                 run_id: None,
+                earlier_runs: cut_off.runs,
                 started_at: host.now(),
                 finished_at: None,
                 outcome: IterationOutcome::Running,
@@ -2188,31 +2239,29 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                 changed_files: 0,
                 added: 0,
                 removed: 0,
-                cost_usd: 0.0,
+                cost_usd: cut_off.cost_usd,
                 flaky: Vec::new(),
             });
             host.step(if kind == IterationKind::Build { Step::Build } else { Step::Repair }, record);
             host.update(record);
             let mut switches = 0usize;
-            let run_id = loop {
+            loop {
                 let outcome = host.turn(text.clone()).await;
                 match outcome {
                     TurnOutcome::Done { run_id, cost_usd } => {
                         let cost = cost_usd.unwrap_or(0.0);
                         if let Some(last) = record.iterations.last_mut() {
-                            if run_id.is_some() {
-                                last.run_id = run_id.clone();
-                            }
+                            last.run_id = run_id;
                             last.cost_usd += cost;
                         }
                         record.cost_usd += cost;
-                        break run_id;
+                        break;
                     }
                     TurnOutcome::Ended { run_id, cost_usd } => {
                         let cost = cost_usd.unwrap_or(0.0);
                         if let Some(last) = record.iterations.last_mut() {
                             if run_id.is_some() {
-                                last.run_id = run_id.clone();
+                                last.run_id = run_id;
                             }
                             last.cost_usd += cost;
                         }
@@ -2239,14 +2288,18 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                             && host.handle_usage_limit(record, &text, resets_at.as_deref(), resets_at_epoch).await
                         {
                             switches += 1;
+                            if let Some(last) = record.iterations.last_mut() {
+                                last.earlier_runs.extend(last.run_id.take());
+                            }
                             host.update(record);
                             continue;
                         }
                         if host.person_acted() {
                             return finish(host, record, LoopState::Stopped, Some(LoopStop::Person));
                         }
-                        if record.iterations.last().is_some_and(|it| it.outcome == IterationOutcome::Running) {
-                            record.iterations.pop();
+                        if let Some(cut) = record.iterations.pop_if(|it| it.outcome == IterationOutcome::Running) {
+                            let runs = cut.earlier_runs.into_iter().chain(cut.run_id).collect();
+                            record.cut_off = Some(CutOff { started_at: cut.started_at, runs, cost_usd: cut.cost_usd });
                         }
                         record.pause_reason = Some("usageLimit".into());
                         record.limit_resets_at = resets_at;
@@ -2259,13 +2312,8 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                         _ => return finish(host, record, LoopState::Stopped, Some(LoopStop::Person)),
                     },
                 }
-            };
-            let changes = host.changes(run_id.as_deref()).await;
-            if let Some(last) = record.iterations.last_mut() {
-                last.changed_files = changes.files;
-                last.added = changes.added;
-                last.removed = changes.removed;
             }
+            changed(host, record).await;
         }
         // Verify.
         if host.control() == Control::Stop {
@@ -2378,6 +2426,26 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                     rejected = Some(reason);
                 }
             }
+        }
+        // MC-230: what the usage limit cut off already did it: that was this turn after all.
+        if passed && let Some(cut_off) = record.cut_off.take_if(|cut| !cut.runs.is_empty()) {
+            let mut earlier_runs = cut_off.runs;
+            record.iterations.push(Iteration {
+                n: record.iterations.len() as u32 + 1,
+                kind: IterationKind::Repair,
+                run_id: earlier_runs.pop(),
+                earlier_runs,
+                started_at: cut_off.started_at,
+                finished_at: None,
+                outcome: IterationOutcome::Running,
+                failed: Vec::new(),
+                changed_files: 0,
+                added: 0,
+                removed: 0,
+                cost_usd: cut_off.cost_usd,
+                flaky: Vec::new(),
+            });
+            changed(host, record).await;
         }
         if let Some(last) = record.iterations.last_mut()
             && last.outcome == IterationOutcome::Running
@@ -2620,6 +2688,7 @@ mod tests {
             n: 1,
             kind: IterationKind::Build,
             run_id: None,
+            earlier_runs: Vec::new(),
             started_at: "t".into(),
             finished_at: None,
             outcome: IterationOutcome::Running,
@@ -2714,7 +2783,7 @@ mod tests {
         async fn guard(&mut self) -> Guard {
             self.guards.pop_front().unwrap_or_default()
         }
-        async fn changes(&mut self, _run_id: Option<&str>) -> Changes {
+        async fn changes(&mut self, _runs: &[String]) -> Changes {
             Changes { files: 2, added: 10, removed: 3 }
         }
         fn control(&mut self) -> Control {
@@ -3277,7 +3346,7 @@ mod routine_tests {
         async fn guard(&mut self) -> Guard {
             Guard::default()
         }
-        async fn changes(&mut self, _run_id: Option<&str>) -> Changes {
+        async fn changes(&mut self, _runs: &[String]) -> Changes {
             Changes::default()
         }
         fn control(&mut self) -> Control {
@@ -3583,7 +3652,7 @@ mod after_pass_tests {
             let flags = if self.flagged_after.is_some_and(|n| self.checks >= n) { vec![GuardFlag::BranchChanged] } else { vec![] };
             Guard { tests_at_start: 5, tests_now: self.tests.get(&self.now).copied().unwrap_or(10), flags, ..Guard::default() }
         }
-        async fn changes(&mut self, _run_id: Option<&str>) -> Changes {
+        async fn changes(&mut self, _runs: &[String]) -> Changes {
             Changes { files: 1, added: 2, removed: 3 }
         }
         fn control(&mut self) -> Control {
@@ -4116,7 +4185,7 @@ mod after_pass_tests {
             async fn guard(&mut self) -> Guard {
                 Guard::default()
             }
-            async fn changes(&mut self, _run_id: Option<&str>) -> Changes {
+            async fn changes(&mut self, _runs: &[String]) -> Changes {
                 Changes::default()
             }
             fn control(&mut self) -> Control {
@@ -4235,7 +4304,7 @@ mod after_pass_tests {
             async fn guard(&mut self) -> Guard {
                 Guard::default()
             }
-            async fn changes(&mut self, _run_id: Option<&str>) -> Changes {
+            async fn changes(&mut self, _runs: &[String]) -> Changes {
                 Changes::default()
             }
             fn control(&mut self) -> Control {
@@ -4328,7 +4397,7 @@ mod after_pass_tests {
             async fn guard(&mut self) -> Guard {
                 Guard::default()
             }
-            async fn changes(&mut self, _run_id: Option<&str>) -> Changes {
+            async fn changes(&mut self, _runs: &[String]) -> Changes {
                 Changes::default()
             }
             fn control(&mut self) -> Control {

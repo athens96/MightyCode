@@ -3,8 +3,8 @@
 use std::collections::VecDeque;
 
 use mighty_delegation::loops::{
-    Changes, CheckResult, Control, Criterion, Guard, Improve, Lens, LoopHost, LoopRecord, LoopState, LoopStop, PromptWords, Start,
-    TurnOutcome, command_criterion, criteria_hash, drive, normalize_criteria,
+    Changes, CheckResult, Control, Criterion, Guard, Improve, IterationOutcome, Lens, LoopHost, LoopRecord, LoopState, LoopStop,
+    PromptWords, Start, TurnOutcome, command_criterion, criteria_hash, drive, normalize_criteria,
 };
 use mighty_delegation::verify::{CommandResult, RoundResult};
 
@@ -17,6 +17,7 @@ struct FakeLoopHost {
     snapshots: VecDeque<Option<String>>,
     restored: Vec<String>,
     restore_succeeds: bool,
+    changes_of: Vec<Vec<String>>,
 }
 
 impl FakeLoopHost {
@@ -30,6 +31,7 @@ impl FakeLoopHost {
             snapshots: VecDeque::new(),
             restored: Vec::new(),
             restore_succeeds: true,
+            changes_of: Vec::new(),
         }
     }
 }
@@ -69,7 +71,8 @@ impl LoopHost for FakeLoopHost {
         Guard::default()
     }
 
-    async fn changes(&mut self, _run_id: Option<&str>) -> Changes {
+    async fn changes(&mut self, runs: &[String]) -> Changes {
+        self.changes_of.push(runs.to_vec());
         Changes { files: 1, added: 5, removed: 0 }
     }
 
@@ -297,4 +300,70 @@ async fn improve_phase_usage_limit_restores_partial_edits_and_pauses_cleanly() {
     assert_eq!(host.restored, vec!["t0 h0 refs/heads/b"]);
     assert!(record.improvements.is_empty(), "aborted improvement is popped so resume retries the lens");
     assert!((record.cost_usd - 0.15).abs() < 1e-6);
+}
+
+/// MC-230: the loop's cost is the sum of its parts, and no run of it is lost.
+fn parts(record: &LoopRecord) -> f64 {
+    let turns = record.iterations.iter().map(|i| i.cost_usd).chain(record.improvements.iter().map(|i| i.cost_usd));
+    turns.sum::<f64>() + record.cut_off.as_ref().map_or(0.0, |cut| cut.cost_usd)
+}
+
+fn limit(run: &str, cost: f64) -> TurnOutcome {
+    TurnOutcome::UsageLimit { run_id: Some(run.into()), cost_usd: Some(cost), resets_at: None, resets_at_epoch: None }
+}
+
+fn done(run: &str, cost: f64) -> TurnOutcome {
+    TurnOutcome::Done { run_id: Some(run.into()), cost_usd: Some(cost) }
+}
+
+#[tokio::test]
+async fn a_switched_turn_keeps_the_run_that_reached_its_limit() {
+    let mut record = sample_record();
+    let mut host =
+        FakeLoopHost::new(vec![limit("r1", 1.0), done("r2", 2.0)], vec![vec![fail_check("c1")], vec![pass_check("c1")]], vec![true]);
+    drive(&mut host, &mut record, Start::Goal("Fix".into()), &PromptWords::default()).await;
+    let turn = &record.iterations[0];
+    assert_eq!((turn.earlier_runs.as_slice(), turn.run_id.as_deref()), (["r1".to_string()].as_slice(), Some("r2")));
+    assert_eq!(record.run_ids(), ["r1", "r2"]);
+    assert_eq!(host.changes_of, [vec!["r1".to_string(), "r2".to_string()]], "what both changed is counted");
+    assert_eq!((record.cost_usd, parts(&record)), (3.0, 3.0));
+}
+
+#[tokio::test]
+async fn a_turn_a_pause_cut_off_is_taken_over_by_the_turn_that_goes_on() {
+    let mut record = sample_record();
+    let mut host = FakeLoopHost::new(vec![limit("r1", 1.0)], vec![vec![fail_check("c1")]], vec![false]);
+    drive(&mut host, &mut record, Start::Goal("Fix".into()), &PromptWords::default()).await;
+    assert_eq!((record.iterations.len(), record.cost_usd, parts(&record)), (0, 1.0, 1.0));
+
+    let mut record: LoopRecord = serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
+    record.state = LoopState::Running;
+    let mut host = FakeLoopHost::new(vec![done("r2", 2.0)], vec![vec![pass_check("c1")]], vec![]);
+    let start = record.resume_start(&PromptWords::default());
+    drive(&mut host, &mut record, start, &PromptWords::default()).await;
+    assert_eq!((record.iterations.len(), record.run_ids()), (1, vec!["r1".to_string(), "r2".to_string()]));
+    assert_eq!((record.cost_usd, parts(&record), record.cut_off), (3.0, 3.0, None));
+}
+
+#[tokio::test]
+async fn a_repair_a_pause_cut_off_is_a_turn_when_it_had_already_done_it() {
+    let mut record = sample_record();
+    let mut host = FakeLoopHost::new(
+        vec![done("r1", 1.0), limit("r2", 0.5)],
+        vec![vec![fail_check("c1")], vec![fail_check("c1")], vec![fail_check("c1")]],
+        vec![false],
+    );
+    drive(&mut host, &mut record, Start::Goal("Fix".into()), &PromptWords::default()).await;
+    assert_eq!((record.state, record.iterations.len()), (LoopState::Paused, 1));
+    assert_eq!((record.cost_usd, parts(&record)), (1.5, 1.5));
+
+    record.state = LoopState::Running;
+    let mut host = FakeLoopHost::new(vec![], vec![vec![pass_check("c1")]], vec![]);
+    let start = record.resume_start(&PromptWords::default());
+    assert_eq!(start, Start::Check);
+    drive(&mut host, &mut record, start, &PromptWords::default()).await;
+    assert_eq!((record.state, record.iterations.len()), (LoopState::Passed, 2));
+    assert_eq!(record.iterations[1].run_id.as_deref(), Some("r2"));
+    assert_eq!(record.iterations[1].outcome, IterationOutcome::Passed);
+    assert_eq!((record.cost_usd, parts(&record), record.cut_off), (1.5, 1.5, None));
 }

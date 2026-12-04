@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use mighty_core::graph::{CheckpointFile, MightyGraphRun, RunCheckpoint};
+use mighty_core::graph::{MightyGraphRun, RunCheckpoint};
 use mighty_delegation::loops::CheckResult;
 use mighty_delegation::verify::cap_chars;
 use serde::{Deserialize, Serialize};
@@ -125,13 +125,34 @@ fn answer_of(run: &MightyGraphRun) -> String {
 
 /// The files of every snapshot of the turn, one entry a path, as it first and last was.
 fn files_of(checkpoints: &[RunCheckpoint]) -> (Vec<File>, i64) {
+    let after = checkpoints.iter().filter(|c| c.kind != "start");
+    let more = after.clone().map(|c| c.more.unwrap_or(0)).sum();
+    let files = after.flat_map(|c| &c.files).map(|f| File {
+        path: f.path.clone(),
+        old_path: f.old_path.clone(),
+        status: f.status.clone(),
+        added: f.added,
+        removed: f.removed,
+    });
+    merged(files, more)
+}
+
+/// MC-230: `round` with what the runs before it left for it (they reached their agent's usage limit): one turn, all its changes.
+pub fn go_on(round: &mut Round, earlier: &[Round]) {
+    if earlier.is_empty() {
+        return;
+    }
+    let more = earlier.iter().map(|r| r.more).sum::<i64>() + round.more;
+    let files = earlier.iter().flat_map(|r| &r.files).chain(&round.files).cloned();
+    (round.files, round.more) = merged(files, more);
+    round.base = earlier.iter().find_map(|r| r.base.clone()).or(round.base.take());
+    round.tree = round.tree.take().or_else(|| earlier.iter().rev().find_map(|r| r.tree.clone()));
+}
+
+fn merged(all: impl Iterator<Item = File>, mut more: i64) -> (Vec<File>, i64) {
     let mut found: BTreeMap<String, File> = BTreeMap::new();
-    let mut more = 0;
-    for checkpoint in checkpoints.iter().filter(|c| c.kind != "start") {
-        more += checkpoint.more.unwrap_or(0);
-        for file in &checkpoint.files {
-            merge(&mut found, file);
-        }
+    for file in all {
+        merge(&mut found, &file);
     }
     let mut files: Vec<File> = found.into_values().collect();
     more += files.len().saturating_sub(MAXIMUM_FILES) as i64;
@@ -139,7 +160,7 @@ fn files_of(checkpoints: &[RunCheckpoint]) -> (Vec<File>, i64) {
     (files, more)
 }
 
-fn merge(found: &mut BTreeMap<String, File>, file: &CheckpointFile) {
+fn merge(found: &mut BTreeMap<String, File>, file: &File) {
     let sum = |a: Option<i64>, b: Option<i64>| match (a, b) {
         (None, None) => None,
         (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
@@ -290,7 +311,7 @@ pub fn forget(host: &Host, id: &str) {
 
 #[cfg(test)]
 mod tests {
-    use mighty_core::graph::FlowStep;
+    use mighty_core::graph::{CheckpointFile, FlowStep};
     use mighty_core::model::{AgentActivity, LogEntry};
 
     use super::*;
@@ -369,6 +390,30 @@ mod tests {
         assert_eq!(files, [("new.rs", "A", Some(12), Some(1)), ("old.rs", "M", Some(4), Some(4))], "made and taken away: not a change");
         let live = read(&run(), true);
         assert!(live.live && live.answer.is_empty(), "no answer while it works");
+    }
+
+    #[test]
+    fn a_turn_another_agent_went_on_with_shows_what_both_changed() {
+        let made =
+            |path: &str, status: &str, added| File { path: path.into(), status: status.into(), added: Some(added), ..File::default() };
+        let limited = Round {
+            base: Some("t0".into()),
+            tree: Some("t1".into()),
+            files: vec![made("a.rs", "A", 4), made("gone.rs", "A", 1)],
+            ..Round::default()
+        };
+        let mut round = Round {
+            base: Some("t1".into()),
+            tree: Some("t2".into()),
+            files: vec![made("a.rs", "M", 2), made("gone.rs", "D", 0), made("b.rs", "M", 1)],
+            ..Round::default()
+        };
+        let alone = round.clone();
+        go_on(&mut round, &[]);
+        assert_eq!(round, alone);
+        go_on(&mut round, &[limited]);
+        assert_eq!((round.base.as_deref(), round.tree.as_deref()), (Some("t0"), Some("t2")));
+        assert_eq!(round.files, [made("a.rs", "A", 6), made("b.rs", "M", 1)]);
     }
 
     #[test]

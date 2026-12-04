@@ -46,6 +46,7 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "pauseReason": "judgeRejected", // why it paused itself (see States; also "usageLimit" in MC-227)
   "usageLimitFallback": "auto",  // MC-227: optional ("auto" | "claude" | "codex" | "gemini"); absent when off
   "limitResetsAt": "5:00 PM",    // MC-227: sanitized quota reset hint when paused for "usageLimit"
+  "cutOff": { "startedAt": "…", "runs": ["…"], "costUsd": 0.1 }, // MC-230: a turn the usage limit paused; the turn that goes on takes it over
   "switchedFromProvider": "claude" // MC-227: previous agent when switched in-place after a usage limit
 }
 ```
@@ -86,6 +87,7 @@ this goal, L4 running it for real (a command's output, the browser check).
   "n": 3,
   "kind": "repair",              // "build" (the goal) | "repair"
   "runId": "…",                  // the pane's request; the page opens it with the existing reveal
+  "earlierRuns": ["…"],          // MC-230: its runs that reached their agent's usage limit, oldest first; absent when none. Their changes and cost count here
   "startedAt": "…", "finishedAt": "…",
   "outcome": "failed",           // "running" | "passed" | "failed" | "stopped"
   "failed": ["test"],            // criterion ids that failed after this turn

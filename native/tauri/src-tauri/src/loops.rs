@@ -573,36 +573,35 @@ impl LoopHost for AppLoopHost {
         guard
     }
 
-    async fn changes(&mut self, run_id: Option<&str>) -> Changes {
-        let Some(run_id) = run_id else { return Changes::default() };
+    async fn changes(&mut self, runs: &[String]) -> Changes {
         let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let (ended, changes) = {
-                let view = self.host.view();
-                let Some(pane) = view.snapshot.session(&self.ctx.pane) else { return Changes::default() };
-                let Some(run) = pane.graph_runs().iter().find(|r| r.id.as_deref() == Some(run_id)) else {
-                    return Changes::default();
-                };
-                let checkpoints = run.checkpoints.as_deref().unwrap_or_default();
-                let mut paths = std::collections::BTreeSet::new();
-                let mut changes = Changes::default();
-                for checkpoint in checkpoints.iter().filter(|c| c.kind != "start") {
-                    for file in &checkpoint.files {
+        let mut paths = std::collections::BTreeSet::new();
+        let mut changes = Changes::default();
+        for run_id in runs {
+            loop {
+                let ended = {
+                    let view = self.host.view();
+                    let Some(pane) = view.snapshot.session(&self.ctx.pane) else { return changes };
+                    let Some(run) = pane.graph_runs().iter().find(|r| r.id.as_deref() == Some(run_id)) else { break };
+                    let checkpoints = run.checkpoints.as_deref().unwrap_or_default();
+                    let ended = checkpoints.iter().any(|c| c.kind == "end" || c.kind == "turn") || Instant::now() >= deadline;
+                    for file in checkpoints.iter().filter(|c| ended && c.kind != "start").flat_map(|c| &c.files) {
                         paths.insert(file.path.clone());
                         changes.added += file.added.unwrap_or(0).max(0) as u32;
                         changes.removed += file.removed.unwrap_or(0).max(0) as u32;
                     }
+                    ended
+                };
+                if ended {
+                    // Its last snapshot is in: the files it changed.
+                    self.keep_round(run_id);
+                    break;
                 }
-                changes.files = paths.len() as u32;
-                (checkpoints.iter().any(|c| c.kind == "end" || c.kind == "turn"), changes)
-            };
-            if ended || Instant::now() >= deadline {
-                // Its last snapshot is in: the files it changed.
-                self.keep_round(run_id);
-                return changes;
+                tokio::time::sleep(Duration::from_millis(500)).await;
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
         }
+        changes.files = paths.len() as u32;
+        changes
     }
 
     fn control(&mut self) -> Control {
@@ -2613,11 +2612,20 @@ pub(crate) fn rounds_value(host: &Host, id: &str) -> Option<Value> {
             rounds.insert(run_id, crate::loop_rounds::Round { checks, ..crate::loop_rounds::read(run, false) });
         }
     }
+    // Which runs are known, before those of one turn become one round.
+    let known: HashSet<String> = rounds.keys().cloned().collect();
+    let turns = record.iterations.iter().map(|i| (&i.earlier_runs, &i.run_id));
+    for (earlier, run_id) in turns.chain(record.improvements.iter().map(|i| (&i.earlier_runs, &i.run_id))) {
+        let before: Vec<_> = earlier.iter().filter_map(|run| rounds.get(run).cloned()).collect();
+        if let Some(round) = run_id.as_ref().and_then(|run| rounds.get_mut(run)) {
+            crate::loop_rounds::go_on(round, &before);
+        }
+    }
     let turning = lock(&LIVE).get(id).is_some_and(|l| l.waiting.is_some());
     let live = turning
         .then(|| mighty_graph::support::newest_request_run(runs))
         .flatten()
-        .filter(|r| r.id.as_ref().is_some_and(|run| !rounds.contains_key(run)))
+        .filter(|r| r.id.as_ref().is_some_and(|run| !known.contains(run)))
         .map(|r| crate::loop_rounds::read(r, true));
     Some(json!({ "rounds": rounds, "live": live }))
 }
