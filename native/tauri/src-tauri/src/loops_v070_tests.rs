@@ -2,10 +2,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Barrier};
 
 use mighty_delegation::loops::{LoopAgentNote, LoopRecord, LoopState, command_criterion, normalize_criteria};
 
-use crate::loops::{judge_prompt_with_secrets, merge_agent_notes, scan_local_file, strip_steering, valid_loop_id};
+use crate::loops::{Store, StoreCell, judge_prompt_with_secrets, merge_agent_notes, scan_local_file, strip_steering, valid_loop_id};
 
 struct TempDir(PathBuf);
 
@@ -163,4 +164,91 @@ fn merge_agent_notes_deduplicates_and_preserves_delivered_flag() {
     assert!(merged[0].delivered, "delivered=true from driver must not revert to false");
     assert_eq!(merged[1].id, "n2");
     assert!(!merged[1].delivered);
+}
+
+fn sample_loop(id: &str, goal: &str) -> LoopRecord {
+    let criteria = normalize_criteria(vec![command_criterion("tests", "npm test")]).unwrap();
+    let pane = format!("pane-{id}");
+    LoopRecord::draft(id.into(), &pane, "ws-1", goal, criteria)
+}
+
+#[test]
+fn store_cell_never_overwrites_newer_state_with_stale_flush_and_keeps_reads_unblocked() {
+    let dir = TempDir::new("store-order");
+    let file = dir.path().join("loops.json");
+    let cell = StoreCell::default();
+
+    // Edit 1 completes in memory (rev 1) before flushing.
+    let (_, rev1) = cell.edit_state(&file, true, |s| {
+        s.enabled = false;
+        s.loops.push(sample_loop("old", "older state"));
+        ((), true)
+    });
+    assert_eq!(rev1, Some(1));
+
+    // Edit 2 mutates to a newer state (rev 2) and flushes to disk first.
+    let (_, rev2) = cell.edit_state(&file, true, |s| {
+        s.enabled = true;
+        s.loops.push(sample_loop("new", "newer state"));
+        ((), true)
+    });
+    assert_eq!(rev2, Some(2));
+    cell.flush(&file, 2);
+
+    // Delayed flush from edit 1 must NOT overwrite rev 2 on disk.
+    cell.flush(&file, 1);
+    let on_disk: Store = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(on_disk.enabled);
+    assert_eq!(on_disk.loops.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), vec!["old", "new"]);
+
+    // While a disk write holds the write lock (simulating slow fsync), status reads stay unblocked.
+    let write_guard = cell.lock_write_for_test();
+    let count = cell.with_state(&file, false, |s| (s.loops.len(), false));
+    assert_eq!(count, 2);
+    drop(write_guard);
+
+    // A subsequent edit (rev 3) persists cleanly after the write lock is released.
+    cell.with_state(&file, true, |s| {
+        s.loops.push(sample_loop("third", "latest state"));
+        ((), true)
+    });
+    let final_disk: Store = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(final_disk.loops.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), vec!["old", "new", "third"]);
+}
+
+#[test]
+fn store_cell_concurrent_writers_persist_exact_latest_state() {
+    let dir = TempDir::new("store-race");
+    let file = Arc::new(dir.path().join("loops.json"));
+    let cell = Arc::new(StoreCell::default());
+    let threads = 8usize;
+    let per_thread = 10usize;
+    let barrier = Arc::new(Barrier::new(threads));
+
+    let mut handles = Vec::with_capacity(threads);
+    for t in 0..threads {
+        let cell = Arc::clone(&cell);
+        let file = Arc::clone(&file);
+        let barrier = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            for i in 0..per_thread {
+                let id = format!("t{t}-{i}");
+                cell.with_state(&file, true, |s| {
+                    s.enabled = true;
+                    s.loops.push(sample_loop(&id, "concurrent"));
+                    ((), true)
+                });
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    let expected_ids: Vec<String> = cell.with_state(&file, false, |s| (s.loops.iter().map(|l| l.id.clone()).collect(), false));
+    let on_disk: Store = serde_json::from_slice(&std::fs::read(file.as_ref()).unwrap()).unwrap();
+    let disk_ids: Vec<String> = on_disk.loops.iter().map(|l| l.id.clone()).collect();
+    assert_eq!(expected_ids.len(), threads * per_thread);
+    assert_eq!(disk_ids, expected_ids, "final loops.json on disk must match exact latest in-memory store");
 }

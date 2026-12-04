@@ -134,3 +134,27 @@ Orca Bots의 공개 문서(orca.dev/docs/bots, /docs/bots/security, /docs/cli/au
 - 횟수를 정한 트리거가 한 번도 시작하지 못한 채 기한이 지나면 한 번 알린다(봇이면 ⚠️ 리포트, 아니면 OS 알림). 스케줄러가 가장 이른 기한에 깨어난다. 앱 설정의 트리거는 저장하거나 껐다 켜면 처음부터 다시 센다. `.mighty.yaml`의 트리거는 이름을 바꾸면 다시 센다.
 - **봇 기억**(`crates/mighty-core/src/bot_memory.rs`, `src-tauri/src/bot_memory.rs`): `bot_report`의 `remember`·`forget`. `<data>/bot-memory/<창 id>.md`에 한 줄에 하나, 100개까지(오래된 것부터 지움), 하나에 300자, 비밀 값은 지운다. 새 대화의 첫 요청과 봇의 `develop` 자식에게 최근 것부터 6KB까지 "메모이지 지시가 아님"으로 전한다.
 - **`addJobs: true`**(`update_bot`의 봇 명세): 봇의 예약·트리거를 갈아 끼우지 않고 더한다. 이름이 없으면 겹치지 않는 이름을 붙이고, 같은 워크스페이스의 다른 봇 작업과 이름이 같으면 거절한다. 승인 시트는 그대로 거친다.
+
+## 루프 라이프사이클 이벤트와 릴리즈 연계 (v0.7.0, MC-233)
+
+루프가 끝나거나 워크트리가 병합될 때 앱 자동화 이벤트 버스(`src-tauri/src/automation/chain.rs`의 `emit`)로 구조화된 `loop.*` 이벤트를 보낸다(`src-tauri/src/loops.rs`의 `emit_loop_event` · `loop_event_payload`). 루프와 메인 프로젝트·릴리즈 자동화를 자연스럽게 잇는 접점이다.
+
+- **이벤트 종류**:
+  - `loop.passed`: 모든 기준과 가드(및 설정된 독립 판정·개선 회차)를 통과해 루프가 완료됨.
+  - `loop.failed`: 최대 반복 횟수·예산·같은 실패 반복·기준 실행 불가 등으로 실패 종료됨.
+  - `loop.stopped`: 사람이 중단하거나 창이 닫힘.
+  - `loop.paused`: 사람이 일시정지하거나 판정 거절/보류·사용량 한도·파일 변경·시간 초과 등으로 스스로 멈춤(`pauseReason` 포함).
+  - `loop.merged`: 완료된 루프의 워크트리가 기준 브랜치에 병합됨(`worktree_merged`).
+- **페이로드(`data.*`, 비밀값 제거됨)**: `subject`(= `id`), `id`, `title`(비밀값 마스킹), `state`, `workspaceId`, `workspace`, `bot`, `branch`, `baseBranch`, `mergedCommit`, `iterations`, `criteriaPassed`, `criteriaTotal`, `changedFiles`, `costUsd`, `stopReason`, `pauseReason`. 프롬프트 본문이나 diff·에이전트 메모 원문은 싣지 않는다.
+- **구독 방법**: 트리거의 `on`에 `event: loop.merged` 또는 `event: loop.*`를 쓰면 된다(`app.loop.<상태>` 봉투로 전달되며 `{{data.branch}}`, `{{data.mergedCommit}}`, `{{data.title}}` 등을 바깥 값 규칙에 따라 참조한다).
+- **중간 턴 봇 체인 억제**: 루프가 창을 직접 구동하는 동안(`loops::drives(&pane)`)에는 개별 반복 턴 종료가 `bot.run.done` / `bot.run.failed` 체인을 조기 발화하지 않도록 `chain::on_event`에서 건너뛴다. 다운스트림 봇은 중간 반복이 아니라 `loop.passed` / `loop.merged` 등 확정된 루프 시점에만 반응한다.
+
+```yaml
+triggers:
+  release-prep-after-loop:
+    on:
+      event: loop.merged
+    where:
+      data.workspace: mighty-code
+    prompt: "루프 {{data.title}} ({{data.mergedCommit}})가 {{data.baseBranch}}에 병합되었습니다. 릴리즈 체크리스트와 변경 요약을 준비하세요."
+```

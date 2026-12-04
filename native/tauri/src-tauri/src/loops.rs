@@ -35,16 +35,73 @@ use crate::verify::Context;
 // ── the records ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 #[derive(Default, Serialize, Deserialize)]
-struct Store {
+pub(crate) struct Store {
     #[serde(default)]
-    enabled: bool,
+    pub(crate) enabled: bool,
     #[serde(default)]
-    loops: Vec<LoopRecord>,
+    pub(crate) loops: Vec<LoopRecord>,
 }
 
-static STORE: LazyLock<Mutex<Option<Store>>> = LazyLock::new(Default::default);
-/// Serializes atomic disk writes for `loops.json` outside [`STORE`] so blocking I/O never stalls status reads.
-static STORE_WRITE: LazyLock<Mutex<()>> = LazyLock::new(Default::default);
+struct StoreState {
+    store: Store,
+    rev: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct StoreCell {
+    state: Mutex<Option<StoreState>>,
+    /// Serializes atomic disk writes for `loops.json` outside `state` so blocking fsync never stalls status reads,
+    /// while re-reading the latest revision inside this lock guarantees an older edit never overwrites a newer one.
+    write: Mutex<HashMap<PathBuf, u64>>,
+}
+
+impl StoreCell {
+    pub(crate) fn edit_state<T>(&self, file: &Path, writes: bool, edit: impl FnOnce(&mut Store) -> (T, bool)) -> (T, Option<u64>) {
+        let mut slot = lock(&self.state);
+        let state = slot.get_or_insert_with(|| {
+            let mut store: Store = std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+            store.loops = std::mem::take(&mut store.loops).into_iter().map(LoopRecord::after_restart).collect();
+            StoreState { store, rev: 0 }
+        });
+        let (out, changed) = edit(&mut state.store);
+        if changed {
+            state.rev += 1;
+        }
+        let flush_rev = (changed && writes).then_some(state.rev);
+        (out, flush_rev)
+    }
+
+    pub(crate) fn flush(&self, file: &Path, target_rev: u64) {
+        let mut written = lock(&self.write);
+        if written.get(file).copied().unwrap_or(0) >= target_rev {
+            return;
+        }
+        let snapshot = {
+            let slot = lock(&self.state);
+            slot.as_ref().and_then(|s| serde_json::to_vec(&s.store).ok().map(|bytes| (s.rev, bytes)))
+        };
+        if let Some((latest_rev, bytes)) = snapshot
+            && mighty_core::automation::write_atomic(file, &bytes).is_ok()
+        {
+            written.insert(file.to_path_buf(), latest_rev);
+        }
+    }
+
+    pub(crate) fn with_state<T>(&self, file: &Path, writes: bool, edit: impl FnOnce(&mut Store) -> (T, bool)) -> T {
+        let (out, flush_rev) = self.edit_state(file, writes, edit);
+        if let Some(rev) = flush_rev {
+            self.flush(file, rev);
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lock_write_for_test(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, u64>> {
+        lock(&self.write)
+    }
+}
+
+static STORE: LazyLock<StoreCell> = LazyLock::new(Default::default);
 
 /// A loop the app is driving now.
 struct Live {
@@ -74,24 +131,10 @@ pub(crate) fn guard_path(host: &Host, id: &str) -> Option<PathBuf> {
 }
 
 /// Runs `edit` over the store (read from disk the first time, a running loop read back paused) and saves it when it says so.
-/// Releases [`STORE`] before blocking atomic disk writes so status/progress readers are never stalled by disk fsync.
+/// Releases `STORE.state` before blocking atomic disk writes so status/progress readers are never stalled by disk fsync, while
+/// `StoreCell::flush` re-reads the latest revision under `STORE.write` so concurrent saves can never overwrite newer state with older bytes.
 fn with_store<T>(host: &Host, edit: impl FnOnce(&mut Store) -> (T, bool)) -> T {
-    let (out, bytes_to_write) = {
-        let mut slot = lock(&STORE);
-        let store = slot.get_or_insert_with(|| {
-            let mut store: Store = std::fs::read(path(host)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-            store.loops = std::mem::take(&mut store.loops).into_iter().map(LoopRecord::after_restart).collect();
-            store
-        });
-        let (out, changed) = edit(store);
-        let bytes = if changed && host.writes() { serde_json::to_vec(store).ok() } else { None };
-        (out, bytes)
-    };
-    if let Some(bytes) = bytes_to_write {
-        let _write_guard = lock(&STORE_WRITE);
-        let _ = mighty_core::automation::write_atomic(&path(host), &bytes);
-    }
-    out
+    STORE.with_state(&path(host), host.writes(), edit)
 }
 
 pub fn enabled(host: &Host) -> bool {
@@ -431,12 +474,17 @@ pub fn occupies(pane: &str) -> bool {
     if lock(&LIVE).values().any(|l| l.pane == pane) {
         return true;
     }
-    lock(&STORE).as_ref().is_some_and(|s| s.loops.iter().any(|l| l.pane_id == pane && l.state == LoopState::Running))
+    lock(&STORE.state).as_ref().is_some_and(|s| s.store.loops.iter().any(|l| l.pane_id == pane && l.state == LoopState::Running))
 }
 
 /// Whether `pane` already has a loop that is not finished (running or paused): a second one is refused.
 fn has_loop(pane: &str) -> bool {
-    occupies(pane) || lock(&STORE).as_ref().is_some_and(|s| s.loops.iter().any(|l| l.pane_id == pane && l.state == LoopState::Paused))
+    if lock(&LIVE).values().any(|l| l.pane == pane) {
+        return true;
+    }
+    lock(&STORE.state)
+        .as_ref()
+        .is_some_and(|s| s.store.loops.iter().any(|l| l.pane_id == pane && matches!(l.state, LoopState::Running | LoopState::Paused)))
 }
 
 // ── a turn's end ─────────────────────────────────────────────────────────────────────────────────────────────────────────
