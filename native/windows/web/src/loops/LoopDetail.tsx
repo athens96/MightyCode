@@ -52,6 +52,24 @@ export async function copyLoopReport(
   }
 }
 
+/** Opens Project Tasks pinned to the main workspace folder (`paneId: null`), never the loop bot's worktree. */
+export function openMainProjectTasks(workspaceId: string) {
+  window.dispatchEvent(new CustomEvent('mighty:open-tasks', {
+    detail: { workspaceId, paneId: null },
+  }));
+}
+
+/** Closes Loop Detail so Shell reveals `<Layout>`, selects the main workspace, and opens its Work Map pane. */
+export function openMainProjectWorkMap(
+  workspaceId: string,
+  call: (method: string, args: Record<string, unknown>) => Promise<unknown>,
+) {
+  if (!workspaceId) return;
+  closeLoopDetail();
+  void call('selectWorkspace', { id: workspaceId }).catch(() => {});
+  void call('openWorkMap', { workspaceId }).catch(() => {});
+}
+
 export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; initialRounds?: LoopRoundsAnswer | null }) {
   const { t, bridge, store } = useServices();
   const [busy, setBusy] = useState<'pause' | 'resume' | 'stop' | 'forget' | 'merge' | 'resolve' | 'pr' | 'fallback' | 'note' | null>(null);
@@ -212,14 +230,10 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     }));
   }, [loop.workspaceId]);
   const onOpenTasks = useCallback(() => {
-    window.dispatchEvent(new CustomEvent('mighty:open-tasks', {
-      detail: { workspaceId: loop.workspaceId, paneId: null },
-    }));
+    openMainProjectTasks(loop.workspaceId);
   }, [loop.workspaceId]);
   const onOpenWorkMap = useCallback(() => {
-    if (!loop.workspaceId) return;
-    void bridge.call('selectWorkspace', { id: loop.workspaceId }).catch(() => {});
-    void bridge.call('openWorkMap', { workspaceId: loop.workspaceId }).catch(() => {});
+    openMainProjectWorkMap(loop.workspaceId, bridge.call);
   }, [bridge, loop.workspaceId]);
 
   const sendAgentNote = async () => {

@@ -1114,26 +1114,50 @@ pub fn scan_folder_tasks(target_folder: &Path, workspace_folder: &Path) -> (Resu
 
 // ── Target resolution & managed process execution ───────────────────────────────────────────────────────────────────────
 
-struct ResolvedTarget {
-    workspace: Workspace,
-    pane_id: Option<String>,
-    pane_worktree: Option<mighty_core::model::PaneWorktree>,
-    target_folder: PathBuf,
-    workspace_folder: PathBuf,
+/// How a repo-task request chooses between a pane worktree and the main workspace root:
+/// - `Pane(id)`: explicitly target that pane (and its worktree when inside the workspace)
+/// - `WorkspaceRoot`: explicit `paneId: null` (e.g. main-project release handoff) — never falls back to `active_session_id`
+/// - `Active`: `paneId` omitted — legacy default falling back to `active_session_id`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaneTarget<'a> {
+    Pane(&'a str),
+    WorkspaceRoot,
+    Active,
 }
 
-fn resolve_target(host: &Host, workspace_id: Option<&str>, pane_id: Option<&str>) -> Option<ResolvedTarget> {
-    let view = host.view();
-    let requested_pane = pane_id
-        .filter(|id| !id.is_empty())
-        .and_then(|id| view.snapshot.session(id).cloned())
-        .or_else(|| view.snapshot.active_session_id.as_deref().and_then(|id| view.snapshot.session(id).cloned()));
+pub(crate) fn parse_pane_target(args: &Value) -> PaneTarget<'_> {
+    match args.get("paneId") {
+        Some(Value::Null) => PaneTarget::WorkspaceRoot,
+        Some(Value::String(s)) if !s.trim().is_empty() => PaneTarget::Pane(s.trim()),
+        Some(Value::String(_)) => PaneTarget::WorkspaceRoot,
+        _ => PaneTarget::Active,
+    }
+}
+
+pub(crate) struct ResolvedTarget {
+    pub(crate) workspace: Workspace,
+    pub(crate) pane_id: Option<String>,
+    pub(crate) pane_worktree: Option<mighty_core::model::PaneWorktree>,
+    pub(crate) target_folder: PathBuf,
+    pub(crate) workspace_folder: PathBuf,
+}
+
+pub(crate) fn resolve_target_in_snapshot(
+    snapshot: &mighty_core::model::AppSnapshot,
+    workspace_id: Option<&str>,
+    pane_target: PaneTarget<'_>,
+) -> Option<ResolvedTarget> {
+    let requested_pane = match pane_target {
+        PaneTarget::Pane(id) => snapshot.session(id).cloned(),
+        PaneTarget::WorkspaceRoot => None,
+        PaneTarget::Active => snapshot.active_session_id.as_deref().and_then(|id| snapshot.session(id).cloned()),
+    };
 
     let workspace = workspace_id
         .filter(|id| !id.is_empty())
-        .and_then(|id| view.snapshot.workspace(id).cloned())
-        .or_else(|| requested_pane.as_ref().and_then(|p| view.snapshot.workspace(p.workspace_id()).cloned()))
-        .or_else(|| view.snapshot.active_workspace_id.as_deref().and_then(|id| view.snapshot.workspace(id).cloned()))?;
+        .and_then(|id| snapshot.workspace(id).cloned())
+        .or_else(|| requested_pane.as_ref().and_then(|p| snapshot.workspace(p.workspace_id()).cloned()))
+        .or_else(|| snapshot.active_workspace_id.as_deref().and_then(|id| snapshot.workspace(id).cloned()))?;
 
     if workspace.remote.is_some() || workspace.path().is_empty() {
         return None;
@@ -1152,6 +1176,11 @@ fn resolve_target(host: &Host, workspace_id: Option<&str>, pane_id: Option<&str>
         target_folder,
         workspace_folder,
     })
+}
+
+fn resolve_target(host: &Host, workspace_id: Option<&str>, pane_target: PaneTarget<'_>) -> Option<ResolvedTarget> {
+    let view = host.view();
+    resolve_target_in_snapshot(&view.snapshot, workspace_id, pane_target)
 }
 
 fn config_json(config_res: &Result<Option<LoadedRepoConfig>, String>, workspace_path: &str, host: &Host) -> Value {
@@ -1766,7 +1795,7 @@ pub async fn phone_run_action(host: &Arc<Host>, pane_id: &str, name: &str, actio
     let Some(workspace) = workspace.filter(|w| w.remote.is_none() && !w.is_ssh() && !w.path().is_empty()) else {
         return Err((409, l.get("phone.runAction.notHere")));
     };
-    let Some(resolved) = resolve_target(host, Some(workspace.id()), Some(pane_id)) else {
+    let Some(resolved) = resolve_target(host, Some(workspace.id()), PaneTarget::Pane(pane_id)) else {
         return Err((409, l.get("phone.runAction.notHere")));
     };
     let words = [("name", name)];
@@ -1825,8 +1854,8 @@ pub async fn phone_run_action(host: &Arc<Host>, pane_id: &str, name: &str, actio
 pub fn register(methods: &mut Registry) {
     methods.add("repoTasksList", |host: Arc<Host>, args| async move {
         let ws_id = text(&args, "workspaceId").map(str::to_string);
-        let pane_id = text(&args, "paneId").map(str::to_string);
-        let Some(resolved) = resolve_target(&host, ws_id.as_deref(), pane_id.as_deref()) else {
+        let pane_target = parse_pane_target(&args);
+        let Some(resolved) = resolve_target(&host, ws_id.as_deref(), pane_target) else {
             return Ok(json!({ "config": Value::Null, "tasks": [], "runs": [] }));
         };
         let target_dir = resolved.target_folder.clone();
@@ -1865,8 +1894,8 @@ pub fn register(methods: &mut Registry) {
         let Some(content_hash) = text(&args, "contentHash").map(str::to_string) else {
             return Err("Missing contentHash.".into());
         };
-        let pane_id = text(&args, "paneId").map(str::to_string);
-        let Some(resolved) = resolve_target(&host, ws_id.as_deref(), pane_id.as_deref()) else {
+        let pane_target = parse_pane_target(&args);
+        let Some(resolved) = resolve_target(&host, ws_id.as_deref(), pane_target) else {
             return Err("Workspace not found.".into());
         };
         let status = approve_config_in(&host, &resolved.workspace, Some(resolved.target_folder.clone()), &content_hash).await?;
@@ -1879,7 +1908,7 @@ pub fn register(methods: &mut Registry) {
 
     methods.add("repoConfigRevoke", |host: Arc<Host>, args| async move {
         let ws_id = text(&args, "workspaceId").map(str::to_string);
-        let Some(resolved) = resolve_target(&host, ws_id.as_deref(), None) else {
+        let Some(resolved) = resolve_target(&host, ws_id.as_deref(), PaneTarget::WorkspaceRoot) else {
             return Err("Workspace not found.".into());
         };
         revoke_workspace_config(&host, &resolved.workspace).await?;
@@ -1888,12 +1917,12 @@ pub fn register(methods: &mut Registry) {
 
     methods.add("repoTaskRun", |host: Arc<Host>, args| async move {
         let ws_id = text(&args, "workspaceId").map(str::to_string);
-        let pane_id = text(&args, "paneId").map(str::to_string);
+        let pane_target = parse_pane_target(&args);
         let Some(task_id) = text(&args, "taskId").map(str::to_string) else {
             return Err("Missing taskId.".into());
         };
         let in_terminal = flag(&args, "inTerminal");
-        let Some(resolved) = resolve_target(&host, ws_id.as_deref(), pane_id.as_deref()) else {
+        let Some(resolved) = resolve_target(&host, ws_id.as_deref(), pane_target) else {
             return Err("Workspace not found.".into());
         };
 

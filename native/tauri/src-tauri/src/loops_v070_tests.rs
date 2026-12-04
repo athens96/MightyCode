@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;
 
-use mighty_core::model::{AppSnapshot, PaneBot, RunSession, Workspace};
+use mighty_core::model::{AppSnapshot, PaneBot, PaneWorktree, RunSession, Workspace};
 use mighty_delegation::loops::{LoopAgentNote, LoopRecord, LoopState, command_criterion, normalize_criteria};
 use serde_json::json;
 
@@ -14,6 +14,7 @@ use crate::loops::{
     Store, StoreCell, judge_prompt_with_secrets, merge_agent_notes, sanitize_agent_note_with_secrets, scan_local_file, strip_steering,
     valid_loop_id,
 };
+use crate::repo_tasks::{PaneTarget, parse_pane_target, resolve_target_in_snapshot};
 
 struct TempDir(PathBuf);
 
@@ -287,7 +288,7 @@ fn ask_bot_active_loop_routing_never_deadlocks_non_reentrant_view_mutex() {
     snapshot.sessions_mut().push(Arc::new(RunSession {
         id: Some("pane-bot".into()),
         workspace_id: Some("ws-1".into()),
-        title: Some("루프 · Ship v0.7.0".into()),
+        title: Some("Loop · Ship v0.7.0".into()),
         bot: Some(PaneBot { handle: "loopbot".into(), ..Default::default() }),
         ..Default::default()
     }));
@@ -383,4 +384,58 @@ fn post_agent_note_redacts_worktree_env_secrets_and_strips_bidi() {
     assert!(!cleaned.contains("CUSTOM_WT_SECRET_XYZ_999"), "workspace worktree.env secret must be redacted");
     assert!(!cleaned.contains("1234567890abcdef"), "generic API key must be redacted");
     assert!(!cleaned.contains('\u{202E}'), "Bidi override character must be stripped");
+}
+
+#[test]
+fn repo_tasks_explicit_null_pane_id_targets_main_workspace_even_when_loop_bot_is_active() {
+    let main_dir = TempDir::new("main-project");
+    let wt_dir = TempDir::new("bot-worktree");
+
+    let mut snapshot = AppSnapshot {
+        active_workspace_id: Some("ws-1".into()),
+        active_session_id: Some("pane-bot".into()),
+        ..Default::default()
+    };
+    snapshot.workspaces_mut().push(Workspace {
+        id: Some("ws-1".into()),
+        name: Some("main-app".into()),
+        path: Some(main_dir.path().to_string_lossy().into_owned()),
+        ..Default::default()
+    });
+    snapshot.sessions_mut().push(Arc::new(RunSession {
+        id: Some("pane-bot".into()),
+        workspace_id: Some("ws-1".into()),
+        title: Some("Loop · Release".into()),
+        pane_worktree: Some(PaneWorktree {
+            worktree_path: Some(wt_dir.path().to_string_lossy().into_owned()),
+            branch: Some("mighty/loop-bot".into()),
+            base_branch: Some("main".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }));
+
+    // Explicit `paneId: null` (from LoopFinish "릴리즈 작업 실행") must resolve to the main workspace folder, NOT the bot worktree.
+    let null_args = json!({ "workspaceId": "ws-1", "paneId": null });
+    let explicit_null = parse_pane_target(&null_args);
+    assert_eq!(explicit_null, PaneTarget::WorkspaceRoot);
+    let main_target = resolve_target_in_snapshot(&snapshot, Some("ws-1"), explicit_null).expect("main target resolved");
+    assert_eq!(main_target.target_folder, main_dir.path());
+    assert_eq!(main_target.pane_id, None);
+    assert!(main_target.pane_worktree.is_none());
+
+    // Explicit `paneId: "pane-bot"` still resolves to the bot's worktree.
+    let pane_args = json!({ "workspaceId": "ws-1", "paneId": "pane-bot" });
+    let explicit_pane = parse_pane_target(&pane_args);
+    assert_eq!(explicit_pane, PaneTarget::Pane("pane-bot"));
+    let wt_target = resolve_target_in_snapshot(&snapshot, Some("ws-1"), explicit_pane).expect("worktree target resolved");
+    assert_eq!(wt_target.target_folder, wt_dir.path());
+    assert_eq!(wt_target.pane_id.as_deref(), Some("pane-bot"));
+
+    // Legacy omitted `paneId` keeps fallback to `active_session_id`.
+    let omitted_args = json!({ "workspaceId": "ws-1" });
+    let omitted = parse_pane_target(&omitted_args);
+    assert_eq!(omitted, PaneTarget::Active);
+    let active_target = resolve_target_in_snapshot(&snapshot, Some("ws-1"), omitted).expect("active fallback resolved");
+    assert_eq!(active_target.target_folder, wt_dir.path());
 }

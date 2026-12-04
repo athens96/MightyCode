@@ -195,7 +195,7 @@ function WorkspaceGroup({ workspace, selected, activeId, panes, bots, dashboard 
     { label: t('menu.showInExplorer'), action: () => call('showInExplorer', { id: workspace.id }) },
     { separator: true },
     { label: t('menu.showFiles'), action: () => call('openFiles', { workspaceId: workspace.id }) },
-    { label: t('workMap.open'), action: () => call('openWorkMap', { workspaceId: workspace.id }) },
+    { label: t('workMap.open'), action: () => { closeLoopDetail(); call('openWorkMap', { workspaceId: workspace.id }); } },
     // 대화 검색 is the Rust host's (conversation_search.rs).
     ...(import.meta.env.MODE === 'tauri' ? [
       { label: t('git.workbench.open'), action: () => window.dispatchEvent(new CustomEvent('mighty:open-git-workbench', { detail: { workspaceId: workspace.id, paneId: null } })) },
@@ -224,7 +224,7 @@ function WorkspaceGroup({ workspace, selected, activeId, panes, bots, dashboard 
     // MC-33: an SSH machine's files, read through ssh (read-only).
     { label: t('menu.showFiles'), action: () => call('openFiles', { workspaceId: workspace.id }) },
     // MC-47: its history by version, read on the machine.
-    { label: t('workMap.open'), action: () => call('openWorkMap', { workspaceId: workspace.id }) },
+    { label: t('workMap.open'), action: () => { closeLoopDetail(); call('openWorkMap', { workspaceId: workspace.id }); } },
     // MC-47: its agent panes' worktrees, on the machine.
     { separator: true },
     { label: t('paneWorktree.menu.mode'), disabled: true },

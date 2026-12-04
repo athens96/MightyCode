@@ -11,7 +11,9 @@ import sidebarSource from '../shell/Sidebar.tsx?raw';
 import shellSource from '../shell/Shell.tsx?raw';
 import worktreeBarSource from '../pane/WorktreeBar.tsx?raw';
 import reportBoxSource from '../shell/ReportBox.tsx?raw';
-import { LoopDetail } from './LoopDetail';
+import { LoopDetail, openMainProjectTasks, openMainProjectWorkMap } from './LoopDetail';
+import { closeLoopDetailEvent } from './events';
+import { resolveEventPaneId } from '../shell/Shell';
 import { LoopFinalReport, LoopFinishBar } from './LoopFinish';
 import { LoopProgressCard } from './LoopProgressCard';
 import { LoopRoundCard } from './LoopRoundCard';
@@ -251,6 +253,55 @@ describe('v0.7.0 loop completion — usability, release handoff, security & perf
     expect(mergedHtml).toContain('data-testid="loop-handoff-workmap"');
     expect(mergedHtml).toContain('data-testid="loop-close-loop"');
     expect(mergedHtml.match(/loop-btn primary/g)).toHaveLength(1);
+  });
+
+  it('hands off Tasks to the main workspace (preserving paneId: null) and closes LoopDetail before opening Work Map', () => {
+    const dispatched: Array<{ type: string; detail?: unknown }> = [];
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      dispatchEvent(event: Event) {
+        dispatched.push({ type: event.type, detail: (event as CustomEvent).detail });
+        return true;
+      },
+    };
+    try {
+      // 1. "릴리즈 작업 실행" dispatches paneId: null and Shell preserves null even when the loop bot pane is active.
+      openMainProjectTasks('w1');
+      const taskEvent = dispatched.find((e) => e.type === 'mighty:open-tasks');
+      expect(taskEvent?.detail).toEqual({ workspaceId: 'w1', paneId: null });
+      const detail = taskEvent?.detail as { workspaceId?: string | null; paneId?: string | null };
+      expect(resolveEventPaneId(detail.paneId, 'pane-loop-bot')).toBeNull();
+      expect(resolveEventPaneId(undefined, 'pane-loop-bot')).toBe('pane-loop-bot');
+      expect(resolveEventPaneId('pane-explicit', 'pane-loop-bot')).toBe('pane-explicit');
+      expect(shellSource).toContain('paneId={taskRunnerState.paneId}');
+      expect(shellSource).not.toContain('paneId={taskRunnerState.paneId ?? activePaneId}');
+
+      // 2. "워크맵 보기" closes LoopDetail BEFORE selecting the workspace and opening Work Map so Shell reveals <Layout>.
+      const order: string[] = [];
+      (globalThis as { window?: unknown }).window = {
+        dispatchEvent(event: Event) {
+          order.push(`event:${event.type}`);
+          return true;
+        },
+      };
+      const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
+      openMainProjectWorkMap('w1', async (method, args) => {
+        order.push(`call:${method}`);
+        calls.push({ method, args });
+        return null;
+      });
+      expect(order).toEqual([`event:${closeLoopDetailEvent}`, 'call:selectWorkspace', 'call:openWorkMap']);
+      expect(calls).toEqual([
+        { method: 'selectWorkspace', args: { id: 'w1' } },
+        { method: 'openWorkMap', args: { workspaceId: 'w1' } },
+      ]);
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
   });
 
   it('shows peer agent status messages and guided pause callouts without duplicating discard/forget buttons', () => {

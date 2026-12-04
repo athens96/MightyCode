@@ -126,6 +126,10 @@ function useShortcuts(blocked: boolean) {
   }, [bridge, store]);
 }
 
+export function resolveEventPaneId(detailPaneId: string | null | undefined, activePaneId: string | null): string | null {
+  return detailPaneId !== undefined ? detailPaneId : activePaneId;
+}
+
 export function Shell() {
   const { t, bridge, store } = useServices();
   const [selectedLoopId, setSelectedLoopId] = useState<string | null>(null);
@@ -247,7 +251,7 @@ export function Shell() {
       setTaskRunnerState({
         open: true,
         workspaceId: detail?.workspaceId ?? activeWorkspaceId,
-        paneId: detail?.paneId ?? activePaneId,
+        paneId: resolveEventPaneId(detail?.paneId, activePaneId),
       });
     };
     const onOpenContext = (event: Event) => {
@@ -377,7 +381,7 @@ export function Shell() {
           <LazyTaskRunnerPanel
             open={taskRunnerState.open}
             workspaceId={taskRunnerState.workspaceId ?? activeWorkspaceId}
-            paneId={taskRunnerState.paneId ?? activePaneId}
+            paneId={taskRunnerState.paneId}
             onClose={() => setTaskRunnerState((prev) => ({ ...prev, open: false }))}
           />
         </Suspense>
