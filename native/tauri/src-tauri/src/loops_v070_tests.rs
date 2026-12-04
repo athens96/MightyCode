@@ -439,3 +439,49 @@ fn repo_tasks_explicit_null_pane_id_targets_main_workspace_even_when_loop_bot_is
     let active_target = resolve_target_in_snapshot(&snapshot, Some("ws-1"), omitted).expect("active fallback resolved");
     assert_eq!(active_target.target_folder, wt_dir.path());
 }
+
+#[test]
+fn scan_local_file_matches_mark_hash_on_oversized_file_bounds_sparse_dos_and_rejects_fifo() {
+    let dir = TempDir::new("scan-hardening");
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+
+    // 1. Oversized (> 1 MiB) regular test file must match `loops::mark`'s 24-hex-char SHA-256 prefix format.
+    let big_bytes = vec![b'a'; 1_100_000];
+    std::fs::write(dir.path().join("big.test.ts"), &big_bytes).unwrap();
+    let expected = mighty_delegation::loops::mark("big.test.ts", &big_bytes);
+    let scanned = scan_local_file(dir.path(), &root, "big.test.ts", false).expect("oversized file scanned");
+    assert_eq!(scanned.hash.len(), 24, "oversized hash must match 24-hex-char mark format");
+    assert_eq!(scanned.hash, expected.hash);
+
+    // 2. Huge sparse file (> 64 MiB cap) hashes quickly via bounded read and reflects size changes.
+    let sparse_path = dir.path().join("sparse.test.ts");
+    {
+        let f = std::fs::File::create(&sparse_path).unwrap();
+        f.set_len(70 * 1024 * 1024).unwrap();
+    }
+    let mark_70m = scan_local_file(dir.path(), &root, "sparse.test.ts", false).expect("sparse 70 MiB scanned");
+    assert_eq!(mark_70m.hash.len(), 24);
+    {
+        let f = std::fs::OpenOptions::new().write(true).open(&sparse_path).unwrap();
+        f.set_len(71 * 1024 * 1024).unwrap();
+    }
+    let mark_71m = scan_local_file(dir.path(), &root, "sparse.test.ts", false).expect("sparse 71 MiB scanned");
+    assert_ne!(mark_70m.hash, mark_71m.hash, "size change past cap must still alter hash");
+
+    // 3. Non-regular special file (Unix domain socket) at a test path must be rejected immediately without blocking.
+    #[cfg(unix)]
+    {
+        let sock = dir.path().join("sock.test.ts");
+        if let Ok(_listener) = std::os::unix::net::UnixListener::bind(&sock) {
+            let dir_path = dir.path().to_path_buf();
+            let root_path = root.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let res = scan_local_file(&dir_path, &root_path, "sock.test.ts", false);
+                let _ = tx.send(res);
+            });
+            let res = rx.recv_timeout(Duration::from_secs(2)).expect("special file must never block scan_local_file");
+            assert!(res.is_none(), "non-regular special file must not be hashed as a regular file");
+        }
+    }
+}

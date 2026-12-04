@@ -599,55 +599,88 @@ pub struct LoopStatusSummary {
     pub unread_notes: usize,
 }
 
-/// Strips Trojan-Source bidi controls, C0/C1 control characters (preserving spaces/newlines as single spaces), and caps char count.
+/// Whether `ch` is an invisible/formatting character that humans cannot see but LLMs may parse (matches `outside::invisible`).
+fn is_invisible_note_char(ch: char) -> bool {
+    matches!(
+        u32::from(ch),
+        0x00AD
+            | 0x034F
+            | 0x061C
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x200B..=0x200F
+            | 0x2028..=0x202E
+            | 0x2060..=0x206F
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF9..=0xFFFB
+            | 0xE0000..=0xE0FFF
+    )
+}
+
+/// Strips Trojan-Source bidi controls, Unicode tag smuggling / invisible fillers, and C0/C1 control characters
+/// (collapsing whitespace to single spaces), capping length to `max_chars`.
 pub fn sanitize_note_text(raw: &str, max_chars: usize) -> String {
-    let mut cleaned = String::with_capacity(raw.len().min(max_chars * 4));
+    let mut cleaned = String::with_capacity(raw.len().min(max_chars.saturating_mul(4)));
     let mut prev_space = true;
+    let mut kept = 0usize;
     for ch in raw.chars() {
-        if matches!(
-            ch,
-            '\u{202A}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{200E}'
-                | '\u{200F}'
-                | '\u{061C}'
-                | '\u{200B}'..='\u{200D}'
-                | '\u{FEFF}'
-        ) {
+        if is_invisible_note_char(ch) {
             continue;
         }
         if ch.is_whitespace() || ch.is_control() {
-            if !prev_space {
+            if !prev_space && kept < max_chars {
                 cleaned.push(' ');
                 prev_space = true;
+                kept += 1;
             }
             continue;
         }
-        cleaned.push(ch);
-        prev_space = false;
-        if cleaned.chars().count() >= max_chars {
+        if kept >= max_chars {
             break;
         }
+        cleaned.push(ch);
+        prev_space = false;
+        kept += 1;
     }
     cleaned.trim().to_string()
 }
 
-/// Neutralizes `<agent-note` / `</agent-note` markers case-insensitively so peer notes cannot break out of their data envelope.
+/// Neutralizes `<agent-note` / `</agent-note` markers regardless of ASCII casing or interior whitespace/slashes
+/// so peer notes cannot break out of their data envelope.
 fn neutralize_note_tags(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let lower = text.to_ascii_lowercase();
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let rest = &lower[i..];
-        if rest.starts_with("</agent-note") || rest.starts_with("<agent-note") {
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        let after_lt = &rest[at + 1..];
+        let trimmed = after_lt.trim_start();
+        let name = trimmed.trim_start_matches('/').trim_start();
+        if name.get(..10).is_some_and(|head| head.eq_ignore_ascii_case("agent-note")) {
             out.push_str("&lt;");
-            i += 1;
-            continue;
+        } else {
+            out.push('<');
         }
-        let ch = text[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
+        rest = after_lt;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Escapes XML attribute delimiters (`"`, `<`, `>`) so attribute values in `<agent-note from="..." at="...">` cannot break the tag.
+fn sanitize_note_attr(raw: &str, max_chars: usize) -> String {
+    let clean = neutralize_note_tags(&sanitize_note_text(raw, max_chars));
+    let mut out = String::with_capacity(clean.len());
+    for ch in clean.chars() {
+        match ch {
+            '"' => out.push('\''),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
     }
     out
 }
@@ -663,8 +696,8 @@ pub fn format_agent_notes_context(notes: &[LoopAgentNote], header: &str) -> Stri
         out.push('\n');
     }
     for note in notes {
-        let from = neutralize_note_tags(&sanitize_note_text(&note.from, MAXIMUM_AGENT_NOTE_FROM_CHARS)).replace('"', "'");
-        let at = neutralize_note_tags(&sanitize_note_text(&note.at, 40)).replace('"', "'");
+        let from = sanitize_note_attr(&note.from, MAXIMUM_AGENT_NOTE_FROM_CHARS);
+        let at = sanitize_note_attr(&note.at, 40);
         let body = neutralize_note_tags(&sanitize_note_text(&note.text, MAXIMUM_AGENT_NOTE_CHARS));
         if body.is_empty() {
             continue;
@@ -1483,9 +1516,9 @@ pub fn tests_ran(output: &str) -> Option<usize> {
             && [" passed", " failed", " skipped", " deselected"].iter().any(|w| t.contains(w))
             && t.contains(" in ")
         {
-            let n = number_before(t, " passed").unwrap_or(0) + number_before(t, " failed").unwrap_or(0);
+            let n = number_before(t, " passed").unwrap_or(0).saturating_add(number_before(t, " failed").unwrap_or(0));
             found = true;
-            total += n;
+            total = total.saturating_add(n);
             continue;
         }
         // mocha: "  40 passing (1s)".
@@ -1493,7 +1526,7 @@ pub fn tests_ran(output: &str) -> Option<usize> {
             && t.split_whitespace().nth(1) == Some("passing")
         {
             found = true;
-            total += n;
+            total = total.saturating_add(n);
             continue;
         }
         // go test: "ok  \tpkg 0.1s" per package with tests, "?   \tpkg [no test files]" without.
@@ -1565,10 +1598,36 @@ pub fn count_skips(text: &str) -> usize {
         .count()
 }
 
+/// Whether `line` contains a Rust ignore test attribute, including spaced forms (`#[ ignore ]`) and `cfg_attr(..., ignore)`.
+fn is_rust_ignore_line(line: &str) -> bool {
+    if line.contains(RUST_SKIP_MARKER) {
+        return true;
+    }
+    let mut rest = line;
+    while let Some(pos) = rest.find("#[") {
+        let after = rest[pos + 2..].trim_start();
+        if let Some(tail) = after.strip_prefix("ignore")
+            && tail.chars().next().is_none_or(|c| matches!(c, ']' | '=' | '(' | ' ' | '\t'))
+        {
+            return true;
+        }
+        if let Some(cfg_rest) = after.strip_prefix("cfg_attr")
+            && let Some(end) = cfg_rest.find(']')
+        {
+            let inner = &cfg_rest[..end];
+            if inner.split([',', '(', ')', ' ', '\t']).any(|tok| tok == "ignore" || tok.starts_with("ignore=")) {
+                return true;
+            }
+        }
+        rest = &rest[pos + 2..];
+    }
+    false
+}
+
 /// Skip count scoped to `path`'s language so Rust `Iterator::skip` calls never trip JS/Python test-skip markers.
 pub fn count_skips_for(path: &str, text: &str) -> usize {
-    if path.ends_with(".rs") {
-        text.lines().map(str::trim_start).filter(|l| l.contains(RUST_SKIP_MARKER)).count()
+    if path.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("rs")) {
+        text.lines().map(str::trim_start).filter(|l| is_rust_ignore_line(l)).count()
     } else {
         count_skips(text)
     }

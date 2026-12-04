@@ -1711,8 +1711,11 @@ fn refused(id: &str, name: &str, reason: String) -> CheckResult {
 /// The most of git's file list the guard reads (some 500,000 files).
 const MAXIMUM_LIST_BYTES: usize = 64 * 1024 * 1024;
 
-/// Safely reads a local regular file inside `canonical_root` (skipping symlinks, FIFOs, and escapes),
-/// bounding in-memory reads to [`loops::MAXIMUM_COUNTED_BYTES`] and streaming SHA-256 for larger regular files.
+/// The most bytes `scan_local_file` streams into SHA-256 for a single oversized (>1 MiB) regular file, preventing sparse-file CPU DoS.
+const MAXIMUM_HASHED_BYTES: usize = 64 * 1024 * 1024;
+
+/// Safely reads a local regular file inside `canonical_root` (rejecting symlinks, FIFOs, and escapes via non-following open + fstat),
+/// bounding in-memory reads to [`loops::MAXIMUM_COUNTED_BYTES`] and streaming SHA-256 (bounded to [`MAXIMUM_HASHED_BYTES`]) for larger files.
 pub(crate) fn scan_local_file(folder: &Path, canonical_root: &Path, rel: &str, inline_only: bool) -> Option<loops::FileMark> {
     use sha2::{Digest as _, Sha256};
     use std::io::Read as _;
@@ -1725,9 +1728,21 @@ pub(crate) fn scan_local_file(folder: &Path, canonical_root: &Path, rel: &str, i
     if !resolved.starts_with(canonical_root) {
         return None;
     }
-    let mut file = std::fs::File::open(&resolved).ok()?;
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // O_NOFOLLOW closes symlink swap TOCTOU; O_NONBLOCK prevents hanging if swapped to a FIFO/named pipe.
+        open.custom_flags(libc_o_nofollow_nonblock());
+    }
+    let mut file = open.open(&resolved).ok()?;
+    let opened_meta = file.metadata().ok()?;
+    if !opened_meta.file_type().is_file() {
+        return None;
+    }
     let limit = loops::MAXIMUM_COUNTED_BYTES;
-    let mut buf = Vec::with_capacity((meta.len() as usize).min(limit + 1));
+    let mut buf = Vec::with_capacity((opened_meta.len() as usize).min(limit + 1));
     (&mut file).take((limit + 1) as u64).read_to_end(&mut buf).ok()?;
     if buf.len() <= limit {
         if inline_only {
@@ -1740,16 +1755,54 @@ pub(crate) fn scan_local_file(folder: &Path, canonical_root: &Path, rel: &str, i
     }
     let mut hasher = Sha256::new();
     hasher.update(&buf);
+    let mut hashed = buf.len();
     let mut chunk = [0u8; 64 * 1024];
-    loop {
-        match file.read(&mut chunk) {
+    while hashed < MAXIMUM_HASHED_BYTES {
+        let want = chunk.len().min(MAXIMUM_HASHED_BYTES - hashed);
+        match file.read(&mut chunk[..want]) {
             Ok(0) => break,
-            Ok(n) => hasher.update(&chunk[..n]),
+            Ok(n) => {
+                hasher.update(&chunk[..n]);
+                hashed += n;
+            }
             Err(_) => return None,
         }
     }
-    let hash: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if hashed >= MAXIMUM_HASHED_BYTES {
+        // Bind the real file size into the digest when capped so truncating/extending a huge sparse file still changes the hash.
+        hasher.update(b":len:");
+        hasher.update(opened_meta.len().to_le_bytes());
+    }
+    // Match `loops::mark`'s 24-hex-char SHA-256 prefix format.
+    let hash: String = hasher.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
     Some(loops::FileMark { hash, tests: 0, skips: 0, locked: true, verify: loops::is_verify_file(rel) })
+}
+
+#[cfg(unix)]
+const fn libc_o_nofollow_nonblock() -> i32 {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    {
+        0x0100 | 0x0004 // O_NOFOLLOW | O_NONBLOCK on BSD/macOS
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
+    {
+        0o400000 | 0o4000 // O_NOFOLLOW | O_NONBLOCK on Linux x86/x86_64
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000 | 0o4000 // O_NOFOLLOW | O_NONBLOCK on Linux arm/aarch64
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64", target_arch = "arm"))
+    )))]
+    {
+        0
+    }
 }
 
 /// The protected files of `folder` now (git's tracked and unignored files that [`loops::is_protected`] names, plus `also`, the
