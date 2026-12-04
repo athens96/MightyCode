@@ -228,10 +228,15 @@ The goal turn lists each criterion with its command and, for a `command` one wit
 |---|---|
 | `draft` | made by `loopDraft`, not started (only lives in the sheet) |
 | `running` | a turn or a check is under way (`phase` says which) |
-| `paused` | stopped after the current turn by the person, by the app restarting, or by itself (MC-132: `pauseReason: "checkTimedOut"` when a check outran its time twice — no repair of the code makes a check finish sooner, so the person decides; cleared when it goes on; MC-138 `judgeRejected`, MC-137 `restoreFailed`, MC-139 `filesChanged`, MC-218 `judgeWithheld` when the work could not be handed to the judge, MC-157 `guardLost` when a guard that read the folder at the start cannot after a turn — its `unavailableReason` is then `sshLost`, MC-227 `usageLimit` with optional `limitResetsAt` when an agent hits its usage limit and fallback continuation is off or unavailable); `loopResume` continues |
+| `paused` | stopped after the current turn by the person, by the app restarting, or by itself (MC-132: `pauseReason: "checkTimedOut"` when a check outran its time twice — no repair of the code makes a check finish sooner, so the person decides; cleared when it goes on; MC-138 `judgeRejected`, MC-137 `restoreFailed`, MC-139 `filesChanged`, MC-218 `judgeWithheld` when the work could not be handed to the judge, MC-157 `guardLost` when a guard that read the folder at the start cannot after a turn — its `unavailableReason` is then `sshLost`, MC-227 `usageLimit` with optional `limitResetsAt` when an agent hits its usage limit and fallback continuation is off or unavailable, MC-237 `appClosed` when the app quit; see below); `loopResume` continues |
 | `passed` | every criterion passed with a clean guard |
 | `failed` | a stop condition ended it before a pass |
 | `stopped` | the person stopped it |
+
+Quitting the app never stops a loop (MC-237): it pauses as `appClosed`. Where the turn's run went on without the app (the background
+daemon), the app takes it back as it starts and the loop goes on with it: the turn is one iteration with every run it had
+(`earlierRuns`), its last answer is the report's, and the criteria are checked when it ends. Otherwise the person resumes it. A loop
+that an earlier version ended as `person` at the quit is given its lost turn when its rounds are read.
 
 ## Stop reasons
 

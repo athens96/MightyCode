@@ -50,6 +50,8 @@ struct Live {
     control: Control,
     /// The turn being waited for: told how it ended.
     waiting: Option<oneshot::Sender<TurnOutcome>>,
+    /// MC-237: the end of the turn the app's quit left running, made before its run is taken back so an end that comes at once is kept.
+    underway: Option<oneshot::Receiver<TurnOutcome>>,
     /// MC-227: live usage-limit continuation setting (toggleable while running without losing updates on `AppLoopHost::update`).
     usage_limit_fallback: Option<String>,
 }
@@ -316,6 +318,10 @@ pub fn on_run_finished(
     resets_at: Option<&str>,
     resets_at_epoch: Option<i64>,
 ) -> bool {
+    // MC-237: the quit ends every run here ("stopped"), also one that goes on in the daemon: never the person's stop.
+    if host.closing() && ended != "completed" {
+        return turn_ended(pane, || TurnOutcome::AppClosed);
+    }
     turn_ended(pane, || turn_outcome_with_limit(ended, newest_run(host, pane), cost, reason, resets_at, resets_at_epoch))
 }
 
@@ -401,6 +407,49 @@ impl AppLoopHost {
         });
     }
 
+    /// Waits for the turn under way, told by `receiver`.
+    async fn turn_end(&mut self, mut receiver: oneshot::Receiver<TurnOutcome>) -> TurnOutcome {
+        let (host, pane) = (self.host.clone(), self.ctx.pane.clone());
+        let outcome = loop {
+            tokio::select! {
+                outcome = &mut receiver => break outcome.unwrap_or(TurnOutcome::Ended { run_id: None, cost_usd: None }),
+                () = tokio::time::sleep(Duration::from_secs(5)) => {
+                    if !crate::panes::alive(&host.view(), &pane) {
+                        break TurnOutcome::PaneClosed;
+                    }
+                    if host.closing() {
+                        break TurnOutcome::AppClosed;
+                    }
+                    if self.control_now() == Control::Stop {
+                        break TurnOutcome::Interrupted;
+                    }
+                }
+            }
+        };
+        if let Some(live) = lock(&LIVE).get_mut(&self.id) {
+            live.waiting = None;
+        }
+        // What the person had asked for already stands.
+        if outcome == TurnOutcome::AppClosed && self.control_now() != Control::Go {
+            return TurnOutcome::Interrupted;
+        }
+        if let TurnOutcome::Done { run_id: Some(run), .. }
+        | TurnOutcome::Ended { run_id: Some(run), .. }
+        | TurnOutcome::UsageLimit { run_id: Some(run), .. } = &outcome
+        {
+            self.turn_run = Some(run.clone());
+            self.keep_round(run);
+        }
+        if matches!(outcome, TurnOutcome::Done { .. }) {
+            self.turn_tried_providers.clear();
+        }
+        // The person sent something while the turn ran: the loop is theirs to stop.
+        if matches!(outcome, TurnOutcome::Done { .. }) && self.person_acted() {
+            return TurnOutcome::Person;
+        }
+        outcome
+    }
+
     fn control_now(&self) -> Control {
         lock(&LIVE).get(&self.id).map_or(Control::Stop, |l| l.control)
     }
@@ -420,7 +469,7 @@ impl LoopHost for AppLoopHost {
         if self.person_acted() {
             return TurnOutcome::Person;
         }
-        let (sender, mut receiver) = oneshot::channel();
+        let (sender, receiver) = oneshot::channel();
         if let Some(live) = lock(&LIVE).get_mut(&self.id) {
             live.waiting = Some(sender);
         }
@@ -434,43 +483,20 @@ impl LoopHost for AppLoopHost {
             return TurnOutcome::Ended { run_id: None, cost_usd: None };
         }
         self.submission = current_submission(&host, &pane).unwrap_or(self.submission);
-        let outcome = loop {
-            tokio::select! {
-                outcome = &mut receiver => break outcome.unwrap_or(TurnOutcome::Ended { run_id: None, cost_usd: None }),
-                () = tokio::time::sleep(Duration::from_secs(5)) => {
-                    if !crate::panes::alive(&host.view(), &pane) {
-                        break TurnOutcome::PaneClosed;
-                    }
-                    if host.closing() {
-                        if let Some(live) = lock(&LIVE).get_mut(&self.id) {
-                            live.control = Control::Pause;
-                        }
-                        break TurnOutcome::Interrupted;
-                    }
-                    if self.control_now() == Control::Stop {
-                        break TurnOutcome::Interrupted;
-                    }
-                }
-            }
+        self.turn_end(receiver).await
+    }
+
+    async fn rest_of_turn(&mut self) -> (TurnOutcome, Vec<String>) {
+        let Some(receiver) = lock(&LIVE).get_mut(&self.id).and_then(|l| l.underway.take()) else {
+            return (TurnOutcome::AppClosed, Vec::new());
         };
-        if let Some(live) = lock(&LIVE).get_mut(&self.id) {
-            live.waiting = None;
-        }
-        if let TurnOutcome::Done { run_id: Some(run), .. }
-        | TurnOutcome::Ended { run_id: Some(run), .. }
-        | TurnOutcome::UsageLimit { run_id: Some(run), .. } = &outcome
-        {
-            self.turn_run = Some(run.clone());
-            self.keep_round(run);
-        }
-        if matches!(outcome, TurnOutcome::Done { .. }) {
-            self.turn_tried_providers.clear();
-        }
-        // The person sent something while the turn ran: the loop is theirs to stop.
-        if matches!(outcome, TurnOutcome::Done { .. }) && self.person_acted() {
-            return TurnOutcome::Person;
-        }
-        outcome
+        let outcome = self.turn_end(receiver).await;
+        let view = self.host.view();
+        let runs = view.snapshot.session(&self.ctx.pane).map(|p| p.graph_runs()).unwrap_or_default();
+        let last = self.turn_run.as_deref().and_then(|id| runs.iter().position(|r| r.id.as_deref() == Some(id)));
+        let mut earlier = last.map(|last| crate::loop_rounds::one_turn(runs, last)).unwrap_or_default();
+        earlier.pop();
+        (outcome, earlier)
     }
 
     async fn check(&mut self, criteria: &[Criterion]) -> Vec<CheckResult> {
@@ -2096,7 +2122,13 @@ async fn prepare(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, preparati
 fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option<Preparation>) {
     lock(&LIVE).insert(
         record.id.clone(),
-        Live { pane: ctx.pane.clone(), control: Control::Go, waiting: None, usage_limit_fallback: record.usage_limit_fallback.clone() },
+        Live {
+            pane: ctx.pane.clone(),
+            control: Control::Go,
+            waiting: None,
+            underway: None,
+            usage_limit_fallback: record.usage_limit_fallback.clone(),
+        },
     );
     let host = host.clone();
     tauri::async_runtime::spawn(async move {
@@ -2161,9 +2193,10 @@ fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option
 }
 
 fn spawn(host: &Arc<Host>, ctx: Context, record: LoopRecord, baseline: GuardBaseline, start: Start) {
+    let (waiting, underway) = if start == Start::Underway { Some(oneshot::channel()).unzip() } else { (None, None) };
     lock(&LIVE).insert(
         record.id.clone(),
-        Live { pane: ctx.pane.clone(), control: Control::Go, waiting: None, usage_limit_fallback: record.usage_limit_fallback.clone() },
+        Live { pane: ctx.pane.clone(), control: Control::Go, waiting, underway, usage_limit_fallback: record.usage_limit_fallback.clone() },
     );
     let host = host.clone();
     tauri::async_runtime::spawn(async move { drive_to_end(&host, ctx, record, baseline, start).await });
@@ -2262,6 +2295,8 @@ fn finished(host: &Arc<Host>, record: &LoopRecord) {
                 crate::notifications::notify_custom(host, title, reason);
             }
         }
+        // MC-237: it goes on when the app is back.
+        LoopState::Paused if record.pause_reason.as_deref() == Some(loops::APP_CLOSED) => {}
         LoopState::Paused => {
             if record.pause_reason.as_deref() == Some("usageLimit") {
                 let (note, body) = match record.limit_resets_at.as_deref().filter(|r| !r.is_empty()) {
@@ -2377,11 +2412,76 @@ pub async fn resume(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
         begin(host, ctx, record.clone(), preparation);
         return Ok(record);
     }
-    let baseline: GuardBaseline =
-        std::fs::read(guard_path(host, id)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let baseline = guard_baseline(host, id);
     let start = record.resume_start(&words(host));
     spawn(host, ctx, record.clone(), baseline, start);
     Ok(record)
+}
+
+/// MC-237: the pane's run goes on after the app was closed and is about to be taken back: the loop the quit paused goes on with it. Its
+/// id, for [`not_taken_back`].
+pub async fn take_back(host: &Arc<Host>, pane: &str) -> Option<String> {
+    let paused = |r: &&LoopRecord| r.state == LoopState::Paused && r.pause_reason.as_deref() == Some(loops::APP_CLOSED);
+    let record = with_store(host, |s| (s.loops.iter().filter(paused).find(|r| r.pane_id == pane).cloned(), false))?;
+    let ctx = pane_context(host, pane).await.ok()?;
+    if record.iterations.is_empty() || !record.criteria_intact() || !worktree_stands(record.bot.is_some(), &ctx) {
+        return None;
+    }
+    let record = take_up(host, &record.id, false)?;
+    let id = record.id.clone();
+    let baseline = guard_baseline(host, &id);
+    spawn(host, ctx, record, baseline, Start::Underway);
+    Some(id)
+}
+
+/// MC-237: the run of the loop `id` could not be taken back: the loop is paused as the quit left it.
+pub fn not_taken_back(id: &str) {
+    let waiting = lock(&LIVE).get_mut(id).and_then(|l| l.waiting.take());
+    if let Some(sender) = waiting {
+        let _ = sender.send(TurnOutcome::AppClosed);
+    }
+}
+
+fn guard_baseline(host: &Host, id: &str) -> GuardBaseline {
+    std::fs::read(guard_path(host, id)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+/// MC-237: a loop that ended while its turn went on without it (the app quit, before a loop was taken back) is given that turn's runs, so
+/// its report tells what the agent did and answered.
+fn find_lost_turn(host: &Host, record: LoopRecord) -> LoopRecord {
+    let Some(last) = record.iterations.last().filter(|i| i.run_id.is_none() && i.outcome == loops::IterationOutcome::Stopped) else {
+        return record;
+    };
+    let Some(ended) = last.finished_at.clone().filter(|_| record.improvements.is_empty() && !lock(&LIVE).contains_key(&record.id)) else {
+        return record;
+    };
+    if host.runs().is_some_and(|runs| runs.service.ensure_bodies(&[record.pane_id.as_str()])) {
+        host.view().sync();
+    }
+    let (runs, round) = {
+        let view = host.view();
+        let all = view.snapshot.session(&record.pane_id).map(|p| p.graph_runs()).unwrap_or_default();
+        let runs = crate::loop_rounds::went_on(all, &last.started_at, &ended);
+        let mut rounds: Vec<_> =
+            all.iter().filter(|r| r.id.as_ref().is_some_and(|id| runs.contains(id))).map(|r| crate::loop_rounds::read(r, false)).collect();
+        let Some(mut round) = rounds.pop() else { return record };
+        crate::loop_rounds::go_on(&mut round, &rounds);
+        (runs, round)
+    };
+    let sum = |of: fn(&crate::loop_rounds::File) -> Option<i64>| round.files.iter().filter_map(of).sum::<i64>().max(0) as u32;
+    let changes =
+        Changes { files: round.files.len() as u32 + round.more.max(0) as u32, added: sum(|f| f.added), removed: sum(|f| f.removed) };
+    let found = with_store(host, |s| {
+        let slot = s.loops.iter_mut().find(|l| l.id == record.id);
+        let found = slot.and_then(|slot| {
+            loops::turn_found(slot.iterations.last_mut().filter(|i| i.run_id.is_none())?, runs, changes);
+            Some(slot.clone())
+        });
+        let changed = found.is_some();
+        (found, changed)
+    });
+    push(host);
+    found.unwrap_or(record)
 }
 
 /// MC-208: a loop that ended by the person's hand, or because its turn ended badly, rather than by its own rule: it can go on from
@@ -2600,7 +2700,7 @@ fn forget_dialog(host: &Host, record: &LoopRecord, pane: &str, left: WorkLeft) -
 /// MC-151: what each turn of the loop `id` planned, did, answered and changed, by run id: as kept, else read from its pane while that is
 /// there; the turn under way (an iteration or improvement without its run id yet) is `live`.
 pub(crate) fn rounds_value(host: &Host, id: &str) -> Option<Value> {
-    let record = find(host, id)?;
+    let record = find_lost_turn(host, find(host, id)?);
     let mut rounds = crate::loop_rounds::load(host, id);
     let view = host.view();
     let runs = view.snapshot.session(&record.pane_id).map(|p| p.graph_runs()).unwrap_or_default();

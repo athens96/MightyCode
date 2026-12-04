@@ -198,6 +198,28 @@ fn merge(found: &mut BTreeMap<String, File>, file: &File) {
     found.insert(path.clone(), File { path, old_path, status, added, removed });
 }
 
+/// MC-237: what a run the app takes back from the daemon after a restart is asked: it goes on with the turn before it.
+pub const TAKEN_BACK: &str = "(continue)";
+
+/// The runs of the turn that ended as `runs[last]`, oldest first: the app may have quit and come back during it.
+pub fn one_turn(runs: &[MightyGraphRun], last: usize) -> Vec<String> {
+    let first = (0..=last).rev().find(|&i| runs[i].input.as_deref() != Some(TAKEN_BACK)).unwrap_or(last);
+    runs[first..=last].iter().filter_map(|r| r.id.clone()).collect()
+}
+
+/// The runs of the turn that began between `from` and `to` and went on after a restart; none when none did, or it has not ended.
+pub fn went_on(runs: &[MightyGraphRun], from: &str, to: &str) -> Vec<String> {
+    let began = |run: &MightyGraphRun| {
+        let start = run.checkpoints.as_deref().unwrap_or_default().iter().find(|c| c.kind == "start").and_then(|c| c.at.clone());
+        start.or_else(|| run.root_entries.as_deref()?.first()?.timestamp.clone())
+    };
+    let last = runs.iter().rposition(|r| r.input.as_deref() == Some(TAKEN_BACK));
+    let Some(last) = last.filter(|&i| matches!(runs[i].status(), "completed" | "error" | "stopped")) else { return Vec::new() };
+    let turn = one_turn(runs, last);
+    let first = runs.iter().find(|r| r.id.as_ref() == turn.first()).and_then(began);
+    if first.is_some_and(|at| from <= at.as_str() && at.as_str() <= to) { turn } else { Vec::new() }
+}
+
 /// The turn `run` as a round; its checks are put to it later ([`checked`]).
 pub fn read(run: &MightyGraphRun, live: bool) -> Round {
     let checkpoints = run.checkpoints.as_deref().unwrap_or_default();
@@ -459,5 +481,29 @@ mod tests {
         assert_eq!(listed(renamed("b.rs", "a.rs"), file("b.rs", "D", 0, 10)), is("a.rs", None, "D"));
         assert_eq!(listed(renamed("b.rs", "a.rs"), file("b.rs", "M", 2, 1)), is("b.rs", Some("a.rs"), "R"));
         assert_eq!(listed(file("n.rs", "A", 3, 0), renamed("m.rs", "n.rs")), is("m.rs", None, "A"));
+    }
+
+    #[test]
+    fn a_turn_that_went_on_after_a_restart_is_found_and_a_persons_request_is_not_its() {
+        let run = |id: &str, input: &str, status: &str, at: &str| MightyGraphRun {
+            id: Some(id.into()),
+            input: Some(input.into()),
+            status: Some(status.into()),
+            checkpoints: Some(vec![RunCheckpoint { at: Some(at.into()), ..checkpoint("start", "t", None, vec![]) }]),
+            ..MightyGraphRun::default()
+        };
+        let mut runs = vec![
+            run("old", "hello", "completed", "2026-12-04T07:00"),
+            run("goal", "the goal", "stopped", "2026-12-04T08:07"),
+            run("on", TAKEN_BACK, "stopped", "2026-12-04T08:20"),
+            run("end", TAKEN_BACK, "completed", "2026-12-04T08:40"),
+            run("thanks", "thanks", "completed", "2026-12-04T09:30"),
+        ];
+        assert_eq!(went_on(&runs, "2026-12-04T08:06", "2026-12-04T08:19"), ["goal", "on", "end"]);
+        // Another turn's.
+        assert!(went_on(&runs, "2026-12-04T09:00", "2026-12-04T09:10").is_empty());
+        runs[3].status = Some("running".into());
+        assert!(went_on(&runs, "2026-12-04T08:06", "2026-12-04T08:19").is_empty(), "not before it ended");
+        assert_eq!(one_turn(&runs, 4), ["thanks"]);
     }
 }

@@ -679,9 +679,12 @@ impl LoopRecord {
 
     /// The record as the app came back from a restart: a loop that was running is paused (the person resumes it).
     pub fn after_restart(mut self) -> LoopRecord {
-        self.pausing = false;
         if self.state == LoopState::Running {
             self.state = LoopState::Paused;
+            // MC-237: not one the person had asked to pause.
+            if !self.pausing {
+                self.pause_reason = Some(APP_CLOSED.into());
+            }
             if let Some(last) = self.iterations.last_mut()
                 && last.outcome == IterationOutcome::Running
             {
@@ -690,6 +693,7 @@ impl LoopRecord {
             }
             unfinished(&mut self);
         }
+        self.pausing = false;
         self
     }
 
@@ -1565,6 +1569,8 @@ pub enum TurnOutcome {
     Interrupted,
     /// The pane closed.
     PaneClosed,
+    /// MC-237: the app quit while it ran. The run may go on without the app: [`Start::Underway`].
+    AppClosed,
     /// MC-227: the agent hit a usage/quota limit. The host may switch agents in-place and retry, or the loop pauses cleanly.
     UsageLimit { run_id: Option<String>, cost_usd: Option<f64>, resets_at: Option<String>, resets_at_epoch: Option<i64> },
 }
@@ -1613,6 +1619,10 @@ pub enum Control {
 pub trait LoopHost {
     /// Sends `prompt` to the pane as its next request and waits for the turn to end.
     fn turn(&mut self, prompt: String) -> impl Future<Output = TurnOutcome> + Send;
+    /// MC-237: waits for the end of the turn the app's quit left running: how it ended, and its runs before the last, oldest first.
+    fn rest_of_turn(&mut self) -> impl Future<Output = (TurnOutcome, Vec<String>)> + Send {
+        async { (TurnOutcome::Interrupted, Vec::new()) }
+    }
     /// Runs the criteria's checks in order.
     fn check(&mut self, criteria: &[Criterion]) -> impl Future<Output = Vec<CheckResult>> + Send;
     /// Reads the protected files and compares them with the start.
@@ -1706,7 +1716,12 @@ pub enum Start {
     Goal(String),
     /// A resumed one: check the folder as it is, then repair.
     Check,
+    /// MC-237: one whose turn went on while the app was closed: that turn's end first, then as [`Start::Check`].
+    Underway,
 }
+
+/// MC-237: `pauseReason` of a loop the app's quit paused.
+pub const APP_CLOSED: &str = "appClosed";
 
 /// [`Baseline`] of the criteria's first run.
 pub fn baseline_of(results: &[CheckResult], at: String) -> Baseline {
@@ -2041,6 +2056,10 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                     }
                     TurnOutcome::Person => return Improved::Left(LoopState::Stopped, Some(LoopStop::Person)),
                     TurnOutcome::PaneClosed => return Improved::Left(LoopState::Stopped, Some(LoopStop::PaneClosed)),
+                    TurnOutcome::AppClosed => {
+                        record.pause_reason = Some(APP_CLOSED.into());
+                        return Improved::Left(LoopState::Paused, None);
+                    }
                     TurnOutcome::Interrupted => {
                         return match host.control() {
                             Control::Pause => Improved::Left(LoopState::Paused, None),
@@ -2179,6 +2198,80 @@ async fn changed<H: LoopHost>(host: &mut H, record: &mut LoopRecord) {
     last.removed = changes.removed;
 }
 
+/// MC-237: the newest turn, which the app's quit left running, waited for to its end and put to the record as one turn with what it did
+/// before. Some: the loop ends or pauses here.
+async fn turn_went_on<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Option<(LoopState, Option<LoopStop>)> {
+    let improving = record.improvements.last().is_some_and(|i| i.outcome == ImprovementOutcome::Unfinished);
+    let step = if improving {
+        record.phase = LoopPhase::Improve;
+        record.improvements.last_mut()?.outcome = ImprovementOutcome::Running;
+        Step::Improve
+    } else {
+        let last = record.iterations.last_mut()?;
+        last.outcome = IterationOutcome::Running;
+        last.finished_at = None;
+        let build = last.kind == IterationKind::Build;
+        record.phase = if build { LoopPhase::Build } else { LoopPhase::Repair };
+        if build { Step::Build } else { Step::Repair }
+    };
+    host.step(step, record);
+    host.update(record);
+    let (outcome, earlier) = host.rest_of_turn().await;
+    let (run, cost, left) = match outcome {
+        TurnOutcome::Done { run_id, cost_usd } => (run_id, cost_usd, None),
+        TurnOutcome::Ended { run_id, cost_usd } => (run_id, cost_usd, Some((LoopState::Failed, Some(LoopStop::RepairEnded)))),
+        TurnOutcome::UsageLimit { run_id, cost_usd, resets_at, .. } => {
+            record.pause_reason = Some("usageLimit".into());
+            record.limit_resets_at = resets_at;
+            (run_id, cost_usd, Some((LoopState::Paused, None)))
+        }
+        TurnOutcome::Person => (None, None, Some((LoopState::Stopped, Some(LoopStop::Person)))),
+        TurnOutcome::PaneClosed => (None, None, Some((LoopState::Stopped, Some(LoopStop::PaneClosed)))),
+        TurnOutcome::AppClosed => {
+            record.pause_reason = Some(APP_CLOSED.into());
+            (None, None, Some((LoopState::Paused, None)))
+        }
+        TurnOutcome::Interrupted if host.control() == Control::Pause => (None, None, Some((LoopState::Paused, None))),
+        TurnOutcome::Interrupted => (None, None, Some((LoopState::Stopped, Some(LoopStop::Person)))),
+    };
+    let cost = cost.unwrap_or(0.0);
+    record.cost_usd += cost;
+    if improving {
+        let last = record.improvements.last_mut()?;
+        last.cost_usd += cost;
+        runs_put(&mut last.run_id, &mut last.earlier_runs, earlier, run);
+        let runs: Vec<String> = last.earlier_runs.iter().chain(&last.run_id).cloned().collect();
+        let changes = host.changes(&runs).await;
+        (last.changed_files, last.added, last.removed) = (changes.files, changes.added, changes.removed);
+        // The checks that follow confirm it, as any a restart cut off.
+        last.outcome = ImprovementOutcome::Unfinished;
+    } else {
+        let last = record.iterations.last_mut()?;
+        last.cost_usd += cost;
+        runs_put(&mut last.run_id, &mut last.earlier_runs, earlier, run);
+        changed(host, record).await;
+    }
+    left
+}
+
+/// A turn's runs with those it went on as: `earlier` ones, then `run`.
+fn runs_put(run_id: &mut Option<String>, earlier_runs: &mut Vec<String>, earlier: Vec<String>, run: Option<String>) {
+    for id in run_id.take().into_iter().chain(earlier) {
+        if !earlier_runs.contains(&id) && run.as_ref() != Some(&id) {
+            earlier_runs.push(id);
+        }
+    }
+    *run_id = run;
+    last_run_kept(run_id, earlier_runs);
+}
+
+/// MC-237: a turn that ended without its runs (`runs`, oldest first) is given them.
+pub fn turn_found(iteration: &mut Iteration, mut runs: Vec<String>, changes: Changes) {
+    let run = runs.pop();
+    runs_put(&mut iteration.run_id, &mut iteration.earlier_runs, runs, run);
+    (iteration.changed_files, iteration.added, iteration.removed) = (changes.files, changes.added, changes.removed);
+}
+
 /// Runs the loop in `record` (already `running`, its criteria locked) from `start` until it passes, stops or is paused.
 pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: Start, words: &PromptWords) {
     let mut previous_hash: Option<String> = None;
@@ -2214,6 +2307,12 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             }
         }
         Start::Check => None,
+        Start::Underway => {
+            if let Some((state, reason)) = turn_went_on(host, record).await {
+                return leave(host, record, state, reason);
+            }
+            None
+        }
     };
     // Whether what is there still has to be judged, and how often the files changed under the judge.
     let mut judge_it = true;
@@ -2307,6 +2406,10 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                     }
                     TurnOutcome::Person => return finish(host, record, LoopState::Stopped, Some(LoopStop::Person)),
                     TurnOutcome::PaneClosed => return finish(host, record, LoopState::Stopped, Some(LoopStop::PaneClosed)),
+                    TurnOutcome::AppClosed => {
+                        record.pause_reason = Some(APP_CLOSED.into());
+                        return pause(host, record);
+                    }
                     TurnOutcome::Interrupted => match host.control() {
                         Control::Pause => return pause(host, record),
                         _ => return finish(host, record, LoopState::Stopped, Some(LoopStop::Person)),
