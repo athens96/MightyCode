@@ -691,6 +691,7 @@ impl Shared {
         mut guard: tokio::sync::MutexGuard<'_, Lifecycle>,
     ) -> Result<Option<u64>, RelayError> {
         self.stop_locked(&mut guard).await;
+        let before = effective_relay(self.settings().relay_url.as_deref(), DEFAULT_RELAY);
         *self.settings.write().unwrap_or_else(|p| p.into_inner()) = value.clone();
         // The direct path follows its own switch, not the relay's state: off (or the remote off), its phones go.
         if !value.enabled || !value.direct_enabled {
@@ -706,7 +707,10 @@ impl Shared {
             return Ok(None);
         }
         let relay = effective_relay(value.relay_url.as_deref(), DEFAULT_RELAY).ok_or(RelayError::InvalidRelay)?;
-        self.query_auth.store(false, Ordering::SeqCst);
+        // MC-222: the same relay is still from before `host-auth`: asked the new way first, it would count as connected until it refuses.
+        if before.as_deref() != Some(relay.as_str()) {
+            self.query_auth.store(false, Ordering::SeqCst);
+        }
         let (lifetime, cancelled) = watch::channel(false);
         let current = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.publish(false, "connecting", None, None);
