@@ -1255,6 +1255,8 @@ pub struct BotFallbackOrigin {
     pub provider: String,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
+    /// The mode the switch gave the agent it runs on now: another one there since was chosen by the person.
+    pub given_mode: Option<String>,
     pub resets_at: Option<String>,
     pub resets_at_epoch: Option<i64>,
     pub switched_at_epoch: Option<i64>,
@@ -1270,6 +1272,7 @@ impl Wire for BotFallbackOrigin {
             provider,
             model: lenient_string(o.get("model")),
             permission_mode: lenient_string(o.get("permissionMode")),
+            given_mode: lenient_string(o.get("givenMode")),
             resets_at: lenient_string(o.get("resetsAt")),
             resets_at_epoch: o.get("resetsAtEpoch").and_then(Value::as_i64),
             switched_at_epoch: o.get("switchedAtEpoch").and_then(Value::as_i64),
@@ -1281,6 +1284,7 @@ impl Wire for BotFallbackOrigin {
         out.prop_str("provider", Some(&self.provider));
         out.prop_str("model", self.model.as_deref());
         out.prop_str("permissionMode", self.permission_mode.as_deref());
+        out.prop_str("givenMode", self.given_mode.as_deref());
         out.prop_str("resetsAt", self.resets_at.as_deref());
         out.prop_opt_int("resetsAtEpoch", self.resets_at_epoch);
         out.prop_opt_int("switchedAtEpoch", self.switched_at_epoch);

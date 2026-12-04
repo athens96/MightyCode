@@ -349,6 +349,7 @@ pub fn bot(bot: Option<&crate::model::PaneBot>) -> Option<crate::model::PaneBot>
             provider: (*provider).to_string(),
             model: orig.model.as_deref().map(|m| wire::clean(m, 120)).filter(|m| !m.is_empty()),
             permission_mode: orig.permission_mode.as_deref().filter(|m| modes.contains(m)).map(str::to_string),
+            given_mode: orig.given_mode.as_deref().map(|m| wire::clean(m, 40)).filter(|m| !m.is_empty()),
             resets_at: orig.resets_at.as_deref().map(|r| wire::clean(r, 80)).filter(|r| !r.is_empty()),
             resets_at_epoch: orig.resets_at_epoch.filter(|t| *t > 0),
             switched_at_epoch: orig.switched_at_epoch.filter(|t| *t > 0),

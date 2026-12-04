@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use mighty_core::model::USAGE_LIMIT_PROVIDERS;
 
-use crate::providers::{capabilities, is_no_wider, is_no_wider_across, starting_modes, widest_child_mode};
+use crate::providers::{capabilities, is_covered, starting_modes, widest_child_mode};
 
 /// Initial providers participating in usage-limit handoff (`["claude", "codex", "gemini"]`).
 pub const PROVIDERS: [&str; 3] = USAGE_LIMIT_PROVIDERS;
@@ -267,17 +267,16 @@ pub fn should_restore_bot_origin(origin: &mighty_core::model::BotFallbackOrigin,
 /// MC-226 security: computes the permission mode a standalone bot may safely restore on `origin_provider` without ever escalating
 /// past a permission downgrade made while running on `current_provider`.
 ///
-/// - When `current_mode` is at least as wide as the mode fallback originally derived from `(origin_provider, origin_mode)`
-///   (`widest_child_mode`), restores `origin_mode` losslessly (so normal cross-provider narrowing such as `claude:auto` →
-///   `gemini:acceptEdits` restores back to `claude:auto`).
-/// - When `current_mode` is strictly narrower than expected (the user downgraded permissions while in fallback, or persisted
-///   `origin_mode` is wider/untrusted), caps the restored mode to the widest mode on `origin_provider` covered by BOTH
-///   `(current_provider, current_mode)` and `origin_mode`.
+/// - While the bot still runs in `given_mode`, the mode the switch gave it, nobody touched its permission: `origin_mode` comes back as
+///   it was, however far the agents on the way narrowed it.
+/// - Otherwise the person chose `current_mode` there (or `origin_mode` is absent or untrusted): the widest mode on `origin_provider`
+///   that does nothing `(current_provider, current_mode)` or `origin_mode` may not.
 /// - Returns `None` if every mode on `origin_provider` would grant a capability not covered by `(current_provider, current_mode)`,
 ///   refusing auto-restore instead of silently escalating.
 pub fn restored_bot_permission(
     origin_provider: &str,
     origin_mode: Option<&str>,
+    given_mode: Option<&str>,
     current_provider: &str,
     current_mode: &str,
 ) -> Option<String> {
@@ -290,19 +289,18 @@ pub fn restored_bot_permission(
     }
     let valid_origin = origin_mode.filter(|m| origin_modes.contains(m));
     if let Some(orig) = valid_origin
-        && let Some(expected_fallback) = widest_child_mode(current_provider, origin_provider, orig)
-        && is_no_wider(expected_fallback, current_mode, current_provider)
+        && given_mode == Some(current_mode)
     {
         return Some(orig.to_string());
     }
-    // Current permission was narrowed below the original fallback grant (or origin_mode was absent/untrusted):
-    // cap strictly by both current capabilities and origin_mode.
+    // By what each mode may do: an agent's own order of modes puts Codex's onRequest over its acceptEdits, which may do more.
+    let allowed = capabilities(current_provider, current_mode);
     let mut fitting: Vec<(usize, &'static str)> = origin_modes
         .into_iter()
         .enumerate()
         .filter(|(_, m)| {
-            is_no_wider_across(m, origin_provider, current_mode, current_provider)
-                && valid_origin.is_none_or(|orig| is_no_wider(m, orig, origin_provider))
+            let may = capabilities(origin_provider, m);
+            is_covered(&may, &allowed) && valid_origin.is_none_or(|orig| is_covered(&may, &capabilities(origin_provider, orig)))
         })
         .collect();
     fitting.sort_by_key(|(idx, mode)| (capabilities(origin_provider, mode).len(), *idx));

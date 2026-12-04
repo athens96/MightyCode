@@ -174,6 +174,11 @@ pub(crate) fn on_request_starting(host: &Host, request: &StartRunRequest) {
     state().record_request_starting(request, keep_files);
 }
 
+/// The mode a bot may go back to its own agent `origin` in, from `mode` on `provider`.
+fn restored_mode(origin: &BotFallbackOrigin, provider: &str, mode: &str) -> Option<String> {
+    restored_bot_permission(&origin.provider, origin.permission_mode.as_deref(), origin.given_mode.as_deref(), provider, mode)
+}
+
 /// The permission mode the interrupted run had: what takes over may not do more than it could.
 fn run_mode(pane: &RunSession, plan: bool) -> String {
     if plan { "plan".into() } else { mighty_core::normalize::settings(pane.provider(), pane.settings.as_ref()).permission_mode }
@@ -374,7 +379,7 @@ pub(crate) fn maybe_restore_bot_provider(host: &Arc<Host>, pane_id: &str) {
                     break;
                 };
                 let live_mode = mighty_core::normalize::settings(s.provider(), s.settings.as_ref()).permission_mode;
-                match restored_bot_permission(&live_origin.provider, live_origin.permission_mode.as_deref(), s.provider(), &live_mode) {
+                match restored_mode(&live_origin, s.provider(), &live_mode) {
                     Some(safe_perm) => {
                         let mut restored = crate::composer::switch_provider_preserving_permission(
                             host,
@@ -438,7 +443,10 @@ pub(crate) fn select_fallback_for(
     let tried = {
         let mut s = state();
         s.attempts.record(chain_id, current_provider, now);
-        s.attempts.tried(chain_id)
+        let mut tried = s.attempts.tried(chain_id);
+        // A bot's own agent only comes back through its restore, with its own permission and model.
+        tried.extend(pane.bot.as_ref().and_then(|b| b.fallback_origin.as_ref()).map(|o| o.provider.clone()));
+        tried
     };
     let statuses = candidate_statuses(host);
     choose_fallback(&ctx, target, &labs_order, current_provider, &current_mode, &tried, &statuses, now)
@@ -518,8 +526,10 @@ pub(crate) fn on_run_finished(
         let host_bg = host.clone();
         let pane_id = session_id.to_string();
         let resets = resets_at.map(str::to_string);
+        // What the interrupted run cost counts now: the switch clears the pane's usage, and the caller records nothing for it.
+        let spent = crate::usage_report::on_run_finished(host, session_id);
         tauri::async_runtime::spawn(async move {
-            continue_standalone_bot(&host_bg, &pane_id, active, choice, resets, resets_at_epoch).await;
+            continue_standalone_bot(&host_bg, &pane_id, active, spent, choice, resets, resets_at_epoch).await;
         });
         // Suppress premature failure reporting while the fallback agent takes over the same bot run.
         return true;
@@ -742,6 +752,7 @@ async fn continue_standalone_bot(
     host: &Arc<Host>,
     pane_id: &str,
     active: ActiveRequest,
+    spent: Option<f64>,
     choice: FallbackChoice,
     resets_at: Option<String>,
     resets_at_epoch: Option<i64>,
@@ -750,8 +761,7 @@ async fn continue_standalone_bot(
     let (prompt, chain_id) = (prompt.as_str(), chain_id.as_str());
     let report_aborted = || {
         crate::notices::on_run_ended(host, pane_id, "error");
-        let cost = crate::usage_report::on_run_finished(host, pane_id);
-        crate::control::run_finished(host, pane_id, "error", cost);
+        crate::control::run_finished(host, pane_id, "error", spent);
     };
 
     crate::bodies::ensure(host, &[pane_id]);
@@ -836,15 +846,22 @@ async fn continue_standalone_bot(
                     bot_budget_exceeded: budget_or_sleep_blocked,
                 });
                 let Some(validated) = validated else { break };
-                // Preserve the earliest primary origin across multi-hop fallbacks (A -> B -> C still returns to A).
-                let origin = live_bot.fallback_origin.clone().unwrap_or_else(|| BotFallbackOrigin {
+                // Preserve the earliest primary origin across multi-hop fallbacks (A -> B -> C still returns to A), in no more than the
+                // person left it on the agent it leaves now.
+                let kept = live_bot.fallback_origin.clone().and_then(|origin| {
+                    restored_mode(&origin, s.provider(), &own_mode)
+                        .map(|mode| BotFallbackOrigin { permission_mode: Some(mode), ..origin.clone() })
+                });
+                let mut origin = kept.unwrap_or_else(|| BotFallbackOrigin {
                     provider: s.provider().to_string(),
                     model: s.model.clone(),
                     permission_mode: Some(own_mode),
+                    given_mode: None,
                     resets_at: resets_at.clone(),
                     resets_at_epoch,
                     switched_at_epoch: Some(now),
                 });
+                origin.given_mode = Some(validated.permission_mode.clone());
                 let mut switched = crate::composer::switch_provider_preserving_permission(
                     host,
                     s,

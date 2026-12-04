@@ -33,6 +33,7 @@ fn pane_bot_fallback_and_origin_round_trip_and_normalize() {
                 provider: "claude".into(),
                 model: Some("claude-sonnet-4-5".into()),
                 permission_mode: Some("acceptEdits".into()),
+                given_mode: Some("onRequest".into()),
                 resets_at: Some("3:10pm (Asia/Seoul)".into()),
                 resets_at_epoch: Some(1_796_281_800),
                 switched_at_epoch: Some(1_796_270_000),
