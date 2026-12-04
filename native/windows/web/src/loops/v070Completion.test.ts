@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ServicesContext, type AppServices } from '../app/context';
+import { Bridge, type HostPort } from '../bridge/bridge';
 import { translator } from '../i18n/locale';
 import { Store } from '../store/store';
 import ko from '@locales/ko.json';
@@ -278,7 +279,8 @@ describe('v0.7.0 loop completion — usability, release handoff, security & perf
       expect(shellSource).toContain('paneId={taskRunnerState.paneId}');
       expect(shellSource).not.toContain('paneId={taskRunnerState.paneId ?? activePaneId}');
 
-      // 2. "워크맵 보기" closes LoopDetail BEFORE selecting the workspace and opening Work Map so Shell reveals <Layout>.
+      // 2. "워크맵 보기" closes LoopDetail BEFORE selecting the workspace and opening Work Map via a real Bridge instance
+      //    (proving `Bridge.prototype.call` keeps its `this` binding and increments `nextId` instead of throwing TypeError).
       const order: string[] = [];
       (globalThis as { window?: unknown }).window = {
         dispatchEvent(event: Event) {
@@ -286,17 +288,28 @@ describe('v0.7.0 loop completion — usability, release handoff, security & perf
           return true;
         },
       };
-      const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
-      openMainProjectWorkMap('w1', async (method, args) => {
-        order.push(`call:${method}`);
-        calls.push({ method, args });
-        return null;
-      });
-      expect(order).toEqual([`event:${closeLoopDetailEvent}`, 'call:selectWorkspace', 'call:openWorkMap']);
-      expect(calls).toEqual([
-        { method: 'selectWorkspace', args: { id: 'w1' } },
-        { method: 'openWorkMap', args: { workspaceId: 'w1' } },
+      const posted: Array<{ kind: string; id: number; method: string; args?: unknown }> = [];
+      let listener: ((event: { data: unknown }) => void) | null = null;
+      const port: HostPort = {
+        postMessage(message) {
+          const msg = message as { kind: string; id: number; method: string; args?: unknown };
+          order.push(`port:${msg.method}`);
+          posted.push(msg);
+          listener?.({ data: { kind: 'result', id: msg.id, ok: true, value: null } });
+        },
+        addEventListener(_type, fn) {
+          listener = fn;
+        },
+      };
+      const realBridge = new Bridge(port);
+      openMainProjectWorkMap('w1', realBridge);
+      expect(order).toEqual([`event:${closeLoopDetailEvent}`, 'port:selectWorkspace', 'port:openWorkMap']);
+      expect(posted).toEqual([
+        { kind: 'call', id: 1, method: 'selectWorkspace', args: { id: 'w1' } },
+        { kind: 'call', id: 2, method: 'openWorkMap', args: { workspaceId: 'w1' } },
       ]);
+      expect(loopDetailSource).toContain('openMainProjectWorkMap(loop.workspaceId, bridge)');
+      expect(loopDetailSource).not.toContain('openMainProjectWorkMap(loop.workspaceId, bridge.call)');
     } finally {
       if (prevWindow === undefined) {
         delete (globalThis as { window?: unknown }).window;

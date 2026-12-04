@@ -62,12 +62,12 @@ export function openMainProjectTasks(workspaceId: string) {
 /** Closes Loop Detail so Shell reveals `<Layout>`, selects the main workspace, and opens its Work Map pane. */
 export function openMainProjectWorkMap(
   workspaceId: string,
-  call: (method: string, args: Record<string, unknown>) => Promise<unknown>,
+  bridge: Pick<Bridge, 'call'>,
 ) {
   if (!workspaceId) return;
   closeLoopDetail();
-  void call('selectWorkspace', { id: workspaceId }).catch(() => {});
-  void call('openWorkMap', { workspaceId }).catch(() => {});
+  void bridge.call('selectWorkspace', { id: workspaceId }).catch(() => {});
+  void bridge.call('openWorkMap', { workspaceId }).catch(() => {});
 }
 
 const EMPTY_AGENT_NOTES: readonly LoopAgentNote[] = [];
@@ -351,7 +351,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     openMainProjectTasks(loop.workspaceId);
   }, [loop.workspaceId]);
   const onOpenWorkMap = useCallback(() => {
-    openMainProjectWorkMap(loop.workspaceId, bridge.call);
+    openMainProjectWorkMap(loop.workspaceId, bridge);
   }, [bridge, loop.workspaceId]);
 
   const base = sanitizeDisplayText(baseBranch || 'main');
