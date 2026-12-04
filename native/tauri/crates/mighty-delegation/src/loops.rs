@@ -591,6 +591,8 @@ pub struct LoopStatusSummary {
     pub limit_resets_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_base_branch: Option<String>,
     pub waits_for_merge: bool,
     pub guard_flags: Vec<GuardFlag>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -780,6 +782,9 @@ pub struct LoopRecord {
     /// is undone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_commit: Option<String>,
+    /// Target branch the bot's worktree was merged into (kept even after the bot pane and worktree are removed on merge).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_base_branch: Option<String>,
     /// MC-227: usage-limit agent continuation setting for this loop: None (off), "auto", or a provider id ("claude" | "codex" | "gemini").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_limit_fallback: Option<String>,
@@ -798,14 +803,26 @@ pub struct LoopRecord {
 }
 
 impl LoopRecord {
-    /// The bot's branch was merged as `commit`, or that merge undone (None). Whether the record changed: only a finished loop's bot, and
-    /// only the newest word.
-    pub fn set_merged(&mut self, commit: Option<String>) -> bool {
-        if self.bot.is_none() || !self.state.finished() || self.merged_commit == commit {
+    /// The bot's branch was merged as `commit` into `base_branch`, or that merge undone (`commit: None`).
+    /// Whether the record changed: only a finished loop's bot, and only when commit or base branch changed.
+    pub fn set_merged_with_base(&mut self, commit: Option<String>, base_branch: Option<String>) -> bool {
+        let base = commit
+            .as_ref()
+            .and(base_branch)
+            .map(|b| sanitize_note_text(&b, 200))
+            .filter(|b| !b.is_empty());
+        if self.bot.is_none() || !self.state.finished() || (self.merged_commit == commit && self.merged_base_branch == base) {
             return false;
         }
         self.merged_commit = commit;
+        self.merged_base_branch = base;
         true
+    }
+
+    /// The bot's branch was merged as `commit`, or that merge undone (None). Whether the record changed: only a finished loop's bot, and
+    /// only the newest word.
+    pub fn set_merged(&mut self, commit: Option<String>) -> bool {
+        self.set_merged_with_base(commit, None)
     }
 
     /// MC-190: the pane of the bot it made for itself, which goes with it when it is deleted; None for a loop in the person's own pane.
@@ -893,6 +910,7 @@ impl LoopRecord {
             stop_reason: self.stop_reason,
             limit_resets_at: self.limit_resets_at.clone(),
             merged_commit: self.merged_commit.clone(),
+            merged_base_branch: self.merged_base_branch.clone(),
             waits_for_merge: self.waits_for_merge(),
             guard_flags: self.guard.flags.clone(),
             latest_verdict: self.judgements.last().map(|j| j.verdict),
@@ -941,6 +959,7 @@ impl LoopRecord {
             judgements: Vec::new(),
             judged_before: 0,
             merged_commit: None,
+            merged_base_branch: None,
             usage_limit_fallback: None,
             limit_resets_at: None,
             switched_from_provider: None,

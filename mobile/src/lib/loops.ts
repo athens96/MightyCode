@@ -973,6 +973,8 @@ export function parseLoop(value: unknown): MobileLoop | undefined {
   if (switchedFromProvider) loop.switchedFromProvider = switchedFromProvider;
   const mergedCommit = text(raw.mergedCommit);
   if (mergedCommit) loop.mergedCommit = mergedCommit;
+  const mergedBaseBranch = text(raw.mergedBaseBranch);
+  if (mergedBaseBranch) loop.mergedBaseBranch = mergedBaseBranch;
   const judge = text(raw.judge);
   if (judge) loop.judge = judge;
   const improveEnd = text(raw.improveEnd);

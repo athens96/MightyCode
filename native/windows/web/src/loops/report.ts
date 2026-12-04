@@ -637,7 +637,8 @@ export function formatLoopReportMarkdown(
     metricRows.push(`- **${t('loop.ui.report.metric.changes')}**: ${t('loop.ui.report.metric.noChanges')}`);
   }
   if (loop.mergedCommit) {
-    metricRows.push(`- **${t('loop.ui.state.merged')}**: ${markdownCodeSpan(loop.mergedCommit.slice(0, 8))}`);
+    const mergedBase = loop.mergedBaseBranch ? ` (${markdownCodeSpan(stripControlAndBidi(loop.mergedBaseBranch))})` : '';
+    metricRows.push(`- **${t('loop.ui.state.merged')}**: ${markdownCodeSpan(loop.mergedCommit.slice(0, 8))}${mergedBase}`);
   }
   const testsDeltaLabel = report.guard.hasTestCounts
     ? t('loop.ui.report.metric.testsDelta', {

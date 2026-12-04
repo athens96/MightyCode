@@ -70,6 +70,26 @@ export function openMainProjectWorkMap(
   void bridge.call('openWorkMap', { workspaceId }).catch(() => {});
 }
 
+/**
+ * Opens a clickable file reference from a loop report in the local editor.
+ * Includes `workspaceId` so the host falls back to the main project folder once the bot pane/worktree is cleaned up after merge.
+ */
+export function openLoopReference(
+  loop: Pick<LoopRecord, 'paneId' | 'workspaceId'>,
+  target: ReferenceTarget,
+  bridge: Pick<Bridge, 'call'>,
+  remote = false,
+) {
+  if (remote) return;
+  void bridge.call('openInEditor', {
+    source: 'reference',
+    paneId: loop.paneId,
+    ...(loop.workspaceId ? { workspaceId: loop.workspaceId } : {}),
+    path: target.path,
+    ...(target.line ? { line: target.line } : {}),
+  }).catch(() => {});
+}
+
 const EMPTY_AGENT_NOTES: readonly LoopAgentNote[] = [];
 
 /**
@@ -216,6 +236,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
       const snap = state.snapshot;
       const session = snap?.sessions.find((s) => s.id === loop.paneId);
       const ws = snap?.workspaces.find((w) => w.id === loop.workspaceId);
+      const kept = ws?.keptPaneWorktrees?.find((k) => k.sessionId === loop.paneId)?.worktree;
       return {
         paneOpen: Boolean(session),
         paneTitle: session?.title,
@@ -223,9 +244,9 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
         labsHandoff: snap?.usageLimitHandoff === true,
         loopWorkspaceRemote: Boolean(ws?.ssh || ws?.remote),
         hasWorkspace: Boolean(ws),
-        // MC-135: the loop's own bot works on a branch of its own worktree.
-        branch: session?.paneWorktree?.branch,
-        baseBranch: session?.paneWorktree?.baseBranch,
+        // MC-135: the loop's own bot works on a branch of its own worktree; after merge cleanup, keep the recorded target branch.
+        branch: session?.paneWorktree?.branch || kept?.branch,
+        baseBranch: loop.mergedBaseBranch || session?.paneWorktree?.baseBranch || kept?.baseBranch || undefined,
         botWorking: session?.status === 'running',
       };
     },
@@ -362,16 +383,10 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   // 폐기 and 루프 완료 are one call: the host says what would be lost, if anything, and asks.
   const onForget = useCallback(() => { void runActionRef.current('forget', 'loopForget'); }, []);
 
-  // Open clickable file references inside Markdown reports in the local editor.
+  // Open clickable file references inside Markdown reports in the local editor (falling back to the main workspace after merge cleanup).
   const openReference = useCallback((target: ReferenceTarget) => {
-    if (loopWorkspaceRemote) return;
-    void bridge.call('openInEditor', {
-      source: 'reference',
-      paneId: loop.paneId,
-      path: target.path,
-      ...(target.line ? { line: target.line } : {}),
-    }).catch(() => {});
-  }, [bridge, loop.paneId, loopWorkspaceRemote]);
+    openLoopReference(loop, target, bridge, loopWorkspaceRemote);
+  }, [bridge, loop.paneId, loop.workspaceId, loopWorkspaceRemote]);
 
   // Reveals `runId` in its pane the exact way the notices box (ReportBox.tsx) does.
   const viewInPane = useCallback((runId?: string | null) => {

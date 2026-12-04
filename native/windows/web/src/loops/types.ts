@@ -203,6 +203,8 @@ export interface LoopRecord {
   judgements?: LoopJudgement[];
   /** MC-145: the commit the bot's branch was merged as. */
   mergedCommit?: string | null;
+  /** Target branch the bot's branch was merged into (kept after the bot pane/worktree is cleaned up). */
+  mergedBaseBranch?: string | null;
   /** MC-227: usage-limit agent continuation setting: null/undefined (off), 'auto', or a provider id. */
   usageLimitFallback?: string | null;
   /** MC-227: sanitized quota reset time shown when paused for 'usageLimit'. */

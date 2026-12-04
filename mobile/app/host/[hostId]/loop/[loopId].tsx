@@ -408,7 +408,9 @@ export default function LoopDetailScreen() {
                     {review === 'open'
                       ? t('loop.ui.detail.review')
                       : review === 'merged'
-                        ? t('loop.ui.detail.merged', { sha: sanitizeDisplayText((loop.mergedCommit ?? '').slice(0, 8)) })
+                        ? loop.mergedBaseBranch
+                          ? `${t('loop.ui.detail.merged', { sha: sanitizeDisplayText((loop.mergedCommit ?? '').slice(0, 8)) })} · ${sanitizeDisplayText(loop.mergedBaseBranch)}`
+                          : t('loop.ui.detail.merged', { sha: sanitizeDisplayText((loop.mergedCommit ?? '').slice(0, 8)) })
                         : t('loop.ui.detail.reviewClosed')}
                   </Text>
                 </View>

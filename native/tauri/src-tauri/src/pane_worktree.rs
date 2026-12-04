@@ -1180,7 +1180,7 @@ async fn status_model(host: &Arc<Host>, id: &str) -> Value {
                 && crate::loops::waits_for_merge(host, id)
                 && let Some(head) = core::merged_head(place.machine(), &pane, status).await
             {
-                crate::loops::worktree_merged(host, id, Some(&head));
+                crate::loops::worktree_merged(host, id, Some(&head), Some(pane.base_branch()));
             }
             status
         }
@@ -1449,7 +1449,7 @@ async fn merge_pane(host: &Arc<Host>, id: &str, pane: &PaneWorktree, commit_firs
                 p.merged_commit = Some(merged);
                 p.pre_merge_commit = Some(before);
             });
-            crate::loops::worktree_merged(host, id, Some(&commit));
+            crate::loops::worktree_merged(host, id, Some(&commit), Some(pane.base_branch()));
             let short: String = commit.chars().take(8).collect();
             let words = [("branch", pane.branch()), ("base", pane.base_branch()), ("commit", short.as_str())];
             let said = say(locale.get_with("paneWorktree.log.merged", &words), true);
@@ -1571,7 +1571,7 @@ async fn undo_pane_merge(host: &Arc<Host>, id: &str, pane: &PaneWorktree) -> Sai
                 p.merged_commit = None;
                 p.pre_merge_commit = None;
             });
-            crate::loops::worktree_merged(host, id, None);
+            crate::loops::worktree_merged(host, id, None, None);
             member_done(host, id, None);
             say(locale.get_with("paneWorktree.log.undone", &[("base", pane.base_branch())]), true)
         }
@@ -2188,7 +2188,7 @@ async fn row_action(host: &Arc<Host>, workspace: &Workspace, row: &Row, action: 
                     let words = [("branch", row.worktree.branch()), ("base", row.worktree.base_branch()), ("commit", short.as_str())];
                     banner(host, locale.get_with("paneWorktree.log.merged", &words));
                     crate::integrations::on_kept_worktree_merged(host, workspace.id(), &row.worktree);
-                    crate::loops::worktree_merged(host, &row.session_id, Some(&commit));
+                    crate::loops::worktree_merged(host, &row.session_id, Some(&commit), Some(row.worktree.base_branch()));
                     let id = row.session_id.clone();
                     update_workspace(host, workspace.id(), |w| {
                         for kept in w.kept_pane_worktrees.iter_mut().flatten() {

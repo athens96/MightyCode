@@ -92,7 +92,10 @@ export const LoopFinalReport = memo(function LoopFinalReport({ loop, report, rou
           )}
           {loop.mergedCommit && (
             <span className="loop-state-chip tone-done mono" data-testid="loop-final-merged-sha">
-              {t('loop.ui.state.merged')} · {sanitizeDisplayText(loop.mergedCommit.slice(0, 8))}
+              {t('loop.ui.state.merged')}
+              {loop.mergedBaseBranch ? ` · ${sanitizeDisplayText(loop.mergedBaseBranch)}` : ''}
+              {' · '}
+              {sanitizeDisplayText(loop.mergedCommit.slice(0, 8))}
             </span>
           )}
         </div>
@@ -180,7 +183,8 @@ export const LoopFinishBar = memo(function LoopFinishBar({
   const { review } = report;
   const open = review === 'open';
   const merges = open && mergeAction !== null && onMerge !== undefined;
-  const base = sanitizeDisplayText(baseBranch || 'main');
+  const knownBase = sanitizeDisplayText((loop.mergedBaseBranch || baseBranch || '').trim());
+  const base = knownBase || 'main';
   const hasHandoff = Boolean(onOpenGit || onOpenTasks || onOpenWorkMap);
   const steps = finishStepStates(open, hasHandoff, handoffVisited);
   const words = open ? t('loop.ui.finish.open', { base })
@@ -212,7 +216,9 @@ export const LoopFinishBar = memo(function LoopFinishBar({
           )}
           <p className="loop-finish-text">{words}</p>
           {!open && review === 'merged' && hasHandoff && (
-            <p className="loop-finish-text" data-testid="loop-finish-merged-next">{t('loop.ui.finish.mergedNext', { base })}</p>
+            <p className="loop-finish-text" data-testid="loop-finish-merged-next">
+              {knownBase ? t('loop.ui.finish.mergedNext', { base: knownBase }) : t('loop.ui.finish.mergedNextGeneric')}
+            </p>
           )}
           {!open && <p className="loop-finish-text">{t('loop.ui.finish.closeNote')}</p>}
           {open && mergeNote && <p className="loop-finish-note" role="status" data-testid="loop-merge-note">{mergeNote}</p>}

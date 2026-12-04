@@ -203,7 +203,11 @@ pub fn status_for_agent(host: &Host, record: &LoopRecord) -> Value {
             let ws = view.snapshot.workspace(&record.workspace_id).map(|w| w.name().to_string());
             let wt = view.snapshot.session(&record.pane_id).and_then(|p| p.pane_worktree.as_ref());
             let branch = wt.and_then(|w| w.branch.clone()).filter(|b| !b.is_empty());
-            let base = wt.and_then(|w| w.base_branch.clone()).filter(|b| !b.is_empty());
+            let base = record
+                .merged_base_branch
+                .clone()
+                .filter(|b| !b.is_empty())
+                .or_else(|| wt.and_then(|w| w.base_branch.clone()).filter(|b| !b.is_empty()));
             (ws, branch, base)
         };
         if let Some(ws) = workspace {
@@ -2748,7 +2752,11 @@ pub(crate) fn loop_event_payload(host: &Host, record: &LoopRecord) -> Value {
         let ws = view.snapshot.workspace(&record.workspace_id).map(|w| w.name().to_string());
         let wt = view.snapshot.session(&record.pane_id).and_then(|s| s.pane_worktree.as_ref());
         let branch = wt.and_then(|w| w.branch.clone()).filter(|b| !b.is_empty());
-        let base = wt.and_then(|w| w.base_branch.clone()).filter(|b| !b.is_empty());
+        let base = record
+            .merged_base_branch
+            .clone()
+            .filter(|b| !b.is_empty())
+            .or_else(|| wt.and_then(|w| w.base_branch.clone()).filter(|b| !b.is_empty()));
         (ws, branch, base)
     };
     json!({
@@ -2954,16 +2962,33 @@ pub async fn stop(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
     Ok(find(host, id).unwrap_or(record))
 }
 
-/// MC-145: the worktree of `pane` was merged as `commit`, or that merge undone: the finished loops whose bot worked there say so.
-/// When merged (`commit.is_some()`), emits `loop.merged` onto the automation bus so main-project release/QA triggers can chain naturally.
-pub fn worktree_merged(host: &Arc<Host>, pane: &str, commit: Option<&str>) {
+/// MC-145: the worktree of `pane` was merged as `commit` into `base_branch`, or that merge undone: the finished loops whose bot worked
+/// there say so. When merged (`commit.is_some()`), emits `loop.merged` onto the automation bus so main-project release/QA triggers can
+/// chain naturally.
+pub fn worktree_merged(host: &Arc<Host>, pane: &str, commit: Option<&str>, base_branch: Option<&str>) {
+    let resolved_base = commit.and_then(|_| {
+        base_branch
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                host.view()
+                    .snapshot
+                    .session(pane)
+                    .and_then(|s| s.pane_worktree.as_ref())
+                    .and_then(|w| w.base_branch.clone())
+                    .map(|b| b.trim().to_string())
+                    .filter(|b| !b.is_empty())
+            })
+    });
     let (changed, newly_merged): (bool, Vec<LoopRecord>) = with_store(host, |s| {
         let mut changed = false;
         let mut merged_records = Vec::new();
         for record in s.loops.iter_mut().filter(|r| r.pane_id == pane) {
-            if record.set_merged(commit.map(str::to_string)) {
+            let prev_commit = record.merged_commit.clone();
+            if record.set_merged_with_base(commit.map(str::to_string), resolved_base.clone()) {
                 changed = true;
-                if commit.is_some() {
+                if commit.is_some() && prev_commit.as_deref() != commit {
                     merged_records.push(record.clone());
                 }
             }

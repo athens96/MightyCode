@@ -5436,6 +5436,7 @@
   "loop.ui.final.improvementsSummary": "已保留的额外改进",
   "loop.ui.finish.stepRelease": "主项目与发布",
   "loop.ui.finish.mergedNext": "已合并至 {base} 分支。可直接进入主项目 Git 或发布任务继续。",
+  "loop.ui.finish.mergedNextGeneric": "更改已合并。可直接进入主项目 Git 或发布任务继续。",
   "loop.ui.finish.checks": "合并前检查",
   "loop.ui.finish.checksHelp": "在 Git 工作台查看合并前检查项",
   "loop.ui.finish.createPr": "创建 PR",

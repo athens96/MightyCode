@@ -373,11 +373,37 @@ pub fn web_image_url(data: Option<Vec<u8>>, media_type: &str) -> Option<String> 
 }
 
 /// C# `WebReferenceRoot`: the folder the pane's runs work in (a delegated child's worktree folder, `DelegationPanes.RunWorkspace`);
-/// None for a remote pane (its files are on its host) or an unknown one.
+/// when the pane is no longer open (for example a merged loop's bot pane cleaned up after merge), falls back to an unmerged kept
+/// worktree for `paneId` if present, else the local main workspace named by `workspaceId`. None for a remote pane/workspace or an unknown one.
+pub(crate) fn reference_root_in_snapshot(snapshot: &AppSnapshot, args: &Value) -> Option<String> {
+    if let Some(pane) = text(args, "paneId").and_then(|id| snapshot.session(id)) {
+        let workspace = snapshot.workspace(pane.workspace_id()).filter(|w| w.remote.is_none())?;
+        return Some(pane.working_folder.clone().unwrap_or_else(|| workspace.path().to_string()));
+    }
+    let workspace = text(args, "workspaceId")
+        .and_then(|id| snapshot.workspace(id))
+        .filter(|w| w.remote.is_none() && !w.is_ssh())?;
+    if let Some(pane_id) = text(args, "paneId")
+        && let Some(kept) = workspace
+            .kept_pane_worktrees
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .find(|k| k.session_id() == pane_id)
+            .and_then(|k| k.worktree.as_ref())
+            .filter(|wt| wt.merged_commit.is_none())
+    {
+        let folder = kept.run_folder().trim();
+        if !folder.is_empty() {
+            return Some(folder.to_string());
+        }
+    }
+    let path = workspace.path().trim();
+    (!path.is_empty()).then(|| path.to_string())
+}
+
 fn reference_root(view: &View, args: &Value) -> Option<String> {
-    let pane = text(args, "paneId").and_then(|id| view.snapshot.session(id))?;
-    let workspace = view.snapshot.workspace(pane.workspace_id()).filter(|w| w.remote.is_none())?;
-    Some(pane.working_folder.clone().unwrap_or_else(|| workspace.path().to_string()))
+    reference_root_in_snapshot(&view.snapshot, args)
 }
 
 /// The folder 편집기에서 열기 resolves its path under (editor.rs): a pane's run folder ([`reference_root`]) for `reference`, else the

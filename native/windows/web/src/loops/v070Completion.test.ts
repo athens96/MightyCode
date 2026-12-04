@@ -13,7 +13,7 @@ import shellSource from '../shell/Shell.tsx?raw';
 import worktreeBarSource from '../pane/WorktreeBar.tsx?raw';
 import reportBoxSource from '../shell/ReportBox.tsx?raw';
 import { LoopBand } from './LoopBand';
-import { LoopAgentNotesCard, LoopDetail, openMainProjectTasks, openMainProjectWorkMap } from './LoopDetail';
+import { LoopAgentNotesCard, LoopDetail, openLoopReference, openMainProjectTasks, openMainProjectWorkMap } from './LoopDetail';
 import { closeLoopDetailEvent } from './events';
 import { resolveEventPaneId } from '../shell/Shell';
 import { LoopFinalReport, LoopFinishBar, finishStepStates } from './LoopFinish';
@@ -503,5 +503,69 @@ describe('v0.7.0 loop completion — usability, release handoff, security & perf
     const bandHtml = render(createElement(LoopBand, { paneId: 'p1' }), tEn, store);
     expect(bandHtml).toContain('data-testid="pane-loop-band-notes"');
     expect(bandHtml).toContain('@qa: Check mobile layout');
+  });
+
+  it('preserves non-main merged target branch and opens report file links in main workspace after bot pane cleanup', () => {
+    // 1. After merge cleanup removes the bot pane (`sessions: []`), LoopDetail shows the real merged target branch (`develop` / `master`), never fabricating `main`.
+    const store = makeStoreWithWorkspace(false);
+    const developMerged = makeLoop({
+      state: 'passed',
+      mergedCommit: '7ca7005f61a4',
+      mergedBaseBranch: 'develop',
+    });
+    const developHtml = render(createElement(LoopDetail, { loop: developMerged }), tKo, store);
+    expect(developHtml).toContain('develop 브랜치에 반영되었습니다');
+    expect(developHtml).not.toContain('main 브랜치에 반영되었습니다');
+    expect(developHtml).toContain('병합됨 · develop · 7ca7005f');
+
+    const masterMerged = makeLoop({
+      state: 'passed',
+      mergedCommit: '88aa99bbccdd',
+      mergedBaseBranch: 'master',
+    });
+    const masterHtml = render(createElement(LoopDetail, { loop: masterMerged }), tKo, store);
+    expect(masterHtml).toContain('master 브랜치에 반영되었습니다');
+    expect(masterHtml).not.toContain('main 브랜치에 반영되었습니다');
+
+    const md = formatLoopReportMarkdown(developMerged, null, tKo, { paneOpen: false });
+    expect(md).toContain('`7ca7005f` (`develop`)');
+
+    // 2. Legacy merged loop without `mergedBaseBranch` and without an open bot pane shows a generic merged message instead of lying about `main`.
+    const legacyMerged = makeLoop({
+      state: 'passed',
+      mergedCommit: '112233445566',
+      mergedBaseBranch: null,
+    });
+    const legacyHtml = render(createElement(LoopDetail, { loop: legacyMerged }), tKo, store);
+    expect(legacyHtml).toContain('병합이 반영되었습니다');
+    expect(legacyHtml).not.toContain('main 브랜치에 반영되었습니다');
+
+    // 3. Clicking a final report file link includes `workspaceId` via a real Bridge instance so host falls back to the main project folder when the bot pane is gone.
+    const posted: Array<{ kind: string; id: number; method: string; args?: unknown }> = [];
+    let listener: ((event: { data: unknown }) => void) | null = null;
+    const port: HostPort = {
+      postMessage(message) {
+        const msg = message as { kind: string; id: number; method: string; args?: unknown };
+        posted.push(msg);
+        listener?.({ data: { kind: 'result', id: msg.id, ok: true, value: true } });
+      },
+      addEventListener(_type, fn) {
+        listener = fn;
+      },
+    };
+    const realBridge = new Bridge(port);
+    openLoopReference(developMerged, { path: 'src/release.ts', line: 42 }, realBridge, false);
+    expect(posted).toEqual([
+      {
+        kind: 'call',
+        id: 1,
+        method: 'openInEditor',
+        args: { source: 'reference', paneId: 'p1', workspaceId: 'w1', path: 'src/release.ts', line: 42 },
+      },
+    ]);
+
+    // Remote workspaces still suppress local editor opening.
+    openLoopReference(developMerged, { path: 'src/release.ts', line: 42 }, realBridge, true);
+    expect(posted).toHaveLength(1);
   });
 });

@@ -5,11 +5,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;
 
-use mighty_core::model::{AppSnapshot, PaneBot, PaneWorktree, RunSession, Workspace};
+use mighty_core::model::{AppSnapshot, KeptPaneWorktree, PaneBot, PaneWorktree, RemoteWorkspaceReference, RunSession, SshWorkspaceRef, Workspace};
 use mighty_delegation::loops::{LoopAgentNote, LoopRecord, LoopState, command_criterion, normalize_criteria};
 use serde_json::json;
 
 use crate::bot::route_ask_to_active_loop;
+use crate::editor::resolve_reference_target;
+use crate::files::reference_root_in_snapshot;
 use crate::loops::{
     Store, StoreCell, accepts_agent_notes, judge_prompt_with_secrets, merge_agent_notes, resolve_worktree_secrets,
     sanitize_agent_note_with_secrets, scan_local_file, strip_steering, valid_loop_id,
@@ -509,4 +511,136 @@ fn post_agent_note_uses_cached_live_worktree_secrets_without_disk_fallback() {
     });
     assert_eq!(fallback_calls, 1);
     assert_eq!(paused_resolved, vec!["PAUSED_SECRET".to_string()]);
+}
+
+#[test]
+fn reference_root_falls_back_to_main_workspace_after_merged_bot_pane_is_removed() {
+    let main_dir = TempDir::new("ref-main");
+    let wt_dir = TempDir::new("ref-wt");
+    let kept_unmerged_dir = TempDir::new("ref-kept-unmerged");
+    let kept_merged_dir = TempDir::new("ref-kept-merged");
+
+    let mut snapshot = AppSnapshot::default();
+    snapshot.workspaces_mut().push(Workspace {
+        id: Some("ws-local".into()),
+        name: Some("main-app".into()),
+        path: Some(main_dir.path().to_string_lossy().into_owned()),
+        kept_pane_worktrees: Some(vec![
+            KeptPaneWorktree {
+                session_id: Some("pane-kept-open".into()),
+                worktree: Some(PaneWorktree {
+                    worktree_path: Some(kept_unmerged_dir.path().to_string_lossy().into_owned()),
+                    base_branch: Some("develop".into()),
+                    merged_commit: None,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            KeptPaneWorktree {
+                session_id: Some("pane-kept-merged".into()),
+                worktree: Some(PaneWorktree {
+                    worktree_path: Some(kept_merged_dir.path().to_string_lossy().into_owned()),
+                    base_branch: Some("develop".into()),
+                    merged_commit: Some("7ca7005f61a4".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ]),
+        ..Default::default()
+    });
+    snapshot.workspaces_mut().push(Workspace {
+        id: Some("ws-remote".into()),
+        name: Some("remote-app".into()),
+        path: Some(main_dir.path().to_string_lossy().into_owned()),
+        remote: Some(RemoteWorkspaceReference {
+            connection_id: Some("c1".into()),
+            workspace_id: Some("rw1".into()),
+            host_name: Some("other".into()),
+            version: 2,
+            mirror: false,
+        }),
+        ..Default::default()
+    });
+    snapshot.workspaces_mut().push(Workspace {
+        id: Some("ws-ssh".into()),
+        name: Some("ssh-app".into()),
+        path: Some(main_dir.path().to_string_lossy().into_owned()),
+        ssh: Some(SshWorkspaceRef {
+            machine: "m1".into(),
+            dir: "/srv/app".into(),
+            host: "devbox".into(),
+        }),
+        ..Default::default()
+    });
+    snapshot.sessions_mut().push(Arc::new(RunSession {
+        id: Some("pane-open".into()),
+        workspace_id: Some("ws-local".into()),
+        working_folder: Some(wt_dir.path().to_string_lossy().into_owned()),
+        ..Default::default()
+    }));
+
+    // 1. Live bot pane still resolves to its worktree folder.
+    assert_eq!(
+        reference_root_in_snapshot(&snapshot, &json!({ "paneId": "pane-open", "workspaceId": "ws-local" })),
+        Some(wt_dir.path().to_string_lossy().into_owned()),
+    );
+
+    // 2. Merged & cleaned-up bot pane (removed from sessions) falls back to the main project workspace folder.
+    assert_eq!(
+        reference_root_in_snapshot(&snapshot, &json!({ "paneId": "pane-deleted-after-merge", "workspaceId": "ws-local" })),
+        Some(main_dir.path().to_string_lossy().into_owned()),
+    );
+
+    // 3. Closed but unmerged kept worktree still opens in its kept worktree folder; once merged, opens in main project.
+    assert_eq!(
+        reference_root_in_snapshot(&snapshot, &json!({ "paneId": "pane-kept-open", "workspaceId": "ws-local" })),
+        Some(kept_unmerged_dir.path().to_string_lossy().into_owned()),
+    );
+    assert_eq!(
+        reference_root_in_snapshot(&snapshot, &json!({ "paneId": "pane-kept-merged", "workspaceId": "ws-local" })),
+        Some(main_dir.path().to_string_lossy().into_owned()),
+    );
+
+    // 4. Remote, SSH, and omitted-workspace closed panes remain refused.
+    assert_eq!(reference_root_in_snapshot(&snapshot, &json!({ "paneId": "pane-gone", "workspaceId": "ws-remote" })), None);
+    assert_eq!(reference_root_in_snapshot(&snapshot, &json!({ "paneId": "pane-gone", "workspaceId": "ws-ssh" })), None);
+    assert_eq!(reference_root_in_snapshot(&snapshot, &json!({ "paneId": "pane-gone" })), None);
+}
+
+#[test]
+fn resolve_reference_target_opens_relative_and_remapped_deleted_worktree_links_but_blocks_escape() {
+    let main_dir = TempDir::new("resolve-main");
+    let outside_dir = TempDir::new("resolve-outside");
+    let src_dir = main_dir.path().join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::write(src_dir.join("release.ts"), "export const version = '0.7.0';\n").unwrap();
+    let outside_file = outside_dir.path().join("secret.txt");
+    std::fs::write(&outside_file, "do-not-open").unwrap();
+
+    let root = main_dir.path().to_string_lossy().into_owned();
+    let deleted_wt = format!("{}/worktrees/bot-pane-1", outside_dir.path().to_string_lossy());
+
+    // 1. Relative file reference inside final report resolves directly under main workspace.
+    let rel = resolve_reference_target("src/release.ts:42", &root, None, Some(&deleted_wt)).expect("relative file resolves");
+    assert_eq!(rel.relative_path, "src/release.ts");
+    assert_eq!(rel.line, Some(42));
+
+    // 2. Absolute path and file:// link pointing to the deleted bot worktree remap into main workspace.
+    let abs_deleted = format!("{deleted_wt}/src/release.ts:18");
+    let remapped = resolve_reference_target(&abs_deleted, &root, None, Some(&deleted_wt)).expect("deleted worktree path remaps");
+    assert_eq!(remapped.relative_path, "src/release.ts");
+    assert_eq!(remapped.line, Some(18));
+
+    let file_uri = format!("file://{deleted_wt}/src/release.ts");
+    let remapped_uri = resolve_reference_target(&file_uri, &root, Some(7), Some(&deleted_wt)).expect("file:// worktree URI remaps");
+    assert_eq!(remapped_uri.relative_path, "src/release.ts");
+    assert_eq!(remapped_uri.line, Some(7));
+
+    // 3. Traversal, sibling worktree prefix collision, and arbitrary outside paths are strictly refused.
+    let traversal = format!("{deleted_wt}/../../secret.txt");
+    assert!(resolve_reference_target(&traversal, &root, None, Some(&deleted_wt)).is_none());
+    let sibling = format!("{deleted_wt}-other/src/release.ts");
+    assert!(resolve_reference_target(&sibling, &root, None, Some(&deleted_wt)).is_none());
+    assert!(resolve_reference_target(&outside_file.to_string_lossy(), &root, None, Some(&deleted_wt)).is_none());
 }

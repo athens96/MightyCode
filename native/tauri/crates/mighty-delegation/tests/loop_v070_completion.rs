@@ -620,3 +620,31 @@ fn perf_status_summary_and_run_ids_handle_large_deduped_ledgers_accurately() {
     let pos_run_1 = ids.iter().position(|id| id == "run-001").unwrap();
     assert!(pos_limit_1 < pos_run_1);
 }
+
+#[test]
+fn set_merged_with_base_persists_non_main_target_branch_and_clears_on_undo() {
+    let mut rec = LoopRecord::draft("loop-merge-base".into(), "p-bot", "ws-1", "Ship to develop", vec![]);
+    rec.bot = Some("loopbot".into());
+    rec.state = LoopState::Passed;
+
+    assert!(rec.set_merged_with_base(Some("7ca7005f61a4".into()), Some("develop\u{202E}".into())));
+    assert_eq!(rec.merged_commit.as_deref(), Some("7ca7005f61a4"));
+    assert_eq!(rec.merged_base_branch.as_deref(), Some("develop"));
+    assert_eq!(rec.status_summary().merged_base_branch.as_deref(), Some("develop"));
+
+    // Idempotent when both commit and base branch are unchanged.
+    assert!(!rec.set_merged_with_base(Some("7ca7005f61a4".into()), Some("develop".into())));
+
+    // JSON round-trip preserves mergedBaseBranch even after bot pane cleanup.
+    let json = serde_json::to_value(&rec).unwrap();
+    assert_eq!(json.get("mergedBaseBranch").and_then(|v| v.as_str()), Some("develop"));
+    let restored: LoopRecord = serde_json::from_value(json).unwrap();
+    assert_eq!(restored.merged_base_branch.as_deref(), Some("develop"));
+
+    // Undoing the merge clears both mergedCommit and mergedBaseBranch.
+    assert!(rec.set_merged_with_base(None, None));
+    assert_eq!(rec.merged_commit, None);
+    assert_eq!(rec.merged_base_branch, None);
+    let undone_json = serde_json::to_value(&rec).unwrap();
+    assert!(undone_json.get("mergedBaseBranch").is_none());
+}

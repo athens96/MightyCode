@@ -5436,6 +5436,7 @@
   "loop.ui.final.improvementsSummary": "Kept improvements",
   "loop.ui.finish.stepRelease": "Main project & release",
   "loop.ui.finish.mergedNext": "Merged into {base}. Continue directly to main project Git or release tasks.",
+  "loop.ui.finish.mergedNextGeneric": "Changes are merged. Continue directly to main project Git or release tasks.",
   "loop.ui.finish.checks": "Pre-merge checks",
   "loop.ui.finish.checksHelp": "Open pre-merge checks in Git Workbench",
   "loop.ui.finish.createPr": "Create PR",

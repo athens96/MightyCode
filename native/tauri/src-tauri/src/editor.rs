@@ -248,14 +248,19 @@ fn ssh_root(host: &Host, args: &Value) -> Option<(mighty_core::model::Workspace,
             Some((workspace, root))
         }
         "reference" => {
-            let pane = view.snapshot.session(text(args, "paneId")?)?;
-            let workspace = workspace_of(pane.workspace_id())?;
-            let root = pane
-                .working_folder
-                .clone()
-                .filter(|f| mighty_core::ssh::valid_remote_dir(f))
-                .or_else(|| workspace.ssh.as_ref().map(|r| r.dir.clone()))?;
-            Some((workspace, root))
+            if let Some(pane) = text(args, "paneId").and_then(|id| view.snapshot.session(id)) {
+                let workspace = workspace_of(pane.workspace_id())?;
+                let root = pane
+                    .working_folder
+                    .clone()
+                    .filter(|f| mighty_core::ssh::valid_remote_dir(f))
+                    .or_else(|| workspace.ssh.as_ref().map(|r| r.dir.clone()))?;
+                Some((workspace, root))
+            } else {
+                let workspace = text(args, "workspaceId").and_then(workspace_of)?;
+                let root = workspace.ssh.as_ref().map(|r| r.dir.clone())?;
+                Some((workspace, root))
+            }
         }
         "worktree" => {
             let pane = view.snapshot.session(text(args, "id")?)?;
@@ -301,7 +306,55 @@ fn banner(host: &Arc<Host>, message: String) {
     host.schedule();
 }
 
-/// The page's `openInEditor{source, paneId | id, path?, line?}`: answers true when something was started.
+/// Expected local worktree directory for a closed pane so absolute worktree paths inside a merged loop's final report can be
+/// remapped safely into the main workspace folder. Returns `None` while the pane is still open or if `paneId` is unsafe.
+fn closed_pane_worktree(host: &Host, args: &Value) -> Option<String> {
+    let pane_id = text(args, "paneId")?;
+    if !mighty_core::wire::identifier(pane_id) || pane_id.contains(['/', '\\', ':']) || pane_id.contains("..") {
+        return None;
+    }
+    if host.view().snapshot.session(pane_id).is_some() {
+        return None;
+    }
+    crate::pane_worktree::places().map(|places| places.local.worktree_path(pane_id))
+}
+
+/// Resolves a reference path inside `root`, falling back once to remapping an absolute (or `file://`) path from `deleted_worktree`
+/// into a relative path strictly resolved inside `root`. Never allows escaping `root`.
+pub(crate) fn resolve_reference_target(
+    named: &str,
+    root: &str,
+    asked_line: Option<i32>,
+    deleted_worktree: Option<&str>,
+) -> Option<mighty_files::reference::Target> {
+    if let Some(target) = mighty_files::reference::resolve(named, root, asked_line) {
+        return Some(target);
+    }
+    let worktree = deleted_worktree.filter(|w| !w.trim().is_empty())?;
+    let local = mighty_graph::result_files::local_path(named)?;
+    let local_norm = local.replace('\\', "/");
+    let wt_norm = worktree.replace('\\', "/");
+    let wt_trimmed = wt_norm.trim_end_matches('/');
+    if wt_trimmed.is_empty() {
+        return None;
+    }
+    let prefix = format!("{wt_trimmed}/");
+    let remainder = if cfg!(windows) {
+        let head = local_norm.get(..prefix.len())?;
+        if !head.eq_ignore_ascii_case(&prefix) {
+            return None;
+        }
+        &local_norm[prefix.len()..]
+    } else {
+        local_norm.strip_prefix(&prefix)?
+    };
+    if remainder.is_empty() || remainder.starts_with('/') {
+        return None;
+    }
+    mighty_files::reference::resolve(remainder, root, asked_line)
+}
+
+/// The page's `openInEditor{source, paneId | id, workspaceId?, path?, line?}`: answers true when something was started.
 pub fn register(methods: &mut Registry) {
     methods.add("openInEditor", |host: Arc<Host>, args| async move {
         // MC-52: a folder on an SSH machine opens by the editor's Remote-SSH address, or in the app's files pane.
@@ -323,11 +376,16 @@ pub fn register(methods: &mut Registry) {
         }
         let line = core::line(number(&args, "line"));
         // A path a pane named (absolute inside its folder, a `file:` destination, a `:line` suffix) is read as its reference bubble
-        // reads it (`ReferencePreview.Resolve`): an existing file inside the run folder, else refused.
+        // reads it (`ReferencePreview.Resolve`): an existing file inside the run folder (or main workspace after merge cleanup), else refused.
         let (path, line) = if text(&args, "source") == Some("reference") && !path.is_empty() {
+            let deleted_worktree = closed_pane_worktree(&host, &args);
             let (named, folder, asked) = (path.clone(), root.clone(), line.and_then(|l| i32::try_from(l).ok()));
-            let target =
-                tauri::async_runtime::spawn_blocking(move || mighty_files::reference::resolve(&named, &folder, asked)).await.ok().flatten();
+            let target = tauri::async_runtime::spawn_blocking(move || {
+                resolve_reference_target(&named, &folder, asked, deleted_worktree.as_deref())
+            })
+            .await
+            .ok()
+            .flatten();
             let Some(target) = target else {
                 banner(&host, host.locale.get("editor.error.refused"));
                 return Ok(Value::Bool(false));

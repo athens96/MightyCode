@@ -259,4 +259,32 @@ describe('mobile v0.7.0 loop completion parity, security & performance', () => {
     expect(componentsSource).toContain('unreadAgentNotesCount(loop)');
     expect(detailSource).toContain('rowChip(loop, Boolean(loop.paneOpen), t)');
   });
+
+  it('preserves mergedBaseBranch on mobile when the bot pane is cleaned up after merge', () => {
+    const parsed = parseLoop({
+      id: 'loop-merged-dev',
+      paneId: 'p-gone',
+      workspaceId: 'w1',
+      paneOpen: false,
+      title: 'Release prep',
+      goal: 'Merge to develop',
+      state: 'passed',
+      phase: 'done',
+      bot: 'loopbot',
+      mergedCommit: '7ca7005f61a4',
+      mergedBaseBranch: 'develop',
+      criteria: [],
+      limits: { maxIterations: 5, maxMinutes: 30, maxCostUsd: 5 },
+      iterations: [],
+      guard: { protectedFiles: 1, touched: [], skipsAdded: 0, flags: [] },
+      costUsd: 0.2,
+      startedAt: '2026-12-04T01:00:00Z',
+    });
+    expect(parsed).not.toBeNull();
+    expect(parsed!.mergedCommit).toBe('7ca7005f61a4');
+    expect(parsed!.mergedBaseBranch).toBe('develop');
+
+    const detailSource = fs.readFileSync(path.resolve(__dirname, '../../app/host/[hostId]/loop/[loopId].tsx'), 'utf8');
+    expect(detailSource).toContain('loop.mergedBaseBranch');
+  });
 });

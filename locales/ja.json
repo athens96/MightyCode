@@ -5436,6 +5436,7 @@
   "loop.ui.final.improvementsSummary": "反映された追加改善",
   "loop.ui.finish.stepRelease": "メインプロジェクト・リリース",
   "loop.ui.finish.mergedNext": "{base} ブランチへマージされました。メインプロジェクトの Git やリリースタスクへそのまま進めます。",
+  "loop.ui.finish.mergedNextGeneric": "変更がマージされました。メインプロジェクトの Git やリリースタスクへそのまま進めます。",
   "loop.ui.finish.checks": "マージ前チェック",
   "loop.ui.finish.checksHelp": "Git ワークベンチでマージ前チェックを確認します",
   "loop.ui.finish.createPr": "PR を作成",

@@ -387,7 +387,8 @@ export function devHost(): HostPort {
         return;
       }
       if (call.method === 'paneWorktreeAction' && args.action === 'merge') {
-        loops = loops.map((l) => (l.paneId === args.id && l.state === 'passed' ? { ...l, mergedCommit: '7ca7005f61a4' } : l));
+        const mergedBase = snapshot.sessions.find((s) => s.id === args.id)?.paneWorktree?.baseBranch ?? 'main';
+        loops = loops.map((l) => (l.paneId === args.id && l.state === 'passed' ? { ...l, mergedCommit: '7ca7005f61a4', mergedBaseBranch: mergedBase } : l));
         send({ kind: 'result', id: call.id, ok: true, value: {} });
         pushLoops();
         return;

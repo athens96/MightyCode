@@ -763,6 +763,7 @@ export interface MobileLoop {
   baseline?: { at: string; passed: string[]; failed: string[] } | null;
   bot?: string | null;
   mergedCommit?: string | null;
+  mergedBaseBranch?: string | null;
   progress?: MobileLoopProgress;
 }
 

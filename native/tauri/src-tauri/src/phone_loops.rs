@@ -171,6 +171,7 @@ fn hash_records(
             r.require_new_test,
         )
             .hash(&mut hash);
+        r.merged_base_branch.hash(&mut hash);
         r.iterations.len().hash(&mut hash);
         if let Some(it) = r.iterations.last() {
             (it.n, std::mem::discriminant(&it.outcome), &it.failed, it.changed_files, it.added, it.removed, &it.finished_at)
