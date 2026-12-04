@@ -156,6 +156,7 @@ export function devLoops(): LoopRecord[] {
       paneId: 's1',
       workspaceId: 'w1',
       title: 'Zero TypeScript errors',
+      bot: 'cookie',
       goal: 'Clean up remaining strict null checks.',
       state: 'passed',
       phase: 'done',
@@ -377,6 +378,18 @@ export function devHost(): HostPort {
             pushLoops();
           }, 1500);
         }
+        return;
+      }
+      // MC-231: a passed loop's bot holds work to merge; merging it marks the loop merged.
+      if (call.method === 'paneWorktreeStatus') {
+        const waits = loops.some((l) => l.paneId === args.id && l.state === 'passed' && l.bot && !l.mergedCommit);
+        send({ kind: 'result', id: call.id, ok: true, value: waits ? { ahead: 2, behind: 0, changed: 0, known: true, busy: false, conflict: false, canUndo: false } : null });
+        return;
+      }
+      if (call.method === 'paneWorktreeAction' && args.action === 'merge') {
+        loops = loops.map((l) => (l.paneId === args.id && l.state === 'passed' ? { ...l, mergedCommit: '7ca7005f61a4' } : l));
+        send({ kind: 'result', id: call.id, ok: true, value: {} });
+        pushLoops();
         return;
       }
       if (call.method === 'loopForget') {

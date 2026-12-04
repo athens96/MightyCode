@@ -9,6 +9,7 @@ import { clockOf } from '../shell/reportRules';
 import { StatusGlyph } from '../shell/parts';
 import { reducesMotion } from '../theme/tokens';
 import { closeLoopDetail } from './events';
+import { LoopFinishBar } from './LoopFinish';
 import { LoopProgressCard } from './LoopProgressCard';
 import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero } from './LoopReportSummary';
 import {
@@ -172,7 +173,8 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     : botWorking && resolveSent ? t('loop.ui.detail.resolving')
       : offersResolve ? t('loop.ui.detail.conflict', { base })
         : mergeSaid ? t('loop.ui.detail.mergeRefused', { reason: mergeSaid }) : null;
-  const onCloseLoop = useCallback(() => { void runActionRef.current('forget', 'loopForget'); }, []);
+  // 폐기 and 루프 완료 are one call: the host says what would be lost, if anything, and asks.
+  const onForget = useCallback(() => { void runActionRef.current('forget', 'loopForget'); }, []);
 
   // Reveals `runId` in its pane the exact way the notices box (ReportBox.tsx) does.
   const viewInPane = useCallback((runId?: string | null) => {
@@ -212,10 +214,9 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
 
   // MC-191: beside merging: the host says what would be lost and asks, then the loop, its bot and its pane go.
   const discards = offersDiscard(loop, paneOpen);
-  const handleDiscard = useCallback(() => { void runActionRef.current('forget', 'loopForget'); }, []);
   const discardButton = (
     <button type="button" className="loop-btn danger" data-testid="loop-discard" disabled={busy !== null}
-      title={t('loop.ui.action.discardHelp')} onClick={handleDiscard}>
+      title={t('loop.ui.action.discardHelp')} onClick={onForget}>
       {t('loop.ui.action.discard')}
     </button>
   );
@@ -371,7 +372,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
                 </button>
               </>
             )}
-            {discards && report.review !== 'open' && discardButton}
+            {discards && loop.state !== 'passed' && discardButton}
             {/* MC-208: stopped by the person (or a turn that ended badly), fixed in the bot's pane: the loop goes on from here. */}
             {loopContinues(loop, paneOpen) && (
               <button type="button" className="loop-btn primary" data-testid="loop-continue" disabled={busy !== null || botWorking}
@@ -380,7 +381,8 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
                 <span>{t('loop.ui.action.continue')}</span>
               </button>
             )}
-            {finished && (
+            {/* MC-231: a loop that passed is finished from the bar under its report. */}
+            {finished && loop.state !== 'passed' && (
               <button type="button" className="loop-btn" data-testid="loop-forget" disabled={busy !== null}
                 title={loop.bot && paneOpen ? t('loop.ui.action.forgetHelp') : undefined} onClick={() => void runAction('forget', 'loopForget')}>
                 {t('loop.ui.action.forget')}
@@ -402,16 +404,9 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
             stopLabel={stopLabel}
             paneTitle={paneTitle}
             branch={branch}
+            rounds={rounds}
             onViewPane={handleViewPane}
-            onDiscard={discards ? handleDiscard : undefined}
-            discardBusy={busy !== null}
-            mergeAction={mergeAction}
-            baseBranch={baseBranch}
-            onMerge={onMerge}
-            onResolve={offersResolve && !botWorking ? onResolve : undefined}
-            mergeBlocked={botWorking}
-            mergeNote={mergeNote}
-            onCloseLoop={onCloseLoop}
+            onJumpToTurn={jumpTo}
           />
 
           {long && (
@@ -622,6 +617,22 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
           </section>
         </div>
       </div>
+      {loop.state === 'passed' && (
+        <LoopFinishBar
+          loop={loop}
+          report={report}
+          onViewPane={handleViewPane}
+          onDiscard={discards ? onForget : undefined}
+          busy={busy !== null}
+          mergeAction={mergeAction}
+          baseBranch={baseBranch}
+          onMerge={onMerge}
+          onResolve={offersResolve && !botWorking ? onResolve : undefined}
+          mergeBlocked={botWorking}
+          mergeNote={mergeNote}
+          onCloseLoop={onForget}
+        />
+      )}
     </section>
   );
 }

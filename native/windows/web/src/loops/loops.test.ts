@@ -16,13 +16,13 @@ import { LoopBand } from './LoopBand';
 import { LoopAfterFields } from './LoopCreateSheet';
 import { LoopDetail } from './LoopDetail';
 import { LoopProgressCard } from './LoopProgressCard';
-import { LoopReportHero } from './LoopReportSummary';
+import { LoopFinishBar } from './LoopFinish';
 import { LoopTab } from './LoopTab';
 import {
   activeLoopForPane, addCustomCriterion, buildLoopStartArgs, buildWorkspaceLoopStartArgs, criterionDetail, normalizeCheckFolder, editDraftCriterionText, drivenMinutes, elapsedMinutes,
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
   iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
-  defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, stateChip, toggleDraftCriterion, toggleLens,
+  defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, rowChip, stateChip, toggleDraftCriterion, toggleLens,
   formatElapsed, loopContinues, loopMergeAction, loopOfBotPane, loopOffersResolve, loopReview, offersDiscard, loopStages, progressLine, progressWords, verdictChip,
 } from './model';
 import { buildLoopReport } from './report';
@@ -702,8 +702,8 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     const services = { bridge: { call: () => Promise.resolve(null) }, store: new Store(), t: (key: string) => key } as unknown as AppServices;
     const hero = (loop: LoopRecord, paneOpen: boolean, extra: Record<string, unknown> = {}) => renderToStaticMarkup(createElement(
       ServicesContext.Provider, { value: services },
-      createElement(LoopReportHero, {
-        loop, report: buildLoopReport(loop, null, paneOpen), stopLabel: '', onViewPane: () => {},
+      createElement(LoopFinishBar, {
+        loop, report: buildLoopReport(loop, null, paneOpen), onViewPane: () => {},
         onMerge: () => {}, onCloseLoop: () => {}, baseBranch: 'main', ...extra,
       }),
     ));
@@ -711,9 +711,9 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     const merge = 'data-testid="loop-merge"';
     expect(hero(open, true, { mergeAction: 'merge' })).toContain('loop.ui.detail.merge<');
     expect(hero(open, true, { mergeAction: 'commitMerge' })).toContain('loop.ui.detail.commitMerge');
-    // The merge leads; viewing the changes in the pane steps back beside it, and leads again when there is nothing to merge.
+    // The merge is the bar's one primary button, last as the dialogs' are; viewing the changes leads when there is nothing to merge.
     const withMerge = hero(open, true, { mergeAction: 'merge' });
-    expect(withMerge.indexOf(merge)).toBeLessThan(withMerge.indexOf('data-testid="loop-detail-review-open"'));
+    expect(withMerge.match(/loop-btn primary/g)).toHaveLength(1);
     expect(withMerge).toMatch(/class="loop-btn" data-testid="loop-detail-review-open"/);
     const noMerge = hero(open, true, { mergeAction: null });
     expect(noMerge).not.toContain(merge);
@@ -726,6 +726,32 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect(closed).toContain('loop.ui.detail.closeLoop');
     expect(closed).not.toContain(merge);
     expect(hero(merged, false, { onCloseLoop: undefined })).not.toContain('data-testid="loop-close-loop"');
+  });
+
+  it('MC-231: a finished loop tells what it was for, what it did and what changed, and its row says where the work is', () => {
+    const services = { bridge: { call: () => Promise.resolve(null) }, store: new Store(), t: (key: string) => key } as unknown as AppServices;
+    const draw = (loop: LoopRecord) => renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(LoopDetail, { loop })));
+    const html = draw(makeLoop({ state: 'passed', bot: 'cloud', mergedCommit: '7ca7005f61a4' }));
+    const places = ['loop-final-title', 'loop-detail-goal', 'loop-final-did', 'loop-final-changed', 'loop-metric-cards', 'loop-close-loop']
+      .map((id) => html.indexOf(`data-testid="${id}"`));
+    expect(places.every((at) => at >= 0)).toBe(true);
+    expect([...places].sort((a, b) => a - b)).toEqual(places);
+    // A loop still running, or one that failed, has nothing to merge and finish; a failed one still has its report.
+    const running = draw(makeLoop({ state: 'running' }));
+    expect(running).not.toContain('loop-final-title');
+    expect(running).not.toContain('class="loop-finish"');
+    const failed = draw(makeLoop({ state: 'failed', bot: 'cloud' }));
+    expect(failed).toContain('loop-final-title');
+    expect(failed).not.toContain('class="loop-finish"');
+    expect(failed).toContain('data-testid="loop-forget"');
+    // Passed in the pane's own folder: nothing to merge, so it is finished at once.
+    expect(draw(makeLoop({ state: 'passed', bot: null }))).toContain('data-testid="loop-close-loop"');
+
+    const t = (key: string) => key;
+    expect(rowChip(makeLoop({ state: 'passed', bot: 'cloud' }), true, t).label).toBe('loop.ui.state.mergeWaiting');
+    expect(rowChip(makeLoop({ state: 'passed', bot: 'cloud', mergedCommit: 'abc' }), false, t).label).toBe('loop.ui.state.merged');
+    expect(rowChip(makeLoop({ state: 'passed', bot: null }), true, t).label).toBe('loop.ui.state.passed');
+    expect(rowChip(makeLoop({ state: 'running' }), true, t).label).toBe('loop.ui.state.running');
   });
 
   it('MC-207: a pane is a loop\'s own bot when that loop made it; the newest such loop wins', () => {
@@ -773,15 +799,15 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     const loop = makeLoop({ state: 'passed', bot: 'cloud' });
     const hero = (extra: Record<string, unknown>) => renderToStaticMarkup(createElement(
       ServicesContext.Provider, { value: services },
-      createElement(LoopReportHero, {
-        loop, report: buildLoopReport(loop, null, true), stopLabel: '', onViewPane: () => {}, onMerge: () => {}, mergeAction: 'merge', ...extra,
+      createElement(LoopFinishBar, {
+        loop, report: buildLoopReport(loop, null, true), onViewPane: () => {}, onMerge: () => {}, mergeAction: 'merge', ...extra,
       }),
     ));
     const conflicted = hero({ onResolve: () => {}, mergeNote: 'loop.ui.detail.conflict' });
     expect(conflicted).toMatch(/class="loop-btn primary" data-testid="loop-resolve"/);
     expect(conflicted).toMatch(/class="loop-btn" data-testid="loop-merge"/);
     expect(conflicted).toContain('loop.ui.detail.mergeAgain');
-    expect(conflicted.indexOf('data-testid="loop-resolve"')).toBeLessThan(conflicted.indexOf('data-testid="loop-merge"'));
+    expect(conflicted.match(/loop-btn primary/g)).toHaveLength(1);
     expect(conflicted).toContain('data-testid="loop-merge-note"');
     // While the bot works in its pane the merge waits.
     const working = hero({ mergeBlocked: true, mergeNote: 'loop.ui.detail.resolving' });

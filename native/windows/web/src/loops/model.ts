@@ -492,6 +492,14 @@ export function stateChip(loop: Pick<LoopRecord, 'state' | 'guard' | 'pausing'>,
   return { label: t('loop.ui.state.running'), tone: 'run' };
 }
 
+/** MC-231: the chip of a loop's row: one that passed says where its work is (waiting to be merged, or merged and left to finish). */
+export function rowChip(loop: LoopRecord, paneOpen: boolean, t: Translate): { label: string; tone: LoopTone } {
+  const review = loopReview(loop, paneOpen);
+  if (review === 'open') return { label: t('loop.ui.state.mergeWaiting'), tone: 'wait' };
+  if (review === 'merged') return { label: t('loop.ui.state.merged'), tone: 'done' };
+  return stateChip(loop, t);
+}
+
 /** Resolves a criterion identifier from `iteration.failed` to a readable label. */
 export function failedCriterionLabel(idOrName: string, criteria: readonly Criterion[]): string {
   const match = criteria.find((c) => c.id === idOrName || c.check.name === idOrName);

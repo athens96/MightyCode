@@ -1457,6 +1457,17 @@ pub struct PromptWords {
     pub guard_branch_changed: String,
     /// MC-138: the repair after a judge said no ("반복 {n}/{max}: … {reason}").
     pub judge_rejected: String,
+    /// MC-231: how a goal or repair turn's last answer is written: the final report shows the newest one, so it tells of the whole loop.
+    pub final_report: String,
+}
+
+/// MC-231: `prompt`, then how to write the answer the final report shows.
+fn asking_report(mut prompt: String, words: &PromptWords) -> String {
+    if !words.final_report.is_empty() {
+        prompt.push_str("\n\n");
+        prompt.push_str(&words.final_report);
+    }
+    prompt
 }
 
 /// The goal turn: the person's goal, then the criteria the app will check and the rules.
@@ -1478,7 +1489,7 @@ pub fn goal_prompt(goal: &str, criteria: &[Criterion], words: &PromptWords) -> S
         out.push_str("\n\n");
         out.push_str(&words.rules);
     }
-    out
+    asking_report(out, words)
 }
 
 /// MC-137: the improvement turn of `lens`.
@@ -1518,7 +1529,7 @@ pub fn repair_prompt(n: u32, max: u32, guard: &Guard, summary: &str, words: &Pro
         out.push_str("\n\n");
         out.push_str(summary);
     }
-    out
+    asking_report(out, words)
 }
 
 // ── the driver ───────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2424,13 +2435,12 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         previous_hash = Some(hash);
         if let Some(reason) = rejected {
             let n = record.iterations.len() as u32 + 1;
-            prompt = Some(
-                words
-                    .judge_rejected
-                    .replace("{n}", &n.to_string())
-                    .replace("{max}", &record.limits.max_iterations.to_string())
-                    .replace("{reason}", &reason),
-            );
+            let text = words
+                .judge_rejected
+                .replace("{n}", &n.to_string())
+                .replace("{max}", &record.limits.max_iterations.to_string())
+                .replace("{reason}", &reason);
+            prompt = Some(asking_report(text, words));
             continue;
         }
         let round = RoundResult {
@@ -3010,6 +3020,16 @@ mod tests {
         let goal = goal_prompt("정비", &criteria, &words());
         assert!(goal.contains("- JS/TS 테스트가 모두 통과 (mobile) (`npm test` · mobile)"), "{goal}");
         assert!(goal.contains("- Rust 테스트가 모두 통과 (`cargo test` · native/tauri)"), "{goal}");
+    }
+
+    /// MC-231: the final report shows the newest goal or repair answer, so each of those turns asks for one that tells of the whole loop.
+    #[test]
+    fn the_goal_and_repair_turns_ask_for_the_final_report() {
+        let words = PromptWords { final_report: "REPORT".into(), ..PromptWords::default() };
+        let criteria = [command_criterion("tests", "npm test")];
+        assert!(goal_prompt("goal", &criteria, &words).ends_with("\n\nREPORT"));
+        assert!(repair_prompt(2, 3, &Guard::default(), "one failed", &words).ends_with("one failed\n\nREPORT"));
+        assert!(!improve_prompt(1, 1, Lens::Ux, &words).contains("REPORT"));
     }
 
     /// MC-131: a loop's command check outlasts a whole test suite: longer than verify's default, within its maximum.

@@ -1766,6 +1766,7 @@ fn words(host: &Host) -> PromptWords {
         lens_performance: l.get("loop.host.lens.performance"),
         lens_ux: l.get("loop.host.lens.ux"),
         judge_rejected: l.get("loop.host.prompt.judgeRejected"),
+        final_report: l.get("loop.host.prompt.finalReport"),
     }
 }
 
@@ -2806,6 +2807,7 @@ mod tests {
                 "loop.host.lens.performance",
                 "loop.host.lens.ux",
                 "loop.host.prompt.judgeRejected",
+                "loop.host.prompt.finalReport",
                 "loop.host.judge.ssh",
                 "loop.host.judge.noAgent",
                 "loop.host.judge.noDiff",

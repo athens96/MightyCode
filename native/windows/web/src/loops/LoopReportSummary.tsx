@@ -8,14 +8,16 @@ import { clockOf } from '../shell/reportRules';
 import { StatusGlyph } from '../shell/parts';
 import {
   criterionDetail, criterionTitle, formatDurationMs, formatMinutes, formatUsd, improveEndWords,
-  improvementChip, iterationProgress, judgeName, lensWords, meterFraction, verdictChip,
+  improvementChip, isFinished, iterationProgress, judgeName, lensWords, meterFraction, verdictChip,
   type LoopTone,
 } from './model';
 import {
   diffShare, formatSignedDelta, isLongGoal, splitFilePath,
   type AggregatedFile, type LoopReportSummary as ReportData,
 } from './report';
+import { LoopFinalReport } from './LoopFinish';
 import { turnLabel } from './LoopRoundCard';
+import type { LoopRoundsAnswer } from './rounds';
 import type { CriterionStatus, LoopRecord } from './types';
 
 const criterionMark: Record<CriterionStatus, string> = {
@@ -53,57 +55,38 @@ export function DiffBar({ added, removed }: { added: number; removed: number }) 
   );
 }
 
-/** Executive verdict banner: status headline, collapsible goal, context meta, and review/merge CTA. */
+/** The verdict, what the loop is for and its context; MC-231: once it ended, the whole final report (what it did, what changed). */
 export const LoopReportHero = memo(function LoopReportHero({
   loop,
   report,
   stopLabel,
   paneTitle,
   branch,
+  rounds,
   onViewPane,
-  onDiscard,
-  discardBusy = false,
-  mergeAction = null,
-  baseBranch,
-  onMerge,
-  onCloseLoop,
-  onResolve,
-  mergeBlocked = false,
-  mergeNote = null,
+  onJumpToTurn,
 }: {
   loop: LoopRecord;
   report: ReportData;
   stopLabel: string;
   paneTitle?: string;
   branch?: string;
+  rounds: LoopRoundsAnswer | null;
   onViewPane: () => void;
-  /** MC-191: offered beside merging when the loop's own bot holds unmerged work. */
-  onDiscard?: () => void;
-  discardBusy?: boolean;
-  /** MC-203: the bot pane's merge the report offers for unmerged work (null: none to offer now). */
-  mergeAction?: 'merge' | 'commitMerge' | null;
-  baseBranch?: string;
-  onMerge?: () => void;
-  /** MC-203: once the work is merged, the loop can be closed from here. */
-  onCloseLoop?: () => void;
-  /** MC-206: offered after a merge was refused for a conflict: the bot is asked to resolve it; the merge then steps back to 다시 병합. */
-  onResolve?: () => void;
-  /** MC-206: the bot is working in its pane: no merge until it is done. */
-  mergeBlocked?: boolean;
-  /** MC-206: why the last merge did not happen, or what happens now (the bot resolving). */
-  mergeNote?: string | null;
+  onJumpToTurn: (turnKey: string) => void;
 }) {
   const { t } = useServices();
   const [goalExpanded, setGoalExpanded] = useState(false);
   useEffect(() => { setGoalExpanded(false); }, [loop.id]);
 
+  const finished = isFinished(loop);
   const longGoal = isLongGoal(loop.goal);
   const startClock = clockOf(loop.startedAt);
   const endClock = loop.finishedAt ? clockOf(loop.finishedAt) : '';
   const showReasonChip = Boolean(stopLabel) && !(loop.state === 'passed' && loop.stopReason === 'passed' && !loop.pauseReason);
 
   return (
-    <section className={'loop-report-hero tone-' + report.tone} data-testid="loop-report-hero">
+    <section className={'loop-report-hero tone-' + report.tone + (finished ? ' final' : '')} data-testid="loop-report-hero">
       <div className="loop-report-hero-head">
         <span className={'loop-report-hero-icon tone-' + report.tone} aria-hidden="true">
           {loop.state === 'running'
@@ -111,6 +94,7 @@ export const LoopReportHero = memo(function LoopReportHero({
             : <Icon name={heroIcons[report.tone]} size={18} weight={2} />}
         </span>
         <div className="loop-report-hero-titles">
+          {finished && <span className="loop-final-title" data-testid="loop-final-title">{t('loop.ui.final.title')}</span>}
           <div className="loop-report-hero-line">
             <h3 className="loop-report-headline" data-testid="loop-report-headline">{t(report.headlineKey)}</h3>
             {showReasonChip && (
@@ -144,8 +128,10 @@ export const LoopReportHero = memo(function LoopReportHero({
       </div>
 
       {loop.goal.trim().length > 0 && (
-        <div className="loop-report-goal-box">
-          <span className="loop-report-goal-label">{t('loop.ui.report.goalLabel')}</span>
+        <div className={finished ? 'loop-final-part' : 'loop-report-goal-box'}>
+          {finished
+            ? <h4 className="loop-final-label">{t('loop.ui.final.goal')}</h4>
+            : <span className="loop-report-goal-label">{t('loop.ui.report.goalLabel')}</span>}
           <p className={'loop-detail-goal' + (longGoal && !goalExpanded ? ' clamped' : '')} data-testid="loop-detail-goal">
             {loop.goal}
           </p>
@@ -163,53 +149,7 @@ export const LoopReportHero = memo(function LoopReportHero({
         </div>
       )}
 
-      {report.review && (
-        <div className={'loop-detail-review review-' + report.review} data-testid="loop-detail-review" data-review={report.review}>
-          {report.review === 'open' && <Icon name="git-merge" size={15} weight={2} className="loop-review-icon" />}
-          {report.review === 'merged' && <span className="loop-dot tone-done" aria-hidden="true" />}
-          <span className="loop-detail-review-words">
-            {report.review === 'open'
-              ? t('loop.ui.detail.review')
-              : report.review === 'merged'
-                ? t('loop.ui.detail.merged', { sha: (loop.mergedCommit ?? '').slice(0, 8) })
-                : t('loop.ui.detail.reviewClosed')}
-          </span>
-          {report.review === 'open' && onResolve && (
-            <button type="button" className="loop-btn primary" data-testid="loop-resolve" disabled={discardBusy}
-              title={t('loop.ui.detail.resolveHelp', { base: baseBranch || 'main' })} onClick={onResolve}>
-              {t('loop.ui.detail.resolve')}
-            </button>
-          )}
-          {report.review === 'open' && mergeAction && onMerge && (
-            <button type="button" className={onResolve ? 'loop-btn' : 'loop-btn primary'} data-testid="loop-merge" data-action={mergeAction}
-              disabled={discardBusy || mergeBlocked} title={t('loop.ui.detail.mergeHelp', { base: baseBranch || 'main' })} onClick={onMerge}>
-              <Icon name="git-merge" size={12} weight={2.2} />
-              <span>{t(onResolve ? 'loop.ui.detail.mergeAgain' : mergeAction === 'commitMerge' ? 'loop.ui.detail.commitMerge' : 'loop.ui.detail.merge')}</span>
-            </button>
-          )}
-          {report.review === 'open' && (
-            <button type="button" className={mergeAction && onMerge ? 'loop-btn' : 'loop-btn primary'} data-testid="loop-detail-review-open" onClick={onViewPane}>
-              {!(mergeAction && onMerge) && <Icon name="git-merge" size={12} weight={2.2} />}
-              <span>{t('loop.ui.detail.reviewOpen')}</span>
-            </button>
-          )}
-          {report.review === 'open' && onDiscard && (
-            <button type="button" className="loop-btn danger" data-testid="loop-discard" disabled={discardBusy}
-              title={t('loop.ui.action.discardHelp')} onClick={onDiscard}>
-              {t('loop.ui.action.discard')}
-            </button>
-          )}
-          {report.review === 'open' && mergeNote && (
-            <span className="loop-detail-review-note" role="status" data-testid="loop-merge-note">{mergeNote}</span>
-          )}
-          {report.review === 'merged' && onCloseLoop && (
-            <button type="button" className="loop-btn primary" data-testid="loop-close-loop" disabled={discardBusy}
-              title={t('loop.ui.detail.closeLoopHelp')} onClick={onCloseLoop}>
-              {t('loop.ui.detail.closeLoop')}
-            </button>
-          )}
-        </div>
-      )}
+      {finished && <LoopFinalReport loop={loop} report={report} rounds={rounds} onJumpToTurn={onJumpToTurn} />}
     </section>
   );
 });
@@ -458,8 +398,10 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
   const [judgeExpanded, setJudgeExpanded] = useState(false);
   useEffect(() => { setJudgeExpanded(false); }, [loop.id, report.latestJudgement?.judgement.at]);
   const judgeWaiting = Boolean(loop.judge && !report.latestJudgement);
+  // MC-231: a finished loop's conclusion is in its final report, at the top.
+  const conclusion = isFinished(loop) ? null : report.conclusion;
   const hasAny = Boolean(
-    report.conclusion ||
+    conclusion ||
     report.latestJudgement ||
     judgeWaiting ||
     report.improvements.total > 0 ||
@@ -470,8 +412,8 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
 
   return (
     <section className="loop-report-outcome" data-testid="loop-report-summary" aria-label={t('loop.ui.report.summaryTitle')}>
-      {report.conclusion && (
-        <ConclusionCard conclusion={report.conclusion} onJumpToTurn={onJumpToTurn} />
+      {conclusion && (
+        <ConclusionCard conclusion={conclusion} onJumpToTurn={onJumpToTurn} />
       )}
 
       {(report.latestJudgement || judgeWaiting || report.improvements.total > 0 || loop.improveEnd) && (

@@ -6,7 +6,7 @@ import { Icon } from '../icons/Icon';
 import { StatusGlyph, useCall, useMenu, type MenuItem } from '../shell/parts';
 import { closeLoopDetail, openLoopCreateIn, openLoopDetail } from './events';
 import {
-  groupLoops, isFinished, iterationProgress, loopGroupKeys, loopMatches, loopRowText, meterFraction, stateChip,
+  groupLoops, isFinished, iterationProgress, loopGroupKeys, loopMatches, loopRowText, meterFraction, rowChip,
   type LoopGroup,
 } from './model';
 import type { LoopRecord } from './types';
@@ -31,6 +31,8 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
     const local = snap.workspaces.filter((w) => !w.remote);
     return (local.find((w) => w.id === snap.activeWorkspaceId) ?? local[0])?.id ?? null;
   });
+  // One string, so a push that opens or closes no pane draws nothing here.
+  const openPanes = useStoreSelector((state) => (state.snapshot?.sessions ?? []).map((s) => s.id).join('\n')).split('\n');
   const [folded, setFolded] = useState<string[]>([]);
   const toggleGroup = (key: string) => {
     setFolded((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
@@ -65,7 +67,7 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
   };
 
   const renderRow = (loop: LoopRecord) => {
-    const chip = stateChip(loop, t);
+    const chip = rowChip(loop, openPanes.includes(loop.paneId), t);
     const text = loopRowText(loop, t, now);
     const finished = isFinished(loop);
     // MC-132: the meter shows the iterations used (a loop has no cost limit for now); the cost stays as text.

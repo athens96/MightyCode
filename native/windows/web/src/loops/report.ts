@@ -362,6 +362,16 @@ export function keptImprovementNotes(
   return notes;
 }
 
+/** MC-231: the turns whose work stayed, oldest first, each with the first line its agent answered ('' when none was kept). */
+export function reportSteps(
+  turns: readonly LoopTurn[],
+  rounds: LoopRoundsAnswer | null,
+): { turn: LoopTurn; index: number; summary: string }[] {
+  return turns
+    .map((turn, index) => ({ turn, index, summary: answerLine(roundOf(rounds, turn)?.answer ?? '') }))
+    .filter(({ turn }) => isKeptTurn(turn));
+}
+
 /** Formats a signed delta (`+4`, `-2`, `0`). */
 export function formatSignedDelta(delta: number): string {
   if (!Number.isFinite(delta) || delta === 0) return '0';
