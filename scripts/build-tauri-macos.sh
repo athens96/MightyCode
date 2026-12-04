@@ -194,7 +194,8 @@ for required in Contents/MacOS/MightyCode Contents/Info.plist Contents/Resources
     Contents/Resources/ghostty/shell-integration/zsh/.zshenv Contents/Resources/ghostty/shell-integration/bash/ghostty.bash \
     Contents/Resources/terminfo/78/xterm-ghostty Contents/Resources/pets/mighty-raccoon/pet.json \
     Contents/Resources/mods/mighty-bridge/.claude-plugin/plugin.json Contents/Resources/Agents/pi-ask-user.js \
-    Contents/Resources/Agents/opencode-questions.md Contents/Resources/ThirdPartyLicenses/Ghostty-LICENSE; do
+    Contents/Resources/Agents/opencode-questions.md Contents/Resources/ThirdPartyLicenses/Ghostty-LICENSE \
+    Contents/Resources/ThirdPartyLicenses/rust-crates-NOTICES.txt Contents/Resources/ThirdPartyLicenses/page-packages-NOTICES.txt; do
     [ -f "$APP/$required" ] || fail "the bundle lacks $required"
 done
 [ ! -e "$APP/Contents/Resources/mods/mighty-bridge/tests" ] || fail "the mod's tests/ were bundled"

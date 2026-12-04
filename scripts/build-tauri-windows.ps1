@@ -177,7 +177,7 @@ try {
     foreach ($required in @('MightyCode.exe', 'bin\mighty.exe', 'LICENSE.txt', 'build-info.json', 'claude-mods\.claude-plugin\plugin.json', 'Agents\pi-ask-user.js',
             'Agents\opencode-questions.md', 'pets\mighty-raccoon\pet.json', 'pets\mighty-raccoon\spritesheet.webp', 'Assets\MightyCode.ico',
             'ThirdPartyLicenses\WebView2-LICENSE.txt', 'ThirdPartyLicenses\WebView2-NOTICE.txt', 'ThirdPartyLicenses\xterm-LICENSE',
-            'ThirdPartyLicenses\lucide-LICENSE')) {
+            'ThirdPartyLicenses\lucide-LICENSE', 'ThirdPartyLicenses\rust-crates-NOTICES.txt', 'ThirdPartyLicenses\page-packages-NOTICES.txt')) {
         if (-not (Test-Path (Join-Path $OutputDirectory $required) -PathType Leaf)) { throw "the package lacks $required" }
     }
     # What the 0.4.x stager refuses (AppUpdateService.Stage): a second MightyCode.exe anywhere, or a link.
