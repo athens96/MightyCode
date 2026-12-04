@@ -100,7 +100,8 @@ fn the_conclusions_and_the_plan_name_the_same_tasks() {
 fn the_record_names_every_task_and_the_wiki_page() {
     let record = research("일감 기록");
     let mut expected = planned();
-    expected.extend(["MC-161".to_string(), "MC-162".to_string()]);
+    // The research, the bundle, and the second look of 2026-12-04 that changed the order.
+    expected.extend(["MC-161".to_string(), "MC-162".to_string(), "MC-240".to_string()]);
     assert_eq!(record.iter().map(|row| row[0].clone()).collect::<BTreeSet<_>>(), expected);
     assert_eq!(record.len(), expected.len(), "a task is recorded twice");
     let ids: BTreeSet<&String> = record.iter().map(|row| &row[2]).collect();
