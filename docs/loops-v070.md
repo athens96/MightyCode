@@ -23,7 +23,7 @@
   - `.cargo/config.toml`/`.cargo/config`를 가드 잠금 대상에 추가해 Cargo 테스트 러너 우회를 차단.
   - `valid_loop_id()`로 `guard_path()` 경로 탐색 차단; `scan_local_file()`에서 심볼릭 링크·루트 탈출 거부 및 대용량 파일 스트리밍 SHA-256 해싱.
   - `strip_steering()`이 모든 심볼릭 링크와 추가 에이전트 지침 파일(`.windsurfrules`, `.clinerules`, `GEMINI.md`, `.gemini/`, `.aider.conf.yml` 등)까지 제거.
-  - `judge_prompt_with_secrets()`와 `summarize()`에서 `worktree.env` 커스텀 비밀값을 이중 마스킹.
+  - `judge_prompt_with_secrets()`, `summarize()`, `post_agent_note()`(`loop_worktree_secrets` + `sanitize_agent_note_with_secrets`)에서 `worktree.env` 커스텀 비밀값을 이중 마스킹.
   - `tests_ran()`에 포화 산술(`saturating_add`/`sub`) 적용, `ask_bot` 루프 메모 라우팅 전 `bot_guard::must_ask`·`may_ask` 강제, 완료된 루프에는 `post_agent_note` 거부.
   - `<agent-note>` 내부 닫는 태그 무력화 및 제어·Bidi 문자 제거(`sanitize_note_text`).
 - **웹·모바일 보안**:
@@ -35,6 +35,7 @@
   - **반복 1**: `loops.json` 디스크 쓰기 락 분리, 퇴출 루프의 `loop_rounds` 파일 정리, `run_shown()` 4 KiB tail 복사, `loopDraft`·`sweep_judge_copies()` `spawn_blocking` 오프로드, `phone_loops::act()` 전체 복제 제거.
   - **반복 2**: `.rs` 파일에 언어별 skip 집계(`count_skips_for`)를 도입해 Rust `Iterator::skip` 호출이 JS/Python `.skip(` 마커로 오탐되지 않도록 교정.
   - **반복 3 (독립 판정 지적 수정)**: `StoreCell`(모노토닉 리비전 `rev` + `write` 락 획득 후 `state`에서 최신 스냅샷 재직렬화 + 이미 반영된 리비전 쓰기 병합)로 교체해, `fsync` 중 상태 조회 블로킹은 계속 피하면서도 동시 저장 시 오래된 스냅샷이 최신 `loops.json`을 덮어쓰는 순서 역전 결함을 원천 차단하고 회귀 테스트 2건을 추가.
+  - **반복 4 (독립 판정 지적 수정)**: `bot.rs`의 `ASK_BOT` 분기에서 `if let` 조건의 `host.view()` 임시 뮤텍스 가드가 `may_ask`/`post_agent_note` 호출까지 살아 있어 발생하던 비재진입 뮤텍스 교착을 `bot_pane_id()` + `route_ask_to_active_loop()`로 제거하고 `status_for_agent()`의 `host.view()` 범위를 축소했으며, `post_agent_note()`에도 `worktree.env` 비밀값 이중 마스킹을 적용하고 비재진입 뮤텍스 교착·비밀값 마스킹 회귀 테스트 2건을 추가.
 - **웹·모바일 UI**:
   - `useLoopLine(paneId)` 단일 창 구독, `Shell` 선택 루프 범위 구독, `LoopDetail` 단일 `shallowEqual` 셀렉터 + `now={turn.running ? now : 0}`, `LoopFinalReport`·`LoopRoundCard`·`LoopProgressCard`·모바일 `LoopRow`·`LoopRoundCard` `React.memo`.
   - `useLoopRounds` in-flight/visibility/digest 중복 억제, 모바일 `turns.indexOf` O(T²) → `turnIndexByKey` Map, 완료 루프 `<LoopsPoller>` 미마운트 및 `AppState !== 'active'` 시 4초 폴링 중단.
@@ -73,8 +74,7 @@ MightyWork `MC` 프로젝트(`v0.7.0`)에서 2026-12-04 기준 직접 조회·�
    - 모바일 앱에서 `/m1/loops/:id/note` 암호화 경로로 진행 중 루프에 상태 메시지를 직접 보내고, 병합 후 릴리즈 준비 체크 요약을 바로 확인.
    - 봇 트리거 UI에 `loop.passed` / `loop.merged` 프리셋과 메인 프로젝트 체인지로그·릴리즈 체크리스트 점검 템플릿 제공.
 2. **보안 (`MC-238`)**
-   - `post_agent_note()`에서도 워크스페이스 `worktree.env` 커스텀 비밀값을 `redact_with`로 이중 마스킹.
-   - 동일 발신자(`fromPaneId`/`from`)의 단시간 반복 `loopAddNote` 호출에 속도 제한을 걸어 FIFO 20개 상한에서 중요 메모가 밀려나는 것을 방지하고 감사 로그 기록.
+   - (`post_agent_note()`의 `worktree.env` 비밀값 이중 마스킹은 반복 4에서 선반영 완료) 동일 발신자(`fromPaneId`/`from`)의 단시간 반복 `loopAddNote` 호출에 속도 제한을 걸어 FIFO 20개 상한에서 중요 메모가 밀려나는 것을 방지하고 감사 로그 기록.
 3. **성능 (`MC-239`)**
    - `loops::push()`가 3초 진행 틱마다 최대 50개 `LoopRecord` 전체를 보내는 대신 변경 루프 델타/리비전 기반으로 푸시.
    - `loop_rounds::keep()`의 체크별 전체 파일 동기 읽기/쓰기를 루프별 메모리 캐시와 일괄 플러시로 전환.

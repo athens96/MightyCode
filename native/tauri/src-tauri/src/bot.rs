@@ -48,13 +48,15 @@ pub async fn tool(host: &Arc<Host>, caller: &str, tool: &str, value: &str) -> Re
         LIST_BOTS => Ok(json!({ "bots": list(host, caller) })),
         ASK_BOT => {
             let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or_default();
+            // Resolve target pane id in its own scope so `host.view()`'s non-reentrant mutex guard is always dropped
+            // before `must_ask`, `may_ask`, `caller_and_title`, or `post_agent_note` re-acquire `host.view()`.
+            let target = bot_pane_id(host, &bot);
             // MC-144: a bot that may do more than the agent asking waits for the person's word (even when it runs a loop).
-            let target = host.view().snapshot.bot_pane(&bot).map(|p| p.id().to_string());
-            if let Some(target) = target.filter(|target| target != caller && crate::bot_guard::must_ask(host, caller, target)) {
+            if let Some(target_id) = target.as_deref().filter(|t| *t != caller && crate::bot_guard::must_ask(host, caller, t)) {
                 // What would be refused anyway does not bother the person.
                 let refused = match may_ask(host, caller, &bot) {
                     Err(refusal) => Some(refusal.words(host)),
-                    Ok(_) => crate::bot_guard::ask_person(host, caller, &target, shown(&bot).trim_start_matches('@'), prompt).err(),
+                    Ok(_) => crate::bot_guard::ask_person(host, caller, target_id, shown(&bot).trim_start_matches('@'), prompt).err(),
                 };
                 return Ok(match refused {
                     Some(words) => json!({ "bot": shown(&bot), "refused": words }),
@@ -64,24 +66,19 @@ pub async fn tool(host: &Arc<Host>, caller: &str, tool: &str, value: &str) -> Re
             // A bot currently running or paused in a loop must never receive `control_send` from another agent
             // (which would abort the loop as `stopReason: "person"`). Enforce `may_ask` first (budget, pause, asleep, no bot-chain),
             // then deliver the peer message safely as a non-authoritative loop status note and return the live structured status.
-            if let Some(target_pane) = host.view().snapshot.bot_pane(&bot).map(|p| p.id().to_string())
-                && let Some(active_loop) = crate::loops::active_for_pane(host, &target_pane)
-            {
-                if let Err(refusal) = may_ask(host, caller, &bot) {
-                    return Ok(json!({ "bot": shown(&bot), "refused": refusal.words(host) }));
-                }
-                let (caller_name, target_title) = caller_and_title(host, caller, &target_pane);
-                return match crate::loops::post_agent_note(host, &active_loop.id, &caller_name, Some(caller.to_string()), prompt) {
-                    Ok((updated, loop_status)) => Ok(json!({
-                        "bot": shown(&bot),
-                        "pane": target_title,
-                        "loopId": updated.id,
-                        "deliveredToLoop": true,
-                        "loopStatus": loop_status,
-                        "next": "bot_answer",
-                    })),
-                    Err(words) => Ok(json!({ "bot": shown(&bot), "refused": words })),
-                };
+            if let Some(response) = route_ask_to_active_loop(
+                &bot,
+                || target.clone(),
+                |pane| crate::loops::active_for_pane(host, pane).map(|r| r.id),
+                || may_ask(host, caller, &bot).map(|_| ()).map_err(|r| r.words(host)),
+                |pane, loop_id| {
+                    let (caller_name, target_title) = caller_and_title(host, caller, pane);
+                    let (updated, loop_status) =
+                        crate::loops::post_agent_note(host, loop_id, &caller_name, Some(caller.to_string()), prompt)?;
+                    Ok((updated.id, target_title, loop_status))
+                },
+            ) {
+                return Ok(response);
             }
             // A refusal is an answer with its reason: a tool error reaches the agent only as the socket's one fixed sentence.
             let (pane, receipt) = match ask(host, caller, &bot, prompt).await {
@@ -92,8 +89,9 @@ pub async fn tool(host: &Arc<Host>, caller: &str, tool: &str, value: &str) -> Re
             Ok(json!({ "bot": shown(&bot), "pane": title, "sent": receipt, "next": "bot_answer" }))
         }
         BOT_ANSWER => {
-            let pane = host.view().snapshot.bot_pane(&bot).map(|p| p.id().to_string());
-            let Some(pane) = pane else { return Ok(json!({ "bot": shown(&bot), "refused": AskRefusal::NoBot(shown(&bot)).words(host) })) };
+            let Some(pane) = bot_pane_id(host, &bot) else {
+                return Ok(json!({ "bot": shown(&bot), "refused": AskRefusal::NoBot(shown(&bot)).words(host) }));
+            };
             if args.get("wait").and_then(Value::as_bool).unwrap_or(false) {
                 let until = tokio::time::Instant::now() + ANSWER_WAIT;
                 while state(host, &pane) == Some("running") && tokio::time::Instant::now() < until {
@@ -109,6 +107,39 @@ pub async fn tool(host: &Arc<Host>, caller: &str, tool: &str, value: &str) -> Re
         }
         _ => Err("Unknown agent tool.".into()),
     }
+}
+
+/// Looks up a bot's pane id while releasing `host.view()` before returning.
+fn bot_pane_id(host: &Host, bot: &str) -> Option<String> {
+    host.view().snapshot.bot_pane(bot).map(|p| p.id().to_string())
+}
+
+/// Routes an `ask_bot` request to an active loop as a non-interrupting status note instead of `control_send`.
+/// Resolves `target_pane` in its own statement before running `lookup_active_loop`, `check_may_ask`, or `post_note`
+/// so no non-reentrant view lock can ever remain held across downstream calls.
+pub(crate) fn route_ask_to_active_loop(
+    bot: &str,
+    resolve_target: impl FnOnce() -> Option<String>,
+    lookup_active_loop: impl FnOnce(&str) -> Option<String>,
+    check_may_ask: impl FnOnce() -> Result<(), String>,
+    post_note: impl FnOnce(&str, &str) -> Result<(String, Option<String>, Value), String>,
+) -> Option<Value> {
+    let target_pane = resolve_target()?;
+    let loop_id = lookup_active_loop(&target_pane)?;
+    if let Err(words) = check_may_ask() {
+        return Some(json!({ "bot": shown(bot), "refused": words }));
+    }
+    Some(match post_note(&target_pane, &loop_id) {
+        Ok((updated_id, target_title, loop_status)) => json!({
+            "bot": shown(bot),
+            "pane": target_title,
+            "loopId": updated_id,
+            "deliveredToLoop": true,
+            "loopStatus": loop_status,
+            "next": "bot_answer",
+        }),
+        Err(words) => json!({ "bot": shown(bot), "refused": words }),
+    })
 }
 
 /// A name as the agent sees it: `@리뷰어` (as the bot's own name says it when there is one).

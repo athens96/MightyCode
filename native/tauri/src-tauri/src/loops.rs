@@ -196,19 +196,22 @@ pub fn status_for_agent(host: &Host, record: &LoopRecord) -> Value {
     let summary = record.status_summary();
     let mut value = serde_json::to_value(&summary).unwrap_or_else(|_| json!({}));
     if let Some(map) = value.as_object_mut() {
-        let view = host.view();
-        if let Some(ws) = view.snapshot.workspace(&record.workspace_id) {
-            map.insert("workspace".into(), json!(ws.name()));
+        let (workspace, branch, base_branch) = {
+            let view = host.view();
+            let ws = view.snapshot.workspace(&record.workspace_id).map(|w| w.name().to_string());
+            let wt = view.snapshot.session(&record.pane_id).and_then(|p| p.pane_worktree.as_ref());
+            let branch = wt.and_then(|w| w.branch.clone()).filter(|b| !b.is_empty());
+            let base = wt.and_then(|w| w.base_branch.clone()).filter(|b| !b.is_empty());
+            (ws, branch, base)
+        };
+        if let Some(ws) = workspace {
+            map.insert("workspace".into(), json!(ws));
         }
-        if let Some(pane) = view.snapshot.session(&record.pane_id)
-            && let Some(wt) = pane.pane_worktree.as_ref()
-        {
-            if let Some(branch) = wt.branch.as_deref().filter(|b| !b.is_empty()) {
-                map.insert("branch".into(), json!(branch));
-            }
-            if let Some(base) = wt.base_branch.as_deref().filter(|b| !b.is_empty()) {
-                map.insert("baseBranch".into(), json!(base));
-            }
+        if let Some(branch) = branch {
+            map.insert("branch".into(), json!(branch));
+        }
+        if let Some(base) = base_branch {
+            map.insert("baseBranch".into(), json!(base));
         }
         if record.state == LoopState::Running
             && let Some(progress) = progress_value(&record.id)
@@ -229,6 +232,34 @@ pub fn status_for_agent(host: &Host, record: &LoopRecord) -> Value {
     value
 }
 
+/// Redacts generic secrets and workspace `worktree.env` values, strips control/Bidi chars, and caps note length.
+pub(crate) fn sanitize_agent_note_with_secrets(raw_text: &str, secrets: &[String]) -> String {
+    let redacted = crate::verify::redact_with(raw_text, secrets);
+    loops::sanitize_note_text(&redacted, loops::MAXIMUM_AGENT_NOTE_CHARS)
+}
+
+fn loop_worktree_secrets(host: &Host, workspace_id: &str, pane_id: &str) -> Vec<String> {
+    let folders = {
+        let view = host.view();
+        view.snapshot.workspace(workspace_id).filter(|w| !w.is_ssh() && w.remote.is_none()).map(|w| {
+            let ws_path = PathBuf::from(w.path());
+            let folder = view
+                .snapshot
+                .session(pane_id)
+                .and_then(|p| p.working_folder.as_deref())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| ws_path.clone());
+            (folder, ws_path)
+        })
+    };
+    let Some((folder, ws_path)) = folders else { return Vec::new() };
+    mighty_delegation::mighty_yaml::load_from_folder_with_local_fallback(&folder, &ws_path)
+        .ok()
+        .flatten()
+        .map(|loaded| loaded.config.worktree.env.into_values().filter(|v| !v.trim().is_empty()).collect())
+        .unwrap_or_default()
+}
+
 /// Delivers a peer agent's status message/note to loop `id` without touching pane submission or queue state
 /// (so `person_acted()` is never triggered and a running loop keeps driving undisturbed).
 pub fn post_agent_note(
@@ -239,14 +270,23 @@ pub fn post_agent_note(
     raw_text: &str,
 ) -> Result<(LoopRecord, Value), String> {
     let l = host.locale;
-    let redacted = crate::verify::redact(raw_text);
+    let (workspace_id, pane_id) = with_store(host, |s| {
+        let Some(rec) = s.loops.iter().find(|r| r.id == id) else {
+            return (Err(l.get("loop.host.error.notFound")), false);
+        };
+        if rec.state.finished() {
+            return (Err(l.get("loop.host.error.notPaused")), false);
+        }
+        (Ok((rec.workspace_id.clone(), rec.pane_id.clone())), false)
+    })?;
+    let secrets = loop_worktree_secrets(host, &workspace_id, &pane_id);
     let note_id = mighty_core::wire::new_id();
     let at = time::now_o();
-    let clean_text = loops::sanitize_note_text(&redacted, loops::MAXIMUM_AGENT_NOTE_CHARS);
+    let clean_text = sanitize_agent_note_with_secrets(raw_text, &secrets);
     if clean_text.is_empty() {
         return Err("Invalid request.".into());
     }
-    let clean_from = loops::sanitize_note_text(from, loops::MAXIMUM_AGENT_NOTE_FROM_CHARS);
+    let clean_from = loops::sanitize_note_text(&crate::verify::redact_with(from, &secrets), loops::MAXIMUM_AGENT_NOTE_FROM_CHARS);
     let clean_from = if clean_from.is_empty() { "agent".to_string() } else { clean_from };
     let note = loops::LoopAgentNote {
         id: note_id.clone(),

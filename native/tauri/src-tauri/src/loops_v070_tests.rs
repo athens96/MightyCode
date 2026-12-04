@@ -2,11 +2,18 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Mutex};
+use std::time::Duration;
 
+use mighty_core::model::{AppSnapshot, PaneBot, RunSession, Workspace};
 use mighty_delegation::loops::{LoopAgentNote, LoopRecord, LoopState, command_criterion, normalize_criteria};
+use serde_json::json;
 
-use crate::loops::{Store, StoreCell, judge_prompt_with_secrets, merge_agent_notes, scan_local_file, strip_steering, valid_loop_id};
+use crate::bot::route_ask_to_active_loop;
+use crate::loops::{
+    Store, StoreCell, judge_prompt_with_secrets, merge_agent_notes, sanitize_agent_note_with_secrets, scan_local_file, strip_steering,
+    valid_loop_id,
+};
 
 struct TempDir(PathBuf);
 
@@ -251,4 +258,129 @@ fn store_cell_concurrent_writers_persist_exact_latest_state() {
     let disk_ids: Vec<String> = on_disk.loops.iter().map(|l| l.id.clone()).collect();
     assert_eq!(expected_ids.len(), threads * per_thread);
     assert_eq!(disk_ids, expected_ids, "final loops.json on disk must match exact latest in-memory store");
+}
+
+#[test]
+fn ask_bot_active_loop_routing_never_deadlocks_non_reentrant_view_mutex() {
+    let dir = TempDir::new("ask-bot-lock");
+    let file = dir.path().join("loops.json");
+    let cell = Arc::new(StoreCell::default());
+
+    let mut active = sample_loop("loop-live", "Ship v0.7.0");
+    active.pane_id = "pane-bot".into();
+    active.state = LoopState::Running;
+    active.bot = Some("loopbot".into());
+    cell.with_state(&file, true, |s| {
+        s.enabled = true;
+        s.loops.push(active);
+        ((), true)
+    });
+
+    let mut snapshot = AppSnapshot::default();
+    snapshot.workspaces_mut().push(Workspace { id: Some("ws-1".into()), name: Some("app".into()), path: Some("/tmp/app".into()), ..Default::default() });
+    snapshot.sessions_mut().push(Arc::new(RunSession {
+        id: Some("pane-caller".into()),
+        workspace_id: Some("ws-1".into()),
+        title: Some("Reviewer".into()),
+        ..Default::default()
+    }));
+    snapshot.sessions_mut().push(Arc::new(RunSession {
+        id: Some("pane-bot".into()),
+        workspace_id: Some("ws-1".into()),
+        title: Some("루프 · Ship v0.7.0".into()),
+        bot: Some(PaneBot { handle: "loopbot".into(), ..Default::default() }),
+        ..Default::default()
+    }));
+    // Non-reentrant `std::sync::Mutex` mirrors `Host::view()`: holding its guard across `may_ask` or `post_note` deadlocks.
+    let view = Arc::new(Mutex::new(snapshot));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let view_t = Arc::clone(&view);
+    let cell_t = Arc::clone(&cell);
+    let file_t = file.clone();
+    std::thread::spawn(move || {
+        let res = route_ask_to_active_loop(
+            "@loopbot",
+            || view_t.lock().unwrap().bot_pane("@loopbot").map(|p| p.id().to_string()),
+            |pane| {
+                cell_t.with_state(&file_t, false, |s| {
+                    (
+                        s.loops
+                            .iter()
+                            .find(|r| r.pane_id == pane && matches!(r.state, LoopState::Running | LoopState::Paused))
+                            .map(|r| r.id.clone()),
+                        false,
+                    )
+                })
+            },
+            || {
+                // Mirrors `may_ask`: re-acquires the same non-reentrant view mutex on the same thread.
+                let guard = view_t.lock().unwrap();
+                assert!(guard.bot_pane("@loopbot").is_some());
+                assert!(guard.session("pane-caller").is_some());
+                Ok(())
+            },
+            |pane, loop_id| {
+                // Mirrors `caller_and_title` + `post_agent_note` + `status_for_agent`: re-acquires view mutex again.
+                let (from, title) = {
+                    let guard = view_t.lock().unwrap();
+                    let from = guard.session("pane-caller").map(|p| p.title().to_string()).unwrap_or_default();
+                    let title = guard.session(pane).map(|p| p.title().to_string());
+                    (from, title)
+                };
+                let updated = cell_t.with_state(&file_t, true, |s| {
+                    let rec = s.loops.iter_mut().find(|r| r.id == loop_id).unwrap();
+                    rec.push_agent_note("n-1".into(), &from, Some("pane-caller".into()), "Backend API ready", "2026-12-04T11:50:00Z".into());
+                    (rec.clone(), true)
+                });
+                let _status_view = view_t.lock().unwrap();
+                Ok((updated.id.clone(), title, json!(updated.status_summary())))
+            },
+        );
+        let _ = tx.send(res);
+    });
+
+    let answer = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("ask_bot active-loop path must never deadlock on non-reentrant view mutex")
+        .expect("active loop should handle ask_bot directly");
+    assert_eq!(answer["deliveredToLoop"], json!(true));
+    assert_eq!(answer["loopId"], json!("loop-live"));
+    assert_eq!(answer["bot"], json!("@loopbot"));
+    assert_eq!(answer["next"], json!("bot_answer"));
+    assert_eq!(answer["loopStatus"]["unreadNotes"], json!(1));
+
+    // When `may_ask` refuses, no note is delivered and the refusal message is returned.
+    let refused = route_ask_to_active_loop(
+        "@loopbot",
+        || view.lock().unwrap().bot_pane("@loopbot").map(|p| p.id().to_string()),
+        |_| Some("loop-live".into()),
+        || Err("Over daily budget".into()),
+        |_, _| panic!("post_note must not be called when may_ask refuses"),
+    )
+    .expect("refusal should be returned");
+    assert_eq!(refused["refused"], json!("Over daily budget"));
+    assert!(refused.get("deliveredToLoop").is_none());
+
+    // When the target bot has no active loop, returns None so `ask_bot` falls through to normal `ask`.
+    let normal = route_ask_to_active_loop(
+        "@loopbot",
+        || view.lock().unwrap().bot_pane("@loopbot").map(|p| p.id().to_string()),
+        |_| None,
+        || panic!("may_ask in loop route must not run for non-loop bots"),
+        |_, _| panic!("post_note must not run for non-loop bots"),
+    );
+    assert!(normal.is_none());
+}
+
+#[test]
+fn post_agent_note_redacts_worktree_env_secrets_and_strips_bidi() {
+    let secrets = vec!["CUSTOM_WT_SECRET_XYZ_999".to_string()];
+    let cleaned = sanitize_agent_note_with_secrets(
+        "deploy ready with \u{202E}CUSTOM_WT_SECRET_XYZ_999 and sk-ant-api03-1234567890abcdef1234567890abcdef",
+        &secrets,
+    );
+    assert!(!cleaned.contains("CUSTOM_WT_SECRET_XYZ_999"), "workspace worktree.env secret must be redacted");
+    assert!(!cleaned.contains("1234567890abcdef"), "generic API key must be redacted");
+    assert!(!cleaned.contains('\u{202E}'), "Bidi override character must be stripped");
 }
