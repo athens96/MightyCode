@@ -167,10 +167,14 @@ export const LoopAgentNotesCard = memo(function LoopAgentNotesCard({
             className="dialog-field loop-note-input"
             data-testid="loop-note-input"
             value={noteText}
+            maxLength={800}
             disabled={sending || disabled}
             placeholder={t('loop.ui.notes.placeholder')}
             aria-label={t('loop.ui.notes.placeholder')}
-            onChange={(event) => setNoteText(event.target.value)}
+            onChange={(event) => {
+              onError(null);
+              setNoteText(event.target.value);
+            }}
           />
           <button
             type="submit"

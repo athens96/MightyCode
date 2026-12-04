@@ -310,6 +310,12 @@ export function sanitizeDisplayText(value: string): string {
   return value.replace(DISPLAY_CONTROL_BIDI_RE, '');
 }
 
+/** Counts queued (undelivered) peer agent status notes on an active loop for list-row badges. */
+export function unreadAgentNotesCount(loop: Pick<MobileLoop, 'state' | 'agentNotes'>): number {
+  if (isFinished(loop) || !loop.agentNotes || loop.agentNotes.length === 0) return 0;
+  return loop.agentNotes.reduce((sum, note) => sum + (note.delivered ? 0 : 1), 0);
+}
+
 const PAUSE_GUIDE_KEYS: Readonly<Record<string, string>> = {
   usageLimit: 'loop.ui.pause.guide.usageLimit',
   judgeRejected: 'loop.ui.pause.guide.judgeRejected',

@@ -11,13 +11,15 @@ import sidebarSource from '../shell/Sidebar.tsx?raw';
 import shellSource from '../shell/Shell.tsx?raw';
 import worktreeBarSource from '../pane/WorktreeBar.tsx?raw';
 import reportBoxSource from '../shell/ReportBox.tsx?raw';
+import { LoopBand } from './LoopBand';
 import { LoopAgentNotesCard, LoopDetail, openMainProjectTasks, openMainProjectWorkMap } from './LoopDetail';
 import { closeLoopDetailEvent } from './events';
 import { resolveEventPaneId } from '../shell/Shell';
-import { LoopFinalReport, LoopFinishBar } from './LoopFinish';
+import { LoopFinalReport, LoopFinishBar, finishStepStates } from './LoopFinish';
 import { LoopProgressCard } from './LoopProgressCard';
 import { LoopRoundCard } from './LoopRoundCard';
-import { loopReview, pauseGuideKey, sanitizeDisplayText, whyProgressNow } from './model';
+import { LoopTab } from './LoopTab';
+import { loopReview, pauseGuideKey, sanitizeDisplayText, unreadAgentNotesCount, whyProgressNow } from './model';
 import { buildLoopReport, formatLoopReportMarkdown } from './report';
 import type { LoopRound, LoopRoundsAnswer } from './rounds';
 import type { LoopRecord } from './types';
@@ -439,5 +441,54 @@ describe('v0.7.0 loop completion — usability, release handoff, security & perf
     const detailBody = loopDetailSource.slice(detailStart);
     expect(detailBody).not.toContain('setNoteText');
     expect(detailBody).toContain('EMPTY_AGENT_NOTES');
+    expect(html).toContain('maxLength="800"');
+  });
+
+  it('highlights exactly one active step in LoopFinishBar and surfaces unread peer notes in LoopTab and LoopBand', () => {
+    // 1. Stepper never highlights two steps as `now` at once and advances Release -> Finish after handoff.
+    expect(finishStepStates(true, true, false)).toEqual({ merge: 'now', release: 'later', close: 'later' });
+    expect(finishStepStates(false, true, false)).toEqual({ merge: 'done', release: 'now', close: 'later' });
+    expect(finishStepStates(false, true, true)).toEqual({ merge: 'done', release: 'done', close: 'now' });
+    expect(finishStepStates(false, false, false)).toEqual({ merge: 'done', release: null, close: 'now' });
+
+    const mergedLoop = makeLoop({ state: 'passed', mergedCommit: '7ca7005f61a4' });
+    const mergedHtml = render(
+      createElement(LoopFinishBar, {
+        loop: mergedLoop,
+        report: buildLoopReport(mergedLoop, null, false),
+        onViewPane: () => {},
+        baseBranch: 'main',
+        onOpenGit: () => {},
+        onOpenTasks: () => {},
+        onOpenWorkMap: () => {},
+        onCloseLoop: () => {},
+      }),
+      tEn,
+    );
+    expect(mergedHtml.match(/class="now"/g)).toHaveLength(1);
+    expect(mergedHtml.match(/aria-current="step"/g)).toHaveLength(1);
+
+    // 2. Unread peer agent notes surface at a glance in both Sidebar LoopTab and Pane LoopBand.
+    const activeWithNotes = makeLoop({
+      state: 'running',
+      finishedAt: null,
+      stopReason: null,
+      agentNotes: [
+        { id: 'n1', at: '2026-12-04T01:02:00Z', from: '@backend', text: 'Done', delivered: true },
+        { id: 'n2', at: '2026-12-04T01:03:00Z', from: '@qa', text: 'Check mobile layout', delivered: false },
+      ],
+    });
+    expect(unreadAgentNotesCount(activeWithNotes)).toBe(1);
+    expect(unreadAgentNotesCount({ ...activeWithNotes, state: 'passed' })).toBe(0);
+
+    const store = makeStoreWithWorkspace(true);
+    store.dispatch({ kind: 'loops', enabled: true, loops: [activeWithNotes] });
+    const tabHtml = render(createElement(LoopTab, { search: '', selectedLoopId: null }), tEn, store);
+    expect(tabHtml).toContain('data-testid="sidebar-loop-unread-notes"');
+    expect(tabHtml).toContain('@qa: Check mobile layout');
+
+    const bandHtml = render(createElement(LoopBand, { paneId: 'p1' }), tEn, store);
+    expect(bandHtml).toContain('data-testid="pane-loop-band-notes"');
+    expect(bandHtml).toContain('@qa: Check mobile layout');
   });
 });

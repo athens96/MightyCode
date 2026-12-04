@@ -382,6 +382,12 @@ export function progressWords(loop: LoopRecord, t: Translate): string {
 // Trojan-Source Bidi overrides/isolates and C0/C1 control characters (excluding \t, \n, \r).
 const DISPLAY_CONTROL_BIDI_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
 
+/** Counts queued (undelivered) peer agent status notes on an active loop so sidebar/band surfaces unread messages at a glance. */
+export function unreadAgentNotesCount(loop: Pick<LoopRecord, 'state' | 'agentNotes'>): number {
+  if (isFinished(loop) || !loop.agentNotes || loop.agentNotes.length === 0) return 0;
+  return loop.agentNotes.reduce((sum, note) => sum + (note.delivered ? 0 : 1), 0);
+}
+
 /** Strips Trojan-Source Bidi override and non-printing control chars from untrusted display strings (paths, branches, stdout lines, notes). */
 export function sanitizeDisplayText(text: string): string {
   return text.replace(DISPLAY_CONTROL_BIDI_RE, '');

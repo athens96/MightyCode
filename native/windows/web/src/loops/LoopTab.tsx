@@ -7,6 +7,7 @@ import { StatusGlyph, useCall, useMenu, type MenuItem } from '../shell/parts';
 import { closeLoopDetail, openLoopCreateIn, openLoopDetail } from './events';
 import {
   groupLoops, isFinished, iterationProgress, loopGroupKeys, loopMatches, loopRowText, meterFraction, rowChip, sanitizeDisplayText,
+  unreadAgentNotesCount,
   type LoopGroup,
 } from './model';
 import type { LoopRecord } from './types';
@@ -78,6 +79,9 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
     const selected = loop.id === selectedLoopId;
     const safeTitle = sanitizeDisplayText(loop.title);
     const safeDetail = sanitizeDisplayText(text.detail);
+    const unreadNotes = unreadAgentNotesCount(loop);
+    const latestUnread = unreadNotes > 0 ? [...(loop.agentNotes ?? [])].reverse().find((n) => !n.delivered) : undefined;
+    const unreadPreview = latestUnread ? `${sanitizeDisplayText(latestUnread.from)}: ${sanitizeDisplayText(latestUnread.text)}` : t('loop.ui.notes.pending');
     return (
       <button
         key={loop.id}
@@ -93,6 +97,11 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
         <span className="sidebar-loop-row-head">
           {loop.state === 'running' ? <StatusGlyph tone="run" size={13} /> : <span className={'loop-dot tone-' + chip.tone} aria-hidden="true" />}
           <span className="sidebar-loop-row-title">{safeTitle}</span>
+          {unreadNotes > 0 && (
+            <span className="loop-state-chip tone-run" data-testid="sidebar-loop-unread-notes" title={unreadPreview}>
+              <Icon name="message-square-text" size={10} weight={2} /> {unreadNotes}
+            </span>
+          )}
           <span className={'loop-state-chip tone-' + chip.tone} data-testid="sidebar-loop-chip">{chip.label}</span>
         </span>
         <span className="sidebar-loop-row-sub">

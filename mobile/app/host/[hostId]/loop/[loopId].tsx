@@ -43,10 +43,10 @@ import {
   ranLong,
   roundOf,
   roundsKey,
+  rowChip,
   sanitizeDisplayText,
   sinceMs,
   stageLabel,
-  stateChip,
   stopReasonWords,
   turnLabel,
   whyProgressNow,
@@ -314,7 +314,7 @@ export default function LoopDetailScreen() {
     return <EmptyState title={t('phone.workspaces.hostNotFound.title')} icon="hosts" />;
   }
 
-  const chip = loop ? stateChip(loop, t) : null;
+  const chip = loop ? rowChip(loop, Boolean(loop.paneOpen), t) : null;
   const chipColors = chip ? toneColors(palette, chip.tone) : null;
   const elapsed = loop ? drivenMinutes(loop, now) : 0;
   const long = loop ? ranLong(loop, now) : false;

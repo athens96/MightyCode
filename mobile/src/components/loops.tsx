@@ -21,6 +21,7 @@ import {
   rowChip,
   sanitizeDisplayText,
   turnLabel,
+  unreadAgentNotesCount,
   useKindLabel,
   verdictChip,
   type LoopTurn,
@@ -67,6 +68,7 @@ export const LoopRow = memo(function LoopRow({
   const safeDetail = sanitizeDisplayText(detail);
   const long = ranLong(loop, now);
   const elapsed = drivenMinutes(loop, now);
+  const unreadNotes = unreadAgentNotesCount(loop);
 
   return (
     <Pressable
@@ -87,7 +89,7 @@ export const LoopRow = memo(function LoopRow({
           <View style={styles.spacer} />
           <Text style={[styles.stateWord, { color: toneColors(palette, chip.tone).ink }]}>{chip.label}</Text>
         </View>
-        {loop.bot || loop.workspace ? (
+        {loop.bot || loop.workspace || unreadNotes > 0 ? (
           <View style={styles.tagRow}>
             {loop.bot ? (
               <View style={styles.tag}>
@@ -100,6 +102,13 @@ export const LoopRow = memo(function LoopRow({
               <View style={styles.tag}>
                 <Text numberOfLines={1} style={styles.tagText}>
                   {sanitizeDisplayText(loop.workspace)}
+                </Text>
+              </View>
+            ) : null}
+            {unreadNotes > 0 ? (
+              <View style={styles.tag}>
+                <Text numberOfLines={1} style={styles.tagText}>
+                  {t('loop.ui.notes.title')} · {unreadNotes}
                 </Text>
               </View>
             ) : null}

@@ -121,6 +121,26 @@ export const LoopFinalReport = memo(function LoopFinalReport({ loop, report, rou
   );
 });
 
+export type FinishStepState = 'done' | 'now' | 'later';
+
+/** Computes mutually exclusive step states for `LoopFinishBar` so exactly one step is highlighted as active (`now`) at a time. */
+export function finishStepStates(
+  open: boolean,
+  hasHandoff: boolean,
+  handoffVisited: boolean,
+): { merge: FinishStepState; release: FinishStepState | null; close: FinishStepState } {
+  if (open) {
+    return { merge: 'now', release: hasHandoff ? 'later' : null, close: 'later' };
+  }
+  if (!hasHandoff) {
+    return { merge: 'done', release: null, close: 'now' };
+  }
+  if (!handoffVisited) {
+    return { merge: 'done', release: 'now', close: 'later' };
+  }
+  return { merge: 'done', release: 'done', close: 'now' };
+}
+
 /** Under the report of a loop that passed, always in sight: merge its work, hand off to main project/release, then finish the loop. */
 export const LoopFinishBar = memo(function LoopFinishBar({
   loop, report, onViewPane, onDiscard, busy = false, mergeAction = null, baseBranch, onMerge, onCloseLoop, onResolve, mergeBlocked = false, mergeNote = null,
@@ -155,11 +175,14 @@ export const LoopFinishBar = memo(function LoopFinishBar({
   onOpenWorkMap?: () => void;
 }) {
   const { t } = useServices();
+  const [handoffVisited, setHandoffVisited] = useState(false);
+  useEffect(() => { setHandoffVisited(false); }, [loop.id]);
   const { review } = report;
   const open = review === 'open';
   const merges = open && mergeAction !== null && onMerge !== undefined;
   const base = sanitizeDisplayText(baseBranch || 'main');
   const hasHandoff = Boolean(onOpenGit || onOpenTasks || onOpenWorkMap);
+  const steps = finishStepStates(open, hasHandoff, handoffVisited);
   const words = open ? t('loop.ui.finish.open', { base })
     : review === 'merged' ? t('loop.ui.detail.merged', { sha: sanitizeDisplayText((loop.mergedCommit ?? '').slice(0, 8)) })
       : review === 'closed' ? t('loop.ui.detail.reviewClosed')
@@ -171,17 +194,17 @@ export const LoopFinishBar = memo(function LoopFinishBar({
         <div className="loop-finish-words">
           {review !== null && review !== 'closed' && (
             <ol className="loop-finish-steps" aria-label={t('loop.ui.finish.steps')}>
-              <li className={open ? 'now' : 'done'} aria-current={open ? 'step' : undefined}>
-                {open ? <span className="loop-finish-number">1</span> : <Icon name="circle-check" size={14} weight={2.2} />}
+              <li className={steps.merge} aria-current={steps.merge === 'now' ? 'step' : undefined}>
+                {steps.merge === 'done' ? <Icon name="circle-check" size={14} weight={2.2} /> : <span className="loop-finish-number">1</span>}
                 {t('loop.ui.finish.stepMerge')}
               </li>
-              {hasHandoff && (
-                <li className={open ? 'later' : 'now'} aria-current={open ? undefined : 'step'}>
-                  <span className="loop-finish-number">2</span>
+              {steps.release !== null && (
+                <li className={steps.release} aria-current={steps.release === 'now' ? 'step' : undefined}>
+                  {steps.release === 'done' ? <Icon name="circle-check" size={14} weight={2.2} /> : <span className="loop-finish-number">2</span>}
                   {t('loop.ui.finish.stepRelease')}
                 </li>
               )}
-              <li className={open ? 'later' : 'now'} aria-current={!open && !hasHandoff ? 'step' : undefined}>
+              <li className={steps.close} aria-current={steps.close === 'now' ? 'step' : undefined}>
                 <span className="loop-finish-number">{hasHandoff ? 3 : 2}</span>
                 {t('loop.ui.detail.closeLoop')}
               </li>
@@ -235,21 +258,21 @@ export const LoopFinishBar = memo(function LoopFinishBar({
           )}
           {!open && onOpenGit && (
             <button type="button" className="loop-btn" data-testid="loop-handoff-git" disabled={busy}
-              title={t('loop.ui.finish.openGitHelp')} onClick={onOpenGit}>
+              title={t('loop.ui.finish.openGitHelp')} onClick={() => { setHandoffVisited(true); onOpenGit(); }}>
               <Icon name="git-branch" size={14} weight={2} />
               <span>{t('loop.ui.finish.openGit')}</span>
             </button>
           )}
           {!open && onOpenTasks && (
             <button type="button" className="loop-btn" data-testid="loop-handoff-tasks" disabled={busy}
-              title={t('loop.ui.finish.openTasksHelp')} onClick={onOpenTasks}>
+              title={t('loop.ui.finish.openTasksHelp')} onClick={() => { setHandoffVisited(true); onOpenTasks(); }}>
               <Icon name="play" size={14} weight={2} />
               <span>{t('loop.ui.finish.openTasks')}</span>
             </button>
           )}
           {!open && onOpenWorkMap && (
             <button type="button" className="loop-btn" data-testid="loop-handoff-workmap" disabled={busy}
-              title={t('loop.ui.finish.openWorkMapHelp')} onClick={onOpenWorkMap}>
+              title={t('loop.ui.finish.openWorkMapHelp')} onClick={() => { setHandoffVisited(true); onOpenWorkMap(); }}>
               <Icon name="map" size={14} weight={2} />
               <span>{t('loop.ui.finish.openWorkMap')}</span>
             </button>

@@ -11,6 +11,7 @@ import {
   pauseGuideKey,
   rowChip,
   sanitizeDisplayText,
+  unreadAgentNotesCount,
   whyProgressNow,
 } from '@/lib/loops';
 
@@ -240,5 +241,22 @@ describe('mobile v0.7.0 loop completion parity, security & performance', () => {
     });
     expect(loopReview(limitOnlyChanges, true)).toBe('open');
     expect(rowChip(limitOnlyChanges, true, t)).toEqual({ label: t('loop.ui.state.mergeWaiting'), tone: 'wait' });
+  });
+
+  it('aligns mobile detail header chip with rowChip and counts unread peer agent notes for list badges', () => {
+    const active = makeLoop({
+      state: 'running',
+      agentNotes: [
+        { id: 'n1', at: '2026-12-04T01:02:00Z', from: '@backend', text: 'API live', delivered: true },
+        { id: 'n2', at: '2026-12-04T01:03:00Z', from: '@qa', text: 'Recheck dark theme', delivered: false },
+      ],
+    });
+    expect(unreadAgentNotesCount(active)).toBe(1);
+    expect(unreadAgentNotesCount({ ...active, state: 'passed' })).toBe(0);
+
+    const componentsSource = fs.readFileSync(path.resolve(__dirname, '../components/loops.tsx'), 'utf8');
+    const detailSource = fs.readFileSync(path.resolve(__dirname, '../../app/host/[hostId]/loop/[loopId].tsx'), 'utf8');
+    expect(componentsSource).toContain('unreadAgentNotesCount(loop)');
+    expect(detailSource).toContain('rowChip(loop, Boolean(loop.paneOpen), t)');
   });
 });

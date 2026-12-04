@@ -5,7 +5,7 @@ import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
 import { openLoopDetail } from './events';
 import {
-  activeLoopForPane, criterionDetail, criterionTitle, drivenMinutes, firstFailingCriterion, formatMinutes, guardFlagWords, hasGuardFlags, iterationProgress, progressLine, ranLong, sanitizeDisplayText,
+  activeLoopForPane, criterionDetail, criterionTitle, drivenMinutes, firstFailingCriterion, formatMinutes, guardFlagWords, hasGuardFlags, iterationProgress, progressLine, ranLong, sanitizeDisplayText, unreadAgentNotesCount,
 } from './model';
 import { StatusGlyph } from '../shell/parts';
 import { useNow } from './useNow';
@@ -39,6 +39,9 @@ export function LoopBand({ paneId }: { paneId: string }) {
   // MC-141: what it does now; while the app checks, the bot itself is at rest and only this says the loop goes on.
   const doing = progressLine(loop, t, now);
   const safeTitle = sanitizeDisplayText(loop.title);
+  const unreadNotes = unreadAgentNotesCount(loop);
+  const latestUnread = unreadNotes > 0 ? [...(loop.agentNotes ?? [])].reverse().find((n) => !n.delivered) : undefined;
+  const unreadPreview = latestUnread ? `${sanitizeDisplayText(latestUnread.from)}: ${sanitizeDisplayText(latestUnread.text)}` : t('loop.ui.notes.pending');
 
   const stop = async () => {
     if (stopping) return;
@@ -87,6 +90,14 @@ export function LoopBand({ paneId }: { paneId: string }) {
           <span className="loop-band-sep" aria-hidden="true">·</span>
           <span className="loop-band-long" data-testid="pane-loop-band-long" title={t('loop.ui.long.banner', { time: formatMinutes(drivenMinutes(loop, now), t), set: formatMinutes(loop.limits.maxMinutes, t) })}>
             {t('loop.ui.long.short', { time: formatMinutes(drivenMinutes(loop, now), t) })}
+          </span>
+        </>
+      )}
+      {unreadNotes > 0 && (
+        <>
+          <span className="loop-band-sep" aria-hidden="true">·</span>
+          <span className="loop-state-chip tone-run" data-testid="pane-loop-band-notes" title={unreadPreview}>
+            <Icon name="message-square-text" size={10} weight={2} /> {unreadNotes}
           </span>
         </>
       )}
