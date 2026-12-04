@@ -150,17 +150,19 @@ Failed to resume session: This session was started in Code Mode (experimental), 
 clean() { env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" PATH="$PATH" TERM=xterm-256color LANG=en_US.UTF-8 "$@"; }
 cd "$(mktemp -d)"
 
-# 1. --settings의 env로 연 --print의 스트림에 REPL이 나오는가. 2.1.334에서는 False다.
+# 1. --settings의 env로 연 --print의 스트림에 REPL이 나오는가. 2.1.336까지 False다.
 #    True가 되면 앱의 도구 카드가 REPL을 읽도록 고쳐야 한다.
 clean claude --print --verbose --output-format stream-json --max-turns 3 \
   --settings '{"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"}}' "Run ls and tell me what it printed." </dev/null \
   | grep '^{' | tee stream.jsonl | python3 -c 'import sys; print("\"REPL\"" in sys.stdin.read())'
 
-# 2. 프로세스 환경의 1만으로 --print가 코드 모드 세션을 이어가는가. 2.1.334에서는 거절한다(exit=1).
+# 2. 프로세스 환경의 1만으로 --print가 코드 모드 세션을 이어가는가. 2.1.336까지 거절한다(exit=1).
 #    이어가기 시작하면 사용자의 셸 값만으로 앱 실행에 코드 모드가 들어올 수 있으므로 헤드리스의 0이 더 중요해진다.
 SESSION=$(python3 -c 'import json; print(json.loads(open("stream.jsonl").readline())["session_id"])')
 clean CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --print --max-turns 1 --resume "$SESSION" "ok" </dev/null; echo "exit=$?"
 ```
+
+마지막 확인: **2026-12-04, Claude Code 2.1.336.** 위 둘과 세션 기록의 `repl-mode` 줄, 거절 문구, 승인 요청의 도구 이름(`AskUserQuestion`, `ExitPlanMode`, `Bash`, `Edit`, `Write`)이 2.1.334와 같았다. 헤드리스는 `0` 그대로 둔다.
 
 ## 아직 모르는 것
 
