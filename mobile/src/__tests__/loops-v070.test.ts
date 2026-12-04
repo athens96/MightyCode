@@ -5,6 +5,7 @@ import { resetLanguage, t } from '@/lib/i18n';
 import {
   buildMobileFinalSummary,
   isNewTestAdded,
+  loopReview,
   loopTurns,
   parseLoop,
   pauseGuideKey,
@@ -204,5 +205,40 @@ describe('mobile v0.7.0 loop completion parity, security & performance', () => {
     expect(detailSource).toContain('turnIndexByKey');
     expect(detailSource).toContain('!loop || !finished ? <LoopsPoller');
     expect(detailSource).toContain('AppState.addEventListener');
+  });
+
+  it('keeps guard-unavailable and usage-limit-run merge parity on mobile', () => {
+    // Guard unavailable with stale test delta must not claim a new test was added.
+    const unavailableGuard = makeLoop({
+      requireNewTest: true,
+      guard: { protectedFiles: 10, touched: [], testsAtStart: 50, testsNow: 55, skipsAdded: 0, flags: [], unavailable: true, unavailableReason: 'sshLost' },
+    });
+    expect(isNewTestAdded(unavailableGuard)).toBe(false);
+
+    // Passed bot loop whose edits happened only in a paused usage-limit run must still show merge-waiting.
+    const limitOnlyChanges = makeLoop({
+      state: 'passed',
+      bot: 'loopbot',
+      mergedCommit: null,
+      iterations: [],
+      improvements: [],
+      limitRuns: [
+        {
+          kind: 'build',
+          n: 1,
+          lens: null,
+          runId: 'r-limit-1',
+          startedAt: '2026-12-04T01:00:00Z',
+          finishedAt: '2026-12-04T01:01:00Z',
+          changedFiles: 2,
+          added: 18,
+          removed: 3,
+          costUsd: 0.14,
+          inTurn: false,
+        },
+      ],
+    });
+    expect(loopReview(limitOnlyChanges, true)).toBe('open');
+    expect(rowChip(limitOnlyChanges, true, t)).toEqual({ label: t('loop.ui.state.mergeWaiting'), tone: 'wait' });
   });
 });

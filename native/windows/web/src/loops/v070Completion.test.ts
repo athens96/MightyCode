@@ -17,7 +17,7 @@ import { resolveEventPaneId } from '../shell/Shell';
 import { LoopFinalReport, LoopFinishBar } from './LoopFinish';
 import { LoopProgressCard } from './LoopProgressCard';
 import { LoopRoundCard } from './LoopRoundCard';
-import { pauseGuideKey, sanitizeDisplayText, whyProgressNow } from './model';
+import { loopReview, pauseGuideKey, sanitizeDisplayText, whyProgressNow } from './model';
 import { buildLoopReport, formatLoopReportMarkdown } from './report';
 import type { LoopRound, LoopRoundsAnswer } from './rounds';
 import type { LoopRecord } from './types';
@@ -389,5 +389,30 @@ describe('v0.7.0 loop completion — usability, release handoff, security & perf
     expect(loopDetailSource).toContain('now={turn.running ? now : 0}');
     expect(sidebarSource).toContain('useLoopLine(');
     expect(shellSource).not.toContain('loops: state.loops.loops');
+  });
+
+  it('treats passed bot loops with edits only in limitRuns as waiting for merge', () => {
+    const limitEdited = makeLoop({
+      state: 'passed',
+      bot: 'loopbot',
+      mergedCommit: null,
+      iterations: [],
+      improvements: [],
+      limitRuns: [
+        {
+          kind: 'build',
+          runId: 'r-limit-only',
+          startedAt: '2026-12-04T01:00:00Z',
+          finishedAt: '2026-12-04T01:01:00Z',
+          changedFiles: 2,
+          added: 12,
+          removed: 1,
+          costUsd: 0.12,
+          inTurn: false,
+        },
+      ],
+    });
+    expect(loopReview(limitEdited, true)).toBe('open');
+    expect(loopReview(limitEdited, false)).toBe('closed');
   });
 });

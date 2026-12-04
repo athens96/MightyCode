@@ -11,8 +11,8 @@ use serde_json::json;
 
 use crate::bot::route_ask_to_active_loop;
 use crate::loops::{
-    Store, StoreCell, judge_prompt_with_secrets, merge_agent_notes, sanitize_agent_note_with_secrets, scan_local_file, strip_steering,
-    valid_loop_id,
+    Store, StoreCell, accepts_agent_notes, judge_prompt_with_secrets, merge_agent_notes, sanitize_agent_note_with_secrets, scan_local_file,
+    strip_steering, valid_loop_id,
 };
 use crate::repo_tasks::{PaneTarget, parse_pane_target, resolve_target_in_snapshot};
 
@@ -484,4 +484,14 @@ fn scan_local_file_matches_mark_hash_on_oversized_file_bounds_sparse_dos_and_rej
             assert!(res.is_none(), "non-regular special file must not be hashed as a regular file");
         }
     }
+}
+
+#[test]
+fn accepts_agent_notes_allows_only_running_and_paused_loops() {
+    assert!(accepts_agent_notes(LoopState::Running));
+    assert!(accepts_agent_notes(LoopState::Paused));
+    assert!(!accepts_agent_notes(LoopState::Draft), "unstarted draft loop must refuse notes");
+    assert!(!accepts_agent_notes(LoopState::Passed));
+    assert!(!accepts_agent_notes(LoopState::Failed));
+    assert!(!accepts_agent_notes(LoopState::Stopped));
 }

@@ -326,7 +326,7 @@ export function pauseGuideKey(loop: Pick<MobileLoop, 'pauseReason'>): string {
 }
 
 export function isNewTestAdded(loop: Pick<MobileLoop, 'requireNewTest' | 'guard'>): boolean {
-  return Boolean(loop.requireNewTest && loop.guard && loop.guard.testsNow > loop.guard.testsAtStart);
+  return Boolean(loop.requireNewTest && loop.guard && !loop.guard.unavailable && loop.guard.testsNow > loop.guard.testsAtStart);
 }
 
 export function stateChip(loop: Pick<MobileLoop, 'state' | 'guard' | 'pausing'>, t: Translate): { label: string; tone: Tone } {
@@ -341,7 +341,7 @@ export function stateChip(loop: Pick<MobileLoop, 'state' | 'guard' | 'pausing'>,
 
 /** MC-231 parity: row status chip distinguishes merge-waiting and merged bot loops from generic passed state. */
 export function rowChip(
-  loop: Pick<MobileLoop, 'state' | 'guard' | 'pausing' | 'bot' | 'mergedCommit' | 'iterations' | 'improvements'>,
+  loop: Pick<MobileLoop, 'state' | 'guard' | 'pausing' | 'bot' | 'mergedCommit' | 'iterations' | 'improvements' | 'limitRuns'>,
   paneOpen: boolean,
   t: Translate,
 ): { label: string; tone: Tone } {
@@ -517,12 +517,12 @@ export function loopRowDetail(loop: MobileLoop, t: Translate, now = Date.now()):
 export type LoopReview = 'open' | 'merged' | 'closed';
 
 export function loopReview(
-  loop: Pick<MobileLoop, 'bot' | 'state' | 'mergedCommit' | 'iterations' | 'improvements'>,
+  loop: Pick<MobileLoop, 'bot' | 'state' | 'mergedCommit' | 'iterations' | 'improvements' | 'limitRuns'>,
   paneOpen: boolean,
 ): LoopReview | null {
   if (!loop.bot || loop.state !== 'passed') return null;
   if (loop.mergedCommit) return 'merged';
-  if (![...loop.iterations, ...(loop.improvements ?? [])].some((turn) => turn.changedFiles > 0)) return null;
+  if (![...loop.iterations, ...(loop.improvements ?? []), ...(loop.limitRuns ?? [])].some((turn) => turn.changedFiles > 0)) return null;
   return paneOpen ? 'open' : 'closed';
 }
 

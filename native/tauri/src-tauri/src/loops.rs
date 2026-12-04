@@ -260,6 +260,11 @@ fn loop_worktree_secrets(host: &Host, workspace_id: &str, pane_id: &str) -> Vec<
         .unwrap_or_default()
 }
 
+/// Only active (`Running` or `Paused`) loops accept peer agent notes; `Draft` and finished loops are refused.
+pub(crate) fn accepts_agent_notes(state: LoopState) -> bool {
+    matches!(state, LoopState::Running | LoopState::Paused)
+}
+
 /// Delivers a peer agent's status message/note to loop `id` without touching pane submission or queue state
 /// (so `person_acted()` is never triggered and a running loop keeps driving undisturbed).
 pub fn post_agent_note(
@@ -274,7 +279,7 @@ pub fn post_agent_note(
         let Some(rec) = s.loops.iter().find(|r| r.id == id) else {
             return (Err(l.get("loop.host.error.notFound")), false);
         };
-        if rec.state.finished() {
+        if !accepts_agent_notes(rec.state) {
             return (Err(l.get("loop.host.error.notPaused")), false);
         }
         (Ok((rec.workspace_id.clone(), rec.pane_id.clone())), false)
@@ -300,7 +305,7 @@ pub fn post_agent_note(
         let Some(rec) = s.loops.iter_mut().find(|r| r.id == id) else {
             return (Err(l.get("loop.host.error.notFound")), false);
         };
-        if rec.state.finished() {
+        if !accepts_agent_notes(rec.state) {
             return (Err(l.get("loop.host.error.notPaused")), false);
         }
         let added = rec.push_agent_note(note_id, &clean_from, from_pane_id, &clean_text, at);

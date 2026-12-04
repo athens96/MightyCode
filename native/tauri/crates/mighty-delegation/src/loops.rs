@@ -996,15 +996,22 @@ impl LoopRecord {
     }
 }
 
-/// Appends a usage-limit interrupted run entry, bounding the list at [`MAXIMUM_LIMIT_RUNS`] while preserving standalone cost parity.
+/// Appends a usage-limit interrupted run entry, bounding the list at [`MAXIMUM_LIMIT_RUNS`] while preserving standalone cost and merge parity.
 fn push_limit_run(runs: &mut Vec<LimitRun>, entry: LimitRun) {
     runs.push(entry);
     while runs.len() > MAXIMUM_LIMIT_RUNS {
+        // Prefer evicting the oldest `in_turn` entry first (its cost/edits already live on its parent turn) so a standalone
+        // run's cost and changed-file awareness are never lost when no other standalone entry exists to absorb them.
+        if let Some(idx) = runs.iter().position(|r| r.in_turn) {
+            runs.remove(idx);
+            continue;
+        }
         let dropped = runs.remove(0);
-        if !dropped.in_turn
-            && let Some(first_standalone) = runs.iter_mut().find(|r| !r.in_turn)
-        {
+        if let Some(first_standalone) = runs.iter_mut().find(|r| !r.in_turn) {
             first_standalone.cost_usd += dropped.cost_usd;
+            first_standalone.changed_files = first_standalone.changed_files.saturating_add(dropped.changed_files);
+            first_standalone.added = first_standalone.added.saturating_add(dropped.added);
+            first_standalone.removed = first_standalone.removed.saturating_add(dropped.removed);
         }
     }
 }
@@ -2305,7 +2312,7 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                 }
             }
             let mut switches = 0usize;
-            let limit_runs_before_turn = record.limit_runs.len();
+            let mut switched_in_turn = 0usize;
             let (run_id, turn_failed) = loop {
                 let attempt_started = host.now();
                 let outcome = host.turn(improve_text.clone()).await;
@@ -2365,6 +2372,7 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                                 },
                             );
                             switches += 1;
+                            switched_in_turn += 1;
                             host.update(record);
                             continue;
                         }
@@ -2386,7 +2394,8 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                         }
                         if record.improvements.last().is_some_and(|imp| imp.outcome == ImprovementOutcome::Running) {
                             record.improvements.pop();
-                            if let Some(tail) = record.limit_runs.get_mut(limit_runs_before_turn..) {
+                            let start = record.limit_runs.len().saturating_sub(switched_in_turn);
+                            if let Some(tail) = record.limit_runs.get_mut(start..) {
                                 for earlier in tail {
                                     earlier.in_turn = false;
                                     if reverted_partial {
@@ -2611,20 +2620,20 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                 flaky: Vec::new(),
             });
             let mut text = text;
-            if kind == IterationKind::Repair {
-                let pending_notes = host.take_pending_notes(record);
-                if !pending_notes.is_empty() {
-                    let note_block = format_agent_notes_context(&pending_notes, &host.agent_notes_header());
-                    if !note_block.is_empty() {
-                        text.push_str("\n\n");
-                        text.push_str(&note_block);
-                    }
+            // Deliver pending peer agent notes on both Build (e.g. arrived during prepare/baseline or while paused before turn 1)
+            // and Repair turns so notes are never silently dropped when turn 1 passes on the first try.
+            let pending_notes = host.take_pending_notes(record);
+            if !pending_notes.is_empty() {
+                let note_block = format_agent_notes_context(&pending_notes, &host.agent_notes_header());
+                if !note_block.is_empty() {
+                    text.push_str("\n\n");
+                    text.push_str(&note_block);
                 }
             }
             host.step(if kind == IterationKind::Build { Step::Build } else { Step::Repair }, record);
             host.update(record);
             let mut switches = 0usize;
-            let limit_runs_before_turn = record.limit_runs.len();
+            let mut switched_in_turn = 0usize;
             let kind_name = if kind == IterationKind::Build { "build" } else { "repair" };
             let run_id = loop {
                 let attempt_started = host.now();
@@ -2696,6 +2705,7 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                                 },
                             );
                             switches += 1;
+                            switched_in_turn += 1;
                             host.update(record);
                             continue;
                         }
@@ -2704,7 +2714,8 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                         }
                         if record.iterations.last().is_some_and(|it| it.outcome == IterationOutcome::Running) {
                             record.iterations.pop();
-                            if let Some(tail) = record.limit_runs.get_mut(limit_runs_before_turn..) {
+                            let start = record.limit_runs.len().saturating_sub(switched_in_turn);
+                            if let Some(tail) = record.limit_runs.get_mut(start..) {
                                 for earlier in tail {
                                     earlier.in_turn = false;
                                 }

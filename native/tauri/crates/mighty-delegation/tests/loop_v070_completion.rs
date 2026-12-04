@@ -4,8 +4,8 @@
 use std::collections::{HashMap, VecDeque};
 
 use mighty_delegation::loops::{
-    Changes, CheckResult, Control, Criterion, Guard, Improve, Lens, LoopAgentNote, LoopHost, LoopRecord, LoopState, LoopStop,
-    MAXIMUM_AGENT_NOTES, PromptWords, Start, TurnOutcome, command_criterion, count_skips_for, criteria_hash, drive,
+    Changes, CheckResult, Control, Criterion, Guard, Improve, Lens, LimitRun, LoopAgentNote, LoopHost, LoopRecord, LoopState, LoopStop,
+    MAXIMUM_AGENT_NOTES, MAXIMUM_LIMIT_RUNS, PromptWords, Start, TurnOutcome, command_criterion, count_skips_for, criteria_hash, drive,
     format_agent_notes_context, is_verify_file, mark, mark_counted, normalize_criteria, sanitize_note_text, tests_ran,
 };
 use mighty_delegation::verify::{CommandResult, RoundResult};
@@ -348,6 +348,8 @@ async fn peer_agent_notes_inject_safely_into_repair_and_cap_fifo() {
         vec![vec![fail_check(&cid)], vec![fail_check(&cid)], vec![fail_check(&cid)], vec![pass_check(&cid)]],
         vec![],
     );
+    // No notes before turn 1; note arrives during turn 1 and is delivered into turn 2 repair.
+    host.pending_notes.push_back(vec![]);
     host.pending_notes.push_back(vec![LoopAgentNote {
         id: "live-1".into(),
         at: "2026-12-04T09:02:00Z".into(),
@@ -451,4 +453,111 @@ fn security_rust_guard_catches_spaced_ignore_and_cfg_attr_ignore() {
     assert_eq!(count_skips_for("tests/suite.rs", &cfg_attr), 1);
     assert_eq!(mark_counted(cfg_attr.as_bytes()).skips, 1);
     assert_eq!(count_skips_for("src/lib.rs", &clean), 0);
+}
+
+#[tokio::test]
+async fn correctness_peer_agent_note_arriving_before_build_is_delivered_on_first_turn() {
+    let mut rec = sample_record();
+    let cid = rec.criteria[0].id.clone();
+    let mut host = TestHost::new(
+        vec![TurnOutcome::Done { run_id: Some("r-build".into()), cost_usd: Some(0.04) }],
+        vec![vec![fail_check(&cid)], vec![pass_check(&cid)]],
+        vec![],
+    );
+    host.pending_notes.push_back(vec![LoopAgentNote {
+        id: "pre-build-1".into(),
+        at: "2026-12-04T09:00:30Z".into(),
+        from: "@backend".into(),
+        from_pane_id: Some("p-back".into()),
+        text: "Schema migration already merged on base".into(),
+        delivered: false,
+    }]);
+
+    drive(&mut host, &mut rec, Start::Goal("Implement client".into()), &PromptWords::default()).await;
+
+    assert_eq!(rec.state, LoopState::Passed);
+    assert_eq!(host.prompts_seen.len(), 1);
+    assert!(
+        host.prompts_seen[0].contains("Schema migration already merged on base"),
+        "note queued during prepare/baseline must be delivered into the Build turn"
+    );
+    let note = rec.agent_notes.iter().find(|n| n.id == "pre-build-1").expect("note kept");
+    assert!(note.delivered);
+}
+
+#[tokio::test]
+async fn correctness_limit_runs_at_capacity_keeps_cost_parity_and_standalone_merge_awareness() {
+    let mut rec = sample_record();
+    // Fill `limit_runs` to capacity (50): 1 standalone run at index 0 plus 49 `in_turn: true` runs.
+    rec.limit_runs.push(LimitRun {
+        run_id: Some("r-standalone-old".into()),
+        kind: "build".into(),
+        lens: None,
+        started_at: "2026-12-04T08:00:00Z".into(),
+        finished_at: Some("2026-12-04T08:01:00Z".into()),
+        changed_files: 1,
+        added: 4,
+        removed: 0,
+        cost_usd: 0.15,
+        resets_at: None,
+        in_turn: false,
+    });
+    rec.cost_usd = 0.15;
+    for i in 1..MAXIMUM_LIMIT_RUNS {
+        rec.limit_runs.push(LimitRun {
+            run_id: Some(format!("r-in-turn-{i}")),
+            kind: "repair".into(),
+            lens: None,
+            started_at: format!("2026-12-04T08:{:02}:00Z", i.min(59)),
+            finished_at: Some("2026-12-04T08:59:00Z".into()),
+            changed_files: 0,
+            added: 0,
+            removed: 0,
+            cost_usd: 0.01,
+            resets_at: None,
+            in_turn: true,
+        });
+    }
+    assert_eq!(rec.limit_runs.len(), MAXIMUM_LIMIT_RUNS);
+
+    // Now a turn hits usage limit -> switches ($0.11) -> hits usage limit again -> pauses ($0.09).
+    let mut host = TestHost::new(
+        vec![
+            TurnOutcome::UsageLimit {
+                run_id: Some("r-switch-cap".into()),
+                cost_usd: Some(0.11),
+                resets_at: Some("4pm".into()),
+                resets_at_epoch: None,
+            },
+            TurnOutcome::UsageLimit {
+                run_id: Some("r-pause-cap".into()),
+                cost_usd: Some(0.09),
+                resets_at: Some("5pm".into()),
+                resets_at_epoch: None,
+            },
+        ],
+        vec![],
+        vec![true, false],
+    );
+    host.changes_by_run.insert("r-switch-cap".into(), Changes { files: 1, added: 5, removed: 0 });
+    host.changes_by_run.insert("r-pause-cap".into(), Changes { files: 1, added: 3, removed: 1 });
+
+    drive(&mut host, &mut rec, Start::Goal("Build".into()), &PromptWords::default()).await;
+
+    assert_eq!(rec.state, LoopState::Paused);
+    assert_eq!(rec.limit_runs.len(), MAXIMUM_LIMIT_RUNS);
+    // Total cost ($0.15 + $0.11 + $0.09 = $0.35) must equal `recorded_cost_usd()` with zero lost standalone/switched cost.
+    assert!((rec.cost_usd - 0.35).abs() < 1e-6, "cost_usd={}", rec.cost_usd);
+    assert!(
+        (rec.recorded_cost_usd() - rec.cost_usd).abs() < 1e-6,
+        "recorded={} vs total={}",
+        rec.recorded_cost_usd(),
+        rec.cost_usd
+    );
+    assert!(
+        rec.limit_runs.iter().any(|r| r.run_id.as_deref() == Some("r-switch-cap") && !r.in_turn),
+        "switched attempt from popped turn must flip to in_turn=false even when limit_runs was at capacity"
+    );
+    rec.state = LoopState::Passed;
+    assert!(rec.waits_for_merge(), "standalone edits must keep merge awareness");
 }
