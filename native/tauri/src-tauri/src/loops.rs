@@ -113,6 +113,8 @@ struct Live {
     usage_limit_fallback: Option<String>,
     /// Peer agent status notes synced across driver `update()` calls so concurrent notes are never overwritten.
     agent_notes: Vec<loops::LoopAgentNote>,
+    /// Cached non-empty `worktree.env` secret values from the running loop's loaded config so `post_agent_note` avoids disk YAML reads.
+    worktree_secrets: Vec<String>,
 }
 
 static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Default::default);
@@ -260,6 +262,18 @@ fn loop_worktree_secrets(host: &Host, workspace_id: &str, pane_id: &str) -> Vec<
         .unwrap_or_default()
 }
 
+/// Uses cached `worktree.env` secrets from a running loop's `Live` entry when present, avoiding synchronous YAML disk I/O on the hot path.
+pub(crate) fn resolve_worktree_secrets(cached: Option<&[String]>, fallback: impl FnOnce() -> Vec<String>) -> Vec<String> {
+    match cached {
+        Some(secrets) => secrets.to_vec(),
+        None => fallback(),
+    }
+}
+
+fn ctx_worktree_secrets(ctx: &Context) -> Vec<String> {
+    ctx.config.config.worktree.env.values().filter(|v| !v.trim().is_empty()).cloned().collect()
+}
+
 /// Only active (`Running` or `Paused`) loops accept peer agent notes; `Draft` and finished loops are refused.
 pub(crate) fn accepts_agent_notes(state: LoopState) -> bool {
     matches!(state, LoopState::Running | LoopState::Paused)
@@ -284,7 +298,8 @@ pub fn post_agent_note(
         }
         (Ok((rec.workspace_id.clone(), rec.pane_id.clone())), false)
     })?;
-    let secrets = loop_worktree_secrets(host, &workspace_id, &pane_id);
+    let cached_secrets = lock(&LIVE).get(id).map(|live| live.worktree_secrets.clone());
+    let secrets = resolve_worktree_secrets(cached_secrets.as_deref(), || loop_worktree_secrets(host, &workspace_id, &pane_id));
     let note_id = mighty_core::wire::new_id();
     let at = time::now_o();
     let clean_text = sanitize_agent_note_with_secrets(raw_text, &secrets);
@@ -2488,6 +2503,7 @@ async fn prepare(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, preparati
 /// Makes the loop's folder ready, reads the guard's baseline there (after the setup: what it changed is the start, not the agent's),
 /// then drives it from its goal.
 fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option<Preparation>) {
+    let worktree_secrets = ctx_worktree_secrets(&ctx);
     lock(&LIVE).insert(
         record.id.clone(),
         Live {
@@ -2496,6 +2512,7 @@ fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option
             waiting: None,
             usage_limit_fallback: record.usage_limit_fallback.clone(),
             agent_notes: record.agent_notes.clone(),
+            worktree_secrets,
         },
     );
     let host = host.clone();
@@ -2562,6 +2579,7 @@ fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option
 }
 
 fn spawn(host: &Arc<Host>, ctx: Context, record: LoopRecord, baseline: GuardBaseline, start: Start) {
+    let worktree_secrets = ctx_worktree_secrets(&ctx);
     lock(&LIVE).insert(
         record.id.clone(),
         Live {
@@ -2570,6 +2588,7 @@ fn spawn(host: &Arc<Host>, ctx: Context, record: LoopRecord, baseline: GuardBase
             waiting: None,
             usage_limit_fallback: record.usage_limit_fallback.clone(),
             agent_notes: record.agent_notes.clone(),
+            worktree_secrets,
         },
     );
     let host = host.clone();

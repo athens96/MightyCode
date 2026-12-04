@@ -4,9 +4,10 @@
 use std::collections::{HashMap, VecDeque};
 
 use mighty_delegation::loops::{
-    Changes, CheckResult, Control, Criterion, Guard, Improve, Lens, LimitRun, LoopAgentNote, LoopHost, LoopRecord, LoopState, LoopStop,
-    MAXIMUM_AGENT_NOTES, MAXIMUM_LIMIT_RUNS, PromptWords, Start, TurnOutcome, command_criterion, count_skips_for, criteria_hash, drive,
-    format_agent_notes_context, is_verify_file, mark, mark_counted, normalize_criteria, sanitize_note_text, tests_ran,
+    Changes, CheckKind, CheckResult, Control, Criterion, CriterionStatus, Guard, Improve, Iteration, IterationKind, IterationOutcome, Lens,
+    LimitRun, LoopAgentNote, LoopHost, LoopRecord, LoopState, LoopStop, MAXIMUM_AGENT_NOTES, MAXIMUM_LIMIT_RUNS, PromptWords, Start,
+    TurnOutcome, command_criterion, count_skips_for, criteria_hash, drive, format_agent_notes_context, is_verify_file, mark, mark_counted,
+    normalize_criteria, sanitize_note_text, tests_ran,
 };
 use mighty_delegation::verify::{CommandResult, RoundResult};
 
@@ -560,4 +561,62 @@ async fn correctness_limit_runs_at_capacity_keeps_cost_parity_and_standalone_mer
     );
     rec.state = LoopState::Passed;
     assert!(rec.waits_for_merge(), "standalone edits must keep merge awareness");
+}
+
+#[test]
+fn perf_status_summary_and_run_ids_handle_large_deduped_ledgers_accurately() {
+    let mut rec = sample_record();
+    let mut c1 = command_criterion("unit", "npm test");
+    c1.status = CriterionStatus::Passed;
+    let mut c2 = command_criterion("lint", "npm run lint");
+    c2.status = CriterionStatus::Failed;
+    let c3 = command_criterion("e2e", "npm run e2e");
+    let mut c4 = command_criterion("checklist item", "true");
+    c4.check.kind = CheckKind::Checklist;
+    c4.check.command = None;
+    c4.status = CriterionStatus::Passed;
+    rec.criteria = vec![c1, c2, c3, c4];
+    for i in 0..50usize {
+        rec.iterations.push(Iteration {
+            n: (i + 1) as u32,
+            kind: if i == 0 { IterationKind::Build } else { IterationKind::Repair },
+            run_id: if i % 5 == 0 { None } else { Some(format!("run-{:03}", i)) },
+            started_at: format!("2026-12-04T09:{:02}:10Z", i),
+            finished_at: None,
+            outcome: IterationOutcome::Passed,
+            failed: vec![],
+            changed_files: 1,
+            added: 2,
+            removed: 0,
+            cost_usd: 0.01,
+            flaky: vec![],
+        });
+        rec.limit_runs.push(LimitRun {
+            // Mix duplicate run ids (same as iteration) and distinct limit run ids.
+            run_id: Some(if i % 2 == 0 { format!("run-{:03}", i) } else { format!("limit-{:03}", i) }),
+            kind: "repair".into(),
+            lens: None,
+            started_at: format!("2026-12-04T09:{:02}:05Z", i),
+            finished_at: None,
+            changed_files: 0,
+            added: 0,
+            removed: 0,
+            cost_usd: 0.01,
+            resets_at: None,
+            in_turn: true,
+        });
+    }
+
+    let summary = rec.status_summary();
+    assert_eq!(summary.criteria_total, 3, "checklist criterion must not count toward deciding criteria");
+    assert_eq!(summary.criteria_passed, 1);
+    assert_eq!(summary.criteria_failed, 1);
+
+    let ids = rec.run_ids();
+    // 50 limit runs (25 even `run-XXX` + 25 odd `limit-XXX`) + 20 odd non-div-5 `run-XXX` from iterations = 70 unique ids.
+    assert_eq!(ids.len(), 70);
+    // Chronological order: `limit-001` (09:01:05) precedes `run-001` (09:01:10).
+    let pos_limit_1 = ids.iter().position(|id| id == "limit-001").unwrap();
+    let pos_run_1 = ids.iter().position(|id| id == "run-001").unwrap();
+    assert!(pos_limit_1 < pos_run_1);
 }

@@ -11,7 +11,7 @@ import sidebarSource from '../shell/Sidebar.tsx?raw';
 import shellSource from '../shell/Shell.tsx?raw';
 import worktreeBarSource from '../pane/WorktreeBar.tsx?raw';
 import reportBoxSource from '../shell/ReportBox.tsx?raw';
-import { LoopDetail, openMainProjectTasks, openMainProjectWorkMap } from './LoopDetail';
+import { LoopAgentNotesCard, LoopDetail, openMainProjectTasks, openMainProjectWorkMap } from './LoopDetail';
 import { closeLoopDetailEvent } from './events';
 import { resolveEventPaneId } from '../shell/Shell';
 import { LoopFinalReport, LoopFinishBar } from './LoopFinish';
@@ -414,5 +414,30 @@ describe('v0.7.0 loop completion — usability, release handoff, security & perf
     });
     expect(loopReview(limitEdited, true)).toBe('open');
     expect(loopReview(limitEdited, false)).toBe('closed');
+  });
+
+  it('isolates peer note input state inside memoized LoopAgentNotesCard so keystrokes do not re-render LoopDetail', () => {
+    const reactMemo = Symbol.for('react.memo');
+    expect((LoopAgentNotesCard as { $$typeof?: symbol }).$$typeof).toBe(reactMemo);
+    const html = render(
+      createElement(LoopAgentNotesCard, {
+        loopId: 'loop-1',
+        notes: [{ id: 'n1', at: '2026-12-04T01:02:00Z', from: '@peer', text: 'Ready', delivered: false }],
+        finished: false,
+        disabled: false,
+        onError: () => {},
+      }),
+      tEn,
+    );
+    expect(html).toContain('data-testid="loop-agent-notes"');
+    expect(html).toContain('data-testid="loop-note-input"');
+    expect(html).toContain('data-testid="loop-note-send"');
+    expect(html).toContain('Ready');
+    // LoopDetail body itself must not hold noteText state (which would re-render all cards on every keystroke).
+    const detailStart = loopDetailSource.indexOf('export function LoopDetail(');
+    expect(detailStart).toBeGreaterThan(0);
+    const detailBody = loopDetailSource.slice(detailStart);
+    expect(detailBody).not.toContain('setNoteText');
+    expect(detailBody).toContain('EMPTY_AGENT_NOTES');
   });
 });

@@ -1,6 +1,6 @@
 // MC-119 / MC-151: main-area loop result report: slim sticky bar, verdict hero, KPI scorecard,
 // verification matrix, consolidated outcome summary, and interactive turn-by-turn journey.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import type { Bridge } from '../bridge/bridge';
 import { ReferenceContext } from '../conversation/referenceClick';
@@ -27,7 +27,7 @@ import {
 } from './report';
 import { roundOf, whyTurn, type LoopRoundsAnswer, type LoopTurn } from './rounds';
 import type { WorktreeStatus } from '../pane/worktree';
-import type { LoopRecord } from './types';
+import type { LoopAgentNote, LoopRecord } from './types';
 import { useLoopRounds } from './useLoopRounds';
 import './loops.css';
 
@@ -70,16 +70,131 @@ export function openMainProjectWorkMap(
   void call('openWorkMap', { workspaceId }).catch(() => {});
 }
 
+const EMPTY_AGENT_NOTES: readonly LoopAgentNote[] = [];
+
+/**
+ * Isolated memoized card for peer agent status messages so typing into the non-interrupting note input
+ * never re-renders `LoopDetail`, its report cards, or its turn timeline on every keystroke.
+ */
+export const LoopAgentNotesCard = memo(function LoopAgentNotesCard({
+  loopId,
+  notes,
+  finished,
+  disabled,
+  onError,
+}: {
+  loopId: string;
+  notes: readonly LoopAgentNote[];
+  finished: boolean;
+  disabled: boolean;
+  onError: (message: string | null) => void;
+}) {
+  const { t, bridge } = useServices();
+  const [noteText, setNoteText] = useState('');
+  const [sending, setSending] = useState(false);
+  const mounted = useRef(true);
+  const activeLoopId = useRef(loopId);
+
+  useEffect(() => {
+    activeLoopId.current = loopId;
+    setNoteText('');
+    setSending(false);
+  }, [loopId]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  if (finished && notes.length === 0) return null;
+
+  const send = async () => {
+    const trimmed = noteText.trim();
+    if (!trimmed || sending || disabled) return;
+    const targetLoopId = loopId;
+    setSending(true);
+    onError(null);
+    try {
+      await bridge.call('loopAddNote', { id: targetLoopId, text: trimmed, from: 'user' });
+      if (mounted.current && activeLoopId.current === targetLoopId) setNoteText('');
+    } catch (failure) {
+      if (mounted.current && activeLoopId.current === targetLoopId) {
+        onError(failure instanceof Error ? failure.message : String(failure));
+      }
+    } finally {
+      if (mounted.current && activeLoopId.current === targetLoopId) setSending(false);
+    }
+  };
+
+  return (
+    <section className="loop-report-card loop-notes-card" data-testid="loop-agent-notes">
+      <div className="loop-report-card-head">
+        <Icon name="message-square-text" size={14} weight={1.9} className="loop-report-card-icon" />
+        <h3 className="loop-report-card-title">{t('loop.ui.notes.title')}</h3>
+        {notes.length > 0 && <span className="loop-iteration-kind mono">{notes.length}</span>}
+        <span className="spacer" />
+        {!finished && <span className="loop-iteration-meta">{t('loop.ui.notes.hint')}</span>}
+      </div>
+      {notes.length > 0 && (
+        <ul className="loop-notes-list">
+          {notes.map((note) => (
+            <li key={note.id} className="loop-note-row" data-testid="loop-agent-note">
+              <div className="loop-note-head">
+                <span className="loop-note-from">{sanitizeDisplayText(note.from)}</span>
+                <span className={'loop-state-chip ' + (note.delivered ? 'tone-done' : 'tone-run')}>
+                  {t(note.delivered ? 'loop.ui.notes.delivered' : 'loop.ui.notes.pending')}
+                </span>
+                <span className="spacer" />
+                <span className="loop-iteration-meta">{clockOf(note.at) || note.at}</span>
+              </div>
+              <p className="loop-note-text">{sanitizeDisplayText(note.text)}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!finished && (
+        <form
+          className="loop-note-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void send();
+          }}
+        >
+          <input
+            type="text"
+            className="dialog-field loop-note-input"
+            data-testid="loop-note-input"
+            value={noteText}
+            disabled={sending || disabled}
+            placeholder={t('loop.ui.notes.placeholder')}
+            aria-label={t('loop.ui.notes.placeholder')}
+            onChange={(event) => setNoteText(event.target.value)}
+          />
+          <button
+            type="submit"
+            className="loop-btn"
+            data-testid="loop-note-send"
+            disabled={sending || disabled || noteText.trim().length === 0}
+          >
+            {t('loop.ui.notes.send')}
+          </button>
+        </form>
+      )}
+    </section>
+  );
+});
+
 export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; initialRounds?: LoopRoundsAnswer | null }) {
   const { t, bridge, store } = useServices();
-  const [busy, setBusy] = useState<'pause' | 'resume' | 'stop' | 'forget' | 'merge' | 'resolve' | 'pr' | 'fallback' | 'note' | null>(null);
+  const [busy, setBusy] = useState<'pause' | 'resume' | 'stop' | 'forget' | 'merge' | 'resolve' | 'pr' | 'fallback' | null>(null);
   const [wizardAgents, setWizardAgents] = useState<WizardModel['agents'] | null>(null);
   // MC-206: what the last merge said when it did not merge, and whether the bot was asked to resolve a conflict.
   const [mergeSaid, setMergeSaid] = useState<string | null>(null);
   const [resolveSent, setResolveSent] = useState(false);
   const [worktreeStatus, setWorktreeStatus] = useState<WorktreeStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [noteText, setNoteText] = useState('');
   const [now, setNow] = useState(() => Date.now());
   const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -129,7 +244,6 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
       copiedTimer.current = null;
     }
     setError(null);
-    setNoteText('');
     setCopying(false);
     setCopied(false);
     setFilter('all');
@@ -235,24 +349,6 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   const onOpenWorkMap = useCallback(() => {
     openMainProjectWorkMap(loop.workspaceId, bridge.call);
   }, [bridge, loop.workspaceId]);
-
-  const sendAgentNote = async () => {
-    const trimmed = noteText.trim();
-    if (!trimmed || busy) return;
-    const loopId = loop.id;
-    setBusy('note');
-    setError(null);
-    try {
-      await bridge.call('loopAddNote', { id: loopId, text: trimmed, from: 'user' });
-      if (mounted.current && activeLoopId.current === loopId) setNoteText('');
-    } catch (failure) {
-      if (mounted.current && activeLoopId.current === loopId) {
-        setError(failure instanceof Error ? failure.message : String(failure));
-      }
-    } finally {
-      if (mounted.current && activeLoopId.current === loopId) setBusy(null);
-    }
-  };
 
   const base = sanitizeDisplayText(baseBranch || 'main');
   const mergeNote = report.review !== 'open' ? null
@@ -371,8 +467,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   // MC-132: a loop that paused itself says why, where a finished one says its stop reason.
   const stopLabel = pauseReasonWords(loop, t) || stopReasonWords(loop.stopReason, t);
   const whyNow = useMemo(() => whyProgressNow(loop, t), [loop, t]);
-  const agentNotes = loop.agentNotes ?? [];
-  const showNotesCard = !finished || agentNotes.length > 0;
+  const agentNotes = loop.agentNotes ?? EMPTY_AGENT_NOTES;
   const checking = loop.state === 'running' && (loop.progress?.checks?.length ?? 0) > 0;
   const judgements = loop.judgements ?? [];
   const latestJudgeUnavailable = judgements.length > 0 && noJudgement(judgements[judgements.length - 1]?.verdict)
@@ -597,62 +692,13 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
 
             <LoopProgressCard loop={loop} liveRound={rounds?.live ?? null} whyNow={whyNow} onOpenBot={handleViewPane} />
 
-            {showNotesCard && (
-              <section className="loop-report-card loop-notes-card" data-testid="loop-agent-notes">
-                <div className="loop-report-card-head">
-                  <Icon name="message-square-text" size={14} weight={1.9} className="loop-report-card-icon" />
-                  <h3 className="loop-report-card-title">{t('loop.ui.notes.title')}</h3>
-                  {agentNotes.length > 0 && <span className="loop-iteration-kind mono">{agentNotes.length}</span>}
-                  <span className="spacer" />
-                  {!finished && <span className="loop-iteration-meta">{t('loop.ui.notes.hint')}</span>}
-                </div>
-                {agentNotes.length > 0 && (
-                  <ul className="loop-notes-list">
-                    {agentNotes.map((note) => (
-                      <li key={note.id} className="loop-note-row" data-testid="loop-agent-note">
-                        <div className="loop-note-head">
-                          <span className="loop-note-from">{sanitizeDisplayText(note.from)}</span>
-                          <span className={'loop-state-chip ' + (note.delivered ? 'tone-done' : 'tone-run')}>
-                            {t(note.delivered ? 'loop.ui.notes.delivered' : 'loop.ui.notes.pending')}
-                          </span>
-                          <span className="spacer" />
-                          <span className="loop-iteration-meta">{clockOf(note.at) || note.at}</span>
-                        </div>
-                        <p className="loop-note-text">{sanitizeDisplayText(note.text)}</p>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {!finished && (
-                  <form
-                    className="loop-note-form"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void sendAgentNote();
-                    }}
-                  >
-                    <input
-                      type="text"
-                      className="dialog-field loop-note-input"
-                      data-testid="loop-note-input"
-                      value={noteText}
-                      disabled={busy !== null}
-                      placeholder={t('loop.ui.notes.placeholder')}
-                      aria-label={t('loop.ui.notes.placeholder')}
-                      onChange={(event) => setNoteText(event.target.value)}
-                    />
-                    <button
-                      type="submit"
-                      className="loop-btn"
-                      data-testid="loop-note-send"
-                      disabled={busy !== null || noteText.trim().length === 0}
-                    >
-                      {t('loop.ui.notes.send')}
-                    </button>
-                  </form>
-                )}
-              </section>
-            )}
+            <LoopAgentNotesCard
+              loopId={loop.id}
+              notes={agentNotes}
+              finished={finished}
+              disabled={busy !== null}
+              onError={setError}
+            />
 
             <LoopMetricCards loop={loop} report={report} elapsed={elapsed} long={long} />
 

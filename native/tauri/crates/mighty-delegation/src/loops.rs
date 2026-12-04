@@ -6,7 +6,7 @@
 //! their hash, the guard that catches a loop gaming its checks (protected test files, tests removed, skips added; [`GuardBaseline`]),
 //! the prompts, and the driver ([`drive`]) over a [`LoopHost`] the app implements (src-tauri `loops.rs`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 
 use serde::{Deserialize, Serialize};
@@ -858,9 +858,17 @@ impl LoopRecord {
 
     /// Compact structured snapshot of this loop's progress and outcome for peer agents and status queries.
     pub fn status_summary(&self) -> LoopStatusSummary {
-        let deciding: Vec<&Criterion> = self.criteria.iter().filter(|c| c.decides()).collect();
-        let criteria_passed = deciding.iter().filter(|c| c.status == CriterionStatus::Passed).count();
-        let criteria_failed = deciding.iter().filter(|c| c.status == CriterionStatus::Failed).count();
+        let mut criteria_total = 0usize;
+        let mut criteria_passed = 0usize;
+        let mut criteria_failed = 0usize;
+        for c in self.criteria.iter().filter(|c| c.decides()) {
+            criteria_total += 1;
+            match c.status {
+                CriterionStatus::Passed => criteria_passed += 1,
+                CriterionStatus::Failed => criteria_failed += 1,
+                CriterionStatus::Pending => {}
+            }
+        }
         let iteration = self.iterations.iter().map(|i| i.n).max().unwrap_or(self.iterations.len() as u32);
         let changed_files = self
             .iterations
@@ -878,7 +886,7 @@ impl LoopRecord {
             max_iterations: self.limits.max_iterations,
             criteria_passed,
             criteria_failed,
-            criteria_total: deciding.len(),
+            criteria_total,
             changed_files,
             cost_usd: self.cost_usd,
             pause_reason: self.pause_reason.clone(),
@@ -963,19 +971,18 @@ impl LoopRecord {
     }
 
     /// Whether the criteria still are the ones approved at start.
-    /// MC-151 / MC-230: the runs of its turns (including usage-limit interrupted runs), oldest first, deduplicated.
+    /// MC-151 / MC-230: the runs of its turns (including usage-limit interrupted runs), oldest first, deduplicated in O(N).
     pub fn run_ids(&self) -> Vec<String> {
-        let turns = self.iterations.iter().map(|i| (&i.started_at, &i.run_id));
-        let improvements = self.improvements.iter().map(|i| (&i.started_at, &i.run_id));
-        let limits = self.limit_runs.iter().map(|r| (&r.started_at, &r.run_id));
-        let mut all: Vec<_> = turns.chain(improvements).chain(limits).collect();
-        all.sort_by_key(|(at, _)| at.as_str());
-        let mut out = Vec::new();
-        for (_, run) in all {
-            if let Some(id) = run
-                && !out.contains(id)
-            {
-                out.push(id.clone());
+        let turns = self.iterations.iter().filter_map(|i| i.run_id.as_deref().map(|id| (i.started_at.as_str(), id)));
+        let improvements = self.improvements.iter().filter_map(|i| i.run_id.as_deref().map(|id| (i.started_at.as_str(), id)));
+        let limits = self.limit_runs.iter().filter_map(|r| r.run_id.as_deref().map(|id| (r.started_at.as_str(), id)));
+        let mut all: Vec<(&str, &str)> = turns.chain(improvements).chain(limits).collect();
+        all.sort_by_key(|(at, _)| *at);
+        let mut seen: HashSet<&str> = HashSet::with_capacity(all.len());
+        let mut out = Vec::with_capacity(all.len());
+        for (_, id) in all {
+            if seen.insert(id) {
+                out.push(id.to_string());
             }
         }
         out

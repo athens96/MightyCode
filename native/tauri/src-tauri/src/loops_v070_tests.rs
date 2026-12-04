@@ -11,8 +11,8 @@ use serde_json::json;
 
 use crate::bot::route_ask_to_active_loop;
 use crate::loops::{
-    Store, StoreCell, accepts_agent_notes, judge_prompt_with_secrets, merge_agent_notes, sanitize_agent_note_with_secrets, scan_local_file,
-    strip_steering, valid_loop_id,
+    Store, StoreCell, accepts_agent_notes, judge_prompt_with_secrets, merge_agent_notes, resolve_worktree_secrets,
+    sanitize_agent_note_with_secrets, scan_local_file, strip_steering, valid_loop_id,
 };
 use crate::repo_tasks::{PaneTarget, parse_pane_target, resolve_target_in_snapshot};
 
@@ -494,4 +494,19 @@ fn accepts_agent_notes_allows_only_running_and_paused_loops() {
     assert!(!accepts_agent_notes(LoopState::Passed));
     assert!(!accepts_agent_notes(LoopState::Failed));
     assert!(!accepts_agent_notes(LoopState::Stopped));
+}
+
+#[test]
+fn post_agent_note_uses_cached_live_worktree_secrets_without_disk_fallback() {
+    let cached = vec!["LIVE_SECRET_1".to_string(), "LIVE_SECRET_2".to_string()];
+    let resolved = resolve_worktree_secrets(Some(&cached), || panic!("running loop must use cached Live secrets without hitting disk"));
+    assert_eq!(resolved, cached);
+
+    let mut fallback_calls = 0usize;
+    let paused_resolved = resolve_worktree_secrets(None, || {
+        fallback_calls += 1;
+        vec!["PAUSED_SECRET".to_string()]
+    });
+    assert_eq!(fallback_calls, 1);
+    assert_eq!(paused_resolved, vec!["PAUSED_SECRET".to_string()]);
 }
