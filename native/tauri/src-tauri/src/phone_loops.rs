@@ -13,7 +13,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use mighty_core::model::AppSnapshot;
-use mighty_delegation::loops::{Criterion, LoopRecord, LoopState};
+use mighty_delegation::loops::{Criterion, Limits, LoopRecord, LoopState};
 use mighty_remote::phone::desk::{MobileError, MobileLoopRequest};
 use serde_json::{Map, Value, json};
 
@@ -210,7 +210,11 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
                 return Err(bad_body());
             }
             let text = body.get("text").and_then(Value::as_str).ok_or_else(bad_body)?;
-            if text.trim().is_empty() || text.len() > MAX_RAW_NOTE_BYTES || text.contains('\0') {
+            if text.trim().is_empty()
+                || text.len() > MAX_RAW_NOTE_BYTES
+                || text.contains('\0')
+                || mighty_delegation::loops::sanitize_note_text(text, usize::MAX).is_empty()
+            {
                 return Err(bad_body());
             }
             Ok(LoopAction::Note { id, text: text.to_string() })
@@ -230,6 +234,22 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
         }
         _ => Err(unknown()),
     }
+}
+
+/// Validates `POST /m1/loops/start` payload fields (`criteria`, `limits`, `after`) into `400 Bad Request` errors
+/// before reaching `start_in_workspace` (whose runtime refusals map to `409 Conflict`).
+pub(crate) fn validate_start_args(
+    args: &StartArgs,
+    l: &mighty_core::locale::Locale,
+) -> Result<(Vec<Criterion>, Limits, crate::loops::After), MobileError> {
+    let raw_criteria: Vec<Criterion> = serde_json::from_value(args.criteria_raw.clone()).map_err(|_| bad_body())?;
+    let criteria =
+        mighty_delegation::loops::normalize_criteria(raw_criteria).map_err(|e| refusal(400, crate::loops::criteria_error(l, e)))?;
+    let limits = crate::loops::parse_limits(&args.limits_raw)
+        .and_then(Limits::checked)
+        .ok_or_else(|| refusal(400, l.get("loop.host.error.limits")))?;
+    let after = crate::loops::After::read(&args.after_raw).ok_or_else(|| refusal(400, l.get("loop.host.error.after")))?;
+    Ok((criteria, limits, after))
 }
 
 /// Checks a phone's loop action against device identity and visible loops (or workspaces for draft/start).
@@ -393,7 +413,7 @@ fn hash_records(
         let pane = snapshot.session(&r.pane_id);
         let pane_open = pane.is_some_and(|p| snapshot.workspace(p.workspace_id()).is_some_and(|w| w.remote.is_none()));
         pane_open.hash(&mut hash);
-        pane.and_then(|p| p.pane_worktree.as_ref()).and_then(|w| w.base_branch.as_deref()).hash(&mut hash);
+        pane.and_then(|p| p.pane_worktree.as_ref()).map(|w| (w.branch.as_deref(), w.base_branch.as_deref())).hash(&mut hash);
         if r.state == LoopState::Running {
             hash_running_progress(&r.id, &mut hash);
         }
@@ -492,9 +512,7 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRe
             return serde_json::to_value(&draft).map_err(|e| MobileError::Failed(e.to_string()));
         }
         LoopAction::Start(args) => {
-            let criteria: Vec<Criterion> = serde_json::from_value(args.criteria_raw).map_err(|_| bad_body())?;
-            let limits = crate::loops::parse_limits(&args.limits_raw).ok_or_else(|| refusal(400, l.get("loop.host.error.limits")))?;
-            let after = crate::loops::After::read(&args.after_raw).ok_or_else(|| refusal(400, l.get("loop.host.error.after")))?;
+            let (criteria, limits, after) = validate_start_args(&args, &l)?;
             host.log.line(&format!("phone: loop start in {}", args.workspace_id));
             crate::loops::start_in_workspace(host, &args.workspace_id, (&args.agent, args.model), &args.goal, criteria, limits, after)
                 .await

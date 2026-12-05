@@ -1429,15 +1429,18 @@ export function parseLoopRounds(value: unknown): MobileLoopRounds {
 export function parseLoopDraft(value: unknown): MobileLoopDraft {
   const raw = obj(value);
   const limitsRaw = obj(raw?.limits);
+  const rawIterations = num(limitsRaw?.maxIterations, DEFAULT_LIMITS.maxIterations);
+  const rawMinutes = num(limitsRaw?.maxMinutes, DEFAULT_LIMITS.maxMinutes);
+  const rawCost = num(limitsRaw?.maxCostUsd, DEFAULT_LIMITS.maxCostUsd);
   return {
     id: text(raw?.id) ?? 'draft',
     workspaceId: text(raw?.workspaceId) ?? '',
     goal: text(raw?.goal) ?? '',
     criteria: list(raw?.criteria).flatMap((c) => parseCriterion(c) ?? []),
     limits: {
-      maxIterations: Math.max(1, num(limitsRaw?.maxIterations, DEFAULT_LIMITS.maxIterations)),
-      maxMinutes: Math.max(0, num(limitsRaw?.maxMinutes, DEFAULT_LIMITS.maxMinutes)),
-      maxCostUsd: Math.max(0, num(limitsRaw?.maxCostUsd, DEFAULT_LIMITS.maxCostUsd)),
+      maxIterations: rawIterations >= LOOP_LIMITS.iterations[0] ? rawIterations : DEFAULT_LIMITS.maxIterations,
+      maxMinutes: rawMinutes >= LOOP_LIMITS.minutes[0] ? rawMinutes : DEFAULT_LIMITS.maxMinutes,
+      maxCostUsd: rawCost >= LOOP_LIMITS.costUsd[0] ? rawCost : DEFAULT_LIMITS.maxCostUsd,
     },
   };
 }

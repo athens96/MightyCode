@@ -2,6 +2,7 @@
 // interactive peer agent notes, final report, and post-pass finish bar for the mobile loop screen.
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { describeError } from '@/api/client';
 import type { MobileLoop, MobileLoopAgentNote, MobileLoopCriterion, MobileLoopRounds } from '@/api/types';
 import { AssistantMarkdown } from '@/components/assistant-markdown';
 import { StatusDot } from '@/components/status-dot';
@@ -539,7 +540,7 @@ export const LoopAgentNotesCard = memo(function LoopAgentNotesCard({
       if (mounted.current && activeLoopId.current === targetId) setDraft('');
     } catch (caught: unknown) {
       if (mounted.current && activeLoopId.current === targetId) {
-        setError(caught instanceof Error ? caught.message : String(caught));
+        setError(describeError(caught));
       }
     } finally {
       if (mounted.current && activeLoopId.current === targetId) setSending(false);

@@ -81,6 +81,8 @@ export default function LoopCreateScreen() {
   );
   const [agent, setAgent] = useState<string>(() => providers[0] ?? 'claude');
   const [form, setForm] = useState<LoopDraftForm | null>(null);
+  const [draftWorkspaceId, setDraftWorkspaceId] = useState<string | null>(null);
+  const [draftRetryKey, setDraftRetryKey] = useState(0);
   const [after, setAfter] = useState<LoopAfter>(DEFAULT_AFTER);
   const [custom, setCustom] = useState({ description: '', command: '', folder: '' });
   const [cmdError, setCmdError] = useState<string | null>(null);
@@ -90,7 +92,7 @@ export default function LoopCreateScreen() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!workspaceId && workspaces.length > 0) {
+    if (workspaces.length > 0 && (!workspaceId || !workspaces.some((w) => w.id === workspaceId))) {
       const preferred =
         initialWorkspaceId && workspaces.some((w) => w.id === initialWorkspaceId)
           ? initialWorkspaceId
@@ -108,13 +110,15 @@ export default function LoopCreateScreen() {
   useEffect(() => {
     if (!client || !canControl || !workspaceId) return undefined;
     const controller = new AbortController();
+    const targetWorkspaceId = workspaceId;
     setDraftLoading(true);
     setDraftError(null);
     client
-      .loopDraft(workspaceId, initialGoalParam ?? '', controller.signal)
+      .loopDraft(targetWorkspaceId, initialGoalParam ?? '', controller.signal)
       .then((raw) => {
         if (controller.signal.aborted) return;
         const draft = parseLoopDraft(raw);
+        setDraftWorkspaceId(targetWorkspaceId);
         setForm((before) => {
           const next = formFromDraft(draft, before?.goal ?? initialGoalParam ?? '');
           if (!before) return next;
@@ -148,7 +152,7 @@ export default function LoopCreateScreen() {
         if (!controller.signal.aborted) setDraftLoading(false);
       });
     return () => controller.abort();
-  }, [canControl, client, initialGoalParam, workspaceId]);
+  }, [canControl, client, draftRetryKey, initialGoalParam, workspaceId]);
 
   if (!hostId || !host) {
     return <EmptyState title={t('phone.workspaces.hostNotFound.title')} icon="hosts" />;
@@ -174,8 +178,10 @@ export default function LoopCreateScreen() {
     );
   }
 
+  const formReady = form !== null && draftWorkspaceId === workspaceId;
+
   const addCommand = () => {
-    if (!form) return;
+    if (!form || !formReady) return;
     const res = addCustomCriterion(form, custom);
     if (!res.ok) {
       setCmdError(t(res.errorKey));
@@ -188,7 +194,7 @@ export default function LoopCreateScreen() {
   };
 
   const start = async () => {
-    if (!client || !form || busy) return;
+    if (!client || !form || !formReady || draftLoading || busy) return;
     const built = buildMobileLoopStartPayload({ workspaceId, agent }, form, after);
     if (!built.ok) {
       setError(t(built.errorKey));
@@ -262,13 +268,23 @@ export default function LoopCreateScreen() {
         </View>
 
         {draftError ? (
-          <ErrorBanner message={draftError} />
-        ) : draftLoading && !form ? (
+          <View style={styles.listGap}>
+            <ErrorBanner message={draftError} />
+            <View style={styles.actions}>
+              <Button
+                compact
+                label={t('phone.files.retry')}
+                disabled={draftLoading || busy}
+                onPress={() => setDraftRetryKey((n) => n + 1)}
+              />
+            </View>
+          </View>
+        ) : draftLoading && !formReady ? (
           <View style={styles.loadingBox}>
             <ActivityIndicator color={palette.accent} size="small" />
             <Text style={styles.note}>{t('phone.loops.loading')}</Text>
           </View>
-        ) : form ? (
+        ) : form && formReady ? (
           <>
             <View style={styles.card}>
               <Text style={styles.sectionLabel}>{t('loop.ui.create.goal')}</Text>
@@ -467,7 +483,10 @@ export default function LoopCreateScreen() {
                     keyboardType="number-pad"
                     value={form.maxIterations}
                     editable={!busy}
-                    onChangeText={(maxIterations) => setForm({ ...form, maxIterations })}
+                    onChangeText={(maxIterations) => {
+                      setForm({ ...form, maxIterations });
+                      setError(null);
+                    }}
                   />
                 </View>
                 <View style={styles.limitCol}>
@@ -478,7 +497,10 @@ export default function LoopCreateScreen() {
                     keyboardType="number-pad"
                     value={form.maxMinutes}
                     editable={!busy}
-                    onChangeText={(maxMinutes) => setForm({ ...form, maxMinutes })}
+                    onChangeText={(maxMinutes) => {
+                      setForm({ ...form, maxMinutes });
+                      setError(null);
+                    }}
                   />
                 </View>
               </View>
@@ -498,7 +520,7 @@ export default function LoopCreateScreen() {
                 tone="primary"
                 label={busy ? t('loop.ui.create.starting') : t('loop.ui.create.start')}
                 busy={busy}
-                disabled={busy || !workspaceId}
+                disabled={busy || !workspaceId || draftLoading || !formReady}
                 onPress={() => void start()}
                 style={styles.footerBtn}
               />

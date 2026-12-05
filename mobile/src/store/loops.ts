@@ -33,11 +33,20 @@ export function applyLoops(
   return { ...state, [hostId]: next };
 }
 
-/** Replaces or inserts one updated loop immediately after pause/resume/stop. */
+/** Replaces or inserts one updated loop immediately after pause/resume/stop/start. */
 export function applyLoopRecord(state: LoopsByHost, hostId: string, updated: MobileLoop): LoopsByHost {
   const held = state[hostId];
   const data = held?.data;
-  if (!data) return state;
+  if (!data) {
+    return {
+      ...state,
+      [hostId]: {
+        ...(held ?? EMPTY),
+        data: { protocol: 1, enabled: true, loops: [updated] },
+        unsupported: false,
+      },
+    };
+  }
   const exists = data.loops.some((l) => l.id === updated.id);
   const loops = exists ? data.loops.map((l) => (l.id === updated.id ? updated : l)) : [updated, ...data.loops];
   return { ...state, [hostId]: { ...held, data: { ...data, loops } } };

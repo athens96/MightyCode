@@ -2328,7 +2328,7 @@ fn proposed(ctx: &Context, l: &mighty_core::locale::Locale) -> Vec<Criterion> {
 }
 
 /// The words for criteria that cannot start a loop.
-fn criteria_error(l: &mighty_core::locale::Locale, error: loops::CriteriaError) -> String {
+pub(crate) fn criteria_error(l: &mighty_core::locale::Locale, error: loops::CriteriaError) -> String {
     l.get(match error {
         loops::CriteriaError::NoCommand => "loop.host.error.noCommand",
         loops::CriteriaError::TooMany => "loop.host.error.tooMany",

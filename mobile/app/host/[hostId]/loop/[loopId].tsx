@@ -254,7 +254,12 @@ export default function LoopDetailScreen() {
 
   const scrollRef = useRef<ScrollView | null>(null);
   const timelineY = useRef(0);
+  const turnListY = useRef(0);
   const turnOffsets = useRef<Record<string, number>>({});
+  const pendingJump = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const activeTargetRef = useRef({ hostId, loopId });
+  activeTargetRef.current = { hostId, loopId };
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const roundsAbort = useRef<AbortController | null>(null);
   const roundsInFlight = useRef(false);
@@ -306,7 +311,9 @@ export default function LoopDetailScreen() {
     setWarnedMerge(null);
     setConfirmForget(null);
     setChecksOpen(false);
+    turnListY.current = 0;
     turnOffsets.current = {};
+    pendingJump.current = null;
     if (copiedTimer.current) {
       clearTimeout(copiedTimer.current);
       copiedTimer.current = null;
@@ -339,13 +346,14 @@ export default function LoopDetailScreen() {
     };
   }, [fetchRounds, liveTurn]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       roundsAbort.current?.abort();
       if (copiedTimer.current) clearTimeout(copiedTimer.current);
-    },
-    [],
-  );
+    };
+  }, []);
 
   const report = useMemo(
     () => (loop ? buildMobileLoopReport(loop, rounds, Boolean(loop.paneOpen)) : null),
@@ -363,14 +371,19 @@ export default function LoopDetailScreen() {
     return () => controller.abort();
   }, [botWorking, client, loop, report, worktree]);
 
+  const isCurrentTarget = (targetHostId: string, targetLoopId: string) =>
+    mountedRef.current && activeTargetRef.current.hostId === targetHostId && activeTargetRef.current.loopId === targetLoopId;
+
   const runAction = (verb: LoopVerb) => {
     if (!client || !hostId || !loop || busy) return;
+    const targetHostId = hostId;
+    const targetLoopId = loop.id;
     setBusy(verb);
     client
-      .loopAction(loop.id, verb)
+      .loopAction(targetLoopId, verb)
       .then((raw) => {
         const parsed = parseLoop(raw);
-        if (parsed) applyRecord(hostId, parsed);
+        if (parsed) applyRecord(targetHostId, parsed);
         const toastKey =
           verb === 'pause'
             ? 'phone.loops.toast.paused'
@@ -381,63 +394,78 @@ export default function LoopDetailScreen() {
       })
       .catch((error: unknown) => showToast(describeError(error), 'error'))
       .finally(() => {
-        setBusy(null);
-        setConfirmStop(false);
-        refreshLoops(hostId);
+        if (isCurrentTarget(targetHostId, targetLoopId)) {
+          setBusy(null);
+          setConfirmStop(false);
+        }
+        refreshLoops(targetHostId);
       });
   };
 
   const runForget = (discard: boolean) => {
     if (!client || !hostId || !loop || busy) return;
+    const targetHostId = hostId;
+    const targetLoopId = loop.id;
     setBusy(discard ? 'discard' : 'forget');
     client
-      .loopForget(loop.id, discard)
+      .loopForget(targetLoopId, discard)
       .then(() => {
-        removeRecord(hostId, loop.id);
+        removeRecord(targetHostId, targetLoopId);
         showToast(t('phone.loops.toast.forgotten'), 'success');
-        if (router.canGoBack()) router.back();
-        else router.replace('/bots?view=loops');
+        if (isCurrentTarget(targetHostId, targetLoopId)) {
+          if (router.canGoBack()) router.back();
+          else router.replace('/bots?view=loops');
+        }
       })
       .catch((error: unknown) => showToast(describeError(error), 'error'))
       .finally(() => {
-        setBusy(null);
-        setConfirmForget(null);
-        refreshLoops(hostId);
+        if (isCurrentTarget(targetHostId, targetLoopId)) {
+          setBusy(null);
+          setConfirmForget(null);
+        }
+        refreshLoops(targetHostId);
       });
   };
 
   const runWorktreeAction = useCallback(
     async (action: PaneWorktreeAction, confirmed = false) => {
       if (!client || !hostId || !loop?.paneId || busy) return;
+      const targetHostId = hostId;
+      const targetLoopId = loop.id;
       setBusy(action === 'resolveConflict' ? 'resolve' : 'merge');
       setMergeSaid(null);
       try {
         const result = await client.paneWorktree(loop.paneId, action, undefined, confirmed);
         const warnings = parseWarnings(result.confirm?.warnings);
         if (!result.done && result.confirm && warnings.length > 0) {
-          setWarnedMerge({ action, warnings });
+          if (isCurrentTarget(targetHostId, targetLoopId)) setWarnedMerge({ action, warnings });
           return;
         }
-        if (result.message) {
-          if (!result.done) setMergeSaid(result.message);
-          showToast(result.message, result.done ? 'success' : 'error');
+        const feedback = result.message || (!result.done ? t('phone.error.unknown') : '');
+        if (feedback) {
+          if (!result.done && isCurrentTarget(targetHostId, targetLoopId)) setMergeSaid(feedback);
+          showToast(feedback, result.done ? 'success' : 'error');
         }
-        setResolveSent(action === 'resolveConflict' && result.done);
+        if (isCurrentTarget(targetHostId, targetLoopId)) {
+          setResolveSent(action === 'resolveConflict' && result.done);
+        }
       } catch (error: unknown) {
         const message = describeError(error);
-        setMergeSaid(message);
+        if (isCurrentTarget(targetHostId, targetLoopId)) setMergeSaid(message);
         showToast(message, 'error');
       } finally {
-        setBusy(null);
-        refreshLoops(hostId);
+        if (isCurrentTarget(targetHostId, targetLoopId)) setBusy(null);
+        refreshLoops(targetHostId);
       }
     },
-    [busy, client, hostId, loop?.paneId],
+    [busy, client, hostId, loop?.id, loop?.paneId],
   );
 
   const handleSendNote = useCallback(
     async (noteText: string) => {
-      if (!client || !hostId || !loop) return;
+      if (!client || !hostId || !loop) {
+        throw new Error(t('phone.error.unknown'));
+      }
       const raw = await client.loopAddNote(loop.id, noteText);
       const parsed = parseLoop(raw);
       if (parsed) applyRecord(hostId, parsed);
@@ -510,18 +538,35 @@ export default function LoopDetailScreen() {
     });
   }, [allShownOpen, filteredNewest]);
 
+  useEffect(() => {
+    turnOffsets.current = {};
+  }, [activeFilter]);
+
+  const scrollToTurnOffset = useCallback((offsetY: number) => {
+    scrollRef.current?.scrollTo({
+      y: Math.max(0, timelineY.current + turnListY.current + offsetY - spacing.lg),
+      animated: true,
+    });
+  }, []);
+
   const jumpToTurn = useCallback(
     (turnKey: string) => {
-      if (activeFilter !== 'all' && !filteredNewest.some((turn) => turn.key === turnKey)) {
-        setFilter('all');
-      }
+      const hiddenByFilter = activeFilter !== 'all' && !filteredNewest.some((turn) => turn.key === turnKey);
       setOpenTurns((prev) => (prev[turnKey] === true ? prev : { ...prev, [turnKey]: true }));
+      if (hiddenByFilter) {
+        pendingJump.current = turnKey;
+        setFilter('all');
+        return;
+      }
       const offset = turnOffsets.current[turnKey];
       if (offset !== undefined) {
-        scrollRef.current?.scrollTo({ y: Math.max(0, timelineY.current + offset - spacing.lg), animated: true });
+        pendingJump.current = null;
+        scrollToTurnOffset(offset);
+      } else {
+        pendingJump.current = turnKey;
       }
     },
-    [activeFilter, filteredNewest],
+    [activeFilter, filteredNewest, scrollToTurnOffset],
   );
 
   const openBotPane = useCallback(() => {
@@ -1042,14 +1087,26 @@ export default function LoopDetailScreen() {
               ) : filteredNewest.length === 0 ? (
                 <Text style={styles.note}>{t('loop.ui.report.filterEmpty')}</Text>
               ) : (
-                <View style={styles.listGap}>
+                <View
+                  style={styles.listGap}
+                  testID="loop-turn-list"
+                  onLayout={(event) => {
+                    turnListY.current = event.nativeEvent.layout.y;
+                  }}
+                >
                   {filteredNewest.map((turn) => {
                     const isOpen = isTurnOpen(turn.key);
                     return (
                       <View
                         key={turn.key}
+                        testID={`loop-turn-item-${turn.key}`}
                         onLayout={(event) => {
-                          turnOffsets.current[turn.key] = event.nativeEvent.layout.y;
+                          const y = event.nativeEvent.layout.y;
+                          turnOffsets.current[turn.key] = y;
+                          if (pendingJump.current === turn.key) {
+                            pendingJump.current = null;
+                            scrollToTurnOffset(y);
+                          }
                         }}
                       >
                         <LoopRoundCard
