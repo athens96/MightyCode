@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { MobileLoop } from '@/api/types';
 import { ApprovalCard, BotRow, ReportRow } from '@/components/bots';
 import { Icon } from '@/components/icons';
 import { LoopRow } from '@/components/loops';
@@ -110,8 +111,10 @@ const GROUP_TONES: Record<LoopGroup, 'wait' | 'run' | 'done'> = {
   finished: 'done',
 };
 
+const EMPTY_LOOPS: readonly MobileLoop[] = [];
+
 /** One host's loops grouped by waiting, running, finished with search, collapsible groups, and Start Loop button. */
-function HostLoopsSection({
+const HostLoopsSection = memo(function HostLoopsSection({
   host,
   name,
   several,
@@ -126,12 +129,12 @@ function HostLoopsSection({
   const styles = useStyles(makeStyles);
   const entry = useLoopsStore((store) => store.hosts[host.id]);
   const capabilities = useLiveStore((store) => store.capabilities[host.id]);
-  const workspaces = useLiveStore((store) => store.states[host.id]?.workspaces ?? []);
+  const hasWorkspaces = useLiveStore((store) => (store.states[host.id]?.workspaces.length ?? 0) > 0);
   const [folded, setFolded] = useState<string[]>([]);
-  const allLoops = entry?.data?.loops ?? [];
+  const allLoops = entry?.data?.loops ?? EMPTY_LOOPS;
   const shown = useMemo(() => allLoops.filter((loop) => loopMatches(loop, search)), [allLoops, search]);
   const groups = useMemo(() => groupLoops(shown), [shown]);
-  const canStart = hasCapability(capabilities, 'loopControl') && entry?.data?.enabled === true && workspaces.length > 0;
+  const canStart = hasCapability(capabilities, 'loopControl') && entry?.data?.enabled === true && hasWorkspaces;
   const toggleGroup = (key: string) =>
     setFolded((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
 
@@ -195,7 +198,7 @@ function HostLoopsSection({
       })}
     </View>
   );
-}
+});
 
 /**
  * "봇" (MC-107, beta): every paired computer's bots at once, as the desktop's 봇 tab lists them — the approvals waiting on top

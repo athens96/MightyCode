@@ -626,15 +626,15 @@ export const PaneLoopBand = memo(function PaneLoopBand({
 }) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
-  const entry = useLoopsStore((store) => store.hosts[hostId]);
+  const loop = useLoopsStore((store) => activeLoopForPane(store.hosts[hostId]?.data?.loops, sessionId));
+  const enabled = useLoopsStore((store) => store.hosts[hostId]?.data?.enabled === true);
   const applyRecord = useLoopsStore((store) => store.applyRecord);
   const client = useHostClient(hostId);
-  const loop = activeLoopForPane(entry?.data?.loops, sessionId);
   const now = useNow(15_000, loop?.state === 'running');
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopping, setStopping] = useState(false);
 
-  if (!loop || (!entry?.data?.enabled && loop.state !== 'running')) return null;
+  if (!loop || (!enabled && loop.state !== 'running')) return null;
 
   const { current, max } = iterationProgress(loop);
   const doing = progressLine(loop, t, now);

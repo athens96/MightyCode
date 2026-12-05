@@ -7,6 +7,7 @@ import type {
   LoopVerb,
   MergeWarning,
   MobileLoop,
+  MobileLoopAgentNote,
   MobileLoopRound,
   MobileLoopRounds,
   PaneWorktreeAction,
@@ -80,6 +81,7 @@ import { layout, monoText, radius, spacing, toneColors, usePalette, useStyles, t
 
 const REFRESH_MS = 10_000;
 const TURN_ROUNDS_MS = 4_000;
+const EMPTY_NOTES: readonly MobileLoopAgentNote[] = [];
 
 const CHECK_MARKS: Readonly<Record<string, string>> = { waiting: '◌', running: '▸', passed: '✓', failed: '✗' };
 
@@ -263,6 +265,7 @@ export default function LoopDetailScreen() {
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const roundsAbort = useRef<AbortController | null>(null);
   const roundsInFlight = useRef(false);
+  const refreshedWorktreeRef = useRef<{ client: unknown; paneId: string } | null>(null);
   const now = useNow(15_000, loop?.state === 'running');
 
   const key = loop ? roundsKey(loop) : '';
@@ -314,6 +317,7 @@ export default function LoopDetailScreen() {
     turnListY.current = 0;
     turnOffsets.current = {};
     pendingJump.current = null;
+    refreshedWorktreeRef.current = null;
     if (copiedTimer.current) {
       clearTimeout(copiedTimer.current);
       copiedTimer.current = null;
@@ -360,16 +364,22 @@ export default function LoopDetailScreen() {
     [loop, rounds],
   );
 
-  // Refresh worktree counts once when a passed loop awaits merge so merge vs commitMerge is accurate.
+  // Refresh worktree counts once per (client, paneId) when a passed loop awaits merge so merge vs commitMerge is accurate.
+  const reviewState = report?.review ?? null;
+  const loopPaneId = loop?.paneId;
+  const hasWorktreeCounts = worktree?.ahead !== undefined || worktree?.changed !== undefined;
+  const hasWorktree = Boolean(worktree);
   useEffect(() => {
-    if (!client?.paneWorktree || !loop || !report || report.review !== 'open' || !loop.paneId || !worktree || botWorking) {
+    if (!client?.paneWorktree || reviewState !== 'open' || !loopPaneId || !hasWorktree || botWorking || hasWorktreeCounts) {
       return undefined;
     }
-    if (worktree.ahead !== undefined || worktree.changed !== undefined) return undefined;
+    const prev = refreshedWorktreeRef.current;
+    if (prev && prev.client === client && prev.paneId === loopPaneId) return undefined;
+    refreshedWorktreeRef.current = { client, paneId: loopPaneId };
     const controller = new AbortController();
-    client.paneWorktree(loop.paneId, 'refresh', controller.signal).catch(() => undefined);
+    client.paneWorktree(loopPaneId, 'refresh', controller.signal).catch(() => undefined);
     return () => controller.abort();
-  }, [botWorking, client, loop, report, worktree]);
+  }, [botWorking, client, hasWorktree, hasWorktreeCounts, loopPaneId, reviewState]);
 
   const isCurrentTarget = (targetHostId: string, targetLoopId: string) =>
     mountedRef.current && activeTargetRef.current.hostId === targetHostId && activeTargetRef.current.loopId === targetLoopId;
@@ -538,6 +548,11 @@ export default function LoopDetailScreen() {
     });
   }, [allShownOpen, filteredNewest]);
 
+  const activeFilterRef = useRef<TurnFilter>(activeFilter);
+  activeFilterRef.current = activeFilter;
+  const filteredNewestRef = useRef(filteredNewest);
+  filteredNewestRef.current = filteredNewest;
+
   useEffect(() => {
     turnOffsets.current = {};
   }, [activeFilter]);
@@ -551,7 +566,8 @@ export default function LoopDetailScreen() {
 
   const jumpToTurn = useCallback(
     (turnKey: string) => {
-      const hiddenByFilter = activeFilter !== 'all' && !filteredNewest.some((turn) => turn.key === turnKey);
+      const hiddenByFilter =
+        activeFilterRef.current !== 'all' && !filteredNewestRef.current.some((turn) => turn.key === turnKey);
       setOpenTurns((prev) => (prev[turnKey] === true ? prev : { ...prev, [turnKey]: true }));
       if (hiddenByFilter) {
         pendingJump.current = turnKey;
@@ -566,7 +582,7 @@ export default function LoopDetailScreen() {
         pendingJump.current = turnKey;
       }
     },
-    [activeFilter, filteredNewest, scrollToTurnOffset],
+    [scrollToTurnOffset],
   );
 
   const openBotPane = useCallback(() => {
@@ -592,6 +608,38 @@ export default function LoopDetailScreen() {
     [canFiles, hostId, loop?.paneId, loop?.paneOpen, loop?.workspaceId],
   );
 
+  const openWorkMap = useCallback(() => {
+    if (hostId && loop?.workspaceId) {
+      router.push(`/host/${encodeURIComponent(hostId)}/workspace/${encodeURIComponent(loop.workspaceId)}/workmap`);
+    }
+  }, [hostId, loop?.workspaceId]);
+
+  const openFilesList = useCallback(() => {
+    if (hostId && loop?.workspaceId) {
+      router.push(`/host/${encodeURIComponent(hostId)}/workspace/${encodeURIComponent(loop.workspaceId)}/files`);
+    }
+  }, [hostId, loop?.workspaceId]);
+
+  const openMergeChecks = useCallback(() => setChecksOpen(true), []);
+  const requestDiscard = useCallback(() => setConfirmForget('discard'), []);
+  const requestCloseLoop = useCallback(() => setConfirmForget('forget'), []);
+  const handleResolveConflict = useCallback(() => {
+    void runWorktreeAction('resolveConflict');
+  }, [runWorktreeAction]);
+
+  const mergeAction: 'merge' | 'commitMerge' | null =
+    report?.review === 'open' && worktree && !worktree.busy
+      ? (worktree.changed ?? 0) > 0
+        ? 'commitMerge'
+        : worktree.ahead === undefined || worktree.ahead > 0
+          ? 'merge'
+          : null
+      : null;
+
+  const handleMerge = useCallback(() => {
+    if (mergeAction) void runWorktreeAction(mergeAction);
+  }, [mergeAction, runWorktreeAction]);
+
   if (!hostId || !host) {
     return <EmptyState title={t('phone.workspaces.hostNotFound.title')} icon="hosts" />;
   }
@@ -614,7 +662,7 @@ export default function LoopDetailScreen() {
       : null;
   const switchedFromLabel = loop?.switchedFromProvider ? judgeName(loop.switchedFromProvider) : null;
   const activeAgentLabel = activeProvider ? judgeName(activeProvider) : null;
-  const agentNotes = loop?.agentNotes ?? [];
+  const agentNotes = loop?.agentNotes ?? EMPTY_NOTES;
   const checking = Boolean(loop && loop.state === 'running' && (loop.progress?.checks?.length ?? 0) > 0);
   const longGoal = loop ? isLongGoal(loop.goal) : false;
   const startClock = clockOf(loop?.startedAt);
@@ -622,15 +670,6 @@ export default function LoopDetailScreen() {
   const discards = loop ? offersDiscard(loop, Boolean(loop.paneOpen)) : false;
   const continues = loop ? loopContinues(loop, Boolean(loop.paneOpen)) : false;
   const baseBranch = loop?.mergedBaseBranch || loop?.baseBranch || worktree?.base || undefined;
-
-  const mergeAction: 'merge' | 'commitMerge' | null =
-    report?.review === 'open' && worktree && !worktree.busy
-      ? (worktree.changed ?? 0) > 0
-        ? 'commitMerge'
-        : worktree.ahead === undefined || worktree.ahead > 0
-          ? 'merge'
-          : null
-      : null;
   const offersResolve = Boolean(
     report?.review === 'open' &&
       worktree?.conflict &&
@@ -1151,28 +1190,14 @@ export default function LoopDetailScreen() {
                 canResolve={offersResolve}
                 canDiscard={canControl && discards}
                 canCloseLoop={canControl}
-                onMerge={mergeAction ? () => void runWorktreeAction(mergeAction) : undefined}
-                onResolve={offersResolve ? () => void runWorktreeAction('resolveConflict') : undefined}
-                onOpenChecks={canCheck && loop.paneOpen ? () => setChecksOpen(true) : undefined}
+                onMerge={mergeAction ? handleMerge : undefined}
+                onResolve={offersResolve ? handleResolveConflict : undefined}
+                onOpenChecks={canCheck && loop.paneOpen ? openMergeChecks : undefined}
                 onViewPane={openBotPane}
-                onDiscard={canControl && discards ? () => setConfirmForget('discard') : undefined}
-                onOpenWorkMap={
-                  canWorkMap && loop.workspaceId
-                    ? () =>
-                        router.push(
-                          `/host/${encodeURIComponent(hostId)}/workspace/${encodeURIComponent(loop.workspaceId)}/workmap`,
-                        )
-                    : undefined
-                }
-                onOpenFiles={
-                  canFiles && loop.workspaceId
-                    ? () =>
-                        router.push(
-                          `/host/${encodeURIComponent(hostId)}/workspace/${encodeURIComponent(loop.workspaceId)}/files`,
-                        )
-                    : undefined
-                }
-                onCloseLoop={canControl ? () => setConfirmForget('forget') : undefined}
+                onDiscard={canControl && discards ? requestDiscard : undefined}
+                onOpenWorkMap={canWorkMap && loop.workspaceId ? openWorkMap : undefined}
+                onOpenFiles={canFiles && loop.workspaceId ? openFilesList : undefined}
+                onCloseLoop={canControl ? requestCloseLoop : undefined}
               />
             ) : null}
 

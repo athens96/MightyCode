@@ -379,12 +379,7 @@ pub fn list_value(host: &Host) -> Value {
     list_json(host)
 }
 
-/// MC-158: the switch and every loop record kept on this host, for the phone's `/m1/loops`.
-pub(crate) fn list_snapshot(host: &Host) -> (bool, Vec<LoopRecord>) {
-    with_store(host, |s| ((s.enabled, s.loops.clone()), false))
-}
-
-/// MC-158: borrows the loop store without cloning every [`LoopRecord`], for cheap `/m1/state` digest reads.
+/// MC-158: borrows the loop store without cloning every [`LoopRecord`], for cheap `/m1/state` digest and visible-only `/m1/loops` reads.
 pub(crate) fn with_list_snapshot<R>(host: &Host, f: impl FnOnce(bool, &[LoopRecord]) -> R) -> R {
     with_store(host, |s| (f(s.enabled, &s.loops), false))
 }

@@ -350,6 +350,9 @@ fn hash_records(
 ) -> String {
     let mut hash = DefaultHasher::new();
     enabled.hash(&mut hash);
+    if !enabled {
+        return format!("{:016x}", hash.finish());
+    }
     for r in records.iter().filter(|r| sees(snapshot, allowed, &r.workspace_id)) {
         (
             &r.id,
@@ -424,9 +427,16 @@ fn hash_records(
 // ── the desk's side (reads the app) ────────────────────────────────────────────────────────────────────────────────────
 
 /// [`mighty_remote::phone::desk::PhoneDesk::loops`].
+/// Short-circuits without cloning any records when loops are disabled, and clones only visible records under the store lock.
 pub fn read(host: &Host, snapshot: &AppSnapshot, allowed: Option<&[String]>) -> Value {
-    let (enabled, records) = crate::loops::list_snapshot(host);
-    payload(enabled, &records, snapshot, allowed, crate::loops::progress_value)
+    let (enabled, visible) = crate::loops::with_list_snapshot(host, |enabled, records| {
+        if !enabled {
+            return (false, Vec::new());
+        }
+        let visible: Vec<LoopRecord> = records.iter().filter(|r| sees(snapshot, allowed, &r.workspace_id)).cloned().collect();
+        (true, visible)
+    });
+    payload(enabled, &visible, snapshot, allowed, crate::loops::progress_value)
 }
 
 /// [`mighty_remote::phone::desk::PhoneDesk::loops_digest`].
