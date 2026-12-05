@@ -191,6 +191,7 @@ export function SessionHeader({
             {fields.map((field) => (
               <Chip
                 key={field}
+                compact
                 label={chipLabel(field, optionsFor(settings, field), valueFor(settings, field))}
                 color={palette.textMuted}
                 disabled={!settings.editable}
@@ -218,8 +219,8 @@ const makeStyles = (palette: Palette) =>
     subtitle: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm, marginTop: 1 },
     subtitleText: { color: palette.textMuted, flexShrink: 1, fontSize: 12, lineHeight: 16 },
     word: { fontWeight: '600' },
-    header: { gap: spacing.sm },
+    header: { gap: spacing.xs },
     settings: { gap: spacing.xs },
     settingChips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
-    settingNote: { color: palette.textFaint, fontSize: 11 },
+    settingNote: { color: palette.textFaint, fontSize: 10.5, lineHeight: 14 },
   });

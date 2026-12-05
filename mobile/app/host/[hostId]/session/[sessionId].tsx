@@ -42,8 +42,6 @@ import {
 import { Composer } from '@/components/composer';
 import { LogEntryView } from '@/components/log-entry-view';
 import { GuidedPanel } from '@/components/guided-panel';
-import { BackgroundStrip } from '@/components/background-strip';
-import { FlowLogStrip } from '@/components/flow-roles';
 import { MightyRunList } from '@/components/mighty-blocks';
 import { PendingRequestView } from '@/components/pending-request';
 import { NextActionChips } from '@/components/next-action-chips';
@@ -97,7 +95,7 @@ import { pushViewing } from '@/lib/push/runtime';
 import { answeredToast, isPlanRequest, pendingPlan, planAnswerBody } from '@/lib/plan';
 import { terminalPromptBody } from '@/lib/terminal-prompt';
 import { PREPEND_HOLD_MS, blocksProgressKey, entriesProgressKey, keyboardEvents } from '@/lib/follow';
-import { hostFiltersBackground, parseBackgroundDone, parseBackgroundWork } from '@/lib/background-work';
+import { hostFiltersBackground } from '@/lib/background-work';
 import { defaultView, isQuietNotice, normalizeMighty } from '@/lib/mighty';
 import { resultFileRoute } from '@/lib/result-files';
 import { fillDraft, latestNextActions } from '@/lib/next-actions';
@@ -588,9 +586,6 @@ export default function SessionScreen() {
 
   // The "send to" switch: the host's list and word, with the choice just made held until the next detail.
   const askView = useMemo(() => parseAskTargets(detail), [detail]);
-  // Running background work, listed in a strip above the Mighty views, and how many ended (absent from an older host).
-  const backgroundWork = useMemo(() => parseBackgroundWork(detail), [detail]);
-  const backgroundDone = useMemo(() => parseBackgroundDone(detail), [detail]);
   const [askChoice, setAskChoice] = useState<{ target: string | null; revision: number | undefined } | undefined>(undefined);
   const [askOpen, setAskOpen] = useState(false);
   const [askSaving, setAskSaving] = useState(false);
@@ -1539,8 +1534,6 @@ export default function SessionScreen() {
         gesture={blocksShown ? blockFollow.pullGesture : logFollow.pullGesture}
       >
         <View collapsable={false} style={styles.body}>
-          {mighty && view !== 'log' ? <BackgroundStrip work={backgroundWork} done={backgroundDone} /> : null}
-          {view === 'blocks' && mighty?.log ? <FlowLogStrip log={mighty.log} /> : null}
           {view === 'blocks' && mighty ? (
             <MightyRunList
               runs={shownRuns}
@@ -1600,7 +1593,7 @@ export default function SessionScreen() {
         </View>
       ) : null}
 
-      <View style={{ paddingBottom: (keyboardShown ? 0 : insets.bottom) + spacing.sm }}>
+      <View style={{ paddingBottom: (keyboardShown ? 0 : insets.bottom) + spacing.xs }}>
         {questionRequest?.questionnaire ? (
           <QuestionnaireCard
             key={requestKey(questionRequest)}
@@ -1653,11 +1646,12 @@ export default function SessionScreen() {
           <SessionPanel
             summary={settingsSummary(settings, t('phone.session.panel.title'))}
             expanded={panelOpen}
-            maxHeight={Math.round(windowHeight * 0.35)}
+            maxHeight={Math.round(windowHeight * 0.28)}
             onToggle={togglePanel}
             accessory={
               panelHas.viewSwitch ? (
                 <SegmentedControl
+                  compact
                   options={[
                     { id: 'log', label: t('phone.session.view.log'), icon: 'log' },
                     { id: 'blocks', label: t('phone.session.view.blocks'), icon: 'flow' },
@@ -1809,7 +1803,7 @@ const makeStyles = (palette: Palette) =>
     list: {
       flexGrow: 1,
       justifyContent: 'flex-end',
-      paddingBottom: spacing.xl,
+      paddingBottom: spacing.lg,
       paddingHorizontal: spacing.lg,
       paddingTop: spacing.sm,
     },

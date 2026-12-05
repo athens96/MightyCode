@@ -50,10 +50,10 @@ export function NextActionChips({
 
 const makeStyles = (palette: Palette) =>
   StyleSheet.create({
-    row: { gap: spacing.sm, paddingBottom: spacing.xs, paddingTop: spacing.xs },
+    row: { gap: spacing.xs, paddingBottom: spacing.xs, paddingTop: spacing.xs },
     heading: {
       color: palette.textFaint,
-      fontSize: 11.5,
+      fontSize: 11,
       fontWeight: '700',
       letterSpacing: 0.3,
       marginBottom: 1,
@@ -66,11 +66,10 @@ const makeStyles = (palette: Palette) =>
       borderRadius: radius.lg - 2,
       flexDirection: 'row',
       gap: spacing.sm,
-      // About 40pt to tap, however short the label.
-      minHeight: 40,
+      minHeight: 34,
       paddingHorizontal: spacing.md,
-      paddingVertical: spacing.lg,
+      paddingVertical: spacing.sm,
     },
-    label: { color: palette.text, flex: 1, fontSize: 13.5, fontWeight: '600', lineHeight: 18 },
+    label: { color: palette.text, flex: 1, fontSize: 13, fontWeight: '600', lineHeight: 17 },
     pressed: { backgroundColor: palette.surfaceRaised },
   });
