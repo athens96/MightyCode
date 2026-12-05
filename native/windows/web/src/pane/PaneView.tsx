@@ -25,6 +25,9 @@ import { PreviewButton, PreviewStrip } from '../preview/PreviewStrip';
 import { LoopBand } from '../loops/LoopBand';
 import { detectComputerUseActivity } from './computerUse';
 import { ComputerUseHeaderBadge, ComputerUsePermissionBar } from './ComputerUseBar';
+import type { Card } from '../cards/types';
+
+const EMPTY_CARDS: readonly Card[] = [];
 
 const LazyReferenceBubble = lazy(() => import('./ReferenceBubble').then((m) => ({ default: m.ReferenceBubble })));
 
@@ -107,8 +110,8 @@ export const PaneView = memo(function PaneView({ session: saved }: { session: Ru
     shallowEqual,
   );
   const computerUse = useMemo(
-    () => (session.kind === 'claude' ? detectComputerUseActivity(session, cards ?? []) : null),
-    [session, cards],
+    () => (session.kind === 'claude' ? detectComputerUseActivity(session, cards ?? EMPTY_CARDS) : null),
+    [session.kind, session.status, session.logs, cards],
   );
   const agent = session.kind === 'claude' || session.kind === 'shell';
   // An agent pane with a Mighty view always shows it; the conversation stays for the panes that have none.

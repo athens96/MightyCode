@@ -1955,42 +1955,55 @@ fn has_unclosed_rust_attr(line: &str) -> bool {
 
 /// Counts Rust ignore and disabled-cfg attributes, including bounded multi-line attributes
 /// (up to 8 lines / 512 bytes) so splitting `#[cfg(\n any()\n)]` across lines cannot bypass the guard.
+/// Streams line slices directly from `text` without allocating a `Vec<&str>` per file.
 fn count_rust_skips(text: &str) -> usize {
+    if !text.contains("#[") && !text.contains("#![") {
+        return 0;
+    }
     const MAX_SPAN_LINES: usize = 8;
     const MAX_SPAN_BYTES: usize = 512;
-    let lines: Vec<&str> = text.lines().map(str::trim_start).collect();
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let next_line = |pos: usize| -> (&str, usize) {
+        let end = bytes[pos..].iter().position(|&b| b == b'\n').map_or(len, |rel| pos + rel);
+        let slice = text[pos..end].strip_suffix('\r').unwrap_or(&text[pos..end]);
+        let next = if end < len { end + 1 } else { len };
+        (slice.trim_start(), next)
+    };
     let mut count = 0usize;
-    let mut i = 0usize;
-    while i < lines.len() {
-        let line = lines[i];
+    let mut pos = 0usize;
+    while pos < len {
+        let (line, next_pos) = next_line(pos);
         if is_rust_ignore_line(line) {
             count += 1;
-            i += 1;
+            pos = next_pos;
             continue;
         }
         if has_unclosed_rust_attr(line) {
             let mut joined = String::from(line);
-            let mut j = i + 1;
+            let mut look = next_pos;
+            let mut span_lines = 1usize;
             let mut closed = false;
-            while j < lines.len() && (j - i) < MAX_SPAN_LINES && joined.len() < MAX_SPAN_BYTES {
-                let next = lines[j];
-                if !next.starts_with("//") {
+            while look < len && span_lines < MAX_SPAN_LINES && joined.len() < MAX_SPAN_BYTES {
+                let (next_l, after) = next_line(look);
+                span_lines += 1;
+                look = after;
+                if !next_l.starts_with("//") {
                     joined.push(' ');
-                    joined.push_str(next);
-                    if next.contains(']') {
+                    joined.push_str(next_l);
+                    if next_l.contains(']') {
                         closed = true;
                         break;
                     }
                 }
-                j += 1;
             }
             if closed && is_rust_ignore_line(&joined) {
                 count += 1;
-                i = j + 1;
+                pos = look;
                 continue;
             }
         }
-        i += 1;
+        pos = next_pos;
     }
     count
 }
@@ -2060,6 +2073,9 @@ fn update_attr_brackets(line: &str, mut depth: usize) -> usize {
 /// while moving a test to another file during normal refactoring preserves its name and stays clean.
 /// Tracks bracket depth across multi-line attributes (e.g. `rustfmt`-wrapped `#[tokio::test(...)]` or `#[should_panic(...)]`).
 pub fn extract_rust_test_names(text: &str) -> Vec<String> {
+    if !text.contains("#[test]") && !text.contains("#[tokio::test") && !text.contains("#[rstest") {
+        return Vec::new();
+    }
     let mut names = Vec::new();
     let mut pending = false;
     let mut attr_depth = 0usize;

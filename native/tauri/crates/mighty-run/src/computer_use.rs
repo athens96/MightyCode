@@ -310,22 +310,76 @@ pub fn validate_capability_manifest(raw: &str) -> std::result::Result<(), String
 }
 
 /// Strips Unicode format, bidi-override, zero-width, and soft-hyphen characters in linear O(N) time.
-fn strip_hidden_chars(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for c in input.chars() {
-        let hidden = matches!(
+/// Returns `Cow::Borrowed` without allocating when `input` is pure ASCII or contains no hidden characters.
+fn strip_hidden_chars(input: &str) -> std::borrow::Cow<'_, str> {
+    if input.is_ascii() {
+        return std::borrow::Cow::Borrowed(input);
+    }
+    let is_hidden = |c: char| {
+        matches!(
             c,
             '\u{00AD}'
                 | '\u{200B}'..='\u{200F}'
                 | '\u{202A}'..='\u{202E}'
                 | '\u{2060}'..='\u{2069}'
                 | '\u{FEFF}'
-        );
-        if !hidden {
+        )
+    };
+    if !input.chars().any(is_hidden) {
+        return std::borrow::Cow::Borrowed(input);
+    }
+    let mut out = String::with_capacity(input.len());
+    for c in input.chars() {
+        if !is_hidden(c) {
             out.push(c);
         }
     }
-    out
+    std::borrow::Cow::Owned(out)
+}
+
+/// Sound zero-allocation O(N) prefilter: every command that `classify_command` can match must contain
+/// either an ANSI-C `$'` escape (which can hex/octal-encode letters) or at least one of the 4 case-insensitive
+/// ASCII letter subsequences (`cua`, `desktop`, `browser`, `playwright`) — even across quotes, backslashes, or
+/// hidden Unicode characters. Benign commands short-circuit with zero heap allocations.
+fn may_reference_computer_use(input: &str) -> bool {
+    const P1: &[u8] = b"cua";
+    const P2: &[u8] = b"desktop";
+    const P3: &[u8] = b"browser";
+    const P4: &[u8] = b"playwright";
+    let (mut i1, mut i2, mut i3, mut i4) = (0usize, 0usize, 0usize, 0usize);
+    let mut prev = 0u8;
+    for &b in input.as_bytes() {
+        if prev == b'$' && b == b'\'' {
+            return true;
+        }
+        prev = b;
+        let lo = b.to_ascii_lowercase();
+        if lo == P1[i1] {
+            i1 += 1;
+            if i1 == P1.len() {
+                return true;
+            }
+        }
+        if lo == P2[i2] {
+            i2 += 1;
+            if i2 == P2.len() {
+                return true;
+            }
+        }
+        if lo == P3[i3] {
+            i3 += 1;
+            if i3 == P3.len() {
+                return true;
+            }
+        }
+        if lo == P4[i4] {
+            i4 += 1;
+            if i4 == P4.len() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// A parsed token along with whether it was quoted (preserving raw content for inline shell extraction).
@@ -374,6 +428,27 @@ fn parse_shell_segments(input: &str, depth: usize, out: &mut Vec<ShellSegment>) 
                 }
                 i += 1;
             }
+            Some('$') => {
+                // ANSI-C quoting $'...' (supports \xHH hex escapes).
+                if c == '\'' {
+                    quote = None;
+                    i += 1;
+                } else if c == '\\' && i + 3 < len && chars[i + 1] == 'x' {
+                    if let (Some(hi), Some(lo)) = (chars[i + 2].to_digit(16), chars[i + 3].to_digit(16)) {
+                        let byte = ((hi << 4) | lo) as u8;
+                        if byte.is_ascii() {
+                            current_word.push(byte as char);
+                        }
+                        i += 4;
+                        continue;
+                    }
+                    current_word.push(c);
+                    i += 1;
+                } else {
+                    current_word.push(c);
+                    i += 1;
+                }
+            }
             Some('"') => {
                 if c == '\\' && i + 1 < len {
                     let next = chars[i + 1];
@@ -420,7 +495,7 @@ fn parse_shell_segments(input: &str, depth: usize, out: &mut Vec<ShellSegment>) 
                 if c == '$' && i + 1 < len && chars[i + 1] == '\'' {
                     // ANSI-C quoting $'...'
                     in_word = true;
-                    quote = Some('\'');
+                    quote = Some('$');
                     i += 2;
                     continue;
                 }
@@ -830,7 +905,7 @@ fn find_forbidden_app_in_oversized(lower: &str) -> Option<String> {
 }
 
 fn classify_command_depth(command: &str, depth: usize) -> Option<CommandMatch> {
-    if command.trim().is_empty() || depth > 4 {
+    if command.trim().is_empty() || depth > 4 || !may_reference_computer_use(command) {
         return None;
     }
     if command.len() > MAX_FULL_PARSE_BYTES {

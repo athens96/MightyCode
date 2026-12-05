@@ -24,6 +24,21 @@ const SCREEN_TOOLS = new Set(['cua-driver', 'cua-driver-rs', 'cuadriver', 'agent
 const BROWSER_TOOLS = new Set(['agent-browser', '@vercel-labs/agent-browser', 'playwright-cli', '@playwright/cli']);
 
 function stripHiddenChars(text: string): string {
+  let hasHidden = false;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (
+      code === 0x00ad ||
+      (code >= 0x200b && code <= 0x200f) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2060 && code <= 0x2069) ||
+      code === 0xfeff
+    ) {
+      hasHidden = true;
+      break;
+    }
+  }
+  if (!hasHidden) return text;
   let out = '';
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
@@ -36,6 +51,33 @@ function stripHiddenChars(text: string): string {
     if (!hidden) out += text[i];
   }
   return out;
+}
+
+/**
+ * Sound zero-allocation O(N) subsequence prefilter matching case-insensitive `cua`, `desktop`, `browser`,
+ * or `playwright` so normal streaming tool logs short-circuit without splitting or allocating arrays.
+ */
+function mayContainComputerUse(text: string): boolean {
+  let i1 = 0; // cua
+  let i2 = 0; // desktop
+  let i3 = 0; // browser
+  let i4 = 0; // playwright
+  const p1 = 'cua';
+  const p2 = 'desktop';
+  const p3 = 'browser';
+  const p4 = 'playwright';
+  let start = 0;
+  while (start < text.length && text.charCodeAt(start) <= 32) start++;
+  const limit = Math.min(text.length, start + 4096);
+  for (let i = start; i < limit; i++) {
+    let code = text.charCodeAt(i);
+    if (code >= 65 && code <= 90) code += 32;
+    if (code === p1.charCodeAt(i1) && ++i1 === p1.length) return true;
+    if (code === p2.charCodeAt(i2) && ++i2 === p2.length) return true;
+    if (code === p3.charCodeAt(i3) && ++i3 === p3.length) return true;
+    if (code === p4.charCodeAt(i4) && ++i4 === p4.length) return true;
+  }
+  return false;
 }
 
 function normalizeToken(token: string): string {
@@ -59,7 +101,7 @@ function stripNpmVersion(token: string): string {
  * Classifies a command line or formatted computer-use summary in linear O(N) time without regex backtracking.
  */
 export function classifyComputerUseText(raw: string): { role: ComputerUseRole; tool: string } | null {
-  if (!raw) return null;
+  if (!raw || !mayContainComputerUse(raw)) return null;
   const cleaned = stripHiddenChars(raw).trim();
   if (!cleaned) return null;
 

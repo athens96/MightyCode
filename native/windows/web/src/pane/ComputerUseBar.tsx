@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useServices } from '../app/context';
 import {
   shouldShowMacPermissionBar,
@@ -10,7 +10,7 @@ import {
  * MC-170: Pane header status dot + 1-line live computer-use activity indicator.
  * Uses a circular status dot + text pill (never a colored left-border stripe).
  */
-export function ComputerUseHeaderBadge({ activity }: { activity: ComputerUseActivity | null }) {
+export const ComputerUseHeaderBadge = memo(function ComputerUseHeaderBadge({ activity }: { activity: ComputerUseActivity | null }) {
   const { t } = useServices();
   if (!activity) return null;
   const roleLabel = t(activity.role === 'screen' ? 'computerUse.role.screen' : 'computerUse.role.browser');
@@ -29,14 +29,14 @@ export function ComputerUseHeaderBadge({ activity }: { activity: ComputerUseActi
       <span className="computer-use-text">{liveText}</span>
     </span>
   );
-}
+});
 
 /**
  * MC-170: Non-intrusive macOS permission guidance strip shown only while screen-hand activity runs
  * and Accessibility or Screen Recording permission has not been granted yet.
  * Never opens macOS TCC prompts automatically; System Settings opens only on explicit user click.
  */
-export function ComputerUsePermissionBar({
+export const ComputerUsePermissionBar = memo(function ComputerUsePermissionBar({
   activity,
   remote,
   mirror,
@@ -150,4 +150,4 @@ export function ComputerUsePermissionBar({
       </span>
     </div>
   );
-}
+});
