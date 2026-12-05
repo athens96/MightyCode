@@ -1,7 +1,7 @@
 import { StyleSheet, Text, View } from 'react-native';
 import type { MobilePermission } from '@/api/types';
 import { Button, Card } from '@/components/ui';
-import { detectMobileComputerUse } from '@/lib/computer-use';
+import { detectMobileComputerUse, shouldShowMobileSafetyNote } from '@/lib/computer-use';
 import { t } from '@/lib/i18n';
 import { monoText, radius, spacing, typeScale, useStyles, type Palette } from '@/theme';
 
@@ -21,14 +21,16 @@ export function PermissionCard({
 }) {
   const styles = useStyles(makeStyles);
   const computerUse = detectMobileComputerUse(permission);
+  const safetyNote = computerUse ? t(computerUse.safetyNoteKey) : '';
+  const showSafetyNote = Boolean(computerUse && shouldShowMobileSafetyNote(permission.summary, safetyNote));
 
   return (
     <Card style={styles.card}>
       <View style={styles.headerRow}>
         <Text style={styles.tool}>{permission.toolName}</Text>
         {computerUse ? (
-          <View style={styles.rolePill}>
-            <View style={styles.roleDot} />
+          <View style={styles.rolePill} accessible accessibilityRole="text" accessibilityLabel={t(computerUse.roleKey)}>
+            <View style={styles.roleDot} accessibilityElementsHidden importantForAccessibility="no" />
             <Text style={styles.roleText}>{t(computerUse.roleKey)}</Text>
           </View>
         ) : null}
@@ -44,7 +46,7 @@ export function PermissionCard({
       ))}
 
       {permission.summary ? <Text style={styles.summary}>{permission.summary}</Text> : null}
-      {computerUse ? <Text style={styles.safetyNote}>{t(computerUse.safetyNoteKey)}</Text> : null}
+      {showSafetyNote ? <Text style={styles.safetyNote}>{safetyNote}</Text> : null}
 
       <View style={styles.actions}>
         <Button

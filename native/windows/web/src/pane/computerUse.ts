@@ -193,15 +193,19 @@ export function classifyComputerUseText(raw: string): { role: ComputerUseRole; t
 }
 
 function clipOneLine(text: string): string {
-  const single = text.replace(/\s+/g, ' ').trim();
+  // Strip control characters (except whitespace) and Unicode Bidi/zero-width marks so screen/web text cannot garble the header pill.
+  const clean = stripHiddenChars(text).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C]/g, '');
+  const single = clean.replace(/\s+/g, ' ').trim();
   return single.length > MAX_SUMMARY_CHARS ? single.slice(0, MAX_SUMMARY_CHARS - 1) + '…' : single;
 }
 
 /**
  * Detects active or approval-waiting computer-use activity for a pane in bounded O(1) time.
+ * Prioritizes higher-risk screen-hand requests over browser-hand requests across pending permission cards.
  * Returns null when the pane is idle without a pending computer-use approval card (clean header when unused).
  */
 export function detectComputerUseActivity(session: RunSession, cards: readonly Card[]): ComputerUseActivity | null {
+  let firstBrowserCard: ComputerUseActivity | null = null;
   for (const card of cards) {
     if (card.kind !== 'permission') continue;
     const sources = [
@@ -213,15 +217,23 @@ export function detectComputerUseActivity(session: RunSession, cards: readonly C
     for (const source of sources) {
       const matched = classifyComputerUseText(source);
       if (matched) {
-        return {
+        const activity: ComputerUseActivity = {
           role: matched.role,
           tool: matched.tool,
           summary: clipOneLine(card.headline || card.summary || matched.tool),
           waiting: true,
         };
+        if (matched.role === 'screen') {
+          return activity;
+        }
+        if (!firstBrowserCard) {
+          firstBrowserCard = activity;
+        }
+        break;
       }
     }
   }
+  if (firstBrowserCard) return firstBrowserCard;
 
   if (session.status !== 'running') return null;
 

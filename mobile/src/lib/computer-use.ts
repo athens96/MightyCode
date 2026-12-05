@@ -79,9 +79,51 @@ export function classifyMobileComputerUseText(raw: string): MobileComputerUseBad
     while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!)) idx++;
     while (idx < tokens.length) {
       const s = stemOf(tokens[idx]!);
-      if (s === 'env' || s === 'npx' || s === 'bunx' || s === 'uvx' || s === 'nohup' || s === 'command' || s === 'exec') {
+      if (s === 'env') {
         idx++;
-        while (idx < tokens.length && (tokens[idx]!.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!))) idx++;
+        while (idx < tokens.length && (tokens[idx]!.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!))) {
+          const flag = tokens[idx]!;
+          if ((flag === '-u' || flag === '-C') && idx + 1 < tokens.length) {
+            idx += 2;
+          } else if (flag === '-S' && idx + 1 < tokens.length) {
+            const inner = tokens[idx + 1]!.replace(/^['"]+|['"]+$/g, '');
+            const nested = classifyMobileComputerUseText(inner);
+            if (nested?.role === 'screen') return nested;
+            if (nested && !browser) browser = nested;
+            idx += 2;
+          } else if (flag.startsWith('--split-string=')) {
+            const inner = flag.slice('--split-string='.length).replace(/^['"]+|['"]+$/g, '');
+            const nested = classifyMobileComputerUseText(inner);
+            if (nested?.role === 'screen') return nested;
+            if (nested && !browser) browser = nested;
+            idx++;
+          } else {
+            idx++;
+          }
+        }
+        continue;
+      }
+      if (s === 'npx' || s === 'bunx' || s === 'uvx' || s === 'pnpx') {
+        idx++;
+        while (idx < tokens.length && tokens[idx]!.startsWith('-')) {
+          const flag = tokens[idx]!;
+          if ((flag === '-p' || flag === '--package') && idx + 1 < tokens.length) {
+            idx += 2;
+          } else if ((flag === '-c' || flag === '--call') && idx + 1 < tokens.length) {
+            const inner = tokens[idx + 1]!.replace(/^['"]+|['"]+$/g, '');
+            const nested = classifyMobileComputerUseText(inner);
+            if (nested?.role === 'screen') return nested;
+            if (nested && !browser) browser = nested;
+            idx += 2;
+          } else {
+            idx++;
+          }
+        }
+        continue;
+      }
+      if (s === 'nohup' || s === 'command' || s === 'exec') {
+        idx++;
+        while (idx < tokens.length && tokens[idx]!.startsWith('-')) idx++;
         continue;
       }
       break;
@@ -112,6 +154,16 @@ export function classifyMobileComputerUseText(raw: string): MobileComputerUseBad
 }
 
 /**
+ * Returns true when the mobile approval card should render the computer-use safety reminder
+ * without duplicating it if the host already included the same reminder in `summary`.
+ */
+export function shouldShowMobileSafetyNote(summary: string | undefined, safetyNote: string): boolean {
+  const note = safetyNote.trim();
+  if (!note) return false;
+  return !(summary ?? '').includes(note);
+}
+
+/**
  * Inspects a mobile permission request to surface screen/browser role and data-not-instructions reminder.
  */
 export function detectMobileComputerUse(permission: Pick<MobilePermission, 'toolName' | 'headline' | 'summary' | 'fields'>): MobileComputerUseBadge | null {
@@ -121,9 +173,13 @@ export function detectMobileComputerUse(permission: Pick<MobilePermission, 'tool
     ...permission.fields.map((f) => f.value),
     permission.toolName,
   ];
+  let firstBrowser: MobileComputerUseBadge | null = null;
   for (const text of candidates) {
     const matched = classifyMobileComputerUseText(text);
-    if (matched) return matched;
+    if (matched) {
+      if (matched.role === 'screen') return matched;
+      if (!firstBrowser) firstBrowser = matched;
+    }
   }
-  return null;
+  return firstBrowser;
 }

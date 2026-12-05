@@ -115,7 +115,13 @@ export const ComputerUsePermissionBar = memo(function ComputerUsePermissionBar({
   if (!perms.screenRecording) missingLabels.push(t('computerUse.permission.screenRecording'));
 
   return (
-    <div className="computer-use-perm-bar" role="status" aria-live="polite" data-testid="pane-computer-use-permissions">
+    <div
+      className="computer-use-perm-bar"
+      role="status"
+      aria-live="polite"
+      aria-busy={checking || undefined}
+      data-testid="pane-computer-use-permissions"
+    >
       <span className="computer-use-dot is-waiting" aria-hidden="true" />
       <span className="computer-use-perm-message">
         {t('computerUse.pane.macPermissionsMissing', { permissions: missingLabels.join(', ') })}

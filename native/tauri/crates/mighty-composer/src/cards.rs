@@ -582,7 +582,15 @@ pub fn request_card(i: &CardInputs) -> Option<Card> {
         current.summary.split(" · ").next(),
         Some("cua-driver" | "agent-desktop" | "agent-browser" | "playwright-cli")
     );
-    let headline = pres.headline.or_else(|| is_computer_use_summary.then(|| current.summary.clone()));
+    let headline = if is_computer_use_summary {
+        match pres.headline {
+            Some(h) if !h.trim().is_empty() && h.contains(&current.summary) => Some(h),
+            Some(h) if !h.trim().is_empty() => Some(format!("{} — {}", current.summary, h.trim())),
+            _ => Some(current.summary.clone()),
+        }
+    } else {
+        pres.headline
+    };
     let bare = pres.fields.is_empty() && headline.is_none();
     Some(Card::Permission(Box::new(PermissionCard {
         request_id: current.id.clone(),
