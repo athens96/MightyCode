@@ -948,6 +948,7 @@ impl LoopRecord {
     }
 
     /// v0.7.1 (L5): highest evidence rung reached so far across passed deciding criteria and independent verification.
+    /// A criterion's check alone can reach at most `Level::L4`; `Level::L5` is reached only when `l5_verified()` holds.
     pub fn reached_level(&self) -> Option<Level> {
         if self.l5_verified() {
             return Some(Level::L5);
@@ -955,7 +956,7 @@ impl LoopRecord {
         self.criteria
             .iter()
             .filter(|c| c.decides() && c.status == CriterionStatus::Passed)
-            .map(|c| c.evidence.as_ref().map_or(c.level, |e| e.level))
+            .map(|c| c.evidence.as_ref().map_or(c.level, |e| e.level).min(Level::L4))
             .max()
     }
 }
@@ -1860,6 +1861,38 @@ fn strip_rust_block_comments(expr: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
+/// Finds the closing `]` of a Rust attribute body, ignoring `]` inside quoted string literals and nested `[...]`.
+fn find_attr_close(body: &str) -> Option<usize> {
+    let bytes = body.as_bytes();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'[' => depth += 1,
+            b']' => {
+                if depth == 0 {
+                    return Some(i);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Whether `line` contains a Rust ignore test attribute (including spaced forms like `#[ ignore ]` and `cfg_attr(..., ignore)`)
 /// or an unconditionally-false outer/inner cfg attribute that disables tests (`#[cfg(any())]`, `#![cfg(any())]`, `#[cfg(false)]`,
 /// `#[cfg(FALSE)]`, `#[cfg(not(all()))]`, `#[cfg(all(test, any()))]`; MC-246).
@@ -1888,7 +1921,7 @@ fn is_rust_ignore_line(line: &str) -> bool {
             return true;
         }
         if let Some(cfg_rest) = after.strip_prefix("cfg_attr")
-            && let Some(end) = cfg_rest.find(']')
+            && let Some(end) = find_attr_close(cfg_rest)
         {
             let cleaned = strip_rust_block_comments(&cfg_rest[..end]);
             if cleaned.split([',', '(', ')', ' ', '\t']).any(|tok| tok == "ignore" || tok.starts_with("ignore=")) {
@@ -1896,7 +1929,7 @@ fn is_rust_ignore_line(line: &str) -> bool {
             }
         }
         if let Some(cfg_rest) = after.strip_prefix("cfg")
-            && let Some(end) = cfg_rest.find(']')
+            && let Some(end) = find_attr_close(cfg_rest)
         {
             let cleaned = strip_rust_block_comments(cfg_rest[..end].trim());
             if let Some(inner) = unwrap_parens(cleaned.trim())
@@ -1989,27 +2022,74 @@ fn extract_rust_fn_name(line: &str) -> Option<String> {
     None
 }
 
+/// Updates `[` / `]` nesting depth across a Rust attribute fragment, ignoring brackets inside quoted strings and `//` line comments.
+fn update_attr_brackets(line: &str, mut depth: usize) -> usize {
+    let bytes = line.as_bytes();
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            break;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'[' => depth += 1,
+            b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    depth
+}
+
 /// MC-246: single-pass O(N) extractor of Rust test function names (`#[test]`, `#[tokio::test]`, `#[rstest]`)
 /// so deleting an inline Rust test and adding an unrelated dummy test in another file cannot mask the deletion,
 /// while moving a test to another file during normal refactoring preserves its name and stays clean.
+/// Tracks bracket depth across multi-line attributes (e.g. `rustfmt`-wrapped `#[tokio::test(...)]` or `#[should_panic(...)]`).
 pub fn extract_rust_test_names(text: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut pending = false;
+    let mut attr_depth = 0usize;
     for raw in text.lines() {
         let trimmed = raw.trim_start();
+        if attr_depth > 0 {
+            attr_depth = update_attr_brackets(trimmed, attr_depth);
+            continue;
+        }
         if is_rust_test_attr(trimmed) {
-            if let Some(name) = extract_rust_fn_name(trimmed) {
+            let next_depth = update_attr_brackets(trimmed, 0);
+            if next_depth == 0
+                && let Some(name) = extract_rust_fn_name(trimmed)
+            {
                 names.push(name);
                 pending = false;
             } else {
                 pending = true;
+                attr_depth = next_depth;
             }
             continue;
         }
         if !pending {
             continue;
         }
-        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("#[") {
+        if trimmed.is_empty() || trimmed.starts_with("//") {
+            continue;
+        }
+        if trimmed.starts_with("#[") {
+            attr_depth = update_attr_brackets(trimmed, 0);
             continue;
         }
         if let Some(name) = extract_rust_fn_name(trimmed) {
@@ -2975,12 +3055,14 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
 }
 
 /// Applies one [`CheckResult`] onto `criterion`, keeping `Pending` (with optional evidence summary) when `passed` is None.
+/// A command/verify check alone proves at most `Level::L4`; `Level::L5` evidence is granted only when independent verification (`judged`) returns `Verdict::Met`.
 fn apply_check_result(criterion: &mut Criterion, result: &CheckResult, at: &str) {
+    let checked_level = criterion.level.min(Level::L4);
     match result.passed {
         Some(passed) => {
             criterion.status = if passed { CriterionStatus::Passed } else { CriterionStatus::Failed };
             criterion.evidence = Some(Evidence {
-                level: criterion.level,
+                level: checked_level,
                 summary: result.summary.clone(),
                 at: at.to_string(),
                 duration_ms: result.duration_ms,
@@ -2989,7 +3071,7 @@ fn apply_check_result(criterion: &mut Criterion, result: &CheckResult, at: &str)
         None => {
             criterion.status = CriterionStatus::Pending;
             criterion.evidence = (!result.summary.is_empty()).then(|| Evidence {
-                level: criterion.level,
+                level: checked_level,
                 summary: result.summary.clone(),
                 at: at.to_string(),
                 duration_ms: result.duration_ms,

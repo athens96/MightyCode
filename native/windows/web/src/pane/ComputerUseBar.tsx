@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useServices } from '../app/context';
 import {
   shouldShowMacPermissionBar,
@@ -48,33 +48,53 @@ export function ComputerUsePermissionBar({
   const { bridge, t } = useServices();
   const [perms, setPerms] = useState<ComputerUsePermissions | null>(null);
   const [checking, setChecking] = useState(false);
+  const mountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
 
   const activeScreen = !remote && !mirror && activity?.role === 'screen';
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestSeqRef.current += 1;
+    };
+  }, []);
+
   const checkPermissions = useCallback(
     (fresh: boolean) => {
-      let cancelled = false;
+      const seq = ++requestSeqRef.current;
       setChecking(true);
       void bridge
         .call<ComputerUsePermissions>('computerUsePermissions', { fresh })
         .then(
           (result) => {
-            if (!cancelled && result) setPerms(result);
+            if (mountedRef.current && seq === requestSeqRef.current && result) {
+              setPerms(result);
+            }
           },
           () => {},
         )
         .finally(() => {
-          if (!cancelled) setChecking(false);
+          if (mountedRef.current && seq === requestSeqRef.current) {
+            setChecking(false);
+          }
         });
       return () => {
-        cancelled = true;
+        if (seq === requestSeqRef.current) {
+          requestSeqRef.current += 1;
+        }
       };
     },
     [bridge],
   );
 
   useEffect(() => {
-    if (!activeScreen) return undefined;
+    if (!activeScreen) {
+      setPerms(null);
+      setChecking(false);
+      return undefined;
+    }
     return checkPermissions(false);
   }, [activeScreen, checkPermissions]);
 

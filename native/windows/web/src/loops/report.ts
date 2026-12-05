@@ -463,7 +463,9 @@ export function buildLoopReport(
     let bestLevel: CriterionLevel | null = null;
     for (const c of deciding) {
       if (c.status !== 'passed') continue;
-      const lvl = (c.evidence?.level || c.level) as CriterionLevel;
+      // Without a passing independent judgement (`l5Verified`), a criterion check alone reaches at most L4.
+      const rawLvl = (c.evidence?.level || c.level) as CriterionLevel;
+      const lvl: CriterionLevel = rawLvl === 'L5' ? 'L4' : rawLvl;
       const rank = levelRank(lvl);
       if (rank > bestRank) {
         bestRank = rank;

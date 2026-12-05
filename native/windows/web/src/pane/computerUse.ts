@@ -45,6 +45,16 @@ function normalizeToken(token: string): string {
   return last.replace(/\.(exe|cmd|bat|ps1|app)$/, '');
 }
 
+function stripNpmVersion(token: string): string {
+  const lower = token.replace(/^['"]+|['"]+$/g, '').toLowerCase();
+  if (lower.startsWith('@')) {
+    const at = lower.indexOf('@', 1);
+    return at > 1 ? lower.slice(0, at) : lower;
+  }
+  const at = lower.indexOf('@');
+  return at > 0 ? lower.slice(0, at) : lower;
+}
+
 /**
  * Classifies a command line or formatted computer-use summary in linear O(N) time without regex backtracking.
  */
@@ -73,9 +83,51 @@ export function classifyComputerUseText(raw: string): { role: ComputerUseRole; t
     while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!)) idx++;
     while (idx < tokens.length) {
       const stem = normalizeToken(tokens[idx]!);
-      if (stem === 'env' || stem === 'npx' || stem === 'bunx' || stem === 'uvx' || stem === 'nohup' || stem === 'command' || stem === 'exec') {
+      if (stem === 'env') {
         idx++;
-        while (idx < tokens.length && (tokens[idx]!.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!))) idx++;
+        while (idx < tokens.length && (tokens[idx]!.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!))) {
+          const flag = tokens[idx]!;
+          if ((flag === '-u' || flag === '-C') && idx + 1 < tokens.length) {
+            idx += 2;
+          } else if (flag === '-S' && idx + 1 < tokens.length) {
+            const inner = tokens[idx + 1]!.replace(/^['"]+|['"]+$/g, '');
+            const nested = classifyComputerUseText(inner);
+            if (nested?.role === 'screen') return nested;
+            if (nested && !browserMatch) browserMatch = nested;
+            idx += 2;
+          } else if (flag.startsWith('--split-string=')) {
+            const inner = flag.slice('--split-string='.length).replace(/^['"]+|['"]+$/g, '');
+            const nested = classifyComputerUseText(inner);
+            if (nested?.role === 'screen') return nested;
+            if (nested && !browserMatch) browserMatch = nested;
+            idx++;
+          } else {
+            idx++;
+          }
+        }
+        continue;
+      }
+      if (stem === 'npx' || stem === 'bunx' || stem === 'uvx' || stem === 'pnpx') {
+        idx++;
+        while (idx < tokens.length && tokens[idx]!.startsWith('-')) {
+          const flag = tokens[idx]!;
+          if ((flag === '-p' || flag === '--package') && idx + 1 < tokens.length) {
+            idx += 2;
+          } else if ((flag === '-c' || flag === '--call') && idx + 1 < tokens.length) {
+            const inner = tokens[idx + 1]!.replace(/^['"]+|['"]+$/g, '');
+            const nested = classifyComputerUseText(inner);
+            if (nested?.role === 'screen') return nested;
+            if (nested && !browserMatch) browserMatch = nested;
+            idx += 2;
+          } else {
+            idx++;
+          }
+        }
+        continue;
+      }
+      if (stem === 'nohup' || stem === 'command' || stem === 'exec') {
+        idx++;
+        while (idx < tokens.length && tokens[idx]!.startsWith('-')) idx++;
         continue;
       }
       break;
@@ -83,7 +135,7 @@ export function classifyComputerUseText(raw: string): { role: ComputerUseRole; t
     const candidate = tokens[idx];
     if (!candidate) continue;
     const stem = normalizeToken(candidate);
-    const bare = candidate.replace(/^['"]+|['"]+$/g, '').toLowerCase().replace(/@[0-9]+\.[0-9]+\.[0-9]+$/, '');
+    const bare = stripNpmVersion(candidate);
 
     if (SCREEN_TOOLS.has(stem) || SCREEN_TOOLS.has(bare) || bare.includes('cuadriver.app')) {
       return { role: 'screen', tool: stem === 'agent-desktop' || bare.includes('agent-desktop') ? 'agent-desktop' : 'cua-driver' };
