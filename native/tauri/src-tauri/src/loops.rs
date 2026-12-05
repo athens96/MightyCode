@@ -145,7 +145,7 @@ pub fn enabled(host: &Host) -> bool {
     with_store(host, |s| (s.enabled, false))
 }
 
-/// Settings › 에이전트 › 루프 (베타).
+/// Settings › 일반 › 에이전트 창 › 루프 (off until switched on).
 pub fn set_enabled(host: &Arc<Host>, on: bool) {
     with_store(host, |s| {
         let changed = s.enabled != on;
@@ -240,10 +240,18 @@ pub fn status_for_agent(host: &Host, record: &LoopRecord) -> Value {
     value
 }
 
-/// Redacts generic secrets and workspace `worktree.env` values, strips control/Bidi chars, and caps note length.
+/// Strips control/Bidi/invisible chars, then redacts generic secrets and workspace `worktree.env` values, then caps note length.
 pub(crate) fn sanitize_agent_note_with_secrets(raw_text: &str, secrets: &[String]) -> String {
-    let redacted = crate::verify::redact_with(raw_text, secrets);
-    loops::sanitize_note_text(&redacted, loops::MAXIMUM_AGENT_NOTE_CHARS)
+    sanitize_note_with_secrets(raw_text, secrets, loops::MAXIMUM_AGENT_NOTE_CHARS)
+}
+
+/// The order matters (MC-245): the clean-up drops invisible characters, so a secret written with one inside it
+/// (`SEC\u{200B}RET`) would pass a redaction that ran first and be joined back together afterwards. The text is
+/// cleaned whole, redacted, and only then cut to `max_chars`, so the cut never leaves half a secret unmatched.
+pub(crate) fn sanitize_note_with_secrets(raw: &str, secrets: &[String], max_chars: usize) -> String {
+    let visible = loops::sanitize_note_text(raw, usize::MAX);
+    let redacted = crate::verify::redact_with(&visible, secrets);
+    loops::sanitize_note_text(&redacted, max_chars)
 }
 
 fn loop_worktree_secrets(host: &Host, workspace_id: &str, pane_id: &str) -> Vec<String> {
@@ -312,7 +320,7 @@ pub fn post_agent_note(
     if clean_text.is_empty() {
         return Err("Invalid request.".into());
     }
-    let clean_from = loops::sanitize_note_text(&crate::verify::redact_with(from, &secrets), loops::MAXIMUM_AGENT_NOTE_FROM_CHARS);
+    let clean_from = sanitize_note_with_secrets(from, &secrets, loops::MAXIMUM_AGENT_NOTE_FROM_CHARS);
     let clean_from = if clean_from.is_empty() { "agent".to_string() } else { clean_from };
     let note = loops::LoopAgentNote {
         id: note_id.clone(),
@@ -1517,7 +1525,8 @@ async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Optio
         }
     };
     let secrets: Vec<String> = ctx.config.config.worktree.env.values().cloned().collect();
-    let diff = verify::cap_chars(&crate::verify::redact_with(&crate::git_workbench::redact_secret_lines(&diff), &secrets), JUDGE_DIFF_CHARS);
+    let diff =
+        verify::cap_chars(&crate::verify::redact_with(&crate::git_workbench::redact_secret_lines(&diff), &secrets), JUDGE_DIFF_CHARS);
     let language = match crate::methods::chosen_language(host.view().snapshot.language_preference()) {
         "ko" => "Korean",
         "ja" => "Japanese",
@@ -1772,12 +1781,24 @@ pub(crate) fn scan_local_file(folder: &Path, canonical_root: &Path, rel: &str, i
     use std::io::Read as _;
     let path = folder.join(rel);
     let meta = std::fs::symlink_metadata(&path).ok()?;
-    if !meta.file_type().is_file() {
+    let is_link = meta.file_type().is_symlink();
+    if !is_link && !meta.file_type().is_file() {
         return None;
     }
-    let resolved = std::fs::canonicalize(&path).ok()?;
+    // MC-245: a symlinked test file or runner config is still locked. One whose target is a file inside the folder is read as that
+    // file (as 0.6.11 did); one that points outside or nowhere is marked by where it points, so adding or retargeting it still shows.
+    let link_mark = || {
+        if inline_only {
+            return None;
+        }
+        let target = std::fs::read_link(&path).ok()?;
+        Some(loops::mark(rel, format!("symlink -> {}", target.to_string_lossy()).as_bytes()))
+    };
+    let Ok(resolved) = std::fs::canonicalize(&path) else {
+        return if is_link { link_mark() } else { None };
+    };
     if !resolved.starts_with(canonical_root) {
-        return None;
+        return if is_link { link_mark() } else { None };
     }
     let mut open = std::fs::OpenOptions::new();
     open.read(true);
@@ -1898,7 +1919,16 @@ async fn scan(folder: &Path, locked_also: Vec<String>, counted_also: Vec<String>
     let listed = places.git.run_long(&arguments, Path::new(&dir), 30.0, MAXIMUM_LIST_BYTES).await.ok().filter(|r| r.exit_code == 0)?;
     let all: Vec<&str> = listed.stdout.split('\0').filter(|p| !p.is_empty()).collect();
     let mut paths: Vec<String> = all.iter().filter(|p| loops::is_protected(p)).map(|p| p.to_string()).collect();
+    // MC-245: a runner config hidden by a `.gitignore` line still decides how tests run (cargo reads an ignored `.cargo/config.toml`),
+    // so ignored verify files are locked too. `--directory` keeps the list short: an ignored folder is one line.
+    let ignored_arguments = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"];
+    if let Some(ignored) =
+        places.git.run_long(&ignored_arguments, Path::new(&dir), 30.0, MAXIMUM_LIST_BYTES).await.ok().filter(|r| r.exit_code == 0)
+    {
+        paths.extend(ignored_verify_files(&ignored.stdout));
+    }
     paths.sort();
+    paths.dedup();
     paths.truncate(loops::MAXIMUM_PROTECTED_FILES);
     // MC-149: never cut: a file of the baseline that is not read again reads as one that went.
     paths.extend(locked_also);
@@ -1918,10 +1948,8 @@ async fn scan(folder: &Path, locked_also: Vec<String>, counted_also: Vec<String>
     let folder = folder.to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
         let canonical_root = std::fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
-        let mut marks: BTreeMap<String, loops::FileMark> = paths
-            .into_iter()
-            .filter_map(|p| scan_local_file(&folder, &canonical_root, &p, false).map(|mark| (p, mark)))
-            .collect();
+        let mut marks: BTreeMap<String, loops::FileMark> =
+            paths.into_iter().filter_map(|p| scan_local_file(&folder, &canonical_root, &p, false).map(|mark| (p, mark))).collect();
         for p in &counted {
             if let Some(mark) = scan_local_counted_file(&folder, &canonical_root, p) {
                 marks.insert(p.clone(), mark);
@@ -1939,6 +1967,23 @@ async fn scan(folder: &Path, locked_also: Vec<String>, counted_also: Vec<String>
     })
     .await
     .ok()
+}
+
+/// MC-245: the verify files among `git ls-files --others --ignored --directory` output: an ignored file that is one, and the cargo
+/// configs inside an ignored `.cargo/` folder (other ignored folders, `node_modules/` and the like, are not opened).
+pub(crate) fn ignored_verify_files(listed: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in listed.split('\0').filter(|p| !p.is_empty()) {
+        if let Some(folder) = entry.strip_suffix('/') {
+            if folder == ".cargo" || folder.ends_with("/.cargo") {
+                out.push(format!("{folder}/config.toml"));
+                out.push(format!("{folder}/config"));
+            }
+        } else if loops::is_verify_file(entry) {
+            out.push(entry.to_string());
+        }
+    }
+    out
 }
 
 /// MC-157: why an SSH guard scan could not read the remote folder.
@@ -2248,8 +2293,9 @@ fn check_scripts(ctx: &Context, criteria: &[Criterion], folder: &Path) -> Vec<St
         .into_iter()
         .filter(|relative| {
             let full = folder.join(relative);
-            std::fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_file())
-                && std::fs::canonicalize(&full).is_ok_and(|r| r.starts_with(&canonical_root))
+            // MC-245: a symlinked script is kept when it points at a file inside the folder; `scan_local_file` reads it through the link.
+            std::fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_file() || m.file_type().is_symlink())
+                && std::fs::canonicalize(&full).is_ok_and(|r| r.starts_with(&canonical_root) && r.is_file())
         })
         .collect()
 }
@@ -2867,11 +2913,7 @@ pub(crate) fn build_loop_event_payload(
     base_branch: Option<&str>,
 ) -> Value {
     let summary = record.status_summary();
-    let base = record
-        .merged_base_branch
-        .as_deref()
-        .filter(|b| !b.is_empty())
-        .or_else(|| base_branch.filter(|b| !b.is_empty()));
+    let base = record.merged_base_branch.as_deref().filter(|b| !b.is_empty()).or_else(|| base_branch.filter(|b| !b.is_empty()));
     json!({
         "subject": record.id,
         "id": record.id,
@@ -3023,10 +3065,7 @@ pub fn not_taken_back(id: &str) {
 }
 
 fn guard_baseline(host: &Host, id: &str) -> GuardBaseline {
-    guard_path(host, id)
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    guard_path(host, id).and_then(|path| std::fs::read(path).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
 
 /// MC-237: a loop that ended while its turn went on without it (the app quit, before a loop was taken back) is given that turn's runs, so
@@ -3164,19 +3203,15 @@ pub async fn stop(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
 /// chain naturally.
 pub fn worktree_merged(host: &Arc<Host>, pane: &str, commit: Option<&str>, base_branch: Option<&str>) {
     let resolved_base = commit.and_then(|_| {
-        base_branch
-            .map(str::trim)
-            .filter(|b| !b.is_empty())
-            .map(str::to_string)
-            .or_else(|| {
-                host.view()
-                    .snapshot
-                    .session(pane)
-                    .and_then(|s| s.pane_worktree.as_ref())
-                    .and_then(|w| w.base_branch.clone())
-                    .map(|b| b.trim().to_string())
-                    .filter(|b| !b.is_empty())
-            })
+        base_branch.map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).or_else(|| {
+            host.view()
+                .snapshot
+                .session(pane)
+                .and_then(|s| s.pane_worktree.as_ref())
+                .and_then(|w| w.base_branch.clone())
+                .map(|b| b.trim().to_string())
+                .filter(|b| !b.is_empty())
+        })
     });
     let (changed, newly_merged): (bool, Vec<LoopRecord>) = with_store(host, |s| {
         let mut changed = false;
@@ -3386,16 +3421,8 @@ pub fn register(methods: &mut Registry) {
         };
         let ctx_for_draft = ctx.clone();
         let locale = host.locale;
-        let criteria = tauri::async_runtime::spawn_blocking(move || proposed(&ctx_for_draft, &locale))
-            .await
-            .unwrap_or_default();
-        let record = LoopRecord::draft(
-            format!("draft-{}", mighty_core::wire::new_id()),
-            &pane,
-            ctx.workspace.id(),
-            &goal,
-            criteria,
-        );
+        let criteria = tauri::async_runtime::spawn_blocking(move || proposed(&ctx_for_draft, &locale)).await.unwrap_or_default();
+        let record = LoopRecord::draft(format!("draft-{}", mighty_core::wire::new_id()), &pane, ctx.workspace.id(), &goal, criteria);
         serde_json::to_value(record).map_err(|e| e.to_string())
     });
 

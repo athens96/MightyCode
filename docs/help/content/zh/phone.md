@@ -1,6 +1,6 @@
 ---
 title: 手机远程
-order: 9
+order: 10
 section: phone
 ---
 通过手机应用，你在外面也能查看和操作 Mac 或 Windows 电脑上的 Mighty Code：查看任务状态、发送请求、回答批准和提问。

@@ -152,8 +152,7 @@ impl Backend for HostBackend {
                         id
                     };
                     let sender = from.as_deref().unwrap_or("cli");
-                    let (record, status) =
-                        crate::loops::post_agent_note(&host, &resolved_id, sender, None, &text).map_err(failed)?;
+                    let (record, status) = crate::loops::post_agent_note(&host, &resolved_id, sender, None, &text).map_err(failed)?;
                     Ok(json!({ "loop": record, "status": status }))
                 }
                 _ => Err(ControlError::bad("not a loop command")),

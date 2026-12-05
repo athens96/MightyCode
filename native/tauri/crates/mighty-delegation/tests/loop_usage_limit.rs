@@ -1,4 +1,4 @@
-//! MC-227: Loops (Beta) usage-limit agent continuation & pause tests.
+//! MC-227: Loops usage-limit agent continuation & pause tests.
 
 use std::collections::VecDeque;
 

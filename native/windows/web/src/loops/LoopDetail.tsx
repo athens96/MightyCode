@@ -16,7 +16,7 @@ import { LoopProgressCard } from './LoopProgressCard';
 import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero } from './LoopReportSummary';
 import {
   buildLoopFallbackOptions, drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, loopContinues, loopFallbackAgents, loopMergeAction,
-  loopOffersResolve, offersDiscard, noJudgement, pauseGuideKey, pauseReasonWords, phaseWords, ranLong, sanitizeDisplayText, stateChip, stopReasonWords,
+  loopOffersResolve, MAXIMUM_AGENT_NOTE_CHARS, offersDiscard, noJudgement, pauseGuideKey, pauseReasonWords, phaseWords, ranLong, sanitizeDisplayText, stateChip, stopReasonWords,
   supportsLoopUsageLimitFallback, whyProgressNow,
 } from './model';
 import type { WizardModel } from '../shell/botWizardRules';
@@ -187,7 +187,7 @@ export const LoopAgentNotesCard = memo(function LoopAgentNotesCard({
             className="dialog-field loop-note-input"
             data-testid="loop-note-input"
             value={noteText}
-            maxLength={800}
+            maxLength={MAXIMUM_AGENT_NOTE_CHARS}
             disabled={sending || disabled}
             placeholder={t('loop.ui.notes.placeholder')}
             aria-label={t('loop.ui.notes.placeholder')}
@@ -651,7 +651,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
                     </button>
                   )}
                 </div>
-                <p className="loop-pause-guide-text">{t(pauseGuideKey(loop))}</p>
+                <p className="loop-pause-guide-text">{t(pauseGuideKey(loop, showFallbackControl))}</p>
               </section>
             )}
 

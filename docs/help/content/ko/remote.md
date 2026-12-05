@@ -1,6 +1,6 @@
 ---
 title: 원격 연결
-order: 10
+order: 11
 section: remote
 ---
 Mac이나 Windows 컴퓨터 두 대의 Mighty Code를 이으면, 한쪽에서 다른 쪽 컴퓨터의 워크스페이스를 열고 그 컴퓨터에서 Claude·Codex·Antigravity와 명령을 실행할 수 있습니다. 파일과 CLI 로그인은 실행하는 컴퓨터에 그대로 있고, 프로젝트 파일을 복사하거나 동기화하지 않습니다.

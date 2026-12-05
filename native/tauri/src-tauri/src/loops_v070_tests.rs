@@ -8,7 +8,9 @@ use std::time::Duration;
 use mighty_core::automation::condition::{Condition, Op, first_miss};
 use mighty_core::automation::spec::{TriggerSource, event_matches};
 use mighty_core::automation::watch::prompt_with_event;
-use mighty_core::model::{AppSnapshot, KeptPaneWorktree, PaneBot, PaneWorktree, RemoteWorkspaceReference, RunSession, SshWorkspaceRef, Workspace};
+use mighty_core::model::{
+    AppSnapshot, KeptPaneWorktree, PaneBot, PaneWorktree, RemoteWorkspaceReference, RunSession, SshWorkspaceRef, Workspace,
+};
 use mighty_delegation::loops::{LoopAgentNote, LoopRecord, LoopState, command_criterion, normalize_criteria};
 use mighty_delegation::mighty_yaml::load_from_folder;
 use serde_json::json;
@@ -18,8 +20,8 @@ use crate::bot::route_ask_to_active_loop;
 use crate::editor::resolve_reference_target;
 use crate::files::reference_root_in_snapshot;
 use crate::loops::{
-    Store, StoreCell, accepts_agent_notes, build_loop_event_payload, judge_prompt_with_secrets, merge_agent_notes,
-    resolve_worktree_secrets, sanitize_agent_note_with_secrets, scan_local_file, strip_steering, valid_loop_id,
+    Store, StoreCell, accepts_agent_notes, build_loop_event_payload, ignored_verify_files, judge_prompt_with_secrets, merge_agent_notes,
+    resolve_worktree_secrets, sanitize_agent_note_with_secrets, sanitize_note_with_secrets, scan_local_file, strip_steering, valid_loop_id,
 };
 use crate::repo_tasks::{PaneTarget, parse_pane_target, resolve_target_in_snapshot};
 
@@ -28,11 +30,7 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(tag: &str) -> Self {
         static SEQ: AtomicU64 = AtomicU64::new(1);
-        let dir = std::env::temp_dir().join(format!(
-            "mighty-v070-{tag}-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
+        let dir = std::env::temp_dir().join(format!("mighty-v070-{tag}-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Self(dir)
@@ -83,16 +81,16 @@ fn scan_local_file_skips_symlinks_and_hashes_normal_files() {
 
     #[cfg(unix)]
     {
-        assert!(
-            scan_local_file(dir.path(), &root, "linked.test.ts", false).is_none(),
-            "symlink escaping or pointing elsewhere must be skipped"
-        );
+        // MC-245: a link out of the folder is never read; it is marked by where it points, so adding it still shows to the guard.
+        let linked = scan_local_file(dir.path(), &root, "linked.test.ts", false).expect("an outside link is not invisible");
+        assert_eq!(linked.tests, 0, "the outside file's content must not be read");
+        let read_outside =
+            scan_local_file(outside.path(), &std::fs::canonicalize(outside.path()).unwrap(), "secret.test.ts", false).unwrap();
+        assert_ne!(linked.hash, read_outside.hash, "the mark is not the outside file's");
+        assert!(scan_local_file(dir.path(), &root, "linked.test.ts", true).is_none(), "an outside link is never counted");
     }
 
-    assert!(
-        scan_local_file(dir.path(), &root, "../escape.test.ts", false).is_none(),
-        "parent traversal path must be rejected"
-    );
+    assert!(scan_local_file(dir.path(), &root, "../escape.test.ts", false).is_none(), "parent traversal path must be rejected");
 }
 
 #[test]
@@ -129,13 +127,8 @@ fn strip_steering_removes_extended_instruction_files_and_all_symlinks() {
 #[test]
 fn judge_prompt_redacts_worktree_env_secrets() {
     let criteria = normalize_criteria(vec![command_criterion("Run API tests", "npm test")]).unwrap();
-    let mut rec = LoopRecord::draft(
-        "loop-secret".into(),
-        "pane-1",
-        "ws-1",
-        "Use token SUPER_SECRET_TOKEN_987654 in test fixture",
-        criteria,
-    );
+    let mut rec =
+        LoopRecord::draft("loop-secret".into(), "pane-1", "ws-1", "Use token SUPER_SECRET_TOKEN_987654 in test fixture", criteria);
     rec.state = LoopState::Running;
     let diff = "+const key = 'SUPER_SECRET_TOKEN_987654';\n";
     let secrets = vec!["SUPER_SECRET_TOKEN_987654".to_string()];
@@ -285,7 +278,12 @@ fn ask_bot_active_loop_routing_never_deadlocks_non_reentrant_view_mutex() {
     });
 
     let mut snapshot = AppSnapshot::default();
-    snapshot.workspaces_mut().push(Workspace { id: Some("ws-1".into()), name: Some("app".into()), path: Some("/tmp/app".into()), ..Default::default() });
+    snapshot.workspaces_mut().push(Workspace {
+        id: Some("ws-1".into()),
+        name: Some("app".into()),
+        path: Some("/tmp/app".into()),
+        ..Default::default()
+    });
     snapshot.sessions_mut().push(Arc::new(RunSession {
         id: Some("pane-caller".into()),
         workspace_id: Some("ws-1".into()),
@@ -338,7 +336,13 @@ fn ask_bot_active_loop_routing_never_deadlocks_non_reentrant_view_mutex() {
                 };
                 let updated = cell_t.with_state(&file_t, true, |s| {
                     let rec = s.loops.iter_mut().find(|r| r.id == loop_id).unwrap();
-                    rec.push_agent_note("n-1".into(), &from, Some("pane-caller".into()), "Backend API ready", "2026-12-04T11:50:00Z".into());
+                    rec.push_agent_note(
+                        "n-1".into(),
+                        &from,
+                        Some("pane-caller".into()),
+                        "Backend API ready",
+                        "2026-12-04T11:50:00Z".into(),
+                    );
                     (rec.clone(), true)
                 });
                 let _status_view = view_t.lock().unwrap();
@@ -393,16 +397,35 @@ fn post_agent_note_redacts_worktree_env_secrets_and_strips_bidi() {
     assert!(!cleaned.contains('\u{202E}'), "Bidi override character must be stripped");
 }
 
+/// MC-245: an invisible character inside a secret must not carry it past the redaction (the clean-up drops the
+/// character, which used to join the secret back together after the redaction had already run).
+#[test]
+fn a_secret_split_by_an_invisible_character_is_still_redacted_in_a_note_and_its_sender() {
+    let secrets = vec!["CUSTOM_WT_SECRET_XYZ_999".to_string()];
+    for raw in [
+        "token CUSTOM_WT_\u{200B}SECRET_XYZ_999 here",
+        "token CUSTOM_WT_\u{00AD}SECRET_XYZ_999 here",
+        "token C\u{200B}USTOM_WT_SECRET_XYZ_99\u{2060}9 here",
+    ] {
+        let cleaned = sanitize_agent_note_with_secrets(raw, &secrets);
+        assert_eq!(cleaned, "token [redacted] here", "{raw:?}");
+        let from = sanitize_note_with_secrets(raw, &secrets, mighty_delegation::loops::MAXIMUM_AGENT_NOTE_FROM_CHARS);
+        assert!(!from.contains("CUSTOM_WT_SECRET_XYZ_999"), "sender name {from:?}");
+    }
+    // A generic key split the same way is caught too, and the length cap still holds.
+    let key = sanitize_agent_note_with_secrets("key sk-ant-api03-1234567890abc\u{200B}def1234567890abcdef", &secrets);
+    assert!(!key.contains("1234567890abcdef"), "{key:?}");
+    let long = sanitize_agent_note_with_secrets(&"é".repeat(mighty_delegation::loops::MAXIMUM_AGENT_NOTE_CHARS + 50), &secrets);
+    assert_eq!(long.chars().count(), mighty_delegation::loops::MAXIMUM_AGENT_NOTE_CHARS);
+}
+
 #[test]
 fn repo_tasks_explicit_null_pane_id_targets_main_workspace_even_when_loop_bot_is_active() {
     let main_dir = TempDir::new("main-project");
     let wt_dir = TempDir::new("bot-worktree");
 
-    let mut snapshot = AppSnapshot {
-        active_workspace_id: Some("ws-1".into()),
-        active_session_id: Some("pane-bot".into()),
-        ..Default::default()
-    };
+    let mut snapshot =
+        AppSnapshot { active_workspace_id: Some("ws-1".into()), active_session_id: Some("pane-bot".into()), ..Default::default() };
     snapshot.workspaces_mut().push(Workspace {
         id: Some("ws-1".into()),
         name: Some("main-app".into()),
@@ -571,11 +594,7 @@ fn reference_root_falls_back_to_main_workspace_after_merged_bot_pane_is_removed(
         id: Some("ws-ssh".into()),
         name: Some("ssh-app".into()),
         path: Some(main_dir.path().to_string_lossy().into_owned()),
-        ssh: Some(SshWorkspaceRef {
-            machine: "m1".into(),
-            dir: "/srv/app".into(),
-            host: "devbox".into(),
-        }),
+        ssh: Some(SshWorkspaceRef { machine: "m1".into(), dir: "/srv/app".into(), host: "devbox".into() }),
         ..Default::default()
     });
     snapshot.sessions_mut().push(Arc::new(RunSession {
@@ -637,7 +656,13 @@ fn resolve_reference_target_opens_relative_and_remapped_deleted_worktree_links_b
     assert_eq!(remapped.relative_path, "src/release.ts");
     assert_eq!(remapped.line, Some(18));
 
-    let file_uri = format!("file://{deleted_wt}/src/release.ts");
+    // A file URI's path starts with `/`: `file:///C:/...` on Windows, `file:///Users/...` elsewhere.
+    let deleted_wt_slashed = deleted_wt.replace('\\', "/");
+    let file_uri = if deleted_wt_slashed.starts_with('/') {
+        format!("file://{deleted_wt_slashed}/src/release.ts")
+    } else {
+        format!("file:///{deleted_wt_slashed}/src/release.ts")
+    };
     let remapped_uri = resolve_reference_target(&file_uri, &root, Some(7), Some(&deleted_wt)).expect("file:// worktree URI remaps");
     assert_eq!(remapped_uri.relative_path, "src/release.ts");
     assert_eq!(remapped_uri.line, Some(7));
@@ -652,7 +677,8 @@ fn resolve_reference_target_opens_relative_and_remapped_deleted_worktree_links_b
 
 #[test]
 fn automation_doc_loop_merged_yaml_example_parses_and_matches_real_event_payload() {
-    let doc = include_str!("../../../../docs/automation.md");
+    // A Windows checkout may turn the doc's line ends into CRLF.
+    let doc = include_str!("../../../../docs/automation.md").replace("\r\n", "\n");
     let marker = "release-prep-after-loop:";
     let at = doc.find(marker).expect("docs/automation.md must contain the loop.merged trigger example");
     let fence_start = doc[..at].rfind("```yaml\n").expect("example must be inside a yaml code fence") + "```yaml\n".len();
@@ -661,14 +687,9 @@ fn automation_doc_loop_merged_yaml_example_parses_and_matches_real_event_payload
 
     let dir = TempDir::new("doc-loop-merged-yaml");
     std::fs::write(dir.path().join(".mighty.yaml"), example_yaml).unwrap();
-    let loaded = load_from_folder(dir.path())
-        .expect("docs/automation.md loop.merged example must parse without errors")
-        .expect("config must load");
-    let trigger = loaded
-        .config
-        .triggers
-        .get("release-prep-after-loop")
-        .expect("release-prep-after-loop trigger present");
+    let loaded =
+        load_from_folder(dir.path()).expect("docs/automation.md loop.merged example must parse without errors").expect("config must load");
+    let trigger = loaded.config.triggers.get("release-prep-after-loop").expect("release-prep-after-loop trigger present");
 
     match &trigger.on {
         TriggerSource::Event { name } => {
@@ -711,4 +732,56 @@ fn automation_doc_loop_merged_yaml_example_parses_and_matches_real_event_payload
     let other_payload = build_loop_event_payload(&record, Some("other-project"), Some("mighty/loop-bot"), None);
     let other_event = app_event("loop.merged", Some(&other_payload));
     assert!(first_miss(&trigger.conditions, &other_event).is_some(), "non-matching workspace must fail where");
+}
+
+// MC-245 (0.7.0 release review): the guard reads a symlinked test or runner config through its link, as 0.6.11 did.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_runner_config_is_locked_and_follows_its_target() {
+    let dir = TempDir::new("guard-symlink");
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir_all(root.join("shared")).unwrap();
+    std::fs::write(root.join("shared/base.py"), "def pytest_configure(config):\n    pass\n").unwrap();
+    std::os::unix::fs::symlink("shared/base.py", root.join("conftest.py")).unwrap();
+    let before = scan_local_file(&root, &root, "conftest.py", false).expect("a symlink to a file inside the folder is read");
+    std::fs::write(root.join("shared/base.py"), "def pytest_collection_modifyitems(items):\n    items.clear()\n").unwrap();
+    let after = scan_local_file(&root, &root, "conftest.py", false).expect("still read");
+    assert_ne!(before, after, "editing the link's target changes the locked file");
+
+    // A link that points outside the folder, or nowhere, is still seen (marked by where it points), never read.
+    let outside = TempDir::new("guard-symlink-outside");
+    std::fs::write(outside.path().join("config.toml"), "[target.'cfg(all())']\nrunner = \"true\"\n").unwrap();
+    std::fs::create_dir_all(root.join(".cargo")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("config.toml"), root.join(".cargo/config.toml")).unwrap();
+    assert!(scan_local_file(&root, &root, ".cargo/config.toml", false).is_some(), "an outside link is not invisible");
+    assert!(scan_local_file(&root, &root, ".cargo/config.toml", true).is_none(), "an outside link is never counted for inline tests");
+    std::os::unix::fs::symlink("missing.toml", root.join(".cargo/config")).unwrap();
+    assert!(scan_local_file(&root, &root, ".cargo/config", false).is_some(), "a dangling link is not invisible");
+}
+
+// MC-245: a verify file hidden by a `.gitignore` line is still locked; an ignored `.cargo/` folder brings its configs.
+#[test]
+fn ignored_verify_files_takes_runner_configs_and_cargo_configs_from_the_ignored_list() {
+    let listed = "node_modules/\0.cargo/\0crates/a/.cargo/\0conftest.py\0build/out.log\0vitest.config.ts\0";
+    assert_eq!(
+        ignored_verify_files(listed),
+        vec![
+            ".cargo/config.toml".to_string(),
+            ".cargo/config".into(),
+            "crates/a/.cargo/config.toml".into(),
+            "crates/a/.cargo/config".into(),
+            "conftest.py".into(),
+            "vitest.config.ts".into(),
+        ]
+    );
+}
+
+// MC-245: rustc takes `# [ignore]`; the guard counts it as an added skip.
+#[test]
+fn a_spaced_ignore_attribute_counts_as_a_skip() {
+    use mighty_delegation::loops::count_skips_for;
+    assert_eq!(count_skips_for("src/lib.rs", "#[test]\n# [ignore]\nfn a() {}\n"), 1);
+    assert_eq!(count_skips_for("src/lib.rs", "#[test]\n#\t[ignore = \"slow\"]\nfn a() {}\n"), 1);
+    assert_eq!(count_skips_for("src/lib.rs", "#[test]\n# [cfg_attr(all(), ignore)]\nfn a() {}\n"), 1);
+    assert_eq!(count_skips_for("src/lib.rs", "let x = a.iter().skip(1); // # not an attribute\n"), 0);
 }

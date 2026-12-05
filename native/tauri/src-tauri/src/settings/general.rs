@@ -196,6 +196,14 @@ pub fn agents(host: &Arc<Host>, ui: &mut Ui) -> El {
     let words = ui.settings_titled(&label, locale.get("settings.agents.crossWorkspaceDescription"));
     rows.add(ui.settings_labeled(words, switch, true));
 
+    // 루프 (MC-118; out of 실험실 and no longer a beta since 0.7.0, MC-244): stored in `<data>/loops.json`, off until switched on.
+    let label = locale.get("loop.host.settings.toggle");
+    let loops_on = crate::loops::enabled(host);
+    let to = host.clone();
+    let switch = ui.settings_switch(&label, loops_on, Some("settings-loops"), move |on| crate::loops::set_enabled(&to, on));
+    let words = ui.settings_titled(&label, locale.get("loop.host.settings.description"));
+    rows.add(ui.settings_labeled(words, switch, true));
+
     // 외부 편집기: what 편집기에서 열기 starts (editor.rs): 자동, each editor found (looked for as Settings opened), 시스템 기본.
     let label = locale.get("settings.editor.label");
     let (choices, chosen) =

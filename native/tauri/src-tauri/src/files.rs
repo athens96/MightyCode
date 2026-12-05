@@ -380,9 +380,7 @@ pub(crate) fn reference_root_in_snapshot(snapshot: &AppSnapshot, args: &Value) -
         let workspace = snapshot.workspace(pane.workspace_id()).filter(|w| w.remote.is_none())?;
         return Some(pane.working_folder.clone().unwrap_or_else(|| workspace.path().to_string()));
     }
-    let workspace = text(args, "workspaceId")
-        .and_then(|id| snapshot.workspace(id))
-        .filter(|w| w.remote.is_none() && !w.is_ssh())?;
+    let workspace = text(args, "workspaceId").and_then(|id| snapshot.workspace(id)).filter(|w| w.remote.is_none() && !w.is_ssh())?;
     if let Some(pane_id) = text(args, "paneId")
         && let Some(kept) = workspace
             .kept_pane_worktrees

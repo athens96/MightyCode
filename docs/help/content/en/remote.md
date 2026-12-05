@@ -1,6 +1,6 @@
 ---
 title: Remote connection
-order: 10
+order: 11
 section: remote
 ---
 Link two computers' Mighty Code (Mac or Windows), and one computer can open the other's workspaces and run Claude, Codex, Antigravity and commands on that computer. Files and CLI sign-ins stay where the work runs; no project files are copied or synced.

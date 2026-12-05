@@ -816,11 +816,7 @@ impl LoopRecord {
     /// The bot's branch was merged as `commit` into `base_branch`, or that merge undone (`commit: None`).
     /// Whether the record changed: only a finished loop's bot, and only when commit or base branch changed.
     pub fn set_merged_with_base(&mut self, commit: Option<String>, base_branch: Option<String>) -> bool {
-        let base = commit
-            .as_ref()
-            .and(base_branch)
-            .map(|b| sanitize_note_text(&b, 200))
-            .filter(|b| !b.is_empty());
+        let base = commit.as_ref().and(base_branch).map(|b| sanitize_note_text(&b, 200)).filter(|b| !b.is_empty());
         if self.bot.is_none() || !self.state.finished() || (self.merged_commit == commit && self.merged_base_branch == base) {
             return false;
         }
@@ -869,14 +865,7 @@ impl LoopRecord {
         }
         let clean_from = sanitize_note_text(from, MAXIMUM_AGENT_NOTE_FROM_CHARS);
         let clean_from = if clean_from.is_empty() { "agent".to_string() } else { clean_from };
-        self.agent_notes.push(LoopAgentNote {
-            id,
-            from: clean_from,
-            from_pane_id,
-            text: clean_text,
-            at,
-            delivered: false,
-        });
+        self.agent_notes.push(LoopAgentNote { id, from: clean_from, from_pane_id, text: clean_text, at, delivered: false });
         if self.agent_notes.len() > MAXIMUM_AGENT_NOTES {
             let extra = self.agent_notes.len() - MAXIMUM_AGENT_NOTES;
             self.agent_notes.drain(..extra);
@@ -1043,9 +1032,11 @@ impl LoopRecord {
             .iterations
             .iter()
             .map(|i| (i.started_at.as_str(), i.earlier_runs.iter().map(String::as_str).chain(i.run_id.as_deref()).collect()))
-            .chain(self.improvements.iter().map(|i| {
-                (i.started_at.as_str(), i.earlier_runs.iter().map(String::as_str).chain(i.run_id.as_deref()).collect())
-            }))
+            .chain(
+                self.improvements
+                    .iter()
+                    .map(|i| (i.started_at.as_str(), i.earlier_runs.iter().map(String::as_str).chain(i.run_id.as_deref()).collect())),
+            )
             .collect();
         if let Some(cut) = &self.cut_off
             && !cut.runs.is_empty()
@@ -1301,10 +1292,8 @@ fn is_source_like(file: &str) -> bool {
 pub fn is_verify_file(path: &str) -> bool {
     let p = path.replace('\\', "/");
     let file = p.rsplit('/').next().unwrap_or(&p);
-    let cargo_config = p == ".cargo/config.toml"
-        || p == ".cargo/config"
-        || p.ends_with("/.cargo/config.toml")
-        || p.ends_with("/.cargo/config");
+    let cargo_config =
+        p == ".cargo/config.toml" || p == ".cargo/config" || p.ends_with("/.cargo/config.toml") || p.ends_with("/.cargo/config");
     matches!(file, ".mighty.yaml" | ".mighty.yml" | ".mighty.local.yaml")
         || p.starts_with(".github/workflows/")
         || cargo_config
@@ -1903,15 +1892,17 @@ fn is_rust_ignore_line(line: &str) -> bool {
     if line.contains(RUST_SKIP_MARKER) {
         return true;
     }
+    // MC-245 + MC-246: rustc accepts spaces/tabs between `#`, optional `!` (inner attr), and `[`.
     let mut rest = line;
     while let Some(pos) = rest.find('#') {
-        let after_hash = &rest[pos + 1..];
-        let body = if let Some(b) = after_hash.strip_prefix('[') {
-            b
-        } else if let Some(b) = after_hash.strip_prefix("![") {
-            b
+        let after_hash = rest[pos + 1..].trim_start_matches([' ', '\t']);
+        let after_bang = if let Some(b) = after_hash.strip_prefix('!') {
+            b.trim_start_matches([' ', '\t'])
         } else {
-            rest = after_hash;
+            after_hash
+        };
+        let Some(body) = after_bang.strip_prefix('[') else {
+            rest = &rest[pos + 1..];
             continue;
         };
         let after = body.trim_start();
@@ -1943,21 +1934,37 @@ fn is_rust_ignore_line(line: &str) -> bool {
     false
 }
 
-/// Whether a non-comment Rust line opens an outer/inner attribute (`#[` or `#![`) that does not close on the same line.
+/// Whether a non-comment Rust line opens an outer/inner attribute (`#[`, `#![`, `# [`, `# ! [`) that does not close on the same line.
 fn has_unclosed_rust_attr(line: &str) -> bool {
     if line.starts_with("//") {
         return false;
     }
-    let last_open = line.rfind("#[").into_iter().chain(line.rfind("#![")).max();
-    let Some(open) = last_open else { return false };
+    let mut rest = line;
+    let mut base = 0usize;
+    let mut last_body = None;
+    while let Some(pos) = rest.find('#') {
+        let after_hash_start = base + pos + 1;
+        let after_hash = line[after_hash_start..].trim_start_matches([' ', '\t']);
+        let after_bang = if let Some(b) = after_hash.strip_prefix('!') {
+            b.trim_start_matches([' ', '\t'])
+        } else {
+            after_hash
+        };
+        if after_bang.starts_with('[') {
+            last_body = Some(line.len() - after_bang.len());
+        }
+        base = after_hash_start;
+        rest = &line[base..];
+    }
+    let Some(open) = last_body else { return false };
     !line[open..].contains(']')
 }
 
-/// Counts Rust ignore and disabled-cfg attributes, including bounded multi-line attributes
+/// Counts Rust ignore and disabled-cfg attributes, including spaced (`# [ignore]`, MC-245) and bounded multi-line attributes
 /// (up to 8 lines / 512 bytes) so splitting `#[cfg(\n any()\n)]` across lines cannot bypass the guard.
 /// Streams line slices directly from `text` without allocating a `Vec<&str>` per file.
 fn count_rust_skips(text: &str) -> usize {
-    if !text.contains("#[") && !text.contains("#![") {
+    if !text.contains('#') || !text.contains('[') {
         return 0;
     }
     const MAX_SPAN_LINES: usize = 8;
@@ -3110,7 +3117,11 @@ async fn changed<H: LoopHost>(host: &mut H, record: &mut LoopRecord) {
 /// MC-237: the newest turn, which the app's quit left running, waited for to its end and put to the record as one turn with what it did
 /// before. Some: the loop ends or pauses here.
 async fn turn_went_on<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Option<(LoopState, Option<LoopStop>)> {
-    let improving = record.improvements.last().is_some_and(|i| i.outcome == ImprovementOutcome::Unfinished);
+    // MC-245: an improvement left unfinished stays so through a failed check and the repair after it, so it is the turn under way only
+    // when no iteration started after it.
+    let improving = record.improvements.last().is_some_and(|i| {
+        i.outcome == ImprovementOutcome::Unfinished && record.iterations.last().is_none_or(|it| i.started_at >= it.started_at)
+    });
     let step = if improving {
         record.phase = LoopPhase::Improve;
         record.improvements.last_mut()?.outcome = ImprovementOutcome::Running;

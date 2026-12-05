@@ -1,0 +1,112 @@
+---
+title: Loops
+order: 7
+section: loops
+---
+With a loop you set a goal and its done criteria, and the app hands the work to an agent, checks it, and has the agent fix what failed until every criterion passes. The check is not the agent's word: it is the result of commands the app runs itself. A loop makes its own bot in the workspace, and the bot works in its own git worktree and branch, so it does not get in the way of the panes you are using. When it passes, you read the report and merge the changes.
+
+> [!note]
+> Loops are off by default. [Turn them on](#enable) first. A loop can start only in a workspace that is a git repository.
+
+## Turning loops on {#enable}
+In Settings, open the {{ui:settings.nav.general}} tab › {{ui:settings.agents.sectionTitle}} and turn on {{ui:loop.host.settings.toggle}}. The sidebar then shows the {{ui:loop.ui.tab}} tab, and the menu of an agent pane's {{ui:composer.send.name}} button shows {{ui:loop.ui.sendMenu}}. Turning it off hides both.
+
+## At a glance {#overview}
+1. Press {{ui:loop.ui.startButton}} in the {{ui:loop.ui.tab}} tab, or choose {{ui:loop.ui.sendMenu}} from an agent pane's send menu.
+2. Write the goal, choose what must be true to finish (the done criteria), and press {{ui:loop.ui.create.start}}.
+3. The loop makes a bot, prepares its worktree, and runs the criteria once to record where things stand.
+4. The bot builds the goal, and after each of its turns the app runs the criteria. If one fails, the app sends the result back to the bot to fix and checks again.
+5. When every criterion passes, the loop ends and shows {{ui:loop.ui.final.title}}. Read it, then merge.
+
+| To do this | Use |
+|---|---|
+| Start a loop | {{ui:loop.ui.startButton}} in the {{ui:loop.ui.tab}} tab, or {{ui:loop.ui.sendMenu}} in the send menu |
+| Stop after this turn | {{ui:loop.ui.action.pause}} |
+| Continue a paused loop | {{ui:loop.ui.action.resume}} |
+| Stop right now | {{ui:loop.ui.action.stop}} |
+| Leave a note for a running loop | The {{ui:loop.ui.notes.title}} box |
+| Put the result into the original branch | {{ui:loop.ui.detail.merge}} |
+| Throw the result away | {{ui:loop.ui.action.discard}} |
+
+## Starting a loop {#start}
+The {{ui:loop.ui.create.title}} sheet asks for these.
+
+- **{{ui:loop.ui.create.goal}}**: write what the agent should finish, as you would in a request.
+- **Done criteria**: the check commands that must all pass. If the workspace has an approved `.mighty.yaml` verify, its commands are proposed; otherwise the test, type check, lint and build commands found in the folder are. Tick the ones to use, and add a missing one under {{ui:loop.ui.create.addCommand}} with a description, the command to run, and where to run it. A loop needs at least one command that can run.
+- **{{ui:loop.ui.create.where}}**: choose {{ui:loop.ui.create.workspace}}, {{ui:loop.ui.create.agent}} and {{ui:loop.ui.create.model}}. Where no worktree can be made (the folder is not a git repository, or has no branch), the loop does not start.
+- **{{ui:loop.ui.create.limits}}**: {{ui:loop.ui.create.maxIterations}} is 1–50 (10 by default), and reaching it ends the loop. {{ui:loop.ui.create.maxMinutes}} is 1–1440 (360 by default); past it the app only tells you, and the loop keeps running.
+- **{{ui:loop.ui.create.after}}**: choose what else to do after the criteria pass ([After a pass](#after)).
+
+Pressing start locks the criteria as they are. They cannot be changed while the loop runs.
+
+## Checks and the guard {#checks}
+After each of the bot's turns the app runs the criteria's commands itself, and exit code 0 is a pass. A test command that ran no test at all fails. Before a failed criterion goes back to the bot, it is run once more; if it passes then, it is marked as a flaky check and counts as passed.
+
+The guard keeps the agent from passing by making the criteria easier. Test files, test runner settings and the scripts the criteria call are locked at the start, and when one of these shows up the loop is marked {{ui:loop.ui.guard.title}} and does not count as passed.
+
+- {{ui:loop.ui.guard.testsRemoved}}
+- {{ui:loop.ui.guard.skipAdded}}
+- {{ui:loop.ui.guard.protectedChanged}}
+- {{ui:loop.ui.guard.branchChanged}}
+
+If every criterion already passes at the start, the loop is marked {{ui:loop.ui.criteria.needsNewTest}}: it passes only once a new test that checks this goal has been added. A new test for the goal may be added at any time.
+
+The guard catches the common ways of making the criteria easier, not every way. Read the changes yourself before you merge.
+
+## Watching progress {#progress}
+The {{ui:loop.ui.tab}} tab lists loops under {{ui:loop.ui.group.waiting}}, {{ui:loop.ui.group.running}} and {{ui:loop.ui.group.finished}}. Select a loop to open its detail.
+
+- **{{ui:loop.ui.progress.title}}**: which stage it is in (prepare, start check, work, check, judge, improve), which criterion is running, and why.
+- **Iteration records**: each iteration keeps the request that was sent, the agent's plan and progress, its answer, the changed files and the result of each criterion.
+- **The bot's pane**: {{ui:loop.ui.progress.openBot}} opens the pane the bot works in.
+
+Past the time warning you only see that the loop has been running long. It does not stop.
+
+## Pausing and continuing {#control}
+- {{ui:loop.ui.action.pause}}: stops once the current turn and its checks end.
+- {{ui:loop.ui.action.resume}}: checks the folder as it is first, then goes on with a repair iteration if a criterion fails. You may fix things yourself in the bot's pane while it is paused, then continue.
+- {{ui:loop.ui.action.stop}}: stops at once. The changes so far stay in the worktree.
+
+A loop may also pause itself: when a check command ran out of time twice, when the independent judge said no three times, when the agent reached its usage limit, or when you quit the app. The detail says why and what to do next, and {{ui:loop.ui.action.resume}} continues it. Quitting the app does not end a loop; it stays paused.
+
+A loop ends without passing when it reaches the iteration limit, the same failure happens twice, the daily budget is reached, a criterion's command cannot run in this folder, or the worktree could not be prepared.
+
+> [!tip]
+> To tell a running loop something, write it in the {{ui:loop.ui.notes.title}} box in the detail and press {{ui:loop.ui.notes.send}}. It does not interrupt the loop: the note is passed along as background for the next turn. A note carries up to 500 characters.
+
+## After a pass: improvements and the independent judge {#after}
+Two things can be chosen under {{ui:loop.ui.create.after}} when you start.
+
+- **{{ui:loop.ui.create.improve}}**: for each lens you choose among {{ui:loop.ui.lens.security}}, {{ui:loop.ui.lens.correctness}}, {{ui:loop.ui.lens.performance}} and {{ui:loop.ui.lens.ux}}, the bot works one more turn and every criterion is checked again. If a check fails, only that improvement is undone, so the passing state is kept.
+- **{{ui:loop.ui.create.judge}}**: after the criteria pass, another agent reads the goal and the changes, read-only, and judges whether the goal was met. If it says no, its reason goes into another repair iteration. With {{ui:loop.ui.create.judgeAuto}}, the goal and the changes (lines that look like secrets are masked) may be sent to an agent from a different company than the one that did the work. Choose {{ui:loop.ui.create.judgeOff}} to send nothing.
+
+## Reading the result and merging {#finish}
+When a loop ends, {{ui:loop.ui.final.title}} shows the goal, what was done, what changed, the result of each criterion and the changed files. {{ui:loop.ui.report.copy}} copies the summary as Markdown.
+
+Finishing takes three steps.
+
+1. **{{ui:loop.ui.finish.stepMerge}}**: look at the changes with {{ui:loop.ui.detail.reviewOpen}}, then merge the bot's branch into the original branch with {{ui:loop.ui.detail.merge}}. The original branch does not change before you merge. On a conflict, {{ui:loop.ui.detail.resolve}} has the bot resolve it; then press {{ui:loop.ui.detail.mergeAgain}}.
+2. **{{ui:loop.ui.finish.stepRelease}}**: once merged, {{ui:loop.ui.finish.openGit}}, {{ui:loop.ui.finish.openTasks}} and {{ui:loop.ui.finish.openWorkMap}} take you to what comes next in the main project.
+3. **{{ui:loop.ui.detail.closeLoop}}**: removes the loop and its report from the list and closes the bot's pane if it is still open.
+
+If you do not want the result, {{ui:loop.ui.action.discard}} removes the unmerged changes together with the loop and its bot. It asks first. {{ui:loop.ui.action.forget}} keeps everything when there is unmerged work.
+
+## When the usage limit is reached {#usage-limit}
+When the bot's agent reaches its usage limit, the loop does not fail: it pauses and shows when the limit resets. If {{ui:settings.labs.usageLimitToggle}} is on in the {{ui:settings.nav.labs}} tab of Settings, you can turn on {{ui:loop.ui.fallback.toggle}} for a loop so that another signed-in agent goes on with it. This part is experimental.
+
+## On the phone {#phone}
+{{platform:phone}} In the phone app's {{ui:phone.bots.title}} tab, choose the {{ui:loop.ui.tab}} view to see the loops of the connected computers with their state, what they are doing now and their iteration records. You can pause, continue and stop a loop. Starting and merging are done on the computer. If loops are off on the computer, they do not appear on the phone either.
+
+## Command line and automation {#cli}
+Loops can also be driven with the [mighty command](settings.md#cli). Loops must be on in Settings.
+
+```sh
+mighty loop start <pane> --goal "Login tests pass" --check "test=npm test" --max-iterations 10 --warn-minutes 360
+mighty loop status
+mighty loop stop <loop id>
+mighty loop note <loop id|@bot> "The API response format changed"
+```
+
+`mighty loop start` runs the loop in the pane you name. In that case no bot or worktree is made: the work happens in that pane's folder, so there is nothing to merge.
+
+When a loop ends or is merged, the events `loop.passed`, `loop.failed`, `loop.stopped`, `loop.paused` and `loop.merged` are raised. A trigger in [Schedules and triggers](settings.md#schedules) can take one of them and run what comes next.

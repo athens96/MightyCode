@@ -7,7 +7,7 @@ import { JudgementCard, LoopRoundCard } from '@/components/loops';
 import { LoopsPoller } from '@/components/loops-poller';
 import { ConfirmDialog } from '@/components/sheets';
 import { StatusDot } from '@/components/status-dot';
-import { BetaBadge, Button, EmptyState, ErrorBanner } from '@/components/ui';
+import { Button, EmptyState, ErrorBanner } from '@/components/ui';
 import { useNow } from '@/hooks/use-now';
 import { t } from '@/lib/i18n';
 import {
@@ -371,7 +371,6 @@ export default function LoopDetailScreen() {
               <View style={styles.headRow}>
                 <StatusDot tone={chip!.tone} />
                 <Text style={styles.title}>{sanitizeDisplayText(loop.title)}</Text>
-                <BetaBadge />
               </View>
 
               <View style={styles.chipWrap}>

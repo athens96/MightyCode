@@ -294,7 +294,7 @@ export function Shell() {
     void bridge.call('shellState').then((value) => { if (value) store.dispatch({ kind: 'shell', shell: value as NonNullable<typeof shell> }); }, () => {});
     // Views open before the page loaded (or loaded again) are sent again without eagerly loading Surfaces.
     void bridge.call('nativeState').catch(() => {});
-    // MC-119: read whether loops (beta) are enabled and the current loop list on start.
+    // MC-119: read whether loops are enabled and the current loop list on start.
     void bridge.call<LoopListAnswer>('loopList', {}).then((value) => {
       if (value) store.dispatch({ kind: 'loops', enabled: Boolean(value.enabled), loops: Array.isArray(value.loops) ? value.loops : [] });
     }, () => {});

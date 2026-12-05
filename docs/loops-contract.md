@@ -10,8 +10,9 @@ it sends a repair request to the same pane and checks again, until every criteri
 ordinary request of the pane, so the flow, timeline, result card and audit draw it as before. Nothing changes for a pane without a loop.
 
 - One running loop per pane. A pane with a running loop gets no turn-end verification of its own (the loop's checks replace it).
-- Loops are opt-in: the switch (default off, beta; `enabled` in `loopList`'s answer and the push) hides every entry when off. The
-  switch itself is in Settings › 에이전트, which the host draws; the page only reads `enabled`.
+- Loops are opt-in: the switch (default off; `enabled` in `loopList`'s answer and the push) hides every entry when off. The
+  switch itself is in Settings › 일반 › 에이전트 창, which the host draws; the page only reads `enabled`. Loops were a beta in 실험실
+  until 0.7.0 (MC-244); the stored value did not move, so whoever had them on keeps them on.
 
 ## The record (`LoopRecord`, JSON, camelCase)
 
@@ -260,7 +261,7 @@ goal is sent, so no turn is spent and the agent is not led to make the missing f
 | `loopResume` | `{ "id" }` | the record |
 | `loopStop` | `{ "id" }` | the record |
 | `loopForget` | `{ "id" }` | `{ "forgotten" }`; a finished loop leaves the list. A loop with its own bot whose pane is open asks first (a dialog), then closes that pane as the person would, so the bot and the agent pane go too; while its worktree holds unmerged work (or git cannot tell) the dialog offers only to discard it, and keeping it keeps the loop, the bot and the pane. `forgotten` is false when the person kept it. Refused while another loop runs or is paused in that pane, children branch from it, or (with nothing to discard) its agent works. A loop without `bot` (the CLI's) leaves the person's pane alone |
-| `loopSetEnabled` | `{ "on": bool }` | `{ "enabled": bool }`; the same switch Settings › 실험실 › 루프 (베타) sets |
+| `loopSetEnabled` | `{ "on": bool }` | `{ "enabled": bool }`; the same switch Settings › 일반 › 에이전트 창 › 루프 sets (off until switched on; out of 실험실 since 0.7.0, MC-244) |
 
 Errors the page shows as they come: no such pane, the pane already has a running or paused loop, the pane is busy, no command
 criterion, loops are off, a limit out of range (`loop.host.error.limits`; a mistyped limit is refused, never replaced by the default).
@@ -296,9 +297,9 @@ The pane model is not changed.
 
 ## v0.7.0: Usage-Limit Runs (MC-230), Peer Agent Messaging & Release Events
 
-- **Usage-limit run ledger (`limitRuns`, MC-230)**: when a turn hits an agent usage limit (whether switching to a fallback agent in-place or pausing the loop), the partial run's `runId`, file change counts, and cost are captured in `limitRuns` (capped at 50 entries). `LoopRecord::run_ids()` and `waits_for_merge()` include `limitRuns`, so usage-limit runs are never dropped from `loopRounds`, merge checks, or cost reconciliation.
+- **Usage-limit runs (MC-230)**: when a turn hits an agent usage limit (whether switching to a fallback agent in place or pausing the loop), the partial run is kept with its turn: in `earlierRuns` of the iteration or improvement that goes on from it, or, while the loop is paused, in `cutOff` until the turn that goes on takes it over. Their changes and cost count with that turn, and `LoopRecord::run_ids()` includes them, so usage-limit runs are never dropped from `loopRounds`, merge checks, or cost reconciliation. (`limitRuns` is an older record field that is still read but no longer written.)
 - **Peer agent status messaging (`agentNotes`)**: other agents calling MCP `ask_bot` against a bot with an active loop (`running`/`paused`) are routed non-destructively to `post_agent_note()` (after releasing `host.view()` and enforcing `must_ask`/`may_ask`) instead of interrupting or killing the loop. `bot_answer` and `list_bots` surface structured `loopStatus` (`id`, `state`, `phase`, `iteration`, `criteriaPassed`/`criteriaTotal`, `waitsForMerge`, `unreadNotes`). Notes are redacted (including workspace `worktree.env` custom secrets), sanitized, and injected into subsequent repair/improvement prompts as non-authoritative `<agent-note>` context (capped at 20).
-- **Lifecycle events & main-project release handoff**: finishing a loop emits structured automation events (`loop.passed`, `loop.failed`, `loop.stopped`, `loop.paused`), and merging a loop's worktree emits `loop.merged` (`commit`, `branch`, `baseBranch`, `summary`), while intermediate turns of an active loop are suppressed from premature `bot.run.done`/`failed` chains (documented in [`docs/automation.md`](automation.md)). After merge, the desktop finish bar guides directly into main-project Git Workbench (push/tag/release), Project Tasks, and Work Map.
+- **Lifecycle events & main-project release handoff**: finishing a loop emits structured automation events (`loop.passed`, `loop.failed`, `loop.stopped`, `loop.paused`), and merging a loop's worktree emits `loop.merged` (the fields of every loop event, with `branch`, `baseBranch` and `mergedCommit`), while intermediate turns of an active loop are suppressed from premature `bot.run.done`/`failed` chains (documented in [`docs/automation.md`](automation.md)). After merge, the desktop finish bar guides directly into main-project Git Workbench (push/tag/release), Project Tasks, and Work Map.
 - **Security & reliability hardening**: `.cargo/config.toml` / `.cargo/config` are locked by the guard; `.rs` files count only Rust `#[ignore` skips (`count_skips_for`) so `Iterator::skip` never false-positives; `tests_ran` uses saturating arithmetic; local guard file scans reject symlinks/root escapes and bound RAM reads; `strip_steering()` removes all symlinks and additional agent instruction files; judge prompts redact `worktree.env` secrets; `guard_path()` validates `loop_id`; `StoreCell` persists `loops.json` outside the state lock with monotonic revision checks so concurrent saves never overwrite newer state with stale snapshots; evicted loop rounds are cleaned from disk; web/mobile sanitize display text against control/Bidi characters and prevent CommonMark fenced code block breakout on Markdown export.
 - **Audit, MightyWork tasks, wiki & follow-up backlog**: recorded in [`docs/loops-v070.md`](loops-v070.md).
 

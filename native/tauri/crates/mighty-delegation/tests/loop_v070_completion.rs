@@ -326,13 +326,7 @@ async fn peer_agent_notes_inject_safely_into_repair_and_cap_fifo() {
 
     // FIFO cap and sanitization check.
     for i in 0..(MAXIMUM_AGENT_NOTES + 5) {
-        rec.push_agent_note(
-            format!("n-{i}"),
-            "peer",
-            None,
-            &format!("note {i}"),
-            "2026-12-04T09:00:00Z".into(),
-        );
+        rec.push_agent_note(format!("n-{i}"), "peer", None, &format!("note {i}"), "2026-12-04T09:00:00Z".into());
     }
     assert_eq!(rec.agent_notes.len(), MAXIMUM_AGENT_NOTES);
     assert_eq!(rec.agent_notes[0].id, "n-5");
@@ -405,7 +399,10 @@ fn security_hardening_locks_cargo_config_and_saturates_test_counts() {
 
 #[test]
 fn rust_iterator_skip_does_not_trigger_guard_skip_added() {
-    let rust_iter = format!("pub fn f(xs: &[u8]) {{ let _ = xs.iter(){method}1); }}\n#[cfg(test)]\nmod t {{ #[test]\nfn a() {{}} }}\n", method = concat!(".sk", "ip("));
+    let rust_iter = format!(
+        "pub fn f(xs: &[u8]) {{ let _ = xs.iter(){method}1); }}\n#[cfg(test)]\nmod t {{ #[test]\nfn a() {{}} }}\n",
+        method = concat!(".sk", "ip(")
+    );
     assert_eq!(count_skips_for("src/lib.rs", &rust_iter), 0);
     assert_eq!(mark_counted(rust_iter.as_bytes()).skips, 0);
     assert_eq!(mark("tests/sample_test.rs", rust_iter.as_bytes()).skips, 0);
@@ -565,12 +562,7 @@ async fn correctness_limit_runs_at_capacity_keeps_cost_parity_and_standalone_mer
     assert_eq!(cut_off.runs, vec!["r-switch-cap".to_string(), "r-pause-cap".to_string()]);
     // Total cost ($0.15 legacy standalone + $0.11 switched + $0.09 paused = $0.35) matches `recorded_cost_usd()`.
     assert!((rec.cost_usd - 0.35).abs() < 1e-6, "cost_usd={}", rec.cost_usd);
-    assert!(
-        (rec.recorded_cost_usd() - rec.cost_usd).abs() < 1e-6,
-        "recorded={} vs total={}",
-        rec.recorded_cost_usd(),
-        rec.cost_usd
-    );
+    assert!((rec.recorded_cost_usd() - rec.cost_usd).abs() < 1e-6, "recorded={} vs total={}", rec.recorded_cost_usd(), rec.cost_usd);
     assert!(rec.run_ids().contains(&"r-switch-cap".to_string()));
     assert!(rec.run_ids().contains(&"r-pause-cap".to_string()));
     rec.state = LoopState::Passed;

@@ -1,6 +1,6 @@
 ---
 title: 终端和文件窗格
-order: 7
+order: 8
 section: terminal-files-browser
 ---
 可以在智能体窗格旁同时打开终端和文件窗格。

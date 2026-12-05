@@ -1,0 +1,112 @@
+---
+title: 循环
+order: 7
+section: loops
+---
+循环让你设定目标和完成标准后，由应用把工作交给代理、进行检查，并让代理修复未通过的部分，直到所有标准通过。检查依据的不是代理的说法，而是应用自己运行命令得到的结果。循环会在工作区里创建一个自己的机器人，机器人在自己的 git worktree 和分支中工作，因此不会与你正在使用的窗格冲突。通过后，查看报告并合并更改。
+
+> [!note]
+> 循环默认关闭。请先[打开循环](#enable)。只能在是 git 仓库的工作区中启动。
+
+## 打开循环 {#enable}
+在设置的 {{ui:settings.nav.general}} 标签页 › {{ui:settings.agents.sectionTitle}} 中打开 {{ui:loop.host.settings.toggle}} 开关。打开后侧边栏会出现 {{ui:loop.ui.tab}} 标签页，代理窗格的 {{ui:composer.send.name}} 按钮菜单中会出现 {{ui:loop.ui.sendMenu}}。关闭后两者都会隐藏。
+
+## 一览 {#overview}
+1. 点击 {{ui:loop.ui.tab}} 标签页中的 {{ui:loop.ui.startButton}} 按钮，或在代理窗格的发送菜单中选择 {{ui:loop.ui.sendMenu}}。
+2. 写下目标，选择做到什么算完成（完成标准），然后点击 {{ui:loop.ui.create.start}} 按钮。
+3. 循环创建机器人并准备 worktree，然后先运行一次标准，记录开始时的状态。
+4. 机器人实现目标，每个回合结束后应用都会运行标准。如有标准未通过，应用会把结果发给机器人让它修复，然后再次检查。
+5. 所有标准通过后循环结束，并显示 {{ui:loop.ui.final.title}}。确认后再合并。
+
+| 想做的事 | 方法 |
+|---|---|
+| 启动循环 | {{ui:loop.ui.tab}} 标签页中的 {{ui:loop.ui.startButton}} 按钮，或发送菜单中的 {{ui:loop.ui.sendMenu}} |
+| 本回合结束后停下 | {{ui:loop.ui.action.pause}} 按钮 |
+| 继续已暂停的循环 | {{ui:loop.ui.action.resume}} 按钮 |
+| 立即停止 | {{ui:loop.ui.action.stop}} 按钮 |
+| 给运行中的循环留下参考信息 | {{ui:loop.ui.notes.title}} 输入框 |
+| 把结果放进原分支 | {{ui:loop.ui.detail.merge}} 按钮 |
+| 丢弃结果 | {{ui:loop.ui.action.discard}} 按钮 |
+
+## 启动循环 {#start}
+在 {{ui:loop.ui.create.title}} 面板中设定以下内容。
+
+- **{{ui:loop.ui.create.goal}}**：像平时发请求一样，写下要代理完成的事。
+- **完成标准**：必须全部通过才算结束的检查命令。工作区有已批准的 `.mighty.yaml` 验证时会建议其中的命令，否则会建议在文件夹中找到的测试、类型检查、lint 和构建命令。勾选要用的，没有的可以在 {{ui:loop.ui.create.addCommand}} 中填写说明、要运行的命令和运行位置来添加。至少需要一条可以运行的命令。
+- **{{ui:loop.ui.create.where}}**：选择 {{ui:loop.ui.create.workspace}}、{{ui:loop.ui.create.agent}} 和 {{ui:loop.ui.create.model}}。在无法创建 worktree 的文件夹（不是 git 仓库，或没有分支）中，循环不会启动。
+- **{{ui:loop.ui.create.limits}}**：{{ui:loop.ui.create.maxIterations}} 为 1–50（默认 10），达到后循环结束。{{ui:loop.ui.create.maxMinutes}} 为 1–1440（默认 360），超过后只会提醒，循环继续运行。
+- **{{ui:loop.ui.create.after}}**：选择标准通过后还要做什么（[通过之后](#after)）。
+
+点击开始后，当时的标准即被锁定。运行期间不能更改标准。
+
+## 检查与守卫 {#checks}
+每当机器人的回合结束，应用都会自己运行标准中的命令，退出码为 0 即为通过。如果是测试命令却一个测试都没有运行，则视为失败。未通过的标准在交给机器人修复之前会再运行一次，如果这次通过，就标记为不稳定的检查并算作通过。
+
+守卫防止代理通过降低标准来过关。测试文件、测试运行配置以及标准调用的脚本会在开始时锁定，出现以下任何一项时会显示 {{ui:loop.ui.guard.title}}，并且不算通过。
+
+- {{ui:loop.ui.guard.testsRemoved}}
+- {{ui:loop.ui.guard.skipAdded}}
+- {{ui:loop.ui.guard.protectedChanged}}
+- {{ui:loop.ui.guard.branchChanged}}
+
+如果开始时所有标准就已经通过，会显示 {{ui:loop.ui.criteria.needsNewTest}}。这时必须添加检验这个目标的新测试才算通过。检验目标的新测试随时都可以添加。
+
+守卫能发现降低标准的常见做法，但不能发现所有做法。合并之前请自己阅读更改内容。
+
+## 查看进度 {#progress}
+{{ui:loop.ui.tab}} 标签页把循环分为 {{ui:loop.ui.group.waiting}}、{{ui:loop.ui.group.running}} 和 {{ui:loop.ui.group.finished}} 三组。点击循环即可打开详情。
+
+- **{{ui:loop.ui.progress.title}}**：显示当前处于准备、开始检查、工作、检查、判定、改进中的哪个阶段，正在运行哪条标准，以及为什么这样做。
+- **迭代记录**：每次迭代都会保留发送的请求、代理的计划和进展、回答、更改的文件以及每条标准的结果。
+- **机器人窗格**：用 {{ui:loop.ui.progress.openBot}} 按钮打开机器人工作的窗格。
+
+超过时间提醒后，只会显示循环已运行很久。循环不会停止。
+
+## 暂停与继续 {#control}
+- {{ui:loop.ui.action.pause}} 按钮：当前回合及其检查结束后停下。
+- {{ui:loop.ui.action.resume}} 按钮：先检查文件夹的当前状态，如有标准未通过，就进入修复迭代。暂停期间也可以先在机器人窗格中自己修改，然后再继续。
+- {{ui:loop.ui.action.stop}} 按钮：立即停止。此前的更改保留在 worktree 中。
+
+循环也可能自己暂停：检查命令两次超时、独立判定三次不同意、代理达到使用限额，或你退出了应用。详情中会写明原因和接下来该做什么，用 {{ui:loop.ui.action.resume}} 按钮继续。退出应用不会结束循环，它会保持暂停状态。
+
+出现以下情况时，循环会在未通过的状态下结束：达到迭代次数上限、同一失败出现两次、达到每日预算、标准的命令无法在此文件夹中运行、未能准备 worktree。
+
+> [!tip]
+> 想告诉运行中的循环一些信息时，在详情的 {{ui:loop.ui.notes.title}} 输入框中写下并点击 {{ui:loop.ui.notes.send}} 按钮。这不会打断循环，信息会作为下一回合的参考传给代理。每条信息最多传递 500 个字符。
+
+## 通过之后：改进与独立判定 {#after}
+启动时可以在 {{ui:loop.ui.create.after}} 中选择两项。
+
+- **{{ui:loop.ui.create.improve}}**：在 {{ui:loop.ui.lens.security}}、{{ui:loop.ui.lens.correctness}}、{{ui:loop.ui.lens.performance}}、{{ui:loop.ui.lens.ux}} 中，每选一个视角，机器人就多工作一个回合，并重新检查所有标准。如果检查失败，只会撤销那一次改进，因此通过的状态会保持不变。
+- **{{ui:loop.ui.create.judge}}**：标准通过后，由另一个代理以只读方式查看目标和更改内容，判定目标是否达成。如果判定为不足，会附上理由再进行一次修复迭代。选择 {{ui:loop.ui.create.judgeAuto}} 时，目标和更改内容（看起来像机密的行会被遮盖）可能会发送给与执行工作的代理不同公司的代理。不想发送时请选择 {{ui:loop.ui.create.judgeOff}}。
+
+## 查看结果并合并 {#finish}
+循环结束后，{{ui:loop.ui.final.title}} 会显示目标、做了什么、改了什么、每条标准的结果以及更改的文件。{{ui:loop.ui.report.copy}} 按钮会把摘要以 Markdown 形式复制。
+
+收尾分三步。
+
+1. **{{ui:loop.ui.finish.stepMerge}}**：用 {{ui:loop.ui.detail.reviewOpen}} 按钮查看更改，再用 {{ui:loop.ui.detail.merge}} 按钮把机器人的分支合并到原分支。合并之前原分支不会改变。发生冲突时，用 {{ui:loop.ui.detail.resolve}} 按钮让机器人解决，然后点击 {{ui:loop.ui.detail.mergeAgain}} 按钮。
+2. **{{ui:loop.ui.finish.stepRelease}}**：合并后，用 {{ui:loop.ui.finish.openGit}}、{{ui:loop.ui.finish.openTasks}}、{{ui:loop.ui.finish.openWorkMap}} 按钮继续主项目接下来的工作。
+3. **{{ui:loop.ui.detail.closeLoop}}**：从列表中移除循环及其报告，并关闭仍然打开的机器人窗格。
+
+不需要结果时，用 {{ui:loop.ui.action.discard}} 按钮把未合并的更改连同循环和机器人一起删除。删除前会先确认一次。{{ui:loop.ui.action.forget}} 在有未合并的工作时不会删除，而是全部保留。
+
+## 达到使用限额时 {#usage-limit}
+机器人的代理达到使用限额时，循环不会失败，而是显示限额重置的时间并暂停。如果在设置的 {{ui:settings.nav.labs}} 标签页中打开了 {{ui:settings.labs.usageLimitToggle}} 开关，就可以为每个循环打开 {{ui:loop.ui.fallback.toggle}}，让另一个已登录的代理接着做。这是实验性功能。
+
+## 在手机上查看 {#phone}
+{{platform:phone}} 在手机应用的 {{ui:phone.bots.title}} 标签页中选择 {{ui:loop.ui.tab}} 视图，可以看到已连接电脑上的循环及其状态、正在做的事和迭代记录。可以暂停、继续和停止循环。启动和合并要在电脑上进行。电脑上关闭了循环时，手机上也不会显示。
+
+## 命令行与自动化 {#cli}
+也可以用 [mighty 命令](settings.md#cli)来操作。需要在设置中打开循环。
+
+```sh
+mighty loop start <窗格> --goal "登录测试通过" --check "test=npm test" --max-iterations 10 --warn-minutes 360
+mighty loop status
+mighty loop stop <循环 id>
+mighty loop note <循环 id|@机器人> "API 响应格式已更改"
+```
+
+`mighty loop start` 会直接在指定的窗格中运行循环。这种情况下不会创建机器人和 worktree，而是在该窗格的文件夹中工作，因此没有需要合并的内容。
+
+循环结束或被合并时，会发出 `loop.passed`、`loop.failed`、`loop.stopped`、`loop.paused`、`loop.merged` 事件。可以在[计划与触发器](settings.md#schedules)中接收这些事件，接着运行后续工作。

@@ -70,7 +70,7 @@ export interface StoreState {
   verify?: Readonly<Record<string, VerifyPane>>;
   /** MC-7: each pane's live preview and the last thing said on its strip, as the host pushed them (src/preview/preview.ts). */
   preview?: Readonly<Record<string, PreviewPane>>;
-  /** MC-119: whether loops (beta) are enabled and the host's loop list, newest first. */
+  /** MC-119: whether loops are enabled and the host's loop list, newest first. */
   loops: LoopsState;
 }
 

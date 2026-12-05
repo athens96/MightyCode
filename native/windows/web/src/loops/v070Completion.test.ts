@@ -330,10 +330,18 @@ describe('v0.7.0 loop completion — usability, release handoff, security & perf
         { id: 'n2', at: '2026-12-04T01:03:00Z', from: '@qa', text: 'Re-check mobile edge case', delivered: false },
       ],
     });
-    expect(pauseGuideKey(paused)).toBe('loop.ui.pause.guide.usageLimit');
+    // MC-245: the guide names the fallback switch only when the screen draws one (the 실험실 handoff is off here).
+    expect(pauseGuideKey(paused)).toBe('loop.ui.pause.guide.usageLimitWait');
+    expect(pauseGuideKey(paused, true)).toBe('loop.ui.pause.guide.usageLimit');
+    expect(pauseGuideKey({ pauseReason: 'checkTimedOut' }, true)).toBe('loop.ui.pause.guide.checkTimedOut');
     expect(pauseGuideKey({ pauseReason: null })).toBe('loop.ui.pause.guide.manual');
 
     const pausedHtml = render(createElement(LoopDetail, { loop: paused }), tEn, makeStoreWithWorkspace(true));
+    expect(pausedHtml).not.toContain('data-testid="loop-detail-fallback-toggle"');
+    expect(pausedHtml).toContain(tEn('loop.ui.pause.guide.usageLimitWait'));
+    expect(pausedHtml).not.toContain(tEn('loop.ui.pause.guide.usageLimit'));
+    // MC-245: the note box stops at what the host keeps of a note.
+    expect(pausedHtml).toContain('maxLength="500"');
     expect(pausedHtml).toContain('data-testid="loop-pause-guide"');
     expect(pausedHtml).toContain('data-testid="loop-agent-notes"');
     expect(pausedHtml).toContain('@backend');
@@ -454,7 +462,7 @@ describe('v0.7.0 loop completion — usability, release handoff, security & perf
     const detailBody = loopDetailSource.slice(detailStart);
     expect(detailBody).not.toContain('setNoteText');
     expect(detailBody).toContain('EMPTY_AGENT_NOTES');
-    expect(html).toContain('maxLength="800"');
+    expect(html).toContain('maxLength="500"');
   });
 
   it('highlights exactly one active step in LoopFinishBar and surfaces unread peer notes in LoopTab and LoopBand', () => {

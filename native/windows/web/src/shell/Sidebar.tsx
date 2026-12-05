@@ -591,7 +591,6 @@ function SidebarTabs({ tab, onTab, workspaceCount, botsEnabled, botCount, needsY
               ? <span className="sidebar-tab-icon" data-testid="sidebar-tab-loops-running" aria-label={t('loop.ui.tabRunning', { count: loopsRunning })}><StatusGlyph tone="run" size={13} /></span>
               : <Icon name="refresh-cw" size={13} weight={2} className="sidebar-tab-icon" />}
             <span className="sidebar-tab-label">{t('loop.ui.tab')}</span>
-            <BetaBadge />
             {loopsWaiting > 0
               ? <span className="sidebar-tab-badge" data-testid="sidebar-tab-loops-badge" aria-label={t('loop.ui.tabWaiting', { count: loopsWaiting })}>{loopsWaiting}</span>
               : <span className={'sidebar-tab-count' + (loopsRunning > 0 ? ' working' : '')}>{loopCount}</span>}
