@@ -178,7 +178,10 @@ export function Chip({
       ]}
     >
       {selected ? <View style={[styles.chipDot, { backgroundColor: tint }]} /> : null}
-      <Text style={[styles.chipLabel, compact && styles.chipLabelCompact, selected && styles.chipLabelSelected]}>
+      <Text
+        numberOfLines={compact ? 1 : undefined}
+        style={[styles.chipLabel, compact && styles.chipLabelCompact, selected && styles.chipLabelSelected]}
+      >
         {label}
       </Text>
       {beta ? <BetaBadge /> : null}
@@ -195,6 +198,7 @@ export function Chip({
         void Haptics.selectionAsync();
         onPress();
       }}
+      style={compact ? styles.chipPressCompact : undefined}
     >
       {content}
     </Pressable>
@@ -384,13 +388,15 @@ const makeStyles = (palette: Palette) =>
     },
     chipCompact: {
       gap: spacing.sm,
+      maxWidth: '100%',
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
     },
+    chipPressCompact: { maxWidth: '100%' },
     chipDisabled: { opacity: 0.4 },
     chipDot: { borderRadius: radius.round, height: 6, width: 6 },
     chipLabel: { color: palette.textMuted, fontSize: 12, fontWeight: '600' },
-    chipLabelCompact: { fontSize: 11.5, lineHeight: 15 },
+    chipLabelCompact: { flexShrink: 1, fontSize: 11.5, lineHeight: 15 },
     chipLabelSelected: { color: palette.text, fontWeight: '700' },
     badge: {
       alignItems: 'center',

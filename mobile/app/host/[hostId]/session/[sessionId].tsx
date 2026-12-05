@@ -1385,12 +1385,16 @@ export default function SessionScreen() {
     rateLimits: detail?.rateLimits,
     mighty: Boolean(mighty),
   });
-  const questionKey = questionRequest ? requestKey(questionRequest) : undefined;
+  const dockedCardKey = questionRequest
+    ? requestKey(questionRequest)
+    : planRequest
+      ? requestKey(planRequest)
+      : undefined;
   const panelView = {
     expanded: panelExpanded,
     keyboardShown,
-    questionPending,
-    peeking: questionKey !== undefined && panelPeekFor === questionKey,
+    questionPending: questionPending || planPending,
+    peeking: dockedCardKey !== undefined && panelPeekFor === dockedCardKey,
   };
   const panelOpen = panelShownExpanded(panelView);
   const togglePanel = () => {
@@ -1401,7 +1405,7 @@ export default function SessionScreen() {
       clearTimeout(keyboardCheck.current);
       keyboardCheck.current = setTimeout(() => setKeyboardShown(Keyboard.isVisible()), 300);
     }
-    setPanelPeekFor(next.peeking ? questionKey : undefined);
+    setPanelPeekFor(next.peeking ? dockedCardKey : undefined);
     // A peek leaves the remembered choice alone, so it is not even rewritten.
     if (next.expanded !== panelExpanded) setPanelExpanded(next.expanded);
   };

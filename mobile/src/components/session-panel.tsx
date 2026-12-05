@@ -38,6 +38,7 @@ export function SessionPanel({
   const styles = useStyles(makeStyles);
   const title = t('phone.session.panel.title');
   const body = children !== undefined && children !== null && children !== false;
+  const safeMaxHeight = Number.isFinite(maxHeight) && maxHeight > 0 ? maxHeight : undefined;
   return (
     <View style={styles.wrap} testID="session-panel">
       <View style={styles.row}>
@@ -64,7 +65,7 @@ export function SessionPanel({
       </View>
       {body && expanded ? (
         <ScrollView
-          style={{ maxHeight }}
+          style={safeMaxHeight !== undefined ? { maxHeight: safeMaxHeight } : undefined}
           contentContainerStyle={styles.body}
           keyboardShouldPersistTaps="handled"
           nestedScrollEnabled

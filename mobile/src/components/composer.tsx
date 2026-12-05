@@ -178,6 +178,7 @@ export function Composer({
   const offersDraft = running && !empty;
 
   const submit = (mode?: SubmitMode) => {
+    if (disabled || sending) return;
     const value = text.trim();
     if (tooLong || askSaving || draftIsEmpty(value, picked.length, ask?.name ?? null)) return;
     onSend(value, mode);
@@ -478,11 +479,13 @@ const makeStyles = (palette: Palette) =>
       color: palette.text,
       flex: 1,
       fontSize: 14.5,
+      includeFontPadding: false,
       lineHeight: 20,
       maxHeight: 120,
       minHeight: 30,
       paddingBottom: spacing.sm,
       paddingTop: spacing.sm,
+      textAlignVertical: 'center',
     },
     send: {
       alignItems: 'center',
