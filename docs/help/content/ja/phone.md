@@ -1,6 +1,6 @@
 ---
 title: モバイルリモート
-order: 9
+order: 10
 section: phone
 ---
 スマートフォンアプリを使うと、外出先からでもMacやWindows PCのMighty Codeを確認して操作できます。作業の状態を確認し、リクエストを送信し、許可や質問に答えます。

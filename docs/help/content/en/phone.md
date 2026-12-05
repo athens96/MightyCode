@@ -1,6 +1,6 @@
 ---
 title: Phone remote
-order: 9
+order: 10
 section: phone
 ---
 With the phone app you can follow and drive Mighty Code on your Mac or Windows PC while you're away: check on tasks, send requests, and answer approvals and questions.

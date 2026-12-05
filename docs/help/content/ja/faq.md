@@ -1,6 +1,6 @@
 ---
 title: よくある質問とトラブルシューティング
-order: 12
+order: 13
 section: faq
 ---
 ## リクエストを送信できない {#cannot-send}

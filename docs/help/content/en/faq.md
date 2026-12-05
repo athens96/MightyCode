@@ -1,6 +1,6 @@
 ---
 title: FAQ and troubleshooting
-order: 12
+order: 13
 section: faq
 ---
 ## I can't send a request {#cannot-send}

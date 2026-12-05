@@ -1,6 +1,6 @@
 ---
 title: Settings
-order: 8
+order: 9
 section: settings
 ---
 Open {{ui:menu.settings}} ({{kbd:⌘,}}) or the settings button at the bottom of the sidebar. Pick a tab on the left, and close with {{ui:settings.closeButton}} or {{kbd:Esc}}. The last tab you viewed is remembered. The tabs are, in order: {{ui:settings.nav.general}}, {{ui:settings.nav.models}}, {{ui:settings.nav.styles}}, {{ui:settings.remote.navTitle}}, {{ui:settings.nav.companion}}, {{ui:settings.nav.tools}}, {{ui:settings.nav.about}} and {{ui:settings.nav.labs}}.
@@ -27,6 +27,7 @@ On a Mac the View menu's {{ui:menu.textBigger}} ({{kbd:⌘=}}), {{ui:menu.textSm
 The {{ui:settings.agents.sectionTitle}} group on the same tab holds the settings for agent panes and a few key tips.
 - {{ui:settings.display.statusLineToggle}}: runs the status line command from your Claude settings and shows it under the composer.
 - {{ui:settings.delegation.toggle}}: on by default. Claude panes can open child panes in their own worktrees, and {{kbd:⌘Enter}} in a running Claude pane runs your request in a new one. See [Mighty Orchestration](delegation.md#enable).
+- {{ui:loop.host.settings.toggle}}: off by default. Turning it on shows the {{ui:loop.ui.tab}} tab in the sidebar and {{ui:loop.ui.sendMenu}} in the send menu. You set a goal and its done criteria, and the app keeps asking the agent to fix things until every criterion passes. See [Loops](loops.md#enable).
 - {{ui:settings.agents.checklistToggle}}: on by default. While on, Gemini, Codex, opencode and Hermes get a short instruction to keep a plan (a checklist) while they work, so the progress panel shows real plan steps. The pane's request keeps only what you typed. When off, or when no plan comes, the panel shows what the agent does as steps ([Mighty View](agent-pane.md#diagram)).
 - {{ui:settings.editor.label}}: what {{ui:editor.open}} starts. Choose Auto (the first one found), one of the editors found on this computer, or {{ui:settings.editor.system}}. The editors are looked for again each time Settings opens ([open in an editor](terminal-files-browser.md#open-in-editor)).
 - The tips below them: {{kbd:Enter}} sends and {{kbd:Shift+Enter}} starts a new line. Drag a tab onto another to merge them, or to an edge to split. The command pane is an interactive terminal that opens your login shell on a Mac, and PowerShell (or cmd if it is missing) on Windows.

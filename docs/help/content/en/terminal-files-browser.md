@@ -1,6 +1,6 @@
 ---
 title: Terminal and files panes
-order: 7
+order: 8
 section: terminal-files-browser
 ---
 You can keep terminal and files panes open next to your agent panes.

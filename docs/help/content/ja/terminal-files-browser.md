@@ -1,6 +1,6 @@
 ---
 title: ターミナル・ファイルのペイン
-order: 7
+order: 8
 section: terminal-files-browser
 ---
 エージェントペインの横に、ターミナルとファイルのペインを一緒に開いておけます。

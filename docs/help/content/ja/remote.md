@@ -1,6 +1,6 @@
 ---
 title: リモート接続
-order: 10
+order: 11
 section: remote
 ---
 Mac または Windows のコンピュータ 2 台の Mighty Code をつなぐと、一方でもう一方のコンピュータのワークスペースを開き、そのコンピュータで Claude・Codex・Antigravity とコマンドを実行できます。ファイルと CLI のログインは実行するコンピュータに置いたままで、プロジェクトのファイルをコピーや同期はしません。

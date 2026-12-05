@@ -1,0 +1,110 @@
+---
+title: 루프
+order: 7
+section: loops
+---
+루프는 목표와 완료 기준을 정해 두면, 기준이 모두 통과할 때까지 앱이 에이전트에게 일을 맡기고, 확인하고, 실패한 것을 다시 고치게 하는 기능입니다. 확인은 에이전트의 말이 아니라 앱이 직접 실행한 명령의 결과로 합니다. 루프는 워크스페이스에 자기 봇을 하나 만들고, 봇은 자기 git worktree와 브랜치에서 일하므로 쓰고 있는 창과 겹치지 않습니다. 통과하면 리포트를 보고 변경을 병합합니다.
+
+> [!note]
+> 루프는 기본으로 꺼져 있습니다. [켜기](#enable)를 먼저 하세요. git 저장소인 워크스페이스에서만 시작할 수 있습니다.
+
+## 켜기 {#enable}
+설정의 {{ui:settings.nav.general}} 탭 › {{ui:settings.agents.sectionTitle}} 항목에서 {{ui:loop.host.settings.toggle}} 스위치를 켭니다. 켜면 사이드바에 {{ui:loop.ui.tab}} 탭이 생기고, 에이전트 창의 {{ui:composer.send.name}} 단추 메뉴에 {{ui:loop.ui.sendMenu}} 항목이 나타납니다. 끄면 둘 다 숨겨집니다.
+
+## 한눈에 보기 {#overview}
+1. {{ui:loop.ui.tab}} 탭의 {{ui:loop.ui.startButton}} 단추를 누르거나, 에이전트 창의 보내기 메뉴에서 {{ui:loop.ui.sendMenu}} 항목을 고릅니다.
+2. 목표를 적고, 무엇이 되면 끝낼지(완료 기준)를 고른 뒤 {{ui:loop.ui.create.start}} 단추를 누릅니다.
+3. 루프가 봇을 만들고 worktree를 준비한 다음, 기준을 한 번 돌려 시작 상태를 기록합니다.
+4. 봇이 목표를 구현하고, 턴이 끝날 때마다 앱이 기준을 실행합니다. 실패한 기준이 있으면 그 결과를 붙여 봇에게 고치기를 맡기고 다시 확인합니다.
+5. 기준이 모두 통과하면 루프가 끝나고 {{ui:loop.ui.final.title}} 화면이 나옵니다. 확인한 뒤 병합합니다.
+
+| 하고 싶은 일 | 방법 |
+|---|---|
+| 루프 시작 | {{ui:loop.ui.tab}} 탭의 {{ui:loop.ui.startButton}} 단추, 또는 보내기 메뉴의 {{ui:loop.ui.sendMenu}} 항목 |
+| 이번 턴이 끝나면 멈추기 | {{ui:loop.ui.action.pause}} 단추 |
+| 멈춘 루프 이어가기 | {{ui:loop.ui.action.resume}} 단추 |
+| 지금 바로 멈추기 | {{ui:loop.ui.action.stop}} 단추 |
+| 도는 루프에 참고할 말 남기기 | {{ui:loop.ui.notes.title}} 칸 |
+| 결과를 원래 브랜치에 넣기 | {{ui:loop.ui.detail.merge}} 단추 |
+| 결과를 버리기 | {{ui:loop.ui.action.discard}} 단추 |
+
+## 루프 시작하기 {#start}
+{{ui:loop.ui.create.title}} 시트에서 다음을 정합니다.
+
+- **{{ui:loop.ui.create.goal}}**: 에이전트가 끝낼 일을 평소 요청하듯 적습니다.
+- **완료 기준**: 모두 통과해야 끝나는 확인 명령입니다. 워크스페이스에 승인된 `.mighty.yaml` 검증이 있으면 그 명령이, 없으면 폴더에서 찾은 테스트·타입 검사·린트·빌드 명령이 제안됩니다. 쓸 것에 체크하고, 없는 것은 {{ui:loop.ui.create.addCommand}} 칸에 설명, 실행할 명령, 실행 위치를 적어 넣습니다. 실행할 수 있는 명령이 하나 이상 있어야 시작됩니다.
+- **{{ui:loop.ui.create.where}}**: {{ui:loop.ui.create.workspace}}, {{ui:loop.ui.create.agent}}, {{ui:loop.ui.create.model}} 항목을 고릅니다. worktree를 만들 수 없는 폴더(git 저장소가 아니거나 브랜치가 없는 경우)에서는 루프가 시작되지 않습니다.
+- **{{ui:loop.ui.create.limits}}**: {{ui:loop.ui.create.maxIterations}} 값은 1–50 사이(기본 10)이고, 닿으면 루프가 끝납니다. {{ui:loop.ui.create.maxMinutes}} 값은 1–1440 사이(기본 360)이고, 넘으면 알려만 주고 루프는 계속 돕니다.
+- **{{ui:loop.ui.create.after}}**: 기준을 통과한 뒤 더 할 일을 고릅니다([통과한 뒤](#after)).
+
+시작을 누르면 그때의 기준이 잠깁니다. 도는 동안에는 기준을 바꿀 수 없습니다.
+
+## 확인과 가드 {#checks}
+앱은 봇의 턴이 끝날 때마다 기준의 명령을 직접 실행하고, 종료 코드가 0이면 통과로 봅니다. 테스트 명령인데 실행된 테스트가 하나도 없으면 실패입니다. 실패한 기준은 고치기를 맡기기 전에 한 번 더 돌려서, 그때 통과하면 흔들린 확인으로 표시하고 통과로 칩니다.
+
+가드는 에이전트가 기준을 쉽게 만들어 통과하는 것을 막습니다. 테스트 파일, 테스트 실행 설정, 기준이 부르는 스크립트는 시작할 때 잠기고, 다음이 보이면 {{ui:loop.ui.guard.title}} 표시와 함께 통과로 치지 않습니다.
+
+- {{ui:loop.ui.guard.testsRemoved}}
+- {{ui:loop.ui.guard.skipAdded}}
+- {{ui:loop.ui.guard.protectedChanged}}
+- {{ui:loop.ui.guard.branchChanged}}
+
+기준이 시작할 때 이미 모두 통과하면 {{ui:loop.ui.criteria.needsNewTest}} 표시가 붙습니다. 이때는 이 목표를 확인하는 새 테스트가 추가되어야 통과합니다. 목표를 확인하는 새 테스트는 언제든 추가할 수 있습니다.
+
+## 진행 보기 {#progress}
+{{ui:loop.ui.tab}} 탭은 루프를 {{ui:loop.ui.group.waiting}}, {{ui:loop.ui.group.running}}, {{ui:loop.ui.group.finished}} 묶음으로 보여 줍니다. 루프를 누르면 상세가 열립니다.
+
+- **{{ui:loop.ui.progress.title}}**: 준비, 시작 검사, 작업, 확인, 판정, 개선 가운데 어느 단계인지, 지금 어떤 기준을 돌리는지, 왜 그 일을 하는지가 보입니다.
+- **반복 기록**: 반복마다 보낸 요청, 에이전트의 계획과 진행, 답, 바뀐 파일, 기준별 결과가 남습니다.
+- **봇 창**: {{ui:loop.ui.progress.openBot}} 단추로 봇이 일하는 창을 엽니다.
+
+시간 경고를 넘기면 오래 돌고 있다는 표시만 나옵니다. 루프는 멈추지 않습니다.
+
+## 멈추기와 이어가기 {#control}
+- {{ui:loop.ui.action.pause}} 단추: 지금 도는 턴과 확인이 끝나면 멈춥니다.
+- {{ui:loop.ui.action.resume}} 단추: 지금 폴더를 먼저 확인하고, 실패한 기준이 있으면 고치는 반복으로 이어 갑니다. 멈춘 동안 봇 창에서 직접 고친 뒤 이어 가도 됩니다.
+- {{ui:loop.ui.action.stop}} 단추: 바로 멈춥니다. 그때까지의 변경은 worktree에 남습니다.
+
+루프가 스스로 잠시 멈추는 경우도 있습니다. 확인 명령이 두 번 시간을 넘겼을 때, 독립 판정이 세 번 반대했을 때, 에이전트의 사용 한도에 걸렸을 때, 앱을 종료했을 때입니다. 이유와 다음에 할 일이 상세에 적혀 있고, {{ui:loop.ui.action.resume}} 단추로 이어 갑니다. 앱을 종료해도 루프는 끝나지 않고 잠시 멈춤으로 남습니다.
+
+루프는 다음일 때 통과하지 못하고 끝납니다: 반복 횟수 상한에 닿음, 같은 실패가 두 번 반복됨, 하루 예산에 닿음, 기준의 명령을 이 폴더에서 실행할 수 없음, worktree를 준비하지 못함.
+
+> [!tip]
+> 도는 루프에 알려 줄 것이 있으면 상세의 {{ui:loop.ui.notes.title}} 칸에 적고 {{ui:loop.ui.notes.send}} 단추를 누르세요. 루프를 끊지 않고 다음 턴에 참고 정보로 전달됩니다.
+
+## 통과한 뒤: 개선과 독립 판정 {#after}
+시작할 때 {{ui:loop.ui.create.after}} 항목에서 둘을 고를 수 있습니다.
+
+- **{{ui:loop.ui.create.improve}}**: {{ui:loop.ui.lens.security}}, {{ui:loop.ui.lens.correctness}}, {{ui:loop.ui.lens.performance}}, {{ui:loop.ui.lens.ux}} 가운데 고른 관점마다 봇이 한 턴씩 더 일하고, 모든 기준을 다시 확인합니다. 실패하면 그 개선만 되돌리므로 통과한 상태는 유지됩니다.
+- **{{ui:loop.ui.create.judge}}**: 기준을 통과한 뒤, 다른 에이전트가 목표와 변경 내용을 읽기 전용으로 보고 목표를 이뤘는지 판정합니다. 부족하다고 하면 그 이유를 붙여 고치는 반복을 더 합니다. {{ui:loop.ui.create.judgeAuto}} 값이면 작업한 에이전트와 다른 회사의 에이전트에게 목표와 변경 내용(비밀로 보이는 줄은 가림)이 전송될 수 있습니다. 보내지 않으려면 {{ui:loop.ui.create.judgeOff}} 값을 고르세요.
+
+## 결과 보고 병합하기 {#finish}
+루프가 끝나면 {{ui:loop.ui.final.title}} 화면에 목표, 한 일, 바뀐 것, 기준별 결과, 바뀐 파일이 나옵니다. {{ui:loop.ui.report.copy}} 단추는 요약을 마크다운으로 복사합니다.
+
+마무리는 세 단계입니다.
+
+1. **{{ui:loop.ui.finish.stepMerge}}**: {{ui:loop.ui.detail.reviewOpen}} 단추로 변경을 보고, {{ui:loop.ui.detail.merge}} 단추로 봇의 브랜치를 원래 브랜치에 병합합니다. 병합하기 전에는 원래 브랜치가 바뀌지 않습니다. 충돌하면 {{ui:loop.ui.detail.resolve}} 단추로 봇에게 풀게 한 뒤 {{ui:loop.ui.detail.mergeAgain}} 단추를 누릅니다.
+2. **{{ui:loop.ui.finish.stepRelease}}**: 병합된 뒤 {{ui:loop.ui.finish.openGit}}, {{ui:loop.ui.finish.openTasks}}, {{ui:loop.ui.finish.openWorkMap}} 단추로 메인 프로젝트의 다음 일로 넘어갑니다.
+3. **{{ui:loop.ui.detail.closeLoop}}**: 루프와 리포트를 목록에서 지우고, 남아 있는 봇 창을 닫습니다.
+
+결과가 필요 없으면 {{ui:loop.ui.action.discard}} 단추로 병합하지 않은 변경과 루프, 봇을 함께 지웁니다. 먼저 한 번 확인합니다. {{ui:loop.ui.action.forget}} 항목은 병합하지 않은 작업이 있으면 지우지 않고 남깁니다.
+
+## 사용 한도에 걸렸을 때 {#usage-limit}
+봇의 에이전트가 사용 한도에 걸리면 루프는 실패하지 않고, 한도가 풀리는 시각을 보이며 잠시 멈춥니다. 설정의 {{ui:settings.nav.labs}} 탭에서 {{ui:settings.labs.usageLimitToggle}} 스위치를 켜 두었다면, 루프마다 {{ui:loop.ui.fallback.toggle}} 항목을 켜서 로그인된 다른 에이전트로 이어 가게 할 수 있습니다. 이 기능은 실험 기능입니다.
+
+## 휴대폰에서 보기 {#phone}
+{{platform:phone}} 휴대폰 앱의 {{ui:phone.bots.title}} 탭에서 {{ui:loop.ui.tab}} 보기를 고르면 연결된 컴퓨터의 루프가 상태, 지금 하는 일, 반복 기록과 함께 나옵니다. 잠시 멈춤, 계속, 멈추기를 할 수 있습니다. 루프를 시작하고 병합하는 일은 컴퓨터에서 합니다. 컴퓨터에서 루프가 꺼져 있으면 휴대폰에도 나오지 않습니다.
+
+## 명령줄과 자동화 {#cli}
+[mighty 명령](settings.md#cli)으로도 다룰 수 있습니다. 설정에서 루프가 켜져 있어야 합니다.
+
+```sh
+mighty loop start <창> --goal "로그인 테스트 통과" --check "test=npm test" --max-iterations 10 --warn-minutes 360
+mighty loop status
+mighty loop stop <루프 id>
+mighty loop note <루프 id|@봇> "API 응답 형식이 바뀌었습니다"
+```
+
+`mighty loop start`는 고른 창에서 바로 루프를 돌립니다. 이 경우에는 봇과 worktree를 만들지 않고 그 창의 폴더에서 일하므로 병합할 것이 없습니다.
+
+루프가 끝나거나 병합되면 `loop.passed`, `loop.failed`, `loop.stopped`, `loop.paused`, `loop.merged` 이벤트가 나옵니다. [예약과 트리거](settings.md#schedules)에서 이 이벤트를 받아 다음 일을 이어서 실행할 수 있습니다.

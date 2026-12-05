@@ -1,6 +1,6 @@
 ---
 title: 터미널·파일 창
-order: 7
+order: 8
 section: terminal-files-browser
 ---
 에이전트 창 옆에 터미널과 파일 창을 함께 열어 둘 수 있습니다.
