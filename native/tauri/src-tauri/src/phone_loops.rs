@@ -190,6 +190,7 @@ fn hash_records(
         if let Some(lr) = r.limit_runs.last() {
             (&lr.run_id, &lr.kind, lr.changed_files, lr.in_turn, &lr.finished_at).hash(&mut hash);
         }
+        r.cut_off.as_ref().map(|c| (&c.started_at, &c.runs)).hash(&mut hash);
         r.agent_notes.len().hash(&mut hash);
         if let Some(note) = r.agent_notes.last() {
             (&note.id, &note.from, &note.text, &note.at, note.delivered).hash(&mut hash);
@@ -433,6 +434,7 @@ mod tests {
             n: 1,
             kind: IterationKind::Build,
             run_id: Some("r1".into()),
+            earlier_runs: vec![],
             started_at: "2026-12-01T00:00:00Z".into(),
             finished_at: Some("2026-12-01T00:01:00Z".into()),
             outcome: IterationOutcome::Passed,
@@ -452,6 +454,7 @@ mod tests {
             round: 1,
             lens: Lens::Security,
             run_id: None,
+            earlier_runs: vec![],
             started_at: "2026-12-01T00:02:00Z".into(),
             finished_at: None,
             outcome: ImprovementOutcome::Kept,

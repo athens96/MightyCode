@@ -316,7 +316,8 @@ async fn take_back(host: &Arc<Host>, client: &Arc<DaemonClient>, processes: &[Pr
                                     .is_none_or(|provider| provider == session.provider()) =>
                         {
                             let workspace = snapshot.workspace(session.workspace_id()).cloned();
-                            let mut request = StartRunRequest::new(session.id(), session.workspace_id(), "claude", "(continue)");
+                            let mut request =
+                                StartRunRequest::new(session.id(), session.workspace_id(), "claude", crate::loop_rounds::TAKEN_BACK);
                             request.registered_models =
                                 crate::runs::registered_models_for(session.provider(), workspace.as_ref(), snapshot);
                             request.model = session.model().to_string();
@@ -354,12 +355,17 @@ async fn take_back(host: &Arc<Host>, client: &Arc<DaemonClient>, processes: &[Pr
             let id = request.session_id.clone();
             // A styled pane's grants as a send would carry them; the run as it is when they cannot be read (it is never stopped for that).
             let request = crate::styles::prepare_run(&host, &id, request.clone()).await.unwrap_or(request);
+            // MC-237: before the run is: an end it has already come to is told at once.
+            let looping = crate::loops::take_back(&host, &id).await;
             let adopted = match host.engine() {
                 Ok(engine) => engine.service.adopt(request).await.map_err(|e| e.message().to_string()),
                 Err(error) => Err(error),
             };
             if let Err(error) = adopted {
                 app().route.forget_expected(&key);
+                if let Some(id) = looping {
+                    crate::loops::not_taken_back(&id);
+                }
                 host.log.line(&format!("daemon: a kept run was not taken back: {error}"));
                 releasing.send(Command::Kill { proc: proc.clone() });
                 releasing.send(Command::Release { proc });

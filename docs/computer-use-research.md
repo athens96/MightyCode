@@ -1,26 +1,28 @@
-# 컴퓨터 유즈 조사 (MC-161, 2026-12-01)
+# 컴퓨터 유즈 조사 (MC-161, 2026-12-01 · 다시 보기 MC-240, 2026-12-04)
 
 다른 AI 앱에서 되는 컴퓨터 유즈, 스킬·MCP·CLI로 나온 컴퓨터 유즈, 그래서 우리가 고른 것이다. 지금 앱에 있는 것과 할 일 순서는 [computer-use.md](computer-use.md)에 있다.
 
 조사 방법과 한계: 공식 문서와 저장소 README를 하위 에이전트가 읽어 요약했다. 별 수와 라이선스는 GitHub API로 2026-12-01에 읽었다(webapp-testing의 라이선스는 그 폴더의 LICENSE.txt, 별 수는 저장소 전체의 것이라 적지 않음). 저장소 이름은 그날 GitHub가 답한 이름이다. 긴 페이지는 뒤쪽이 잘려 요약본만 봤다. 어떤 앱이나 도구도 실제로 돌려 보지 않았다.
 
+2026-12-04에 계획을 다시 보며 자료를 새로 읽었다(MC-240). 그때 읽은 것은 [2026-12-04에 다시 본 것](#2026-12-04에-다시-본-것)에 있고, 표의 해당 칸도 고쳤다. 이때도 도구를 돌려 보지는 않았고, 이 맥의 CLI 버전과 기능 플래그만 읽었다.
+
 ## 한눈에
 
 - 다른 앱: 따로 된 프로필의 앱 안 브라우저, 로그인을 쓰는 Chrome, 데스크톱 화면의 세 층을 낸다.
-- 도구: 브라우저 쪽은 쓸 만한 것이 많고, 데스크톱 쪽은 cua-driver와 Peekaboo만 시험 후보로 남겼다.
-- 우리 몫: dev 서버 브라우저와 안전층은 직접 만들고, 데스크톱은 시험한 뒤 얹고, 나머지는 추천만 한다.
-- 가장 큰 위험: 프롬프트 주입, 도구를 돌아가는 DevTools 포트, 앱 전체에 붙는 macOS 권한.
-- 결정 대기: [사용자가 정할 것](#사용자가-정할-것) 네 가지. 할 일 순서는 [computer-use.md](computer-use.md#할-일)에 있다.
+- 도구: 브라우저 쪽은 쓸 만한 것이 많다. 데스크톱 쪽은 cua-driver를 앱에 넣는 방향으로 정했고 Peekaboo는 견줄 대상이다.
+- 우리 몫: dev 서버 브라우저와 안전층은 직접 만들고, 화면 손은 드라이버를 넣어 우리 정책 뒤에 두고, 나머지는 추천만 한다.
+- 가장 큰 위험: 프롬프트 주입, 도구를 돌아가는 DevTools 포트, 앱 전체에 붙는 macOS 권한, 우리 승인 밖에서 화면을 다루는 CLI 자체 기능.
+- 정한 것과 남은 것: [사용자가 정할 것](#사용자가-정할-것). 할 일 순서는 [computer-use.md](computer-use.md#할-일)에 있다.
 
 ## 다른 AI 앱
 
 | 앱 | 브라우저 | 데스크톱 화면 | 승인과 안전 | 우리 창에서 | 출처 |
 |---|---|---|---|---|---|
-| Claude Code CLI | Claude in Chrome(`--chrome`): Chrome·Edge, 사용자의 로그인을 공유. API 키와 Bedrock에서는 꺼짐 | macOS만, 연구 미리보기. claude.ai 로그인 필요 | 앱마다 세션 승인, 한 번에 한 세션, 브라우저는 보기만·터미널과 IDE는 누르기만, 다른 앱 숨김, Esc로 멈춤 | 컴퓨터 유즈는 안 됨(`-p` 미지원), Chrome은 확인 필요 | https://code.claude.com/docs/en/computer-use https://code.claude.com/docs/en/chrome |
-| Claude 데스크톱 | 앱 안 브라우저(깨끗한 프로필)로 dev 서버를 띄우고 찍고 눌러 자동 확인 | macOS 14+·Windows | 바깥 사이트마다 승인, 거절 앱 목록. 문서는 Claude와 앱 사이에 샌드박스가 없다고 적음 | 데스크톱 앱 기능 | https://code.claude.com/docs/en/desktop https://support.claude.com/en/articles/14128542 |
-| Codex·ChatGPT 데스크톱 | 앱 안 브라우저(따로 된 프로필), Chrome 확장(Chrome·Edge·Brave·Opera·Vivaldi) | macOS는 뒤에서, Windows는 앞쪽을 차지. macOS는 켜면 잠긴 화면에서도 | 앱과 사이트마다 승인. 터미널·자기 자신·관리자 인증은 못 다룸. 제출·구매·권한 변경·지우기 전에 물음 | 데스크톱 앱 기능으로만 적힘, 확인 필요 | https://learn.chatgpt.com/docs/computer-use https://learn.chatgpt.com/docs/browser https://learn.chatgpt.com/docs/chrome-extension |
+| Claude Code CLI | Claude in Chrome(`--chrome`): Chrome·Edge, 사용자의 로그인을 공유. API 키와 Bedrock에서는 꺼짐 | macOS만, 연구 미리보기. claude.ai 로그인 필요 | 앱마다 세션 승인, 한 번에 한 세션, 브라우저는 보기만·터미널과 IDE는 누르기만, 다른 앱 숨김, Esc로 멈춤 | 컴퓨터 유즈는 안 됨(`-p` 미지원, Pro·Max·Ultra 요금제만), Chrome은 확인 필요(MC-163) | https://code.claude.com/docs/en/computer-use https://code.claude.com/docs/en/chrome |
+| Claude 데스크톱 | 앱 안 브라우저(깨끗한 프로필)로 dev 서버를 띄우고 찍고 눌러 자동 확인 | macOS 14+·Windows. iOS 시뮬레이터는 전용 창으로 다루고 컴퓨터 유즈를 켜지 않아도 됨 | 바깥 사이트마다 승인, 거절 앱 목록. 앱 등급은 앱 종류로 고정. 문서는 Claude와 앱 사이에 샌드박스가 없다고 적음 | 데스크톱 앱 기능 | https://code.claude.com/docs/en/desktop https://support.claude.com/en/articles/14128542 |
+| Codex·ChatGPT 데스크톱 | 앱 안 브라우저(따로 된 프로필), Chrome 확장(Chrome·Edge·Brave·Opera·Vivaldi) | macOS는 뒤에서, Windows는 앞쪽을 차지. macOS는 켜면 잠긴 화면에서도 | 앱과 사이트마다 승인. 터미널·자기 자신·관리자 인증은 못 다룸. 제출·구매·권한 변경·지우기 전에 물음 | 문서는 데스크톱 앱 기능으로만 적음. CLI 0.167.0에 `computer_use`·`browser_use` 플래그가 켜져 있고, 데스크톱 앱이 있으면 CLI에서 된다는 사용자 보고가 있음. 확인 필요(MC-163) | https://learn.chatgpt.com/docs/computer-use https://learn.chatgpt.com/docs/browser https://learn.chatgpt.com/docs/chrome-extension https://github.com/openai/codex/issues/20851 |
 | Cursor(문서는 Grok Build로 옮겨짐) | 앱 안 브라우저, 동작마다 승인이 기본 | 클라우드 에이전트마다 격리 VM. 자체 호스트는 `--computer-use` | 영상·스크린샷·로그를 PR에 붙임, 화면 넘겨받기. 허용 목록은 최선의 노력 | 해당 없음 | https://cursor.com/blog/agent-computer-use https://docs.grok.com/build/agents-window/cloud-agent/capabilities |
-| Antigravity | 앱 안 브라우저(계정별 프로필). CLI·IDE의 `/browser`는 Chrome DevTools MCP로 Chrome 144+에 붙음 | 문서에 없음 | 도메인마다 승인, 로그인·결제 페이지 막음, 올리기는 늘 확인, 녹화 남김 | 비대화형 `/browser`는 확인 필요 | https://antigravity.google/docs/browser |
+| Antigravity | 앱 안 브라우저(계정별 프로필). CLI·IDE의 `/browser`는 Chrome DevTools MCP로 Chrome 144+에 붙음 | 문서에 없음 | 도메인마다 승인, 로그인·결제 페이지 막음, 올리기는 늘 확인, 녹화 남김 | `agy -p` 문서에 브라우저가 없고 받지 못한 승인은 조용히 거절됨. MCP 도구가 붙는지 확인 필요(MC-163) | https://antigravity.google/docs/browser https://antigravity.google/docs/cli/headless/ |
 | VS Code | 내장 브라우저 도구 10개. 에이전트가 연 페이지는 비공개 세션이고, 내 탭은 공유를 눌러 넘기고 바로 거둠 | 실험 기능(macOS·Windows, Copilot 하네스) | 도구 호출마다 허용 또는 건너뛰기 | 해당 없음 | https://code.visualstudio.com/docs/agents/run/browser-tools https://code.visualstudio.com/docs/copilot/agents/agent-tools |
 | Copilot Studio | 웹 | Windows 컴퓨터(전용 기계 권장) | 허용 목록은 행동만 막음, 이상한 지시는 사람이 메일로 확인 | 해당 없음 | https://learn.microsoft.com/en-us/microsoft-copilot-studio/computer-use |
 | Gemini API | 브라우저·모바일 | 데스크톱 | 동작마다 허용·확인 필요·차단을 답함. 내가 준비한 샌드박스에서 실행 | API라 앱이 직접 루프를 만들어야 함 | https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-computer-use-gemini-3-5-flash/ https://aistudio.google.com/docs/computer-use |
@@ -50,14 +52,14 @@
 
 | 도구 | 모양 | 라이선스 | 별 | 특징 | 주의 | 우리 판단 |
 |---|---|---|---|---|---|---|
-| [cua-driver](https://github.com/trycua/cua) | MCP·CLI·스킬 | MIT | 33,463 | macOS 14+·Windows·Linux. 접근성 트리와 그림, 실제 커서를 움직이지 않고 뒤에서 | macOS 비공개 API에 기대고 원격 측정이 기본 켜짐(둘 다 Hermes 문서). 선택 부품은 AGPL, 앱 일부는 FSL | 시험 후보(MC-169) |
-| [Peekaboo](https://github.com/openclaw/Peekaboo) | MCP·CLI | MIT | 5,559 | macOS 15+. 요소 번호, 뒤에서 입력, 앞쪽은 따로 허용 | 화면 기록·손쉬운 사용·입력 권한 | 시험 후보(MC-169) |
+| [cua-driver](https://github.com/trycua/cua) | MCP·CLI·스킬 | MIT | 33,463 | macOS 14+·Windows·Linux. 요소 토큰이 먼저이고 좌표는 그다음, 실제 커서를 움직이지 않고 뒤에서. 호스트 앱이 직접 띄우는 내장 방식과 적어 둔 앱만 다루는 방식이 있음 | 원격 측정이 기본 켜짐(Cua 문서, 환경 변수로 끔). macOS 비공개 API에 기댄다는 말은 Hermes 문서에만 있음. 선택 부품은 AGPL, 앱 일부는 FSL. 하루에도 여러 번 새 버전이 나옴 | 앱에 넣는 방향(MC-170). 넣을지의 확정은 MC-169 뒤 |
+| [Peekaboo](https://github.com/openclaw/Peekaboo) | MCP·CLI | MIT | 5,559 | macOS 15+. 요소 번호, 뒤에서 입력, 앞쪽은 따로 허용 | 화면 기록·손쉬운 사용·입력 권한. 맥 전용 | 견줄 대상(MC-169) |
 | [Windows-MCP](https://github.com/CursorTouch/Windows-MCP) | MCP | MIT | 12,357 | Windows 10/11. UI Automation 트리 | 실제 커서를 움직임, 원격 측정 기본 켜짐, 답이 없으면 조작을 시작함 | 버전 고정·원격 측정 끔, 경고와 함께 따로(MC-172) |
 | [open-computer-use](https://github.com/iFurySt/open-computer-use) | MCP·CLI·스킬 | MIT | 3,124 | macOS·Windows·Linux, 요소 번호 | 잠긴 Mac을 잠깐 푸는 기능 | 넣지 않음 |
 | [native-devtools-mcp](https://github.com/vectora-foundry/native-devtools-mcp) | MCP | MIT | 142 | macOS·Windows·Android, 접근성 동작과 OCR | 작은 프로젝트 | 넣지 않음 |
 | [winappCli](https://github.com/microsoft/winappCli) | CLI | MIT | 1,404 | Microsoft의 UI Automation 명령(트리·누르기·찍기) | 공개 미리보기 | Windows 차례에 다시 봄 |
 
-OpenClaw는 Peekaboo(대안 cua)를, Hermes Agent는 cua-driver를 얹어 쓴다(https://docs.openclaw.ai/plan/computer-use, https://hermes-agent.nousresearch.com/docs/user-guide/features/computer-use).
+OpenClaw는 Peekaboo(대안 cua)를, Hermes Agent는 cua-driver를 얹어 쓴다(https://docs.openclaw.ai/plan/computer-use, https://hermes-agent.nousresearch.com/docs/user-guide/features/computer-use). 우리와 같은 종류의 앱이 무엇을 골랐는지는 [같은 종류의 앱이 고른 것](#같은-종류의-앱이-고른-것)에 있다.
 
 ## 스킬·MCP·CLI: 우리 앱과 휴대폰
 
@@ -74,11 +76,57 @@ OpenClaw는 Peekaboo(대안 cua)를, Hermes Agent는 cua-driver를 얹어 쓴다
 - CLI와 스킬이 MCP보다 토큰이 적게 든다는 글이 여럿 있으나 시험이 서로 다르고 확인하지 않았다.
 - 바깥 도구의 허용 목록은 대부분 스스로 보안 경계가 아니라고 적는다. 강제는 앱이 한다.
 
+## 2026-12-04에 다시 본 것
+
+계획을 다시 보며 읽은 것이다(MC-240). 공식 문서와 저장소, 이슈를 하위 에이전트가 읽어 요약했다. "이 맥에서 읽음"은 설치된 CLI의 출력이다.
+
+| 무엇 | 내용 | 근거 |
+|---|---|---|
+| Claude Code 컴퓨터 유즈 | `-p`에서 안 된다는 문장이 그대로다. CLI는 macOS만, Pro·Max·Ultra 요금제만, Bedrock 같은 외부 제공자에서는 안 됨. `computer-use`라는 내장 MCP 서버를 `/mcp`에서 켠다 | https://code.claude.com/docs/en/computer-use |
+| Claude in Chrome | `-p`에서 되는지는 문서에 없다. API 키나 `setup-token` 로그인에서는 `--chrome`을 줘도 꺼진다. 확장 1.0.36 이상 | https://code.claude.com/docs/en/chrome |
+| Claude 데스크톱 | iOS 시뮬레이터 전용 창이 있고 컴퓨터 유즈를 켜지 않아도 쓴다. 앱 등급(브라우저는 보기만, 터미널·IDE는 누르기만, 그 밖은 모두)은 앱 종류로 고정이라 바꿀 수 없다 | https://code.claude.com/docs/en/desktop |
+| Codex CLI 0.167.0 | `codex features list`에 `computer_use`, `browser_use`, `browser_use_external`, `browser_use_full_cdp_access`, `in_app_browser`가 모두 stable·true다. 플러그인은 설치돼 있지 않고 ChatGPT·Codex 데스크톱 앱도 없어, 우리 창에서 실제로 되는지는 모른다 | 이 맥에서 읽음(2026-12-04) |
+| Codex CLI에서 컴퓨터 유즈 | 공식 문서는 데스크톱 앱 기능이라고만 적는다. 이슈 20851은 열려 있고(마지막 덧글 2026-11-26) 관리자의 답이 없다. 사용자들은 데스크톱 앱과 플러그인이 있으면 CLI에서 된다고 적었다. OpenClaw는 데스크톱 앱 번들의 플러그인을 `codex app-server`에 붙이는 방법을 문서로 냈다 | https://github.com/openai/codex/issues/20851 https://docs.openclaw.ai/plugins/codex-computer-use https://learn.chatgpt.com/docs/computer-use |
+| Antigravity | 창 없는 실행(`agy -p`) 문서에 브라우저가 없다. 받지 못한 승인은 조용히 거절하고 종료 코드 0으로 이어 간다 | https://antigravity.google/docs/cli/headless/ |
+| Gemini API | `computer_use` 도구의 환경은 브라우저·모바일·데스크톱이고, 동작마다 허용·확인 필요·차단을 `safety_decision`으로 답한다 | https://aistudio.google.com/docs/computer-use |
+| cua-driver 버전 | 2026-12-03에 0.73.0. 한 달 전 글은 0.38.0이 가장 새것이라고 적었다 | https://github.com/trycua/cua/releases https://www.orchestriai.com/blog/cua-driver-background-computer-use-mcp |
+| cua-driver 내장 방식 | 권한을 가진 앱이 드라이버를 직접 띄우면 드라이버가 그 앱의 권한을 물려받는다. 앱 밖의 도우미나 터미널이 대신 띄우면 안 된다. 승인은 드라이버가 묻지 않고 앱이 넣는 콜백(`DriverAuthorizationHost`)이 정한다 | https://github.com/trycua/cua |
+| cua-driver 실행 방식 | standard(모든 앱에 입력, 기본), bounded(매니페스트에 적은 앱·폴더만, 기본 거절), unrestricted. 시작할 때 정한다. standard와 bounded는 macOS의 보안·동의 창에 입력하지 않는다 | https://cua.ai/docs/cua-driver/guides/permissions |
+| cua-driver 권한 | 손쉬운 사용과 화면 기록. 내장 방식이 아니면 권한은 CuaDriver.app에 붙고 띄운 터미널에는 붙지 않는다 | https://cua.ai/docs/cua-driver/concepts/how-cua-driver-works |
+| cua-driver 원격 측정 | 기본 켜짐. `cua-driver telemetry disable`이나 환경 변수(`CUA_DRIVER_RS_TELEMETRY_ENABLED=false`, `DO_NOT_TRACK=1`)로 끈다. 업데이트 확인은 따로 끈다 | https://cua.ai/docs/cua-driver/guides/operate |
+| cua-driver 도구 | 68개. 스크립트 실행(`run_script`, 기본 켜짐)·녹화·앱 종료도 들어 있다. Chrome 페이지를 다루는 도구가 있고 Safari·Firefox·Tauri·WKWebView에서는 거절한다 | https://cua.ai/docs/cua-driver/reference/mcp-tools |
+| cua-driver 한계 | Electron·웹 화면은 쓴 값이 안 들어가도 들어갔다고 답할 수 있어 `unverifiable`로 알린다. 다른 Space의 SwiftUI 창은 접근성 트리가 없다. 게임·캔버스 앱과 맥의 끌어 놓기는 앞쪽을 차지해야 한다 | https://cua.ai/docs/cua-driver/concepts/platform-support |
+| Peekaboo | 4.9.10(2026-11-21), macOS 15+, MIT, 맥 전용. 뒤에서 누르기는 접근성으로 하고 앞쪽 동작은 따로 허용받는다. 원격 측정은 문서에 없다 | https://github.com/openclaw/Peekaboo |
+
+OSWorld-Verified 점수는 출처마다 달랐다(가장 높은 일반 모델이 86% 안팎이라는 표가 있다). 수치는 근거로 쓰지 않는다.
+
+## 같은 종류의 앱이 고른 것
+
+여러 코딩 에이전트를 창으로 띄우는 앱 셋이 화면 손을 어떻게 냈는지다.
+
+| 앱 | 드라이버 | 에이전트에게 닿는 길 | 기본과 승인 | 근거 |
+|---|---|---|---|---|
+| Ottam | cua-driver를 고정 버전으로 앱에 넣고 내장 방식으로 띄움. 접근성·입력·캡처 코드를 쓰지 않는다고 적음 | 자기 MCP 프록시의 따로 된 길로 Claude·Codex·OpenCode 대화에 냄 | 스위치는 꺼진 채 시작. 앱을 다루기 전에 묻는 일을 막는 조건으로 둠 | https://github.com/ottamdev/ottam/issues/78 |
+| OpenClaw | 서명한 맥 앱에 cua-driver를 넣음. 맥 기본은 Peekaboo. Windows·Linux는 실험 | 내장 `computer` 도구 하나 | 맥에서는 기본 켜짐이고 동작마다 묻지 않음 | https://docs.openclaw.ai/nodes/computer-use |
+| Paradev(옛 Superset) | 스킬만 넣고 드라이버(cua-driver, 맥은 Peekaboo도)는 사용자가 설치 | 스킬. 결과가 큰 행동 전에 묻도록 스킬에 적음 | 드라이버가 없으면 쓰이지 않음. 권한은 CuaDriver 앱에 붙음 | https://docs.paradev.com/computer |
+
+Ottam이 cua-driver를 고른 이유는 뒤에서 하는 입력, 창을 정확히 가리키기, 요소 토큰, 내장 방식이고, 적어 둔 문제는 잦은 새 버전, 접근성 누르기의 `unverifiable`, 사용자가 앱을 바꾼 것을 드라이버가 되돌린 일(시험에서 세 번 가운데 한 번)이다.
+
+우리가 따르는 것은 Ottam 쪽이다: 앱에 넣고, 꺼진 채 시작하고, 우리 도구 뒤에 둔다. OpenClaw의 "기본 켜짐, 묻지 않음"은 따르지 않는다.
+
+MC-169에서 꼭 답할 것:
+
+1. 내장 방식이면 화면 기록·손쉬운 사용 권한이 Mighty Code에 붙는다. 에이전트의 셸도 그 권한을 쓰는가(`screencapture` 등), 드라이버 소켓에 셸이 직접 붙을 수 있는가. 붙을 수 있으면 정책은 협조하는 에이전트를 위한 가드이고 경계는 샌드박스다.
+2. bounded 방식의 매니페스트로 허용한 앱만 다뤄지는가. 허용 앱을 바꾸려면 드라이버를 다시 띄워야 하는가.
+3. 승인 콜백을 우리 승인 카드(컴퓨터와 휴대폰)에 이을 수 있는가.
+4. 원격 측정과 업데이트 확인이 꺼진 채로 도는가. AGPL 부품 없이 쓸 수 있는가.
+5. 넣는 크기(Ottam은 약 23MB라고 적음)와 고지, 고정 버전을 올리는 주기. 처음 쓸 때 내려받는 방식도 견준다.
+
 ## 그래서 우리가 할 것
 
-- 직접 만든다: dev 서버를 보고 누르는 브라우저(MC-164, MC-165). 있는 CDP 코드를 넓히므로 새 의존성과 OS 권한이 없다.
-- 앱이 강제한다: 허용 목록·승인·멈춤·기록(MC-166), 그 위에 바깥 사이트(MC-167)와 넘겨받기(MC-168).
-- 시험한 뒤 얹는다: 데스크톱 드라이버(MC-169)와 화면 손(MC-170).
+- 직접 만든다: dev 서버를 보고 누르는 브라우저(MC-164, MC-165). 있는 CDP 코드를 넓히므로 새 의존성과 OS 권한이 없다. 앱이 띄우는 브라우저는 포트 대신 pipe로 조종한다(MC-241).
+- 앱이 강제한다: 허용 목록·앱 등급·승인·멈춤·기록과 무인 실행 규칙(MC-166), 그 위에 바깥 사이트(MC-167)와 넘겨받기(MC-168).
+- 넣어서 쓴다: 화면 손은 직접 만들지 않고 cua-driver를 앱에 넣어 우리 도구와 정책 뒤에 둔다. 넣는 방식을 먼저 확인하고(MC-169) 도구로 낸다(MC-170).
 - 추천만 한다: 이미 좋은 바깥 도구(MC-172).
 - 확인에 쓴다: 떨어진 화면의 우리 앱(MC-171), 시뮬레이터의 휴대폰 앱(MC-173).
 - 나중: 보여 주고 스킬 만들기(MC-174).
@@ -88,51 +136,65 @@ OpenClaw는 Peekaboo(대안 cua)를, Hermes Agent는 cua-driver를 얹어 쓴다
 | 위험 | 근거 | 대응 |
 |---|---|---|
 | 프롬프트 주입 | Anthropic 자체 시험(2025-11, 개선 뒤)의 성공률이 Opus 4.5 1.4%, Sonnet 4.5 1.9%이고 면역인 브라우저 에이전트는 없다고 적음(https://www.anthropic.com/research/prompt-injection-defenses). OpenAI는 완전히 풀리지 않을 것 같다고 적음(https://openai.com/index/hardening-atlas-against-prompt-injection/) | MC-166 |
-| macOS 권한이 앱에 붙음 | 자식 프로세스의 권한은 보통 부모 앱에 붙는다(https://www.qt.io/blog/the-curious-case-of-the-responsible-process, https://bugzilla.mozilla.org/show_bug.cgi?id=1576733). 화면 기록을 앱에 주면 에이전트의 Bash도 얻을 수 있다. 직접 확인하지 않음 | MC-169 |
+| macOS 권한이 앱에 붙음 | 자식 프로세스의 권한은 보통 부모 앱에 붙는다(https://www.qt.io/blog/the-curious-case-of-the-responsible-process, https://bugzilla.mozilla.org/show_bug.cgi?id=1576733). 화면 기록을 앱에 주면 에이전트의 Bash도 얻을 수 있다. cua-driver도 앱이 직접 띄우면 그 앱의 권한을 물려받는다고 적는다(https://github.com/trycua/cua). 직접 확인하지 않음 | MC-169 |
 | 비공개 API | 뒤에서 하는 입력은 macOS 업데이트에 깨질 수 있음(https://hermes-agent.nousresearch.com/docs/user-guide/features/computer-use) | MC-169 |
 | 거짓 성공 보고 | API 문서가 동작의 실제 결과를 확인하라고 권함(https://developers.openai.com/api/docs/guides/tools-computer-use) | MC-165 |
 | 공급망 | `@latest` 실행과 기본으로 켜진 원격 측정(https://github.com/ChromeDevTools/chrome-devtools-mcp) | MC-172 |
-| DevTools 포트로 승인을 건너뜀 | 우리 브라우저는 인증 없는 루프백 포트를 연다. Chrome DevTools MCP 문서도 컴퓨터의 어떤 프로그램이든 붙어 브라우저를 조종할 수 있다고 경고함(https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/main/docs/advanced-usage.md). 에이전트의 셸 명령도 그렇다 | `--remote-debugging-pipe`로 바꿈: MC-166. 로그인 프로필은 샌드박스에서만: MC-167 |
+| DevTools 포트로 승인을 건너뜀 | 우리 브라우저는 인증 없는 루프백 포트를 연다. Chrome DevTools MCP 문서도 컴퓨터의 어떤 프로그램이든 붙어 브라우저를 조종할 수 있다고 경고함(https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/main/docs/advanced-usage.md). 에이전트의 셸 명령도 그렇다 | `--remote-debugging-pipe`로 바꿈: MC-241. 로그인 프로필은 샌드박스에서만: MC-167 |
 | 스크린샷에 든 남의 화면과 비밀값 | 모든 창의 스크린샷이 한 폴더에 있고 그 경로를 에이전트에게 준다. 컴퓨터 유즈 문서는 민감한 자료를 두지 말라고 권함(https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool) | 폴더를 창마다 나누고 경로를 주지 않음: MC-164 |
+| CLI에 든 기능이 우리 승인 밖에서 화면을 다룸 | Codex CLI 0.167.0에 `computer_use`·`browser_use` 플래그가 켜져 있고, 데스크톱 앱이 있으면 CLI에서 된다는 사용자 보고가 있음(https://github.com/openai/codex/issues/20851). 직접 확인하지 않음 | 확인: MC-163. 막을지 보일지: MC-166 |
+| 무인 실행에서 화면의 글이 지시가 됨 | 화면 내용의 프롬프트 주입을 동작마다 살핀다고 적음(https://code.claude.com/docs/en/computer-use). 기본으로 켜 두고 동작마다 묻지 않는 앱도 있음(https://docs.openclaw.ai/nodes/computer-use) | 루프·봇·예약은 화면 손을 쓰지 못함: MC-166, MC-170 |
+| 넣은 드라이버의 원격 측정·잦은 새 버전·AGPL 부품 | 원격 측정이 기본 켜짐(https://cua.ai/docs/cua-driver/guides/operate), 선택 부품이 AGPL(https://github.com/trycua/cua). 2026-11-01에 0.38.0이 가장 새것이었다는 글(https://www.orchestriai.com/blog/cua-driver-background-computer-use-mcp)이 있고 2026-12-03에는 0.73.0(https://github.com/trycua/cua/releases) | 끄고 고정하고 빼는 방법 확인: MC-169. 그렇게 넣기: MC-170 |
 | 격리의 한계 | Windows Sandbox는 Home에 없고 한 번에 하나(https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/) | MC-171 |
 
 ## 일감 기록
 
-MightyWork MC 프로젝트에 만들었고 2026-12-01에 다시 조회해 적었다. id는 트래커의 일감 id다. 단계는 조회한 때의 것이라 지금은 다를 수 있다.
+MightyWork MC 프로젝트에 만들었다. id는 트래커의 일감 id다. 단계는 조회한 때의 것이라 지금은 다를 수 있다. MC-162, MC-163, MC-164, MC-166, MC-169, MC-170, MC-240, MC-241은 2026-12-04에 고치거나 만들며 적었고, 나머지는 2026-12-01에 조회한 것이다.
 
 | 일감 | 트래커 제목 | id | 우선순위 | 버전 | 단계 | 끝났다고 볼 조건 |
 |---|---|---|---|---|---|---|
 | MC-161 | 조사: 컴퓨터 유즈 — 다른 AI 앱, 스킬·MCP, 우리가 할 것 | `2e85a7c0912b4bfcaefb39d607a15593` | high | — | qa | 조사·위키·일감·저장소 문서 |
-| MC-162 | 컴퓨터 유즈 (0.8.0 눈과 손): 묶음 일감 | `f5a2350b203242cabc83553a7948ef01` | high | v0.8.0 | backlog | 아래 일감 |
-| MC-163 | 컴퓨터 유즈 1: CLI에 들어 있는 것이 우리 창에서 되는지 실기 확인 (Claude --chrome, Codex 플러그인, agy /browser) | `afed69182f494c15a1fbfcec85271691` | high | v0.8.0 | backlog | 에이전트 × 기능 표에 결과와 버전 |
-| MC-164 | 컴퓨터 유즈 2: 브라우저 점검의 스크린샷을 에이전트가 그림으로 보기 + 리디렉션·페이지 이동도 주소 규칙으로 막기 | `5ce642b627224fd4a5f5580c018c0a69` | high | v0.8.0 | backlog | 답에 그림이 있고 범위 밖 리디렉션이 거절됨 |
+| MC-162 | 컴퓨터 유즈 (눈 0.7.x, 손 0.8.0): 묶음 일감 | `f5a2350b203242cabc83553a7948ef01` | high | v0.8.0 | backlog | 아래 일감 |
+| MC-163 | 컴퓨터 유즈 1: CLI에 들어 있는 것이 우리 창에서 되는지 실기 확인 (Claude --chrome, Codex 컴퓨터 유즈·브라우저, agy의 MCP 도구) | `afed69182f494c15a1fbfcec85271691` | high | v0.7.x | backlog | 에이전트 × 기능 표에 결과와 버전, 우리 승인 밖의 길이 있는지 |
+| MC-164 | 컴퓨터 유즈 2: 브라우저 점검의 스크린샷을 에이전트가 그림으로 보기 + 리디렉션·페이지 이동도 주소 규칙으로 막기 | `5ce642b627224fd4a5f5580c018c0a69` | high | v0.7.x | backlog | 답에 그림이 있고 범위 밖 리디렉션이 거절되고 다른 창의 스크린샷 경로가 답에 없음 |
 | MC-165 | 컴퓨터 유즈 3: 브라우저 손 — 우리 dev 서버에서 열기·읽기·누르기·입력·찍기 도구 | `dd6d7ec2f4674c91b415d918e034ddf5` | high | v0.8.0 | backlog | 가짜 CDP와 실제 Chrome에서 할 일 추가 흐름 통과 |
-| MC-166 | 컴퓨터 유즈 4: 공통 안전층 — 앱·사이트 허용 목록, 승인 카드, 멈춤, 기록 | `9542e535ebdb40fd897c31d1f6755ffb` | high | v0.8.0 | backlog | 순수한 정책 판정과 표 테스트, 못 읽으면 모두 거절 |
+| MC-166 | 컴퓨터 유즈 4: 공통 안전층 — 앱·사이트 허용 목록, 앱 등급, 승인 카드, 멈춤, 기록, 무인 실행 규칙 | `9542e535ebdb40fd897c31d1f6755ffb` | high | v0.8.0 | backlog | 순수한 정책 판정과 표 테스트(무인 실행의 화면 손 거절, 앱 등급), 못 읽으면 모두 거절 |
 | MC-167 | 컴퓨터 유즈 5: 바깥 사이트와 로그인 유지 브라우저 (허용 목록, 에이전트 전용 프로필) | `02a5eb9653bf4cd9be29118df22c768f` | medium | v0.8.0 | backlog | 허용하지 않은 이동·리디렉션·팝업이 모두 거절됨 |
 | MC-168 | 컴퓨터 유즈 6: 에이전트 브라우저를 보고 넘겨받기 (프리뷰와 합치기, 휴대폰 보기) | `7c21712e0c2541419a556a92bb29b392` | medium | v0.8.0 | backlog | 맡기기 전에는 어떤 도구도 닿지 않음 |
-| MC-169 | 컴퓨터 유즈 7: 화면 손 드라이버 고르기 — cua-driver·Peekaboo·직접 구현 비교 시험 (가상 머신에서) | `53233a63d8f241b78dd1ffd34f930c31` | medium | v0.8.0 | backlog | 같은 작업 5개의 비교표와 추천 하나 |
-| MC-170 | 컴퓨터 유즈 8: 화면 손 도구 — 허용한 앱만 보고 다루기 (맥 먼저, 기본 꺼짐) | `8570b41b855f40b68281e0915f2797d2` | medium | v0.8.0 | backlog | 정책 없이는 어떤 동작도 나가지 않음 |
+| MC-169 | 컴퓨터 유즈 7: 화면 손 드라이버 — cua-driver를 앱에 넣는 방식 확인 (가상 머신에서) | `53233a63d8f241b78dd1ffd34f930c31` | medium | v0.8.0 | backlog | 꼭 답할 다섯 가지의 답과 넣을지의 결론, Peekaboo와 견준 같은 작업 5개 |
+| MC-170 | 컴퓨터 유즈 8: 화면 손 도구 — 넣은 드라이버와 우리 정책으로 허용한 앱만 다루기 (맥·Windows, 실험실, 기본 꺼짐) | `8570b41b855f40b68281e0915f2797d2` | medium | v0.8.0 | backlog | 정책 없이는 어떤 동작도 나가지 않고 무인 실행에서 거절됨 |
 | MC-171 | 컴퓨터 유즈 9: 떨어진 화면에서 우리 앱 확인 (가상 머신·CI에서 띄우고 찍어 증거로) | `b07c443ca7be47ce82ac0437f921917a` | medium | v0.8.0 | backlog | PR에 바뀐 화면의 앞뒤 그림이 붙음 |
 | MC-172 | 컴퓨터 유즈 10: 도구 모음에 검증한 컴퓨터 유즈 도구 추천 (Playwright CLI, Chrome DevTools MCP, agent-browser, mobile-mcp 등) | `8699aff480f64571bb37503972b84c11` | medium | v0.8.0 | backlog | 설치 인자에 `@latest`와 켜진 원격 측정이 없음 |
 | MC-173 | 컴퓨터 유즈 11: 휴대폰 앱을 시뮬레이터에서 보고 누르며 확인 | `77ad02e0df2b4156b2c3f4eb2390e4dc` | low | v0.8.0 | backlog | 페어링 화면 그림과 시간·토큰 |
 | MC-174 | 컴퓨터 유즈 12(나중): 한 번 보여 주면 스킬 초안 만들기 | `ffaf78c40fe145a69af36dfd8e0e23f5` | low | v0.9.0 | backlog | 기록한 일을 다른 입력으로 되풀이해 성공 |
+| MC-240 | 조사: 컴퓨터 유즈 계획 다시 보기 (2026-12-04) — 최신 동향과 바꿀 것 | `d635a780a5554156b86aa1a84886d22f` | medium | — | qa | 다시 본 것과 정한 것이 위키·일감·저장소 문서에 있음 |
+| MC-241 | 컴퓨터 유즈: 앱이 띄우는 브라우저를 인증 없는 DevTools 포트 대신 pipe로 조종 | `3a77fb83439344fd85fc8891113b4a30` | high | v0.7.x | backlog | 앱이 띄운 브라우저의 인자에 `--remote-debugging-port`가 없음 |
 
 ## 위키 기록
 
 | 페이지 | id | 상위 페이지 id | 상태 | 내용 |
 |---|---|---|---|---|
-| 컴퓨터 유즈 조사와 할 일 (2026-12) | `f820cff8041941269111e5978cab3a62` | `e19fcaee975c44dba757879882adf089` | review | 이 문서와 [computer-use.md](computer-use.md)에 적은 조사·현황·할 일·위험·출처, 사용자가 정할 네 가지 |
+| 컴퓨터 유즈 조사와 할 일 (2026-12) | `f820cff8041941269111e5978cab3a62` | `e19fcaee975c44dba757879882adf089` | review | 이 문서와 [computer-use.md](computer-use.md)에 적은 조사·현황·할 일·위험·출처, 2026-12-04에 다시 본 것과 정한 것 |
 
 ## 사용자가 정할 것
 
-1. 첫 묶음(MC-163 → MC-164 → MC-166 → MC-165 → MC-172)으로 시작할지, 버전을 0.8.0으로 둘지.
-2. 사용자의 실제 Chrome에 붙는 길을 만들지. 만들지 않기를 권한다.
-3. 데스크톱을 다루는 손을 넣을지. MC-169 결과를 보고 정하기를 권한다.
-4. 우리 도구를 Claude·Codex 밖의 에이전트 창에도 붙일지.
+2026-12-04에 정한 것(MC-240)
+
+1. 첫 묶음은 MC-163 → MC-241 → MC-164이고 0.7.x에 넣는다. 손은 0.8.0에 둔다.
+2. 사용자의 실제 Chrome에는 붙지 않는다.
+3. 화면 손은 직접 만들지 않고 cua-driver를 앱에 넣는 방향이다. 넣을지의 확정은 MC-169의 답을 보고 한다.
+4. 무인 실행(루프·봇·예약)은 화면 손을 쓰지 못한다.
+
+남은 것
+
+1. MC-163의 Codex 확인을 하려면 ChatGPT(Codex) 데스크톱 앱과 컴퓨터 유즈 플러그인이 있어야 한다. 이 맥에 설치할지는 MC-163을 시작할 때 묻는다. 설치하지 않으면 그 칸은 "확인 못 함"으로 남는다.
+2. 우리 도구를 Claude·Codex 밖의 에이전트 창에도 붙일지. MC-163에서 `agy -p`에 MCP 도구가 붙는지 본 뒤 정한다.
+3. cua-driver를 넣을지의 확정과, 앱에 넣을지 처음 쓸 때 내려받을지. MC-169 뒤에 정한다.
 
 ## 확인하지 못한 것
 
-- Claude in Chrome과 `-p`, Codex 플러그인과 app-server, `agy --print`와 `/browser`: MC-163.
-- ScreenCaptureKit로 창 하나를 찍을 때의 권한, macOS 27에서 드라이버가 도는지: MC-169.
-- cua-driver의 원격 측정은 다른 회사(Hermes) 문서로만 봤다. Lume의 라이선스와 VM 두 개 제한은 보지 못했다.
-- Claude 컴퓨터 유즈의 Team·Enterprise 지원은 CLI 문서(순차 공개)와 데스크톱 문서(미지원)가 다르다.
+- Claude in Chrome과 `-p`, 데스크톱 앱이 있는 컴퓨터의 Codex 컴퓨터 유즈와 app-server, `agy --print`의 MCP 도구: MC-163.
+- ScreenCaptureKit로 창 하나를 찍을 때의 권한, macOS 27에서 드라이버가 도는지, 내장 방식에서 에이전트의 셸이 앱의 권한을 쓰는지: MC-169.
+- cua-driver가 macOS 비공개 API에 기댄다는 말은 다른 회사(Hermes) 문서와 다른 글에만 있고 Cua 문서에는 없다. Lume의 라이선스와 VM 두 개 제한은 보지 못했다.
+- Claude 컴퓨터 유즈의 Team·Enterprise 지원은 2026-12-01에 CLI 문서(순차 공개)와 데스크톱 문서(미지원)가 달랐다. 2026-12-04에 읽은 CLI 문서는 Pro·Max·Ultra만 적는다.
+- 2026-12-04에도 어떤 도구도 돌리지 않았다. Codex 명령 문서의 끝부분, cua-driver의 문제 해결·SDK 문서, Peekaboo의 도구 전체 목록은 읽지 않았다. Cursor와 VS Code는 다시 보지 않았다.

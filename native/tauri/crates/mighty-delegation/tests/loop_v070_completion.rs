@@ -70,8 +70,18 @@ impl LoopHost for TestHost {
         Guard::default()
     }
 
-    async fn changes(&mut self, run_id: Option<&str>) -> Changes {
-        run_id.and_then(|id| self.changes_by_run.get(id).cloned()).unwrap_or(Changes { files: 1, added: 5, removed: 1 })
+    async fn changes(&mut self, runs: &[String]) -> Changes {
+        if runs.is_empty() {
+            return Changes::default();
+        }
+        let mut total = Changes::default();
+        for id in runs {
+            let part = self.changes_by_run.get(id).cloned().unwrap_or(Changes { files: 1, added: 5, removed: 1 });
+            total.files = total.files.saturating_add(part.files);
+            total.added = total.added.saturating_add(part.added);
+            total.removed = total.removed.saturating_add(part.removed);
+        }
+        total
     }
 
     fn control(&mut self) -> Control {
@@ -221,10 +231,8 @@ async fn mc230_usage_limit_switch_preserves_run_ids_changes_and_cost_parity() {
     assert!((rec.cost_usd - 0.40).abs() < 1e-6);
     assert!((rec.recorded_cost_usd() - rec.cost_usd).abs() < 1e-6);
 
-    // Limit run ledger keeps the interrupted run so loopRounds never loses it.
-    assert_eq!(rec.limit_runs.len(), 1);
-    assert_eq!(rec.limit_runs[0].run_id.as_deref(), Some("r-claude-limit"));
-    assert!(rec.limit_runs[0].in_turn);
+    // Interrupted run is preserved in `earlier_runs` so `loopRounds` and `run_ids()` never lose it.
+    assert_eq!(rec.iterations[0].earlier_runs, vec!["r-claude-limit".to_string()]);
     let ids = rec.run_ids();
     assert!(ids.contains(&"r-claude-limit".to_string()));
     assert!(ids.contains(&"r-codex-finish".to_string()));
@@ -233,6 +241,7 @@ async fn mc230_usage_limit_switch_preserves_run_ids_changes_and_cost_parity() {
 #[tokio::test]
 async fn mc230_usage_limit_pause_keeps_limit_run_cost_parity_and_merge_awareness() {
     let mut rec = sample_record();
+    let cid = rec.criteria[0].id.clone();
     let mut host = TestHost::new(
         vec![
             TurnOutcome::UsageLimit {
@@ -248,7 +257,7 @@ async fn mc230_usage_limit_pause_keeps_limit_run_cost_parity_and_merge_awareness
                 resets_at_epoch: None,
             },
         ],
-        vec![],
+        vec![vec![fail_check(&cid)]],
         vec![true, false],
     );
     host.changes_by_run.insert("r-switch-1".into(), Changes { files: 1, added: 8, removed: 0 });
@@ -259,14 +268,23 @@ async fn mc230_usage_limit_pause_keeps_limit_run_cost_parity_and_merge_awareness
     assert_eq!(rec.state, LoopState::Paused);
     assert_eq!(rec.pause_reason.as_deref(), Some("usageLimit"));
     assert!(rec.iterations.is_empty(), "incomplete iteration is popped so resume retries from goal");
-    assert_eq!(rec.limit_runs.len(), 2);
-    assert!(rec.limit_runs.iter().all(|r| !r.in_turn), "both limit runs now standalone for cost reconciliation");
+    let cut_off = rec.cut_off.as_ref().expect("cut_off preserves paused usage-limit runs and cost");
+    assert_eq!(cut_off.runs, vec!["r-switch-1".to_string(), "r-pause-2".to_string()]);
     assert!((rec.cost_usd - 0.20).abs() < 1e-6);
     assert!((rec.recorded_cost_usd() - rec.cost_usd).abs() < 1e-6);
     assert!(rec.run_ids().contains(&"r-switch-1".to_string()));
     assert!(rec.run_ids().contains(&"r-pause-2".to_string()));
-    // If later marked passed without extra edits, limit_runs still marks unmerged work.
-    rec.state = LoopState::Passed;
+
+    // Resuming and passing on check promotes `cut_off` into a passed iteration with changes so `waits_for_merge()` holds.
+    rec.state = LoopState::Running;
+    let mut resume_host = TestHost::new(vec![], vec![vec![pass_check(&cid)]], vec![]);
+    resume_host.changes_by_run.insert("r-switch-1".into(), Changes { files: 1, added: 8, removed: 0 });
+    resume_host.changes_by_run.insert("r-pause-2".into(), Changes { files: 2, added: 11, removed: 2 });
+    drive(&mut resume_host, &mut rec, Start::Check, &PromptWords::default()).await;
+    assert_eq!(rec.state, LoopState::Passed);
+    assert!(rec.cut_off.is_none());
+    assert_eq!(rec.iterations.len(), 1);
+    assert_eq!(rec.iterations[0].changed_files, 3);
     assert!(rec.waits_for_merge());
 }
 
@@ -295,13 +313,10 @@ async fn mc230_improve_usage_limit_pause_preserves_limit_run_and_cost() {
 
     assert_eq!(rec.state, LoopState::Paused);
     assert!(rec.improvements.is_empty());
-    assert_eq!(rec.limit_runs.len(), 1);
-    assert_eq!(rec.limit_runs[0].kind, "improve");
-    assert_eq!(rec.limit_runs[0].lens, Some(Lens::Security));
-    assert_eq!(rec.limit_runs[0].run_id.as_deref(), Some("r-imp-limit"));
+    let cut_off = rec.cut_off.as_ref().expect("aborted improvement cost kept on cut_off");
+    assert!((cut_off.cost_usd - 0.07).abs() < 1e-6);
     assert!((rec.cost_usd - 0.17).abs() < 1e-6);
     assert!((rec.recorded_cost_usd() - rec.cost_usd).abs() < 1e-6);
-    assert!(rec.run_ids().contains(&"r-imp-limit".to_string()));
 }
 
 #[tokio::test]
@@ -546,8 +561,9 @@ async fn correctness_limit_runs_at_capacity_keeps_cost_parity_and_standalone_mer
     drive(&mut host, &mut rec, Start::Goal("Build".into()), &PromptWords::default()).await;
 
     assert_eq!(rec.state, LoopState::Paused);
-    assert_eq!(rec.limit_runs.len(), MAXIMUM_LIMIT_RUNS);
-    // Total cost ($0.15 + $0.11 + $0.09 = $0.35) must equal `recorded_cost_usd()` with zero lost standalone/switched cost.
+    let cut_off = rec.cut_off.as_ref().expect("cut_off keeps switched and paused run ids");
+    assert_eq!(cut_off.runs, vec!["r-switch-cap".to_string(), "r-pause-cap".to_string()]);
+    // Total cost ($0.15 legacy standalone + $0.11 switched + $0.09 paused = $0.35) matches `recorded_cost_usd()`.
     assert!((rec.cost_usd - 0.35).abs() < 1e-6, "cost_usd={}", rec.cost_usd);
     assert!(
         (rec.recorded_cost_usd() - rec.cost_usd).abs() < 1e-6,
@@ -555,12 +571,10 @@ async fn correctness_limit_runs_at_capacity_keeps_cost_parity_and_standalone_mer
         rec.recorded_cost_usd(),
         rec.cost_usd
     );
-    assert!(
-        rec.limit_runs.iter().any(|r| r.run_id.as_deref() == Some("r-switch-cap") && !r.in_turn),
-        "switched attempt from popped turn must flip to in_turn=false even when limit_runs was at capacity"
-    );
+    assert!(rec.run_ids().contains(&"r-switch-cap".to_string()));
+    assert!(rec.run_ids().contains(&"r-pause-cap".to_string()));
     rec.state = LoopState::Passed;
-    assert!(rec.waits_for_merge(), "standalone edits must keep merge awareness");
+    assert!(rec.waits_for_merge(), "legacy standalone edits must keep merge awareness");
 }
 
 #[test]
@@ -581,6 +595,7 @@ fn perf_status_summary_and_run_ids_handle_large_deduped_ledgers_accurately() {
             n: (i + 1) as u32,
             kind: if i == 0 { IterationKind::Build } else { IterationKind::Repair },
             run_id: if i % 5 == 0 { None } else { Some(format!("run-{:03}", i)) },
+            earlier_runs: vec![],
             started_at: format!("2026-12-04T09:{:02}:10Z", i),
             finished_at: None,
             outcome: IterationOutcome::Passed,

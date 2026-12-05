@@ -49,7 +49,7 @@ impl LoopHost for EdgeHost {
         Guard::default()
     }
 
-    async fn changes(&mut self, _run_id: Option<&str>) -> Changes {
+    async fn changes(&mut self, _runs: &[String]) -> Changes {
         Changes { files: 1, added: 3, removed: 0 }
     }
 

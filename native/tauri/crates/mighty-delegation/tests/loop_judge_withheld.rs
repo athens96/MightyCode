@@ -45,7 +45,7 @@ impl LoopHost for Host {
     async fn guard(&mut self) -> Guard {
         Guard { tests_at_start: 5, tests_now: 10, ..Guard::default() }
     }
-    async fn changes(&mut self, _run_id: Option<&str>) -> Changes {
+    async fn changes(&mut self, _runs: &[String]) -> Changes {
         Changes { files: 1, added: 1, removed: 0 }
     }
     fn control(&mut self) -> Control {

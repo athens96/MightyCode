@@ -53,6 +53,7 @@ const STOP_KEYS: Readonly<Record<string, string>> = {
 };
 
 const PAUSE_KEYS: Readonly<Record<string, string>> = {
+  appClosed: 'loop.ui.pause.appClosed',
   checkTimedOut: 'loop.ui.pause.checkTimedOut',
   guardLost: 'loop.ui.pause.guardLost',
   judgeRejected: 'loop.ui.pause.judgeRejected',
