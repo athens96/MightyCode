@@ -8,7 +8,9 @@ use std::time::Duration;
 use mighty_core::automation::condition::{Condition, Op, first_miss};
 use mighty_core::automation::spec::{TriggerSource, event_matches};
 use mighty_core::automation::watch::prompt_with_event;
-use mighty_core::model::{AppSnapshot, KeptPaneWorktree, PaneBot, PaneWorktree, RemoteWorkspaceReference, RunSession, SshWorkspaceRef, Workspace};
+use mighty_core::model::{
+    AppSnapshot, KeptPaneWorktree, PaneBot, PaneWorktree, RemoteWorkspaceReference, RunSession, SshWorkspaceRef, Workspace,
+};
 use mighty_delegation::loops::{LoopAgentNote, LoopRecord, LoopState, command_criterion, normalize_criteria};
 use mighty_delegation::mighty_yaml::load_from_folder;
 use serde_json::json;
@@ -28,11 +30,7 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(tag: &str) -> Self {
         static SEQ: AtomicU64 = AtomicU64::new(1);
-        let dir = std::env::temp_dir().join(format!(
-            "mighty-v070-{tag}-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
+        let dir = std::env::temp_dir().join(format!("mighty-v070-{tag}-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Self(dir)
@@ -89,10 +87,7 @@ fn scan_local_file_skips_symlinks_and_hashes_normal_files() {
         );
     }
 
-    assert!(
-        scan_local_file(dir.path(), &root, "../escape.test.ts", false).is_none(),
-        "parent traversal path must be rejected"
-    );
+    assert!(scan_local_file(dir.path(), &root, "../escape.test.ts", false).is_none(), "parent traversal path must be rejected");
 }
 
 #[test]
@@ -129,13 +124,8 @@ fn strip_steering_removes_extended_instruction_files_and_all_symlinks() {
 #[test]
 fn judge_prompt_redacts_worktree_env_secrets() {
     let criteria = normalize_criteria(vec![command_criterion("Run API tests", "npm test")]).unwrap();
-    let mut rec = LoopRecord::draft(
-        "loop-secret".into(),
-        "pane-1",
-        "ws-1",
-        "Use token SUPER_SECRET_TOKEN_987654 in test fixture",
-        criteria,
-    );
+    let mut rec =
+        LoopRecord::draft("loop-secret".into(), "pane-1", "ws-1", "Use token SUPER_SECRET_TOKEN_987654 in test fixture", criteria);
     rec.state = LoopState::Running;
     let diff = "+const key = 'SUPER_SECRET_TOKEN_987654';\n";
     let secrets = vec!["SUPER_SECRET_TOKEN_987654".to_string()];
@@ -285,7 +275,12 @@ fn ask_bot_active_loop_routing_never_deadlocks_non_reentrant_view_mutex() {
     });
 
     let mut snapshot = AppSnapshot::default();
-    snapshot.workspaces_mut().push(Workspace { id: Some("ws-1".into()), name: Some("app".into()), path: Some("/tmp/app".into()), ..Default::default() });
+    snapshot.workspaces_mut().push(Workspace {
+        id: Some("ws-1".into()),
+        name: Some("app".into()),
+        path: Some("/tmp/app".into()),
+        ..Default::default()
+    });
     snapshot.sessions_mut().push(Arc::new(RunSession {
         id: Some("pane-caller".into()),
         workspace_id: Some("ws-1".into()),
@@ -338,7 +333,13 @@ fn ask_bot_active_loop_routing_never_deadlocks_non_reentrant_view_mutex() {
                 };
                 let updated = cell_t.with_state(&file_t, true, |s| {
                     let rec = s.loops.iter_mut().find(|r| r.id == loop_id).unwrap();
-                    rec.push_agent_note("n-1".into(), &from, Some("pane-caller".into()), "Backend API ready", "2026-12-04T11:50:00Z".into());
+                    rec.push_agent_note(
+                        "n-1".into(),
+                        &from,
+                        Some("pane-caller".into()),
+                        "Backend API ready",
+                        "2026-12-04T11:50:00Z".into(),
+                    );
                     (rec.clone(), true)
                 });
                 let _status_view = view_t.lock().unwrap();
@@ -398,11 +399,8 @@ fn repo_tasks_explicit_null_pane_id_targets_main_workspace_even_when_loop_bot_is
     let main_dir = TempDir::new("main-project");
     let wt_dir = TempDir::new("bot-worktree");
 
-    let mut snapshot = AppSnapshot {
-        active_workspace_id: Some("ws-1".into()),
-        active_session_id: Some("pane-bot".into()),
-        ..Default::default()
-    };
+    let mut snapshot =
+        AppSnapshot { active_workspace_id: Some("ws-1".into()), active_session_id: Some("pane-bot".into()), ..Default::default() };
     snapshot.workspaces_mut().push(Workspace {
         id: Some("ws-1".into()),
         name: Some("main-app".into()),
@@ -571,11 +569,7 @@ fn reference_root_falls_back_to_main_workspace_after_merged_bot_pane_is_removed(
         id: Some("ws-ssh".into()),
         name: Some("ssh-app".into()),
         path: Some(main_dir.path().to_string_lossy().into_owned()),
-        ssh: Some(SshWorkspaceRef {
-            machine: "m1".into(),
-            dir: "/srv/app".into(),
-            host: "devbox".into(),
-        }),
+        ssh: Some(SshWorkspaceRef { machine: "m1".into(), dir: "/srv/app".into(), host: "devbox".into() }),
         ..Default::default()
     });
     snapshot.sessions_mut().push(Arc::new(RunSession {
@@ -661,14 +655,9 @@ fn automation_doc_loop_merged_yaml_example_parses_and_matches_real_event_payload
 
     let dir = TempDir::new("doc-loop-merged-yaml");
     std::fs::write(dir.path().join(".mighty.yaml"), example_yaml).unwrap();
-    let loaded = load_from_folder(dir.path())
-        .expect("docs/automation.md loop.merged example must parse without errors")
-        .expect("config must load");
-    let trigger = loaded
-        .config
-        .triggers
-        .get("release-prep-after-loop")
-        .expect("release-prep-after-loop trigger present");
+    let loaded =
+        load_from_folder(dir.path()).expect("docs/automation.md loop.merged example must parse without errors").expect("config must load");
+    let trigger = loaded.config.triggers.get("release-prep-after-loop").expect("release-prep-after-loop trigger present");
 
     match &trigger.on {
         TriggerSource::Event { name } => {

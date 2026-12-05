@@ -815,11 +815,7 @@ impl LoopRecord {
     /// The bot's branch was merged as `commit` into `base_branch`, or that merge undone (`commit: None`).
     /// Whether the record changed: only a finished loop's bot, and only when commit or base branch changed.
     pub fn set_merged_with_base(&mut self, commit: Option<String>, base_branch: Option<String>) -> bool {
-        let base = commit
-            .as_ref()
-            .and(base_branch)
-            .map(|b| sanitize_note_text(&b, 200))
-            .filter(|b| !b.is_empty());
+        let base = commit.as_ref().and(base_branch).map(|b| sanitize_note_text(&b, 200)).filter(|b| !b.is_empty());
         if self.bot.is_none() || !self.state.finished() || (self.merged_commit == commit && self.merged_base_branch == base) {
             return false;
         }
@@ -868,14 +864,7 @@ impl LoopRecord {
         }
         let clean_from = sanitize_note_text(from, MAXIMUM_AGENT_NOTE_FROM_CHARS);
         let clean_from = if clean_from.is_empty() { "agent".to_string() } else { clean_from };
-        self.agent_notes.push(LoopAgentNote {
-            id,
-            from: clean_from,
-            from_pane_id,
-            text: clean_text,
-            at,
-            delivered: false,
-        });
+        self.agent_notes.push(LoopAgentNote { id, from: clean_from, from_pane_id, text: clean_text, at, delivered: false });
         if self.agent_notes.len() > MAXIMUM_AGENT_NOTES {
             let extra = self.agent_notes.len() - MAXIMUM_AGENT_NOTES;
             self.agent_notes.drain(..extra);
@@ -1012,9 +1001,11 @@ impl LoopRecord {
             .iterations
             .iter()
             .map(|i| (i.started_at.as_str(), i.earlier_runs.iter().map(String::as_str).chain(i.run_id.as_deref()).collect()))
-            .chain(self.improvements.iter().map(|i| {
-                (i.started_at.as_str(), i.earlier_runs.iter().map(String::as_str).chain(i.run_id.as_deref()).collect())
-            }))
+            .chain(
+                self.improvements
+                    .iter()
+                    .map(|i| (i.started_at.as_str(), i.earlier_runs.iter().map(String::as_str).chain(i.run_id.as_deref()).collect())),
+            )
             .collect();
         if let Some(cut) = &self.cut_off
             && !cut.runs.is_empty()
@@ -1270,10 +1261,8 @@ fn is_source_like(file: &str) -> bool {
 pub fn is_verify_file(path: &str) -> bool {
     let p = path.replace('\\', "/");
     let file = p.rsplit('/').next().unwrap_or(&p);
-    let cargo_config = p == ".cargo/config.toml"
-        || p == ".cargo/config"
-        || p.ends_with("/.cargo/config.toml")
-        || p.ends_with("/.cargo/config");
+    let cargo_config =
+        p == ".cargo/config.toml" || p == ".cargo/config" || p.ends_with("/.cargo/config.toml") || p.ends_with("/.cargo/config");
     matches!(file, ".mighty.yaml" | ".mighty.yml" | ".mighty.local.yaml")
         || p.starts_with(".github/workflows/")
         || cargo_config

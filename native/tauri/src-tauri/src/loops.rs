@@ -1515,7 +1515,8 @@ async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Optio
         }
     };
     let secrets: Vec<String> = ctx.config.config.worktree.env.values().cloned().collect();
-    let diff = verify::cap_chars(&crate::verify::redact_with(&crate::git_workbench::redact_secret_lines(&diff), &secrets), JUDGE_DIFF_CHARS);
+    let diff =
+        verify::cap_chars(&crate::verify::redact_with(&crate::git_workbench::redact_secret_lines(&diff), &secrets), JUDGE_DIFF_CHARS);
     let language = match crate::methods::chosen_language(host.view().snapshot.language_preference()) {
         "ko" => "Korean",
         "ja" => "Japanese",
@@ -1876,10 +1877,8 @@ async fn scan(folder: &Path, also: Vec<String>) -> Option<BTreeMap<String, loops
     let folder = folder.to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
         let canonical_root = std::fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
-        let mut marks: BTreeMap<String, loops::FileMark> = paths
-            .into_iter()
-            .filter_map(|p| scan_local_file(&folder, &canonical_root, &p, false).map(|mark| (p, mark)))
-            .collect();
+        let mut marks: BTreeMap<String, loops::FileMark> =
+            paths.into_iter().filter_map(|p| scan_local_file(&folder, &canonical_root, &p, false).map(|mark| (p, mark))).collect();
         for p in sources {
             if let Some(mark) = scan_local_file(&folder, &canonical_root, &p, true) {
                 marks.insert(p, mark);
@@ -2782,11 +2781,7 @@ pub(crate) fn build_loop_event_payload(
     base_branch: Option<&str>,
 ) -> Value {
     let summary = record.status_summary();
-    let base = record
-        .merged_base_branch
-        .as_deref()
-        .filter(|b| !b.is_empty())
-        .or_else(|| base_branch.filter(|b| !b.is_empty()));
+    let base = record.merged_base_branch.as_deref().filter(|b| !b.is_empty()).or_else(|| base_branch.filter(|b| !b.is_empty()));
     json!({
         "subject": record.id,
         "id": record.id,
@@ -2933,10 +2928,7 @@ pub fn not_taken_back(id: &str) {
 }
 
 fn guard_baseline(host: &Host, id: &str) -> GuardBaseline {
-    guard_path(host, id)
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    guard_path(host, id).and_then(|path| std::fs::read(path).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
 
 /// MC-237: a loop that ended while its turn went on without it (the app quit, before a loop was taken back) is given that turn's runs, so
@@ -3074,19 +3066,15 @@ pub async fn stop(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
 /// chain naturally.
 pub fn worktree_merged(host: &Arc<Host>, pane: &str, commit: Option<&str>, base_branch: Option<&str>) {
     let resolved_base = commit.and_then(|_| {
-        base_branch
-            .map(str::trim)
-            .filter(|b| !b.is_empty())
-            .map(str::to_string)
-            .or_else(|| {
-                host.view()
-                    .snapshot
-                    .session(pane)
-                    .and_then(|s| s.pane_worktree.as_ref())
-                    .and_then(|w| w.base_branch.clone())
-                    .map(|b| b.trim().to_string())
-                    .filter(|b| !b.is_empty())
-            })
+        base_branch.map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).or_else(|| {
+            host.view()
+                .snapshot
+                .session(pane)
+                .and_then(|s| s.pane_worktree.as_ref())
+                .and_then(|w| w.base_branch.clone())
+                .map(|b| b.trim().to_string())
+                .filter(|b| !b.is_empty())
+        })
     });
     let (changed, newly_merged): (bool, Vec<LoopRecord>) = with_store(host, |s| {
         let mut changed = false;
@@ -3296,16 +3284,8 @@ pub fn register(methods: &mut Registry) {
         };
         let ctx_for_draft = ctx.clone();
         let locale = host.locale;
-        let criteria = tauri::async_runtime::spawn_blocking(move || proposed(&ctx_for_draft, &locale))
-            .await
-            .unwrap_or_default();
-        let record = LoopRecord::draft(
-            format!("draft-{}", mighty_core::wire::new_id()),
-            &pane,
-            ctx.workspace.id(),
-            &goal,
-            criteria,
-        );
+        let criteria = tauri::async_runtime::spawn_blocking(move || proposed(&ctx_for_draft, &locale)).await.unwrap_or_default();
+        let record = LoopRecord::draft(format!("draft-{}", mighty_core::wire::new_id()), &pane, ctx.workspace.id(), &goal, criteria);
         serde_json::to_value(record).map_err(|e| e.to_string())
     });
 

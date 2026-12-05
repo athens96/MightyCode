@@ -380,12 +380,11 @@ pub fn register(methods: &mut Registry) {
         let (path, line) = if text(&args, "source") == Some("reference") && !path.is_empty() {
             let deleted_worktree = closed_pane_worktree(&host, &args);
             let (named, folder, asked) = (path.clone(), root.clone(), line.and_then(|l| i32::try_from(l).ok()));
-            let target = tauri::async_runtime::spawn_blocking(move || {
-                resolve_reference_target(&named, &folder, asked, deleted_worktree.as_deref())
-            })
-            .await
-            .ok()
-            .flatten();
+            let target =
+                tauri::async_runtime::spawn_blocking(move || resolve_reference_target(&named, &folder, asked, deleted_worktree.as_deref()))
+                    .await
+                    .ok()
+                    .flatten();
             let Some(target) = target else {
                 banner(&host, host.locale.get("editor.error.refused"));
                 return Ok(Value::Bool(false));

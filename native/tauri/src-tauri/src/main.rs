@@ -41,8 +41,6 @@ mod control;
 mod conversation_search;
 #[cfg(test)]
 mod correctness_audit_tests;
-#[cfg(test)]
-mod loops_v070_tests;
 mod daemon;
 mod deep_link;
 mod delegation;
@@ -64,6 +62,8 @@ mod integrations;
 mod logfile;
 mod loop_rounds;
 mod loops;
+#[cfg(test)]
+mod loops_v070_tests;
 mod mcp_client;
 mod menu;
 mod merge_checks;

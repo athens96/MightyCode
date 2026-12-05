@@ -562,8 +562,7 @@ pub async fn ask(host: &Arc<Host>, caller: &str, handle: &str, prompt: &str) -> 
     // Even after human approval via `bot_guard`, never call `control_send` on an active loop pane (which would kill the loop).
     if let Some(active_loop) = crate::loops::active_for_pane(host, &pane) {
         let (caller_name, _) = caller_and_title(host, caller, &pane);
-        crate::loops::post_agent_note(host, &active_loop.id, &caller_name, Some(caller.to_string()), prompt)
-            .map_err(AskRefusal::Failed)?;
+        crate::loops::post_agent_note(host, &active_loop.id, &caller_name, Some(caller.to_string()), prompt).map_err(AskRefusal::Failed)?;
         return Ok((pane, "loop-note".to_string()));
     }
     let receipt = crate::phone::control_send(host, &pane, prompt).await.map_err(|(_, words)| AskRefusal::Failed(words))?;

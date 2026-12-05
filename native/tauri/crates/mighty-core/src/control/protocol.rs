@@ -530,11 +530,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, ControlError> {
             if text.len() > MAX_TEXT_BYTES {
                 return Err(ControlError::new(ErrorCode::TooLarge, "the text is longer than 64 KB"));
             }
-            Command::LoopNote {
-                id: id_field(object, "loop")?,
-                text,
-                from: optional_text(object, "from"),
-            }
+            Command::LoopNote { id: id_field(object, "loop")?, text, from: optional_text(object, "from") }
         }
         other => return Err(ControlError::bad(format!("unknown command '{}'", other.chars().take(40).collect::<String>()))),
     };

@@ -39,11 +39,7 @@ fn protocol_round_trips_loop_note_command() {
     let req = Request {
         id: 42,
         token: "tok-test".into(),
-        command: Command::LoopNote {
-            id: "loop-42".into(),
-            text: "Frontend build green".into(),
-            from: Some("@frontend".into()),
-        },
+        command: Command::LoopNote { id: "loop-42".into(), text: "Frontend build green".into(), from: Some("@frontend".into()) },
     };
     assert_eq!(req.command.name(), "loop.note");
     let wire = req.line();
