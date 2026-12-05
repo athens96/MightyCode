@@ -5,7 +5,8 @@ import { t } from '@/lib/i18n';
 import { panelAccessibilityLabel } from '@/lib/session-panel';
 import { radius, spacing, useStyles, usePalette, type Palette } from '@/theme';
 
-const ROW_HIT_SLOP = { top: 8, bottom: 8 };
+// Keep generous slop above toward the list padding, without spilling across the 2pt gap into the composer below.
+const ROW_HIT_SLOP = { top: 8, bottom: 1 };
 
 /**
  * The session's settings and status, docked right above the composer instead of at the

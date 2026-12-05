@@ -190,7 +190,7 @@ export function Chip({
       accessibilityRole="button"
       accessibilityState={{ selected, disabled }}
       disabled={disabled}
-      hitSlop={{ bottom: 8, top: 8 }}
+      hitSlop={compact ? { bottom: 1, top: 1 } : { bottom: 8, top: 8 }}
       onPress={() => {
         void Haptics.selectionAsync();
         onPress();
@@ -250,7 +250,7 @@ export function SegmentedControl<T extends string>({
             accessibilityLabel={option.label}
             accessibilityRole="tab"
             accessibilityState={{ selected }}
-            hitSlop={compact ? { bottom: 8, top: 8 } : { bottom: 4, top: 4 }}
+            hitSlop={compact ? { bottom: 1, top: 8 } : { bottom: 4, top: 4 }}
             onPress={() => {
               if (selected) return;
               void Haptics.selectionAsync();

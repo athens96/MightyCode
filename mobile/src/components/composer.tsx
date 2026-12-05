@@ -191,7 +191,7 @@ export function Composer({
       accessibilityRole="button"
       accessibilityState={{ disabled: blocked || sending, busy: sending && pressedMode === mode }}
       disabled={blocked || sending}
-      hitSlop={6}
+      hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
       onPress={() => {
         void Haptics.selectionAsync();
         setPressedMode(mode);
@@ -274,7 +274,7 @@ export function Composer({
             accessibilityState={{ busy: ask.busy, disabled: disabled || ask.busy }}
             accessibilityValue={{ text: ask.name ?? t('composer.ask.claude') }}
             disabled={disabled || ask.busy}
-            hitSlop={{ bottom: 8, left: 6, right: 6, top: 8 }}
+            hitSlop={{ bottom: 1, left: 4, right: 4, top: 1 }}
             onPress={ask.onOpen}
             style={({ pressed }) => [styles.askPill, asking && styles.askPillOn, pressed && styles.pressed]}
           >
@@ -322,7 +322,7 @@ export function Composer({
                 accessibilityRole="button"
                 accessibilityState={{ busy: sending, disabled: promptSendBusy }}
                 disabled={promptSendBusy}
-                hitSlop={{ bottom: 8, left: 4, right: 4, top: 8 }}
+                hitSlop={{ bottom: 1, left: 2, right: 2, top: 1 }}
                 onPress={() => {
                   if (!onSendSavedPrompt) return;
                   void Haptics.selectionAsync();
@@ -355,7 +355,7 @@ export function Composer({
             accessibilityRole="button"
             // The files on screen are the ones a send in flight took: none come or go meanwhile.
             disabled={disabled || attachments.uploading || sending || asking}
-            hitSlop={4}
+            hitSlop={{ top: 1, bottom: 4, left: 4, right: 2 }}
             onPress={() => setPickerOpen(true)}
             style={({ pressed }) => [
               styles.attach,
@@ -392,7 +392,7 @@ export function Composer({
               accessibilityRole="button"
               accessibilityState={{ busy: stopLocked, disabled: stopLocked }}
               disabled={stopLocked}
-              hitSlop={6}
+              hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
               onPress={() => {
                 void Haptics.selectionAsync();
                 onStop();
@@ -467,7 +467,7 @@ const makeStyles = (palette: Palette) =>
       borderRadius: 19,
       flex: 1,
       flexDirection: 'row',
-      gap: spacing.sm,
+      gap: spacing.md,
       minHeight: 38,
       paddingBottom: spacing.sm,
       paddingLeft: spacing.lg,

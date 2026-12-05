@@ -222,7 +222,7 @@ export function VoiceMicButton({
       accessibilityRole="button"
       accessibilityState={{ disabled, selected: active, busy: transcribing }}
       disabled={disabled}
-      hitSlop={6}
+      hitSlop={compact ? { top: 4, bottom: 4, left: 2, right: 2 } : 6}
       onPressIn={onPressIn}
       onPressOut={onPressOut}
       style={({ pressed }) => [
