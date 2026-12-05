@@ -5,6 +5,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { describeError } from '@/api/client';
 import type { MobileLoop, MobileLoopAgentNote, MobileLoopCriterion, MobileLoopRounds } from '@/api/types';
 import { AssistantMarkdown } from '@/components/assistant-markdown';
+import { Icon } from '@/components/icons';
 import { StatusDot } from '@/components/status-dot';
 import { Button, ErrorBanner } from '@/components/ui';
 import { t } from '@/lib/i18n';
@@ -43,6 +44,7 @@ const CRITERION_RANK: Record<string, number> = { failed: 0, pending: 1, passed: 
 const FINAL_STEPS_SHOWN = 6;
 const AGGREGATED_FILES_LIMIT = 12;
 const FILES_SEARCH_THRESHOLD = 10;
+const NOTE_COUNTER_THRESHOLD = 400;
 
 export function clockOf(iso: string | null | undefined): string {
   if (!iso) return '';
@@ -580,30 +582,46 @@ export const LoopAgentNotesCard = memo(function LoopAgentNotesCard({
       {error ? <ErrorBanner message={error} /> : null}
 
       {showComposer ? (
-        <View style={styles.noteForm}>
-          <TextInput
-            testID="loop-note-input"
-            style={styles.noteInput}
-            value={draft}
-            onChangeText={(next) => {
-              setError(null);
-              setDraft(next);
-            }}
-            placeholder={t('loop.ui.notes.placeholder')}
-            placeholderTextColor={palette.textFaint}
-            maxLength={MAXIMUM_AGENT_NOTE_CHARS}
-            editable={!sending && !disabled}
-            returnKeyType="send"
-            onSubmitEditing={() => void submit()}
-          />
-          <Button
-            compact
-            tone="primary"
-            label={t('loop.ui.notes.send')}
-            busy={sending}
-            disabled={disabled || sending || draft.trim().length === 0}
-            onPress={() => void submit()}
-          />
+        <View style={styles.listGap}>
+          <View style={styles.noteForm}>
+            <TextInput
+              testID="loop-note-input"
+              style={styles.noteInput}
+              value={draft}
+              onChangeText={(next) => {
+                setError(null);
+                setDraft(next);
+              }}
+              placeholder={t('loop.ui.notes.placeholder')}
+              placeholderTextColor={palette.textFaint}
+              accessibilityLabel={t('loop.ui.notes.placeholder')}
+              maxLength={MAXIMUM_AGENT_NOTE_CHARS}
+              multiline
+              textAlignVertical="top"
+              editable={!sending && !disabled}
+              returnKeyType="send"
+              onSubmitEditing={() => void submit()}
+            />
+            <Button
+              compact
+              tone="primary"
+              label={t('loop.ui.notes.send')}
+              busy={sending}
+              disabled={disabled || sending || draft.trim().length === 0}
+              onPress={() => void submit()}
+            />
+          </View>
+          {draft.length >= NOTE_COUNTER_THRESHOLD ? (
+            <Text
+              testID="loop-note-counter"
+              style={[
+                styles.noteCounter,
+                draft.length >= MAXIMUM_AGENT_NOTE_CHARS && { color: palette.warning },
+              ]}
+            >
+              {draft.length} / {MAXIMUM_AGENT_NOTE_CHARS}
+            </Text>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -871,17 +889,31 @@ function AggregatedFilesCard({
       <DiffBar added={added} removed={removed} />
 
       {searchVisible ? (
-        <TextInput
-          testID="loop-report-files-search"
-          style={styles.searchInput}
-          value={query}
-          onChangeText={setQuery}
-          placeholder={t('loop.ui.report.filesSearch')}
-          placeholderTextColor={palette.textFaint}
-          autoCapitalize="none"
-          autoCorrect={false}
-          clearButtonMode="while-editing"
-        />
+        <View style={styles.searchWrap}>
+          <TextInput
+            testID="loop-report-files-search"
+            style={styles.searchInput}
+            value={query}
+            onChangeText={setQuery}
+            placeholder={t('loop.ui.report.filesSearch')}
+            placeholderTextColor={palette.textFaint}
+            accessibilityLabel={t('loop.ui.report.filesSearch')}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          {query.length > 0 ? (
+            <Pressable
+              testID="loop-report-files-clear"
+              accessibilityRole="button"
+              accessibilityLabel={t('common.close')}
+              hitSlop={spacing.md}
+              onPress={() => setQuery('')}
+              style={({ pressed }) => [styles.searchClear, pressed && styles.pressedSoft]}
+            >
+              <Icon name="close" color={palette.textMuted} size={15} />
+            </Pressable>
+          ) : null}
+        </View>
       ) : null}
 
       {shown.length === 0 ? (
@@ -1247,7 +1279,7 @@ const makeStyles = (palette: Palette) =>
     checkMark: { fontSize: 13.5, fontWeight: '700', width: 16 },
     checkBody: { flex: 1, gap: spacing.xs },
     checkName: { color: palette.text, fontSize: 13.5, fontWeight: '600' },
-    noteForm: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm },
+    noteForm: { alignItems: 'flex-end', flexDirection: 'row', gap: spacing.sm },
     noteInput: {
       backgroundColor: palette.surfaceRaised,
       borderColor: palette.border,
@@ -1256,9 +1288,16 @@ const makeStyles = (palette: Palette) =>
       color: palette.text,
       flex: 1,
       fontSize: 13.5,
+      maxHeight: 96,
       minHeight: 38,
       paddingHorizontal: spacing.lg,
       paddingVertical: spacing.sm,
+    },
+    noteCounter: {
+      ...monoText,
+      color: palette.textFaint,
+      fontSize: 11,
+      textAlign: 'right',
     },
     lensPill: {
       alignItems: 'center',
@@ -1272,16 +1311,23 @@ const makeStyles = (palette: Palette) =>
       paddingVertical: spacing.xs,
     },
     lensPillName: { color: palette.text, fontSize: 12, fontWeight: '600' },
-    searchInput: {
+    searchWrap: {
+      alignItems: 'center',
       backgroundColor: palette.surfaceRaised,
       borderColor: palette.border,
       borderRadius: radius.md,
       borderWidth: StyleSheet.hairlineWidth,
-      color: palette.text,
-      fontSize: 13,
+      flexDirection: 'row',
+      gap: spacing.sm,
       paddingHorizontal: spacing.lg,
+    },
+    searchInput: {
+      color: palette.text,
+      flex: 1,
+      fontSize: 13,
       paddingVertical: spacing.sm,
     },
+    searchClear: { padding: spacing.xs },
     filePressable: { borderRadius: radius.sm, paddingVertical: spacing.xs },
     fileRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm },
     fileStatus: { ...monoText, fontSize: 11.5, fontWeight: '700', width: 14 },

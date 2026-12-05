@@ -137,6 +137,7 @@ const HostLoopsSection = memo(function HostLoopsSection({
   const canStart = hasCapability(capabilities, 'loopControl') && entry?.data?.enabled === true && hasWorkspaces;
   const toggleGroup = (key: string) =>
     setFolded((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  const searching = search.trim().length > 0;
 
   return (
     <View style={styles.section}>
@@ -164,7 +165,7 @@ const HostLoopsSection = memo(function HostLoopsSection({
         <Text style={styles.note}>{t('sidebar.noSearchResults')}</Text>
       ) : null}
       {groups.map((group) => {
-        const isFolded = folded.includes(group.group);
+        const isFolded = !searching && folded.includes(group.group);
         return (
           <View key={group.group} style={styles.group}>
             <Pressable
@@ -256,6 +257,8 @@ export default function BotsTab() {
     <View style={styles.screen}>
       <ScrollView
         contentContainerStyle={[styles.content, { paddingTop: insets.top + spacing.sm, paddingBottom: spacing.xxl }]}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -325,17 +328,31 @@ export default function BotsTab() {
         ) : (
           <>
             {totalLoops > 0 ? (
-              <TextInput
-                testID="loops-search-input"
-                style={styles.searchInput}
-                value={loopSearch}
-                onChangeText={setLoopSearch}
-                placeholder={t('phone.loops.searchPlaceholder')}
-                placeholderTextColor={palette.textFaint}
-                autoCapitalize="none"
-                autoCorrect={false}
-                clearButtonMode="while-editing"
-              />
+              <View style={styles.searchWrap}>
+                <TextInput
+                  testID="loops-search-input"
+                  style={styles.searchInput}
+                  value={loopSearch}
+                  onChangeText={setLoopSearch}
+                  placeholder={t('phone.loops.searchPlaceholder')}
+                  placeholderTextColor={palette.textFaint}
+                  accessibilityLabel={t('phone.loops.searchPlaceholder')}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                {loopSearch.length > 0 ? (
+                  <Pressable
+                    testID="loops-search-clear"
+                    accessibilityRole="button"
+                    accessibilityLabel={t('common.close')}
+                    hitSlop={spacing.md}
+                    onPress={() => setLoopSearch('')}
+                    style={({ pressed }) => [styles.searchClear, pressed && styles.pressedSoft]}
+                  >
+                    <Icon name="close" color={palette.textMuted} size={15} />
+                  </Pressable>
+                ) : null}
+              </View>
             ) : null}
             {hosts.map((host) => (
               <HostLoopsSection
@@ -385,16 +402,23 @@ const makeStyles = (palette: Palette) =>
     hostHeaderRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.md },
     spacer: { flex: 1 },
     pressedSoft: { opacity: 0.72 },
-    searchInput: {
+    searchWrap: {
+      alignItems: 'center',
       backgroundColor: palette.surface,
       borderColor: palette.border,
       borderRadius: radius.md,
       borderWidth: StyleSheet.hairlineWidth,
-      color: palette.text,
-      fontSize: 13.5,
+      flexDirection: 'row',
+      gap: spacing.sm,
       paddingHorizontal: spacing.lg,
+    },
+    searchInput: {
+      color: palette.text,
+      flex: 1,
+      fontSize: 13.5,
       paddingVertical: spacing.md,
     },
+    searchClear: { padding: spacing.xs },
     hostName: { color: palette.text, fontSize: 18, fontWeight: '700', paddingHorizontal: spacing.xs },
     note: { color: palette.textMuted, fontSize: 13.5, lineHeight: 19, paddingHorizontal: spacing.xs },
     approval: { gap: spacing.sm },

@@ -230,7 +230,11 @@ export default function LoopCreateScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <Stack.Screen options={{ title: t('loop.ui.create.title') }} />
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+      >
         <View style={styles.card}>
           <Text style={styles.sectionLabel}>{t('loop.ui.create.where')}</Text>
           <Text style={styles.fieldLabel}>{t('loop.ui.create.workspace')}</Text>
@@ -312,8 +316,11 @@ export default function LoopCreateScreen() {
                   return (
                     <View key={c.id} style={[styles.criterionRow, !c.enabled && styles.criterionOff]}>
                       <Pressable
+                        testID={`loop-create-check-${c.id}`}
                         accessibilityRole="checkbox"
+                        accessibilityLabel={sanitizeDisplayText(c.text)}
                         accessibilityState={{ checked: c.enabled }}
+                        hitSlop={spacing.md}
                         disabled={busy}
                         onPress={() => {
                           setForm(toggleDraftCriterion(form, c.id));
@@ -338,8 +345,10 @@ export default function LoopCreateScreen() {
                       </View>
                       {c.custom ? (
                         <Pressable
+                          testID={`loop-create-remove-${c.id}`}
                           accessibilityRole="button"
                           accessibilityLabel={t('loop.ui.create.removeCriterion')}
+                          hitSlop={spacing.md}
                           disabled={busy}
                           onPress={() => setForm(removeDraftCriterion(form, c.id))}
                           style={styles.removeBtn}

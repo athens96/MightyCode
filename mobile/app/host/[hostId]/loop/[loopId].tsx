@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  AppState,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { describeError, isAbortError } from '@/api/client';
@@ -710,11 +720,18 @@ export default function LoopDetailScreen() {
     <>
       <Stack.Screen options={{ title: loop ? sanitizeDisplayText(loop.title) : t('loop.ui.tab') }} />
       {!loop || !finished ? <LoopsPoller hostId={hostId} everyMs={REFRESH_MS} /> : null}
-      <ScrollView
-        ref={scrollRef}
+      <KeyboardAvoidingView
+        testID="loop-detail-keyboard"
         style={styles.screen}
-        contentContainerStyle={styles.content}
-        refreshControl={
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <ScrollView
+          ref={scrollRef}
+          style={styles.screen}
+          contentContainerStyle={styles.content}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          refreshControl={
           <RefreshControl
             refreshing={pulling}
             tintColor={palette.accent}
@@ -1252,7 +1269,8 @@ export default function LoopDetailScreen() {
             ) : null}
           </>
         )}
-      </ScrollView>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </>
   );
 }
