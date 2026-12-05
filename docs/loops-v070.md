@@ -44,6 +44,15 @@
   - `useLoopLine(paneId)` 단일 창 구독, `Shell` 선택 루프 범위 구독, `LoopDetail` 단일 `shallowEqual` 셀렉터 + `now={turn.running ? now : 0}`, `LoopFinalReport`·`LoopRoundCard`·`LoopProgressCard`·모바일 `LoopRow`·`LoopRoundCard` `React.memo`.
   - `useLoopRounds` in-flight/visibility/digest 중복 억제, 모바일 `turns.indexOf` O(T²) → `turnIndexByKey` Map, 완료 루프 `<LoopsPoller>` 미마운트 및 `AppState !== 'active'` 시 4초 폴링 중단.
 
+## 정식 전환 (2026-12-05, MC-244·MC-159)
+
+0.7.0에서 루프는 베타를 뗀 정식 기능으로 나간다. 사용자가 2026-12-05에 "정식, 스위치는 유지"로 정했다.
+
+- 스위치는 설정 › 실험실에서 설정 › 일반 › 에이전트 창으로 옮겼다(`settings/general.rs`). 저장 위치(`<data>/loops.json`)와 기본값(꺼짐)은 그대로라 켜 둔 사람은 켜진 채로 업데이트된다.
+- 베타 표시를 없앴다: 사이드바 루프 탭, '될 때까지 반복' 시트 제목, 휴대폰 루프 상세와 봇 탭의 루프 보기, 스위치 이름과 꺼짐 안내(`loop.host.settings.toggle`, `loop.host.error.off`, 4개 언어). 봇은 그대로 베타이고 실험실에 남는다.
+- 도움말에 루프 쪽(`docs/help/content/<lang>/loops.md`, 4개 언어)을 추가했고, 설정 쪽과 README의 기능 목록에서 연결한다.
+- 사용 한도에 걸렸을 때 다른 에이전트로 이어가기(MC-227)는 실험실 스위치에 묶인 실험 기능으로 남는다.
+
 ## 일감 기록 (MightyWork MC)
 
 MightyWork `MC` 프로젝트(`v0.7.0`)에서 2026-12-04 기준 직접 조회·갱신한 일감 기록이다.

@@ -2,9 +2,10 @@
 //!
 //! Switches moved here keep the exact storage they used before so existing values are never reset:
 //! - 봇 (베타): `AppSnapshot.bots_enabled` (default on)
-//! - 루프 (베타): `<data>/loops.json` (`loops::enabled`)
 //! - 터미널 창의 Claude에서 코드 모드 사용 (실험): `AppSnapshot.terminal_code_mode` (default off)
 //! - 사용 한도에 걸리면 다른 에이전트로 이어서 하기 (실험): `AppSnapshot.usage_limit_handoff` (default off) + `usage_limit_agents`
+//!
+//! 루프 left this tab in 0.7.0 (MC-244), when it stopped being a beta: its switch is in 일반 › 에이전트 창 (`general::agents`).
 
 use std::sync::Arc;
 
@@ -42,14 +43,6 @@ pub fn labs(host: &Arc<Host>, ui: &mut Ui) -> El {
     let to = host.clone();
     let switch = ui.settings_switch(&label, bots_on, Some("settings-bots"), move |on| set_bots_enabled(&to, on));
     let words = ui.settings_titled(&label, locale.get("settings.labs.botsDescription"));
-    rows.add(ui.settings_labeled(words, switch, true));
-
-    // MC-118 / MC-228: 루프 (베타): stored in `<data>/loops.json`.
-    let label = locale.get("loop.host.settings.toggle");
-    let loops_on = crate::loops::enabled(host);
-    let to = host.clone();
-    let switch = ui.settings_switch(&label, loops_on, Some("settings-loops"), move |on| crate::loops::set_enabled(&to, on));
-    let words = ui.settings_titled(&label, locale.get("loop.host.settings.description"));
     rows.add(ui.settings_labeled(words, switch, true));
 
     // MC-197 / MC-228: 터미널 창의 Claude에서 코드 모드 사용 (실험): stored in `AppSnapshot.terminal_code_mode`.

@@ -10,8 +10,9 @@ it sends a repair request to the same pane and checks again, until every criteri
 ordinary request of the pane, so the flow, timeline, result card and audit draw it as before. Nothing changes for a pane without a loop.
 
 - One running loop per pane. A pane with a running loop gets no turn-end verification of its own (the loop's checks replace it).
-- Loops are opt-in: the switch (default off, beta; `enabled` in `loopList`'s answer and the push) hides every entry when off. The
-  switch itself is in Settings › 에이전트, which the host draws; the page only reads `enabled`.
+- Loops are opt-in: the switch (default off; `enabled` in `loopList`'s answer and the push) hides every entry when off. The
+  switch itself is in Settings › 일반 › 에이전트 창, which the host draws; the page only reads `enabled`. Loops were a beta in 실험실
+  until 0.7.0 (MC-244); the stored value did not move, so whoever had them on keeps them on.
 
 ## The record (`LoopRecord`, JSON, camelCase)
 
@@ -260,7 +261,7 @@ goal is sent, so no turn is spent and the agent is not led to make the missing f
 | `loopResume` | `{ "id" }` | the record |
 | `loopStop` | `{ "id" }` | the record |
 | `loopForget` | `{ "id" }` | `{ "forgotten" }`; a finished loop leaves the list. A loop with its own bot whose pane is open asks first (a dialog), then closes that pane as the person would, so the bot and the agent pane go too; while its worktree holds unmerged work (or git cannot tell) the dialog offers only to discard it, and keeping it keeps the loop, the bot and the pane. `forgotten` is false when the person kept it. Refused while another loop runs or is paused in that pane, children branch from it, or (with nothing to discard) its agent works. A loop without `bot` (the CLI's) leaves the person's pane alone |
-| `loopSetEnabled` | `{ "on": bool }` | `{ "enabled": bool }`; the same switch Settings › 실험실 › 루프 (베타) sets |
+| `loopSetEnabled` | `{ "on": bool }` | `{ "enabled": bool }`; the same switch Settings › 일반 › 에이전트 창 › 루프 sets (off until switched on; out of 실험실 since 0.7.0, MC-244) |
 
 Errors the page shows as they come: no such pane, the pane already has a running or paused loop, the pane is busy, no command
 criterion, loops are off, a limit out of range (`loop.host.error.limits`; a mistyped limit is refused, never replaced by the default).

@@ -145,7 +145,7 @@ pub fn enabled(host: &Host) -> bool {
     with_store(host, |s| (s.enabled, false))
 }
 
-/// Settings › 에이전트 › 루프 (베타).
+/// Settings › 일반 › 에이전트 창 › 루프 (off until switched on).
 pub fn set_enabled(host: &Arc<Host>, on: bool) {
     with_store(host, |s| {
         let changed = s.enabled != on;

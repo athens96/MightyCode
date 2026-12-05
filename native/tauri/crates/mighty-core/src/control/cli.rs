@@ -37,7 +37,7 @@ usage: mighty <command> [options]
   mighty bot run <@bot> [--job <name>]            run a bot's schedule or trigger now
   mighty event emit <name> [--data <json>]        wake the triggers listening for an event (release.done)
   mighty loop start <pane> --goal <text> --check <name=command>… [--max-iterations N] [--warn-minutes M]
-                                                  drive a pane until every check passes (Loops (beta) on)
+                                                  drive a pane until every check passes (Loops on in Settings)
   mighty loop status [<id>]                       the loops, or one
   mighty loop note <id|@bot> <message> [--from <name>]
                                                   send a status note to a loop without interrupting it

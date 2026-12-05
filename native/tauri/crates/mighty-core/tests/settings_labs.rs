@@ -71,11 +71,21 @@ fn labs_flags_defaults_and_round_trip() {
     assert!(normalized_empty.usage_limit_agent_order().is_empty());
 }
 
+/// MC-244: loops are official from 0.7.0. The switch is in 일반 › 에이전트 창, so the error names that place and neither the label nor
+/// the error calls loops a beta or sends anyone to 실험실.
 #[test]
-fn loop_off_error_points_to_labs_in_all_four_languages() {
-    for (lang, expected_word) in [("ko", "실험실"), ("en", "Labs"), ("ja", "実験室"), ("zh", "实验室")] {
+fn loop_off_error_points_to_general_settings_and_loops_are_not_called_beta() {
+    for (lang, labs, beta) in [("ko", "실험실", "베타"), ("en", "Labs", "beta"), ("ja", "実験室", "ベータ"), ("zh", "实验室", "测试版")]
+    {
         let locale = Locale::new(lang);
         let msg = locale.get("loop.host.error.off");
-        assert!(msg.contains(expected_word), "{lang}: expected '{expected_word}' in '{msg}'");
+        let general = locale.get("settings.nav.general");
+        let agents = locale.get("settings.agents.sectionTitle");
+        assert!(msg.contains(&general) && msg.contains(&agents), "{lang}: expected '{general}' and '{agents}' in '{msg}'");
+        let label = locale.get("loop.host.settings.toggle");
+        for text in [&msg, &label] {
+            assert!(!text.contains(labs), "{lang}: '{text}' still points to {labs}");
+            assert!(!text.to_lowercase().contains(beta), "{lang}: '{text}' still says {beta}");
+        }
     }
 }

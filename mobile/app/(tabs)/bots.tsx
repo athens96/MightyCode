@@ -205,7 +205,8 @@ export default function BotsTab() {
       >
         <View style={styles.titleRow}>
           <ScreenTitle title={t('phone.bots.title')} />
-          <BetaBadge />
+          {/* MC-244: bots are still a beta; loops (official from 0.7.0) are not, so the badge leaves with the loops view. */}
+          {view === 'loops' ? null : <BetaBadge />}
         </View>
         {hosts.length > 0 ? (
           <SegmentedControl
