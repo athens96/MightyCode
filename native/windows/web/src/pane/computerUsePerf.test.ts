@@ -22,13 +22,18 @@ describe('v0.7.1 desktop computer-use prefilter performance & soundness', () => 
       'Edit native/tauri/src-tauri/src/loops.rs',
       'npm run typecheck && npm test',
     ];
+    for (const s of samples) expect(classifyComputerUseText(s)).toBeNull();
+    // Time only the classifier: 50,000 `expect` calls inside the loop cost more than the work measured and pushed slower CI runners
+    // over the budget.
+    let matches = 0;
     const t0 = performance.now();
     for (let i = 0; i < 10_000; i++) {
       for (const s of samples) {
-        expect(classifyComputerUseText(s)).toBeNull();
+        if (classifyComputerUseText(s) !== null) matches++;
       }
     }
     const elapsedMs = performance.now() - t0;
+    expect(matches).toBe(0);
     expect(elapsedMs).toBeLessThan(500);
   });
 });
