@@ -151,6 +151,7 @@ export function Chip({
   selected = false,
   disabled = false,
   beta = false,
+  compact = false,
   onPress,
 }: {
   label: string;
@@ -159,6 +160,7 @@ export function Chip({
   disabled?: boolean;
   /** Draws the Beta badge after the label (see `providerIsBeta`). */
   beta?: boolean;
+  compact?: boolean;
   onPress?: () => void;
 }) {
   const palette = usePalette();
@@ -170,12 +172,18 @@ export function Chip({
     <View
       style={[
         styles.chip,
+        compact && styles.chipCompact,
         selected && { backgroundColor: palette.accentMuted, borderColor: tint },
         disabled && styles.chipDisabled,
       ]}
     >
       {selected ? <View style={[styles.chipDot, { backgroundColor: tint }]} /> : null}
-      <Text style={[styles.chipLabel, selected && styles.chipLabelSelected]}>{label}</Text>
+      <Text
+        numberOfLines={compact ? 1 : undefined}
+        style={[styles.chipLabel, compact && styles.chipLabelCompact, selected && styles.chipLabelSelected]}
+      >
+        {label}
+      </Text>
       {beta ? <BetaBadge /> : null}
     </View>
   );
@@ -185,11 +193,12 @@ export function Chip({
       accessibilityRole="button"
       accessibilityState={{ selected, disabled }}
       disabled={disabled}
-      hitSlop={{ bottom: 8, top: 8 }}
+      hitSlop={compact ? { bottom: 1, top: 1 } : { bottom: 8, top: 8 }}
       onPress={() => {
         void Haptics.selectionAsync();
         onPress();
       }}
+      style={compact ? styles.chipPressCompact : undefined}
     >
       {content}
     </Pressable>
@@ -225,16 +234,18 @@ export function Badge({ count }: { count: number }) {
 export function SegmentedControl<T extends string>({
   options,
   value,
+  compact = false,
   onChange,
 }: {
   options: readonly { id: T; label: string; icon?: IconName }[];
   value: T;
+  compact?: boolean;
   onChange: (id: T) => void;
 }) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
   return (
-    <View accessibilityRole="tablist" style={styles.segment}>
+    <View accessibilityRole="tablist" style={[styles.segment, compact && styles.segmentCompact]}>
       {options.map((option) => {
         const selected = option.id === value;
         return (
@@ -243,7 +254,7 @@ export function SegmentedControl<T extends string>({
             accessibilityLabel={option.label}
             accessibilityRole="tab"
             accessibilityState={{ selected }}
-            hitSlop={{ bottom: 4, top: 4 }}
+            hitSlop={compact ? { bottom: 1, top: 8 } : { bottom: 4, top: 4 }}
             onPress={() => {
               if (selected) return;
               void Haptics.selectionAsync();
@@ -251,12 +262,22 @@ export function SegmentedControl<T extends string>({
             }}
             style={[
               styles.segmentItem,
-              option.icon && styles.segmentIconItem,
+              option.icon
+                ? compact
+                  ? styles.segmentIconItemCompact
+                  : styles.segmentIconItem
+                : compact
+                  ? styles.segmentItemCompact
+                  : undefined,
               selected && styles.segmentItemSelected,
             ]}
           >
             {option.icon ? (
-              <Icon name={option.icon} color={selected ? palette.text : palette.textMuted} />
+              <Icon
+                name={option.icon}
+                color={selected ? palette.text : palette.textMuted}
+                size={compact ? 16 : 24}
+              />
             ) : (
               <Text style={[styles.segmentLabel, selected && styles.segmentLabelSelected]}>
                 {option.label}
@@ -365,9 +386,18 @@ const makeStyles = (palette: Palette) =>
       paddingHorizontal: spacing.lg,
       paddingVertical: spacing.sm,
     },
+    chipCompact: {
+      gap: spacing.sm,
+      maxWidth: '100%',
+      minHeight: 26,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+    },
+    chipPressCompact: { maxWidth: '100%' },
     chipDisabled: { opacity: 0.4 },
     chipDot: { borderRadius: radius.round, height: 6, width: 6 },
     chipLabel: { color: palette.textMuted, fontSize: 12, fontWeight: '600' },
+    chipLabelCompact: { flexShrink: 1, fontSize: 11.5, lineHeight: 15 },
     chipLabelSelected: { color: palette.text, fontWeight: '700' },
     badge: {
       alignItems: 'center',
@@ -389,6 +419,7 @@ const makeStyles = (palette: Palette) =>
       flexDirection: 'row',
       padding: spacing.xs,
     },
+    segmentCompact: { borderRadius: 10, padding: spacing.xs },
     segmentItem: {
       alignItems: 'center',
       borderRadius: 9,
@@ -396,8 +427,10 @@ const makeStyles = (palette: Palette) =>
       minHeight: 32,
       justifyContent: 'center',
     },
+    segmentItemCompact: { borderRadius: 8, minHeight: 26 },
     segmentItemSelected: { ...cardShadow, backgroundColor: palette.surface },
     segmentIconItem: { minHeight: 44, minWidth: 44 },
+    segmentIconItemCompact: { borderRadius: 8, flex: 0, minHeight: 26, minWidth: 32 },
     segmentLabel: { color: palette.textMuted, fontSize: 13, fontWeight: '700' },
     segmentLabelSelected: { color: palette.text },
     screenTitle: { ...typeScale.display, color: palette.text },

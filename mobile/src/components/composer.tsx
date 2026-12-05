@@ -178,6 +178,7 @@ export function Composer({
   const offersDraft = running && !empty;
 
   const submit = (mode?: SubmitMode) => {
+    if (disabled || sending) return;
     const value = text.trim();
     if (tooLong || askSaving || draftIsEmpty(value, picked.length, ask?.name ?? null)) return;
     onSend(value, mode);
@@ -191,7 +192,7 @@ export function Composer({
       accessibilityRole="button"
       accessibilityState={{ disabled: blocked || sending, busy: sending && pressedMode === mode }}
       disabled={blocked || sending}
-      hitSlop={6}
+      hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
       onPress={() => {
         void Haptics.selectionAsync();
         setPressedMode(mode);
@@ -206,13 +207,13 @@ export function Composer({
       {sendBars && pressedMode === mode ? (
         <PendingBars color={palette.onStatus} />
       ) : (
-        <Icon name={icon} color={palette.onStatus} size={17} strokeWidth={2.8} />
+        <Icon name={icon} color={palette.onStatus} size={15} strokeWidth={2.8} />
       )}
     </Pressable>
   );
 
   return (
-    <View style={styles.bar}>
+    <View style={styles.bar} testID="composer-bar">
       <CommandList commands={matches} onSelect={pickCommand} />
       {command ? (
         <Pending
@@ -274,7 +275,7 @@ export function Composer({
             accessibilityState={{ busy: ask.busy, disabled: disabled || ask.busy }}
             accessibilityValue={{ text: ask.name ?? t('composer.ask.claude') }}
             disabled={disabled || ask.busy}
-            hitSlop={6}
+            hitSlop={{ bottom: 1, left: 4, right: 4, top: 1 }}
             onPress={ask.onOpen}
             style={({ pressed }) => [styles.askPill, asking && styles.askPillOn, pressed && styles.pressed]}
           >
@@ -322,7 +323,7 @@ export function Composer({
                 accessibilityRole="button"
                 accessibilityState={{ busy: sending, disabled: promptSendBusy }}
                 disabled={promptSendBusy}
-                hitSlop={spacing.md}
+                hitSlop={{ bottom: 1, left: 2, right: 2, top: 1 }}
                 onPress={() => {
                   if (!onSendSavedPrompt) return;
                   void Haptics.selectionAsync();
@@ -355,6 +356,7 @@ export function Composer({
             accessibilityRole="button"
             // The files on screen are the ones a send in flight took: none come or go meanwhile.
             disabled={disabled || attachments.uploading || sending || asking}
+            hitSlop={{ top: 1, bottom: 4, left: 4, right: 2 }}
             onPress={() => setPickerOpen(true)}
             style={({ pressed }) => [
               styles.attach,
@@ -362,12 +364,13 @@ export function Composer({
               pressed && styles.pressed,
             ]}
           >
-            <Icon name="plus" color={palette.textMuted} size={20} strokeWidth={2.4} />
+            <Icon name="plus" color={palette.textMuted} size={18} strokeWidth={2.4} />
           </Pressable>
         ) : null}
-        <View style={styles.field}>
+        <View style={styles.field} testID="composer-field">
           <TextInput
             ref={inputRef}
+            testID="composer-input"
             value={text}
             onChangeText={onChangeText}
             placeholder={asking ? t('composer.ask.placeholder', { name: ask?.name ?? '' }) : t('phone.composer.placeholder')}
@@ -378,6 +381,7 @@ export function Composer({
           />
           <VoiceMicButton
             phase={voice.phase}
+            compact
             disabled={disabled || sending}
             testID="composer-voice-mic"
             onPressIn={voice.onPressIn}
@@ -389,7 +393,7 @@ export function Composer({
               accessibilityRole="button"
               accessibilityState={{ busy: stopLocked, disabled: stopLocked }}
               disabled={stopLocked}
-              hitSlop={6}
+              hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
               onPress={() => {
                 void Haptics.selectionAsync();
                 onStop();
@@ -403,7 +407,7 @@ export function Composer({
               {stopBars ? (
                 <PendingBars color={palette.onStatus} />
               ) : (
-                <Icon name="stop" color={palette.onStatus} size={offersDraft ? 16 : 18} />
+                <Icon name="stop" color={palette.onStatus} size={offersDraft ? 14 : 16} />
               )}
             </Pressable>
           ) : null}
@@ -453,7 +457,7 @@ const makeStyles = (palette: Palette) =>
       backgroundColor: palette.background,
       gap: spacing.xs,
       paddingHorizontal: spacing.lg,
-      paddingTop: spacing.sm,
+      paddingTop: spacing.xs,
     },
     row: { alignItems: 'flex-end', flexDirection: 'row', gap: spacing.sm },
     // A white rounded field that holds its own round blue send button.
@@ -461,11 +465,11 @@ const makeStyles = (palette: Palette) =>
       ...cardShadow,
       alignItems: 'flex-end',
       backgroundColor: palette.surface,
-      borderRadius: 22,
+      borderRadius: 19,
       flex: 1,
       flexDirection: 'row',
       gap: spacing.md,
-      minHeight: 44,
+      minHeight: 38,
       paddingBottom: spacing.sm,
       paddingLeft: spacing.lg,
       paddingRight: spacing.sm,
@@ -474,43 +478,45 @@ const makeStyles = (palette: Palette) =>
     input: {
       color: palette.text,
       flex: 1,
-      fontSize: 15,
-      lineHeight: 21,
-      maxHeight: 140,
-      minHeight: 34,
-      paddingBottom: spacing.md,
-      paddingTop: spacing.md,
+      fontSize: 14.5,
+      includeFontPadding: false,
+      lineHeight: 20,
+      maxHeight: 120,
+      minHeight: 30,
+      paddingBottom: spacing.sm,
+      paddingTop: spacing.sm,
+      textAlignVertical: 'center',
     },
     send: {
       alignItems: 'center',
       backgroundColor: palette.run,
       borderRadius: radius.round,
-      height: 34,
+      height: 30,
       justifyContent: 'center',
-      width: 34,
+      width: 30,
     },
     sendDisabled: { opacity: 0.35 },
     stop: {
       alignItems: 'center',
       backgroundColor: palette.err,
-      borderRadius: 10,
-      height: 34,
+      borderRadius: 9,
+      height: 30,
       justifyContent: 'center',
-      width: 34,
+      width: 30,
     },
-    // 4 under the round buttons, centred on them; hitSlop keeps the touch target over 40.
-    stopCompact: { borderRadius: 9, height: 30, marginBottom: spacing.xs, width: 30 },
+    // 2 under the round buttons, centred on them; hitSlop keeps the touch target over 40.
+    stopCompact: { borderRadius: 8, height: 28, marginBottom: 1, width: 28 },
     attach: {
       ...cardShadow,
       alignItems: 'center',
       backgroundColor: palette.surface,
       borderRadius: radius.round,
-      height: 44,
+      height: 38,
       justifyContent: 'center',
-      width: 44,
+      width: 38,
     },
     attachDisabled: { opacity: 0.4 },
-    chips: { flexDirection: 'row', gap: spacing.xs, paddingVertical: spacing.xs },
+    chips: { flexDirection: 'row', gap: spacing.xs, paddingVertical: 0 },
     chip: {
       alignItems: 'center',
       backgroundColor: palette.surface,
@@ -519,30 +525,32 @@ const makeStyles = (palette: Palette) =>
       gap: spacing.xs,
       maxWidth: 220,
       paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm,
+      paddingVertical: spacing.xs,
     },
-    chipName: { color: palette.text, flexShrink: 1, fontSize: 12, fontWeight: '600' },
-    chipSize: { color: palette.textFaint, fontSize: 11 },
-    chipRemove: { color: palette.textMuted, fontSize: 12 },
+    chipName: { color: palette.text, flexShrink: 1, fontSize: 11.5, fontWeight: '600' },
+    chipSize: { color: palette.textFaint, fontSize: 10.5 },
+    chipRemove: { color: palette.textMuted, fontSize: 11.5 },
     askRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm },
     askPill: {
       backgroundColor: palette.surface,
       borderRadius: radius.round,
+      justifyContent: 'center',
       maxWidth: 220,
+      minHeight: 24,
       paddingHorizontal: spacing.md,
-      paddingVertical: spacing.xs,
+      paddingVertical: 1,
     },
     askPillOn: { backgroundColor: palette.accentMuted },
-    askText: { color: palette.textMuted, fontSize: 12, fontWeight: '600' },
+    askText: { color: palette.textMuted, fontSize: 11.5, fontWeight: '600', lineHeight: 15 },
     askTextOn: { color: palette.accent },
     promptsWrap: { justifyContent: 'center' },
     promptsRow: {
       alignItems: 'center',
       flexDirection: 'row',
       gap: spacing.sm,
-      paddingVertical: spacing.xs,
+      paddingVertical: 0,
     },
-    promptsLabel: { color: palette.textFaint, fontSize: 11, fontWeight: '600' },
+    promptsLabel: { color: palette.textFaint, fontSize: 10.5, fontWeight: '600', lineHeight: 14 },
     promptChip: {
       alignItems: 'center',
       backgroundColor: palette.surface,
@@ -551,22 +559,23 @@ const makeStyles = (palette: Palette) =>
       borderWidth: StyleSheet.hairlineWidth,
       flexDirection: 'row',
       maxWidth: 220,
+      minHeight: 24,
       paddingHorizontal: spacing.md,
-      paddingVertical: spacing.xs,
+      paddingVertical: 1,
     },
-    promptChipText: { color: palette.accent, fontSize: 12, fontWeight: '600' },
+    promptChipText: { color: palette.accent, fontSize: 11.5, fontWeight: '600', lineHeight: 15 },
     promptChipDisabled: { opacity: 0.4 },
     uploadRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm },
-    hint: { color: palette.textFaint, flex: 1, fontSize: 11 },
-    askWarning: { color: palette.textFaint, fontSize: 11 },
+    hint: { color: palette.textFaint, flex: 1, fontSize: 10.5, lineHeight: 14 },
+    askWarning: { color: palette.textFaint, fontSize: 10.5, lineHeight: 14 },
     terminalNote: {
       color: palette.warning,
-      fontSize: 13,
+      fontSize: 12.5,
       fontWeight: '600',
-      paddingVertical: spacing.sm,
+      paddingVertical: spacing.xs,
       textAlign: 'center',
     },
-    warning: { color: palette.danger, fontSize: 12 },
+    warning: { color: palette.danger, fontSize: 11.5 },
     commandRow: { paddingHorizontal: spacing.sm },
     pressed: { opacity: 0.6 },
   });

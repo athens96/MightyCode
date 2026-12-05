@@ -33,7 +33,7 @@ export function StatusLineView({
   if (lines.length === 0 && limits.length === 0) return null;
 
   return (
-    <View style={styles.wrap}>
+    <View style={styles.wrap} testID="status-line-view">
       {lines.length > 0 ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
           <View>
@@ -90,16 +90,16 @@ const makeStyles = (palette: Palette) =>
       backgroundColor: palette.surface,
       borderRadius: radius.md,
       gap: spacing.xs,
-      marginTop: spacing.sm,
-      padding: spacing.md,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
     },
-    line: { ...monoText, color: palette.textMuted },
+    line: { ...monoText, color: palette.textMuted, fontSize: 11, lineHeight: 15 },
     segmentDefault: { color: palette.textMuted },
     bold: { fontWeight: '700' },
-    limit: { gap: spacing.xs },
+    limit: { gap: 1 },
     limitRow: { flexDirection: 'row', gap: spacing.sm },
-    limitLabel: { color: palette.textMuted, flex: 1, fontSize: 11 },
-    limitValue: { color: palette.textFaint, fontSize: 11 },
+    limitLabel: { color: palette.textMuted, flex: 1, fontSize: 10.5, lineHeight: 14 },
+    limitValue: { color: palette.textFaint, fontSize: 10.5, lineHeight: 14 },
     limitTrack: {
       backgroundColor: palette.border,
       borderRadius: radius.round,

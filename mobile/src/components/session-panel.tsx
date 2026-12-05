@@ -5,7 +5,8 @@ import { t } from '@/lib/i18n';
 import { panelAccessibilityLabel } from '@/lib/session-panel';
 import { radius, spacing, useStyles, usePalette, type Palette } from '@/theme';
 
-const ROW_HIT_SLOP = { top: 8, bottom: 8 };
+// Keep generous slop above toward the list padding, without spilling across the 2pt gap into the composer below.
+const ROW_HIT_SLOP = { top: 8, bottom: 1 };
 
 /**
  * The session's settings and status, docked right above the composer instead of at the
@@ -37,8 +38,9 @@ export function SessionPanel({
   const styles = useStyles(makeStyles);
   const title = t('phone.session.panel.title');
   const body = children !== undefined && children !== null && children !== false;
+  const safeMaxHeight = Number.isFinite(maxHeight) && maxHeight > 0 ? maxHeight : undefined;
   return (
-    <View style={styles.wrap}>
+    <View style={styles.wrap} testID="session-panel">
       <View style={styles.row}>
         {body ? (
           <Pressable
@@ -49,11 +51,12 @@ export function SessionPanel({
             hitSlop={ROW_HIT_SLOP}
             onPress={onToggle}
             style={({ pressed }) => [styles.toggle, pressed && styles.togglePressed]}
+            testID="session-panel-toggle"
           >
             <Text numberOfLines={1} style={styles.summary}>
               {summary}
             </Text>
-            <Icon name={expanded ? 'chevronDown' : 'chevronRight'} color={palette.textMuted} size={16} />
+            <Icon name={expanded ? 'chevronDown' : 'chevronRight'} color={palette.textMuted} size={14} />
           </Pressable>
         ) : (
           <View style={styles.spacer} />
@@ -62,10 +65,11 @@ export function SessionPanel({
       </View>
       {body && expanded ? (
         <ScrollView
-          style={{ maxHeight }}
+          style={safeMaxHeight !== undefined ? { maxHeight: safeMaxHeight } : undefined}
           contentContainerStyle={styles.body}
           keyboardShouldPersistTaps="handled"
           nestedScrollEnabled
+          testID="session-panel-body"
         >
           {children}
         </ScrollView>
@@ -87,12 +91,13 @@ const makeStyles = (palette: Palette) =>
       flexDirection: 'row',
       gap: spacing.xs,
       justifyContent: 'space-between',
-      minHeight: 36,
+      minHeight: 30,
       paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
     },
     togglePressed: { backgroundColor: palette.surfaceRaised },
     spacer: { flex: 1 },
-    accessory: { width: 44 * 3 + spacing.xs * 2 },
-    summary: { color: palette.textMuted, flexShrink: 1, fontSize: 12.5, fontWeight: '600' },
-    body: { gap: spacing.sm, paddingTop: spacing.sm },
+    accessory: { flexShrink: 0 },
+    summary: { color: palette.textMuted, flexShrink: 1, fontSize: 12, fontWeight: '600', lineHeight: 16 },
+    body: { gap: spacing.xs, paddingTop: spacing.xs },
   });
