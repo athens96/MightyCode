@@ -85,9 +85,9 @@ section: loops
 
 仕上げは3段階です。
 
-1. **{{ui:loop.ui.finish.stepMerge}}**: {{ui:loop.ui.detail.reviewOpen}}ボタンで変更を見て、{{ui:loop.ui.detail.merge}}ボタンでボットのブランチを元のブランチにマージします。マージするまで元のブランチは変わりません。競合した場合は{{ui:loop.ui.detail.resolve}}ボタンでボットに解決させてから{{ui:loop.ui.detail.mergeAgain}}ボタンを押します。
+1. **{{ui:loop.ui.finish.stepMerge}}**: {{ui:loop.ui.detail.reviewOpen}}ボタンで変更を見て、{{ui:loop.ui.detail.merge}}ボタンでボットのブランチを元のブランチにマージします。マージするまで元のブランチは変わりません。競合した場合はループがそのまま処理を続けます。{{ui:loop.ui.merge.title}}の行に{{ui:loop.ui.merge.stage.resolving}} → {{ui:loop.ui.merge.stage.checking}} → {{ui:loop.ui.merge.stage.repairing}} → {{ui:loop.ui.merge.stage.merging}}の段階が表示されます。ボットが元のブランチの変更を取り込んで競合を解決し、アプリが完了基準をもう一度検査し、失敗した基準はボットが直し、すべて通れば改めて確認せずにマージします。ボットには3回まで任せ、それでも終わらない場合やアプリが再起動した場合は止まった理由を表示します。そのときはボットのペインを確認してから{{ui:loop.ui.detail.mergeAgain}}ボタンでやり直します。
 2. **{{ui:loop.ui.finish.stepRelease}}**: マージ後、{{ui:loop.ui.finish.openGit}}、{{ui:loop.ui.finish.openTasks}}、{{ui:loop.ui.finish.openWorkMap}}ボタンでメインプロジェクトの次の作業に進みます。
-3. **{{ui:loop.ui.detail.closeLoop}}**: ループとレポートを一覧から消し、残っているボットのペインを閉じます。
+3. **{{ui:loop.ui.detail.closeLoop}}**: ボットとそのペイン、ボットのworktreeを閉じます。ループとレポートは消えず、ループタブの{{ui:loop.ui.group.completed}}グループに移ります。そこで{{ui:loop.ui.completed.select}}ボタンで消すループを選び、**削除**ボタンでまとめて削除します。順番はマージ → 完了 → 削除です。
 
 結果が不要なら、{{ui:loop.ui.action.discard}}ボタンでマージしていない変更とループ、ボットをまとめて削除します。先に一度確認します。{{ui:loop.ui.action.forget}}は、マージしていない作業があれば削除せずに残します。
 

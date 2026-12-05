@@ -810,15 +810,81 @@ pub struct LoopRecord {
     /// MC-230: what a pause for the usage limit cut off; the turn that goes on takes it over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut_off: Option<CutOff>,
+    /// MC-249: when the person completed it (루프 완료): its bot and pane are gone, the record and its report stay in the 완료 group
+    /// until the person deletes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<String>,
+    /// MC-248: the merge after the pass, as a step of the loop: a conflict sends the bot to resolve it, the criteria run again, and the
+    /// merge follows by itself. None when no merge was asked for from the report (or once it merged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_step: Option<MergeStep>,
+}
+
+/// MC-248: how often a conflict is resolved (and the criteria repaired after it) before the loop stops for the person.
+pub const MERGE_ATTEMPTS: u32 = 3;
+
+/// MC-248: where the loop's merge stands. `stage` is one of [`MergeStage`]'s words.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeStep {
+    pub stage: MergeStage,
+    /// 1 for the first conflict; one more for each resolve or repair the bot is sent.
+    pub attempt: u32,
+    pub started_at: String,
+    /// When `stage` last changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// What stopped it (`stuck`): a refusal the merge said, or why the bot could not be asked. Redacted, cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The criteria (by id) that failed when they ran again after the conflict was resolved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
+}
+
+/// MC-248: the merge step's stages, in order: `resolving` (the bot brings the base in and resolves the conflict), `checking` (the
+/// criteria run again), `repairing` (the bot fixes what failed), `merging`; `stuck` when it stopped for the person.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MergeStage {
+    #[default]
+    Resolving,
+    Checking,
+    Repairing,
+    Merging,
+    Stuck,
+}
+
+impl MergeStep {
+    /// The bot works or the app checks or merges: nothing else is offered meanwhile.
+    pub fn active(&self) -> bool {
+        self.stage != MergeStage::Stuck
+    }
+
+    /// The bot's turn is what the step waits for.
+    pub fn waits_for_bot(&self) -> bool {
+        matches!(self.stage, MergeStage::Resolving | MergeStage::Repairing)
+    }
 }
 
 impl LoopRecord {
+    /// MC-248: the merge step goes to `stage` at `at`; `note` set (cut to 600 characters) or cleared.
+    pub fn merge_stage(&mut self, stage: MergeStage, at: String, note: Option<&str>) {
+        let step = self.merge_step.get_or_insert_with(|| MergeStep { attempt: 1, started_at: at.clone(), ..MergeStep::default() });
+        step.stage = stage;
+        step.at = Some(at);
+        step.note = note.map(|n| sanitize_note_text(n, 600)).filter(|n| !n.is_empty());
+    }
+
     /// The bot's branch was merged as `commit` into `base_branch`, or that merge undone (`commit: None`).
     /// Whether the record changed: only a finished loop's bot, and only when commit or base branch changed.
     pub fn set_merged_with_base(&mut self, commit: Option<String>, base_branch: Option<String>) -> bool {
         let base = commit.as_ref().and(base_branch).map(|b| sanitize_note_text(&b, 200)).filter(|b| !b.is_empty());
         if self.bot.is_none() || !self.state.finished() || (self.merged_commit == commit && self.merged_base_branch == base) {
             return false;
+        }
+        if commit.is_some() {
+            self.merge_step = None;
         }
         self.merged_commit = commit;
         self.merged_base_branch = base;
@@ -841,6 +907,7 @@ impl LoopRecord {
         self.bot.is_some()
             && self.state == LoopState::Passed
             && self.merged_commit.is_none()
+            && self.completed_at.is_none()
             && (self.iterations.iter().any(|it| it.changed_files > 0)
                 || self.improvements.iter().any(|it| it.changed_files > 0)
                 || self.limit_runs.iter().any(|r| r.changed_files > 0))
@@ -996,6 +1063,8 @@ impl LoopRecord {
             limit_runs: Vec::new(),
             agent_notes: Vec::new(),
             cut_off: None,
+            completed_at: None,
+            merge_step: None,
         }
     }
 
@@ -1016,6 +1085,11 @@ impl LoopRecord {
             unfinished(&mut self);
         }
         self.pausing = false;
+        // MC-248: a merge step the quit cut off waits for the person (its note says why: the page words it).
+        if let Some(step) = self.merge_step.as_mut().filter(|s| s.active()) {
+            step.stage = MergeStage::Stuck;
+            step.note = Some(APP_CLOSED.into());
+        }
         self
     }
 
@@ -5057,6 +5131,48 @@ mod after_pass_tests {
         // A loop in a pane of the person's has no branch of its own to merge.
         record.bot = None;
         assert!(!record.set_merged(Some("abc".into())));
+    }
+
+    #[test]
+    fn a_merge_step_goes_through_its_stages_and_ends_with_the_merge() {
+        let mut record = record(&[], 0, false);
+        record.bot = Some("cloud".into());
+        record.state = LoopState::Passed;
+        assert!(serde_json::to_value(&record).unwrap().get("mergeStep").is_none());
+        record.merge_stage(MergeStage::Resolving, "2026-12-05T00:00:00Z".into(), None);
+        let step = record.merge_step.clone().unwrap();
+        assert!(step.active() && step.waits_for_bot() && step.attempt == 1);
+        assert_eq!(serde_json::to_value(&record).unwrap()["mergeStep"]["stage"], "resolving");
+        record.merge_stage(MergeStage::Checking, "2026-12-05T00:01:00Z".into(), Some("  "));
+        let step = record.merge_step.clone().unwrap();
+        assert!(step.active() && !step.waits_for_bot() && step.note.is_none());
+        assert_eq!(step.started_at, "2026-12-05T00:00:00Z", "the step keeps when it began");
+        // Cut off by a quit: it waits for the person.
+        let restarted = record.clone().after_restart();
+        let step = restarted.merge_step.unwrap();
+        assert_eq!((step.stage, step.note.as_deref()), (MergeStage::Stuck, Some(APP_CLOSED)));
+        // Merged: the step is over.
+        assert!(record.set_merged(Some("abc".into())));
+        assert!(record.merge_step.is_none());
+    }
+
+    #[test]
+    fn a_completed_loop_keeps_its_record_and_waits_for_nothing() {
+        let mut record = record(&[], 0, false);
+        record.bot = Some("cloud".into());
+        record.state = LoopState::Passed;
+        record.iterations = vec![
+            serde_json::from_value(
+                serde_json::json!({"n": 1, "kind": "build", "startedAt": "2026-11-30T00:00:00Z", "outcome": "passed", "changedFiles": 2}),
+            )
+            .unwrap(),
+        ];
+        assert!(record.waits_for_merge());
+        assert!(serde_json::to_value(&record).unwrap().get("completedAt").is_none());
+        record.completed_at = Some("2026-12-05T00:00:00Z".into());
+        assert!(!record.waits_for_merge(), "completed (MC-249)");
+        let kept: LoopRecord = serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
+        assert_eq!(kept.completed_at.as_deref(), Some("2026-12-05T00:00:00Z"));
     }
 
     #[test]

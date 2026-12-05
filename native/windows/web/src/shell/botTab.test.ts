@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { atWork, botCounts, botMatches, botState, groupByKind, groupByState, statusLine, watchWords, workspaceItems } from './botTab';
+import { atWork, botCounts, botKind, botMatches, botState, groupByKind, groupByState, statusLine, watchWords, workspaceItems } from './botTab';
 import type { PaneInfo, SidebarBot, SidebarItem } from './types';
 
 const pane = (id: string, extra: Partial<PaneInfo> = {}): PaneInfo => ({
@@ -46,6 +46,17 @@ describe('the 봇 tab (MC-68)', () => {
       ['independent', ['호두', '보리']], ['workspace', ['깜이', '콩이', '두부', '모모']],
     ]);
     expect(groupByKind([a, d], panes).map((g) => g.kind), 'an empty group is left out').toEqual(['workspace']);
+  });
+
+  it('puts the bots loops made for themselves in their own 루프봇 group, last (MC-250)', () => {
+    const loopBots = new Set(['b']);
+    expect(groupByKind([a, b, c], panes, loopBots).map((g) => [g.kind, g.bots.map((x) => x.handle)])).toEqual([
+      ['independent', ['보리']], ['workspace', ['깜이']], ['loop', ['콩이']],
+    ]);
+    expect(botKind(b, loopBots)).toBe('loop');
+    expect(botKind(a, loopBots)).toBe('workspace');
+    expect(botKind(c, loopBots)).toBe('independent');
+    expect(groupByKind([b], panes, loopBots).map((g) => g.kind), 'only loop bots: one group').toEqual(['loop']);
   });
 
   it('says in one line what each is doing', () => {

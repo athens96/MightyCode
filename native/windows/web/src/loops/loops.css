@@ -111,6 +111,45 @@
   cursor: default;
 }
 .sidebar-loop-group-header:hover { color: var(--ink); }
+/* MC-249: the 완료 group's head carries its 선택 action; the pick bar under it deletes the chosen loops. */
+.sidebar-loop-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+}
+.sidebar-loop-group-action {
+  padding: var(--space-xxs) var(--space-sm);
+  border: var(--stroke-line) solid var(--line);
+  border-radius: var(--radius-segment);
+  background: var(--card);
+  color: var(--ink2);
+  font-size: var(--type-badge);
+  cursor: default;
+}
+.sidebar-loop-group-action:hover:not(:disabled) { color: var(--ink); border-color: var(--line-strong); }
+.sidebar-loop-group-action:focus-visible { outline: var(--stroke-focus) solid var(--accent); outline-offset: 1px; }
+.sidebar-loop-group-action:disabled { opacity: 0.5; }
+.sidebar-loop-group-action.danger:not(:disabled) { color: var(--err-text); border-color: var(--err-soft); }
+.sidebar-loop-pickbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  padding: 0 var(--space-xs);
+}
+.sidebar-loop-pick {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  border: var(--stroke-line) solid var(--line-strong);
+  border-radius: 3px;
+  background: var(--card);
+  color: var(--page);
+}
+.sidebar-loop-pick.on { background: var(--accent); border-color: var(--accent); }
 .sidebar-loop-group-rows {
   display: flex;
   flex-direction: column;
@@ -133,6 +172,10 @@
 .sidebar-loop-row.selected {
   background: var(--card);
   border-color: var(--line-strong);
+}
+.sidebar-loop-row.picked {
+  background: var(--card);
+  border-color: var(--accent);
 }
 .sidebar-loop-row:focus-visible {
   outline: var(--stroke-focus) solid var(--accent);
@@ -1226,6 +1269,29 @@
   background: var(--primary);
   color: var(--on-primary);
 }
+/* MC-248: the merge step (충돌 해결 → 다시 검사 → 고치기 → 병합): a uniform 4-sided box, a dot for its state, no edge stripe. */
+.loop-merge-step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
+  border: var(--stroke-line) solid var(--line);
+  border-radius: 6px;
+  font-size: var(--type-row);
+}
+.loop-merge-step-title { font-weight: 600; color: var(--ink); }
+.loop-merge-step ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-md);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.loop-merge-step li { display: inline-flex; align-items: center; gap: 4px; color: var(--ink3); }
+.loop-merge-step li.done { color: var(--done-text); }
+.loop-merge-step li.now { color: var(--run); font-weight: 600; }
 .loop-finish-text,
 .loop-finish-note {
   margin: 0;

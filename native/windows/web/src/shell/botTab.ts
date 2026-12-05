@@ -44,16 +44,27 @@ export function groupByState(bots: readonly SidebarBot[], panes: ReadonlyMap<str
     .filter((group) => group.bots.length > 0);
 }
 
+/** MC-250: what kind of bot it is: one the person made on its own, one working in a workspace, or one a loop made for itself. */
+export type BotKind = 'independent' | 'workspace' | 'loop';
+
+export function botKind(bot: SidebarBot, loopBots: ReadonlySet<string>): BotKind {
+  if (loopBots.has(bot.id)) return 'loop';
+  return bot.workspaceId ? 'workspace' : 'independent';
+}
+
 /**
- * MC-88: the 봇 tab's default grouping, by kind: the independent bots first, then the workspace bots, each group in state order (needs
- * you, working, idle, asleep) so a bot waiting for the user stands at the top of its group. Empty groups are left out.
+ * MC-88: the 봇 tab's default grouping, by kind: the independent bots first, then the workspace bots, then (MC-250) the 루프봇, the bots
+ * loops made for themselves (`loopBots`, their pane ids), each group in state order (needs you, working, idle, asleep) so a bot waiting
+ * for the user stands at the top of its group. Empty groups are left out.
  */
-export function groupByKind(bots: readonly SidebarBot[], panes: ReadonlyMap<string, PaneInfo>): { kind: 'independent' | 'workspace'; bots: SidebarBot[] }[] {
+export function groupByKind(
+  bots: readonly SidebarBot[], panes: ReadonlyMap<string, PaneInfo>, loopBots: ReadonlySet<string> = new Set(),
+): { kind: BotKind; bots: SidebarBot[] }[] {
   const inStateOrder = (kind: readonly SidebarBot[]) => groupByState(kind, panes).flatMap((group) => group.bots);
-  return [
-    { kind: 'independent' as const, bots: inStateOrder(bots.filter((bot) => !bot.workspaceId)) },
-    { kind: 'workspace' as const, bots: inStateOrder(bots.filter((bot) => bot.workspaceId)) },
-  ].filter((group) => group.bots.length > 0);
+  const kinds: readonly BotKind[] = ['independent', 'workspace', 'loop'];
+  return kinds
+    .map((kind) => ({ kind, bots: inStateOrder(bots.filter((bot) => botKind(bot, loopBots) === kind)) }))
+    .filter((group) => group.bots.length > 0);
 }
 
 /** How many bots wait for the user and how many run: the 봇 tab's badge. */

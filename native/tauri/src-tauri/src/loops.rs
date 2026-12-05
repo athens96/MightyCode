@@ -2,7 +2,7 @@
 //!
 //! - The loop's model, guard, prompts and driver are mighty-delegation's [`loops`](mighty_delegation::loops); this module keeps the
 //!   records (`<data>/loops.json`, the newest 50, with the switch `enabled`; each loop's guard baseline in `<data>/loop-guards/<id>.json`),
-//!   answers the page's methods (`loopList`, `loopDraft`, `loopStart`, `loopPause`, `loopResume`, `loopStop`, `loopForget`,
+//!   answers the page's methods (`loopList`, `loopDraft`, `loopStart`, `loopPause`, `loopResume`, `loopStop`, `loopComplete` (`loopForget`), `loopDelete`,
 //!   `loopSetEnabled`), pushes `loops` on every change, and implements the driver's [`LoopHost`]: a turn is sent with the phone's
 //!   `control_send` (an ordinary request of the pane), its end comes from runs.rs ([`on_run_finished`]), the checks run through the
 //!   verification's command runner and browser check (verify/mod.rs) in the pane's run folder.
@@ -169,7 +169,12 @@ fn save(host: &Arc<Host>, record: &LoopRecord) {
         }
         let mut dropped = Vec::new();
         while s.loops.len() > loops::MAXIMUM_LOOPS_KEPT {
-            let Some(index) = s.loops.iter().rposition(|l| l.state.finished()) else { break };
+            // MC-249: the oldest completed one first (its bot is gone), then the oldest finished.
+            let Some(index) =
+                s.loops.iter().rposition(|l| l.completed_at.is_some()).or_else(|| s.loops.iter().rposition(|l| l.state.finished()))
+            else {
+                break;
+            };
             dropped.push(s.loops.remove(index).id);
         }
         (dropped, true)
@@ -527,7 +532,7 @@ fn show_check(host: &Host, id: &str, check: &str, edit: impl FnOnce(&mut CheckPr
 
 /// `record` with what it is doing, when it is running.
 fn with_progress(record: &mut Value) {
-    if record["state"] != "running" {
+    if record["state"] != "running" && record["mergeStep"]["stage"] != "checking" {
         return;
     }
     if let Some(progress) = record["id"].as_str().and_then(|id| lock(&PROGRESS).get(id).cloned()) {
@@ -577,6 +582,14 @@ pub fn on_run_finished(
     // MC-237: the quit ends every run here ("stopped"), also one that goes on in the daemon: never the person's stop.
     if host.closing() && ended != "completed" {
         return turn_ended(pane, || TurnOutcome::AppClosed);
+    }
+    // MC-248: the bot's turn a loop's merge step waits for (resolving a conflict, repairing a criterion): the step goes on.
+    if !host.closing()
+        && let Some(id) = merge_turn_ended(host, pane)
+    {
+        let (host, ended) = (host.clone(), ended.to_string());
+        tauri::async_runtime::spawn(async move { after_merge_turn(&host, &id, &ended).await });
+        return true;
     }
     turn_ended(pane, || turn_outcome_with_limit(ended, newest_run(host, pane), cost, reason, resets_at, resets_at_epoch))
 }
@@ -3235,16 +3248,239 @@ pub fn worktree_merged(host: &Arc<Host>, pane: &str, commit: Option<&str>, base_
     }
 }
 
+// ── MC-248: the merge as a step of the loop ─────────────────────────────────────────────────────────────────────────────
+
+/// MC-248: 병합 from the loop report. The bot pane's merge (its pre-merge checks may ask first); refused for a conflict, the merge
+/// becomes a step of the loop: the bot is asked to bring the base in and resolve it, the criteria run again when its turn ends, and the
+/// merge follows by itself ([`after_merge_turn`]). Answers `{ merged }`, `{ resolving, said }` or `{ merged: false, said }`.
+pub async fn merge(host: &Arc<Host>, id: &str) -> Result<Value, String> {
+    let l = host.locale;
+    let record = find(host, id).ok_or_else(|| l.get("loop.host.error.notFound"))?;
+    if record.bot.is_none() || record.state != LoopState::Passed || record.completed_at.is_some() || record.merged_commit.is_some() {
+        return Err(l.get("loop.host.error.notMergeable"));
+    }
+    if record.merge_step.as_ref().is_some_and(loops::MergeStep::active) || lock(&LIVE).contains_key(id) {
+        return Err(l.get("loop.host.error.merging"));
+    }
+    if crate::phone::busy(host, &record.pane_id) {
+        return Err(l.get("loop.host.error.busy"));
+    }
+    match crate::pane_worktree::merge_for_loop(host, &record.pane_id, true).await {
+        crate::pane_worktree::LoopMerge::Merged => {
+            edit_record(host, id, |r| r.merge_step = None);
+            Ok(json!({ "merged": true }))
+        }
+        crate::pane_worktree::LoopMerge::Conflict(said) => {
+            edit_record(host, id, |r| {
+                r.merge_step = None;
+                r.merge_stage(loops::MergeStage::Resolving, time::now_o(), None);
+            });
+            resolve_conflict(host, id, &record.pane_id).await;
+            Ok(json!({ "resolving": true, "said": said }))
+        }
+        crate::pane_worktree::LoopMerge::NotMerged(said) => {
+            // A step stuck before (the person pressed 병합 again): it stays as it was unless this merge says why anew.
+            if let Some(text) = &said {
+                edit_record(host, id, |r| {
+                    if r.merge_step.is_some() {
+                        r.merge_stage(loops::MergeStage::Stuck, time::now_o(), Some(text));
+                    }
+                });
+            }
+            Ok(json!({ "merged": false, "said": said }))
+        }
+    }
+}
+
+/// MC-248: `edit` on the record `id`, kept and pushed. The record as it is after, when there is one.
+fn edit_record(host: &Arc<Host>, id: &str, edit: impl FnOnce(&mut LoopRecord)) -> Option<LoopRecord> {
+    let record = with_store(host, |s| match s.loops.iter_mut().find(|r| r.id == id) {
+        Some(record) => {
+            edit(record);
+            (Some(record.clone()), true)
+        }
+        None => (None, false),
+    });
+    push(host);
+    record
+}
+
+/// MC-248: the merge step stops for the person, saying why.
+fn merge_stuck(host: &Arc<Host>, id: &str, why: &str) {
+    edit_record(host, id, |r| r.merge_stage(loops::MergeStage::Stuck, time::now_o(), Some(why)));
+}
+
+/// MC-248: the bot is asked to resolve the conflict; a request that could not be sent stops the step.
+async fn resolve_conflict(host: &Arc<Host>, id: &str, pane: &str) {
+    if let Some(why) = crate::pane_worktree::resolve_for_loop(host, pane).await {
+        merge_stuck(host, id, &why);
+    }
+}
+
+/// MC-248: the run that ended in `pane` is the one a loop's merge step waited for: that loop, its step moved on to checking at once (so a
+/// second end does not start it twice).
+fn merge_turn_ended(host: &Arc<Host>, pane: &str) -> Option<String> {
+    if lock(&LIVE).values().any(|l| l.pane == pane) {
+        return None;
+    }
+    let at = time::now_o();
+    let id = with_store(host, |s| {
+        let found = s.loops.iter_mut().find(|r| r.pane_id == pane && r.merge_step.as_ref().is_some_and(loops::MergeStep::waits_for_bot));
+        match found {
+            Some(record) => {
+                record.merge_stage(loops::MergeStage::Checking, at, None);
+                (Some(record.id.clone()), true)
+            }
+            None => (None, false),
+        }
+    });
+    if id.is_some() {
+        push(host);
+    }
+    id
+}
+
+/// MC-248: the bot's turn for the merge step ended as `ended`: the criteria run again; all passing, the merge follows by itself (a new
+/// conflict goes back to the bot); one failing, the bot is asked to repair it. Past [`loops::MERGE_ATTEMPTS`] it stops for the person.
+async fn after_merge_turn(host: &Arc<Host>, id: &str, ended: &str) {
+    let l = host.locale;
+    if ended != "completed" {
+        return merge_stuck(host, id, &l.get("loop.host.merge.botEnded"));
+    }
+    let Some(record) = find(host, id) else { return };
+    let results = match check_again(host, &record).await {
+        Ok(results) => results,
+        Err(why) => return merge_stuck(host, id, &why),
+    };
+    let failed: Vec<String> = results.iter().filter(|r| r.passed == Some(false)).map(|r| r.id.clone()).collect();
+    let attempt = record.merge_step.as_ref().map_or(1, |s| s.attempt);
+    if !failed.is_empty() {
+        if attempt >= loops::MERGE_ATTEMPTS {
+            edit_record(host, id, |r| {
+                r.merge_stage(loops::MergeStage::Stuck, time::now_o(), Some(&l.get("loop.host.merge.gaveUp")));
+                if let Some(step) = r.merge_step.as_mut() {
+                    step.failed = failed;
+                }
+            });
+            return;
+        }
+        let prompt = repair_after_merge(host, &record, &results, attempt + 1);
+        edit_record(host, id, |r| {
+            r.merge_stage(loops::MergeStage::Repairing, time::now_o(), None);
+            if let Some(step) = r.merge_step.as_mut() {
+                step.attempt = attempt + 1;
+                step.failed = failed;
+            }
+        });
+        if let Some(why) = crate::pane_worktree::ask_pane(host, &record.pane_id, &prompt).await {
+            merge_stuck(host, id, &l.get_with("loop.host.merge.notSent", &[("reason", &why)]));
+        }
+        return;
+    }
+    edit_record(host, id, |r| {
+        r.merge_stage(loops::MergeStage::Merging, time::now_o(), None);
+        if let Some(step) = r.merge_step.as_mut() {
+            step.failed.clear();
+        }
+    });
+    match crate::pane_worktree::merge_for_loop(host, &record.pane_id, false).await {
+        crate::pane_worktree::LoopMerge::Merged => {
+            edit_record(host, id, |r| r.merge_step = None);
+        }
+        crate::pane_worktree::LoopMerge::Conflict(_) if attempt < loops::MERGE_ATTEMPTS => {
+            // The base moved on meanwhile: once more to the bot.
+            edit_record(host, id, |r| {
+                r.merge_stage(loops::MergeStage::Resolving, time::now_o(), None);
+                if let Some(step) = r.merge_step.as_mut() {
+                    step.attempt = attempt + 1;
+                }
+            });
+            resolve_conflict(host, id, &record.pane_id).await;
+        }
+        crate::pane_worktree::LoopMerge::Conflict(said) => merge_stuck(host, id, &said),
+        crate::pane_worktree::LoopMerge::NotMerged(said) => {
+            merge_stuck(host, id, &said.unwrap_or_else(|| l.get("loop.host.merge.notMerged")));
+        }
+    }
+}
+
+/// MC-248: the loop's criteria run once more in its bot's worktree (a checklist reads the turns, not the folder: it is left out), shown
+/// as the loop's checks are while they run.
+async fn check_again(host: &Arc<Host>, record: &LoopRecord) -> Result<Vec<CheckResult>, String> {
+    let ctx = pane_context(host, &record.pane_id).await?;
+    let criteria: Vec<Criterion> = record.criteria.iter().filter(|c| c.check.kind != CheckKind::Checklist).cloned().collect();
+    {
+        let mut live = lock(&LIVE);
+        if live.contains_key(&record.id) {
+            return Err(host.locale.get("loop.host.error.merging"));
+        }
+        live.insert(
+            record.id.clone(),
+            Live {
+                pane: ctx.pane.clone(),
+                control: Control::Go,
+                waiting: None,
+                underway: None,
+                usage_limit_fallback: record.usage_limit_fallback.clone(),
+                agent_notes: record.agent_notes.clone(),
+                worktree_secrets: ctx_worktree_secrets(&ctx),
+            },
+        );
+    }
+    struct Leave(String);
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            lock(&LIVE).remove(&self.0);
+            lock(&PROGRESS).remove(&self.0);
+        }
+    }
+    let _leave = Leave(record.id.clone());
+    show(host, &record.id, |before| Some(Progress::begin(before, loops::Step::Check, &criteria, time::now_o())));
+    let mut driver = AppLoopHost {
+        host: host.clone(),
+        submission: current_submission(host, &ctx.pane).unwrap_or_default(),
+        baseline: guard_baseline(host, &record.id),
+        started: Instant::now(),
+        before_minutes: record.active_minutes,
+        bot: true,
+        turn_run: None,
+        limit_hit_providers: Vec::new(),
+        turn_tried_providers: HashSet::new(),
+        id: record.id.clone(),
+        ctx,
+    };
+    Ok(driver.check(&criteria).await)
+}
+
+/// MC-248: what the bot is asked when a criterion failed after the conflict was resolved: the loop's own repair request, with the
+/// failures' summary.
+fn repair_after_merge(host: &Arc<Host>, record: &LoopRecord, results: &[CheckResult], attempt: u32) -> String {
+    let failed: Vec<&CheckResult> = results.iter().filter(|r| r.passed == Some(false)).collect();
+    let round = RoundResult {
+        commands: failed.iter().flat_map(|r| r.commands.iter().cloned()).collect(),
+        browser: failed.iter().find_map(|r| r.browser.clone()),
+    };
+    let secrets = loop_worktree_secrets(host, &record.workspace_id, &record.pane_id);
+    let redactor = |text: &str| crate::verify::redact_with(text, &secrets);
+    let mut summary = verify::failure_summary(&round, &redactor);
+    if summary.is_empty() {
+        summary = failed.iter().map(|r| format!("- {}", r.summary)).collect::<Vec<_>>().join("\n");
+    }
+    let header = host.locale.get("loop.host.merge.repairHeader");
+    format!("{header}\n\n{}", loops::repair_prompt(attempt, loops::MERGE_ATTEMPTS, &Guard::default(), &summary, &words(host)))
+}
+
 /// MC-153: a finished loop's bot in `pane` still waits for its branch to be merged.
 pub fn waits_for_merge(host: &Host, pane: &str) -> bool {
     with_store(host, |s| (s.loops.iter().any(|r| r.pane_id == pane && r.waits_for_merge()), false))
 }
 
-/// A finished loop leaves the list. MC-190: the bot it made for itself goes with it ([`own_bot_pane`]): asked first, then its pane is
-/// closed and its worktree removed. MC-191: while that worktree holds work that is not merged the loop, the bot and the pane all stay,
-/// unless the person chooses to discard the work there and then. A loop in a pane of the person's own, or whose bot's pane is closed
-/// already, just leaves the list. False when the person kept it.
-pub async fn forget(host: &Arc<Host>, id: &str) -> Result<bool, String> {
+/// MC-190: the bot a loop made for itself goes when it is completed ([`own_bot_pane`]): asked first, then its pane is closed and its
+/// worktree removed. MC-191: while that worktree holds work that is not merged the bot and the pane stay, unless the person chooses to
+/// discard the work there and then.
+/// MC-249: 루프 완료: the loop's own bot goes with its pane and worktree (asked first, as [`forget_bot`] does), and the record is marked
+/// completed: it and its report stay in the 완료 group until the person deletes them ([`delete`]). False when the person kept the bot.
+pub async fn complete(host: &Arc<Host>, id: &str) -> Result<bool, String> {
     let l = host.locale;
     let record = find(host, id).ok_or_else(|| l.get("loop.host.error.notFound"))?;
     if !record.state.finished() {
@@ -3255,16 +3491,60 @@ pub async fn forget(host: &Arc<Host>, id: &str) -> Result<bool, String> {
     {
         return Ok(false);
     }
-    with_store(host, |s| {
-        s.loops.retain(|r| r.id != id);
-        ((), true)
+    let now = time::now_o();
+    with_store(host, |s| match s.loops.iter_mut().find(|r| r.id == id) {
+        Some(r) if r.completed_at.is_none() => {
+            r.completed_at = Some(now);
+            ((), true)
+        }
+        _ => ((), false),
     });
+    // The guard's baseline is only read while the loop can still check; the report does not need it.
     if let Some(file) = guard_path(host, id) {
         let _ = std::fs::remove_file(file);
     }
-    crate::loop_rounds::forget(host, id);
     push(host);
     Ok(true)
+}
+
+/// MC-249: deletes the completed loops `ids` with their reports (rounds) after one question; a loop not completed is refused (its bot
+/// may still hold work: 루프 완료 first). The number deleted; 0 when the person said no.
+pub async fn delete(host: &Arc<Host>, ids: &[String]) -> Result<usize, String> {
+    let l = host.locale;
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    for id in ids {
+        let record = find(host, id).ok_or_else(|| l.get("loop.host.error.notFound"))?;
+        if record.completed_at.is_none() {
+            return Err(l.get("loop.host.error.notCompleted"));
+        }
+    }
+    let count = ids.len().to_string();
+    let dialog = json!({
+        "type": "confirm", "title": l.get_with("loop.host.delete.title", &[("count", &count)]),
+        "message": l.get("loop.host.delete.detail"), "primary": l.get("loop.host.delete.confirm"),
+        "close": l.get("settings.run.cancelButton"), "defaultPrimary": false, "destructive": true,
+    });
+    if crate::pane_worktree::ask(host, dialog).await != Value::Bool(true) {
+        return Ok(0);
+    }
+    // As the store is now: only those still there and completed go.
+    let gone = with_store(host, |s| {
+        let before: Vec<String> = s.loops.iter().map(|r| r.id.clone()).collect();
+        s.loops.retain(|r| !(ids.contains(&r.id) && r.completed_at.is_some()));
+        let gone: Vec<String> = before.into_iter().filter(|id| !s.loops.iter().any(|r| &r.id == id)).collect();
+        let changed = !gone.is_empty();
+        (gone, changed)
+    });
+    for id in &gone {
+        if let Some(file) = guard_path(host, id) {
+            let _ = std::fs::remove_file(file);
+        }
+        crate::loop_rounds::forget(host, id);
+    }
+    push(host);
+    Ok(gone.len())
 }
 
 /// Why the loop's bot in `pane` may not go now: another loop's, or children still branch from it.
@@ -3462,9 +3742,19 @@ pub fn register(methods: &mut Registry) {
         serde_json::to_value(record).map_err(|e| e.to_string())
     });
 
-    methods.add("loopForget", |host: Arc<Host>, args| async move {
-        let forgotten = forget(&host, &arg(&args, "id")?).await?;
-        Ok(json!({ "forgotten": forgotten }))
+    // MC-249: 루프 완료 keeps the record (its bot and pane go); `loopForget` is the name pages before it called.
+    for name in ["loopComplete", "loopForget"] {
+        methods.add(name, |host: Arc<Host>, args| async move {
+            let completed = complete(&host, &arg(&args, "id")?).await?;
+            Ok(json!({ "completed": completed, "forgotten": completed }))
+        });
+    }
+
+    methods.add("loopMerge", |host: Arc<Host>, args| async move { merge(&host, &arg(&args, "id")?).await });
+    methods.add("loopDelete", |host: Arc<Host>, args| async move {
+        let ids: Vec<String> = serde_json::from_value(args["ids"].clone()).map_err(|_| "Invalid request.".to_string())?;
+        let deleted = delete(&host, &ids).await?;
+        Ok(json!({ "deleted": deleted }))
     });
 
     methods.add("loopSetUsageLimitFallback", |host: Arc<Host>, args| async move {
