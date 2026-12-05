@@ -85,6 +85,8 @@ mod phone_bots;
 mod phone_loops;
 #[cfg(test)]
 mod phone_loops_control_tests;
+#[cfg(test)]
+mod phone_loops_security_tests;
 mod platform;
 mod plugins;
 mod preview;

@@ -146,7 +146,7 @@ function HostLoopsSection({
               compact
               tone="primary"
               label={`+ ${t('loop.ui.startButton')}`}
-              onPress={() => router.push(`/host/${host.id}/loop/create`)}
+              onPress={() => router.push(`/host/${encodeURIComponent(host.id)}/loop/create`)}
             />
           ) : null}
         </View>

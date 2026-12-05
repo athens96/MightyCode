@@ -3294,15 +3294,35 @@ pub async fn draft_in_workspace(host: &Arc<Host>, workspace_id: &str, goal: &str
     if !enabled(host) {
         return Err(host.locale.get("loop.host.error.off"));
     }
+    let goal = verify::cap_chars(goal.trim(), loops::MAXIMUM_GOAL_CHARS);
     let ctx = crate::verify::workspace_context(host, workspace_id).await?.ok_or_else(|| host.locale.get("loop.host.error.workspace"))?;
     let ctx_for_draft = ctx.clone();
     let locale = host.locale;
     let criteria = tauri::async_runtime::spawn_blocking(move || proposed(&ctx_for_draft, &locale)).await.unwrap_or_default();
-    Ok(LoopRecord::draft(format!("draft-{}", mighty_core::wire::new_id()), "", ctx.workspace.id(), goal, criteria))
+    Ok(LoopRecord::draft(format!("draft-{}", mighty_core::wire::new_id()), "", ctx.workspace.id(), &goal, criteria))
+}
+
+/// Checks whether `id` is still present and finished before a phone-initiated forget mutates or drops it.
+pub(crate) fn phone_forget_record_ready(records: &[LoopRecord], id: &str) -> Result<(), &'static str> {
+    let Some(record) = records.iter().find(|r| r.id == id) else {
+        return Err("loop.host.error.notFound");
+    };
+    if !record.state.finished() {
+        return Err("loop.host.error.notFinished");
+    }
+    Ok(())
+}
+
+/// Atomically removes `id` from `records` only if it is still finished, closing the TOCTOU window
+/// between async worktree checks and store deletion.
+pub(crate) fn remove_finished_loop_record(records: &mut Vec<LoopRecord>, id: &str) -> Result<(), &'static str> {
+    phone_forget_record_ready(records, id)?;
+    records.retain(|r| r.id != id);
+    Ok(())
 }
 
 /// Phone-safe version of [`forget`]: never opens a blocking desktop modal dialog (the phone already asked).
-/// Refuses to drop unmerged work unless `discard` is explicitly true.
+/// Refuses to drop unmerged work unless `discard` is explicitly true, and re-checks loop/pane state after async git checks.
 pub async fn forget_from_phone(host: &Arc<Host>, id: &str, discard: bool) -> Result<(), String> {
     let l = host.locale;
     let record = find(host, id).ok_or_else(|| l.get("loop.host.error.notFound"))?;
@@ -3314,6 +3334,14 @@ pub async fn forget_from_phone(host: &Arc<Host>, id: &str, discard: bool) -> Res
             return Err(reason);
         }
         let left = crate::pane_worktree::work_left(host, &pane).await;
+        // Re-verify after async git inspection: a concurrent resume or newly branched child worktree must stop deletion.
+        let current = find(host, id).ok_or_else(|| l.get("loop.host.error.notFound"))?;
+        if !current.state.finished() {
+            return Err(l.get("loop.host.error.notFinished"));
+        }
+        if let Some(reason) = bot_held(host, &pane) {
+            return Err(reason);
+        }
         let merged = left == WorkLeft::Nothing;
         let open = || host.view().snapshot.session(&pane).is_some();
         if open() {
@@ -3332,14 +3360,21 @@ pub async fn forget_from_phone(host: &Arc<Host>, id: &str, discard: bool) -> Res
                 if crate::pane_worktree::work_left(host, &pane).await != WorkLeft::Nothing {
                     return Err(l.get("loop.host.error.workAppeared"));
                 }
+                let latest = find(host, id).ok_or_else(|| l.get("loop.host.error.notFound"))?;
+                if !latest.state.finished() {
+                    return Err(l.get("loop.host.error.notFinished"));
+                }
+                if let Some(reason) = bot_held(host, &pane) {
+                    return Err(reason);
+                }
                 crate::frame::close_session(host, &pane).await?;
             }
         }
     }
-    with_store(host, |s| {
-        s.loops.retain(|r| r.id != id);
-        ((), true)
-    });
+    with_store(host, |s| match remove_finished_loop_record(&mut s.loops, id) {
+        Ok(()) => (Ok(()), true),
+        Err(key) => (Err(l.get(key)), false),
+    })?;
     if let Some(file) = guard_path(host, id) {
         let _ = std::fs::remove_file(file);
     }

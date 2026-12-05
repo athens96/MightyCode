@@ -525,7 +525,9 @@ export default function LoopDetailScreen() {
   );
 
   const openBotPane = useCallback(() => {
-    if (hostId && loop?.paneId) router.push(`/host/${hostId}/session/${loop.paneId}`);
+    if (hostId && loop?.paneId) {
+      router.push(`/host/${encodeURIComponent(hostId)}/session/${encodeURIComponent(loop.paneId)}`);
+    }
   }, [hostId, loop?.paneId]);
 
   const openFile = useCallback(
@@ -1099,12 +1101,18 @@ export default function LoopDetailScreen() {
                 onDiscard={canControl && discards ? () => setConfirmForget('discard') : undefined}
                 onOpenWorkMap={
                   canWorkMap && loop.workspaceId
-                    ? () => router.push(`/host/${hostId}/workspace/${loop.workspaceId}/workmap`)
+                    ? () =>
+                        router.push(
+                          `/host/${encodeURIComponent(hostId)}/workspace/${encodeURIComponent(loop.workspaceId)}/workmap`,
+                        )
                     : undefined
                 }
                 onOpenFiles={
                   canFiles && loop.workspaceId
-                    ? () => router.push(`/host/${hostId}/workspace/${loop.workspaceId}/files`)
+                    ? () =>
+                        router.push(
+                          `/host/${encodeURIComponent(hostId)}/workspace/${encodeURIComponent(loop.workspaceId)}/files`,
+                        )
                     : undefined
                 }
                 onCloseLoop={canControl ? () => setConfirmForget('forget') : undefined}

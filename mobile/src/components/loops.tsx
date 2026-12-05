@@ -160,7 +160,11 @@ export function JudgementCard({ judgement }: { judgement: MobileLoopJudgement })
   const styles = useStyles(makeStyles);
   const verdict = verdictChip(judgement, t);
   const colors = toneColors(palette, verdict.tone);
-  const agent = [judgeName(judgement.agent), judgement.model].filter(Boolean).join(' · ');
+  const agent = [judgeName(judgement.agent), judgement.model]
+    .filter(Boolean)
+    .map((part) => sanitizeDisplayText(String(part)))
+    .filter(Boolean)
+    .join(' · ');
   return (
     <View style={styles.judgementCard}>
       <View style={styles.inlineRow}>
@@ -175,7 +179,7 @@ export function JudgementCard({ judgement }: { judgement: MobileLoopJudgement })
         ) : null}
         {judgement.sameAgent ? <Text style={styles.metaText}>{t('loop.ui.judge.sameAgent')}</Text> : null}
         <View style={styles.spacer} />
-        <Text style={styles.metaText}>{clockOf(judgement.at) || judgement.at}</Text>
+        <Text style={styles.metaText}>{clockOf(judgement.at) || sanitizeDisplayText(judgement.at)}</Text>
       </View>
       {judgement.reason ? <Text style={styles.bodyText}>{sanitizeDisplayText(judgement.reason)}</Text> : null}
     </View>
@@ -470,7 +474,7 @@ export const LoopRoundCard = memo(function LoopRoundCard({
               <View style={styles.processDivider}>
                 <View style={styles.roundSection}>
                   <Text style={styles.sectionLabel}>{t('loop.ui.round.why')}</Text>
-                  <Text style={styles.bodyText}>{why}</Text>
+                  <Text style={styles.bodyText}>{sanitizeDisplayText(why)}</Text>
                   {round.asked ? (
                     <Pressable accessibilityRole="button" onPress={() => setShowAsked((v) => !v)}>
                       <Text style={styles.linkText}>
@@ -478,7 +482,9 @@ export const LoopRoundCard = memo(function LoopRoundCard({
                       </Text>
                     </Pressable>
                   ) : null}
-                  {showAsked && round.asked ? <Text style={styles.askedBox}>{round.asked}</Text> : null}
+                  {showAsked && round.asked ? (
+                    <Text style={styles.askedBox}>{sanitizeDisplayText(round.asked)}</Text>
+                  ) : null}
                 </View>
 
                 <View style={styles.roundSection}>
@@ -525,7 +531,7 @@ export const LoopRoundCard = memo(function LoopRoundCard({
                               >
                                 {STEP_MARKS[step.status] ?? '○'}
                               </Text>
-                              <Text style={styles.stepText}>{step.text}</Text>
+                              <Text style={styles.stepText}>{sanitizeDisplayText(step.text)}</Text>
                               {stepTook ? <Text style={styles.metaText}>{stepTook}</Text> : null}
                               {step.files > 0 ? (
                                 <Text style={styles.metaText}>
@@ -572,7 +578,7 @@ export const LoopRoundCard = memo(function LoopRoundCard({
                   {shownSaid.map((entry, idx) => (
                     <View key={`${entry.at ?? ''}:${idx}`} style={styles.saidRow}>
                       {entry.at ? <Text style={styles.metaText}>{clockOf(entry.at)}</Text> : null}
-                      <Text style={styles.saidText}>{entry.text}</Text>
+                      <Text style={styles.saidText}>{sanitizeDisplayText(entry.text)}</Text>
                     </View>
                   ))}
                   {uses.length === 0 && round.said.length === 0 && round.helpers.length === 0 ? (
@@ -585,7 +591,7 @@ export const LoopRoundCard = memo(function LoopRoundCard({
             <>
               <View style={styles.roundSection}>
                 <Text style={styles.sectionLabel}>{t('loop.ui.round.why')}</Text>
-                <Text style={styles.bodyText}>{why}</Text>
+                <Text style={styles.bodyText}>{sanitizeDisplayText(why)}</Text>
               </View>
               <Text style={styles.metaText}>
                 {t(turn.running ? 'loop.ui.round.starting' : 'loop.ui.round.none')}
@@ -706,7 +712,9 @@ export const PaneLoopBand = memo(function PaneLoopBand({
           <Button
             compact
             label={`${t('loop.ui.band.view')} →`}
-            onPress={() => router.push(`/host/${hostId}/loop/${encodeURIComponent(loop.id)}`)}
+            onPress={() =>
+              router.push(`/host/${encodeURIComponent(hostId)}/loop/${encodeURIComponent(loop.id)}`)
+            }
           />
           <Button
             compact
@@ -765,7 +773,7 @@ export function LoopsSummaryBanner() {
   const open = () => {
     if (active.length === 1) {
       const only = active[0]!;
-      router.push(`/host/${only.hostId}/loop/${encodeURIComponent(only.loop.id)}`);
+      router.push(`/host/${encodeURIComponent(only.hostId)}/loop/${encodeURIComponent(only.loop.id)}`);
     } else {
       router.push('/bots?view=loops');
     }

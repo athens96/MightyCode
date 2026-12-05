@@ -566,7 +566,9 @@ export const LoopAgentNotesCard = memo(function LoopAgentNotesCard({
                   </Text>
                 </View>
                 <View style={styles.spacer} />
-                {note.at ? <Text style={styles.metaText}>{clockOf(note.at) || note.at}</Text> : null}
+                {note.at ? (
+                  <Text style={styles.metaText}>{clockOf(note.at) || sanitizeDisplayText(note.at)}</Text>
+                ) : null}
               </View>
               <Text style={styles.infoText}>{sanitizeDisplayText(note.text)}</Text>
             </View>
@@ -658,7 +660,11 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
             const j = report.latestJudgement.judgement;
             const verdict = verdictChip(j, t);
             const colors = toneColors(palette, verdict.tone);
-            const who = [judgeName(j.agent), j.model].filter(Boolean).join(' · ');
+            const who = [judgeName(j.agent), j.model]
+              .filter(Boolean)
+              .map((part) => sanitizeDisplayText(String(part)))
+              .filter(Boolean)
+              .join(' · ');
             const longReason = j.reason.length > 360 || j.reason.split('\n').length > 6;
             return (
               <View style={styles.listGap}>
@@ -670,7 +676,7 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
                   {who ? <Text style={styles.metaText}>{who}</Text> : null}
                   {j.sameAgent ? <Text style={styles.metaText}>{t('loop.ui.judge.sameAgent')}</Text> : null}
                   <View style={styles.spacer} />
-                  <Text style={styles.metaText}>{clockOf(j.at) || j.at}</Text>
+                  <Text style={styles.metaText}>{clockOf(j.at) || sanitizeDisplayText(j.at)}</Text>
                 </View>
                 {j.reason ? (
                   <>

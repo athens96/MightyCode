@@ -115,7 +115,12 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
                 body.get("workspaceId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(bad_body)?;
             let goal = match body.get("goal") {
                 None | Some(Value::Null) => String::new(),
-                Some(Value::String(text)) => text.clone(),
+                Some(Value::String(text)) => {
+                    if text.contains('\0') {
+                        return Err(bad_body());
+                    }
+                    text.clone()
+                }
                 Some(_) => return Err(bad_body()),
             };
             return Ok(LoopAction::Draft { workspace_id: workspace_id.to_string(), goal });
@@ -131,17 +136,36 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
             }
             let workspace_id =
                 body.get("workspaceId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(bad_body)?;
-            let goal = body.get("goal").and_then(Value::as_str).ok_or_else(bad_body)?.to_string();
+            let goal = body.get("goal").and_then(Value::as_str).ok_or_else(bad_body)?;
+            if goal.trim().is_empty() || goal.contains('\0') {
+                return Err(bad_body());
+            }
+            let goal = goal.to_string();
             let agent = match body.get("agent") {
                 None | Some(Value::Null) => String::new(),
-                Some(Value::String(s)) => s.clone(),
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        String::new()
+                    } else if mighty_core::wire::PROVIDERS.contains(&trimmed) {
+                        trimmed.to_string()
+                    } else {
+                        return Err(refusal(400, "Unknown provider."));
+                    }
+                }
                 Some(_) => return Err(bad_body()),
             };
             let model = match body.get("model") {
                 None | Some(Value::Null) => None,
                 Some(Value::String(s)) => {
                     let trimmed = s.trim();
-                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                    if trimmed.is_empty() {
+                        None
+                    } else if mighty_core::wire::model(trimmed) {
+                        Some(trimmed.to_string())
+                    } else {
+                        return Err(bad_body());
+                    }
                 }
                 Some(_) => return Err(bad_body()),
             };
@@ -186,7 +210,7 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
                 return Err(bad_body());
             }
             let text = body.get("text").and_then(Value::as_str).ok_or_else(bad_body)?;
-            if text.trim().is_empty() || text.len() > MAX_RAW_NOTE_BYTES {
+            if text.trim().is_empty() || text.len() > MAX_RAW_NOTE_BYTES || text.contains('\0') {
                 return Err(bad_body());
             }
             Ok(LoopAction::Note { id, text: text.to_string() })

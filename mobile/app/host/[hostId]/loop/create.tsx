@@ -203,7 +203,7 @@ export default function LoopCreateScreen() {
       showToast(t('phone.loops.toast.started'), 'success');
       refreshLoops(hostId);
       if (started?.id) {
-        router.replace(`/host/${hostId}/loop/${encodeURIComponent(started.id)}`);
+        router.replace(`/host/${encodeURIComponent(hostId)}/loop/${encodeURIComponent(started.id)}`);
       } else if (router.canGoBack()) {
         router.back();
       } else {

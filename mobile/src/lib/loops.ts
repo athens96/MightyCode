@@ -319,6 +319,7 @@ export function formFromDraft(draft: Partial<MobileLoopDraft> | null | undefined
 }
 
 export function normalizeCheckFolder(raw: string): string | null {
+  if (/[\u0000-\u001F\u007F]/.test(raw)) return null;
   const folder = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
   if (folder === '' || folder === '.') return '';
   if (folder.startsWith('/') || /^[A-Za-z]:/.test(folder) || folder.split('/').includes('..')) return null;
@@ -635,7 +636,7 @@ export function improvementChip(improvement: Pick<MobileLoopImprovement, 'outcom
 }
 
 export function criterionTitle(criterion: MobileLoopCriterion): string {
-  return criterion.text.trim() || criterion.check.name?.trim() || criterion.id;
+  return sanitizeDisplayText(criterion.text.trim() || criterion.check.name?.trim() || criterion.id);
 }
 
 export function criterionDetail(criterion: Pick<MobileLoopCriterion, 'check'>, t: Translate): string {
@@ -648,7 +649,7 @@ export function criterionDetail(criterion: Pick<MobileLoopCriterion, 'check'>, t
 
 export function failedCriterionLabel(idOrName: string, criteria: readonly MobileLoopCriterion[]): string {
   const match = criteria.find((c) => c.id === idOrName || c.check.name === idOrName);
-  return match ? match.text || match.check.name || idOrName : idOrName;
+  return sanitizeDisplayText(match ? match.text || match.check.name || idOrName : idOrName);
 }
 
 export function loopStages(loop: MobileLoop): { stage: LoopStage; at: 'done' | 'now' | 'later' }[] {
