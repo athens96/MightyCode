@@ -20,7 +20,7 @@
 //! Locks: the screen's lock is taken after the state's (the frame model and the cards read it with the state locked), never before:
 //! nothing here calls `host.view()` or a builder while it holds the screen.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -34,9 +34,12 @@ use mighty_native::view::{Place, View};
 use mighty_platform::{Paths, PrefsStore, SetupFiles, TerminalLaunch, TerminalLauncher};
 use mighty_run::model::ProviderRuntime;
 use mighty_tools::setup::catalog::SetupPlatform;
+use mighty_tools::setup::computer_use::{self, ComputerUseCatalog, ComputerUseProbeResult};
 use mighty_tools::setup::probe::SetupFirstRun;
-use mighty_tools::setup::screen::{Gate, InstallStart, ProbeContext, RUN_PROBE_INTERVAL, SetupScreen, WATCH_INTERVAL, WatchTick};
-use mighty_tools::view::components::{self, ComponentActions, ComponentsActions, ComponentsModel, ComponentsView};
+use mighty_tools::setup::screen::{Confirmation, Gate, InstallStart, ProbeContext, RUN_PROBE_INTERVAL, SetupScreen, WATCH_INTERVAL, WatchTick};
+use mighty_tools::view::components::{
+    self, ComponentActions, ComponentsActions, ComponentsModel, ComponentsView, ComputerUseActions, ComputerUseSection,
+};
 use mighty_tools::view::{self, SETUP_SURFACE, SetupActions, SetupExtras};
 use mighty_updates::view::{CliUpdateActions, CliUpdateBox};
 use tauri::Manager;
@@ -72,6 +75,8 @@ pub struct SetupState {
     components_drawn: Mutex<Option<Instant>>,
     /// 구성 요소' opened rows and filter, kept while the app runs (every row starts closed).
     components_view: Mutex<ComponentsView>,
+    /// MC-172: latest computer-use probe results (CLI + multi-agent skills + passive macOS TCC status).
+    computer_use_results: Mutex<BTreeMap<String, ComputerUseProbeResult>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -90,6 +95,7 @@ pub fn of(host: &Host) -> Arc<SetupState> {
         presented: AtomicBool::new(false),
         components_drawn: Mutex::new(None),
         components_view: Mutex::new(ComponentsView::default()),
+        computer_use_results: Mutex::new(BTreeMap::new()),
     }));
     host.app.state::<Arc<SetupState>>().inner().clone()
 }
@@ -181,6 +187,7 @@ pub async fn refresh(host: &Arc<Host>, force: bool, only: Option<HashSet<String>
             refresh_runtime(host).await;
             crate::accounts::refresh(host);
         }
+        refresh_computer_use(host).await;
         if !done.again {
             break;
         }
@@ -304,8 +311,168 @@ pub fn components_with(host: &Arc<Host>, ui: &mut Ui, updates: CliUpdateBox, upd
 }
 
 /// [`components_with`] over the host's CLI updates and the rows the person opened.
+/// In live builds (outside smoke tests), renders v0.7.1 computer-use tools and the one-time upgrade offer in the `도구` group.
 pub fn components_tab(host: &Arc<Host>, ui: &mut Ui) -> El {
-    components_with(host, ui, crate::updates::box_model(host), crate::updates::box_actions(host), false)
+    let updates = crate::updates::box_model(host);
+    let update_actions = crate::updates::box_actions(host);
+    if host.smoke.is_some() {
+        return components_with(host, ui, updates, update_actions, false);
+    }
+    let accounts = crate::settings::tools::accounts_model(host);
+    let actions = ComponentsActions {
+        components: Arc::new(Actions(host.clone())),
+        accounts: Arc::new(crate::accounts::TabActions { host: host.clone() }),
+        updates: update_actions,
+    };
+    let cu_actions: Arc<dyn ComputerUseActions> = Arc::new(Actions(host.clone()));
+    let state = of(host);
+    let view = lock(&state.components_view).clone();
+    let cu_results = lock(&state.computer_use_results).clone();
+    let catalog = ComputerUseCatalog::bundled();
+    let existing_user = !host.view().snapshot.workspaces().is_empty();
+    let mut screen = lock(&state.screen);
+    screen.load_catalog();
+    let offer_visible = host
+        .app
+        .try_state::<Arc<dyn PrefsStore>>()
+        .is_some_and(|prefs| computer_use::should_show_upgrade_offer(prefs.as_ref(), existing_user, screen.platform(), &cu_results));
+    let section = ComputerUseSection {
+        catalog: catalog.as_ref(),
+        results: &cu_results,
+        offer_visible,
+        running: screen.running(),
+    };
+    components::components_tab_with_computer_use(
+        ui,
+        &ComponentsModel { screen: &screen, accounts: &accounts, updates: &updates, view: &view },
+        &actions,
+        &section,
+        &cu_actions,
+    )
+}
+
+/// MC-166: true when `pane` is currently executing an unattended path (bot, active loop, or open schedule/trigger run).
+pub fn is_unattended_pane(host: &Host, pane: &RunSession) -> bool {
+    pane.bot.is_some()
+        || crate::loops::active_for_pane(host, pane.id()).is_some()
+        || crate::automation::fire::open_record_of(host, pane.id()).is_some()
+}
+
+/// MC-166: appends computer-use safety guidance when any computer-use skill is installed on this computer (never in smoke tests).
+/// Reads cached probe results first to avoid unnecessary filesystem syscalls on every run start.
+pub fn computer_use_guidance_enabled(host: &Host) -> bool {
+    if host.smoke.is_some() {
+        return false;
+    }
+    let state = of(host);
+    let cached = lock(&state.computer_use_results);
+    if !cached.is_empty() {
+        return cached.values().any(|r| r.cli_found || r.skills_found > 0);
+    }
+    drop(cached);
+    let Some(home) = home_folder(&environment(host)) else { return false };
+    computer_use::any_skill_installed(&home)
+}
+
+fn home_folder(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    env.get("HOME")
+        .or_else(|| env.get("USERPROFILE"))
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|h| !h.is_empty()).map(PathBuf::from))
+}
+
+/// MC-172: probes computer-use CLIs, multi-agent skill folders (`.claude`/`.codex`/`.gemini`), and passive macOS permissions.
+/// Never touches the host machine during smoke tests.
+pub async fn refresh_computer_use(host: &Arc<Host>) {
+    if host.smoke.is_some() {
+        return;
+    }
+    let state = of(host);
+    let env = environment(host);
+    let plat = platform(host);
+    let home = home_folder(&env).unwrap_or_default();
+    let results = tauri::async_runtime::spawn_blocking(move || {
+        let catalog = ComputerUseCatalog::bundled();
+        let perms = crate::platform::computer_use_permissions(false);
+        let probe_env = computer_use::probe_environment(plat, &env);
+        let mut map = BTreeMap::new();
+        for item in catalog.items_for(plat) {
+            let Some(entry) = item.entry(plat) else { continue };
+            let copies = crate::platform::cli_copies(&entry.probe.name, &probe_env);
+            let cli_found = !copies.is_empty();
+            let result = computer_use::evaluate_probe(item, plat, cli_found, None, &home, perms);
+            map.insert(item.id.clone(), result);
+        }
+        map
+    })
+    .await
+    .unwrap_or_default();
+    *lock(&state.computer_use_results) = results;
+}
+
+/// MC-172: dismisses the one-time v0.7.1 computer-use upgrade offer for existing users.
+pub fn dismiss_computer_use_offer(host: &Host) {
+    if !host.may_change_machine() {
+        host.log.line("setup: computer-use offer dismissal skipped (no --allow-state-write)");
+        return;
+    }
+    if let Some(prefs) = host.app.try_state::<Arc<dyn PrefsStore>>() {
+        let _ = computer_use::mark_upgrade_offer_seen(prefs.as_ref());
+    }
+    redraw(host);
+}
+
+/// MC-172: opens the confirmation dialog and installs the requested computer-use item IDs in a terminal window (NEVER silent).
+pub async fn request_computer_use_install(host: &Arc<Host>, ids: Vec<String>) -> Result<(), String> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    if CONFIRMING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Ok(());
+    }
+    struct ConfirmGuard;
+    impl Drop for ConfirmGuard {
+        fn drop(&mut self) {
+            CONFIRMING.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _confirm_guard = ConfirmGuard;
+    let state = of(host);
+    if gate(host) == Gate::ReadOnly {
+        host.log.line("setup: computer-use install refused (no --allow-state-write)");
+        lock(&state.screen).message = Some(verification_mode());
+        redraw(host);
+        return Ok(());
+    }
+    let plat = platform(host);
+    let env = environment(host);
+    let catalog = ComputerUseCatalog::bundled();
+    let steps = computer_use::script_steps(&ids, plat, &catalog);
+    if steps.is_empty() {
+        return Ok(());
+    }
+    let preamble = match plat {
+        SetupPlatform::MacOS => mighty_tools::setup::mac::preamble(&mighty_tools::setup::mac::home(&env)),
+        SetupPlatform::Windows => mighty_tools::setup::script::preamble(&env),
+    };
+    let confirmation = Confirmation { preamble, steps, platform: plat };
+    if crate::native::show_dialog(host, view::setup_confirmation(&confirmation)).await != DialogResult::Primary {
+        return Ok(());
+    }
+    if host.may_change_machine()
+        && let Some(prefs) = host.app.try_state::<Arc<dyn PrefsStore>>()
+    {
+        let _ = computer_use::mark_upgrade_offer_seen(prefs.as_ref());
+    }
+    start_install(host, confirmation.steps).await;
+    Ok(())
+}
+
+/// MC-172: installs this platform's default computer-use tools via confirmation dialog + terminal.
+pub async fn request_computer_use_defaults(host: &Arc<Host>) -> Result<(), String> {
+    let ids = ComputerUseCatalog::bundled().default_ids_for(platform(host));
+    request_computer_use_install(host, ids).await
 }
 
 /// 구성 요소' own state changed (a row opened or closed, the filter): Settings drawn again.
@@ -346,6 +513,34 @@ impl ComponentActions for Actions {
 
     fn show_problems(&self, only: bool) {
         change_view(&self.0, |view| view.problems_only = only);
+    }
+}
+
+impl ComputerUseActions for Actions {
+    fn install_item(&self, id: &str) {
+        let (host, id) = (self.0.clone(), id.to_string());
+        crate::native::act(&self.0, async move { request_computer_use_install(&host, vec![id]).await });
+    }
+
+    fn install_defaults(&self) {
+        let host = self.0.clone();
+        crate::native::act(&self.0, async move { request_computer_use_defaults(&host).await });
+    }
+
+    fn dismiss_offer(&self) {
+        dismiss_computer_use_offer(&self.0);
+    }
+
+    fn open_mac_permissions(&self) {
+        if self.0.smoke.is_some() {
+            return;
+        }
+        let perms = crate::platform::computer_use_permissions(true);
+        let target = if !perms.accessibility { "accessibility" } else { "screenRecording" };
+        if let Err(error) = crate::platform::open_computer_use_settings(target) {
+            lock(&of(&self.0).screen).message = Some(error);
+            redraw(&self.0);
+        }
     }
 }
 

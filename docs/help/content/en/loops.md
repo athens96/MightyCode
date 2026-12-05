@@ -85,9 +85,9 @@ When a loop ends, {{ui:loop.ui.final.title}} shows the goal, what was done, what
 
 Finishing takes three steps.
 
-1. **{{ui:loop.ui.finish.stepMerge}}**: look at the changes with {{ui:loop.ui.detail.reviewOpen}}, then merge the bot's branch into the original branch with {{ui:loop.ui.detail.merge}}. The original branch does not change before you merge. On a conflict, {{ui:loop.ui.detail.resolve}} has the bot resolve it; then press {{ui:loop.ui.detail.mergeAgain}}.
+1. **{{ui:loop.ui.finish.stepMerge}}**: look at the changes with {{ui:loop.ui.detail.reviewOpen}}, then merge the bot's branch into the original branch with {{ui:loop.ui.detail.merge}}. The original branch does not change before you merge. On a conflict the loop carries on by itself. The {{ui:loop.ui.merge.title}} line shows {{ui:loop.ui.merge.stage.resolving}} → {{ui:loop.ui.merge.stage.checking}} → {{ui:loop.ui.merge.stage.repairing}} → {{ui:loop.ui.merge.stage.merging}}: the bot brings in the original branch's changes and resolves the conflicts, the app checks the criteria again, the bot repairs any that fail, and once all pass it is merged without asking again. The bot gets three tries; if that is not enough, or the app restarts, the line says why it stopped. Look at the bot's pane, then press {{ui:loop.ui.detail.mergeAgain}} to start again.
 2. **{{ui:loop.ui.finish.stepRelease}}**: once merged, {{ui:loop.ui.finish.openGit}}, {{ui:loop.ui.finish.openTasks}} and {{ui:loop.ui.finish.openWorkMap}} take you to what comes next in the main project.
-3. **{{ui:loop.ui.detail.closeLoop}}**: removes the loop and its report from the list and closes the bot's pane if it is still open.
+3. **{{ui:loop.ui.detail.closeLoop}}**: closes the bot, its pane and its worktree. The loop and its report are not deleted: they move to the {{ui:loop.ui.group.completed}} group of the loop tab. There, {{ui:loop.ui.completed.select}} lets you pick loops and **Delete** deletes them at once. The order is merge → complete → delete.
 
 If you do not want the result, {{ui:loop.ui.action.discard}} removes the unmerged changes together with the loop and its bot. It asks first. {{ui:loop.ui.action.forget}} keeps everything when there is unmerged work.
 

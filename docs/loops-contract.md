@@ -36,6 +36,8 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "pausing": false,              // true from loopPause until the current turn and its checks end (state stays running)
   "startedAt": "2026-11-28T10:00:00Z",
   "finishedAt": null,
+  "completedAt": null,            // MC-249: when the person pressed 루프 완료 (bot, pane and worktree closed; the record and report stay in 완료 until loopDelete); omitted when unset
+  "mergeStep": null,              // MC-248: the merge as a step of the loop (see "Merge step"); omitted when unset, cleared once merged
   "stopReason": null,            // see Stop reasons; set when state is passed/failed/stopped
   "baseCommit": "a91c2e0…",      // HEAD of the pane's run folder when the loop started (null outside git)
   "baseline": { "at": "…", "passed": ["c1"], "failed": [] }, // MC-128: the criteria run once before the goal (absent before it ran)
@@ -59,7 +61,7 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "id": "c1",
   "text": "단위 테스트가 모두 통과한다",
   "check": { "kind": "command", "name": "test", "command": "npm test", "cwd": null },
-  "level": "L2",                 // the level it must reach: "L1" | "L2" | "L3" | "L4"
+  "level": "L2",                 // the level it must reach: "L1" | "L2" | "L3" | "L4" | "L5"
   "status": "failed",            // "pending" | "passed" | "failed"
   "evidence": { "level": "L2", "summary": "12 passed, 1 failed", "at": "…", "durationMs": 4100 } // or null
 }
@@ -78,8 +80,8 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   Level L1 informational only: it never makes a loop pass on its own (at least one `command` or `verifyConfig` criterion is required) and
   never blocks a pass or triggers a repair/recheck.
 
-Levels (the wiki's evidence ladder; 0.7.0 runs L1–L4, L5 comes in 0.7.1): L1 build/type/lint, L2 existing tests, L3 a test written for
-this goal, L4 running it for real (a command's output, the browser check).
+Levels (the wiki's evidence ladder; L1–L5, with L5 enforcement added in 0.7.1): L1 build/type/lint, L2 existing tests, L3 a test written for
+this goal, L4 running it for real (a command's output, the browser check), L5 independent verification by another model (`judge`). When any deciding criterion requires `L5`, starting without `judge` is refused (`loop.host.error.l5RequiresJudge`), `Verdict::Unavailable` pauses as `judgeWithheld` rather than accepting, and `Verdict::Met` promotes the criterion's evidence level to `L5`.
 
 ### Iteration
 
@@ -260,7 +262,9 @@ goal is sent, so no turn is spent and the agent is not led to make the missing f
 | `loopPause` | `{ "id" }` | the record |
 | `loopResume` | `{ "id" }` | the record |
 | `loopStop` | `{ "id" }` | the record |
-| `loopForget` | `{ "id" }` | `{ "forgotten" }`; a finished loop leaves the list. A loop with its own bot whose pane is open asks first (a dialog), then closes that pane as the person would, so the bot and the agent pane go too; while its worktree holds unmerged work (or git cannot tell) the dialog offers only to discard it, and keeping it keeps the loop, the bot and the pane. `forgotten` is false when the person kept it. Refused while another loop runs or is paused in that pane, children branch from it, or (with nothing to discard) its agent works. A loop without `bot` (the CLI's) leaves the person's pane alone |
+| `loopComplete` (alias `loopForget`) | `{ "id" }` | `{ "completed", "forgotten" }` (both the same bool). MC-249: 루프 완료 no longer drops the loop: it sets `completedAt` and the loop moves to the page's 완료 group with its report. A loop with its own bot whose pane is open asks first (a dialog), then closes that pane as the person would, so the bot, the agent pane and the worktree go; while its worktree holds unmerged work (or git cannot tell) the dialog offers only to discard it, and keeping it keeps the loop, the bot and the pane. `completed` is false when the person kept it. Refused for a loop that has not finished (`loop.host.error.notFinished`), while another loop runs or is paused in that pane, children branch from it, or (with nothing to discard) its agent works. A loop without `bot` (the CLI's) leaves the person's pane alone |
+| `loopMerge` | `{ "id" }` | MC-248: merges the work of a passed loop's own bot. `{ "merged": true }` once merged; `{ "resolving": true, "said"? }` when the merge met a conflict and the bot was asked to resolve it (the merge step began); `{ "merged": false, "said"? }` when nothing was merged (the person cancelled the merge check, or git said why). Refused unless the loop passed with its own bot and is not merged or completed (`loop.host.error.notMergeable`), while a merge step runs or the loop itself runs (`loop.host.error.merging`), or while its agent works (`loop.host.error.busy`) |
+| `loopDelete` | `{ "ids": string[] }` | `{ "deleted": n }`; MC-249: takes completed loops away for good (record, guard baseline, rounds) after one confirm dialog. Every id must be a completed loop (`completedAt`), else nothing is deleted (`loop.host.error.notCompleted`); `deleted` is 0 when the person cancels |
 | `loopSetEnabled` | `{ "on": bool }` | `{ "enabled": bool }`; the same switch Settings › 일반 › 에이전트 창 › 루프 sets (off until switched on; out of 실험실 since 0.7.0, MC-244) |
 
 Errors the page shows as they come: no such pane, the pane already has a running or paused loop, the pane is busy, no command
@@ -270,6 +274,21 @@ criterion, loops are off, a limit out of range (`loop.host.error.limits`; a mist
 an ordinary request; a check's command that is running is ended, MC-149).  `loopResume` on a paused loop checks the folder as it is first, then repairs; pressed while the record is still
 `pausing`, it cancels the pause. A paused loop does not hold the pane: an ordinary request in it gets the usual verify.
 
+## Merge step (MC-248)
+
+A conflict at the merge is a step of the loop, not the person's chore. `loopMerge` asks the merge check first (as the pane's merge does); on a conflict the host records `mergeStep` and goes on by itself:
+
+```jsonc
+"mergeStep": { "stage": "resolving", "attempt": 1, "startedAt": "…", "at": "…", "note": null, "failed": [] }
+```
+
+1. `resolving`: the bot is asked to bring the base into its branch, resolve the conflicts keeping both sides, and commit (the pane's own resolve prompt).
+2. `checking`: when the bot's turn ends, the criteria are checked again in the bot's worktree (checklist criteria skipped; the guard is not run again, since bringing the base in changes locked config on purpose). The page's progress card shows it like a loop's check.
+3. `repairing`: criteria that failed (`failed`, their ids) go back to the bot with the repair prompt; its turn ends in `checking` again.
+4. `merging`: all passed: merged without asking again (the person already said yes). A new conflict starts `resolving` again.
+
+`attempt` counts the bot's turns; after `MERGE_ATTEMPTS` (3) the step stops as `stuck` with `note` saying why (`loop.host.merge.gaveUp` and the failed criteria, `botEnded`, `notSent`, `notMerged`, or git's words). Merged: `mergeStep` is cleared with `mergedCommit` set. An app restart while a step runs leaves it `stuck` with `note: "appClosed"`; 다시 병합 (or 봇에게 충돌 해결 맡기기) starts it again. The bot's turns in a merge step skip the pane's own turn-end verification. The row chip says 충돌 해결 중 while the step runs.
+
 ## Rounds (MC-151)
 
 `loopRounds { id }` answers `{ rounds: { <run id>: Round }, live: Round | null }`: what each turn (iteration or improvement, by its
@@ -277,7 +296,7 @@ an ordinary request; a check's command that is running is ended, MC-149).  `loop
 the way (`said`), used (`uses` by kind, `helpers`), answered (`answer`), and changed (`files` between the snapshots `base` and `tree`, read
 with `mightyCheckpointDiff`; `more` not listed), and the last result of each of the app's checks after it (`checks`). Texts are redacted
 and cut. They are kept in `<data>/loop-rounds/<loop id>.json`, apart from `loops.json` (pushed whole on every change), and go with
-`loopForget`. A turn not kept (from before MC-151) is read from its pane while that is there. `live` is the turn under way.
+`loopDelete`. A turn not kept (from before MC-151) is read from its pane while that is there. `live` is the turn under way.
 
 The page draws the loop's turns as one line of time, the newest first and open: each judgement with the turn it came after, and why the
 turn was asked for (the goal, the checks that had failed, the judge, the guard).
@@ -303,9 +322,16 @@ The pane model is not changed.
 - **Security & reliability hardening**: `.cargo/config.toml` / `.cargo/config` are locked by the guard; `.rs` files count only Rust `#[ignore` skips (`count_skips_for`) so `Iterator::skip` never false-positives; `tests_ran` uses saturating arithmetic; local guard file scans reject symlinks/root escapes and bound RAM reads; `strip_steering()` removes all symlinks and additional agent instruction files; judge prompts redact `worktree.env` secrets; `guard_path()` validates `loop_id`; `StoreCell` persists `loops.json` outside the state lock with monotonic revision checks so concurrent saves never overwrite newer state with stale snapshots; evicted loop rounds are cleaned from disk; web/mobile sanitize display text against control/Bidi characters and prevent CommonMark fenced code block breakout on Markdown export.
 - **Audit, MightyWork tasks, wiki & follow-up backlog**: recorded in [`docs/loops-v070.md`](loops-v070.md).
 
+## v0.7.1: L5 Evidence Ladder, Rust Inline-Test Guard & Remote Resume Hardening (MC-246)
+
+- **L5 evidence rung (`Level::L5`)**: `Level` now includes `L5` across the Rust engine (`mighty-delegation`), host validation (`src-tauri`), and web UI (`LoopReportSummary`). Criteria requiring `L5` reject starts without an independent judge (`loop.host.error.l5RequiresJudge`), refuse to silently pass when the judge is unavailable (`judgeWithheld`), promote passed L5 criterion evidence to `L5` on `Verdict::Met`, and surface `reachedLevel` / `l5Verified` (`L5`) in the report summary and Markdown export.
+- **Per-test-name tracking for Rust inline tests (MC-246)**: `FileMark` records sorted Rust test function names (`test_names`, omitted from JSON when empty for baseline compatibility). Deleting a baseline inline Rust `#[test]` while adding an unrelated dummy test in another file now raises `testsRemoved`, while legitimately moving a test function into another `.rs` file preserves its name and stays clean.
+- **Disabled Rust `#[cfg(...)]` test detection (MC-246)**: `count_skips_for` detects unconditionally false `#[cfg(...)]` expressions (`#[cfg(any())]`, `#[cfg(false)]`, `#[cfg(FALSE)]`, `#[cfg(not(all()))]`, `#[cfg(all(test, any()))]`) without false-positiving on legitimate predicates (`#[cfg(not(test))]`, `#[cfg(any(unix, windows))]`, `#[cfg(feature = "false")]`). Both local and SSH scans re-read baseline inline-test `.rs` files unconditionally so replacing `#[cfg(test)]` with `#[cfg(any())]` is always caught as `skipAdded`.
+- **Remote `resume` switch enforcement (MC-246)**: both `loops::resume` and phone `POST /m1/loops/{id}/resume` (`phone_loops::check_with_enabled`) refuse `resume` with `loop.host.error.off` when the host's Loops switch is off, while `pause` and `stop` remain allowed.
+
 ## Persistence
 
-`<data>/loops.json` (`{ enabled, loops }`, the newest 50; past that the oldest finished go), each loop's guard baseline in
+`<data>/loops.json` (`{ enabled, loops }`, the newest 50; past that the oldest completed go, then the oldest finished), each loop's guard baseline in
 `<data>/loop-guards/<id>.json`. On start the app reads it; a loop that was `running` comes back `paused` (`stopReason` unset), so the
 person resumes it.
 

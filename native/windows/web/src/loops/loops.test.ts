@@ -23,7 +23,7 @@ import {
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
   iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
   defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, rowChip, stateChip, toggleDraftCriterion, toggleLens,
-  formatElapsed, loopContinues, loopMergeAction, loopOfBotPane, loopOffersResolve, loopReview, offersDiscard, loopStages, progressLine, progressWords, verdictChip,
+  formatElapsed, loopContinues, loopMergeAction, MERGE_ATTEMPTS, mergeStepActive, mergeStepLine, loopOfBotPane, loopOffersResolve, loopReview, offersDiscard, loopStages, progressLine, progressWords, verdictChip,
 } from './model';
 import { buildLoopReport } from './report';
 import type { LoopIteration, LoopRecord } from './types';
@@ -186,8 +186,18 @@ describe('loop grouping and counts (MC-119)', () => {
       waiting: 1,
       running: 2,
       finished: 2,
+      completed: 0,
       total: 5,
     });
+  });
+
+  it('keeps a loop the person completed in its own 완료 group, last (MC-249)', () => {
+    const done = { ...passed, id: 'done', completedAt: '2026-12-05T10:00:00Z' };
+    expect(loopGroup(done)).toBe('completed');
+    expect(loopGroup(passed)).toBe('finished');
+    expect(groupLoops([done, running, passed]).map((g) => g.group)).toEqual(['running', 'finished', 'completed']);
+    expect(loopCounts([done, passed]).completed).toBe(1);
+    expect(loopCounts([done, passed]).finished).toBe(1);
   });
 
   it('matches sidebar search against title, goal, stop reason, and criteria', () => {
@@ -812,11 +822,44 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect(conflicted.match(/loop-btn primary/g)).toHaveLength(1);
     expect(conflicted).toContain('data-testid="loop-merge-note"');
     // While the bot works in its pane the merge waits.
-    const working = hero({ mergeBlocked: true, mergeNote: 'loop.ui.detail.resolving' });
+    const working = hero({ mergeBlocked: true, mergeNote: 'loop.ui.merge.now.resolving' });
     expect(working).not.toContain('data-testid="loop-resolve"');
     expect(working).toMatch(/data-testid="loop-merge" data-action="merge" disabled=""/);
-    expect(working).toContain('loop.ui.detail.resolving');
+    expect(working).toContain('loop.ui.merge.now.resolving');
     expect(hero({})).not.toContain('data-testid="loop-merge-note"');
+  });
+
+  it('MC-248: a conflict is a step of the loop: the bot resolves, the criteria are checked again, then it merges', () => {
+    const t = (key: string, vars?: Record<string, unknown>) => (vars ? `${key}${JSON.stringify(vars)}` : key);
+    const step = (stage: 'resolving' | 'checking' | 'repairing' | 'merging' | 'stuck', extra: Record<string, unknown> = {}) =>
+      makeLoop({ state: 'passed', bot: 'cloud', mergeStep: { stage, attempt: 1, startedAt: '2026-12-05T00:00:00Z', ...extra } });
+    expect(MERGE_ATTEMPTS).toBe(3);
+    expect(mergeStepActive(makeLoop({ state: 'passed', bot: 'cloud' }))).toBe(false);
+    expect(mergeStepActive(step('resolving'))).toBe(true);
+    expect(mergeStepActive(step('stuck'))).toBe(false);
+    expect(mergeStepLine(makeLoop({ state: 'passed' }), 'main', t)).toBeNull();
+    expect(mergeStepLine(step('resolving'), 'main', t)).toBe('loop.ui.merge.now.resolving{"base":"main","attempt":1,"max":3}');
+    expect(mergeStepLine(step('merging'), 'dev', t)).toBe('loop.ui.merge.now.merging{"base":"dev"}');
+    // A repair says which criteria failed, by their titles.
+    const repairing = step('repairing', { attempt: 2, failed: ['c1'] });
+    expect(mergeStepLine(repairing, 'main', t)).toContain('loop.ui.merge.failed');
+    expect(mergeStepLine(step('stuck', { note: 'appClosed' }), 'main', t)).toBe('loop.ui.merge.stuck{"reason":"loop.ui.merge.appClosed"}');
+    expect(mergeStepLine(step('stuck', { note: 'no luck' }), 'main', t)).toBe('loop.ui.merge.stuck{"reason":"no luck"}');
+    // The row says the bot is at the conflict while the step runs; once stuck it waits to be merged again.
+    expect(rowChip(step('checking'), true, t).label).toBe('loop.ui.merge.chip');
+    expect(rowChip(step('stuck'), true, t).label).toBe('loop.ui.state.mergeWaiting');
+
+    const services = { bridge: { call: () => Promise.resolve(null) }, store: new Store(), t: (key: string) => key } as unknown as AppServices;
+    const hero = (loop: LoopRecord) => renderToStaticMarkup(createElement(
+      ServicesContext.Provider, { value: services },
+      createElement(LoopFinishBar, { loop, report: buildLoopReport(loop, null, true), onViewPane: () => {}, onMerge: () => {}, mergeAction: 'merge' }),
+    ));
+    const checking = hero(step('checking', { attempt: 1 }));
+    expect(checking).toContain('data-testid="loop-merge-step" data-stage="checking"');
+    expect(checking).toMatch(/<li class="done">.*loop\.ui\.merge\.stage\.resolving/);
+    expect(checking).toMatch(/<li class="now" aria-current="step">loop\.ui\.merge\.stage\.checking/);
+    expect(checking).toMatch(/<li class="later">loop\.ui\.merge\.stage\.merging/);
+    expect(hero(makeLoop({ state: 'passed', bot: 'cloud' }))).not.toContain('loop-merge-step');
   });
 
   it('MC-138: the sheet says where the goal and changes go, unless nobody judges', () => {
@@ -858,7 +901,11 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect([resumed.state, resumed.pausing]).toEqual(['running', false]);
     const stopped = await bridge.call<LoopRecord>('loopStop', { id: 'loop-ci-214' });
     expect(stopped.state).toBe('stopped');
-    expect(await bridge.call('loopForget', { id: 'loop-ci-214' })).toEqual({ forgotten: true });
+    // MC-249: 루프 완료 keeps the loop in 완료; only 지우기 takes it away.
+    expect(await bridge.call('loopComplete', { id: 'loop-ci-214' })).toEqual({ completed: true, forgotten: true });
+    const kept = await bridge.call<{ enabled: boolean; loops: LoopRecord[] }>('loopList', {});
+    expect(kept.loops.find((l) => l.id === 'loop-ci-214')?.completedAt).toBeTruthy();
+    expect(await bridge.call('loopDelete', { ids: ['loop-ci-214'] })).toEqual({ deleted: 1 });
     const after = await bridge.call<{ enabled: boolean; loops: LoopRecord[] }>('loopList', {});
     expect(after.loops.some((l) => l.id === 'loop-ci-214')).toBe(false);
   });

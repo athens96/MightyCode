@@ -638,6 +638,10 @@ pub fn arguments(
                 system_prompt.push_str("\n\n");
                 system_prompt.push_str(&mem);
             }
+            if request.computer_use_guidance {
+                system_prompt.push_str("\n\n");
+                system_prompt.push_str(&crate::computer_use::guidance_block(request.unattended));
+            }
             args.push(system_prompt);
             if let Some(turns) = settings.max_turns {
                 args.push("--max-turns".into());
@@ -687,6 +691,9 @@ pub fn arguments(
             }
             if let Some(mem) = crate::model::memory_block(request.memory_context.as_deref()) {
                 dev_instructions.push(mem);
+            }
+            if request.computer_use_guidance {
+                dev_instructions.push(crate::computer_use::guidance_block(request.unattended));
             }
             if !dev_instructions.is_empty() {
                 args.push("-c".into());

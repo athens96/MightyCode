@@ -1252,6 +1252,73 @@ async fn resolve_action(host: &Arc<Host>, id: &str) -> Option<String> {
     if sent { None } else { said }
 }
 
+/// MC-248: how a loop's merge went.
+pub(crate) enum LoopMerge {
+    Merged,
+    /// Refused for a conflict: the bot can be asked to resolve it.
+    Conflict(String),
+    /// Not merged for another reason (what the merge said), or nothing was said (declined, or the pane cannot be written to).
+    NotMerged(Option<String>),
+}
+
+/// MC-248: the loop's bot pane `id` merged from the loop: committed first when its worktree holds changes, else merged as it is.
+/// `ask`: the pre-merge checks may ask first (the person pressed 병합); the merge after a resolved conflict does not ask again.
+pub(crate) async fn merge_for_loop(host: &Arc<Host>, id: &str, ask: bool) -> LoopMerge {
+    let Some(pane) = host.view().snapshot.session(id).and_then(|session| session.pane_worktree.clone()) else {
+        return LoopMerge::NotMerged(None);
+    };
+    let changed = match place_of(host, id).await {
+        Some(place) => own_status(&place, &pane).await.is_none_or(|s| s.changed_files > 0),
+        None => true,
+    };
+    let action = if changed { "commitMerge" } else { "merge" };
+    let said = if ask {
+        Box::pin(merge_action(host, id, action)).await
+    } else {
+        if writes_refused(host, id, &pane).await {
+            return LoopMerge::NotMerged(None);
+        }
+        let mut said: Said = (false, None);
+        busy(host, id, async { said = merge_pane(host, id, &pane, changed).await }).await;
+        if said.0 {
+            Box::pin(clean_up_after_merge(host, id, false)).await;
+            None
+        } else {
+            said.1
+        }
+    };
+    let merged = host.view().snapshot.session(id).is_none_or(|s| s.pane_worktree.as_ref().is_none_or(|p| p.merged_commit.is_some()));
+    match said {
+        None if merged => LoopMerge::Merged,
+        Some(text) if lock(&STATE).conflicts.contains(id) => LoopMerge::Conflict(text),
+        other => LoopMerge::NotMerged(other),
+    }
+}
+
+/// MC-248: the loop's bot asked to bring its base in and resolve the conflict. Why it was not sent, when it was not.
+pub(crate) async fn resolve_for_loop(host: &Arc<Host>, id: &str) -> Option<String> {
+    Box::pin(resolve_action(host, id)).await
+}
+
+/// MC-248: `prompt` sent to the loop's bot pane `id` as its next run, as the conflict request is. Why it was not sent, when it was not.
+pub(crate) async fn ask_pane(host: &Arc<Host>, id: &str, prompt: &str) -> Option<String> {
+    let session = host.view().snapshot.session(id).cloned()?;
+    let mut request = StartRunRequest::new(session.id(), session.workspace_id(), "claude", prompt);
+    request.model = session.model().to_string();
+    request.provider = session.provider().to_string();
+    request.settings = session.settings.clone();
+    request.resume_id = session.resume_id.clone();
+    let started = match host.engine() {
+        Ok(runs) => runs.service.start(request).await.map_err(|error| error.to_string()),
+        Err(error) => Err(error),
+    };
+    match started {
+        Ok(Some(_)) => None,
+        Ok(None) => Some(host.locale.get("remote.error.startFailed")),
+        Err(reason) => Some(reason),
+    }
+}
+
 /// C# `PaneWorktreeAction`: one of the bar's actions on the worktree pane `id`.
 async fn pane_action(host: &Arc<Host>, id: &str, action: &str) {
     let Some(session) = host.view().snapshot.session(id).cloned() else { return };

@@ -4,11 +4,11 @@ import { useServices } from '../app/context';
 import { Markdown } from '../conversation/MarkdownView';
 import { useReferenceClick, useReferenceKey } from '../conversation/referenceClick';
 import { Icon } from '../icons/Icon';
-import { sanitizeDisplayText, verdictChip } from './model';
+import { MERGE_STAGES, sanitizeDisplayText, verdictChip } from './model';
 import { turnLabel } from './LoopRoundCard';
 import { reportSteps, type LoopReportSummary as ReportData } from './report';
 import { whyTurn, type LoopRoundsAnswer } from './rounds';
-import type { LoopRecord } from './types';
+import type { LoopMergeStep, LoopRecord } from './types';
 
 /** How many turns the report tells before the rest is asked for. */
 const STEPS_SHOWN = 6;
@@ -131,7 +131,12 @@ export function finishStepStates(
   open: boolean,
   hasHandoff: boolean,
   handoffVisited: boolean,
+  completed = false,
 ): { merge: FinishStepState; release: FinishStepState | null; close: FinishStepState } {
+  // MC-249: completed by the person: every step is behind it.
+  if (completed) {
+    return { merge: 'done', release: hasHandoff ? 'done' : null, close: 'done' };
+  }
   if (open) {
     return { merge: 'now', release: hasHandoff ? 'later' : null, close: 'later' };
   }
@@ -142,6 +147,29 @@ export function finishStepStates(
     return { merge: 'done', release: 'now', close: 'later' };
   }
   return { merge: 'done', release: 'done', close: 'now' };
+}
+
+/** MC-248: the merge as a step of the loop: 충돌 해결 → 다시 검사 → 고치기 → 병합, the stage it is at marked. */
+function MergeStepStrip({ step }: { step: LoopMergeStep }) {
+  const { t } = useServices();
+  const at = MERGE_STAGES.indexOf(step.stage as (typeof MERGE_STAGES)[number]);
+  return (
+    <div className="loop-merge-step" data-testid="loop-merge-step" data-stage={step.stage}>
+      <span className={`tone-dot ${step.stage === 'stuck' ? 'dot-wait' : 'dot-run'}`} aria-hidden="true" />
+      <span className="loop-merge-step-title">{t('loop.ui.merge.title')}</span>
+      <ol aria-label={t('loop.ui.merge.title')}>
+        {MERGE_STAGES.map((stage, index) => {
+          const state = at < 0 ? 'later' : index < at ? 'done' : index === at ? 'now' : 'later';
+          return (
+            <li key={stage} className={state} aria-current={state === 'now' ? 'step' : undefined}>
+              {state === 'done' ? <Icon name="circle-check" size={12} weight={2.2} /> : null}
+              {t(`loop.ui.merge.stage.${stage}`)}
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
 }
 
 /** Under the report of a loop that passed, always in sight: merge its work, hand off to main project/release, then finish the loop. */
@@ -186,7 +214,8 @@ export const LoopFinishBar = memo(function LoopFinishBar({
   const knownBase = sanitizeDisplayText((loop.mergedBaseBranch || baseBranch || '').trim());
   const base = knownBase || 'main';
   const hasHandoff = Boolean(onOpenGit || onOpenTasks || onOpenWorkMap);
-  const steps = finishStepStates(open, hasHandoff, handoffVisited);
+  const completed = Boolean(loop.completedAt);
+  const steps = finishStepStates(open, hasHandoff, handoffVisited, completed);
   const words = open ? t('loop.ui.finish.open', { base })
     : review === 'merged' ? t('loop.ui.detail.merged', { sha: sanitizeDisplayText((loop.mergedCommit ?? '').slice(0, 8)) })
       : review === 'closed' ? t('loop.ui.detail.reviewClosed')
@@ -209,18 +238,19 @@ export const LoopFinishBar = memo(function LoopFinishBar({
                 </li>
               )}
               <li className={steps.close} aria-current={steps.close === 'now' ? 'step' : undefined}>
-                <span className="loop-finish-number">{hasHandoff ? 3 : 2}</span>
+                {steps.close === 'done' ? <Icon name="circle-check" size={14} weight={2.2} /> : <span className="loop-finish-number">{hasHandoff ? 3 : 2}</span>}
                 {t('loop.ui.detail.closeLoop')}
               </li>
             </ol>
           )}
+          {open && loop.mergeStep && <MergeStepStrip step={loop.mergeStep} />}
           <p className="loop-finish-text">{words}</p>
           {!open && review === 'merged' && hasHandoff && (
             <p className="loop-finish-text" data-testid="loop-finish-merged-next">
               {knownBase ? t('loop.ui.finish.mergedNext', { base: knownBase }) : t('loop.ui.finish.mergedNextGeneric')}
             </p>
           )}
-          {!open && <p className="loop-finish-text">{t('loop.ui.finish.closeNote')}</p>}
+          {!open && <p className="loop-finish-text" data-testid="loop-finish-close-note">{t(completed ? 'loop.ui.finish.completedNote' : 'loop.ui.finish.closeNote')}</p>}
           {open && mergeNote && <p className="loop-finish-note" role="status" data-testid="loop-merge-note">{mergeNote}</p>}
         </div>
         <div className="loop-finish-actions">
@@ -283,7 +313,7 @@ export const LoopFinishBar = memo(function LoopFinishBar({
               <span>{t('loop.ui.finish.openWorkMap')}</span>
             </button>
           )}
-          {!open && onCloseLoop && (
+          {!open && onCloseLoop && !completed && (
             <button type="button" className="loop-btn primary" data-testid="loop-close-loop" disabled={busy}
               title={t('loop.ui.detail.closeLoopHelp')} onClick={onCloseLoop}>
               <Icon name="circle-check" size={14} weight={2.2} />

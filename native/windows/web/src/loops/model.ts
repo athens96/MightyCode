@@ -6,8 +6,8 @@ import type {
   WorkspaceLoopStartArgs,
 } from './types';
 
-export type LoopGroup = 'waiting' | 'running' | 'finished';
-export const loopGroups: readonly LoopGroup[] = ['waiting', 'running', 'finished'];
+export type LoopGroup = 'waiting' | 'running' | 'finished' | 'completed';
+export const loopGroups: readonly LoopGroup[] = ['waiting', 'running', 'finished', 'completed'];
 
 export type LoopTone = 'wait' | 'run' | 'done' | 'err' | 'stop';
 
@@ -15,6 +15,7 @@ export const loopGroupKeys: Record<LoopGroup, string> = {
   waiting: 'loop.ui.group.waiting',
   running: 'loop.ui.group.running',
   finished: 'loop.ui.group.finished',
+  completed: 'loop.ui.group.completed',
 };
 
 const knownStopKeys: Readonly<Record<string, string>> = {
@@ -62,11 +63,14 @@ export function hasGuardFlags(loop: Pick<LoopRecord, 'guard'>): boolean {
 /**
  * Which sidebar group a loop belongs to:
  * - finished: passed / failed / stopped
+ * - completed (완료): finished and completed by the person (MC-249)
  * - waiting (나를 기다림): paused, the one state that needs the person
  * - running (도는 중): running, guard flags or not (the driver repairs those itself, so they need no one)
  */
-export function loopGroup(loop: Pick<LoopRecord, 'state' | 'guard'>): LoopGroup | null {
+export function loopGroup(loop: Pick<LoopRecord, 'state' | 'guard' | 'completedAt'>): LoopGroup | null {
   if (loop.state === 'draft') return null;
+  // MC-249: completed by the person (루프 완료): kept apart, to be deleted from there.
+  if (loop.completedAt && isFinished(loop)) return 'completed';
   if (isFinished(loop)) return 'finished';
   if (loop.state === 'paused') return 'waiting';
   return 'running';
@@ -80,17 +84,19 @@ export function groupLoops(loops: readonly LoopRecord[]): { group: LoopGroup; lo
 }
 
 /** Counts per group for the sidebar tab badge and tooltip. */
-export function loopCounts(loops: readonly LoopRecord[]): { waiting: number; running: number; finished: number; total: number } {
+export function loopCounts(loops: readonly LoopRecord[]): { waiting: number; running: number; finished: number; completed: number; total: number } {
   let waiting = 0;
   let running = 0;
   let finished = 0;
+  let completed = 0;
   for (const loop of loops) {
     const g = loopGroup(loop);
     if (g === 'waiting') waiting += 1;
     else if (g === 'running') running += 1;
     else if (g === 'finished') finished += 1;
+    else if (g === 'completed') completed += 1;
   }
-  return { waiting, running, finished, total: waiting + running + finished };
+  return { waiting, running, finished, completed, total: waiting + running + finished + completed };
 }
 
 /** Whether a loop matches the sidebar search query. */
@@ -559,9 +565,42 @@ export function stateChip(loop: Pick<LoopRecord, 'state' | 'guard' | 'pausing'>,
   return { label: t('loop.ui.state.running'), tone: 'run' };
 }
 
+/** MC-248: how many times the bot is asked to resolve or repair before the merge step stops (the host's MERGE_ATTEMPTS). */
+export const MERGE_ATTEMPTS = 3;
+
+/** MC-248: the merge step is under way (the bot resolves or repairs, the criteria are checked, or it is being merged). */
+export function mergeStepActive(loop: Pick<LoopRecord, 'mergeStep'>): boolean {
+  return !!loop.mergeStep && loop.mergeStep.stage !== 'stuck';
+}
+
+/** MC-248: the four stages shown in order; a stuck step stays on the stage it reached last, as far as it can be told. */
+export const MERGE_STAGES = ['resolving', 'checking', 'repairing', 'merging'] as const;
+
+/** MC-248: what the merge step says now (one line), or null when there is no step. */
+export function mergeStepLine(loop: Pick<LoopRecord, 'mergeStep' | 'criteria'>, base: string, t: Translate): string | null {
+  const step = loop.mergeStep;
+  if (!step) return null;
+  const max = MERGE_ATTEMPTS;
+  switch (step.stage) {
+    case 'resolving': return t('loop.ui.merge.now.resolving', { base, attempt: step.attempt, max });
+    case 'checking': return t('loop.ui.merge.now.checking');
+    case 'repairing': {
+      const line = t('loop.ui.merge.now.repairing', { attempt: step.attempt, max });
+      const failed = (step.failed ?? []).map((id) => failedCriterionLabel(id, loop.criteria));
+      return failed.length ? `${line} · ${t('loop.ui.merge.failed', { checks: failed.join(', ') })}` : line;
+    }
+    case 'merging': return t('loop.ui.merge.now.merging', { base });
+    case 'stuck': {
+      const reason = step.note === 'appClosed' ? t('loop.ui.merge.appClosed') : (step.note || '');
+      return t('loop.ui.merge.stuck', { reason });
+    }
+  }
+}
+
 /** MC-231: the chip of a loop's row: one that passed says where its work is (waiting to be merged, or merged and left to finish). */
 export function rowChip(loop: LoopRecord, paneOpen: boolean, t: Translate): { label: string; tone: LoopTone } {
   const review = loopReview(loop, paneOpen);
+  if (review === 'open' && mergeStepActive(loop)) return { label: t('loop.ui.merge.chip'), tone: 'run' };
   if (review === 'open') return { label: t('loop.ui.state.mergeWaiting'), tone: 'wait' };
   if (review === 'merged') return { label: t('loop.ui.state.merged'), tone: 'done' };
   return stateChip(loop, t);

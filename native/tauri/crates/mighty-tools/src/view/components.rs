@@ -758,3 +758,257 @@ pub fn components_tab(ui: &mut Ui, model: &ComponentsModel<'_>, actions: &Compon
     )));
     El::stack(false, metrics::SPACING_SM, parts).mark("cards")
 }
+
+// ── MC-172: Computer-use tools in Settings › 구성 요소 ───────────────────────────────────────────────────────────────
+
+use crate::setup::computer_use::{ComputerUseCatalog, ComputerUseItem, ComputerUseProbeResult, ToolRole};
+
+/// State for the computer-use tools & one-time upgrade offer shown inside Settings › 구성 요소.
+pub struct ComputerUseSection<'a> {
+    pub catalog: &'a ComputerUseCatalog,
+    pub results: &'a std::collections::BTreeMap<String, ComputerUseProbeResult>,
+    pub offer_visible: bool,
+    pub running: bool,
+}
+
+/// Callbacks for computer-use rows and the one-time upgrade offer banner.
+pub trait ComputerUseActions: Send + Sync {
+    /// Install one computer-use tool + multi-agent skills (always via confirmation + terminal).
+    fn install_item(&self, id: &str);
+    /// Install the platform's default computer-use tools (always via confirmation + terminal).
+    fn install_defaults(&self);
+    /// Dismiss the one-time v0.7.1 upgrade notice for existing users.
+    fn dismiss_offer(&self);
+    /// Open macOS System Settings for Accessibility / Screen Recording (user-initiated only).
+    fn open_mac_permissions(&self);
+}
+
+fn computer_use_row(
+    ui: &Ui,
+    model: &ComponentsModel<'_>,
+    section: &ComputerUseSection<'_>,
+    item: &ComputerUseItem,
+    actions: &ComponentsActions,
+    cu_actions: &Arc<dyn ComputerUseActions>,
+) -> (El, bool) {
+    let platform = model.screen.platform();
+    let probe = section.results.get(&item.id);
+    let state = probe.map(|p| p.state).unwrap_or(SetupProbeState::Missing);
+    let (words, tone, problem) = match state {
+        SetupProbeState::Installed => (strings::get("setup.status.installed"), Tone::Ok, false),
+        SetupProbeState::NeedsAttention => (strings::get("setup.status.attention"), Tone::Warn, true),
+        SetupProbeState::Outdated | SetupProbeState::Unverified => (strings::get("settings.components.statusUpdateAvailable"), Tone::Warn, true),
+        SetupProbeState::Missing => (account_copy::status_not_installed(), Tone::Neutral, true),
+    };
+    let needs_mac_perms =
+        platform == SetupPlatform::MacOS && probe.and_then(|p| p.attention_key) == Some("computerUse.status.macPermissionsNeeded");
+
+    let mut name = vec![text(ui, item.title(), TextStyle::size(13.0).medium())];
+    if item.default_install {
+        name.push(ui.settings_capsule(
+            strings::get("computerUse.badge.default"),
+            ui.brush(Token::Accent),
+            ui.brush_at(Token::Accent, 0.15),
+            9.0,
+            3.0,
+        ));
+    }
+    name.push(text(ui, item.pinned_version.clone(), TextStyle::size(11.0).ink(Token::Ink2).mono()));
+
+    let busy = section.running || model.screen.running();
+    let install_btn = |prominent: bool| {
+        let act = cu_actions.clone();
+        let id = item.id.clone();
+        push(ui, "settings.components.installButton", format!("components-install-{id}"), prominent, !busy, move || act.install_item(&id))
+    };
+    let update_btn = || {
+        let act = cu_actions.clone();
+        let id = item.id.clone();
+        push(ui, "setup.button.update", format!("components-install-{id}"), false, !busy, move || act.install_item(&id))
+    };
+    let perms_btn = |prominent: bool| {
+        let act = cu_actions.clone();
+        push(ui, "computerUse.button.openMacSettings", format!("components-mac-perms-{}", item.id), prominent, true, move || {
+            act.open_mac_permissions()
+        })
+    };
+    let primary = if needs_mac_perms {
+        Some(perms_btn(true))
+    } else if state != SetupProbeState::Installed {
+        Some(install_btn(true))
+    } else {
+        None
+    };
+
+    let mut buttons = Vec::new();
+    if needs_mac_perms {
+        buttons.push(perms_btn(true));
+        buttons.push(install_btn(false));
+    } else if state != SetupProbeState::Installed {
+        buttons.push(install_btn(true));
+    } else {
+        buttons.push(update_btn());
+    }
+    if item.role == ToolRole::Screen && platform == SetupPlatform::MacOS && !needs_mac_perms {
+        buttons.push(perms_btn(false));
+    }
+    if let Some(entry) = item.entry(platform) {
+        let url = entry.source.to_string();
+        let comp = actions.components.clone();
+        buttons.push(push(ui, "setup.button.openPage", format!("components-page-{}", item.id), false, true, move || {
+            comp.open_page(&url)
+        }));
+    }
+
+    let mut lines = Vec::new();
+    if let Some(p) = probe
+        && let Some(attention_key) = p.attention_key
+    {
+        let attention_text = if attention_key == "computerUse.status.skillsMissing" {
+            format!("{} ({}/{})", strings::get(attention_key), p.skills_found, p.skills_expected)
+        } else {
+            strings::get(attention_key)
+        };
+        lines.push(text(ui, attention_text, TextStyle::size(11.0).ink(Token::WaitText)));
+    }
+    let meta_summary = strings::get_with(
+        "computerUse.meta.summaryLine",
+        &[
+            ("role", &strings::get(item.role.label_key())),
+            ("permission", &strings::get(&item.permission_target_key)),
+            ("telemetry", &strings::get(&item.telemetry_key)),
+            ("license", &item.license),
+        ],
+    );
+    lines.push(text(ui, meta_summary, TextStyle::size(11.0).ink(Token::Ink2)));
+    lines.push(text(ui, item.description(), TextStyle::size(11.0).ink(Token::Ink2)));
+    lines.push(text(ui, strings::get(&item.boundary_key), TextStyle::size(11.0).ink(Token::Ink3)));
+
+    let parts = RowParts {
+        id: item.id.clone(),
+        title: item.title(),
+        aid: format!("{ROW_ID_PREFIX}{}", item.id),
+        mark: ui.settings_symbol(glyph::TOOL, 13.0, Token::Ink2),
+        name,
+        account: None,
+        facts: Facts { words, tone, problem, turning: false, need: None },
+        pill_aid: format!("components-status-{}", item.id),
+        primary,
+        lines,
+        buttons,
+    };
+    (row(ui, model, parts, actions), problem)
+}
+
+fn upgrade_offer_banner(ui: &Ui, section: &ComputerUseSection<'_>, cu_actions: &Arc<dyn ComputerUseActions>) -> El {
+    let install = cu_actions.clone();
+    let dismiss = cu_actions.clone();
+    let title = text(ui, strings::get("computerUse.offer.title"), TextStyle::size(13.0).medium());
+    let body = text(ui, strings::get("computerUse.offer.body"), TextStyle::size(11.0).ink(Token::Ink2));
+    let buttons = El::stack(
+        true,
+        metrics::SPACING_SM,
+        vec![
+            push(ui, "computerUse.offer.installButton", "components-cu-offer-install".into(), true, !section.running, move || {
+                install.install_defaults()
+            }),
+            push(ui, "computerUse.offer.dismissButton", "components-cu-offer-dismiss".into(), false, true, move || {
+                dismiss.dismiss_offer()
+            }),
+        ],
+    );
+    let mut rows = ui.settings_rows();
+    rows.add(El::stack(false, metrics::SPACING_SM, vec![title, body, buttons]));
+    ui.settings_card(rows.finish()).aid("components-computer-use-offer")
+}
+
+/// Settings › 구성 요소 with v0.7.1 computer-use tools & one-time upgrade offer integrated into the `도구` group.
+/// Keeps [`components_tab`] untouched for existing callers and contract tests.
+pub fn components_tab_with_computer_use(
+    ui: &mut Ui,
+    model: &ComponentsModel<'_>,
+    actions: &ComponentsActions,
+    computer_use: &ComputerUseSection<'_>,
+    cu_actions: &Arc<dyn ComputerUseActions>,
+) -> El {
+    let items = model.screen.items();
+    let platform = model.screen.platform();
+    let only = model.view.problems_only;
+    let mut groups = vec![];
+    let mut problems = 0;
+
+    for group in Group::ALL {
+        let members: Vec<&SetupItem> = items.iter().copied().filter(|item| Group::of(model.screen, item) == group).collect();
+        let mut built = vec![];
+        for item in &members {
+            built.push(match item.provider() {
+                Some(provider) => agent_row(ui, model, Some(item), provider, actions),
+                None => item_row(ui, model, item, actions),
+            });
+        }
+        if group == Group::Tools {
+            for cu_item in computer_use.catalog.items_for(platform) {
+                built.push(computer_use_row(ui, model, computer_use, cu_item, actions, cu_actions));
+            }
+        }
+        if group == Group::Agents && members.is_empty() {
+            for account in &model.accounts.rows {
+                built.push(agent_row(ui, model, None, &account.status.provider, actions));
+            }
+        }
+        problems += built.iter().filter(|(_, problem)| *problem).count();
+        let mut rows: Vec<El> = built.into_iter().filter(|(_, problem)| !only || *problem).map(|(row, _)| row).collect();
+        if !only {
+            if group == Group::Agents {
+                let listed: Vec<&str> = members.iter().filter_map(|item| item.provider()).collect();
+                rows.extend(
+                    model
+                        .updates
+                        .results
+                        .iter()
+                        .filter(|result| !listed.contains(&result.provider.as_str()))
+                        .map(|result| updates::result_line(ui, result)),
+                );
+            }
+            if group == Group::Plugins {
+                rows.extend(
+                    model.updates.plugin_results.iter().map(|(provider, result)| updates::plugin_result_line(ui, provider, result)),
+                );
+            }
+        }
+        if !rows.is_empty() {
+            groups.push((group, rows));
+        }
+    }
+
+    let mut parts = vec![header(ui, model, problems, actions)];
+    if computer_use.offer_visible {
+        parts.push(upgrade_offer_banner(ui, computer_use, cu_actions));
+    }
+    let abandon = actions.components.clone();
+    parts.extend(notices(ui, model.screen, move || abandon.abandon()));
+    if only && groups.is_empty() {
+        parts.push(
+            text(ui, strings::get("settings.components.noProblems"), TextStyle::size(12.0).ink(Token::Ink2)).aid("components-no-problems"),
+        );
+    }
+    let mut list = vec![];
+    for (group, rows) in groups {
+        list.push(heading(ui, strings::get(group.title_key()), format!("components-group-{}", group.id())));
+        let mut card = ui.settings_rows();
+        for row in rows {
+            card.add(row);
+        }
+        list.push(ui.settings_card(card.finish()));
+    }
+    parts.push(El::stack(false, metrics::SPACING_SM, list).aid(LIST_ID));
+    parts.push(heading(ui, strings::get("settings.components.groupAutoUpdate"), "components-group-automatic".into()));
+    parts.push(automatic(ui, model, actions));
+    parts.push(text(ui, strings::get(description_key(model.screen)), TextStyle::size(11.0).ink(Token::Ink2)).margin(Thickness::new(
+        metrics::SPACING_LG,
+        metrics::SPACING_XS,
+        metrics::SPACING_LG,
+        0.0,
+    )));
+    El::stack(false, metrics::SPACING_SM, parts).mark("cards")
+}

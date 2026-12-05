@@ -646,14 +646,48 @@ impl CodexApprovalChannel {
             effects.push(Effect::Warning("Codex approval contents exceeded the complete-display limit.".into()));
             return;
         }
-        let (tool, summary) =
+        let computer_use = if command {
+            meta::text(parameters, "command").map(|cmd| {
+                crate::computer_use::evaluate_command(
+                    cmd,
+                    &crate::computer_use::RunPolicyContext {
+                        permission_mode: self.request.settings().permission_mode,
+                        unattended: self.request.unattended,
+                        provider: "codex".into(),
+                    },
+                )
+            })
+        } else {
+            None
+        };
+        if let Some(crate::computer_use::PolicyDecision::Deny(deny_reason)) = &computer_use {
+            self.reply(raw_id, json!({"decision": "decline"}));
+            effects.push(Effect::Warning(deny_reason.user_warning()));
+            return;
+        }
+        let (tool, default_summary) =
             if command { ("command_execution", "Command execution approval") } else { ("file_change", "File change approval") };
+        let summary_owned;
+        let summary = match &computer_use {
+            Some(crate::computer_use::PolicyDecision::AllowWithApproval(pres)) => {
+                summary_owned = pres.summary.clone();
+                summary_owned.as_str()
+            }
+            _ => default_summary,
+        };
         let mut value = ToolPermissionRequest::new(&wire::new_id(), &self.request.session_id, item_id, tool, &display, summary);
-        value.reason = Some(if can_allow {
+        let mut reason_text = if can_allow {
             clean(Some(meta::text(parameters, "reason").unwrap_or("")), 8192, false)
         } else {
             "The full command or diff is unavailable, or this request does not support a one-time approval.".into()
-        });
+        };
+        if let Some(crate::computer_use::PolicyDecision::AllowWithApproval(pres)) = &computer_use {
+            if !reason_text.is_empty() {
+                reason_text.push_str("\n\n");
+            }
+            reason_text.push_str(&pres.safety_note);
+        }
+        value.reason = Some(reason_text);
         value.can_allow = can_allow;
         let frame = json!({"id": raw_id, "method": method, "params": parameters});
         state.pending.insert(value.id.clone(), Pending { rpc_id: raw_id.clone(), display: value.clone(), frame });

@@ -1,7 +1,7 @@
 // The sidebar (spec section 2; MainWindow.Sidebar.cs, Navigation.cs, Delegation.cs): search, the work-status entry, the
 // workspaces with their panes and delegated children, the layout choice and the footer. Every row's words, counts and state
 // are the host's (WebShellModel); every click runs a window action.
-import { memo, useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { activeSessionId } from '../store/store';
@@ -10,7 +10,7 @@ import { useAddMenu, useWorkspaceAddChoices } from './addMenu';
 import { sidebarGroups } from './servers';
 import { nestForks } from './forks';
 import { nextRunWords } from './botTime';
-import { botCounts, workspaceItems, botMatches, botState, groupByKind, groupByState, sidebarTabEvent, statusLine, switchSidebarTab, watchWords, type BotState, type SidebarTab } from './botTab';
+import { botCounts, workspaceItems, botMatches, botKind, botState, groupByKind, groupByState, sidebarTabEvent, statusLine, switchSidebarTab, watchWords, type BotKind, type BotState, type SidebarTab } from './botTab';
 import { macHost } from './menu';
 import { openBotWizard } from './BotWizard';
 import { openBotHome } from './BotHome';
@@ -359,6 +359,11 @@ const stateTitles: Record<BotState, string> = {
   asleep: 'bot.sidebar.state.asleep',
 };
 
+// MC-250: each kind's group key (kept from MC-88 for the folded groups people already have), title and row mark.
+const kindKeys: Record<BotKind, string> = { independent: 'other', workspace: 'workspace', loop: 'loop' };
+const kindLabels: Record<BotKind, string> = { independent: 'bot.sidebar.otherBots', workspace: 'bot.sidebar.workspaceBots', loop: 'bot.sidebar.loopBots' };
+const kindIcons: Record<BotKind, 'bot' | 'folder' | 'refresh-cw'> = { independent: 'bot', workspace: 'folder', loop: 'refresh-cw' };
+
 function stored<T extends string>(key: string, fallback: T, values: readonly T[]): T {
   try { const value = window.localStorage.getItem(key); return values.includes(value as T) ? value as T : fallback; } catch { return fallback; }
 }
@@ -378,6 +383,9 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
   const choose = useChoosePane();
   const reportsUnread = useStoreSelector((state) => state.shell?.botReportsUnread ?? 0);
   const paused = useStoreSelector((state) => state.shell?.automationPaused ?? false);
+  // MC-250: the panes of the bots loops made for themselves, the 루프봇 group (joined, so an unrelated loop change draws nothing).
+  const loopBotKey = useStoreSelector((state) => state.loops.loops.filter((loop) => loop.bot).map((loop) => loop.paneId).sort().join('\n'));
+  const loopBots = useMemo(() => new Set(loopBotKey ? loopBotKey.split('\n') : []), [loopBotKey]);
   const [grouping, setGroupingState] = useState<'state' | 'kind'>(() => stored(botGroupingKey, 'kind', ['state', 'kind'] as const));
   const setGrouping = (next: 'state' | 'kind') => {
     setGroupingState(next);
@@ -403,9 +411,7 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
   const shown = bots.filter((bot) => botMatches(bot, panes.get(bot.id), search));
   const groups: { key: string; label: string; bots: SidebarBot[] }[] = grouping === 'state'
     ? groupByState(shown, panes).map((group) => ({ key: 'state:' + group.state, label: stateTitles[group.state], bots: group.bots }))
-    : groupByKind(shown, panes).map((group) => group.kind === 'independent'
-      ? { key: 'other', label: 'bot.sidebar.otherBots', bots: group.bots }
-      : { key: 'workspace', label: 'bot.sidebar.workspaceBots', bots: group.bots });
+    : groupByKind(shown, panes, loopBots).map((group) => ({ key: kindKeys[group.kind], label: kindLabels[group.kind], bots: group.bots }));
   // MC-61: a pane row's `@name` asks for its bot: shown, its group opened, the row brought into view and flashed.
   const [flashed, setFlashed] = useState<string | undefined>();
   useEffect(() => {
@@ -414,7 +420,7 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
     onFocused();
     if (!bot) return;
     const state = botState(bot, panes.get(bot.id));
-    const key = grouping === 'state' ? 'state:' + state : bot.workspaceId ? 'workspace' : 'other';
+    const key = grouping === 'state' ? 'state:' + state : kindKeys[botKind(bot, loopBots)];
     if (closed.includes(key)) toggleGroup(key);
     setFlashed(focus);
     window.requestAnimationFrame(() => document.querySelector(`[data-testid="sidebar-bot"][data-session-id="${CSS.escape(focus)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
@@ -428,6 +434,7 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
   const row = (bot: SidebarBot) => {
     const info = panes.get(bot.id);
     const doing = loopLine(bot.id);
+    const kind = botKind(bot, loopBots);
     // MC-108: the workspace a double click selects: a workspace bot's, else the first an independent bot watches.
     const home = bot.workspaceId ?? bot.watches?.find((w) => w.workspaceId)?.workspaceId;
     const watching = watchWords(bot);
@@ -457,10 +464,9 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
         <StatusGlyph tone={doing && info?.tone !== 'wait' ? 'run' : info?.tone ?? 'idle'} kind={info?.kind ?? 'claude'} />
         <span className="sidebar-pane-text">
           <span className="sidebar-pane-line">
-            {/* MC-88: what kind of bot it is, at a glance: a folder for a workspace bot, the bot for an independent one. */}
-            <span className={'sidebar-bot-kind' + (bot.workspaceId ? ' workspace' : ' independent')} data-testid="sidebar-bot-kind"
-              title={t(bot.workspaceId ? 'bot.sidebar.workspaceBots' : 'bot.sidebar.otherBots')} aria-label={t(bot.workspaceId ? 'bot.sidebar.workspaceBots' : 'bot.sidebar.otherBots')}>
-              <Icon name={bot.workspaceId ? 'folder' : 'bot'} size={11} weight={2} />
+            {/* MC-88: what kind of bot it is, at a glance: a folder for a workspace bot, the bot for an independent one, (MC-250) the loop's mark for a 루프봇. */}
+            <span className={'sidebar-bot-kind ' + kind} data-testid="sidebar-bot-kind" title={t(kindLabels[kind])} aria-label={t(kindLabels[kind])}>
+              <Icon name={kindIcons[kind]} size={11} weight={2} />
             </span>
             <span className={'sidebar-pane-title' + (info?.settled === false ? ' strong' : '')}>@{bot.handle}</span>
             {/* MC-61: a workspace bot's workspace after its name. */}
@@ -682,7 +688,8 @@ export function Sidebar({ selectedLoopId = null }: { selectedLoopId?: string | n
         needsYou={counts.needsYou}
         working={counts.working}
         loopsEnabled={loopsEnabled}
-        loopCount={lCounts.total}
+        // MC-249: the completed ones are put away: the tab counts the others.
+        loopCount={lCounts.total - lCounts.completed}
         loopsWaiting={lCounts.waiting}
         loopsRunning={lCounts.running}
       />

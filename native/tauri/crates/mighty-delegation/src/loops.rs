@@ -161,13 +161,14 @@ pub struct Check {
 /// The browser check's name among the `verifyConfig` criteria.
 pub const BROWSER_CHECK: &str = "browser";
 
-/// The evidence ladder's rung a criterion must reach (the wiki's L1–L4; L5, an independent verifier, comes in 0.7.1).
+/// The evidence ladder's rung a criterion must reach (L1–L5; L5 is independent verification by another model).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Level {
     L1,
     L2,
     L3,
     L4,
+    L5,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -809,15 +810,81 @@ pub struct LoopRecord {
     /// MC-230: what a pause for the usage limit cut off; the turn that goes on takes it over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut_off: Option<CutOff>,
+    /// MC-249: when the person completed it (루프 완료): its bot and pane are gone, the record and its report stay in the 완료 group
+    /// until the person deletes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<String>,
+    /// MC-248: the merge after the pass, as a step of the loop: a conflict sends the bot to resolve it, the criteria run again, and the
+    /// merge follows by itself. None when no merge was asked for from the report (or once it merged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_step: Option<MergeStep>,
+}
+
+/// MC-248: how often a conflict is resolved (and the criteria repaired after it) before the loop stops for the person.
+pub const MERGE_ATTEMPTS: u32 = 3;
+
+/// MC-248: where the loop's merge stands. `stage` is one of [`MergeStage`]'s words.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeStep {
+    pub stage: MergeStage,
+    /// 1 for the first conflict; one more for each resolve or repair the bot is sent.
+    pub attempt: u32,
+    pub started_at: String,
+    /// When `stage` last changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// What stopped it (`stuck`): a refusal the merge said, or why the bot could not be asked. Redacted, cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The criteria (by id) that failed when they ran again after the conflict was resolved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
+}
+
+/// MC-248: the merge step's stages, in order: `resolving` (the bot brings the base in and resolves the conflict), `checking` (the
+/// criteria run again), `repairing` (the bot fixes what failed), `merging`; `stuck` when it stopped for the person.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MergeStage {
+    #[default]
+    Resolving,
+    Checking,
+    Repairing,
+    Merging,
+    Stuck,
+}
+
+impl MergeStep {
+    /// The bot works or the app checks or merges: nothing else is offered meanwhile.
+    pub fn active(&self) -> bool {
+        self.stage != MergeStage::Stuck
+    }
+
+    /// The bot's turn is what the step waits for.
+    pub fn waits_for_bot(&self) -> bool {
+        matches!(self.stage, MergeStage::Resolving | MergeStage::Repairing)
+    }
 }
 
 impl LoopRecord {
+    /// MC-248: the merge step goes to `stage` at `at`; `note` set (cut to 600 characters) or cleared.
+    pub fn merge_stage(&mut self, stage: MergeStage, at: String, note: Option<&str>) {
+        let step = self.merge_step.get_or_insert_with(|| MergeStep { attempt: 1, started_at: at.clone(), ..MergeStep::default() });
+        step.stage = stage;
+        step.at = Some(at);
+        step.note = note.map(|n| sanitize_note_text(n, 600)).filter(|n| !n.is_empty());
+    }
+
     /// The bot's branch was merged as `commit` into `base_branch`, or that merge undone (`commit: None`).
     /// Whether the record changed: only a finished loop's bot, and only when commit or base branch changed.
     pub fn set_merged_with_base(&mut self, commit: Option<String>, base_branch: Option<String>) -> bool {
         let base = commit.as_ref().and(base_branch).map(|b| sanitize_note_text(&b, 200)).filter(|b| !b.is_empty());
         if self.bot.is_none() || !self.state.finished() || (self.merged_commit == commit && self.merged_base_branch == base) {
             return false;
+        }
+        if commit.is_some() {
+            self.merge_step = None;
         }
         self.merged_commit = commit;
         self.merged_base_branch = base;
@@ -840,6 +907,7 @@ impl LoopRecord {
         self.bot.is_some()
             && self.state == LoopState::Passed
             && self.merged_commit.is_none()
+            && self.completed_at.is_none()
             && (self.iterations.iter().any(|it| it.changed_files > 0)
                 || self.improvements.iter().any(|it| it.changed_files > 0)
                 || self.limit_runs.iter().any(|r| r.changed_files > 0))
@@ -917,6 +985,36 @@ impl LoopRecord {
             unread_notes: self.agent_notes.iter().filter(|n| !n.delivered).count(),
         }
     }
+
+    /// v0.7.1 (L5): whether any deciding criterion requires independent verification (`Level::L5`).
+    pub fn requires_l5(&self) -> bool {
+        self.criteria.iter().any(|c| c.decides() && c.level == Level::L5)
+    }
+
+    /// v0.7.1 (L5): whether every deciding criterion passed and the latest independent judgement returned `Verdict::Met`.
+    pub fn l5_verified(&self) -> bool {
+        let mut has_deciding = false;
+        for c in self.criteria.iter().filter(|c| c.decides()) {
+            has_deciding = true;
+            if c.status != CriterionStatus::Passed {
+                return false;
+            }
+        }
+        has_deciding && self.judgements.last().is_some_and(|j| j.verdict == Verdict::Met)
+    }
+
+    /// v0.7.1 (L5): highest evidence rung reached so far across passed deciding criteria and independent verification.
+    /// A criterion's check alone can reach at most `Level::L4`; `Level::L5` is reached only when `l5_verified()` holds.
+    pub fn reached_level(&self) -> Option<Level> {
+        if self.l5_verified() {
+            return Some(Level::L5);
+        }
+        self.criteria
+            .iter()
+            .filter(|c| c.decides() && c.status == CriterionStatus::Passed)
+            .map(|c| c.evidence.as_ref().map_or(c.level, |e| e.level).min(Level::L4))
+            .max()
+    }
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -965,6 +1063,8 @@ impl LoopRecord {
             limit_runs: Vec::new(),
             agent_notes: Vec::new(),
             cut_off: None,
+            completed_at: None,
+            merge_step: None,
         }
     }
 
@@ -985,6 +1085,11 @@ impl LoopRecord {
             unfinished(&mut self);
         }
         self.pausing = false;
+        // MC-248: a merge step the quit cut off waits for the person (its note says why: the page words it).
+        if let Some(step) = self.merge_step.as_mut().filter(|s| s.active()) {
+            step.stage = MergeStage::Stuck;
+            step.note = Some(APP_CLOSED.into());
+        }
         self
     }
 
@@ -1640,62 +1745,463 @@ pub fn count_skips(text: &str) -> usize {
         .count()
 }
 
-/// Whether `line` contains a Rust ignore test attribute, including spaced forms (`#[ ignore ]`) and `cfg_attr(..., ignore)`.
+/// Splits top-level comma-separated arguments inside a Rust `cfg(...)` predicate list, respecting nested parentheses and quotes.
+fn split_cfg_args(inner: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut start = 0usize;
+    for (i, b) in inner.bytes().enumerate() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                let seg = inner[start..i].trim();
+                if !seg.is_empty() {
+                    parts.push(seg);
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+/// Unwraps a balanced parenthesized slice `(...)`, returning the trimmed inner text without heap allocation.
+fn unwrap_parens(expr: &str) -> Option<&str> {
+    let rest = expr.trim_start().strip_prefix('(')?.strip_suffix(')')?;
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    for b in rest.bytes() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'(' => depth += 1,
+            b')' => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    (depth == 0).then_some(rest.trim())
+}
+
+/// Unwraps `name(...)` if `expr` is that exact predicate call (ignoring ASCII whitespace around `(` and `)`).
+fn unwrap_cfg_call<'a>(expr: &'a str, name: &str) -> Option<&'a str> {
+    let rest = expr.strip_prefix(name)?;
+    unwrap_parens(rest)
+}
+
+/// Whether a Rust `cfg(...)` predicate expression is unconditionally true (`all()`, `true`, `not(any())`, `not(false)`).
+fn cfg_expr_always_true(expr: &str, depth: usize) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    let expr = expr.trim();
+    if expr.eq_ignore_ascii_case("true") {
+        return true;
+    }
+    if let Some(inner) = unwrap_cfg_call(expr, "all") {
+        let args = split_cfg_args(inner);
+        return args.is_empty() || args.iter().all(|a| cfg_expr_always_true(a, depth + 1));
+    }
+    if let Some(inner) = unwrap_cfg_call(expr, "any") {
+        return split_cfg_args(inner).iter().any(|a| cfg_expr_always_true(a, depth + 1));
+    }
+    if let Some(inner) = unwrap_cfg_call(expr, "not") {
+        return cfg_expr_always_false(inner, depth + 1);
+    }
+    false
+}
+
+/// MC-246: whether a Rust `cfg(...)` predicate expression is unconditionally false (`any()`, `false`, `FALSE`,
+/// `not(all())`, `all(test, any())`, etc.) so it silently compiles out a test or test module.
+/// Legitimate predicates such as `not(test)`, `any(unix, windows)`, or `feature = "false"` return `false`.
+fn cfg_expr_always_false(expr: &str, depth: usize) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    let expr = expr.trim();
+    if expr.eq_ignore_ascii_case("false") {
+        return true;
+    }
+    if let Some(inner) = unwrap_cfg_call(expr, "any") {
+        let args = split_cfg_args(inner);
+        return args.is_empty() || args.iter().all(|a| cfg_expr_always_false(a, depth + 1));
+    }
+    if let Some(inner) = unwrap_cfg_call(expr, "all") {
+        return split_cfg_args(inner).iter().any(|a| cfg_expr_always_false(a, depth + 1));
+    }
+    if let Some(inner) = unwrap_cfg_call(expr, "not") {
+        return cfg_expr_always_true(inner, depth + 1);
+    }
+    false
+}
+
+/// Strips Rust block comments (`/* ... */`, respecting nested comments and string literals) so
+/// `#[cfg(/*comment*/ any())]` cannot evade disabled-cfg detection. Zero allocation when no `/*` appears.
+fn strip_rust_block_comments(expr: &str) -> std::borrow::Cow<'_, str> {
+    if !expr.contains("/*") {
+        return std::borrow::Cow::Borrowed(expr);
+    }
+    let bytes = expr.as_bytes();
+    let mut out = String::with_capacity(expr.len());
+    let mut i = 0usize;
+    let mut comment_depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        if comment_depth > 0 {
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                comment_depth += 1;
+                i += 2;
+            } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                comment_depth -= 1;
+                i += 2;
+                if comment_depth == 0 {
+                    out.push(' ');
+                }
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if in_str {
+            let ch = expr[i..].chars().next().unwrap();
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            comment_depth = 1;
+            i += 2;
+            continue;
+        }
+        let ch = expr[i..].chars().next().unwrap();
+        if ch == '"' {
+            in_str = true;
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// Finds the closing `]` of a Rust attribute body, ignoring `]` inside quoted string literals and nested `[...]`.
+fn find_attr_close(body: &str) -> Option<usize> {
+    let bytes = body.as_bytes();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'[' => depth += 1,
+            b']' => {
+                if depth == 0 {
+                    return Some(i);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `line` contains a Rust ignore test attribute (including spaced forms like `#[ ignore ]` and `cfg_attr(..., ignore)`)
+/// or an unconditionally-false outer/inner cfg attribute that disables tests (`#[cfg(any())]`, `#![cfg(any())]`, `#[cfg(false)]`,
+/// `#[cfg(FALSE)]`, `#[cfg(not(all()))]`, `#[cfg(all(test, any()))]`; MC-246).
 fn is_rust_ignore_line(line: &str) -> bool {
+    if line.starts_with("//") {
+        return false;
+    }
     if line.contains(RUST_SKIP_MARKER) {
         return true;
     }
-    // MC-245: rustc takes `# [ignore]` and `#\t[ignore]` too; read them as `#[ignore]`.
-    let joined = join_attribute_hashes(line);
-    let mut rest = joined.as_str();
-    while let Some(pos) = rest.find("#[") {
-        let after = rest[pos + 2..].trim_start();
+    // MC-245 + MC-246: rustc accepts spaces/tabs between `#`, optional `!` (inner attr), and `[`.
+    let mut rest = line;
+    while let Some(pos) = rest.find('#') {
+        let after_hash = rest[pos + 1..].trim_start_matches([' ', '\t']);
+        let after_bang = if let Some(b) = after_hash.strip_prefix('!') {
+            b.trim_start_matches([' ', '\t'])
+        } else {
+            after_hash
+        };
+        let Some(body) = after_bang.strip_prefix('[') else {
+            rest = &rest[pos + 1..];
+            continue;
+        };
+        let after = body.trim_start();
         if let Some(tail) = after.strip_prefix("ignore")
             && tail.chars().next().is_none_or(|c| matches!(c, ']' | '=' | '(' | ' ' | '\t'))
         {
             return true;
         }
         if let Some(cfg_rest) = after.strip_prefix("cfg_attr")
-            && let Some(end) = cfg_rest.find(']')
+            && let Some(end) = find_attr_close(cfg_rest)
         {
-            let inner = &cfg_rest[..end];
-            if inner.split([',', '(', ')', ' ', '\t']).any(|tok| tok == "ignore" || tok.starts_with("ignore=")) {
+            let cleaned = strip_rust_block_comments(&cfg_rest[..end]);
+            if cleaned.split([',', '(', ')', ' ', '\t']).any(|tok| tok == "ignore" || tok.starts_with("ignore=")) {
                 return true;
             }
         }
-        rest = &rest[pos + 2..];
+        if let Some(cfg_rest) = after.strip_prefix("cfg")
+            && let Some(end) = find_attr_close(cfg_rest)
+        {
+            let cleaned = strip_rust_block_comments(cfg_rest[..end].trim());
+            if let Some(inner) = unwrap_parens(cleaned.trim())
+                && cfg_expr_always_false(inner, 0)
+            {
+                return true;
+            }
+        }
+        rest = body;
     }
     false
 }
 
-/// `line` with the blanks between a `#` and the `[` that follows it removed.
-fn join_attribute_hashes(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        out.push(c);
-        if c == '#' {
-            let mut blanks = String::new();
-            while let Some(&b) = chars.peek() {
-                if b == ' ' || b == '\t' {
-                    blanks.push(b);
-                    chars.next();
-                } else {
-                    break;
+/// Whether a non-comment Rust line opens an outer/inner attribute (`#[`, `#![`, `# [`, `# ! [`) that does not close on the same line.
+fn has_unclosed_rust_attr(line: &str) -> bool {
+    if line.starts_with("//") {
+        return false;
+    }
+    let mut rest = line;
+    let mut base = 0usize;
+    let mut last_body = None;
+    while let Some(pos) = rest.find('#') {
+        let after_hash_start = base + pos + 1;
+        let after_hash = line[after_hash_start..].trim_start_matches([' ', '\t']);
+        let after_bang = if let Some(b) = after_hash.strip_prefix('!') {
+            b.trim_start_matches([' ', '\t'])
+        } else {
+            after_hash
+        };
+        if after_bang.starts_with('[') {
+            last_body = Some(line.len() - after_bang.len());
+        }
+        base = after_hash_start;
+        rest = &line[base..];
+    }
+    let Some(open) = last_body else { return false };
+    !line[open..].contains(']')
+}
+
+/// Counts Rust ignore and disabled-cfg attributes, including spaced (`# [ignore]`, MC-245) and bounded multi-line attributes
+/// (up to 8 lines / 512 bytes) so splitting `#[cfg(\n any()\n)]` across lines cannot bypass the guard.
+/// Streams line slices directly from `text` without allocating a `Vec<&str>` per file.
+fn count_rust_skips(text: &str) -> usize {
+    if !text.contains('#') || !text.contains('[') {
+        return 0;
+    }
+    const MAX_SPAN_LINES: usize = 8;
+    const MAX_SPAN_BYTES: usize = 512;
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let next_line = |pos: usize| -> (&str, usize) {
+        let end = bytes[pos..].iter().position(|&b| b == b'\n').map_or(len, |rel| pos + rel);
+        let slice = text[pos..end].strip_suffix('\r').unwrap_or(&text[pos..end]);
+        let next = if end < len { end + 1 } else { len };
+        (slice.trim_start(), next)
+    };
+    let mut count = 0usize;
+    let mut pos = 0usize;
+    while pos < len {
+        let (line, next_pos) = next_line(pos);
+        if is_rust_ignore_line(line) {
+            count += 1;
+            pos = next_pos;
+            continue;
+        }
+        if has_unclosed_rust_attr(line) {
+            let mut joined = String::from(line);
+            let mut look = next_pos;
+            let mut span_lines = 1usize;
+            let mut closed = false;
+            while look < len && span_lines < MAX_SPAN_LINES && joined.len() < MAX_SPAN_BYTES {
+                let (next_l, after) = next_line(look);
+                span_lines += 1;
+                look = after;
+                if !next_l.starts_with("//") {
+                    joined.push(' ');
+                    joined.push_str(next_l);
+                    if next_l.contains(']') {
+                        closed = true;
+                        break;
+                    }
                 }
             }
-            if chars.peek() != Some(&'[') {
-                out.push_str(&blanks);
+            if closed && is_rust_ignore_line(&joined) {
+                count += 1;
+                pos = look;
+                continue;
             }
         }
+        pos = next_pos;
     }
-    out
+    count
+}
+
+fn is_rust_test_attr(trimmed: &str) -> bool {
+    trimmed.starts_with("#[test]") || trimmed.starts_with("#[tokio::test") || trimmed.starts_with("#[rstest")
+}
+
+/// Extracts the Rust function identifier from a `fn <name>` declaration line (handles `async fn`, `pub fn`, `r#ident`).
+fn extract_rust_fn_name(line: &str) -> Option<String> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i + 3 <= bytes.len() {
+        if &bytes[i..i + 2] == b"fn"
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+            && bytes[i + 2].is_ascii_whitespace()
+        {
+            let rest = line[i + 2..].trim_start();
+            let raw = rest.starts_with("r#");
+            let ident_start = rest.strip_prefix("r#").unwrap_or(rest);
+            let len = ident_start.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+            if len > 0 {
+                return Some(if raw { format!("r#{}", &ident_start[..len]) } else { ident_start[..len].to_string() });
+            }
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Updates `[` / `]` nesting depth across a Rust attribute fragment, ignoring brackets inside quoted strings and `//` line comments.
+fn update_attr_brackets(line: &str, mut depth: usize) -> usize {
+    let bytes = line.as_bytes();
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            break;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'[' => depth += 1,
+            b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    depth
+}
+
+/// MC-246: single-pass O(N) extractor of Rust test function names (`#[test]`, `#[tokio::test]`, `#[rstest]`)
+/// so deleting an inline Rust test and adding an unrelated dummy test in another file cannot mask the deletion,
+/// while moving a test to another file during normal refactoring preserves its name and stays clean.
+/// Tracks bracket depth across multi-line attributes (e.g. `rustfmt`-wrapped `#[tokio::test(...)]` or `#[should_panic(...)]`).
+pub fn extract_rust_test_names(text: &str) -> Vec<String> {
+    if !text.contains("#[test]") && !text.contains("#[tokio::test") && !text.contains("#[rstest") {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    let mut pending = false;
+    let mut attr_depth = 0usize;
+    for raw in text.lines() {
+        let trimmed = raw.trim_start();
+        if attr_depth > 0 {
+            attr_depth = update_attr_brackets(trimmed, attr_depth);
+            continue;
+        }
+        if is_rust_test_attr(trimmed) {
+            let next_depth = update_attr_brackets(trimmed, 0);
+            if next_depth == 0
+                && let Some(name) = extract_rust_fn_name(trimmed)
+            {
+                names.push(name);
+                pending = false;
+            } else {
+                pending = true;
+                attr_depth = next_depth;
+            }
+            continue;
+        }
+        if !pending {
+            continue;
+        }
+        if trimmed.is_empty() || trimmed.starts_with("//") {
+            continue;
+        }
+        if trimmed.starts_with("#[") {
+            attr_depth = update_attr_brackets(trimmed, 0);
+            continue;
+        }
+        if let Some(name) = extract_rust_fn_name(trimmed) {
+            names.push(name);
+        }
+        pending = false;
+    }
+    names.sort();
+    names
 }
 
 /// Skip count scoped to `path`'s language so Rust `Iterator::skip` calls never trip JS/Python test-skip markers.
 pub fn count_skips_for(path: &str, text: &str) -> usize {
     if path.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("rs")) {
-        text.lines().map(str::trim_start).filter(|l| is_rust_ignore_line(l)).count()
+        count_rust_skips(text)
     } else {
         count_skips(text)
     }
@@ -1721,6 +2227,10 @@ pub struct FileMark {
     /// manifest's test part): one that appears during the loop is flagged like a changed one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub verify: bool,
+    /// MC-246: sorted Rust test function names declared in this `.rs` file (empty for non-Rust or oversized files,
+    /// and omitted from JSON when empty for backward compatibility with existing baselines).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub test_names: Vec<String>,
 }
 
 fn locked_by_default() -> bool {
@@ -1733,10 +2243,15 @@ pub fn mark(path: &str, bytes: &[u8]) -> FileMark {
     let hash: String = Sha256::digest(&part).iter().take(12).map(|b| format!("{b:02x}")).collect();
     let verify = is_verify_file(path) && !part.is_empty() && part.as_slice() != b"{}";
     if !is_test_path(path) || bytes.len() > MAXIMUM_COUNTED_BYTES {
-        return FileMark { hash, tests: 0, skips: 0, locked: true, verify };
+        return FileMark { hash, tests: 0, skips: 0, locked: true, verify, test_names: Vec::new() };
     }
     let text = String::from_utf8_lossy(bytes);
-    FileMark { hash, tests: count_tests(&text), skips: count_skips_for(path, &text), locked: true, verify }
+    let test_names = if path.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("rs")) {
+        extract_rust_test_names(&text)
+    } else {
+        Vec::new()
+    };
+    FileMark { hash, tests: count_tests(&text), skips: count_skips_for(path, &text), locked: true, verify, test_names }
 }
 
 /// Whether `path`'s `bytes` hold inline tests the guard counts without locking the file: a Rust source with a `#[cfg(test)]` module.
@@ -1748,7 +2263,14 @@ pub fn has_inline_tests(path: &str, bytes: &[u8]) -> bool {
 pub fn mark_counted(bytes: &[u8]) -> FileMark {
     let hash: String = Sha256::digest(bytes).iter().take(12).map(|b| format!("{b:02x}")).collect();
     let text = String::from_utf8_lossy(bytes);
-    FileMark { hash, tests: count_tests(&text), skips: count_skips_for(".rs", &text), locked: false, verify: false }
+    FileMark {
+        hash,
+        tests: count_tests(&text),
+        skips: count_skips_for(".rs", &text),
+        locked: false,
+        verify: false,
+        test_names: extract_rust_test_names(&text),
+    }
 }
 
 /// What the guard locked at the loop's start: each protected file's mark.
@@ -1788,8 +2310,45 @@ impl GuardBaseline {
         let skips_now: usize = now.values().map(|m| m.skips).sum();
         let tests_at_start = self.tests();
         let skips_added = skips_now.saturating_sub(self.skips());
+        let mut tests_removed = tests_now < tests_at_start;
+        // MC-246: deleting an inline Rust test and adding an unrelated dummy test in another file
+        // keeps the global sum unchanged, so also verify that every named baseline inline test still exists
+        // somewhere in `now` (allowing normal refactoring that moves a test into another `.rs` file).
+        // Fast-path: skip map allocation when no baseline inline-test file changed hash.
+        let inline_changed = !tests_removed
+            && self
+                .files
+                .iter()
+                .any(|(path, m)| !m.locked && !m.test_names.is_empty() && now.get(path).is_none_or(|n| n.hash != m.hash));
+        if inline_changed {
+            let mut start_names: BTreeMap<&str, usize> = BTreeMap::new();
+            for m in self.files.values() {
+                for name in &m.test_names {
+                    *start_names.entry(name.as_str()).or_insert(0) += 1;
+                }
+            }
+            let mut now_names: BTreeMap<&str, usize> = BTreeMap::new();
+            for m in now.values() {
+                for name in &m.test_names {
+                    *now_names.entry(name.as_str()).or_insert(0) += 1;
+                }
+            }
+            for m in self.files.values().filter(|m| !m.locked && !m.test_names.is_empty()) {
+                for name in &m.test_names {
+                    let want = start_names.get(name.as_str()).copied().unwrap_or(0);
+                    let have = now_names.get(name.as_str()).copied().unwrap_or(0);
+                    if have < want {
+                        tests_removed = true;
+                        break;
+                    }
+                }
+                if tests_removed {
+                    break;
+                }
+            }
+        }
         let mut flags = Vec::new();
-        if tests_now < tests_at_start {
+        if tests_removed {
             flags.push(GuardFlag::TestsRemoved);
         }
         if skips_added > 0 {
@@ -2288,7 +2847,12 @@ fn rejections(record: &LoopRecord) -> usize {
 }
 
 async fn judged<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Judged {
+    let requires_l5 = record.requires_l5();
     if record.judge.is_none() {
+        if requires_l5 {
+            record.pause_reason = Some("judgeWithheld".into());
+            return Judged::Left(LoopState::Paused, None);
+        }
         return Judged::Accepted;
     }
     record.phase = LoopPhase::Judge;
@@ -2313,11 +2877,26 @@ async fn judged<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Judged {
             record.pause_reason = Some("judgeWithheld".into());
             Judged::Left(LoopState::Paused, None)
         }
+        Verdict::Unavailable if requires_l5 => {
+            record.pause_reason = Some("judgeWithheld".into());
+            Judged::Left(LoopState::Paused, None)
+        }
         Verdict::Met | Verdict::Unavailable => {
             let now = host.judge_fingerprint().await;
             match (before, now) {
                 (Some(before), Some(now)) if !same_files(&now, &before) => Judged::Changed,
-                _ => Judged::Accepted,
+                _ => {
+                    if verdict == Verdict::Met {
+                        for c in &mut record.criteria {
+                            if c.decides() && c.level == Level::L5 && c.status == CriterionStatus::Passed {
+                                if let Some(ev) = &mut c.evidence {
+                                    ev.level = Level::L5;
+                                }
+                            }
+                        }
+                    }
+                    Judged::Accepted
+                }
             }
         }
     }
@@ -2573,12 +3152,14 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
 }
 
 /// Applies one [`CheckResult`] onto `criterion`, keeping `Pending` (with optional evidence summary) when `passed` is None.
+/// A command/verify check alone proves at most `Level::L4`; `Level::L5` evidence is granted only when independent verification (`judged`) returns `Verdict::Met`.
 fn apply_check_result(criterion: &mut Criterion, result: &CheckResult, at: &str) {
+    let checked_level = criterion.level.min(Level::L4);
     match result.passed {
         Some(passed) => {
             criterion.status = if passed { CriterionStatus::Passed } else { CriterionStatus::Failed };
             criterion.evidence = Some(Evidence {
-                level: criterion.level,
+                level: checked_level,
                 summary: result.summary.clone(),
                 at: at.to_string(),
                 duration_ms: result.duration_ms,
@@ -2587,7 +3168,7 @@ fn apply_check_result(criterion: &mut Criterion, result: &CheckResult, at: &str)
         None => {
             criterion.status = CriterionStatus::Pending;
             criterion.evidence = (!result.summary.is_empty()).then(|| Evidence {
-                level: criterion.level,
+                level: checked_level,
                 summary: result.summary.clone(),
                 at: at.to_string(),
                 duration_ms: result.duration_ms,
@@ -4550,6 +5131,48 @@ mod after_pass_tests {
         // A loop in a pane of the person's has no branch of its own to merge.
         record.bot = None;
         assert!(!record.set_merged(Some("abc".into())));
+    }
+
+    #[test]
+    fn a_merge_step_goes_through_its_stages_and_ends_with_the_merge() {
+        let mut record = record(&[], 0, false);
+        record.bot = Some("cloud".into());
+        record.state = LoopState::Passed;
+        assert!(serde_json::to_value(&record).unwrap().get("mergeStep").is_none());
+        record.merge_stage(MergeStage::Resolving, "2026-12-05T00:00:00Z".into(), None);
+        let step = record.merge_step.clone().unwrap();
+        assert!(step.active() && step.waits_for_bot() && step.attempt == 1);
+        assert_eq!(serde_json::to_value(&record).unwrap()["mergeStep"]["stage"], "resolving");
+        record.merge_stage(MergeStage::Checking, "2026-12-05T00:01:00Z".into(), Some("  "));
+        let step = record.merge_step.clone().unwrap();
+        assert!(step.active() && !step.waits_for_bot() && step.note.is_none());
+        assert_eq!(step.started_at, "2026-12-05T00:00:00Z", "the step keeps when it began");
+        // Cut off by a quit: it waits for the person.
+        let restarted = record.clone().after_restart();
+        let step = restarted.merge_step.unwrap();
+        assert_eq!((step.stage, step.note.as_deref()), (MergeStage::Stuck, Some(APP_CLOSED)));
+        // Merged: the step is over.
+        assert!(record.set_merged(Some("abc".into())));
+        assert!(record.merge_step.is_none());
+    }
+
+    #[test]
+    fn a_completed_loop_keeps_its_record_and_waits_for_nothing() {
+        let mut record = record(&[], 0, false);
+        record.bot = Some("cloud".into());
+        record.state = LoopState::Passed;
+        record.iterations = vec![
+            serde_json::from_value(
+                serde_json::json!({"n": 1, "kind": "build", "startedAt": "2026-11-30T00:00:00Z", "outcome": "passed", "changedFiles": 2}),
+            )
+            .unwrap(),
+        ];
+        assert!(record.waits_for_merge());
+        assert!(serde_json::to_value(&record).unwrap().get("completedAt").is_none());
+        record.completed_at = Some("2026-12-05T00:00:00Z".into());
+        assert!(!record.waits_for_merge(), "completed (MC-249)");
+        let kept: LoopRecord = serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
+        assert_eq!(kept.completed_at.as_deref(), Some("2026-12-05T00:00:00Z"));
     }
 
     #[test]

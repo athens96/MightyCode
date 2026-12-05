@@ -249,6 +249,58 @@ pub fn reap_daemon_groups(folder: &std::path::Path) {
     os::reap_child_groups(folder);
 }
 
+/// MC-170: passive macOS Accessibility & Screen Recording check (cached briefly for 2s to avoid FFI churn during 250ms UI redraws).
+/// Never prompts macOS TCC dialogs; returns `not_applicable()` on Windows.
+pub fn computer_use_permissions(fresh: bool) -> mighty_tools::setup::computer_use::MacScreenPermissions {
+    #[cfg(windows)]
+    {
+        let _ = fresh;
+        mighty_tools::setup::computer_use::MacScreenPermissions::not_applicable()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::sync::{Mutex, OnceLock};
+        use std::time::{Duration, Instant};
+        use mighty_tools::setup::computer_use::MacScreenPermissions;
+
+        static CACHE: OnceLock<Mutex<Option<(Instant, MacScreenPermissions)>>> = OnceLock::new();
+        let slot = CACHE.get_or_init(|| Mutex::new(None));
+        if !fresh
+            && let Ok(guard) = slot.lock()
+            && let Some((at, perms)) = *guard
+            && at.elapsed() < Duration::from_secs(2)
+        {
+            return perms;
+        }
+        let raw = os::computer_use::passive_permissions();
+        let perms = MacScreenPermissions {
+            applicable: true,
+            accessibility: raw.accessibility,
+            screen_recording: raw.screen_recording,
+        };
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some((Instant::now(), perms));
+        }
+        perms
+    }
+}
+
+/// MC-170: user-initiated System Settings opener for Accessibility or Screen Recording (no-op on Windows).
+pub fn open_computer_use_settings(target: &str) -> std::result::Result<(), String> {
+    #[cfg(windows)]
+    {
+        let _ = target;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        match target {
+            "screenRecording" => os::computer_use::open_screen_recording_settings(),
+            _ => os::computer_use::open_accessibility_settings(),
+        }
+    }
+}
+
 /// Whether names on the volume holding `path` compare ignoring case (a run's result files are looked up and listed once by it): the
 /// Mac asks the volume (APFS is case-insensitive as installed, and can be formatted case-sensitive), Windows' always do.
 pub fn names_ignore_case(path: &std::path::Path) -> bool {

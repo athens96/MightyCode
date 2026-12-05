@@ -27,6 +27,7 @@ pub mod agent_io;
 pub mod child_groups;
 pub mod claude_credentials;
 pub mod clipboard;
+pub mod computer_use;
 pub mod disk;
 pub mod environment;
 pub mod files;

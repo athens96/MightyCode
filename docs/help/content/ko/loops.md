@@ -85,9 +85,9 @@ section: loops
 
 마무리는 세 단계입니다.
 
-1. **{{ui:loop.ui.finish.stepMerge}}**: {{ui:loop.ui.detail.reviewOpen}} 단추로 변경을 보고, {{ui:loop.ui.detail.merge}} 단추로 봇의 브랜치를 원래 브랜치에 병합합니다. 병합하기 전에는 원래 브랜치가 바뀌지 않습니다. 충돌하면 {{ui:loop.ui.detail.resolve}} 단추로 봇에게 풀게 한 뒤 {{ui:loop.ui.detail.mergeAgain}} 단추를 누릅니다.
+1. **{{ui:loop.ui.finish.stepMerge}}**: {{ui:loop.ui.detail.reviewOpen}} 단추로 변경을 보고, {{ui:loop.ui.detail.merge}} 단추로 봇의 브랜치를 원래 브랜치에 병합합니다. 병합하기 전에는 원래 브랜치가 바뀌지 않습니다. 충돌하면 루프가 이어서 처리합니다. {{ui:loop.ui.merge.title}} 줄에 {{ui:loop.ui.merge.stage.resolving}} → {{ui:loop.ui.merge.stage.checking}} → {{ui:loop.ui.merge.stage.repairing}} → {{ui:loop.ui.merge.stage.merging}} 단계가 나옵니다. 봇이 원래 브랜치의 변경을 가져와 충돌을 풀고, 앱이 완료 기준을 다시 검사하고, 실패한 기준은 봇이 고치고, 모두 통과하면 다시 묻지 않고 병합합니다. 봇에게는 세 번까지 맡기고, 그래도 안 되거나 앱이 다시 시작되면 멈춘 이유를 보여 줍니다. 그때는 봇 창을 확인한 뒤 {{ui:loop.ui.detail.mergeAgain}} 단추로 다시 시작합니다.
 2. **{{ui:loop.ui.finish.stepRelease}}**: 병합된 뒤 {{ui:loop.ui.finish.openGit}}, {{ui:loop.ui.finish.openTasks}}, {{ui:loop.ui.finish.openWorkMap}} 단추로 메인 프로젝트의 다음 일로 넘어갑니다.
-3. **{{ui:loop.ui.detail.closeLoop}}**: 루프와 리포트를 목록에서 지우고, 남아 있는 봇 창을 닫습니다.
+3. **{{ui:loop.ui.detail.closeLoop}}**: 봇과 봇 창, 봇의 worktree를 닫습니다. 루프와 리포트는 지워지지 않고 루프 탭의 {{ui:loop.ui.group.completed}} 묶음으로 옮겨집니다. 그곳에서 {{ui:loop.ui.completed.select}} 단추로 지울 루프를 골라 **지우기** 단추로 한 번에 지웁니다. 순서는 병합 → 완료 → 삭제입니다.
 
 결과가 필요 없으면 {{ui:loop.ui.action.discard}} 단추로 병합하지 않은 변경과 루프, 봇을 함께 지웁니다. 먼저 한 번 확인합니다. {{ui:loop.ui.action.forget}} 항목은 병합하지 않은 작업이 있으면 지우지 않고 남깁니다.
 

@@ -692,7 +692,7 @@ export default function LoopDetailScreen() {
     report?.review !== 'open'
       ? null
       : botWorking && resolveSent
-        ? t('loop.ui.detail.resolving')
+        ? t('loop.ui.merge.chip')
         : offersResolve
           ? t('loop.ui.detail.conflict', { base })
           : mergeSaid

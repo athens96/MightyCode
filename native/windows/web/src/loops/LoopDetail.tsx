@@ -16,7 +16,7 @@ import { LoopProgressCard } from './LoopProgressCard';
 import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero } from './LoopReportSummary';
 import {
   buildLoopFallbackOptions, drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, loopContinues, loopFallbackAgents, loopMergeAction,
-  loopOffersResolve, MAXIMUM_AGENT_NOTE_CHARS, offersDiscard, noJudgement, pauseGuideKey, pauseReasonWords, phaseWords, ranLong, sanitizeDisplayText, stateChip, stopReasonWords,
+  loopOffersResolve, MAXIMUM_AGENT_NOTE_CHARS, mergeStepActive, mergeStepLine, offersDiscard, noJudgement, pauseGuideKey, pauseReasonWords, phaseWords, ranLong, sanitizeDisplayText, stateChip, stopReasonWords,
   supportsLoopUsageLimitFallback, whyProgressNow,
 } from './model';
 import type { WizardModel } from '../shell/botWizardRules';
@@ -212,11 +212,10 @@ export const LoopAgentNotesCard = memo(function LoopAgentNotesCard({
 
 export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; initialRounds?: LoopRoundsAnswer | null }) {
   const { t, bridge, store } = useServices();
-  const [busy, setBusy] = useState<'pause' | 'resume' | 'stop' | 'forget' | 'merge' | 'resolve' | 'pr' | 'fallback' | null>(null);
+  const [busy, setBusy] = useState<'pause' | 'resume' | 'stop' | 'forget' | 'delete' | 'merge' | 'resolve' | 'pr' | 'fallback' | null>(null);
   const [wizardAgents, setWizardAgents] = useState<WizardModel['agents'] | null>(null);
   // MC-206: what the last merge said when it did not merge, and whether the bot was asked to resolve a conflict.
   const [mergeSaid, setMergeSaid] = useState<string | null>(null);
-  const [resolveSent, setResolveSent] = useState(false);
   const [worktreeStatus, setWorktreeStatus] = useState<WorktreeStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -274,7 +273,6 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     setFilter('all');
     setOpenTurns({});
     setMergeSaid(null);
-    setResolveSent(false);
   }, [loop.id]);
 
   useEffect(() => {
@@ -302,19 +300,20 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     else setWorktreeStatus(null);
   }, [refreshWorktree, report.review, botWorking]);
 
-  const runAction = async (kind: 'pause' | 'resume' | 'stop' | 'forget', method: string) => {
+  const runAction = async (kind: 'pause' | 'resume' | 'stop' | 'forget' | 'delete', method: string) => {
     if (busy) return;
     const loopId = loop.id;
     setBusy(kind);
     setError(null);
     try {
-      const answer = await bridge.call<{ forgotten?: boolean } | null>(method, { id: loopId });
+      // MC-249: 루프 완료 (`forget`) keeps the loop and this report (it moves to 완료); 지우기 (`delete`) takes a completed one away.
+      const answer = await bridge.call<{ completed?: boolean; deleted?: number } | null>(method, kind === 'delete' ? { ids: [loopId] } : { id: loopId });
       if (!mounted.current || activeLoopId.current !== loopId) return;
-      // MC-190: the host asks first when the loop's own bot goes with it; kept, the loop stays open here.
-      if (kind === 'forget' && answer?.forgotten !== false) {
-        if (loop.workspaceId) void bridge.call('selectWorkspace', { id: loop.workspaceId }).catch(() => {});
-        closeLoopDetail();
+      // MC-190: the host asks first when the loop's own bot goes with it; kept, nothing changes here.
+      if (kind === 'forget' && answer?.completed !== false && loop.workspaceId) {
+        void bridge.call('selectWorkspace', { id: loop.workspaceId }).catch(() => {});
       }
+      if (kind === 'delete' && (answer?.deleted ?? 0) > 0) closeLoopDetail();
     } catch (failure) {
       if (mounted.current && activeLoopId.current === loopId) {
         setError(failure instanceof Error ? failure.message : String(failure));
@@ -338,10 +337,12 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     setError(null);
     setMergeSaid(null);
     try {
-      const answer = await bridge.call<{ said?: string } | null>('paneWorktreeAction', { id: loop.paneId, action });
+      // MC-248: merging (and resolving) is a step of the loop: on a conflict the host asks the bot, checks the criteria again and merges.
+      const answer = kind === 'pr'
+        ? await bridge.call<{ said?: string } | null>('paneWorktreeAction', { id: loop.paneId, action })
+        : await bridge.call<{ said?: string } | null>('loopMerge', { id: loopId });
       if (!mounted.current || activeLoopId.current !== loopId) return;
       if (answer?.said) setMergeSaid(answer.said);
-      setResolveSent(kind === 'resolve' && !answer?.said);
     } catch (failure) {
       if (mounted.current && activeLoopId.current === loopId) {
         setError(failure instanceof Error ? failure.message : String(failure));
@@ -356,6 +357,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   const runPaneActionRef = useRef(runPaneAction);
   runPaneActionRef.current = runPaneAction;
   const onMerge = useCallback(() => { if (mergeAction) void runPaneActionRef.current('merge', mergeAction); }, [mergeAction]);
+  // MC-248: a conflict left over (the step stuck): 봇에게 충돌 해결 맡기기 starts the step again through the same merge.
   const onResolve = useCallback(() => { void runPaneActionRef.current('resolve', 'resolve'); }, []);
   const onCreatePr = useCallback(() => { void runPaneActionRef.current('pr', 'pr'); }, []);
   const onOpenChecks = useCallback(() => {
@@ -376,12 +378,14 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   }, [bridge, loop.workspaceId]);
 
   const base = sanitizeDisplayText(baseBranch || 'main');
+  const stepping = mergeStepActive(loop);
+  const stepLine = mergeStepLine(loop, base, t);
   const mergeNote = report.review !== 'open' ? null
-    : botWorking && resolveSent ? t('loop.ui.detail.resolving')
+    : stepLine ? sanitizeDisplayText(stepLine)
       : offersResolve ? t('loop.ui.detail.conflict', { base })
         : mergeSaid ? t('loop.ui.detail.mergeRefused', { reason: sanitizeDisplayText(mergeSaid) }) : null;
-  // 폐기 and 루프 완료 are one call: the host says what would be lost, if anything, and asks.
-  const onForget = useCallback(() => { void runActionRef.current('forget', 'loopForget'); }, []);
+  // 폐기 and 루프 완료 are one call: the host says what would be lost, if anything, and asks; the loop then moves to 완료 (MC-249).
+  const onForget = useCallback(() => { void runActionRef.current('forget', 'loopComplete'); }, []);
 
   // Open clickable file references inside Markdown reports in the local editor (falling back to the main workspace after merge cleanup).
   const openReference = useCallback((target: ReferenceTarget) => {
@@ -612,9 +616,16 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
                 </button>
               )}
               {/* MC-231: a loop that passed is finished from the bar under its report; when discard already handles loop+bot deletion, avoid showing duplicate delete buttons. */}
-              {finished && loop.state !== 'passed' && !discards && (
+              {finished && loop.state !== 'passed' && !discards && !loop.completedAt && (
                 <button type="button" className="loop-btn" data-testid="loop-forget" disabled={busy !== null}
-                  title={loop.bot && paneOpen ? t('loop.ui.action.forgetHelp') : undefined} onClick={() => void runAction('forget', 'loopForget')}>
+                  title={t('loop.ui.action.completeHelp')} onClick={() => void runAction('forget', 'loopComplete')}>
+                  {t('loop.ui.action.complete')}
+                </button>
+              )}
+              {/* MC-249: 병합 → 완료 → 삭제: only a completed loop is deleted. */}
+              {loop.completedAt && (
+                <button type="button" className="loop-btn danger" data-testid="loop-delete" disabled={busy !== null}
+                  onClick={() => void runAction('delete', 'loopDelete')}>
                   {t('loop.ui.action.forget')}
                 </button>
               )}
@@ -881,13 +892,13 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
             mergeAction={mergeAction}
             baseBranch={baseBranch}
             onMerge={onMerge}
-            onResolve={offersResolve && !botWorking ? onResolve : undefined}
+            onResolve={offersResolve && !botWorking && !stepping ? onResolve : undefined}
             onCreatePr={report.review === 'open' && localWorkspace ? onCreatePr : undefined}
             onOpenChecks={report.review === 'open' && localWorkspace && paneOpen ? onOpenChecks : undefined}
             onOpenGit={localWorkspace ? onOpenGit : undefined}
             onOpenTasks={localWorkspace ? onOpenTasks : undefined}
             onOpenWorkMap={hasWorkspace ? onOpenWorkMap : undefined}
-            mergeBlocked={botWorking}
+            mergeBlocked={botWorking || stepping}
             mergeNote={mergeNote}
             onCloseLoop={onForget}
           />

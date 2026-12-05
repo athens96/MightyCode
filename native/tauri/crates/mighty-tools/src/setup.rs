@@ -3,6 +3,7 @@
 
 pub mod catalog;
 pub mod components;
+pub mod computer_use;
 pub mod files;
 pub mod mac;
 pub mod plan;

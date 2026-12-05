@@ -2,7 +2,7 @@
 
 export type LoopState = 'draft' | 'running' | 'paused' | 'passed' | 'failed' | 'stopped';
 export type LoopPhase = 'prepare' | 'build' | 'verify' | 'repair' | 'judge' | 'improve' | 'done';
-export type CriterionLevel = 'L0' | 'L1' | 'L2' | 'L3' | 'L4';
+export type CriterionLevel = 'L0' | 'L1' | 'L2' | 'L3' | 'L4' | 'L5';
 export type CriterionStatus = 'pending' | 'passed' | 'failed';
 export type IterationOutcome = 'running' | 'passed' | 'failed' | 'stopped';
 export type LoopStopReason =
@@ -205,6 +205,10 @@ export interface LoopRecord {
   mergedCommit?: string | null;
   /** Target branch the bot's branch was merged into (kept after the bot pane/worktree is cleaned up). */
   mergedBaseBranch?: string | null;
+  /** MC-248: the merge as a step of the loop: a conflict goes to the bot, the criteria are checked again, then it is merged. */
+  mergeStep?: LoopMergeStep | null;
+  /** MC-249: when the person completed it (루프 완료): its bot and pane are gone; it stays in the 완료 group until deleted. */
+  completedAt?: string | null;
   /** MC-227: usage-limit agent continuation setting: null/undefined (off), 'auto', or a provider id. */
   usageLimitFallback?: string | null;
   /** MC-227: sanitized quota reset time shown when paused for 'usageLimit'. */
@@ -256,4 +260,18 @@ export interface WorkspaceLoopStartArgs {
   judge: string;
   /** MC-227: usage-limit continuation target ('auto' or provider id), omitted when off. */
   usageLimitFallback?: string;
+}
+
+/** MC-248: where the loop's merge is: the bot resolves a conflict, the criteria are checked again, the bot repairs, then it is merged (or it is stuck). */
+export type LoopMergeStage = 'resolving' | 'checking' | 'repairing' | 'merging' | 'stuck';
+
+export interface LoopMergeStep {
+  stage: LoopMergeStage;
+  attempt: number;
+  startedAt: string;
+  at?: string | null;
+  /** Why it is stuck (sanitized host words, or 'appClosed'). */
+  note?: string | null;
+  /** Criteria that failed when checked again after the bot's resolve. */
+  failed?: string[];
 }

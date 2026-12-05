@@ -424,6 +424,11 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
               <div className="loop-report-card-head">
                 <Icon name="badge-check" size={14} weight={1.9} className="loop-report-card-icon" />
                 <h3 className="loop-report-card-title">{t('loop.ui.judge.title')}</h3>
+                {report.l5Verified && (
+                  <span className="loop-state-chip tone-pass" data-testid="loop-judge-l5-badge">
+                    {t('loop.ui.judge.levelL5')}
+                  </span>
+                )}
                 <span className="spacer" />
                 {report.latestJudgement && report.latestJudgement.totalCount > 1 && (
                   <span className="loop-iteration-meta">{t('loop.ui.report.judgeCount', { count: report.latestJudgement.totalCount })}</span>

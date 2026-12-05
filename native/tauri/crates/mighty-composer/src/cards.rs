@@ -578,13 +578,26 @@ pub fn request_card(i: &CardInputs) -> Option<Card> {
         return Some(Card::Permission(Box::new(network_card(current, pending.len(), l))));
     }
     let pres = ToolPermissionPresentation::make(&current.tool_name, &current.input_json, l);
-    let bare = pres.fields.is_empty() && pres.headline.is_none();
+    let is_computer_use_summary = matches!(
+        current.summary.split(" · ").next(),
+        Some("cua-driver" | "agent-desktop" | "agent-browser" | "playwright-cli")
+    );
+    let headline = if is_computer_use_summary {
+        match pres.headline {
+            Some(h) if !h.trim().is_empty() && h.contains(&current.summary) => Some(h),
+            Some(h) if !h.trim().is_empty() => Some(format!("{} — {}", current.summary, h.trim())),
+            _ => Some(current.summary.clone()),
+        }
+    } else {
+        pres.headline
+    };
+    let bare = pres.fields.is_empty() && headline.is_none();
     Some(Card::Permission(Box::new(PermissionCard {
         request_id: current.id.clone(),
         title: bar::title_template(l).replace("{title}", &pres.title),
         tool: current.tool_name.clone(),
         waiting: (pending.len() > 1).then(|| bar::waiting_count_template(l).replace("{count}", &pending.len().to_string())),
-        headline: pres.headline,
+        headline,
         fields: pres.fields.into_iter().map(|f| PermissionField { label: f.label, value: f.value, code: f.code }).collect(),
         summary: bare.then(|| current.summary.clone()),
         path: current.blocked_path.as_deref().filter(|p| !p.is_empty()).map(|p| bar::path_template(l).replace("{path}", p)),

@@ -1,5 +1,6 @@
 // MC-119: the sidebar's third tab (루프, ⌘3 / Ctrl+3), shown only when loopsEnabled.
-// Groups loops by state (나를 기다림, 도는 중, 끝남); each row shows title, iteration n/max, cost meter, and state chip.
+// Groups loops by state (나를 기다림, 도는 중, 끝남, 완료); each row shows title, iteration n/max, cost meter, and state chip. MC-249: the
+// 완료 group (loops the person completed) has a 선택 mode that deletes the chosen ones together.
 import { useMemo, useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
@@ -18,6 +19,7 @@ const groupDotTone: Record<LoopGroup, string> = {
   waiting: 'wait',
   running: 'run',
   finished: 'done',
+  completed: 'stop',
 };
 
 export function LoopTab({ search, selectedLoopId }: { search: string; selectedLoopId: string | null }) {
@@ -38,6 +40,18 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
   const [folded, setFolded] = useState<string[]>([]);
   const toggleGroup = (key: string) => {
     setFolded((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  };
+
+  // MC-249: the 완료 group's 선택 mode and the loops picked in it.
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const stopPicking = () => { setPicking(false); setPicked([]); };
+  const togglePicked = (id: string) => setPicked((prev) => (prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]));
+  const deleteLoops = (ids: string[]) => {
+    if (ids.length === 0) return;
+    if (selectedLoopId && ids.includes(selectedLoopId)) closeLoopDetail();
+    call('loopDelete', { ids });
+    stopPicking();
   };
 
   const now = useNow(loops.some((loop) => loop.state === 'running'), 15_000);
@@ -62,13 +76,16 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
       items.push({ label: t('loop.ui.action.stop'), action: () => call('loopStop', { id: loop.id }) });
     }
     items.push({ label: t('loop.ui.action.viewInPane'), action: () => openPane(loop.paneId) });
-    if (isFinished(loop)) {
-      items.push({ separator: true }, { label: t('loop.ui.action.forget'), action: () => call('loopForget', { id: loop.id }) });
+    // MC-249: 병합 → 완료 → 삭제: a finished loop is completed first; only a completed one is deleted.
+    if (isFinished(loop) && !loop.completedAt) {
+      items.push({ separator: true }, { label: t('loop.ui.action.complete'), action: () => call('loopComplete', { id: loop.id }) });
+    } else if (loop.completedAt) {
+      items.push({ separator: true }, { label: t('loop.ui.action.forget'), action: () => deleteLoops([loop.id]) });
     }
     return items;
   };
 
-  const renderRow = (loop: LoopRecord) => {
+  const renderRow = (loop: LoopRecord, pickable = false) => {
     const chip = rowChip(loop, openPanes.has(loop.paneId), t);
     const text = loopRowText(loop, t, now);
     const finished = isFinished(loop);
@@ -82,20 +99,25 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
     const unreadNotes = unreadAgentNotesCount(loop);
     const latestUnread = unreadNotes > 0 ? [...(loop.agentNotes ?? [])].reverse().find((n) => !n.delivered) : undefined;
     const unreadPreview = latestUnread ? `${sanitizeDisplayText(latestUnread.from)}: ${sanitizeDisplayText(latestUnread.text)}` : t('loop.ui.notes.pending');
+    const isPicked = pickable && picked.includes(loop.id);
     return (
       <button
         key={loop.id}
         type="button"
-        className={'sidebar-loop-row' + (selected ? ' selected' : '') + (finished ? ' finished' : '')}
+        className={'sidebar-loop-row' + (selected ? ' selected' : '') + (finished ? ' finished' : '') + (isPicked ? ' picked' : '')}
         data-testid="sidebar-loop-row"
         data-loop-id={loop.id}
         aria-current={selected ? 'true' : undefined}
+        aria-pressed={pickable ? isPicked : undefined}
+        aria-label={pickable ? t('loop.ui.completed.pick', { title: safeTitle }) : undefined}
         title={`${safeTitle}\n${safeDetail}\n${text.cost}`}
-        onClick={() => openLoopDetail(loop.id)}
+        onClick={() => (pickable ? togglePicked(loop.id) : openLoopDetail(loop.id))}
         onContextMenu={(event) => menu.atPointer(event, rowMenu(loop))}
       >
         <span className="sidebar-loop-row-head">
-          {loop.state === 'running' ? <StatusGlyph tone="run" size={13} /> : <span className={'loop-dot tone-' + chip.tone} aria-hidden="true" />}
+          {pickable
+            ? <span className={'sidebar-loop-pick' + (isPicked ? ' on' : '')} data-testid="sidebar-loop-pick" aria-hidden="true">{isPicked && <Icon name="check" size={10} weight={3} />}</span>
+            : loop.state === 'running' ? <StatusGlyph tone="run" size={13} /> : <span className={'loop-dot tone-' + chip.tone} aria-hidden="true" />}
           <span className="sidebar-loop-row-title">{safeTitle}</span>
           {unreadNotes > 0 && (
             <span className="loop-state-chip tone-run" data-testid="sidebar-loop-unread-notes" title={unreadPreview}>
@@ -133,20 +155,47 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
       </button>
       {groups.map(({ group, loops: items }) => {
         const isFolded = folded.includes(group);
+        const completed = group === 'completed';
+        const pickable = completed && picking;
+        const pickedHere = completed ? picked.filter((id) => items.some((loop) => loop.id === id)) : [];
         return (
           <div key={group} className="sidebar-loop-group" data-testid={'sidebar-loop-group-' + group}>
-            <button
-              type="button"
-              className="sidebar-loop-group-header"
-              aria-expanded={!isFolded}
-              onClick={() => toggleGroup(group)}
-            >
-              <Icon name={isFolded ? 'chevron-right' : 'chevron-down'} size={10} weight={2.6} />
-              <span className={'loop-dot tone-' + groupDotTone[group]} aria-hidden="true" />
-              <span>{t(loopGroupKeys[group])}</span>
-              <span className="sidebar-section-count">{items.length}</span>
-            </button>
-            {!isFolded && <div className="sidebar-loop-group-rows">{items.map(renderRow)}</div>}
+            <div className="sidebar-loop-group-head">
+              <button
+                type="button"
+                className="sidebar-loop-group-header"
+                aria-expanded={!isFolded}
+                onClick={() => toggleGroup(group)}
+              >
+                <Icon name={isFolded ? 'chevron-right' : 'chevron-down'} size={10} weight={2.6} />
+                <span className={'loop-dot tone-' + groupDotTone[group]} aria-hidden="true" />
+                <span>{t(loopGroupKeys[group])}</span>
+                <span className="sidebar-section-count">{items.length}</span>
+              </button>
+              {/* MC-249: 완료 → 삭제: pick completed loops and delete them together. */}
+              {completed && !isFolded && !picking && (
+                <button type="button" className="sidebar-loop-group-action" data-testid="sidebar-loops-select"
+                  title={t('loop.ui.completed.selectHelp')} onClick={() => setPicking(true)}>
+                  {t('loop.ui.completed.select')}
+                </button>
+              )}
+            </div>
+            {pickable && !isFolded && (
+              <div className="sidebar-loop-pickbar" data-testid="sidebar-loops-pickbar">
+                <button type="button" className="sidebar-loop-group-action" data-testid="sidebar-loops-select-all"
+                  onClick={() => setPicked(items.map((loop) => loop.id))}>
+                  {t('loop.ui.completed.selectAll')}
+                </button>
+                <button type="button" className="sidebar-loop-group-action danger" data-testid="sidebar-loops-delete"
+                  disabled={pickedHere.length === 0} onClick={() => deleteLoops(pickedHere)}>
+                  {t('loop.ui.completed.delete', { count: pickedHere.length })}
+                </button>
+                <button type="button" className="sidebar-loop-group-action" data-testid="sidebar-loops-select-cancel" onClick={stopPicking}>
+                  {t('loop.ui.completed.cancel')}
+                </button>
+              </div>
+            )}
+            {!isFolded && <div className="sidebar-loop-group-rows">{items.map((loop) => renderRow(loop, pickable))}</div>}
           </div>
         );
       })}

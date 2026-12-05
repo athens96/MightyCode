@@ -7,7 +7,7 @@ import {
   type LoopReview, type LoopTone,
 } from './model';
 import { answerLine, loopTurns, roundOf, type LoopRound, type LoopRoundsAnswer, type LoopTurn } from './rounds';
-import type { LoopImprovement, LoopJudgement, LoopRecord } from './types';
+import type { CriterionLevel, LoopImprovement, LoopJudgement, LoopRecord } from './types';
 
 export type TurnFilter = 'all' | 'issues' | 'improvements';
 
@@ -97,6 +97,10 @@ export interface LoopReportSummary {
   guard: LoopGuardSummary;
   conclusion: LoopConclusion | null;
   latestJudgement: { judgement: LoopJudgement; totalCount: number } | null;
+  /** v0.7.1 (L5): highest evidence ladder rung reached across passed deciding criteria and independent verification. */
+  reachedLevel: CriterionLevel | null;
+  /** v0.7.1 (L5): true when every deciding criterion passed and the latest independent judgement returned `met`. */
+  l5Verified: boolean;
   improvements: LoopImproveSummary;
   turns: LoopTurn[];
   looseJudgements: LoopJudgement[];
@@ -440,6 +444,37 @@ export function buildLoopReport(
     ? { judgement: judgements[judgements.length - 1]!, totalCount: judgements.length }
     : null;
 
+  const deciding = loop.criteria.filter((c) => c.check.kind !== 'checklist');
+  const allDecidingPassed = deciding.length > 0 && deciding.every((c) => c.status === 'passed');
+  const l5Verified = allDecidingPassed && latestJudgement?.judgement.verdict === 'met';
+  const levelRank = (lvl: string | undefined): number => {
+    switch (lvl) {
+      case 'L5': return 5;
+      case 'L4': return 4;
+      case 'L3': return 3;
+      case 'L2': return 2;
+      case 'L1': return 1;
+      default: return 0;
+    }
+  };
+  let reachedLevel: CriterionLevel | null = l5Verified ? 'L5' : null;
+  if (!reachedLevel) {
+    let bestRank = 0;
+    let bestLevel: CriterionLevel | null = null;
+    for (const c of deciding) {
+      if (c.status !== 'passed') continue;
+      // Without a passing independent judgement (`l5Verified`), a criterion check alone reaches at most L4.
+      const rawLvl = (c.evidence?.level || c.level) as CriterionLevel;
+      const lvl: CriterionLevel = rawLvl === 'L5' ? 'L4' : rawLvl;
+      const rank = levelRank(lvl);
+      if (rank > bestRank) {
+        bestRank = rank;
+        bestLevel = lvl;
+      }
+    }
+    reachedLevel = bestLevel;
+  }
+
   const items = loop.improvements ?? [];
   const improvements: LoopImproveSummary = {
     total: items.length,
@@ -468,6 +503,8 @@ export function buildLoopReport(
     guard,
     conclusion,
     latestJudgement,
+    reachedLevel,
+    l5Verified,
     improvements,
     turns,
     looseJudgements: loose,
@@ -700,8 +737,9 @@ export function formatLoopReportMarkdown(
     const j = report.latestJudgement.judgement;
     const verdict = verdictChip(j, t);
     const who = [judgeName(j.agent), j.model].filter(Boolean).map((s) => markdownInlineText(String(s))).filter(Boolean).join(' · ');
+    const levelTag = report.l5Verified ? ' [L5]' : '';
     lines.push(`## ${t('loop.ui.judge.title')}`);
-    lines.push(`- **${verdict.label}**${who ? ` (${who})` : ''}`);
+    lines.push(`- **${verdict.label}**${levelTag}${who ? ` (${who})` : ''}`);
     const reasonText = stripControlAndBidi(j.reason).replace(/\r\n?/g, '\n').trim();
     if (reasonText) {
       const reasonLines = reasonText.split('\n');

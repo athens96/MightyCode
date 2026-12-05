@@ -393,10 +393,32 @@ export function devHost(): HostPort {
         pushLoops();
         return;
       }
-      if (call.method === 'loopForget') {
+      // MC-248: the loop's merge (a conflict would go to the bot as a step of the loop; here it merges straight away).
+      if (call.method === 'loopMerge') {
+        const loop = loops.find((l) => l.id === args.id && l.state === 'passed' && l.bot && !l.mergedCommit && !l.completedAt);
+        if (!loop) {
+          send({ kind: 'result', id: call.id, ok: false, error: 'This loop has no work waiting to be merged.' });
+          return;
+        }
+        const mergedBase = snapshot.sessions.find((s) => s.id === loop.paneId)?.paneWorktree?.baseBranch ?? 'main';
+        loops = loops.map((l) => (l.id === loop.id ? { ...l, mergedCommit: '7ca7005f61a4', mergedBaseBranch: mergedBase, mergeStep: null } : l));
+        send({ kind: 'result', id: call.id, ok: true, value: { merged: true } });
+        pushLoops();
+        return;
+      }
+      // MC-249: 루프 완료 keeps the loop (moved to 완료); 지우기 takes completed ones away.
+      if (call.method === 'loopComplete' || call.method === 'loopForget') {
         const id = args.id;
-        loops = loops.filter((l) => l.id !== id);
-        send({ kind: 'result', id: call.id, ok: true, value: { forgotten: true } });
+        loops = loops.map((l) => (l.id === id ? { ...l, completedAt: new Date().toISOString() } : l));
+        send({ kind: 'result', id: call.id, ok: true, value: { completed: true, forgotten: true } });
+        pushLoops();
+        return;
+      }
+      if (call.method === 'loopDelete') {
+        const ids: string[] = Array.isArray(args.ids) ? args.ids : [];
+        const before = loops.length;
+        loops = loops.filter((l) => !(ids.includes(l.id) && l.completedAt));
+        send({ kind: 'result', id: call.id, ok: true, value: { deleted: before - loops.length } });
         pushLoops();
         return;
       }
