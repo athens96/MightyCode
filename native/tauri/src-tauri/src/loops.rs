@@ -2477,7 +2477,7 @@ fn parse_usage_limit_fallback(value: &Value) -> Option<Option<String>> {
 
 impl After {
     /// The page's `improve`, `judge`, and optional `usageLimitFallback`; None (refused) when one of them is invalid.
-    fn read(args: &Value) -> Option<After> {
+    pub(crate) fn read(args: &Value) -> Option<After> {
         let improve = match &args["improve"] {
             Value::Null => None,
             value => serde_json::from_value::<loops::Improve>(value.clone()).ok()?.checked(),
@@ -3289,9 +3289,68 @@ pub(crate) fn rounds_value(host: &Host, id: &str) -> Option<Value> {
 
 // ── the page's methods ───────────────────────────────────────────────────────────────────────────────────────────────────
 
+/// Proposes a draft loop record (criteria & default limits) for a workspace, shared by desktop `loopDraft` and phone `POST /m1/loops/draft`.
+pub async fn draft_in_workspace(host: &Arc<Host>, workspace_id: &str, goal: &str) -> Result<LoopRecord, String> {
+    if !enabled(host) {
+        return Err(host.locale.get("loop.host.error.off"));
+    }
+    let ctx = crate::verify::workspace_context(host, workspace_id).await?.ok_or_else(|| host.locale.get("loop.host.error.workspace"))?;
+    let ctx_for_draft = ctx.clone();
+    let locale = host.locale;
+    let criteria = tauri::async_runtime::spawn_blocking(move || proposed(&ctx_for_draft, &locale)).await.unwrap_or_default();
+    Ok(LoopRecord::draft(format!("draft-{}", mighty_core::wire::new_id()), "", ctx.workspace.id(), goal, criteria))
+}
+
+/// Phone-safe version of [`forget`]: never opens a blocking desktop modal dialog (the phone already asked).
+/// Refuses to drop unmerged work unless `discard` is explicitly true.
+pub async fn forget_from_phone(host: &Arc<Host>, id: &str, discard: bool) -> Result<(), String> {
+    let l = host.locale;
+    let record = find(host, id).ok_or_else(|| l.get("loop.host.error.notFound"))?;
+    if !record.state.finished() {
+        return Err(l.get("loop.host.error.notFinished"));
+    }
+    if let Some(pane) = own_bot_pane(host, &record) {
+        if let Some(reason) = bot_held(host, &pane) {
+            return Err(reason);
+        }
+        let left = crate::pane_worktree::work_left(host, &pane).await;
+        let merged = left == WorkLeft::Nothing;
+        let open = || host.view().snapshot.session(&pane).is_some();
+        if open() {
+            if !merged {
+                if !discard {
+                    return Err(l.get("loop.host.error.workAppeared"));
+                }
+                crate::pane_worktree::discard_member(host, &pane, false).await;
+                if open() {
+                    return Err(l.get("loop.host.error.discardFailed"));
+                }
+            } else {
+                if crate::phone::busy(host, &pane) {
+                    return Err(l.get("loop.host.error.botWorking"));
+                }
+                if crate::pane_worktree::work_left(host, &pane).await != WorkLeft::Nothing {
+                    return Err(l.get("loop.host.error.workAppeared"));
+                }
+                crate::frame::close_session(host, &pane).await?;
+            }
+        }
+    }
+    with_store(host, |s| {
+        s.loops.retain(|r| r.id != id);
+        ((), true)
+    });
+    if let Some(file) = guard_path(host, id) {
+        let _ = std::fs::remove_file(file);
+    }
+    crate::loop_rounds::forget(host, id);
+    push(host);
+    Ok(())
+}
+
 /// The page's `limits`: the defaults when it sends none; None (refused) when it sends any it cannot read, so one mistyped value never
 /// quietly puts every limit back to its default.
-fn parse_limits(value: &Value) -> Option<Limits> {
+pub(crate) fn parse_limits(value: &Value) -> Option<Limits> {
     if value.is_null() {
         return Some(Limits::default());
     }

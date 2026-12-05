@@ -1,38 +1,57 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { describeError, isAbortError } from '@/api/client';
-import type { CriterionStatus, LoopVerb, MobileLoop, MobileLoopRound, MobileLoopRounds } from '@/api/types';
+import type {
+  LoopVerb,
+  MergeWarning,
+  MobileLoop,
+  MobileLoopRound,
+  MobileLoopRounds,
+  PaneWorktreeAction,
+} from '@/api/types';
+import {
+  LoopAgentNotesCard,
+  LoopCriteriaCard,
+  LoopFinalReportSection,
+  LoopFinishBar,
+  LoopMetricCards,
+  LoopOutcomeSummary,
+  clockOf,
+} from '@/components/loop-report';
 import { JudgementCard, LoopRoundCard } from '@/components/loops';
 import { LoopsPoller } from '@/components/loops-poller';
+import { MergeChecksSheet } from '@/components/merge-checks-sheet';
 import { ConfirmDialog } from '@/components/sheets';
 import { StatusDot } from '@/components/status-dot';
-import { Button, EmptyState, ErrorBanner } from '@/components/ui';
+import { Button, EmptyState, ErrorBanner, SegmentedControl } from '@/components/ui';
+import { useCapabilities } from '@/hooks/use-capabilities';
 import { useNow } from '@/hooks/use-now';
+import { hasCapability } from '@/lib/capabilities';
 import { t } from '@/lib/i18n';
 import {
-  buildMobileFinalSummary,
+  buildMobileLoopReport,
+  filterTurns,
+  formatMobileLoopReportMarkdown,
+  isLongGoal,
+  type TurnFilter,
+} from '@/lib/loop-report';
+import {
   checkProgressStateLabel,
-  criterionDetail,
-  criterionTitle,
   drivenMinutes,
   failedCriterionLabel,
   formatDurationMs,
   formatElapsed,
   formatMinutes,
-  formatUsd,
   guardFlagWords,
   hasGuardFlags,
-  improveEndWords,
   isFinished,
-  isNewTestAdded,
   isTurning,
-  iterationProgress,
   judgeName,
-  lensWords,
-  loopReview,
+  loopContinues,
   loopStages,
-  loopTurns,
+  offersDiscard,
   parseLoop,
   parseLoopRounds,
   pauseGuideKey,
@@ -52,6 +71,7 @@ import {
   whyProgressNow,
   whyTurn,
 } from '@/lib/loops';
+import { mergeConfirmText, parseWarnings } from '@/lib/merge-checks';
 import { useHostsStore } from '@/store/hosts';
 import { useHostClient, useHostState } from '@/store/live';
 import { refreshLoops, useLoopsStore } from '@/store/loops';
@@ -60,12 +80,18 @@ import { layout, monoText, radius, spacing, toneColors, usePalette, useStyles, t
 
 const REFRESH_MS = 10_000;
 const TURN_ROUNDS_MS = 4_000;
-const FINAL_STEPS_SHOWN = 6;
 
-const CRITERION_MARKS: Record<CriterionStatus, string> = { passed: '✓', failed: '✗', pending: '◌' };
 const CHECK_MARKS: Readonly<Record<string, string>> = { waiting: '◌', running: '▸', passed: '✓', failed: '✗' };
 
-function LoopProgressSection({ loop, liveRound }: { loop: MobileLoop; liveRound: MobileLoopRound | null }) {
+function LoopProgressSection({
+  loop,
+  liveRound,
+  onOpenBot,
+}: {
+  loop: MobileLoop;
+  liveRound: MobileLoopRound | null;
+  onOpenBot?: () => void;
+}) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
   const progress = loop.progress;
@@ -76,12 +102,21 @@ function LoopProgressSection({ loop, liveRound }: { loop: MobileLoop; liveRound:
   const stages = loopStages(loop);
   const whyNow = whyProgressNow(loop, t);
   const plan = planDone(liveRound);
+  const planPct = plan.all > 0 ? Math.round((plan.done / plan.all) * 100) : 0;
   const activeStep =
     liveRound?.plan.find((s) => s.status === 'in_progress') ?? liveRound?.plan.find((s) => s.status === 'pending');
 
   return (
-    <View style={styles.card}>
-      <Text style={styles.sectionLabel}>{t('loop.ui.progress.title')}</Text>
+    <View style={styles.card} testID="loop-progress">
+      <View style={styles.inlineRow}>
+        <Text style={styles.sectionLabel}>{t('loop.ui.progress.title')}</Text>
+        <View style={styles.spacer} />
+        {onOpenBot && loop.paneOpen ? (
+          <Pressable accessibilityRole="button" onPress={onOpenBot}>
+            <Text style={styles.linkText}>{t('loop.ui.progress.openBot')} →</Text>
+          </Pressable>
+        ) : null}
+      </View>
       <View style={styles.chipWrap}>
         {stages.map(({ stage, at }) => {
           const bg = at === 'now' ? palette.runSoft : at === 'done' ? palette.doneSoft : palette.surfaceRaised;
@@ -120,6 +155,11 @@ function LoopProgressSection({ loop, liveRound }: { loop: MobileLoop; liveRound:
               </Text>
             ) : null}
           </View>
+          {plan.all > 0 ? (
+            <View style={styles.meterTrack}>
+              <View style={[styles.meterFill, { backgroundColor: palette.accent, width: `${planPct}%` }]} />
+            </View>
+          ) : null}
           <Text style={styles.infoText}>{sanitizeDisplayText(activeStep.text)}</Text>
         </View>
       ) : null}
@@ -168,8 +208,11 @@ function LoopProgressSection({ loop, liveRound }: { loop: MobileLoop; liveRound:
 }
 
 /**
- * One loop detail screen (MC-158 / MC-231): status & phase, final report for finished loops,
- * live progress & why, guided pause callout, peer agent notes, stats, guard, criteria, and collapsible per-turn records.
+ * Full mobile loop screen mirroring desktop LoopDetail: verdict hero & final report, copy-to-Markdown,
+ * pause/warning banners, live progress & why, interactive peer agent notes, 5-tile KPI scorecard,
+ * sorted verification matrix, guard, consolidated outcome summary (judge/lenses/aggregated files),
+ * interactive turn timeline (filter + expand all + horizontal turn strip + inverted-pyramid cards),
+ * and post-pass 3-step finish bar (merge, checks, resolve conflict, handoff, close/discard).
  */
 export default function LoopDetailScreen() {
   const palette = usePalette();
@@ -178,19 +221,41 @@ export default function LoopDetailScreen() {
   const host = useHostsStore((state) => state.hosts.find((entry) => entry.id === hostId));
   const state = useHostState(hostId);
   const client = useHostClient(hostId);
+  const capabilities = useCapabilities(hostId, client);
   const entry = useLoopsStore((store) => (hostId ? store.hosts[hostId] : undefined));
   const applyRecord = useLoopsStore((store) => store.applyRecord);
+  const removeRecord = useLoopsStore((store) => store.removeRecord);
   const loop = entry?.data?.loops.find((item) => item.id === loopId);
   const hostName = state?.hostName || host?.name || '';
-  const activeProvider = loop ? state?.sessions.find((s) => s.id === loop.paneId)?.provider : undefined;
+  const paneSession = loop ? state?.sessions.find((s) => s.id === loop.paneId) : undefined;
+  const activeProvider = paneSession?.provider;
+  const botWorking = paneSession?.status === 'running';
+  const worktree = paneSession?.worktree;
+  const canControl = hasCapability(capabilities, 'loopControl');
+  const canCheck = hasCapability(capabilities, 'mergeChecks');
+  const canWorkMap = hasCapability(capabilities, 'workMap');
+  const canFiles = hasCapability(capabilities, 'files');
 
-  const [busy, setBusy] = useState<LoopVerb | null>(null);
+  const [busy, setBusy] = useState<LoopVerb | 'forget' | 'discard' | 'merge' | 'resolve' | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
+  const [confirmForget, setConfirmForget] = useState<'forget' | 'discard' | null>(null);
+  const [checksOpen, setChecksOpen] = useState(false);
+  const [mergeSaid, setMergeSaid] = useState<string | null>(null);
+  const [resolveSent, setResolveSent] = useState(false);
+  const [warnedMerge, setWarnedMerge] = useState<{ action: PaneWorktreeAction; warnings: MergeWarning[] } | null>(null);
   const [rounds, setRounds] = useState<MobileLoopRounds | null>(null);
   const [roundsLoading, setRoundsLoading] = useState(false);
   const [roundsError, setRoundsError] = useState<string | null>(null);
   const [pulling, setPulling] = useState(false);
+  const [goalExpanded, setGoalExpanded] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [filter, setFilter] = useState<TurnFilter>('all');
   const [openTurns, setOpenTurns] = useState<Record<string, boolean>>({});
+
+  const scrollRef = useRef<ScrollView | null>(null);
+  const timelineY = useRef(0);
+  const turnOffsets = useRef<Record<string, number>>({});
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const roundsAbort = useRef<AbortController | null>(null);
   const roundsInFlight = useRef(false);
   const now = useNow(15_000, loop?.state === 'running');
@@ -232,7 +297,20 @@ export default function LoopDetailScreen() {
     setRounds(null);
     setRoundsError(null);
     setPulling(false);
+    setGoalExpanded(false);
+    setCopied(false);
+    setFilter('all');
     setOpenTurns({});
+    setMergeSaid(null);
+    setResolveSent(false);
+    setWarnedMerge(null);
+    setConfirmForget(null);
+    setChecksOpen(false);
+    turnOffsets.current = {};
+    if (copiedTimer.current) {
+      clearTimeout(copiedTimer.current);
+      copiedTimer.current = null;
+    }
   }, [hostId, loopId]);
 
   useEffect(() => {
@@ -261,7 +339,29 @@ export default function LoopDetailScreen() {
     };
   }, [fetchRounds, liveTurn]);
 
-  useEffect(() => () => roundsAbort.current?.abort(), []);
+  useEffect(
+    () => () => {
+      roundsAbort.current?.abort();
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    },
+    [],
+  );
+
+  const report = useMemo(
+    () => (loop ? buildMobileLoopReport(loop, rounds, Boolean(loop.paneOpen)) : null),
+    [loop, rounds],
+  );
+
+  // Refresh worktree counts once when a passed loop awaits merge so merge vs commitMerge is accurate.
+  useEffect(() => {
+    if (!client?.paneWorktree || !loop || !report || report.review !== 'open' || !loop.paneId || !worktree || botWorking) {
+      return undefined;
+    }
+    if (worktree.ahead !== undefined || worktree.changed !== undefined) return undefined;
+    const controller = new AbortController();
+    client.paneWorktree(loop.paneId, 'refresh', controller.signal).catch(() => undefined);
+    return () => controller.abort();
+  }, [botWorking, client, loop, report, worktree]);
 
   const runAction = (verb: LoopVerb) => {
     if (!client || !hostId || !loop || busy) return;
@@ -287,18 +387,109 @@ export default function LoopDetailScreen() {
       });
   };
 
-  const { turns, loose } = useMemo(
-    () => (loop ? loopTurns(loop) : { turns: [], loose: [] }),
-    [loop],
+  const runForget = (discard: boolean) => {
+    if (!client || !hostId || !loop || busy) return;
+    setBusy(discard ? 'discard' : 'forget');
+    client
+      .loopForget(loop.id, discard)
+      .then(() => {
+        removeRecord(hostId, loop.id);
+        showToast(t('phone.loops.toast.forgotten'), 'success');
+        if (router.canGoBack()) router.back();
+        else router.replace('/bots?view=loops');
+      })
+      .catch((error: unknown) => showToast(describeError(error), 'error'))
+      .finally(() => {
+        setBusy(null);
+        setConfirmForget(null);
+        refreshLoops(hostId);
+      });
+  };
+
+  const runWorktreeAction = useCallback(
+    async (action: PaneWorktreeAction, confirmed = false) => {
+      if (!client || !hostId || !loop?.paneId || busy) return;
+      setBusy(action === 'resolveConflict' ? 'resolve' : 'merge');
+      setMergeSaid(null);
+      try {
+        const result = await client.paneWorktree(loop.paneId, action, undefined, confirmed);
+        const warnings = parseWarnings(result.confirm?.warnings);
+        if (!result.done && result.confirm && warnings.length > 0) {
+          setWarnedMerge({ action, warnings });
+          return;
+        }
+        if (result.message) {
+          if (!result.done) setMergeSaid(result.message);
+          showToast(result.message, result.done ? 'success' : 'error');
+        }
+        setResolveSent(action === 'resolveConflict' && result.done);
+      } catch (error: unknown) {
+        const message = describeError(error);
+        setMergeSaid(message);
+        showToast(message, 'error');
+      } finally {
+        setBusy(null);
+        refreshLoops(hostId);
+      }
+    },
+    [busy, client, hostId, loop?.paneId],
   );
+
+  const handleSendNote = useCallback(
+    async (noteText: string) => {
+      if (!client || !hostId || !loop) return;
+      const raw = await client.loopAddNote(loop.id, noteText);
+      const parsed = parseLoop(raw);
+      if (parsed) applyRecord(hostId, parsed);
+      showToast(t('phone.loops.toast.noteSent'), 'success');
+      refreshLoops(hostId);
+    },
+    [applyRecord, client, hostId, loop],
+  );
+
+  const handleCopyReport = useCallback(async () => {
+    if (!loop) return;
+    try {
+      const md = formatMobileLoopReportMarkdown(loop, rounds, t, {
+        now,
+        paneOpen: Boolean(loop.paneOpen),
+        branch: loop.branch ?? worktree?.branch ?? null,
+      });
+      await Clipboard.setStringAsync(md);
+      setCopied(true);
+      showToast(t('phone.loops.toast.copied'), 'success');
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+      copiedTimer.current = setTimeout(() => {
+        copiedTimer.current = null;
+        setCopied(false);
+      }, 2000);
+    } catch (error: unknown) {
+      showToast(describeError(error), 'error');
+    }
+  }, [loop, now, rounds, worktree?.branch]);
+
+  const turns = report?.turns ?? [];
+  const loose = report?.looseJudgements ?? [];
   const turnIndexByKey = useMemo(() => new Map(turns.map((turn, idx) => [turn.key, idx])), [turns]);
   const newest = useMemo(() => [...turns].reverse(), [turns]);
   const newestKey = newest[0]?.key ?? null;
   const runningKeys = useMemo(() => new Set(turns.filter((turn) => turn.running).map((turn) => turn.key)), [turns]);
-  const finalSummary = useMemo(
-    () => (loop && finished ? buildMobileFinalSummary(loop, turns, rounds) : null),
-    [loop, finished, turns, rounds],
+
+  const showFilters = Boolean(report && turns.length > 1 && (report.issueTurnCount > 0 || report.improvementTurnCount > 0));
+  const activeFilter: TurnFilter =
+    !showFilters ||
+    !report ||
+    (filter === 'issues' && report.issueTurnCount === 0) ||
+    (filter === 'improvements' && report.improvementTurnCount === 0)
+      ? 'all'
+      : filter;
+  const filteredNewest = useMemo(() => filterTurns(newest, activeFilter), [activeFilter, newest]);
+
+  const isTurnOpen = useCallback(
+    (turnKey: string) => openTurns[turnKey] ?? (runningKeys.has(turnKey) || turnKey === newestKey),
+    [newestKey, openTurns, runningKeys],
   );
+  const allShownOpen = filteredNewest.length > 0 && filteredNewest.every((turn) => isTurnOpen(turn.key));
 
   const handleToggleTurn = useCallback(
     (turnKey: string) => {
@@ -308,6 +499,50 @@ export default function LoopDetailScreen() {
       }));
     },
     [newestKey, runningKeys],
+  );
+
+  const toggleAllTurns = useCallback(() => {
+    const nextOpen = !allShownOpen;
+    setOpenTurns((prev) => {
+      const updated = { ...prev };
+      for (const turn of filteredNewest) updated[turn.key] = nextOpen;
+      return updated;
+    });
+  }, [allShownOpen, filteredNewest]);
+
+  const jumpToTurn = useCallback(
+    (turnKey: string) => {
+      if (activeFilter !== 'all' && !filteredNewest.some((turn) => turn.key === turnKey)) {
+        setFilter('all');
+      }
+      setOpenTurns((prev) => (prev[turnKey] === true ? prev : { ...prev, [turnKey]: true }));
+      const offset = turnOffsets.current[turnKey];
+      if (offset !== undefined) {
+        scrollRef.current?.scrollTo({ y: Math.max(0, timelineY.current + offset - spacing.lg), animated: true });
+      }
+    },
+    [activeFilter, filteredNewest],
+  );
+
+  const openBotPane = useCallback(() => {
+    if (hostId && loop?.paneId) router.push(`/host/${hostId}/session/${loop.paneId}`);
+  }, [hostId, loop?.paneId]);
+
+  const openFile = useCallback(
+    (filePath: string, runId?: string | null) => {
+      if (!hostId || !loop?.workspaceId || !canFiles) return;
+      router.push({
+        pathname: '/host/[hostId]/workspace/[workspaceId]/file',
+        params: {
+          hostId,
+          workspaceId: loop.workspaceId,
+          path: filePath,
+          ...(loop.paneOpen && loop.paneId ? { session: loop.paneId } : {}),
+          ...(runId ? { run: runId } : {}),
+        },
+      });
+    },
+    [canFiles, hostId, loop?.paneId, loop?.paneOpen, loop?.workspaceId],
   );
 
   if (!hostId || !host) {
@@ -320,7 +555,8 @@ export default function LoopDetailScreen() {
   const long = loop ? ranLong(loop, now) : false;
   const phaseLabel = loop?.state === 'running' ? phaseWords(loop.phase, t) : '';
   const stopLabel = loop ? pauseReasonWords(loop, t) || stopReasonWords(loop.stopReason, t) : '';
-  const iter = loop ? iterationProgress(loop) : { current: 0, max: 1 };
+  const showReasonChip =
+    Boolean(stopLabel) && !(loop?.state === 'passed' && loop?.stopReason === 'passed' && !loop?.pauseReason);
   const guardFlags = loop?.guard?.flags ?? [];
   const touched = loop?.guard?.touched ?? [];
   const showGuardCard = loop ? hasGuardFlags(loop) || touched.length > 0 : false;
@@ -329,18 +565,67 @@ export default function LoopDetailScreen() {
     judgements.length > 0 && judgements[judgements.length - 1]?.verdict === 'unavailable'
       ? judgements[judgements.length - 1]!
       : null;
-  const review = loop ? loopReview(loop, Boolean(loop.paneOpen)) : null;
   const switchedFromLabel = loop?.switchedFromProvider ? judgeName(loop.switchedFromProvider) : null;
   const activeAgentLabel = activeProvider ? judgeName(activeProvider) : null;
   const agentNotes = loop?.agentNotes ?? [];
-  const newTestAdded = loop ? isNewTestAdded(loop) : false;
-  const newTestCount = loop ? Math.max(0, (loop.guard?.testsNow ?? 0) - (loop.guard?.testsAtStart ?? 0)) : 0;
+  const checking = Boolean(loop && loop.state === 'running' && (loop.progress?.checks?.length ?? 0) > 0);
+  const longGoal = loop ? isLongGoal(loop.goal) : false;
+  const startClock = clockOf(loop?.startedAt);
+  const endClock = clockOf(loop?.finishedAt);
+  const discards = loop ? offersDiscard(loop, Boolean(loop.paneOpen)) : false;
+  const continues = loop ? loopContinues(loop, Boolean(loop.paneOpen)) : false;
+  const baseBranch = loop?.mergedBaseBranch || loop?.baseBranch || worktree?.base || undefined;
+
+  const mergeAction: 'merge' | 'commitMerge' | null =
+    report?.review === 'open' && worktree && !worktree.busy
+      ? (worktree.changed ?? 0) > 0
+        ? 'commitMerge'
+        : worktree.ahead === undefined || worktree.ahead > 0
+          ? 'merge'
+          : null
+      : null;
+  const offersResolve = Boolean(
+    report?.review === 'open' &&
+      worktree?.conflict &&
+      !worktree.busy &&
+      !botWorking &&
+      (worktree.ahead === undefined || worktree.ahead > 0 || (worktree.changed ?? 0) > 0),
+  );
+  const base = sanitizeDisplayText(baseBranch || 'main');
+  const mergeNote =
+    report?.review !== 'open'
+      ? null
+      : botWorking && resolveSent
+        ? t('loop.ui.detail.resolving')
+        : offersResolve
+          ? t('loop.ui.detail.conflict', { base })
+          : mergeSaid
+            ? t('loop.ui.detail.mergeRefused', { reason: sanitizeDisplayText(mergeSaid) })
+            : null;
+
+  const filterOptions: { id: TurnFilter; label: string }[] = report
+    ? [
+        { id: 'all', label: t('loop.ui.report.filter.all') },
+        ...(report.issueTurnCount > 0
+          ? [{ id: 'issues' as const, label: `${t('loop.ui.report.filter.issues')} (${report.issueTurnCount})` }]
+          : []),
+        ...(report.improvementTurnCount > 0
+          ? [
+              {
+                id: 'improvements' as const,
+                label: `${t('loop.ui.report.filter.improvements')} (${report.improvementTurnCount})`,
+              },
+            ]
+          : []),
+      ]
+    : [];
 
   return (
     <>
       <Stack.Screen options={{ title: loop ? sanitizeDisplayText(loop.title) : t('loop.ui.tab') }} />
       {!loop || !finished ? <LoopsPoller hostId={hostId} everyMs={REFRESH_MS} /> : null}
       <ScrollView
+        ref={scrollRef}
         style={styles.screen}
         contentContainerStyle={styles.content}
         refreshControl={
@@ -357,7 +642,7 @@ export default function LoopDetailScreen() {
       >
         {entry?.unsupported ? (
           <Text style={styles.note}>{t('phone.loops.update', { host: hostName })}</Text>
-        ) : !loop ? (
+        ) : !loop || !report ? (
           entry?.data ? (
             <EmptyState title={t('phone.loops.gone')} icon="loops" />
           ) : entry?.error ? (
@@ -367,11 +652,14 @@ export default function LoopDetailScreen() {
           )
         ) : (
           <>
-            <View style={styles.card}>
+            <View style={styles.card} testID="loop-report-hero">
+              {finished ? <Text style={styles.sectionLabel}>{t('loop.ui.final.title')}</Text> : null}
               <View style={styles.headRow}>
                 <StatusDot tone={chip!.tone} />
                 <Text style={styles.title}>{sanitizeDisplayText(loop.title)}</Text>
               </View>
+
+              <Text style={styles.headline}>{t(report.headlineKey)}</Text>
 
               <View style={styles.chipWrap}>
                 <View style={[styles.pill, { backgroundColor: chipColors!.soft }]}>
@@ -379,34 +667,95 @@ export default function LoopDetailScreen() {
                     {phaseLabel ? `${chip!.label} · ${phaseLabel}` : chip!.label}
                   </Text>
                 </View>
-                {stopLabel ? (
+                {showReasonChip ? (
                   <View style={[styles.pill, { backgroundColor: chipColors!.soft }]}>
                     <Text style={[styles.pillText, { color: chipColors!.ink }]}>{stopLabel}</Text>
                   </View>
                 ) : null}
               </View>
 
-              {loop.goal ? <Text style={styles.goal}>{sanitizeDisplayText(loop.goal)}</Text> : null}
+              <View style={styles.chipWrap}>
+                {loop.bot || paneSession?.title ? (
+                  loop.paneOpen && loop.paneId ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={openBotPane}
+                      style={({ pressed }) => [styles.metaPillInteractive, pressed && styles.pressedSoft]}
+                    >
+                      <Text style={styles.metaPillLink}>
+                        {loop.bot
+                          ? t('loop.ui.detail.bot', { bot: sanitizeDisplayText(loop.bot) })
+                          : t('loop.ui.detail.pane', { pane: sanitizeDisplayText(paneSession?.title ?? '') })}
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <View style={styles.metaPill}>
+                      <Text style={styles.metaPillText}>
+                        {loop.bot
+                          ? t('loop.ui.detail.bot', { bot: sanitizeDisplayText(loop.bot) })
+                          : t('loop.ui.detail.pane', { pane: sanitizeDisplayText(paneSession?.title ?? '') })}
+                      </Text>
+                    </View>
+                  )
+                ) : null}
+                {loop.workspace ? (
+                  <View style={styles.metaPill}>
+                    <Text style={styles.metaPillText}>{sanitizeDisplayText(loop.workspace)}</Text>
+                  </View>
+                ) : null}
+                {hostName ? (
+                  <View style={styles.metaPill}>
+                    <Text style={styles.metaPillText}>{hostName}</Text>
+                  </View>
+                ) : null}
+                {loop.branch ? (
+                  <View style={styles.metaPill}>
+                    <Text style={styles.metaPillMono}>
+                      {t('loop.ui.detail.branch', { branch: sanitizeDisplayText(loop.branch) })}
+                    </Text>
+                  </View>
+                ) : null}
+                {loop.baseCommit ? (
+                  <View style={styles.metaPill}>
+                    <Text style={styles.metaPillMono}>
+                      {t('loop.ui.detail.baseCommit', { sha: loop.baseCommit.slice(0, 7) })}
+                    </Text>
+                  </View>
+                ) : null}
+                {startClock ? (
+                  <View style={styles.metaPill}>
+                    <Text style={styles.metaPillText}>
+                      {endClock ? `${startClock} → ${endClock}` : t('loop.ui.timeline.started', { at: startClock })}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
 
-              <Text style={styles.meta}>
-                {[
-                  loop.bot ? t('loop.ui.detail.bot', { bot: sanitizeDisplayText(loop.bot) }) : undefined,
-                  loop.workspace ? sanitizeDisplayText(loop.workspace) : undefined,
-                  hostName,
-                  loop.branch ? t('loop.ui.detail.branch', { branch: sanitizeDisplayText(loop.branch) }) : undefined,
-                  loop.baseCommit ? t('loop.ui.detail.baseCommit', { sha: loop.baseCommit.slice(0, 7) }) : undefined,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </Text>
+              {loop.goal.trim().length > 0 ? (
+                <View style={styles.infoBox}>
+                  <Text style={styles.sectionLabel}>
+                    {t(finished ? 'loop.ui.final.goal' : 'loop.ui.report.goalLabel')}
+                  </Text>
+                  <Text numberOfLines={longGoal && !goalExpanded ? 3 : undefined} style={styles.goal}>
+                    {sanitizeDisplayText(loop.goal)}
+                  </Text>
+                  {longGoal ? (
+                    <Pressable accessibilityRole="button" onPress={() => setGoalExpanded((open) => !open)}>
+                      <Text style={styles.linkText}>
+                        {t(goalExpanded ? 'loop.ui.report.goalLess' : 'loop.ui.report.goalMore')}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : null}
 
-              {review ? (
+              {report.review ? (
                 <View style={styles.reviewRow}>
-                  {review === 'merged' ? <StatusDot tone="done" /> : null}
+                  {report.review === 'merged' ? <StatusDot tone="done" /> : null}
                   <Text style={styles.meta}>
-                    {review === 'open'
+                    {report.review === 'open'
                       ? t('loop.ui.detail.review')
-                      : review === 'merged'
+                      : report.review === 'merged'
                         ? loop.mergedBaseBranch
                           ? `${t('loop.ui.detail.merged', { sha: sanitizeDisplayText((loop.mergedCommit ?? '').slice(0, 8)) })} · ${sanitizeDisplayText(loop.mergedBaseBranch)}`
                           : t('loop.ui.detail.merged', { sha: sanitizeDisplayText((loop.mergedCommit ?? '').slice(0, 8)) })
@@ -418,6 +767,11 @@ export default function LoopDetailScreen() {
               {entry?.error ? <ErrorBanner message={entry.error} /> : null}
 
               <View style={styles.actions}>
+                <Button
+                  compact
+                  label={t(copied ? 'loop.ui.report.copied' : 'loop.ui.report.copy')}
+                  onPress={() => void handleCopyReport()}
+                />
                 {loop.state === 'running' ? (
                   loop.pausing ? (
                     <Button
@@ -458,130 +812,63 @@ export default function LoopDetailScreen() {
                     onPress={() => setConfirmStop(true)}
                   />
                 ) : null}
-                {loop.paneOpen && loop.paneId ? (
+                {continues ? (
                   <Button
                     compact
-                    label={t('loop.ui.action.viewInPane')}
-                    onPress={() => router.push(`/host/${hostId}/session/${loop.paneId}`)}
+                    tone="primary"
+                    label={t('loop.ui.action.continue')}
+                    busy={busy === 'resume'}
+                    disabled={!client || busy !== null || botWorking}
+                    onPress={() => runAction('resume')}
                   />
                 ) : null}
-              </View>
-            </View>
-
-            {finalSummary ? (
-              <View style={styles.card}>
-                <Text style={styles.sectionLabel}>{t('loop.ui.final.title')}</Text>
-                <View style={styles.chipWrap}>
-                  {finalSummary.criteriaTotal > 0 ? (
-                    <View
-                      style={[
-                        styles.pill,
-                        {
-                          backgroundColor:
-                            finalSummary.criteriaPassed === finalSummary.criteriaTotal ? palette.doneSoft : palette.waitSoft,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.pillText,
-                          {
-                            color:
-                              finalSummary.criteriaPassed === finalSummary.criteriaTotal ? palette.success : palette.warning,
-                          },
-                        ]}
-                      >
-                        {t('loop.ui.report.metric.criteriaPassed', {
-                          passed: finalSummary.criteriaPassed,
-                          total: finalSummary.criteriaTotal,
-                        })}
-                      </Text>
-                    </View>
-                  ) : null}
-                  {finalSummary.newTestAdded ? (
-                    <View style={[styles.pill, { backgroundColor: palette.doneSoft }]}>
-                      <Text style={[styles.pillText, { color: palette.success }]}>
-                        {t('loop.ui.report.newTestAdded', { count: finalSummary.newTestCount })}
-                      </Text>
-                    </View>
-                  ) : null}
-                  {finalSummary.keptImprovements.length > 0 ? (
-                    <View style={[styles.pill, { backgroundColor: palette.doneSoft }]}>
-                      <Text style={[styles.pillText, { color: palette.success }]}>
-                        {t('loop.ui.report.metric.improveKept', {
-                          kept: finalSummary.keptImprovements.length,
-                          total: finalSummary.totalImprovements,
-                        })}
-                      </Text>
-                    </View>
-                  ) : null}
-                  {finalSummary.changedFiles > 0 ? (
-                    <View style={[styles.pill, { backgroundColor: palette.surfaceRaised }]}>
-                      <Text style={[styles.pillText, { color: palette.textMuted }]}>
-                        {t('loop.ui.report.metric.filesCount', { count: finalSummary.changedFiles })} (+{finalSummary.added} −
-                        {finalSummary.removed})
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-
-                {finalSummary.steps.length > 0 ? (
-                  <View style={styles.listGap}>
-                    <Text style={styles.sectionLabel}>{t('loop.ui.final.did')}</Text>
-                    {finalSummary.steps.slice(0, FINAL_STEPS_SHOWN).map(({ turn, index, summary }) => {
-                      const label = turnLabel(turn, t);
-                      return (
-                        <View key={turn.key} style={styles.checkRow}>
-                          <StatusDot tone={label.chip.tone} />
-                          <View style={styles.checkBody}>
-                            <Text style={styles.checkName}>{label.name}</Text>
-                            <Text numberOfLines={2} style={styles.meta}>
-                              {sanitizeDisplayText(summary || whyTurn(loop, turns, index, t))}
-                            </Text>
-                          </View>
-                        </View>
-                      );
-                    })}
-                  </View>
+                {canControl && discards && loop.state !== 'passed' ? (
+                  <Button
+                    compact
+                    tone="danger"
+                    label={t('loop.ui.action.discard')}
+                    busy={busy === 'discard'}
+                    disabled={!client || busy !== null}
+                    onPress={() => setConfirmForget('discard')}
+                  />
                 ) : null}
-
-                <View style={styles.listGap}>
-                  <Text style={styles.sectionLabel}>{t('loop.ui.final.changed')}</Text>
-                  {finalSummary.conclusion ? (
-                    <Text numberOfLines={10} style={styles.goal}>
-                      {sanitizeDisplayText(finalSummary.conclusion)}
-                    </Text>
-                  ) : (
-                    <Text style={styles.meta}>
-                      {finalSummary.changedFiles > 0
-                        ? `${t('loop.ui.report.metric.filesCount', { count: finalSummary.changedFiles })} (+${finalSummary.added} −${finalSummary.removed})`
-                        : t('loop.ui.report.metric.noChanges')}
-                    </Text>
-                  )}
-                  {finalSummary.keptImprovements.length > 0 ? (
-                    <View style={styles.infoBox}>
-                      <Text style={styles.sectionLabel}>{t('loop.ui.final.improvementsSummary')}</Text>
-                      {finalSummary.keptImprovements.map((imp) => (
-                        <Text key={imp.key} style={styles.meta}>
-                          • {lensWords(imp.lens, t)}
-                          {imp.summary ? `: ${sanitizeDisplayText(imp.summary)}` : ''}
-                        </Text>
-                      ))}
-                    </View>
-                  ) : null}
-                </View>
+                {canControl && finished && loop.state !== 'passed' && !discards ? (
+                  <Button
+                    compact
+                    label={t('loop.ui.action.forget')}
+                    busy={busy === 'forget'}
+                    disabled={!client || busy !== null}
+                    onPress={() => setConfirmForget('forget')}
+                  />
+                ) : null}
+                {loop.paneOpen && loop.paneId ? (
+                  <Button compact label={t('loop.ui.action.viewInPane')} onPress={openBotPane} />
+                ) : null}
               </View>
-            ) : null}
+
+              {finished ? (
+                <LoopFinalReportSection loop={loop} report={report} rounds={rounds} onJumpToTurn={jumpToTurn} />
+              ) : null}
+            </View>
 
             {loop.state === 'paused' ? (
               <View style={styles.warnCard}>
-                <StatusDot tone="wait" />
+                <View style={styles.inlineRow}>
+                  <StatusDot tone="wait" />
+                  <Text style={styles.warnTitle}>{stopLabel || t('loop.ui.state.paused')}</Text>
+                  <View style={styles.spacer} />
+                  {loop.paneOpen && loop.paneId ? (
+                    <Pressable accessibilityRole="button" onPress={openBotPane}>
+                      <Text style={styles.linkText}>{t('loop.ui.progress.openBot')} →</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
                 <Text style={styles.warnText}>{t(pauseGuideKey(loop))}</Text>
               </View>
             ) : null}
 
             {long ? (
-              <View style={styles.warnCard}>
+              <View style={styles.warnRowCard}>
                 <StatusDot tone="wait" />
                 <Text style={styles.warnText}>
                   {t('loop.ui.long.banner', {
@@ -593,7 +880,7 @@ export default function LoopDetailScreen() {
             ) : null}
 
             {latestJudgeUnavailable?.reason ? (
-              <View style={styles.warnCard}>
+              <View style={styles.warnRowCard}>
                 <StatusDot tone="wait" />
                 <Text style={styles.warnText}>
                   {t('loop.ui.judge.title')} · {t('loop.ui.judge.unavailable')}:{' '}
@@ -603,7 +890,7 @@ export default function LoopDetailScreen() {
             ) : null}
 
             {switchedFromLabel && activeAgentLabel && switchedFromLabel !== activeAgentLabel ? (
-              <View style={styles.warnCard}>
+              <View style={styles.warnRowCard}>
                 <StatusDot tone="wait" />
                 <Text style={styles.warnText}>
                   {t('loop.ui.fallback.switchedNote', { from: switchedFromLabel, to: activeAgentLabel })}
@@ -611,137 +898,20 @@ export default function LoopDetailScreen() {
               </View>
             ) : null}
 
-            <View style={styles.card}>
-              <View style={styles.statsGrid}>
-                <View style={styles.statCell}>
-                  <Text style={styles.sectionLabel}>{t('loop.ui.stat.iterations')}</Text>
-                  <Text style={styles.statValue}>
-                    {iter.current} / {iter.max}
-                  </Text>
-                </View>
-                <View style={styles.statCell}>
-                  <Text style={styles.sectionLabel}>{t('loop.ui.stat.cost')}</Text>
-                  <Text style={styles.statValue}>{formatUsd(loop.costUsd)}</Text>
-                </View>
-                <View style={styles.statCell}>
-                  <Text style={styles.sectionLabel}>{t('loop.ui.stat.elapsed')}</Text>
-                  <Text style={[styles.statValue, long && { color: palette.warning }]}>
-                    {formatMinutes(elapsed, t)}
-                  </Text>
-                </View>
-                <View style={styles.statCell}>
-                  <Text style={styles.sectionLabel}>{t('loop.ui.stat.guard')}</Text>
-                  <Text
-                    style={[
-                      styles.statValue,
-                      {
-                        color:
-                          loop.guard?.unavailable || guardFlags.length > 0 ? palette.warning : palette.success,
-                      },
-                    ]}
-                  >
-                    {loop.guard?.unavailable
-                      ? t(
-                          loop.guard.unavailableReason === 'noGit'
-                            ? 'loop.ui.guard.unavailableNoGit'
-                            : 'loop.ui.guard.unavailable',
-                        )
-                      : guardFlags.length === 0
-                        ? t('loop.ui.guard.clean')
-                        : t('loop.ui.guard.flagCount', { count: guardFlags.length })}
-                  </Text>
-                </View>
-              </View>
-            </View>
+            <LoopProgressSection loop={loop} liveRound={rounds?.live ?? null} onOpenBot={openBotPane} />
 
-            <LoopProgressSection loop={loop} liveRound={rounds?.live ?? null} />
+            <LoopAgentNotesCard
+              loopId={loop.id}
+              notes={agentNotes}
+              finished={finished}
+              canSend={canControl && Boolean(client)}
+              disabled={busy !== null}
+              onSendNote={handleSendNote}
+            />
 
-            {agentNotes.length > 0 ? (
-              <View style={styles.card}>
-                <Text style={styles.sectionLabel}>{t('loop.ui.notes.title')}</Text>
-                <View style={styles.listGap}>
-                  {agentNotes.map((note) => (
-                    <View key={note.id} style={styles.infoBox}>
-                      <View style={styles.inlineRow}>
-                        <Text style={styles.checkName}>{sanitizeDisplayText(note.from)}</Text>
-                        <View
-                          style={[
-                            styles.pill,
-                            { backgroundColor: note.delivered ? palette.doneSoft : palette.runSoft },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.pillText,
-                              { color: note.delivered ? palette.success : palette.accent },
-                            ]}
-                          >
-                            {t(note.delivered ? 'loop.ui.notes.delivered' : 'loop.ui.notes.pending')}
-                          </Text>
-                        </View>
-                      </View>
-                      <Text style={styles.infoText}>{sanitizeDisplayText(note.text)}</Text>
-                    </View>
-                  ))}
-                </View>
-              </View>
-            ) : null}
+            <LoopMetricCards loop={loop} report={report} elapsed={elapsed} long={long} />
 
-            <View style={styles.card}>
-              <Text style={styles.sectionLabel}>{t('loop.ui.criteria.label')}</Text>
-              <View style={styles.listGap}>
-                {loop.criteria.map((c) => {
-                  const markColor =
-                    c.status === 'passed'
-                      ? palette.success
-                      : c.status === 'failed'
-                        ? palette.danger
-                        : palette.textMuted;
-                  const detail = criterionDetail(c, t);
-                  const dur = formatDurationMs(c.evidence?.durationMs);
-                  return (
-                    <View key={c.id} style={styles.checkRow}>
-                      <Text style={[styles.checkMark, { color: markColor }]}>{CRITERION_MARKS[c.status] ?? '◌'}</Text>
-                      <View style={styles.checkBody}>
-                        <View style={styles.inlineRow}>
-                          <Text style={styles.checkName}>{criterionTitle(c)}</Text>
-                          <View style={styles.spacer} />
-                          {dur ? <Text style={styles.metaText}>{dur}</Text> : null}
-                        </View>
-                        {detail ? (
-                          <Text numberOfLines={2} style={styles.monoLine}>
-                            {sanitizeDisplayText(detail)}
-                          </Text>
-                        ) : null}
-                        {c.evidence?.summary ? (
-                          <Text style={styles.metaText}>{sanitizeDisplayText(c.evidence.summary)}</Text>
-                        ) : null}
-                      </View>
-                    </View>
-                  );
-                })}
-                {loop.requireNewTest ? (
-                  <View style={styles.checkBody}>
-                    <View
-                      style={[
-                        styles.pill,
-                        {
-                          backgroundColor: newTestAdded ? palette.doneSoft : palette.waitSoft,
-                          alignSelf: 'flex-start',
-                        },
-                      ]}
-                    >
-                      <Text style={[styles.pillText, { color: newTestAdded ? palette.success : palette.warning }]}>
-                        {newTestAdded
-                          ? `✓ ${t('loop.ui.report.newTestAdded', { count: newTestCount })}`
-                          : `＋ ${t('loop.ui.criteria.needsNewTest')}`}
-                      </Text>
-                    </View>
-                    <Text style={styles.metaText}>{t('loop.ui.criteria.needsNewTestHelp')}</Text>
-                  </View>
-                ) : null}
-              </View>
-            </View>
+            <LoopCriteriaCard loop={loop} report={report} checking={checking} />
 
             {showGuardCard ? (
               <View style={styles.card}>
@@ -786,53 +956,160 @@ export default function LoopDetailScreen() {
               </View>
             ) : null}
 
-            {loop.judge && judgements.length === 0 ? (
-              <Text style={styles.note}>
-                {t('loop.ui.judge.title')} · {t('loop.ui.judge.waiting')}
-              </Text>
-            ) : null}
-            {loop.improveEnd ? (
-              <Text style={styles.note}>
-                {t('loop.ui.improve.title')} · {improveEndWords(loop.improveEnd, t)}
-              </Text>
-            ) : null}
-            {loose.map((judgement, index) => (
-              <JudgementCard key={`${judgement.at}:${index}`} judgement={judgement} />
-            ))}
+            <LoopOutcomeSummary
+              loop={loop}
+              report={report}
+              onJumpToTurn={jumpToTurn}
+              onOpenFile={canFiles ? openFile : undefined}
+            />
 
-            {roundsError ? (
-              <View style={styles.listGap}>
-                <ErrorBanner message={roundsError} />
-                <View style={styles.actions}>
-                  <Button compact label={t('phone.files.retry')} onPress={() => fetchRounds(true)} />
+            <View
+              style={styles.timelineSection}
+              onLayout={(event) => {
+                timelineY.current = event.nativeEvent.layout.y;
+              }}
+            >
+              <View style={styles.inlineRow}>
+                <Text style={styles.timelineTitle}>{t('loop.ui.report.timelineTitle')}</Text>
+                {turns.length > 0 ? (
+                  <Text style={styles.monoLine}>{t('loop.ui.report.turnsCount', { count: turns.length })}</Text>
+                ) : null}
+                <View style={styles.spacer} />
+                {filteredNewest.length > 1 ? (
+                  <Pressable accessibilityRole="button" onPress={toggleAllTurns}>
+                    <Text style={styles.linkText}>
+                      {t(allShownOpen ? 'loop.ui.report.collapseAll' : 'loop.ui.report.expandAll')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+
+              {showFilters && filterOptions.length > 1 ? (
+                <SegmentedControl options={filterOptions} value={activeFilter} onChange={setFilter} />
+              ) : null}
+
+              {newest.length > 1 ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.stripRow}
+                  testID="loop-turn-strip"
+                >
+                  {turns.map((turn) => {
+                    const label = turnLabel(turn, t);
+                    const open = isTurnOpen(turn.key);
+                    const colors = toneColors(palette, label.chip.tone);
+                    return (
+                      <Pressable
+                        key={turn.key}
+                        accessibilityRole="button"
+                        onPress={() => jumpToTurn(turn.key)}
+                        style={({ pressed }) => [
+                          styles.stripPill,
+                          open && { borderColor: colors.ink, backgroundColor: colors.soft },
+                          pressed && styles.pressedSoft,
+                        ]}
+                      >
+                        <StatusDot tone={label.chip.tone} />
+                        <Text style={[styles.stripName, open && { color: colors.ink }]}>{label.name}</Text>
+                        <Text style={styles.stripSub}>{label.chip.label}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              ) : null}
+
+              {loose.map((judgement, index) => (
+                <JudgementCard key={`${judgement.at}:${index}`} judgement={judgement} />
+              ))}
+
+              {roundsError ? (
+                <View style={styles.listGap}>
+                  <ErrorBanner message={roundsError} />
+                  <View style={styles.actions}>
+                    <Button compact label={t('phone.files.retry')} onPress={() => fetchRounds(true)} />
+                  </View>
                 </View>
-              </View>
-            ) : null}
-            {roundsLoading && !rounds && newest.length > 0 ? (
-              <Text style={styles.note}>{t('phone.loops.roundsLoading')}</Text>
-            ) : null}
+              ) : null}
+              {roundsLoading && !rounds && newest.length > 0 ? (
+                <Text style={styles.note}>{t('phone.loops.roundsLoading')}</Text>
+              ) : null}
 
-            {newest.length === 0 ? (
-              <Text style={styles.note}>{t('loop.ui.timeline.empty')}</Text>
-            ) : (
-              <View style={styles.listGap}>
-                {newest.map((turn) => {
-                  const isOpen = openTurns[turn.key] ?? (turn.running || turn === newest[0]);
-                  return (
-                    <LoopRoundCard
-                      key={turn.key}
-                      loop={loop}
-                      turn={turn}
-                      why={isOpen ? whyTurn(loop, turns, turnIndexByKey.get(turn.key) ?? -1, t) : ''}
-                      round={roundOf(rounds, turn)}
-                      open={isOpen}
-                      now={turn.running ? now : 0}
-                      onToggle={handleToggleTurn}
-                    />
-                  );
-                })}
-              </View>
-            )}
+              {newest.length === 0 ? (
+                <Text style={styles.note}>{t('loop.ui.timeline.empty')}</Text>
+              ) : filteredNewest.length === 0 ? (
+                <Text style={styles.note}>{t('loop.ui.report.filterEmpty')}</Text>
+              ) : (
+                <View style={styles.listGap}>
+                  {filteredNewest.map((turn) => {
+                    const isOpen = isTurnOpen(turn.key);
+                    return (
+                      <View
+                        key={turn.key}
+                        onLayout={(event) => {
+                          turnOffsets.current[turn.key] = event.nativeEvent.layout.y;
+                        }}
+                      >
+                        <LoopRoundCard
+                          loop={loop}
+                          turn={turn}
+                          why={isOpen ? whyTurn(loop, turns, turnIndexByKey.get(turn.key) ?? -1, t) : ''}
+                          round={roundOf(rounds, turn)}
+                          open={isOpen}
+                          now={turn.running ? now : 0}
+                          onToggle={handleToggleTurn}
+                          onReveal={loop.paneOpen ? openBotPane : undefined}
+                          onOpenFile={canFiles ? openFile : undefined}
+                        />
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+
+              {startClock ? (
+                <Text style={styles.timelineStart}>
+                  {[
+                    t('loop.ui.timeline.started', { at: startClock }),
+                    loop.baseCommit ? t('loop.ui.detail.baseCommit', { sha: loop.baseCommit.slice(0, 7) }) : undefined,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </Text>
+              ) : null}
+            </View>
+
+            {loop.state === 'passed' ? (
+              <LoopFinishBar
+                loop={loop}
+                report={report}
+                baseBranch={baseBranch}
+                busy={busy !== null}
+                mergeAction={mergeAction}
+                mergeBlocked={botWorking}
+                mergeNote={mergeNote}
+                canCheck={canCheck && Boolean(loop.paneOpen)}
+                canResolve={offersResolve}
+                canDiscard={canControl && discards}
+                canCloseLoop={canControl}
+                onMerge={mergeAction ? () => void runWorktreeAction(mergeAction) : undefined}
+                onResolve={offersResolve ? () => void runWorktreeAction('resolveConflict') : undefined}
+                onOpenChecks={canCheck && loop.paneOpen ? () => setChecksOpen(true) : undefined}
+                onViewPane={openBotPane}
+                onDiscard={canControl && discards ? () => setConfirmForget('discard') : undefined}
+                onOpenWorkMap={
+                  canWorkMap && loop.workspaceId
+                    ? () => router.push(`/host/${hostId}/workspace/${loop.workspaceId}/workmap`)
+                    : undefined
+                }
+                onOpenFiles={
+                  canFiles && loop.workspaceId
+                    ? () => router.push(`/host/${hostId}/workspace/${loop.workspaceId}/files`)
+                    : undefined
+                }
+                onCloseLoop={canControl ? () => setConfirmForget('forget') : undefined}
+              />
+            ) : null}
 
             <ConfirmDialog
               visible={confirmStop}
@@ -844,6 +1121,45 @@ export default function LoopDetailScreen() {
               onConfirm={() => runAction('stop')}
               onCancel={() => setConfirmStop(false)}
             />
+
+            <ConfirmDialog
+              visible={confirmForget !== null}
+              title={t(
+                confirmForget === 'discard' ? 'phone.loops.discardConfirmTitle' : 'phone.loops.forgetConfirmTitle',
+              )}
+              description={t(
+                confirmForget === 'discard' ? 'phone.loops.discardConfirmBody' : 'phone.loops.forgetConfirmBody',
+                { title: sanitizeDisplayText(loop.title) },
+              )}
+              confirmLabel={t(confirmForget === 'discard' ? 'loop.ui.action.discard' : 'loop.ui.detail.closeLoop')}
+              destructive={confirmForget === 'discard'}
+              busy={busy === 'forget' || busy === 'discard'}
+              onConfirm={() => runForget(confirmForget === 'discard')}
+              onCancel={() => setConfirmForget(null)}
+            />
+
+            <ConfirmDialog
+              visible={warnedMerge !== null}
+              title={t('git.checks.merge.title')}
+              description={warnedMerge ? mergeConfirmText(warnedMerge.warnings) : ''}
+              confirmLabel={t('git.checks.merge.confirm')}
+              busy={busy === 'merge'}
+              onConfirm={() => {
+                const again = warnedMerge;
+                setWarnedMerge(null);
+                if (again) void runWorktreeAction(again.action, true);
+              }}
+              onCancel={() => setWarnedMerge(null)}
+            />
+
+            {checksOpen && canCheck && loop.paneId ? (
+              <MergeChecksSheet
+                visible={checksOpen}
+                sessionId={loop.paneId}
+                client={client}
+                onClose={() => setChecksOpen(false)}
+              />
+            ) : null}
           </>
         )}
       </ScrollView>
@@ -864,6 +1180,14 @@ const makeStyles = (palette: Palette) =>
       padding: spacing.xl,
     },
     warnCard: {
+      backgroundColor: palette.waitSoft,
+      borderColor: palette.wait,
+      borderRadius: radius.card,
+      borderWidth: StyleSheet.hairlineWidth,
+      gap: spacing.sm,
+      padding: spacing.xl,
+    },
+    warnRowCard: {
       alignItems: 'center',
       backgroundColor: palette.waitSoft,
       borderColor: palette.wait,
@@ -873,6 +1197,7 @@ const makeStyles = (palette: Palette) =>
       gap: spacing.md,
       padding: spacing.xl,
     },
+    warnTitle: { color: palette.warning, fontSize: 13.5, fontWeight: '700' },
     warnText: { color: palette.warning, flex: 1, fontSize: 13.5, fontWeight: '600', lineHeight: 19 },
     infoBox: {
       backgroundColor: palette.surfaceRaised,
@@ -885,21 +1210,46 @@ const makeStyles = (palette: Palette) =>
     infoText: { color: palette.text, fontSize: 13, lineHeight: 18 },
     headRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.md },
     title: { color: palette.text, flex: 1, fontSize: 18, fontWeight: '700', lineHeight: 23 },
-    goal: { color: palette.text, fontSize: 14, lineHeight: 20 },
+    headline: { color: palette.text, fontSize: 14, fontWeight: '600', lineHeight: 20 },
+    goal: { color: palette.text, fontSize: 13.5, lineHeight: 20 },
     meta: { color: palette.textMuted, fontSize: 12.5, lineHeight: 18 },
     metaText: { color: palette.textFaint, fontSize: 12 },
+    metaPill: {
+      backgroundColor: palette.surfaceRaised,
+      borderColor: palette.border,
+      borderRadius: radius.round,
+      borderWidth: StyleSheet.hairlineWidth,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+    },
+    metaPillInteractive: {
+      backgroundColor: palette.accentMuted,
+      borderColor: palette.border,
+      borderRadius: radius.round,
+      borderWidth: StyleSheet.hairlineWidth,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+    },
+    metaPillText: { color: palette.textMuted, fontSize: 11.5, fontWeight: '600' },
+    metaPillLink: { color: palette.accent, fontSize: 11.5, fontWeight: '700' },
+    metaPillMono: { ...monoText, color: palette.textMuted, fontSize: 11 },
     reviewRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm },
     actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md, marginTop: spacing.xs },
     chipWrap: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
     pill: { borderRadius: radius.round, paddingHorizontal: spacing.md, paddingVertical: spacing.xs },
     pillText: { fontSize: 12, fontWeight: '700' },
-    statsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.lg },
-    statCell: { gap: spacing.xs, minWidth: 120 },
-    statValue: { color: palette.text, fontSize: 15, fontWeight: '700' },
     sectionLabel: { color: palette.textFaint, fontSize: 11.5, fontWeight: '700', letterSpacing: 0.3 },
     inlineRow: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
     spacer: { flex: 1 },
     progressWords: { color: palette.text, fontSize: 13.5, fontWeight: '600' },
+    meterTrack: {
+      backgroundColor: palette.track,
+      borderRadius: radius.round,
+      height: 5,
+      overflow: 'hidden',
+      width: '100%',
+    },
+    meterFill: { height: '100%' },
     listGap: { gap: spacing.md },
     checkRow: { alignItems: 'flex-start', flexDirection: 'row', gap: spacing.sm },
     checkMark: { fontSize: 13.5, fontWeight: '700', width: 16 },
@@ -907,4 +1257,23 @@ const makeStyles = (palette: Palette) =>
     checkName: { color: palette.text, fontSize: 13.5, fontWeight: '600' },
     monoLine: { ...monoText, color: palette.textMuted, fontSize: 11.5 },
     note: { color: palette.textMuted, fontSize: 13.5, lineHeight: 19, paddingHorizontal: spacing.xs },
+    linkText: { color: palette.accent, fontSize: 12.5, fontWeight: '600' },
+    pressedSoft: { opacity: 0.72 },
+    timelineSection: { gap: spacing.md },
+    timelineTitle: { color: palette.text, fontSize: 15, fontWeight: '700' },
+    stripRow: { gap: spacing.sm, paddingVertical: spacing.xs },
+    stripPill: {
+      alignItems: 'center',
+      backgroundColor: palette.surface,
+      borderColor: palette.border,
+      borderRadius: radius.round,
+      borderWidth: StyleSheet.hairlineWidth,
+      flexDirection: 'row',
+      gap: spacing.sm,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.sm,
+    },
+    stripName: { color: palette.text, fontSize: 12.5, fontWeight: '700' },
+    stripSub: { color: palette.textFaint, fontSize: 11.5 },
+    timelineStart: { color: palette.textFaint, fontSize: 12, paddingHorizontal: spacing.xs },
   });

@@ -999,8 +999,9 @@ impl Inner {
         Err(not_found())
     }
 
-    /// MC-158: `GET /m1/loops`, `GET /m1/loops/{id}/rounds`, and `POST /m1/loops/{id}/{pause|resume|stop}`, all held to the
-    /// workspaces the phone sees. A desk without loops answers them as unknown routes.
+    /// MC-158 / loopControl: `GET /m1/loops`, `GET /m1/loops/{id}/rounds`, `POST /m1/loops/draft|start`, and
+    /// `POST /m1/loops/{id}/{pause|resume|stop|note|forget}`, all held to the workspaces the phone sees.
+    /// A desk without loops answers them as unknown routes.
     async fn loop_route(self: &Arc<Self>, method: &str, route: &[&str], query: &Query, body: Option<&RawValue>, device: &str) -> Routed {
         if method == "GET" && route == ["m1", "loops"] {
             if !query.is_empty() {
@@ -1030,6 +1031,29 @@ impl Inner {
                 }
             })
             .await;
+        }
+        if method == "POST" && route.len() == 3 && matches!(route[2], "draft" | "start") {
+            if !query.is_empty() {
+                return Err(request(400, "Unexpected query argument."));
+            }
+            let body = match body {
+                None => Map::new(),
+                Some(raw) if raw.get().trim() == "null" => Map::new(),
+                Some(_) => body_object(body, MAXIMUM_BODY)?,
+            };
+            let allowed = self.allowed(&self.desk.snapshot());
+            let request = crate::phone::desk::MobileLoopRequest {
+                id: String::new(),
+                verb: route[2].to_string(),
+                body,
+                device: device.to_string(),
+                allowed,
+            };
+            let answer = self.desk.loop_action(request).await?;
+            if route[2] != "draft" {
+                self.changed();
+            }
+            return Ok(value_reply(200, &answer));
         }
         if method != "POST" || route.len() != 4 {
             return Err(not_found());

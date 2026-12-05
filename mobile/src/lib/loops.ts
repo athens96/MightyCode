@@ -10,11 +10,14 @@ import type {
   MobileLoopAgentNote,
   MobileLoopCheckProgress,
   MobileLoopCriterion,
+  MobileLoopCriterionCheck,
+  MobileLoopDraft,
   MobileLoopGuard,
   MobileLoopImprovement,
   MobileLoopIteration,
   MobileLoopJudgement,
   MobileLoopLimitRun,
+  MobileLoopLimits,
   MobileLoopProgress,
   MobileLoopRound,
   MobileLoopRoundCheck,
@@ -23,6 +26,7 @@ import type {
   MobileLoopRoundSaid,
   MobileLoopRoundStep,
   MobileLoopRounds,
+  MobileLoopStartPayload,
   MobileLoops,
 } from '@/api/types';
 import type { Tone } from '@/lib/status-tone';
@@ -172,6 +176,250 @@ export function waitingLoopCount(data: MobileLoops | undefined): number {
 export function activeLoopCount(data: MobileLoops | undefined): number {
   if (!data) return 0;
   return data.loops.filter((loop) => loop.state === 'running' || loop.state === 'paused').length;
+}
+
+/** Maximum characters accepted for a non-interrupting status note (matches desktop & mighty-delegation). */
+export const MAXIMUM_AGENT_NOTE_CHARS = 500;
+
+/** The active loop (running or paused) driving a pane, derived from the host's loops list. */
+export function activeLoopForPane(loops: readonly MobileLoop[] | undefined, paneId: string): MobileLoop | undefined {
+  if (!loops || !paneId) return undefined;
+  return loops.find((loop) => loop.paneId === paneId && (loop.state === 'running' || loop.state === 'paused'));
+}
+
+/** Whether a loop matches a search query (title, goal, bot, workspace, stopReason, criteria). */
+export function loopMatches(loop: MobileLoop, search: string): boolean {
+  const words = search.trim().toLowerCase();
+  if (words.length === 0) return true;
+  const hay = [
+    loop.title,
+    loop.goal,
+    loop.bot ?? '',
+    loop.workspace ?? '',
+    loop.stopReason ?? '',
+    ...loop.criteria.flatMap((c) => [c.text, c.check.name ?? '', c.check.command ?? '']),
+  ];
+  return hay.some((part) => part.toLowerCase().includes(words));
+}
+
+/** Clamped 0–1 ratio for progress bars. */
+export function meterFraction(used: number, max: number): number {
+  if (!(max > 0) || !Number.isFinite(used)) return 0;
+  return Math.max(0, Math.min(1, used / max));
+}
+
+/** First failing criterion of a loop, if any. */
+export function firstFailingCriterion(loop: Pick<MobileLoop, 'criteria'>): MobileLoopCriterion | undefined {
+  return loop.criteria.find((criterion) => criterion.status === 'failed');
+}
+
+/** MC-208 parity: a loop stopped by the user or whose turn ended badly can continue while its pane is open. */
+export function loopContinues(loop: Pick<MobileLoop, 'state' | 'stopReason'>, paneOpen: boolean): boolean {
+  return paneOpen && (loop.state === 'stopped' || loop.state === 'failed') && (loop.stopReason === 'person' || loop.stopReason === 'repairEnded');
+}
+
+/** MC-191 parity: whether a finished loop's bot may hold unmerged work that can be discarded. */
+export function offersDiscard(
+  loop: Pick<MobileLoop, 'bot' | 'state' | 'mergedCommit' | 'iterations' | 'improvements' | 'limitRuns'>,
+  paneOpen: boolean,
+): boolean {
+  return (
+    Boolean(loop.bot) &&
+    paneOpen &&
+    isFinished(loop) &&
+    !loop.mergedCommit &&
+    [...loop.iterations, ...(loop.improvements ?? []), ...(loop.limitRuns ?? [])].some((turn) => turn.changedFiles > 0)
+  );
+}
+
+export type FinishStepState = 'done' | 'now' | 'later';
+
+/** Computes mutually exclusive 3-step finish bar states so exactly one step is active (`now`) at a time. */
+export function finishStepStates(
+  open: boolean,
+  hasHandoff: boolean,
+  handoffVisited: boolean,
+): { merge: FinishStepState; release: FinishStepState | null; close: FinishStepState } {
+  if (open) {
+    return { merge: 'now', release: hasHandoff ? 'later' : null, close: 'later' };
+  }
+  if (!hasHandoff) {
+    return { merge: 'done', release: null, close: 'now' };
+  }
+  if (!handoffVisited) {
+    return { merge: 'done', release: 'now', close: 'later' };
+  }
+  return { merge: 'done', release: 'done', close: 'now' };
+}
+
+// ── Create form rules (parity with desktop LoopCreateSheet) ──────────────────
+
+export const LOOP_LIMITS = { iterations: [1, 50], minutes: [1, 24 * 60], costUsd: [0.1, 500] } as const;
+export const LOOP_LENSES = ['security', 'correctness', 'performance', 'ux'] as const;
+export type LoopLens = (typeof LOOP_LENSES)[number];
+export const MAXIMUM_IMPROVE_ROUNDS = 3;
+export const LOOP_JUDGES: readonly { id: string; label: string }[] = [
+  { id: 'claude', label: 'Claude' },
+  { id: 'codex', label: 'Codex' },
+  { id: 'gemini', label: 'Gemini' },
+  { id: 'pi', label: 'Pi' },
+];
+
+export interface LoopAfter {
+  lenses: LoopLens[];
+  rounds: number;
+  judge: string;
+}
+
+export const DEFAULT_AFTER: LoopAfter = { lenses: [...LOOP_LENSES], rounds: 1, judge: 'auto' };
+
+export const DEFAULT_LIMITS: MobileLoopLimits = { maxIterations: 10, maxMinutes: 360, maxCostUsd: 5 };
+
+export interface DraftCriterion {
+  id: string;
+  enabled: boolean;
+  text: string;
+  check: MobileLoopCriterionCheck;
+  level: string;
+  custom?: boolean;
+}
+
+export interface LoopDraftForm {
+  goal: string;
+  criteria: DraftCriterion[];
+  maxIterations: string;
+  maxMinutes: string;
+  maxCostUsd: string;
+}
+
+export function toggleLens(after: LoopAfter, lens: LoopLens): LoopAfter {
+  const on = after.lenses.includes(lens);
+  return { ...after, lenses: LOOP_LENSES.filter((l) => (l === lens ? !on : after.lenses.includes(l))) };
+}
+
+export function formFromDraft(draft: Partial<MobileLoopDraft> | null | undefined, initialGoal: string): LoopDraftForm {
+  const limits = draft?.limits ?? DEFAULT_LIMITS;
+  const proposals = draft?.criteria ?? [];
+  const hasTests = proposals.some((c) => c.level !== 'L1');
+  const criteria: DraftCriterion[] = proposals.map((c, index) => ({
+    id: c.id || `c${index + 1}`,
+    enabled: !(hasTests && c.check.kind === 'command' && c.level === 'L1'),
+    text: c.text || c.check.name || c.id || `c${index + 1}`,
+    check: { ...c.check },
+    level: c.level || 'L2',
+  }));
+  const goal = initialGoal.trim().length > 0 ? initialGoal : (draft?.goal ?? '');
+  return {
+    goal,
+    criteria,
+    maxIterations: String(limits.maxIterations ?? DEFAULT_LIMITS.maxIterations),
+    maxMinutes: String(limits.maxMinutes ?? DEFAULT_LIMITS.maxMinutes),
+    maxCostUsd: String(limits.maxCostUsd ?? DEFAULT_LIMITS.maxCostUsd),
+  };
+}
+
+export function normalizeCheckFolder(raw: string): string | null {
+  const folder = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  if (folder === '' || folder === '.') return '';
+  if (folder.startsWith('/') || /^[A-Za-z]:/.test(folder) || folder.split('/').includes('..')) return null;
+  return folder;
+}
+
+export function addCustomCriterion(
+  form: LoopDraftForm,
+  fields: { description: string; command: string; folder: string },
+): { ok: true; form: LoopDraftForm } | { ok: false; errorKey: string } {
+  const command = fields.command.trim();
+  if (command === '') return { ok: false, errorKey: 'loop.ui.create.commandMissing' };
+  const folder = normalizeCheckFolder(fields.folder);
+  if (folder === null) return { ok: false, errorKey: 'loop.ui.create.folderInvalid' };
+  const used = new Set(form.criteria.map((c) => c.id));
+  let seq = form.criteria.length + 1;
+  while (used.has(`cmd-${seq}`)) seq += 1;
+  const label = fields.description.trim() || command;
+  const next: DraftCriterion = {
+    id: `cmd-${seq}`,
+    enabled: true,
+    text: label,
+    check: { kind: 'command', name: label, command, cwd: folder === '' ? null : folder },
+    level: /test|spec|e2e|pytest/i.test(command) ? 'L2' : 'L1',
+    custom: true,
+  };
+  return { ok: true, form: { ...form, criteria: [...form.criteria, next] } };
+}
+
+export function toggleDraftCriterion(form: LoopDraftForm, id: string): LoopDraftForm {
+  return {
+    ...form,
+    criteria: form.criteria.map((c) => (c.id === id ? { ...c, enabled: !c.enabled } : c)),
+  };
+}
+
+export function editDraftCriterionText(form: LoopDraftForm, id: string, nextText: string): LoopDraftForm {
+  return {
+    ...form,
+    criteria: form.criteria.map((c) => (c.id === id ? { ...c, text: nextText } : c)),
+  };
+}
+
+export function removeDraftCriterion(form: LoopDraftForm, id: string): LoopDraftForm {
+  return {
+    ...form,
+    criteria: form.criteria.filter((c) => c.id !== id),
+  };
+}
+
+export function buildMobileLoopStartPayload(
+  target: { workspaceId: string; agent: string; model?: string },
+  form: LoopDraftForm,
+  after: LoopAfter = DEFAULT_AFTER,
+): { ok: true; payload: MobileLoopStartPayload } | { ok: false; errorKey: string } {
+  const workspaceId = target.workspaceId.trim();
+  if (workspaceId === '') return { ok: false, errorKey: 'loop.ui.create.workspaceRequired' };
+  const goal = form.goal.trim();
+  if (goal.length === 0) return { ok: false, errorKey: 'loop.ui.create.goalRequired' };
+  const enabled = form.criteria.filter((c) => c.enabled);
+  const hasExecutable = enabled.some((c) => c.check.kind === 'command' || c.check.kind === 'verifyConfig');
+  if (!hasExecutable) return { ok: false, errorKey: 'loop.ui.create.commandRequired' };
+
+  const read = (raw: string) => (raw.trim() === '' ? NaN : Number(raw.trim()));
+  const maxIterations = read(form.maxIterations);
+  const maxMinutes = read(form.maxMinutes);
+  const maxCostUsd = read(form.maxCostUsd);
+  if (!Number.isInteger(maxIterations) || maxIterations < LOOP_LIMITS.iterations[0] || maxIterations > LOOP_LIMITS.iterations[1]) {
+    return { ok: false, errorKey: 'loop.ui.create.limitsInvalid' };
+  }
+  if (!Number.isInteger(maxMinutes) || maxMinutes < LOOP_LIMITS.minutes[0] || maxMinutes > LOOP_LIMITS.minutes[1]) {
+    return { ok: false, errorKey: 'loop.ui.create.limitsInvalid' };
+  }
+  if (!Number.isFinite(maxCostUsd) || maxCostUsd < LOOP_LIMITS.costUsd[0] || maxCostUsd > LOOP_LIMITS.costUsd[1]) {
+    return { ok: false, errorKey: 'loop.ui.create.limitsInvalid' };
+  }
+
+  const criteria: MobileLoopCriterion[] = enabled.map((c) => ({
+    id: c.id,
+    text: c.text.trim() || c.check.name || c.id,
+    check: c.check,
+    level: c.level,
+    status: 'pending',
+    evidence: null,
+  }));
+  const model = target.model?.trim();
+  const improve = after.rounds > 0 && after.lenses.length > 0 ? { lenses: [...after.lenses], rounds: after.rounds } : null;
+
+  return {
+    ok: true,
+    payload: {
+      workspaceId,
+      agent: target.agent.trim() || 'claude',
+      ...(model ? { model } : {}),
+      goal,
+      criteria,
+      limits: { maxIterations, maxMinutes, maxCostUsd },
+      improve,
+      judge: after.judge === 'off' ? null : after.judge,
+    },
+  };
 }
 
 export function iterationProgress(loop: Pick<MobileLoop, 'iterations' | 'limits'>): { current: number; max: number } {
@@ -1031,6 +1279,8 @@ export function parseLoop(value: unknown): MobileLoop | undefined {
   if (workspace) loop.workspace = workspace;
   const branch = text(raw.branch);
   if (branch) loop.branch = branch;
+  const baseBranch = text(raw.baseBranch);
+  if (baseBranch) loop.baseBranch = baseBranch;
   if (typeof raw.paneOpen === 'boolean') loop.paneOpen = raw.paneOpen;
   if (raw.pausing === true) loop.pausing = true;
   if (typeof raw.activeMinutes === 'number' && Number.isFinite(raw.activeMinutes)) loop.activeMinutes = raw.activeMinutes;
@@ -1172,5 +1422,21 @@ export function parseLoopRounds(value: unknown): MobileLoopRounds {
     protocol: typeof raw?.protocol === 'number' ? raw.protocol : 1,
     rounds,
     live,
+  };
+}
+
+export function parseLoopDraft(value: unknown): MobileLoopDraft {
+  const raw = obj(value);
+  const limitsRaw = obj(raw?.limits);
+  return {
+    id: text(raw?.id) ?? 'draft',
+    workspaceId: text(raw?.workspaceId) ?? '',
+    goal: text(raw?.goal) ?? '',
+    criteria: list(raw?.criteria).flatMap((c) => parseCriterion(c) ?? []),
+    limits: {
+      maxIterations: Math.max(1, num(limitsRaw?.maxIterations, DEFAULT_LIMITS.maxIterations)),
+      maxMinutes: Math.max(0, num(limitsRaw?.maxMinutes, DEFAULT_LIMITS.maxMinutes)),
+      maxCostUsd: Math.max(0, num(limitsRaw?.maxCostUsd, DEFAULT_LIMITS.maxCostUsd)),
+    },
   };
 }

@@ -43,6 +43,16 @@ export function applyLoopRecord(state: LoopsByHost, hostId: string, updated: Mob
   return { ...state, [hostId]: { ...held, data: { ...data, loops } } };
 }
 
+/** Removes one forgotten/discarded loop immediately from the local store. */
+export function removeLoopRecord(state: LoopsByHost, hostId: string, loopId: string): LoopsByHost {
+  const held = state[hostId];
+  const data = held?.data;
+  if (!data) return state;
+  const loops = data.loops.filter((l) => l.id !== loopId);
+  if (loops.length === data.loops.length) return state;
+  return { ...state, [hostId]: { ...held, data: { ...data, loops } } };
+}
+
 /** A read under way, failed, or refused by a host without the routes; what was held stays on screen. */
 export function markLoops(
   state: LoopsByHost,
@@ -73,6 +83,7 @@ interface LoopsStore {
   hosts: LoopsByHost;
   apply: (hostId: string, data: MobileLoops, revision: number | undefined) => void;
   applyRecord: (hostId: string, loop: MobileLoop) => void;
+  removeRecord: (hostId: string, loopId: string) => void;
   mark: (hostId: string, change: { loading?: boolean; error?: string | undefined; unsupported?: boolean }) => void;
   clearHost: (hostId: string) => void;
 }
@@ -81,6 +92,7 @@ export const useLoopsStore = create<LoopsStore>((set) => ({
   hosts: {},
   apply: (hostId, data, revision) => set((prev) => ({ hosts: applyLoops(prev.hosts, hostId, data, revision) })),
   applyRecord: (hostId, loop) => set((prev) => ({ hosts: applyLoopRecord(prev.hosts, hostId, loop) })),
+  removeRecord: (hostId, loopId) => set((prev) => ({ hosts: removeLoopRecord(prev.hosts, hostId, loopId) })),
   mark: (hostId, change) => set((prev) => ({ hosts: markLoops(prev.hosts, hostId, change) })),
   clearHost: (hostId) => set((prev) => ({ hosts: forgetLoopsHost(prev.hosts, hostId) })),
 }));

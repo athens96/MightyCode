@@ -83,6 +83,8 @@ mod perf;
 mod phone;
 mod phone_bots;
 mod phone_loops;
+#[cfg(test)]
+mod phone_loops_control_tests;
 mod platform;
 mod plugins;
 mod preview;

@@ -79,8 +79,8 @@ pub const EXTRA_CAPABILITIES: &[&str] = &["savedPrompts", "mergeChecks", "compar
 pub const RUN_ACTION_CAPABILITIES: &[&str] = &["runActions"];
 /// MC-107: `bots`: `GET /m1/bots`, the bot actions and `/m1/state`'s `botsRevision` (phone_bots.rs).
 pub const BOT_CAPABILITIES: &[&str] = &[crate::phone_bots::CAPABILITY];
-/// MC-158: `loops`: `GET /m1/loops`, `GET /m1/loops/{id}/rounds`, the loop actions and `/m1/state`'s `loopsRevision` (phone_loops.rs).
-pub const LOOP_CAPABILITIES: &[&str] = &[crate::phone_loops::CAPABILITY];
+/// MC-158 / loopControl: `loops` (list, rounds, pause/resume/stop) and `loopControl` (note, forget, draft, start) (phone_loops.rs).
+pub const LOOP_CAPABILITIES: &[&str] = &[crate::phone_loops::CAPABILITY, crate::phone_loops::CONTROL_CAPABILITY];
 
 /// The Tauri host's capabilities beyond the router's baseline: [`EXTRA_CAPABILITIES`] and the later lists.
 fn extra_capabilities() -> impl Iterator<Item = &'static &'static str> {

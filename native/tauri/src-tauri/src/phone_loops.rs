@@ -1,17 +1,19 @@
-//! MC-158: the phone's 루프 tab over the m1 protocol (mighty-remote's router: `GET /m1/loops`, `GET /m1/loops/{id}/rounds`,
-//! `POST /m1/loops/{id}/pause|resume|stop`, `/m1/state`'s `loopsRevision`), built from the host's own loop store (`loops.rs`,
-//! `loop_rounds.rs`).
+//! MC-158 / loopControl: the phone's 루프 tab over the m1 protocol (mighty-remote's router: `GET /m1/loops`,
+//! `GET /m1/loops/{id}/rounds`, `POST /m1/loops/{id}/pause|resume|stop|note|forget`, `POST /m1/loops/draft|start`,
+//! `/m1/state`'s `loopsRevision`), built from the host's own loop store (`loops.rs`, `loop_rounds.rs`).
 //!
 //! - A phone held to some workspaces (휴대폰에서 볼 워크스페이스) sees only loops in those workspaces; rounds and actions on anything
 //!   else answer 404.
-//! - `resume` starts agent work and is refused to a phone paired before device ids (403 `legacyClient`, the app update and bots rule);
-//!   `pause` and `stop` start nothing and remain allowed.
+//! - Actions that start or mutate agent work (`resume`, `note`, `forget`, `start`) are refused to a phone paired before device ids
+//!   (403 `legacyClient`, the app update and bots rule); `pause`, `stop`, and `draft` remain allowed.
 
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use mighty_core::model::AppSnapshot;
-use mighty_delegation::loops::{LoopRecord, LoopState};
+use mighty_delegation::loops::{Criterion, LoopRecord, LoopState};
 use mighty_remote::phone::desk::{MobileError, MobileLoopRequest};
 use serde_json::{Map, Value, json};
 
@@ -19,24 +21,68 @@ use crate::host::Host;
 
 /// The `/m1/info` capability of the loop routes.
 pub const CAPABILITY: &str = "loops";
+/// Capability advertising interactive loop control (`note`, `forget`, `draft`, `start`).
+pub const CONTROL_CAPABILITY: &str = "loopControl";
+
+const MAX_RAW_NOTE_BYTES: usize = 2048;
+pub(crate) const NOTE_RATE_WINDOW: Duration = Duration::from_secs(30);
+pub(crate) const NOTE_RATE_LIMIT: usize = 5;
+
+static NOTE_RATE_TRACKER: LazyLock<Mutex<HashMap<(String, String), Vec<Instant>>>> = LazyLock::new(Default::default);
+
+/// Sliding-window rate limiter per `(device, loop_id)` to prevent flooding the 20-note FIFO cap.
+pub(crate) fn allow_note_at(tracker: &mut HashMap<(String, String), Vec<Instant>>, key: (String, String), now: Instant) -> bool {
+    if tracker.len() > 256 {
+        tracker.retain(|_, times| {
+            times.retain(|&t| now.saturating_duration_since(t) < NOTE_RATE_WINDOW);
+            !times.is_empty()
+        });
+    }
+    let entry = tracker.entry(key).or_default();
+    entry.retain(|&t| now.saturating_duration_since(t) < NOTE_RATE_WINDOW);
+    if entry.len() >= NOTE_RATE_LIMIT {
+        return false;
+    }
+    entry.push(now);
+    true
+}
+
+/// Parsed payload for `POST /m1/loops/start`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StartArgs {
+    pub workspace_id: String,
+    pub agent: String,
+    pub model: Option<String>,
+    pub goal: String,
+    pub criteria_raw: Value,
+    pub limits_raw: Value,
+    pub after_raw: Value,
+}
 
 /// What a phone asked of a loop.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LoopAction {
     Pause(String),
     Resume(String),
     Stop(String),
+    Note { id: String, text: String },
+    Forget { id: String, discard: bool },
+    Draft { workspace_id: String, goal: String },
+    Start(Box<StartArgs>),
 }
 
 impl LoopAction {
     fn id(&self) -> &str {
         match self {
             LoopAction::Pause(id) | LoopAction::Resume(id) | LoopAction::Stop(id) => id,
+            LoopAction::Note { id, .. } | LoopAction::Forget { id, .. } => id,
+            LoopAction::Draft { workspace_id, .. } => workspace_id,
+            LoopAction::Start(args) => &args.workspace_id,
         }
     }
 
     fn starts_work(&self) -> bool {
-        matches!(self, LoopAction::Resume(_))
+        matches!(self, LoopAction::Resume(_) | LoopAction::Note { .. } | LoopAction::Forget { .. } | LoopAction::Start(_))
     }
 }
 
@@ -48,25 +94,121 @@ fn unknown() -> MobileError {
     refusal(404, "Mobile route not found.")
 }
 
-/// Parses `POST /m1/loops/{id}/{verb}`: only `pause`, `resume`, `stop`, with an empty body.
+fn bad_body() -> MobileError {
+    refusal(400, "Invalid request body.")
+}
+
+/// Parses `POST /m1/loops/{id}/{verb}` (`pause`, `resume`, `stop`, `note`, `forget`) and `POST /m1/loops/{draft|start}`.
 pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopAction, MobileError> {
     let id = id.trim();
+    match verb {
+        "draft" => {
+            if !id.is_empty() {
+                return Err(unknown());
+            }
+            for key in body.keys() {
+                if !matches!(key.as_str(), "workspaceId" | "goal") {
+                    return Err(bad_body());
+                }
+            }
+            let workspace_id =
+                body.get("workspaceId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(bad_body)?;
+            let goal = match body.get("goal") {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(text)) => text.clone(),
+                Some(_) => return Err(bad_body()),
+            };
+            return Ok(LoopAction::Draft { workspace_id: workspace_id.to_string(), goal });
+        }
+        "start" => {
+            if !id.is_empty() {
+                return Err(unknown());
+            }
+            for key in body.keys() {
+                if !matches!(key.as_str(), "workspaceId" | "agent" | "model" | "goal" | "criteria" | "limits" | "improve" | "judge") {
+                    return Err(bad_body());
+                }
+            }
+            let workspace_id =
+                body.get("workspaceId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(bad_body)?;
+            let goal = body.get("goal").and_then(Value::as_str).ok_or_else(bad_body)?.to_string();
+            let agent = match body.get("agent") {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(s)) => s.clone(),
+                Some(_) => return Err(bad_body()),
+            };
+            let model = match body.get("model") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                }
+                Some(_) => return Err(bad_body()),
+            };
+            let criteria_raw = body.get("criteria").filter(|v| v.is_array()).cloned().ok_or_else(bad_body)?;
+            let limits_raw = body.get("limits").cloned().unwrap_or(Value::Null);
+            let after_raw = json!({
+                "improve": body.get("improve").cloned().unwrap_or(Value::Null),
+                "judge": body.get("judge").cloned().unwrap_or(Value::Null),
+                "usageLimitFallback": Value::Null,
+            });
+            return Ok(LoopAction::Start(Box::new(StartArgs {
+                workspace_id: workspace_id.to_string(),
+                agent,
+                model,
+                goal,
+                criteria_raw,
+                limits_raw,
+                after_raw,
+            })));
+        }
+        _ => {}
+    }
+
     if id.is_empty() {
         return Err(unknown());
     }
-    if !body.is_empty() {
-        return Err(refusal(400, "Invalid request body."));
-    }
     let id = id.to_string();
-    Ok(match verb {
-        "pause" => LoopAction::Pause(id),
-        "resume" => LoopAction::Resume(id),
-        "stop" => LoopAction::Stop(id),
-        _ => return Err(unknown()),
-    })
+    match verb {
+        "pause" | "resume" | "stop" => {
+            if !body.is_empty() {
+                return Err(bad_body());
+            }
+            Ok(match verb {
+                "pause" => LoopAction::Pause(id),
+                "resume" => LoopAction::Resume(id),
+                "stop" => LoopAction::Stop(id),
+                _ => unreachable!(),
+            })
+        }
+        "note" => {
+            if body.len() != 1 || !body.contains_key("text") {
+                return Err(bad_body());
+            }
+            let text = body.get("text").and_then(Value::as_str).ok_or_else(bad_body)?;
+            if text.trim().is_empty() || text.len() > MAX_RAW_NOTE_BYTES {
+                return Err(bad_body());
+            }
+            Ok(LoopAction::Note { id, text: text.to_string() })
+        }
+        "forget" => {
+            for key in body.keys() {
+                if key != "discard" {
+                    return Err(bad_body());
+                }
+            }
+            let discard = match body.get("discard") {
+                None => false,
+                Some(Value::Bool(flag)) => *flag,
+                Some(_) => return Err(bad_body()),
+            };
+            Ok(LoopAction::Forget { id, discard })
+        }
+        _ => Err(unknown()),
+    }
 }
 
-/// Checks a phone's loop action against device identity and visible loops.
+/// Checks a phone's loop action against device identity and visible loops (or workspaces for draft/start).
 pub fn check(action: &LoopAction, visible_ids: &[String], device: &str, l: &mighty_core::locale::Locale) -> Result<(), MobileError> {
     if action.starts_work() && device == mighty_platform::pairing::identity_file::LEGACY {
         return Err(MobileError::request(403, l.get("phone.screenShare.refusal.legacyClient"), Some("legacyClient")));
@@ -85,7 +227,7 @@ fn sees(snapshot: &AppSnapshot, allowed: Option<&[String]>, workspace_id: &str) 
     allowed.is_none_or(|ids| ids.iter().any(|id| id == workspace_id))
 }
 
-/// One loop record enriched with live progress, workspace name, worktree branch, and whether its pane is open on the phone.
+/// One loop record enriched with live progress, workspace name, worktree branch/baseBranch, and whether its pane is open on the phone.
 pub fn loop_value(record: &LoopRecord, snapshot: &AppSnapshot, progress: Option<Value>) -> Value {
     let mut value = serde_json::to_value(record).unwrap_or_else(|_| json!({}));
     if let Some(map) = value.as_object_mut() {
@@ -105,6 +247,14 @@ pub fn loop_value(record: &LoopRecord, snapshot: &AppSnapshot, progress: Option<
         map.insert("paneOpen".into(), json!(pane_open));
         if let Some(branch) = pane.and_then(|p| p.pane_worktree.as_ref()).and_then(|w| w.branch.clone()).filter(|b| !b.is_empty()) {
             map.insert("branch".into(), json!(branch));
+        }
+        if let Some(base_branch) = record
+            .merged_base_branch
+            .clone()
+            .filter(|b| !b.is_empty())
+            .or_else(|| pane.and_then(|p| p.pane_worktree.as_ref()).and_then(|w| w.base_branch.clone()).filter(|b| !b.is_empty()))
+        {
+            map.insert("baseBranch".into(), json!(base_branch));
         }
     }
     value
@@ -193,6 +343,9 @@ fn hash_records(
         }
         r.cut_off.as_ref().map(|c| (&c.started_at, &c.runs)).hash(&mut hash);
         r.agent_notes.len().hash(&mut hash);
+        for note in &r.agent_notes {
+            (&note.id, note.delivered).hash(&mut hash);
+        }
         if let Some(note) = r.agent_notes.last() {
             (&note.id, &note.from, &note.text, &note.at, note.delivered).hash(&mut hash);
         }
@@ -213,9 +366,10 @@ fn hash_records(
         )
             .hash(&mut hash);
         ((r.active_minutes * 10.0) as i64, &r.active_at, (r.cost_usd * 10_000.0) as i64).hash(&mut hash);
-        let pane_open =
-            snapshot.session(&r.pane_id).is_some_and(|p| snapshot.workspace(p.workspace_id()).is_some_and(|w| w.remote.is_none()));
+        let pane = snapshot.session(&r.pane_id);
+        let pane_open = pane.is_some_and(|p| snapshot.workspace(p.workspace_id()).is_some_and(|w| w.remote.is_none()));
         pane_open.hash(&mut hash);
+        pane.and_then(|p| p.pane_worktree.as_ref()).and_then(|w| w.base_branch.as_deref()).hash(&mut hash);
         if r.state == LoopState::Running {
             hash_running_progress(&r.id, &mut hash);
         }
@@ -252,16 +406,31 @@ pub fn rounds(host: &Host, snapshot: &AppSnapshot, id: &str, allowed: Option<&[S
     crate::loops::rounds_value(host, id).ok_or_else(|| refusal(404, l.get("loop.host.error.notFound")))
 }
 
-/// [`mighty_remote::phone::desk::PhoneDesk::loop_action`]: pause, resume, or stop one visible loop.
+/// [`mighty_remote::phone::desk::PhoneDesk::loop_action`]: pause, resume, stop, note, forget, draft, or start a loop.
 pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRequest) -> Result<Value, MobileError> {
     let l = host.locale;
     let action = parse(&request.id, &request.verb, &request.body)?;
     let allowed = request.allowed.as_deref();
-    // Avoid cloning all 50 loop records just to verify workspace visibility for one loop id.
-    let visible_ids: Vec<String> = crate::loops::workspace_of(host, action.id())
-        .filter(|ws| sees(snapshot, allowed, ws))
-        .map(|_| vec![action.id().to_string()])
-        .unwrap_or_default();
+    let visible_ids: Vec<String> = match &action {
+        LoopAction::Draft { workspace_id, .. } => {
+            if snapshot.workspace(workspace_id).is_some() && sees(snapshot, allowed, workspace_id) {
+                vec![workspace_id.clone()]
+            } else {
+                Vec::new()
+            }
+        }
+        LoopAction::Start(args) => {
+            if snapshot.workspace(&args.workspace_id).is_some() && sees(snapshot, allowed, &args.workspace_id) {
+                vec![args.workspace_id.clone()]
+            } else {
+                Vec::new()
+            }
+        }
+        _ => crate::loops::workspace_of(host, action.id())
+            .filter(|ws| sees(snapshot, allowed, ws))
+            .map(|_| vec![action.id().to_string()])
+            .unwrap_or_default(),
+    };
     check(&action, &visible_ids, &request.device, &l)?;
     let busy = |words: String| refusal(409, words);
     let record = match action {
@@ -276,6 +445,36 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRe
         LoopAction::Stop(id) => {
             host.log.line(&format!("phone: loop {id} stop"));
             crate::loops::stop(host, &id).await.map_err(busy)?
+        }
+        LoopAction::Note { id, text } => {
+            let allowed_now = {
+                let mut tracker = crate::host::lock(&NOTE_RATE_TRACKER);
+                allow_note_at(&mut tracker, (request.device.clone(), id.clone()), Instant::now())
+            };
+            if !allowed_now {
+                return Err(refusal(429, l.get("loop.host.error.noteRateLimit")));
+            }
+            host.log.line(&format!("phone: loop {id} note"));
+            let (updated, _) = crate::loops::post_agent_note(host, &id, "user", None, &text).map_err(busy)?;
+            updated
+        }
+        LoopAction::Forget { id, discard } => {
+            host.log.line(&format!("phone: loop {id} forget (discard={discard})"));
+            crate::loops::forget_from_phone(host, &id, discard).await.map_err(busy)?;
+            return Ok(json!({ "forgotten": true, "id": id }));
+        }
+        LoopAction::Draft { workspace_id, goal } => {
+            let draft = crate::loops::draft_in_workspace(host, &workspace_id, &goal).await.map_err(busy)?;
+            return serde_json::to_value(&draft).map_err(|e| MobileError::Failed(e.to_string()));
+        }
+        LoopAction::Start(args) => {
+            let criteria: Vec<Criterion> = serde_json::from_value(args.criteria_raw).map_err(|_| bad_body())?;
+            let limits = crate::loops::parse_limits(&args.limits_raw).ok_or_else(|| refusal(400, l.get("loop.host.error.limits")))?;
+            let after = crate::loops::After::read(&args.after_raw).ok_or_else(|| refusal(400, l.get("loop.host.error.after")))?;
+            host.log.line(&format!("phone: loop start in {}", args.workspace_id));
+            crate::loops::start_in_workspace(host, &args.workspace_id, (&args.agent, args.model), &args.goal, criteria, limits, after)
+                .await
+                .map_err(busy)?
         }
     };
     let fresh = host.runs().map(|r| r.service.snapshot()).unwrap_or_else(|| host.current());

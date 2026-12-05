@@ -51,7 +51,10 @@ import {
   type BotVerb,
   type LoopVerb,
   type MobileLoop,
+  type MobileLoopDraft,
+  type MobileLoopForgetAnswer,
   type MobileLoopRounds,
+  type MobileLoopStartPayload,
   type MobileLoops,
   type MobilePromptSendResponse,
   type MobileSavedPrompt,
@@ -429,6 +432,14 @@ export interface MobileClient {
   loopRounds(loopId: string, signal?: AbortSignal): Promise<MobileLoopRounds>;
   /** MC-158: pause, resume or stop one loop on the host. */
   loopAction(loopId: string, verb: LoopVerb, signal?: AbortSignal): Promise<MobileLoop>;
+  /** Sends a non-interrupting status note to a running or paused loop ("loopControl"). */
+  loopAddNote(loopId: string, text: string, signal?: AbortSignal): Promise<MobileLoop>;
+  /** Closes or discards a finished loop ("loopControl"). */
+  loopForget(loopId: string, discard?: boolean, signal?: AbortSignal): Promise<MobileLoopForgetAnswer>;
+  /** Proposes loop criteria and default limits for a workspace ("loopControl"). */
+  loopDraft(workspaceId: string, goal?: string, signal?: AbortSignal): Promise<MobileLoopDraft>;
+  /** Starts a new workspace loop from the phone ("loopControl"). */
+  loopStart(payload: MobileLoopStartPayload, signal?: AbortSignal): Promise<MobileLoop>;
   /** Screen-share signalling arriving inside the E2EE channel. */
   onScreenSignal(listener: (signal: ScreenSignal) => void): () => void;
   /** Puts one signalling frame on the E2EE channel; false when the tunnel is down. */
@@ -913,6 +924,27 @@ export function createClient(channel: RelayChannel): MobileClient {
 
     loopAction: (loopId, verb, signal) =>
       request<MobileLoop>('POST', `/m1/loops/${encodeURIComponent(loopId)}/${verb}`, {}, signal),
+
+    loopAddNote: (loopId, text, signal) =>
+      request<MobileLoop>('POST', `/m1/loops/${encodeURIComponent(loopId)}/note`, { text }, signal),
+
+    loopForget: (loopId, discard, signal) =>
+      request<MobileLoopForgetAnswer>(
+        'POST',
+        `/m1/loops/${encodeURIComponent(loopId)}/forget`,
+        discard ? { discard: true } : {},
+        signal,
+      ),
+
+    loopDraft: (workspaceId, goal, signal) =>
+      request<MobileLoopDraft>(
+        'POST',
+        '/m1/loops/draft',
+        goal !== undefined && goal.length > 0 ? { workspaceId, goal } : { workspaceId },
+        signal,
+      ),
+
+    loopStart: (payload, signal) => request<MobileLoop>('POST', '/m1/loops/start', payload, signal),
 
     onScreenSignal: (listener) => {
       if (!channel.onMessage) return () => undefined;

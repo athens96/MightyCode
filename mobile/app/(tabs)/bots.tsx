@@ -1,19 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApprovalCard, BotRow, ReportRow } from '@/components/bots';
+import { Icon } from '@/components/icons';
 import { LoopRow } from '@/components/loops';
-import { BetaBadge, EmptyState, ErrorBanner, ScreenTitle, SegmentedControl } from '@/components/ui';
+import { StatusDot } from '@/components/status-dot';
+import { BetaBadge, Button, EmptyState, ErrorBanner, ScreenTitle, SegmentedControl } from '@/components/ui';
 import { groupByKind } from '@/lib/bots';
+import { hasCapability } from '@/lib/capabilities';
 import { t } from '@/lib/i18n';
-import { LOOP_GROUP_KEYS, activeLoopCount, groupLoops } from '@/lib/loops';
+import { LOOP_GROUP_KEYS, activeLoopCount, groupLoops, loopMatches, type LoopGroup } from '@/lib/loops';
 import { refreshBots, useBotsStore, type HostBots } from '@/store/bots';
 import { useDashboardStore } from '@/store/dashboard';
 import { useHostsStore, type PairedHost } from '@/store/hosts';
 import { useLiveStore } from '@/store/live';
 import { refreshLoops, useLoopsStore, type HostLoops } from '@/store/loops';
-import { layout, spacing, usePalette, useStyles, type Palette } from '@/theme';
+import { layout, radius, spacing, usePalette, useStyles, type Palette } from '@/theme';
 
 type BotsView = 'bots' | 'reports' | 'loops';
 
@@ -101,39 +104,95 @@ function HostLoopsNote({ hostId, entry, name }: { hostId: string; entry: HostLoo
   return null;
 }
 
-/** One host's loops grouped by waiting, running, finished (MC-158). */
-function HostLoopsSection({ host, name, several }: { host: PairedHost; name: string; several: boolean }) {
+const GROUP_TONES: Record<LoopGroup, 'wait' | 'run' | 'done'> = {
+  waiting: 'wait',
+  running: 'run',
+  finished: 'done',
+};
+
+/** One host's loops grouped by waiting, running, finished with search, collapsible groups, and Start Loop button. */
+function HostLoopsSection({
+  host,
+  name,
+  several,
+  search,
+}: {
+  host: PairedHost;
+  name: string;
+  several: boolean;
+  search: string;
+}) {
+  const palette = usePalette();
   const styles = useStyles(makeStyles);
   const entry = useLoopsStore((store) => store.hosts[host.id]);
-  const groups = useMemo(() => groupLoops(entry?.data?.loops ?? []), [entry?.data?.loops]);
+  const capabilities = useLiveStore((store) => store.capabilities[host.id]);
+  const workspaces = useLiveStore((store) => store.states[host.id]?.workspaces ?? []);
+  const [folded, setFolded] = useState<string[]>([]);
+  const allLoops = entry?.data?.loops ?? [];
+  const shown = useMemo(() => allLoops.filter((loop) => loopMatches(loop, search)), [allLoops, search]);
+  const groups = useMemo(() => groupLoops(shown), [shown]);
+  const canStart = hasCapability(capabilities, 'loopControl') && entry?.data?.enabled === true && workspaces.length > 0;
+  const toggleGroup = (key: string) =>
+    setFolded((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+
   return (
     <View style={styles.section}>
-      {several ? <HostHeader name={name} /> : null}
+      {several || canStart ? (
+        <View style={styles.hostHeaderRow}>
+          {several ? <HostHeader name={name} /> : null}
+          <View style={styles.spacer} />
+          {canStart ? (
+            <Button
+              compact
+              tone="primary"
+              label={`+ ${t('loop.ui.startButton')}`}
+              onPress={() => router.push(`/host/${host.id}/loop/create`)}
+            />
+          ) : null}
+        </View>
+      ) : null}
       <HostLoopsNote hostId={host.id} entry={entry} name={name} />
       {entry?.data && entry.error ? <ErrorBanner message={entry.error} /> : null}
-      {entry?.data && !entry.data.enabled && groups.length === 0 ? (
+      {entry?.data && !entry.data.enabled && allLoops.length === 0 ? (
         <Text style={styles.note}>{t('phone.loops.disabled')}</Text>
-      ) : entry?.data && groups.length === 0 ? (
+      ) : entry?.data && allLoops.length === 0 ? (
         <Text style={styles.note}>{t('phone.loops.emptyHost')}</Text>
+      ) : entry?.data && groups.length === 0 && search.trim().length > 0 ? (
+        <Text style={styles.note}>{t('sidebar.noSearchResults')}</Text>
       ) : null}
-      {groups.map((group) => (
-        <View key={group.group} style={styles.group}>
-          <Text accessibilityRole="header" style={styles.groupTitle}>
-            {t(LOOP_GROUP_KEYS[group.group])}
-          </Text>
-          <View>
-            {group.loops.map((loop, index) => (
-              <LoopRow
-                key={loop.id}
-                hostId={host.id}
-                loop={loop}
-                first={index === 0}
-                last={index === group.loops.length - 1}
-              />
-            ))}
+      {groups.map((group) => {
+        const isFolded = folded.includes(group.group);
+        return (
+          <View key={group.group} style={styles.group}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: !isFolded }}
+              onPress={() => toggleGroup(group.group)}
+              style={({ pressed }) => [styles.groupHeader, pressed && styles.pressedSoft]}
+            >
+              <Icon name={isFolded ? 'chevronRight' : 'chevronDown'} color={palette.textFaint} size={13} strokeWidth={2.4} />
+              <StatusDot tone={GROUP_TONES[group.group]} />
+              <Text accessibilityRole="header" style={styles.groupTitleInline}>
+                {t(LOOP_GROUP_KEYS[group.group])}
+              </Text>
+              <Text style={styles.groupCount}>{group.loops.length}</Text>
+            </Pressable>
+            {!isFolded ? (
+              <View>
+                {group.loops.map((loop, index) => (
+                  <LoopRow
+                    key={loop.id}
+                    hostId={host.id}
+                    loop={loop}
+                    first={index === 0}
+                    last={index === group.loops.length - 1}
+                  />
+                ))}
+              </View>
+            ) : null}
           </View>
-        </View>
-      ))}
+        );
+      })}
     </View>
   );
 }
@@ -157,6 +216,7 @@ export default function BotsTab() {
   const initialView: BotsView =
     params.view === 'reports' ? 'reports' : params.view === 'loops' ? 'loops' : 'bots';
   const [view, setView] = useState<BotsView>(initialView);
+  const [loopSearch, setLoopSearch] = useState('');
 
   // A push about a report opens 봇 알림; one about an approval, bots; a link to loops opens 루프.
   useEffect(() => {
@@ -174,6 +234,10 @@ export default function BotsTab() {
   const unread = useMemo(() => hosts.reduce((total, host) => total + (byHost[host.id]?.data?.unread ?? 0), 0), [byHost, hosts]);
   const activeLoops = useMemo(
     () => hosts.reduce((total, host) => total + activeLoopCount(loopsByHost[host.id]?.data), 0),
+    [hosts, loopsByHost],
+  );
+  const totalLoops = useMemo(
+    () => hosts.reduce((total, host) => total + (loopsByHost[host.id]?.data?.loops.length ?? 0), 0),
     [hosts, loopsByHost],
   );
   const [pullingLoops, setPullingLoops] = useState(false);
@@ -256,9 +320,30 @@ export default function BotsTab() {
             <HostReportsSection key={host.id} host={host} name={names[host.id] ?? host.name} several={several} />
           ))
         ) : (
-          hosts.map((host) => (
-            <HostLoopsSection key={host.id} host={host} name={names[host.id] ?? host.name} several={several} />
-          ))
+          <>
+            {totalLoops > 0 ? (
+              <TextInput
+                testID="loops-search-input"
+                style={styles.searchInput}
+                value={loopSearch}
+                onChangeText={setLoopSearch}
+                placeholder={t('phone.loops.searchPlaceholder')}
+                placeholderTextColor={palette.textFaint}
+                autoCapitalize="none"
+                autoCorrect={false}
+                clearButtonMode="while-editing"
+              />
+            ) : null}
+            {hosts.map((host) => (
+              <HostLoopsSection
+                key={host.id}
+                host={host}
+                name={names[host.id] ?? host.name}
+                several={several}
+                search={loopSearch}
+              />
+            ))}
+          </>
         )}
       </ScrollView>
     </View>
@@ -279,6 +364,33 @@ const makeStyles = (palette: Palette) =>
       letterSpacing: 0.3,
       paddingHorizontal: spacing.xs,
       paddingTop: spacing.md,
+    },
+    groupHeader: {
+      alignItems: 'center',
+      flexDirection: 'row',
+      gap: spacing.sm,
+      paddingHorizontal: spacing.xs,
+      paddingTop: spacing.md,
+    },
+    groupTitleInline: {
+      color: palette.textFaint,
+      fontSize: 12,
+      fontWeight: '700',
+      letterSpacing: 0.3,
+    },
+    groupCount: { color: palette.textFaint, fontSize: 11.5, fontWeight: '600' },
+    hostHeaderRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.md },
+    spacer: { flex: 1 },
+    pressedSoft: { opacity: 0.72 },
+    searchInput: {
+      backgroundColor: palette.surface,
+      borderColor: palette.border,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      color: palette.text,
+      fontSize: 13.5,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
     },
     hostName: { color: palette.text, fontSize: 18, fontWeight: '700', paddingHorizontal: spacing.xs },
     note: { color: palette.textMuted, fontSize: 13.5, lineHeight: 19, paddingHorizontal: spacing.xs },

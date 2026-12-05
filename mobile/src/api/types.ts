@@ -133,7 +133,13 @@ export type Capability =
    * MC-158: the host shows its loops, live progress and per-turn records (`GET /m1/loops`, `GET /m1/loops/{id}/rounds`,
    * `/m1/state`'s `loopsRevision`) and takes pause/resume/stop actions (`POST /m1/loops/{id}/pause|resume|stop`).
    */
-  | 'loops';
+  | 'loops'
+  /**
+   * Interactive loop control from the phone: non-interrupting status notes (`POST /m1/loops/{id}/note`),
+   * closing/discarding finished loops (`POST /m1/loops/{id}/forget`), drafting criteria (`POST /m1/loops/draft`),
+   * and starting new workspace loops (`POST /m1/loops/start`).
+   */
+  | 'loopControl';
 
 export const CAPABILITIES: readonly Capability[] = [
   'submit-mode',
@@ -164,6 +170,7 @@ export const CAPABILITIES: readonly Capability[] = [
   'runActions',
   'bots',
   'loops',
+  'loopControl',
 ] as const;
 
 export interface HostInfo {
@@ -731,6 +738,7 @@ export interface MobileLoop {
   workspaceId: string;
   workspace?: string;
   branch?: string;
+  baseBranch?: string;
   paneOpen?: boolean;
   title: string;
   goal: string;
@@ -771,6 +779,30 @@ export interface MobileLoops {
   protocol: number;
   enabled: boolean;
   loops: MobileLoop[];
+}
+
+export interface MobileLoopDraft {
+  id: string;
+  workspaceId: string;
+  goal: string;
+  criteria: MobileLoopCriterion[];
+  limits: MobileLoopLimits;
+}
+
+export interface MobileLoopStartPayload {
+  workspaceId: string;
+  agent: string;
+  model?: string;
+  goal: string;
+  criteria: MobileLoopCriterion[];
+  limits: MobileLoopLimits;
+  improve?: { lenses: string[]; rounds: number } | null;
+  judge?: string | null;
+}
+
+export interface MobileLoopForgetAnswer {
+  forgotten: boolean;
+  id?: string;
 }
 
 export interface MobileLoopRoundStep {

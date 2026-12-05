@@ -54,6 +54,8 @@ import { TerminalPromptCard } from '@/components/terminal-prompt-card';
 import { QuestionnaireCard } from '@/components/questionnaire-card';
 import { QueuedList } from '@/components/queued-list';
 import { PaneWorktreeBar } from '@/components/pane-worktree-bar';
+import { PaneLoopBand } from '@/components/loops';
+import { LoopsPoller } from '@/components/loops-poller';
 import { PaneMarks } from '@/components/pane-marks';
 import { CompareRunsCards } from '@/components/compare-runs';
 import { compareRunsOf } from '@/lib/compare';
@@ -1507,6 +1509,10 @@ export default function SessionScreen() {
       ) : poll.error ? (
         <ErrorBanner message={poll.error} />
       ) : null}
+
+      {!closed && hostId && hasCapability(capabilities, 'loops') ? <LoopsPoller hostId={hostId} /> : null}
+
+      {!closed && hostId && sessionId ? <PaneLoopBand hostId={hostId} sessionId={sessionId} /> : null}
 
       {!closed && session?.worktree && sessionId ? (
         <PaneWorktreeBar
