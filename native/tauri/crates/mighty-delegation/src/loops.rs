@@ -1804,6 +1804,62 @@ fn cfg_expr_always_false(expr: &str, depth: usize) -> bool {
     false
 }
 
+/// Strips Rust block comments (`/* ... */`, respecting nested comments and string literals) so
+/// `#[cfg(/*comment*/ any())]` cannot evade disabled-cfg detection. Zero allocation when no `/*` appears.
+fn strip_rust_block_comments(expr: &str) -> std::borrow::Cow<'_, str> {
+    if !expr.contains("/*") {
+        return std::borrow::Cow::Borrowed(expr);
+    }
+    let bytes = expr.as_bytes();
+    let mut out = String::with_capacity(expr.len());
+    let mut i = 0usize;
+    let mut comment_depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        if comment_depth > 0 {
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                comment_depth += 1;
+                i += 2;
+            } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                comment_depth -= 1;
+                i += 2;
+                if comment_depth == 0 {
+                    out.push(' ');
+                }
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if in_str {
+            let ch = expr[i..].chars().next().unwrap();
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            comment_depth = 1;
+            i += 2;
+            continue;
+        }
+        let ch = expr[i..].chars().next().unwrap();
+        if ch == '"' {
+            in_str = true;
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 /// Whether `line` contains a Rust ignore test attribute (including spaced forms like `#[ ignore ]` and `cfg_attr(..., ignore)`)
 /// or an unconditionally-false outer/inner cfg attribute that disables tests (`#[cfg(any())]`, `#![cfg(any())]`, `#[cfg(false)]`,
 /// `#[cfg(FALSE)]`, `#[cfg(not(all()))]`, `#[cfg(all(test, any()))]`; MC-246).
@@ -1834,21 +1890,76 @@ fn is_rust_ignore_line(line: &str) -> bool {
         if let Some(cfg_rest) = after.strip_prefix("cfg_attr")
             && let Some(end) = cfg_rest.find(']')
         {
-            let inner = &cfg_rest[..end];
-            if inner.split([',', '(', ')', ' ', '\t']).any(|tok| tok == "ignore" || tok.starts_with("ignore=")) {
+            let cleaned = strip_rust_block_comments(&cfg_rest[..end]);
+            if cleaned.split([',', '(', ')', ' ', '\t']).any(|tok| tok == "ignore" || tok.starts_with("ignore=")) {
                 return true;
             }
         }
         if let Some(cfg_rest) = after.strip_prefix("cfg")
             && let Some(end) = cfg_rest.find(']')
-            && let Some(inner) = unwrap_parens(cfg_rest[..end].trim())
-            && cfg_expr_always_false(inner, 0)
         {
-            return true;
+            let cleaned = strip_rust_block_comments(cfg_rest[..end].trim());
+            if let Some(inner) = unwrap_parens(cleaned.trim())
+                && cfg_expr_always_false(inner, 0)
+            {
+                return true;
+            }
         }
         rest = body;
     }
     false
+}
+
+/// Whether a non-comment Rust line opens an outer/inner attribute (`#[` or `#![`) that does not close on the same line.
+fn has_unclosed_rust_attr(line: &str) -> bool {
+    if line.starts_with("//") {
+        return false;
+    }
+    let last_open = line.rfind("#[").into_iter().chain(line.rfind("#![")).max();
+    let Some(open) = last_open else { return false };
+    !line[open..].contains(']')
+}
+
+/// Counts Rust ignore and disabled-cfg attributes, including bounded multi-line attributes
+/// (up to 8 lines / 512 bytes) so splitting `#[cfg(\n any()\n)]` across lines cannot bypass the guard.
+fn count_rust_skips(text: &str) -> usize {
+    const MAX_SPAN_LINES: usize = 8;
+    const MAX_SPAN_BYTES: usize = 512;
+    let lines: Vec<&str> = text.lines().map(str::trim_start).collect();
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = lines[i];
+        if is_rust_ignore_line(line) {
+            count += 1;
+            i += 1;
+            continue;
+        }
+        if has_unclosed_rust_attr(line) {
+            let mut joined = String::from(line);
+            let mut j = i + 1;
+            let mut closed = false;
+            while j < lines.len() && (j - i) < MAX_SPAN_LINES && joined.len() < MAX_SPAN_BYTES {
+                let next = lines[j];
+                if !next.starts_with("//") {
+                    joined.push(' ');
+                    joined.push_str(next);
+                    if next.contains(']') {
+                        closed = true;
+                        break;
+                    }
+                }
+                j += 1;
+            }
+            if closed && is_rust_ignore_line(&joined) {
+                count += 1;
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    count
 }
 
 fn is_rust_test_attr(trimmed: &str) -> bool {
@@ -1913,7 +2024,7 @@ pub fn extract_rust_test_names(text: &str) -> Vec<String> {
 /// Skip count scoped to `path`'s language so Rust `Iterator::skip` calls never trip JS/Python test-skip markers.
 pub fn count_skips_for(path: &str, text: &str) -> usize {
     if path.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("rs")) {
-        text.lines().map(str::trim_start).filter(|l| is_rust_ignore_line(l)).count()
+        count_rust_skips(text)
     } else {
         count_skips(text)
     }

@@ -596,7 +596,24 @@ fn inspect_segment(tokens: &[String], depth: usize) -> Option<CommandMatch> {
                 while at < tokens.len()
                     && (tokens[at].starts_with('-') || is_env_assignment(&tokens[at]))
                 {
-                    if matches!(tokens[at].as_str(), "-u" | "-C" | "-S") && at + 1 < tokens.len() {
+                    if tokens[at] == "-S" && at + 1 < tokens.len() {
+                        // `env -S "cua-driver click ..."` splits and executes its argument as a command line.
+                        let split_cmd = if at + 2 < tokens.len() {
+                            format!("{} {}", tokens[at + 1], tokens[at + 2..].join(" "))
+                        } else {
+                            tokens[at + 1].clone()
+                        };
+                        return classify_command_depth(&split_cmd, depth + 1);
+                    }
+                    if let Some(split_arg) = tokens[at].strip_prefix("--split-string=") {
+                        let split_cmd = if at + 1 < tokens.len() {
+                            format!("{split_arg} {}", tokens[at + 1..].join(" "))
+                        } else {
+                            split_arg.to_string()
+                        };
+                        return classify_command_depth(&split_cmd, depth + 1);
+                    }
+                    if matches!(tokens[at].as_str(), "-u" | "-C") && at + 1 < tokens.len() {
                         at += 2;
                     } else {
                         at += 1;
@@ -630,6 +647,12 @@ fn inspect_segment(tokens: &[String], depth: usize) -> Option<CommandMatch> {
             "npx" | "bunx" | "uvx" | "pnpx" | "xargs" => {
                 at += 1;
                 while at < tokens.len() && tokens[at].starts_with('-') {
+                    if matches!(tokens[at].as_str(), "-c" | "--call") && at + 1 < tokens.len() {
+                        return classify_command_depth(&tokens[at + 1], depth + 1);
+                    }
+                    if let Some(script) = tokens[at].strip_prefix("--call=") {
+                        return classify_command_depth(script, depth + 1);
+                    }
                     if matches!(tokens[at].as_str(), "-p" | "--package" | "-I" | "-n" | "-L" | "-P") && at + 1 < tokens.len() {
                         at += 2;
                     } else {
@@ -648,7 +671,13 @@ fn inspect_segment(tokens: &[String], depth: usize) -> Option<CommandMatch> {
                 return None;
             }
             "eval" | "iex" | "invoke-expression" => {
-                let rest = tokens[at + 1..].join(" ");
+                let tail = &tokens[at + 1..];
+                if tail.len() > 1
+                    && let Some(found) = inspect_segment(tail, depth + 1)
+                {
+                    return Some(found);
+                }
+                let rest = tail.join(" ");
                 return classify_command_depth(&rest, depth + 1);
             }
             "pwsh" | "powershell" => {
@@ -656,15 +685,28 @@ fn inspect_segment(tokens: &[String], depth: usize) -> Option<CommandMatch> {
                     let l = t.to_ascii_lowercase();
                     matches!(l.as_str(), "-c" | "-command" | "--command")
                 }) {
-                    if let Some(script) = tokens.get(at + 1 + pos + 1) {
-                        return classify_command_depth(script, depth + 1);
+                    let tail = &tokens[at + 1 + pos + 1..];
+                    if tail.len() > 1
+                        && let Some(found) = inspect_segment(tail, depth + 1)
+                    {
+                        return Some(found);
+                    }
+                    if !tail.is_empty() {
+                        let script = tail.join(" ");
+                        return classify_command_depth(&script, depth + 1);
                     }
                 }
                 return None;
             }
             "cmd" => {
                 if let Some(pos) = tokens[at + 1..].iter().position(|t| t.eq_ignore_ascii_case("/c") || t.eq_ignore_ascii_case("/k")) {
-                    let rest = tokens[at + 1 + pos + 1..].join(" ");
+                    let tail = &tokens[at + 1 + pos + 1..];
+                    if tail.len() > 1
+                        && let Some(found) = inspect_segment(tail, depth + 1)
+                    {
+                        return Some(found);
+                    }
+                    let rest = tail.join(" ");
                     return classify_command_depth(&rest, depth + 1);
                 }
                 return None;
@@ -756,6 +798,37 @@ fn extract_args_info(role: ComputerUseRole, args: &[String]) -> (Option<String>,
 /// so pathological multi-megabyte inputs stay bounded in memory while preventing padding bypasses.
 const MAX_FULL_PARSE_BYTES: usize = 131_072;
 
+/// Word-bounded substring match inside lowercase `haystack` so short forbidden stems like `cmd`
+/// never false-positive inside unrelated words (`--command`) while catching oversized padded commands.
+fn contains_word_bounded(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let nlen = needle.len();
+    if nlen == 0 || nlen > bytes.len() {
+        return false;
+    }
+    let mut start = 0usize;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let pos = start + rel;
+        let end = pos + nlen;
+        let before_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
+}
+
+fn find_forbidden_app_in_oversized(lower: &str) -> Option<String> {
+    for &forbidden in FORBIDDEN_APPS.iter().chain(FORBIDDEN_EXACT_STEMS.iter()) {
+        if contains_word_bounded(lower, forbidden) {
+            return Some(forbidden.to_string());
+        }
+    }
+    None
+}
+
 fn classify_command_depth(command: &str, depth: usize) -> Option<CommandMatch> {
     if command.trim().is_empty() || depth > 4 {
         return None;
@@ -770,7 +843,10 @@ fn classify_command_depth(command: &str, depth: usize) -> Option<CommandMatch> {
             ("playwright-cli", ComputerUseRole::BrowserHand, "playwright-cli"),
         ] {
             if lower.contains(needle) {
-                return Some(CommandMatch { role, tool, subcommand: None, target: None, forbidden_app: None });
+                let forbidden_app = (role == ComputerUseRole::ScreenHand)
+                    .then(|| find_forbidden_app_in_oversized(&lower))
+                    .flatten();
+                return Some(CommandMatch { role, tool, subcommand: None, target: None, forbidden_app });
             }
         }
         return None;

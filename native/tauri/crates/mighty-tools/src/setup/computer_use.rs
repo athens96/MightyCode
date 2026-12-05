@@ -715,9 +715,23 @@ pub fn mac_step_body(item: &ComputerUseItem) -> Option<String> {
 
     let mut copy_cmds = Vec::with_capacity(AGENT_SKILL_ROOTS.len());
     for root in AGENT_SKILL_ROOTS {
+        // Check every ancestor segment under $HOME (e.g. `.claude`, `.claude/skills`, `.claude/skills/<folder>`)
+        // so a pre-existing symlink on any parent directory cannot redirect writes outside $HOME.
+        let mut checks = Vec::new();
+        let mut prefix = String::new();
+        for seg in root.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(seg);
+            let seg_q = mac::quote(&prefix);
+            checks.push(format!("[ ! -L \"$HOME\"/{seg_q} ]"));
+        }
         let root_q = mac::quote(root);
+        checks.push(format!("[ ! -L \"$HOME\"/{root_q}/{folder} ]"));
         copy_cmds.push(format!(
-            "[ ! -L \"$HOME\"/{root_q}/{folder} ] && mkdir -p \"$HOME\"/{root_q}/{folder} && cp -R \"$mighty_src\"/. \"$HOME\"/{root_q}/{folder}/"
+            "{} && mkdir -p \"$HOME\"/{root_q}/{folder} && cp -R \"$mighty_src\"/. \"$HOME\"/{root_q}/{folder}/",
+            checks.join(" && "),
         ));
     }
     let skill_cmd = format!(
@@ -725,7 +739,8 @@ pub fn mac_step_body(item: &ComputerUseItem) -> Option<String> {
          git init -q \"$mighty_tmp/repo\" && \
          git -C \"$mighty_tmp/repo\" fetch -q --depth 1 --filter=blob:none {repo} {sha} && \
          git -C \"$mighty_tmp/repo\" checkout -q FETCH_HEAD -- {subpath} && \
-         mighty_src=\"$mighty_tmp/repo\"/{subpath} && [ -f \"$mighty_src/SKILL.md\" ] && {} )",
+         mighty_src=\"$mighty_tmp/repo\"/{subpath} && [ -f \"$mighty_src/SKILL.md\" ] && \
+         [ -z \"$(find \"$mighty_src\" -type l | head -n 1)\" ] && {} )",
         copy_cmds.join(" && ")
     );
 
@@ -733,9 +748,14 @@ pub fn mac_step_body(item: &ComputerUseItem) -> Option<String> {
     if item.role == ToolRole::Screen {
         let manifest_json = mighty_run::computer_use::default_capability_manifest_json();
         let manifest_rel = mac::quote(MANIFEST_RELATIVE_PATH);
+        let config_dir = mac::quote(".config");
         let manifest_dir = mac::quote(".config/mightycode");
+        // Refuse symlinks on `.config`, `.config/mightycode`, and the manifest itself (including dangling symlinks,
+        // which `[ ! -f ... ]` would otherwise follow and overwrite).
         parts.push(format!(
-            "( umask 077 && mkdir -p \"$HOME\"/{manifest_dir} && if [ ! -f \"$HOME\"/{manifest_rel} ]; then printf '%s' {} > \"$HOME\"/{manifest_rel}; fi )",
+            "( umask 077 && [ ! -L \"$HOME\"/{config_dir} ] && [ ! -L \"$HOME\"/{manifest_dir} ] && \
+             [ ! -L \"$HOME\"/{manifest_rel} ] && mkdir -p \"$HOME\"/{manifest_dir} && \
+             if [ ! -e \"$HOME\"/{manifest_rel} ]; then printf '%s' {} > \"$HOME\"/{manifest_rel}; fi )",
             mac::quote(&manifest_json),
         ));
     }
@@ -775,11 +795,24 @@ pub fn windows_step_body(item: &ComputerUseItem) -> Option<String> {
 
     let mut copy_stmts = Vec::with_capacity(AGENT_SKILL_ROOTS.len());
     for root in AGENT_SKILL_ROOTS {
+        let mut guards = Vec::new();
+        let mut prefix = String::new();
+        for seg in root.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('\\');
+            }
+            prefix.push_str(seg);
+            let seg_win = script::quote(&prefix);
+            guards.push(format!(
+                "$chk = Join-Path $HOME {seg_win}; if ((Test-Path -LiteralPath $chk) -and ((Get-Item -LiteralPath $chk -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {{ throw ('refusing symlink: ' + $chk) }}"
+            ));
+        }
         let root_win = script::quote(&root.replace('/', "\\"));
         copy_stmts.push(format!(
-            "$dst = Join-Path (Join-Path $HOME {root_win}) {folder}; \
-             if ((Test-Path -LiteralPath $dst) -and ((Get-Item -LiteralPath $dst).Attributes -band [IO.FileAttributes]::ReparsePoint)) {{ throw ('refusing symlink: ' + $dst) }}; \
-             New-Item -ItemType Directory -Force -Path $dst | Out-Null; Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force"
+            "{}; $dst = Join-Path (Join-Path $HOME {root_win}) {folder}; \
+             if ((Test-Path -LiteralPath $dst) -and ((Get-Item -LiteralPath $dst -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {{ throw ('refusing symlink: ' + $dst) }}; \
+             New-Item -ItemType Directory -Force -Path $dst | Out-Null; Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force",
+            guards.join("; "),
         ));
     }
     let skill_cmd = format!(
@@ -788,6 +821,7 @@ pub fn windows_step_body(item: &ComputerUseItem) -> Option<String> {
          git -C (Join-Path $tmp 'repo') fetch -q --depth 1 --filter=blob:none {repo} {sha}; if ($LASTEXITCODE -ne 0) {{ throw 'git fetch failed' }}; \
          git -C (Join-Path $tmp 'repo') checkout -q FETCH_HEAD -- {subpath_git}; if ($LASTEXITCODE -ne 0) {{ throw 'git checkout failed' }}; \
          $src = Join-Path (Join-Path $tmp 'repo') {subpath}; if (-not (Test-Path -LiteralPath (Join-Path $src 'SKILL.md'))) {{ throw ('missing SKILL.md: ' + $src) }}; \
+         if (Get-ChildItem -LiteralPath $src -Recurse -Force | Where-Object {{ $_.Attributes -band [IO.FileAttributes]::ReparsePoint }}) {{ throw ('refusing symlink in skill source: ' + $src) }}; \
          {} }} finally {{ Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }}",
         copy_stmts.join("; ")
     );
@@ -795,11 +829,15 @@ pub fn windows_step_body(item: &ComputerUseItem) -> Option<String> {
     let mut parts = vec![cli_cmd, skill_cmd];
     if item.role == ToolRole::Screen {
         let manifest_json = mighty_run::computer_use::default_capability_manifest_json();
+        let config_dir = script::quote(".config");
         let manifest_dir = script::quote(".config\\mightycode");
         let manifest_rel = script::quote(&MANIFEST_RELATIVE_PATH.replace('/', "\\"));
         parts.push(format!(
-            "$cfgDir = Join-Path $HOME {manifest_dir}; New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null; \
-             $manifestFile = Join-Path $HOME {manifest_rel}; if (-not (Test-Path -LiteralPath $manifestFile)) {{ [IO.File]::WriteAllText($manifestFile, {}, [Text.UTF8Encoding]::new($false)) }}",
+            "$cfgRoot = Join-Path $HOME {config_dir}; if ((Test-Path -LiteralPath $cfgRoot) -and ((Get-Item -LiteralPath $cfgRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {{ throw ('refusing symlink: ' + $cfgRoot) }}; \
+             $cfgDir = Join-Path $HOME {manifest_dir}; if ((Test-Path -LiteralPath $cfgDir) -and ((Get-Item -LiteralPath $cfgDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {{ throw ('refusing symlink: ' + $cfgDir) }}; \
+             New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null; \
+             $manifestFile = Join-Path $HOME {manifest_rel}; if ((Test-Path -LiteralPath $manifestFile) -and ((Get-Item -LiteralPath $manifestFile -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {{ throw ('refusing symlink: ' + $manifestFile) }}; \
+             if (-not (Test-Path -LiteralPath $manifestFile)) {{ [IO.File]::WriteAllText($manifestFile, {}, [Text.UTF8Encoding]::new($false)) }}",
             script::quote(&manifest_json),
         ));
     }
