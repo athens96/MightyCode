@@ -422,6 +422,9 @@ export function whyProgressNow(loop: LoopRecord, t: Translate): string {
   }
 }
 
+/** What the host keeps of one note (`MAXIMUM_AGENT_NOTE_CHARS` in mighty-delegation): the note box stops there, so nothing typed is cut without a word (MC-245). */
+export const MAXIMUM_AGENT_NOTE_CHARS = 500;
+
 const pauseGuideKeys: Readonly<Record<string, string>> = {
   usageLimit: 'loop.ui.pause.guide.usageLimit',
   judgeRejected: 'loop.ui.pause.guide.judgeRejected',
@@ -432,9 +435,14 @@ const pauseGuideKeys: Readonly<Record<string, string>> = {
   restoreFailed: 'loop.ui.pause.guide.restoreFailed',
 };
 
-/** Guided next-step locale key explaining what to do when a loop is paused. */
-export function pauseGuideKey(loop: Pick<LoopRecord, 'pauseReason'>): string {
+/**
+ * Guided next-step locale key explaining what to do when a loop is paused. A loop paused at its usage limit names
+ * the fallback switch only when the screen draws one (`fallbackOffered`; it needs the 실험실 handoff experiment, a
+ * provider that supports it and a local workspace). Without it the guide only says to wait (MC-245).
+ */
+export function pauseGuideKey(loop: Pick<LoopRecord, 'pauseReason'>, fallbackOffered = false): string {
   const reason = loop.pauseReason ?? '';
+  if (reason === 'usageLimit' && !fallbackOffered) return 'loop.ui.pause.guide.usageLimitWait';
   return Object.hasOwn(pauseGuideKeys, reason) ? pauseGuideKeys[reason]! : 'loop.ui.pause.guide.manual';
 }
 

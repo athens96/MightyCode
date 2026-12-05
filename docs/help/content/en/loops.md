@@ -51,6 +51,8 @@ The guard keeps the agent from passing by making the criteria easier. Test files
 
 If every criterion already passes at the start, the loop is marked {{ui:loop.ui.criteria.needsNewTest}}: it passes only once a new test that checks this goal has been added. A new test for the goal may be added at any time.
 
+The guard catches the common ways of making the criteria easier, not every way. Read the changes yourself before you merge.
+
 ## Watching progress {#progress}
 The {{ui:loop.ui.tab}} tab lists loops under {{ui:loop.ui.group.waiting}}, {{ui:loop.ui.group.running}} and {{ui:loop.ui.group.finished}}. Select a loop to open its detail.
 
@@ -70,7 +72,7 @@ A loop may also pause itself: when a check command ran out of time twice, when t
 A loop ends without passing when it reaches the iteration limit, the same failure happens twice, the daily budget is reached, a criterion's command cannot run in this folder, or the worktree could not be prepared.
 
 > [!tip]
-> To tell a running loop something, write it in the {{ui:loop.ui.notes.title}} box in the detail and press {{ui:loop.ui.notes.send}}. It does not interrupt the loop: the note is passed along as background for the next turn.
+> To tell a running loop something, write it in the {{ui:loop.ui.notes.title}} box in the detail and press {{ui:loop.ui.notes.send}}. It does not interrupt the loop: the note is passed along as background for the next turn. A note carries up to 500 characters.
 
 ## After a pass: improvements and the independent judge {#after}
 Two things can be chosen under {{ui:loop.ui.create.after}} when you start.

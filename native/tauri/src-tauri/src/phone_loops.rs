@@ -110,7 +110,8 @@ pub fn loop_value(record: &LoopRecord, snapshot: &AppSnapshot, progress: Option<
     value
 }
 
-/// `GET /m1/loops`: `{ enabled, loops }` filtered to the workspaces the phone sees.
+/// `GET /m1/loops`: `{ enabled, loops }` filtered to the workspaces the phone sees. With the switch off the list is empty,
+/// as on the desktop, where off hides every entry (MC-245).
 pub fn payload(
     enabled: bool,
     records: &[LoopRecord],
@@ -120,7 +121,7 @@ pub fn payload(
 ) -> Value {
     let loops: Vec<Value> = records
         .iter()
-        .filter(|r| sees(snapshot, allowed, &r.workspace_id))
+        .filter(|r| enabled && sees(snapshot, allowed, &r.workspace_id))
         .map(|r| {
             let progress = (r.state == LoopState::Running).then(|| progress_of(&r.id)).flatten();
             loop_value(r, snapshot, progress)
@@ -402,6 +403,18 @@ mod tests {
         paused.state = LoopState::Paused;
         let d4 = digest(true, &[paused], &snap, Some(&allowed), |_| None);
         assert_ne!(d1, d4, "digest moves when loop state changes");
+    }
+
+    /// MC-245: off hides every entry on the phone too (the help says so, and the desktop hides its loops tab).
+    #[test]
+    fn payload_lists_no_loops_while_the_switch_is_off() {
+        let snap = snapshot_with_workspaces();
+        let records = vec![record("l1", "p1", "ws-1", LoopState::Paused), record("l2", "p2", "ws-2", LoopState::Running)];
+        let off = payload(false, &records, &snap, None, |_| None);
+        assert_eq!(off["enabled"], false);
+        assert_eq!(off["loops"].as_array().map(Vec::len), Some(0));
+        let on = payload(true, &records, &snap, None, |_| None);
+        assert_eq!(on["loops"].as_array().map(Vec::len), Some(2));
     }
 
     #[test]

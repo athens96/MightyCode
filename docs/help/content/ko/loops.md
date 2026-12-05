@@ -51,6 +51,8 @@ section: loops
 
 기준이 시작할 때 이미 모두 통과하면 {{ui:loop.ui.criteria.needsNewTest}} 표시가 붙습니다. 이때는 이 목표를 확인하는 새 테스트가 추가되어야 통과합니다. 목표를 확인하는 새 테스트는 언제든 추가할 수 있습니다.
 
+가드는 기준을 쉽게 만드는 흔한 방법을 잡아내지만, 모든 방법을 잡아내지는 못합니다. 병합하기 전에 바뀐 내용을 직접 읽어 보세요.
+
 ## 진행 보기 {#progress}
 {{ui:loop.ui.tab}} 탭은 루프를 {{ui:loop.ui.group.waiting}}, {{ui:loop.ui.group.running}}, {{ui:loop.ui.group.finished}} 묶음으로 보여 줍니다. 루프를 누르면 상세가 열립니다.
 
@@ -70,7 +72,7 @@ section: loops
 루프는 다음일 때 통과하지 못하고 끝납니다: 반복 횟수 상한에 닿음, 같은 실패가 두 번 반복됨, 하루 예산에 닿음, 기준의 명령을 이 폴더에서 실행할 수 없음, worktree를 준비하지 못함.
 
 > [!tip]
-> 도는 루프에 알려 줄 것이 있으면 상세의 {{ui:loop.ui.notes.title}} 칸에 적고 {{ui:loop.ui.notes.send}} 단추를 누르세요. 루프를 끊지 않고 다음 턴에 참고 정보로 전달됩니다.
+> 도는 루프에 알려 줄 것이 있으면 상세의 {{ui:loop.ui.notes.title}} 칸에 적고 {{ui:loop.ui.notes.send}} 단추를 누르세요. 루프를 끊지 않고 다음 턴에 참고 정보로 전달됩니다. 메모 하나는 500자까지 전달됩니다.
 
 ## 통과한 뒤: 개선과 독립 판정 {#after}
 시작할 때 {{ui:loop.ui.create.after}} 항목에서 둘을 고를 수 있습니다.

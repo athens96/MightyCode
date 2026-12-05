@@ -317,8 +317,10 @@ export function unreadAgentNotesCount(loop: Pick<MobileLoop, 'state' | 'agentNot
   return loop.agentNotes.reduce((sum, note) => sum + (note.delivered ? 0 : 1), 0);
 }
 
+// The phone has no fallback switch, so a loop paused at its usage limit only says to wait (MC-245); the desktop's
+// `loop.ui.pause.guide.usageLimit` names a switch "below" that this screen never draws.
 const PAUSE_GUIDE_KEYS: Readonly<Record<string, string>> = {
-  usageLimit: 'loop.ui.pause.guide.usageLimit',
+  usageLimit: 'loop.ui.pause.guide.usageLimitWait',
   judgeRejected: 'loop.ui.pause.guide.judgeRejected',
   judgeWithheld: 'loop.ui.pause.guide.judgeWithheld',
   checkTimedOut: 'loop.ui.pause.guide.checkTimedOut',
@@ -651,6 +653,85 @@ export function roundOf(answer: MobileLoopRounds | null, turn: LoopTurn): Mobile
   return turn.running && !turn.runId ? (answer?.live ?? null) : null;
 }
 
+interface NetFile {
+  status: string;
+  oldPath?: string;
+  added?: number;
+  removed?: number;
+}
+
+function sumOptional(a: number | undefined, b: number | undefined): number | undefined {
+  if (a === undefined && b === undefined) return undefined;
+  return (a ?? 0) + (b ?? 0);
+}
+
+/**
+ * What the kept turns changed, each file counted once (MC-245): the same net rules as the desktop report's
+ * `aggregateChangedFiles` (added then deleted is no change, a rename keeps its first path), so both screens give one
+ * number for one loop. Without the rounds' file lists it falls back to adding up the turns' own counts.
+ */
+export function netChangedFiles(
+  turns: readonly LoopTurn[],
+  rounds: MobileLoopRounds | null,
+): { files: number; added: number; removed: number } {
+  const kept = turns.filter((turn) => turn.kind === 'iteration' || turn.it.outcome === 'kept');
+  const byPath = new Map<string, NetFile>();
+  let extraUnlisted = 0;
+  let sawRoundFiles = false;
+
+  for (const turn of kept) {
+    const round = roundOf(rounds, turn);
+    if (!round || (round.files.length === 0 && round.more === 0)) continue;
+    sawRoundFiles = true;
+    extraUnlisted += Math.max(0, round.more);
+    for (const file of round.files) {
+      const earlier = (file.oldPath ? byPath.get(file.oldPath) : undefined) ?? byPath.get(file.path);
+      if (file.oldPath) byPath.delete(file.oldPath);
+      byPath.delete(file.path);
+      if (earlier?.status === 'A' && file.status === 'D') continue;
+
+      let status = file.status;
+      if (earlier?.status === 'A') status = 'A';
+      else if (earlier?.status === 'D' && file.status === 'A') status = 'M';
+      else if (earlier?.status === 'R' && file.status === 'M') status = 'R';
+
+      const oldPath = earlier?.status === 'A' ? undefined : (earlier?.oldPath ?? file.oldPath);
+      const added = sumOptional(earlier?.added, file.added);
+      const removed = sumOptional(earlier?.removed, file.removed);
+
+      let path = file.path;
+      let nextOldPath = oldPath;
+      if (oldPath && status === 'D') {
+        path = oldPath;
+        nextOldPath = undefined;
+      } else if (oldPath && oldPath === file.path) {
+        if ((added ?? 0) + (removed ?? 0) === 0) continue;
+        nextOldPath = undefined;
+        status = 'M';
+      }
+      byPath.set(path, { status, oldPath: nextOldPath, added, removed });
+    }
+  }
+
+  if (sawRoundFiles) {
+    let added = 0;
+    let removed = 0;
+    for (const file of byPath.values()) {
+      added += file.added ?? 0;
+      removed += file.removed ?? 0;
+    }
+    return { files: byPath.size + extraUnlisted, added, removed };
+  }
+  return kept.reduce(
+    (sum, turn) => ({
+      files: sum.files + Math.max(0, turn.it.changedFiles),
+      added: sum.added + Math.max(0, turn.it.added),
+      removed: sum.removed + Math.max(0, turn.it.removed),
+    }),
+    { files: 0, added: 0, removed: 0 },
+  );
+}
+
 export interface MobileFinalSummary {
   criteriaPassed: number;
   criteriaTotal: number;
@@ -675,9 +756,6 @@ export function buildMobileFinalSummary(
   const newTestCount = Math.max(0, (loop.guard?.testsNow ?? 0) - (loop.guard?.testsAtStart ?? 0));
   const newTestAdded = isNewTestAdded(loop);
   const keptImprovements: { key: string; lens: string; summary: string }[] = [];
-  let changedFiles = 0;
-  let added = 0;
-  let removed = 0;
   let conclusion: string | null = null;
 
   const steps: { turn: LoopTurn; index: number; summary: string }[] = [];
@@ -686,12 +764,6 @@ export function buildMobileFinalSummary(
     const round = roundOf(rounds, turn);
     const line = answerLine(round?.answer ?? '');
     steps.push({ turn, index: i, summary: line });
-    const kept = turn.kind === 'iteration' || turn.it.outcome === 'kept';
-    if (kept) {
-      changedFiles += turn.it.changedFiles;
-      added += turn.it.added;
-      removed += turn.it.removed;
-    }
     if (turn.kind === 'iteration' && round?.answer.trim()) {
       conclusion = round.answer.trim();
     }
@@ -700,6 +772,7 @@ export function buildMobileFinalSummary(
     }
   }
 
+  const changes = netChangedFiles(turns, rounds);
   return {
     criteriaPassed,
     criteriaTotal,
@@ -707,9 +780,9 @@ export function buildMobileFinalSummary(
     newTestCount,
     keptImprovements,
     totalImprovements: (loop.improvements ?? []).length,
-    changedFiles,
-    added,
-    removed,
+    changedFiles: changes.files,
+    added: changes.added,
+    removed: changes.removed,
     conclusion,
     steps,
   };
@@ -1001,10 +1074,13 @@ export function parseLoop(value: unknown): MobileLoop | undefined {
 
 export function parseLoops(value: unknown): MobileLoops {
   const raw = obj(value);
+  const enabled = raw?.enabled === true;
   return {
     protocol: typeof raw?.protocol === 'number' ? raw.protocol : 1,
-    enabled: raw?.enabled === true,
-    loops: list(raw?.loops).flatMap((item) => parseLoop(item) ?? []),
+    enabled,
+    // Off hides every entry, as on the desktop (MC-245). A host older than 0.7.0 still sends its loops while off,
+    // so they are dropped here and neither the list, the badge nor the dashboard counts them.
+    loops: enabled ? list(raw?.loops).flatMap((item) => parseLoop(item) ?? []) : [],
   };
 }
 

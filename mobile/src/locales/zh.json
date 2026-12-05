@@ -5421,6 +5421,7 @@
   "loop.ui.progress.why.judge": "独立评审代理正在对照目标审查变更结果。",
   "loop.ui.progress.why.improve": "通过完成标准后，正在从 {lens} 角度寻找并验证改进项。",
   "loop.ui.pause.guide.usageLimit": "请等待限额重置后恢复，或在下方开启其他代理接替后再恢复。",
+  "loop.ui.pause.guide.usageLimitWait": "请等待限额重置后再恢复。",
   "loop.ui.pause.guide.judgeRejected": "请查看独立评审指出的不足，必要时在机器人窗格中调整后再恢复。",
   "loop.ui.pause.guide.judgeWithheld": "独立评审代理未能完成响应。请检查机器人窗格或登录状态后再恢复或停止。",
   "loop.ui.pause.guide.checkTimedOut": "验证命令超时。请在机器人窗格中排查原因后再恢复。",

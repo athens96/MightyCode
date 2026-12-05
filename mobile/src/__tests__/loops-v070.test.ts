@@ -7,8 +7,12 @@ import {
   isNewTestAdded,
   loopReview,
   loopTurns,
+  netChangedFiles,
   parseLoop,
+  parseLoopRounds,
+  parseLoops,
   pauseGuideKey,
+  waitingLoopCount,
   rowChip,
   sanitizeDisplayText,
   unreadAgentNotesCount,
@@ -193,7 +197,57 @@ describe('mobile v0.7.0 loop completion parity, security & performance', () => {
     });
     expect(whyProgressNow(running, t)).toBe(t('loop.ui.progress.why.check'));
     expect(pauseGuideKey({ pauseReason: 'checkTimedOut' })).toBe('loop.ui.pause.guide.checkTimedOut');
+    // MC-245: the phone has no fallback switch, so a usage-limit pause only says to wait.
+    expect(pauseGuideKey({ pauseReason: 'usageLimit' })).toBe('loop.ui.pause.guide.usageLimitWait');
+    expect(t('loop.ui.pause.guide.usageLimitWait')).not.toContain('아래');
     expect(sanitizeDisplayText('clean\u202Ebidi\u0007text')).toBe('cleanbiditext');
+  });
+
+  // MC-245 (release review of 0.7.0): what the phone shows has to match the computer.
+  it('counts a file changed in two kept turns once, as the desktop report does', () => {
+    const iteration = (n: number, outcome: string) => ({
+      n, kind: n === 1 ? 'build' : 'repair', runId: `run-${n}`, startedAt: '2026-12-04T01:00:00Z', finishedAt: '2026-12-04T01:02:00Z',
+      outcome, failed: [], changedFiles: 1, added: 10, removed: 2, costUsd: 0.1,
+    });
+    const loop = parseLoop({
+      id: 'loop-1', paneId: 'p1', workspaceId: 'w1', title: 't', goal: 'g', state: 'passed', phase: 'done',
+      criteria: [], limits: { maxIterations: 10, maxMinutes: 60 },
+      iterations: [iteration(1, 'failed'), iteration(2, 'passed')], improvements: [], judgements: [],
+      createdAt: '2026-12-04T00:59:00Z', startedAt: '2026-12-04T01:00:00Z', finishedAt: '2026-12-04T01:06:00Z',
+    })!;
+    const round = (runId: string, files: unknown[], more = 0) => ({
+      runId, asked: 'x', plan: [], said: [], uses: {}, helpers: [], answer: 'done', files, more, checks: [], live: false,
+    });
+    const a = { path: 'src/a.ts', status: 'M', added: 10, removed: 2 };
+    const { turns } = loopTurns(loop);
+
+    const same = parseLoopRounds({ protocol: 1, rounds: { 'run-1': round('run-1', [a]), 'run-2': round('run-2', [a]) } });
+    expect(netChangedFiles(turns, same)).toEqual({ files: 1, added: 20, removed: 4 });
+    expect(buildMobileFinalSummary(loop, turns, same).changedFiles).toBe(1);
+
+    // Added in one turn and deleted in the next is no change; a file past the listed ones still counts.
+    const net = parseLoopRounds({
+      protocol: 1,
+      rounds: {
+        'run-1': round('run-1', [{ path: 'tmp.ts', status: 'A', added: 5, removed: 0 }, a]),
+        'run-2': round('run-2', [{ path: 'tmp.ts', status: 'D', added: 0, removed: 5 }], 2),
+      },
+    });
+    expect(netChangedFiles(turns, net)).toEqual({ files: 3, added: 10, removed: 2 });
+
+    // Without the rounds' file lists the turns' own counts are added up, as before.
+    expect(netChangedFiles(turns, null)).toEqual({ files: 2, added: 20, removed: 4 });
+  });
+
+  it('shows no loops, and counts none, for a computer whose loops switch is off', () => {
+    const paused = { id: 'l1', paneId: 'p1', workspaceId: 'w1', title: 'Paused', goal: 'g', state: 'paused', phase: 'verify', criteria: [], iterations: [] };
+    const off = parseLoops({ protocol: 1, enabled: false, loops: [paused] });
+    expect(off.enabled).toBe(false);
+    expect(off.loops).toEqual([]);
+    expect(waitingLoopCount(off)).toBe(0);
+    const on = parseLoops({ protocol: 1, enabled: true, loops: [paused] });
+    expect(on.loops).toHaveLength(1);
+    expect(waitingLoopCount(on)).toBe(1);
   });
 
   it('memoizes mobile loop cards and avoids finished-loop polling and O(T^2) index lookups', () => {

@@ -51,6 +51,8 @@ section: loops
 
 如果开始时所有标准就已经通过，会显示 {{ui:loop.ui.criteria.needsNewTest}}。这时必须添加检验这个目标的新测试才算通过。检验目标的新测试随时都可以添加。
 
+守卫能发现降低标准的常见做法，但不能发现所有做法。合并之前请自己阅读更改内容。
+
 ## 查看进度 {#progress}
 {{ui:loop.ui.tab}} 标签页把循环分为 {{ui:loop.ui.group.waiting}}、{{ui:loop.ui.group.running}} 和 {{ui:loop.ui.group.finished}} 三组。点击循环即可打开详情。
 
@@ -70,7 +72,7 @@ section: loops
 出现以下情况时，循环会在未通过的状态下结束：达到迭代次数上限、同一失败出现两次、达到每日预算、标准的命令无法在此文件夹中运行、未能准备 worktree。
 
 > [!tip]
-> 想告诉运行中的循环一些信息时，在详情的 {{ui:loop.ui.notes.title}} 输入框中写下并点击 {{ui:loop.ui.notes.send}} 按钮。这不会打断循环，信息会作为下一回合的参考传给代理。
+> 想告诉运行中的循环一些信息时，在详情的 {{ui:loop.ui.notes.title}} 输入框中写下并点击 {{ui:loop.ui.notes.send}} 按钮。这不会打断循环，信息会作为下一回合的参考传给代理。每条信息最多传递 500 个字符。
 
 ## 通过之后：改进与独立判定 {#after}
 启动时可以在 {{ui:loop.ui.create.after}} 中选择两项。

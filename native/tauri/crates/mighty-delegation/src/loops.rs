@@ -1645,7 +1645,9 @@ fn is_rust_ignore_line(line: &str) -> bool {
     if line.contains(RUST_SKIP_MARKER) {
         return true;
     }
-    let mut rest = line;
+    // MC-245: rustc takes `# [ignore]` and `#\t[ignore]` too; read them as `#[ignore]`.
+    let joined = join_attribute_hashes(line);
+    let mut rest = joined.as_str();
     while let Some(pos) = rest.find("#[") {
         let after = rest[pos + 2..].trim_start();
         if let Some(tail) = after.strip_prefix("ignore")
@@ -1664,6 +1666,30 @@ fn is_rust_ignore_line(line: &str) -> bool {
         rest = &rest[pos + 2..];
     }
     false
+}
+
+/// `line` with the blanks between a `#` and the `[` that follows it removed.
+fn join_attribute_hashes(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c == '#' {
+            let mut blanks = String::new();
+            while let Some(&b) = chars.peek() {
+                if b == ' ' || b == '\t' {
+                    blanks.push(b);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            if chars.peek() != Some(&'[') {
+                out.push_str(&blanks);
+            }
+        }
+    }
+    out
 }
 
 /// Skip count scoped to `path`'s language so Rust `Iterator::skip` calls never trip JS/Python test-skip markers.
@@ -2584,7 +2610,11 @@ async fn changed<H: LoopHost>(host: &mut H, record: &mut LoopRecord) {
 /// MC-237: the newest turn, which the app's quit left running, waited for to its end and put to the record as one turn with what it did
 /// before. Some: the loop ends or pauses here.
 async fn turn_went_on<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Option<(LoopState, Option<LoopStop>)> {
-    let improving = record.improvements.last().is_some_and(|i| i.outcome == ImprovementOutcome::Unfinished);
+    // MC-245: an improvement left unfinished stays so through a failed check and the repair after it, so it is the turn under way only
+    // when no iteration started after it.
+    let improving = record.improvements.last().is_some_and(|i| {
+        i.outcome == ImprovementOutcome::Unfinished && record.iterations.last().is_none_or(|it| i.started_at >= it.started_at)
+    });
     let step = if improving {
         record.phase = LoopPhase::Improve;
         record.improvements.last_mut()?.outcome = ImprovementOutcome::Running;

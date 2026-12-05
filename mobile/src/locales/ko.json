@@ -5421,6 +5421,7 @@
   "loop.ui.progress.why.judge": "독립 판정 에이전트가 목표와 변경 결과를 객관적으로 검토합니다.",
   "loop.ui.progress.why.improve": "완료 기준 통과 후 {lens} 관점에서 더 나아질 부분을 찾고 검증합니다.",
   "loop.ui.pause.guide.usageLimit": "한도 초기화까지 기다린 뒤 계속하거나, 아래에서 다른 에이전트로 이어가기를 켠 다음 계속을 누르세요.",
+  "loop.ui.pause.guide.usageLimitWait": "한도가 초기화될 때까지 기다린 뒤 계속을 누르세요.",
   "loop.ui.pause.guide.judgeRejected": "독립 판정이 지적한 부족한 점을 확인하고, 봇 창에서 보완하거나 그대로 계속해 다음 수정 턴을 진행하세요.",
   "loop.ui.pause.guide.judgeWithheld": "독립 판정 에이전트가 응답하지 못했습니다. 봇 창과 네트워크·로그인 상태를 확인한 뒤 계속하거나 중지하세요.",
   "loop.ui.pause.guide.checkTimedOut": "검증 명령이 제한 시간 안에 끝나지 않았습니다. 봇 창에서 원인을 확인해 수정한 뒤 계속을 누르세요.",

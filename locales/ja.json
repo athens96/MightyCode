@@ -5421,6 +5421,7 @@
   "loop.ui.progress.why.judge": "独立判定エージェントが目標と変更結果を客観的にレビューしています。",
   "loop.ui.progress.why.improve": "完了基準通過後、{lens}の観点で改善点を探し検証しています。",
   "loop.ui.pause.guide.usageLimit": "制限リセットまで待って再開するか、下で別エージェントへの引き継ぎを有効にして再開してください。",
+  "loop.ui.pause.guide.usageLimitWait": "制限がリセットされるまで待ってから再開してください。",
   "loop.ui.pause.guide.judgeRejected": "独立判定が指摘した不足点を確認し、必要に応じてボットペインで調整してから再開してください。",
   "loop.ui.pause.guide.judgeWithheld": "独立判定エージェントが応答できませんでした。ボットペインやログイン状態を確認して再開または停止してください。",
   "loop.ui.pause.guide.checkTimedOut": "検証コマンドが制限時間を超えました。ボットペインで原因を修正してから再開してください。",

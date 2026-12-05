@@ -5421,6 +5421,7 @@
   "loop.ui.progress.why.judge": "An independent judge agent is reviewing the diff against the goal.",
   "loop.ui.progress.why.improve": "After passing criteria, looking for verified {lens} improvements.",
   "loop.ui.pause.guide.usageLimit": "Wait until the limit resets and resume, or turn on fallback continuation below and resume.",
+  "loop.ui.pause.guide.usageLimitWait": "Wait until the limit resets, then resume.",
   "loop.ui.pause.guide.judgeRejected": "Review what the independent judge found lacking, adjust in the bot pane if needed, then resume.",
   "loop.ui.pause.guide.judgeWithheld": "The independent judge could not complete. Check the bot pane or agent sign-in, then resume or stop.",
   "loop.ui.pause.guide.checkTimedOut": "A verification command exceeded its timeout. Inspect the bot pane, fix the hang, then resume.",
