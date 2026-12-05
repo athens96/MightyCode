@@ -1720,12 +1720,9 @@ fn split_cfg_args(inner: &str) -> Vec<&str> {
     parts
 }
 
-/// Unwraps `name(...)` if `expr` is that exact predicate call (ignoring ASCII whitespace around `(` and `)`).
-fn unwrap_cfg_call<'a>(expr: &'a str, name: &str) -> Option<&'a str> {
-    let rest = expr.strip_prefix(name)?;
-    let rest = rest.trim_start();
-    let rest = rest.strip_prefix('(')?.strip_suffix(')')?;
-    // Verify the opening `(` matches the final `)` (not `any() && ...`).
+/// Unwraps a balanced parenthesized slice `(...)`, returning the trimmed inner text without heap allocation.
+fn unwrap_parens(expr: &str) -> Option<&str> {
+    let rest = expr.trim_start().strip_prefix('(')?.strip_suffix(')')?;
     let mut depth = 0usize;
     let mut in_str = false;
     let mut escaped = false;
@@ -1753,6 +1750,12 @@ fn unwrap_cfg_call<'a>(expr: &'a str, name: &str) -> Option<&'a str> {
         }
     }
     (depth == 0).then_some(rest.trim())
+}
+
+/// Unwraps `name(...)` if `expr` is that exact predicate call (ignoring ASCII whitespace around `(` and `)`).
+fn unwrap_cfg_call<'a>(expr: &'a str, name: &str) -> Option<&'a str> {
+    let rest = expr.strip_prefix(name)?;
+    unwrap_parens(rest)
 }
 
 /// Whether a Rust `cfg(...)` predicate expression is unconditionally true (`all()`, `true`, `not(any())`, `not(false)`).
@@ -1801,8 +1804,8 @@ fn cfg_expr_always_false(expr: &str, depth: usize) -> bool {
     false
 }
 
-/// Whether `line` contains a Rust ignore test attribute (`#[ignore]`, `#[ ignore ]`, `#[cfg_attr(..., ignore)]`)
-/// or an unconditionally-false `#[cfg(...)]` attribute that disables tests (`#[cfg(any())]`, `#[cfg(false)]`,
+/// Whether `line` contains a Rust ignore test attribute (including spaced forms like `#[ ignore ]` and `cfg_attr(..., ignore)`)
+/// or an unconditionally-false outer/inner cfg attribute that disables tests (`#[cfg(any())]`, `#![cfg(any())]`, `#[cfg(false)]`,
 /// `#[cfg(FALSE)]`, `#[cfg(not(all()))]`, `#[cfg(all(test, any()))]`; MC-246).
 fn is_rust_ignore_line(line: &str) -> bool {
     if line.starts_with("//") {
@@ -1812,8 +1815,17 @@ fn is_rust_ignore_line(line: &str) -> bool {
         return true;
     }
     let mut rest = line;
-    while let Some(pos) = rest.find("#[") {
-        let after = rest[pos + 2..].trim_start();
+    while let Some(pos) = rest.find('#') {
+        let after_hash = &rest[pos + 1..];
+        let body = if let Some(b) = after_hash.strip_prefix('[') {
+            b
+        } else if let Some(b) = after_hash.strip_prefix("![") {
+            b
+        } else {
+            rest = after_hash;
+            continue;
+        };
+        let after = body.trim_start();
         if let Some(tail) = after.strip_prefix("ignore")
             && tail.chars().next().is_none_or(|c| matches!(c, ']' | '=' | '(' | ' ' | '\t'))
         {
@@ -1828,17 +1840,13 @@ fn is_rust_ignore_line(line: &str) -> bool {
             }
         }
         if let Some(cfg_rest) = after.strip_prefix("cfg")
-            && cfg_rest.trim_start().starts_with('(')
             && let Some(end) = cfg_rest.find(']')
+            && let Some(inner) = unwrap_parens(cfg_rest[..end].trim())
+            && cfg_expr_always_false(inner, 0)
         {
-            let attr_expr = format!("cfg{}", cfg_rest[..end].trim());
-            if let Some(inner) = unwrap_cfg_call(&attr_expr, "cfg")
-                && cfg_expr_always_false(inner, 0)
-            {
-                return true;
-            }
+            return true;
         }
-        rest = &rest[pos + 2..];
+        rest = body;
     }
     false
 }
@@ -2018,7 +2026,13 @@ impl GuardBaseline {
         // MC-246: deleting an inline Rust test and adding an unrelated dummy test in another file
         // keeps the global sum unchanged, so also verify that every named baseline inline test still exists
         // somewhere in `now` (allowing normal refactoring that moves a test into another `.rs` file).
-        if !tests_removed && self.files.values().any(|m| !m.locked && !m.test_names.is_empty()) {
+        // Fast-path: skip map allocation when no baseline inline-test file changed hash.
+        let inline_changed = !tests_removed
+            && self
+                .files
+                .iter()
+                .any(|(path, m)| !m.locked && !m.test_names.is_empty() && now.get(path).is_none_or(|n| n.hash != m.hash));
+        if inline_changed {
             let mut start_names: BTreeMap<&str, usize> = BTreeMap::new();
             for m in self.files.values() {
                 for name in &m.test_names {

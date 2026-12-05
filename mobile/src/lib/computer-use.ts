@@ -33,6 +33,16 @@ function stemOf(token: string): string {
   return (parts[parts.length - 1] ?? cleaned).toLowerCase().replace(/\.(exe|cmd|bat|ps1|app)$/, '');
 }
 
+function stripNpmVersion(token: string): string {
+  const lower = token.replace(/^['"]+|['"]+$/g, '').toLowerCase();
+  if (lower.startsWith('@')) {
+    const at = lower.indexOf('@', 1);
+    return at > 1 ? lower.slice(0, at) : lower;
+  }
+  const at = lower.indexOf('@');
+  return at > 0 ? lower.slice(0, at) : lower;
+}
+
 /**
  * Classifies a shell command or summary string into a screen-hand or browser-hand computer-use badge (O(N), ReDoS-free).
  */
@@ -79,7 +89,7 @@ export function classifyMobileComputerUseText(raw: string): MobileComputerUseBad
     const candidate = tokens[idx];
     if (!candidate) continue;
     const stem = stemOf(candidate);
-    const bare = candidate.replace(/^['"]+|['"]+$/g, '').toLowerCase().replace(/@[0-9]+\.[0-9]+\.[0-9]+$/, '');
+    const bare = stripNpmVersion(candidate);
 
     if (SCREEN_TOOLS.has(stem) || SCREEN_TOOLS.has(bare) || bare.includes('cuadriver.app')) {
       return {

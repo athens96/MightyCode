@@ -14,10 +14,22 @@ describe('mobile computer-use approval badge detection (v0.7.1)', () => {
       roleKey: 'computerUse.role.screen',
       safetyNoteKey: 'computerUse.approval.safetyNote',
     });
-    expect(classifyMobileComputerUseText('npx @playwright/cli@0.1.8 open http://localhost:4100')).toEqual({
+    expect(classifyMobileComputerUseText('npx @playwright/cli@0.1.25 open http://localhost:4100')).toEqual({
       role: 'browser',
       tool: 'playwright-cli',
       roleKey: 'computerUse.role.browser',
+      safetyNoteKey: 'computerUse.approval.safetyNote',
+    });
+    expect(classifyMobileComputerUseText('npx agent-browser@latest open http://localhost:4100')).toEqual({
+      role: 'browser',
+      tool: 'agent-browser',
+      roleKey: 'computerUse.role.browser',
+      safetyNoteKey: 'computerUse.approval.safetyNote',
+    });
+    expect(classifyMobileComputerUseText('npx agent-desktop@1.4.0-beta.1 snapshot')).toEqual({
+      role: 'screen',
+      tool: 'agent-desktop',
+      roleKey: 'computerUse.role.screen',
       safetyNoteKey: 'computerUse.approval.safetyNote',
     });
   });

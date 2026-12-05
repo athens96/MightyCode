@@ -821,6 +821,11 @@ fn computer_use_row(
         let id = item.id.clone();
         push(ui, "settings.components.installButton", format!("components-install-{id}"), prominent, !busy, move || act.install_item(&id))
     };
+    let update_btn = || {
+        let act = cu_actions.clone();
+        let id = item.id.clone();
+        push(ui, "setup.button.update", format!("components-install-{id}"), false, !busy, move || act.install_item(&id))
+    };
     let perms_btn = |prominent: bool| {
         let act = cu_actions.clone();
         push(ui, "computerUse.button.openMacSettings", format!("components-mac-perms-{}", item.id), prominent, true, move || {
@@ -842,7 +847,7 @@ fn computer_use_row(
     } else if state != SetupProbeState::Installed {
         buttons.push(install_btn(true));
     } else {
-        buttons.push(install_btn(false));
+        buttons.push(update_btn());
     }
     if item.role == ToolRole::Screen && platform == SetupPlatform::MacOS && !needs_mac_perms {
         buttons.push(perms_btn(false));
@@ -856,8 +861,15 @@ fn computer_use_row(
     }
 
     let mut lines = Vec::new();
-    if let Some(attention_key) = probe.and_then(|p| p.attention_key) {
-        lines.push(text(ui, strings::get(attention_key), TextStyle::size(11.0).ink(Token::WaitText)));
+    if let Some(p) = probe
+        && let Some(attention_key) = p.attention_key
+    {
+        let attention_text = if attention_key == "computerUse.status.skillsMissing" {
+            format!("{} ({}/{})", strings::get(attention_key), p.skills_found, p.skills_expected)
+        } else {
+            strings::get(attention_key)
+        };
+        lines.push(text(ui, attention_text, TextStyle::size(11.0).ink(Token::WaitText)));
     }
     let meta_summary = strings::get_with(
         "computerUse.meta.summaryLine",

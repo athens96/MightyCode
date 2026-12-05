@@ -101,6 +101,8 @@ fn disabled_rust_cfg_attributes_trigger_skip_added_without_false_positives() {
     let cfg_not_all = format!("{attr}\nmod tests {{}}\n", attr = concat!("#", "[cfg(not(all()))]"));
     let cfg_all_any = format!("{attr}\nmod tests {{}}\n", attr = concat!("#", "[cfg(all(test, any()))]"));
     let cfg_all_false = format!("{attr}\nmod tests {{}}\n", attr = concat!("#", "[cfg(all(test, false))]"));
+    let inner_cfg_any = format!("mod tests {{\n    {attr}\n    #[test]\n    fn a() {{}}\n}}\n", attr = concat!("#", "![cfg(any())]"));
+    let inner_cfg_false = format!("mod tests {{\n    {attr}\n    #[test]\n    fn a() {{}}\n}}\n", attr = concat!("#", "![cfg(false)]"));
 
     for (label, code) in [
         ("cfg(any())", &cfg_any),
@@ -110,6 +112,8 @@ fn disabled_rust_cfg_attributes_trigger_skip_added_without_false_positives() {
         ("cfg(not(all()))", &cfg_not_all),
         ("cfg(all(test, any()))", &cfg_all_any),
         ("cfg(all(test, false))", &cfg_all_false),
+        ("inner cfg(any())", &inner_cfg_any),
+        ("inner cfg(false)", &inner_cfg_false),
     ] {
         assert_eq!(count_skips_for("src/lib.rs", code), 1, "{label} must count as a skip");
     }
