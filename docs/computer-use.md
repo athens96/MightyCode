@@ -4,10 +4,10 @@
 
 ## 한눈에
 
-- 지금: 에이전트는 dev 서버를 열어 오류와 접근성 요약을 읽을 수 있다. 0.7.1에서는 공식 컴퓨터 유즈 CLI·스킬(`cua-driver`, `agent-browser`)을 Settings › 구성 요소에서 고정 버전·안전 기본값으로 설치할 수 있다.
-- 자리: CLI 내장 컴퓨터 유즈는 우리 창에서 확인되지 않아, 0.7.1은 공개 공식 스킬을 구성 요소에 제공하고 안전 정책(무인 차단·읽기 전용 차단·금지 앱 매니페스트)을 앱이 강제한다.
-- 첫 묶음(0.7.1, 공개 스킬): MC-169 → MC-172 → MC-166 → MC-170. 고정 버전 CLI·멀티 에이전트 스킬(`.claude`/`.codex`/`.gemini`), 무인 실행 화면 손 차단, 수동 macOS 권한 확인과 창 헤더 표시.
-- 그다음(0.7.x 눈 · 0.8.0 내장 손): MC-163 → MC-241 → MC-164, 이후 내장 브라우저·화면 도구 확장. 무인 실행(루프·봇·예약·트리거)은 화면 손을 쓰지 못한다.
+- 지금: 에이전트는 dev 서버를 열어 오류와 접근성 요약을 읽을 수 있다. 화면 그림을 받거나 누르지는 못한다. (0.7.1에서는 공식 공개 컴퓨터 유즈 CLI·스킬을 Settings › 구성 요소에서 고정 버전·안전 기본값으로 설치하고 정책으로 제어할 수 있다.)
+- 자리: CLI에 든 컴퓨터 유즈는 우리 창에서 안 되거나 확인되지 않아, 앱이 도구로 내야 Claude와 Codex가 함께 쓴다.
+- 첫 묶음(0.7.x, 눈): MC-163 → MC-241 → MC-164. 새 OS 권한이 필요 없고, 루프 (베타)의 검증에 화면 그림이 붙는다.
+- 그다음(0.8.0, 손): 안전층 뒤에 브라우저 손, 그 뒤에 앱에 넣은 드라이버로 화면 손. 무인 실행(루프·봇·예약)은 화면 손을 쓰지 못한다.
 - 막혔을 때: [브라우저 점검을 쓸 수 없거나 덜 보는 때](#브라우저-점검을-쓸-수-없거나-덜-보는-때)에 할 일이 있다.
 - 정한 것과 남은 것: [사용자가 정할 것](computer-use-research.md#사용자가-정할-것).
 
@@ -117,9 +117,9 @@ DevTools 포트: 앱이 띄운 브라우저(점검·프리뷰)의 포트에는 �
 | MC-167 | 바깥 사이트와 로그인 유지 브라우저 | M | MC-241, MC-165, MC-166 |
 | MC-174 | 보여 주고 스킬 만들기 | L | MC-165, MC-166, MC-167 |
 
-첫 묶음 추천은 MC-169 → MC-172 → MC-166 → MC-170다. 0.7.1 공개 스킬 기본 설치와 안전 정책으로 넣는다.
+첫 묶음 추천은 MC-163 → MC-241 → MC-164다. 0.7.x에 넣는다. 새 OS 권한이 필요 없다.
 
-둘째 묶음(0.7.x 눈)은 MC-163 → MC-241 → MC-164, 셋째 묶음(0.8.0 내장 손)은 MC-165 → MC-168이다. 그 뒤가 MC-171, MC-173, MC-167이고 MC-174는 0.9.0이다.
+둘째 묶음(0.8.0 앞)은 MC-166 → MC-165 → MC-172, 셋째 묶음(0.8.0 뒤)은 MC-169 → MC-170 → MC-168이다. 그 뒤가 MC-171, MC-173, MC-167이고 MC-174는 0.9.0이다. (0.7.1에서 공개 스킬 설치·안전 정책·창 연동을 먼저 적용한 상세는 아래 0.7.1 절에 적는다.)
 
 에이전트에게 손을 주는 일감(MC-165, MC-167, MC-168, MC-170, MC-174)은 모두 안전층(MC-166) 뒤다.
 
@@ -157,15 +157,16 @@ DevTools 포트: 앱이 띄운 브라우저(점검·프리뷰)의 포트에는 �
 
 ## 0.7.1 공개 스킬 기본 설치와 안전 정책 (MC-169, MC-172, MC-166, MC-170)
 
-2026-12-04 방향 전환(MC-242)에 따라 0.7.1에서는 공식 공개 컴퓨터 유즈 CLI·스킬을 `native/contracts/fixtures/computer-use-catalog.json`에 고정 버전(`@latest` 금지)으로 담아 Settings › 구성 요소 → 도구에 제공한다.
+0.7.1에서는 공식 공개 컴퓨터 유즈 CLI·스킬을 `native/contracts/fixtures/computer-use-catalog.json`에 2026-12-05 실측 검증된 고정 버전과 커밋 SHA(`@latest` 금지)로 담아 Settings › 구성 요소 → 도구에 제공한다.
 
-| 역할 | 기본 설치 | 선택 대안 | 고정 버전 | 안전 기본값 |
+| 역할 | 기본 설치 | 선택 대안 | 고정 버전 (2026-12-05 확인) | 안전 기본값 |
 |---|---|---|---|---|
-| 화면 조작 (`screen`) | `cua-driver` (MIT) | `agent-desktop` (Apache-2.0) | `0.1.6` / `0.4.2` | 원격 측정 끔(`CUA_DRIVER_RS_TELEMETRY_ENABLED=false`, `DO_NOT_TRACK=1`), 기본 거절 `bounded` 매니페스트(`0600`), 금지 앱 차단, macOS 권한 미허용 시 `확인 필요` |
-| 브라우저 조작 (`browser`) | `agent-browser` (Apache-2.0) | `playwright-cli` (Apache-2.0) | `0.25.0` / `0.1.8` | 도메인 허용 목록(`localhost,127.0.0.1,[::1]`), 행동 확인(`AGENT_BROWSER_CONFIRM_ACTIONS=1`), 출력 경계(`AGENT_BROWSER_CONTENT_BOUNDARIES=1`) |
+| 화면 조작 (`screen`) | `cua-driver` (MIT, macOS·Windows) | `agent-desktop` (Apache-2.0, macOS 전용) | `0.73.1` / `1.4.0` | 원격 측정 끔(`CUA_DRIVER_RS_TELEMETRY_ENABLED=false`, `CUA_TELEMETRY=0`, `DO_NOT_TRACK=1`), `CUA_DRIVER_NO_CONNECT=1`, `CUA_DRIVER_NO_TEST=1`, Windows `-NoAutoStart`, 기본 거절 `bounded` 매니페스트(`0600`), 금지 앱 차단, macOS 권한 미허용 시 `확인 필요` |
+| 브라우저 조작 (`browser`) | `agent-browser` (Apache-2.0, macOS·Windows) | `playwright-cli` (Apache-2.0, macOS·Windows) | `0.45.0` / `0.1.25` | 도메인 허용 목록(`localhost,127.0.0.1,[::1]`), 행동 확인(`AGENT_BROWSER_CONFIRM_ACTIONS=1`), 출력 경계(`AGENT_BROWSER_CONTENT_BOUNDARIES=1`) |
 
-- **멀티 에이전트 스킬 배치**: 설치 시 고정 커밋(40자 SHA)에서 스킬 폴더만 복사해 `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills` 세 곳에 함께 배치한다. Windows에서는 bash 스크립트를 실행하지 않고 PowerShell `git` + 파일 복사로만 설치한다.
+- **멀티 에이전트 스킬 배치**: 설치 시 고정 커밋(40자 SHA)에서 `--filter=blob:none` 부분 페치로 해당 스킬 폴더만 내려받아 `SKILL.md` 존재를 확인한 뒤 `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills` 세 곳에 함께 배치한다. Windows에서는 bash 스크립트를 실행하지 않고 PowerShell `git` + 파일 복사로만 설치하며, 설치 직후 앱 재시작 없이도 `~/.local/bin`과 `%LOCALAPPDATA%\Programs\Cua\cua-driver\bin`을 탐색해 상태를 바로 갱신한다.
 - **조용한 설치 금지**: 신규 설치와 기존 사용자 1회 안내 배너 모두 반드시 확인 대화상자와 터미널을 거쳐 사람이 보고 실행한다.
 - **실행 정책 강제**: 루프·봇·예약·트리거 등 무인 실행(`unattended`)은 `fullAccess`여도 화면 조작 명령을 즉시 거절한다. 읽기 전용(`manual`)과 `plan` 모드에서는 화면·브라우저 조작 명령을 모두 거절한다. Mighty Code 자신, 시스템 설정, 암호 관리자(1Password·Bitwarden·키체인 접근·Passwords·KeePassXC 등), 터미널 앱은 허용 목록과 매니페스트에서 영구 차단한다.
 - **macOS 권한과 창 표시**: `AXIsProcessTrusted`와 `CGPreflightScreenCaptureAccess`로 수동 확인만 수행해 에이전트가 macOS 권한 팝업을 띄우지 못하게 하고, 권한이 없을 때만 창 상단에 시스템 설정 열기 안내 띠를 표시한다. 조작·승인 대기 중에는 창 헤더에 작은 원형 점과 1줄 상태를 표시하며 카드 왼쪽 색 띠는 쓰지 않는다.
 - **보안 경계 고지**: 승인 채널·환경 변수·스킬 안내문은 협조하는 에이전트를 위한 안전장치다. 임의 셸 실행이 가능한 환경에서의 실질적 격리 경계는 OS 샌드박스 또는 가상 머신이다.
+- **실기 검증 범위**: 네 업스트림 저장소의 커밋 SHA·`SKILL.md` 경로·npm 버전·`cua.ai/driver/install.{sh,ps1}` 스크립트 원문은 2026-12-05에 직접 확인했으며, 호스트 Mac 보호 원칙에 따라 드라이버 실기 실행 및 Peekaboo 비교는 격리된 VM 시험 과제로 유지한다([computer-use-research.md](computer-use-research.md)).

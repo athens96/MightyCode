@@ -302,7 +302,10 @@ fn is_valid_semver(s: &str) -> bool {
 }
 
 fn is_valid_sha40(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    let bytes = s.as_bytes();
+    bytes.len() == 40
+        && bytes.iter().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        && !bytes.iter().all(|&b| b == bytes[0])
 }
 
 fn is_safe_ident(s: &str) -> bool {
@@ -638,6 +641,50 @@ pub fn evaluate_probe(
     }
 }
 
+/// Returns a copy of `env` whose `PATH` also includes the official install directories for
+/// computer-use CLIs (`~/.local/bin` on macOS, `%LOCALAPPDATA%\Programs\Cua\cua-driver\bin`
+/// and `%APPDATA%\npm` on Windows) so newly installed binaries are detected before an app restart.
+pub fn probe_environment(platform: SetupPlatform, env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut enriched = env.clone();
+    match platform {
+        SetupPlatform::MacOS => {
+            let home = mac::home(env);
+            if !home.is_empty() && home.starts_with('/') {
+                let local_bin = format!("{}/.local/bin", home.trim_end_matches('/'));
+                let current = enriched.get("PATH").cloned().unwrap_or_default();
+                if !current.split(':').any(|p| p == local_bin) {
+                    let next = if current.is_empty() { local_bin } else { format!("{local_bin}:{current}") };
+                    enriched.insert("PATH".to_string(), next);
+                }
+            }
+        }
+        SetupPlatform::Windows => {
+            let mut extras = Vec::new();
+            if let Some(local) = super::windows::variable(env, "LOCALAPPDATA")
+                && super::windows::fully_qualified(local)
+            {
+                extras.push(super::windows::combine_all(local, &["Programs", "Cua", "cua-driver", "bin"]));
+            }
+            if let Some(appdata) = super::windows::variable(env, "APPDATA")
+                && super::windows::fully_qualified(appdata)
+            {
+                extras.push(super::windows::combine(appdata, "npm"));
+            }
+            if !extras.is_empty() {
+                let current = super::windows::variable(&enriched, "PATH").unwrap_or("").to_string();
+                let mut parts: Vec<String> = current.split(';').filter(|p| !p.is_empty()).map(str::to_string).collect();
+                for dir in extras {
+                    if !parts.iter().any(|p| p.eq_ignore_ascii_case(&dir)) {
+                        parts.push(dir);
+                    }
+                }
+                super::windows::set_variable(&mut enriched, "PATH", &parts.join(";"));
+            }
+        }
+    }
+    enriched
+}
+
 /// Builds the macOS bash step body for installing a computer-use CLI, copying its pinned skill
 /// into all 3 agent skill directories (`~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills`),
 /// disabling telemetry, and writing the default-deny capability manifest with `0600` permissions.
@@ -646,7 +693,9 @@ pub fn mac_step_body(item: &ComputerUseItem) -> Option<String> {
     let cli_cmd = match &entry.install {
         ComputerUseRecipe::OfficialScript { url, version_pin, .. } => {
             format!(
-                "CUA_DRIVER_RS_TELEMETRY_ENABLED='false' CUA_DRIVER_VERSION={} DO_NOT_TRACK='1' bash -c \"$({CURL} {})\"",
+                "CUA_DRIVER_RS_TELEMETRY_ENABLED='false' CUA_TELEMETRY='0' DO_NOT_TRACK='1' \
+                 CUA_DRIVER_RS_VERSION={} CUA_DRIVER_NO_CONNECT='1' CUA_DRIVER_NO_TEST='1' \
+                 bash -c \"$({CURL} {})\"",
                 mac::quote(version_pin),
                 mac::quote(url.as_str()),
             )
@@ -673,9 +722,10 @@ pub fn mac_step_body(item: &ComputerUseItem) -> Option<String> {
     }
     let skill_cmd = format!(
         "mighty_tmp=\"$(mktemp -d)\" && ( trap 'rm -rf \"$mighty_tmp\"' EXIT; \
-         git init -q \"$mighty_tmp/repo\" && git -C \"$mighty_tmp/repo\" fetch -q --depth 1 {repo} {sha} && \
-         git -C \"$mighty_tmp/repo\" checkout -q --detach FETCH_HEAD && \
-         mighty_src=\"$mighty_tmp/repo\"/{subpath} && [ -d \"$mighty_src\" ] && {} )",
+         git init -q \"$mighty_tmp/repo\" && \
+         git -C \"$mighty_tmp/repo\" fetch -q --depth 1 --filter=blob:none {repo} {sha} && \
+         git -C \"$mighty_tmp/repo\" checkout -q FETCH_HEAD -- {subpath} && \
+         mighty_src=\"$mighty_tmp/repo\"/{subpath} && [ -f \"$mighty_src/SKILL.md\" ] && {} )",
         copy_cmds.join(" && ")
     );
 
@@ -701,7 +751,9 @@ pub fn windows_step_body(item: &ComputerUseItem) -> Option<String> {
     let cli_cmd = match &entry.install {
         ComputerUseRecipe::OfficialScript { url, version_pin, .. } => {
             format!(
-                "$env:CUA_DRIVER_RS_TELEMETRY_ENABLED = 'false'; $env:CUA_DRIVER_VERSION = {}; $env:DO_NOT_TRACK = '1'; Invoke-MightyScript {}",
+                "$env:CUA_DRIVER_RS_TELEMETRY_ENABLED = 'false'; $env:CUA_TELEMETRY = '0'; $env:DO_NOT_TRACK = '1'; \
+                 $env:CUA_DRIVER_RS_VERSION = {}; $env:CUA_DRIVER_NO_CONNECT = '1'; $env:CUA_DRIVER_NO_TEST = '1'; \
+                 Invoke-MightyScript {} -ScriptArguments @('-NoAutoStart', '-NoConnect', '-NoTest')",
                 script::quote(version_pin),
                 script::quote(url.as_str()),
             )
@@ -716,6 +768,7 @@ pub fn windows_step_body(item: &ComputerUseItem) -> Option<String> {
 
     let repo = script::quote(item.skill.repository.as_str());
     let sha = script::quote(&item.skill.commit);
+    let subpath_git = script::quote(&item.skill.subpath);
     let subpath_win = item.skill.subpath.replace('/', "\\");
     let subpath = script::quote(&subpath_win);
     let folder = script::quote(&item.skill.folder);
@@ -731,9 +784,10 @@ pub fn windows_step_body(item: &ComputerUseItem) -> Option<String> {
     }
     let skill_cmd = format!(
         "$tmp = Join-Path ([IO.Path]::GetTempPath()) ('mighty-skill-' + [Guid]::NewGuid().ToString('N')); \
-         try {{ git init -q (Join-Path $tmp 'repo'); git -C (Join-Path $tmp 'repo') fetch -q --depth 1 {repo} {sha}; \
-         git -C (Join-Path $tmp 'repo') checkout -q --detach FETCH_HEAD; \
-         $src = Join-Path (Join-Path $tmp 'repo') {subpath}; if (-not (Test-Path -LiteralPath $src)) {{ throw ('missing skill folder: ' + $src) }}; \
+         try {{ git init -q (Join-Path $tmp 'repo'); if ($LASTEXITCODE -ne 0) {{ throw 'git init failed' }}; \
+         git -C (Join-Path $tmp 'repo') fetch -q --depth 1 --filter=blob:none {repo} {sha}; if ($LASTEXITCODE -ne 0) {{ throw 'git fetch failed' }}; \
+         git -C (Join-Path $tmp 'repo') checkout -q FETCH_HEAD -- {subpath_git}; if ($LASTEXITCODE -ne 0) {{ throw 'git checkout failed' }}; \
+         $src = Join-Path (Join-Path $tmp 'repo') {subpath}; if (-not (Test-Path -LiteralPath (Join-Path $src 'SKILL.md'))) {{ throw ('missing SKILL.md: ' + $src) }}; \
          {} }} finally {{ Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }}",
         copy_stmts.join("; ")
     );

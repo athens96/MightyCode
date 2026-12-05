@@ -180,7 +180,7 @@ MightyWork MC 프로젝트에 만들었다. id는 트래커의 일감 id다. 단
 
 2026-12-04에 정한 것(MC-240)
 
-1. 첫 묶음은 MC-169 → MC-172 → MC-166 → MC-170이고 0.7.1에 넣는다. 내장 브라우저·화면 손은 이후 버전에 둔다.
+1. 첫 묶음은 MC-163 → MC-241 → MC-164이고 0.7.x에 넣는다. 손은 0.8.0에 둔다.
 2. 사용자의 실제 Chrome에는 붙지 않는다.
 3. 화면 손은 직접 만들지 않고 cua-driver를 앱에 넣는 방향이다. 넣을지의 확정은 MC-169의 답을 보고 한다.
 4. 무인 실행(루프·봇·예약)은 화면 손을 쓰지 못한다.
@@ -199,17 +199,22 @@ MightyWork MC 프로젝트에 만들었다. id는 트래커의 일감 id다. 단
 - Claude 컴퓨터 유즈의 Team·Enterprise 지원은 2026-12-01에 CLI 문서(순차 공개)와 데스크톱 문서(미지원)가 달랐다. 2026-12-04에 읽은 CLI 문서는 Pro·Max·Ultra만 적는다.
 - 2026-12-04에도 어떤 도구도 돌리지 않았다. Codex 명령 문서의 끝부분, cua-driver의 문제 해결·SDK 문서, Peekaboo의 도구 전체 목록은 읽지 않았다. Cursor와 VS Code는 다시 보지 않았다.
 
-## 0.7.1 공개 스킬 후보 비교 및 기본값 선정 (MC-169, MC-242)
+## 0.7.1 공개 스킬 후보 비교 및 고정 핀 실측 검증 기록 (2026-12-05, MC-169·MC-172)
 
-2026-12-04 결정(MC-242)에 따라 0.7.1에서는 호스트 Mac에 드라이버를 임의로 설치하거나 앱을 이중 실행하지 않고 공식 문서·저장소 계약 기준으로 기본값과 선택 대안을 확정했다.
+위 2026-12-04 결정(MC-240)은 내장 눈·손 로드맵 기록으로 그대로 두고, 0.7.1에서 추가한 공개 스킬 카탈로그(`native/contracts/fixtures/computer-use-catalog.json`)의 후보·버전·커밋 SHA·인스톨러 URL을 2026-12-05에 실제 업스트림(GitHub API, `git fetch --depth 1 --filter=blob:none`, npm 레지스트리, `cua.ai` HTTP 응답)으로 직접 대조·확인했다.
 
-| 역할 | 후보 | 선택 | 고정 버전 | 라이선스 | macOS 권한 대상 | 안전 설정 및 비고 |
-|---|---|---|---|---|---|---|
-| 화면 조작 (`screen`) | `cua-driver` (`trycua/cua`) | **기본 설치** | `0.1.6` | MIT | `CuaDriver.app` (손쉬운 사용·화면 기록) | `CUA_DRIVER_RS_TELEMETRY_ENABLED=false`, `DO_NOT_TRACK=1`, `CUA_DRIVER_PERMISSION_MODE=bounded`, 기본 거절 매니페스트(`~/.config/mightycode/computer-use-manifest.json`, `0600`), 금지 앱 차단 |
-| 화면 조작 (`screen`) | `agent-desktop` (`vercel-labs/agent-desktop`) | 선택 대안 | `0.4.2` | Apache-2.0 | 호스트 앱 (손쉬운 사용·화면 기록) | 기본 헤드리스(`--headed`는 `POLICY_DENIED`), 필요 시 사용자가 선택 설치 |
-| 브라우저 조작 (`browser`) | `agent-browser` (`vercel-labs/agent-browser`) | **기본 설치** | `0.25.0` | Apache-2.0 | 없음 | `AGENT_BROWSER_ALLOWED_DOMAINS=localhost,127.0.0.1,[::1]`, `AGENT_BROWSER_CONFIRM_ACTIONS=1`, `AGENT_BROWSER_CONTENT_BOUNDARIES=1` |
-| 브라우저 조작 (`browser`) | `playwright-cli` (`microsoft/playwright-cli`) | 선택 대안 | `0.1.8` | Apache-2.0 | 없음 | 메모리 임시 프로필 기본, 필요 시 사용자가 선택 설치 |
+| 역할 | 후보 | 선택 | 고정 버전 (2026-12-05 확인) | 고정 커밋 SHA 및 스킬 경로 | 설치 방법 (검증 출처) | 라이선스 | macOS 권한 대상 |
+|---|---|---|---|---|---|---|---|
+| 화면 조작 (`screen`) | `cua-driver` (`trycua/cua`) | **기본 설치** | `0.73.1` (`cua-driver-rs-v0.73.1`) | `425ad526dd812ea49e3447dcb2b2136f379aa4d5` · `libs/cua-driver/rust/Skills/cua-driver` (`SKILL.md` 13,060 B 외 10개) | macOS `https://cua.ai/driver/install.sh` (`CUA_DRIVER_RS_VERSION`, `CUA_DRIVER_NO_CONNECT=1`, `CUA_DRIVER_NO_TEST=1`) / Windows `https://cua.ai/driver/install.ps1` (`-NoAutoStart -NoConnect -NoTest`, `%LOCALAPPDATA%\Programs\Cua\cua-driver\bin`) | MIT | `CuaDriver.app` (손쉬운 사용·화면 기록) |
+| 화면 조작 (`screen`) | `agent-desktop` (`vercel-labs/agent-desktop`) | 선택 대안 (macOS 전용) | `1.4.0` (`agent-desktop@1.4.0`) | `ad94639aca14f56b36f1c13504354463aa9387c8` · `skills/agent-desktop` (`SKILL.md` 18,345 B) | `npm install -g agent-desktop@1.4.0` (`registry.npmjs.org` 확인) | Apache-2.0 | 호스트 앱 (손쉬운 사용·화면 기록) |
+| 브라우저 조작 (`browser`) | `agent-browser` (`vercel-labs/agent-browser`) | **기본 설치** | `0.45.0` (`agent-browser@0.45.0`) | `d4dff9dfdb2656785d3e3ede9ae89f28c06b8c7d` · `skills/agent-browser` (`SKILL.md` 3,306 B) | `npm install -g agent-browser@0.45.0` (`registry.npmjs.org` 확인) | Apache-2.0 | 없음 |
+| 브라우저 조작 (`browser`) | `playwright-cli` (`microsoft/playwright-cli`) | 선택 대안 | `0.1.25` (`@playwright/cli@0.1.25`) | `bca79d3697a752a0b7fbfaeb09bcff18b9dab0a2` · `skills/playwright-cli` (`SKILL.md` 16,122 B + `references/`) | `npm install -g @playwright/cli@0.1.25` (`registry.npmjs.org` 확인) | Apache-2.0 | 없음 |
 
-- 역할당 기본 설치 항목은 정확히 1개씩만 유지(`cua-driver` + `agent-browser`)하며 카탈로그 디코더가 역할당 중복 기본값을 거부한다.
-- 모든 npm 패키지는 정확한 semver(`@x.y.z`), 모든 스킬 저장소는 40자 커밋 SHA로 고정해 `@latest` 실행을 차단한다.
-- 보안 경계: 앱의 명령 분류기·승인 채널·환경 변수·스킬 지침은 협조적 에이전트를 보호하는 가드이며, 호스트 셸 전체를 격리하는 보안 경계는 OS 샌드박스 또는 VM이다.
+- **2026-12-05에 실제로 확인한 것**:
+  - 네 저장소 모두 임시 폴더에서 `git init && git fetch --depth 1 --filter=blob:none <repo> <sha> && git checkout FETCH_HEAD -- <subpath>`를 직접 실행해 커밋 존재와 `SKILL.md` 파일 배치를 확인했다.
+  - `registry.npmjs.org`에서 `agent-desktop@1.4.0`(비-스코프 패키지), `agent-browser@0.45.0`, `@playwright/cli@0.1.25`의 실존과 버전을 확인했다.
+  - `https://cua.ai/driver/install.sh`와 `https://cua.ai/driver/install.ps1`의 HTTP 200 응답 및 실제 파라미터(`CUA_DRIVER_RS_VERSION`, `CUA_DRIVER_NO_CONNECT`, `CUA_DRIVER_NO_TEST`, PowerShell `-NoAutoStart`, `-NoConnect`, `-NoTest`, 설치 경로 `~/.local/bin` 및 `%LOCALAPPDATA%\Programs\Cua\cua-driver\bin`)를 스크립트 원문에서 확인했다.
+  - 생성된 macOS 설치 스크립트의 문법(`bash -n`)과 카탈로그 제약(역할당 기본 설치 1개, `@latest` 금지, 허용 호스트·저장소 고정)을 자동 테스트로 고정했다.
+- **아직 실행하지 않았고 격리 VM에서 확인할 것**:
+  - 호스트 Mac에는 드라이버를 설치하지 않는 원칙에 따라 `cua-driver`·`agent-desktop`·Peekaboo의 실제 GUI 조작 5개 작업 비교와 macOS 27에서의 ScreenCaptureKit 권한 동작은 격리된 가상 머신 실기 시험으로 남겨 둔다.
+- **보안 경계**: 앱의 명령 분류기·승인 채널·환경 변수(`CUA_DRIVER_RS_TELEMETRY_ENABLED=false`, `CUA_TELEMETRY=0`, `DO_NOT_TRACK=1`, `AGENT_BROWSER_ALLOWED_DOMAINS=localhost,127.0.0.1,[::1]` 등)·기본 거절 매니페스트(`0600`)·스킬 지침은 협조적 에이전트를 보호하는 가드이며, 호스트 셸 전체를 격리하는 보안 경계는 OS 샌드박스 또는 VM이다.

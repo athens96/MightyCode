@@ -913,6 +913,7 @@ pub fn apply_safety_env(
     // Telemetry off by default (MC-172 / MC-166)
     env.insert("CUA_DRIVER_RS_TELEMETRY_ENABLED".into(), "false".into());
     env.insert("CUA_DRIVER_RS_UPDATE_CHECK".into(), "false".into());
+    env.insert("CUA_TELEMETRY".into(), "0".into());
     env.insert("DO_NOT_TRACK".into(), "1".into());
     env.insert("CUA_DRIVER_PERMISSION_MODE".into(), "bounded".into());
 

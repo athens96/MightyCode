@@ -77,6 +77,22 @@ pub fn check(action: &LoopAction, visible_ids: &[String], device: &str, l: &migh
     Ok(())
 }
 
+/// MC-246: enforces [`check`] plus refusing work-starting actions (`resume`) when the host's Loops switch is off,
+/// while still allowing `pause` and `stop` on visible loops.
+pub fn check_with_enabled(
+    action: &LoopAction,
+    enabled: bool,
+    visible_ids: &[String],
+    device: &str,
+    l: &mighty_core::locale::Locale,
+) -> Result<(), MobileError> {
+    check(action, visible_ids, device, l)?;
+    if action.starts_work() && !enabled {
+        return Err(refusal(409, l.get("loop.host.error.off")));
+    }
+    Ok(())
+}
+
 /// Whether `workspace_id` is visible to the phone (`allowed` is None when every local workspace is visible).
 fn sees(snapshot: &AppSnapshot, allowed: Option<&[String]>, workspace_id: &str) -> bool {
     if snapshot.workspace(workspace_id).is_some_and(|w| w.remote.is_some()) {
@@ -261,7 +277,7 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRe
         .filter(|ws| sees(snapshot, allowed, ws))
         .map(|_| vec![action.id().to_string()])
         .unwrap_or_default();
-    check(&action, &visible_ids, &request.device, &l)?;
+    check_with_enabled(&action, crate::loops::enabled(host), &visible_ids, &request.device, &l)?;
     let busy = |words: String| refusal(409, words);
     let record = match action {
         LoopAction::Pause(id) => {

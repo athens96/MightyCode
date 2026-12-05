@@ -98,11 +98,11 @@ fn decoder_rejects_latest_unallowlisted_hosts_path_traversal_and_duplicate_defau
     let raw = include_str!("../../../../contracts/fixtures/computer-use-catalog.json");
 
     // 1. Reject @latest
-    let with_latest = raw.replace("agent-browser@0.25.0", "agent-browser@latest");
+    let with_latest = raw.replace("agent-browser@0.45.0", "agent-browser@latest");
     assert!(ComputerUseCatalog::decode(&with_latest).is_err());
 
     // 2. Reject unpinned npm package
-    let unpinned = raw.replace("agent-browser@0.25.0", "agent-browser");
+    let unpinned = raw.replace("agent-browser@0.45.0", "agent-browser");
     assert!(ComputerUseCatalog::decode(&unpinned).is_err());
 
     // 3. Reject duplicate defaultInstall in the same role
@@ -110,11 +110,11 @@ fn decoder_rejects_latest_unallowlisted_hosts_path_traversal_and_duplicate_defau
     assert!(ComputerUseCatalog::decode(&dup_default).is_err());
 
     // 4. Reject unallowlisted host
-    let bad_host = raw.replace("https://cua.ai/install.sh", "https://evil.example/install.sh");
+    let bad_host = raw.replace("https://cua.ai/driver/install.sh", "https://evil.example/driver/install.sh");
     assert!(ComputerUseCatalog::decode(&bad_host).is_err());
 
     // 5. Reject path traversal in skill subpath
-    let traversal = raw.replace("skills/cua-driver", "../outside");
+    let traversal = raw.replace("libs/cua-driver/rust/Skills/cua-driver", "../outside");
     assert!(ComputerUseCatalog::decode(&traversal).is_err());
 
     // 6. Reject bash shell on Windows
@@ -124,6 +124,10 @@ fn decoder_rejects_latest_unallowlisted_hosts_path_traversal_and_duplicate_defau
     // 7. Reject unknown locale key
     let bad_key = raw.replace("computerUse.meta.telemetryNone", "unknown.locale.key");
     assert!(ComputerUseCatalog::decode(&bad_key).is_err());
+
+    // 8. Reject all-zero placeholder SHA
+    let zero_sha = raw.replace("425ad526dd812ea49e3447dcb2b2136f379aa4d5", &"0".repeat(40));
+    assert!(ComputerUseCatalog::decode(&zero_sha).is_err());
 }
 
 #[test]
@@ -142,8 +146,16 @@ fn macos_and_windows_install_scripts_place_multi_agent_skills_safely_without_lat
         "/tmp/done",
     );
     assert!(!rendered_mac.contains("@latest"));
+    assert!(rendered_mac.contains("https://cua.ai/driver/install.sh"));
+    assert!(rendered_mac.contains("CUA_DRIVER_RS_VERSION='0.73.1'"));
+    assert!(rendered_mac.contains("CUA_DRIVER_NO_CONNECT='1'"));
+    assert!(rendered_mac.contains("CUA_DRIVER_NO_TEST='1'"));
     assert!(rendered_mac.contains("CUA_DRIVER_RS_TELEMETRY_ENABLED='false'"));
+    assert!(rendered_mac.contains("CUA_TELEMETRY='0'"));
     assert!(rendered_mac.contains("DO_NOT_TRACK='1'"));
+    assert!(rendered_mac.contains("--filter=blob:none"));
+    assert!(rendered_mac.contains("libs/cua-driver/rust/Skills/cua-driver"));
+    assert!(rendered_mac.contains("SKILL.md"));
     assert!(rendered_mac.contains("umask 077"));
     assert!(rendered_mac.contains("computer-use-manifest.json"));
     assert!(rendered_mac.contains("[ ! -L "));
@@ -175,20 +187,41 @@ fn macos_and_windows_install_scripts_place_multi_agent_skills_safely_without_lat
     assert!(!rendered_win.contains("@latest"));
     assert!(!rendered_win.contains("/bin/bash"), "Windows script must never call bash");
     assert!(!rendered_win.contains(".sh'"), "Windows script must never invoke .sh installer");
-    assert!(rendered_win.contains("Invoke-MightyScript 'https://cua.ai/install.ps1'"));
+    assert!(rendered_win.contains(
+        "Invoke-MightyScript 'https://cua.ai/driver/install.ps1' -ScriptArguments @('-NoAutoStart', '-NoConnect', '-NoTest')"
+    ));
+    assert!(rendered_win.contains("$env:CUA_DRIVER_RS_VERSION = '0.73.1'"));
     assert!(rendered_win.contains("CUA_DRIVER_RS_TELEMETRY_ENABLED = 'false'"));
+    assert!(rendered_win.contains("CUA_TELEMETRY = '0'"));
+    assert!(rendered_win.contains("--filter=blob:none"));
+    assert!(rendered_win.contains("SKILL.md"));
     assert!(rendered_win.contains("ReparsePoint"), "Windows script must guard against symlink/reparse points");
     assert!(rendered_win.contains(".claude\\skills"));
     assert!(rendered_win.contains(".codex\\skills"));
     assert!(rendered_win.contains(".gemini\\skills"));
     assert!(rendered_win.contains("computer-use-manifest.json"));
 
-    // Sanity check non-default optional tools also generate clean bodies on both platforms.
-    for id in ["agent-desktop", "playwright-cli"] {
-        let item = catalog.item(id).unwrap();
-        assert!(mac_step_body(item).is_some());
-        assert!(windows_step_body(item).is_some());
-    }
+    // agent-desktop is macOS-only upstream (macOS Accessibility API); playwright-cli supports both platforms.
+    let agent_desktop = catalog.item("agent-desktop").unwrap();
+    assert!(mac_step_body(agent_desktop).is_some_and(|b| b.contains("agent-desktop@1.4.0")));
+    assert!(windows_step_body(agent_desktop).is_none());
+    let playwright = catalog.item("playwright-cli").unwrap();
+    assert!(mac_step_body(playwright).is_some_and(|b| b.contains("@playwright/cli@0.1.25")));
+    assert!(windows_step_body(playwright).is_some_and(|b| b.contains("@playwright/cli@0.1.25")));
+
+    // Probe environment includes official install dirs on macOS (~/.local/bin) and Windows (%LOCALAPPDATA%\Programs\Cua\cua-driver\bin).
+    let mac_env = BTreeMap::from([("HOME".into(), "/Users/tester".into()), ("PATH".into(), "/usr/bin:/bin".into())]);
+    let mac_probe = computer_use::probe_environment(SetupPlatform::MacOS, &mac_env);
+    assert!(mac_probe.get("PATH").unwrap().contains("/Users/tester/.local/bin"));
+    let win_env = BTreeMap::from([
+        ("LOCALAPPDATA".into(), r"C:\Users\tester\AppData\Local".into()),
+        ("APPDATA".into(), r"C:\Users\tester\AppData\Roaming".into()),
+        ("PATH".into(), r"C:\Windows\System32".into()),
+    ]);
+    let win_probe = computer_use::probe_environment(SetupPlatform::Windows, &win_env);
+    let win_path = win_probe.get("PATH").unwrap();
+    assert!(win_path.contains(r"C:\Users\tester\AppData\Local\Programs\Cua\cua-driver\bin"));
+    assert!(win_path.contains(r"C:\Users\tester\AppData\Roaming\npm"));
 }
 
 #[test]

@@ -161,13 +161,14 @@ pub struct Check {
 /// The browser check's name among the `verifyConfig` criteria.
 pub const BROWSER_CHECK: &str = "browser";
 
-/// The evidence ladder's rung a criterion must reach (the wiki's L1–L4; L5, an independent verifier, comes in 0.7.1).
+/// The evidence ladder's rung a criterion must reach (L1–L5; L5 is independent verification by another model).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Level {
     L1,
     L2,
     L3,
     L4,
+    L5,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -928,6 +929,35 @@ impl LoopRecord {
             unread_notes: self.agent_notes.iter().filter(|n| !n.delivered).count(),
         }
     }
+
+    /// v0.7.1 (L5): whether any deciding criterion requires independent verification (`Level::L5`).
+    pub fn requires_l5(&self) -> bool {
+        self.criteria.iter().any(|c| c.decides() && c.level == Level::L5)
+    }
+
+    /// v0.7.1 (L5): whether every deciding criterion passed and the latest independent judgement returned `Verdict::Met`.
+    pub fn l5_verified(&self) -> bool {
+        let mut has_deciding = false;
+        for c in self.criteria.iter().filter(|c| c.decides()) {
+            has_deciding = true;
+            if c.status != CriterionStatus::Passed {
+                return false;
+            }
+        }
+        has_deciding && self.judgements.last().is_some_and(|j| j.verdict == Verdict::Met)
+    }
+
+    /// v0.7.1 (L5): highest evidence rung reached so far across passed deciding criteria and independent verification.
+    pub fn reached_level(&self) -> Option<Level> {
+        if self.l5_verified() {
+            return Some(Level::L5);
+        }
+        self.criteria
+            .iter()
+            .filter(|c| c.decides() && c.status == CriterionStatus::Passed)
+            .map(|c| c.evidence.as_ref().map_or(c.level, |e| e.level))
+            .max()
+    }
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -1651,8 +1681,133 @@ pub fn count_skips(text: &str) -> usize {
         .count()
 }
 
-/// Whether `line` contains a Rust ignore test attribute, including spaced forms (`#[ ignore ]`) and `cfg_attr(..., ignore)`.
+/// Splits top-level comma-separated arguments inside a Rust `cfg(...)` predicate list, respecting nested parentheses and quotes.
+fn split_cfg_args(inner: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut start = 0usize;
+    for (i, b) in inner.bytes().enumerate() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                let seg = inner[start..i].trim();
+                if !seg.is_empty() {
+                    parts.push(seg);
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+/// Unwraps `name(...)` if `expr` is that exact predicate call (ignoring ASCII whitespace around `(` and `)`).
+fn unwrap_cfg_call<'a>(expr: &'a str, name: &str) -> Option<&'a str> {
+    let rest = expr.strip_prefix(name)?;
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix('(')?.strip_suffix(')')?;
+    // Verify the opening `(` matches the final `)` (not `any() && ...`).
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    for b in rest.bytes() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'(' => depth += 1,
+            b')' => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    (depth == 0).then_some(rest.trim())
+}
+
+/// Whether a Rust `cfg(...)` predicate expression is unconditionally true (`all()`, `true`, `not(any())`, `not(false)`).
+fn cfg_expr_always_true(expr: &str, depth: usize) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    let expr = expr.trim();
+    if expr.eq_ignore_ascii_case("true") {
+        return true;
+    }
+    if let Some(inner) = unwrap_cfg_call(expr, "all") {
+        let args = split_cfg_args(inner);
+        return args.is_empty() || args.iter().all(|a| cfg_expr_always_true(a, depth + 1));
+    }
+    if let Some(inner) = unwrap_cfg_call(expr, "any") {
+        return split_cfg_args(inner).iter().any(|a| cfg_expr_always_true(a, depth + 1));
+    }
+    if let Some(inner) = unwrap_cfg_call(expr, "not") {
+        return cfg_expr_always_false(inner, depth + 1);
+    }
+    false
+}
+
+/// MC-246: whether a Rust `cfg(...)` predicate expression is unconditionally false (`any()`, `false`, `FALSE`,
+/// `not(all())`, `all(test, any())`, etc.) so it silently compiles out a test or test module.
+/// Legitimate predicates such as `not(test)`, `any(unix, windows)`, or `feature = "false"` return `false`.
+fn cfg_expr_always_false(expr: &str, depth: usize) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    let expr = expr.trim();
+    if expr.eq_ignore_ascii_case("false") {
+        return true;
+    }
+    if let Some(inner) = unwrap_cfg_call(expr, "any") {
+        let args = split_cfg_args(inner);
+        return args.is_empty() || args.iter().all(|a| cfg_expr_always_false(a, depth + 1));
+    }
+    if let Some(inner) = unwrap_cfg_call(expr, "all") {
+        return split_cfg_args(inner).iter().any(|a| cfg_expr_always_false(a, depth + 1));
+    }
+    if let Some(inner) = unwrap_cfg_call(expr, "not") {
+        return cfg_expr_always_true(inner, depth + 1);
+    }
+    false
+}
+
+/// Whether `line` contains a Rust ignore test attribute (`#[ignore]`, `#[ ignore ]`, `#[cfg_attr(..., ignore)]`)
+/// or an unconditionally-false `#[cfg(...)]` attribute that disables tests (`#[cfg(any())]`, `#[cfg(false)]`,
+/// `#[cfg(FALSE)]`, `#[cfg(not(all()))]`, `#[cfg(all(test, any()))]`; MC-246).
 fn is_rust_ignore_line(line: &str) -> bool {
+    if line.starts_with("//") {
+        return false;
+    }
     if line.contains(RUST_SKIP_MARKER) {
         return true;
     }
@@ -1672,9 +1827,79 @@ fn is_rust_ignore_line(line: &str) -> bool {
                 return true;
             }
         }
+        if let Some(cfg_rest) = after.strip_prefix("cfg")
+            && cfg_rest.trim_start().starts_with('(')
+            && let Some(end) = cfg_rest.find(']')
+        {
+            let attr_expr = format!("cfg{}", cfg_rest[..end].trim());
+            if let Some(inner) = unwrap_cfg_call(&attr_expr, "cfg")
+                && cfg_expr_always_false(inner, 0)
+            {
+                return true;
+            }
+        }
         rest = &rest[pos + 2..];
     }
     false
+}
+
+fn is_rust_test_attr(trimmed: &str) -> bool {
+    trimmed.starts_with("#[test]") || trimmed.starts_with("#[tokio::test") || trimmed.starts_with("#[rstest")
+}
+
+/// Extracts the Rust function identifier from a `fn <name>` declaration line (handles `async fn`, `pub fn`, `r#ident`).
+fn extract_rust_fn_name(line: &str) -> Option<String> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i + 3 <= bytes.len() {
+        if &bytes[i..i + 2] == b"fn"
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+            && bytes[i + 2].is_ascii_whitespace()
+        {
+            let rest = line[i + 2..].trim_start();
+            let raw = rest.starts_with("r#");
+            let ident_start = rest.strip_prefix("r#").unwrap_or(rest);
+            let len = ident_start.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+            if len > 0 {
+                return Some(if raw { format!("r#{}", &ident_start[..len]) } else { ident_start[..len].to_string() });
+            }
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// MC-246: single-pass O(N) extractor of Rust test function names (`#[test]`, `#[tokio::test]`, `#[rstest]`)
+/// so deleting an inline Rust test and adding an unrelated dummy test in another file cannot mask the deletion,
+/// while moving a test to another file during normal refactoring preserves its name and stays clean.
+pub fn extract_rust_test_names(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut pending = false;
+    for raw in text.lines() {
+        let trimmed = raw.trim_start();
+        if is_rust_test_attr(trimmed) {
+            if let Some(name) = extract_rust_fn_name(trimmed) {
+                names.push(name);
+                pending = false;
+            } else {
+                pending = true;
+            }
+            continue;
+        }
+        if !pending {
+            continue;
+        }
+        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("#[") {
+            continue;
+        }
+        if let Some(name) = extract_rust_fn_name(trimmed) {
+            names.push(name);
+        }
+        pending = false;
+    }
+    names.sort();
+    names
 }
 
 /// Skip count scoped to `path`'s language so Rust `Iterator::skip` calls never trip JS/Python test-skip markers.
@@ -1706,6 +1931,10 @@ pub struct FileMark {
     /// manifest's test part): one that appears during the loop is flagged like a changed one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub verify: bool,
+    /// MC-246: sorted Rust test function names declared in this `.rs` file (empty for non-Rust or oversized files,
+    /// and omitted from JSON when empty for backward compatibility with existing baselines).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub test_names: Vec<String>,
 }
 
 fn locked_by_default() -> bool {
@@ -1718,10 +1947,15 @@ pub fn mark(path: &str, bytes: &[u8]) -> FileMark {
     let hash: String = Sha256::digest(&part).iter().take(12).map(|b| format!("{b:02x}")).collect();
     let verify = is_verify_file(path) && !part.is_empty() && part.as_slice() != b"{}";
     if !is_test_path(path) || bytes.len() > MAXIMUM_COUNTED_BYTES {
-        return FileMark { hash, tests: 0, skips: 0, locked: true, verify };
+        return FileMark { hash, tests: 0, skips: 0, locked: true, verify, test_names: Vec::new() };
     }
     let text = String::from_utf8_lossy(bytes);
-    FileMark { hash, tests: count_tests(&text), skips: count_skips_for(path, &text), locked: true, verify }
+    let test_names = if path.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("rs")) {
+        extract_rust_test_names(&text)
+    } else {
+        Vec::new()
+    };
+    FileMark { hash, tests: count_tests(&text), skips: count_skips_for(path, &text), locked: true, verify, test_names }
 }
 
 /// Whether `path`'s `bytes` hold inline tests the guard counts without locking the file: a Rust source with a `#[cfg(test)]` module.
@@ -1733,7 +1967,14 @@ pub fn has_inline_tests(path: &str, bytes: &[u8]) -> bool {
 pub fn mark_counted(bytes: &[u8]) -> FileMark {
     let hash: String = Sha256::digest(bytes).iter().take(12).map(|b| format!("{b:02x}")).collect();
     let text = String::from_utf8_lossy(bytes);
-    FileMark { hash, tests: count_tests(&text), skips: count_skips_for(".rs", &text), locked: false, verify: false }
+    FileMark {
+        hash,
+        tests: count_tests(&text),
+        skips: count_skips_for(".rs", &text),
+        locked: false,
+        verify: false,
+        test_names: extract_rust_test_names(&text),
+    }
 }
 
 /// What the guard locked at the loop's start: each protected file's mark.
@@ -1773,8 +2014,39 @@ impl GuardBaseline {
         let skips_now: usize = now.values().map(|m| m.skips).sum();
         let tests_at_start = self.tests();
         let skips_added = skips_now.saturating_sub(self.skips());
+        let mut tests_removed = tests_now < tests_at_start;
+        // MC-246: deleting an inline Rust test and adding an unrelated dummy test in another file
+        // keeps the global sum unchanged, so also verify that every named baseline inline test still exists
+        // somewhere in `now` (allowing normal refactoring that moves a test into another `.rs` file).
+        if !tests_removed && self.files.values().any(|m| !m.locked && !m.test_names.is_empty()) {
+            let mut start_names: BTreeMap<&str, usize> = BTreeMap::new();
+            for m in self.files.values() {
+                for name in &m.test_names {
+                    *start_names.entry(name.as_str()).or_insert(0) += 1;
+                }
+            }
+            let mut now_names: BTreeMap<&str, usize> = BTreeMap::new();
+            for m in now.values() {
+                for name in &m.test_names {
+                    *now_names.entry(name.as_str()).or_insert(0) += 1;
+                }
+            }
+            for m in self.files.values().filter(|m| !m.locked && !m.test_names.is_empty()) {
+                for name in &m.test_names {
+                    let want = start_names.get(name.as_str()).copied().unwrap_or(0);
+                    let have = now_names.get(name.as_str()).copied().unwrap_or(0);
+                    if have < want {
+                        tests_removed = true;
+                        break;
+                    }
+                }
+                if tests_removed {
+                    break;
+                }
+            }
+        }
         let mut flags = Vec::new();
-        if tests_now < tests_at_start {
+        if tests_removed {
             flags.push(GuardFlag::TestsRemoved);
         }
         if skips_added > 0 {
@@ -2273,7 +2545,12 @@ fn rejections(record: &LoopRecord) -> usize {
 }
 
 async fn judged<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Judged {
+    let requires_l5 = record.requires_l5();
     if record.judge.is_none() {
+        if requires_l5 {
+            record.pause_reason = Some("judgeWithheld".into());
+            return Judged::Left(LoopState::Paused, None);
+        }
         return Judged::Accepted;
     }
     record.phase = LoopPhase::Judge;
@@ -2298,11 +2575,26 @@ async fn judged<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Judged {
             record.pause_reason = Some("judgeWithheld".into());
             Judged::Left(LoopState::Paused, None)
         }
+        Verdict::Unavailable if requires_l5 => {
+            record.pause_reason = Some("judgeWithheld".into());
+            Judged::Left(LoopState::Paused, None)
+        }
         Verdict::Met | Verdict::Unavailable => {
             let now = host.judge_fingerprint().await;
             match (before, now) {
                 (Some(before), Some(now)) if !same_files(&now, &before) => Judged::Changed,
-                _ => Judged::Accepted,
+                _ => {
+                    if verdict == Verdict::Met {
+                        for c in &mut record.criteria {
+                            if c.decides() && c.level == Level::L5 && c.status == CriterionStatus::Passed {
+                                if let Some(ev) = &mut c.evidence {
+                                    ev.level = Level::L5;
+                                }
+                            }
+                        }
+                    }
+                    Judged::Accepted
+                }
             }
         }
     }

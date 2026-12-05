@@ -395,10 +395,11 @@ pub async fn refresh_computer_use(host: &Arc<Host>) {
     let results = tauri::async_runtime::spawn_blocking(move || {
         let catalog = ComputerUseCatalog::bundled();
         let perms = crate::platform::computer_use_permissions(false);
+        let probe_env = computer_use::probe_environment(plat, &env);
         let mut map = BTreeMap::new();
         for item in catalog.items_for(plat) {
             let Some(entry) = item.entry(plat) else { continue };
-            let copies = crate::platform::cli_copies(&entry.probe.name, &env);
+            let copies = crate::platform::cli_copies(&entry.probe.name, &probe_env);
             let cli_found = !copies.is_empty();
             let result = computer_use::evaluate_probe(item, plat, cli_found, None, &home, perms);
             map.insert(item.id.clone(), result);

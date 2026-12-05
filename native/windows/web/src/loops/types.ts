@@ -2,7 +2,7 @@
 
 export type LoopState = 'draft' | 'running' | 'paused' | 'passed' | 'failed' | 'stopped';
 export type LoopPhase = 'prepare' | 'build' | 'verify' | 'repair' | 'judge' | 'improve' | 'done';
-export type CriterionLevel = 'L0' | 'L1' | 'L2' | 'L3' | 'L4';
+export type CriterionLevel = 'L0' | 'L1' | 'L2' | 'L3' | 'L4' | 'L5';
 export type CriterionStatus = 'pending' | 'passed' | 'failed';
 export type IterationOutcome = 'running' | 'passed' | 'failed' | 'stopped';
 export type LoopStopReason =

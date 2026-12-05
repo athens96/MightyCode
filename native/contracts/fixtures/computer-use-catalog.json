@@ -6,7 +6,7 @@
       "role": "screen",
       "defaultInstall": true,
       "license": "MIT",
-      "pinnedVersion": "0.1.6",
+      "pinnedVersion": "0.73.1",
       "titleKey": "computerUse.item.cuaDriver.title",
       "descriptionKey": "computerUse.item.cuaDriver.detail",
       "permissionTargetKey": "computerUse.meta.permissionTargetCuaDriver",
@@ -14,22 +14,22 @@
       "boundaryKey": "computerUse.meta.boundaryDisclaimer",
       "skill": {
         "repository": "https://github.com/trycua/cua.git",
-        "commit": "9d7a3c4e2b8f1a6d5c0e4f8a2b1c9d7e3f5a6b8c",
-        "subpath": "skills/cua-driver",
+        "commit": "425ad526dd812ea49e3447dcb2b2136f379aa4d5",
+        "subpath": "libs/cua-driver/rust/Skills/cua-driver",
         "folder": "cua-driver"
       },
       "platforms": {
         "macos": {
-          "probe": { "kind": "executable", "name": "cua-driver", "minimumVersion": "0.1.6" },
-          "install": { "kind": "officialScript", "url": "https://cua.ai/install.sh", "shell": "bash", "versionPin": "0.1.6" },
+          "probe": { "kind": "executable", "name": "cua-driver", "minimumVersion": "0.73.1" },
+          "install": { "kind": "officialScript", "url": "https://cua.ai/driver/install.sh", "shell": "bash", "versionPin": "0.73.1" },
           "prerequisites": ["git"],
-          "source": "https://github.com/trycua/cua"
+          "source": "https://github.com/trycua/cua/tree/cua-driver-rs-v0.73.1/libs/cua-driver/rust"
         },
         "windows": {
-          "probe": { "kind": "executable", "name": "cua-driver", "minimumVersion": "0.1.6" },
-          "install": { "kind": "officialScript", "url": "https://cua.ai/install.ps1", "shell": "powershell", "versionPin": "0.1.6" },
+          "probe": { "kind": "executable", "name": "cua-driver", "minimumVersion": "0.73.1" },
+          "install": { "kind": "officialScript", "url": "https://cua.ai/driver/install.ps1", "shell": "powershell", "versionPin": "0.73.1" },
           "prerequisites": ["git"],
-          "source": "https://github.com/trycua/cua"
+          "source": "https://github.com/trycua/cua/tree/cua-driver-rs-v0.73.1/libs/cua-driver/rust"
         }
       }
     },
@@ -38,7 +38,7 @@
       "role": "screen",
       "defaultInstall": false,
       "license": "Apache-2.0",
-      "pinnedVersion": "0.4.2",
+      "pinnedVersion": "1.4.0",
       "titleKey": "computerUse.item.agentDesktop.title",
       "descriptionKey": "computerUse.item.agentDesktop.detail",
       "permissionTargetKey": "computerUse.meta.permissionTargetHostApp",
@@ -46,20 +46,14 @@
       "boundaryKey": "computerUse.meta.boundaryDisclaimer",
       "skill": {
         "repository": "https://github.com/vercel-labs/agent-desktop.git",
-        "commit": "4b2e8a1c7d9f3a5e6c0b2d4f8a1e3c5b7d9f0a2c",
+        "commit": "ad94639aca14f56b36f1c13504354463aa9387c8",
         "subpath": "skills/agent-desktop",
         "folder": "agent-desktop"
       },
       "platforms": {
         "macos": {
-          "probe": { "kind": "executable", "name": "agent-desktop", "minimumVersion": "0.4.2" },
-          "install": { "kind": "npmGlobal", "package": "@vercel-labs/agent-desktop@0.4.2" },
-          "prerequisites": ["node", "git"],
-          "source": "https://github.com/vercel-labs/agent-desktop"
-        },
-        "windows": {
-          "probe": { "kind": "executable", "name": "agent-desktop", "minimumVersion": "0.4.2" },
-          "install": { "kind": "npmGlobal", "package": "@vercel-labs/agent-desktop@0.4.2" },
+          "probe": { "kind": "executable", "name": "agent-desktop", "minimumVersion": "1.4.0" },
+          "install": { "kind": "npmGlobal", "package": "agent-desktop@1.4.0" },
           "prerequisites": ["node", "git"],
           "source": "https://github.com/vercel-labs/agent-desktop"
         }
@@ -70,7 +64,7 @@
       "role": "browser",
       "defaultInstall": true,
       "license": "Apache-2.0",
-      "pinnedVersion": "0.25.0",
+      "pinnedVersion": "0.45.0",
       "titleKey": "computerUse.item.agentBrowser.title",
       "descriptionKey": "computerUse.item.agentBrowser.detail",
       "permissionTargetKey": "computerUse.meta.permissionTargetNone",
@@ -78,20 +72,20 @@
       "boundaryKey": "computerUse.meta.boundaryDisclaimer",
       "skill": {
         "repository": "https://github.com/vercel-labs/agent-browser.git",
-        "commit": "7c1d5e9f3a2b8c4d6e0f1a2b3c4d5e6f7a8b9c0d",
+        "commit": "d4dff9dfdb2656785d3e3ede9ae89f28c06b8c7d",
         "subpath": "skills/agent-browser",
         "folder": "agent-browser"
       },
       "platforms": {
         "macos": {
-          "probe": { "kind": "executable", "name": "agent-browser", "minimumVersion": "0.25.0" },
-          "install": { "kind": "npmGlobal", "package": "agent-browser@0.25.0" },
+          "probe": { "kind": "executable", "name": "agent-browser", "minimumVersion": "0.45.0" },
+          "install": { "kind": "npmGlobal", "package": "agent-browser@0.45.0" },
           "prerequisites": ["node", "git"],
           "source": "https://github.com/vercel-labs/agent-browser"
         },
         "windows": {
-          "probe": { "kind": "executable", "name": "agent-browser", "minimumVersion": "0.25.0" },
-          "install": { "kind": "npmGlobal", "package": "agent-browser@0.25.0" },
+          "probe": { "kind": "executable", "name": "agent-browser", "minimumVersion": "0.45.0" },
+          "install": { "kind": "npmGlobal", "package": "agent-browser@0.45.0" },
           "prerequisites": ["node", "git"],
           "source": "https://github.com/vercel-labs/agent-browser"
         }
@@ -102,7 +96,7 @@
       "role": "browser",
       "defaultInstall": false,
       "license": "Apache-2.0",
-      "pinnedVersion": "0.1.8",
+      "pinnedVersion": "0.1.25",
       "titleKey": "computerUse.item.playwrightCli.title",
       "descriptionKey": "computerUse.item.playwrightCli.detail",
       "permissionTargetKey": "computerUse.meta.permissionTargetNone",
@@ -110,20 +104,20 @@
       "boundaryKey": "computerUse.meta.boundaryDisclaimer",
       "skill": {
         "repository": "https://github.com/microsoft/playwright-cli.git",
-        "commit": "3e9f1a7b5c2d8e4f6a0b1c3d5e7f9a2b4c6d8e0f",
+        "commit": "bca79d3697a752a0b7fbfaeb09bcff18b9dab0a2",
         "subpath": "skills/playwright-cli",
         "folder": "playwright-cli"
       },
       "platforms": {
         "macos": {
-          "probe": { "kind": "executable", "name": "playwright-cli", "minimumVersion": "0.1.8" },
-          "install": { "kind": "npmGlobal", "package": "@playwright/cli@0.1.8" },
+          "probe": { "kind": "executable", "name": "playwright-cli", "minimumVersion": "0.1.25" },
+          "install": { "kind": "npmGlobal", "package": "@playwright/cli@0.1.25" },
           "prerequisites": ["node", "git"],
           "source": "https://github.com/microsoft/playwright-cli"
         },
         "windows": {
-          "probe": { "kind": "executable", "name": "playwright-cli", "minimumVersion": "0.1.8" },
-          "install": { "kind": "npmGlobal", "package": "@playwright/cli@0.1.8" },
+          "probe": { "kind": "executable", "name": "playwright-cli", "minimumVersion": "0.1.25" },
+          "install": { "kind": "npmGlobal", "package": "@playwright/cli@0.1.25" },
           "prerequisites": ["node", "git"],
           "source": "https://github.com/microsoft/playwright-cli"
         }

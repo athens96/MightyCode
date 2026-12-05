@@ -837,8 +837,10 @@ impl LoopHost for AppLoopHost {
             return guard_after_ssh_scan(&self.baseline, scanned, branch);
         }
         let folder = self.ctx.local_folder();
+        let locked_also: Vec<String> = self.baseline.files.iter().filter(|(_, m)| m.locked).map(|(p, _)| p.clone()).collect();
+        let counted_also: Vec<String> = self.baseline.files.iter().filter(|(_, m)| !m.locked).map(|(p, _)| p.clone()).collect();
         // A folder git cannot list now reads as every protected file gone, which the guard rightly flags.
-        let now = scan(&folder, self.baseline.files.keys().cloned().collect()).await.unwrap_or_default();
+        let now = scan(&folder, locked_also, counted_also).await.unwrap_or_default();
         let mut guard = self.baseline.compare(&now);
         if self.left_its_branch().await {
             guard.flags.push(loops::GuardFlag::BranchChanged);
@@ -1824,7 +1826,38 @@ pub(crate) fn scan_local_file(folder: &Path, canonical_root: &Path, rel: &str, i
     }
     // Match `loops::mark`'s 24-hex-char SHA-256 prefix format.
     let hash: String = hasher.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
-    Some(loops::FileMark { hash, tests: 0, skips: 0, locked: true, verify: loops::is_verify_file(rel) })
+    Some(loops::FileMark { hash, tests: 0, skips: 0, locked: true, verify: loops::is_verify_file(rel), test_names: Vec::new() })
+}
+
+/// MC-246: safely reads a baseline Rust inline-test file (`!m.locked`) and marks it unconditionally with
+/// `loops::mark_counted` even if the agent replaced `#[cfg(test)]` with `#[cfg(any())]` or removed the module.
+pub(crate) fn scan_local_counted_file(folder: &Path, canonical_root: &Path, rel: &str) -> Option<loops::FileMark> {
+    use std::io::Read as _;
+    let path = folder.join(rel);
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let resolved = std::fs::canonicalize(&path).ok()?;
+    if !resolved.starts_with(canonical_root) {
+        return None;
+    }
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        open.custom_flags(libc_o_nofollow_nonblock());
+    }
+    let mut file = open.open(&resolved).ok()?;
+    let opened_meta = file.metadata().ok()?;
+    if !opened_meta.file_type().is_file() {
+        return None;
+    }
+    let limit = loops::MAXIMUM_COUNTED_BYTES;
+    let mut buf = Vec::with_capacity((opened_meta.len() as usize).min(limit + 1));
+    (&mut file).take((limit + 1) as u64).read_to_end(&mut buf).ok()?;
+    (buf.len() <= limit).then(|| loops::mark_counted(&buf))
 }
 
 #[cfg(unix)]
@@ -1854,9 +1887,10 @@ const fn libc_o_nofollow_nonblock() -> i32 {
     }
 }
 
-/// The protected files of `folder` now (git's tracked and unignored files that [`loops::is_protected`] names, plus `also`, the
-/// baseline's and the scripts the checks run), each read. None when git cannot list the folder (MC-128: the guard says it is off).
-async fn scan(folder: &Path, also: Vec<String>) -> Option<BTreeMap<String, loops::FileMark>> {
+/// The protected files of `folder` now (git's tracked and unignored files that [`loops::is_protected`] names, plus `locked_also`,
+/// the baseline's locked files and check scripts, and `counted_also`, the baseline's inline-test `.rs` files), each read.
+/// None when git cannot list the folder (MC-128: the guard says it is off).
+async fn scan(folder: &Path, locked_also: Vec<String>, counted_also: Vec<String>) -> Option<BTreeMap<String, loops::FileMark>> {
     let places = crate::pane_worktree::places()?;
     let dir = folder.to_string_lossy().to_string();
     let arguments = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
@@ -1867,11 +1901,19 @@ async fn scan(folder: &Path, also: Vec<String>) -> Option<BTreeMap<String, loops
     paths.sort();
     paths.truncate(loops::MAXIMUM_PROTECTED_FILES);
     // MC-149: never cut: a file of the baseline that is not read again reads as one that went.
-    paths.extend(also);
+    paths.extend(locked_also);
     paths.sort();
     paths.dedup();
-    // Rust sources that may hold inline tests: counted (tests and skips), never locked.
-    let mut sources: Vec<String> = all.iter().filter(|p| p.ends_with(".rs") && !loops::is_protected(p)).map(|p| p.to_string()).collect();
+    // Baseline inline-test Rust files: always re-scanned with `mark_counted` (MC-246), even if `#[cfg(test)]` was changed to `#[cfg(any())]`.
+    let mut counted: Vec<String> = counted_also.into_iter().filter(|p| p.ends_with(".rs") && !loops::is_protected(p)).collect();
+    counted.sort();
+    counted.dedup();
+    // Other Rust sources that may hold inline tests: counted (tests and skips), never locked.
+    let mut sources: Vec<String> = all
+        .iter()
+        .filter(|p| p.ends_with(".rs") && !loops::is_protected(p))
+        .map(|p| p.to_string())
+        .collect();
     sources.truncate(loops::MAXIMUM_PROTECTED_FILES);
     let folder = folder.to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1880,7 +1922,15 @@ async fn scan(folder: &Path, also: Vec<String>) -> Option<BTreeMap<String, loops
             .into_iter()
             .filter_map(|p| scan_local_file(&folder, &canonical_root, &p, false).map(|mark| (p, mark)))
             .collect();
+        for p in &counted {
+            if let Some(mark) = scan_local_counted_file(&folder, &canonical_root, p) {
+                marks.insert(p.clone(), mark);
+            }
+        }
         for p in sources {
+            if marks.contains_key(&p) {
+                continue;
+            }
             if let Some(mark) = scan_local_file(&folder, &canonical_root, &p, true) {
                 marks.insert(p, mark);
             }
@@ -1932,6 +1982,7 @@ fn remote_marks_from_read(
                             skips: 0,
                             locked: true,
                             verify: loops::is_verify_file(path),
+                            test_names: Vec::new(),
                         },
                     );
                 } else {
@@ -2019,10 +2070,19 @@ async fn scan_ssh(
     paths.retain(|p| !p.is_empty() && mighty_core::ssh::files::valid_relative(p));
     paths.sort();
     paths.dedup();
-    let mut sources: Vec<String> = all.iter().filter(|p| p.ends_with(".rs") && !loops::is_protected(p)).map(|p| p.to_string()).collect();
+    let mut counted: Vec<String> = counted_also
+        .into_iter()
+        .filter(|p| p.ends_with(".rs") && !loops::is_protected(p) && mighty_core::ssh::files::valid_relative(p))
+        .collect();
+    counted.sort();
+    counted.dedup();
+    let mut sources: Vec<String> = all
+        .iter()
+        .filter(|p| p.ends_with(".rs") && !loops::is_protected(p) && !counted.binary_search(&p.to_string()).is_ok())
+        .map(|p| p.to_string())
+        .collect();
     sources.sort();
     sources.truncate(loops::MAXIMUM_PROTECTED_FILES);
-    sources.extend(counted_also);
     sources.retain(|p| p.ends_with(".rs") && !loops::is_protected(p) && mighty_core::ssh::files::valid_relative(p));
     sources.sort();
     sources.dedup();
@@ -2033,7 +2093,9 @@ async fn scan_ssh(
             batches.push((chunk.to_vec(), inline_only));
         }
     }
-    run_guard_chunks(batches, SSH_GUARD_CONCURRENCY, move |chunk_vec, inline_only| {
+    let folder_for_counted = folder.clone();
+    let dir_for_counted = dir.clone();
+    let mut marks = run_guard_chunks(batches, SSH_GUARD_CONCURRENCY, move |chunk_vec, inline_only| {
         let folder = folder.clone();
         let dir = dir.clone();
         async move {
@@ -2045,7 +2107,24 @@ async fn scan_ssh(
             ssh_wt::parse_guard_read(&ended.stdout, chunk_vec.len()).ok_or(SshScanError::Ssh)
         }
     })
-    .await
+    .await?;
+    // MC-246: baseline inline-test `.rs` files are fetched without the `grep -qF '#[cfg(test)]'` shortcut
+    // so replacing `#[cfg(test)]` with `#[cfg(any())]` over SSH is still scanned and flagged.
+    for chunk in counted.chunks(ssh_wt::GUARD_READ_CHUNK) {
+        let chunk_vec = chunk.to_vec();
+        let script = ssh_wt::guard_read_script(&dir_for_counted, &chunk_vec, loops::MAXIMUM_COUNTED_BYTES, false).ok_or(SshScanError::Ssh)?;
+        let ended = folder_for_counted.exec(&script, None, Duration::from_secs(60), batch_cap).await.map_err(|_| SshScanError::Ssh)?;
+        if ended.code != 0 {
+            return Err(SshScanError::Ssh);
+        }
+        let parsed = ssh_wt::parse_guard_read(&ended.stdout, chunk_vec.len()).ok_or(SshScanError::Ssh)?;
+        for (path, file) in chunk_vec.iter().zip(parsed.iter()) {
+            if let ssh_wt::GuardRemoteFile::Bytes(bytes) = file {
+                marks.insert(path.clone(), loops::mark_counted(bytes));
+            }
+        }
+    }
+    Ok(marks)
 }
 
 async fn head_commit_ssh(host: &Host, ctx: &Context) -> Option<String> {
@@ -2313,6 +2392,9 @@ pub async fn start_in_workspace(
     limits.checked().ok_or_else(|| l.get("loop.host.error.limits"))?;
     let ctx = crate::verify::workspace_context(host, workspace_id).await?.ok_or_else(|| l.get("loop.host.error.workspace"))?;
     let criteria = loops::normalize_criteria(criteria).map_err(|e| criteria_error(&l, e))?;
+    if criteria.iter().any(|c| c.decides() && c.level == loops::Level::L5) && after.judge.is_none() {
+        return Err(l.get("loop.host.error.l5RequiresJudge"));
+    }
     if criteria.iter().any(|c| c.check.kind == CheckKind::VerifyConfig) && !ctx.approved {
         return Err(l.get("loop.host.check.notApproved"));
     }
@@ -2379,6 +2461,9 @@ async fn start_with(
         return Err(l.get("loop.host.error.busy"));
     }
     let criteria = loops::normalize_criteria(criteria).map_err(|e| criteria_error(&l, e))?;
+    if criteria.iter().any(|c| c.decides() && c.level == loops::Level::L5) && after.judge.is_none() {
+        return Err(l.get("loop.host.error.l5RequiresJudge"));
+    }
     if criteria.iter().any(|c| c.check.kind == CheckKind::VerifyConfig) && !ctx.approved {
         return Err(l.get("loop.host.check.notApproved"));
     }
@@ -2581,7 +2666,7 @@ fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option
             }
         } else {
             let folder = ctx.local_folder();
-            match scan(&folder, check_scripts(&ctx, &record.criteria, &folder)).await {
+            match scan(&folder, check_scripts(&ctx, &record.criteria, &folder), Vec::new()).await {
                 Some(files) => (head_commit(&folder).await, GuardBaseline { files, unavailable: None }),
                 None => (None, GuardBaseline { unavailable: Some("noGit".into()), ..GuardBaseline::default() }),
             }
@@ -2862,6 +2947,11 @@ pub async fn pause(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
 
 pub async fn resume(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
     let l = host.locale;
+    // MC-246: refusing resume when the Loops switch is off ensures phone and desktop callers
+    // cannot restart agent work while the feature is disabled.
+    if !enabled(host) {
+        return Err(l.get("loop.host.error.off"));
+    }
     let mut record = find(host, id).ok_or_else(|| l.get("loop.host.error.notFound"))?;
     let driven = match lock(&LIVE).get_mut(id) {
         Some(live) => {

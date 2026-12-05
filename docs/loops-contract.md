@@ -58,7 +58,7 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "id": "c1",
   "text": "단위 테스트가 모두 통과한다",
   "check": { "kind": "command", "name": "test", "command": "npm test", "cwd": null },
-  "level": "L2",                 // the level it must reach: "L1" | "L2" | "L3" | "L4"
+  "level": "L2",                 // the level it must reach: "L1" | "L2" | "L3" | "L4" | "L5"
   "status": "failed",            // "pending" | "passed" | "failed"
   "evidence": { "level": "L2", "summary": "12 passed, 1 failed", "at": "…", "durationMs": 4100 } // or null
 }
@@ -77,8 +77,8 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   Level L1 informational only: it never makes a loop pass on its own (at least one `command` or `verifyConfig` criterion is required) and
   never blocks a pass or triggers a repair/recheck.
 
-Levels (the wiki's evidence ladder; 0.7.0 runs L1–L4, L5 comes in 0.7.1): L1 build/type/lint, L2 existing tests, L3 a test written for
-this goal, L4 running it for real (a command's output, the browser check).
+Levels (the wiki's evidence ladder; L1–L5, with L5 enforcement added in 0.7.1): L1 build/type/lint, L2 existing tests, L3 a test written for
+this goal, L4 running it for real (a command's output, the browser check), L5 independent verification by another model (`judge`). When any deciding criterion requires `L5`, starting without `judge` is refused (`loop.host.error.l5RequiresJudge`), `Verdict::Unavailable` pauses as `judgeWithheld` rather than accepting, and `Verdict::Met` promotes the criterion's evidence level to `L5`.
 
 ### Iteration
 
@@ -301,6 +301,13 @@ The pane model is not changed.
 - **Lifecycle events & main-project release handoff**: finishing a loop emits structured automation events (`loop.passed`, `loop.failed`, `loop.stopped`, `loop.paused`), and merging a loop's worktree emits `loop.merged` (`commit`, `branch`, `baseBranch`, `summary`), while intermediate turns of an active loop are suppressed from premature `bot.run.done`/`failed` chains (documented in [`docs/automation.md`](automation.md)). After merge, the desktop finish bar guides directly into main-project Git Workbench (push/tag/release), Project Tasks, and Work Map.
 - **Security & reliability hardening**: `.cargo/config.toml` / `.cargo/config` are locked by the guard; `.rs` files count only Rust `#[ignore` skips (`count_skips_for`) so `Iterator::skip` never false-positives; `tests_ran` uses saturating arithmetic; local guard file scans reject symlinks/root escapes and bound RAM reads; `strip_steering()` removes all symlinks and additional agent instruction files; judge prompts redact `worktree.env` secrets; `guard_path()` validates `loop_id`; `StoreCell` persists `loops.json` outside the state lock with monotonic revision checks so concurrent saves never overwrite newer state with stale snapshots; evicted loop rounds are cleaned from disk; web/mobile sanitize display text against control/Bidi characters and prevent CommonMark fenced code block breakout on Markdown export.
 - **Audit, MightyWork tasks, wiki & follow-up backlog**: recorded in [`docs/loops-v070.md`](loops-v070.md).
+
+## v0.7.1: L5 Evidence Ladder, Rust Inline-Test Guard & Remote Resume Hardening (MC-246)
+
+- **L5 evidence rung (`Level::L5`)**: `Level` now includes `L5` across the Rust engine (`mighty-delegation`), host validation (`src-tauri`), and web UI (`LoopReportSummary`). Criteria requiring `L5` reject starts without an independent judge (`loop.host.error.l5RequiresJudge`), refuse to silently pass when the judge is unavailable (`judgeWithheld`), promote passed L5 criterion evidence to `L5` on `Verdict::Met`, and surface `reachedLevel` / `l5Verified` (`L5`) in the report summary and Markdown export.
+- **Per-test-name tracking for Rust inline tests (MC-246)**: `FileMark` records sorted Rust test function names (`test_names`, omitted from JSON when empty for baseline compatibility). Deleting a baseline inline Rust `#[test]` while adding an unrelated dummy test in another file now raises `testsRemoved`, while legitimately moving a test function into another `.rs` file preserves its name and stays clean.
+- **Disabled Rust `#[cfg(...)]` test detection (MC-246)**: `count_skips_for` detects unconditionally false `#[cfg(...)]` expressions (`#[cfg(any())]`, `#[cfg(false)]`, `#[cfg(FALSE)]`, `#[cfg(not(all()))]`, `#[cfg(all(test, any()))]`) without false-positiving on legitimate predicates (`#[cfg(not(test))]`, `#[cfg(any(unix, windows))]`, `#[cfg(feature = "false")]`). Both local and SSH scans re-read baseline inline-test `.rs` files unconditionally so replacing `#[cfg(test)]` with `#[cfg(any())]` is always caught as `skipAdded`.
+- **Remote `resume` switch enforcement (MC-246)**: both `loops::resume` and phone `POST /m1/loops/{id}/resume` (`phone_loops::check_with_enabled`) refuse `resume` with `loop.host.error.off` when the host's Loops switch is off, while `pause` and `stop` remain allowed.
 
 ## Persistence
 
