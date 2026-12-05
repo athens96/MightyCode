@@ -389,6 +389,7 @@ const makeStyles = (palette: Palette) =>
     chipCompact: {
       gap: spacing.sm,
       maxWidth: '100%',
+      minHeight: 26,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
     },

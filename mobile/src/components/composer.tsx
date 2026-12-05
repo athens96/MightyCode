@@ -534,7 +534,9 @@ const makeStyles = (palette: Palette) =>
     askPill: {
       backgroundColor: palette.surface,
       borderRadius: radius.round,
+      justifyContent: 'center',
       maxWidth: 220,
+      minHeight: 24,
       paddingHorizontal: spacing.md,
       paddingVertical: 1,
     },
@@ -557,6 +559,7 @@ const makeStyles = (palette: Palette) =>
       borderWidth: StyleSheet.hairlineWidth,
       flexDirection: 'row',
       maxWidth: 220,
+      minHeight: 24,
       paddingHorizontal: spacing.md,
       paddingVertical: 1,
     },
