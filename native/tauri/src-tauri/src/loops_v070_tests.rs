@@ -5,16 +5,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;
 
+use mighty_core::automation::condition::{Condition, Op, first_miss};
+use mighty_core::automation::spec::{TriggerSource, event_matches};
+use mighty_core::automation::watch::prompt_with_event;
 use mighty_core::model::{AppSnapshot, KeptPaneWorktree, PaneBot, PaneWorktree, RemoteWorkspaceReference, RunSession, SshWorkspaceRef, Workspace};
 use mighty_delegation::loops::{LoopAgentNote, LoopRecord, LoopState, command_criterion, normalize_criteria};
+use mighty_delegation::mighty_yaml::load_from_folder;
 use serde_json::json;
 
+use crate::automation::chain::app_event;
 use crate::bot::route_ask_to_active_loop;
 use crate::editor::resolve_reference_target;
 use crate::files::reference_root_in_snapshot;
 use crate::loops::{
-    Store, StoreCell, accepts_agent_notes, judge_prompt_with_secrets, merge_agent_notes, resolve_worktree_secrets,
-    sanitize_agent_note_with_secrets, scan_local_file, strip_steering, valid_loop_id,
+    Store, StoreCell, accepts_agent_notes, build_loop_event_payload, judge_prompt_with_secrets, merge_agent_notes,
+    resolve_worktree_secrets, sanitize_agent_note_with_secrets, scan_local_file, strip_steering, valid_loop_id,
 };
 use crate::repo_tasks::{PaneTarget, parse_pane_target, resolve_target_in_snapshot};
 
@@ -643,4 +648,67 @@ fn resolve_reference_target_opens_relative_and_remapped_deleted_worktree_links_b
     let sibling = format!("{deleted_wt}-other/src/release.ts");
     assert!(resolve_reference_target(&sibling, &root, None, Some(&deleted_wt)).is_none());
     assert!(resolve_reference_target(&outside_file.to_string_lossy(), &root, None, Some(&deleted_wt)).is_none());
+}
+
+#[test]
+fn automation_doc_loop_merged_yaml_example_parses_and_matches_real_event_payload() {
+    let doc = include_str!("../../../../docs/automation.md");
+    let marker = "release-prep-after-loop:";
+    let at = doc.find(marker).expect("docs/automation.md must contain the loop.merged trigger example");
+    let fence_start = doc[..at].rfind("```yaml\n").expect("example must be inside a yaml code fence") + "```yaml\n".len();
+    let fence_end = fence_start + doc[fence_start..].find("\n```").expect("yaml code fence must close");
+    let example_yaml = &doc[fence_start..fence_end];
+
+    let dir = TempDir::new("doc-loop-merged-yaml");
+    std::fs::write(dir.path().join(".mighty.yaml"), example_yaml).unwrap();
+    let loaded = load_from_folder(dir.path())
+        .expect("docs/automation.md loop.merged example must parse without errors")
+        .expect("config must load");
+    let trigger = loaded
+        .config
+        .triggers
+        .get("release-prep-after-loop")
+        .expect("release-prep-after-loop trigger present");
+
+    match &trigger.on {
+        TriggerSource::Event { name } => {
+            assert_eq!(name, "loop.merged");
+            assert!(event_matches(name, "loop.merged"));
+            assert!(!event_matches(name, "loop.passed"));
+        }
+        other => panic!("expected event trigger source, got {other:?}"),
+    }
+    assert_eq!(trigger.conditions, vec![Condition::new("data.workspace", Op::Eq, "mighty-code")]);
+
+    // Also confirm inline flow-list form `where: [{ data.workspace: mighty-code }]` parses identically.
+    let flow_dir = TempDir::new("doc-loop-merged-flow");
+    std::fs::write(
+        flow_dir.path().join(".mighty.yaml"),
+        "triggers:\n  release-prep-after-loop:\n    event: loop.merged\n    where: [{ data.workspace: mighty-code }]\n    prompt: \"Prepare release for {{data.title}} ({{data.mergedCommit}}) on {{data.baseBranch}}\"\n",
+    )
+    .unwrap();
+    let flow_loaded = load_from_folder(flow_dir.path()).expect("flow-list where parses").expect("config present");
+    assert_eq!(flow_loaded.config.triggers["release-prep-after-loop"].conditions, trigger.conditions);
+
+    // End-to-end check against a real `loop.merged` payload built after the bot pane is gone.
+    let mut record = LoopRecord::draft("loop-rel-1".into(), "p-bot", "ws-1", "v0.7.0-release", vec![]);
+    record.bot = Some("loopbot".into());
+    record.state = LoopState::Passed;
+    assert!(record.set_merged_with_base(Some("7ca7005f61a4".into()), Some("develop".into())));
+
+    let payload = build_loop_event_payload(&record, Some("mighty-code"), Some("mighty/loop-bot"), None);
+    let event = app_event("loop.merged", Some(&payload));
+    assert_eq!(event.kind, "app.loop.merged");
+    assert!(first_miss(&trigger.conditions, &event).is_none(), "matching workspace must pass where");
+
+    let rendered = prompt_with_event(&trigger.action.prompt, &event);
+    assert!(rendered.contains("v0.7.0-release"));
+    assert!(rendered.contains("7ca7005f61a4"));
+    assert!(rendered.contains("develop"));
+    assert!(!rendered.contains("{{data."), "all data placeholders must expand cleanly");
+
+    // A different workspace must be filtered out by the documented `where` clause.
+    let other_payload = build_loop_event_payload(&record, Some("other-project"), Some("mighty/loop-bot"), None);
+    let other_event = app_event("loop.merged", Some(&other_payload));
+    assert!(first_miss(&trigger.conditions, &other_event).is_some(), "non-matching workspace must fail where");
 }

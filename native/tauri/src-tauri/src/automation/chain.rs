@@ -74,7 +74,7 @@ pub fn emit(host: &Arc<Host>, name: &str, data: Option<&Value>) -> Result<usize,
 }
 
 /// An app event `name` with `data` as its `data.*` (MC-97: `app.<name>` from `app`, about its `data.subject`, else its name).
-fn app_event(name: &str, data: Option<&Value>) -> TriggerEvent {
+pub(crate) fn app_event(name: &str, data: Option<&Value>) -> TriggerEvent {
     let mut fields = data.map(data_fields).unwrap_or_default();
     fields.insert("event.name".into(), name.to_string());
     let detail: String = data

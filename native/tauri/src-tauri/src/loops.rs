@@ -2744,21 +2744,19 @@ fn finished(host: &Arc<Host>, record: &LoopRecord) {
     }
 }
 
-/// Builds the safe, secret-free event payload for `loop.*` automation triggers (`loop.passed`, `loop.merged`, `loop.failed`, `loop.paused`).
-pub(crate) fn loop_event_payload(host: &Host, record: &LoopRecord) -> Value {
+/// Pure builder for the safe, secret-free `loop.*` automation event payload.
+pub(crate) fn build_loop_event_payload(
+    record: &LoopRecord,
+    workspace: Option<&str>,
+    branch: Option<&str>,
+    base_branch: Option<&str>,
+) -> Value {
     let summary = record.status_summary();
-    let (workspace, branch, base_branch) = {
-        let view = host.view();
-        let ws = view.snapshot.workspace(&record.workspace_id).map(|w| w.name().to_string());
-        let wt = view.snapshot.session(&record.pane_id).and_then(|s| s.pane_worktree.as_ref());
-        let branch = wt.and_then(|w| w.branch.clone()).filter(|b| !b.is_empty());
-        let base = record
-            .merged_base_branch
-            .clone()
-            .filter(|b| !b.is_empty())
-            .or_else(|| wt.and_then(|w| w.base_branch.clone()).filter(|b| !b.is_empty()));
-        (ws, branch, base)
-    };
+    let base = record
+        .merged_base_branch
+        .as_deref()
+        .filter(|b| !b.is_empty())
+        .or_else(|| base_branch.filter(|b| !b.is_empty()));
     json!({
         "subject": record.id,
         "id": record.id,
@@ -2768,7 +2766,7 @@ pub(crate) fn loop_event_payload(host: &Host, record: &LoopRecord) -> Value {
         "workspace": workspace.unwrap_or_default(),
         "bot": record.bot.as_deref().unwrap_or_default(),
         "branch": branch.unwrap_or_default(),
-        "baseBranch": base_branch.unwrap_or_default(),
+        "baseBranch": base.unwrap_or_default(),
         "mergedCommit": record.merged_commit.as_deref().unwrap_or_default(),
         "iterations": summary.iteration,
         "criteriaPassed": summary.criteria_passed,
@@ -2778,6 +2776,19 @@ pub(crate) fn loop_event_payload(host: &Host, record: &LoopRecord) -> Value {
         "stopReason": summary.stop_reason,
         "pauseReason": summary.pause_reason.as_deref().unwrap_or_default(),
     })
+}
+
+/// Builds the safe, secret-free event payload for `loop.*` automation triggers (`loop.passed`, `loop.merged`, `loop.failed`, `loop.paused`).
+pub(crate) fn loop_event_payload(host: &Host, record: &LoopRecord) -> Value {
+    let (workspace, branch, base_branch) = {
+        let view = host.view();
+        let ws = view.snapshot.workspace(&record.workspace_id).map(|w| w.name().to_string());
+        let wt = view.snapshot.session(&record.pane_id).and_then(|s| s.pane_worktree.as_ref());
+        let branch = wt.and_then(|w| w.branch.clone()).filter(|b| !b.is_empty());
+        let base = wt.and_then(|w| w.base_branch.clone()).filter(|b| !b.is_empty());
+        (ws, branch, base)
+    };
+    build_loop_event_payload(record, workspace.as_deref(), branch.as_deref(), base_branch.as_deref())
 }
 
 fn emit_loop_event(host: &Arc<Host>, name: &str, record: &LoopRecord) {

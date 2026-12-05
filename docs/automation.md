@@ -146,15 +146,14 @@ Orca Bots의 공개 문서(orca.dev/docs/bots, /docs/bots/security, /docs/cli/au
   - `loop.paused`: 사람이 일시정지하거나 판정 거절/보류·사용량 한도·파일 변경·시간 초과 등으로 스스로 멈춤(`pauseReason` 포함).
   - `loop.merged`: 완료된 루프의 워크트리가 기준 브랜치에 병합됨(`worktree_merged`).
 - **페이로드(`data.*`, 비밀값 제거됨)**: `subject`(= `id`), `id`, `title`(비밀값 마스킹), `state`, `workspaceId`, `workspace`, `bot`, `branch`, `baseBranch`, `mergedCommit`, `iterations`, `criteriaPassed`, `criteriaTotal`, `changedFiles`, `costUsd`, `stopReason`, `pauseReason`. 프롬프트 본문이나 diff·에이전트 메모 원문은 싣지 않는다.
-- **구독 방법**: 트리거의 `on`에 `event: loop.merged` 또는 `event: loop.*`를 쓰면 된다(`app.loop.<상태>` 봉투로 전달되며 `{{data.branch}}`, `{{data.mergedCommit}}`, `{{data.title}}` 등을 바깥 값 규칙에 따라 참조한다).
+- **구독 방법**: `.mighty.yaml`의 `triggers.<이름>` 바로 아래에 `event: loop.merged` 또는 `event: loop.*`를 적고, 조건 필터가 필요하면 `where`를 조건 목록(`- data.workspace: mighty-code` 또는 `[{ data.workspace: mighty-code }]`)으로 둔다(`app.loop.<상태>` 봉투로 전달되며 `{{data.branch}}`, `{{data.baseBranch}}`, `{{data.mergedCommit}}`, `{{data.title}}` 등을 바깥 값 규칙에 따라 참조한다).
 - **중간 턴 봇 체인 억제**: 루프가 창을 직접 구동하는 동안(`loops::drives(&pane)`)에는 개별 반복 턴 종료가 `bot.run.done` / `bot.run.failed` 체인을 조기 발화하지 않도록 `chain::on_event`에서 건너뛴다. 다운스트림 봇은 중간 반복이 아니라 `loop.passed` / `loop.merged` 등 확정된 루프 시점에만 반응한다.
 
 ```yaml
 triggers:
   release-prep-after-loop:
-    on:
-      event: loop.merged
+    event: loop.merged
     where:
-      data.workspace: mighty-code
+      - data.workspace: mighty-code
     prompt: "루프 {{data.title}} ({{data.mergedCommit}})가 {{data.baseBranch}}에 병합되었습니다. 릴리즈 체크리스트와 변경 요약을 준비하세요."
 ```
