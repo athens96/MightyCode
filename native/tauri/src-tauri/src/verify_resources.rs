@@ -23,6 +23,7 @@ pub const ARGUMENT: &str = "--verify-resources";
 const DEMO_PROFILE: &str = include_str!("../../../contracts/fixtures/demo-profile.json");
 const SHOTS: &str = include_str!("../../../../docs/help/shots.json");
 const SETUP_CATALOG: &str = include_str!("../../../contracts/fixtures/setup-catalog.json");
+const COMPUTER_USE_CATALOG: &str = include_str!("../../../contracts/fixtures/computer-use-catalog.json");
 
 /// The languages whose catalogue must hold keys (Swift `AppLanguage.isComplete`); the others may still be empty.
 const COMPLETE_LANGUAGES: [&str; 2] = ["ko", "en"];
@@ -89,6 +90,7 @@ pub fn checks(exe: &Path, repository: Option<&Path>) -> Vec<Check> {
     checks.push(embedded_object("Help/demo-profile.json", DEMO_PROFILE));
     checks.push(embedded_object("Help/shots.json", SHOTS));
     checks.push(embedded_object("Setup/setup-catalog.json", SETUP_CATALOG));
+    checks.push(embedded_object("Setup/computer-use-catalog.json", COMPUTER_USE_CATALOG));
     if let (Some(bundle), Some(resources)) = (&bundle, &resources) {
         let swift = resources.join("GhosttyKit_GhosttyTerminal.bundle");
         let candidates = vec![swift.clone(), swift.join("Contents").join("Resources"), resources.join("ghostty")];

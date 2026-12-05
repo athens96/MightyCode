@@ -281,6 +281,46 @@ pub fn registry() -> Registry {
         }
         Ok(Value::Null)
     });
+    // MC-170: passive macOS Accessibility & Screen Recording status check (never triggers OS permission prompts).
+    methods.add("computerUsePermissions", |host: Arc<Host>, args| async move {
+        if host.smoke.is_some() {
+            return Ok(json!({ "applicable": false, "accessibility": true, "screenRecording": true, "granted": true }));
+        }
+        let fresh = flag(&args, "fresh");
+        let perms = tauri::async_runtime::spawn_blocking(move || crate::platform::computer_use_permissions(fresh))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json!({
+            "applicable": perms.applicable,
+            "accessibility": perms.accessibility,
+            "screenRecording": perms.screen_recording,
+            "granted": perms.granted(),
+        }))
+    });
+    // MC-170: user-initiated System Settings opener for Accessibility or Screen Recording (no-op on Windows, skipped in smoke).
+    methods.add("openComputerUseSettings", |host: Arc<Host>, args| async move {
+        if host.smoke.is_some() {
+            return Ok(Value::Null);
+        }
+        let target = match text(&args, "target") {
+            Some("screenRecording") => "screenRecording".to_string(),
+            _ => "accessibility".to_string(),
+        };
+        tauri::async_runtime::spawn_blocking(move || crate::platform::open_computer_use_settings(&target))
+            .await
+            .map_err(|e| e.to_string())??;
+        Ok(Value::Null)
+    });
+    // MC-172: triggers confirmation dialog + terminal install for default computer-use tools (never silent).
+    methods.add("computerUseInstallDefaults", |host: Arc<Host>, _| async move {
+        crate::setup::request_computer_use_defaults(&host).await?;
+        Ok(Value::Null)
+    });
+    // MC-172: dismisses the one-time existing-user upgrade offer.
+    methods.add("dismissComputerUseOffer", |host: Arc<Host>, _| async move {
+        crate::setup::dismiss_computer_use_offer(&host);
+        Ok(Value::Null)
+    });
     methods
 }
 

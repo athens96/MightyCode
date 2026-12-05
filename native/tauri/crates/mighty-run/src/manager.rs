@@ -2134,6 +2134,26 @@ impl Exec {
             let launch = if request.code_mode { crate::code_mode::Launch::continued() } else { crate::code_mode::Launch::headless() };
             launch.apply(&mut environment);
         }
+        // MC-166: apply computer-use safety environment (telemetry off, bounded permission mode, browser content boundaries & confirm actions,
+        // and unattended/read-only screen-hand denial signals) to every agent run (never a user's shell pane).
+        if request.kind != "shell" {
+            let policy_ctx = crate::computer_use::RunPolicyContext {
+                permission_mode: request.settings().permission_mode,
+                unattended: request.unattended,
+                provider: provider.clone(),
+            };
+            let manifest = if ssh.is_none() {
+                environment
+                    .get("HOME")
+                    .or_else(|| environment.get("USERPROFILE"))
+                    .filter(|h| !h.is_empty())
+                    .map(|h| Path::new(h).join(".config").join("mightycode").join("computer-use-manifest.json"))
+                    .filter(|p| p.is_file())
+            } else {
+                None
+            };
+            crate::computer_use::apply_safety_env(&mut environment, &policy_ctx, manifest.as_deref());
+        }
         {
             let mut children = lock(&self.children);
             if request.kind != "shell" {
@@ -2496,7 +2516,8 @@ impl Exec {
             // Files staged for Claude made the input a whole stream-json user frame already (`StagedAttachments.InputFor`, the Mac's
             // Attachments.swift `prepare`): it goes as it is; plain text is wrapped in one.
             let prompt = if staged.is_some() { input.clone() } else { ProviderInput::prompt_frame(&input) };
-            let channel = ClaudePermissionChannel::new(&request.session_id, &prompt, hooks, &request.settings().permission_mode);
+            let channel = ClaudePermissionChannel::new(&request.session_id, &prompt, hooks, &request.settings().permission_mode)
+                .with_unattended(request.unattended);
             let channel = if request.adopted { channel.adopted() } else { channel };
             *lock(&run.permissions) = Some(Arc::new(channel));
             // MC-38: where the earlier app's watch on the CLI's turn was.
@@ -2661,7 +2682,16 @@ impl Exec {
         } else {
             // MC-38: a run taken back from the background daemon had its request (and pi its `get_state`) from the earlier app.
             if request.kind != "shell" && !request.adopted {
-                let first = if provider == "gemini" { ProviderInput::antigravity_user_message(&input) } else { input.clone() };
+                let first = if provider == "gemini" {
+                    let sent = if request.computer_use_guidance {
+                        format!("{input}\n\n{}", crate::computer_use::guidance_block(request.unattended))
+                    } else {
+                        input.clone()
+                    };
+                    ProviderInput::antigravity_user_message(&sent)
+                } else {
+                    input.clone()
+                };
                 let _ = pipe.write(&first);
             }
             if provider == "pi"

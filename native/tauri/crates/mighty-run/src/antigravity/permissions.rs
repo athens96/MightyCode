@@ -532,7 +532,7 @@ pub fn once_reason_of(rule: &str, protected_folders: Option<&[String]>) -> Optio
 
 /// `CommandReason`.
 pub fn command_reason(command: &str) -> Option<OnceReason> {
-    if risky(command) {
+    if risky(command) || crate::computer_use::classify_command(command).is_some() {
         Some(OnceReason::Risky)
     } else if runs_code(command) {
         Some(OnceReason::Interpreter)

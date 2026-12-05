@@ -1,6 +1,7 @@
 import { StyleSheet, Text, View } from 'react-native';
 import type { MobilePermission } from '@/api/types';
 import { Button, Card } from '@/components/ui';
+import { detectMobileComputerUse } from '@/lib/computer-use';
 import { t } from '@/lib/i18n';
 import { monoText, radius, spacing, typeScale, useStyles, type Palette } from '@/theme';
 
@@ -19,10 +20,19 @@ export function PermissionCard({
   onDecide: (allow: boolean) => void;
 }) {
   const styles = useStyles(makeStyles);
+  const computerUse = detectMobileComputerUse(permission);
 
   return (
     <Card style={styles.card}>
-      <Text style={styles.tool}>{permission.toolName}</Text>
+      <View style={styles.headerRow}>
+        <Text style={styles.tool}>{permission.toolName}</Text>
+        {computerUse ? (
+          <View style={styles.rolePill}>
+            <View style={styles.roleDot} />
+            <Text style={styles.roleText}>{t(computerUse.roleKey)}</Text>
+          </View>
+        ) : null}
+      </View>
       <Text style={styles.title}>{permission.title}</Text>
       {permission.headline ? <Text style={styles.headline}>{permission.headline}</Text> : null}
 
@@ -34,6 +44,7 @@ export function PermissionCard({
       ))}
 
       {permission.summary ? <Text style={styles.summary}>{permission.summary}</Text> : null}
+      {computerUse ? <Text style={styles.safetyNote}>{t(computerUse.safetyNoteKey)}</Text> : null}
 
       <View style={styles.actions}>
         <Button
@@ -66,6 +77,12 @@ const makeStyles = (palette: Palette) =>
       gap: spacing.sm,
       marginVertical: spacing.sm,
     },
+    headerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: spacing.xs,
+    },
     tool: {
       alignSelf: 'flex-start',
       backgroundColor: palette.wait,
@@ -76,6 +93,33 @@ const makeStyles = (palette: Palette) =>
       overflow: 'hidden',
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
+    },
+    rolePill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+      backgroundColor: palette.surfaceRaised,
+      borderColor: palette.border,
+      borderWidth: 1,
+      borderRadius: radius.round,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
+    },
+    roleDot: {
+      width: spacing.xs,
+      height: spacing.xs,
+      borderRadius: radius.round,
+      backgroundColor: palette.wait,
+    },
+    roleText: {
+      color: palette.text,
+      fontSize: 11.5,
+      fontWeight: '600',
+    },
+    safetyNote: {
+      color: palette.textMuted,
+      fontSize: 12,
+      lineHeight: 17,
     },
     title: { ...typeScale.heading, color: palette.text },
     headline: { color: palette.textMuted, fontSize: 14, lineHeight: 20 },

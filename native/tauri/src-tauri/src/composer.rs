@@ -118,7 +118,7 @@ pub(crate) async fn start_run(
         crate::usage_limit::maybe_restore_bot_provider(host, id);
     }
     reset_unavailable_agy_model(host, id)?;
-    let request = {
+    let (mut request, pane_for_policy) = {
         let view = host.view();
         let pane = session(&view, id)?;
         let workspace = view.snapshot.workspace(pane.workspace_id()).cloned();
@@ -136,8 +136,10 @@ pub(crate) async fn start_run(
             request.antigravity_grant = Some(grant);
             request.antigravity_card = Some(card);
         }
-        request
+        (request, pane)
     };
+    request.unattended = crate::setup::is_unattended_pane(host, &pane_for_policy);
+    request.computer_use_guidance = crate::setup::computer_use_guidance_enabled(host);
     // C# `PrepareStyleRunRequest`: a styled pane's grants and plan-mode launch, its approval read again (styles.rs).
     let mut request = crate::styles::prepare_run(host, id, request).await?;
     // A queued item keeps the launch decision made when it was queued (C# QueuedComposer.cs:461).

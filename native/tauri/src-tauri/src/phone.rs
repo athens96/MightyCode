@@ -795,7 +795,7 @@ async fn start_request(
         return Started::Failed(error);
     }
     let receipt = Arc::new(Mutex::new(mighty_run::model::RunStartReceipt::default()));
-    let request = {
+    let (mut request, pane_for_policy) = {
         let view = host.view();
         let Some(pane) = view.snapshot.session(id).cloned() else { return Started::Failed("Session not found.".into()) };
         let workspace = view.snapshot.workspace(pane.workspace_id()).cloned();
@@ -813,8 +813,10 @@ async fn start_request(
             request.antigravity_grant = Some(grant);
             request.antigravity_card = Some(card);
         }
-        request
+        (request, pane)
     };
+    request.unattended = crate::setup::is_unattended_pane(host, &pane_for_policy);
+    request.computer_use_guidance = crate::setup::computer_use_guidance_enabled(host);
     // C# `PrepareStyleRunRequest`: the style's grants and plan-mode launch, its approval read again (styles.rs); a queued item keeps
     // the launch decision made when it was queued.
     let mut request = match crate::styles::prepare_run(host, id, request).await {

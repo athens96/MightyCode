@@ -180,7 +180,7 @@ MightyWork MC 프로젝트에 만들었다. id는 트래커의 일감 id다. 단
 
 2026-12-04에 정한 것(MC-240)
 
-1. 첫 묶음은 MC-163 → MC-241 → MC-164이고 0.7.x에 넣는다. 손은 0.8.0에 둔다.
+1. 첫 묶음은 MC-169 → MC-172 → MC-166 → MC-170이고 0.7.1에 넣는다. 내장 브라우저·화면 손은 이후 버전에 둔다.
 2. 사용자의 실제 Chrome에는 붙지 않는다.
 3. 화면 손은 직접 만들지 않고 cua-driver를 앱에 넣는 방향이다. 넣을지의 확정은 MC-169의 답을 보고 한다.
 4. 무인 실행(루프·봇·예약)은 화면 손을 쓰지 못한다.
@@ -198,3 +198,18 @@ MightyWork MC 프로젝트에 만들었다. id는 트래커의 일감 id다. 단
 - cua-driver가 macOS 비공개 API에 기댄다는 말은 다른 회사(Hermes) 문서와 다른 글에만 있고 Cua 문서에는 없다. Lume의 라이선스와 VM 두 개 제한은 보지 못했다.
 - Claude 컴퓨터 유즈의 Team·Enterprise 지원은 2026-12-01에 CLI 문서(순차 공개)와 데스크톱 문서(미지원)가 달랐다. 2026-12-04에 읽은 CLI 문서는 Pro·Max·Ultra만 적는다.
 - 2026-12-04에도 어떤 도구도 돌리지 않았다. Codex 명령 문서의 끝부분, cua-driver의 문제 해결·SDK 문서, Peekaboo의 도구 전체 목록은 읽지 않았다. Cursor와 VS Code는 다시 보지 않았다.
+
+## 0.7.1 공개 스킬 후보 비교 및 기본값 선정 (MC-169, MC-242)
+
+2026-12-04 결정(MC-242)에 따라 0.7.1에서는 호스트 Mac에 드라이버를 임의로 설치하거나 앱을 이중 실행하지 않고 공식 문서·저장소 계약 기준으로 기본값과 선택 대안을 확정했다.
+
+| 역할 | 후보 | 선택 | 고정 버전 | 라이선스 | macOS 권한 대상 | 안전 설정 및 비고 |
+|---|---|---|---|---|---|---|
+| 화면 조작 (`screen`) | `cua-driver` (`trycua/cua`) | **기본 설치** | `0.1.6` | MIT | `CuaDriver.app` (손쉬운 사용·화면 기록) | `CUA_DRIVER_RS_TELEMETRY_ENABLED=false`, `DO_NOT_TRACK=1`, `CUA_DRIVER_PERMISSION_MODE=bounded`, 기본 거절 매니페스트(`~/.config/mightycode/computer-use-manifest.json`, `0600`), 금지 앱 차단 |
+| 화면 조작 (`screen`) | `agent-desktop` (`vercel-labs/agent-desktop`) | 선택 대안 | `0.4.2` | Apache-2.0 | 호스트 앱 (손쉬운 사용·화면 기록) | 기본 헤드리스(`--headed`는 `POLICY_DENIED`), 필요 시 사용자가 선택 설치 |
+| 브라우저 조작 (`browser`) | `agent-browser` (`vercel-labs/agent-browser`) | **기본 설치** | `0.25.0` | Apache-2.0 | 없음 | `AGENT_BROWSER_ALLOWED_DOMAINS=localhost,127.0.0.1,[::1]`, `AGENT_BROWSER_CONFIRM_ACTIONS=1`, `AGENT_BROWSER_CONTENT_BOUNDARIES=1` |
+| 브라우저 조작 (`browser`) | `playwright-cli` (`microsoft/playwright-cli`) | 선택 대안 | `0.1.8` | Apache-2.0 | 없음 | 메모리 임시 프로필 기본, 필요 시 사용자가 선택 설치 |
+
+- 역할당 기본 설치 항목은 정확히 1개씩만 유지(`cua-driver` + `agent-browser`)하며 카탈로그 디코더가 역할당 중복 기본값을 거부한다.
+- 모든 npm 패키지는 정확한 semver(`@x.y.z`), 모든 스킬 저장소는 40자 커밋 SHA로 고정해 `@latest` 실행을 차단한다.
+- 보안 경계: 앱의 명령 분류기·승인 채널·환경 변수·스킬 지침은 협조적 에이전트를 보호하는 가드이며, 호스트 셸 전체를 격리하는 보안 경계는 OS 샌드박스 또는 VM이다.

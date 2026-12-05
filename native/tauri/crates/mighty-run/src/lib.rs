@@ -40,6 +40,7 @@ pub mod claude_tasks;
 pub mod code_mode;
 pub mod codex_approval;
 pub mod compaction;
+pub mod computer_use;
 pub mod daemon;
 pub mod failure;
 pub mod flow_steps;

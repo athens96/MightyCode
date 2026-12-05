@@ -95,6 +95,10 @@ pub struct StartRunRequest {
     pub kept: Option<KeptState>,
     /// MC-226 / MC-227: one-shot usage-limit handoff prefix prepended to the runner's prompt without polluting the visible transcript.
     pub handoff_prefix: Option<String>,
+    /// MC-166: true when launched by an unattended path (loop, bot, schedule, trigger); blocks screen-hand CLIs even under fullAccess.
+    pub unattended: bool,
+    /// MC-166: appends computer-use safety guidance to system/developer instructions when computer-use skills are installed.
+    pub computer_use_guidance: bool,
 }
 
 /// MC-38: what an app that let go of a run (the background daemon keeps it) left for the app that takes it back: its protocol's state
@@ -160,6 +164,8 @@ impl StartRunRequest {
             adopted: false,
             kept: None,
             handoff_prefix: None,
+            unattended: false,
+            computer_use_guidance: false,
         }
     }
 

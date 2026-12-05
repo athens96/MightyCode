@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RunSession } from '../store/models';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import { Conversation } from '../conversation/Conversation';
@@ -23,6 +23,8 @@ import { logText } from './log';
 import { sandboxed } from '../sandbox/sandboxModel';
 import { PreviewButton, PreviewStrip } from '../preview/PreviewStrip';
 import { LoopBand } from '../loops/LoopBand';
+import { detectComputerUseActivity } from './computerUse';
+import { ComputerUseHeaderBadge, ComputerUsePermissionBar } from './ComputerUseBar';
 
 const LazyReferenceBubble = lazy(() => import('./ReferenceBubble').then((m) => ({ default: m.ReferenceBubble })));
 
@@ -86,7 +88,7 @@ export const PaneView = memo(function PaneView({ session: saved }: { session: Ru
   // A view switch clicked a moment ago shows at once (natural submit B4); the same object while none waits for the host.
   const session = useShownSession(saved);
   // Another computer's pane (the remote mirror): its strip under the header; a remote pane's files are on its host: no bubble opens there.
-  const { header, mirror, agentTerminal, remote, ssh, boxed } = useStoreSelector(
+  const { header, mirror, agentTerminal, remote, ssh, boxed, cards } = useStoreSelector(
     (state) => {
       const info = state.shell?.panes.find((p) => p.id === session.id);
       const workspace = state.snapshot?.workspaces.find((w) => w.id === session.workspaceId);
@@ -99,9 +101,14 @@ export const PaneView = memo(function PaneView({ session: saved }: { session: Ru
         ssh: info?.ssh,
         // MC-34: the workspace's agent runs are sandboxed (its badge in the header).
         boxed: sandboxed(workspace),
+        cards: state.cards[session.id],
       };
     },
     shallowEqual,
+  );
+  const computerUse = useMemo(
+    () => (session.kind === 'claude' ? detectComputerUseActivity(session, cards ?? []) : null),
+    [session, cards],
   );
   const agent = session.kind === 'claude' || session.kind === 'shell';
   // An agent pane with a Mighty view always shows it; the conversation stays for the panes that have none.
@@ -159,6 +166,7 @@ export const PaneView = memo(function PaneView({ session: saved }: { session: Ru
       <header className="pane-header">
         <h1 className="visually-hidden" data-testid="pane-title">{session.title}</h1>
         <span className={'pane-status tone-' + (header?.tone ?? 'idle')} title={t('tooltip.pane.status', { status: word })} data-testid="pane-state">{word}</span>
+        <ComputerUseHeaderBadge activity={computerUse} />
         <span className="pane-figures" data-testid="pane-figures" title={header?.help}>
           {header?.timed && <Clock session={session} />}
           {header?.rest}
@@ -186,6 +194,7 @@ export const PaneView = memo(function PaneView({ session: saved }: { session: Ru
         </span>
       </header>
       <LoopBand paneId={session.id} />
+      <ComputerUsePermissionBar activity={computerUse} remote={remote} mirror={Boolean(mirror)} />
       {mirror && <MirrorStrip id={session.id} strip={mirror} />}
       {ssh && <SshBar paneId={session.id} ssh={ssh} />}
       {session.paneWorktree && <WorktreeBar key={'worktree-' + session.id} session={session} />}

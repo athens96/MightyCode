@@ -106,6 +106,8 @@ pub struct ClaudePermissionChannel {
     /// MC-3: a run taken back from the background daemon: its prompt went long ago, so the handshake writes none, and a CLI that
     /// does not answer it (or refuses a second one) does not stop the run.
     adopted: bool,
+    /// MC-166: true for unattended runs (loops, bots, schedules, triggers); screen-hand commands are always auto-denied.
+    unattended: bool,
 }
 
 pub const MAXIMUM_INPUT_BYTES: usize = 65_536;
@@ -122,7 +124,14 @@ impl ClaudePermissionChannel {
             hooks,
             state: Mutex::new(State::default()),
             adopted: false,
+            unattended: false,
         }
+    }
+
+    /// MC-166: marks this channel as an unattended run (loop, bot, schedule, trigger) so screen-hand tools are auto-denied.
+    pub fn with_unattended(mut self, unattended: bool) -> ClaudePermissionChannel {
+        self.unattended = unattended;
+        self
     }
 
     /// MC-3: the channel of a run taken back from the background daemon ([`ClaudePermissionChannel::adopted`]): its `initialize` asks
@@ -314,6 +323,17 @@ impl ClaudePermissionChannel {
             effects.push(Effect::Warning(copy::denied_oversized_input()));
             return Ok(());
         }
+        let computer_use_ctx = crate::computer_use::RunPolicyContext {
+            permission_mode: self.pane_mode.clone(),
+            unattended: self.unattended,
+            provider: "claude".into(),
+        };
+        let computer_use = crate::computer_use::evaluate_tool_call(tool_name, input, &computer_use_ctx);
+        if let crate::computer_use::PolicyDecision::Deny(deny_reason) = &computer_use {
+            self.deny(state, effects, id, tool_use_id, &deny_reason.cli_message())?;
+            effects.push(Effect::Warning(deny_reason.user_warning()));
+            return Ok(());
+        }
         let interaction =
             matches!(meta::prop(request, "requires_user_interaction"), Some(Value::Bool(true))) || tool_name == "AskUserQuestion";
         let details: Vec<&str> = ["title", "description", "decision_reason"]
@@ -339,13 +359,23 @@ impl ClaudePermissionChannel {
             }
             reason.push_str(&copy::metadata_too_large());
         }
+        let summary = match &computer_use {
+            crate::computer_use::PolicyDecision::AllowWithApproval(pres) => {
+                if !reason.is_empty() {
+                    reason.push_str("\n\n");
+                }
+                reason.push_str(&pres.safety_note);
+                pres.summary.clone()
+            }
+            _ => activity::summary(tool_name, Some(input)),
+        };
         let value = ToolPermissionRequest {
             id: id.into(),
             run_id: self.run_id.clone(),
             tool_use_id: tool_use_id.into(),
             tool_name: clean(Some(tool_name), 256, true),
             input_json: display_json,
-            summary: activity::summary(tool_name, Some(input)),
+            summary,
             reason: (!reason.is_empty()).then_some(reason),
             blocked_path: original_path.map(|p| clean(Some(p), 8192, false)),
             state: "pending".into(),
@@ -620,7 +650,11 @@ impl ProviderInput {
             Self::host_prompts(&mut args);
         }
         let input = if request.provider == "gemini" {
-            let sent = crate::checklist::with_instruction(&request.input, &request);
+            let mut sent = crate::checklist::with_instruction(&request.input, &request);
+            if request.computer_use_guidance {
+                sent.push_str("\n\n");
+                sent.push_str(&crate::computer_use::guidance_block(request.unattended));
+            }
             Self::antigravity_user_message(&sent)
         } else {
             Self::prompt_frame(&request.input)

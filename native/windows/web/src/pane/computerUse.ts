@@ -1,0 +1,163 @@
+import type { Card } from '../cards/types';
+import type { RunSession } from '../store/models';
+
+export type ComputerUseRole = 'screen' | 'browser';
+
+export interface ComputerUseActivity {
+  role: ComputerUseRole;
+  tool: string;
+  summary: string;
+  waiting: boolean;
+}
+
+export interface ComputerUsePermissions {
+  applicable: boolean;
+  accessibility: boolean;
+  screenRecording: boolean;
+  granted: boolean;
+}
+
+const MAX_LOG_TAIL_SCAN = 40;
+const MAX_SUMMARY_CHARS = 72;
+
+const SCREEN_TOOLS = new Set(['cua-driver', 'cua-driver-rs', 'cuadriver', 'agent-desktop', '@vercel-labs/agent-desktop']);
+const BROWSER_TOOLS = new Set(['agent-browser', '@vercel-labs/agent-browser', 'playwright-cli', '@playwright/cli']);
+
+function stripHiddenChars(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    const hidden =
+      code === 0x00ad ||
+      (code >= 0x200b && code <= 0x200f) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2060 && code <= 0x2069) ||
+      code === 0xfeff;
+    if (!hidden) out += text[i];
+  }
+  return out;
+}
+
+function normalizeToken(token: string): string {
+  const cleaned = token.replace(/^['"]+|['"]+$/g, '');
+  const parts = cleaned.split(/[/\\]/);
+  const last = (parts[parts.length - 1] ?? cleaned).toLowerCase();
+  return last.replace(/\.(exe|cmd|bat|ps1|app)$/, '');
+}
+
+/**
+ * Classifies a command line or formatted computer-use summary in linear O(N) time without regex backtracking.
+ */
+export function classifyComputerUseText(raw: string): { role: ComputerUseRole; tool: string } | null {
+  if (!raw) return null;
+  const cleaned = stripHiddenChars(raw).trim();
+  if (!cleaned) return null;
+
+  // Match formatted summary prefix from Mighty Code channels: "cua-driver · click (Safari)"
+  const prefix = cleaned.split(' · ')[0]?.trim().toLowerCase() ?? '';
+  if (prefix === 'cua-driver' || prefix === 'agent-desktop') {
+    return { role: 'screen', tool: prefix };
+  }
+  if (prefix === 'agent-browser' || prefix === 'playwright-cli') {
+    return { role: 'browser', tool: prefix };
+  }
+
+  // Scan command segments separated by shell operators (linear split, bounded to first 4 KiB).
+  const bounded = cleaned.length > 4096 ? cleaned.slice(0, 4096) : cleaned;
+  const segments = bounded.split(/[;\n|&]+/);
+  let browserMatch: { role: ComputerUseRole; tool: string } | null = null;
+
+  for (const segment of segments) {
+    const tokens = segment.trim().split(/\s+/).filter(Boolean);
+    let idx = 0;
+    while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!)) idx++;
+    while (idx < tokens.length) {
+      const stem = normalizeToken(tokens[idx]!);
+      if (stem === 'env' || stem === 'npx' || stem === 'bunx' || stem === 'uvx' || stem === 'nohup' || stem === 'command' || stem === 'exec') {
+        idx++;
+        while (idx < tokens.length && (tokens[idx]!.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!))) idx++;
+        continue;
+      }
+      break;
+    }
+    const candidate = tokens[idx];
+    if (!candidate) continue;
+    const stem = normalizeToken(candidate);
+    const bare = candidate.replace(/^['"]+|['"]+$/g, '').toLowerCase().replace(/@[0-9]+\.[0-9]+\.[0-9]+$/, '');
+
+    if (SCREEN_TOOLS.has(stem) || SCREEN_TOOLS.has(bare) || bare.includes('cuadriver.app')) {
+      return { role: 'screen', tool: stem === 'agent-desktop' || bare.includes('agent-desktop') ? 'agent-desktop' : 'cua-driver' };
+    }
+    if (!browserMatch && (BROWSER_TOOLS.has(stem) || BROWSER_TOOLS.has(bare))) {
+      browserMatch = {
+        role: 'browser',
+        tool: stem === 'playwright-cli' || bare.includes('playwright') ? 'playwright-cli' : 'agent-browser',
+      };
+    }
+  }
+  return browserMatch;
+}
+
+function clipOneLine(text: string): string {
+  const single = text.replace(/\s+/g, ' ').trim();
+  return single.length > MAX_SUMMARY_CHARS ? single.slice(0, MAX_SUMMARY_CHARS - 1) + '…' : single;
+}
+
+/**
+ * Detects active or approval-waiting computer-use activity for a pane in bounded O(1) time.
+ * Returns null when the pane is idle without a pending computer-use approval card (clean header when unused).
+ */
+export function detectComputerUseActivity(session: RunSession, cards: readonly Card[]): ComputerUseActivity | null {
+  for (const card of cards) {
+    if (card.kind !== 'permission') continue;
+    const sources = [
+      card.headline ?? '',
+      card.summary ?? '',
+      ...card.fields.map((f) => f.value),
+      card.tool,
+    ];
+    for (const source of sources) {
+      const matched = classifyComputerUseText(source);
+      if (matched) {
+        return {
+          role: matched.role,
+          tool: matched.tool,
+          summary: clipOneLine(card.headline || card.summary || matched.tool),
+          waiting: true,
+        };
+      }
+    }
+  }
+
+  if (session.status !== 'running') return null;
+
+  const logs = session.logs;
+  const start = Math.max(0, logs.length - MAX_LOG_TAIL_SCAN);
+  for (let i = logs.length - 1; i >= start; i--) {
+    const act = logs[i]?.activity;
+    if (!act) continue;
+    if (act.state !== 'running' && act.state !== 'waiting') continue;
+    const matched = classifyComputerUseText(act.summary) ?? classifyComputerUseText(act.toolName ?? '');
+    if (matched) {
+      return {
+        role: matched.role,
+        tool: matched.tool,
+        summary: clipOneLine(act.summary || matched.tool),
+        waiting: act.state === 'waiting',
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether to show the non-intrusive macOS Accessibility / Screen Recording permission bar in the pane.
+ */
+export function shouldShowMacPermissionBar(
+  activity: ComputerUseActivity | null,
+  permissions: ComputerUsePermissions | null,
+  remote: boolean,
+  mirror: boolean,
+): boolean {
+  return !remote && !mirror && activity?.role === 'screen' && permissions !== null && permissions.applicable && !permissions.granted;
+}
