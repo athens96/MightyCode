@@ -7,6 +7,7 @@
 // The audit runs the install scripts themselves in a shell, outside the app's ProcessHost.
 #![allow(clippy::disallowed_methods)]
 
+#[cfg(target_os = "macos")]
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::process::Command;
