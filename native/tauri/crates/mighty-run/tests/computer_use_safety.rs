@@ -10,9 +10,8 @@ use mighty_core::model::RunSettings;
 use mighty_run::antigravity::permissions::{self as agy_perms, RuleVerdict};
 use mighty_run::codex_approval::{CodexApprovalChannel, CodexHooks};
 use mighty_run::computer_use::{
-    self, ComputerUseRole, DEFAULT_BROWSER_ALLOWED_DOMAINS, DenyReason, PolicyDecision, RunPolicyContext,
-    apply_safety_env, classify_command, default_capability_manifest_json, evaluate_command, is_forbidden_app,
-    validate_capability_manifest,
+    self, ComputerUseRole, DEFAULT_BROWSER_ALLOWED_DOMAINS, DenyReason, PolicyDecision, RunPolicyContext, apply_safety_env,
+    classify_command, default_capability_manifest_json, evaluate_command, is_forbidden_app, validate_capability_manifest,
 };
 use mighty_run::model::StartRunRequest;
 use mighty_run::permissions::{ChannelHooks, ClaudePermissionChannel};
@@ -71,11 +70,7 @@ fn read_only_and_plan_modes_deny_both_screen_and_browser_hands() {
             "playwright-cli open http://localhost:4100",
             "npx @playwright/cli@0.1.8 open http://localhost:4100",
         ] {
-            assert_eq!(
-                evaluate_command(cmd, &ctx),
-                PolicyDecision::Deny(DenyReason::ReadOnlyOrPlanMode),
-                "mode={mode} must deny {cmd}"
-            );
+            assert_eq!(evaluate_command(cmd, &ctx), PolicyDecision::Deny(DenyReason::ReadOnlyOrPlanMode), "mode={mode} must deny {cmd}");
         }
     }
 }
@@ -169,13 +164,9 @@ fn claude_permission_channel_auto_denies_blocked_computer_use_and_enriches_allow
     };
 
     // 1. Unattended Claude run auto-denies `cua-driver` without prompting user card.
-    let channel = ClaudePermissionChannel::new(
-        "pane-loop",
-        "{}\n",
-        make_hooks(written.clone(), warnings.clone(), emitted.clone()),
-        "fullAccess",
-    )
-    .with_unattended(true);
+    let channel =
+        ClaudePermissionChannel::new("pane-loop", "{}\n", make_hooks(written.clone(), warnings.clone(), emitted.clone()), "fullAccess")
+            .with_unattended(true);
     let req = json!({
         "type": "control_request",
         "request_id": "req-1",
@@ -199,12 +190,7 @@ fn claude_permission_channel_auto_denies_blocked_computer_use_and_enriches_allow
     let written2 = Arc::new(Mutex::new(Vec::<String>::new()));
     let warnings2 = Arc::new(Mutex::new(Vec::<String>::new()));
     let emitted2 = Arc::new(Mutex::new(Vec::new()));
-    let interactive = ClaudePermissionChannel::new(
-        "pane-user",
-        "{}\n",
-        make_hooks(written2, warnings2, emitted2.clone()),
-        "acceptEdits",
-    );
+    let interactive = ClaudePermissionChannel::new("pane-user", "{}\n", make_hooks(written2, warnings2, emitted2.clone()), "acceptEdits");
     let req2 = json!({
         "type": "control_request",
         "request_id": "req-2",
@@ -330,12 +316,25 @@ fn antigravity_never_allows_computer_use_commands_permanently() {
         "command(agent-browser open http://localhost:4100)",
         "command(playwright-cli open http://localhost:4100)",
     ] {
-        assert_eq!(
-            agy_perms::verdict(rule, Some(&[])),
-            RuleVerdict::Once,
-            "Antigravity rule must never be Always: {rule}"
-        );
+        assert_eq!(agy_perms::verdict(rule, Some(&[])), RuleVerdict::Once, "Antigravity rule must never be Always: {rule}");
     }
+}
+
+#[test]
+fn antigravity_refuses_screen_hand_commands_aimed_at_forbidden_apps() {
+    // Claude and Codex deny these outright; Antigravity must not offer them even once.
+    for rule in [
+        "command(cua-driver click --app 1Password)",
+        "command(cua-driver type --app Terminal 'rm -rf ~')",
+        "command(cua-driver click --app \"System Settings\")",
+        "command(agent-desktop click --app \"Mighty Code\")",
+        "command(d=cua-driver; $d click --app Terminal)",
+    ] {
+        assert_eq!(agy_perms::verdict(rule, Some(&[])), RuleVerdict::Refused, "forbidden-app rule must be refused: {rule}");
+        assert_eq!(agy_perms::text_verdict(rule), RuleVerdict::Refused, "forbidden-app rule must be refused by its text: {rule}");
+    }
+    // A screen-hand command on an allowed app stays a one-time approval.
+    assert_eq!(agy_perms::verdict("command(cua-driver click --app Safari)", Some(&[])), RuleVerdict::Once);
 }
 
 #[test]

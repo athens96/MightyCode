@@ -152,7 +152,9 @@ export function finishStepStates(
 /** MC-248: the merge as a step of the loop: 충돌 해결 → 다시 검사 → 고치기 → 병합, the stage it is at marked. */
 function MergeStepStrip({ step }: { step: LoopMergeStep }) {
   const { t } = useServices();
-  const at = MERGE_STAGES.indexOf(step.stage as (typeof MERGE_STAGES)[number]);
+  // A stuck step that kept failing criteria gave up while repairing: it stays on that stage. Otherwise where it stopped cannot be told.
+  const reached = step.stage === 'stuck' ? ((step.failed?.length ?? 0) > 0 ? 'repairing' : null) : step.stage;
+  const at = reached ? MERGE_STAGES.indexOf(reached as (typeof MERGE_STAGES)[number]) : -1;
   return (
     <div className="loop-merge-step" data-testid="loop-merge-step" data-stage={step.stage}>
       <span className={`tone-dot ${step.stage === 'stuck' ? 'dot-wait' : 'dot-run'}`} aria-hidden="true" />

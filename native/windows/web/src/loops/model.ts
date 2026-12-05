@@ -313,8 +313,9 @@ export function loopOfBotPane(loops: readonly LoopRecord[], paneId: string): Loo
 
 /** MC-208: a loop the person stopped, or whose turn ended badly, goes on from its report (checked first, then repaired) while its pane is
  *  there: the host's `resumable_end`. */
-export function loopContinues(loop: Pick<LoopRecord, 'state' | 'stopReason'>, paneOpen: boolean): boolean {
-  return paneOpen && (loop.state === 'stopped' || loop.state === 'failed') && (loop.stopReason === 'person' || loop.stopReason === 'repairEnded');
+export function loopContinues(loop: Pick<LoopRecord, 'state' | 'stopReason' | 'completedAt'>, paneOpen: boolean): boolean {
+  // MC-249: a completed loop (루프 완료) only waits to be deleted; it never runs again.
+  return paneOpen && !loop.completedAt && (loop.state === 'stopped' || loop.state === 'failed') && (loop.stopReason === 'person' || loop.stopReason === 'repairEnded');
 }
 
 /** MC-191: whether a finished loop's bot may hold unmerged changes to discard, beside merging them. */
@@ -592,7 +593,10 @@ export function mergeStepLine(loop: Pick<LoopRecord, 'mergeStep' | 'criteria'>, 
     case 'merging': return t('loop.ui.merge.now.merging', { base });
     case 'stuck': {
       const reason = step.note === 'appClosed' ? t('loop.ui.merge.appClosed') : (step.note || '');
-      return t('loop.ui.merge.stuck', { reason });
+      const line = t('loop.ui.merge.stuck', { reason });
+      // The contract's give-up carries the criteria that still failed: name them, as the repairing line does.
+      const failed = (step.failed ?? []).map((id) => failedCriterionLabel(id, loop.criteria));
+      return failed.length ? `${line} · ${t('loop.ui.merge.failed', { checks: failed.join(', ') })}` : line;
     }
   }
 }

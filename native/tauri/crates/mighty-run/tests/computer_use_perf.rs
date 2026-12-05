@@ -12,7 +12,10 @@ fn prefilter_preserves_obfuscated_and_ansi_c_matches_while_fast_pathing_benign_c
     assert_eq!(classify_command("$'\\x63ua-driver' screenshot").map(|m| m.role), Some(ComputerUseRole::ScreenHand));
     assert_eq!(classify_command("npx agent-desktop@1.4.0 snapshot").map(|m| m.role), Some(ComputerUseRole::ScreenHand));
     assert_eq!(classify_command("agent-browser open http://localhost:4100").map(|m| m.role), Some(ComputerUseRole::BrowserHand));
-    assert_eq!(classify_command("npx @playwright/cli@0.1.25 open http://localhost:4100").map(|m| m.role), Some(ComputerUseRole::BrowserHand));
+    assert_eq!(
+        classify_command("npx @playwright/cli@0.1.25 open http://localhost:4100").map(|m| m.role),
+        Some(ComputerUseRole::BrowserHand)
+    );
 
     // High-volume benign coding commands must stay fast (zero-allocation prefilter).
     let benign = [

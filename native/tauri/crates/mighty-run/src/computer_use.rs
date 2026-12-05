@@ -81,9 +81,7 @@ impl DenyReason {
             DenyReason::UnattendedScreenHand => {
                 "Screen-hand computer-use commands are blocked in unattended runs (loops, bots, schedules, triggers).".into()
             }
-            DenyReason::ReadOnlyOrPlanMode => {
-                "Computer-use commands are blocked in read-only (manual) or plan permission modes.".into()
-            }
+            DenyReason::ReadOnlyOrPlanMode => "Computer-use commands are blocked in read-only (manual) or plan permission modes.".into(),
             DenyReason::ForbiddenApp(app) => {
                 format!("Computer-use commands targeting forbidden app '{app}' are blocked by Mighty Code safety policy.")
             }
@@ -182,12 +180,7 @@ fn canonicalize_app(raw: &str) -> String {
     let trimmed = cleaned.trim().trim_matches(['"', '\'']);
     let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
     let lower = base.to_ascii_lowercase();
-    lower
-        .strip_suffix(".app")
-        .or_else(|| lower.strip_suffix(".exe"))
-        .unwrap_or(&lower)
-        .trim()
-        .to_string()
+    lower.strip_suffix(".app").or_else(|| lower.strip_suffix(".exe")).unwrap_or(&lower).trim().to_string()
 }
 
 /// Returns true if `name` refers to a forbidden app (Mighty Code, System Settings, password managers, or terminals).
@@ -214,9 +207,7 @@ pub fn is_forbidden_app(name: &str) -> bool {
         }
         // Match suffixed app names like "1Password 8", "Terminal.app", "iTerm2", "System Settings" without heap allocations.
         if forbidden.len() >= 5
-            && stem
-                .strip_prefix(forbidden)
-                .is_some_and(|rest| matches!(rest.as_bytes().first(), Some(b' ' | b'-' | b'_' | b'.')))
+            && stem.strip_prefix(forbidden).is_some_and(|rest| matches!(rest.as_bytes().first(), Some(b' ' | b'-' | b'_' | b'.')))
         {
             return true;
         }
@@ -382,10 +373,105 @@ fn may_reference_computer_use(input: &str) -> bool {
     false
 }
 
-/// A parsed token along with whether it was quoted (preserving raw content for inline shell extraction).
+/// One command of a shell line: its words (quotes removed, escapes decoded) and, for each, whether the shell computes it when it runs
+/// (`$(...)`, `` `...` ``, `$name`), so the word this classifier reads is not the word bash runs.
 #[derive(Debug, Clone)]
 struct ShellSegment {
     tokens: Vec<String>,
+    dynamic: Vec<bool>,
+}
+
+/// Decodes the ANSI-C `$'...'` backslash escape at `chars[i]` (the `\`) the way bash does (`\xHH`, octal `\NNN`, `\uHHHH`,
+/// `\UHHHHHHHH`, `\'`, `\cX`, `\n`, ...), pushes the result onto `word` and returns the index after the escape. Non-ASCII bytes from
+/// `\x`/octal escapes are dropped: they cannot spell a tool name.
+fn decode_ansi_c_escape(chars: &[char], i: usize, word: &mut String) -> usize {
+    let Some(&next) = chars.get(i + 1) else {
+        word.push('\\');
+        return i + 1;
+    };
+    let digits = |start: usize, radix: u32, max: usize| -> (u32, usize) {
+        let mut value = 0u32;
+        let mut n = 0usize;
+        while n < max {
+            let Some(d) = chars.get(start + n).and_then(|c| c.to_digit(radix)) else { break };
+            value = value * radix + d;
+            n += 1;
+        }
+        (value, n)
+    };
+    let push_byte = |word: &mut String, value: u32| {
+        let byte = (value & 0xFF) as u8;
+        if byte.is_ascii() {
+            word.push(byte as char);
+        }
+    };
+    match next {
+        'x' => {
+            let (value, n) = digits(i + 2, 16, 2);
+            if n == 0 {
+                word.push_str("\\x");
+            } else {
+                push_byte(word, value);
+            }
+            i + 2 + n
+        }
+        '0'..='7' => {
+            let (value, n) = digits(i + 1, 8, 3);
+            push_byte(word, value);
+            i + 1 + n
+        }
+        'u' | 'U' => {
+            let (value, n) = digits(i + 2, 16, if next == 'u' { 4 } else { 8 });
+            if n == 0 {
+                word.push('\\');
+                word.push(next);
+            } else if let Some(c) = char::from_u32(value) {
+                word.push(c);
+            }
+            i + 2 + n
+        }
+        'c' => {
+            if let Some(&ctl) = chars.get(i + 2) {
+                word.push(char::from((ctl as u32 & 0x1F) as u8));
+                i + 3
+            } else {
+                word.push_str("\\c");
+                i + 2
+            }
+        }
+        _ => {
+            match next {
+                'a' => word.push('\u{07}'),
+                'b' => word.push('\u{08}'),
+                'e' | 'E' => word.push('\u{1B}'),
+                'f' => word.push('\u{0C}'),
+                'n' => word.push('\n'),
+                'r' => word.push('\r'),
+                't' => word.push('\t'),
+                'v' => word.push('\u{0B}'),
+                '\\' | '\'' | '"' | '?' => word.push(next),
+                other => {
+                    word.push('\\');
+                    word.push(other);
+                }
+            }
+            i + 2
+        }
+    }
+}
+
+/// Whether `$` followed by `next` expands a parameter (`$name`, `${...}`, `$1`, `$@`, ...), which makes the word dynamic.
+fn starts_parameter(next: char) -> bool {
+    next.is_ascii_alphanumeric() || matches!(next, '_' | '{' | '@' | '*' | '#' | '?' | '$' | '!' | '-')
+}
+
+/// How many chars a backslash-newline line continuation at `chars[i]` (the `\`) spans (bash removes it before splitting words), or 0.
+fn line_continuation(chars: &[char], i: usize) -> usize {
+    match (chars.get(i + 1), chars.get(i + 2)) {
+        (Some('\n'), _) => 2,
+        (Some('\r'), Some('\n')) => 3,
+        _ => 0,
+    }
 }
 
 /// Linear O(N) shell lexer that splits commands by unquoted shell separators (`;`, `&&`, `||`, `|`, `&`, `\n`)
@@ -399,21 +485,25 @@ fn parse_shell_segments(input: &str, depth: usize, out: &mut Vec<ShellSegment>) 
     let len = chars.len();
     let mut i = 0usize;
     let mut current_tokens: Vec<String> = Vec::new();
+    let mut current_dynamic: Vec<bool> = Vec::new();
     let mut current_word = String::new();
     let mut in_word = false;
+    let mut word_dynamic = false;
     let mut quote: Option<char> = None;
 
-    let flush_word = |tokens: &mut Vec<String>, word: &mut String, active: &mut bool| {
+    let flush_word = |tokens: &mut Vec<String>, dynamic: &mut Vec<bool>, word: &mut String, active: &mut bool, word_dynamic: &mut bool| {
         if *active {
             tokens.push(std::mem::take(word));
+            dynamic.push(std::mem::take(word_dynamic));
             *active = false;
         }
     };
-    let flush_segment = |out: &mut Vec<ShellSegment>, tokens: &mut Vec<String>| {
+    let flush_segment = |out: &mut Vec<ShellSegment>, tokens: &mut Vec<String>, dynamic: &mut Vec<bool>| {
         if !tokens.is_empty() && out.len() < 128 {
-            out.push(ShellSegment { tokens: std::mem::take(tokens) });
+            out.push(ShellSegment { tokens: std::mem::take(tokens), dynamic: std::mem::take(dynamic) });
         } else {
             tokens.clear();
+            dynamic.clear();
         }
     };
 
@@ -429,21 +519,12 @@ fn parse_shell_segments(input: &str, depth: usize, out: &mut Vec<ShellSegment>) 
                 i += 1;
             }
             Some('$') => {
-                // ANSI-C quoting $'...' (supports \xHH hex escapes).
+                // ANSI-C quoting $'...': `\'` is an escaped quote, not the end.
                 if c == '\'' {
                     quote = None;
                     i += 1;
-                } else if c == '\\' && i + 3 < len && chars[i + 1] == 'x' {
-                    if let (Some(hi), Some(lo)) = (chars[i + 2].to_digit(16), chars[i + 3].to_digit(16)) {
-                        let byte = ((hi << 4) | lo) as u8;
-                        if byte.is_ascii() {
-                            current_word.push(byte as char);
-                        }
-                        i += 4;
-                        continue;
-                    }
-                    current_word.push(c);
-                    i += 1;
+                } else if c == '\\' {
+                    i = decode_ansi_c_escape(&chars, i, &mut current_word);
                 } else {
                     current_word.push(c);
                     i += 1;
@@ -451,8 +532,13 @@ fn parse_shell_segments(input: &str, depth: usize, out: &mut Vec<ShellSegment>) 
             }
             Some('"') => {
                 if c == '\\' && i + 1 < len {
+                    let continuation = line_continuation(&chars, i);
+                    if continuation > 0 {
+                        i += continuation;
+                        continue;
+                    }
                     let next = chars[i + 1];
-                    if matches!(next, '"' | '\\' | '$' | '`' | '\n') {
+                    if matches!(next, '"' | '\\' | '$' | '`') {
                         current_word.push(next);
                         i += 2;
                         continue;
@@ -465,19 +551,30 @@ fn parse_shell_segments(input: &str, depth: usize, out: &mut Vec<ShellSegment>) 
                     let (sub, next_i) = extract_dollar_paren(&chars, i + 2);
                     parse_shell_segments(&sub, depth + 1, out);
                     current_word.push_str(&sub);
+                    word_dynamic = true;
                     i = next_i;
                 } else if c == '`' {
                     let (sub, next_i) = extract_backtick(&chars, i + 1);
                     parse_shell_segments(&sub, depth + 1, out);
                     current_word.push_str(&sub);
+                    word_dynamic = true;
                     i = next_i;
                 } else {
+                    if c == '$' && chars.get(i + 1).is_some_and(|&n| starts_parameter(n)) {
+                        word_dynamic = true;
+                    }
                     current_word.push(c);
                     i += 1;
                 }
             }
             None => {
                 if c == '\\' && i + 1 < len {
+                    let continuation = line_continuation(&chars, i);
+                    if continuation > 0 {
+                        // `cua-\<newline>driver` is one word to bash.
+                        i += continuation;
+                        continue;
+                    }
                     let next = chars[i + 1];
                     // Preserve Windows path separators (`C:\Users\...\cua-driver.exe`) while still unescaping
                     // POSIX shell escapes (`cua\-driver`, `foo\ bar`, `\"`, `\'`).
@@ -503,6 +600,7 @@ fn parse_shell_segments(input: &str, depth: usize, out: &mut Vec<ShellSegment>) 
                     let (sub, next_i) = extract_dollar_paren(&chars, i + 2);
                     parse_shell_segments(&sub, depth + 1, out);
                     in_word = true;
+                    word_dynamic = true;
                     current_word.push_str(&sub);
                     i = next_i;
                     continue;
@@ -511,6 +609,7 @@ fn parse_shell_segments(input: &str, depth: usize, out: &mut Vec<ShellSegment>) 
                     let (sub, next_i) = extract_backtick(&chars, i + 1);
                     parse_shell_segments(&sub, depth + 1, out);
                     in_word = true;
+                    word_dynamic = true;
                     current_word.push_str(&sub);
                     i = next_i;
                     continue;
@@ -522,13 +621,13 @@ fn parse_shell_segments(input: &str, depth: usize, out: &mut Vec<ShellSegment>) 
                     continue;
                 }
                 if matches!(c, ' ' | '\t' | '\r') {
-                    flush_word(&mut current_tokens, &mut current_word, &mut in_word);
+                    flush_word(&mut current_tokens, &mut current_dynamic, &mut current_word, &mut in_word, &mut word_dynamic);
                     i += 1;
                     continue;
                 }
                 if matches!(c, ';' | '\n' | '|' | '&') {
-                    flush_word(&mut current_tokens, &mut current_word, &mut in_word);
-                    flush_segment(out, &mut current_tokens);
+                    flush_word(&mut current_tokens, &mut current_dynamic, &mut current_word, &mut in_word, &mut word_dynamic);
+                    flush_segment(out, &mut current_tokens, &mut current_dynamic);
                     // Handle && or ||
                     if (c == '&' || c == '|') && i + 1 < len && chars[i + 1] == c {
                         i += 2;
@@ -538,10 +637,13 @@ fn parse_shell_segments(input: &str, depth: usize, out: &mut Vec<ShellSegment>) 
                     continue;
                 }
                 if c == '(' || c == ')' {
-                    flush_word(&mut current_tokens, &mut current_word, &mut in_word);
-                    flush_segment(out, &mut current_tokens);
+                    flush_word(&mut current_tokens, &mut current_dynamic, &mut current_word, &mut in_word, &mut word_dynamic);
+                    flush_segment(out, &mut current_tokens, &mut current_dynamic);
                     i += 1;
                     continue;
+                }
+                if c == '$' && chars.get(i + 1).is_some_and(|&n| starts_parameter(n)) {
+                    word_dynamic = true;
                 }
                 in_word = true;
                 current_word.push(c);
@@ -553,8 +655,8 @@ fn parse_shell_segments(input: &str, depth: usize, out: &mut Vec<ShellSegment>) 
             }
         }
     }
-    flush_word(&mut current_tokens, &mut current_word, &mut in_word);
-    flush_segment(out, &mut current_tokens);
+    flush_word(&mut current_tokens, &mut current_dynamic, &mut current_word, &mut in_word, &mut word_dynamic);
+    flush_segment(out, &mut current_tokens, &mut current_dynamic);
 }
 
 fn extract_dollar_paren(chars: &[char], start: usize) -> (String, usize) {
@@ -647,7 +749,14 @@ fn match_tool_token(token: &str) -> Option<(ComputerUseRole, &'static str)> {
     }
 }
 
-fn inspect_segment(tokens: &[String], depth: usize) -> Option<CommandMatch> {
+/// Classifies one command's `tokens`. `dynamic` says which words the shell computes when it runs; when the command word is one of
+/// them, `mentioned` (a tool the decoded command line names anywhere) is taken as the command, conservatively.
+fn inspect_segment(
+    tokens: &[String],
+    dynamic: &[bool],
+    mentioned: Option<(ComputerUseRole, &'static str)>,
+    depth: usize,
+) -> Option<CommandMatch> {
     if depth > 4 || tokens.is_empty() {
         return None;
     }
@@ -668,9 +777,7 @@ fn inspect_segment(tokens: &[String], depth: usize) -> Option<CommandMatch> {
         match stem.as_str() {
             "env" => {
                 at += 1;
-                while at < tokens.len()
-                    && (tokens[at].starts_with('-') || is_env_assignment(&tokens[at]))
-                {
+                while at < tokens.len() && (tokens[at].starts_with('-') || is_env_assignment(&tokens[at])) {
                     if tokens[at] == "-S" && at + 1 < tokens.len() {
                         // `env -S "cua-driver click ..."` splits and executes its argument as a command line.
                         let split_cmd = if at + 2 < tokens.len() {
@@ -696,9 +803,13 @@ fn inspect_segment(tokens: &[String], depth: usize) -> Option<CommandMatch> {
                 }
             }
             "command" | "builtin" | "exec" | "nohup" | "time" | "caffeinate" | "sudo" | "stdbuf" | "nice" | "arch" | "setsid" => {
+                // `exec -a NAME cmd` and `sudo -a TYPE cmd` take an argument with `-a`; other launchers' `-a` does not.
+                let a_takes_value = matches!(stem.as_str(), "exec" | "sudo");
                 at += 1;
                 while at < tokens.len() && tokens[at].starts_with('-') {
-                    if matches!(tokens[at].as_str(), "-n" | "-u" | "-g" | "-i" | "-o" | "-e") && at + 1 < tokens.len() {
+                    let takes_value =
+                        matches!(tokens[at].as_str(), "-n" | "-u" | "-g" | "-i" | "-o" | "-e") || (a_takes_value && tokens[at] == "-a");
+                    if takes_value && at + 1 < tokens.len() {
                         at += 2;
                     } else {
                         at += 1;
@@ -738,17 +849,16 @@ fn inspect_segment(tokens: &[String], depth: usize) -> Option<CommandMatch> {
             "bash" | "sh" | "zsh" | "dash" | "ksh" | "fish" => {
                 if let Some(pos) = tokens[at + 1..].iter().position(|t| {
                     t.starts_with('-') && !t.starts_with("--") && t[1..].bytes().all(|b| b.is_ascii_alphabetic()) && t.contains('c')
-                }) {
-                    if let Some(script) = tokens.get(at + 1 + pos + 1) {
-                        return classify_command_depth(script, depth + 1);
-                    }
+                }) && let Some(script) = tokens.get(at + 1 + pos + 1)
+                {
+                    return classify_command_depth(script, depth + 1);
                 }
                 return None;
             }
             "eval" | "iex" | "invoke-expression" => {
                 let tail = &tokens[at + 1..];
                 if tail.len() > 1
-                    && let Some(found) = inspect_segment(tail, depth + 1)
+                    && let Some(found) = inspect_segment(tail, dynamic.get(at + 1..).unwrap_or_default(), mentioned, depth + 1)
                 {
                     return Some(found);
                 }
@@ -762,7 +872,8 @@ fn inspect_segment(tokens: &[String], depth: usize) -> Option<CommandMatch> {
                 }) {
                     let tail = &tokens[at + 1 + pos + 1..];
                     if tail.len() > 1
-                        && let Some(found) = inspect_segment(tail, depth + 1)
+                        && let Some(found) =
+                            inspect_segment(tail, dynamic.get(at + 1 + pos + 1..).unwrap_or_default(), mentioned, depth + 1)
                     {
                         return Some(found);
                     }
@@ -777,7 +888,8 @@ fn inspect_segment(tokens: &[String], depth: usize) -> Option<CommandMatch> {
                 if let Some(pos) = tokens[at + 1..].iter().position(|t| t.eq_ignore_ascii_case("/c") || t.eq_ignore_ascii_case("/k")) {
                     let tail = &tokens[at + 1 + pos + 1..];
                     if tail.len() > 1
-                        && let Some(found) = inspect_segment(tail, depth + 1)
+                        && let Some(found) =
+                            inspect_segment(tail, dynamic.get(at + 1 + pos + 1..).unwrap_or_default(), mentioned, depth + 1)
                     {
                         return Some(found);
                     }
@@ -809,7 +921,8 @@ fn inspect_segment(tokens: &[String], depth: usize) -> Option<CommandMatch> {
         return None;
     }
 
-    let (role, tool) = match_tool_token(&tokens[at])?;
+    // A computed command word (`$(echo cua-driver)`, `` `...` ``, `$d`) is whatever the line names, if it names a tool.
+    let (role, tool) = match_tool_token(&tokens[at]).or_else(|| mentioned.filter(|_| dynamic.get(at).copied().unwrap_or(false)))?;
     let args = &tokens[at + 1..];
     let (subcommand, target, forbidden_app) = extract_args_info(role, args);
     Some(CommandMatch { role, tool, subcommand, target, forbidden_app })
@@ -839,17 +952,16 @@ fn extract_args_info(role: ComputerUseRole, args: &[String]) -> (Option<String>,
             continue;
         }
         if matches!(lower.as_str(), "--app" | "--application" | "--target" | "--bundle-id" | "--bundle" | "--window" | "--process" | "-a")
+            && let Some(val) = args.get(i + 1)
         {
-            if let Some(val) = args.get(i + 1) {
-                if target.is_none() {
-                    target = Some(val.clone());
-                }
-                if role == ComputerUseRole::ScreenHand && forbidden_app.is_none() && is_forbidden_app(val) {
-                    forbidden_app = Some(val.clone());
-                }
-                i += 2;
-                continue;
+            if target.is_none() {
+                target = Some(val.clone());
             }
+            if role == ComputerUseRole::ScreenHand && forbidden_app.is_none() && is_forbidden_app(val) {
+                forbidden_app = Some(val.clone());
+            }
+            i += 2;
+            continue;
         }
         if !arg.starts_with('-') {
             if subcommand.is_none() {
@@ -904,6 +1016,20 @@ fn find_forbidden_app_in_oversized(lower: &str) -> Option<String> {
     None
 }
 
+/// The tool a decoded command line names anywhere in its words (`d=cua-driver`, `$(echo cua-driver)`), the screen hand first: what a
+/// computed command word may turn out to be.
+fn mentioned_tool(segments: &[ShellSegment]) -> Option<(ComputerUseRole, &'static str)> {
+    const NAMES: [(&str, ComputerUseRole, &str); 5] = [
+        ("cua-driver", ComputerUseRole::ScreenHand, "cua-driver"),
+        ("cuadriver", ComputerUseRole::ScreenHand, "cua-driver"),
+        ("agent-desktop", ComputerUseRole::ScreenHand, "agent-desktop"),
+        ("agent-browser", ComputerUseRole::BrowserHand, "agent-browser"),
+        ("playwright-cli", ComputerUseRole::BrowserHand, "playwright-cli"),
+    ];
+    let words: Vec<String> = segments.iter().flat_map(|s| &s.tokens).map(|t| t.to_ascii_lowercase()).collect();
+    NAMES.iter().find(|(name, ..)| words.iter().any(|w| w.contains(name))).map(|&(_, role, tool)| (role, tool))
+}
+
 fn classify_command_depth(command: &str, depth: usize) -> Option<CommandMatch> {
     if command.trim().is_empty() || depth > 4 || !may_reference_computer_use(command) {
         return None;
@@ -918,9 +1044,7 @@ fn classify_command_depth(command: &str, depth: usize) -> Option<CommandMatch> {
             ("playwright-cli", ComputerUseRole::BrowserHand, "playwright-cli"),
         ] {
             if lower.contains(needle) {
-                let forbidden_app = (role == ComputerUseRole::ScreenHand)
-                    .then(|| find_forbidden_app_in_oversized(&lower))
-                    .flatten();
+                let forbidden_app = (role == ComputerUseRole::ScreenHand).then(|| find_forbidden_app_in_oversized(&lower)).flatten();
                 return Some(CommandMatch { role, tool, subcommand: None, target: None, forbidden_app });
             }
         }
@@ -928,10 +1052,11 @@ fn classify_command_depth(command: &str, depth: usize) -> Option<CommandMatch> {
     }
     let mut segments = Vec::new();
     parse_shell_segments(command, depth, &mut segments);
+    let mentioned = if segments.iter().any(|s| s.dynamic.contains(&true)) { mentioned_tool(&segments) } else { None };
     // Prioritize ScreenHand over BrowserHand if a chained command invokes both (strictest rule wins).
     let mut first_browser: Option<CommandMatch> = None;
     for seg in &segments {
-        if let Some(found) = inspect_segment(&seg.tokens, depth) {
+        if let Some(found) = inspect_segment(&seg.tokens, &seg.dynamic, mentioned, depth) {
             if found.role == ComputerUseRole::ScreenHand {
                 return Some(found);
             }
@@ -952,10 +1077,7 @@ pub fn classify_command(command: &str) -> Option<CommandMatch> {
 pub fn classify_tool_call(tool_name: &str, input: &Value) -> Option<CommandMatch> {
     let lower_tool = tool_name.to_ascii_lowercase();
     if matches!(tool_name, "Bash" | "command_execution" | "shell" | "run_command" | "RunCommand") {
-        let cmd = input
-            .get("command")
-            .or_else(|| input.get("cmd"))
-            .and_then(Value::as_str)?;
+        let cmd = input.get("command").or_else(|| input.get("cmd")).and_then(Value::as_str)?;
         return classify_command(cmd);
     }
     // Direct MCP screen-hand tools (e.g. mcp__cua_driver__click, mcp__agent_desktop__screenshot)
@@ -976,11 +1098,7 @@ pub fn classify_tool_call(tool_name: &str, input: &Value) -> Option<CommandMatch
         let sub = tool_name.rsplit("__").next().map(str::to_string);
         return Some(CommandMatch {
             role: ComputerUseRole::ScreenHand,
-            tool: if lower_tool.contains("agent_desktop") || lower_tool.contains("agent-desktop") {
-                "agent-desktop"
-            } else {
-                "cua-driver"
-            },
+            tool: if lower_tool.contains("agent_desktop") || lower_tool.contains("agent-desktop") { "agent-desktop" } else { "cua-driver" },
             subcommand: sub,
             target,
             forbidden_app,
@@ -1056,11 +1174,7 @@ pub fn format_action_summary(matched: &CommandMatch) -> String {
 /// Always turns off telemetry, enables content boundaries & confirmation actions for browser hand,
 /// sets default localhost-only domain allowlist if unset or wildcard, enforces bounded mode, and
 /// signals screen-hand denial for unattended / read-only runs.
-pub fn apply_safety_env(
-    env: &mut BTreeMap<String, String>,
-    ctx: &RunPolicyContext,
-    manifest_path: Option<&Path>,
-) {
+pub fn apply_safety_env(env: &mut BTreeMap<String, String>, ctx: &RunPolicyContext, manifest_path: Option<&Path>) {
     // Telemetry off by default (MC-172 / MC-166)
     env.insert("CUA_DRIVER_RS_TELEMETRY_ENABLED".into(), "false".into());
     env.insert("CUA_DRIVER_RS_UPDATE_CHECK".into(), "false".into());
@@ -1071,9 +1185,7 @@ pub fn apply_safety_env(
     // Browser-hand guardrails (vercel-labs/agent-browser)
     env.insert("AGENT_BROWSER_CONTENT_BOUNDARIES".into(), "1".into());
     env.insert("AGENT_BROWSER_CONFIRM_ACTIONS".into(), "1".into());
-    let needs_default_allowlist = env
-        .get("AGENT_BROWSER_ALLOWED_DOMAINS")
-        .is_none_or(|v| v.trim().is_empty() || v.contains('*'));
+    let needs_default_allowlist = env.get("AGENT_BROWSER_ALLOWED_DOMAINS").is_none_or(|v| v.trim().is_empty() || v.contains('*'));
     if needs_default_allowlist {
         env.insert("AGENT_BROWSER_ALLOWED_DOMAINS".into(), DEFAULT_BROWSER_ALLOWED_DOMAINS.into());
     }
@@ -1111,7 +1223,8 @@ pub fn guidance_block(unattended: bool) -> String {
         );
     }
     lines.push(
-        "- Security boundary note: these rules guide cooperative agents; strong isolation requires the OS sandbox or a virtual machine.".to_string(),
+        "- Security boundary note: these rules guide cooperative agents; strong isolation requires the OS sandbox or a virtual machine."
+            .to_string(),
     );
     lines.push("</computer-use-safety>".to_string());
     lines.join("\n")

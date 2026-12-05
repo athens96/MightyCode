@@ -118,22 +118,24 @@ fn start_rejects_unknown_agent_cli_flag_models_and_nul_bytes() {
 }
 
 #[test]
-fn phone_forget_refuses_to_remove_record_that_resumed_concurrently() {
+fn phone_forget_refuses_to_complete_record_that_resumed_concurrently() {
     let mut records = vec![sample_record("l1", LoopState::Passed), sample_record("l2", LoopState::Stopped)];
     assert!(loops::phone_forget_record_ready(&records, "l1").is_ok());
 
-    // Simulate a concurrent resume moving l1 back to Running (or Paused) between work_left().await and store deletion.
+    // Simulate a concurrent resume moving l1 back to Running (or Paused) between work_left().await and the store.
     records[0].state = LoopState::Running;
-    assert_eq!(loops::remove_finished_loop_record(&mut records, "l1"), Err("loop.host.error.notFinished"));
-    assert_eq!(records.len(), 2, "running loop must never be dropped by a racing phone forget");
+    assert_eq!(loops::complete_finished_loop_record(&mut records, "l1", "t1"), Err("loop.host.error.notFinished"));
+    assert!(records[0].completed_at.is_none(), "running loop must never be completed by a racing phone forget");
 
     records[0].state = LoopState::Paused;
-    assert_eq!(loops::remove_finished_loop_record(&mut records, "l1"), Err("loop.host.error.notFinished"));
-    assert_eq!(records.len(), 2, "paused loop must never be dropped by a racing phone forget");
+    assert_eq!(loops::complete_finished_loop_record(&mut records, "l1", "t1"), Err("loop.host.error.notFinished"));
+    assert!(records[0].completed_at.is_none(), "paused loop must never be completed by a racing phone forget");
 
-    // A genuinely finished loop is removed cleanly; missing ids report notFound.
-    assert!(loops::remove_finished_loop_record(&mut records, "l2").is_ok());
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].id, "l1");
-    assert_eq!(loops::remove_finished_loop_record(&mut records, "l2"), Err("loop.host.error.notFound"));
+    // MC-249: a finished loop is completed and kept with its report, as the desktop's 루프 완료; a second call keeps the first time.
+    assert_eq!(loops::complete_finished_loop_record(&mut records, "l2", "t1"), Ok(true));
+    assert_eq!(records.len(), 2, "the phone's complete keeps the record");
+    assert_eq!(records[1].completed_at.as_deref(), Some("t1"));
+    assert_eq!(loops::complete_finished_loop_record(&mut records, "l2", "t2"), Ok(false));
+    assert_eq!(records[1].completed_at.as_deref(), Some("t1"));
+    assert_eq!(loops::complete_finished_loop_record(&mut records, "gone", "t1"), Err("loop.host.error.notFound"));
 }

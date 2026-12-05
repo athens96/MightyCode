@@ -259,9 +259,9 @@ pub fn computer_use_permissions(fresh: bool) -> mighty_tools::setup::computer_us
     }
     #[cfg(target_os = "macos")]
     {
+        use mighty_tools::setup::computer_use::MacScreenPermissions;
         use std::sync::{Mutex, OnceLock};
         use std::time::{Duration, Instant};
-        use mighty_tools::setup::computer_use::MacScreenPermissions;
 
         static CACHE: OnceLock<Mutex<Option<(Instant, MacScreenPermissions)>>> = OnceLock::new();
         let slot = CACHE.get_or_init(|| Mutex::new(None));
@@ -273,11 +273,7 @@ pub fn computer_use_permissions(fresh: bool) -> mighty_tools::setup::computer_us
             return perms;
         }
         let raw = os::computer_use::passive_permissions();
-        let perms = MacScreenPermissions {
-            applicable: true,
-            accessibility: raw.accessibility,
-            screen_recording: raw.screen_recording,
-        };
+        let perms = MacScreenPermissions { applicable: true, accessibility: raw.accessibility, screen_recording: raw.screen_recording };
         if let Ok(mut guard) = slot.lock() {
             *guard = Some((Instant::now(), perms));
         }

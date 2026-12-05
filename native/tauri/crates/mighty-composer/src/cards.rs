@@ -578,10 +578,8 @@ pub fn request_card(i: &CardInputs) -> Option<Card> {
         return Some(Card::Permission(Box::new(network_card(current, pending.len(), l))));
     }
     let pres = ToolPermissionPresentation::make(&current.tool_name, &current.input_json, l);
-    let is_computer_use_summary = matches!(
-        current.summary.split(" · ").next(),
-        Some("cua-driver" | "agent-desktop" | "agent-browser" | "playwright-cli")
-    );
+    let is_computer_use_summary =
+        matches!(current.summary.split(" · ").next(), Some("cua-driver" | "agent-desktop" | "agent-browser" | "playwright-cli"));
     let headline = if is_computer_use_summary {
         match pres.headline {
             Some(h) if !h.trim().is_empty() && h.contains(&current.summary) => Some(h),

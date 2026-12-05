@@ -752,6 +752,11 @@ fn judge(rule: &str, folders: &[String], plain: &dyn Fn(&str) -> bool) -> RuleVe
     if name != "command" {
         return RuleVerdict::Always;
     }
+    // A screen-hand command aimed at a forbidden app (Mighty Code, a terminal, System Settings, a password manager) is never offered,
+    // not even once: the Claude and Codex channels deny it outright ([`crate::computer_use::evaluate_match`], rule 3).
+    if crate::computer_use::classify_command(argument).is_some_and(|m| m.forbidden_app.is_some()) {
+        return RuleVerdict::Refused;
+    }
     if command_reason(argument).is_none() && plain_command_line(argument) { RuleVerdict::Always } else { RuleVerdict::Once }
 }
 

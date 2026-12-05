@@ -43,11 +43,7 @@ const SCREEN_RECORDING_SETTINGS_URL: &str = "x-apple.systempreferences:com.apple
 fn open_fixed_settings(url: &str) -> Result<(), String> {
     objc2::rc::autoreleasepool(|_| {
         let address = NSURL::URLWithString(&NSString::from_str(url)).ok_or("not an address")?;
-        if NSWorkspace::sharedWorkspace().openURL(&address) {
-            Ok(())
-        } else {
-            Err("System Settings did not open".into())
-        }
+        if NSWorkspace::sharedWorkspace().openURL(&address) { Ok(()) } else { Err("System Settings did not open".into()) }
     })
 }
 

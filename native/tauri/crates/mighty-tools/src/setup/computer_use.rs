@@ -32,12 +32,8 @@ pub const AGENT_SKILL_ROOTS: [&str; 3] = [".claude/skills", ".codex/skills", ".g
 pub const ALLOWED_HOSTS: [&str; 3] = ["cua.ai", "github.com", "raw.githubusercontent.com"];
 
 /// GitHub repositories permitted inside `computer-use-catalog.json`.
-pub const ALLOWED_REPOSITORIES: [&str; 4] = [
-    "trycua/cua",
-    "vercel-labs/agent-desktop",
-    "vercel-labs/agent-browser",
-    "microsoft/playwright-cli",
-];
+pub const ALLOWED_REPOSITORIES: [&str; 4] =
+    ["trycua/cua", "vercel-labs/agent-desktop", "vercel-labs/agent-browser", "microsoft/playwright-cli"];
 
 /// Allowed locale keys for catalog items (closed catalog validation & locale usage tracking).
 pub const KNOWN_KEYS: [&str; 14] = [
@@ -209,11 +205,7 @@ impl ComputerUseCatalog {
 
     /// Default-install tool IDs for `platform` (at most one screen hand and one browser hand).
     pub fn default_ids_for(&self, platform: SetupPlatform) -> Vec<String> {
-        self.items
-            .iter()
-            .filter(|item| item.default_install && item.entry(platform).is_some())
-            .map(|item| item.id.clone())
-            .collect()
+        self.items.iter().filter(|item| item.default_install && item.entry(platform).is_some()).map(|item| item.id.clone()).collect()
     }
 
     /// Strictly decodes `computer-use-catalog.json`, enforcing pinned versions (zero `@latest`),
@@ -240,15 +232,10 @@ impl ComputerUseCatalog {
             if !seen_ids.insert(item.id.clone()) {
                 return Err(err(format!("duplicate item id '{}'", item.id)));
             }
-            if item.default_install {
-                if let Some(prev) = defaults_by_role.insert(item.role, item.id.clone()) {
-                    return Err(err(format!(
-                        "multiple defaultInstall items for role '{}': '{}' and '{}'",
-                        item.role.as_str(),
-                        prev,
-                        item.id
-                    )));
-                }
+            if item.default_install
+                && let Some(prev) = defaults_by_role.insert(item.role, item.id.clone())
+            {
+                return Err(err(format!("multiple defaultInstall items for role '{}': '{}' and '{}'", item.role.as_str(), prev, item.id)));
             }
             items.push(item);
         }
@@ -303,9 +290,7 @@ fn is_valid_semver(s: &str) -> bool {
 
 fn is_valid_sha40(s: &str) -> bool {
     let bytes = s.as_bytes();
-    bytes.len() == 40
-        && bytes.iter().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        && !bytes.iter().all(|&b| b == bytes[0])
+    bytes.len() == 40 && bytes.iter().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) && !bytes.iter().all(|&b| b == bytes[0])
 }
 
 fn is_safe_ident(s: &str) -> bool {
@@ -321,10 +306,7 @@ fn is_safe_subpath(s: &str) -> bool {
         return false;
     }
     s.split('/').all(|seg| {
-        !seg.is_empty()
-            && seg != "."
-            && seg != ".."
-            && seg.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        !seg.is_empty() && seg != "." && seg != ".." && seg.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     })
 }
 
@@ -355,7 +337,13 @@ fn decode_https_url(raw: &str, ctx: &str, require_github_repo: bool) -> Result<U
 
 fn decode_pinned_npm_package(pkg: &str, ctx: &str) -> Result<String, CatalogError> {
     let lower = pkg.to_ascii_lowercase();
-    if lower.contains("@latest") || lower.contains("@next") || lower.contains("@canary") || pkg.contains('*') || pkg.contains('^') || pkg.contains('~') {
+    if lower.contains("@latest")
+        || lower.contains("@next")
+        || lower.contains("@canary")
+        || pkg.contains('*')
+        || pkg.contains('^')
+        || pkg.contains('~')
+    {
         return Err(err(format!("{ctx}: npm package '{pkg}' must be pinned to an exact semver, never @latest or a range")));
     }
     let (name, version) = if let Some(rest) = pkg.strip_prefix('@') {
@@ -404,10 +392,8 @@ fn decode_item(val: &Value, idx: usize) -> Result<ComputerUseItem, CatalogError>
         "browser" => ToolRole::Browser,
         other => return Err(err(format!("{ctx}.role '{other}' must be 'screen' or 'browser'"))),
     };
-    let default_install = obj
-        .get("defaultInstall")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| err(format!("{ctx}.defaultInstall must be a boolean")))?;
+    let default_install =
+        obj.get("defaultInstall").and_then(Value::as_bool).ok_or_else(|| err(format!("{ctx}.defaultInstall must be a boolean")))?;
     let license = req_str(obj, "license", &ctx)?.to_string();
     let pinned_version = req_str(obj, "pinnedVersion", &ctx)?;
     if !is_valid_semver(pinned_version) {
@@ -416,7 +402,8 @@ fn decode_item(val: &Value, idx: usize) -> Result<ComputerUseItem, CatalogError>
 
     let skill_obj = as_object(obj.get("skill").ok_or_else(|| err(format!("{ctx}.skill missing")))?, &format!("{ctx}.skill"))?;
     check_keys(skill_obj, &["repository", "commit", "subpath", "folder"], &format!("{ctx}.skill"))?;
-    let repository = decode_https_url(req_str(skill_obj, "repository", &format!("{ctx}.skill"))?, &format!("{ctx}.skill.repository"), true)?;
+    let repository =
+        decode_https_url(req_str(skill_obj, "repository", &format!("{ctx}.skill"))?, &format!("{ctx}.skill.repository"), true)?;
     let commit = req_str(skill_obj, "commit", &format!("{ctx}.skill"))?;
     if !is_valid_sha40(commit) {
         return Err(err(format!("{ctx}.skill.commit must be a 40-char lowercase hex SHA")));
@@ -461,12 +448,7 @@ fn decode_item(val: &Value, idx: usize) -> Result<ComputerUseItem, CatalogError>
         permission_target_key: known_key("permissionTargetKey")?,
         telemetry_key: known_key("telemetryKey")?,
         boundary_key: known_key("boundaryKey")?,
-        skill: SkillSource {
-            repository,
-            commit: commit.to_string(),
-            subpath: subpath.to_string(),
-            folder: folder.to_string(),
-        },
+        skill: SkillSource { repository, commit: commit.to_string(), subpath: subpath.to_string(), folder: folder.to_string() },
         platforms,
     })
 }
@@ -510,16 +492,15 @@ fn decode_platform_entry(val: &Value, platform: SetupPlatform, ctx: &str) -> Res
         }
         "npmGlobal" => {
             check_keys(inst_obj, &["kind", "package"], &format!("{ctx}.install"))?;
-            let pkg = decode_pinned_npm_package(req_str(inst_obj, "package", &format!("{ctx}.install"))?, &format!("{ctx}.install.package"))?;
+            let pkg =
+                decode_pinned_npm_package(req_str(inst_obj, "package", &format!("{ctx}.install"))?, &format!("{ctx}.install.package"))?;
             ComputerUseRecipe::NpmGlobal { package: pkg }
         }
         other => return Err(err(format!("{ctx}.install.kind '{other}' is unsupported"))),
     };
 
-    let prereqs_arr = obj
-        .get("prerequisites")
-        .and_then(Value::as_array)
-        .ok_or_else(|| err(format!("{ctx}.prerequisites must be an array")))?;
+    let prereqs_arr =
+        obj.get("prerequisites").and_then(Value::as_array).ok_or_else(|| err(format!("{ctx}.prerequisites must be an array")))?;
     let mut prerequisites = Vec::with_capacity(prereqs_arr.len());
     for prereq in prereqs_arr {
         let p = prereq.as_str().ok_or_else(|| err(format!("{ctx}.prerequisites entries must be strings")))?;
@@ -555,10 +536,7 @@ pub fn skill_directories(home: &Path, folder: &str) -> Vec<PathBuf> {
 
 /// Checks how many of the 3 agent skill folders contain `SKILL.md` for `item` under `home`.
 pub fn count_installed_skills(home: &Path, item: &ComputerUseItem) -> usize {
-    skill_directories(home, &item.skill.folder)
-        .into_iter()
-        .filter(|dir| dir.join("SKILL.md").is_file())
-        .count()
+    skill_directories(home, &item.skill.folder).into_iter().filter(|dir| dir.join("SKILL.md").is_file()).count()
 }
 
 /// Fast O(1)-ish check used at run start to determine whether any bundled computer-use skill is installed.
@@ -701,10 +679,7 @@ pub fn mac_step_body(item: &ComputerUseItem) -> Option<String> {
             )
         }
         ComputerUseRecipe::NpmGlobal { package } => {
-            format!(
-                "DO_NOT_TRACK='1' npm install -g {}",
-                mac::quote(package),
-            )
+            format!("DO_NOT_TRACK='1' npm install -g {}", mac::quote(package),)
         }
     };
 
@@ -779,10 +754,7 @@ pub fn windows_step_body(item: &ComputerUseItem) -> Option<String> {
             )
         }
         ComputerUseRecipe::NpmGlobal { package } => {
-            format!(
-                "$env:DO_NOT_TRACK = '1'; npm install -g {}",
-                script::quote(package),
-            )
+            format!("$env:DO_NOT_TRACK = '1'; npm install -g {}", script::quote(package),)
         }
     };
 
@@ -872,11 +844,9 @@ pub fn should_show_upgrade_offer(
     }
     let catalog = ComputerUseCatalog::bundled();
     let defaults = catalog.default_ids_for(platform);
-    defaults.iter().any(|id| {
-        results
-            .get(id)
-            .is_none_or(|r| !matches!(r.state, SetupProbeState::Installed | SetupProbeState::NeedsAttention))
-    })
+    defaults
+        .iter()
+        .any(|id| results.get(id).is_none_or(|r| !matches!(r.state, SetupProbeState::Installed | SetupProbeState::NeedsAttention)))
 }
 
 /// Persists that the user has seen or dismissed the one-time upgrade offer.

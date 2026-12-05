@@ -109,6 +109,7 @@ const GROUP_TONES: Record<LoopGroup, 'wait' | 'run' | 'done'> = {
   waiting: 'wait',
   running: 'run',
   finished: 'done',
+  completed: 'done',
 };
 
 const EMPTY_LOOPS: readonly MobileLoop[] = [];

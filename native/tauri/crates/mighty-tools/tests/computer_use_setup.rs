@@ -3,6 +3,9 @@
 //! macOS bash (`bash -n`) & Windows scriptless PowerShell scripts, passive macOS TCC probing,
 //! one-time upgrade offer state, and Settings › 구성 요소 rendering.
 
+// `bash -n` checks the rendered install script directly, outside the app's ProcessHost.
+#![allow(clippy::disallowed_methods)]
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
@@ -16,12 +19,10 @@ use mighty_native::tokens::Theme;
 use mighty_native::ui::{Env, Ui};
 use mighty_native::view::{Place, View};
 use mighty_platform::{PrefValue, PrefsStore, Result as PlatformResult};
-use serde_json::Value;
 use mighty_tools::setup::catalog::SetupPlatform;
 use mighty_tools::setup::computer_use::{
-    self, AGENT_SKILL_ROOTS, ComputerUseCatalog, ComputerUseProbeResult, MacScreenPermissions, PREF_OFFER_SEEN, ToolRole,
-    evaluate_probe, mac_step_body, mark_upgrade_offer_seen, script_steps, should_show_upgrade_offer, skill_directories,
-    windows_step_body,
+    self, AGENT_SKILL_ROOTS, ComputerUseCatalog, ComputerUseProbeResult, MacScreenPermissions, PREF_OFFER_SEEN, ToolRole, evaluate_probe,
+    mac_step_body, mark_upgrade_offer_seen, script_steps, should_show_upgrade_offer, skill_directories, windows_step_body,
 };
 use mighty_tools::setup::mac::{self, MacScriptLabels};
 use mighty_tools::setup::probe::SetupProbeState;
@@ -31,6 +32,7 @@ use mighty_tools::view::components::{
     self, ComponentActions, ComponentsActions, ComponentsModel, ComponentsView, ComputerUseActions, ComputerUseSection,
 };
 use mighty_updates::view::{CliUpdateActions, CliUpdateBox};
+use serde_json::Value;
 
 #[derive(Default)]
 struct MemPrefs(Mutex<BTreeMap<String, PrefValue>>);
@@ -138,13 +140,7 @@ fn macos_and_windows_install_scripts_place_multi_agent_skills_safely_without_lat
     // macOS script
     let mac_steps = script_steps(&ids, SetupPlatform::MacOS, &catalog);
     assert_eq!(mac_steps.len(), 2);
-    let rendered_mac = mac::render(
-        &mac_steps,
-        &MacScriptLabels::localized(),
-        "/Users/tester",
-        "/tmp/started",
-        "/tmp/done",
-    );
+    let rendered_mac = mac::render(&mac_steps, &MacScriptLabels::localized(), "/Users/tester", "/tmp/started", "/tmp/done");
     assert!(!rendered_mac.contains("@latest"));
     assert!(rendered_mac.contains("https://cua.ai/driver/install.sh"));
     assert!(rendered_mac.contains("CUA_DRIVER_RS_VERSION='0.73.1'"));
@@ -164,12 +160,7 @@ fn macos_and_windows_install_scripts_place_multi_agent_skills_safely_without_lat
     }
     #[cfg(target_os = "macos")]
     {
-        let status = Command::new("/bin/bash")
-            .arg("-n")
-            .arg("-c")
-            .arg(&rendered_mac)
-            .status()
-            .expect("bash -n runs on macOS");
+        let status = Command::new("/bin/bash").arg("-n").arg("-c").arg(&rendered_mac).status().expect("bash -n runs on macOS");
         assert!(status.success(), "macOS install script failed bash -n syntax validation:\n{rendered_mac}");
     }
 
@@ -177,19 +168,15 @@ fn macos_and_windows_install_scripts_place_multi_agent_skills_safely_without_lat
     let win_steps = script_steps(&ids, SetupPlatform::Windows, &catalog);
     assert_eq!(win_steps.len(), 2);
     let env = BTreeMap::from([("USERPROFILE".into(), r"C:\Users\tester".into())]);
-    let rendered_win = script::render(
-        &win_steps,
-        &SetupScriptLabels::localized(),
-        &env,
-        r"C:\Temp\started",
-        r"C:\Temp\done",
-    );
+    let rendered_win = script::render(&win_steps, &SetupScriptLabels::localized(), &env, r"C:\Temp\started", r"C:\Temp\done");
     assert!(!rendered_win.contains("@latest"));
     assert!(!rendered_win.contains("/bin/bash"), "Windows script must never call bash");
     assert!(!rendered_win.contains(".sh'"), "Windows script must never invoke .sh installer");
-    assert!(rendered_win.contains(
-        "Invoke-MightyScript 'https://cua.ai/driver/install.ps1' -ScriptArguments @('-NoAutoStart', '-NoConnect', '-NoTest')"
-    ));
+    assert!(
+        rendered_win.contains(
+            "Invoke-MightyScript 'https://cua.ai/driver/install.ps1' -ScriptArguments @('-NoAutoStart', '-NoConnect', '-NoTest')"
+        )
+    );
     assert!(rendered_win.contains("$env:CUA_DRIVER_RS_VERSION = '0.73.1'"));
     assert!(rendered_win.contains("CUA_DRIVER_RS_TELEMETRY_ENABLED = 'false'"));
     assert!(rendered_win.contains("CUA_TELEMETRY = '0'"));

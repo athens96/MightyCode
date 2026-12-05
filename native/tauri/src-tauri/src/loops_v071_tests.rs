@@ -49,14 +49,9 @@ fn phone_resume_is_refused_when_loops_switch_is_off_while_pause_and_stop_remain_
 
     // Loops switch ON: `resume` is allowed for a modern paired device and still refused (403) for a legacy device.
     assert!(check_with_enabled(&LoopAction::Resume("loop-1".into()), true, &visible, "dev-1", &l).is_ok());
-    let legacy = check_with_enabled(
-        &LoopAction::Resume("loop-1".into()),
-        true,
-        &visible,
-        mighty_platform::pairing::identity_file::LEGACY,
-        &l,
-    )
-    .unwrap_err();
+    let legacy =
+        check_with_enabled(&LoopAction::Resume("loop-1".into()), true, &visible, mighty_platform::pairing::identity_file::LEGACY, &l)
+            .unwrap_err();
     assert!(matches!(legacy, MobileError::Request { status: 403, .. }));
 }
 
@@ -67,7 +62,8 @@ fn local_counted_rescan_catches_cfg_any_replacing_cfg_test_and_rejects_symlinks(
     std::fs::create_dir_all(&src_dir).unwrap();
     let file = src_dir.join("lib.rs");
 
-    let original = b"pub fn ok() -> bool { true }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn stays_true() { assert!(super::ok()); }\n}\n";
+    let original =
+        b"pub fn ok() -> bool { true }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn stays_true() { assert!(super::ok()); }\n}\n";
     std::fs::write(&file, original).unwrap();
     let canonical = std::fs::canonicalize(&dir.0).unwrap();
 
@@ -102,4 +98,17 @@ fn local_counted_rescan_catches_cfg_any_replacing_cfg_test_and_rejects_symlinks(
             "symlinks must never be followed during counted rescan"
         );
     }
+}
+
+/// MC-249 review: a completed loop (루프 완료) only waits to be deleted; 계속 never takes it up again.
+#[test]
+fn a_completed_loop_cannot_be_resumed() {
+    use mighty_delegation::loops::{LoopRecord, LoopState, LoopStop};
+    let mut record = LoopRecord::draft("loop-1".into(), "pane-1", "ws-1", "goal", Vec::new());
+    record.state = LoopState::Stopped;
+    record.stop_reason = Some(LoopStop::Person);
+    record.finished_at = Some("2026-12-05T00:00:00Z".into());
+    assert!(crate::loops::resumable_end(&record), "stopped by the person: it may go on");
+    record.completed_at = Some("2026-12-06T00:00:00Z".into());
+    assert!(!crate::loops::resumable_end(&record), "completed: it may not");
 }

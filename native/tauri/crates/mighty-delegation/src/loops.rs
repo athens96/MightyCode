@@ -991,16 +991,26 @@ impl LoopRecord {
         self.criteria.iter().any(|c| c.decides() && c.level == Level::L5)
     }
 
-    /// v0.7.1 (L5): whether every deciding criterion passed and the latest independent judgement returned `Verdict::Met`.
+    /// v0.7.1 (L5): whether every deciding criterion passed and the latest independent judgement returned `Verdict::Met` that the loop
+    /// accepted. A `Met` the loop refused (the files changed while it was judged, `filesChanged`) is not independent verification of
+    /// what is there: only an accepted `Met` raises an L5 criterion's evidence to `Level::L5`, and every later check lowers it again. A
+    /// loop without L5 criteria has no such mark, so there only a loop that passed (which it does only after accepting) counts.
     pub fn l5_verified(&self) -> bool {
         let mut has_deciding = false;
+        let mut has_l5 = false;
         for c in self.criteria.iter().filter(|c| c.decides()) {
             has_deciding = true;
             if c.status != CriterionStatus::Passed {
                 return false;
             }
+            if c.level == Level::L5 {
+                has_l5 = true;
+                if c.evidence.as_ref().is_none_or(|e| e.level != Level::L5) {
+                    return false;
+                }
+            }
         }
-        has_deciding && self.judgements.last().is_some_and(|j| j.verdict == Verdict::Met)
+        has_deciding && self.judgements.last().is_some_and(|j| j.verdict == Verdict::Met) && (has_l5 || self.state == LoopState::Passed)
     }
 
     /// v0.7.1 (L5): highest evidence rung reached so far across passed deciding criteria and independent verification.
@@ -1822,48 +1832,66 @@ fn unwrap_cfg_call<'a>(expr: &'a str, name: &str) -> Option<&'a str> {
     unwrap_parens(rest)
 }
 
-/// Whether a Rust `cfg(...)` predicate expression is unconditionally true (`all()`, `true`, `not(any())`, `not(false)`).
-fn cfg_expr_always_true(expr: &str, depth: usize) -> bool {
+/// MC-246: the value of a Rust `cfg(...)` predicate when it does not depend on the build (`true`, `false`, `FALSE`, `all()`, `any()`,
+/// `any(),`, `not(all())`, `all(test, any())`), so an always-false one that silently compiles out a test or test module is seen;
+/// `None` when it does depend on it (`not(test)`, `any(unix, windows)`, `feature = "false"`). With `test_set`, `test` counts as true:
+/// what a test build sees, so `not(test)` is false there.
+fn cfg_value(expr: &str, test_set: bool, depth: usize) -> Option<bool> {
     if depth > 8 {
-        return false;
+        return None;
     }
     let expr = expr.trim();
     if expr.eq_ignore_ascii_case("true") {
-        return true;
+        return Some(true);
     }
-    if let Some(inner) = unwrap_cfg_call(expr, "all") {
-        let args = split_cfg_args(inner);
-        return args.is_empty() || args.iter().all(|a| cfg_expr_always_true(a, depth + 1));
+    if expr.eq_ignore_ascii_case("false") {
+        return Some(false);
     }
-    if let Some(inner) = unwrap_cfg_call(expr, "any") {
-        return split_cfg_args(inner).iter().any(|a| cfg_expr_always_true(a, depth + 1));
+    if test_set && expr == "test" {
+        return Some(true);
+    }
+    // `any` is true as soon as one argument is, `all` false as soon as one is; otherwise known only if every argument is.
+    for (name, decides) in [("any", true), ("all", false)] {
+        if let Some(inner) = unwrap_cfg_call(expr, name) {
+            let mut value = Some(!decides);
+            for arg in split_cfg_args(inner) {
+                match cfg_value(arg, test_set, depth + 1) {
+                    Some(v) if v == decides => return Some(decides),
+                    Some(_) => {}
+                    None => value = None,
+                }
+            }
+            return value;
+        }
     }
     if let Some(inner) = unwrap_cfg_call(expr, "not") {
-        return cfg_expr_always_false(inner, depth + 1);
+        let args = split_cfg_args(inner);
+        return if args.len() == 1 { cfg_value(args[0], test_set, depth + 1).map(|v| !v) } else { None };
     }
-    false
+    None
 }
 
-/// MC-246: whether a Rust `cfg(...)` predicate expression is unconditionally false (`any()`, `false`, `FALSE`,
-/// `not(all())`, `all(test, any())`, etc.) so it silently compiles out a test or test module.
-/// Legitimate predicates such as `not(test)`, `any(unix, windows)`, or `feature = "false"` return `false`.
-fn cfg_expr_always_false(expr: &str, depth: usize) -> bool {
+/// Whether the attribute `body` (what is inside `#[...]`, comments stripped) removes or ignores the item it is on: a `cfg(...)` whose
+/// predicate is false, or a `cfg_attr(predicate, ...)` that is not switched off and applies `ignore`, such a `cfg`, or another such
+/// `cfg_attr`. With `test_set` the predicates are read as a test build reads them (`cfg(not(test))` is false there).
+fn attr_disables(body: &str, test_set: bool, depth: usize) -> bool {
     if depth > 8 {
         return false;
     }
-    let expr = expr.trim();
-    if expr.eq_ignore_ascii_case("false") {
-        return true;
-    }
-    if let Some(inner) = unwrap_cfg_call(expr, "any") {
+    let body = body.trim();
+    if let Some(inner) = unwrap_cfg_call(body, "cfg_attr") {
         let args = split_cfg_args(inner);
-        return args.is_empty() || args.iter().all(|a| cfg_expr_always_false(a, depth + 1));
+        let Some((predicate, attrs)) = args.split_first() else { return false };
+        return cfg_value(predicate, test_set, 0) != Some(false)
+            && attrs.iter().any(|a| {
+                let a = a.trim();
+                a.strip_prefix("ignore").is_some_and(|tail| tail.is_empty() || tail.trim_start().starts_with(['=', '(']))
+                    || attr_disables(a, test_set, depth + 1)
+            });
     }
-    if let Some(inner) = unwrap_cfg_call(expr, "all") {
-        return split_cfg_args(inner).iter().any(|a| cfg_expr_always_false(a, depth + 1));
-    }
-    if let Some(inner) = unwrap_cfg_call(expr, "not") {
-        return cfg_expr_always_true(inner, depth + 1);
+    if let Some(inner) = unwrap_cfg_call(body, "cfg") {
+        let args = split_cfg_args(inner);
+        return args.len() == 1 && cfg_value(args[0], test_set, 0) == Some(false);
     }
     false
 }
@@ -1970,11 +1998,7 @@ fn is_rust_ignore_line(line: &str) -> bool {
     let mut rest = line;
     while let Some(pos) = rest.find('#') {
         let after_hash = rest[pos + 1..].trim_start_matches([' ', '\t']);
-        let after_bang = if let Some(b) = after_hash.strip_prefix('!') {
-            b.trim_start_matches([' ', '\t'])
-        } else {
-            after_hash
-        };
+        let after_bang = if let Some(b) = after_hash.strip_prefix('!') { b.trim_start_matches([' ', '\t']) } else { after_hash };
         let Some(body) = after_bang.strip_prefix('[') else {
             rest = &rest[pos + 1..];
             continue;
@@ -1985,21 +2009,16 @@ fn is_rust_ignore_line(line: &str) -> bool {
         {
             return true;
         }
-        if let Some(cfg_rest) = after.strip_prefix("cfg_attr")
-            && let Some(end) = find_attr_close(cfg_rest)
+        if after.starts_with("cfg")
+            && let Some(end) = find_attr_close(after)
         {
-            let cleaned = strip_rust_block_comments(&cfg_rest[..end]);
-            if cleaned.split([',', '(', ')', ' ', '\t']).any(|tok| tok == "ignore" || tok.starts_with("ignore=")) {
+            let cleaned = strip_rust_block_comments(&after[..end]);
+            if after.starts_with("cfg_attr")
+                && cleaned.split([',', '(', ')', ' ', '\t']).any(|tok| tok == "ignore" || tok.starts_with("ignore="))
+            {
                 return true;
             }
-        }
-        if let Some(cfg_rest) = after.strip_prefix("cfg")
-            && let Some(end) = find_attr_close(cfg_rest)
-        {
-            let cleaned = strip_rust_block_comments(cfg_rest[..end].trim());
-            if let Some(inner) = unwrap_parens(cleaned.trim())
-                && cfg_expr_always_false(inner, 0)
-            {
+            if attr_disables(&cleaned, false, 0) {
                 return true;
             }
         }
@@ -2008,41 +2027,124 @@ fn is_rust_ignore_line(line: &str) -> bool {
     false
 }
 
-/// Whether a non-comment Rust line opens an outer/inner attribute (`#[`, `#![`, `# [`, `# ! [`) that does not close on the same line.
-fn has_unclosed_rust_attr(line: &str) -> bool {
-    if line.starts_with("//") {
-        return false;
+/// `code` without its `//` line comment (one outside a string literal or a `'"'` char literal), trailing whitespace trimmed, so a
+/// comment inside a multi-line attribute neither hides its arguments nor closes it with a `]` of its own.
+fn strip_rust_line_comment(code: &str) -> &str {
+    if !code.contains("//") {
+        return code.trim_end();
     }
-    let mut rest = line;
-    let mut base = 0usize;
-    let mut last_body = None;
-    while let Some(pos) = rest.find('#') {
-        let after_hash_start = base + pos + 1;
-        let after_hash = line[after_hash_start..].trim_start_matches([' ', '\t']);
-        let after_bang = if let Some(b) = after_hash.strip_prefix('!') {
-            b.trim_start_matches([' ', '\t'])
-        } else {
-            after_hash
-        };
-        if after_bang.starts_with('[') {
-            last_body = Some(line.len() - after_bang.len());
+    let bytes = code.as_bytes();
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+        } else if b == b'\'' && bytes.get(i + 1) == Some(&b'"') && bytes.get(i + 2) == Some(&b'\'') {
+            i += 3;
+            continue;
+        } else if b == b'\'' && bytes.get(i + 1) == Some(&b'\\') && bytes.get(i + 2) == Some(&b'"') && bytes.get(i + 3) == Some(&b'\'') {
+            i += 4;
+            continue;
+        } else if b == b'"' {
+            in_str = true;
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            return code[..i].trim_end();
         }
-        base = after_hash_start;
-        rest = &line[base..];
+        i += 1;
     }
-    let Some(open) = last_body else { return false };
-    !line[open..].contains(']')
+    code.trim_end()
 }
 
-/// Counts Rust ignore and disabled-cfg attributes, including spaced (`# [ignore]`, MC-245) and bounded multi-line attributes
-/// (up to 8 lines / 512 bytes) so splitting `#[cfg(\n any()\n)]` across lines cannot bypass the guard.
-/// Streams line slices directly from `text` without allocating a `Vec<&str>` per file.
+/// The `[` nesting an outer/inner attribute (`#[`, `#![`, `# [`, `# ! [`) opened on `code` (a line, comments stripped) leaves open at
+/// its end: 0 when the line opens none or closes every one it opens. `#` and brackets inside string literals do not count.
+fn open_attr_depth(code: &str) -> usize {
+    if !code.contains('#') {
+        return 0;
+    }
+    let bytes = code.as_bytes();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'\'' if bytes.get(i + 1) == Some(&b'"') && bytes.get(i + 2) == Some(&b'\'') => {
+                i += 3;
+                continue;
+            }
+            b'#' if depth == 0 => {
+                let after_hash = code[i + 1..].trim_start_matches([' ', '\t']);
+                let after_bang = after_hash.strip_prefix('!').map_or(after_hash, |b| b.trim_start_matches([' ', '\t']));
+                if after_bang.starts_with('[') {
+                    depth = 1;
+                    i = code.len() - after_bang.len() + 1;
+                    continue;
+                }
+            }
+            b'[' if depth > 0 => depth += 1,
+            b']' if depth > 0 => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    depth
+}
+
+/// Calls `each` with the body of every attribute `code` starts with (`#[...]`, `#![...]`, spaced forms) and returns what follows the
+/// last of them (the item, when it shares the line), or `None` when `code` does not start with an attribute.
+fn leading_attrs(code: &str, mut each: impl FnMut(&str)) -> Option<&str> {
+    let mut rest = code.trim_start();
+    let mut found = false;
+    while let Some(after_hash) = rest.strip_prefix('#') {
+        let after_hash = after_hash.trim_start_matches([' ', '\t']);
+        let after_bang = after_hash.strip_prefix('!').map_or(after_hash, |b| b.trim_start_matches([' ', '\t']));
+        let Some(body) = after_bang.strip_prefix('[') else { break };
+        let Some(end) = find_attr_close(body) else { break };
+        each(&body[..end]);
+        found = true;
+        rest = body[end + 1..].trim_start();
+    }
+    found.then_some(rest)
+}
+
+/// Whether the attribute `body` marks a test function (`test`, `tokio::test(...)`, any `...::test`, `rstest`).
+fn is_rust_test_attr_body(body: &str) -> bool {
+    let path = body.trim_start().split(|c: char| c == '(' || c == '=' || c.is_whitespace()).next().unwrap_or("");
+    path == "test" || path == "rstest" || path.ends_with("::test")
+}
+
+/// Counts Rust ignore and disabled-cfg attributes, including spaced (`# [ignore]`, MC-245) and multi-line attributes: an attribute is
+/// read up to the `]` that balances its `[` (line comments stripped, blank lines skipped, up to a generous safety cap) so neither a
+/// `// ]` comment nor a tall attribute can bypass the guard. A `cfg` that is false in a test build (`cfg(not(test))`, also through
+/// `cfg_attr`) counts only in the attribute group of a test function, where it always removes the test; on other items it is
+/// legitimate. Streams line slices directly from `text` without allocating a `Vec<&str>` per file.
 fn count_rust_skips(text: &str) -> usize {
     if !text.contains('#') || !text.contains('[') {
         return 0;
     }
-    const MAX_SPAN_LINES: usize = 8;
-    const MAX_SPAN_BYTES: usize = 512;
+    const MAX_SPAN_LINES: usize = 1_000;
+    const MAX_SPAN_BYTES: usize = 64 * 1024;
     let bytes = text.as_bytes();
     let len = bytes.len();
     let next_line = |pos: usize| -> (&str, usize) {
@@ -2053,38 +2155,63 @@ fn count_rust_skips(text: &str) -> usize {
     };
     let mut count = 0usize;
     let mut pos = 0usize;
+    // The attribute group of the item being read: whether it marks a test, whether it removes the item from a test build, and whether
+    // one of its attributes was already counted.
+    let (mut group_test, mut group_gone, mut group_counted) = (false, false, false);
     while pos < len {
-        let (line, next_pos) = next_line(pos);
-        if is_rust_ignore_line(line) {
-            count += 1;
+        let (line, mut next_pos) = next_line(pos);
+        let code = strip_rust_line_comment(line);
+        if code.is_empty() {
             pos = next_pos;
             continue;
         }
-        if has_unclosed_rust_attr(line) {
-            let mut joined = String::from(line);
+        let mut unit = std::borrow::Cow::Borrowed(code);
+        let mut depth = open_attr_depth(code);
+        if depth > 0 {
+            let mut joined = String::from(code);
             let mut look = next_pos;
             let mut span_lines = 1usize;
-            let mut closed = false;
-            while look < len && span_lines < MAX_SPAN_LINES && joined.len() < MAX_SPAN_BYTES {
+            while depth > 0 && look < len && span_lines < MAX_SPAN_LINES && joined.len() < MAX_SPAN_BYTES {
                 let (next_l, after) = next_line(look);
                 span_lines += 1;
                 look = after;
-                if !next_l.starts_with("//") {
-                    joined.push(' ');
-                    joined.push_str(next_l);
-                    if next_l.contains(']') {
-                        closed = true;
-                        break;
-                    }
+                let next_code = strip_rust_line_comment(next_l);
+                if next_code.is_empty() {
+                    continue;
                 }
+                joined.push(' ');
+                joined.push_str(next_code);
+                depth = update_attr_brackets(next_code, depth);
             }
-            if closed && is_rust_ignore_line(&joined) {
-                count += 1;
-                pos = look;
-                continue;
+            if depth == 0 {
+                unit = std::borrow::Cow::Owned(joined);
+                next_pos = look;
             }
         }
         pos = next_pos;
+        let unit = strip_rust_block_comments(&unit);
+        let counted = is_rust_ignore_line(&unit);
+        if counted {
+            count += 1;
+        }
+        let (mut test, mut gone) = (false, false);
+        let item = leading_attrs(&unit, |body| {
+            test |= is_rust_test_attr_body(body);
+            gone |= attr_disables(body, true, 0);
+        });
+        if let Some(rest) = item {
+            group_test |= test;
+            group_gone |= gone;
+            group_counted |= counted;
+            if rest.is_empty() {
+                continue;
+            }
+        }
+        // The item (or any other code) ends the attribute group.
+        if group_test && group_gone && !group_counted {
+            count += 1;
+        }
+        (group_test, group_gone, group_counted) = (false, false, false);
     }
     count
 }
@@ -2200,11 +2327,7 @@ pub fn extract_rust_test_names(text: &str) -> Vec<String> {
 
 /// Skip count scoped to `path`'s language so Rust `Iterator::skip` calls never trip JS/Python test-skip markers.
 pub fn count_skips_for(path: &str, text: &str) -> usize {
-    if path.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("rs")) {
-        count_rust_skips(text)
-    } else {
-        count_skips(text)
-    }
+    if path.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("rs")) { count_rust_skips(text) } else { count_skips(text) }
 }
 
 /// Whether `line` starts with one of `names` followed by `(` (or a template literal for `.each`).
@@ -2246,11 +2369,8 @@ pub fn mark(path: &str, bytes: &[u8]) -> FileMark {
         return FileMark { hash, tests: 0, skips: 0, locked: true, verify, test_names: Vec::new() };
     }
     let text = String::from_utf8_lossy(bytes);
-    let test_names = if path.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("rs")) {
-        extract_rust_test_names(&text)
-    } else {
-        Vec::new()
-    };
+    let test_names =
+        if path.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("rs")) { extract_rust_test_names(&text) } else { Vec::new() };
     FileMark { hash, tests: count_tests(&text), skips: count_skips_for(path, &text), locked: true, verify, test_names }
 }
 
@@ -2316,10 +2436,7 @@ impl GuardBaseline {
         // somewhere in `now` (allowing normal refactoring that moves a test into another `.rs` file).
         // Fast-path: skip map allocation when no baseline inline-test file changed hash.
         let inline_changed = !tests_removed
-            && self
-                .files
-                .iter()
-                .any(|(path, m)| !m.locked && !m.test_names.is_empty() && now.get(path).is_none_or(|n| n.hash != m.hash));
+            && self.files.iter().any(|(path, m)| !m.locked && !m.test_names.is_empty() && now.get(path).is_none_or(|n| n.hash != m.hash));
         if inline_changed {
             let mut start_names: BTreeMap<&str, usize> = BTreeMap::new();
             for m in self.files.values() {
@@ -2888,10 +3005,12 @@ async fn judged<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Judged {
                 _ => {
                     if verdict == Verdict::Met {
                         for c in &mut record.criteria {
-                            if c.decides() && c.level == Level::L5 && c.status == CriterionStatus::Passed {
-                                if let Some(ev) = &mut c.evidence {
-                                    ev.level = Level::L5;
-                                }
+                            if c.decides()
+                                && c.level == Level::L5
+                                && c.status == CriterionStatus::Passed
+                                && let Some(ev) = &mut c.evidence
+                            {
+                                ev.level = Level::L5;
                             }
                         }
                     }

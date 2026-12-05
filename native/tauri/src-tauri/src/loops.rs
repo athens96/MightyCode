@@ -1947,11 +1947,7 @@ async fn scan(folder: &Path, locked_also: Vec<String>, counted_also: Vec<String>
     counted.sort();
     counted.dedup();
     // Other Rust sources that may hold inline tests: counted (tests and skips), never locked.
-    let mut sources: Vec<String> = all
-        .iter()
-        .filter(|p| p.ends_with(".rs") && !loops::is_protected(p))
-        .map(|p| p.to_string())
-        .collect();
+    let mut sources: Vec<String> = all.iter().filter(|p| p.ends_with(".rs") && !loops::is_protected(p)).map(|p| p.to_string()).collect();
     sources.truncate(loops::MAXIMUM_PROTECTED_FILES);
     let folder = folder.to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
@@ -2165,7 +2161,8 @@ async fn scan_ssh(
     // so replacing `#[cfg(test)]` with `#[cfg(any())]` over SSH is still scanned and flagged.
     for chunk in counted.chunks(ssh_wt::GUARD_READ_CHUNK) {
         let chunk_vec = chunk.to_vec();
-        let script = ssh_wt::guard_read_script(&dir_for_counted, &chunk_vec, loops::MAXIMUM_COUNTED_BYTES, false).ok_or(SshScanError::Ssh)?;
+        let script =
+            ssh_wt::guard_read_script(&dir_for_counted, &chunk_vec, loops::MAXIMUM_COUNTED_BYTES, false).ok_or(SshScanError::Ssh)?;
         let ended = folder_for_counted.exec(&script, None, Duration::from_secs(60), batch_cap).await.map_err(|_| SshScanError::Ssh)?;
         if ended.code != 0 {
             return Err(SshScanError::Ssh);
@@ -2569,6 +2566,11 @@ fn parse_usage_limit_fallback(value: &Value) -> Option<Option<String>> {
 }
 
 impl After {
+    /// Whether a judge was chosen (an L5 criterion needs one).
+    pub(crate) fn has_judge(&self) -> bool {
+        self.judge.is_some()
+    }
+
     /// The page's `improve`, `judge`, and optional `usageLimitFallback`; None (refused) when one of them is invalid.
     pub(crate) fn read(args: &Value) -> Option<After> {
         let improve = match &args["improve"] {
@@ -3116,8 +3118,10 @@ fn find_lost_turn(host: &Host, record: LoopRecord) -> LoopRecord {
 
 /// MC-208: a loop that ended by the person's hand, or because its turn ended badly, rather than by its own rule: it can go on from
 /// where it is (checked first, then repaired), once the person has fixed what stopped it.
+/// MC-249: never once the person completed it (루프 완료): a completed loop is a kept record that only waits to be deleted.
 pub fn resumable_end(record: &LoopRecord) -> bool {
-    matches!(record.state, LoopState::Stopped | LoopState::Failed)
+    record.completed_at.is_none()
+        && matches!(record.state, LoopState::Stopped | LoopState::Failed)
         && matches!(record.stop_reason, Some(LoopStop::Person | LoopStop::RepairEnded))
 }
 
@@ -3678,15 +3682,7 @@ pub(crate) fn phone_forget_record_ready(records: &[LoopRecord], id: &str) -> Res
     Ok(())
 }
 
-/// Atomically removes `id` from `records` only if it is still finished, closing the TOCTOU window
-/// between async worktree checks and store deletion.
-pub(crate) fn remove_finished_loop_record(records: &mut Vec<LoopRecord>, id: &str) -> Result<(), &'static str> {
-    phone_forget_record_ready(records, id)?;
-    records.retain(|r| r.id != id);
-    Ok(())
-}
-
-/// Phone-safe version of [`forget`]: never opens a blocking desktop modal dialog (the phone already asked).
+/// Phone-safe version of [`complete`]: never opens a blocking desktop modal dialog (the phone already asked).
 /// Refuses to drop unmerged work unless `discard` is explicitly true, and re-checks loop/pane state after async git checks.
 pub async fn forget_from_phone(host: &Arc<Host>, id: &str, discard: bool) -> Result<(), String> {
     let l = host.locale;
@@ -3736,16 +3732,29 @@ pub async fn forget_from_phone(host: &Arc<Host>, id: &str, discard: bool) -> Res
             }
         }
     }
-    with_store(host, |s| match remove_finished_loop_record(&mut s.loops, id) {
-        Ok(()) => (Ok(()), true),
+    // MC-249: as the desktop's 루프 완료 ([`complete`]): the record and its report stay in the 완료 group; only [`delete`] removes them.
+    let now = time::now_o();
+    with_store(host, |s| match complete_finished_loop_record(&mut s.loops, id, &now) {
+        Ok(changed) => (Ok(()), changed),
         Err(key) => (Err(l.get(key)), false),
     })?;
     if let Some(file) = guard_path(host, id) {
         let _ = std::fs::remove_file(file);
     }
-    crate::loop_rounds::forget(host, id);
     push(host);
     Ok(())
+}
+
+/// Atomically marks `id` completed at `now` only if it is still finished (the phone's 루프 완료), closing the TOCTOU window between the
+/// async worktree checks and the store; true when it changed. A loop already completed keeps its first time.
+pub(crate) fn complete_finished_loop_record(records: &mut [LoopRecord], id: &str, now: &str) -> Result<bool, &'static str> {
+    phone_forget_record_ready(records, id)?;
+    let record = records.iter_mut().find(|r| r.id == id).ok_or("loop.host.error.notFound")?;
+    if record.completed_at.is_some() {
+        return Ok(false);
+    }
+    record.completed_at = Some(now.to_string());
+    Ok(true)
 }
 
 /// The page's `limits`: the defaults when it sends none; None (refused) when it sends any it cannot read, so one mistyped value never

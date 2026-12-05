@@ -13,13 +13,12 @@ fn streaming_rust_guard_scan_matches_multiline_attributes_and_stays_fast_on_larg
         big.push_str("#[derive(\n    Debug,\n    Clone,\n    PartialEq,\n)]\n");
         big.push_str(&format!("pub struct Item{i} {{ pub value: usize }}\n"));
     }
-    big.push_str("#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks_first() {}\n    #[tokio::test]\n    async fn checks_second() {}\n}\n");
+    big.push_str(
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks_first() {}\n    #[tokio::test]\n    async fn checks_second() {}\n}\n",
+    );
 
     let mut big_with_disable = big.clone();
-    big_with_disable.push_str(&format!(
-        "{open}\n    any()\n)]\nmod hidden {{}}\n",
-        open = concat!("#", "[cfg("),
-    ));
+    big_with_disable.push_str(&format!("{open}\n    any()\n)]\nmod hidden {{}}\n", open = concat!("#", "[cfg("),));
 
     let started = Instant::now();
     for _ in 0..20 {

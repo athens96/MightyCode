@@ -27,17 +27,19 @@ import type {
   MobileLoopRoundStep,
   MobileLoopRounds,
   MobileLoopStartPayload,
+  MobileLoopMergeStep,
   MobileLoops,
 } from '@/api/types';
 import type { Tone } from '@/lib/status-tone';
 
-export type LoopGroup = 'waiting' | 'running' | 'finished';
-export const LOOP_GROUPS: readonly LoopGroup[] = ['waiting', 'running', 'finished'];
+export type LoopGroup = 'waiting' | 'running' | 'finished' | 'completed';
+export const LOOP_GROUPS: readonly LoopGroup[] = ['waiting', 'running', 'finished', 'completed'];
 
 export const LOOP_GROUP_KEYS: Record<LoopGroup, string> = {
   waiting: 'loop.ui.group.waiting',
   running: 'loop.ui.group.running',
   finished: 'loop.ui.group.finished',
+  completed: 'loop.ui.group.completed',
 };
 
 type Translate = (key: string, subs?: Readonly<Record<string, string | number>>) => string;
@@ -152,8 +154,10 @@ export function hasGuardFlags(loop: Pick<MobileLoop, 'guard'>): boolean {
   return (loop.guard?.flags?.length ?? 0) > 0;
 }
 
-export function loopGroup(loop: Pick<MobileLoop, 'state'>): LoopGroup | null {
+export function loopGroup(loop: Pick<MobileLoop, 'state' | 'completedAt'>): LoopGroup | null {
   if (loop.state === 'draft') return null;
+  // MC-249 parity: completed by the person (루프 완료): kept apart until deleted on the desktop.
+  if (loop.completedAt && isFinished(loop)) return 'completed';
   if (isFinished(loop)) return 'finished';
   if (loop.state === 'paused') return 'waiting';
   return 'running';
@@ -214,8 +218,9 @@ export function firstFailingCriterion(loop: Pick<MobileLoop, 'criteria'>): Mobil
 }
 
 /** MC-208 parity: a loop stopped by the user or whose turn ended badly can continue while its pane is open. */
-export function loopContinues(loop: Pick<MobileLoop, 'state' | 'stopReason'>, paneOpen: boolean): boolean {
-  return paneOpen && (loop.state === 'stopped' || loop.state === 'failed') && (loop.stopReason === 'person' || loop.stopReason === 'repairEnded');
+export function loopContinues(loop: Pick<MobileLoop, 'state' | 'stopReason' | 'completedAt'>, paneOpen: boolean): boolean {
+  // MC-249 parity: a completed loop only waits to be deleted; it never runs again.
+  return paneOpen && !loop.completedAt && (loop.state === 'stopped' || loop.state === 'failed') && (loop.stopReason === 'person' || loop.stopReason === 'repairEnded');
 }
 
 /** MC-191 parity: whether a finished loop's bot may hold unmerged work that can be discarded. */
@@ -597,13 +602,19 @@ export function stateChip(loop: Pick<MobileLoop, 'state' | 'guard' | 'pausing'>,
   return { label: t('loop.ui.state.running'), tone: 'run' };
 }
 
+/** MC-248 parity: the merge step is under way (the bot resolves or repairs, the criteria are checked, or it is being merged). */
+export function mergeStepActive(loop: Pick<MobileLoop, 'mergeStep'>): boolean {
+  return Boolean(loop.mergeStep) && loop.mergeStep?.stage !== 'stuck';
+}
+
 /** MC-231 parity: row status chip distinguishes merge-waiting and merged bot loops from generic passed state. */
 export function rowChip(
-  loop: Pick<MobileLoop, 'state' | 'guard' | 'pausing' | 'bot' | 'mergedCommit' | 'iterations' | 'improvements' | 'limitRuns'>,
+  loop: Pick<MobileLoop, 'state' | 'guard' | 'pausing' | 'bot' | 'mergedCommit' | 'iterations' | 'improvements' | 'limitRuns' | 'mergeStep'>,
   paneOpen: boolean,
   t: Translate,
 ): { label: string; tone: Tone } {
   const review = loopReview(loop, paneOpen);
+  if (review === 'open' && mergeStepActive(loop)) return { label: t('loop.ui.merge.chip'), tone: 'run' };
   if (review === 'open') return { label: t('loop.ui.state.mergeWaiting'), tone: 'wait' };
   if (review === 'merged') return { label: t('loop.ui.state.merged'), tone: 'done' };
   return stateChip(loop, t);
@@ -1245,6 +1256,25 @@ function parseProgress(value: unknown): MobileLoopProgress | undefined {
   return progress;
 }
 
+const MERGE_STAGES: ReadonlySet<string> = new Set(['resolving', 'checking', 'repairing', 'merging', 'stuck']);
+
+function parseMergeStep(value: unknown): MobileLoopMergeStep | undefined {
+  const raw = obj(value);
+  if (!raw || typeof raw.stage !== 'string' || !MERGE_STAGES.has(raw.stage)) return undefined;
+  const step: MobileLoopMergeStep = {
+    stage: raw.stage as MobileLoopMergeStep['stage'],
+    attempt: Math.max(0, num(raw.attempt)),
+    startedAt: text(raw.startedAt) ?? '',
+  };
+  const at = text(raw.at);
+  if (at) step.at = at;
+  const note = text(raw.note);
+  if (note) step.note = note;
+  const failed = strings(raw.failed);
+  if (failed.length > 0) step.failed = failed;
+  return step;
+}
+
 export function parseLoop(value: unknown): MobileLoop | undefined {
   const raw = obj(value);
   const id = text(raw?.id);
@@ -1300,6 +1330,10 @@ export function parseLoop(value: unknown): MobileLoop | undefined {
   if (mergedCommit) loop.mergedCommit = mergedCommit;
   const mergedBaseBranch = text(raw.mergedBaseBranch);
   if (mergedBaseBranch) loop.mergedBaseBranch = mergedBaseBranch;
+  const mergeStep = parseMergeStep(raw.mergeStep);
+  if (mergeStep) loop.mergeStep = mergeStep;
+  const completedAt = text(raw.completedAt);
+  if (completedAt) loop.completedAt = completedAt;
   const judge = text(raw.judge);
   if (judge) loop.judge = judge;
   const improveEnd = text(raw.improveEnd);

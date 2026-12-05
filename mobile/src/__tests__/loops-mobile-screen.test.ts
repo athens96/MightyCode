@@ -670,7 +670,8 @@ describe('mobile loop screens: LoopDetailScreen, LoopCreateScreen, PaneLoopBand,
         await flush();
       });
       expect(forgetFn).toHaveBeenCalledWith(mergedLoop.id, false);
-      expect(useLoopsStore.getState().hosts['h-mob']?.data?.loops).toHaveLength(0);
+      // MC-249: the host completes the loop; the phone keeps the record (it moves to the 완료 group on the next refresh).
+      expect(useLoopsStore.getState().hosts['h-mob']?.data?.loops).toHaveLength(1);
     } finally {
       act(() => {
         renderer?.unmount();

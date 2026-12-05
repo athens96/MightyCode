@@ -772,7 +772,20 @@ export interface MobileLoop {
   bot?: string | null;
   mergedCommit?: string | null;
   mergedBaseBranch?: string | null;
+  /** MC-248: the merge step (the bot resolves a conflict, the criteria run again, then it is merged), while it lasts or when it is stuck. */
+  mergeStep?: MobileLoopMergeStep;
+  /** MC-249: when the person completed the loop (루프 완료); it then stays in the 완료 group until deleted. */
+  completedAt?: string;
   progress?: MobileLoopProgress;
+}
+
+export interface MobileLoopMergeStep {
+  stage: 'resolving' | 'checking' | 'repairing' | 'merging' | 'stuck';
+  attempt: number;
+  startedAt: string;
+  at?: string;
+  note?: string;
+  failed?: string[];
 }
 
 export interface MobileLoops {

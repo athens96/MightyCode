@@ -86,10 +86,7 @@ fn normal_refactoring_moving_inline_rust_tests_to_another_file_does_not_false_po
         ),
     );
     let guard_integ = start.compare(&moved_to_integration);
-    assert!(
-        guard_integ.flags.is_empty(),
-        "moving all inline tests to a new tests/*.rs integration file must stay clean: {guard_integ:?}"
-    );
+    assert!(guard_integ.flags.is_empty(), "moving all inline tests to a new tests/*.rs integration file must stay clean: {guard_integ:?}");
 }
 
 #[test]
@@ -165,10 +162,7 @@ mod tests {
     fn r#match() {}
 }
 "#;
-    assert_eq!(
-        extract_rust_test_names(code),
-        vec!["async_panics", "inline_same_line", "plain_one", "r#match", "tokio_multi"]
-    );
+    assert_eq!(extract_rust_test_names(code), vec!["async_panics", "inline_same_line", "plain_one", "r#match", "tokio_multi"]);
 }
 
 // ── L5: Independent verification evidence rung (docs/loops-contract.md) ──────────────────────────────────────────────────
@@ -188,10 +182,7 @@ impl L5TestHost {
 impl LoopHost for L5TestHost {
     async fn turn(&mut self, _prompt: String) -> TurnOutcome {
         self.turn_calls += 1;
-        TurnOutcome::Done {
-            run_id: Some(format!("run-{}", self.turn_calls)),
-            cost_usd: Some(0.1),
-        }
+        TurnOutcome::Done { run_id: Some(format!("run-{}", self.turn_calls)), cost_usd: Some(0.1) }
     }
 
     async fn check(&mut self, criteria: &[Criterion]) -> Vec<CheckResult> {
@@ -209,7 +200,11 @@ impl LoopHost for L5TestHost {
                     exit_code: Some(if passed { 0 } else { 1 }),
                     timed_out: false,
                     duration_ms: 120,
-                    output: if passed { "test result: ok. 1 passed; 0 failed".into() } else { "test result: FAILED. 0 passed; 1 failed".into() },
+                    output: if passed {
+                        "test result: ok. 1 passed; 0 failed".into()
+                    } else {
+                        "test result: FAILED. 0 passed; 1 failed".into()
+                    },
                     error: None,
                 }],
                 browser: None,

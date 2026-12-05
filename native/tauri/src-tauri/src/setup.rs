@@ -36,7 +36,9 @@ use mighty_run::model::ProviderRuntime;
 use mighty_tools::setup::catalog::SetupPlatform;
 use mighty_tools::setup::computer_use::{self, ComputerUseCatalog, ComputerUseProbeResult};
 use mighty_tools::setup::probe::SetupFirstRun;
-use mighty_tools::setup::screen::{Confirmation, Gate, InstallStart, ProbeContext, RUN_PROBE_INTERVAL, SetupScreen, WATCH_INTERVAL, WatchTick};
+use mighty_tools::setup::screen::{
+    Confirmation, Gate, InstallStart, ProbeContext, RUN_PROBE_INTERVAL, SetupScreen, WATCH_INTERVAL, WatchTick,
+};
 use mighty_tools::view::components::{
     self, ComponentActions, ComponentsActions, ComponentsModel, ComponentsView, ComputerUseActions, ComputerUseSection,
 };
@@ -336,12 +338,7 @@ pub fn components_tab(host: &Arc<Host>, ui: &mut Ui) -> El {
         .app
         .try_state::<Arc<dyn PrefsStore>>()
         .is_some_and(|prefs| computer_use::should_show_upgrade_offer(prefs.as_ref(), existing_user, screen.platform(), &cu_results));
-    let section = ComputerUseSection {
-        catalog: catalog.as_ref(),
-        results: &cu_results,
-        offer_visible,
-        running: screen.running(),
-    };
+    let section = ComputerUseSection { catalog: catalog.as_ref(), results: &cu_results, offer_visible, running: screen.running() };
     components::components_tab_with_computer_use(
         ui,
         &ComponentsModel { screen: &screen, accounts: &accounts, updates: &updates, view: &view },

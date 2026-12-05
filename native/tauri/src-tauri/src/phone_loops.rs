@@ -28,10 +28,13 @@ const MAX_RAW_NOTE_BYTES: usize = 2048;
 pub(crate) const NOTE_RATE_WINDOW: Duration = Duration::from_secs(30);
 pub(crate) const NOTE_RATE_LIMIT: usize = 5;
 
-static NOTE_RATE_TRACKER: LazyLock<Mutex<HashMap<(String, String), Vec<Instant>>>> = LazyLock::new(Default::default);
+/// Note send times per `(device, loop_id)`.
+type NoteTimes = HashMap<(String, String), Vec<Instant>>;
+
+static NOTE_RATE_TRACKER: LazyLock<Mutex<NoteTimes>> = LazyLock::new(Default::default);
 
 /// Sliding-window rate limiter per `(device, loop_id)` to prevent flooding the 20-note FIFO cap.
-pub(crate) fn allow_note_at(tracker: &mut HashMap<(String, String), Vec<Instant>>, key: (String, String), now: Instant) -> bool {
+pub(crate) fn allow_note_at(tracker: &mut NoteTimes, key: (String, String), now: Instant) -> bool {
     if tracker.len() > 256 {
         tracker.retain(|_, times| {
             times.retain(|&t| now.saturating_duration_since(t) < NOTE_RATE_WINDOW);
@@ -249,6 +252,9 @@ pub(crate) fn validate_start_args(
         .and_then(Limits::checked)
         .ok_or_else(|| refusal(400, l.get("loop.host.error.limits")))?;
     let after = crate::loops::After::read(&args.after_raw).ok_or_else(|| refusal(400, l.get("loop.host.error.after")))?;
+    if criteria.iter().any(|c| c.decides() && c.level == mighty_delegation::loops::Level::L5) && !after.has_judge() {
+        return Err(refusal(400, l.get("loop.host.error.l5RequiresJudge")));
+    }
     Ok((criteria, limits, after))
 }
 
@@ -287,11 +293,17 @@ fn sees(snapshot: &AppSnapshot, allowed: Option<&[String]>, workspace_id: &str) 
     allowed.is_none_or(|ids| ids.iter().any(|id| id == workspace_id))
 }
 
+/// Whether a loop's live progress is sent: while it runs, and while its merge step (MC-248) checks the criteria again, as the desktop's.
+fn shows_progress(record: &LoopRecord) -> bool {
+    record.state == LoopState::Running
+        || record.merge_step.as_ref().is_some_and(|s| s.stage == mighty_delegation::loops::MergeStage::Checking)
+}
+
 /// One loop record enriched with live progress, workspace name, worktree branch/baseBranch, and whether its pane is open on the phone.
 pub fn loop_value(record: &LoopRecord, snapshot: &AppSnapshot, progress: Option<Value>) -> Value {
     let mut value = serde_json::to_value(record).unwrap_or_else(|_| json!({}));
     if let Some(map) = value.as_object_mut() {
-        if record.state == LoopState::Running
+        if shows_progress(record)
             && let Some(progress) = progress
         {
             map.insert("progress".into(), progress);
@@ -333,7 +345,7 @@ pub fn payload(
         .iter()
         .filter(|r| enabled && sees(snapshot, allowed, &r.workspace_id))
         .map(|r| {
-            let progress = (r.state == LoopState::Running).then(|| progress_of(&r.id)).flatten();
+            let progress = shows_progress(r).then(|| progress_of(&r.id)).flatten();
             loop_value(r, snapshot, progress)
         })
         .collect();
@@ -386,6 +398,9 @@ fn hash_records(
         )
             .hash(&mut hash);
         r.merged_base_branch.hash(&mut hash);
+        // MC-248/249: the merge step and 루프 완료 change what the phone shows.
+        r.completed_at.hash(&mut hash);
+        r.merge_step.as_ref().map(|s| serde_json::to_string(s).unwrap_or_default()).hash(&mut hash);
         r.iterations.len().hash(&mut hash);
         if let Some(it) = r.iterations.last() {
             (it.n, std::mem::discriminant(&it.outcome), &it.failed, it.changed_files, it.added, it.removed, &it.finished_at)
@@ -433,7 +448,7 @@ fn hash_records(
         let pane_open = pane.is_some_and(|p| snapshot.workspace(p.workspace_id()).is_some_and(|w| w.remote.is_none()));
         pane_open.hash(&mut hash);
         pane.and_then(|p| p.pane_worktree.as_ref()).map(|w| (w.branch.as_deref(), w.base_branch.as_deref())).hash(&mut hash);
-        if r.state == LoopState::Running {
+        if shows_progress(r) {
             hash_running_progress(&r.id, &mut hash);
         }
     }

@@ -797,7 +797,9 @@ fn computer_use_row(
     let (words, tone, problem) = match state {
         SetupProbeState::Installed => (strings::get("setup.status.installed"), Tone::Ok, false),
         SetupProbeState::NeedsAttention => (strings::get("setup.status.attention"), Tone::Warn, true),
-        SetupProbeState::Outdated | SetupProbeState::Unverified => (strings::get("settings.components.statusUpdateAvailable"), Tone::Warn, true),
+        SetupProbeState::Outdated | SetupProbeState::Unverified => {
+            (strings::get("settings.components.statusUpdateAvailable"), Tone::Warn, true)
+        }
         SetupProbeState::Missing => (account_copy::status_not_installed(), Tone::Neutral, true),
     };
     let needs_mac_perms =
@@ -855,9 +857,7 @@ fn computer_use_row(
     if let Some(entry) = item.entry(platform) {
         let url = entry.source.to_string();
         let comp = actions.components.clone();
-        buttons.push(push(ui, "setup.button.openPage", format!("components-page-{}", item.id), false, true, move || {
-            comp.open_page(&url)
-        }));
+        buttons.push(push(ui, "setup.button.openPage", format!("components-page-{}", item.id), false, true, move || comp.open_page(&url)));
     }
 
     let mut lines = Vec::new();
@@ -912,9 +912,7 @@ fn upgrade_offer_banner(ui: &Ui, section: &ComputerUseSection<'_>, cu_actions: &
             push(ui, "computerUse.offer.installButton", "components-cu-offer-install".into(), true, !section.running, move || {
                 install.install_defaults()
             }),
-            push(ui, "computerUse.offer.dismissButton", "components-cu-offer-dismiss".into(), false, true, move || {
-                dismiss.dismiss_offer()
-            }),
+            push(ui, "computerUse.offer.dismissButton", "components-cu-offer-dismiss".into(), false, true, move || dismiss.dismiss_offer()),
         ],
     );
     let mut rows = ui.settings_rows();

@@ -191,3 +191,56 @@ fn enriches_base_branch_and_hashes_all_note_delivery_transitions() {
     assert!(caps.iter().any(|c| c == phone_loops::CAPABILITY));
     assert!(caps.iter().any(|c| c == phone_loops::CONTROL_CAPABILITY));
 }
+
+#[test]
+fn start_refuses_l5_without_a_judge_as_a_validation_error() {
+    let body = json!({
+        "workspaceId": "ws-1",
+        "goal": "g",
+        "criteria": [{ "id": "c1", "text": "t", "check": { "kind": "command", "command": "npm test" }, "level": "L5", "status": "pending" }],
+        "judge": null
+    })
+    .as_object()
+    .cloned()
+    .unwrap();
+    let LoopAction::Start(args) = phone_loops::parse("", "start", &body).unwrap() else { panic!("start") };
+    // MC-248 review: a 400 before the start is attempted, not the runtime's 409.
+    assert_eq!(status(phone_loops::validate_start_args(&args, &en()).map(|_| ())), 400);
+}
+
+#[test]
+fn merge_step_and_completion_move_the_digest_and_checking_sends_progress() {
+    use mighty_delegation::loops::{MergeStage, MergeStep};
+    let mut snap = AppSnapshot::default();
+    snap.workspaces_mut().push(Workspace {
+        id: Some("ws-1".into()),
+        name: Some("App".into()),
+        path: Some("/tmp/app".into()),
+        ..Workspace::default()
+    });
+    let mut rec = sample_record("l1", "p1", "ws-1", LoopState::Passed);
+    rec.bot = Some("bot".into());
+    let base = phone_loops::digest(true, std::slice::from_ref(&rec), &snap, None, |_| None);
+    rec.merge_step = Some(MergeStep {
+        stage: MergeStage::Resolving,
+        attempt: 1,
+        started_at: "2026-12-06T00:00:00Z".into(),
+        at: None,
+        note: None,
+        failed: vec![],
+    });
+    let resolving = phone_loops::digest(true, std::slice::from_ref(&rec), &snap, None, |_| None);
+    rec.merge_step.as_mut().unwrap().stage = MergeStage::Stuck;
+    let stuck = phone_loops::digest(true, std::slice::from_ref(&rec), &snap, None, |_| None);
+    rec.completed_at = Some("2026-12-06T01:00:00Z".into());
+    let completed = phone_loops::digest(true, std::slice::from_ref(&rec), &snap, None, |_| None);
+    assert!(base != resolving && resolving != stuck && stuck != completed, "the phone's revision follows mergeStep and completedAt");
+
+    // While the merge step checks the criteria again, the phone sees the live progress, as the desktop does.
+    rec.merge_step.as_mut().unwrap().stage = MergeStage::Checking;
+    let value = phone_loops::loop_value(&rec, &snap, Some(json!({ "step": "check" })));
+    assert_eq!(value["progress"], json!({ "step": "check" }));
+    rec.merge_step = None;
+    let value = phone_loops::loop_value(&rec, &snap, Some(json!({ "step": "check" })));
+    assert!(value.get("progress").is_none_or(|p| p.is_null()), "a passed loop without a merge step sends no progress");
+}

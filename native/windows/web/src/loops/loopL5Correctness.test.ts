@@ -53,6 +53,37 @@ describe('v0.7.1 L5 report level correctness', () => {
     }
   });
 
+  it('does not report L5 when the loop refused the met because the files changed while it was judged', () => {
+    // The judge said met three times, but the files changed under each judgement: the loop refused every met and paused, so the
+    // criterion's evidence stayed at what its check proved (L4).
+    const refused: LoopRecord = {
+      ...makeL5Loop('met', 'L4'),
+      state: 'paused',
+      phase: 'judge',
+      pauseReason: 'filesChanged',
+      finishedAt: null,
+      judgements: [1, 2, 3].map((n) => ({
+        at: `2026-12-05T07:0${n}:00Z`, verdict: 'met' as const, reason: 'looks fine', agent: 'codex', model: null, costUsd: 0,
+      })),
+    };
+    const report = buildLoopReport(refused, null, false);
+    expect(report.l5Verified).toBe(false);
+    expect(report.reachedLevel).toBe('L4');
+
+    // A loop without L5 criteria has no evidence mark: only a loop that passed accepted its met.
+    const l4Criterion = { ...refused.criteria[0]!, level: 'L4' as const };
+    const l4Refused = buildLoopReport({ ...refused, criteria: [l4Criterion] }, null, false);
+    expect(l4Refused.l5Verified).toBe(false);
+    expect(l4Refused.reachedLevel).toBe('L4');
+    const l4Passed = buildLoopReport(
+      { ...refused, criteria: [l4Criterion], state: 'passed', phase: 'done', pauseReason: undefined },
+      null,
+      false,
+    );
+    expect(l4Passed.l5Verified).toBe(true);
+    expect(l4Passed.reachedLevel).toBe('L5');
+  });
+
   it('reaches L5 only when deciding criteria passed and latest judgement is met', () => {
     const report = buildLoopReport(makeL5Loop('met', 'L5'), null, false);
     expect(report.l5Verified).toBe(true);

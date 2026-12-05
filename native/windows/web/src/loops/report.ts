@@ -446,7 +446,12 @@ export function buildLoopReport(
 
   const deciding = loop.criteria.filter((c) => c.check.kind !== 'checklist');
   const allDecidingPassed = deciding.length > 0 && deciding.every((c) => c.status === 'passed');
-  const l5Verified = allDecidingPassed && latestJudgement?.judgement.verdict === 'met';
+  // Only a `met` the loop accepted counts: a `met` refused because the files changed while it was judged (`filesChanged`) is not
+  // verification of what is there. Accepting raises an L5 criterion's evidence to L5 (every later check lowers it again); a loop
+  // without L5 criteria has no such mark, so there only a loop that passed counts. Mirrors `LoopRecord::l5_verified` in Rust.
+  const l5Criteria = deciding.filter((c) => c.level === 'L5');
+  const metAccepted = l5Criteria.length > 0 ? l5Criteria.every((c) => c.evidence?.level === 'L5') : loop.state === 'passed';
+  const l5Verified = allDecidingPassed && latestJudgement?.judgement.verdict === 'met' && metAccepted;
   const levelRank = (lvl: string | undefined): number => {
     switch (lvl) {
       case 'L5': return 5;

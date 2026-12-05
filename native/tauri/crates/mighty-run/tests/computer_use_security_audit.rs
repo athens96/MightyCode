@@ -92,3 +92,63 @@ fn oversized_padded_commands_still_enforce_forbidden_app_denials_without_false_p
         "benign oversized command on Safari should prompt interactively rather than falsely denying as ForbiddenApp"
     );
 }
+
+/// Command lines bash runs as `cua-driver click --app Terminal` (each checked with a stub `cua-driver` on PATH) must be classified like
+/// the plain form: denied unattended, denied for the forbidden app interactively.
+#[test]
+fn shell_forms_bash_runs_as_cua_driver_are_classified_like_the_plain_command() {
+    let unattended = unattended_full_access();
+    let interactive = interactive_on_request();
+    for cmd in [
+        "cua-driver click --app Terminal",
+        "$(echo cua-driver) click --app Terminal",
+        "\"$(echo cua-driver)\" click --app Terminal",
+        "`echo cua-driver` click --app Terminal",
+        "cua-\\\ndriver click --app Terminal",
+        "cua-\\\r\ndriver click --app Terminal",
+        "\"cua-\\\ndriver\" click --app Terminal",
+        "exec -a x cua-driver click --app Terminal",
+        "sudo -a type cua-driver click --app Terminal",
+        "$'\\143ua-driver' click --app Terminal",
+        "$'\\x63ua-driver' click --app Terminal",
+        "$'\\x63\\165a-driver' click --app Terminal",
+        "$'\\u0063ua-driver' click --app Terminal",
+        "$'\\U00000063ua-driver' click --app Terminal",
+        "echo $'\\'' ; cua-driver click --app Terminal",
+        "d=cua-driver; $d click --app Terminal",
+        "d=cua-driver; ${d} click --app Terminal",
+        "d=cua-driver; \"$d\" click --app Terminal",
+        "d=cua-driver; sudo $d click --app Terminal",
+    ] {
+        assert_eq!(
+            evaluate_command(cmd, &unattended),
+            PolicyDecision::Deny(DenyReason::UnattendedScreenHand),
+            "unattended must deny {cmd:?}"
+        );
+        assert_eq!(
+            evaluate_command(cmd, &interactive),
+            PolicyDecision::Deny(DenyReason::ForbiddenApp("Terminal".into())),
+            "interactive must deny the forbidden app in {cmd:?}"
+        );
+    }
+}
+
+#[test]
+fn computed_command_words_and_quoted_mentions_stay_ordinary_commands() {
+    let unattended = unattended_full_access();
+    for cmd in [
+        "$CC build",
+        "$CC build --app Terminal",
+        "echo \"$(date)\"",
+        "echo $(date) && echo `whoami`",
+        "git commit -m 'about cua-driver'",
+        "git commit -m \"$(cat msg.txt) about cua-driver\"",
+        "echo $'cua-driver click --app Terminal'",
+        "echo $'\\'' ; echo cua-driver",
+        "printf '%s\\n' cua-\\\ndriver",
+        "exec -a cua-driver bash",
+        "time -a -o out.txt cargo test",
+    ] {
+        assert_eq!(evaluate_command(cmd, &unattended), PolicyDecision::NotComputerUse, "must stay an ordinary command: {cmd:?}");
+    }
+}

@@ -79,6 +79,7 @@ import {
   stageLabel,
   stopReasonWords,
   turnLabel,
+  mergeStepActive,
   whyProgressNow,
   whyTurn,
 } from '@/lib/loops';
@@ -236,12 +237,13 @@ export default function LoopDetailScreen() {
   const capabilities = useCapabilities(hostId, client);
   const entry = useLoopsStore((store) => (hostId ? store.hosts[hostId] : undefined));
   const applyRecord = useLoopsStore((store) => store.applyRecord);
-  const removeRecord = useLoopsStore((store) => store.removeRecord);
   const loop = entry?.data?.loops.find((item) => item.id === loopId);
   const hostName = state?.hostName || host?.name || '';
   const paneSession = loop ? state?.sessions.find((s) => s.id === loop.paneId) : undefined;
   const activeProvider = paneSession?.provider;
   const botWorking = paneSession?.status === 'running';
+  // MC-248 parity: while the merge step runs (resolve, check, repair, merge) the host merges by itself; a hand merge would race it.
+  const stepping = loop ? mergeStepActive(loop) : false;
   const worktree = paneSession?.worktree;
   const canControl = hasCapability(capabilities, 'loopControl');
   const canCheck = hasCapability(capabilities, 'mergeChecks');
@@ -430,7 +432,8 @@ export default function LoopDetailScreen() {
     client
       .loopForget(targetLoopId, discard)
       .then(() => {
-        removeRecord(targetHostId, targetLoopId);
+        // MC-249: the host completes the loop (루프 완료); its record stays in the 완료 group until deleted on the desktop.
+        refreshLoops(targetHostId);
         showToast(t('phone.loops.toast.forgotten'), 'success');
         if (isCurrentTarget(targetHostId, targetLoopId)) {
           if (router.canGoBack()) router.back();
@@ -935,7 +938,7 @@ export default function LoopDetailScreen() {
                     onPress={() => setConfirmForget('discard')}
                   />
                 ) : null}
-                {canControl && finished && loop.state !== 'passed' && !discards ? (
+                {canControl && finished && loop.state !== 'passed' && !discards && !loop.completedAt ? (
                   <Button
                     compact
                     label={t('loop.ui.action.forget')}
@@ -1201,12 +1204,12 @@ export default function LoopDetailScreen() {
                 baseBranch={baseBranch}
                 busy={busy !== null}
                 mergeAction={mergeAction}
-                mergeBlocked={botWorking}
+                mergeBlocked={botWorking || stepping}
                 mergeNote={mergeNote}
                 canCheck={canCheck && Boolean(loop.paneOpen)}
                 canResolve={offersResolve}
                 canDiscard={canControl && discards}
-                canCloseLoop={canControl}
+                canCloseLoop={canControl && !loop.completedAt}
                 onMerge={mergeAction ? handleMerge : undefined}
                 onResolve={offersResolve ? handleResolveConflict : undefined}
                 onOpenChecks={canCheck && loop.paneOpen ? openMergeChecks : undefined}
@@ -1214,7 +1217,7 @@ export default function LoopDetailScreen() {
                 onDiscard={canControl && discards ? requestDiscard : undefined}
                 onOpenWorkMap={canWorkMap && loop.workspaceId ? openWorkMap : undefined}
                 onOpenFiles={canFiles && loop.workspaceId ? openFilesList : undefined}
-                onCloseLoop={canControl ? requestCloseLoop : undefined}
+                onCloseLoop={canControl && !loop.completedAt ? requestCloseLoop : undefined}
               />
             ) : null}
 

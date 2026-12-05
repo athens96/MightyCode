@@ -4,6 +4,9 @@
 //! 3. Symlink inside fetched skill source directory must be rejected before copying.
 //! 4. Windows PowerShell script checks ReparsePoint across all parent dirs, skill source, and manifest file.
 
+// The audit runs the install scripts themselves in a shell, outside the app's ProcessHost.
+#![allow(clippy::disallowed_methods)]
+
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::process::Command;
@@ -94,24 +97,14 @@ fn macos_install_script_guards_parent_dirs_skill_source_and_manifest_against_sym
         std::fs::create_dir_all(&cfg_dir).unwrap();
         symlink(&outside_target, cfg_dir.join("computer-use-manifest.json")).unwrap();
 
-        let status = Command::new("/bin/bash")
-            .arg("-c")
-            .arg(manifest_subshell)
-            .env("HOME", tmp.0.join("home"))
-            .status()
-            .unwrap();
+        let status = Command::new("/bin/bash").arg("-c").arg(manifest_subshell).env("HOME", tmp.0.join("home")).status().unwrap();
         assert!(!status.success(), "manifest subshell must fail on dangling symlink");
         assert!(!outside_target.exists(), "dangling symlink target must never be created");
 
         // Case 2: Clean HOME succeeds and creates manifest with 0600 permissions.
         let clean_home = tmp.0.join("clean-home");
         std::fs::create_dir_all(&clean_home).unwrap();
-        let ok = Command::new("/bin/bash")
-            .arg("-c")
-            .arg(manifest_subshell)
-            .env("HOME", &clean_home)
-            .status()
-            .unwrap();
+        let ok = Command::new("/bin/bash").arg("-c").arg(manifest_subshell).env("HOME", &clean_home).status().unwrap();
         assert!(ok.success(), "manifest subshell must succeed in clean HOME");
         let manifest_path = clean_home.join(".config/mightycode/computer-use-manifest.json");
         let mode = std::fs::metadata(&manifest_path).unwrap().permissions().mode() & 0o777;
