@@ -63,9 +63,12 @@ pub fn is_plain(value: &str) -> bool {
 const MAX_TOKEN_CHARS: usize = 64;
 const MAX_TOKEN_WIDE: usize = 4;
 
-/// Whether a request may carry `value` unwrapped: a plain token too short to be a sentence.
+/// Whether a request may carry `value` unwrapped: a plain token too short to be a sentence and containing no `@skill:` mention.
 fn is_token(value: &str) -> bool {
-    is_plain(value) && value.chars().count() <= MAX_TOKEN_CHARS && value.chars().filter(|c| !c.is_ascii()).count() <= MAX_TOKEN_WIDE
+    is_plain(value)
+        && value.chars().count() <= MAX_TOKEN_CHARS
+        && value.chars().filter(|c| !c.is_ascii()).count() <= MAX_TOKEN_WIDE
+        && !value.to_ascii_lowercase().contains("@skill:")
 }
 
 /// Whether the app made the value of `name` itself for an event of `fields` (the envelope's source is the app's own word).

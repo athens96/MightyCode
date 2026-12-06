@@ -218,10 +218,19 @@ pub async fn addresses(target: &Target) -> Vec<SocketAddr> {
     found
 }
 
+fn has_bare_cr_or_lf(head: &[u8]) -> bool {
+    head.iter().enumerate().any(|(i, &b)| {
+        (b == b'\r' && head.get(i + 1) != Some(&b'\n')) || (b == b'\n' && i.checked_sub(1).and_then(|p| head.get(p)) != Some(&b'\r'))
+    })
+}
+
 async fn serve(mut stream: TcpStream, serving: Serving) {
     let Ok(Some((head, end))) = tokio::time::timeout(HEAD_TIME, read_head(&mut stream)).await else {
         return refuse(&mut stream, "400 Bad Request", "no request").await;
     };
+    if has_bare_cr_or_lf(&head[..end]) {
+        return refuse(&mut stream, "400 Bad Request", "no request").await;
+    }
     let Some(first_end) = head[..end].windows(2).position(|w| w == b"\r\n") else {
         return refuse(&mut stream, "400 Bad Request", "no request").await;
     };

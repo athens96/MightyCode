@@ -258,7 +258,7 @@ fn find_event_open(text: &str) -> Option<usize> {
     let mut offset = 0;
     while let Some(at) = text[offset..].find('<') {
         let start = offset + at;
-        let after = &text[start + 1..];
+        let after = text[start + 1..].trim_start();
         if after.get(..5).is_some_and(|w| w.eq_ignore_ascii_case("event"))
             && after[5..].chars().next().is_some_and(|c| c == '>' || c.is_whitespace())
         {
@@ -271,16 +271,19 @@ fn find_event_open(text: &str) -> Option<usize> {
 
 fn after_event_close(text: &str) -> &str {
     let mut offset = 0;
-    while let Some(at) = text[offset..].find("</") {
+    while let Some(at) = text[offset..].find('<') {
         let start = offset + at;
-        let after = &text[start + 2..];
-        if after.get(..5).is_some_and(|w| w.eq_ignore_ascii_case("event"))
-            && after[5..].chars().next().is_some_and(|c| c == '>' || c.is_whitespace())
-            && let Some(gt) = after[5..].find('>')
-        {
-            return &after[5 + gt + 1..];
+        let inner = text[start + 1..].trim_start();
+        if let Some(after_slash) = inner.strip_prefix('/') {
+            let after = after_slash.trim_start();
+            if after.get(..5).is_some_and(|w| w.eq_ignore_ascii_case("event"))
+                && after[5..].chars().next().is_some_and(|c| c == '>' || c.is_whitespace())
+                && let Some(gt) = after[5..].find('>')
+            {
+                return &after[5 + gt + 1..];
+            }
         }
-        offset = start + 2;
+        offset = start + 1;
     }
     ""
 }

@@ -129,6 +129,9 @@ pub fn make_safe(mut spec: BotSpec, context: &Context) -> BotSpec {
         if trigger.policy.approve == Some(false) {
             trigger.policy.approve = None;
         }
+        if let mighty_core::automation::spec::TriggerSource::Mcp { allow_write, .. } = &mut trigger.on {
+            *allow_write = false;
+        }
         trigger.with.merge = None;
     }
     if spec.workspace.is_none()

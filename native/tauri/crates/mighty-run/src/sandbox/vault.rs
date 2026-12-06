@@ -541,7 +541,7 @@ impl VaultSet {
         } else {
             tail.to_string()
         };
-        if tail.contains(['\r', '\n', ' ']) || tail.starts_with("//") {
+        if tail.contains(' ') || tail.chars().any(char::is_control) || tail.starts_with("//") {
             return Err(RelayRefusal::Bad);
         }
         let (first, headers, _) = self.rewrite(format!("{method} {tail} HTTP/1.1"), headers, &target, 443, Some(&binding.name));
