@@ -1,0 +1,10 @@
+{
+  "name": "mighty-workflow",
+  "description": "Parallel subagents in git worktrees: brief, re-check, fast-forward merge, clean up the worktree and branch, update the task.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Mighty Code"
+  },
+  "repository": "https://github.com/athens96/MightyCode",
+  "keywords": ["subagents", "worktree", "parallel", "workflow"]
+}

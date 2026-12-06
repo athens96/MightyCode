@@ -1,0 +1,16 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "mightycode",
+  "description": "Skills and agents the Mighty Code team works with. Install the external plugins and gstack with scripts/claude/install-skills.sh.",
+  "owner": {
+    "name": "Mighty Code"
+  },
+  "plugins": [
+    {
+      "name": "mighty-workflow",
+      "source": "./claude-plugins/mighty-workflow",
+      "description": "Parallel subagents in git worktrees: brief, re-check, fast-forward merge, clean up the worktree and branch, update the task.",
+      "category": "development"
+    }
+  ]
+}
