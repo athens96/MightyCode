@@ -1,8 +1,9 @@
 // MC-184: the bot memory panel's data and its pure rules (BotMemory.tsx): a bot's notes, the person's USER.md shared by every bot,
 // the tidy draft's diff and the search over what bots kept (bot_memory.rs, bot_memory_index.rs).
 
-export type BotMemoryTab = 'notes' | 'user' | 'search';
-export const botMemoryTabs: readonly BotMemoryTab[] = ['notes', 'user', 'search'];
+export type BotMemoryTab = 'notes' | 'user' | 'search' | 'skills';
+/** MC-186: 스킬 is the fourth tab. */
+export const botMemoryTabs: readonly BotMemoryTab[] = ['notes', 'user', 'search', 'skills'];
 
 /** `botMemoryState`'s answer. */
 export interface BotMemoryState {

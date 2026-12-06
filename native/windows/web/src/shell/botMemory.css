@@ -41,3 +41,8 @@
 .bot-memory-kind { flex: none; padding: 1px 7px; border-radius: 9px; background: var(--subtle); color: var(--ink2); font-size: 11px; font-weight: 600; }
 .bot-memory-snippet { margin: 5px 0 0; font-size: var(--type-row); line-height: 1.45; overflow-wrap: anywhere; }
 .bot-memory-snippet mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
+/* MC-186: the 스킬 tab: a skill a card, its state a header dot (.tone-dot) and words, what the static checks found a dot a line. */
+.bot-memory-card-head .tone-dot { margin-right: 2px; }
+.bot-skill-findings { margin: 6px 0 0; padding: 0; list-style: none; color: var(--ink2); font-size: var(--type-small); }
+.bot-skill-findings li { display: flex; align-items: center; gap: 6px; margin: 2px 0; overflow-wrap: anywhere; }
+.bot-skill-findings code, .bot-memory-snippet code { font-family: var(--font-mono); font-size: 11.5px; }

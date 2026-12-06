@@ -103,7 +103,8 @@ pub fn notes(host: &Host, pane: &str) -> Notes {
 
 /// What a new conversation of the bot on `pane` is told: its notes and (MC-184) the person's USER.md.
 pub fn for_prompt(host: &Host, pane: &str) -> BotMemory {
-    BotMemory { notes: read(host, pane, Notes::for_prompt), user: user_for_prompt(host) }
+    // MC-186: the skill list is the run service's to add (it knows the pane's folder).
+    BotMemory { notes: read(host, pane, Notes::for_prompt), user: user_for_prompt(host), skills: None }
 }
 
 /// A report's `remember` and `forget`: the ones dropped first. How many were kept and dropped. MC-184: notes that pass

@@ -1,7 +1,8 @@
 //! App-side handler for `mighty-workspace` (`--agent-workspace-mcp`, `MC-14` + `MC-13` shared memory & `remote-cache`
 //! integration): strictly read-only, on-demand lookup across local workspaces, live remote/mirrored workspaces, and offline
 //! `remote-cache` snapshots (`list_workspaces`, `search_workspace`, `read_workspace_file`, `recent_workspace_activity`). MC-184:
-//! `search_bot_memory`, the bots' notes and reports through their full-text index (bot_memory_index.rs).
+//! `search_bot_memory`, the bots' notes and reports through their full-text index (bot_memory_index.rs). MC-186: `read_bot_skill`, a
+//! skill's steps (the person's, or the caller's workspace repository's that the person approved; bot_skills.rs).
 //!
 //! Security boundaries:
 //! - Disabled immediately whenever `AppSnapshot::cross_workspace_lookup_on()` is false.
@@ -101,6 +102,13 @@ impl WorkspaceHandler for AppWorkspaceMcp {
                 "read_workspace_file" => read_workspace_file(&host, &snapshot, &request).await,
                 "recent_workspace_activity" => recent_workspace_activity(&host, &snapshot, &request).await,
                 "search_bot_memory" => search_bot_memory(&host, &request),
+                "read_bot_skill" => {
+                    let slug = request.arguments.get("slug").map(String::as_str).unwrap_or_default();
+                    match crate::bot_skills::read_for_tool(&host, &caller.pane_id, slug) {
+                        Ok(text) => WorkspaceResponse::ok(text),
+                        Err(words) => WorkspaceResponse::failure(words),
+                    }
+                }
                 other => WorkspaceResponse::failure(format!("Unknown mighty-workspace tool: {other}")),
             }
         })

@@ -290,6 +290,8 @@ impl Runs {
         let memory_host = Arc::downgrade(host);
         // MC-140: what a bot keeps between its conversations.
         let notes_host = Arc::downgrade(host);
+        // MC-186: where the person's skills and the approvals of repository skills are.
+        let skills_data = host.data_dir.clone();
         // MC-33: an SSH workspace's runs start the CLI on the far side through the system ssh (ssh.rs).
         let ssh_resolver = crate::ssh::resolver(host);
         // MC-34: a workspace's agent runs under the OS sandbox when it has it on (sandbox.rs).
@@ -312,6 +314,8 @@ impl Runs {
             options.sandbox = Some(sandbox_host.clone());
             options.bot_notes =
                 Some(Arc::new(move |pane| notes_host.upgrade().map(|host| crate::bot_memory::for_prompt(&host, pane)).unwrap_or_default()));
+            // MC-186: the skills a bot is told the list of and a request's `@skill:<slug>` is given.
+            options.bot_skills = Some(Arc::new(crate::bot_skills::AppSkills { data_dir: skills_data.clone() }));
             options.memory_for_workspace = Some(Arc::new(move |workspace| {
                 let host = lookup_host.upgrade()?;
                 crate::shared_memory::context_for_pane(&host, Some(workspace))

@@ -6,7 +6,9 @@
 // (shell/Chrome.tsx), the 봇 tab's 리포트 and a bot row's menu (the 봇 알림 tab, that bot alone). MC-97: a third tab, 이벤트, lists the
 // events that reached the automation layer and what each trigger listening to them did (eventRules.ts), with 시험 실행 per trigger.
 // MC-99: above them, the trigger actions waiting for the person's approval (the event, the rule, what will run; 실행 / 건너뛰기),
-// counted on the tab and the bell.
+// counted on the tab and the bell. MC-186: 👍/👎 take a one-line reason; above the bots' reports, the proposals made from them
+// (lines for a bot's instructions, a SKILL.md) wait for 적용 / 버리기, with the static checks' findings and a warning when their
+// source came from outside (bot_skills.rs).
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices, useStoreSelector } from '../app/context';
@@ -21,6 +23,9 @@ import {
   clockOf, filterReports, groupByDay, lengthWords, noticeCounts, noticeDays, noticeMarks, openingTab, statusCounts, statusMarks,
   type BotReport, type Notice, type NoticeFilter, type NoticeStatus, type NoticeTab, type ReportFilter, type ReportStatus,
 } from './reportRules';
+import {
+  blocked, findingKey, proposalTitleKey, proposalWhyKey, proposalsFor, reasonLine, reasonMax, type BotProposal,
+} from './botSkillsRules';
 import './reportBox.css';
 
 /** The event that opens the box: its detail the tab and, for 봇 알림, a bot's handle to show alone. */
@@ -54,10 +59,20 @@ export interface ReportCardProps {
   onRerun: () => void;
   onThumb: (up: boolean) => void;
   onOpenUrl: (url: string) => void;
+  /** MC-186: the one-line reason given with the thumb. */
+  onReason?: (reason: string) => void;
 }
 
-export function ReportCard({ report: r, expanded, onToggle, onOpenPane, onGo, onRerun, onThumb, onOpenUrl }: ReportCardProps) {
+export function ReportCard({ report: r, expanded, onToggle, onOpenPane, onGo, onRerun, onThumb, onOpenUrl, onReason }: ReportCardProps) {
   const { t } = useServices();
+  const [asking, setAsking] = useState(false);
+  const [reason, setReason] = useState(r.thumbReason ?? '');
+  const thumb = (up: boolean) => {
+    onThumb(up);
+    // A new thumb asks for its reason (taking one back asks nothing).
+    setAsking(r.thumb !== up && onReason !== undefined);
+    setReason('');
+  };
   return (
     <article className={'report-card status-' + r.status + (r.read ? '' : ' unread')} data-testid="report-card"
       title={r.pane ? t('notice.goHelp') : undefined} onDoubleClick={r.pane ? onGo : undefined}>
@@ -93,9 +108,20 @@ export function ReportCard({ report: r, expanded, onToggle, onOpenPane, onGo, on
         {r.pane && r.status !== 'needs' && <button type="button" className="btn" onClick={() => onOpenPane(true)}>{t('bot.report.followUp')}</button>}
         {r.record && <button type="button" className={'btn' + (r.status === 'failed' ? ' primary' : '')} onClick={onRerun}>{t('bot.report.rerun')}</button>}
         <span className="spacer" />
-        <button type="button" className={'report-thumb' + (r.thumb === true ? ' on' : '')} aria-pressed={r.thumb === true} title={t('bot.report.useful')} onClick={() => onThumb(true)}>👍</button>
-        <button type="button" className={'report-thumb' + (r.thumb === false ? ' on' : '')} aria-pressed={r.thumb === false} title={t('bot.report.notUseful')} onClick={() => onThumb(false)}>👎</button>
+        <button type="button" className={'report-thumb' + (r.thumb === true ? ' on' : '')} aria-pressed={r.thumb === true} title={t('bot.report.useful')} onClick={() => thumb(true)}>👍</button>
+        <button type="button" className={'report-thumb' + (r.thumb === false ? ' on' : '')} aria-pressed={r.thumb === false} title={t('bot.report.notUseful')} onClick={() => thumb(false)}>👎</button>
       </div>
+      {asking && onReason && typeof r.thumb === 'boolean' && (
+        <form className="report-reason-form" data-testid="report-reason" onSubmit={(e) => { e.preventDefault(); onReason(reasonLine(reason)); setAsking(false); }}>
+          <input className="dialog-field report-reason-input" value={reason} maxLength={reasonMax} autoFocus aria-label={t('bot.report.reason')}
+            placeholder={t(r.thumb ? 'bot.report.reasonUp' : 'bot.report.reasonDown')} onChange={(e) => setReason(e.target.value)} />
+          <button type="submit" className="btn" disabled={reasonLine(reason) === ''}>{t('bot.report.reasonSave')}</button>
+          <button type="button" className="icon-button" title={t('bot.dialog.cancel')} aria-label={t('bot.dialog.cancel')} onClick={() => setAsking(false)}><Icon name="x" size={12} /></button>
+        </form>
+      )}
+      {!asking && r.thumbReason && typeof r.thumb === 'boolean' && (
+        <p className="report-reason" data-testid="report-reason-saved">{r.thumb ? '👍' : '👎'} {r.thumbReason}</p>
+      )}
     </article>
   );
 }
@@ -185,6 +211,40 @@ export function EventCard({ record: r, expanded, onToggle, onReplay, onOpenUrl }
   );
 }
 
+/** MC-186: a proposal made from a bot's feedback or a run that went well: what it adds (lines for the instructions, a SKILL.md), why,
+ *  the draft as it will be written, what the static checks found, a warning when its source came from outside, and 적용 / 버리기.
+ *  Waiting shows as the header's dot and words, never a colored edge. */
+export function ProposalCard({ proposal: p, busy, onDecide }: { proposal: BotProposal; busy: boolean; onDecide: (apply: boolean) => void }) {
+  const { t } = useServices();
+  const stop = blocked(p.findings);
+  return (
+    <article className="report-card proposal-card" data-testid="proposal-card">
+      <div className="report-card-head">
+        <span className={'tone-dot ' + (stop ? 'dot-err' : 'dot-wait')} aria-hidden="true" />
+        <b>@{p.handle}</b>
+        <span className="report-card-job">{t(proposalTitleKey(p))}{p.slug ? ` · ${p.slug}` : ''}</span>
+        <span className="spacer" />
+        <span className="report-status event-status tone-awaiting">{t('bot.proposal.waiting')}</span>
+      </div>
+      <p className="report-summary">{t(proposalWhyKey(p), { summary: p.summary })}</p>
+      {p.external && <p className="proposal-warn" role="alert" data-testid="proposal-external"><span className="tone-dot dot-wait" aria-hidden="true" /> {t('bot.proposal.external')}</p>}
+      {p.findings.length > 0 && (
+        <ul className="proposal-findings" data-testid="proposal-findings">
+          {p.findings.map((f, i) => (
+            <li key={i} className={'finding-' + f.severity}><span className={'tone-dot ' + (f.severity === 'block' ? 'dot-err' : 'dot-wait')} aria-hidden="true" /> {t(findingKey(f.kind))}: <code>{f.detail}</code></li>
+          ))}
+        </ul>
+      )}
+      <pre className="proposal-draft" aria-label={t(proposalTitleKey(p))}>{p.draft}</pre>
+      <p className="bot-wizard-muted proposal-hint">{t(p.kind === 'skill' ? 'bot.proposal.hint.skill' : 'bot.proposal.hint.rules')}</p>
+      <div className="report-actions">
+        <button type="button" className="btn primary" disabled={busy || stop} data-testid="proposal-apply" title={stop ? t('bot.skills.blocked') : undefined} onClick={() => onDecide(true)}>{t('bot.proposal.apply')}</button>
+        <button type="button" className="btn" disabled={busy} data-testid="proposal-discard" onClick={() => onDecide(false)}>{t('bot.proposal.discard')}</button>
+      </div>
+    </article>
+  );
+}
+
 /** MC-99: an action waiting for the person: the event (type and subject, its title), the rule and where, what will run, and
  *  실행 / 건너뛰기. Waiting shows as the header's dot and words, never a colored edge. */
 export function ApprovalCard({ approval: a, busy, paused = false, onDecide }: { approval: Approval; busy: boolean; paused?: boolean; onDecide: (run: boolean) => void }) {
@@ -235,6 +295,7 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [deciding, setDeciding] = useState<string | null>(null);
   const [reports, setReports] = useState<BotReport[] | null>(null);
+  const [proposals, setProposals] = useState<BotProposal[]>([]);
   const [notices, setNotices] = useState<Notice[] | null>(null);
   const [events, setEvents] = useState<EventRecord[] | null>(null);
   const [filter, setFilter] = useState<ReportFilter>('all');
@@ -251,6 +312,11 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
     void bridge.call<{ notices: Notice[] }>('notices').then((value) => setNotices(value.notices), () => setNotices([]));
   }, [bridge]);
   useEffect(loadReports, [loadReports, reportsUnread]);
+  // MC-186: the proposals, read with the reports (they are counted with them).
+  const loadProposals = useCallback(() => {
+    void bridge.call<{ proposals: BotProposal[] }>('botProposals').then((value) => setProposals(value.proposals ?? []), () => setProposals([]));
+  }, [bridge]);
+  useEffect(loadProposals, [loadProposals, reportsUnread]);
   useEffect(loadNotices, [loadNotices, noticesUnread]);
   // MC-97: the event inbox, read while its tab shows and again whenever it changes.
   const loadEvents = useCallback(() => {
@@ -340,9 +406,28 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
   };
   const thumb = (report: BotReport, up: boolean) => {
     const next = report.thumb === up ? null : up;
-    setReports((list) => list?.map((r) => (r.id === report.id ? { ...r, thumb: next } : r)) ?? null);
-    void bridge.call('botReportThumb', { id: report.id, up: next }).catch(() => {});
+    setReports((list) => list?.map((r) => (r.id === report.id ? { ...r, thumb: next, thumbReason: null } : r)) ?? null);
+    void bridge.call('botReportThumb', { id: report.id, up: next }).then(loadProposals, () => {});
   };
+  // MC-186: the reason given with the thumb; a third 👎 with one may bring a proposal.
+  const reasonFor = (report: BotReport, reason: string) => {
+    const current = reports?.find((r) => r.id === report.id)?.thumb ?? report.thumb;
+    if (typeof current !== 'boolean') return;
+    setReports((list) => list?.map((r) => (r.id === report.id ? { ...r, thumbReason: reason || null } : r)) ?? null);
+    void bridge.call('botReportThumb', { id: report.id, up: current, reason }).then(loadProposals, () => {});
+  };
+  const [decidingProposal, setDecidingProposal] = useState<string | null>(null);
+  const decideProposal = (proposal: BotProposal, apply: boolean) => {
+    setDecidingProposal(proposal.id);
+    void bridge.call<{ ok?: boolean; note?: string; error?: string }>('botProposalDecide', { id: proposal.id, apply }).then(
+      (answer) => {
+        setNote(answer.error ?? answer.note ?? null);
+        if (answer.ok === true) setProposals((list) => list.filter((p) => p.id !== proposal.id));
+      },
+      () => setNote(t('bot.proposal.gone')),
+    ).finally(() => setDecidingProposal(null));
+  };
+  const shownProposals = useMemo(() => proposalsFor(proposals, handle), [proposals, handle]);
   // MC-97: 시험 실행: the event run again against one trigger; the host says what came of it.
   const replay = (record: EventRecord, trigger: string) => {
     void bridge.call<{ ok?: boolean; note?: string; error?: string }>('automationEventReplay', { id: record.id, trigger }).then(
@@ -384,6 +469,7 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
         onRerun={() => rerun(r)}
         onThumb={(up) => thumb(r, up)}
         onOpenUrl={openUrl}
+        onReason={(reason) => reasonFor(r, reason)}
       />
     );
   };
@@ -435,6 +521,12 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
       )}
       {note && <div className="report-box-note" role="status">{note}</div>}
       <div className="report-box-body">
+        {tab === 'bots' && shownProposals.length > 0 && (
+          <section data-testid="proposals">
+            <h4 className="report-day">{t('bot.proposal.section')}</h4>
+            {shownProposals.map((p) => <ProposalCard key={p.id} proposal={p} busy={decidingProposal === p.id} onDecide={(apply) => decideProposal(p, apply)} />)}
+          </section>
+        )}
         {tab === 'events' && approvals.length > 0 && (
           <section data-testid="approvals">
             <h4 className="report-day">{t('automation.approvals.title')}</h4>

@@ -142,6 +142,9 @@ pub struct RunManagerOptions {
     pub memory_for_workspace: Option<WorkspaceMemoryReader>,
     /// MC-140: the notes a bot kept, told to its new conversations (MC-184: with the person's USER.md). None: none are told.
     pub bot_notes: Option<crate::bot::BotNotesReader>,
+    /// MC-186: the skills (`SKILL.md`) a bot's new conversation is told the list of, and a request's `@skill:<slug>` is given. None:
+    /// no skill is told.
+    pub bot_skills: Option<std::sync::Arc<dyn crate::bot::SkillSource>>,
     /// MC-33: how an SSH workspace's folder is reached (the app's machine list). None: an SSH workspace's run is refused.
     pub ssh: Option<crate::ssh::SshResolver>,
     /// MC-34: the app's side of the OS sandbox (which runs are sandboxed, where refusals go, the reviewer). None: nothing is.
@@ -168,6 +171,7 @@ impl RunManagerOptions {
             powershell_commands: None,
             memory_for_workspace: None,
             bot_notes: None,
+            bot_skills: None,
             ssh: None,
             sandbox: None,
         }
@@ -481,6 +485,11 @@ impl RunManager {
     /// MC-140: the notes of the bot on `pane`, for its new conversation ([`RunManagerOptions::bot_notes`]).
     pub(crate) fn bot_notes(&self, pane: &str) -> crate::bot::BotMemory {
         self.inner.options.bot_notes.as_ref().map(|read| read(pane)).unwrap_or_default()
+    }
+
+    /// MC-186: where skills are read ([`RunManagerOptions::bot_skills`]).
+    pub(crate) fn bot_skills(&self) -> Option<std::sync::Arc<dyn crate::bot::SkillSource>> {
+        self.inner.options.bot_skills.clone()
     }
 
     /// MC-34: the reviewer's turn on one waiting request of a sandboxed run with the reviewer on: it may settle a safe one or deny;

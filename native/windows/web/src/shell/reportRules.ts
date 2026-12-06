@@ -25,6 +25,8 @@ export interface BotReport {
   eventUrl?: string | null;
   read: boolean;
   thumb?: boolean | null;
+  /** MC-186: the one-line reason the person gave with 👍/👎. */
+  thumbReason?: string | null;
   repeat: number;
   /** MC-90: the diagram's run of its pane the report is about (이동 aims at its request block). */
   run?: string | null;

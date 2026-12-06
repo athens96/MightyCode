@@ -3350,6 +3350,8 @@ pub fn worktree_merged(host: &Arc<Host>, pane: &str, commit: Option<&str>, base_
     }
     for record in &newly_merged {
         emit_loop_event(host, "loop.merged", record);
+        // MC-186: a loop whose work was merged proposes a skill for its bot.
+        crate::bot_skills::on_loop_merged(host, record);
     }
 }
 

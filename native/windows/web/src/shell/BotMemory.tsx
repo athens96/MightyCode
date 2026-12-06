@@ -2,7 +2,9 @@
 // notes and makes a tidy draft (duplicates merged), shown as a diff and applied only on the person's 적용; the host checks it again
 // for secrets and refuses it when the notes changed since. USER.md is the person's notes for every bot (no bot writes it), with the
 // switch for the silent save before a new conversation and at 80% context. 검색 searches every bot's notes and reports (the same
-// index mighty-workspace's search_bot_memory reads).
+// index mighty-workspace's search_bot_memory reads). MC-186: 스킬 lists the skills (SKILL.md) this bot may use — the person's own in
+// the app's data folder and the bot workspace repository's .mighty/skills — with what the static checks found; a repository's is used
+// only once the person approves it as it is now (승인, by its hash), and a changed one asks again (bot_skills.rs).
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices } from '../app/context';
@@ -12,12 +14,14 @@ import {
   botMemoryTabs, diffCounts, draftApplicable, hitKindKey, openBotMemoryEvent, snippetParts, userTooLong, utf8Bytes,
   type BotMemoryState, type BotMemoryTab, type MemoryHit, type TidyDraft,
 } from './botMemoryRules';
+import { blocked, findingKey, skillTone, skillToneDots, skillToneKeys, type SkillRow, type SkillsState } from './botSkillsRules';
 import './botMemory.css';
 
 const tabKeys: Record<BotMemoryTab, string> = {
   notes: 'bot.memory.tab.notes',
   user: 'bot.memory.tab.user',
   search: 'bot.memory.tab.search',
+  skills: 'bot.skills.tab',
 };
 
 export interface BotMemoryActions {
@@ -32,6 +36,9 @@ export interface BotMemoryActions {
   onThisBot: (on: boolean) => void;
   onSearch: () => void;
   onClose: () => void;
+  /** MC-186: 승인 / 승인 취소 of a repository skill. */
+  onApproveSkill?: (row: SkillRow) => void;
+  onRevokeSkill?: (row: SkillRow) => void;
 }
 
 export interface BotMemoryViewProps {
@@ -45,10 +52,12 @@ export interface BotMemoryViewProps {
   note: string | null;
   busy: boolean;
   actions: BotMemoryActions;
+  /** MC-186: `botSkillsState`'s answer (null while it comes). */
+  skills?: SkillsState | null;
 }
 
 /** The panel as drawn from what the host answered (pure, for the tests). */
-export function BotMemoryView({ state, tab, draft, userText, query, thisBot, hits, note, busy, actions }: BotMemoryViewProps) {
+export function BotMemoryView({ state, tab, draft, userText, query, thisBot, hits, note, busy, actions, skills = null }: BotMemoryViewProps) {
   const { t } = useServices();
   const handle = state?.handle ? '@' + state.handle : '';
   const counts = draft ? diffCounts(draft.diff) : null;
@@ -72,7 +81,47 @@ export function BotMemoryView({ state, tab, draft, userText, query, thisBot, hit
       </div>
       {note && <div className="bot-memory-note" role="status">{note}</div>}
       <div className="bot-memory-body">
-        {state === null ? <p className="bot-wizard-muted">…</p> : tab === 'notes' ? (
+        {tab === 'skills' ? (
+          <section data-testid="bot-memory-skills">
+            <p className="bot-memory-hint">{t('bot.skills.hint', { max: skills?.listMax ?? 20 })}</p>
+            {skills === null ? <p className="bot-wizard-muted">…</p> : skills.skills.length === 0 ? <p className="bot-wizard-muted">{t('bot.skills.empty')}</p> : (
+              <ul className="bot-memory-hits">
+                {skills.skills.map((row) => {
+                  const tone = skillTone(row);
+                  return (
+                    <li key={(row.repo ? 'repo:' : 'mine:') + row.slug} className="bot-memory-card" data-testid="bot-skill">
+                      <div className="bot-memory-card-head">
+                        <span className={'tone-dot ' + skillToneDots[tone]} aria-hidden="true" />
+                        <b>{row.name || row.slug}</b>
+                        <span className="bot-memory-kind">{t(row.repo ? 'bot.skills.from.repo' : 'bot.skills.from.mine')}</span>
+                        <span className="spacer" />
+                        <span className="bot-memory-count">{t(skillToneKeys[tone])}</span>
+                      </div>
+                      <p className="bot-memory-snippet"><code>@skill:{row.slug}</code>{row.summary ? ' — ' + row.summary : ''}</p>
+                      {row.error && <p className="bot-memory-warn" role="alert">{row.error}</p>}
+                      {row.findings.length > 0 && (
+                        <ul className="bot-skill-findings">
+                          {row.findings.map((f, i) => (
+                            <li key={i}><span className={'tone-dot ' + (f.severity === 'block' ? 'dot-err' : 'dot-wait')} aria-hidden="true" /> {t(findingKey(f.kind))}: <code>{f.detail}</code></li>
+                          ))}
+                        </ul>
+                      )}
+                      {row.repo && !row.error && (
+                        <div className="bot-memory-actions">
+                          {row.approved
+                            ? <button type="button" className="btn" disabled={busy} onClick={() => actions.onRevokeSkill?.(row)}>{t('bot.skills.revoke')}</button>
+                            : <button type="button" className="btn primary" disabled={busy || blocked(row.findings)} data-testid="bot-skill-approve" onClick={() => actions.onApproveSkill?.(row)}>{t('bot.skills.approve')}</button>}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {skills && <p className="bot-memory-hint">{t('bot.skills.where', { mine: skills.globalDir, repo: skills.repoDir ?? '—' })}</p>}
+            <p className="bot-memory-hint">{t('bot.skills.invokeHint')}</p>
+          </section>
+        ) : state === null ? <p className="bot-wizard-muted">…</p> : tab === 'notes' ? (
           <section data-testid="bot-memory-notes">
             <div className="bot-memory-row">
               <span className="bot-memory-count">{t('bot.memory.count', { count: state.notes.length, max: state.maxNotes })}</span>
@@ -189,6 +238,11 @@ function BotMemoryPanel({ pane, onClose }: { pane: string; onClose: () => void }
   const [hits, setHits] = useState<MemoryHit[] | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [skills, setSkills] = useState<SkillsState | null>(null);
+  const loadSkills = useCallback(() => {
+    void bridge.call<SkillsState>('botSkillsState', { paneId: pane }).then(setSkills, () => setSkills({ skills: [], globalDir: '', listMax: 20 }));
+  }, [bridge, pane]);
+  useEffect(() => { if (tab === 'skills') loadSkills(); }, [tab, loadSkills]);
   const load = useCallback(() => {
     void bridge.call<BotMemoryState>('botMemoryState', { paneId: pane }).then((value) => {
       setState(value);
@@ -252,9 +306,21 @@ function BotMemoryPanel({ pane, onClose }: { pane: string; onClose: () => void }
       });
     },
     onClose,
+    onApproveSkill: (row) => {
+      void call<{ ok?: boolean; error?: string }>('botSkillApprove', { paneId: pane, slug: row.slug, hash: row.hash }).then((answer) => {
+        setNote(answer?.ok ? t('bot.skills.approved', { slug: row.slug }) : answer?.error ?? t('bot.skills.notSaved'));
+        loadSkills();
+      });
+    },
+    onRevokeSkill: (row) => {
+      void call<{ ok?: boolean }>('botSkillRevoke', { paneId: pane, slug: row.slug }).then(() => {
+        setNote(t('bot.skills.revoked', { slug: row.slug }));
+        loadSkills();
+      });
+    },
   };
   return createPortal(
-    <BotMemoryView state={state} tab={tab} draft={draft} userText={userText} query={query} thisBot={thisBot} hits={hits} note={note} busy={busy} actions={actions} />,
+    <BotMemoryView state={state} tab={tab} draft={draft} userText={userText} query={query} thisBot={thisBot} hits={hits} note={note} busy={busy} actions={actions} skills={skills} />,
     document.body,
   );
 }

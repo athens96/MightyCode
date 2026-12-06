@@ -66,6 +66,9 @@ pub struct Report {
     /// 👍 (true) or 👎 (false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumb: Option<bool>,
+    /// MC-186: the one-line reason the person gave with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb_reason: Option<String>,
     /// How many times in a row it said the same (1 for once).
     #[serde(default = "one")]
     pub repeat: u32,
@@ -323,6 +326,7 @@ pub fn file(host: &Arc<Host>, caller: &str, value: &str) -> Value {
         event_url,
         read: false,
         thumb: None,
+        thumb_reason: None,
         repeat: 1,
         run: newest_run(host, Some(caller)),
     };
@@ -361,6 +365,7 @@ pub fn missed(host: &Arc<Host>, handle: &str, job: &str, words: String) {
         event_url: None,
         read: false,
         thumb: None,
+        thumb_reason: None,
         repeat: 1,
         run: None,
     };
@@ -382,11 +387,13 @@ pub fn on_record(host: &Arc<Host>, record: &RunRecord) {
                 report.cost_usd = record.cost_usd;
                 report.seconds = seconds;
                 report.record = Some(record.id.clone());
-                (true, true)
+                (Some(report.clone()), true)
             }
-            None => (false, false),
+            None => (None, false),
         });
-        if found {
+        if let Some(report) = found {
+            // MC-186: a long run that ended ok proposes a skill.
+            crate::bot_skills::on_report_settled(host, &report, &record.kind);
             host.schedule();
             return;
         }
@@ -405,7 +412,8 @@ pub fn on_record(host: &Arc<Host>, record: &RunRecord) {
         };
         let (status, summary, items) = from_answer(&answer);
         let summary = if summary.is_empty() { host.locale.get("bot.report.nothing") } else { summary };
-        keep(&host, made(&host, &record, &handle, seconds, status, summary, items));
+        let kept = keep(&host, made(&host, &record, &handle, seconds, status, summary, items));
+        crate::bot_skills::on_report_settled(&host, &kept, &record.kind);
     });
 }
 
@@ -427,6 +435,7 @@ pub fn from_step(host: &Arc<Host>, record_id: &str, job: &str, handle: &str, wor
         event_url: None,
         read: false,
         thumb: None,
+        thumb_reason: None,
         repeat: 1,
         run: None,
     };
@@ -459,6 +468,7 @@ fn made(
         event_url: record.event_url.clone(),
         read: false,
         thumb: None,
+        thumb_reason: None,
         repeat: 1,
         run: newest_run(host, record.pane.as_deref()),
     }
@@ -475,7 +485,9 @@ fn handle_of(host: &Host, record: &RunRecord) -> Option<String> {
 
 /// The bots' rows' last reports and the unread count, for the frame model.
 pub fn decorate(host: &Host, model: &mut mighty_core::shell::ShellModel) {
-    model.bot_reports_unread = with_store(host, |store| (store.reports.iter().filter(|r| unread(r)).count(), false));
+    // MC-186: with the proposals waiting for the person's 적용 or 버리기.
+    model.bot_reports_unread =
+        with_store(host, |store| (store.reports.iter().filter(|r| unread(r)).count(), false)) + crate::bot_skills::waiting(host);
     last_reports(host, &mut model.bots);
 }
 
@@ -554,16 +566,23 @@ pub fn register(methods: &mut Registry) {
         mark_read(&host, arg(&args, "id"));
         Ok(Value::Null)
     });
-    // 👍 / 👎 (`up`: true, false, or null to take it back).
+    // 👍 / 👎 (`up`: true, false, or null to take it back). MC-186: with a one-line `reason`, kept as the bot's feedback (bot_skills.rs),
+    // which may propose lines for its instructions or a skill.
     methods.add("botReportThumb", |host: Arc<Host>, args| async move {
         let (id, up) = (arg(&args, "id").map(str::to_string), args.get("up").and_then(Value::as_bool));
-        with_store(&host, |store| {
+        let reason = mighty_core::bot_skills::line_of(arg(&args, "reason").unwrap_or_default(), crate::bot_skills::REASON_CHARS);
+        let thumbed = with_store(&host, |store| {
             let found = store.reports.iter_mut().find(|r| Some(&r.id) == id.as_ref());
-            if let Some(report) = found {
+            let thumbed = found.map(|report| {
                 report.thumb = up;
-            }
-            ((), true)
+                report.thumb_reason = up.and(Some(reason.clone())).filter(|r| !r.is_empty());
+                report.clone()
+            });
+            (thumbed, true)
         });
+        if let Some(report) = thumbed {
+            crate::bot_skills::on_thumb(&host, &report, up, &reason);
+        }
         Ok(Value::Null)
     });
     // 다시 실행: the run the report came from, fired again.
@@ -638,6 +657,7 @@ mod tests {
             event_url: None,
             read: false,
             thumb: None,
+            thumb_reason: None,
             repeat: 1,
             run: None,
         };

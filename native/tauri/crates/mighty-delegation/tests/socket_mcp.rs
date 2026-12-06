@@ -250,7 +250,10 @@ async fn workspace_mcp_server_over_pipes_reaches_the_real_socket_server_and_hono
     mcp.send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
     let listed = mcp.next().await;
     let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["list_workspaces", "search_workspace", "read_workspace_file", "recent_workspace_activity", "search_bot_memory"]);
+    assert_eq!(
+        names,
+        ["list_workspaces", "search_workspace", "read_workspace_file", "recent_workspace_activity", "search_bot_memory", "read_bot_skill"]
+    );
 
     // Disabled by default until `connect_workspace(..., true)` is attached.
     mcp.send(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_workspaces", "arguments": {}}}));

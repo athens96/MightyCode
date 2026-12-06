@@ -100,3 +100,20 @@
 .approval-lines dt { flex: none; min-width: 72px; color: var(--ink3); }
 .approval-lines dd { margin: 0; color: var(--ink2); overflow-wrap: anywhere; }
 .approval-what { font-family: var(--font-mono); color: var(--ink); }
+
+/* MC-186: a thumb's one-line reason, and the proposals made from the feedback (lines for a bot's instructions, a SKILL.md). Uniform
+   four-sided borders; waiting, a warning and a blocking finding are header or line dots (.tone-dot), never a colored left edge. */
+.report-reason-form { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.report-reason-input { flex: 1; min-width: 0; height: 26px; font-size: var(--type-small); }
+.report-reason-form .btn { height: 24px; padding: 0 9px; font-size: var(--type-small); }
+.report-reason { margin: 6px 0 0; color: var(--ink2); font-size: var(--type-small); overflow-wrap: anywhere; }
+.proposal-card .report-card-head .tone-dot { margin: 0 2px; }
+.proposal-warn { display: flex; align-items: center; gap: 6px; margin: 6px 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--wait-soft); color: var(--wait-text); font-size: var(--type-small); }
+.proposal-findings { margin: 6px 0; padding: 0; list-style: none; font-size: var(--type-small); color: var(--ink2); }
+.proposal-findings li { display: flex; align-items: center; gap: 6px; margin: 2px 0; overflow-wrap: anywhere; }
+.proposal-findings code { font-family: var(--font-mono); font-size: 11px; }
+.proposal-draft {
+  max-height: 220px; overflow: auto; margin: 6px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--subtle);
+  font-family: var(--font-mono); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.proposal-hint { margin: 6px 0 0; font-size: 11.5px; }

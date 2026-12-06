@@ -586,6 +586,7 @@ mod tests {
             event_url: Some("javascript:alert(1)".into()),
             read,
             thumb: Some(true),
+            thumb_reason: None,
             repeat: 1,
             run: Some("run-9".into()),
         }

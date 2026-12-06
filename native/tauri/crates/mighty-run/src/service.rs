@@ -1078,6 +1078,17 @@ impl RunService {
             {
                 request.input = crate::fork::with_handoff(&prefix, &request.input);
             }
+            // MC-186: the skills of the person's (and the approved ones of a local workspace's repository) a request names with
+            // `@skill:<slug>` go after it, and a bot's new conversation is told their list. The transcript keeps the request as sent.
+            let skills = self.manager.bot_skills().filter(|_| !remote && request.kind == "claude");
+            let skill_folder = state
+                .snapshot
+                .workspace(pane.workspace_id())
+                .filter(|w| w.remote.is_none() && w.ssh.is_none() && !w.path().is_empty())
+                .map(|w| w.path().to_string());
+            if let Some(source) = skills.as_deref() {
+                request.input = crate::bot::with_skills(source, skill_folder.as_deref(), &request.input);
+            }
             // MC-58: a bot's new conversation (it resumes no session, and forks none) is told its standing instructions after the
             // request. The transcript keeps the request as sent.
             if !remote
@@ -1089,7 +1100,8 @@ impl RunService {
             {
                 // MC-140: and the notes it kept (MC-184: and the person's USER.md). The host answers from what it holds (it is read here
                 // under the state's lock).
-                let memory = self.manager.bot_notes(&request.session_id);
+                let mut memory = self.manager.bot_notes(&request.session_id);
+                memory.skills = skills.as_deref().and_then(|source| source.list(skill_folder.as_deref()));
                 request.input = crate::bot::with_memory(bot, &memory, &request.input);
             }
             // The run's diagram block is named here, so a send can answer with it before the runner's first event.
