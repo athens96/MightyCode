@@ -530,8 +530,31 @@ pub async fn secret_of(host: &Arc<Host>, key: &str) -> Result<String, String> {
     if let Some(old) = old {
         lock(&watches().old_secrets).insert(id.clone(), old);
     }
+    note_key_made(host, &id, false);
     lock(&watches().secrets).insert(id, (key.to_string(), made.clone()));
     Ok(made)
+}
+
+/// MC-185: when a webhook key was made: now for a new or replaced one (`replaced`), now for one first seen without a record.
+fn note_key_made(host: &Host, id: &str, replaced: bool) {
+    let changed = super::with_state(|state| {
+        if !replaced && state.webhook_keys.contains_key(id) {
+            return false;
+        }
+        state.webhook_keys.insert(id.to_string(), Utc::now().to_rfc3339());
+        true
+    });
+    if changed {
+        super::save_state(host);
+    }
+}
+
+/// MC-185: how many days ago the webhook trigger `key`'s key was made (None before the app has kept it).
+pub fn key_age_days(key: &str) -> Option<i64> {
+    let id = webhook::path_id(key);
+    let made = super::with_state(|state| state.webhook_keys.get(&id).cloned())?;
+    let made = DateTime::parse_from_rfc3339(&made).ok()?.with_timezone(&Utc);
+    Some((Utc::now() - made).num_days())
 }
 
 /// MC-144: 키 바꾸기: a new secret for the webhook trigger `key`. The old one is taken for [`OLD_SECRET_HOURS`] more, so the sender
@@ -552,6 +575,7 @@ pub async fn rotate_secret(host: &Arc<Host>, key: &str) -> Result<String, String
     .await
     .map_err(|e| e.to_string())??;
     lock(&watches().old_secrets).insert(id.clone(), (old, until));
+    note_key_made(host, &id, true);
     lock(&watches().secrets).insert(id, (key.to_string(), made.clone()));
     host.log.line(&format!("automation: the webhook secret of {key} was replaced"));
     Ok(made)

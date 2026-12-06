@@ -105,6 +105,10 @@ pub struct State {
     /// MC-64: what each bot spent today (by its name's key), for its own daily budget.
     #[serde(default, rename = "botSpend")]
     pub bot_spend: HashMap<String, BotSpend>,
+    /// MC-185: when each webhook trigger's key (by its path id) was made or replaced (RFC 3339); a key made before this was kept
+    /// counts from when the app first saw it. The doctor tells a key older than 90 days.
+    #[serde(default, rename = "webhookKeys", skip_serializing_if = "HashMap::is_empty")]
+    pub webhook_keys: HashMap<String, String>,
 }
 
 /// MC-64: a bot's spend on one day (local), in US dollars.

@@ -80,7 +80,18 @@ pub struct PageFindings {
 fn is_interactive_role(role: &str) -> bool {
     matches!(
         role,
-        "button" | "link" | "textbox" | "searchbox" | "combobox" | "checkbox" | "radio" | "switch" | "tab" | "menuitem" | "slider" | "spinbutton"
+        "button"
+            | "link"
+            | "textbox"
+            | "searchbox"
+            | "combobox"
+            | "checkbox"
+            | "radio"
+            | "switch"
+            | "tab"
+            | "menuitem"
+            | "slider"
+            | "spinbutton"
     )
 }
 

@@ -14,6 +14,7 @@ pub mod app_update;
 pub mod automation;
 pub mod background;
 pub mod companion;
+pub mod doctor;
 pub mod general;
 pub mod jobs;
 pub mod labs;
@@ -76,6 +77,8 @@ pub fn groups(locale: &Locale, category: &str) -> Vec<Group> {
                 slot(sections::COMPANION, companion::companion),
                 titled("automation.settings.sectionTitle", automation::automation),
                 titled("automation.jobs.sectionTitle", jobs::jobs),
+                // MC-185: the bots' security and health check.
+                titled("botDoctor.settings.sectionTitle", doctor::doctor),
             ]
         }
         "tools" => vec![slot(sections::COMPONENTS, tools::components), titled("settings.toolkit.sectionTitle", tools::toolkit)],

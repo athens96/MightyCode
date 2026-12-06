@@ -134,9 +134,18 @@ With {{ui:sandbox.settings.reviewer}} on, a read-only agent (Claude's haiku by d
 - Each decision leaves a line in the pane. The card stays up meanwhile, so you can answer first, and your answer wins.
 - Only your own words are permission. The reviewer's text never counts as permission. Reviewer runs cost money and show in the usage.
 
+### Credential vault {#sandbox-vault}
+Lets agents use a secret such as an API token without ever seeing it. In the sandbox settings' {{ui:vault.title}}, press {{ui:vault.new}} and enter a name (`github`), the hosts it goes to (`api.github.com`), a header (`Authorization: Bearer {secret}`, optional) and the secret. The secret is stored only in the OS keychain (the Mac's Keychain, DPAPI on Windows) and never appears in the settings file or on screen again. There is one vault for the whole app, used by runs in every sandboxed workspace with the network limit on.
+- A run gets only `MIGHTY_VAULT_<NAME>` (the placeholder `mighty-vault-placeholder-<name>`) and `MIGHTY_VAULT_<NAME>_URL` (the proxy's relay). The real value is never in the run's environment, the conversation or the logs.
+- **Relay (HTTPS)**: a request to `$MIGHTY_VAULT_GITHUB_URL/user` is sent by the proxy over TLS to `https://api.github.com/user` with the header set and the placeholder in header values replaced. The relay address carries a random key made for each run, so other programs on this computer cannot use it. Use the environment variable instead of writing the address yourself. For an HTTPS API, set the tool's base URL to this address. The relay sends to the first plain (non-wildcard) host.
+- **Plain HTTP**: an `http://` request through the proxy gets the value only when you list the host with its port (`intranet.local:80`). Plain HTTP can be seen on the network.
+- **HTTPS tunnels (CONNECT)**: they are encrypted, so the proxy cannot put anything in. The app does not intercept TLS, so a placeholder sent this way arrives as it is.
+- A placeholder going to a host you did not list is not replaced, and a warning without the secret goes to the app log. If an answer to a request the secret went into contains the secret, it comes back masked with `*` of the same length (the request asks for an uncompressed answer). Request bodies and placeholders in the URL (query string) are not changed, because a server may log a URL and hand it back. An API that takes its key in the URL is not supported; one that takes it in a header is.
+
 ### Limits {#sandbox-limits}
 - Shell panes' commands, SSH workspaces (the agent runs on the remote machine) and remote workspaces are not sandboxed.
 - {{platform:windows}} The Windows sandbox is weaker than the Mac's. See [Windows](#sandbox-windows).
 - A sandboxed run ends when the app closes. It does not keep running in the background.
 - macOS's `sandbox-exec` is deprecated by Apple. Without it, a run in a sandboxed workspace is refused; turn the sandbox off to run.
 - Agents that keep their sign-in in the keychain (Claude, Codex, Antigravity) can read the login keychain. macOS asks separately for other apps' items.
+- The credential vault applies only to runs with the network limit on. Without it there is no proxy, so no placeholder is given either.

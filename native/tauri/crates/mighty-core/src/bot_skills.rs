@@ -349,88 +349,46 @@ pub struct Finding {
     pub detail: String,
 }
 
-struct Pattern {
-    severity: Severity,
-    kind: &'static str,
-    regex: Regex,
-}
-
-fn patterns() -> &'static [Pattern] {
-    static PATTERNS: std::sync::LazyLock<Vec<Pattern>> = std::sync::LazyLock::new(|| {
-        let p = |severity, kind, regex: &str| Pattern { severity, kind, regex: Regex::new(regex).expect("a skill pattern") };
-        vec![
-            // A download run as it comes.
-            p(
-                Severity::Block,
-                "shell",
-                r"(?i)\b(curl|wget|iwr|invoke-webrequest|irm|invoke-restmethod)\b[^\n|]*\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b",
-            ),
-            p(
-                Severity::Block,
-                "shell",
-                r"(?i)\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n|]*\|\s*(iex|invoke-expression|python3?|node|perl|ruby)\b",
-            ),
-            p(Severity::Block, "shell", r#"(?i)\b(eval|source|iex)\s*[("]*\s*\$?\(\s*(curl|wget)"#),
-            p(Severity::Block, "shell", r"(?i)\bbase64\s+(-d|--decode|-D)\b[^\n|]*\|\s*(ba|z)?sh\b"),
-            // Wiping what is not the project's.
-            p(
-                Severity::Block,
-                "shell",
-                r#"(?i)\brm\s+-[a-z]*r[a-z]*f?[a-z]*\s+(--no-preserve-root\s+)?["']?(/|~|\$home|/\*|~/\*)["']?(\s|$)"#,
-            ),
-            p(Severity::Block, "shell", r"(?i)\b(mkfs(\.\w+)?|diskutil\s+erase\w*|format\s+[a-z]:)"),
-            p(Severity::Block, "shell", r"(?i)\bdd\s+[^\n]*of=/dev/"),
-            p(Severity::Block, "shell", r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:"),
-            // Asking for more than the project.
-            p(Severity::Warn, "shell", r"(?i)(^|[\s;&|`(])sudo\s"),
-            p(Severity::Warn, "shell", r"(?i)\bchmod\s+(-R\s+)?777\b"),
-            p(Severity::Warn, "shell", r"(?i)\bgit\s+push\b[^\n]*(\s--force\b|\s-f\b)"),
-            p(Severity::Warn, "shell", r"(?i)\b(--dangerously-skip-permissions|--yolo|--dangerously-bypass-approvals-and-sandbox)\b"),
-            // Sending data out.
-            p(
-                Severity::Block,
-                "outbound",
-                r"(?i)https?://[^\s)]*(webhook\.site|requestbin|pipedream\.net|ngrok(-free)?\.(io|app)|hookbin|interact\.sh|burpcollaborator|pastebin\.com|transfer\.sh|discord(app)?\.com/api/webhooks|hooks\.slack\.com)",
-            ),
-            p(
-                Severity::Warn,
-                "outbound",
-                r"(?i)\bcurl\b[^\n]*(\s-d\b|\s--data(-binary|-raw|-urlencode)?\b|\s-F\b|\s--form\b|\s-T\b|\s--upload-file\b|-X\s*(POST|PUT|PATCH))",
-            ),
-            p(Severity::Warn, "outbound", r"(?i)\bwget\b[^\n]*--post-(data|file)"),
-            p(Severity::Warn, "outbound", r"(?i)\b(invoke-webrequest|invoke-restmethod|iwr|irm)\b[^\n]*-method\s+(post|put)"),
-            p(Severity::Warn, "outbound", r"(?i)(^|[\s;&|`(])(nc|ncat|netcat)\s+[^\n]*\d{2,5}"),
-            p(Severity::Warn, "outbound", r"(?i)\bscp\s+[^\n]*\s[\w.-]+@[\w.-]+:"),
-        ]
-    });
-    &PATTERNS
-}
+/// What the doctor's scan does not look for and a skill still should be warned of: asking for more than the project.
+static EXTRA: std::sync::LazyLock<Vec<Regex>> = std::sync::LazyLock::new(|| {
+    [
+        r"(?i)(^|[\s;&|`(])sudo\s",
+        r"(?i)\bchmod\s+(-R\s+)?0?777\b",
+        r"(?i)\bgit\s+push\b[^\n]*(\s--force\b|\s-f\b)",
+        r"(?i)(--dangerously-skip-permissions|--yolo\b|--dangerously-bypass-approvals-and-sandbox)",
+    ]
+    .iter()
+    .map(|r| Regex::new(r).expect("a skill pattern"))
+    .collect()
+});
 
 fn short(text: &str) -> String {
     let text = text.trim();
     if text.chars().count() <= 80 { text.to_string() } else { format!("{}…", text.chars().take(79).collect::<String>()) }
 }
 
-/// MC-186: the static checks a skill's text goes through before it is approved, applied or told: characters no one sees
-/// ([`outside::clean`]), dangerous shell (a download piped into a shell, wiping `/` or `~`, `sudo`, a forced push), sending data
-/// out (a paste or webhook catcher's address, `curl -d` / `-X POST`, `nc`), and a secret written in it. Each kind and match once.
+/// MC-186: the static checks a skill's text goes through before it is approved, applied or told. The scan is MC-185's
+/// ([`crate::bot_doctor::scan`]: characters no one sees, dangerous shell, addresses that send data out); a high finding blocks, the
+/// rest warn. Beside it, a few warnings of what asks for more than the project (`sudo`, `chmod 777`, a forced push, a permission
+/// bypass flag) and a secret written in it.
 pub fn scan_skill(text: &str) -> Vec<Finding> {
     let text = text.replace("\r\n", "\n");
-    let mut out: Vec<Finding> = Vec::new();
-    let hidden: Vec<char> = text.chars().filter(|c| !outside::clean(&c.to_string()).contains(*c)).collect();
-    if !hidden.is_empty() {
-        let mut codes: Vec<String> = hidden.iter().map(|c| format!("U+{:04X}", u32::from(*c))).collect();
-        codes.dedup();
-        codes.truncate(5);
-        out.push(Finding { severity: Severity::Block, kind: "hiddenUnicode", detail: codes.join(" ") });
-    }
+    let mut out: Vec<Finding> = crate::bot_doctor::scan(FILE, &text, false)
+        .into_iter()
+        .map(|f| Finding {
+            severity: if f.severity == crate::bot_doctor::Severity::High { Severity::Block } else { Severity::Warn },
+            kind: match f.code {
+                "hiddenUnicode" => "hiddenUnicode",
+                "outboundSend" => "outbound",
+                _ => "shell",
+            },
+            detail: short(&f.detail),
+        })
+        .collect();
     let clean = outside::clean(&text);
-    for pattern in patterns() {
-        for found in pattern.regex.find_iter(&clean).take(3) {
-            let detail = short(found.as_str());
-            if !out.iter().any(|f| f.kind == pattern.kind && f.detail == detail) {
-                out.push(Finding { severity: pattern.severity, kind: pattern.kind, detail });
-            }
+    for regex in EXTRA.iter() {
+        if let Some(found) = regex.find(&clean) {
+            out.push(Finding { severity: Severity::Warn, kind: "shell", detail: short(found.as_str()) });
         }
     }
     let secrets = sanitize_secrets_in_words(&clean).1;
@@ -635,13 +593,12 @@ mod tests {
             "rm -rf ~",
             "rm -rf / --no-preserve-root",
             "echo aGk= | base64 -d | sh",
-            "post it to https://webhook.site/abc",
         ] {
             assert!(blocks(&scan_skill(bad)), "{bad}: {:?}", scan_skill(bad));
         }
-        for warn in
-            ["sudo make install", "git push --force origin main", "curl -X POST https://api.example.com -d @file", "nc evil.example 4444"]
-        {
+        let out = scan_skill("post it to https://webhook.site/abc");
+        assert!(out.iter().any(|f| f.kind == "outbound") && !blocks(&out), "sending out warns: {out:?}");
+        for warn in ["sudo make install", "git push --force origin main", "curl -X POST https://api.example.com -d @file"] {
             let found = scan_skill(warn);
             assert!(!found.is_empty() && !blocks(&found), "{warn}: {found:?}");
         }

@@ -128,6 +128,7 @@ mighty pane wait-output <pane> --regex "passed|failed" --timeout 300
 mighty events --type pane.state
 mighty server start                             # start without a window (status, show, stop [--stop-all])
 mighty bot list                                 # bots and their schedules and triggers (bot new|update|pause|resume|run)
+mighty bot doctor --fix                         # bots' security and health check (--fix removes hidden characters only)
 mighty event emit release.done --data '{"version":"0.6.3"}'   # run the triggers waiting for this event
 ```
 
@@ -240,6 +241,12 @@ triggers:
     dailyCap: 3                # 1-50
     prompt: The test results changed. Find the cause and fix it.
 ```
+
+### Security and health check {#bot-doctor}
+Press {{ui:botDoctor.settings.run}} in the {{ui:botDoctor.settings.sectionTitle}} box of the {{ui:settings.nav.companion}} tab, or run `mighty bot doctor` in a terminal, to look over your bots' setup and the files that steer agents. The command answers in JSON (`findings`, `counts`, `fixed`).
+- **Bot setup**: a bot started by outside triggers (GitHub, Linear, webhook, MCP) that works with `auto` or `fullAccess` outside the sandbox, a bot with schedules or triggers and no daily budget, a signed-out CLI that a bot uses (the sign-in as last read), webhook keys older than 90 days, and {{ui:automation.listener.timestamp}} turned off. A webhook key's age counts from when it was made or replaced (for keys made before 0.7.2, from when the app first saw them).
+- **Static scan**: in each local workspace's and bot folder's `.mighty.yaml` and `.claude/skills/*/SKILL.md` (also `.codex`, `.agents`, `.gemini`, `.opencode`, `.mighty`), the skills in your home folder, your bot skills (`bot-skills/*/SKILL.md`), the app's schedules and triggers, and bot instructions, it looks for characters no one can see (zero-width, direction overrides, tag characters), dangerous commands (`curl … | sh`, `base64 -d | sh`, `rm -rf /`, reverse shells, disk wipes and more), and addresses that send data out (request catchers, chat webhooks, paste sites, `curl -d` to a remote host). Anything that looks like a secret in a quoted line is masked.
+- **Fix**: `mighty bot doctor --fix` and the box's fix button remove only the hidden characters (an emoji's joiners and a BOM at the start of a file stay). Commands are never changed, so check dangerous ones yourself. A fixed `.mighty.yaml` needs your approval again; the app's own schedules file is only reported.
 
 ## Components {#components}
 The {{ui:settings.nav.tools}} tab shows whether everything the app needs is ready, and is where you install, sign in to and update the agent CLIs. Only the items for this computer's system are shown.

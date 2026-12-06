@@ -806,14 +806,15 @@ fn note_senders_are_rate_limited_per_sender_and_loop() {
 /// MC-239: a push carries only the loops that changed, keeps their order, and says nothing when nothing changed.
 #[test]
 fn loops_push_is_a_delta_of_changed_records() {
-    let list = |states: &[(&str, &str)]| {
-        json!({ "enabled": true, "loops": states.iter().map(|(id, state)| json!({ "id": id, "state": state })).collect::<Vec<_>>() })
-    };
+    let list = |states: &[(&str, &str)]| json!({ "enabled": true, "loops": states.iter().map(|(id, state)| json!({ "id": id, "state": state })).collect::<Vec<_>>() });
     let mut pushed = crate::loops::Pushed::default();
     let first = crate::loops::loops_message(&mut pushed, &list(&[("a", "running"), ("b", "passed")])).unwrap();
     assert_eq!(first["loops"].as_array().unwrap().len(), 2, "the first push is the whole list");
     assert!(first.get("delta").is_none());
-    assert!(crate::loops::loops_message(&mut pushed, &list(&[("a", "running"), ("b", "passed")])).is_none(), "nothing changed, nothing sent");
+    assert!(
+        crate::loops::loops_message(&mut pushed, &list(&[("a", "running"), ("b", "passed")])).is_none(),
+        "nothing changed, nothing sent"
+    );
     let delta = crate::loops::loops_message(&mut pushed, &list(&[("a", "paused"), ("b", "passed")])).unwrap();
     assert_eq!(delta["delta"], true);
     assert_eq!(delta["loops"], json!([{ "id": "a", "state": "paused" }]));

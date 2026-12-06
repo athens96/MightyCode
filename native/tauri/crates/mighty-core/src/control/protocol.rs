@@ -152,6 +152,11 @@ pub enum Command {
         bot: String,
         job: Option<String>,
     },
+    /// MC-185: the bots' security and health check (`mighty bot doctor`): its findings, and with `fix` the safe ones fixed (hidden
+    /// characters stripped from the files and instructions the app may write; never a command).
+    BotDoctor {
+        fix: bool,
+    },
     /// MC-66: an event sent to the triggers listening for it, with its data (JSON text).
     EventEmit {
         name: String,
@@ -206,6 +211,7 @@ impl Command {
             Command::BotNew { .. } => "bot.new",
             Command::BotSleep { .. } => "bot.sleep",
             Command::BotRun { .. } => "bot.run",
+            Command::BotDoctor { .. } => "bot.doctor",
             Command::EventEmit { .. } => "event.emit",
             Command::LoopStart { .. } => "loop.start",
             Command::LoopStatus { .. } => "loop.status",
@@ -235,6 +241,9 @@ impl Command {
             Command::BotSleep { bot, asleep } => {
                 out.insert("bot".into(), json!(bot));
                 out.insert("asleep".into(), json!(asleep));
+            }
+            Command::BotDoctor { fix } => {
+                out.insert("fix".into(), json!(fix));
             }
             Command::BotRun { bot, job } => {
                 out.insert("bot".into(), json!(bot));
@@ -485,6 +494,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, ControlError> {
         }
         "bot.sleep" => Command::BotSleep { bot: bot_field(object)?, asleep: object.get("asleep").and_then(Value::as_bool).unwrap_or(true) },
         "bot.run" => Command::BotRun { bot: bot_field(object)?, job: optional_text(object, "job") },
+        "bot.doctor" => Command::BotDoctor { fix: object.get("fix").and_then(Value::as_bool).unwrap_or(false) },
         "event.emit" => {
             let name = text_field(object, "name")?;
             let data = optional_text(object, "data");
@@ -656,6 +666,8 @@ mod tests {
             Command::BotSleep { bot: "@콩이".into(), asleep: true },
             Command::BotRun { bot: "@콩이".into(), job: Some("아침".into()) },
             Command::BotRun { bot: "@콩이".into(), job: None },
+            Command::BotDoctor { fix: false },
+            Command::BotDoctor { fix: true },
             Command::EventEmit { name: "release.done".into(), data: Some(r#"{"version":"0.6.3"}"#.into()) },
             Command::EventEmit { name: "release.done".into(), data: None },
             Command::LoopStart {

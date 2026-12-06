@@ -18,6 +18,7 @@ pub mod hosts;
 pub mod profile;
 pub mod proxy;
 pub mod reviewer;
+pub mod vault;
 pub mod windows;
 
 use std::collections::BTreeMap;
@@ -64,6 +65,9 @@ pub struct SandboxSetup {
     pub profile_dir: PathBuf,
     /// MC-42: what a Windows run also needs (None on the Mac).
     pub windows: Option<WindowsSetup>,
+    /// MC-185: the credential vault's entries with their secrets, put in by the run's proxy (only with the allow list on: without
+    /// the proxy there is nothing to put them in, and the run gets no placeholder either).
+    pub vault: vault::VaultSet,
 }
 
 /// MC-42: the workspace a Windows run belongs to and where its private folder is.
@@ -252,8 +256,14 @@ async fn network(
     }
     let list = AllowList::new(provider, &setup.config.allowed_hosts);
     let gate = NetworkGate::new(session_id, list, hooks);
-    let proxy = Proxy::start(Arc::new(GatePolicy(gate.clone()))).await.map_err(|e| e.to_string())?;
+    let proxy = Proxy::start_with(Arc::new(GatePolicy(gate.clone())), setup.vault.clone(), proxy::tls_connector())
+        .await
+        .map_err(|e| e.to_string())?;
     for (name, value) in proxy.environment() {
+        launch.env.insert(name, value);
+    }
+    // MC-185: only the placeholders and the relay's address; the secrets stay in the proxy.
+    for (name, value) in setup.vault.environment(proxy.port) {
         launch.env.insert(name, value);
     }
     Ok((Some(gate), Some(proxy)))
@@ -358,6 +368,7 @@ mod tests {
             data_dir: None,
             profile_dir: "/tmp/x".into(),
             windows: None,
+            vault: Default::default(),
         };
         let mut env = BTreeMap::new();
         env.insert("MIGHTY_CLAUDE_BRIDGE_URL".to_string(), "http://127.0.0.1:41234/events".to_string());
