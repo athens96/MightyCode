@@ -2255,9 +2255,7 @@ fn has_macro_attr_rule(code: &str) -> bool {
 /// (`my_test!(name, ignore)`): macros are not expanded, so, in a file with such a macro, each `ignore` word in a macro call (outside
 /// `#[...]`, strings and the `macro_rules!` bodies, which are counted on their own) counts as a skip.
 fn count_macro_ignores(text: &str) -> usize {
-    let lines: Vec<&str> = text.lines().map(strip_rust_line_comment).collect();
-    let joined = lines.join("\n");
-    let code = strip_rust_block_comments(&joined).into_owned();
+    let code = mask_rust_comments_and_strings(text);
     if !has_macro_attr_rule(&code) {
         return 0;
     }

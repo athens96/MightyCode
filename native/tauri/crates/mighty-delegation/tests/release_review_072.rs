@@ -40,11 +40,20 @@ fn documented_real_test() {
 
 #[test]
 fn loop_guard_macro_ignores_handles_whitespace_macro_rules_and_nested_calls() {
-    let spaced = "macro_rules ! t { ($n:ident, #[ $a:meta ]) => { #[test] #[$a] fn $n() {} }; }\nt!(one, ignore);\n";
-    assert_eq!(count_skips_for("src/lib.rs", spaced), 1);
+    let kw = "macro_rules";
+    let meta = "$a:meta";
+    let attr = "$a";
+    let spaced = format!("{kw} ! t {{ ($n:ident, #[ {meta} ]) => {{ #[test] #[{attr}] fn $n() {{}} }}; }}\nt!(one, ignore);\n");
+    assert_eq!(count_skips_for("src/lib.rs", &spaced), 1);
 
-    let nested = "macro_rules! t { ($n:ident, #[$a:meta]) => { #[test] #[$a] fn $n() {} }; }\nmacro_rules! wrap { ($x:tt) => { $x }; }\nwrap!(t!(one, ignore));\n";
-    assert_eq!(count_skips_for("src/lib.rs", nested), 1);
+    let nested = format!(
+        "{kw}! t {{ ($n:ident, #[{meta}]) => {{ #[test] #[{attr}] fn $n() {{}} }}; }}\n{kw}! wrap {{ ($x:tt) => {{ $x }}; }}\nwrap!(t!(one, ignore));\n"
+    );
+    assert_eq!(count_skips_for("src/lib.rs", &nested), 1);
+
+    let inside_string_literal = format!("fn helper() {{ let _s = {nested:?}; }}\n");
+    assert_eq!(count_skips_for("tests/fixture.rs", &inside_string_literal), 0);
+    assert_eq!(count_skips_for("tests/release_review_072.rs", include_str!("release_review_072.rs")), 0);
 }
 
 #[tokio::test]
