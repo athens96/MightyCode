@@ -551,10 +551,75 @@ fn with_progress(record: &mut Value) {
     }
 }
 
+/// MC-239: what the page was last sent: a hash per loop record, their order and the switch, so a push carries only what changed.
+#[derive(Default)]
+pub(crate) struct Pushed {
+    rev: u64,
+    enabled: Option<bool>,
+    order: Vec<String>,
+    hashes: HashMap<String, u64>,
+}
+
+static PUSHED: LazyLock<Mutex<Pushed>> = LazyLock::new(Default::default);
+
+fn hash_text(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// MC-239: the page is sent the whole `list` ([`list_json`]'s answer): what it holds is now what the next delta is measured from.
+fn remember_full(pushed: &mut Pushed, list: &Value) {
+    pushed.rev += 1;
+    pushed.enabled = list["enabled"].as_bool();
+    pushed.order.clear();
+    pushed.hashes.clear();
+    for record in list["loops"].as_array().into_iter().flatten() {
+        let id = record["id"].as_str().unwrap_or_default().to_string();
+        pushed.hashes.insert(id.clone(), hash_text(&record.to_string()));
+        pushed.order.push(id);
+    }
+}
+
+/// MC-239: the message that brings a page holding what `pushed` says up to `list`: `{ delta, rev, enabled, order, loops }` with only
+/// the records that changed; None when nothing did. A page with no baseline yet (`pushed.enabled` unset) is sent the whole list.
+pub(crate) fn loops_message(pushed: &mut Pushed, list: &Value) -> Option<Value> {
+    if pushed.enabled.is_none() {
+        remember_full(pushed, list);
+        let mut message = list.clone();
+        message["kind"] = json!("loops");
+        message["rev"] = json!(pushed.rev);
+        return Some(message);
+    }
+    let records: &[Value] = list["loops"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let order: Vec<String> = records.iter().map(|r| r["id"].as_str().unwrap_or_default().to_string()).collect();
+    let mut changed = Vec::new();
+    let mut hashes = HashMap::with_capacity(records.len());
+    for (record, id) in records.iter().zip(&order) {
+        let hash = hash_text(&record.to_string());
+        if pushed.hashes.get(id) != Some(&hash) {
+            changed.push(record.clone());
+        }
+        hashes.insert(id.clone(), hash);
+    }
+    let enabled = list["enabled"].as_bool();
+    if changed.is_empty() && order == pushed.order && enabled == pushed.enabled {
+        return None;
+    }
+    pushed.rev += 1;
+    pushed.enabled = enabled;
+    pushed.order = order.clone();
+    pushed.hashes = hashes;
+    Some(json!({ "kind": "loops", "delta": true, "rev": pushed.rev, "enabled": enabled, "order": order, "loops": changed }))
+}
+
 fn push(host: &Host) {
-    let mut message = list_json(host);
-    message["kind"] = json!("loops");
-    host.push(&host.view(), "loops", message.to_string());
+    let list = list_json(host);
+    let message = loops_message(&mut lock(&PUSHED), &list);
+    if let Some(message) = message {
+        host.push(&host.view(), "loops", message.to_string());
+    }
     crate::phone::changed(host);
 }
 
@@ -3807,7 +3872,12 @@ fn arg(args: &Value, key: &str) -> Result<String, String> {
 }
 
 pub fn register(methods: &mut Registry) {
-    methods.add("loopList", |host: Arc<Host>, _args| async move { Ok(list_json(&host)) });
+    methods.add("loopList", |host: Arc<Host>, _args| async move {
+        // MC-239: the page takes this whole list, so later pushes are deltas from it.
+        let list = list_json(&host);
+        remember_full(&mut lock(&PUSHED), &list);
+        Ok(list)
+    });
 
     methods.add("loopSetEnabled", |host: Arc<Host>, args| async move {
         let on = args["on"].as_bool().ok_or("Invalid request.")?;

@@ -232,7 +232,12 @@ export interface LoopListAnswer {
 export interface LoopsMessage {
   kind: 'loops';
   enabled?: boolean;
+  /** MC-239: the records that changed (`delta`), else the whole list. */
   loops: LoopRecord[];
+  /** MC-239: set when `loops` holds only the changed records; `order` is every record's id, newest first. */
+  delta?: boolean;
+  order?: string[];
+  rev?: number;
 }
 
 export interface LoopsState {

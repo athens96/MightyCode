@@ -14,7 +14,7 @@ import { applyAnswer, drawsDiagram, failRequest, nextDeadline, reconcile, type P
 import { nodeId, RequestStep } from '../mighty/layout';
 import { applyVerify, type VerifyPane } from '../mighty/verify';
 import { reducePreview, type PreviewPane } from '../preview/preview';
-import type { LoopsState } from '../loops/types';
+import type { LoopRecord, LoopsState } from '../loops/types';
 
 export interface StoreState {
   snapshot: AppSnapshot | null;
@@ -436,14 +436,22 @@ export function reduce(state: StoreState, message: StoreMessage): StoreState {
       const preview = reducePreview(state.preview, message);
       return preview === state.preview ? state : { ...state, preview };
     }
-    case 'loops':
+    case 'loops': {
+      // MC-239: a delta holds only the changed records: the others stay, in the host's order (an id nobody holds is left out).
+      let loops: readonly LoopRecord[] = message.loops;
+      if (message.delta && message.order) {
+        const byId = new Map<string, LoopRecord>(state.loops.loops.map((loop) => [loop.id, loop]));
+        for (const loop of message.loops) byId.set(loop.id, loop);
+        loops = message.order.flatMap((id) => { const loop = byId.get(id); return loop ? [loop] : []; });
+      }
       return {
         ...state,
         loops: {
           enabled: message.enabled ?? state.loops.enabled,
-          loops: message.loops,
+          loops,
         },
       };
+    }
     case 'shell':
       return { ...state, shell: message.shell };
     case 'dialog':

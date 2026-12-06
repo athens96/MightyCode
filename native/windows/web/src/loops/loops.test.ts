@@ -946,6 +946,18 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
       expect(store.getState().loops.loops).toHaveLength(1);
     });
 
+    it('applies a delta push: changed records replace, the rest stay, the host order wins (MC-239)', () => {
+      const store = new Store();
+      const [a, b] = [makeLoop({ id: 'a' }), makeLoop({ id: 'b' })];
+      store.dispatch({ kind: 'loops', enabled: true, loops: [a, b] });
+      store.dispatch({ kind: 'loops', delta: true, order: ['a', 'b'], loops: [{ ...a, goal: 'changed' }] });
+      expect(store.getState().loops.loops.map((l) => [l.id, l.goal])).toEqual([['a', 'changed'], ['b', b.goal]]);
+      const c = makeLoop({ id: 'c' });
+      store.dispatch({ kind: 'loops', delta: true, order: ['c', 'a'], loops: [c] });
+      expect(store.getState().loops.loops.map((l) => l.id)).toEqual(['c', 'a']);
+      expect(store.getState().loops.enabled).toBe(true);
+    });
+
     it('shows a requested pause as pausing until the loop really pauses', () => {
       expect(stateChip(makeLoop({ state: 'running', pausing: true }), t)).toEqual({ label: '멈추는 중', tone: 'wait' });
       expect(stateChip(makeLoop({ state: 'paused', pausing: false }), t).label).toBe('잠시 멈춤');
