@@ -465,7 +465,11 @@ async fn coordinator_begins_automatic_only_once_and_only_when_switch_is_on() {
     assert!(!coordinator.is_updating(), "BeginAutomaticIfNeeded must not start when the switch is off or default");
 
     coordinator.begin_automatic_if_needed(&AppSnapshot { auto_update_clis: Some(true), ..AppSnapshot::default() });
-    assert!(coordinator.is_updating(), "BeginAutomaticIfNeeded must start when the switch is on");
+    // The updater returns at once, so the run may already be over on another worker: a run that ended called every provider.
+    assert!(
+        coordinator.is_updating() || calls.load(Ordering::SeqCst) == PROVIDERS.len(),
+        "BeginAutomaticIfNeeded must start when the switch is on"
+    );
     until(|| !coordinator.is_updating(), 5000, "the run ends").await;
     let after_first = calls.load(Ordering::SeqCst);
     assert_eq!(after_first, PROVIDERS.len(), "the automatic run must cover all providers");
