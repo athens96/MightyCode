@@ -103,7 +103,7 @@ export function statusLine(bot: SidebarBot, info: PaneInfo | undefined, next: st
     case 'working': return info?.activity || t('bot.sidebar.line.working');
     case 'asleep': return t('bot.sidebar.asleep');
     case 'idle':
-      if (next) return t('bot.sidebar.nextRun', { at: next });
+      if (next) return bot.nextJob ? t('bot.sidebar.nextRunJob', { at: next, name: bot.nextJob }) : t('bot.sidebar.nextRun', { at: next });
       return bot.workspaceId ? info?.title ?? '' : t('bot.sidebar.independent');
   }
 }

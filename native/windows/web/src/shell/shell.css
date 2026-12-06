@@ -534,3 +534,6 @@ button { font: inherit; color: inherit; }
 }
 .ui-tooltip.visible { opacity: 1; visibility: visible; }
 @media (prefers-reduced-motion: reduce) { .ui-tooltip { transition: none; } }
+
+/* MC-183: the status bar's 모두 멈춤 badge. */
+.status-paused { display: inline-flex; align-items: center; gap: var(--space-xs); color: var(--ink2); font-size: var(--type-small); }

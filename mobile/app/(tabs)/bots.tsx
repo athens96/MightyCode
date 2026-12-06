@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ApprovalCard, BotRow, ReportRow } from '@/components/bots';
+import { ApprovalCard, BotRow, PauseAllCard, ReportRow } from '@/components/bots';
 import { BetaBadge, Button, EmptyState, ErrorBanner, ScreenTitle, SegmentedControl } from '@/components/ui';
 import { groupByKind } from '@/lib/bots';
 import { t } from '@/lib/i18n';
@@ -154,6 +154,22 @@ export default function BotsTab() {
             value={view}
             onChange={setView}
           />
+        ) : null}
+
+        {/* MC-183: the emergency stop of each computer's bots, and the banner while it is on. */}
+        {view === 'bots' && hosts.length > 0 ? (
+          <View style={styles.section}>
+            {hosts.map((host) =>
+              byHost[host.id]?.data ? (
+                <PauseAllCard
+                  key={host.id}
+                  hostId={host.id}
+                  hostName={names[host.id] ?? host.name}
+                  paused={byHost[host.id]?.data?.paused === true}
+                />
+              ) : null,
+            )}
+          </View>
         ) : null}
 
         {view === 'bots' && approvals.length > 0 ? (

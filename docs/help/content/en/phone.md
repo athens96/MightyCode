@@ -93,6 +93,7 @@ The {{ui:phone.tabs.bots}} tab is the desktop app's [Bots tab](agent-pane.md#bot
 - If the phone sees only the shared workspaces, it sees only their bots, those bots' reports and their triggers' approvals.
 - The number on the tab counts the approvals and the bots waiting for you.
 - The tab needs a desktop app that has it. With an older desktop app the tab asks you to update it. A phone paired with a very old app version is refused Run now, Run again and approving; pair it again.
+- **Bot home and 모두 멈춤**: a bot's screen shows its figures for the last 7 and 30 days and its last five runs, and {{ui:botHome.mute}} turns that bot's notices off or on. At the top of the bots tab each computer has an emergency button, {{ui:automation.paused.pauseAndStop}}. After one confirmation, every bot on that computer stops starting from schedules and triggers and the ones working now are stopped. Any paired phone can use it. While it is on, a banner and a {{ui:automation.paused.resume}} button show. Lifting it works only from a current phone that sees every workspace; a phone that sees only some must lift it on the computer.
 
 ## Approvals and questions {#approvals}
 When an agent asks for approval or asks a question, the {{ui:phone.tabs.alerts}} tab shows a count.

@@ -209,6 +209,14 @@ export function StatusBar({ shell, usageOpen, setUsageOpen }: { shell: ShellMode
         </span>
       )}
       {status.setup && <button type="button" className="status-update" title={t('tooltip.status.setup')} onClick={() => call('openSetup')}>{t('setup.finishedBadge')}</button>}
+      {/* MC-183: 모두 멈춤 is on: nothing starts on its own; one click resumes. */}
+      {shell.automationPaused && (
+        <span className="status-paused" role="status" data-testid="status-bots-paused" title={t('automation.paused.banner')}>
+          <span className="tone-dot dot-wait" aria-hidden="true" />
+          {t('automation.paused.short')}
+          <button type="button" className="link-button" data-testid="status-bots-resume" onClick={() => call('botsPause', { on: false })}>{t('automation.paused.resume')}</button>
+        </span>
+      )}
       {status.chips && (
         <>
           <span className="status-divider" />

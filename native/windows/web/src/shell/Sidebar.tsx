@@ -9,7 +9,7 @@ import { chooseKeyboard } from '../panes/terminal/focus';
 import { useAddMenu, useWorkspaceAddChoices } from './addMenu';
 import { sidebarGroups } from './servers';
 import { nestForks } from './forks';
-import { nextRunWords } from './botTime';
+import { naturalWhen } from './botTime';
 import { botCounts, workspaceItems, botMatches, botKind, botState, groupByKind, groupByState, sidebarTabEvent, statusLine, switchSidebarTab, watchWords, type BotKind, type BotState, type SidebarTab } from './botTab';
 import { macHost } from './menu';
 import { openBotWizard } from './BotWizard';
@@ -451,15 +451,18 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
       { label: t('bot.report.menu'), action: () => openReportBox(bot.handle) },
       { label: t('menu.closePane'), action: () => call('closeSession', { id: bot.id }) },
     ];
-    const next = nextRunWords(bot.nextRun);
+    const next = naturalWhen(bot.nextRun, t);
     const state = botState(bot, info);
     // MC-73: a bot at rest shows its last report instead (its mark, its time, its summary).
     const report = bot.report && (state === 'idle' || state === 'asleep') ? bot.report : undefined;
     const line = doing && state !== 'needsYou' ? doing : report ? `${statusMarks[report.status]} ${clockOf(report.at)} ${report.summary}` : statusLine(bot, info, next, t);
+    // MC-183: what it waits for, named in the hover.
+    const waitingFor = state === 'needsYou' ? info?.attention?.help || info?.attention?.text || info?.wait : undefined;
+    const waitingLine = waitingFor && waitingFor !== line ? '\n' + t('bot.sidebar.waitingFor', { what: waitingFor }) : '';
     const jobsLine = bot.jobs ? '\n' + t('bot.sidebar.jobs', { count: String(bot.jobs) }) + (next ? ' · ' + t('bot.sidebar.nextRun', { at: next }) : '') : '';
     return (
       <button key={bot.id} type="button" className={'sidebar-pane sidebar-bot state-' + state + (bot.id === activeId ? ' active' : '') + (bot.id === flashed ? ' flashed' : '') + (bot.asleep ? ' asleep' : '')} data-testid="sidebar-bot" data-session-id={bot.id}
-        title={t('bot.label', { handle: bot.handle }) + '\n' + line + jobsLine + (watching ? '\n' + t('bot.sidebar.watches', { what: watching }) : '') + (bot.folder ? '\n' + bot.folder : '') + (home ? '\n' + t('bot.sidebar.doubleClick') : '')}
+        title={t('bot.label', { handle: bot.handle }) + '\n' + line + waitingLine + jobsLine + (watching ? '\n' + t('bot.sidebar.watches', { what: watching }) : '') + (bot.folder ? '\n' + bot.folder : '') + (home ? '\n' + t('bot.sidebar.doubleClick') : '')}
         onClick={() => choose(bot.id)} onDoubleClick={() => showWorkspace(home)} onContextMenu={(event) => menu.atPointer(event, items)}>
         <StatusGlyph tone={doing && info?.tone !== 'wait' ? 'run' : info?.tone ?? 'idle'} kind={info?.kind ?? 'claude'} />
         <span className="sidebar-pane-text">

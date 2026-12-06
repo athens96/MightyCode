@@ -940,7 +940,9 @@ impl Host {
         for bot in &mut model.bots {
             let jobs = crate::automation::jobs_of_bot(&bot.handle);
             bot.jobs = jobs.len();
-            bot.next_run = crate::automation::next_fire_of_bot(&bot.handle).map(|at| at.to_rfc3339());
+            let next = crate::automation::next_fire_job_of_bot(&bot.handle);
+            bot.next_run = next.as_ref().map(|(at, _)| at.to_rfc3339());
+            bot.next_job = next.map(|(_, name)| name);
             // MC-108: what an independent bot watches through its jobs.
             if bot.workspace_id.is_none() {
                 crate::automation::note_watches(snapshot, bot, &jobs);

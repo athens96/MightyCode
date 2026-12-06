@@ -8,7 +8,7 @@ import { ReportRow, openBotPane } from '@/components/bots';
 import { StatusDot } from '@/components/status-dot';
 import { BetaBadge, Button, EmptyState, ErrorBanner } from '@/components/ui';
 import { useNow } from '@/hooks/use-now';
-import { BOT_STATE_KEYS, botTone, reportsOf, statusLine, timeWords } from '@/lib/bots';
+import { BOT_STATE_KEYS, botTone, metricsWords, reportsOf, statusLine, timeWords } from '@/lib/bots';
 import { language, t } from '@/lib/i18n';
 import { refreshBots, useBotsStore } from '@/store/bots';
 import { useHostsStore } from '@/store/hosts';
@@ -69,6 +69,13 @@ function BotActions({ hostId, bot }: { hostId: string; bot: MobileBot }) {
             />
           )}
           <Button compact label={t('bot.report.open')} onPress={() => openBotPane(hostId, bot.id)} />
+          <Button
+            compact
+            label={t(bot.muted ? 'phone.bots.unmute' : 'botHome.mute')}
+            busy={busy === 'mute'}
+            disabled={!client || busy !== null}
+            onPress={() => act('mute', bot.muted ? 'unmute' : 'mute', undefined, t(bot.muted ? 'phone.bots.toast.unmuted' : 'phone.bots.toast.muted', { handle: bot.handle }))}
+          />
         </View>
       ) : (
         <>
@@ -99,6 +106,13 @@ function BotActions({ hostId, bot }: { hostId: string; bot: MobileBot }) {
               }
             />
             <Button compact label={t('bot.report.open')} onPress={() => openBotPane(hostId, bot.id)} />
+            <Button
+              compact
+              label={t(bot.muted ? 'phone.bots.unmute' : 'botHome.mute')}
+              busy={busy === 'mute'}
+              disabled={!client || busy !== null}
+              onPress={() => act('mute', bot.muted ? 'unmute' : 'mute', undefined, t(bot.muted ? 'phone.bots.toast.unmuted' : 'phone.bots.toast.muted', { handle: bot.handle }))}
+            />
           </View>
         </>
       )}
@@ -128,7 +142,7 @@ export default function BotScreen() {
   }
 
   const tone = bot ? botTone(bot.state) : 'idle';
-  const next = bot ? timeWords(bot.nextRun, new Date(now), language()) : undefined;
+  const next = bot ? timeWords(bot.nextRun, new Date(now), language(), t) : undefined;
   return (
     <>
       <Stack.Screen options={{ title: bot ? `@${bot.handle}` : t('phone.bots.title') }} />
@@ -176,6 +190,31 @@ export default function BotScreen() {
               {entry?.error ? <ErrorBanner message={entry.error} /> : null}
               <BotActions hostId={hostId} bot={bot} />
             </View>
+            {/* MC-183: its last runs and its figures over 7 and 30 days. */}
+            {bot.home && (bot.home.recent.length > 0 || bot.home.metrics.length > 0) ? (
+              <View style={styles.card} testID="bot-home">
+                <Text accessibilityRole="header" style={styles.label}>
+                  {t('botHome.metrics.title')}
+                </Text>
+                {bot.home.metrics.map((m) => (
+                  <Text key={m.days} style={styles.meta}>
+                    {t('botHome.metrics.window', { days: m.days })} · {metricsWords(m, t)}
+                  </Text>
+                ))}
+                {bot.home.recent.length > 0 ? (
+                  <Text accessibilityRole="header" style={styles.label}>
+                    {t('botHome.runs')}
+                  </Text>
+                ) : null}
+                {bot.home.recent.map((run, index) => (
+                  <Text key={`${run.at}:${index}`} style={styles.meta}>
+                    {[timeWords(run.at, new Date(now), language(), t), run.times > 1 ? `${run.word} ×${run.times}` : run.word, run.name, run.why]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
             <Text accessibilityRole="header" style={styles.groupTitle}>
               {t('phone.bots.detail.reports')}
             </Text>
