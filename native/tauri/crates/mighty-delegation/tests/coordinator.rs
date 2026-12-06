@@ -2700,4 +2700,65 @@ mod checks {
         })
         .await;
     }
+
+    /// MC-120: a child whose run ended on actions its agent refused (an Antigravity card) is waiting for a human, not failed: the parent
+    /// gets a waiting_for_permission notice that says so, child_status names the refused actions and the pane's mode then and now, and a
+    /// mode changed since is told; the child's next run clears it.
+    #[tokio::test]
+    async fn a_run_ended_on_refused_actions_tells_the_parent_it_waits_for_permission() {
+        Box::pin(a_run_ended_on_refused_actions_body()).await;
+    }
+
+    async fn a_run_ended_on_refused_actions_body() {
+        let _lane = lane::enter().await;
+        let fixture = reports(None).await;
+        let child = running_child(&fixture).await;
+        let id = child.id.clone();
+        let run = format!("first-{id}");
+        let mut pane_now = fixture.host.pane(&id).expect("the child's pane");
+        pane_now.permission_mode = "acceptEdits".into();
+        fixture.host.set(pane_now.clone());
+        fixture.host.set_permission_wait(&id, Some(&["command: git status", "file: /tmp/x"]));
+        let notice = fixture.coordinator.child_run_ended(&id, &run, ChildRunEnd::Finished).await.expect("the parent awaits this run");
+        assert_eq!(notice.kind, NoticeKind::WaitingForPermission);
+        let text = notice_text(&notice);
+        assert!(text.contains("waiting for permission") && text.contains("has not failed") && text.contains("follow_up"), "{text}");
+
+        let status = fixture.call("child_status", &[("child", &id)]).await.status.expect("a status");
+        let permission = status.permission.expect("the refusal is told");
+        assert_eq!(permission.state, "waitingForPermission");
+        assert_eq!(permission.denied, vec!["command: git status".to_string(), "file: /tmp/x".to_string()]);
+        assert_eq!(permission.refused_in_mode, "acceptEdits");
+        assert!(!permission.mode_changed);
+        let rendered = mighty_delegation::mcp::delegation::result(&fixture.call("child_status", &[("child", &id)]).await).to_string();
+        assert!(
+            rendered.contains("waiting for permission, not failed")
+                && rendered.contains("command: git status")
+                && rendered.contains(r#""refusedInMode":"acceptEdits""#),
+            "the tool's text and structured answer say it: {rendered}"
+        );
+        let wire = serde_json::to_string(&fixture.call("child_status", &[("child", &id)]).await).unwrap();
+        assert!(wire.contains(r#""state":"waitingForPermission""#) && wire.contains(r#""refusedInMode":"acceptEdits""#), "{wire}");
+
+        // A human widens the pane's mode: child_status says so, the card still open.
+        pane_now.permission_mode = "fullAccess".into();
+        fixture.host.set(pane_now.clone());
+        let changed = fixture.call("child_status", &[("child", &id)]).await.status.unwrap().permission.unwrap();
+        assert!(changed.mode_changed && changed.mode.as_deref() == Some("fullAccess") && changed.state == "waitingForPermission");
+        // The card answered: no longer waiting, the refusal still told until the next run.
+        fixture.host.set_permission_wait(&id, None);
+        let answered = fixture.call("child_status", &[("child", &id)]).await.status.unwrap().permission.unwrap();
+        assert!(answered.state == "answered" && answered.denied.is_empty());
+
+        // The next run is past it.
+        fixture.coordinator.child_run_started(&id, "follow-2").await;
+        assert!(fixture.call("child_status", &[("child", &id)]).await.status.unwrap().permission.is_none());
+        // An end with nothing refused is the plain notice again.
+        fixture.coordinator.await_run("follow-2", &id).await;
+        assert_eq!(
+            fixture.coordinator.child_run_ended(&id, "follow-2", ChildRunEnd::Finished).await.map(|n| n.kind),
+            Some(NoticeKind::EndedWithoutReport)
+        );
+        drop(fixture);
+    }
 }

@@ -110,6 +110,7 @@ impl Canned {
                         report: Some("# Report 한글".into()),
                         report_truncated: false,
                         agent: "claude".into(),
+                        permission: None,
                     }),
                     ..Default::default()
                 },
