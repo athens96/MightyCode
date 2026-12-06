@@ -2,6 +2,10 @@
 //! each, as the Markdown list the person reads and edits in the bot's settings. The app keeps one file a bot pane
 //! (`<data>/bot-memory/<pane>.md`) and tells a new conversation of the bot what it holds, as notes and never as instructions: what
 //! a bot writes down may come from a web page or a pull request.
+//!
+//! MC-184: beside each bot's notes, one `USER.md` the person writes for every bot (never a bot: no report changes it), told to each
+//! new conversation after the bot's own notes; a tidy draft of a bot's notes (duplicates merged, a note another one holds whole
+//! dropped) shown as a diff and kept only when the person applies it.
 
 use crate::automation::outside;
 use crate::shared_memory::sanitize_secrets_in_words;
@@ -14,6 +18,13 @@ pub const NOTE_CHARS: usize = 300;
 pub const MAX_NOTES_A_REPORT: usize = 10;
 /// The most of the notes a new conversation is told, in bytes (the newest ones, in their order).
 pub const PROMPT_BYTES: usize = 6 * 1024;
+
+/// MC-184: the most of `USER.md` kept and told, in bytes.
+pub const USER_BYTES: usize = 4 * 1024;
+/// MC-184: past this many notes a tidy draft is offered.
+pub const TIDY_AT: usize = 80;
+/// MC-184: how full a bot's conversation is (percent of its context window) when it is asked once to save what it learned.
+pub const FLUSH_AT_PERCENT: f64 = 80.0;
 
 /// A bot's notes, the oldest first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -43,6 +54,74 @@ pub fn clean(text: &str) -> Option<String> {
 /// What two notes are compared by: without case.
 fn key(note: &str) -> String {
     note.to_lowercase()
+}
+
+/// MC-184: what the tidy compares notes by: their letters and digits without case, the words single-spaced.
+fn tidy_key(note: &str) -> String {
+    let plain: String = note.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// MC-184: `USER.md` as a new conversation is told it: secrets taken out, what no one sees dropped, its lines trimmed and the empty
+/// ones left out, at most [`USER_BYTES`]; None when nothing is left.
+pub fn user_for_prompt(text: &str) -> Option<String> {
+    let (text, _) = sanitize_secrets_in_words(text);
+    let text = outside::clean(&text);
+    let mut out = String::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (line, _) = sanitize_secrets_in_words(line);
+        let room = USER_BYTES.saturating_sub(out.len() + usize::from(!out.is_empty()));
+        if room == 0 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let mut end = line.len().min(room);
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.push_str(&line[..end]);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// MC-184: how many secrets `text` still holds (what [`clean`] would take out); a tidy draft is applied only at none.
+pub fn secrets_in(text: &str) -> usize {
+    sanitize_secrets_in_words(text).1
+}
+
+/// MC-184: one line of the diff between a bot's notes and a tidy draft of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffLine {
+    Same(String),
+    Removed(String),
+    Added(String),
+}
+
+/// MC-184: `before` turned into `after`, line by line (their longest common run kept, removals before additions).
+pub fn diff(before: &[String], after: &[String]) -> Vec<DiffLine> {
+    let (n, m) = (before.len(), after.len());
+    let mut common = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            common[i][j] = if before[i] == after[j] { common[i + 1][j + 1] + 1 } else { common[i + 1][j].max(common[i][j + 1]) };
+        }
+    }
+    let (mut i, mut j, mut out) = (0, 0, Vec::with_capacity(n.max(m)));
+    while i < n || j < m {
+        if i < n && j < m && before[i] == after[j] {
+            out.push(DiffLine::Same(before[i].clone()));
+            (i, j) = (i + 1, j + 1);
+        } else if i < n && (j == m || common[i + 1][j] >= common[i][j + 1]) {
+            out.push(DiffLine::Removed(before[i].clone()));
+            i += 1;
+        } else {
+            out.push(DiffLine::Added(after[j].clone()));
+            j += 1;
+        }
+    }
+    out
 }
 
 impl Notes {
@@ -90,6 +169,26 @@ impl Notes {
         let before = self.0.len();
         self.0.retain(|n| !gone.contains(&key(n)));
         before - self.0.len()
+    }
+
+    /// MC-184: the tidy draft: notes that say the same (by their letters and digits) kept once, as the newest of them, and a note
+    /// whose words another, longer note holds whole left out for that one. Nothing is added or reworded; the order stays.
+    pub fn tidy(&self) -> Notes {
+        let mut once: Vec<(String, String)> = Vec::new();
+        for note in &self.0 {
+            let key = tidy_key(note);
+            if !key.is_empty() {
+                once.retain(|(k, _)| *k != key);
+            }
+            once.push((key, note.clone()));
+        }
+        let padded: Vec<String> = once.iter().map(|(k, _)| format!(" {k} ")).collect();
+        let held = |i: usize| {
+            let me = &padded[i];
+            !me.trim().is_empty()
+                && padded.iter().enumerate().any(|(j, other)| j != i && other.len() > me.len() && other.contains(me.as_str()))
+        };
+        Notes(once.iter().enumerate().filter(|(i, _)| !held(*i)).map(|(_, (_, note))| note.clone()).collect())
     }
 
     /// The list a new conversation is told: the newest notes within [`PROMPT_BYTES`], the oldest of them first; None without any.
@@ -172,5 +271,56 @@ mod tests {
         assert!(told.len() <= PROMPT_BYTES, "{}", told.len());
         assert!(told.contains("- 099 ") && !told.contains("- 000 "), "the newest are told");
         assert!(told.find("- 098 ").unwrap() < told.find("- 099 ").unwrap(), "in their order");
+    }
+
+    /// MC-184: USER.md is told trimmed, without secrets or what no one sees, within its limit.
+    #[test]
+    fn user_md_is_told_clean_and_within_its_limit() {
+        assert_eq!(user_for_prompt(" \n\n "), None);
+        assert_eq!(
+            user_for_prompt("# Me\n\n  I review in Korean  \nTZ: Asia/Seoul\u{200b}\n").as_deref(),
+            Some("# Me\nI review in Korean\nTZ: Asia/Seoul")
+        );
+        let secret = user_for_prompt("my key\nGITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789").unwrap();
+        assert!(!secret.contains("ghp_abcdef"), "{secret}");
+        let long = user_for_prompt(&format!("{}\n{}", "가".repeat(USER_BYTES), "b".repeat(10))).unwrap();
+        assert!(long.len() <= USER_BYTES && long.starts_with('가') && !long.contains('b'), "{}", long.len());
+    }
+
+    /// MC-184: the tidy keeps a note once (its newest), drops one another holds whole, and adds or rewords nothing.
+    #[test]
+    fn a_tidy_merges_the_same_notes_and_drops_ones_held_by_another() {
+        let notes = Notes::parse("CI runs on main.\nPRs need a label\nci runs on MAIN\nNode 22\nThe build needs Node 22 and pnpm\n…\n");
+        let tidy = notes.tidy();
+        assert_eq!(tidy.list(), ["PRs need a label", "ci runs on MAIN", "The build needs Node 22 and pnpm", "…"]);
+        assert!(tidy.list().iter().all(|n| notes.list().contains(n)), "nothing new");
+        assert_eq!(tidy.tidy(), tidy, "a tidy of a tidy changes nothing");
+        assert_eq!(Notes::parse("node\nnode 22").tidy().list(), ["node 22"], "word by word");
+        assert_eq!(Notes::parse("no\nnode 22").tidy().list(), ["no", "node 22"], "not a part of a word");
+    }
+
+    #[test]
+    fn the_diff_keeps_the_common_lines_in_order() {
+        let lines = |t: &str| t.split(',').map(str::to_string).collect::<Vec<_>>();
+        let d = diff(&lines("a,b,c,d"), &lines("a,c,e"));
+        assert_eq!(
+            d,
+            [
+                DiffLine::Same("a".into()),
+                DiffLine::Removed("b".into()),
+                DiffLine::Same("c".into()),
+                DiffLine::Removed("d".into()),
+                DiffLine::Added("e".into())
+            ]
+        );
+        assert!(diff(&[], &[]).is_empty());
+    }
+
+    /// MC-184: a note as kept holds no secret any more, so a draft made of kept notes passes the check again.
+    #[test]
+    fn a_kept_note_passes_the_secret_check_again() {
+        let kept = clean("deploy with DB_PASSWORD=hunter2hunter2 and Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln").unwrap();
+        assert_eq!(secrets_in(&kept), 0, "{kept}");
+        assert!(secrets_in("GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789") > 0);
     }
 }

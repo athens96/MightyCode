@@ -1,0 +1,43 @@
+/* MC-184: the bot memory panel (BotMemory.tsx): a panel at the window's right edge, like the report box. Cards keep one uniform
+   border on all four sides (no coloured edge stripe); an offered tidy shows as a .tone-dot. */
+.bot-memory {
+  position: fixed; top: 0; right: 0; bottom: 0; z-index: 60; width: min(420px, 94vw); display: flex; flex-direction: column;
+  background: var(--sidebar); border-left: 1px solid var(--line-strong); box-shadow: -18px 0 40px rgba(0, 0, 0, .28);
+}
+.bot-memory-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); font-size: var(--type-row); }
+.bot-memory-handle { color: var(--ink2); font-size: var(--type-small); }
+.bot-memory-tabs { display: flex; gap: 4px; padding: 8px 14px 0; border-bottom: 1px solid var(--line); }
+.bot-memory-tabs button {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px 7px; border: 0; border-bottom: 2px solid transparent; background: none;
+  color: var(--ink2); font: inherit; font-size: var(--type-row); cursor: default;
+}
+.bot-memory-tabs button:hover { color: var(--ink); }
+.bot-memory-tabs button.on { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent); }
+.bot-memory-note { margin: 8px 14px 0; padding: 6px 10px; border-radius: 8px; background: var(--subtle); color: var(--ink2); font-size: var(--type-small); }
+.bot-memory-body { flex: 1; min-height: 0; overflow: auto; padding: 10px 14px 14px; }
+.bot-memory-row { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; }
+.bot-memory-count { color: var(--ink3); font-size: var(--type-small); white-space: nowrap; }
+.bot-memory-count.over { color: var(--err-text); font-weight: 600; }
+.bot-memory-hint { display: block; margin: 8px 0 0; color: var(--ink3); font-size: var(--type-small); line-height: 1.45; }
+.bot-memory-hint .tone-dot { vertical-align: middle; margin-right: 4px; }
+.bot-memory-warn { margin: 6px 0; padding: 6px 10px; border-radius: 8px; background: var(--err-soft); color: var(--err-text); font-size: var(--type-small); }
+.bot-memory-list { margin: 0; padding-left: 22px; font-size: var(--type-row); line-height: 1.45; }
+.bot-memory-list li { margin: 3px 0; overflow-wrap: anywhere; }
+.bot-memory-card { margin-bottom: 8px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); list-style: none; }
+.bot-memory-card-head { display: flex; align-items: center; gap: 6px; font-size: var(--type-small); color: var(--ink2); }
+.bot-memory-card-head b { color: var(--ink); font-size: var(--type-row); }
+.bot-memory-diff { margin: 8px 0 0; padding: 0; list-style: none; font-size: var(--type-small); line-height: 1.45; }
+.bot-memory-diff-line { display: flex; gap: 6px; padding: 2px 6px; border-radius: 5px; overflow-wrap: anywhere; }
+.bot-memory-diff-line.removed { background: var(--err-soft); color: var(--err-text); text-decoration: line-through; }
+.bot-memory-diff-line.added { background: var(--done-soft); color: var(--done-text); }
+.bot-memory-diff-mark { flex: none; width: 10px; font-family: var(--mono, monospace); text-decoration: none; }
+.bot-memory-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
+.bot-memory-textarea { width: 100%; min-height: 220px; box-sizing: border-box; margin-top: 8px; resize: vertical; font-family: var(--mono, monospace); font-size: var(--type-small); }
+.bot-memory-switch { display: flex; gap: 8px; align-items: flex-start; margin-top: 16px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); font-size: var(--type-row); }
+.bot-memory-switch input { margin-top: 3px; }
+.bot-memory-check { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--ink2); font-size: var(--type-small); }
+.bot-memory-query { flex: 1; min-width: 0; }
+.bot-memory-hits { margin: 0; padding: 0; }
+.bot-memory-kind { flex: none; padding: 1px 7px; border-radius: 9px; background: var(--subtle); color: var(--ink2); font-size: 11px; font-weight: 600; }
+.bot-memory-snippet { margin: 5px 0 0; font-size: var(--type-row); line-height: 1.45; overflow-wrap: anywhere; }
+.bot-memory-snippet mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }

@@ -140,7 +140,7 @@ pub struct RunManagerOptions {
     pub powershell_commands: Option<String>,
     /// Optional shared memory lookup (`MC-13`) resolved per workspace when `StartRunRequest::memory_context` was not pre-populated.
     pub memory_for_workspace: Option<WorkspaceMemoryReader>,
-    /// MC-140: the notes a bot kept, told to its new conversations. None: none are told.
+    /// MC-140: the notes a bot kept, told to its new conversations (MC-184: with the person's USER.md). None: none are told.
     pub bot_notes: Option<crate::bot::BotNotesReader>,
     /// MC-33: how an SSH workspace's folder is reached (the app's machine list). None: an SSH workspace's run is refused.
     pub ssh: Option<crate::ssh::SshResolver>,
@@ -479,8 +479,8 @@ impl RunManager {
     }
 
     /// MC-140: the notes of the bot on `pane`, for its new conversation ([`RunManagerOptions::bot_notes`]).
-    pub(crate) fn bot_notes(&self, pane: &str) -> Option<String> {
-        self.inner.options.bot_notes.as_ref().and_then(|read| read(pane))
+    pub(crate) fn bot_notes(&self, pane: &str) -> crate::bot::BotMemory {
+        self.inner.options.bot_notes.as_ref().map(|read| read(pane)).unwrap_or_default()
     }
 
     /// MC-34: the reviewer's turn on one waiting request of a sandboxed run with the reviewer on: it may settle a safe one or deny;

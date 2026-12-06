@@ -15,6 +15,7 @@ import { macHost } from './menu';
 import { openBotWizard } from './BotWizard';
 import { openBotHome } from './BotHome';
 import { openReportBox } from './ReportBox';
+import { openBotMemory } from './botMemoryRules';
 import { clockOf, statusMarks } from './reportRules';
 import { BetaBadge, StatusCounts, StatusGlyph, useCall, useMenu, usePaneInfo, useShell, type MenuItem } from './parts';
 import type { CardAction, ChildCard, PaneCompare, PaneInfo, RemoteServer, SidebarBot, SidebarItem, SidebarWorkspace } from './types';
@@ -442,6 +443,8 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
       // MC-144: what it waits for, what comes next, its last runs.
       { label: t('botHome.menu'), action: () => openBotHome(bot.id) },
       { label: t('bot.menu.edit'), action: () => call('paneBot', { paneId: bot.id }) },
+      // MC-184: its notes, the shared USER.md, the tidy and the search.
+      { label: t('bot.memory.menu'), action: () => openBotMemory(bot.id) },
       // MC-64: 재우기 / 깨우기.
       { label: t(bot.asleep ? 'bot.menu.wake' : 'bot.menu.sleep'), action: () => call('botSleep', { paneId: bot.id, asleep: !bot.asleep }) },
       ...(home ? [{ label: t('bot.menu.showWorkspace'), action: () => showWorkspace(home) }] : []),

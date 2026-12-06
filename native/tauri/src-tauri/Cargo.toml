@@ -70,6 +70,9 @@ tokio = { workspace = true, features = ["sync", "io-util", "time", "macros", "ne
 # mighty-remote.
 tokio-tungstenite = "0.28"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# MC-184: the bot memory search index (`<data>/bot-memory/index.sqlite`, FTS5): the same crate, version and bundled SQLite as
+# mighty-history's, so nothing new is built.
+rusqlite = { version = "0.37", features = ["bundled"] }
 
 # The OS's implementation of the ports: chosen here and in src/platform.rs, nowhere else.
 [target.'cfg(windows)'.dependencies]

@@ -30,6 +30,7 @@ mod bot;
 mod bot_guard;
 mod bot_home;
 mod bot_memory;
+mod bot_memory_index;
 mod bot_report;
 mod bot_wizard;
 mod build_info;

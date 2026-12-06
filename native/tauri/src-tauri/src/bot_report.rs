@@ -300,6 +300,10 @@ pub fn file(host: &Arc<Host>, caller: &str, value: &str) -> Value {
     if kept_notes + dropped_notes > 0 {
         host.log.line(&format!("bot memory: @{handle} kept {kept_notes} and dropped {dropped_notes}"));
     }
+    // MC-184: a silent memory save's report keeps its notes and nothing else: no report box, no notice.
+    if crate::bot_memory::flushing(host, caller) {
+        return json!({ "kept": true, "status": "ok", "remembered": kept_notes, "forgotten": dropped_notes });
+    }
     let record = crate::automation::fire::open_record_of(host, caller);
     let (job, reason, event_url) =
         record.as_ref().map(|r| (Some(r.name.clone()), Some(r.reason.clone()), r.event_url.clone())).unwrap_or_default();

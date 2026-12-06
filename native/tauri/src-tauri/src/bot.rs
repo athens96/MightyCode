@@ -272,6 +272,13 @@ pub fn open(host: &Arc<Host>, id: String) {
     let note = Local::new(String::new());
     // MC-140: the notes it keeps between its conversations, as they were when the sheet opened.
     let memory_was = crate::bot_memory::notes(host, &id).text();
+    // MC-184: where USER.md, the tidy and the search are (the 기억 관리 panel), and that a tidy is offered past its line count.
+    let memory_count = crate::bot_memory::notes(host, &id).list().len();
+    let memory_more = if memory_count > mighty_core::bot_memory::TIDY_AT {
+        locale.get_with("bot.dialog.memoryTidyHint", &[("count", &memory_count.to_string()), ("menu", &locale.get("bot.memory.menu"))])
+    } else {
+        locale.get_with("bot.dialog.memoryMore", &[("menu", &locale.get("bot.memory.menu"))])
+    };
     let memory = Local::new(memory_was.clone());
     let memory_field = memory.clone();
     let jobs_lines = current.as_ref().map(|b| job_lines(host, &b.handle)).unwrap_or_default();
@@ -318,7 +325,7 @@ pub fn open(host: &Arc<Host>, id: String) {
             .on_text(move |words| into_budget.set(words));
         let sleep = El::check_box(asleep_field.get(), locale.get("bot.dialog.asleep")).on_toggle(move |on| into_asleep.set(on));
         let mut parts =
-            vec![wrapped(locale.get("bot.dialog.message")), name, words, kept, wrapped(locale.get("bot.dialog.permission")), permission];
+            vec![wrapped(locale.get("bot.dialog.message")), name, words, kept, wrapped(memory_more.clone()), wrapped(locale.get("bot.dialog.permission")), permission];
         if show_fallback {
             let fallback_combo = El::combo_box(fallback_field.get() as i32, fallback_words.iter().map(|w| w.clone().into()).collect())
                 .named(locale.get("bot.dialog.usageLimitFallback"))
