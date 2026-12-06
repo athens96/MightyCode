@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CHANGE_KINDS, KIND_KEYS, groupChanges, keyOf, levelTone, linesOf, pendingChanges, sandboxNotice, sandboxed } from './sandboxModel';
+import { HEADER_HINT, formOf, formProblem, validHeader, validName } from './vaultModel';
 
 const status = { supported: true, available: true, ssh: false, remote: false };
 
@@ -49,5 +50,39 @@ describe('the Windows sandbox approval (MC-42)', () => {
   it('has a locale key for every change kind', () => {
     for (const kind of CHANGE_KINDS) expect(keyOf(KIND_KEYS, kind)).toBe('sandbox.windows.kind.' + kind);
     expect(keyOf(KIND_KEYS, 'unknown')).toBe('unknown');
+  });
+});
+
+describe('the credential vault form (MC-185)', () => {
+  const form = { name: 'github', hosts: 'api.github.com', header: 'Authorization: Bearer {secret}', secret: 'dummy-value-123' };
+
+  it('checks names and headers as the host does', () => {
+    expect(validName('github')).toBe(true);
+    expect(validName('open-ai_2')).toBe(true);
+    expect(validName('GitHub')).toBe(false);
+    expect(validName('-x')).toBe(false);
+    expect(validName('a'.repeat(33))).toBe(false);
+    expect(validHeader('')).toBe(true);
+    expect(validHeader(HEADER_HINT)).toBe(true);
+    expect(validHeader('Authorization: Bearer')).toBe(false);
+    expect(validHeader('Host: {secret}')).toBe(false);
+    expect(validHeader('X-Key: {secret}{secret}')).toBe(false);
+    expect(validHeader('Bad Name: {secret}')).toBe(false);
+  });
+
+  it('says the first problem, and lets an existing entry keep its secret', () => {
+    expect(formProblem(form, false)).toBeNull();
+    expect(formProblem({ ...form, name: 'Bad' }, false)).toBe('vault.error.name');
+    expect(formProblem({ ...form, hosts: ' \n' }, false)).toBe('vault.error.noHosts');
+    expect(formProblem({ ...form, header: 'X: y' }, false)).toBe('vault.error.header');
+    expect(formProblem({ ...form, secret: '' }, false)).toBe('vault.error.secretNeeded');
+    expect(formProblem({ ...form, secret: '' }, true)).toBeNull();
+    expect(formProblem({ ...form, secret: 'short' }, true)).toBe('vault.error.secret');
+    expect(formProblem({ ...form, secret: 'dummy-value\nX: y' }, true)).toBe('vault.error.secret');
+  });
+
+  it('never fills the secret from an entry', () => {
+    const filled = formOf({ name: 'gh', hosts: ['api.github.com', '*.github.com'], header: null, hasSecret: true, placeholder: 'p', envName: 'E', urlEnvName: 'U' });
+    expect(filled).toEqual({ name: 'gh', hosts: 'api.github.com\n*.github.com', header: '', secret: '' });
   });
 });

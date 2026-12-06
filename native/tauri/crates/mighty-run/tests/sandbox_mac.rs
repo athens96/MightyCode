@@ -384,6 +384,7 @@ exit 0
             data_dir: Some(place.at("data")),
             profile_dir: place.at("profiles/runs"),
             windows: None,
+            vault: Default::default(),
         },
         blocked: Mutex::new(vec![]),
         verdict,

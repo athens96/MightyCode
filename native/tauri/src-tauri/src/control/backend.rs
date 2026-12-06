@@ -93,6 +93,7 @@ impl Backend for HostBackend {
                     crate::automation::run_now(&host, &chosen.key).await.map_err(failed)?;
                     Ok(json!({ "bot": bot, "job": chosen.name() }))
                 }
+                Command::BotDoctor { fix } => Ok(crate::bot_doctor::run_json(&host, fix).await),
                 Command::EventEmit { name, data } => {
                     let data = data
                         .as_deref()

@@ -27,6 +27,7 @@ mod audit_fixes_tests;
 mod automation;
 mod bodies;
 mod bot;
+mod bot_doctor;
 mod bot_guard;
 mod bot_home;
 mod bot_memory;
@@ -162,6 +163,7 @@ mod updates;
 mod usage;
 mod usage_limit;
 mod usage_report;
+mod vault;
 mod verify;
 #[cfg(feature = "dev-harness")]
 mod verify_resources;

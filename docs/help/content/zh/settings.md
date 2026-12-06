@@ -128,6 +128,7 @@ mighty pane wait-output <pane> --regex "passed|failed" --timeout 300
 mighty events --type pane.state
 mighty server start                             # 无窗口启动 (status, show, stop [--stop-all])
 mighty bot list                                 # 机器人及其计划和触发器 (bot new|update|pause|resume|run)
+mighty bot doctor --fix                         # 机器人安全与健康检查 (--fix 只删除隐藏字符)
 mighty event emit release.done --data '{"version":"0.6.3"}'   # 运行等待此事件的触发器
 ```
 
@@ -240,6 +241,12 @@ triggers:
     dailyCap: 3                # 1-50
     prompt: 测试结果变了。找到原因并修复。
 ```
+
+### 安全与健康检查 {#bot-doctor}
+在 {{ui:settings.nav.companion}} 标签页的 {{ui:botDoctor.settings.sectionTitle}} 框中点击 {{ui:botDoctor.settings.run}}，或在终端运行 `mighty bot doctor`，即可检查机器人设置和驱动智能体的文件。命令以 JSON(`findings`、`counts`、`fixed`)回答。
+- **机器人设置**: 提示由外部(GitHub、Linear、Webhook、MCP)触发器启动、以 `auto` 或 `fullAccess` 权限在沙盒外工作的机器人，有计划或触发器却没有每日预算的机器人，机器人所用 CLI 的退出登录(上次读取的登录状态)，超过 90 天的 Webhook 密钥，以及关闭的 {{ui:automation.listener.timestamp}}。Webhook 密钥的天数从创建或更换时算起(0.7.2 之前创建的密钥从应用首次看到时算起)。
+- **静态检查**: 在每个本地工作区和机器人文件夹的 `.mighty.yaml` 与 `.claude/skills/*/SKILL.md`(以及 `.codex`、`.agents`、`.gemini`、`.opencode`)、主目录中的技能、应用的计划与触发器、机器人指令中，查找肉眼看不见的字符(零宽字符、方向控制字符、标签字符)、危险命令(`curl … | sh`、`base64 -d | sh`、`rm -rf /`、反向 Shell、擦除磁盘等)以及向外发送数据的地址(请求收集站点、聊天 Webhook、粘贴站点、发往远程主机的 `curl -d`)。引用行中看似密钥的部分会被遮盖。
+- **修复**: `mighty bot doctor --fix` 和框中的修复按钮只删除隐藏字符(表情符号的连接符和文件开头的 BOM 保留)。绝不修改命令，危险命令请自行检查。修复后的 `.mighty.yaml` 需要重新批准，应用自己的计划与触发器文件只会提示。
 
 ## 组件 {#components}
 {{ui:settings.nav.tools}}标签页显示应用所需的内容是否已准备就绪，智能体 CLI 的安装、登录和更新也都在这里管理。只显示适用于这台电脑系统的项目。

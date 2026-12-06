@@ -40,8 +40,8 @@ pub fn widens(caller: &str, bot: &str) -> bool {
     bot > caller && (bot >= 3 || (caller == 0 && bot >= 2))
 }
 
-/// Whether people the person may not know can write what the source brings.
-fn from_outside(source: &TriggerSource) -> bool {
+/// Whether people the person may not know can write what the source brings (MC-185: the doctor's rule too).
+pub fn from_outside(source: &TriggerSource) -> bool {
     match source {
         TriggerSource::Github { .. } | TriggerSource::Linear { .. } | TriggerSource::Webhook { .. } | TriggerSource::Mcp { .. } => true,
         TriggerSource::Standing { .. } | TriggerSource::Event { .. } | TriggerSource::Bot { .. } => false,

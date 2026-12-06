@@ -128,6 +128,7 @@ mighty pane wait-output <pane> --regex "passed|failed" --timeout 300
 mighty events --type pane.state
 mighty server start                             # 창 없이 시작 (status, show, stop [--stop-all])
 mighty bot list                                 # 봇과 예약·트리거 (bot new|update|pause|resume|run)
+mighty bot doctor --fix                         # 봇 보안·건강 진단 (--fix는 보이지 않는 문자만 지움)
 mighty event emit release.done --data '{"version":"0.6.3"}'   # 이 이벤트를 기다리는 트리거 실행
 ```
 
@@ -240,6 +241,12 @@ triggers:
     dailyCap: 3                # 1-50
     prompt: 테스트 결과가 바뀌었습니다. 원인을 찾아 고치세요.
 ```
+
+### 보안·건강 진단 {#bot-doctor}
+{{ui:settings.nav.companion}} 탭의 {{ui:botDoctor.settings.sectionTitle}} 상자에서 {{ui:botDoctor.settings.run}} 단추를 누르거나 터미널에서 `mighty bot doctor`를 실행하면 봇 설정과 에이전트를 움직이는 파일을 살펴봅니다. 명령은 JSON(`findings`, `counts`, `fixed`)으로 답합니다.
+- **봇 설정**: 외부(GitHub, Linear, 웹훅, MCP)에서 시작되는 트리거가 있으면서 `auto`나 `fullAccess` 권한으로 샌드박스 밖에서 일하는 봇, 예약·트리거가 있는데 하루 예산이 없는 봇, 봇이 쓰는 CLI의 로그아웃(마지막으로 읽은 로그인 상태), 90일이 넘은 웹훅 키, 꺼진 {{ui:automation.listener.timestamp}}를 알립니다. 웹훅 키의 나이는 키를 만들거나 바꾼 때부터 셉니다(0.7.2 전에 만든 키는 앱이 처음 본 때부터).
+- **정적 검사**: 각 로컬 워크스페이스와 봇 폴더의 `.mighty.yaml`과 `.claude/skills/*/SKILL.md`(`.codex`, `.agents`, `.gemini`, `.opencode`도), 홈 폴더의 스킬, 앱의 예약·트리거, 봇 지시문에서 사람 눈에 보이지 않는 문자(폭 없는 문자, 방향 바꿈 문자, 태그 문자), 위험한 명령(`curl … | sh`, `base64 -d | sh`, `rm -rf /`, 역방향 셸, 디스크 지우기 등), 데이터를 밖으로 보내는 주소(요청 수집 사이트, 채팅 웹훅, 붙여넣기 사이트, 원격 주소로 보내는 `curl -d`)를 찾습니다. 인용한 줄에서 비밀값처럼 보이는 부분은 가립니다.
+- **고치기**: `mighty bot doctor --fix`와 상자의 고치기 단추는 보이지 않는 문자만 지웁니다(이모지의 결합 문자와 파일 맨 앞의 BOM은 그대로). 명령은 절대 바꾸지 않으니 위험한 명령은 직접 확인하세요. `.mighty.yaml`을 고치면 다시 승인해야 하고, 앱의 예약·트리거 파일은 알리기만 합니다.
 
 ## 구성 요소 {#components}
 {{ui:settings.nav.tools}} 탭은 앱에 필요한 것이 준비됐는지 보여 주고, 에이전트 CLI의 설치, 로그인, 업데이트를 한곳에서 관리합니다. 이 컴퓨터의 운영체제에 맞는 항목만 보입니다.

@@ -64,7 +64,17 @@ impl SandboxHost for AppSandbox {
             workspace_folder: workspace.path.clone().map(std::path::PathBuf::from).unwrap_or_default(),
             private_root: private_root(&home),
         });
-        Some(SandboxSetup { config, home, data_dir: Some(host.data_dir.clone()), profile_dir: host.data_dir.join("sandbox"), windows })
+        // MC-185: the credential vault's secrets go only to the run's proxy (never into its environment).
+        // Only a run with the allow list on has a proxy to put them in.
+        let vault = if config.limit_network_on() { crate::vault::run_set(&host) } else { Default::default() };
+        Some(SandboxSetup {
+            config,
+            home,
+            data_dir: Some(host.data_dir.clone()),
+            profile_dir: host.data_dir.join("sandbox"),
+            windows,
+            vault,
+        })
     }
 
     fn windows_ready(&self, workspace_id: &str, plan: &windows::Plan) -> Result<(), String> {

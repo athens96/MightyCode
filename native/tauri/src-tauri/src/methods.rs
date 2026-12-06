@@ -228,6 +228,9 @@ pub fn registry() -> Registry {
     crate::mirror::register(&mut methods);
     crate::ssh::register(&mut methods);
     crate::sandbox::register(&mut methods);
+    // MC-185: the credential vault and the bots' security and health check.
+    crate::vault::register(&mut methods);
+    crate::bot_doctor::register(&mut methods);
     // W6: the native forms (native.rs) and Settings with the guide (settings/mod.rs).
     crate::native::register(&mut methods);
     crate::settings::register(&mut methods);

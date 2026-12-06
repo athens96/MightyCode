@@ -128,6 +128,7 @@ mighty pane wait-output <pane> --regex "passed|failed" --timeout 300
 mighty events --type pane.state
 mighty server start                             # ウィンドウなしで起動 (status, show, stop [--stop-all])
 mighty bot list                                 # ボットとスケジュール・トリガー (bot new|update|pause|resume|run)
+mighty bot doctor --fix                         # ボットのセキュリティと健全性の診断 (--fix は見えない文字だけを削除)
 mighty event emit release.done --data '{"version":"0.6.3"}'   # このイベントを待つトリガーを実行
 ```
 
@@ -240,6 +241,12 @@ triggers:
     dailyCap: 3                # 1-50
     prompt: テスト結果が変わりました。原因を見つけて直してください。
 ```
+
+### セキュリティと健全性の診断 {#bot-doctor}
+{{ui:settings.nav.companion}} タブの {{ui:botDoctor.settings.sectionTitle}} ボックスで {{ui:botDoctor.settings.run}} ボタンを押すか、ターミナルで `mighty bot doctor` を実行すると、ボットの設定とエージェントを動かすファイルを調べます。コマンドは JSON(`findings`、`counts`、`fixed`)で答えます。
+- **ボットの設定**: 外部(GitHub、Linear、Webhook、MCP)から起動するトリガーがあり、`auto` や `fullAccess` の権限でサンドボックスの外で動くボット、スケジュール・トリガーがあるのに1日の予算がないボット、ボットが使う CLI のサインアウト(最後に読んだサインイン状態)、90 日を超えた Webhook キー、無効な {{ui:automation.listener.timestamp}} を知らせます。Webhook キーの経過日数はキーを作成・変更した時点から数えます(0.7.2 より前に作ったキーはアプリが初めて見た時点から)。
+- **静的検査**: 各ローカルワークスペースとボットフォルダーの `.mighty.yaml` と `.claude/skills/*/SKILL.md`(`.codex`、`.agents`、`.gemini`、`.opencode` も)、ホームフォルダーのスキル、アプリのスケジュール・トリガー、ボットの指示から、目に見えない文字(ゼロ幅文字、方向制御文字、タグ文字)、危険なコマンド(`curl … | sh`、`base64 -d | sh`、`rm -rf /`、リバースシェル、ディスク消去など)、データを外部へ送る宛先(リクエスト収集サイト、チャットの Webhook、ペーストサイト、リモートへの `curl -d`)を探します。引用した行のシークレットらしい部分は隠します。
+- **修正**: `mighty bot doctor --fix` とボックスの修正ボタンは見えない文字だけを削除します(絵文字の結合文字とファイル先頭の BOM はそのまま)。コマンドは決して変更しないので、危険なコマンドはご自身で確認してください。`.mighty.yaml` を修正すると再承認が必要で、アプリのスケジュール・トリガーのファイルは知らせるだけです。
 
 ## コンポーネント {#components}
 {{ui:settings.nav.tools}}タブでは、アプリに必要なものが準備できているかを確認し、エージェントCLIのインストール、サインイン、アップデートをまとめて管理します。このコンピュータのOS向けの項目だけが表示されます。

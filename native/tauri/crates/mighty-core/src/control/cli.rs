@@ -35,6 +35,7 @@ usage: mighty <command> [options]
   mighty bot new --spec <file|->                  a bot from a JSON spec, once allowed in the app (bot update: change one)
   mighty bot pause|resume <@bot>                  put a bot to sleep, or wake it
   mighty bot run <@bot> [--job <name>]            run a bot's schedule or trigger now
+  mighty bot doctor [--fix]                       the bots' security and health check (--fix strips hidden characters only)
   mighty event emit <name> [--data <json>]        wake the triggers listening for an event (release.done)
   mighty loop start <pane> --goal <text> --check <name=command>… [--max-iterations N] [--warn-minutes M]
                                                   drive a pane until every check passes (Loops on in Settings)
@@ -135,7 +136,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
                     } else {
                         options.push((name, Some(value)));
                     }
-                } else if name == "--worktree" || name == "--stop-all" {
+                } else if name == "--worktree" || name == "--stop-all" || name == "--fix" {
                     options.push((name, None));
                 } else {
                     return Err(usage(format!("unknown option {name}")));
@@ -249,6 +250,12 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
             let bot = words.get(2).ok_or_else(|| usage("which bot? give its @name (mighty bot list)"))?;
             let bot = crate::model::PaneBot::handle_of(bot).ok_or_else(|| usage(format!("'{bot}' is not a bot's name")))?;
             Command::BotRun { bot: format!("@{bot}"), job: option("--job").map(str::to_string) }
+        }
+        // MC-185
+        ["bot", "doctor", ..] => {
+            allowed(&["--fix"])?;
+            extra(2)?;
+            Command::BotDoctor { fix: flag("--fix") }
         }
         // MC-66
         ["event", "emit", ..] => {
@@ -387,12 +394,17 @@ mod tests {
         assert_eq!(command(&["bot", "pause", "콩이"]), Command::BotSleep { bot: "@콩이".into(), asleep: true });
         assert_eq!(command(&["bot", "resume", "@콩이"]), Command::BotSleep { bot: "@콩이".into(), asleep: false });
         assert_eq!(command(&["bot", "run", "@콩이", "--job", "아침"]), Command::BotRun { bot: "@콩이".into(), job: Some("아침".into()) });
+        assert_eq!(command(&["bot", "doctor"]), Command::BotDoctor { fix: false });
+        assert_eq!(command(&["bot", "doctor", "--fix"]), Command::BotDoctor { fix: true });
         assert_eq!(
             command(&["event", "emit", "release.done", "--data", r#"{"version":"0.6.3"}"#]),
             Command::EventEmit { name: "release.done".into(), data: Some(r#"{"version":"0.6.3"}"#.into()) }
         );
         let error = |args: &[&str]| run(args).unwrap_err().0;
         assert!(error(&["bot", "new"]).contains("--spec"));
+        assert_eq!(error(&["bot", "doctor", "--job", "x"]), "--job does not go with this command");
+        assert_eq!(error(&["status", "--fix"]), "--fix does not go with this command");
+        assert!(USAGE.contains("mighty bot doctor"));
         assert!(error(&["bot", "pause", "two words"]).contains("not a bot's name"));
         assert!(error(&["event", "emit", "Release!"]).contains("not an event name"));
         assert!(error(&["event", "emit", "release.done", "--data", "{oops"]).contains("JSON"));

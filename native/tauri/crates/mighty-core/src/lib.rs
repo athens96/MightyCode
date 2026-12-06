@@ -10,6 +10,7 @@ pub mod app_update_view;
 pub mod attachment;
 pub mod attention;
 pub mod automation;
+pub mod bot_doctor;
 pub mod bot_memory;
 pub mod bot_names;
 pub mod bot_risk;

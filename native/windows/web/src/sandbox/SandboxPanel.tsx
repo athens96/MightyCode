@@ -2,7 +2,8 @@
 // sandbox does not apply), the network allow list, the instruction files' read-only switch and more read-only paths, the reviewer
 // switch with its agent and model, and what the sandbox refused lately in the workspace's panes. MC-42: on Windows the box is marked
 // experimental, says what is enforced and what is only advisory, lists the changes to the person's folders before the sandbox turns
-// on (approved with 승인하고 켜기; undone when it is turned off), and offers to undo every change (`sandboxUndoAll`).
+// on (approved with 승인하고 켜기; undone when it is turned off), and offers to undo every change (`sandboxUndoAll`). MC-185: the
+// credential vault's entries (VaultSection), which every sandboxed workspace's proxy carries.
 import { useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices } from '../app/context';
@@ -14,6 +15,7 @@ import {
   GUARANTEE_KEYS, KIND_KEYS, LEVEL_KEYS, OP_KEYS, groupChanges, keyOf, levelTone, linesOf, pendingChanges, sandboxNotice,
   type SandboxReport, type SandboxStatus,
 } from './sandboxModel';
+import { VaultSection } from './VaultSection';
 import './SandboxPanel.css';
 
 export interface SandboxPanelProps {
@@ -263,6 +265,7 @@ export function SandboxPanel({ open, workspaceId, onClose }: SandboxPanelProps) 
               {report.failures.slice(0, 3).map((f) => ' ' + f.path + ': ' + f.reason).join(';')}
             </p>
           )}
+          <VaultSection disabled={busy} />
           <section className="sandbox-blocked" data-testid="sandbox-blocked">
             <strong>{t('sandbox.settings.blocked')}</strong>
             {status.blocked.length === 0 ? <span className="sandbox-help">{t('sandbox.settings.noBlocked')}</span> : (

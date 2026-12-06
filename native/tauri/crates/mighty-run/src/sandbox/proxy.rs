@@ -5,6 +5,11 @@
 //! target is put to the [`Policy`] (the allow list, then the card); a refused one gets `403` and is closed. A listed *name* is
 //! resolved here and never connected to an address on this computer, a link-local one (the cloud metadata service) or an unspecified
 //! one ([`hosts::reachable`]); an IP literal is only ever let through when the person listed that literal.
+//!
+//! MC-185: with a credential vault ([`vault`]) a plain-HTTP request to a host an entry is bound to gets the entry's secret in place
+//! of its placeholder (and its header), and `http://127.0.0.1:<port>/vault/<name>/…` on the proxy's own port is the relay: the
+//! request goes on over TLS to the entry's host with the secret put in. A `CONNECT` tunnel is never opened up (no TLS interception):
+//! what goes through it is sent as it came. Answers to anything the secret went into have it masked.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -15,6 +20,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
 
 use super::hosts::{self, Target};
+use super::vault::{self, VaultSet};
 use mighty_platform::BoxFuture;
 
 /// The most a request's head may hold.
@@ -29,6 +35,44 @@ pub const CONNECTIONS: usize = 256;
 /// Whether a run may reach a target (the allow list answers at once; anything else may wait for the person).
 pub trait Policy: Send + Sync + 'static {
     fn decide(&self, target: Target) -> BoxFuture<'static, bool>;
+}
+
+/// A byte stream both ways (the relay's TLS connection, or a plain one in a check).
+pub trait Duplex: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Duplex for T {}
+
+/// How the relay reaches an entry's host: `target` and the addresses it may use. TLS by default ([`tls_connector`]).
+pub type Connector = Arc<dyn Fn(Target, Vec<SocketAddr>) -> BoxFuture<'static, std::io::Result<Box<dyn Duplex>>> + Send + Sync>;
+
+/// The relay's connector: TCP to the first address that answers, then TLS with the host's name checked by the system.
+pub fn tls_connector() -> Connector {
+    Arc::new(|target: Target, places: Vec<SocketAddr>| {
+        Box::pin(async move {
+            let tcp = connect_any(&places).await.ok_or_else(|| std::io::Error::other("could not be reached"))?;
+            let connector = native_tls::TlsConnector::new().map_err(std::io::Error::other)?;
+            let tls = tokio_native_tls::TlsConnector::from(connector).connect(&target.host, tcp).await.map_err(std::io::Error::other)?;
+            Ok(Box::new(tls) as Box<dyn Duplex>)
+        })
+    })
+}
+
+async fn connect_any(places: &[SocketAddr]) -> Option<TcpStream> {
+    for place in places {
+        if let Ok(Ok(connected)) = tokio::time::timeout(CONNECT_TIME, TcpStream::connect(place)).await {
+            let _ = connected.set_nodelay(true);
+            return Some(connected);
+        }
+    }
+    None
+}
+
+/// What one connection is served with.
+#[derive(Clone)]
+struct Serving {
+    policy: Arc<dyn Policy>,
+    vault: Arc<VaultSet>,
+    connector: Connector,
+    port: u16,
 }
 
 /// A running proxy. Dropping it stops it (open tunnels end with their run's process).
@@ -46,8 +90,14 @@ impl Drop for Proxy {
 impl Proxy {
     /// Listens on `127.0.0.1` (a free port).
     pub async fn start(policy: Arc<dyn Policy>) -> std::io::Result<Proxy> {
+        Self::start_with(policy, VaultSet::default(), tls_connector()).await
+    }
+
+    /// MC-185: with a credential vault, its relay reaching hosts through `connector`.
+    pub async fn start_with(policy: Arc<dyn Policy>, vault: VaultSet, connector: Connector) -> std::io::Result<Proxy> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
+        let serving = Serving { policy, vault: Arc::new(vault), connector, port };
         let (stop, stopped) = watch::channel(false);
         let limit = Arc::new(Semaphore::new(CONNECTIONS));
         let mut accepting = stopped.clone();
@@ -59,11 +109,11 @@ impl Proxy {
                 };
                 let Ok((stream, _)) = accepted else { continue };
                 let Ok(permit) = limit.clone().try_acquire_owned() else { continue };
-                let policy = policy.clone();
+                let serving = serving.clone();
                 let mut ended = stopped.clone();
                 tokio::spawn(async move {
                     tokio::select! {
-                        _ = serve(stream, policy) => {}
+                        _ = serve(stream, serving) => {}
                         _ = ended.wait_for(|s| *s) => {}
                     }
                     drop(permit);
@@ -165,37 +215,34 @@ pub async fn addresses(target: &Target) -> Vec<SocketAddr> {
     found
 }
 
-async fn serve(mut stream: TcpStream, policy: Arc<dyn Policy>) {
+async fn serve(mut stream: TcpStream, serving: Serving) {
     let Ok(Some((head, end))) = tokio::time::timeout(HEAD_TIME, read_head(&mut stream)).await else {
         return refuse(&mut stream, "400 Bad Request", "no request").await;
     };
     let first = String::from_utf8_lossy(&head[..head.iter().position(|b| *b == b'\r').unwrap_or(0)]).into_owned();
+    if !serving.vault.is_empty() && vault::is_relay_line(&first, serving.port) {
+        return relay(stream, &head[..end], &head[end..], &serving).await;
+    }
     let Some(asked) = parse_request_line(&first) else {
         return refuse(&mut stream, "400 Bad Request", "only CONNECT and absolute http:// requests are taken").await;
     };
     let target = match &asked {
         Asked::Tunnel(t) | Asked::Forward(t) => t.clone(),
     };
-    if !policy.decide(target.clone()).await {
+    if !serving.policy.decide(target.clone()).await {
         return refuse(&mut stream, "403 Forbidden", &format!("{} is not on the allow list", target.label())).await;
     }
     let places = addresses(&target).await;
     if places.is_empty() {
         return refuse(&mut stream, "403 Forbidden", &format!("{} does not resolve to an address it may reach", target.label())).await;
     }
-    let mut upstream = None;
-    for place in places {
-        if let Ok(Ok(connected)) = tokio::time::timeout(CONNECT_TIME, TcpStream::connect(place)).await {
-            upstream = Some(connected);
-            break;
-        }
-    }
-    let Some(mut upstream) = upstream else {
+    let Some(mut upstream) = connect_any(&places).await else {
         return refuse(&mut stream, "502 Bad Gateway", &format!("{} could not be reached", target.label())).await;
     };
-    let _ = upstream.set_nodelay(true);
     match asked {
         Asked::Tunnel(_) => {
+            // The tunnel's bytes are TLS the proxy does not open: a placeholder in the CONNECT head itself is only noted.
+            serving.vault.note_unbound(&head[..end], &target);
             if stream.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.is_err() {
                 return;
             }
@@ -204,12 +251,55 @@ async fn serve(mut stream: TcpStream, policy: Arc<dyn Policy>) {
             }
         }
         Asked::Forward(_) => {
-            if upstream.write_all(&head).await.is_err() {
+            let rewritten = serving.vault.rewrite_forward(&head[..end], &target);
+            if upstream.write_all(&rewritten.head).await.is_err() || upstream.write_all(&head[end..]).await.is_err() {
                 return;
+            }
+            if serving.vault.covers(&target) {
+                return pipe_masked(stream, upstream, serving.vault.secrets()).await;
             }
         }
     }
     let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+}
+
+/// MC-185: the relay: the request goes on to its entry's host over TLS with the secret put in, the answer comes back masked.
+async fn relay(mut stream: TcpStream, head: &[u8], after: &[u8], serving: &Serving) {
+    let relay = match serving.vault.relay(head) {
+        Ok(relay) => relay,
+        Err(vault::RelayRefusal::Unknown) => return refuse(&mut stream, "404 Not Found", "no vault entry of that name").await,
+        Err(vault::RelayRefusal::NoHost) => return refuse(&mut stream, "403 Forbidden", "the vault entry names no host to relay to").await,
+        Err(vault::RelayRefusal::Bad) => return refuse(&mut stream, "400 Bad Request", "not a vault relay request").await,
+    };
+    let places = addresses(&relay.target).await;
+    if places.is_empty() {
+        let why = format!("{} does not resolve to an address it may reach", relay.target.label());
+        return refuse(&mut stream, "403 Forbidden", &why).await;
+    }
+    let mut upstream = match (serving.connector)(relay.target.clone(), places).await {
+        Ok(upstream) => upstream,
+        Err(_) => return refuse(&mut stream, "502 Bad Gateway", &format!("{} could not be reached", relay.target.label())).await,
+    };
+    if upstream.write_all(&relay.head).await.is_err() || upstream.write_all(after).await.is_err() {
+        return;
+    }
+    pipe_masked(stream, upstream, serving.vault.secrets()).await;
+}
+
+/// The client's bytes on to `upstream` as they come; `upstream`'s back with the secrets masked.
+async fn pipe_masked<U: Duplex>(stream: TcpStream, upstream: U, secrets: Vec<Vec<u8>>) {
+    let (mut client_read, mut client_write) = stream.into_split();
+    let (mut up_read, mut up_write) = tokio::io::split(upstream);
+    let up = async {
+        let _ = tokio::io::copy(&mut client_read, &mut up_write).await;
+        let _ = up_write.shutdown().await;
+    };
+    let down = vault::copy_masked(&mut up_read, &mut client_write, secrets);
+    // The answer's end is the exchange's end (the request asked the server to close after it).
+    tokio::select! {
+        _ = down => {}
+        _ = async { up.await; std::future::pending::<()>().await } => {}
+    }
 }
 
 #[cfg(test)]

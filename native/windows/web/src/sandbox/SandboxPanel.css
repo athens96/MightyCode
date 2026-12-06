@@ -26,3 +26,9 @@
 .sandbox-approval { padding: var(--space-sm) var(--space-md); border-radius: var(--dialog-button-radius); background: var(--wait-soft); }
 .sandbox-changes { margin: 0; padding-left: var(--space-lg); display: flex; flex-direction: column; gap: var(--space-xs); max-height: 220px; overflow: auto; }
 .sandbox-changes ul { margin: 0; padding-left: var(--space-lg); display: flex; flex-direction: column; gap: var(--space-xxs); word-break: break-all; }
+/* MC-185: the credential vault: entries on uniform hairlines, each led by a status dot (.tone-dot), never an edge stripe. */
+.vault-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-xs); }
+.vault-entry { display: flex; flex-direction: column; gap: var(--space-xxs); padding: var(--space-xs) var(--space-sm); border: var(--stroke-line) solid var(--line); border-radius: var(--dialog-button-radius); word-break: break-all; }
+.vault-entry-head { display: flex; align-items: center; gap: var(--space-sm); }
+.vault-name { font-weight: 600; }
+.vault-form { display: flex; flex-direction: column; gap: var(--space-sm); }

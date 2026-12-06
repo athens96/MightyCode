@@ -260,6 +260,7 @@ async fn answer(connection: &mut Connection, backend: &dyn Backend, auth: &Auth,
         | Command::BotNew { .. }
         | Command::BotSleep { .. }
         | Command::BotRun { .. }
+        | Command::BotDoctor { .. }
         | Command::EventEmit { .. }) => backend.bot_command(command).await,
         command @ (Command::LoopStart { .. } | Command::LoopStatus { .. } | Command::LoopStop { .. } | Command::LoopNote { .. }) => {
             backend.loop_command(command).await
