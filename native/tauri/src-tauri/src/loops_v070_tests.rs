@@ -785,3 +785,20 @@ fn a_spaced_ignore_attribute_counts_as_a_skip() {
     assert_eq!(count_skips_for("src/lib.rs", "#[test]\n# [cfg_attr(all(), ignore)]\nfn a() {}\n"), 1);
     assert_eq!(count_skips_for("src/lib.rs", "let x = a.iter().skip(1); // # not an attribute\n"), 0);
 }
+
+/// MC-238: one sender cannot flood a loop's note FIFO; another sender and another loop are counted apart.
+#[test]
+fn note_senders_are_rate_limited_per_sender_and_loop() {
+    use crate::phone_loops::{NOTE_RATE_LIMIT, allow_note_at};
+    let mut tracker = std::collections::HashMap::new();
+    let now = std::time::Instant::now();
+    let key = |sender: &str, id: &str| (sender.to_string(), id.to_string());
+    for _ in 0..NOTE_RATE_LIMIT {
+        assert!(allow_note_at(&mut tracker, key("pane-a", "loop-1"), now));
+    }
+    assert!(!allow_note_at(&mut tracker, key("pane-a", "loop-1"), now), "the sender is over its limit");
+    assert!(allow_note_at(&mut tracker, key("pane-b", "loop-1"), now), "another sender is not held back");
+    assert!(allow_note_at(&mut tracker, key("pane-a", "loop-2"), now), "another loop is not held back");
+    let later = now + crate::phone_loops::NOTE_RATE_WINDOW + std::time::Duration::from_secs(1);
+    assert!(allow_note_at(&mut tracker, key("pane-a", "loop-1"), later), "the window passes");
+}

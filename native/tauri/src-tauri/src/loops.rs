@@ -293,6 +293,10 @@ fn ctx_worktree_secrets(ctx: &Context) -> Vec<String> {
     ctx.config.config.worktree.env.values().filter(|v| !v.trim().is_empty()).cloned().collect()
 }
 
+/// MC-238: note send times per `(sender, loop id)`.
+static NOTE_SENDER_TRACKER: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(String, String), Vec<std::time::Instant>>>> =
+    std::sync::LazyLock::new(Default::default);
+
 /// Only active (`Running` or `Paused`) loops accept peer agent notes; `Draft` and finished loops are refused.
 pub(crate) fn accepts_agent_notes(state: LoopState) -> bool {
     matches!(state, LoopState::Running | LoopState::Paused)
@@ -317,12 +321,23 @@ pub fn post_agent_note(
         }
         (Ok((rec.workspace_id.clone(), rec.pane_id.clone())), false)
     })?;
+    // MC-238: one sender (its pane, else its name) cannot flood a loop's 20-note FIFO and push earlier status notes out.
+    let sender = from_pane_id.clone().filter(|p| !p.is_empty()).unwrap_or_else(|| from.trim().to_string());
+    let allowed_now = {
+        let mut tracker = lock(&NOTE_SENDER_TRACKER);
+        crate::phone_loops::allow_note_at(&mut tracker, (sender.clone(), id.to_string()), std::time::Instant::now())
+    };
+    if !allowed_now {
+        host.log.line(&format!("loop {id} note blocked: rate limit (from {sender})"));
+        return Err(l.get("loop.host.error.noteRateLimit"));
+    }
     let cached_secrets = lock(&LIVE).get(id).map(|live| live.worktree_secrets.clone());
     let secrets = resolve_worktree_secrets(cached_secrets.as_deref(), || loop_worktree_secrets(host, &workspace_id, &pane_id));
     let note_id = mighty_core::wire::new_id();
     let at = time::now_o();
     let clean_text = sanitize_agent_note_with_secrets(raw_text, &secrets);
     if clean_text.is_empty() {
+        host.log.line(&format!("loop {id} note blocked: empty after sanitizing (from {sender})"));
         return Err("Invalid request.".into());
     }
     let clean_from = sanitize_note_with_secrets(from, &secrets, loops::MAXIMUM_AGENT_NOTE_FROM_CHARS);
@@ -352,6 +367,7 @@ pub fn post_agent_note(
             live.agent_notes.drain(..extra);
         }
     }
+    host.log.line(&format!("loop {id} note delivered (from {sender}, {} chars)", clean_text.chars().count()));
     let pane_note = l.get_with("loop.host.note.agentMessage", &[("from", &clean_from), ("text", &clean_text)]);
     crate::pane_worktree::append_system_note(host, &updated.pane_id, pane_note);
     push(host);
@@ -970,6 +986,13 @@ impl LoopHost for AppLoopHost {
             }
         }
         live_notes
+    }
+
+    fn return_notes(&mut self, record: &mut LoopRecord, notes: &[loops::LoopAgentNote]) {
+        loops::undeliver_notes(&mut record.agent_notes, notes);
+        if let Some(live) = lock(&LIVE).get_mut(&self.id) {
+            loops::undeliver_notes(&mut live.agent_notes, notes);
+        }
     }
 
     fn agent_notes_header(&self) -> String {
@@ -2113,7 +2136,19 @@ async fn scan_ssh(
     let text = String::from_utf8_lossy(&listed.stdout);
     let all: Vec<&str> = text.split('\0').filter(|p| !p.is_empty()).collect();
     let mut paths: Vec<String> = all.iter().filter(|p| loops::is_protected(p)).map(|p| p.to_string()).collect();
+    // MC-246: like the local scan (MC-245), an ignored runner config (`.cargo/config.toml` hidden by `.gitignore`) is locked too.
+    if let Some(ignored_script) = ssh_wt::git_script(
+        &dir,
+        ssh_wt::GitKind::Delegation,
+        &["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
+        30,
+    ) && let Ok(ignored) = folder.exec(&ignored_script, None, Duration::from_secs(50), MAXIMUM_LIST_BYTES).await
+        && ignored.code == 0
+    {
+        paths.extend(ignored_verify_files(&String::from_utf8_lossy(&ignored.stdout)));
+    }
     paths.sort();
+    paths.dedup();
     paths.truncate(loops::MAXIMUM_PROTECTED_FILES);
     paths.extend(locked_also);
     paths.retain(|p| !p.is_empty() && mighty_core::ssh::files::valid_relative(p));
