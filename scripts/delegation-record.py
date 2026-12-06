@@ -50,7 +50,7 @@ STATES = ["creating", "running", "waiting", "reported", "ended", "interrupted", 
 CLOSED_STATES = {"failed", "closed", "discarded"}
 LANES = {"pending", "held", "delivered"}
 ROUTES = {"steer", "queue"}
-NOTICE_KINDS = {"reported", "ended_without_report", "failed_to_start"}
+NOTICE_KINDS = {"reported", "ended_without_report", "failed_to_start", "waiting_for_permission"}
 MERGE_KINDS = {"tool_fast_forward", "card_fast_forward", "card_merge_commit"}
 # Origins of what reaches the model without the app sending it: background-task
 # notifications and other agents' messages.

@@ -1,8 +1,8 @@
 //! MC-48: the browser check — a Chromium-family browser already installed on this computer (Chrome, Edge, Chromium, Brave, found at
-//! their known places; never downloaded), started headless on a private profile folder with DevTools on a loopback port it picks,
+//! their known places; never downloaded), started headless on a private profile folder with DevTools over a pipe pair (MC-241),
 //! visiting each address of this worktree's dev server ([`mighty_delegation::verify::allowed_browser_url`]: localhost within the pane's
 //! port block or its run action's address, nothing else) and stopped afterwards with everything it started. The screenshots are kept
-//! in `<data>/verify-screenshots` (the newest [`SCREENSHOTS_KEPT`]).
+//! in `<data>/verify-screenshots/<pane>` (the newest [`SCREENSHOTS_KEPT`] of each window).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,12 +11,12 @@ use std::time::Duration;
 use mighty_delegation::verify::{self, BrowserReport, BrowserScope, PageFindings};
 use mighty_platform::SpawnRequest;
 
-use super::cdp::{self, Cdp, PageLimits};
+use super::cdp::{self, Allows, Cdp, Look, PageLimits};
 use crate::host::Host;
 
-/// The screenshots kept.
+/// The screenshots kept for each window.
 pub const SCREENSHOTS_KEPT: usize = 100;
-/// How long the browser may take to open its DevTools port.
+/// How long the browser may take to answer its first DevTools call.
 const START_LIMIT: Duration = Duration::from_secs(10);
 
 /// The time limits of one check: the agent's tool must answer within the MCP call's 30 s.
@@ -51,9 +51,26 @@ pub fn installed() -> Option<(String, PathBuf)> {
     verify::find_browser(&candidates, |path| path.is_file())
 }
 
-/// The screenshot folder.
-pub fn screenshot_dir(host: &Host) -> PathBuf {
-    host.data_dir.join("verify-screenshots")
+/// The screenshot folder of a pane (MC-164): one folder for each window, so what a window's agent can read never holds another
+/// window's screen. The agent is never told this path.
+pub fn screenshot_dir(host: &Host, pane: &str) -> PathBuf {
+    host.data_dir.join("verify-screenshots").join(pane_folder(pane))
+}
+
+/// A pane's id as a folder name: letters, digits, `-` and `_` only (anything else is `_`), at most 64 characters, never empty.
+pub fn pane_folder(pane: &str) -> String {
+    let name: String = pane.chars().take(64).map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    if name.is_empty() { "pane".to_string() } else { name }
+}
+
+/// The screenshots earlier versions kept loose in the shared folder, removed (they belong to no window).
+fn remove_shared_screenshots(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        if entry.file_name().to_str().is_some_and(screenshot_name_ok) && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Whether `name` is a screenshot name this check writes (`<letters, digits, -, _>.png`, no folder).
@@ -77,23 +94,11 @@ fn keep_newest(dir: &Path, kept: usize) {
     }
 }
 
-/// The browser's DevTools address once it wrote `DevToolsActivePort` in its profile folder (the port, then the browser's path).
-pub(crate) async fn devtools_address(profile: &Path, limit: Duration) -> Option<String> {
-    let file = profile.join("DevToolsActivePort");
-    let deadline = tokio::time::Instant::now() + limit;
-    while tokio::time::Instant::now() < deadline {
-        if let Ok(text) = tokio::fs::read_to_string(&file).await {
-            let mut lines = text.lines();
-            if let (Some(port), Some(path)) = (lines.next(), lines.next())
-                && let Ok(port) = port.trim().parse::<u16>()
-                && path.starts_with("/devtools/browser/")
-            {
-                return Some(format!("ws://127.0.0.1:{port}{}", path.trim()));
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    None
+/// MC-241: the DevTools client over the pipe pair of a browser started with [`private_args`] and `devtools_pipe` (a start that made
+/// none says so).
+pub(crate) fn attach_devtools(child: &mut mighty_platform::Child) -> Result<Cdp, String> {
+    let (reader, writer) = child.devtools.take().ok_or_else(|| "no DevTools pipe".to_string())?;
+    Ok(Cdp::over_pipe(reader, writer))
 }
 
 /// The browser's start: headless, its own profile, DevTools on loopback only, nothing of the person's browser used.
@@ -101,16 +106,17 @@ fn launch_request(program: &Path, profile: &Path) -> SpawnRequest {
     let mut args = vec!["--headless=new".to_string()];
     args.extend(private_args(profile));
     args.extend(["--mute-audio".to_string(), "--hide-scrollbars".into(), "--window-size=1280,800".into(), "about:blank".into()]);
-    SpawnRequest::new(program, args, profile)
+    let mut request = SpawnRequest::new(program, args, profile);
+    request.devtools_pipe = true;
+    request
 }
 
-/// What every browser this app starts gets (MC-48's check, MC-7's preview): DevTools on a loopback port it picks and its own profile
-/// folder, no extensions, sync, first-run pages or background traffic. `--remote-allow-origins` is never given, so no web page (the
-/// previewed one included) can open the DevTools socket: the browser refuses a connection that carries an `Origin`.
+/// What every browser this app starts gets (MC-48's check, MC-7's preview): DevTools over a pipe pair only this app holds
+/// (`--remote-debugging-pipe`, MC-241: no port is opened, so no web page and no other program of the person can drive the browser)
+/// and its own profile folder, no extensions, sync, first-run pages or background traffic.
 pub(crate) fn private_args(profile: &Path) -> Vec<String> {
     vec![
-        "--remote-debugging-port=0".to_string(),
-        "--remote-debugging-address=127.0.0.1".into(),
+        "--remote-debugging-pipe".to_string(),
         format!("--user-data-dir={}", profile.display()),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
@@ -146,38 +152,76 @@ pub(crate) async fn remove_profile(profile: &Path) {
     }
 }
 
-/// Visits `targets` (already checked against the pane's ports) in the installed browser. A browser that is not installed or does not
-/// start is said plainly in `unavailable`. Screenshots are saved as `<prefix>-<n>.png`.
-pub async fn check(host: &Arc<Host>, targets: &[url::Url], limits: CheckLimits, prefix: &str) -> BrowserReport {
+/// What a browser check is asked: where, for whom and how the pages are shown.
+pub struct CheckSpec<'a> {
+    /// The window the screenshots belong to.
+    pub pane: &'a str,
+    pub targets: &'a [url::Url],
+    /// Where a page's top frame may go (MC-164); None lets it go anywhere (never used by the app).
+    pub allows: Option<Allows>,
+    pub limits: CheckLimits,
+    pub look: Look,
+    /// Screenshots are saved as `<prefix>-<n>.png`.
+    pub prefix: &'a str,
+}
+
+/// A picture for the agent: base64 of a PNG (or of a JPEG when the PNG was large).
+pub struct Picture {
+    pub mime: &'static str,
+    pub data: String,
+}
+
+/// [`check_with_pictures`] without the pictures.
+pub async fn check(host: &Arc<Host>, spec: CheckSpec<'_>) -> BrowserReport {
+    check_with_pictures(host, spec).await.0
+}
+
+/// Visits `spec.targets` (already checked against the pane's ports) in the installed browser. A browser that is not installed or does
+/// not start is said plainly in `unavailable`. Screenshots are saved in the pane's folder as `<prefix>-<n>.png`; each comes back as a
+/// [`Picture`] too.
+pub async fn check_with_pictures(host: &Arc<Host>, spec: CheckSpec<'_>) -> (BrowserReport, Vec<Picture>) {
+    let mut pictures = Vec::new();
     let Some((name, program)) = installed() else {
-        return BrowserReport::unavailable(host.locale.get("verify.browser.none"));
+        return (BrowserReport::unavailable(host.locale.get("verify.browser.none")), pictures);
     };
     let profile = host.data_dir.join("verify-browser").join(mighty_core::wire::new_id());
     if let Err(error) = std::fs::create_dir_all(&profile) {
-        return BrowserReport::unavailable(error.to_string());
+        return (BrowserReport::unavailable(error.to_string()), pictures);
     }
     let mut child = match host.processes.spawn(launch_request(&program, &profile)).await {
         Ok(child) => child,
         Err(error) => {
             let _ = std::fs::remove_dir_all(&profile);
-            return BrowserReport::unavailable(host.locale.get_with("verify.browser.startFailed", &[("reason", &error.to_string())]));
+            let words = host.locale.get_with("verify.browser.startFailed", &[("reason", &error.to_string())]);
+            return (BrowserReport::unavailable(words), pictures);
         }
     };
     let control = child.control();
     drop_output(&mut child);
     let mut report = BrowserReport { browser: Some(name), pages: Vec::new(), unavailable: None };
-    match devtools_address(&profile, limits.start).await {
-        None => report.unavailable = Some(host.locale.get_with("verify.browser.startFailed", &[("reason", "no DevTools port")])),
-        Some(address) => match Cdp::connect(&address, limits.start).await {
+    let started = tokio::time::Instant::now() + spec.limits.start;
+    match attach_devtools(&mut child) {
+        Err(error) => report.unavailable = Some(host.locale.get_with("verify.browser.startFailed", &[("reason", &error)])),
+        Ok(mut client) => match client.call(None, "Browser.getVersion", serde_json::json!({}), started).await {
             Err(error) => report.unavailable = Some(host.locale.get_with("verify.browser.startFailed", &[("reason", &error)])),
-            Ok(mut client) => {
-                let dir = screenshot_dir(host);
+            Ok(_) => {
+                let dir = screenshot_dir(host, spec.pane);
                 let _ = std::fs::create_dir_all(&dir);
-                for (index, target) in targets.iter().enumerate() {
-                    let (mut page, shot): (PageFindings, _) = cdp::check_page(&mut client, target.as_str(), limits.page).await;
-                    if let Some(bytes) = shot {
-                        let file = format!("{prefix}-{}.png", index + 1);
-                        if screenshot_name_ok(&file) && std::fs::write(dir.join(&file), bytes).is_ok() {
+                if let Some(root) = dir.parent() {
+                    remove_shared_screenshots(root);
+                }
+                for (index, target) in spec.targets.iter().enumerate() {
+                    let (mut page, shot): (PageFindings, _) =
+                        cdp::check_page(&mut client, target.as_str(), spec.limits.page, spec.look, spec.allows.clone()).await;
+                    if let Some(shot) = shot {
+                        use base64::Engine as _;
+                        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+                        pictures.push(match &shot.jpeg {
+                            Some(jpeg) => Picture { mime: "image/jpeg", data: encode(jpeg) },
+                            None => Picture { mime: "image/png", data: encode(&shot.png) },
+                        });
+                        let file = format!("{}-{}.png", spec.prefix, index + 1);
+                        if screenshot_name_ok(&file) && std::fs::write(dir.join(&file), &shot.png).is_ok() {
                             page.screenshot = Some(file);
                         }
                     }
@@ -191,7 +235,7 @@ pub async fn check(host: &Arc<Host>, targets: &[url::Url], limits: CheckLimits, 
     control.kill();
     let _ = control.close().await;
     remove_profile(&profile).await;
-    report
+    (report, pictures)
 }
 
 /// The addresses the browser may visit for `base` and `paths` in `scope`; Err with the reason (said to the agent or on the card).
@@ -212,22 +256,23 @@ mod tests {
     }
 
     #[test]
-    fn the_browser_starts_headless_on_its_own_profile_with_loopback_devtools() {
-        let request = launch_request(Path::new("/Applications/Chrome"), Path::new("/tmp/profile"));
-        assert!(request.args.contains(&"--headless=new".to_string()));
-        assert!(request.args.contains(&"--remote-debugging-address=127.0.0.1".to_string()));
-        assert!(request.args.iter().any(|a| a == "--user-data-dir=/tmp/profile"));
+    fn a_panes_screenshots_have_a_folder_of_its_own_that_names_no_other_place() {
+        assert_eq!(pane_folder("pane-1_A"), "pane-1_A");
+        assert_ne!(pane_folder("a"), pane_folder("b"), "two windows, two folders");
+        for hostile in ["../x", "a/b", "a\\b", "..", ""] {
+            let folder = pane_folder(hostile);
+            assert!(!folder.is_empty() && !folder.contains(['/', '\\', '.']), "{hostile:?} -> {folder:?}");
+        }
+        assert!(pane_folder(&"x".repeat(500)).len() <= 64);
     }
 
-    #[tokio::test]
-    async fn the_devtools_address_is_read_from_the_profile() {
-        let dir = std::env::temp_dir().join(format!("mc-verify-devtools-{}", mighty_core::wire::new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(devtools_address(&dir, Duration::from_millis(200)).await.is_none(), "none before the browser wrote it");
-        std::fs::write(dir.join("DevToolsActivePort"), "9333\n/devtools/browser/abc\n").unwrap();
-        assert_eq!(devtools_address(&dir, Duration::from_secs(1)).await.as_deref(), Some("ws://127.0.0.1:9333/devtools/browser/abc"));
-        std::fs::write(dir.join("DevToolsActivePort"), "9333\n/elsewhere\n").unwrap();
-        assert!(devtools_address(&dir, Duration::from_millis(200)).await.is_none());
-        let _ = std::fs::remove_dir_all(&dir);
+    #[test]
+    fn the_browser_starts_headless_on_its_own_profile_with_devtools_on_a_pipe_and_no_port() {
+        let request = launch_request(Path::new("/Applications/Chrome"), Path::new("/tmp/profile"));
+        assert!(request.args.contains(&"--headless=new".to_string()));
+        assert!(request.args.contains(&"--remote-debugging-pipe".to_string()));
+        assert!(request.devtools_pipe, "the host makes the pipe pair");
+        assert!(!request.args.iter().any(|a| a.starts_with("--remote-debugging-port") || a.starts_with("--remote-debugging-address")));
+        assert!(request.args.iter().any(|a| a == "--user-data-dir=/tmp/profile"));
     }
 }

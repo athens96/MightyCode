@@ -293,6 +293,9 @@ fn ctx_worktree_secrets(ctx: &Context) -> Vec<String> {
     ctx.config.config.worktree.env.values().filter(|v| !v.trim().is_empty()).cloned().collect()
 }
 
+/// MC-238: note send times per `(sender, loop id)`.
+static NOTE_SENDER_TRACKER: LazyLock<Mutex<crate::phone_loops::NoteTimes>> = LazyLock::new(Default::default);
+
 /// Only active (`Running` or `Paused`) loops accept peer agent notes; `Draft` and finished loops are refused.
 pub(crate) fn accepts_agent_notes(state: LoopState) -> bool {
     matches!(state, LoopState::Running | LoopState::Paused)
@@ -317,12 +320,23 @@ pub fn post_agent_note(
         }
         (Ok((rec.workspace_id.clone(), rec.pane_id.clone())), false)
     })?;
+    // MC-238: one sender (its pane, else its name) cannot flood a loop's 20-note FIFO and push earlier status notes out.
+    let sender = from_pane_id.clone().filter(|p| !p.is_empty()).unwrap_or_else(|| from.trim().to_string());
+    let allowed_now = {
+        let mut tracker = lock(&NOTE_SENDER_TRACKER);
+        crate::phone_loops::allow_note_at(&mut tracker, (sender.clone(), id.to_string()), std::time::Instant::now())
+    };
+    if !allowed_now {
+        host.log.line(&format!("loop {id} note blocked: rate limit (from {sender})"));
+        return Err(l.get("loop.host.error.noteRateLimit"));
+    }
     let cached_secrets = lock(&LIVE).get(id).map(|live| live.worktree_secrets.clone());
     let secrets = resolve_worktree_secrets(cached_secrets.as_deref(), || loop_worktree_secrets(host, &workspace_id, &pane_id));
     let note_id = mighty_core::wire::new_id();
     let at = time::now_o();
     let clean_text = sanitize_agent_note_with_secrets(raw_text, &secrets);
     if clean_text.is_empty() {
+        host.log.line(&format!("loop {id} note blocked: empty after sanitizing (from {sender})"));
         return Err("Invalid request.".into());
     }
     let clean_from = sanitize_note_with_secrets(from, &secrets, loops::MAXIMUM_AGENT_NOTE_FROM_CHARS);
@@ -352,6 +366,7 @@ pub fn post_agent_note(
             live.agent_notes.drain(..extra);
         }
     }
+    host.log.line(&format!("loop {id} note delivered (from {sender}, {} chars)", clean_text.chars().count()));
     let pane_note = l.get_with("loop.host.note.agentMessage", &[("from", &clean_from), ("text", &clean_text)]);
     crate::pane_worktree::append_system_note(host, &updated.pane_id, pane_note);
     push(host);
@@ -535,10 +550,81 @@ fn with_progress(record: &mut Value) {
     }
 }
 
+/// MC-239: what the page was last sent: a hash per loop record, their order and the switch, so a push carries only what changed.
+#[derive(Default)]
+pub(crate) struct Pushed {
+    rev: u64,
+    enabled: Option<bool>,
+    order: Vec<String>,
+    hashes: HashMap<String, u64>,
+}
+
+static PUSHED: LazyLock<Mutex<Pushed>> = LazyLock::new(Default::default);
+
+fn hash_text(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// MC-239: the page is sent the whole `list` ([`list_json`]'s answer): what it holds is now what the next delta is measured from.
+fn remember_full(pushed: &mut Pushed, list: &Value) -> u64 {
+    pushed.rev += 1;
+    pushed.enabled = list["enabled"].as_bool();
+    pushed.order.clear();
+    pushed.hashes.clear();
+    for record in list["loops"].as_array().into_iter().flatten() {
+        let id = record["id"].as_str().unwrap_or_default().to_string();
+        pushed.hashes.insert(id.clone(), hash_text(&record.to_string()));
+        pushed.order.push(id);
+    }
+    pushed.rev
+}
+
+#[cfg(test)]
+pub(crate) fn remember_full_for_test(pushed: &mut Pushed, list: &Value) -> u64 {
+    remember_full(pushed, list)
+}
+
+/// MC-239: the message that brings a page holding what `pushed` says up to `list`: `{ delta, rev, enabled, order, loops }` with only
+/// the records that changed; None when nothing did. A page with no baseline yet (`pushed.enabled` unset) is sent the whole list.
+pub(crate) fn loops_message(pushed: &mut Pushed, list: &Value) -> Option<Value> {
+    if pushed.enabled.is_none() {
+        let _ = remember_full(pushed, list);
+        let mut message = list.clone();
+        message["kind"] = json!("loops");
+        message["rev"] = json!(pushed.rev);
+        return Some(message);
+    }
+    let records: &[Value] = list["loops"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let order: Vec<String> = records.iter().map(|r| r["id"].as_str().unwrap_or_default().to_string()).collect();
+    let mut changed = Vec::new();
+    let mut hashes = HashMap::with_capacity(records.len());
+    for (record, id) in records.iter().zip(&order) {
+        let hash = hash_text(&record.to_string());
+        if pushed.hashes.get(id) != Some(&hash) {
+            changed.push(record.clone());
+        }
+        hashes.insert(id.clone(), hash);
+    }
+    let enabled = list["enabled"].as_bool();
+    if changed.is_empty() && order == pushed.order && enabled == pushed.enabled {
+        return None;
+    }
+    pushed.rev += 1;
+    pushed.enabled = enabled;
+    pushed.order = order.clone();
+    pushed.hashes = hashes;
+    Some(json!({ "kind": "loops", "delta": true, "rev": pushed.rev, "enabled": enabled, "order": order, "loops": changed }))
+}
+
 fn push(host: &Host) {
-    let mut message = list_json(host);
-    message["kind"] = json!("loops");
-    host.push(&host.view(), "loops", message.to_string());
+    let list = list_json(host);
+    let message = loops_message(&mut lock(&PUSHED), &list);
+    if let Some(message) = message {
+        host.push(&host.view(), "loops", message.to_string());
+    }
     crate::phone::changed(host);
 }
 
@@ -970,6 +1056,13 @@ impl LoopHost for AppLoopHost {
             }
         }
         live_notes
+    }
+
+    fn return_notes(&mut self, record: &mut LoopRecord, notes: &[loops::LoopAgentNote]) {
+        loops::undeliver_notes(&mut record.agent_notes, notes);
+        if let Some(live) = lock(&LIVE).get_mut(&self.id) {
+            loops::undeliver_notes(&mut live.agent_notes, notes);
+        }
     }
 
     fn agent_notes_header(&self) -> String {
@@ -1855,7 +1948,7 @@ pub(crate) fn scan_local_file(folder: &Path, canonical_root: &Path, rel: &str, i
     }
     // Match `loops::mark`'s 24-hex-char SHA-256 prefix format.
     let hash: String = hasher.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
-    Some(loops::FileMark { hash, tests: 0, skips: 0, locked: true, verify: loops::is_verify_file(rel), test_names: Vec::new() })
+    Some(loops::FileMark { hash, tests: 0, skips: 0, locked: true, verify: loops::is_verify_file(rel), test_names: Vec::new(), empty_tests: Vec::new() })
 }
 
 /// MC-246: safely reads a baseline Rust inline-test file (`!m.locked`) and marks it unconditionally with
@@ -2032,6 +2125,7 @@ fn remote_marks_from_read(
                             locked: true,
                             verify: loops::is_verify_file(path),
                             test_names: Vec::new(),
+                            empty_tests: Vec::new(),
                         },
                     );
                 } else {
@@ -2113,7 +2207,19 @@ async fn scan_ssh(
     let text = String::from_utf8_lossy(&listed.stdout);
     let all: Vec<&str> = text.split('\0').filter(|p| !p.is_empty()).collect();
     let mut paths: Vec<String> = all.iter().filter(|p| loops::is_protected(p)).map(|p| p.to_string()).collect();
+    // MC-246: like the local scan (MC-245), an ignored runner config (`.cargo/config.toml` hidden by `.gitignore`) is locked too.
+    if let Some(ignored_script) = ssh_wt::git_script(
+        &dir,
+        ssh_wt::GitKind::Delegation,
+        &["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
+        30,
+    ) && let Ok(ignored) = folder.exec(&ignored_script, None, Duration::from_secs(50), MAXIMUM_LIST_BYTES).await
+        && ignored.code == 0
+    {
+        paths.extend(ignored_verify_files(&String::from_utf8_lossy(&ignored.stdout)));
+    }
     paths.sort();
+    paths.dedup();
     paths.truncate(loops::MAXIMUM_PROTECTED_FILES);
     paths.extend(locked_also);
     paths.retain(|p| !p.is_empty() && mighty_core::ssh::files::valid_relative(p));
@@ -3771,7 +3877,12 @@ fn arg(args: &Value, key: &str) -> Result<String, String> {
 }
 
 pub fn register(methods: &mut Registry) {
-    methods.add("loopList", |host: Arc<Host>, _args| async move { Ok(list_json(&host)) });
+    methods.add("loopList", |host: Arc<Host>, _args| async move {
+        // MC-239: the page takes this whole list, so later pushes are deltas from it.
+        let mut list = list_json(&host);
+        list["rev"] = json!(remember_full(&mut lock(&PUSHED), &list));
+        Ok(list)
+    });
 
     methods.add("loopSetEnabled", |host: Arc<Host>, args| async move {
         let on = args["on"].as_bool().ok_or("Invalid request.")?;

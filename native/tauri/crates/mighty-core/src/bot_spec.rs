@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::automation::condition::Condition;
 use crate::automation::policy::Policy;
 use crate::automation::spec::{Action, ActionKind, CatchUp, FireMode, ScheduleSpec, SourceRead, TriggerSource, TriggerSpec, With};
+use crate::automation::steps::Step;
 use crate::model::{BOT_INSTRUCTIONS_LIMIT, PaneBot, USAGE_LIMIT_PROVIDERS};
 
 /// The most schedules, and triggers, one spec makes.
@@ -37,6 +38,9 @@ pub struct BotSchedule {
     pub kind: ActionKind,
     #[serde(default, rename = "with", skip_serializing_if = "With::is_empty")]
     pub with: With,
+    /// MC-187: a recipe of up to six steps run in place of the one request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
 }
 
 /// A trigger of the bot: what it listens to (as a trigger's `on`), which of its events it takes (MC-97: `where`, as a trigger's; an
@@ -57,12 +61,24 @@ pub struct BotTrigger {
     pub with: With,
     #[serde(default, skip_serializing_if = "Policy::is_empty")]
     pub policy: Policy,
+    /// MC-187: a recipe of up to six steps run in place of the one request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
 }
 
 impl BotTrigger {
     /// A trigger on `on` that asks `prompt` (every event, no policy).
     pub fn ask(on: TriggerSource, prompt: String) -> BotTrigger {
-        BotTrigger { name: None, on, conditions: vec![], prompt, kind: ActionKind::Ask, with: With::default(), policy: Policy::default() }
+        BotTrigger {
+            name: None,
+            on,
+            conditions: vec![],
+            prompt,
+            kind: ActionKind::Ask,
+            with: With::default(),
+            policy: Policy::default(),
+            steps: vec![],
+        }
     }
 }
 
@@ -82,12 +98,23 @@ struct BotTriggerRead {
     with: With,
     #[serde(default)]
     policy: Policy,
+    #[serde(default)]
+    steps: Vec<Step>,
 }
 
 impl From<BotTriggerRead> for BotTrigger {
     fn from(read: BotTriggerRead) -> BotTrigger {
         let (on, conditions) = read.on.with(read.conditions);
-        BotTrigger { name: read.name, on, conditions, prompt: read.prompt, kind: read.kind, with: read.with, policy: read.policy }
+        BotTrigger {
+            name: read.name,
+            on,
+            conditions,
+            prompt: read.prompt,
+            kind: read.kind,
+            with: read.with,
+            policy: read.policy,
+            steps: read.steps,
+        }
     }
 }
 
@@ -127,6 +154,10 @@ pub struct BotSpec {
     /// them all.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub add_jobs: bool,
+    /// MC-188: its schedules and triggers are made turned off (the person turns them on once they have seen the bot work). A
+    /// template's and a sentence's draft start so: nothing is spent before the person says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub start_paused: bool,
 }
 
 impl BotSpec {
@@ -150,7 +181,7 @@ impl BotSpec {
     /// The schedules and triggers it makes for the bot `handle`: each sent to `@handle` (a heartbeat) with the bot's agent and model,
     /// named as given or `<kind>-<n>`.
     pub fn jobs(&self, handle: &str) -> (Vec<ScheduleSpec>, Vec<TriggerSpec>) {
-        let action = |prompt: &str, kind: ActionKind, with: &With| Action {
+        let action = |prompt: &str, kind: ActionKind, with: &With, steps: &[Step]| Action {
             prompt: prompt.trim().to_string(),
             agent: Some(self.agent().to_string()),
             model: self.model.clone().filter(|m| !m.trim().is_empty()),
@@ -159,6 +190,7 @@ impl BotSpec {
             pane: Some(format!("@{handle}")),
             kind,
             with: with.clone(),
+            steps: steps.to_vec(),
         };
         let named = |name: &Option<String>, kind: &str, n: usize| {
             name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| format!("{handle}-{kind}-{n}"))
@@ -173,8 +205,8 @@ impl BotSpec {
                 rrule: s.rrule.clone().filter(|r| !r.trim().is_empty()),
                 catch_up: s.catch_up.unwrap_or_default(),
                 precheck: s.precheck.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string),
-                enabled: true,
-                action: action(&s.prompt, s.kind, &s.with),
+                enabled: !self.start_paused,
+                action: action(&s.prompt, s.kind, &s.with, &s.steps),
             })
             .collect();
         let triggers = self
@@ -184,9 +216,9 @@ impl BotSpec {
             .map(|(i, t)| TriggerSpec {
                 name: named(&t.name, "trigger", i + 1),
                 on: t.on.clone(),
-                enabled: true,
+                enabled: !self.start_paused,
                 conditions: t.conditions.clone(),
-                action: action(&t.prompt, t.kind, &t.with),
+                action: action(&t.prompt, t.kind, &t.with, &t.steps),
                 policy: t.policy.clone(),
             })
             .collect();
@@ -360,6 +392,46 @@ mod tests {
         let plain = BotSpec::parse(r#"{"triggers":[{"on":{"type":"webhook"},"prompt":"p"}]}"#).unwrap();
         assert_eq!(plain.triggers[0].kind, ActionKind::Ask);
         assert!(!serde_json::to_string(&plain).unwrap().contains("\"do\""), "ask is not written");
+    }
+
+    /// MC-187: a recipe of steps reaches its job and reads back; seven steps are refused; a spec without steps writes none.
+    #[test]
+    fn a_spec_s_job_takes_steps() {
+        let spec = BotSpec::parse(
+            r#"{"name":"점검","schedules":[{"cron":"0 9 * * *","steps":[
+                {"id":"check","do":"shell","run":"npm test"},
+                {"id":"pick","do":"decide","prompt":"Fix? {{steps.check.output}}","routes":["quiet","fix"]},
+                {"id":"work","do":"ask","prompt":"Fix: {{steps.check.output}}","when":"steps.pick.route == fix"}]}]}"#,
+        )
+        .unwrap();
+        assert!(spec.validate(&PROVIDERS, modes).is_ok());
+        let (schedules, _) = spec.jobs("점검");
+        assert_eq!(schedules[0].action.steps.len(), 3);
+        assert_eq!(BotSpec::parse(&serde_json::to_string(&spec).unwrap()).unwrap(), spec);
+        let seven = (0..7).map(|i| format!(r#"{{"id":"s{i}","do":"shell","run":"true"}}"#)).collect::<Vec<_>>().join(",");
+        let wrong = BotSpec::parse(&format!(r#"{{"schedules":[{{"cron":"0 9 * * *","steps":[{seven}]}}]}}"#)).unwrap();
+        assert!(wrong.validate(&PROVIDERS, modes).unwrap_err().contains("at most 6"));
+        let plain = BotSpec::parse(r#"{"schedules":[{"cron":"0 9 * * *","prompt":"p"}]}"#).unwrap();
+        assert!(!serde_json::to_string(&plain).unwrap().contains("steps"));
+        assert!(crate::bot_risk::risks(&spec, "manual", "/h").contains(&crate::bot_risk::Risk::Shell("npm test".into())));
+    }
+
+    /// MC-188: a spec that starts paused makes its jobs turned off; without it they are on, as before.
+    #[test]
+    fn a_spec_may_start_paused() {
+        let json = |paused: &str| {
+            format!(
+                r#"{{"name":"a","schedules":[{{"cron":"0 9 * * *","prompt":"p"}}],"triggers":[{{"on":{{"type":"webhook"}},"prompt":"p"}}]{paused}}}"#
+            )
+        };
+        let on = BotSpec::parse(&json("")).unwrap();
+        let (s, t) = on.jobs("a");
+        assert!(s[0].enabled && t[0].enabled);
+        assert!(!serde_json::to_string(&on).unwrap().contains("startPaused"));
+        let off = BotSpec::parse(&json(r#","startPaused":true"#)).unwrap();
+        let (s, t) = off.jobs("a");
+        assert!(!s[0].enabled && !t[0].enabled);
+        assert_eq!(BotSpec::parse(&serde_json::to_string(&off).unwrap()).unwrap(), off);
     }
 
     #[test]

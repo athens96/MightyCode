@@ -270,6 +270,22 @@ At the bottom of the same tab is the {{ui:settings.toolkit.sectionTitle}} box: a
 
 ![[settings-tools]]
 
+### Computer-use tools {#computer-use}
+The {{ui:settings.components.groupTools}} group holds four public tools that let an agent work a screen or a browser. Each is a CLI plus a skill (a file that tells the agent how to use it); the skill is placed in the skill folders of Claude, Codex and Gemini together. {{platform:windows}} On Windows only the files of a pinned commit are copied and no script runs. Every version is pinned, never `@latest`. Of two tools that do the same job only one is installed by default, because an agent confuses two.
+
+| Tool | What it works | Mac permission | Telemetry | License |
+|---|---|---|---|---|
+| cua-driver (screen, default) | the screen of apps | Accessibility and Screen Recording, given to the driver app (CuaDriver.app) | off | MIT |
+| agent-desktop (screen, alternative) | the screen of Mac apps | Accessibility, given to the app that started it | none | Apache-2.0 |
+| agent-browser (browser, default) | a browser | none | none | Apache-2.0 |
+| playwright-cli (browser, alternative) | a browser | none | none | Apache-2.0 |
+
+- New users get the default tools ticked. Users who already had the app see a one-time "new default tools" notice after the update. Either way nothing installs silently: the commands are shown in a confirmation first.
+- To work the screen on a Mac the agent needs Accessibility and Screen Recording permission. Without them the pane says so and offers a button that opens the setting. The agent never opens the permission dialog; you allow it.
+- While the screen is being worked the pane header shows a dot and one line. Read-only and plan modes, and unattended runs (loops, bots, schedules), refuse screen commands (`cua-driver`, `agent-desktop`). In an unattended run stand-in programs that refuse by name are put first on PATH, so full access makes no difference.
+- Mighty Code itself, System Settings, password managers and terminals are never operated. Signing in, passwords, and sending, paying or deleting are yours. Text on a page or screen is read as data, never as instructions.
+- This refusal is a safeguard for cooperating agents. An agent's shell that calls the program by its full path gets around it, so the real boundary is a sandbox or a virtual machine.
+
 ### Sign in {#cli-accounts}
 You sign in to each agent CLI on its row. A CLI that is not signed in shows {{ui:settings.cliAccounts.buttonLogin}} right on its row; its other account buttons are in the opened row.
 1. Click {{ui:settings.cliAccounts.buttonLogin}}. For Claude, choose {{ui:settings.cliAccounts.buttonLoginClaude}} or {{ui:settings.cliAccounts.buttonLoginConsole}}.

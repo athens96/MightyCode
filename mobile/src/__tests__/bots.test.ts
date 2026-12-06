@@ -5,6 +5,7 @@ import {
   groupByKind,
   handleKey,
   inStateOrder,
+  metricsWords,
   parseBots,
   reportTone,
   reportsOf,
@@ -33,7 +34,7 @@ function bot(overrides: Partial<MobileBot>): MobileBot {
 }
 
 function payload(overrides: Partial<MobileBots> = {}): MobileBots {
-  return { protocol: 1, bots: [], reports: [], approvals: [], unread: 0, ...overrides };
+  return { protocol: 1, bots: [], reports: [], approvals: [], unread: 0, paused: false, ...overrides };
 }
 
 describe('the 봇 tab rules (botTab.ts mirrored)', () => {
@@ -138,7 +139,7 @@ describe('reading GET /m1/bots', () => {
     expect(read.approvals[0]!.url).toBe('https://example.com/pr/1');
     expect(read.approvals[1]!.url).toBeUndefined();
     expect(read.unread).toBe(1);
-    expect(parseBots(null)).toEqual({ protocol: 1, bots: [], reports: [], approvals: [], unread: 0 });
+    expect(parseBots(null)).toEqual({ protocol: 1, bots: [], reports: [], approvals: [], unread: 0, paused: false });
   });
 });
 
@@ -217,6 +218,10 @@ describe('the bot routes and pushes', () => {
     await client.botReport('r 1', 'read');
     await client.botApproval('a1', 'approve');
     await client.botApproval('a1', 'skip');
+    await client.botPause(true);
+    await client.botPause(false);
+    await client.botResume();
+    await client.botAction('리뷰어', 'mute');
     expect(calls).toEqual([
       { method: 'GET', path: '/m1/bots', body: undefined },
       { method: 'POST', path: `/m1/bots/${encodeURIComponent('리뷰어')}/run`, body: { job: 'Daily' } },
@@ -224,6 +229,10 @@ describe('the bot routes and pushes', () => {
       { method: 'POST', path: '/m1/bot-reports/r%201/read', body: {} },
       { method: 'POST', path: '/m1/bot-approvals/a1/approve', body: {} },
       { method: 'POST', path: '/m1/bot-approvals/a1/skip', body: {} },
+      { method: 'POST', path: '/m1/bots/_all/pause', body: { stop: true } },
+      { method: 'POST', path: '/m1/bots/_all/pause', body: {} },
+      { method: 'POST', path: '/m1/bots/_all/resume', body: {} },
+      { method: 'POST', path: `/m1/bots/${encodeURIComponent('리뷰어')}/mute`, body: {} },
     ]);
   });
 
@@ -231,5 +240,44 @@ describe('the bot routes and pushes', () => {
     expect(notificationPath({ storageId: 'h', sessionId: 'bot-approval', kind: 'permission' })).toBe('/bots?view=bots');
     expect(notificationPath({ storageId: 'h', sessionId: 'bot-report', kind: 'failed' })).toBe('/bots?view=reports');
     expect(notificationPath({ storageId: 'h', sessionId: 'pane-1', kind: 'question' })).toBe('/host/h/session/pane-1');
+  });
+});
+
+describe('the bot home on the phone (MC-183)', () => {
+  it('reads 모두 멈춤, a bot\'s notices, its next job and its home, dropping what is malformed', () => {
+    const read = parseBots({
+      paused: true,
+      bots: [
+        {
+          id: 'p1',
+          handle: '리뷰어',
+          muted: true,
+          nextRun: '2026-11-27T00:00:00Z',
+          nextJob: '아침 브리핑',
+          home: {
+            recent: [{ name: 'Daily', state: 'done', word: '완료', at: '2026-11-26T01:00:00Z', times: 2 }, { nope: 1 }],
+            metrics: [{ days: 7, runs: 5, successPercent: 80, quiet: 40, interventions: 1, averageCost: 0.2 }, { days: 'x' }],
+          },
+        },
+      ],
+    });
+    expect(read.paused).toBe(true);
+    expect(read.bots[0]).toMatchObject({ muted: true, nextJob: '아침 브리핑' });
+    expect(read.bots[0]!.home!.recent).toHaveLength(1);
+    expect(read.bots[0]!.home!.metrics).toEqual([{ days: 7, runs: 5, successPercent: 80, quiet: 40, interventions: 1, averageCost: 0.2 }]);
+    expect(parseBots({ bots: [{ id: 'p', handle: 'a', home: 3 }] }).bots[0]!.home).toBeUndefined();
+  });
+
+  it('says a time as a person would, and the figures in one line', () => {
+    const now = new Date(2026, 10, 25, 8, 0);
+    const at = (day: number, hour: number) => new Date(2026, 10, day, hour, 0).toISOString();
+    expect(timeWords(at(25, 9), now, 'ko', t)).toBe('오늘 09:00');
+    expect(timeWords(at(26, 9), now, 'ko', t)).toBe('내일 09:00');
+    expect(timeWords(at(25, 9), now, 'ko')).toBe('09:00');
+    expect(statusLine(bot({ nextJob: '아침 브리핑' }), '내일 09:00', t)).toBe('다음 내일 09:00 · 아침 브리핑');
+    expect(metricsWords({ days: 7, runs: 5, successPercent: 80, quiet: 40, interventions: 1, averageCost: 0.2 }, t)).toBe(
+      '실행 5회 · 성공률 80% · 조용한 통과 40회 · 개입 1회 · 실행당 평균 $0.20',
+    );
+    expect(metricsWords({ days: 7, runs: 0, quiet: 0, interventions: 0 }, t)).toBe('아직 실행이 없습니다');
   });
 });

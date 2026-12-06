@@ -409,6 +409,30 @@ pub fn on_record(host: &Arc<Host>, record: &RunRecord) {
     });
 }
 
+/// MC-187: a `report` step: the bot `handle` says `words` for the run `record_id` of `job` (a report, nothing to answer).
+pub fn from_step(host: &Arc<Host>, record_id: &str, job: &str, handle: &str, words: &str) -> Report {
+    let report = Report {
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        handle: handle.to_string(),
+        pane: None,
+        status: "report".into(),
+        summary: cut(&safe_text(words), SUMMARY_CHARS),
+        items: vec![],
+        at: Utc::now().to_rfc3339(),
+        record: Some(record_id.to_string()),
+        job: Some(job.to_string()),
+        reason: None,
+        cost_usd: None,
+        seconds: None,
+        event_url: None,
+        read: false,
+        thumb: None,
+        repeat: 1,
+        run: None,
+    };
+    keep(host, report)
+}
+
 /// A report of `record`'s run by the bot `handle`.
 fn made(
     host: &Host,

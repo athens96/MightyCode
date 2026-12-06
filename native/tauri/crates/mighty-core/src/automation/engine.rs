@@ -57,6 +57,8 @@ pub fn begin(history: &mut History, job: &JobRef, start: Begin, id: String, now:
         finished_at: skipped.then(|| text(now)),
         retry_of: start.retry_of,
         event_url: start.event_url,
+        steps: vec![],
+        times: 0,
     };
     history.push(record.clone());
     record
@@ -97,8 +99,17 @@ pub fn skip_quietly(
         let record = &history.records[*at];
         record.state == RecordState::Skipped && record.reason == reason && record.error.is_none()
     });
-    let Some(at) = alike else { return skip(history, job, reason, scheduled_for, id, now) };
+    let Some(at) = alike else {
+        // A first quiet skip counts itself (`times: 1`): the metrics tell it from 모두 멈춤 and a missed catch-up, which are skips too.
+        let mut record = skip(history, job, reason, scheduled_for, id, now);
+        record.times = 1;
+        if let Some(saved) = history.get_mut(&record.id) {
+            saved.times = 1;
+        }
+        return record;
+    };
     let mut record = history.records.remove(at);
+    record.times = record.times.max(1).saturating_add(1);
     record.fired_at = text(now);
     record.finished_at = Some(text(now));
     record.scheduled_for = scheduled_for.map(text);
@@ -118,6 +129,13 @@ pub fn stop(history: &mut History, id: &str, now: DateTime<Utc>) -> Option<RunRe
 pub fn attach(history: &mut History, id: &str, pane: &str) {
     if let Some(record) = history.get_mut(id) {
         record.pane = Some(pane.to_string());
+    }
+}
+
+/// MC-187: what each step of the record `id`'s recipe came to.
+pub fn set_steps(history: &mut History, id: &str, steps: Vec<super::steps::StepRun>) {
+    if let Some(record) = history.get_mut(id) {
+        record.steps = steps;
     }
 }
 

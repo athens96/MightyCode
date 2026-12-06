@@ -775,7 +775,7 @@ export function LoopsSummaryBanner() {
       const only = active[0]!;
       router.push(`/host/${encodeURIComponent(only.hostId)}/loop/${encodeURIComponent(only.loop.id)}`);
     } else {
-      router.push('/bots?view=loops');
+      router.push('/loops');
     }
   };
 

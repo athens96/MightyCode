@@ -140,7 +140,7 @@ MC-169에서 꼭 답할 것:
 | 비공개 API | 뒤에서 하는 입력은 macOS 업데이트에 깨질 수 있음(https://hermes-agent.nousresearch.com/docs/user-guide/features/computer-use) | MC-169 |
 | 거짓 성공 보고 | API 문서가 동작의 실제 결과를 확인하라고 권함(https://developers.openai.com/api/docs/guides/tools-computer-use) | MC-165 |
 | 공급망 | `@latest` 실행과 기본으로 켜진 원격 측정(https://github.com/ChromeDevTools/chrome-devtools-mcp) | MC-172 |
-| DevTools 포트로 승인을 건너뜀 | 우리 브라우저는 인증 없는 루프백 포트를 연다. Chrome DevTools MCP 문서도 컴퓨터의 어떤 프로그램이든 붙어 브라우저를 조종할 수 있다고 경고함(https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/main/docs/advanced-usage.md). 에이전트의 셸 명령도 그렇다 | `--remote-debugging-pipe`로 바꿈: MC-241. 로그인 프로필은 샌드박스에서만: MC-167 |
+| DevTools 포트로 승인을 건너뜀 (0.7.2에서 닫음) | 전에는 우리 브라우저가 인증 없는 루프백 포트를 열었다. Chrome DevTools MCP 문서도 컴퓨터의 어떤 프로그램이든 붙어 브라우저를 조종할 수 있다고 경고함(https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/main/docs/advanced-usage.md). 에이전트의 셸 명령도 그렇다 | `--remote-debugging-pipe`로 바꿈: MC-241(완료). 로그인 프로필은 샌드박스에서만: MC-167 |
 | 스크린샷에 든 남의 화면과 비밀값 | 모든 창의 스크린샷이 한 폴더에 있고 그 경로를 에이전트에게 준다. 컴퓨터 유즈 문서는 민감한 자료를 두지 말라고 권함(https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool) | 폴더를 창마다 나누고 경로를 주지 않음: MC-164 |
 | CLI에 든 기능이 우리 승인 밖에서 화면을 다룸 | Codex CLI 0.167.0에 `computer_use`·`browser_use` 플래그가 켜져 있고, 데스크톱 앱이 있으면 CLI에서 된다는 사용자 보고가 있음(https://github.com/openai/codex/issues/20851). 직접 확인하지 않음 | 확인: MC-163. 막을지 보일지: MC-166 |
 | 무인 실행에서 화면의 글이 지시가 됨 | 화면 내용의 프롬프트 주입을 동작마다 살핀다고 적음(https://code.claude.com/docs/en/computer-use). 기본으로 켜 두고 동작마다 묻지 않는 앱도 있음(https://docs.openclaw.ai/nodes/computer-use) | 루프·봇·예약은 화면 손을 쓰지 못함: MC-166, MC-170 |

@@ -64,7 +64,7 @@ export function BotRow({
   const now = useNow(60_000);
   const tone = botTone(bot.state);
   const word = t(BOT_STATE_KEYS[bot.state]);
-  const line = statusLine(bot, timeWords(bot.nextRun, new Date(now), language()), t);
+  const line = statusLine(bot, timeWords(bot.nextRun, new Date(now), language(), t), t);
   const report = bot.report;
   return (
     <Pressable
@@ -108,6 +108,58 @@ export function BotRow({
         ) : null}
       </View>
     </Pressable>
+  );
+}
+
+/**
+ * MC-183: the emergency stop for one computer's bots: 모두 멈춤 (and the runs going on now) behind one confirmation; while it is on, the
+ * banner and 재개. A phone that sees only some workspaces may stop everything but not release it (the computer says so).
+ */
+export function PauseAllCard({ hostId, hostName, paused }: { hostId: string; hostName: string; paused: boolean }) {
+  const styles = useStyles(makeStyles);
+  const client = useHostClient(hostId);
+  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+
+  const run = (stop: boolean | null) => {
+    if (!client || busy) return;
+    setBusy(true);
+    (stop === null ? client.botResume() : client.botPause(stop))
+      .then(() => showToast(t(stop === null ? 'phone.bots.pause.resumed' : 'phone.bots.pause.done'), 'success'))
+      .catch((error: unknown) => showToast(describeError(error), 'error'))
+      .finally(() => {
+        setBusy(false);
+        setConfirming(false);
+        refreshBots(hostId);
+      });
+  };
+
+  return (
+    <View style={styles.card} testID="bots-pause-all">
+      <View style={styles.cardHead}>
+        <StatusDot tone={paused ? 'wait' : 'idle'} />
+        <Text numberOfLines={2} style={styles.cardSubject}>
+          {paused ? t('automation.paused.banner') : hostName}
+        </Text>
+      </View>
+      <View style={styles.actions}>
+        {paused ? (
+          <Button compact tone="primary" label={t('automation.paused.resume')} busy={busy} disabled={!client || busy} onPress={() => run(null)} />
+        ) : (
+          <Button compact tone="danger" label={t('automation.paused.pauseAndStop')} disabled={!client || busy} onPress={() => setConfirming(true)} />
+        )}
+      </View>
+      <ConfirmDialog
+        visible={confirming}
+        title={t('phone.bots.pause.confirmTitle')}
+        description={t('phone.bots.pause.confirmBody', { host: hostName })}
+        confirmLabel={t('automation.paused.pauseAndStop')}
+        destructive
+        busy={busy}
+        onConfirm={() => run(true)}
+        onCancel={() => setConfirming(false)}
+      />
+    </View>
   );
 }
 

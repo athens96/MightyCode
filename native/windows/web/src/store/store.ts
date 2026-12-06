@@ -14,7 +14,7 @@ import { applyAnswer, drawsDiagram, failRequest, nextDeadline, reconcile, type P
 import { nodeId, RequestStep } from '../mighty/layout';
 import { applyVerify, type VerifyPane } from '../mighty/verify';
 import { reducePreview, type PreviewPane } from '../preview/preview';
-import type { LoopsState } from '../loops/types';
+import type { LoopRecord, LoopsState } from '../loops/types';
 
 export interface StoreState {
   snapshot: AppSnapshot | null;
@@ -436,14 +436,25 @@ export function reduce(state: StoreState, message: StoreMessage): StoreState {
       const preview = reducePreview(state.preview, message);
       return preview === state.preview ? state : { ...state, preview };
     }
-    case 'loops':
-      return {
-        ...state,
-        loops: {
-          enabled: message.enabled ?? state.loops.enabled,
-          loops: message.loops,
-        },
-      };
+    case 'loops': {
+      const last = state.loops.rev;
+      const rev = message.rev;
+      if (message.delta && message.order && rev !== undefined) {
+        // MC-239: a delta applies only on top of the push right before it; an older one is a stale arrival, a later one means a gap.
+        if (last !== undefined && rev <= last) return state;
+        if (last === undefined || rev !== last + 1) return state.loops.needsResync ? state : { ...state, loops: { ...state.loops, needsResync: true } };
+      } else if (!message.delta && rev !== undefined && last !== undefined && rev <= last) {
+        // A whole list older than what the page holds (an answer that crossed a later push) is not taken.
+        return state;
+      }
+      let loops: readonly LoopRecord[] = message.loops;
+      if (message.delta && message.order) {
+        const byId = new Map<string, LoopRecord>(state.loops.loops.map((loop) => [loop.id, loop]));
+        for (const loop of message.loops) byId.set(loop.id, loop);
+        loops = message.order.flatMap((id) => { const loop = byId.get(id); return loop ? [loop] : []; });
+      }
+      return { ...state, loops: { enabled: message.enabled ?? state.loops.enabled, loops, rev: rev ?? last } };
+    }
     case 'shell':
       return { ...state, shell: message.shell };
     case 'dialog':

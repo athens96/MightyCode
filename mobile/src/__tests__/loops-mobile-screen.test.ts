@@ -104,7 +104,7 @@ import { Button } from '@/components/ui';
 import { useHostsStore, type PairedHost } from '@/store/hosts';
 import { useLiveStore } from '@/store/live';
 import { applyLoops, removeLoopRecord, useLoopsStore, type LoopsByHost } from '@/store/loops';
-import BotsTab from '../../app/(tabs)/bots';
+import LoopsTab from '../../app/(tabs)/loops';
 import LoopDetailScreen from '../../app/host/[hostId]/loop/[loopId]';
 import LoopCreateScreen from '../../app/host/[hostId]/loop/create';
 
@@ -557,7 +557,7 @@ describe('mobile loop report model and safe Markdown export', () => {
   });
 });
 
-describe('mobile loop screens: LoopDetailScreen, LoopCreateScreen, PaneLoopBand, and BotsTab', () => {
+describe('mobile loop screens: LoopDetailScreen, LoopCreateScreen, PaneLoopBand, and LoopsTab', () => {
   it('renders full LoopDetailScreen report, copies Markdown, sends notes, and runs finish bar merge & close', async () => {
     const runningLoop = makeLoop({ state: 'running', phase: 'build', finishedAt: null, stopReason: null });
     const noteReply = makeLoop({
@@ -758,7 +758,7 @@ describe('mobile loop screens: LoopDetailScreen, LoopCreateScreen, PaneLoopBand,
     }
   });
 
-  it('renders PaneLoopBand for an active loop pane and supports search & Start Loop in BotsTab loops view', async () => {
+  it('renders PaneLoopBand for an active loop pane and supports search & Start Loop in the 루프 tab', async () => {
     const running = makeLoop({ id: 'l-run', paneId: 'pane-1', state: 'running', title: 'Fix auth' });
     const passed = makeLoop({ id: 'l-done', paneId: 'pane-2', state: 'passed', title: 'Polish CSS' });
     useLoopsStore.getState().apply('h-mob', { protocol: 1, enabled: true, loops: [running, passed] }, 1);
@@ -782,7 +782,7 @@ describe('mobile loop screens: LoopDetailScreen, LoopCreateScreen, PaneLoopBand,
       expect(mockRouterPush).toHaveBeenCalledWith('/host/h-mob/loop/l-run');
 
       await act(async () => {
-        tabRenderer = TestRenderer.create(createElement(BotsTab));
+        tabRenderer = TestRenderer.create(createElement(LoopsTab));
         await flush();
       });
       expect(collectText(tabRenderer!)).toContain('Fix auth');

@@ -351,7 +351,7 @@ fn safety_env_disables_telemetry_enforces_allowlist_and_blocks_unattended_screen
     assert_eq!(env.get("AGENT_BROWSER_CONFIRM_ACTIONS").map(String::as_str), Some("1"));
     assert_eq!(env.get("AGENT_BROWSER_ALLOWED_DOMAINS").map(String::as_str), Some(DEFAULT_BROWSER_ALLOWED_DOMAINS));
     assert_eq!(env.get("MIGHTY_COMPUTER_USE_SCREEN_DENIED").map(String::as_str), Some("1"));
-    assert_eq!(env.get("CUA_DRIVER_MODE").map(String::as_str), Some("disabled"));
+    assert!(!env.contains_key("CUA_DRIVER_MODE"));
 
     // Custom narrow allowlist without wildcards is preserved.
     let mut custom = BTreeMap::new();
@@ -398,4 +398,35 @@ fn classifier_handles_large_pathological_input_in_linear_time() {
     assert!(matched.is_some(), "padding must never bypass computer-use detection");
     assert_eq!(matched.unwrap().role, ComputerUseRole::ScreenHand);
     assert!(elapsed.as_millis() < 200, "classification took too long: {elapsed:?}");
+}
+
+#[test]
+fn unattended_full_access_run_gets_deny_shims_first_on_path() {
+    // MC-252: bypassPermissions / approval_policy=never send no permission request, so the shims are the stop.
+    let home = std::env::temp_dir().join(format!("mc252-{}", std::process::id()));
+    let mut env = BTreeMap::new();
+    env.insert("PATH".to_string(), "/usr/bin".to_string());
+    apply_safety_env(&mut env, &RunPolicyContext::unattended("fullAccess", "claude"), None);
+    assert!(mighty_run::computer_use::prepend_screen_denied_shims(&mut env, &home));
+    let dir = mighty_run::computer_use::screen_denied_shim_dir(&home);
+    assert!(env["PATH"].starts_with(dir.to_str().unwrap()));
+    assert!(env["PATH"].ends_with("/usr/bin") || cfg!(windows));
+    for name in mighty_run::computer_use::SCREEN_HAND_CLIS {
+        let file = if cfg!(windows) { dir.join(format!("{name}.cmd")) } else { dir.join(name) };
+        assert!(file.is_file(), "{name} shim");
+    }
+    #[cfg(unix)]
+    {
+        #[allow(clippy::disallowed_methods, reason = "the check runs the deny shim itself, as an agent's shell would")]
+        let out = std::process::Command::new(dir.join("cua-driver")).output().unwrap();
+        assert_eq!(out.status.code(), Some(126));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("blocked"));
+    }
+    // An attended fullAccess run keeps its PATH.
+    let mut attended = BTreeMap::new();
+    attended.insert("PATH".to_string(), "/usr/bin".to_string());
+    apply_safety_env(&mut attended, &RunPolicyContext::interactive("fullAccess", "codex"), None);
+    assert!(!mighty_run::computer_use::prepend_screen_denied_shims(&mut attended, &home));
+    assert_eq!(attended["PATH"], "/usr/bin");
+    let _ = std::fs::remove_dir_all(&home);
 }

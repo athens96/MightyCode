@@ -17,7 +17,7 @@ import { usePageOverlay } from './overlay';
 import { BetaBadge } from './parts';
 import {
   actionKinds, actionNoteKeys, approves, approvesByDefault, choicesFor, clock, conditionChips, conditionPresets, createRequest, dayKeys, doKeys, exampleOn,
-  extraKinds, extraLine, extraWatch, extraWords, filterTemplates, folderWorkspace, githubEvents, independent, independentHere, independentPick, intervalChoices, needsOwnRepo, whereChoices, jobLine,
+  extraKinds, extraLine, loopEventNames, extraWatch, extraWords, filterTemplates, folderWorkspace, githubEvents, independent, independentHere, independentPick, intervalChoices, needsOwnRepo, whereChoices, jobLine,
   jobWatch, jobWords, mightyworkStages, moreExtraKinds, newExtra, opWords, ownWords, ruleOps, stageKeys, stepProblem, steps, summaryWords, supportsUsageLimitFallback, triggerRules,
   watchFields, weekOrder, withExample, withoutChip, withPreset, withTriggerRule,
   type ActionKindName, type ExtraJob, type ExtraKind, type GithubEventName, type RuleCondition, type RuleOp, type Step, type TimeRule, type Watch,
@@ -74,6 +74,8 @@ function BotWizard({ onClose }: { onClose: () => void }) {
   const [choices, setChoices] = useState<WizardChoices | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [words, setWords] = useState('');
+  const [drafting, setDrafting] = useState(false);
 
   useEffect(() => {
     void bridge.call<WizardModel>('botWizard').then((value) => {
@@ -112,6 +114,23 @@ function BotWizard({ onClose }: { onClose: () => void }) {
     }
   };
 
+  /** MC-188: the words become a draft the host puts on the approval sheet; the wizard is done once the sheet is up. */
+  const draft = async () => {
+    setDrafting(true);
+    setError(null);
+    try {
+      const where = choices?.where ?? '';
+      const workspace = where === independentHere || where === independentPick ? '' : (folderWorkspace(where) ?? where);
+      const answer = await bridge.call<{ ok?: boolean; error?: string }>('botDraft', { words: words.trim(), workspace });
+      if (answer.error) { setError(answer.error); return; }
+      onClose();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setDrafting(false);
+    }
+  };
+
   const another = () => void bridge.call<WizardModel>('botWizard').then((value) => set({ name: value.name }), () => {});
 
   const agent = model?.agents.find((a) => a.id === choices?.agent);
@@ -130,6 +149,16 @@ function BotWizard({ onClose }: { onClose: () => void }) {
       case 'template':
         return (
           <>
+            {/* MC-188: a bot said in words: drafted from them, then shown on the approval sheet. */}
+            <div className="bot-wizard-words" data-testid="bot-wizard-words">
+              <label htmlFor="bot-wizard-words-input" className="bot-wizard-words-title">{t('bot.wizard.words.title')}</label>
+              <textarea id="bot-wizard-words-input" className="dialog-field" rows={2} maxLength={2000} value={words} disabled={drafting}
+                placeholder={t('bot.wizard.words.placeholder')} data-testid="bot-wizard-words-input" onChange={(e) => setWords(e.target.value)} />
+              <div className="bot-wizard-words-row">
+                <small className="bot-wizard-hint">{drafting ? t('bot.wizard.words.working') : t('bot.wizard.words.hint')}</small>
+                <button type="button" className="btn" disabled={drafting || !words.trim()} data-testid="bot-wizard-words-make" onClick={() => void draft()}>{t('bot.wizard.words.make')}</button>
+              </div>
+            </div>
             <div className="bot-wizard-filter">
               <input className="dialog-field bot-wizard-search" type="search" value={query} placeholder={t('bot.wizard.search')} aria-label={t('bot.wizard.search')}
                 onChange={(e) => setQuery(e.target.value)} />
@@ -297,6 +326,10 @@ function BotWizard({ onClose }: { onClose: () => void }) {
                 </div>
               )}
             </dl>
+            <label className="bot-wizard-job">
+              <input type="checkbox" checked={c.startOn} data-testid="bot-wizard-start-on" onChange={(e) => set({ startOn: e.target.checked })} />
+              <span>{t('bot.wizard.startOn')}</span>
+            </label>
             <label className="bot-wizard-job">
               <input type="checkbox" checked={c.greet} onChange={(e) => set({ greet: e.target.checked })} />
               <span>{t('bot.wizard.greet')}</span>
@@ -638,6 +671,13 @@ function ExtraEditor({ job, bots, onChange }: { job: ExtraJob; bots: string[]; o
         <div className="bot-wizard-time-field">
           <input className="dialog-field" value={job.name} aria-label={t('bot.wizard.event.name')} placeholder={t('bot.wizard.event.hint')}
             onChange={(e) => onChange({ ...job, name: e.target.value })} />
+          {/* MC-236: a loop's lifecycle events, one click each, with their recommended filters under + 조건. */}
+          <span className="bot-wizard-presets" role="group" aria-label={t('bot.wizard.event.loopPresets')}>
+            {loopEventNames.map((name) => (
+              <button key={name} type="button" className={'bot-wizard-chip' + (job.name.trim() === name ? ' on' : '')} data-testid={'bot-wizard-event-' + name}
+                aria-pressed={job.name.trim() === name} onClick={() => onChange({ ...job, name })}>{t(name === 'loop.merged' ? 'bot.wizard.event.loopMerged' : 'bot.wizard.event.loopPassed')}</button>
+            ))}
+          </span>
         </div>
       );
     case 'mightywork':

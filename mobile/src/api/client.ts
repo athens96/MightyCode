@@ -423,6 +423,9 @@ export interface MobileClient {
   /** MC-107: 지금 실행 (one of the bot's jobs by name, or its only one), 재우기 or 깨우기 on the bot `handle`. */
   botAction(handle: string, verb: BotVerb, job?: string, signal?: AbortSignal): Promise<MobileBotAnswer>;
   /** MC-107: a report read, or its run fired again. */
+  /** MC-183: 모두 멈춤, the emergency stop (`stop`: and the runs going on now), and its release. */
+  botPause(stop: boolean, signal?: AbortSignal): Promise<MobileBotAnswer>;
+  botResume(signal?: AbortSignal): Promise<MobileBotAnswer>;
   botReport(reportId: string, verb: BotReportVerb, signal?: AbortSignal): Promise<MobileBotAnswer>;
   /** MC-107: 실행 or 건너뛰기 on an approval waiting. */
   botApproval(approvalId: string, verb: BotApprovalVerb, signal?: AbortSignal): Promise<MobileBotAnswer>;
@@ -910,6 +913,10 @@ export function createClient(channel: RelayChannel): MobileClient {
         verb === 'run' && job ? { job } : {},
         signal,
       ),
+
+    botPause: (stop, signal) => request<MobileBotAnswer>('POST', '/m1/bots/_all/pause', stop ? { stop: true } : {}, signal),
+
+    botResume: (signal) => request<MobileBotAnswer>('POST', '/m1/bots/_all/resume', {}, signal),
 
     botReport: (reportId, verb, signal) =>
       request<MobileBotAnswer>('POST', `/m1/bot-reports/${encodeURIComponent(reportId)}/${verb}`, {}, signal),

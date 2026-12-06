@@ -68,7 +68,6 @@ tauri.workspace = true
 tokio = { workspace = true, features = ["sync", "io-util", "time", "macros", "net", "signal"] }
 # MC-48: the browser check's DevTools client (a headless local Chromium over its WebSocket); both already in the lock through
 # mighty-remote.
-tokio-tungstenite = "0.28"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # MC-184: the bot memory search index (`<data>/bot-memory/index.sqlite`, FTS5): the same crate, version and bundled SQLite as
 # mighty-history's, so nothing new is built.

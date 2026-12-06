@@ -249,6 +249,25 @@ pub struct DelegationChildStatus {
     pub report: Option<String>,
     pub report_truncated: bool,
     pub agent: String,
+    /// MC-120: set when the child's last run ended on actions its agent refused (an Antigravity card) — it waits for a human, it has not
+    /// failed.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub permission: Option<DelegationPermissionStatus>,
+}
+
+/// MC-120: where a child that stopped on refused actions stands. `state` is `waitingForPermission` while its card is open and
+/// `answered` once a human answered it; `refusedInMode` is the pane's mode when the run ended and `mode` its mode now, so `modeChanged`
+/// tells the parent a follow_up may now carry on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DelegationPermissionStatus {
+    pub state: String,
+    pub denied: Vec<String>,
+    pub refused_in_mode: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub mode: Option<String>,
+    pub mode_changed: bool,
+    pub next: String,
 }
 
 /// `DelegationFollowUpInfo`: one follow-up as follow_up answers it (DelegationActionTools.cs:8). `lane`: where delivery has it as the
@@ -386,6 +405,7 @@ mod tests {
                 report: Some("r".into()),
                 report_truncated: false,
                 agent: "claude".into(),
+                permission: None,
             }),
             ..DelegationResponse::default()
         };

@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
-import { headLine, isHome, jobLine, lastWords, runDots, runLine, spentWords, type BotHomeModel } from './botHomeRules';
+import { headLine, isHome, jobLine, lastWords, metricsLine, runDots, runLine, spentWords, stepsLine, type BotHomeModel } from './botHomeRules';
 import { usePageOverlay } from './overlay';
 import './reportBox.css';
 import './botHome.css';
@@ -19,6 +19,8 @@ export function openBotHome(pane: string) {
 export interface BotHomeActions {
   onRun: (key: string) => void;
   onTurn: (key: string, on: boolean) => void;
+  /** MC-188: turn a just-made bot's jobs on. */
+  onEnable: (keys: string[]) => void;
   onDecide: (id: string, run: boolean) => void;
   onMute: (on: boolean) => void;
   onSleep: (on: boolean) => void;
@@ -75,6 +77,31 @@ export function BotHomeView({ home, note, busy, actions }: { home: BotHomeModel;
             ))}
           </section>
         )}
+        {/* MC-188: a bot just made (every job off, nothing run yet): what it saw where it works, and whether to turn its jobs on. */}
+        {home.onboarding && (
+          <section data-testid="bot-home-onboarding">
+            <h3 className="report-day">{t('botHome.onboarding.title')}</h3>
+            <article className="report-card">
+              <div className="report-card-head"><span className="tone-dot dot-done" aria-hidden="true" /><b>{home.onboarding.greeting}</b></div>
+              <ul className="bot-home-facts-list">{home.onboarding.facts.map((fact) => <li key={fact}>{fact}</li>)}</ul>
+              <ul className="bot-home-facts-list">{home.onboarding.jobs.map((job) => <li key={job.key}>{job.name} · {job.what}</li>)}</ul>
+              <p className="bot-home-line">{home.onboarding.ask}</p>
+              <div className="report-actions">
+                <button type="button" className="btn primary" disabled={busy === 'onboarding'} data-testid="bot-home-onboarding-on"
+                  onClick={() => actions.onEnable(home.onboarding!.jobs.map((job) => job.key))}>{t('botHome.onboarding.on')}</button>
+              </div>
+            </article>
+          </section>
+        )}
+        {/* MC-183: how its runs went over the last 7 and 30 days. */}
+        {home.metrics && home.metrics.length > 0 && (
+          <section data-testid="bot-home-metrics">
+            <h3 className="report-day">{t('botHome.metrics.title')}</h3>
+            {home.metrics.map((m) => (
+              <p key={m.days} className="bot-home-line" data-testid="bot-home-metrics-row"><b>{t('botHome.metrics.window', { days: m.days })}</b> · {metricsLine(m, t)}</p>
+            ))}
+          </section>
+        )}
         <section data-testid="bot-home-jobs">
           <h3 className="report-day">{t('botHome.upcoming')}</h3>
           {home.jobs.length === 0 && <p className="bot-home-empty">{t('botHome.noJobs')}</p>}
@@ -113,6 +140,7 @@ export function BotHomeView({ home, note, busy, actions }: { home: BotHomeModel;
                 {run.pane && <button type="button" className="link-button" onClick={() => actions.onOpenPane(run.pane!)}>{t('notice.go')}</button>}
               </div>
               <p className="bot-home-line">{runLine(run)}</p>
+              {run.steps && run.steps.length > 0 && <p className="bot-home-line bot-home-steps" data-testid="bot-home-steps">{stepsLine(run.steps)}</p>}
             </article>
           ))}
         </section>
@@ -179,6 +207,10 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
       <BotHomeView home={home} note={note} busy={busy} actions={{
         onRun: (key) => ask(key, 'botHomeRun', { paneId: pane, key }, null),
         onTurn: (key, on) => ask(key, 'botHomeJob', { paneId: pane, key, on }, null),
+        onEnable: (keys) => {
+          setBusy('onboarding');
+          void Promise.all(keys.map((key) => bridge.call('botHomeJob', { paneId: pane, key, on: true }))).then(() => {}, () => setNote(t('automation.retry.gone'))).finally(() => { setBusy(null); load(); });
+        },
         onDecide: (id, run) => ask(id, 'automationApprovalDecide', { id, run }, null),
         onMute: (on) => plain('botMute', { paneId: pane, on }),
         onSleep: (on) => plain('botSleep', { paneId: pane, asleep: on }),

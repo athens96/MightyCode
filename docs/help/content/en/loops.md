@@ -95,7 +95,7 @@ If you do not want the result, {{ui:loop.ui.action.discard}} removes the unmerge
 When the bot's agent reaches its usage limit, the loop does not fail: it pauses and shows when the limit resets. If {{ui:settings.labs.usageLimitToggle}} is on in the {{ui:settings.nav.labs}} tab of Settings, you can turn on {{ui:loop.ui.fallback.toggle}} for a loop so that another signed-in agent goes on with it. This part is experimental.
 
 ## On the phone {#phone}
-{{platform:phone}} In the phone app's {{ui:phone.bots.title}} tab, choose the {{ui:loop.ui.tab}} view to see the loops of the connected computers with their state, what they are doing now and their iteration records. You can pause, continue and stop a loop. Starting and merging are done on the computer. If loops are off on the computer, they do not appear on the phone either.
+{{platform:phone}} The phone app's {{ui:loop.ui.tab}} tab, along the bottom, shows the loops of the connected computers with their state, what they are doing now and their iteration records. You can pause, continue and stop a loop. Starting and merging are done on the computer. If loops are off on the computer, they do not appear on the phone either.
 
 ## Command line and automation {#cli}
 Loops can also be driven with the [mighty command](settings.md#cli). Loops must be on in Settings.

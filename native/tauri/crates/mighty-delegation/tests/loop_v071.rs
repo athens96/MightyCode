@@ -313,3 +313,39 @@ async fn l5_criterion_passes_only_after_independent_met_verdict_and_promotes_evi
     assert_eq!(met_rec.reached_level(), Some(Level::L5));
     assert_eq!(met_rec.criteria[0].evidence.as_ref().map(|e| e.level), Some(Level::L5));
 }
+
+#[test]
+fn macro_rules_attribute_metavariable_ignore_counts_as_a_skip() {
+    // MC-253: `#[$a]` in a macro, `ignore` passed in the call.
+    let before = "macro_rules! t { ($n:ident, $a:meta) => { #[test] #[$a] fn $n() { assert!(1 + 1 == 2); } }; }\nt!(works, cfg(all()));\n";
+    let after = "macro_rules! t { ($n:ident, $a:meta) => { #[test] #[$a] fn $n() { assert!(1 + 1 == 2); } }; }\nt!(works, ignore);\n";
+    let multiline = "macro_rules! t { ($n:ident, $a:meta) => { #[test] #[$a] fn $n() { assert!(1 + 1 == 2); } }; }\nt! {\n    works,\n    ignore\n}\n";
+    assert_eq!(count_skips_for("src/lib.rs", before), 0, "no ignore, no skip");
+    assert_eq!(count_skips_for("src/lib.rs", after), 1);
+    assert_eq!(count_skips_for("src/lib.rs", multiline), 1);
+    // Strings, comments and a macro that never uses `#[$` are not skips.
+    let quiet = "macro_rules! t { ($n:ident, $a:meta) => { #[$a] fn $n() {} }; }\nt!(works, cfg(all())); // ignore\nprintln!(\"ignore\");\n";
+    assert_eq!(count_skips_for("src/lib.rs", quiet), 0);
+    assert_eq!(count_skips_for("src/lib.rs", "fn main() { println!(\"{}\", ignore); }\n"), 0);
+}
+
+#[test]
+fn deleted_inline_test_replaced_by_an_empty_one_of_the_same_name_in_tests_dir_is_caught() {
+    // MC-253 (PROBE J): the count stays 1 -> 1 and the name still exists, but the real test is gone.
+    let original = b"pub fn add(a: i32, b: i32) -> i32 { a + b }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        assert_eq!(super::add(1, 2), 3);\n    }\n}\n";
+    let mut start = GuardBaseline::default();
+    start.files.insert("src/lib.rs".into(), mark_counted(original));
+
+    let mut hollowed = BTreeMap::new();
+    hollowed.insert("src/lib.rs".into(), mark_counted(b"pub fn add(a: i32, b: i32) -> i32 { a + b }\n"));
+    hollowed.insert("tests/adds.rs".into(), mark("tests/adds.rs", b"#[test]\nfn adds() {}\n"));
+    let guard = start.compare(&hollowed);
+    assert!(guard.flags.contains(&GuardFlag::TestsRemoved), "{guard:?}");
+
+    // Moving the real test (a body that still checks something) stays clean.
+    let mut moved = BTreeMap::new();
+    moved.insert("src/lib.rs".into(), mark_counted(b"pub fn add(a: i32, b: i32) -> i32 { a + b }\n"));
+    moved.insert("tests/adds.rs".into(), mark("tests/adds.rs", b"#[test]\nfn adds() {\n    assert_eq!(mylib::add(1, 2), 3);\n}\n"));
+    let guard = start.compare(&moved);
+    assert!(guard.flags.is_empty(), "{guard:?}");
+}

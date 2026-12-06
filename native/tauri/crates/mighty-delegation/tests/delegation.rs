@@ -212,7 +212,10 @@ fn reason_codes_records_on_the_wire_and_the_request_key() {
         ],
         "the reason codes are the ontology list in order"
     );
-    assert_eq!(names(NoticeKind::ALL.iter().map(|c| c.name()).collect()), ["reported", "ended_without_report", "failed_to_start"]);
+    assert_eq!(
+        names(NoticeKind::ALL.iter().map(|c| c.name()).collect()),
+        ["reported", "ended_without_report", "failed_to_start", "waiting_for_permission"]
+    );
     assert_eq!(names(DeliveryLane::ALL.iter().map(|c| c.name()).collect()), ["pending", "held", "delivered"]);
     assert_eq!(names(DeliveryRoute::ALL.iter().map(|c| c.name()).collect()), ["steer", "queue"]);
     assert_eq!(names(MergeKind::ALL.iter().map(|c| c.name()).collect()), ["tool_fast_forward", "card_fast_forward", "card_merge_commit"]);

@@ -1046,6 +1046,9 @@ pub struct SidebarBot {
     pub jobs: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_run: Option<String>,
+    /// MC-183: the name of the schedule that fire is (the row says `next weekday 09:00 · morning brief`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_job: Option<String>,
     /// MC-68: it carries instructions of its own: with an independent bot or one with jobs, a bot at work, listed in the 봇 tab
     /// unless every pane is shown.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -1135,6 +1138,7 @@ pub fn sidebar_bots(state: &AppSnapshot) -> Vec<SidebarBot> {
                 asleep: bot.is_asleep(),
                 jobs: 0,
                 next_run: None,
+                next_job: None,
                 instructed: bot.instructions.as_deref().is_some_and(|t| !t.trim().is_empty()),
                 report: None,
                 watches: Vec::new(),

@@ -437,7 +437,7 @@ export default function LoopDetailScreen() {
         showToast(t('phone.loops.toast.forgotten'), 'success');
         if (isCurrentTarget(targetHostId, targetLoopId)) {
           if (router.canGoBack()) router.back();
-          else router.replace('/bots?view=loops');
+          else router.replace('/loops');
         }
       })
       .catch((error: unknown) => showToast(describeError(error), 'error'))

@@ -2153,6 +2153,13 @@ impl Exec {
                 None
             };
             crate::computer_use::apply_safety_env(&mut environment, &policy_ctx, manifest.as_deref());
+            // MC-252: deny shims first on PATH, so the screen-hand CLIs stop by name even where the CLI asks nothing
+            // (Claude `bypassPermissions`, Codex `approval_policy=never`). The far side of an SSH run has its own PATH.
+            if ssh.is_none()
+                && let Some(home) = environment.get("HOME").or_else(|| environment.get("USERPROFILE")).filter(|h| !h.is_empty()).cloned()
+            {
+                crate::computer_use::prepend_screen_denied_shims(&mut environment, Path::new(&home));
+            }
         }
         {
             let mut children = lock(&self.children);

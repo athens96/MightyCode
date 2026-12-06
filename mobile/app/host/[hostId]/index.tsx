@@ -119,7 +119,7 @@ export default function HostScreen() {
           <Button
             compact
             label={activeLoops > 0 ? t('phone.loops.view.loopsCount', { count: activeLoops }) : t('loop.ui.tab')}
-            onPress={() => router.push('/bots?view=loops')}
+            onPress={() => router.push('/loops')}
           />
         ) : null}
       </View>

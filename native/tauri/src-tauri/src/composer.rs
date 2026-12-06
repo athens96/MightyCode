@@ -201,6 +201,34 @@ async fn send(host: &Arc<Host>, id: &str, second: bool) -> Result<SubmitReceipt,
     if !panes::alive(&host.view(), id) {
         return Ok(SubmitReceipt::new("none"));
     }
+    // MC-188: `/automate <words>` drafts a bot from what the person says (bot_draft.rs): never a request of the pane's own, so it
+    // works while the pane runs too. The draft goes; the approval sheet shows the bot.
+    let automate = {
+        let mut view = host.view();
+        let workspace = session(&view, id)?.workspace_id().to_string();
+        let ui = panes::ui(&mut view, id)?;
+        let words = crate::bot_draft::parse_command(&ui.view.draft);
+        if words.is_some() {
+            ui.view.draft.clear();
+            ui.dirty = true;
+        }
+        words.map(|w| (w, workspace))
+    };
+    if let Some((words, workspace)) = automate {
+        if let Some(runs) = host.runs() {
+            let _ = runs.service.update_draft(id, "");
+        }
+        host.view().sync();
+        let host = host.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = crate::bot_draft::draft(&host, &words, Some(&workspace)).await {
+                let mut view = host.view();
+                view.error = Some(error);
+                host.schedule();
+            }
+        });
+        return Ok(SubmitReceipt::new("none"));
+    }
     // MC-28: `/advisor` and `/committee` ask another agent for an opinion (advisor.rs): never a request of the pane's own, so they
     // work while it runs too. The draft goes; the cards show the answers.
     let advisor = {
@@ -1351,6 +1379,18 @@ pub fn register(methods: &mut Registry) {
                     );
                     context_cmd.action = Some(SlashCommandAction::OpenAgentContext);
                     cat.builtins.push(menus::SlashRow::of(&context_cmd, &host.locale));
+                }
+
+                // MC-188: `/automate <words>`: a bot drafted from what the person says (bot_draft.rs), shown on the approval sheet.
+                if !i.remote_session && !ssh_session {
+                    let description = host.locale.get("slash.builtin.automate");
+                    let command = mighty_composer::slash::SlashCommand::new(
+                        "automate",
+                        &description,
+                        &app_source,
+                        mighty_composer::slash::SlashCommandOrigin::App,
+                    );
+                    cat.builtins.push(menus::SlashRow::of(&command, &host.locale));
                 }
 
                 // MC-28: another agent's read-only opinion (advisor.rs), one or two side by side; the agent and question follow.
