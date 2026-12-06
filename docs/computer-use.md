@@ -17,6 +17,19 @@
 
 다만 Codex CLI 0.167.0의 `codex features list`에는 `computer_use`와 `browser_use`가 켜져 있고, 데스크톱 앱과 플러그인이 있는 컴퓨터에서는 CLI에서도 된다는 사용자 보고가 있다. 그런 컴퓨터의 Codex 창이 우리 승인 없이 화면을 다룰 수 있는지, Claude in Chrome이 `-p`에서 되는지, `agy -p`에 MCP 도구가 붙는지는 실기로 확인한다(MC-163).
 
+## CLI에 든 컴퓨터 유즈가 우리 창에서 되는가 (MC-163, 책상 조사 2026-12-06)
+
+Chrome 실행, 데스크톱 앱 설치, 화면 조작은 하지 않았다. 이 맥에서 `--help`와 `codex features list`만 읽었다. "확인 못 함"은 실기가 필요하다는 뜻이다.
+
+| 에이전트(버전) | 기능 | 결과 | 근거 |
+|---|---|---|---|
+| Claude Code 2.1.337 | `--chrome`(Claude in Chrome) | 확인 못 함. 옵션은 있다. `-p`에서 `claude-in-chrome` 도구가 보이는지, 사이트 허용 질문이 우리 승인 카드로 오는지는 실기 필요. 컴퓨터 유즈는 문서상 `-p`에서 안 된다 | `claude --help` |
+| Codex CLI 0.167.0 (app-server, exec) | `computer_use`, `browser_use`, `in_app_browser` | 조건부. 플래그는 모두 stable·true. 데스크톱 앱과 플러그인이 있는 컴퓨터에서만 도구가 보일 수 있고, 그 승인이 우리 카드로 오는지는 확인 못 함 | `codex features list` |
+| Codex 데스크톱 앱의 플러그인 | 우리 app-server에 붙여 주기 | 하지 않는다. app-server 인증은 상업·호스팅 서비스에 허용된 적 없고 약관의 제한 우회 조항에 걸릴 수 있다 | OpenAI app-server 문서 |
+| Antigravity `agy` 1.5.25 | `--print`에 MCP 도구 | 확인 못 함. `agy mcp`로 서버는 등록할 수 있다. `--print`에서 붙는지는 실기 필요 | `agy --help` |
+
+Codex 칸이 "된다"로 나오면 데스크톱 앱이 있는 사용자의 Codex 창은 우리 안전층 밖에서 화면을 다룬다. 그때 우리 창에서 끄거나 권한 모드에 묶는 길을 정한다. 같은 표가 위키 "컴퓨터 유즈: 그대로 쓸 공개 스킬 점검 (2026-12-04)" 9절에 있다.
+
 ## 에이전트가 쓰는 웹·화면 도구
 
 mighty-terminal MCP 서버의 도구 가운데 웹이나 화면에 닿는 것이다. 이 컴퓨터의 워크스페이스에 있는 Claude와 Codex 창에만 붙고, 붙어도 쓸 수 없는 때가 있다(아래 표).
