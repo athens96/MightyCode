@@ -97,7 +97,7 @@ jest.mock('@/store/toast', () => ({
 
 import { useLoopsStore } from '@/store/loops';
 import { LoopAgentNotesCard, LoopOutcomeSummary } from '@/components/loop-report';
-import BotsTab from '../../app/(tabs)/bots';
+import LoopsTab from '../../app/(tabs)/loops';
 import LoopCreateScreen from '../../app/host/[hostId]/loop/create';
 import LoopDetailScreen from '../../app/host/[hostId]/loop/[loopId]';
 
@@ -207,7 +207,7 @@ describe('mobile loop screen UX ergonomics', () => {
     }
   });
 
-  it('BotsTab search reveals matching loops inside folded groups, supports one-tap clear, and handles keyboard taps', async () => {
+  it('LoopsTab search reveals matching loops inside folded groups, supports one-tap clear, and handles keyboard taps', async () => {
     const finishedLoop = makeLoop({ id: 'l-fin', title: 'OAuth login fix', state: 'passed' });
     mockParams = { view: 'loops' };
     useLoopsStore.setState({
@@ -223,7 +223,7 @@ describe('mobile loop screen UX ergonomics', () => {
     let tree: ReactTestRenderer | undefined;
     try {
       await act(async () => {
-        tree = renderer.create(React.createElement(BotsTab));
+        tree = renderer.create(React.createElement(LoopsTab));
       });
 
       const scroll = tree!.root.findAllByType(ScrollView)[0]!;

@@ -213,7 +213,7 @@ export default function LoopCreateScreen() {
       } else if (router.canGoBack()) {
         router.back();
       } else {
-        router.replace('/bots?view=loops');
+        router.replace('/loops');
       }
     } catch (caught: unknown) {
       setError(describeError(caught));
@@ -522,7 +522,7 @@ export default function LoopCreateScreen() {
               <Button
                 label={t('loop.ui.create.cancel')}
                 disabled={busy}
-                onPress={() => (router.canGoBack() ? router.back() : router.replace('/bots?view=loops'))}
+                onPress={() => (router.canGoBack() ? router.back() : router.replace('/loops'))}
                 style={styles.footerBtn}
               />
               <Button

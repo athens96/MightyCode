@@ -66,6 +66,7 @@ it('keeps every link the app and the Mac hand out', () => {
       '/host/[hostId]/session/[sessionId]',
       '/host/[hostId]/bot/[botId]',
       '/bots',
+      '/loops',
       '/host/[hostId]/workspace/[workspaceId]/files',
       '/host/[hostId]/workspace/[workspaceId]/file',
       '/host/[hostId]/workspace/[workspaceId]/workmap',
@@ -73,9 +74,9 @@ it('keeps every link the app and the Mac hand out', () => {
   );
 });
 
-it('puts the four tabs under one group at the root, with 현황 on "/" (the 세션 tab is part of 현황 now, MC-107 added 봇)', () => {
+it('puts the tabs under one group at the root, with 현황 on "/" (the 세션 tab is part of 현황 now, MC-107 added 봇, MC-255 루프)', () => {
   const tabs = (root as RouteNode).children.find((child) => child.route === '(tabs)');
-  expect(tabs?.children.map((child) => child.route).sort()).toEqual(['alerts', 'bots', 'hosts', 'index']);
+  expect(tabs?.children.map((child) => child.route).sort()).toEqual(['alerts', 'bots', 'hosts', 'index', 'loops']);
   expect(urls(tabs as RouteNode)).toContain('/');
 });
 

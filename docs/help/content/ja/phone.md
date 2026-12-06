@@ -53,13 +53,14 @@ Mac とスマートフォンが同じ [Tailscale](https://tailscale.com) ネッ�
 Windows PC でも同じです。ただし接続が遮断されないよう、Windows ファイアウォールの規則が 1 つ必要です。{{ui:settings.remote.phoneTab}} タブの下の {{ui:settings.remote.firewallTitle}} で {{ui:remote.windows.firewall.add}} ボタンを押し、Windows の管理者の確認を許可してください。この規則は Tailscale のアドレスからこのアプリへの接続だけを許可します。規則があるときは {{ui:remote.windows.firewall.update}} ボタンでいま使っているポートに合わせて直し、{{ui:remote.windows.firewall.remove}} ボタンで削除します。直接接続またはスマートフォンからの接続をオフにすると規則も一緒に削除され（このコンピュータがワークスペースを[共有](remote.md#share)している間は、そのポートに必要なので残ります）、このときも管理者の確認を求められます。これはスマートフォンの直接接続のポートとワークスペース共有のポートを一緒に開く 1 つの規則なので、{{ui:settings.remote.shareTitle}} タブで変更しても同じ規則が変わります（[Windows ファイアウォール](remote.md#firewall)）。
 
 ## スマートフォンでできること {#use}
-スマートフォンアプリには4つのタブがあります。
+スマートフォンアプリの下には4つのタブがあります。{{ui:phone.tabs.hosts}}タブの{{ui:phone.settings.title}}で{{ui:phone.settings.showBots}}をオンにすると、{{ui:phone.tabs.bots}}タブが加わります。
 
 | タブ | 内容 |
 |---|---|
 | {{ui:phone.tabs.dashboard}} | {{ui:phone.dashboard.title}}: ペアリングしたすべてのコンピューターの実行中、対応待ち、完了の件数を合計して表示し、その下にコンピューターごとのワークスペースとセッションを順に表示します。セッションを開いて会話を確認し、リクエストを送信します。 |
+| {{ui:loop.ui.tab}} | 接続したすべてのコンピューターのループ。対応待ちのループが先頭に来て、タブの数字はその数です。[スマートフォンで見る](loops.md#phone)を参照してください。 |
 | {{ui:phone.tabs.alerts}} | 回答が必要な許可・質問と、終わったタスク |
-| {{ui:phone.tabs.bots}} | 接続したすべてのコンピューターのボットとその状態、承認待ち、ボットのレポート（{{ui:badge.beta}}）。[ボット](#bots)を参照してください。 |
+| {{ui:phone.tabs.bots}} | 接続したすべてのコンピューターのボットとその状態、承認待ち、ボットのレポート（{{ui:badge.beta}}）。最初は非表示です。[ボット](#bots)を参照してください。 |
 | {{ui:phone.tabs.hosts}} | 接続したコンピュータ(Mac・Windows)と接続状態 |
 
 セッション内では、リクエストの送信と停止、モデル・権限・思考レベルの変更、スラッシュコマンド、ファイルの添付、ワークスペースのファイルの閲覧(読み取り専用)ができます。
@@ -83,7 +84,7 @@ Windows PC でも同じです。ただし接続が遮断されないよう、Win
 デスクトップアプリがあなたを待っていると示したペイン（ターミナルの通知やベル、許可・質問カード、失敗した setup）は、セッション一覧でタイトルの後ろにオレンジの点が付き、{{ui:phone.tabs.dashboard}} タブの件数の下にそのペインの数が一行で表示されます。タップすると最後に示されたペインが開きます。[フォークしたペイン](delegation.md#fork)には元のペインへのリンクが、サンドボックスで実行されるペインには {{ui:sandbox.badge}} バッジとサンドボックスが最後にブロックしたものが表示されます。これらの表示は、それを送るデスクトップアプリ（0.6.0 以降）でのみ表示されます。
 
 ## ボット {#bots}
-{{ui:phone.tabs.bots}} タブは、デスクトップアプリの[ボットタブ](agent-pane.md#bots)をスマートフォンで見る {{ui:badge.beta}} 機能です。接続したコンピューターをすべて一つの画面に表示し、複数あるときはコンピューター名ごとに分けて表示します。
+{{ui:phone.tabs.bots}} タブは、デスクトップアプリの[ボットタブ](agent-pane.md#bots)をスマートフォンで見る {{ui:badge.beta}} 機能です。接続したコンピューターをすべて一つの画面に表示し、複数あるときはコンピューター名ごとに分けて表示します。ボットはまだベータのため、このタブは最初は非表示です。{{ui:phone.tabs.hosts}}タブの{{ui:phone.settings.title}}で{{ui:phone.settings.showBots}}をオンにするとタブバーに表示されます。非表示の間も、ボットの通知をタップするとこの画面が開きます。
 
 - 上部の {{ui:automation.approvals.title}} には、[ポリシー](agent-pane.md#bots)があなたの承認を待たせているトリガーの処理が並びます。イベント、{{ui:automation.approvals.rule}}、{{ui:automation.approvals.what}}、{{ui:automation.approvals.when}} が表示され、{{ui:automation.approvals.run}} はもう一度確認してからコンピューターで実行し、{{ui:automation.approvals.skip}} はすぐにスキップします。承認はアプリの中でだけ行います。この通知にはボタンがないので、ロック中のスマートフォンから承認されることはありません。
 - その下に {{ui:bot.sidebar.otherBots}}、{{ui:bot.sidebar.workspaceBots}} の順でボットが並び、グループごとに待っているボットが一番上に来ます。各行には状態の点と言葉（{{ui:bot.sidebar.state.needsYou}}、{{ui:bot.sidebar.state.working}}、{{ui:bot.sidebar.state.idle}}、{{ui:bot.sidebar.state.asleep}}）、@名前とワークスペース、今していることか次の実行時刻、最後のレポートが表示され、未読のレポートには小さな点が付きます。

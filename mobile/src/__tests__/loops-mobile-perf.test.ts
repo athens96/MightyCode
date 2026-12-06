@@ -126,7 +126,7 @@ jest.mock('@/store/toast', () => ({
 
 import { useLoopsStore } from '@/store/loops';
 import { PaneLoopBand } from '@/components/loops';
-import BotsTab from '../../app/(tabs)/bots';
+import LoopsTab from '../../app/(tabs)/loops';
 import LoopDetailScreen from '../../app/host/[hostId]/loop/[loopId]';
 
 const liveStore = (require('@/store/live') as {
@@ -374,7 +374,7 @@ describe('mobile loop screen performance regressions', () => {
     let tree: ReactTestRenderer | undefined;
     try {
       await act(async () => {
-        tree = renderer.create(React.createElement(BotsTab));
+        tree = renderer.create(React.createElement(LoopsTab));
       });
       // Previously `states[host.id]?.workspaces ?? []` threw React's "getSnapshot should be cached" / infinite re-render under Zustand.
       for (let i = 0; i < 3; i += 1) {
