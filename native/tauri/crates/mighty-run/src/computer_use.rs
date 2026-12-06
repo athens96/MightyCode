@@ -1194,9 +1194,11 @@ pub fn apply_safety_env(env: &mut BTreeMap<String, String>, ctx: &RunPolicyConte
         env.insert("CUA_DRIVER_CAPABILITY_MANIFEST".into(), path.to_string_lossy().into_owned());
     }
 
+    // MC-252: this signal is read by `prepend_screen_denied_shims` (the launcher), which puts deny shims for the
+    // screen-hand CLIs first on PATH. It is the one that holds under `bypassPermissions` / `approval_policy=never`,
+    // where the CLIs send no permission request for `Deny` to answer.
     if ctx.unattended || ctx.is_read_only_or_plan() {
         env.insert("MIGHTY_COMPUTER_USE_SCREEN_DENIED".into(), "1".into());
-        env.insert("CUA_DRIVER_MODE".into(), "disabled".into());
     } else {
         env.remove("MIGHTY_COMPUTER_USE_SCREEN_DENIED");
     }
@@ -1228,4 +1230,58 @@ pub fn guidance_block(unattended: bool) -> String {
     );
     lines.push("</computer-use-safety>".to_string());
     lines.join("\n")
+}
+
+/// MC-252: the screen-hand CLIs a deny shim stands in for.
+pub const SCREEN_HAND_CLIS: [&str; 2] = ["cua-driver", "agent-desktop"];
+
+/// MC-252: the folder of deny shims, under the person's own config folder (next to the capability manifest).
+pub fn screen_denied_shim_dir(home: &Path) -> std::path::PathBuf {
+    home.join(".config").join("mightycode").join("computer-use-deny")
+}
+
+/// MC-252: writes one deny shim per screen-hand CLI into `dir` (a shell script on Unix, a `.cmd` on Windows). A shim only
+/// prints why and exits 126; it is put on PATH only for runs whose `MIGHTY_COMPUTER_USE_SCREEN_DENIED` is set.
+///
+/// Why a PATH shim and not a PreToolUse hook or a run without bypass: it works the same for Claude and Codex, does not depend
+/// on the CLI's hook support or version, and leaves the rest of a fullAccess run as it is. It stops the CLI by name; a command
+/// that names the binary by its absolute path (or an app bundle) goes around it, so the real boundary stays the OS sandbox or a VM.
+pub fn install_screen_denied_shims(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for name in SCREEN_HAND_CLIS {
+        let message = format!(
+            "Mighty Code: {name} is blocked in unattended (loop, bot, schedule, trigger) and read-only or plan runs. Screen-hand CLIs need an attended run that can ask the person."
+        );
+        if cfg!(windows) {
+            std::fs::write(dir.join(format!("{name}.cmd")), format!("@echo off\r\necho {message} 1>&2\r\nexit /b 126\r\n"))?;
+        } else {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\necho '{message}' >&2\nexit 126\n"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// MC-252: when the run's environment carries `MIGHTY_COMPUTER_USE_SCREEN_DENIED`, installs the shims under `home` and puts
+/// their folder first on PATH. Returns whether PATH was changed. A failure to write the shims leaves PATH as it was.
+pub fn prepend_screen_denied_shims(env: &mut BTreeMap<String, String>, home: &Path) -> bool {
+    if env.get("MIGHTY_COMPUTER_USE_SCREEN_DENIED").map(String::as_str) != Some("1") {
+        return false;
+    }
+    let dir = screen_denied_shim_dir(home);
+    if install_screen_denied_shims(&dir).is_err() {
+        return false;
+    }
+    let key = env.keys().find(|k| k.eq_ignore_ascii_case("PATH")).cloned().unwrap_or_else(|| "PATH".to_string());
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    let current = env.get(&key).cloned().unwrap_or_default();
+    let shim = dir.to_string_lossy().into_owned();
+    let value = if current.is_empty() { shim } else { format!("{shim}{separator}{current}") };
+    env.insert(key, value);
+    true
 }
