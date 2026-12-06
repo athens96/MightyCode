@@ -70,7 +70,7 @@ pub const ALL: [AgentIoTool; 11] = [
     AgentIoTool {
         name: BROWSER_CHECK,
         argument: "url",
-        description: "Check this worktree's running dev server in a headless local Chrome/Edge/Chromium/Brave: visits each path (default /) and returns console errors, uncaught exceptions, failed requests (4xx/5xx, network errors), an accessibility-tree summary and a saved screenshot's name. Arguments are optional: url (http://localhost or 127.0.0.1 within this worktree's port block or its run action's address; default: the running run action's address) and paths (a list, or one string of paths separated by spaces). Other addresses are refused. Says so plainly when no browser is installed.",
+        description: "Check this worktree's running dev server in a headless local Chrome/Edge/Chromium/Brave: visits each path (default /) and returns console errors, uncaught exceptions, failed requests (4xx/5xx, network errors), an accessibility-tree summary (what can be pressed or typed into has a ref like [e3]) and a screenshot, which comes back as an image (PNG; JPEG when the PNG is large) beside the screenshot's file name. Arguments are optional: url (http://localhost or 127.0.0.1 within this worktree's port block or its run action's address; default: the running run action's address), paths (a list, or one string of paths separated by spaces), viewport (desktop, the default, or phone) and theme (light, the default, or dark). Other addresses are refused, and so is a page that sends the tab to another address. Says so plainly when no browser is installed.",
     },
     AgentIoTool {
         name: LIST_BOTS,
@@ -188,9 +188,21 @@ pub(crate) fn validate_in(document: &Lenient, tool: &str, arguments: &Value) -> 
 /// commas), as compact JSON `{"url": …, "paths": [...]}`: nothing else, no NUL or control characters, at most
 /// [`BROWSER_CHECK_PATHS`] paths each starting with `/`. The app checks the address against the pane's ports.
 fn browser_check_arguments(document: &Lenient, map: &serde_json::Map<String, Value>) -> Result<String, Invalid> {
-    if map.keys().any(|key| key != "url" && key != "paths") {
+    if map.keys().any(|key| !matches!(key.as_str(), "url" | "paths" | "viewport" | "theme")) {
         return Err(Invalid::NotOneString);
     }
+    // MC-164: the screen size and the colour theme the page is shown in; one of two words each.
+    let choice = |name: &str, words: [&str; 2]| -> Result<Option<String>, Invalid> {
+        match map.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => {
+                let word = document.text(Some(value))?.ok_or(Invalid::NotOneString)?.trim().to_ascii_lowercase();
+                if words.contains(&word.as_str()) { Ok(Some(word)) } else { Err(Invalid::NotOneString) }
+            }
+        }
+    };
+    let viewport = choice("viewport", ["desktop", "phone"])?;
+    let theme = choice("theme", ["light", "dark"])?;
     let clean = |text: &str| -> Result<String, Invalid> {
         if text.chars().any(char::is_control) {
             return Err(Invalid::NotOneString);
@@ -228,7 +240,14 @@ fn browser_check_arguments(document: &Lenient, map: &serde_json::Map<String, Val
     if paths.iter().any(|p| !p.starts_with('/') || p.starts_with("//") || p.contains(char::is_whitespace)) {
         return Err(Invalid::NotOneString);
     }
-    Ok(serde_json::json!({ "url": url, "paths": paths }).to_string())
+    let mut out = serde_json::json!({ "url": url, "paths": paths });
+    if let Some(viewport) = viewport {
+        out["viewport"] = viewport.into();
+    }
+    if let Some(theme) = theme {
+        out["theme"] = theme.into();
+    }
+    Ok(out.to_string())
 }
 
 /// MC-58: the bot tools' arguments as compact JSON: `list_bots` takes none; `ask_bot` a `bot` (at most 40 characters) and a
@@ -422,7 +441,12 @@ mod tests {
         assert_eq!(read, json!({"url": "http://localhost:3000", "paths": ["/", "/settings"]}));
         let split: Value = serde_json::from_str(&validate(BROWSER_CHECK, &json!({"paths": "/a, /b"})).unwrap()).unwrap();
         assert_eq!(split["paths"], json!(["/a", "/b"]));
+        let looks: Value = serde_json::from_str(&validate(BROWSER_CHECK, &json!({"viewport": "Phone", "theme": "dark"})).unwrap()).unwrap();
+        assert_eq!((looks["viewport"].as_str(), looks["theme"].as_str()), (Some("phone"), Some("dark")), "MC-164");
+        assert!(none.get("viewport").is_none(), "left out when not given");
         for refused in [
+            json!({"viewport": "tablet"}),
+            json!({"theme": 3}),
             json!({"command": "x"}),
             json!({"url": "file:///etc/passwd"}),
             json!({"paths": ["relative"]}),

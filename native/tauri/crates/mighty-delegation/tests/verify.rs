@@ -438,13 +438,14 @@ fn devtools_events_and_the_accessibility_tree_are_counted() {
 
     let nodes = vec![
         json!({"nodeId": "1", "role": {"value": "RootWebArea"}, "name": {"value": "App"}}),
-        json!({"nodeId": "2", "parentId": "1", "role": {"value": "button"}, "name": {"value": ""}}),
+        json!({"nodeId": "2", "parentId": "1", "role": {"value": "button"}, "name": {"value": ""}, "backendDOMNodeId": 11}),
         json!({"nodeId": "3", "parentId": "1", "ignored": true, "role": {"value": "generic"}}),
-        json!({"nodeId": "4", "parentId": "3", "role": {"value": "link"}, "name": {"value": "Home"}}),
+        json!({"nodeId": "4", "parentId": "3", "role": {"value": "link"}, "name": {"value": "Home"}, "backendDOMNodeId": 12}),
     ];
     page.read_accessibility(&nodes);
     assert_eq!(page.accessibility_nodes, 3);
-    assert_eq!(page.accessibility, ["RootWebArea \"App\"", "  button", "  link \"Home\""]);
+    assert_eq!(page.accessibility, ["RootWebArea \"App\"", "  [e1] button", "  [e2] link \"Home\""], "MC-164: what is pressed has a ref");
+    assert_eq!(page.ref_nodes, [("e1".to_string(), 11), ("e2".to_string(), 12)]);
     assert_eq!(page.unnamed_controls, ["button"]);
 
     let report = BrowserReport { browser: Some("Chrome".into()), pages: vec![page], unavailable: None };
