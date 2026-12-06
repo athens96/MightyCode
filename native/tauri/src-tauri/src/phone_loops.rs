@@ -29,7 +29,7 @@ pub(crate) const NOTE_RATE_WINDOW: Duration = Duration::from_secs(30);
 pub(crate) const NOTE_RATE_LIMIT: usize = 5;
 
 /// Note send times per `(device, loop_id)`.
-type NoteTimes = HashMap<(String, String), Vec<Instant>>;
+pub(crate) type NoteTimes = HashMap<(String, String), Vec<Instant>>;
 
 static NOTE_RATE_TRACKER: LazyLock<Mutex<NoteTimes>> = LazyLock::new(Default::default);
 

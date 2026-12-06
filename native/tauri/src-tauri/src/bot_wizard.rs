@@ -52,10 +52,17 @@ pub enum Recipe {
     Release,
     /// A MightyWork task labelled `bot:dev` moved to todo: develop it and open a pull request, once per task.
     TaskDevelop,
+    /// MC-236: a loop was merged (`loop.merged`): check the main project's release readiness (changelog draft, version, checklist),
+    /// once per loop and at most a few a day, so a release bot can never feed on itself.
+    LoopRelease,
 }
 
 /// MC-99: the release recipe's title condition.
 pub const RELEASE_TITLE: &str = r"^v?\d+\.\d+\.\d+ 릴리[스즈]";
+/// MC-236: the automation event a merged loop sends, and the most release checks it may start a day (a loop-driven bot's own merge
+/// could otherwise start another check without end).
+pub const LOOP_MERGED_EVENT: &str = "loop.merged";
+pub const LOOP_RELEASE_DAILY_CAP: u32 = 10;
 /// MC-99: the label the develop recipe takes.
 pub const DEV_LABEL: &str = "bot:dev";
 
@@ -89,6 +96,12 @@ impl Recipe {
         let stage_to_todo =
             vec![Condition::new("type", Op::Eq, "mightywork.task.stage_changed"), Condition::new("task.to", Op::Eq, "todo")];
         match self {
+            Recipe::LoopRelease => BotTrigger {
+                // Only a merge into the main line is a release question; an event without the field still passes.
+                conditions: vec![Condition::new("data.baseBranch", Op::Eq, "main").if_present()],
+                policy: Policy { once_per: Some(OncePer::Subject), daily_cap: Some(LOOP_RELEASE_DAILY_CAP), ..Policy::default() },
+                ..BotTrigger::ask(TriggerSource::Event { name: LOOP_MERGED_EVENT.into() }, prompt)
+            },
             Recipe::CiDevelop => BotTrigger {
                 conditions: vec![Condition::new("base", Op::Eq, "main").if_present()],
                 kind: ActionKind::Develop,
@@ -167,6 +180,7 @@ impl JobDef {
         match self {
             JobDef::Github(event, _) => json!({ "kind": "github", "event": event.name() }),
             JobDef::Recipe(Recipe::CiDevelop, _) => json!({ "kind": "github", "event": GitHubEvent::CiFailed.name() }),
+            JobDef::Recipe(Recipe::LoopRelease, _) => json!({ "kind": "event", "name": LOOP_MERGED_EVENT }),
             JobDef::Recipe(Recipe::Release | Recipe::TaskDevelop, _) => json!({ "kind": "mcp", "preset": "mightywork" }),
             JobDef::Event(name, _) => json!({ "kind": "event", "name": name }),
             JobDef::Standing(_) => json!({ "kind": "standing" }),
@@ -217,11 +231,13 @@ pub const CATEGORIES: [&str; 4] =
 
 /// MC-101: the values a pull request's event carries, and every trigger's envelope subject.
 const PR_VARS: &[&str] = &["pr.title", "pr.author", "pr.url", "pr.branch", "pr.number", "event.subject"];
+/// MC-236: the values a loop's event (`loop.passed`, `loop.merged`) carries.
+const LOOP_VARS: &[&str] = &["data.title", "data.workspace", "data.baseBranch", "data.mergedCommit", "data.branch", "event.subject"];
 /// MC-101: the values a MightyWork task's event carries.
 const TASK_VARS: &[&str] = &["task.key", "task.title", "task.version", "task.url", "event.subject"];
 
 /// The templates, in the gallery's order (빈 봇 last). MC-101: ten, the near-duplicates folded into a kept one's examples.
-pub const TEMPLATES: [TemplateDef; 10] = [
+pub const TEMPLATES: [TemplateDef; 11] = [
     TemplateDef {
         id: "prReviewer",
         icon: "🔍",
@@ -330,6 +346,20 @@ pub const TEMPLATES: [TemplateDef; 10] = [
             },
         ],
         vars: &["data.version", "event.subject"],
+    },
+    // MC-236: a merged loop asks for the main project's release check.
+    TemplateDef {
+        id: "loopRelease",
+        icon: "📦",
+        category: "bot.wizard.category.release",
+        label: "bot.template.loopRelease",
+        what: "bot.template.loopRelease.what",
+        instructions: "bot.template.loopRelease.instructions",
+        prompt: "bot.template.loopRelease.prompt",
+        needs: Needs::Nothing,
+        jobs: &[JobDef::Recipe(Recipe::LoopRelease, "bot.wizard.when.loopMerged")],
+        examples: &[],
+        vars: LOOP_VARS,
     },
     TemplateDef {
         id: "mwRelease",
@@ -858,6 +888,8 @@ async fn create(host: &Arc<Host>, args: &Value) -> Value {
     if !instructions.is_empty() {
         spec.instructions = Some(instructions);
     }
+    // MC-188: a template's schedules and triggers start turned off unless the person turned them on in the last step.
+    spec.start_paused = args.get("startPaused").and_then(Value::as_bool) != Some(false);
     spec.workspace = workspace;
     if spec.workspace.is_none() {
         spec.folder = folder_of;
@@ -931,7 +963,7 @@ mod tests {
         assert!(CATEGORIES.iter().all(|c| TEMPLATES.iter().any(|t| t.category == *c)), "no category is empty");
     }
 
-    /// MC-101: the ten templates, each a trigger or schedule of its own; every example has its words in every language, the
+    /// MC-101: the templates (eleven with MC-236's), each a trigger or schedule of its own; every example has its words in every language, the
     /// template's own first, and its request uses only the values its template's events carry (a schedule's none at all).
     #[test]
     fn the_examples_have_their_words_and_use_only_their_events_values() {
@@ -944,6 +976,7 @@ mod tests {
                 "issueTriage",
                 "ciDevelop",
                 "afterRelease",
+                "loopRelease",
                 "mwRelease",
                 "mwDevelop",
                 "routine",
@@ -1215,5 +1248,25 @@ mod tests {
                 assert_eq!(job.source().is_null(), job.cron().is_some(), "{}", t.id);
             }
         }
+    }
+
+    /// MC-236: the release-check bot listens for `loop.merged`, runs once per loop and a few times a day (no endless chain), asks
+    /// only about merges into main, and its request carries only values a loop event has (the payload is redacted at the source).
+    #[test]
+    fn the_loop_release_template_listens_once_per_loop_and_is_capped() {
+        let template = TEMPLATES.iter().find(|t| t.id == "loopRelease").expect("the template");
+        let locale = Locale::new("en");
+        let spec = template.spec(&locale, "", "", None, None);
+        assert_eq!(spec.triggers.len(), 1);
+        let trigger = &spec.triggers[0];
+        assert!(matches!(&trigger.on, TriggerSource::Event { name } if name == LOOP_MERGED_EVENT));
+        assert_eq!(trigger.policy.once_per, Some(OncePer::Subject), "one check per merged loop");
+        assert_eq!(trigger.policy.daily_cap, Some(LOOP_RELEASE_DAILY_CAP), "a bot's own merges cannot feed it without end");
+        assert_eq!(trigger.conditions, vec![Condition::new("data.baseBranch", Op::Eq, "main").if_present()]);
+        let prompt = locale.get(template.prompt);
+        for token in prompt.split("{{").skip(1).filter_map(|rest| rest.split_once("}}").map(|(name, _)| name.trim())) {
+            assert!(LOOP_VARS.contains(&token), "{token} is not a value a loop event carries");
+        }
+        assert_eq!(template.jobs[0].source(), json!({ "kind": "event", "name": "loop.merged" }));
     }
 }

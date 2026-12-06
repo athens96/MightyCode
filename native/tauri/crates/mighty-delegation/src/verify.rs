@@ -65,11 +65,23 @@ pub struct PageFindings {
     /// Buttons, links, images and fields without an accessible name.
     #[serde(default)]
     pub unnamed_controls: Vec<String>,
+    /// MC-164: each `[eN]` ref of the accessibility lines and the browser's backend node it names (what MC-165's hands press); kept
+    /// in the app, never sent to the agent.
+    #[serde(skip)]
+    pub ref_nodes: Vec<(String, i64)>,
     /// The screenshot's file name in the app's screenshot folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screenshot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// MC-164: the roles of what a person presses or types into, which get a ref in the accessibility lines.
+fn is_interactive_role(role: &str) -> bool {
+    matches!(
+        role,
+        "button" | "link" | "textbox" | "searchbox" | "combobox" | "checkbox" | "radio" | "switch" | "tab" | "menuitem" | "slider" | "spinbutton"
+    )
 }
 
 impl PageFindings {
@@ -739,6 +751,8 @@ impl PageFindings {
         let by_id: std::collections::HashMap<&str, &Value> = nodes.iter().filter_map(|n| n["nodeId"].as_str().map(|id| (id, n))).collect();
         let mut depth: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         let mut kept = 0usize;
+        let mut refs = 0usize;
+        self.ref_nodes.clear();
         for node in nodes {
             let id = node["nodeId"].as_str().unwrap_or_default();
             let parent_depth = node["parentId"].as_str().and_then(|p| depth.get(p).copied());
@@ -759,7 +773,23 @@ impl PageFindings {
             }
             if self.accessibility.len() < ACCESSIBILITY_LINES && !matches!(role, "StaticText" | "InlineTextBox") {
                 let indent = "  ".repeat(here.min(8));
-                let line = if name.is_empty() { format!("{indent}{role}") } else { format!("{indent}{role} \"{}\"", cap_chars(name, 80)) };
+                // MC-164: what can be pressed or typed into carries a ref (`[e3]`) to be named by.
+                let reference = if is_interactive_role(role) {
+                    refs += 1;
+                    let reference = format!("e{refs}");
+                    if let Some(backend) = node["backendDOMNodeId"].as_i64() {
+                        self.ref_nodes.push((reference.clone(), backend));
+                    }
+                    Some(reference)
+                } else {
+                    None
+                };
+                let tag = reference.map(|r| format!("[{r}] ")).unwrap_or_default();
+                let line = if name.is_empty() {
+                    format!("{indent}{tag}{role}")
+                } else {
+                    format!("{indent}{tag}{role} \"{}\"", cap_chars(name, 80))
+                };
                 self.accessibility.push(line);
             }
         }

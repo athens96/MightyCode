@@ -6,7 +6,7 @@ import { ServicesContext, type AppServices } from '../app/context';
 import { translator } from '../i18n/locale';
 import { BotHomeView, type BotHomeActions } from './BotHome';
 import botHomeCss from './botHome.css?raw';
-import { headLine, isHome, jobLine, runLine, spentWords, type BotHomeJob, type BotHomeModel, type BotHomeRun } from './botHomeRules';
+import { headLine, isHome, jobLine, metricsLine, runLine, spentWords, stepsLine, type BotHomeJob, type BotHomeModel, type BotHomeRun } from './botHomeRules';
 
 const t = translator([en]);
 const now = new Date(2026, 10, 29, 8, 0);
@@ -21,7 +21,7 @@ const home = (over: Partial<BotHomeModel> = {}): BotHomeModel => ({
 });
 const none = () => {};
 const actions: BotHomeActions = {
-  onRun: none, onTurn: none, onDecide: none, onMute: none, onSleep: none, onResume: none, onSettings: none, onOpenPane: none, onOpenUrl: none, onClose: none,
+  onRun: none, onTurn: none, onEnable: none, onDecide: none, onMute: none, onSleep: none, onResume: none, onSettings: none, onOpenPane: none, onOpenUrl: none, onClose: none,
 };
 const draw = (model: BotHomeModel) => renderToStaticMarkup(createElement(ServicesContext.Provider, { value: { t } as unknown as AppServices },
   createElement(BotHomeView, { home: model, note: null, busy: null, actions })));
@@ -31,7 +31,7 @@ describe('the bot home (MC-144)', () => {
     expect(headLine(home({ paused: true, asleep: true }), t, now)).toBe('Everything paused');
     expect(headLine(home({ asleep: true }), t, now)).toBe(t('bot.sidebar.asleep'));
     expect(headLine(home({ budget: 0.5 }), t, now)).toBe("Today's budget is spent");
-    expect(headLine(home(), t, now)).toBe('Next 09:00 · standup');
+    expect(headLine(home(), t, now)).toBe('Next today 09:00 · standup');
     expect(headLine(home({ jobs: [job({ next: null, schedule: false })] }), t, now)).toBe('Waiting for an event');
     expect(headLine(home({ jobs: [job({ next: null, runnable: false })] }), t, now)).toBe('Nothing planned');
     expect(spentWords(home(), t)).toBe('$0.50 today');
@@ -75,5 +75,30 @@ describe('the bot home (MC-144)', () => {
 
   it('its cards have no colored left edge', () => {
     expect(botHomeCss).not.toMatch(/border-left|border-inline-start|inset \d+px 0 0/);
+  });
+});
+
+describe('the bot home figures and steps (MC-183, MC-187)', () => {
+  it('a window reads as one line, or says there are no runs', () => {
+    const m = { days: 7, runs: 5, done: 3, failed: 1, successPercent: 75, quiet: 40, interventions: 2, averageCost: 0.2, spent: 0.4 };
+    expect(metricsLine(m, t)).toBe('5 runs · 75% succeeded · 40 quiet passes · 2 interventions · $0.20 per run');
+    expect(metricsLine({ ...m, runs: 0, quiet: 0, successPercent: null, averageCost: null }, t)).toBe('No runs yet');
+  });
+  it("a run's steps go in one line with their branch and exit", () => {
+    expect(stepsLine([
+      { id: 'check', kind: 'shell', state: 'done', ms: 1200, exit: 1 },
+      { id: 'pick', kind: 'decide', state: 'done', ms: 40, route: 'fix' },
+      { id: 'work', kind: 'ask', state: 'skipped', ms: 0 },
+    ])).toBe('check ✓ exit 1 1.2 s · pick ✓ → fix · work ⏭');
+  });
+  it('a bot just made shows its first hello and the figures', () => {
+    const html = draw(home({
+      onboarding: { greeting: 'Hello', facts: ['Works in: /w'], jobs: [{ key: 'k', name: 'standup', what: '0 9 * * *', schedule: true }], ask: 'Turn them on?' },
+      metrics: [{ days: 7, runs: 0, done: 0, failed: 0, quiet: 0, interventions: 0, spent: 0 }],
+    }));
+    expect(html).toContain('data-testid="bot-home-onboarding"');
+    expect(html).toContain('Turn them on?');
+    expect(html).toContain('data-testid="bot-home-metrics"');
+    expect(draw(home())).not.toContain('bot-home-onboarding');
   });
 });

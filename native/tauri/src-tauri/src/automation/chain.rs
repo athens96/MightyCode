@@ -43,6 +43,12 @@ const MAX_FROM_OUTSIDE: usize = 64;
 
 /// A trigger's request `prompt` goes to `pane`; `outside`: someone outside began it.
 pub(crate) fn sent(pane: &str, prompt: &str, outside: bool) {
+    // MC-187: a recipe's request is the one its work step made, known only now: the depth `deeper` left empty gets these words.
+    if let Some(chained) = lock(&CHAINED).get_mut(pane)
+        && chained.1.is_empty()
+    {
+        chained.1 = prompt.trim().to_string();
+    }
     keep_sent(lock(&FROM_OUTSIDE).entry(pane.to_string()).or_default(), prompt, outside);
 }
 
@@ -212,17 +218,22 @@ pub fn on_event(host: &Arc<Host>, event: &ControlEvent) {
             if let Some(target) = action.bot() {
                 let target_pane = host.view().snapshot.bot_pane(&target).map(|p| p.id().to_string());
                 if let Some(target_pane) = target_pane {
-                    let sent = match action.kind {
-                        mighty_core::automation::spec::ActionKind::Run => {
-                            match mighty_core::automation::action::run_command(&action.with, Some(event)) {
-                                Ok(command) => mighty_core::automation::action::run_prompt(&command, &action.prompt, Some(event)),
-                                Err(_) => prompt_with_event(&action.prompt, event),
+                    // A recipe sends the prompt of its work step, not `action.prompt`: its words are put in when it is sent (`sent`).
+                    let sent = if !action.steps.is_empty() {
+                        String::new()
+                    } else {
+                        match action.kind {
+                            mighty_core::automation::spec::ActionKind::Run => {
+                                match mighty_core::automation::action::run_command(&action.with, Some(event)) {
+                                    Ok(command) => mighty_core::automation::action::run_prompt(&command, &action.prompt, Some(event)),
+                                    Err(_) => prompt_with_event(&action.prompt, event),
+                                }
                             }
+                            _ => prompt_with_event(&action.prompt, event),
                         }
-                        _ => prompt_with_event(&action.prompt, event),
-                    }
-                    .trim()
-                    .to_string();
+                        .trim()
+                        .to_string()
+                    };
                     lock(&CHAINED).insert(target_pane, (depth + 1, sent));
                 }
             }
@@ -263,5 +274,15 @@ mod tests {
         assert_eq!(depth_of(&chained, "p", Some("go on")), 2);
         assert_eq!(depth_of(&chained, "p", Some("a request of the person")), 0, "the person asked it since");
         assert_eq!(depth_of(&chained, "q", Some("go on")), 0);
+    }
+
+    #[test]
+    fn a_recipe_s_chain_depth_follows_the_prompt_it_really_sent() {
+        // `deeper` leaves the words empty for a recipe; the request that goes out fills them, and the depth is then found by them.
+        lock(&CHAINED).insert("pane-recipe".into(), (3, String::new()));
+        sent("pane-recipe", "  work step words \n", false);
+        let chained = lock(&CHAINED).clone();
+        assert_eq!(depth_of(&chained, "pane-recipe", Some("work step words")), 3);
+        assert_eq!(depth_of(&chained, "pane-recipe", Some("something else")), 0);
     }
 }

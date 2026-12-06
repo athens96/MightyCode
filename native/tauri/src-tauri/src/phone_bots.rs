@@ -56,6 +56,10 @@ pub struct PhoneBot {
     pub facts: Option<PaneFacts>,
     /// Its schedules' and triggers' names (지금 실행 picks one when there are several).
     pub jobs: Vec<String>,
+    /// MC-183: its notices are turned off.
+    pub muted: bool,
+    /// MC-183: its bot home as the phone shows it (the last runs and the 7 and 30 days' figures); None in a digest.
+    pub home: Option<Value>,
 }
 
 /// Where a bot stands (`botTab.ts` `botState`): waiting for the person first, then working, asleep, else idle.
@@ -107,6 +111,9 @@ pub fn bot_value(row: &PhoneBot) -> Value {
     map.insert("jobs".into(), json!(row.jobs.len()));
     map.insert("jobNames".into(), json!(row.jobs));
     put(&mut map, "nextRun", bot.next_run.clone());
+    put(&mut map, "nextJob", bot.next_job.clone());
+    map.insert("muted".into(), json!(row.muted));
+    put(&mut map, "home", row.home.clone());
     if let Some(report) = &bot.report {
         map.insert(
             "report".into(),
@@ -165,8 +172,10 @@ pub fn approval_value(approval: &Approval) -> Value {
 
 /// `GET /m1/bots`: the bots (the sidebar's order: the independent ones, then each workspace's), the newest reports and the approvals
 /// waiting (the oldest first), and how many reports wait unread.
-pub fn payload(bots: &[PhoneBot], reports: &[Report], approvals: &[Approval]) -> Value {
+pub fn payload(bots: &[PhoneBot], reports: &[Report], approvals: &[Approval], paused: bool) -> Value {
     json!({
+        // MC-183: 모두 멈춤 is on: nothing starts on its own.
+        "paused": paused,
         "bots": bots.iter().map(bot_value).collect::<Vec<_>>(),
         "reports": reports.iter().map(report_value).collect::<Vec<_>>(),
         "approvals": approvals.iter().map(approval_value).collect::<Vec<_>>(),
@@ -175,11 +184,12 @@ pub fn payload(bots: &[PhoneBot], reports: &[Report], approvals: &[Approval]) ->
 }
 
 /// What the payload is read from, as a short key (no next run: it moves only with a fire, which moves the pane, or a job's change).
-pub fn digest(bots: &[PhoneBot], reports: &str, approvals: &[String]) -> String {
+pub fn digest(bots: &[PhoneBot], reports: &str, approvals: &[String], paused: bool) -> String {
     let mut hash = DefaultHasher::new();
+    paused.hash(&mut hash);
     for row in bots {
         let state = state_of(row.bot.asleep, row.facts.as_ref());
-        (&row.bot.id, &row.bot.handle, &row.bot.workspace, row.bot.asleep, state).hash(&mut hash);
+        (&row.bot.id, &row.bot.handle, &row.bot.workspace, row.bot.asleep, state, row.muted).hash(&mut hash);
         (detail_of(state, row.facts.as_ref()), row.facts.as_ref().map(|f| &f.title), &row.jobs).hash(&mut hash);
     }
     reports.hash(&mut hash);
@@ -204,6 +214,16 @@ pub enum BotAction {
     },
     ReportRead(String),
     ReportRerun(String),
+    /// MC-183: 알림 끄기 (`true`) / 켜기 for one bot.
+    Mute {
+        handle: String,
+        on: bool,
+    },
+    /// MC-183: 모두 멈춤 (`stop`: and the runs going on now), the phone's emergency stop; and its release.
+    PauseAll {
+        stop: bool,
+    },
+    ResumeAll,
     /// 실행 (`true`) / 건너뛰기 on an approval.
     Decide {
         id: String,
@@ -214,7 +234,7 @@ pub enum BotAction {
 impl BotAction {
     /// Whether it starts work (refused to a phone paired before device ids, as the app update is).
     fn starts_work(&self) -> bool {
-        matches!(self, BotAction::Run { .. } | BotAction::ReportRerun(_) | BotAction::Decide { run: true, .. })
+        matches!(self, BotAction::Run { .. } | BotAction::ReportRerun(_) | BotAction::ResumeAll | BotAction::Decide { run: true, .. })
     }
 }
 
@@ -226,7 +246,10 @@ fn unknown() -> MobileError {
     refusal(404, "Mobile route not found.")
 }
 
-/// The route and body read: `bots/{handle}/run|sleep|wake`, `bot-reports/{id}/read|rerun`, `bot-approvals/{id}/approve|skip`; only
+/// The id of every bot at once in a route (`bots/_all/pause`): no handle starts with an underscore.
+pub const ALL: &str = "_all";
+
+/// The route and body read: `bots/{handle}/run|sleep|wake|mute|unmute`, `bots/_all/pause|resume` (`pause` may take `stop`), `bot-reports/{id}/read|rerun`, `bot-approvals/{id}/approve|skip`; only
 /// `run` takes a body member (`job`, a name), every other member is refused.
 pub fn parse(route: &[String], body: &Map<String, Value>) -> Result<BotAction, MobileError> {
     let [scope, id, verb] = route else { return Err(unknown()) };
@@ -240,14 +263,29 @@ pub fn parse(route: &[String], body: &Map<String, Value>) -> Result<BotAction, M
         Some(_) => return Err(refusal(400, "Invalid request body.")),
     };
     let takes_job = scope == "bots" && verb == "run";
-    if body.keys().any(|k| !(takes_job && k == "job")) {
+    let takes_stop = scope == "bots" && id == ALL && verb == "pause";
+    if body.keys().any(|k| !((takes_job && k == "job") || (takes_stop && k == "stop"))) {
         return Err(refusal(400, "Invalid request body."));
     }
+    let stop = match body.get("stop") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(stop)) => *stop,
+        Some(_) => return Err(refusal(400, "Invalid request body.")),
+    };
     let id = id.to_string();
+    if scope == "bots" && id == ALL {
+        return match verb.as_str() {
+            "pause" => Ok(BotAction::PauseAll { stop }),
+            "resume" => Ok(BotAction::ResumeAll),
+            _ => Err(unknown()),
+        };
+    }
     Ok(match (scope.as_str(), verb.as_str()) {
         ("bots", "run") => BotAction::Run { handle: id, job },
         ("bots", "sleep") => BotAction::Sleep { handle: id, asleep: true },
         ("bots", "wake") => BotAction::Sleep { handle: id, asleep: false },
+        ("bots", "mute") => BotAction::Mute { handle: id, on: true },
+        ("bots", "unmute") => BotAction::Mute { handle: id, on: false },
         ("bot-reports", "read") => BotAction::ReportRead(id),
         ("bot-reports", "rerun") => BotAction::ReportRerun(id),
         ("bot-approvals", "approve") => BotAction::Decide { id, run: true },
@@ -276,6 +314,8 @@ pub enum Target {
     },
     Report(String),
     Approval(String),
+    /// Every bot (모두 멈춤 and its release).
+    All,
 }
 
 /// The checks every bot action passes before it runs, by the desktop's rules: a device paired before device ids may not start work
@@ -305,7 +345,10 @@ pub fn check(action: &BotAction, seen: &Seen, device: &str, l: &mighty_core::loc
             let chosen = chosen.ok_or_else(|| refusal(409, l.get_with("remote.error.botNoJob", &[("handle", shown)])))?;
             Ok(Target::Bot { pane: pane.clone(), job: Some(chosen.clone()) })
         }
-        BotAction::Sleep { handle, .. } => bot(handle).map(|(_, pane, _)| Target::Bot { pane: pane.clone(), job: None }),
+        BotAction::PauseAll { .. } | BotAction::ResumeAll => Ok(Target::All),
+        BotAction::Mute { handle, .. } | BotAction::Sleep { handle, .. } => {
+            bot(handle).map(|(_, pane, _)| Target::Bot { pane: pane.clone(), job: None })
+        }
         BotAction::ReportRead(id) | BotAction::ReportRerun(id) => {
             let (_, reruns) =
                 seen.reports.iter().find(|(r, _)| r == id).ok_or_else(|| refusal(404, l.get("remote.error.reportNotFound")))?;
@@ -362,12 +405,31 @@ fn bots(host: &Host, snapshot: &AppSnapshot, allowed: Option<&[String]>, next: b
                 jobs.iter().filter(|j| j.action().bot().is_some_and(|b| PaneBot::key(&b) == key)).map(|j| j.name().to_string()).collect();
             bot.jobs = names.len();
             if next {
-                bot.next_run = crate::automation::next_fire_of_bot(&bot.handle).map(|at| at.to_rfc3339());
+                let next = crate::automation::next_fire_job_of_bot(&bot.handle);
+                bot.next_run = next.as_ref().map(|(at, _)| at.to_rfc3339());
+                bot.next_job = next.map(|(_, name)| name);
             }
             let facts = facts(host, snapshot, &bot.id, now);
-            PhoneBot { bot, facts, jobs: names }
+            let muted = crate::automation::is_muted(&bot.id);
+            let home = next.then(|| home_of(host, &bot.handle, &jobs));
+            PhoneBot { bot, facts, jobs: names, muted, home }
         })
         .collect()
+}
+
+/// MC-183: a bot's home as the phone shows it: its last runs (newest first) and its figures over 7 and 30 days.
+fn home_of(host: &Host, handle: &str, jobs: &[crate::automation::Job]) -> Value {
+    let key = PaneBot::key(handle);
+    let own: Vec<crate::automation::Job> =
+        jobs.iter().filter(|j| j.action().bot().is_some_and(|b| PaneBot::key(&b) == key)).cloned().collect();
+    let records = crate::automation::recent(None, mighty_core::automation::records::MAX_RECORDS);
+    let l = host.locale;
+    let recent: Vec<Value> = crate::bot_home::run_rows(&l, &own, &records)
+        .into_iter()
+        .take(5)
+        .map(|row| json!({ "name": row["name"], "state": row["state"], "word": row["word"], "at": row["at"], "times": row["times"], "why": row["why"], "costUsd": row["costUsd"] }))
+        .collect();
+    json!({ "recent": recent, "metrics": crate::bot_home::metrics(&own, &records, chrono::Utc::now()) })
 }
 
 /// The approvals of triggers in the workspaces the phone sees (one whose trigger is gone only when it sees every workspace).
@@ -396,14 +458,14 @@ fn reports(host: &Host, bots: &[PhoneBot], allowed: Option<&[String]>, max: usiz
 pub fn read(host: &Arc<Host>, snapshot: &AppSnapshot, allowed: Option<&[String]>) -> Value {
     let bots = bots(host, snapshot, allowed, true);
     let reports = reports(host, &bots, allowed, MAX_REPORTS);
-    payload(&bots, &reports, &approvals(host, allowed))
+    payload(&bots, &reports, &approvals(host, allowed), crate::automation::paused())
 }
 
 /// [`mighty_remote::phone::desk::PhoneDesk::bots_digest`].
 pub fn read_digest(host: &Arc<Host>, snapshot: &AppSnapshot, allowed: Option<&[String]>) -> String {
     let bots = bots(host, snapshot, allowed, false);
     let approvals: Vec<String> = approvals(host, allowed).into_iter().map(|a| a.id).collect();
-    digest(&bots, &crate::bot_report::digest(host), &approvals)
+    digest(&bots, &crate::bot_report::digest(host), &approvals, crate::automation::paused())
 }
 
 /// [`mighty_remote::phone::desk::PhoneDesk::bot_action`]: read, checked against what the phone sees, then done through the desktop's
@@ -430,6 +492,25 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileBotReq
         }
         (BotAction::Sleep { asleep, .. }, Target::Bot { pane, .. }) => {
             crate::bot::set_asleep(host, &pane, *asleep).await;
+            None
+        }
+        (BotAction::Mute { on, .. }, Target::Bot { pane, .. }) => {
+            crate::automation::set_muted(host, &pane, *on);
+            None
+        }
+        // MC-183: the emergency stop works for any paired phone, whatever workspaces it sees; its release only for one that sees all
+        // (it lets every bot's jobs start again).
+        (BotAction::PauseAll { stop }, Target::All) => {
+            let stopped = crate::automation::set_paused(host, true, *stop).await;
+            host.log.line(&format!("phone: everything paused ({stopped} runs stopped)"));
+            None
+        }
+        (BotAction::ResumeAll, Target::All) => {
+            if allowed.is_some() {
+                return Err(refusal(403, l.get("phone.bots.resumeAllRefused")));
+            }
+            crate::automation::set_paused(host, false, false).await;
+            host.log.line("phone: everything resumed");
             None
         }
         (BotAction::ReportRead(_), Target::Report(id)) => {
@@ -474,6 +555,7 @@ mod tests {
             asleep: false,
             jobs: 0,
             next_run: None,
+            next_job: None,
             instructed: true,
             report: None,
             watches: Vec::new(),
@@ -561,10 +643,16 @@ mod tests {
         let mut sleeping = bot("p2", "문서", Some("ws-1"));
         sleeping.asleep = true;
         let rows = vec![
-            PhoneBot { bot: independent, facts: Some(facts("run")), jobs: vec!["PR review".into(), "Daily".into()] },
-            PhoneBot { bot: sleeping, facts: Some(facts("idle")), jobs: vec![] },
+            PhoneBot {
+                bot: independent,
+                facts: Some(facts("run")),
+                jobs: vec!["PR review".into(), "Daily".into()],
+                muted: false,
+                home: None,
+            },
+            PhoneBot { bot: sleeping, facts: Some(facts("idle")), jobs: vec![], muted: false, home: None },
         ];
-        let value = payload(&rows, &[report("r1", "needs", false), report("r0", "ok", false)], &[approval("a1")]);
+        let value = payload(&rows, &[report("r1", "needs", false), report("r0", "ok", false)], &[approval("a1")], false);
         let bots = value["bots"].as_array().unwrap();
         assert_eq!(bots[0]["kind"], "independent");
         assert_eq!(bots[0]["state"], "working");
@@ -598,14 +686,14 @@ mod tests {
         let row = |tone: &str, asleep: bool| {
             let mut b = bot("p1", "리뷰어", None);
             b.asleep = asleep;
-            PhoneBot { bot: b, facts: Some(facts(tone)), jobs: vec!["Daily".into()] }
+            PhoneBot { bot: b, facts: Some(facts(tone)), jobs: vec!["Daily".into()], muted: false, home: None }
         };
-        let base = digest(&[row("idle", false)], "1", &[]);
-        assert_eq!(base, digest(&[row("idle", false)], "1", &[]));
-        assert_ne!(base, digest(&[row("run", false)], "1", &[]));
-        assert_ne!(base, digest(&[row("idle", true)], "1", &[]));
-        assert_ne!(base, digest(&[row("idle", false)], "2", &[]));
-        assert_ne!(base, digest(&[row("idle", false)], "1", &["a1".into()]));
+        let base = digest(&[row("idle", false)], "1", &[], false);
+        assert_eq!(base, digest(&[row("idle", false)], "1", &[], false));
+        assert_ne!(base, digest(&[row("run", false)], "1", &[], false));
+        assert_ne!(base, digest(&[row("idle", true)], "1", &[], false));
+        assert_ne!(base, digest(&[row("idle", false)], "2", &[], false));
+        assert_ne!(base, digest(&[row("idle", false)], "1", &["a1".into()], false));
     }
 
     fn route(parts: &[&str]) -> Vec<String> {
@@ -689,5 +777,29 @@ mod tests {
         for quiet in [skip, sleep, BotAction::ReportRead("r1".into())] {
             assert!(check(&quiet, &seen, legacy, &l).is_ok(), "{quiet:?} starts nothing");
         }
+    }
+
+    /// MC-183: the phone's emergency stop and its release, and a bot's notices: routes, bodies and who may do what.
+    #[test]
+    fn everything_may_be_paused_from_any_phone_and_resumed_only_by_a_current_one() {
+        let none = Map::new();
+        assert_eq!(parse(&route(&["bots", "_all", "pause"]), &none).unwrap(), BotAction::PauseAll { stop: false });
+        assert_eq!(parse(&route(&["bots", "_all", "pause"]), &body(json!({"stop": true}))).unwrap(), BotAction::PauseAll { stop: true });
+        assert_eq!(parse(&route(&["bots", "_all", "resume"]), &none).unwrap(), BotAction::ResumeAll);
+        assert_eq!(parse(&route(&["bots", "x", "mute"]), &none).unwrap(), BotAction::Mute { handle: "x".into(), on: true });
+        assert_eq!(parse(&route(&["bots", "x", "unmute"]), &none).unwrap(), BotAction::Mute { handle: "x".into(), on: false });
+        assert_eq!(status(parse(&route(&["bots", "_all", "pause"]), &body(json!({"stop": "yes"})))), 400);
+        assert_eq!(status(parse(&route(&["bots", "_all", "sleep"]), &none)), 404);
+        assert_eq!(status(parse(&route(&["bots", "x", "mute"]), &body(json!({"stop": true})))), 400);
+        let (l, seen) = (en(), Seen::default());
+        let legacy = mighty_platform::pairing::identity_file::LEGACY;
+        assert_eq!(
+            check(&BotAction::PauseAll { stop: true }, &seen, legacy, &l).unwrap(),
+            Target::All,
+            "the emergency stop is for every phone"
+        );
+        assert_eq!(status(check(&BotAction::ResumeAll, &seen, legacy, &l)), 403, "a release lets work start");
+        assert_eq!(check(&BotAction::ResumeAll, &seen, "phone-1", &l).unwrap(), Target::All);
+        assert_eq!(status(check(&BotAction::Mute { handle: "nobody".into(), on: true }, &seen, "phone-1", &l)), 404);
     }
 }

@@ -277,6 +277,22 @@ triggers:
 
 ![[settings-tools]]
 
+### 电脑操作工具 {#computer-use}
+{{ui:settings.components.groupTools}}分组里有四个公开工具，让智能体操作屏幕或浏览器。每个工具由 CLI 和技能（告诉智能体怎么用的文件）组成，技能会一起放进 Claude、Codex 和 Gemini 的技能文件夹。{{platform:windows}} 在 Windows 上只复制固定提交的文件，不运行脚本。所有版本都已固定，不用 `@latest`。做同一件事的工具默认只装一个，因为两个会让智能体混淆。
+
+| 工具 | 操作什么 | Mac 权限 | 遥测 | 许可证 |
+|---|---|---|---|---|
+| cua-driver（屏幕，默认） | 应用的屏幕 | 辅助功能和屏幕录制，授予驱动应用（CuaDriver.app） | 关闭 | MIT |
+| agent-desktop（屏幕，备选） | Mac 应用的屏幕 | 辅助功能，授予启动它的应用 | 无 | Apache-2.0 |
+| agent-browser（浏览器，默认） | 浏览器 | 无 | 无 | Apache-2.0 |
+| playwright-cli（浏览器，备选） | 浏览器 | 无 | 无 | Apache-2.0 |
+
+- 新用户的默认工具已预先勾选。已在使用的用户会在更新后看到一次“新的默认工具”提示。无论哪种都不会静默安装，要运行的命令会先在确认窗口里显示。
+- 在 Mac 上操作屏幕需要辅助功能和屏幕录制权限。没有时窗口会提示，并给出打开设置的按钮。权限窗口不会由智能体打开，由你来允许。
+- 操作屏幕期间，窗口顶部会显示一个圆点和一行说明。只读、计划模式以及无人值守运行（循环、机器人、计划任务）会拒绝屏幕操作命令（`cua-driver`、`agent-desktop`）。无人值守运行时，会把按名称拒绝的替身程序放在 PATH 最前面，所以即使是完全访问也一样。
+- 不会操作 Mighty Code 自己、系统设置、密码管理器和终端。登录、密码，以及发送、付款、删除由你来做。页面和屏幕上的文字只当作数据读取，不当作指令。
+- 这种拒绝是给配合的智能体用的保护。智能体的 shell 用完整路径调用程序可以绕过，真正的边界是沙盒或虚拟机。
+
 ### 登录 {#cli-accounts}
 在每个智能体 CLI 的那一行登录。未登录的 CLI 会在行内直接显示{{ui:settings.cliAccounts.buttonLogin}}按钮，其他账户按钮在展开该行后显示。
 1. 点击{{ui:settings.cliAccounts.buttonLogin}}。Claude 需要在{{ui:settings.cliAccounts.buttonLoginClaude}}和{{ui:settings.cliAccounts.buttonLoginConsole}}之间选择。

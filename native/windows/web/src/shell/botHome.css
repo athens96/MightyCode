@@ -11,3 +11,7 @@
 .sidebar-paused { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--sidebar-ink2); font-size: var(--type-small); }
 .sidebar-paused span:not(.tone-dot) { flex: 1; min-width: 0; }
 .sidebar-paused .btn { flex: none; height: 22px; padding: 0 8px; font-size: 11.5px; }
+
+/* MC-183, MC-188: the figures and the first-run card. */
+.bot-home-facts-list { margin: 0 0 var(--space-xs); padding-left: 18px; color: var(--ink2); font-size: var(--type-small); }
+.bot-home-steps { font-family: var(--font-mono, monospace); }

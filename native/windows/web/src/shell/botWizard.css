@@ -146,3 +146,11 @@ section.bot-wizard-limit { padding: 9px 11px; border: 1px solid var(--line); bor
 .bot-wizard-ask span { flex: 1 1 220px; min-width: 0; }
 .bot-wizard-vars { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .bot-wizard-vars code { padding: 0 5px; border: 1px solid var(--line); border-radius: 5px; background: var(--subtle); color: var(--ink2); font-family: var(--font-mono); font-size: var(--type-small); }
+
+/* MC-188: 말로 봇 만들기 above the gallery. */
+.bot-wizard-words { display: flex; flex-direction: column; gap: var(--space-xs); padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.bot-wizard-words-title { font-weight: 600; font-size: var(--type-row); }
+.bot-wizard-words textarea { resize: vertical; width: 100%; }
+.bot-wizard-words-row { display: flex; align-items: center; gap: var(--space-sm); justify-content: space-between; }
+.bot-wizard-words-row small { flex: 1; min-width: 0; }
+.bot-wizard-presets { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-left: 6px; }

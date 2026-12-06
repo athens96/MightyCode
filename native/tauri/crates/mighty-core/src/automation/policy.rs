@@ -70,7 +70,7 @@ impl Policy {
 
     /// How many of its runs may go at once: as set, else 1 for `develop` and `run`; None for no limit.
     pub fn concurrency(&self, action: &Action) -> Option<u32> {
-        self.concurrency.or(matches!(action.kind, ActionKind::Develop | ActionKind::Run).then_some(1))
+        self.concurrency.or(matches!(action.effective_kind(), ActionKind::Develop | ActionKind::Run).then_some(1))
     }
 
     pub fn validate(&self) -> Result<(), String> {

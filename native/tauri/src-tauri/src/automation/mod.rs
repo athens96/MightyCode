@@ -28,6 +28,7 @@ pub mod chain;
 pub mod fire;
 pub mod github;
 pub mod pause;
+pub mod pipeline;
 pub mod policy;
 pub mod precheck;
 pub mod store;
@@ -910,8 +911,13 @@ pub fn note_watches(snapshot: &mighty_core::model::AppSnapshot, bot: &mut mighty
 
 /// The soonest next fire of the bot's runnable schedules.
 pub fn next_fire_of_bot(handle: &str) -> Option<DateTime<Utc>> {
+    next_fire_job_of_bot(handle).map(|(at, _)| at)
+}
+
+/// MC-183: [`next_fire_of_bot`] and the name of the schedule that fire is.
+pub fn next_fire_job_of_bot(handle: &str) -> Option<(DateTime<Utc>, String)> {
     let next = next_fires();
-    jobs_of_bot(handle).iter().filter(|j| j.runnable()).filter_map(|j| next.get(&j.key).copied()).min()
+    jobs_of_bot(handle).iter().filter(|j| j.runnable()).filter_map(|j| next.get(&j.key).map(|at| (*at, j.name().to_string()))).min()
 }
 
 /// The bot's name changed: the app's own jobs sent to it follow (a `.mighty.yaml` job keeps what its file says).

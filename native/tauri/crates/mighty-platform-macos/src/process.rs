@@ -401,6 +401,25 @@ pub(crate) fn pipe_pair() -> Result<(OwnedFd, OwnedFd)> {
     Ok((above_standard(read)?, above_standard(write)?))
 }
 
+/// MC-241: a pipe whose ends are above fd 4, so moving them to the DevTools pair's fds 3 and 4 never collides with an end.
+fn devtools_pipe_pair() -> Result<(OwnedFd, OwnedFd)> {
+    let (read, write) = pipe_pair()?;
+    Ok((above(read, 5)?, above(write, 5)?))
+}
+
+fn above(fd: OwnedFd, least: RawFd) -> Result<OwnedFd> {
+    if fd.as_raw_fd() >= least {
+        return Ok(fd);
+    }
+    // SAFETY: duplicates an open descriptor to the lowest free one from `least`, close-on-exec.
+    let moved = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, least) };
+    if moved < least {
+        return Err(last_error());
+    }
+    // SAFETY: the descriptor fcntl just made.
+    Ok(unsafe { OwnedFd::from_raw_fd(moved) })
+}
+
 fn above_standard(fd: OwnedFd) -> Result<OwnedFd> {
     if fd.as_raw_fd() < 3 {
         // SAFETY: duplicates an open descriptor to the lowest free one from 3, close-on-exec.
@@ -515,15 +534,26 @@ fn start(request: &SpawnRequest) -> Result<Child> {
     let (input_read, input_write) = pipe_pair()?;
     let (output_read, output_write) = pipe_pair()?;
     let (error_read, error_write) = pipe_pair()?;
+    // MC-241: `--remote-debugging-pipe` reads its commands from fd 3 and writes its answers to fd 4.
+    let devtools = if request.devtools_pipe { Some((devtools_pipe_pair()?, devtools_pipe_pair()?)) } else { None };
     let mut spawn = Spawn::new()?;
     spawn.dup2(input_read.as_raw_fd(), libc::STDIN_FILENO)?;
     spawn.dup2(output_write.as_raw_fd(), libc::STDOUT_FILENO)?;
     spawn.dup2(error_write.as_raw_fd(), libc::STDERR_FILENO)?;
+    if let Some(((commands_read, _), (_, answers_write))) = &devtools {
+        spawn.dup2(commands_read.as_raw_fd(), 3)?;
+        spawn.dup2(answers_write.as_raw_fd(), 4)?;
+    }
     spawn.chdir(&folder)?;
     spawn.attributes(libc::POSIX_SPAWN_SETPGROUP, true)?;
     let pid = spawn.run(&program, &argv, &environment)?;
     drop(spawn);
     drop((input_read, output_write, error_write));
+    // The app's ends: write the commands, read the answers; the browser's ends close here.
+    let devtools = devtools.map(|((commands_read, commands_write), (answers_read, answers_write))| {
+        drop((commands_read, answers_write));
+        (commands_write, answers_read)
+    });
     track_group(pid);
     // SAFETY: the app's write end of the child's stdin; a write after the child closed its end gets EPIPE, never SIGPIPE.
     unsafe { libc::fcntl(input_write.as_raw_fd(), libc::F_SETNOSIGPIPE, 1) };
@@ -557,13 +587,21 @@ fn start(request: &SpawnRequest) -> Result<Child> {
     let input = pipe::Sender::from_owned_fd(input_write).map_err(PlatformError::Io)?;
     let output = pipe::Receiver::from_owned_fd(output_read).map_err(PlatformError::Io)?;
     let error = pipe::Receiver::from_owned_fd(error_read).map_err(PlatformError::Io)?;
-    Ok(Child::new(
+    let mut child = Child::new(
         pid as u32,
         Box::new(ClosingWriter(Some(input))),
         Box::new(ChildOutput::new(output, shared.clone())),
         Box::new(ChildOutput::new(error, shared.clone())),
         Arc::new(MacChild(shared)),
-    ))
+    );
+    if let Some((commands_write, answers_read)) = devtools {
+        // SAFETY: the app's write end of the commands pipe; a write after the browser went gets EPIPE, never SIGPIPE.
+        unsafe { libc::fcntl(commands_write.as_raw_fd(), libc::F_SETNOSIGPIPE, 1) };
+        let writer = pipe::Sender::from_owned_fd(commands_write).map_err(PlatformError::Io)?;
+        let reader = pipe::Receiver::from_owned_fd(answers_read).map_err(PlatformError::Io)?;
+        child.devtools = Some((Box::new(reader), Box::new(writer)));
+    }
+    Ok(child)
 }
 
 /// A detached start (see the module): its process id.

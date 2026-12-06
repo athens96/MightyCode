@@ -232,3 +232,30 @@ async fn control_c_during_the_wait_ends_only_the_wait() {
     child.close().await.unwrap();
     remove(&root);
 }
+
+/// MC-241: a start with `devtools_pipe` gives the child fd 3 to read and fd 4 to write (what `--remote-debugging-pipe` uses), and
+/// the app the other ends; a start without it gives the child neither.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_devtools_pipe_start_gives_the_child_fd_3_to_read_and_fd_4_to_write() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let host = MacProcessHost::new();
+    let script = "printf 'ready\\0' >&4; IFS= read -r -d '' line <&3; printf '%s\\0' \"echo:$line\" >&4";
+    let mut request = SpawnRequest::new("/bin/sh", ["-c", script], "/tmp");
+    request.devtools_pipe = true;
+    let mut child = host.spawn(request).await.unwrap();
+    let (reader, mut writer) = child.devtools.take().expect("the app's ends");
+    let mut reader = BufReader::new(reader);
+    let mut first = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), reader.read_until(0, &mut first)).await.unwrap().unwrap();
+    assert_eq!(first, b"ready\0");
+    writer.write_all(b"hello\0").await.unwrap();
+    let mut second = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), reader.read_until(0, &mut second)).await.unwrap().unwrap();
+    assert_eq!(second, b"echo:hello\0");
+    child.close().await.unwrap();
+
+    // Without the flag fd 3 and fd 4 are not open in the child.
+    let probe = SpawnRequest::new("/bin/sh", ["-c", "echo x >&4"], "/tmp");
+    let captured = capture(&host, probe, None, Duration::from_secs(10), 1 << 20).await.unwrap();
+    assert_ne!(captured.exit_code, 0);
+}

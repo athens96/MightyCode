@@ -7,6 +7,9 @@ import type {
   MobileBot,
   MobileBotApproval,
   MobileBotReport,
+  MobileBotHome,
+  MobileBotMetrics,
+  MobileBotRun,
   MobileBots,
 } from '@/api/types';
 import type { Tone } from '@/lib/status-tone';
@@ -86,20 +89,42 @@ export function statusLine(bot: MobileBot, nextRun: string | undefined, t: Trans
     case 'asleep':
       return t('bot.sidebar.asleep');
     case 'idle':
-      if (nextRun) return t('bot.sidebar.nextRun', { at: nextRun });
+      if (nextRun) return bot.nextJob ? t('bot.sidebar.nextRunJob', { at: nextRun, name: bot.nextJob }) : t('bot.sidebar.nextRun', { at: nextRun });
       return bot.kind === 'workspace' ? (bot.title ?? '') : t('bot.sidebar.independent');
   }
 }
 
 /** A time in words, as the desktop's 봇 tab says a next run: the clock today, else the day and the clock. */
-export function timeWords(iso: string | undefined, now: Date, locale?: string): string | undefined {
+export function timeWords(iso: string | undefined, now: Date, locale?: string, say?: Translate): string | undefined {
   if (!iso) return undefined;
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) return undefined;
   const clock = at.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false });
   const sameDay = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
+  // MC-183: with `say`, a person's words: today, tomorrow, the weekday within the week.
+  if (say) {
+    const day = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+    const ahead = Math.round((day(at) - day(now)) / 86_400_000);
+    if (ahead === 0) return say('bot.time.today', { time: clock });
+    if (ahead === 1) return say('bot.time.tomorrow', { time: clock });
+    if (ahead > 1 && ahead < 7) return say('bot.time.weekday', { day: at.toLocaleDateString(locale, { weekday: 'long' }), time: clock });
+  }
   if (sameDay) return clock;
   return `${at.toLocaleDateString(locale, { month: 'numeric', day: 'numeric' })} ${clock}`;
+}
+
+/** MC-183: a window's figures in one line (the desktop's `metricsLine`). */
+export function metricsWords(m: MobileBotMetrics, t: Translate): string {
+  if (m.runs === 0 && m.quiet === 0) return t('botHome.metrics.none');
+  return [
+    t('botHome.metrics.runs', { count: m.runs }),
+    m.successPercent !== undefined ? t('botHome.metrics.success', { percent: m.successPercent }) : '',
+    t('botHome.metrics.quiet', { count: m.quiet }),
+    t('botHome.metrics.interventions', { count: m.interventions }),
+    m.averageCost !== undefined ? t('botHome.metrics.average', { cost: '$' + m.averageCost.toFixed(2) }) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 /** How many things wait for the person on one host: the approvals and the bots waiting. */
@@ -143,6 +168,33 @@ function status(value: unknown): BotReportStatus {
   return typeof value === 'string' && STATUSES.has(value) ? (value as BotReportStatus) : 'report';
 }
 
+function parseHome(value: unknown): MobileBotHome | undefined {
+  const raw = record(value);
+  if (!raw) return undefined;
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  const recent = list(raw.recent).flatMap((item) => {
+    const run = record(item);
+    const name = text(run?.name);
+    if (!run || name === undefined) return [];
+    const out: MobileBotRun = { name, state: text(run.state) ?? '', word: text(run.word) ?? '', at: text(run.at) ?? '', times: num(run.times) ?? 1 };
+    const why = text(run.why);
+    if (why) out.why = why;
+    return [out];
+  });
+  const metrics = list(raw.metrics).flatMap((item) => {
+    const m = record(item);
+    const days = num(m?.days);
+    if (!m || days === undefined) return [];
+    const out: MobileBotMetrics = { days, runs: num(m.runs) ?? 0, quiet: num(m.quiet) ?? 0, interventions: num(m.interventions) ?? 0 };
+    const success = num(m.successPercent);
+    if (success !== undefined) out.successPercent = success;
+    const average = num(m.averageCost);
+    if (average !== undefined) out.averageCost = average;
+    return [out];
+  });
+  return { recent, metrics };
+}
+
 function parseBot(value: unknown): MobileBot | undefined {
   const raw = record(value);
   const id = text(raw?.id);
@@ -169,6 +221,11 @@ function parseBot(value: unknown): MobileBot | undefined {
   if (title !== undefined) bot.title = title;
   const nextRun = text(raw.nextRun);
   if (nextRun) bot.nextRun = nextRun;
+  const nextJob = text(raw.nextJob);
+  if (nextJob) bot.nextJob = nextJob;
+  if (raw.muted === true) bot.muted = true;
+  const home = parseHome(raw.home);
+  if (home) bot.home = home;
   if (report && text(report.id)) {
     bot.report = {
       id: text(report.id) ?? '',
@@ -251,5 +308,6 @@ export function parseBots(value: unknown): MobileBots {
     reports,
     approvals,
     unread: typeof raw?.unread === 'number' ? raw.unread : reports.filter((r) => r.unread).length,
+    paused: raw?.paused === true,
   };
 }

@@ -946,6 +946,42 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
       expect(store.getState().loops.loops).toHaveLength(1);
     });
 
+    it('applies a delta push: changed records replace, the rest stay, the host order wins (MC-239)', () => {
+      const store = new Store();
+      const [a, b] = [makeLoop({ id: 'a' }), makeLoop({ id: 'b' })];
+      store.dispatch({ kind: 'loops', enabled: true, loops: [a, b] });
+      store.dispatch({ kind: 'loops', rev: 1, enabled: true, loops: [a, b] });
+      store.dispatch({ kind: 'loops', delta: true, rev: 2, order: ['a', 'b'], loops: [{ ...a, goal: 'changed' }] });
+      expect(store.getState().loops.loops.map((l) => [l.id, l.goal])).toEqual([['a', 'changed'], ['b', b.goal]]);
+      const c = makeLoop({ id: 'c' });
+      store.dispatch({ kind: 'loops', delta: true, rev: 3, order: ['c', 'a'], loops: [c] });
+      expect(store.getState().loops.loops.map((l) => l.id)).toEqual(['c', 'a']);
+      expect(store.getState().loops.enabled).toBe(true);
+    });
+
+    it('orders pushes by revision: a stale delta or whole list is dropped, a gap asks for the whole list (MC-239)', () => {
+      const store = new Store();
+      const a = makeLoop({ id: 'a' });
+      // A delta before any baseline cannot apply: the page asks for the whole list.
+      store.dispatch({ kind: 'loops', delta: true, rev: 5, order: ['a'], loops: [a] });
+      expect(store.getState().loops.needsResync).toBe(true);
+      expect(store.getState().loops.loops).toHaveLength(0);
+      // The whole list read at rev 4 arrives after that delta (rev 5) was dropped: taken, and the resync flag clears.
+      store.dispatch({ kind: 'loops', enabled: true, rev: 4, loops: [a] });
+      expect(store.getState().loops.needsResync).toBeUndefined();
+      store.dispatch({ kind: 'loops', delta: true, rev: 5, order: ['a'], loops: [{ ...a, goal: 'new' }] });
+      expect(store.getState().loops.loops[0]?.goal).toBe('new');
+      // An older whole list (it crossed the push) never overwrites it, and an old delta is ignored.
+      store.dispatch({ kind: 'loops', enabled: true, rev: 4, loops: [a] });
+      expect(store.getState().loops.loops[0]?.goal).toBe('new');
+      store.dispatch({ kind: 'loops', delta: true, rev: 5, order: ['a'], loops: [a] });
+      expect(store.getState().loops.loops[0]?.goal).toBe('new');
+      // A gap (rev 7 after 5) is not applied and asks again.
+      store.dispatch({ kind: 'loops', delta: true, rev: 7, order: ['a'], loops: [a] });
+      expect(store.getState().loops.needsResync).toBe(true);
+      expect(store.getState().loops.loops[0]?.goal).toBe('new');
+    });
+
     it('shows a requested pause as pausing until the loop really pauses', () => {
       expect(stateChip(makeLoop({ state: 'running', pausing: true }), t)).toEqual({ label: '멈추는 중', tone: 'wait' });
       expect(stateChip(makeLoop({ state: 'paused', pausing: false }), t).label).toBe('잠시 멈춤');

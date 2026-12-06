@@ -541,7 +541,38 @@ export interface MobileBot {
   jobNames: string[];
   /** RFC 3339. */
   nextRun?: string;
+  /** MC-183: the schedule that next run is. */
+  nextJob?: string;
+  /** MC-183: its notices are turned off. */
+  muted?: boolean;
+  /** MC-183: its last runs and its figures over 7 and 30 days. */
+  home?: MobileBotHome;
   report?: MobileBotLastReport;
+}
+
+/** MC-183: a bot's runs over the last `days` days. */
+export interface MobileBotMetrics {
+  days: number;
+  runs: number;
+  successPercent?: number;
+  quiet: number;
+  interventions: number;
+  averageCost?: number;
+}
+
+/** MC-183: one run of a bot's home. */
+export interface MobileBotRun {
+  name: string;
+  state: string;
+  word: string;
+  at: string;
+  times: number;
+  why?: string;
+}
+
+export interface MobileBotHome {
+  recent: MobileBotRun[];
+  metrics: MobileBotMetrics[];
 }
 
 /** One line of a report: its words and, at most, an http(s) link. */
@@ -591,6 +622,8 @@ export interface MobileBots {
   reports: MobileBotReport[];
   approvals: MobileBotApproval[];
   unread: number;
+  /** MC-183: 모두 멈춤 is on (nothing starts on its own). */
+  paused: boolean;
 }
 
 /** `POST` on a bot, a report or an approval: done, with the desktop's words when it has some. */
@@ -599,7 +632,7 @@ export interface MobileBotAnswer {
   note?: string;
 }
 
-export type BotVerb = 'run' | 'sleep' | 'wake';
+export type BotVerb = 'run' | 'sleep' | 'wake' | 'mute' | 'unmute';
 export type BotReportVerb = 'read' | 'rerun';
 export type BotApprovalVerb = 'approve' | 'skip';
 

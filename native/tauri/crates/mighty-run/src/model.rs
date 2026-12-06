@@ -95,7 +95,7 @@ pub struct StartRunRequest {
     pub kept: Option<KeptState>,
     /// MC-226 / MC-227: one-shot usage-limit handoff prefix prepended to the runner's prompt without polluting the visible transcript.
     pub handoff_prefix: Option<String>,
-    /// MC-166: true when launched by an unattended path (loop, bot, schedule, trigger); blocks screen-hand CLIs even under fullAccess.
+    /// MC-166: true when launched by an unattended path (loop, bot, schedule, trigger); blocks screen-hand CLIs even under fullAccess (MC-252: through deny shims first on PATH, see `computer_use::prepend_screen_denied_shims`).
     pub unattended: bool,
     /// MC-166: appends computer-use safety guidance to system/developer instructions when computer-use skills are installed.
     pub computer_use_guidance: bool,

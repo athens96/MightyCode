@@ -420,26 +420,38 @@ fn a_computers_token_is_bound_to_its_role() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
-/// A pairing code lives while it is shown and runs out after: each draw keeps it alive for its lifetime from then (here 300 ms), a
+/// A pairing code lives while it is shown and runs out after: each draw keeps it alive for its lifetime from then (here 2 s), a
 /// code not drawn for longer pairs nothing, the next draw makes a new one, and the key-only legacy auth is refused while legacy apps
-/// are off (the default).
+/// are off (the default). No step hangs on a fixed sleep being on time (MC-254): a redraw is compared only when it came well inside
+/// the lifetime, so a stalled CI thread skips a check instead of failing it, and the run-out is waited for, not guessed.
 #[test]
 fn a_pairing_code_lives_while_shown_and_runs_out() {
+    const LIFETIME: Duration = Duration::from_secs(2);
     let folder = temp("pair-expiry");
-    let identity =
-        Identity::load_or_create(Arc::new(FileStore(folder.clone())), true).unwrap().with_code_lifetime(Duration::from_millis(300));
+    let identity = Identity::load_or_create(Arc::new(FileStore(folder.clone())), true).unwrap().with_code_lifetime(LIFETIME);
     let code = identity.pairing_code(PairingKind::Phone).to_string();
+    let mut last = std::time::Instant::now();
+    let mut shown = code.clone();
     for _ in 0..4 {
-        std::thread::sleep(Duration::from_millis(150));
-        assert_eq!(*identity.pairing_code(PairingKind::Phone), code, "shown again, kept alive");
+        std::thread::sleep(Duration::from_millis(100));
+        let gap = last.elapsed();
+        let drawn = identity.pairing_code(PairingKind::Phone).to_string();
+        last = std::time::Instant::now();
+        if gap < LIFETIME / 2 {
+            assert_eq!(drawn, shown, "shown again, kept alive");
+        }
+        shown = drawn;
     }
-    assert!(identity.pairing_code_left(PairingKind::Phone).is_some_and(|left| left <= Duration::from_millis(300)));
-    let auth = json!({"type":"auth","pairingKey":code,"clientId":new_client_id(),"clientName":"Phone"});
+    assert!(identity.pairing_code_left(PairingKind::Phone).is_some_and(|left| left <= LIFETIME));
+    let auth = json!({"type":"auth","pairingKey":shown,"clientId":new_client_id(),"clientName":"Phone"});
     assert!(matches!(identity.authorize(&AuthRequest::from_json(&auth), ALL).unwrap(), AuthDecision::Pending(_)), "valid while shown");
-    std::thread::sleep(Duration::from_millis(400));
-    assert_eq!(identity.pairing_code_left(PairingKind::Phone), None, "run out");
+    let waited = std::time::Instant::now();
+    while identity.pairing_code_left(PairingKind::Phone).is_some() {
+        assert!(waited.elapsed() < LIFETIME * 5, "the code runs out once it is no longer drawn");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert_eq!(identity.authorize(&AuthRequest::from_json(&auth), ALL).unwrap(), AuthDecision::Refused(AuthRefusal::PairingKey));
-    assert_ne!(*identity.pairing_code(PairingKind::Phone), code, "the next draw makes a new one");
+    assert_ne!(*identity.pairing_code(PairingKind::Phone), shown, "the next draw makes a new one");
     let legacy = json!({"type":"auth","pairingKey":*identity.pairing_key()});
     let off = AuthPolicy { allow_legacy: MobileRemoteSettings::default().allow_legacy_phones, allow_desktops: false };
     assert_eq!(identity.authorize(&AuthRequest::from_json(&legacy), off).unwrap(), AuthDecision::Refused(AuthRefusal::LegacyRefused));

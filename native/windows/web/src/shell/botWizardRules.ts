@@ -293,6 +293,8 @@ export interface WizardChoices {
   /** Dollars a day; 0 for no limit. */
   budget: number;
   greet: boolean;
+  /** MC-188: the schedules and triggers are made turned on (off, paused, unless the person says so in the last step). */
+  startOn: boolean;
   /** MC-226: independent bot's usage-limit fallback choice ('' | 'off' | 'auto' | 'claude' | 'codex' | 'gemini'). */
   usageLimitFallback?: string;
 }
@@ -379,6 +381,7 @@ export function choicesFor(model: WizardModel, template: WizardTemplate, earlier
     permission: earlier?.agent === agent ? earlier.permission : '',
     budget: earlier?.budget ?? 3,
     greet: earlier?.greet ?? true,
+    startOn: earlier?.startOn ?? false,
   };
 }
 
@@ -445,7 +448,7 @@ export function jobWatch(template: WizardTemplate, index: number): Watch {
   switch (source.kind) {
     case 'github': return githubWatch(source.event);
     case 'mcp': return source.preset === 'mightywork' ? 'mightywork' : 'other';
-    case 'event': return 'event';
+    case 'event': return eventWatch(source.name);
     case 'standing': return 'standing';
   }
 }
@@ -507,7 +510,7 @@ export function withTriggerRule(choices: WizardChoices, at: { index: number } | 
 // ── MC-104: a trigger's conditions as chips ────────────────────────────────────────────────────────────────────────────────
 
 /** The kinds of event a trigger may watch, each with its own condition presets and known fields. */
-export type Watch = 'pr' | 'ci' | 'issue' | 'release' | 'mightywork' | 'bot' | 'event' | 'standing' | 'other';
+export type Watch = 'pr' | 'ci' | 'issue' | 'release' | 'mightywork' | 'bot' | 'event' | 'loop' | 'standing' | 'other';
 
 export function githubWatch(event: GithubEventName): Watch {
   switch (event) {
@@ -523,16 +526,21 @@ export function extraWatch(job: ExtraJob): Watch {
     case 'schedule': return 'other';
     case 'github': return githubWatch(job.event);
     case 'bot': return 'bot';
-    case 'event': return 'event';
+    case 'event': return eventWatch(job.name);
     case 'mightywork': return 'mightywork';
   }
 }
+
+/** MC-236: a loop's own events (`loop.passed`, `loop.merged`, …) have their own filters; any other event name has none. */
+export const loopEventNames = ['loop.passed', 'loop.merged'] as const;
+export const isLoopEvent = (name: string) => name.trim().startsWith('loop.');
+export const eventWatch = (name: string): Watch => (isLoopEvent(name) ? 'loop' : 'event');
 
 /** A condition in plain words: what the chip says (`label`, its value beside it), the words with the value for the sentence
  *  (`words`), the condition it writes (`field`, `op`, `ifPresent`, `start` its first value), the ones that come and go with it
  *  (`with`: the MightyWork stage's event type) and how its value is picked (`stage`: a MightyWork stage; else typed). */
 export interface ConditionPreset {
-  id: 'base' | 'label' | 'notAuthor' | 'stage' | 'tag' | 'title';
+  id: 'base' | 'label' | 'notAuthor' | 'stage' | 'tag' | 'title' | 'loopBase' | 'loopWorkspace' | 'loopBot';
   label: string;
   words: string;
   field: string;
@@ -555,6 +563,11 @@ const stagePreset = preset({ id: 'stage', label: 'bot.wizard.cond.stage', words:
 const tagPreset = preset({ id: 'tag', label: 'bot.wizard.cond.tag', words: 'bot.wizard.cond.tagWords', field: 'task.tags', op: 'has', hint: 'bot:dev' });
 const titlePreset = preset({ id: 'title', label: 'bot.wizard.cond.title', words: 'bot.wizard.cond.titleWords', field: 'task.title', op: 'matches', hint: '^v\\d+' });
 
+/** MC-236: the recommended filters of a loop's event: merged into the main line (a missing field still passes), one workspace, one bot. */
+const loopBasePreset = preset({ id: 'loopBase', label: 'bot.wizard.cond.base', words: 'bot.wizard.cond.baseWords', field: 'data.baseBranch', op: 'eq', ifPresent: true, start: 'main', hint: 'main' });
+const loopWorkspacePreset = preset({ id: 'loopWorkspace', label: 'bot.wizard.cond.loopWorkspace', words: 'bot.wizard.cond.loopWorkspaceWords', field: 'data.workspace', op: 'eq', hint: 'my-app' });
+const loopBotPreset = preset({ id: 'loopBot', label: 'bot.wizard.cond.loopBot', words: 'bot.wizard.cond.loopBotWords', field: 'data.bot', op: 'eq', hint: '@release' });
+
 /** Each kind's presets, what the + 조건 menu offers: a pull request's, a CI run's or a merge's target branch, label and author
  *  left out; an issue's label; a MightyWork task's stage, tag and title. */
 export const conditionPresets: Record<Watch, readonly ConditionPreset[]> = {
@@ -565,6 +578,7 @@ export const conditionPresets: Record<Watch, readonly ConditionPreset[]> = {
   mightywork: [stagePreset, tagPreset, titlePreset],
   bot: [],
   event: [],
+  loop: [loopBasePreset, loopWorkspacePreset, loopBotPreset],
   standing: [],
   other: [],
 };
@@ -590,6 +604,7 @@ const kindFields: Record<Watch, readonly string[]> = {
   mightywork: ['task.to', 'task.from', 'task.stage', 'task.tags', 'task.title', 'task.key', 'task.version', 'label'],
   bot: [],
   event: [],
+  loop: ['data.title', 'data.workspace', 'data.bot', 'data.branch', 'data.baseBranch', 'data.mergedCommit', 'data.state', 'data.stopReason'],
   standing: ['check.exit', 'check.output', 'check.command'],
   other: [],
 };
@@ -872,6 +887,8 @@ export function createRequest(choices: WizardChoices): Record<string, unknown> {
     permission: choices.permission,
     budget: choices.budget > 0 ? choices.budget : null,
     greet: choices.greet,
+    // MC-188: a template's schedules and triggers start paused: nothing is spent before the person turns them on.
+    startPaused: !choices.startOn,
   };
   if (workspace === null && supportsUsageLimitFallback(choices.agent) && fallback && fallback !== 'off' && fallback !== choices.agent) {
     payload.usageLimitFallback = fallback;

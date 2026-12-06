@@ -98,6 +98,19 @@ pub fn lines(l: &Locale, spec: &BotSpec, origin: &str, permission: &str, home: &
         text if text.is_empty() => line,
         text => format!("{line}\n{text}"),
     };
+    if spec.start_paused && !(schedules.is_empty() && triggers.is_empty()) {
+        lines.push(l.get("bot.approve.paused"));
+    }
+    // MC-187: every step of a recipe, none left out: the sheet is all the person sees before it runs by itself.
+    let with_steps = |mut line: String, action: &mighty_core::automation::spec::Action| {
+        if !action.steps.is_empty() {
+            line.push_str(&format!("\n{}:", l.get("automation.steps.heading")));
+            for (at, step) in action.steps.iter().enumerate() {
+                line.push_str(&format!("\n  {}", whole(&mighty_core::automation::steps::describe(step, at + 1))));
+            }
+        }
+        line
+    };
     for s in &schedules {
         let mut line = format!("• {} · {} · {}", whole(&s.name), crate::automation::kind_word(l, "schedule"), whole(s.when()));
         if !s.action.kind.is_ask() {
@@ -106,7 +119,7 @@ pub fn lines(l: &Locale, spec: &BotSpec, origin: &str, permission: &str, home: &
         if let Some(precheck) = &s.precheck {
             line.push_str(&format!("\n{}: {}", l.get("automation.form.precheck"), whole(precheck)));
         }
-        lines.push(asked(line, &s.action.prompt));
+        lines.push(with_steps(asked(line, &s.action.prompt), &s.action));
     }
     for t in &triggers {
         let words = crate::automation::trigger_spec_words(l, t);
@@ -125,7 +138,7 @@ pub fn lines(l: &Locale, spec: &BotSpec, origin: &str, permission: &str, home: &
         if !policy.is_empty() {
             line.push_str(&format!("\n{}: {}", l.get("automation.form.policy"), whole(&policy.join(" · "))));
         }
-        lines.push(asked(line, &t.action.prompt));
+        lines.push(with_steps(asked(line, &t.action.prompt), &t.action));
     }
     if !replaced.is_empty() {
         lines.push(l.get_with("bot.approve.replaces", &[("names", &replaced.iter().map(|n| whole(n)).collect::<Vec<_>>().join(", "))]));
@@ -259,6 +272,34 @@ mod tests {
             }
             assert!(!text.contains('\u{200B}') && !text.contains("bot.risk") && !text.contains("bot.approve"), "{language}: {text}");
             assert!(all[1].starts_with("⚠️"), "{language}: the warnings come first");
+        }
+    }
+
+    /// MC-187: the sheet lists every step of a recipe, in order, with its command and gate.
+    #[test]
+    fn the_sheet_shows_every_step() {
+        let spec = BotSpec::parse(
+            &serde_json::json!({ "name": "a", "schedules": [{ "name": "s", "cron": "0 9 * * *", "steps": [
+                { "id": "check", "do": "shell", "run": "npm test --hidden-flag" },
+                { "id": "pick", "do": "decide", "prompt": "Urgent? {{steps.check.output}}", "routes": ["quiet", "fix"] },
+                { "id": "work", "do": "develop", "prompt": "Fix it", "when": "steps.pick.route == fix" },
+                { "id": "tell", "do": "report", "prompt": "done" }] }] })
+            .to_string(),
+        )
+        .unwrap();
+        for language in mighty_core::locale::LANGUAGES {
+            let l = Locale::new(language);
+            let text = lines(&l, &spec, "an agent", "manual", "/Users/kim", &[]).join("\n");
+            for part in [
+                "1. check [shell]: npm test --hidden-flag",
+                "2. pick [decide]",
+                "quiet | fix",
+                "3. work [develop]: Fix it (when steps.pick.route == fix)",
+                "4. tell [report]: done",
+            ] {
+                assert!(text.contains(part), "{language}: {part}\n{text}");
+            }
+            assert!(!text.contains("automation.steps"), "{language}: {text}");
         }
     }
 

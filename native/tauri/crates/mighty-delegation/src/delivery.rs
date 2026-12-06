@@ -238,6 +238,9 @@ pub fn notice_text(notice: &Notice) -> String {
             "{head} Your child {child}'s run ended without a new report; its report revision is still {revision}. Call child_status to see where it stands."
         ),
         NoticeKind::FailedToStart => format!("{head} Your child {child} could not be started. Only a human can discard it, from its card."),
+        NoticeKind::WaitingForPermission => format!(
+            "{head} Your child {child}'s run stopped waiting for permission: its agent refused actions it was not allowed to run, and its report revision is still {revision}. It has not failed. Call child_status to see the refused actions and its mode; once a human allows them on the child's card or changes its mode, send it a follow_up to carry on."
+        ),
     }
 }
 

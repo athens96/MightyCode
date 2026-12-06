@@ -47,6 +47,13 @@ pub struct DelegationPaneState {
     pub activity: DelegationPaneActivity,
 }
 
+/// MC-120: a pane whose agent refused actions on its own and waits for a human (an Antigravity card): what it refused, in words.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DelegationPermissionWait {
+    /// Each refused action as one line (`command: git status`), at most the card's actions.
+    pub denied: Vec<String>,
+}
+
 /// `DelegationAgentAvailability`: whether an agent's CLI can run a child, as the app last learnt it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DelegationAgentAvailability {
@@ -81,6 +88,12 @@ pub trait DelegationHost: Send + Sync {
     fn note(&self, text: String, session_id: String) -> BoxFuture<'_, ()> {
         let _ = (text, session_id);
         Box::pin(async {})
+    }
+    /// MC-120: the refusals the pane `session_id` waits on a human for (an Antigravity card), or None when it waits on nothing; a host
+    /// whose agents never refuse on their own keeps this.
+    fn permission_wait(&self, session_id: String) -> BoxFuture<'_, Option<DelegationPermissionWait>> {
+        let _ = session_id;
+        Box::pin(async { None })
     }
     /// Whether the `provider` agent's CLI can run a child, as the app last learnt it (the app never asks a CLI for this); a host that
     /// knows nothing against any agent keeps this.

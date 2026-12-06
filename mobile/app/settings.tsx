@@ -8,6 +8,7 @@ import { liveProgressSettings } from '@/lib/push/live-progress-settings';
 import { PUSH_KINDS, type PushKind } from '@/lib/push/message';
 import { clearAllLiveProgress } from '@/lib/push/runtime';
 import { pushSettings } from '@/lib/push/settings';
+import { tabSettings } from '@/lib/tab-settings';
 import { layout, spacing, useStyles, type Palette } from '@/theme';
 
 const KIND_LABEL: Record<PushKind, string> = {
@@ -26,12 +27,13 @@ async function notificationsAllowed(): Promise<boolean> {
   return PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
 }
 
-/** Which notifications the paired hosts send, whether crash reports go out, and the app's version. */
+/** Which notifications the paired hosts send, whether the beta 봇 tab shows, whether crash reports go out, and the app's version. */
 export default function SettingsScreen() {
   const styles = useStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const settings = useSyncExternalStore(pushSettings.subscribe, pushSettings.get);
   const liveProgress = useSyncExternalStore(liveProgressSettings.subscribe, liveProgressSettings.get);
+  const tabs = useSyncExternalStore(tabSettings.subscribe, tabSettings.get);
   const [allowed, setAllowed] = useState(true);
   const version = Constants.expoConfig?.version;
 
@@ -91,6 +93,14 @@ export default function SettingsScreen() {
             onChange={(value) => setKind(kind, value)}
           />
         ))}
+      </SettingsSection>
+      <SettingsSection title={t('phone.settings.tabs')}>
+        <SettingSwitch
+          label={t('phone.settings.showBots')}
+          caption={t('phone.settings.showBotsHint')}
+          value={tabs.showBots}
+          onChange={(value) => void tabSettings.setShowBots(value)}
+        />
       </SettingsSection>
       <SettingsSection title={t('settings.appInfo.sectionTitle')}>
         <SettingSwitch

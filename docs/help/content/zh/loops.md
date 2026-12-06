@@ -95,7 +95,7 @@ section: loops
 机器人的代理达到使用限额时，循环不会失败，而是显示限额重置的时间并暂停。如果在设置的 {{ui:settings.nav.labs}} 标签页中打开了 {{ui:settings.labs.usageLimitToggle}} 开关，就可以为每个循环打开 {{ui:loop.ui.fallback.toggle}}，让另一个已登录的代理接着做。这是实验性功能。
 
 ## 在手机上查看 {#phone}
-{{platform:phone}} 在手机应用的 {{ui:phone.bots.title}} 标签页中选择 {{ui:loop.ui.tab}} 视图，可以看到已连接电脑上的循环及其状态、正在做的事和迭代记录。可以暂停、继续和停止循环。启动和合并要在电脑上进行。电脑上关闭了循环时，手机上也不会显示。
+{{platform:phone}} 手机应用底部的 {{ui:loop.ui.tab}} 标签页显示已连接电脑上的循环及其状态、正在做的事和迭代记录。可以暂停、继续和停止循环。启动和合并要在电脑上进行。电脑上关闭了循环时，手机上也不会显示。
 
 ## 命令行与自动化 {#cli}
 也可以用 [mighty 命令](settings.md#cli)来操作。需要在设置中打开循环。

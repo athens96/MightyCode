@@ -53,13 +53,14 @@ On the phone, the Mac's card in the {{ui:phone.tabs.hosts}} tab shows {{ui:phone
 It works the same with a Windows PC, which needs one Windows Firewall rule so the connection isn't blocked. In the {{ui:settings.remote.firewallTitle}} group under the {{ui:settings.remote.phoneTab}} tab, click {{ui:remote.windows.firewall.add}} and allow Windows' administrator prompt. The rule lets only connections from Tailscale addresses reach this app. Once the rule exists, {{ui:remote.windows.firewall.update}} fits it to the ports in use now and {{ui:remote.windows.firewall.remove}} removes it. Turning the direct connection or phone access off removes the rule too (it stays while this computer is [sharing workspaces](remote.md#share), which still need its port), and Windows asks for administrator approval again. It is one rule that opens both the phone's direct port and the workspace-sharing port, so a change on the {{ui:settings.remote.shareTitle}} tab changes the same rule ([Windows Firewall](remote.md#firewall)).
 
 ## What you can do on the phone {#use}
-The phone app has four tabs.
+The phone app has four tabs along the bottom. Turn on {{ui:phone.settings.showBots}} in {{ui:phone.settings.title}} on the {{ui:phone.tabs.hosts}} tab to add a fifth, {{ui:phone.tabs.bots}}.
 
 | Tab | What it shows |
 |---|---|
 | {{ui:phone.tabs.dashboard}} | {{ui:phone.dashboard.title}}: the counts of running, waiting and finished work across every paired computer, then each computer's workspaces and sessions in turn. Open a session to read the conversation and send requests. |
+| {{ui:loop.ui.tab}} | Every paired computer's loops. Loops waiting for you come first, and the tab's number counts them. See [Loops on the phone](loops.md#phone). |
 | {{ui:phone.tabs.alerts}} | Approvals and questions waiting for you, and finished work |
-| {{ui:phone.tabs.bots}} | Every paired computer's bots and how they stand, the approvals waiting and the bot reports ({{ui:badge.beta}}). See [Bots](#bots). |
+| {{ui:phone.tabs.bots}} | Every paired computer's bots and how they stand, the approvals waiting and the bot reports ({{ui:badge.beta}}). Hidden at first. See [Bots](#bots). |
 | {{ui:phone.tabs.hosts}} | Your paired computers (Mac or Windows) and whether they are connected |
 
 Inside a session you can send and stop requests, change the model, permission and thinking effort, run slash commands, attach files and browse the workspace's files (read-only).
@@ -83,7 +84,7 @@ A pane that started a [compare run](delegation.md#compare) shows a compare card 
 A pane the desktop app marks as waiting for you (a terminal notification or bell, an approval or question card, a failed setup) gets an orange dot after its title in the session list, and the {{ui:phone.tabs.dashboard}} tab shows how many such panes there are in a line under its counts. Tap the line to open the pane marked last. A [forked pane](delegation.md#fork) shows a link to the pane it came from, and a pane running in the sandbox shows a {{ui:sandbox.badge}} badge and the last thing the sandbox blocked. These marks need a desktop app that sends them (0.6.0 or later).
 
 ## Bots {#bots}
-The {{ui:phone.tabs.bots}} tab is the desktop app's [Bots tab](agent-pane.md#bots) on your phone, a {{ui:badge.beta}} feature. It shows every paired computer on one screen, split under each computer's name when there are several.
+The {{ui:phone.tabs.bots}} tab is the desktop app's [Bots tab](agent-pane.md#bots) on your phone, a {{ui:badge.beta}} feature. It shows every paired computer on one screen, split under each computer's name when there are several. Bots are still a beta, so the tab is hidden at first: turn on {{ui:phone.settings.showBots}} in {{ui:phone.settings.title}} on the {{ui:phone.tabs.hosts}} tab to show it in the tab bar. While it is hidden, tapping a bot notification still opens this screen.
 
 - {{ui:automation.approvals.title}} at the top lists the trigger actions a [policy](agent-pane.md#bots) holds for your approval: the event, the {{ui:automation.approvals.rule}}, {{ui:automation.approvals.what}} and {{ui:automation.approvals.when}}. {{ui:automation.approvals.run}} asks once more and then runs it on the computer; {{ui:automation.approvals.skip}} skips it at once. You approve only inside the app: the notification has no buttons, so nothing is approved from a locked phone.
 - Below come the bots, {{ui:bot.sidebar.otherBots}} first, then {{ui:bot.sidebar.workspaceBots}}, a bot waiting for you at the top of its group. Each row shows the state dot and word ({{ui:bot.sidebar.state.needsYou}}, {{ui:bot.sidebar.state.working}}, {{ui:bot.sidebar.state.idle}}, {{ui:bot.sidebar.state.asleep}}), the @name and workspace, what it is doing or its next run, and its last report, with a small dot while that report is unread.
@@ -92,6 +93,7 @@ The {{ui:phone.tabs.bots}} tab is the desktop app's [Bots tab](agent-pane.md#bot
 - If the phone sees only the shared workspaces, it sees only their bots, those bots' reports and their triggers' approvals.
 - The number on the tab counts the approvals and the bots waiting for you.
 - The tab needs a desktop app that has it. With an older desktop app the tab asks you to update it. A phone paired with a very old app version is refused Run now, Run again and approving; pair it again.
+- **Bot home and 모두 멈춤**: a bot's screen shows its figures for the last 7 and 30 days and its last five runs, and {{ui:botHome.mute}} turns that bot's notices off or on. At the top of the bots tab each computer has an emergency button, {{ui:automation.paused.pauseAndStop}}. After one confirmation, every bot on that computer stops starting from schedules and triggers and the ones working now are stopped. Any paired phone can use it. While it is on, a banner and a {{ui:automation.paused.resume}} button show. Lifting it works only from a current phone that sees every workspace; a phone that sees only some must lift it on the computer.
 
 ## Approvals and questions {#approvals}
 When an agent asks for approval or asks a question, the {{ui:phone.tabs.alerts}} tab shows a count.
