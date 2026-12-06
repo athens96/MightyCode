@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mighty_core::model::{AppSnapshot, PaneBot, RunSession, Workspace};
-use mighty_run::bot::NOTES_START;
+use mighty_run::bot::{BotMemory, NOTES_START, USER_NOTES_START};
 use mighty_run::model::StartRunRequest;
 use mighty_run::service::{RunService, RunServiceOptions};
 
@@ -31,7 +31,8 @@ async fn a_bots_new_conversation_is_told_its_notes() {
             permission_card: true,
             remote: None,
             configure: Some(Box::new(|options| {
-                options.bot_notes = Some(Arc::new(|pane| Some(format!("- a note of {pane}"))));
+                options.bot_notes =
+                    Some(Arc::new(|pane| BotMemory { notes: Some(format!("- a note of {pane}")), user: Some("I read Korean".into()) }));
             })),
             admitting: None,
             binding: None,
@@ -68,9 +69,10 @@ async fn a_bots_new_conversation_is_told_its_notes() {
         if id == "bot" {
             assert!(sent.starts_with("look at PR 12\n\n[Mighty Code] You are the bot @reviewer"), "{sent}");
             assert!(sent.contains(&format!("{NOTES_START}\n- a note of bot\n")), "{sent}");
+            assert!(sent.contains(&format!("{USER_NOTES_START}\nI read Korean\n")), "{sent}");
             assert!(sent.contains("Review diffs."), "{sent}");
         } else {
-            assert!(!sent.contains("a note of"), "{sent}");
+            assert!(!sent.contains("a note of") && !sent.contains("I read Korean"), "{sent}");
         }
         let asked: Vec<String> =
             service.snapshot().session(id).unwrap().logs().iter().filter(|l| l.kind() == "user").filter_map(|l| l.text.clone()).collect();

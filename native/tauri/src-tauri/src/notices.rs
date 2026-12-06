@@ -104,8 +104,9 @@ pub fn status_of(ended: &str) -> Option<&'static str> {
 /// (its bot's report says it) or the person stopped it.
 pub fn on_run_ended(host: &Arc<Host>, pane: &str, ended: &str) {
     let Some(status) = status_of(ended) else { return };
-    // A schedule's or a trigger's run is still open here: the bot's report (봇 알림) is its notice.
-    if crate::automation::fire::open_record_of(host, pane).is_some() {
+    // A schedule's or a trigger's run is still open here: the bot's report (봇 알림) is its notice. MC-184: a bot's silent memory
+    // save has none.
+    if crate::automation::fire::open_record_of(host, pane).is_some() || crate::bot_memory::flushing(host, pane) {
         return;
     }
     let (workspace_id, workspace, title, run, seconds) = {

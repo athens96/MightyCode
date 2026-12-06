@@ -2687,6 +2687,7 @@ dependencies = [
  "mighty-workmap",
  "percent-encoding",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

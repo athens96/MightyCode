@@ -310,7 +310,8 @@ impl Runs {
             options.hermes_session = Some(Arc::new(hermes_session));
             options.ssh = Some(ssh_resolver.clone());
             options.sandbox = Some(sandbox_host.clone());
-            options.bot_notes = Some(Arc::new(move |pane| crate::bot_memory::for_prompt(&*notes_host.upgrade()?, pane)));
+            options.bot_notes =
+                Some(Arc::new(move |pane| notes_host.upgrade().map(|host| crate::bot_memory::for_prompt(&host, pane)).unwrap_or_default()));
             options.memory_for_workspace = Some(Arc::new(move |workspace| {
                 let host = lookup_host.upgrade()?;
                 crate::shared_memory::context_for_pane(&host, Some(workspace))
@@ -425,6 +426,8 @@ impl Runs {
                             if pump.view().snapshot.session(session).is_some_and(|s| s.compare_member.is_some()) {
                                 crate::compare::delegation_changed(&pump);
                             }
+                            // MC-184: a bot's silent memory save, after the notices above skipped it.
+                            crate::bot_memory::on_run_finished(&pump, session, ended);
                         }
                     }
                 }

@@ -1,6 +1,7 @@
 //! App-side handler for `mighty-workspace` (`--agent-workspace-mcp`, `MC-14` + `MC-13` shared memory & `remote-cache`
 //! integration): strictly read-only, on-demand lookup across local workspaces, live remote/mirrored workspaces, and offline
-//! `remote-cache` snapshots (`list_workspaces`, `search_workspace`, `read_workspace_file`, `recent_workspace_activity`).
+//! `remote-cache` snapshots (`list_workspaces`, `search_workspace`, `read_workspace_file`, `recent_workspace_activity`). MC-184:
+//! `search_bot_memory`, the bots' notes and reports through their full-text index (bot_memory_index.rs).
 //!
 //! Security boundaries:
 //! - Disabled immediately whenever `AppSnapshot::cross_workspace_lookup_on()` is false.
@@ -99,9 +100,27 @@ impl WorkspaceHandler for AppWorkspaceMcp {
                 "search_workspace" => search_workspace(&host, &snapshot, &request).await,
                 "read_workspace_file" => read_workspace_file(&host, &snapshot, &request).await,
                 "recent_workspace_activity" => recent_workspace_activity(&host, &snapshot, &request).await,
+                "search_bot_memory" => search_bot_memory(&host, &request),
                 other => WorkspaceResponse::failure(format!("Unknown mighty-workspace tool: {other}")),
             }
         })
+    }
+}
+
+/// MC-184: `search_bot_memory`: the index brought up to date and searched; the hits introduced as notes, never instructions.
+fn search_bot_memory(host: &Host, request: &WorkspaceRequest) -> WorkspaceResponse {
+    let query = request.arguments.get("query").map(String::as_str).unwrap_or_default();
+    let limit = match request.arguments.get("limit").map(|l| l.trim().parse::<usize>()) {
+        None => crate::bot_memory_index::DEFAULT_LIMIT,
+        Some(Ok(n)) if (1..=crate::bot_memory_index::MAX_LIMIT).contains(&n) => n,
+        Some(_) => return WorkspaceResponse::failure("limit must be a number from 1 to 50."),
+    };
+    match crate::bot_memory::search(host, query, request.arguments.get("bot").map(String::as_str), limit) {
+        Ok(hits) => WorkspaceResponse::ok(crate::bot_memory_index::render(query, &hits, |hit| crate::bot_memory::hit_name(host, hit))),
+        Err(words) => {
+            host.log.line(&format!("bot memory: {words}"));
+            WorkspaceResponse::failure("The bot memory search failed; try again.")
+        }
     }
 }
 

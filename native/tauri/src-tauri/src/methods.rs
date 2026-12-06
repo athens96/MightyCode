@@ -223,6 +223,8 @@ pub fn registry() -> Registry {
     crate::bot_home::register(&mut methods);
     crate::bot_draft::register(&mut methods);
     crate::bot_report::register(&mut methods);
+    // MC-184: the bot memory panel (USER.md, the tidy, the search).
+    crate::bot_memory::register(&mut methods);
     crate::notices::register(&mut methods);
     crate::event_inbox::register(&mut methods);
     crate::compare::register(&mut methods);

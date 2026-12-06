@@ -791,6 +791,10 @@ pub(crate) fn reset_conversation(host: &Host, view: &mut View, id: &str) -> Resu
     if busy || running(host, id) || pane.status() == "running" {
         return Ok(false);
     }
+    // MC-184: a bot is asked once to save what it learned; its conversation is let go when that turn ends (bot_memory.rs).
+    if crate::bot_memory::flush_before_reset(host, &view.snapshot, &pane) {
+        return Ok(true);
+    }
     let note = host.locale.get("composer.newConversationNote");
     change(view, id, |p| {
         let mut next = p.clone();

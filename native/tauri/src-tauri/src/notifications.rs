@@ -208,7 +208,8 @@ pub fn permission_text(locale: &Locale, permission: NotificationPermission) -> S
 /// C# `HandleRunEventForNotification` (the last thing the window does with a run event): a toast when the decision says so and the app
 /// may notify; its body names the pane's title alone.
 pub fn on_status(host: &Arc<Host>, session_id: &str, status: Option<&str>) {
-    if host.closing() {
+    // MC-184: a bot's silent memory save tells no one.
+    if host.closing() || crate::bot_memory::flushing(host, session_id) {
         return;
     }
     let (title, run_title) = {

@@ -16,6 +16,7 @@ import { switchSidebarTab } from './botTab';
 import { BotWizardHost } from './BotWizard';
 import { BotHomeHost } from './BotHome';
 import { ReportBoxHost } from './ReportBox';
+import { BotMemoryHost } from './BotMemory';
 import { Sidebar, sidebarSearchId } from './Sidebar';
 import { toggleReview, useReviewOpen } from '../review/queue';
 import { LoopCreateHost } from '../loops/LoopCreateSheet';
@@ -355,6 +356,7 @@ export function Shell() {
       <LoopCreateHost />
       {/* MC-73: the bots' report box at the right edge. */}
       <ReportBoxHost />
+      <BotMemoryHost />
       {/* MC-144: one bot's home, opened from its row's menu. */}
       <BotHomeHost />
       {usageReportOpen && <Suspense fallback={null}><LazyUsageReportPanel open={usageReportOpen} onClose={() => setUsageReportOpen(false)} /></Suspense>}

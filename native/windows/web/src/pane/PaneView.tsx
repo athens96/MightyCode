@@ -26,6 +26,7 @@ import { LoopBand } from '../loops/LoopBand';
 import { detectComputerUseActivity } from './computerUse';
 import { ComputerUseHeaderBadge, ComputerUsePermissionBar } from './ComputerUseBar';
 import type { Card } from '../cards/types';
+import { openBotMemory } from '../shell/botMemoryRules';
 
 const EMPTY_CARDS: readonly Card[] = [];
 
@@ -75,6 +76,8 @@ function PaneMenu({ session }: { session: RunSession }) {
   if (session.kind === 'claude' && !mirrored) items.push({ label: t('fork.menu.pane'), disabled: session.status === 'running' || session.logs.length === 0, action: () => call('paneFork', { paneId: session.id }) });
   // MC-58: a top-level agent pane of this computer may be a bot (bot.rs).
   if (session.kind === 'claude' && !mirrored && !session.parentSessionId) items.push({ label: t('bot.menu.edit'), action: () => call('paneBot', { paneId: session.id }) });
+  // MC-184: a bot's memory panel (its notes, the shared USER.md, the tidy and the search).
+  if (session.bot && !mirrored && !session.parentSessionId) items.push({ label: t('bot.memory.menu'), action: () => openBotMemory(session.id) });
   items.push({ separator: true }, { label: t('menu.closePane'), action: () => call('closeSession', { id: session.id }) });
   return (
     <button type="button" className="icon-button pane-menu-button" title={t('tooltip.pane.menu')} aria-label={t('pane.menu.accessibility')} data-testid="pane-menu"

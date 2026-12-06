@@ -416,9 +416,13 @@ async fn develop(host: &Arc<Host>, job: &super::Job, id: &str, event: Option<&Tr
         let found = host.view().snapshot.bot_pane(&handle).map(|p| (p.id().to_string(), p.bot.clone()));
         let Some((parent, bot)) = found else { return failed(l.get_with("bot.ask.noBot", &[("handle", &handle)])) };
         let mut instructions = bot.and_then(|b| b.instructions).unwrap_or_default();
-        // MC-140: the child is told the bot's notes too.
-        if let Some(notes) = crate::bot_memory::for_prompt(host, &parent) {
+        // MC-140: the child is told the bot's notes too (MC-184: and the person's USER.md).
+        let memory = crate::bot_memory::for_prompt(host, &parent);
+        if let Some(notes) = memory.notes {
             instructions = format!("{}\n{}\n{notes}", instructions.trim(), mighty_run::bot::NOTES_START).trim().to_string();
+        }
+        if let Some(user) = memory.user {
+            instructions = format!("{}\n{}\n{user}", instructions.trim(), mighty_run::bot::USER_NOTES_START).trim().to_string();
         }
         let prompt = acts::develop_prompt(&action.prompt, &action.with, event, None, Some((&handle, &instructions)));
         let Some(app) = crate::delegation::app() else { return failed(l.get("delegation.human.error.switchedOff")) };
