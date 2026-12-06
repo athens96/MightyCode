@@ -294,8 +294,7 @@ fn ctx_worktree_secrets(ctx: &Context) -> Vec<String> {
 }
 
 /// MC-238: note send times per `(sender, loop id)`.
-static NOTE_SENDER_TRACKER: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(String, String), Vec<std::time::Instant>>>> =
-    std::sync::LazyLock::new(Default::default);
+static NOTE_SENDER_TRACKER: LazyLock<Mutex<crate::phone_loops::NoteTimes>> = LazyLock::new(Default::default);
 
 /// Only active (`Running` or `Paused`) loops accept peer agent notes; `Draft` and finished loops are refused.
 pub(crate) fn accepts_agent_notes(state: LoopState) -> bool {
