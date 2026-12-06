@@ -17,7 +17,7 @@ import { usePageOverlay } from './overlay';
 import { BetaBadge } from './parts';
 import {
   actionKinds, actionNoteKeys, approves, approvesByDefault, choicesFor, clock, conditionChips, conditionPresets, createRequest, dayKeys, doKeys, exampleOn,
-  extraKinds, extraLine, extraWatch, extraWords, filterTemplates, folderWorkspace, githubEvents, independent, independentHere, independentPick, intervalChoices, needsOwnRepo, whereChoices, jobLine,
+  extraKinds, extraLine, loopEventNames, extraWatch, extraWords, filterTemplates, folderWorkspace, githubEvents, independent, independentHere, independentPick, intervalChoices, needsOwnRepo, whereChoices, jobLine,
   jobWatch, jobWords, mightyworkStages, moreExtraKinds, newExtra, opWords, ownWords, ruleOps, stageKeys, stepProblem, steps, summaryWords, supportsUsageLimitFallback, triggerRules,
   watchFields, weekOrder, withExample, withoutChip, withPreset, withTriggerRule,
   type ActionKindName, type ExtraJob, type ExtraKind, type GithubEventName, type RuleCondition, type RuleOp, type Step, type TimeRule, type Watch,
@@ -638,6 +638,13 @@ function ExtraEditor({ job, bots, onChange }: { job: ExtraJob; bots: string[]; o
         <div className="bot-wizard-time-field">
           <input className="dialog-field" value={job.name} aria-label={t('bot.wizard.event.name')} placeholder={t('bot.wizard.event.hint')}
             onChange={(e) => onChange({ ...job, name: e.target.value })} />
+          {/* MC-236: a loop's lifecycle events, one click each, with their recommended filters under + 조건. */}
+          <span className="bot-wizard-presets" role="group" aria-label={t('bot.wizard.event.loopPresets')}>
+            {loopEventNames.map((name) => (
+              <button key={name} type="button" className={'bot-wizard-chip' + (job.name.trim() === name ? ' on' : '')} data-testid={'bot-wizard-event-' + name}
+                aria-pressed={job.name.trim() === name} onClick={() => onChange({ ...job, name })}>{t(name === 'loop.merged' ? 'bot.wizard.event.loopMerged' : 'bot.wizard.event.loopPassed')}</button>
+            ))}
+          </span>
         </div>
       );
     case 'mightywork':

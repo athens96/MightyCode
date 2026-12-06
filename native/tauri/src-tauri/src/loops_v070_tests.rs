@@ -823,3 +823,47 @@ fn loops_push_is_a_delta_of_changed_records() {
     assert_eq!(added["order"], json!(["c", "a"]), "b went, c came first");
     assert!(added["rev"].as_u64() > delta["rev"].as_u64(), "revisions only grow");
 }
+
+/// MC-236: a loop's title is outside input to the release-check bot: secrets in it are redacted before the event, a title that looks
+/// like a placeholder is not expanded again, and the template's policy makes one start per loop and a few a day.
+#[test]
+fn the_release_check_template_treats_the_loop_title_as_data_and_cannot_chain_forever() {
+    use crate::bot_wizard::{LOOP_RELEASE_DAILY_CAP, TEMPLATES};
+    let template = TEMPLATES.iter().find(|t| t.id == "loopRelease").expect("template");
+    let locale = mighty_core::locale::Locale::new("en");
+    let spec = template.spec(&locale, "", "", None, None);
+    let trigger = &spec.triggers[0];
+
+    let mut record = LoopRecord::draft(
+        "loop-x".into(),
+        "p-bot",
+        "ws-1",
+        "ship {{data.mergedCommit}} sk-ant-api03-1234567890abcdef1234567890abcdef",
+        vec![],
+    );
+    record.bot = Some("releasebot".into());
+    record.state = LoopState::Passed;
+    assert!(record.set_merged_with_base(Some("abc123456789".into()), Some("main".into())));
+    let payload = build_loop_event_payload(&record, Some("app"), Some("mighty/x"), None);
+    assert!(!payload["title"].as_str().unwrap().contains("1234567890abcdef"), "secrets never ride in the event");
+    let event = app_event("loop.merged", Some(&payload));
+    assert!(first_miss(&trigger.conditions, &event).is_none(), "a merge into main is checked");
+    let rendered = prompt_with_event(&trigger.prompt, &event);
+    assert!(rendered.contains("abc123456789"));
+    assert!(rendered.contains("came from outside"), "outside values are fenced as information: {rendered}");
+    assert!(!rendered.contains("1234567890abcdef"), "{rendered}");
+    let mut sneaky = record.clone();
+    sneaky.title = "ship {{data.mergedCommit}}".into();
+    let sneaky_event = app_event("loop.merged", Some(&build_loop_event_payload(&sneaky, Some("app"), None, None)));
+    assert!(
+        prompt_with_event(&trigger.prompt, &sneaky_event).contains("ship {{data.mergedCommit}}"),
+        "a placeholder inside the title is data, not expanded a second time"
+    );
+
+    record.merged_base_branch = Some("develop".into());
+    let other = app_event("loop.merged", Some(&build_loop_event_payload(&record, Some("app"), None, None)));
+    assert!(first_miss(&trigger.conditions, &other).is_some(), "a merge into another branch is not a release question");
+
+    assert_eq!(trigger.policy.once_per, Some(mighty_core::automation::policy::OncePer::Subject));
+    assert_eq!(trigger.policy.daily_cap, Some(LOOP_RELEASE_DAILY_CAP));
+}

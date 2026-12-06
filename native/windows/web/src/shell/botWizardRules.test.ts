@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  eventWatch, isLoopEvent, loopEventNames,
   actionProblem, conditionChips, conditionPresets, conditionsProblem, conditionsWords, extraLine, jobWatch, jobWords, opKeys, opWords, ruleOps, stageWords,
   summaryWords, triggerRules, watchFields, withoutChip, withPreset, withTriggerRule, type RuleCondition,
   choicesFor, createRequest, daysField, exampleOn, extraWords, filterTemplates, ownWords, withExample, independentHere, independentIn, independentPick, needsOwnRepo, whereChoices, folderWorkspace, newExtra, parseCron, parseDays, stepProblem, steps, timeWords,
@@ -416,5 +417,30 @@ describe('the 언제 step made simpler (MC-104)', () => {
     const once = withTriggerRule(reviewerChoices, { index: 1 }, { ...reviewerChoices.rules[1]!, oncePer: true });
     expect(createRequest(once).rules).toEqual([ask, { ...ask, policy: { oncePer: 'subject' } }]);
     expect(actionProblem({ ...ruleOf({ do: 'emit' }), event: 'Bad Name' })).toBe('bot.wizard.extra.needsEvent');
+  });
+});
+
+describe('MC-236 loop event presets', () => {
+  it('gives loop events their own recommended filters and leaves other events without', () => {
+    expect(isLoopEvent('loop.merged')).toBe(true);
+    expect(isLoopEvent(' loop.passed ')).toBe(true);
+    expect(isLoopEvent('release.done')).toBe(false);
+    expect(eventWatch('loop.merged')).toBe('loop');
+    expect(eventWatch('release.done')).toBe('event');
+    expect(loopEventNames).toEqual(['loop.passed', 'loop.merged']);
+    expect(conditionPresets.loop.map((p) => p.field)).toEqual(['data.baseBranch', 'data.workspace', 'data.bot']);
+    expect(conditionPresets.event).toEqual([]);
+    // The base filter lets an event without the field through, like the host's release-check template.
+    expect(conditionPresets.loop[0]).toMatchObject({ op: 'eq', start: 'main', ifPresent: true });
+    expect(watchFields('loop')).toContain('data.mergedCommit');
+  });
+
+  it('turns a preset into a condition chip and back, never touching the other conditions', () => {
+    const base = [{ field: 'data.title', op: 'matches' as const, value: '^v', ifPresent: false }];
+    const added = withPreset(base, conditionPresets.loop[0]!);
+    expect(added).toHaveLength(2);
+    const { chips, raw } = conditionChips('loop', added);
+    expect(chips.map((c) => c.preset.id)).toEqual(['loopBase']);
+    expect(raw).toEqual([0]);
   });
 });
