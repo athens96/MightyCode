@@ -563,7 +563,7 @@ mod tests {
         assert!(validate(&[shell("a", "")]).is_err());
         assert!(validate(&[shell("a", "a\u{202E}b")]).is_err());
         let emit = Step { id: "e".into(), kind: StepKind::Emit, event: Some("release.asked".into()), ..Step::default() };
-        assert!(validate(&[emit.clone()]).is_ok());
+        assert!(validate(std::slice::from_ref(&emit)).is_ok());
         assert!(validate(&[Step { event: Some("Bad Name".into()), ..emit }]).is_err());
     }
 
