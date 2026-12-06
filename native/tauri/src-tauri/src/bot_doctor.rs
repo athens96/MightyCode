@@ -37,19 +37,24 @@ pub struct Report {
 
 /// The last check's outcome (Settings' box shows it) and whether one is running.
 static LAST: Mutex<Option<Report>> = Mutex::new(None);
-static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ACTIVE_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static RUN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub struct RunToken;
 
 impl Drop for RunToken {
     fn drop(&mut self) {
-        RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+        ACTIVE_RUNS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
 pub fn begin_run() -> Option<RunToken> {
-    RUNNING.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).ok().map(|_| RunToken)
+    ACTIVE_RUNS.compare_exchange(0, 1, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).ok().map(|_| RunToken)
+}
+
+pub(crate) fn acquire_run_token() -> RunToken {
+    ACTIVE_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    RunToken
 }
 
 pub fn last() -> Option<Report> {
@@ -57,7 +62,7 @@ pub fn last() -> Option<Report> {
 }
 
 pub fn running() -> bool {
-    RUNNING.load(std::sync::atomic::Ordering::SeqCst)
+    ACTIVE_RUNS.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
 /// One text the scan reads.
@@ -315,9 +320,8 @@ async fn fix_one(host: &Arc<Host>, scanned: &Scanned) -> bool {
 
 /// One check: the setup's findings and the scan's; with `fix`, the hidden characters stripped first where the app may.
 pub async fn run(host: &Arc<Host>, fix: bool) -> Report {
+    let token = acquire_run_token();
     let _run_guard = RUN_LOCK.lock().await;
-    RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
-    let token = RunToken;
     run_inner(host, fix, token).await
 }
 

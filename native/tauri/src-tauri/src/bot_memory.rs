@@ -274,6 +274,21 @@ fn start_flush(host: &Host, pane: &str, why: FlushWhy) {
     });
 }
 
+pub(crate) fn defer_reset_if_flushing_at(pane_id: &str, now: Instant) -> bool {
+    let mut flushing = lock(&FLUSHING);
+    match flushing.get_mut(pane_id) {
+        Some(flush) if now.saturating_duration_since(flush.since) < FLUSH_WAIT => {
+            flush.reset_after = true;
+            true
+        }
+        Some(_) => {
+            flushing.remove(pane_id);
+            false
+        }
+        None => false,
+    }
+}
+
 /// MC-184: called by a new conversation (composer.rs's `reset_conversation`, under the state's lock: `snapshot` is its) before it
 /// lets the old one go: a bot that may save is asked first, and its conversation is let go when that turn ends (true); false lets it
 /// go now.
@@ -281,7 +296,7 @@ pub fn flush_before_reset(host: &Host, snapshot: &AppSnapshot, pane: &RunSession
     if lock(&JUST_FLUSHED).remove(pane.id()) {
         return false;
     }
-    if lock(&FLUSHING).contains_key(pane.id()) {
+    if defer_reset_if_flushing_at(pane.id(), Instant::now()) {
         return true;
     }
     if !may_flush(host, snapshot, pane) {
@@ -487,6 +502,24 @@ pub fn register(methods: &mut Registry) {
             }
         })
     });
+}
+
+#[cfg(test)]
+pub(crate) const FLUSH_WAIT_FOR_TEST: Duration = FLUSH_WAIT;
+
+#[cfg(test)]
+pub(crate) fn insert_flushing_for_test(pane_id: &str, reset_after: bool, since: Instant) {
+    lock(&FLUSHING).insert(pane_id.to_string(), Flush { reset_after, since });
+}
+
+#[cfg(test)]
+pub(crate) fn flushing_reset_after_for_test(pane_id: &str) -> Option<bool> {
+    lock(&FLUSHING).get(pane_id).map(|f| f.reset_after)
+}
+
+#[cfg(test)]
+pub(crate) fn clear_flushing_for_test(pane_id: &str) {
+    lock(&FLUSHING).remove(pane_id);
 }
 
 #[cfg(test)]
