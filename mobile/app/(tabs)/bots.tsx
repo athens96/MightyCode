@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -105,12 +105,16 @@ export default function BotsTab() {
   const byHost = useBotsStore((store) => store.hosts);
   const [view, setView] = useState<BotsView>(params.view === 'reports' ? 'reports' : 'bots');
 
-  // A push about a report opens 봇 알림; one about an approval, bots. An old link to the loops view
-  // (`/bots?view=loops`, before MC-255 gave loops their own tab) goes on to the 루프 tab on every focus.
+  // Sync view when the route param itself changes (e.g. a push about a report or approval), without snapping
+  // back after manual toggles when switching away and focusing this tab again.
+  useEffect(() => {
+    if (params.view === 'reports' || params.view === 'bots') setView(params.view);
+  }, [params.view]);
+
+  // Legacy links to `/bots?view=loops` (before MC-255 gave loops their own tab) still redirect on every focus.
   useFocusEffect(
     useCallback(() => {
-      if (params.view === 'reports' || params.view === 'bots') setView(params.view);
-      else if (params.view === 'loops') router.replace('/loops');
+      if (params.view === 'loops') router.replace('/loops');
     }, [params.view]),
   );
 

@@ -233,7 +233,7 @@ pub fn what_words(locale: &Locale, job: &Job, event: Option<&TriggerEvent>) -> S
             .map(|(i, s)| mighty_core::automation::steps::describe(s, i + 1))
             .collect::<Vec<_>>()
             .join(" · ");
-        joined.chars().take(160).collect()
+        if joined.chars().count() > 160 { format!("{}…", joined.chars().take(159).collect::<String>()) } else { joined }
     } else {
         match action.kind {
             ActionKind::Run => mighty_core::automation::action::run_command(&action.with, event)

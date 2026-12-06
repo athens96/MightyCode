@@ -127,6 +127,8 @@ export function validUntil(text: string): boolean {
 }
 
 const numberOf = (text: string): number | undefined => (text.trim() === '' ? undefined : Number(text.trim()));
+const normalizeConditionValue = (field: string, value: string): string =>
+  field === 'data.bot' ? value.trim().replace(/^@+/, '').trim() : value.trim();
 
 /** The rule as the host reads it (`botWizardCreate`'s `rules`): empty rows left out, with and policy only what is set. */
 export function hostRule(rule: WizardRule): HostRule {
@@ -134,7 +136,7 @@ export function hostRule(rule: WizardRule): HostRule {
     .filter((c) => c.field.trim() !== '' || c.value.trim() !== '')
     .map((c) => {
       const field = c.field.trim();
-      const norm = (v: string) => (field === 'data.bot' ? v.trim().replace(/^@/, '') : v.trim());
+      const norm = (v: string) => normalizeConditionValue(field, v);
       return {
         field,
         op: c.op,
@@ -172,9 +174,17 @@ export function approvesByDefault(rule: WizardRule): boolean {
 /** MC-104: why a rule's conditions cannot be made (a locale key), or null: the 언제 step's part. */
 export function conditionsProblem(conditions: readonly RuleCondition[]): string | null {
   for (const c of conditions) {
-    if ((c.field.trim() === '') !== (c.value.trim() === '')) return 'bot.wizard.rule.incomplete';
-    if ((c.op === 'matches' || c.op === 'not_matches') && c.value.trim()) {
-      try { new RegExp(c.value.trim()); } catch { return 'bot.wizard.rule.badRegex'; }
+    const field = c.field.trim();
+    const raw = c.value.trim();
+    if ((field === '') !== (raw === '')) return 'bot.wizard.rule.incomplete';
+    if (field !== '' && raw !== '') {
+      const emptyNormalized = listOp(c.op)
+        ? c.value.split(',').map((v) => normalizeConditionValue(field, v)).filter(Boolean).length === 0
+        : normalizeConditionValue(field, c.value) === '';
+      if (emptyNormalized) return 'bot.wizard.rule.incomplete';
+    }
+    if ((c.op === 'matches' || c.op === 'not_matches') && raw) {
+      try { new RegExp(raw); } catch { return 'bot.wizard.rule.badRegex'; }
     }
   }
   return null;

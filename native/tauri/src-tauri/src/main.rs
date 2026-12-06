@@ -172,6 +172,8 @@ mod updates;
 mod usage;
 mod usage_limit;
 mod usage_report;
+#[cfg(test)]
+mod ux_pass_072_tests;
 mod vault;
 mod verify;
 #[cfg(feature = "dev-harness")]
