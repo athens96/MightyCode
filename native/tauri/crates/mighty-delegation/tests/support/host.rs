@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mighty_delegation::host::{
-    DelegationAgentAvailability, DelegationChildPane, DelegationHost, DelegationPaneActivity, DelegationPaneState,
+    DelegationAgentAvailability, DelegationChildPane, DelegationHost, DelegationPaneActivity, DelegationPaneState, DelegationPermissionWait,
 };
 use mighty_delegation::model::DeliveryRoute;
 use mighty_delegation::store::{DelegationFile, DelegationFileStore};
@@ -68,6 +68,7 @@ struct Log {
     refusals: VecDeque<Option<DelegationPaneActivity>>,
     started: usize,
     agents: HashMap<String, DelegationAgentAvailability>,
+    waits: HashMap<String, DelegationPermissionWait>,
     asked: Vec<String>,
     first_run: Option<FirstRun>,
     pane_gate: Option<Gate>,
@@ -130,6 +131,20 @@ impl TestHost {
     /// `SetAgent`: what the host last learnt of `provider`'s CLI; anything not set is ready.
     pub fn set_agent(&self, provider: &str, availability: DelegationAgentAvailability) {
         self.log().agents.insert(provider.to_string(), availability);
+    }
+
+    /// MC-120: the pane waits on a human for these refused actions (an Antigravity card), or on nothing for None.
+    pub fn set_permission_wait(&self, session_id: &str, denied: Option<&[&str]>) {
+        let mut log = self.log();
+        match denied {
+            Some(denied) => {
+                log.waits
+                    .insert(session_id.to_string(), DelegationPermissionWait { denied: denied.iter().map(|d| d.to_string()).collect() });
+            }
+            None => {
+                log.waits.remove(session_id);
+            }
+        }
     }
 
     /// `AvailabilityAsked`: each agent the coordinator asked about, in order.
@@ -326,6 +341,10 @@ impl DelegationHost for TestHost {
         Box::pin(async move {
             self.log().notes.push((session_id, text));
         })
+    }
+
+    fn permission_wait(&self, session_id: String) -> BoxFuture<'_, Option<DelegationPermissionWait>> {
+        Box::pin(async move { self.log().waits.get(&session_id).cloned() })
     }
 
     fn agent_availability(&self, provider: String) -> BoxFuture<'_, DelegationAgentAvailability> {
