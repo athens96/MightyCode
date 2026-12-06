@@ -419,12 +419,14 @@ pub fn on_record(host: &Arc<Host>, record: &RunRecord) {
 
 /// MC-187: a `report` step: the bot `handle` says `words` for the run `record_id` of `job` (a report, nothing to answer).
 pub fn from_step(host: &Arc<Host>, record_id: &str, job: &str, handle: &str, words: &str) -> Report {
+    let pane = host.view().snapshot.bot_pane(handle).map(|p| p.id().to_string());
+    let redacted = crate::git_workbench::redact_secret_text(words);
     let report = Report {
         id: uuid::Uuid::new_v4().simple().to_string(),
         handle: handle.to_string(),
-        pane: None,
+        pane,
         status: "report".into(),
-        summary: cut(&safe_text(words), SUMMARY_CHARS),
+        summary: cut(&safe_text(&redacted), SUMMARY_CHARS),
         items: vec![],
         at: Utc::now().to_rfc3339(),
         record: Some(record_id.to_string()),

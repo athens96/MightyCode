@@ -278,7 +278,13 @@ fn start_flush(host: &Host, pane: &str, why: FlushWhy) {
 /// lets the old one go: a bot that may save is asked first, and its conversation is let go when that turn ends (true); false lets it
 /// go now.
 pub fn flush_before_reset(host: &Host, snapshot: &AppSnapshot, pane: &RunSession) -> bool {
-    if lock(&JUST_FLUSHED).remove(pane.id()) || !may_flush(host, snapshot, pane) {
+    if lock(&JUST_FLUSHED).remove(pane.id()) {
+        return false;
+    }
+    if lock(&FLUSHING).contains_key(pane.id()) {
+        return true;
+    }
+    if !may_flush(host, snapshot, pane) {
         return false;
     }
     start_flush(host, pane.id(), FlushWhy::NewConversation);
@@ -380,13 +386,31 @@ fn bot_of(host: &Host, text: &str) -> Option<(String, String)> {
     pane.bot.as_ref().map(|b| (pane.id().to_string(), b.handle.clone()))
 }
 
+pub(crate) fn resolve_search_target(
+    text: Option<&str>,
+    lookup: impl FnOnce(&str) -> Option<(String, String)>,
+) -> Result<Option<(String, String)>, ()> {
+    match text.map(str::trim).filter(|b| !b.is_empty()) {
+        Some(text) => match lookup(text) {
+            Some(found) => Ok(Some(found)),
+            None => {
+                let handle = text.trim_start_matches('@').to_string();
+                if handle.is_empty() {
+                    return Err(());
+                }
+                Ok(Some((text.to_string(), handle)))
+            }
+        },
+        None => Ok(None),
+    }
+}
+
 /// MC-184: the search the panel and mighty-workspace's `search_bot_memory` run: one bot's (`bot`, a pane id or a handle) or all.
 pub fn search(host: &Host, query: &str, bot: Option<&str>, limit: usize) -> Result<Vec<bot_memory_index::Hit>, String> {
     // A name no pane answers to still finds its reports (a bot since closed); as a pane id it matches only itself.
-    let one = bot
-        .map(str::trim)
-        .filter(|b| !b.is_empty())
-        .map(|text| bot_of(host, text).unwrap_or_else(|| (text.to_string(), text.trim_start_matches('@').to_string())));
+    let Ok(one) = resolve_search_target(bot, |text| bot_of(host, text)) else {
+        return Ok(Vec::new());
+    };
     bot_memory_index::search_data(&host.data_dir, query, one.as_ref().map(|(p, h)| (p.as_str(), h.as_str())), limit)
 }
 

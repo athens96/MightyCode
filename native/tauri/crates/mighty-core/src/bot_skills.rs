@@ -127,9 +127,21 @@ pub fn parse(slug: &str, text: &str) -> Result<Skill, String> {
     }
     let text = text.replace("\r\n", "\n");
     let rest = text.trim_start_matches('\u{feff}').strip_prefix("---\n").ok_or("SKILL.md starts with a '---' front matter.")?;
-    let end = rest.find("\n---").ok_or("The front matter ends with a '---' line.")?;
-    let (head, body) = (&rest[..end], &rest[end + 4..]);
-    let body = body.strip_prefix('\n').unwrap_or(body.trim_start_matches(|c| c != '\n')).trim().to_string();
+    let mut offset = 0usize;
+    let mut close = None;
+    for line in rest.split_inclusive('\n') {
+        let stripped = line.strip_suffix('\n').unwrap_or(line);
+        if stripped.trim_end_matches([' ', '\t']) == "---" {
+            close = Some((offset, offset + line.len()));
+            break;
+        }
+        offset += line.len();
+    }
+    let Some((head_end, body_start)) = close else {
+        return Err("The front matter ends with a '---' line.".into());
+    };
+    let (head, body) = (&rest[..head_end], &rest[body_start..]);
+    let body = body.trim().to_string();
     let mut skill = Skill { slug: slug.to_string(), body, ..Skill::default() };
     let lines: Vec<&str> = head.lines().collect();
     let mut i = 0;
@@ -242,17 +254,94 @@ pub fn for_prompt<'a>(skills: impl IntoIterator<Item = &'a Skill>) -> Option<Str
     (!out.is_empty()).then_some(out)
 }
 
-/// The skills a request names with `@skill:<slug>` (at the start or after a space or a bracket), each once, at most [`MAX_INVOKED`].
-pub fn invoked(input: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+fn find_event_open(text: &str) -> Option<usize> {
+    let mut offset = 0;
+    while let Some(at) = text[offset..].find('<') {
+        let start = offset + at;
+        let after = &text[start + 1..];
+        if after.get(..5).is_some_and(|w| w.eq_ignore_ascii_case("event"))
+            && after[5..].chars().next().is_some_and(|c| c == '>' || c.is_whitespace())
+        {
+            return Some(start);
+        }
+        offset = start + 1;
+    }
+    None
+}
+
+fn after_event_close(text: &str) -> &str {
+    let mut offset = 0;
+    while let Some(at) = text[offset..].find("</") {
+        let start = offset + at;
+        let after = &text[start + 2..];
+        if after.get(..5).is_some_and(|w| w.eq_ignore_ascii_case("event"))
+            && after[5..].chars().next().is_some_and(|c| c == '>' || c.is_whitespace())
+            && let Some(gt) = after[5..].find('>')
+        {
+            return &after[5 + gt + 1..];
+        }
+        offset = start + 2;
+    }
+    ""
+}
+
+fn strip_untrusted_fences(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
     let mut rest = input;
+    while !rest.is_empty() {
+        let next_angle = rest.find("<<<");
+        let next_event = find_event_open(rest);
+        match (next_angle, next_event) {
+            (None, None) => {
+                out.push_str(rest);
+                break;
+            }
+            (Some(a), None) => {
+                out.push_str(&rest[..a]);
+                out.push(' ');
+                rest = match rest[a + 3..].find(">>>") {
+                    Some(end) => &rest[a + 3 + end + 3..],
+                    None => "",
+                };
+            }
+            (None, Some(e)) => {
+                out.push_str(&rest[..e]);
+                out.push(' ');
+                rest = after_event_close(&rest[e..]);
+            }
+            (Some(a), Some(e)) if a <= e => {
+                out.push_str(&rest[..a]);
+                out.push(' ');
+                rest = match rest[a + 3..].find(">>>") {
+                    Some(end) => &rest[a + 3 + end + 3..],
+                    None => "",
+                };
+            }
+            (Some(_), Some(e)) => {
+                out.push_str(&rest[..e]);
+                out.push(' ');
+                rest = after_event_close(&rest[e..]);
+            }
+        }
+    }
+    out
+}
+
+/// The skills a request names with `@skill:<slug>` (at the start or after a space or a bracket, outside untrusted `<<<...>>>` and
+/// `<event>...</event>` fences), each once, at most [`MAX_INVOKED`].
+pub fn invoked(input: &str) -> Vec<String> {
+    let cleaned = strip_untrusted_fences(input);
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = cleaned.as_str();
     let mut before: Option<char> = None;
     while let Some(at) = rest.find(MENTION) {
         let prev = rest[..at].chars().last().or(before);
         let after = &rest[at + MENTION.len()..];
         let slug: String = after.chars().take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_')).collect();
+        let next = after[slug.len()..].chars().next();
         let starts = prev.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\'' | '`'));
-        if starts && valid_slug(&slug) && !out.contains(&slug) {
+        let ends = next.is_none_or(|c| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.' | '/'));
+        if starts && ends && valid_slug(&slug) && !out.contains(&slug) {
             out.push(slug.clone());
             if out.len() == MAX_INVOKED {
                 break;
@@ -328,6 +417,29 @@ pub fn read_dir(dir: &Path) -> Vec<Listed> {
 /// A repository's skill folder.
 pub fn repo_dir(root: &Path) -> PathBuf {
     root.join(REPO_DIR)
+}
+
+fn repo_root_ok(root: &Path) -> Option<PathBuf> {
+    let dot_mighty = root.join(".mighty");
+    let repo = repo_dir(root);
+    if !plain(root, true) || !plain(&dot_mighty, true) || !plain(&repo, true) {
+        return None;
+    }
+    let canon_root = std::fs::canonicalize(root).ok()?;
+    let canon_repo = std::fs::canonicalize(&repo).ok()?;
+    canon_repo.starts_with(canon_root).then_some(repo)
+}
+
+/// Reads a single repository skill `<root>/.mighty/skills/<slug>/SKILL.md`, refusing symlinks/junctions on `.mighty` too.
+pub fn read_repo_one(root: &Path, slug: &str) -> Option<Listed> {
+    let repo = repo_root_ok(root)?;
+    read_one(&repo, slug)
+}
+
+/// Reads a repository's `.mighty/skills`, refusing symlinks/junctions on `.mighty` too.
+pub fn read_repo_dir(root: &Path) -> Vec<Listed> {
+    let Some(repo) = repo_root_ok(root) else { return Vec::new() };
+    read_dir(&repo)
 }
 
 // ── the static checks ────────────────────────────────────────────────────────────────────────────────────────────────────

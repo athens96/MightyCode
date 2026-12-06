@@ -124,16 +124,17 @@ pub fn run_rows(l: &Locale, jobs: &[Job], records: &[RunRecord]) -> Vec<Value> {
     let of = |r: &RunRecord| is_of(jobs, r);
     let mut out: Vec<(&RunRecord, usize)> = vec![];
     for record in records.iter().filter(|r| of(r)) {
+        let count = record.times.max(1) as usize;
         let alike = out.last().is_some_and(|(last, _)| {
             last.state == RecordState::Skipped
                 && (last.state, &last.name, &last.error, &last.reason) == (record.state, &record.name, &record.error, &record.reason)
         });
         if alike && let Some((_, times)) = out.last_mut() {
-            *times += 1;
+            *times += count;
         } else if out.len() == MAX_RUNS {
             break;
         } else {
-            out.push((record, 1));
+            out.push((record, count));
         }
     }
     out.into_iter()
@@ -156,7 +157,7 @@ pub fn in_order<'a>(jobs: &'a [Job], next: &HashMap<String, DateTime<Utc>>) -> V
 pub fn run_answer(l: &Locale, handle: &str, outcome: &FireOutcome) -> Value {
     match outcome {
         FireOutcome::Started => json!({ "ok": true, "note": l.get_with("botHome.started", &[("handle", handle)]) }),
-        FireOutcome::Emitted(words) => json!({ "ok": true, "note": words }),
+        FireOutcome::Emitted(words) | FireOutcome::Completed(words) => json!({ "ok": true, "note": words }),
         FireOutcome::Asleep(words) | FireOutcome::OverBudget(words) | FireOutcome::Quiet(words) | FireOutcome::Failed(words) => {
             json!({ "error": words })
         }

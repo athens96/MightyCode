@@ -205,14 +205,15 @@ async fn send(host: &Arc<Host>, id: &str, second: bool) -> Result<SubmitReceipt,
     // works while the pane runs too. The draft goes; the approval sheet shows the bot.
     let automate = {
         let mut view = host.view();
-        let workspace = session(&view, id)?.workspace_id().to_string();
+        let workspace_id = session(&view, id)?.workspace_id().to_string();
+        let local = view.snapshot.workspace(&workspace_id).is_some_and(|w| w.remote.is_none() && w.ssh.is_none());
         let ui = panes::ui(&mut view, id)?;
-        let words = crate::bot_draft::parse_command(&ui.view.draft);
+        let words = local.then(|| crate::bot_draft::parse_command(&ui.view.draft)).flatten();
         if words.is_some() {
             ui.view.draft.clear();
             ui.dirty = true;
         }
-        words.map(|w| (w, workspace))
+        words.map(|w| (w, workspace_id))
     };
     if let Some((words, workspace)) = automate {
         if let Some(runs) = host.runs() {

@@ -100,6 +100,8 @@ mod phone_loops_security_tests;
 mod platform;
 mod plugins;
 mod preview;
+#[cfg(test)]
+mod release_review_072_tests;
 mod remote;
 mod repo_tasks;
 mod retention_gc;
@@ -935,6 +937,7 @@ fn main() {
                 if let Some(runs) = host.runs() {
                     tauri::async_runtime::block_on(runs.service.dispose());
                 }
+                loop_rounds::flush_all(&host);
                 // MC-3: when the quit stopped everything, the daemon goes too.
                 daemon::after_shutdown(&host);
                 delegation::shutdown(&host);

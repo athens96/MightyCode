@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApprovalCard, BotRow, PauseAllCard, ReportRow } from '@/components/bots';
 import { BetaBadge, Button, EmptyState, ErrorBanner, ScreenTitle, SegmentedControl } from '@/components/ui';
@@ -106,11 +106,13 @@ export default function BotsTab() {
   const [view, setView] = useState<BotsView>(params.view === 'reports' ? 'reports' : 'bots');
 
   // A push about a report opens 봇 알림; one about an approval, bots. An old link to the loops view
-  // (`/bots?view=loops`, before MC-255 gave loops their own tab) goes on to the 루프 tab.
-  useEffect(() => {
-    if (params.view === 'reports' || params.view === 'bots') setView(params.view);
-    else if (params.view === 'loops') router.replace('/loops');
-  }, [params.view]);
+  // (`/bots?view=loops`, before MC-255 gave loops their own tab) goes on to the 루프 tab on every focus.
+  useFocusEffect(
+    useCallback(() => {
+      if (params.view === 'reports' || params.view === 'bots') setView(params.view);
+      else if (params.view === 'loops') router.replace('/loops');
+    }, [params.view]),
+  );
 
   const names = useMemo(
     () => Object.fromEntries(hosts.map((host) => [host.id, states[host.id]?.hostName || host.name])),

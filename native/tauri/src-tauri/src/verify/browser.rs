@@ -176,11 +176,37 @@ pub async fn check(host: &Arc<Host>, spec: CheckSpec<'_>) -> BrowserReport {
     check_with_pictures(host, spec).await.0
 }
 
+struct ChildGuard {
+    control: Option<Arc<dyn mighty_platform::ChildControl>>,
+    profile: PathBuf,
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(control) = self.control.take() {
+            control.kill();
+            let profile = self.profile.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _ = control.close().await;
+                    remove_profile(&profile).await;
+                });
+            } else {
+                let _ = std::fs::remove_dir_all(&profile);
+            }
+        }
+    }
+}
+
+/// Keeps total base64 image payloads safely inside `AgentIo`'s 1 MiB packet limit across multi-path checks.
+const TOTAL_PICTURES_BASE64_LIMIT: usize = 750 * 1024;
+
 /// Visits `spec.targets` (already checked against the pane's ports) in the installed browser. A browser that is not installed or does
 /// not start is said plainly in `unavailable`. Screenshots are saved in the pane's folder as `<prefix>-<n>.png`; each comes back as a
 /// [`Picture`] too.
 pub async fn check_with_pictures(host: &Arc<Host>, spec: CheckSpec<'_>) -> (BrowserReport, Vec<Picture>) {
     let mut pictures = Vec::new();
+    let mut total_pic_bytes = 0usize;
     let Some((name, program)) = installed() else {
         return (BrowserReport::unavailable(host.locale.get("verify.browser.none")), pictures);
     };
@@ -197,6 +223,7 @@ pub async fn check_with_pictures(host: &Arc<Host>, spec: CheckSpec<'_>) -> (Brow
         }
     };
     let control = child.control();
+    let mut guard = ChildGuard { control: Some(control.clone()), profile: profile.clone() };
     drop_output(&mut child);
     let mut report = BrowserReport { browser: Some(name), pages: Vec::new(), unavailable: None };
     let started = tokio::time::Instant::now() + spec.limits.start;
@@ -216,10 +243,14 @@ pub async fn check_with_pictures(host: &Arc<Host>, spec: CheckSpec<'_>) -> (Brow
                     if let Some(shot) = shot {
                         use base64::Engine as _;
                         let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
-                        pictures.push(match &shot.jpeg {
+                        let pic = match &shot.jpeg {
                             Some(jpeg) => Picture { mime: "image/jpeg", data: encode(jpeg) },
                             None => Picture { mime: "image/png", data: encode(&shot.png) },
-                        });
+                        };
+                        if total_pic_bytes + pic.data.len() <= TOTAL_PICTURES_BASE64_LIMIT {
+                            total_pic_bytes += pic.data.len();
+                            pictures.push(pic);
+                        }
                         let file = format!("{}-{}.png", spec.prefix, index + 1);
                         if screenshot_name_ok(&file) && std::fs::write(dir.join(&file), &shot.png).is_ok() {
                             page.screenshot = Some(file);
@@ -232,6 +263,7 @@ pub async fn check_with_pictures(host: &Arc<Host>, spec: CheckSpec<'_>) -> (Brow
             }
         },
     }
+    guard.control.take();
     control.kill();
     let _ = control.close().await;
     remove_profile(&profile).await;

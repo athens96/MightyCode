@@ -301,6 +301,12 @@ pub(crate) fn accepts_agent_notes(state: LoopState) -> bool {
     matches!(state, LoopState::Running | LoopState::Paused)
 }
 
+/// Sanitizes a note sender for host logging (strips control/newline chars and redacts secrets).
+pub(crate) fn sanitize_sender_for_log(sender: &str, secrets: &[String]) -> String {
+    let clean = sanitize_note_with_secrets(sender, secrets, loops::MAXIMUM_AGENT_NOTE_FROM_CHARS);
+    if clean.is_empty() { "agent".to_string() } else { clean }
+}
+
 /// Delivers a peer agent's status message/note to loop `id` without touching pane submission or queue state
 /// (so `person_acted()` is never triggered and a running loop keeps driving undisturbed).
 pub fn post_agent_note(
@@ -320,23 +326,24 @@ pub fn post_agent_note(
         }
         (Ok((rec.workspace_id.clone(), rec.pane_id.clone())), false)
     })?;
+    let cached_secrets = lock(&LIVE).get(id).map(|live| live.worktree_secrets.clone());
+    let secrets = resolve_worktree_secrets(cached_secrets.as_deref(), || loop_worktree_secrets(host, &workspace_id, &pane_id));
     // MC-238: one sender (its pane, else its name) cannot flood a loop's 20-note FIFO and push earlier status notes out.
     let sender = from_pane_id.clone().filter(|p| !p.is_empty()).unwrap_or_else(|| from.trim().to_string());
+    let safe_sender = sanitize_sender_for_log(&sender, &secrets);
     let allowed_now = {
         let mut tracker = lock(&NOTE_SENDER_TRACKER);
         crate::phone_loops::allow_note_at(&mut tracker, (sender.clone(), id.to_string()), std::time::Instant::now())
     };
     if !allowed_now {
-        host.log.line(&format!("loop {id} note blocked: rate limit (from {sender})"));
+        host.log.line(&format!("loop {id} note blocked: rate limit (from {safe_sender})"));
         return Err(l.get("loop.host.error.noteRateLimit"));
     }
-    let cached_secrets = lock(&LIVE).get(id).map(|live| live.worktree_secrets.clone());
-    let secrets = resolve_worktree_secrets(cached_secrets.as_deref(), || loop_worktree_secrets(host, &workspace_id, &pane_id));
     let note_id = mighty_core::wire::new_id();
     let at = time::now_o();
     let clean_text = sanitize_agent_note_with_secrets(raw_text, &secrets);
     if clean_text.is_empty() {
-        host.log.line(&format!("loop {id} note blocked: empty after sanitizing (from {sender})"));
+        host.log.line(&format!("loop {id} note blocked: empty after sanitizing (from {safe_sender})"));
         return Err("Invalid request.".into());
     }
     let clean_from = sanitize_note_with_secrets(from, &secrets, loops::MAXIMUM_AGENT_NOTE_FROM_CHARS);
@@ -366,7 +373,7 @@ pub fn post_agent_note(
             live.agent_notes.drain(..extra);
         }
     }
-    host.log.line(&format!("loop {id} note delivered (from {sender}, {} chars)", clean_text.chars().count()));
+    host.log.line(&format!("loop {id} note delivered (from {safe_sender}, {} chars)", clean_text.chars().count()));
     let pane_note = l.get_with("loop.host.note.agentMessage", &[("from", &clean_from), ("text", &clean_text)]);
     crate::pane_worktree::append_system_note(host, &updated.pane_id, pane_note);
     push(host);
@@ -620,8 +627,11 @@ pub(crate) fn loops_message(pushed: &mut Pushed, list: &Value) -> Option<Value> 
 }
 
 fn push(host: &Host) {
-    let list = list_json(host);
-    let message = loops_message(&mut lock(&PUSHED), &list);
+    let message = {
+        let mut pushed = lock(&PUSHED);
+        let list = list_json(host);
+        loops_message(&mut pushed, &list)
+    };
     if let Some(message) = message {
         host.push(&host.view(), "loops", message.to_string());
     }
@@ -3889,8 +3899,9 @@ fn arg(args: &Value, key: &str) -> Result<String, String> {
 pub fn register(methods: &mut Registry) {
     methods.add("loopList", |host: Arc<Host>, _args| async move {
         // MC-239: the page takes this whole list, so later pushes are deltas from it.
+        let mut pushed = lock(&PUSHED);
         let mut list = list_json(&host);
-        list["rev"] = json!(remember_full(&mut lock(&PUSHED), &list));
+        list["rev"] = json!(remember_full(&mut pushed, &list));
         Ok(list)
     });
 

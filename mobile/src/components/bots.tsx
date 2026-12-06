@@ -139,7 +139,7 @@ export function PauseAllCard({ hostId, hostName, paused }: { hostId: string; hos
       <View style={styles.cardHead}>
         <StatusDot tone={paused ? 'wait' : 'idle'} />
         <Text numberOfLines={2} style={styles.cardSubject}>
-          {paused ? t('automation.paused.banner') : hostName}
+          {paused ? `${hostName} · ${t('automation.paused.banner')}` : hostName}
         </Text>
       </View>
       <View style={styles.actions}>

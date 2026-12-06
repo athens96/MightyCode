@@ -1233,7 +1233,9 @@ pub fn guidance_block(unattended: bool) -> String {
 }
 
 /// MC-252: the screen-hand CLIs a deny shim stands in for.
-pub const SCREEN_HAND_CLIS: [&str; 2] = ["cua-driver", "agent-desktop"];
+pub const SCREEN_HAND_CLIS: [&str; 4] = ["cua-driver", "cua-driver-rs", "cuadriver", "agent-desktop"];
+
+static SHIM_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// MC-252: the folder of deny shims, under the person's own config folder (next to the capability manifest).
 pub fn screen_denied_shim_dir(home: &Path) -> std::path::PathBuf {
@@ -1252,17 +1254,36 @@ pub fn install_screen_denied_shims(dir: &Path) -> std::io::Result<()> {
         let message = format!(
             "Mighty Code: {name} is blocked in unattended (loop, bot, schedule, trigger) and read-only or plan runs. Screen-hand CLIs need an attended run that can ask the person."
         );
-        if cfg!(windows) {
-            std::fs::write(dir.join(format!("{name}.cmd")), format!("@echo off\r\necho {message} 1>&2\r\nexit /b 126\r\n"))?;
+        let (path, content) = if cfg!(windows) {
+            (dir.join(format!("{name}.cmd")), format!("@echo off\r\necho {message} 1>&2\r\nexit /b 126\r\n"))
         } else {
-            let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\necho '{message}' >&2\nexit 126\n"))?;
+            (dir.join(name), format!("#!/bin/sh\necho '{message}' >&2\nexit 126\n"))
+        };
+        let up_to_date = std::fs::read(&path).is_ok_and(|existing| existing == content.as_bytes()) && {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+                std::fs::metadata(&path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
             }
+            #[cfg(not(unix))]
+            {
+                true
+            }
+        };
+        if up_to_date {
+            continue;
         }
+        let seq = SHIM_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = dir.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+        std::fs::write(&tmp, content.as_bytes())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+        }
+        std::fs::rename(&tmp, &path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
     }
     Ok(())
 }
@@ -1279,7 +1300,7 @@ pub fn prepend_screen_denied_shims(env: &mut BTreeMap<String, String>, home: &Pa
     }
     let key = env.keys().find(|k| k.eq_ignore_ascii_case("PATH")).cloned().unwrap_or_else(|| "PATH".to_string());
     let separator = if cfg!(windows) { ';' } else { ':' };
-    let current = env.get(&key).cloned().unwrap_or_default();
+    let current = env.get(&key).cloned().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
     let shim = dir.to_string_lossy().into_owned();
     let value = if current.is_empty() { shim } else { format!("{shim}{separator}{current}") };
     env.insert(key, value);

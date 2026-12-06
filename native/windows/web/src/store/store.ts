@@ -556,3 +556,8 @@ export function selectedSession(snapshot: AppSnapshot | null): RunSession | unde
 export function activeSessionId(state: StoreState): string | undefined {
   return state.chosen ?? state.snapshot?.activeSessionId;
 }
+
+/** Whether a delta gap was flagged before an in-flight `loopList` settled, requiring one follow-up fetch. */
+export function crossedLoopGap(loops: LoopsState): boolean {
+  return loops.needsResync === true;
+}

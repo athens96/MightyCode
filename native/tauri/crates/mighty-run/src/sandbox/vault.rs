@@ -118,12 +118,19 @@ pub fn secret_item(name: &str) -> String {
 const FRAMING_HEADERS: [&str; 8] =
     ["host", "content-length", "transfer-encoding", "connection", "proxy-connection", "keep-alive", "upgrade", "te"];
 
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)
+}
+
 /// A header template read: its name and its value with [`SECRET_MARK`] once. None for one that is not a header line.
 pub fn parse_header(template: &str) -> Option<(String, String)> {
     let (name, value) = template.split_once(':')?;
     let (name, value) = (name.trim(), value.trim());
-    let token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
-    if name.is_empty() || name.len() > 64 || !name.chars().all(token) || FRAMING_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
+    if name.is_empty()
+        || name.len() > 64
+        || !name.chars().all(is_token_char)
+        || FRAMING_HEADERS.contains(&name.to_ascii_lowercase().as_str())
+    {
         return None;
     }
     if value.matches(SECRET_MARK).count() != 1 || value.len() > 512 || value.chars().any(|c| c.is_control()) {
@@ -184,7 +191,8 @@ impl VaultFile {
     pub fn parse(text: &str) -> VaultFile {
         let mut file: VaultFile = serde_json::from_str(text).unwrap_or_default();
         let mut seen = std::collections::HashSet::new();
-        file.entries.retain(|e| e.check().is_ok() && seen.insert(e.name.clone()));
+        let mut seen_envs = std::collections::HashSet::new();
+        file.entries.retain(|e| e.check().is_ok() && seen.insert(e.name.clone()) && seen_envs.insert(env_name(&e.name)));
         file.entries.truncate(MAX_ENTRIES);
         file
     }
@@ -302,13 +310,30 @@ pub enum RelayRefusal {
     Bad,
 }
 
-/// A head split into its request line and header lines (text only; None for a head that is not UTF-8 or not a head).
+/// A head split into its request line and header lines (text only; None for a head that is not UTF-8, has bare CR/LF, or invalid headers).
 fn split_head(head: &[u8]) -> Option<(String, Vec<String>)> {
     let text = std::str::from_utf8(head).ok()?;
     let text = text.strip_suffix("\r\n\r\n")?;
     let mut lines = text.split("\r\n");
-    let first = lines.next()?.to_string();
-    Some((first, lines.map(str::to_string).collect()))
+    let first = lines.next()?;
+    if first.contains(['\r', '\n']) {
+        return None;
+    }
+    let mut headers = Vec::new();
+    for line in lines {
+        if line.contains(['\r', '\n']) {
+            return None;
+        }
+        let (name, value) = line.split_once(':')?;
+        if name.is_empty() || !name.chars().all(is_token_char) {
+            return None;
+        }
+        if value.chars().any(|c| c.is_control() && c != '\t') {
+            return None;
+        }
+        headers.push(line.to_string());
+    }
+    Some((first.to_string(), headers))
 }
 
 fn header_name(line: &str) -> Option<String> {
@@ -386,7 +411,7 @@ impl VaultSet {
     /// A placeholder seen on its way to `target`, not one of its entry's hosts: logged without the secret, left as it is.
     pub fn note_unbound(&self, head: &[u8], target: &Target) {
         for binding in &self.bindings {
-            if !binding.allows(target) && contains(head, binding.placeholder.as_bytes()) {
+            if !binding.allows(target) && contains_placeholder(head, binding.placeholder.as_bytes()) {
                 self.warn(&format!(
                     "vault: the placeholder of '{}' was sent toward {}, which is not one of its hosts; it was left as it is",
                     binding.name,
@@ -399,12 +424,23 @@ impl VaultSet {
     /// Puts the secrets of the entries bound to `target` into the header values of `head` (never its request line); any other
     /// placeholder stays (and is logged). Toward a bound host the request asks for an uncompressed answer, names that host in `Host`
     /// and closes the connection after the answer. `default_port`: the scheme's (80 for plain HTTP, 443 for the relay's TLS).
-    fn rewrite(&self, first: String, headers: Vec<String>, target: &Target, default_port: u16) -> (String, Vec<String>, Vec<String>) {
+    /// When `only_header_of` is `Some(name)`, only that entry's configured `header` is injected so same-host entries cannot overwrite it.
+    fn rewrite(
+        &self,
+        first: String,
+        headers: Vec<String>,
+        target: &Target,
+        default_port: u16,
+        only_header_of: Option<&str>,
+    ) -> (String, Vec<String>, Vec<String>) {
         let mut headers = headers;
         let mut injected = Vec::new();
-        for binding in &self.bindings {
-            let in_line = first.contains(&binding.placeholder);
-            let in_headers = headers.iter().any(|h| h.contains(&binding.placeholder));
+        let mut order: Vec<&Binding> = self.bindings.iter().collect();
+        order.sort_by_key(|b| std::cmp::Reverse(b.name.len()));
+        for binding in order {
+            let needle = binding.placeholder.as_bytes();
+            let in_line = contains_placeholder(first.as_bytes(), needle);
+            let in_headers = headers.iter().any(|h| contains_placeholder(h.as_bytes(), needle));
             let allowed = binding.allows(target);
             if (in_line || in_headers) && !allowed {
                 self.warn(&format!(
@@ -425,17 +461,18 @@ impl VaultSet {
             if in_headers {
                 for header in headers.iter_mut() {
                     if let Some((name, value)) = header.split_once(':') {
-                        *header = format!("{name}:{}", value.replace(&binding.placeholder, binding.secret.expose()));
+                        *header = format!("{name}:{}", replace_placeholder(value, &binding.placeholder, binding.secret.expose()));
                     }
                 }
             }
             let present = in_headers;
-            if let Some((name, value)) = binding.header_line() {
+            let inject_header = only_header_of.is_none_or(|n| n == binding.name);
+            if inject_header && let Some((name, value)) = binding.header_line() {
                 let lower = name.to_ascii_lowercase();
                 headers.retain(|h| header_name(h).as_deref() != Some(lower.as_str()));
                 headers.push(format!("{name}: {value}"));
             }
-            if present || binding.header.is_some() {
+            if present || (inject_header && binding.header.is_some()) {
                 injected.push(binding.name.clone());
             }
         }
@@ -468,7 +505,7 @@ impl VaultSet {
             self.note_unbound(head, target);
             return Rewritten { head: head.to_vec(), injected: vec![] };
         };
-        let (first, headers, injected) = self.rewrite(first, headers, target, 80);
+        let (first, headers, injected) = self.rewrite(first, headers, target, 80, None);
         Rewritten { head: join_head(&first, &headers), injected }
     }
 
@@ -482,7 +519,7 @@ impl VaultSet {
         let (Some(method), Some(uri), Some(version), None) = (method, uri, version, parts.next()) else {
             return Err(RelayRefusal::Bad);
         };
-        if !version.starts_with("HTTP/1.") || method.is_empty() || !method.chars().all(|c| c.is_ascii_uppercase()) {
+        if !matches!(version, "HTTP/1.0" | "HTTP/1.1") || method.is_empty() || !method.chars().all(|c| c.is_ascii_uppercase()) {
             return Err(RelayRefusal::Bad);
         }
         let path = relay_path(uri).ok_or(RelayRefusal::Bad)?;
@@ -507,7 +544,7 @@ impl VaultSet {
         if tail.contains(['\r', '\n', ' ']) || tail.starts_with("//") {
             return Err(RelayRefusal::Bad);
         }
-        let (first, headers, _) = self.rewrite(format!("{method} {tail} HTTP/1.1"), headers, &target, 443);
+        let (first, headers, _) = self.rewrite(format!("{method} {tail} HTTP/1.1"), headers, &target, 443, Some(&binding.name));
         Ok(Relay { name: binding.name.clone(), target, head: join_head(&first, &headers) })
     }
 }
@@ -534,8 +571,46 @@ pub fn is_relay_line(line: &str, own_port: u16) -> bool {
     own.iter().any(|prefix| uri.starts_with(prefix.as_str()))
 }
 
-fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+fn is_name_byte(b: u8) -> bool {
+    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
+}
+
+fn contains_placeholder(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    let mut at = 0;
+    while let Some(pos) = haystack[at..].windows(needle.len()).position(|w| w == needle) {
+        let start = at + pos;
+        if haystack.get(start + needle.len()).is_none_or(|b| !is_name_byte(*b)) {
+            return true;
+        }
+        at = start + 1;
+    }
+    false
+}
+
+fn replace_placeholder(text: &str, placeholder: &str, secret: &str) -> String {
+    let bytes = text.as_bytes();
+    let needle = placeholder.as_bytes();
+    if needle.is_empty() || bytes.len() < needle.len() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    let mut i = 0;
+    while i + needle.len() <= bytes.len() {
+        if &bytes[i..i + needle.len()] == needle && bytes.get(i + needle.len()).is_none_or(|b| !is_name_byte(*b)) {
+            out.push_str(&text[last..i]);
+            out.push_str(secret);
+            i += needle.len();
+            last = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[last..]);
+    out
 }
 
 /// Masks every copy of the secrets in a stream as it passes: each byte of a copy becomes `*` (the same length, so a

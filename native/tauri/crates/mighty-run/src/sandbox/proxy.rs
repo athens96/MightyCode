@@ -152,9 +152,12 @@ pub enum Asked {
 
 /// The target of a request head's first line; None for anything the proxy does not take.
 pub fn parse_request_line(line: &str) -> Option<Asked> {
+    if line.contains(['\r', '\n']) {
+        return None;
+    }
     let mut parts = line.split(' ');
     let (method, target, version) = (parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() || !version.starts_with("HTTP/1.") {
+    if parts.next().is_some() || !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
         return None;
     }
     if method.eq_ignore_ascii_case("CONNECT") {
@@ -219,11 +222,19 @@ async fn serve(mut stream: TcpStream, serving: Serving) {
     let Ok(Some((head, end))) = tokio::time::timeout(HEAD_TIME, read_head(&mut stream)).await else {
         return refuse(&mut stream, "400 Bad Request", "no request").await;
     };
-    let first = String::from_utf8_lossy(&head[..head.iter().position(|b| *b == b'\r').unwrap_or(0)]).into_owned();
-    if !serving.vault.is_empty() && vault::is_relay_line(&first, serving.port) {
+    let Some(first_end) = head[..end].windows(2).position(|w| w == b"\r\n") else {
+        return refuse(&mut stream, "400 Bad Request", "no request").await;
+    };
+    let Ok(first) = std::str::from_utf8(&head[..first_end]) else {
+        return refuse(&mut stream, "400 Bad Request", "no request").await;
+    };
+    if first.contains(['\r', '\n']) {
+        return refuse(&mut stream, "400 Bad Request", "no request").await;
+    }
+    if !serving.vault.is_empty() && vault::is_relay_line(first, serving.port) {
         return relay(stream, &head[..end], &head[end..], &serving).await;
     }
-    let Some(asked) = parse_request_line(&first) else {
+    let Some(asked) = parse_request_line(first) else {
         return refuse(&mut stream, "400 Bad Request", "only CONNECT and absolute http:// requests are taken").await;
     };
     let target = match &asked {

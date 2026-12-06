@@ -2146,16 +2146,22 @@ impl Exec {
         // MC-166: apply computer-use safety environment (telemetry off, bounded permission mode, browser content boundaries & confirm actions,
         // and unattended/read-only screen-hand denial signals) to every agent run (never a user's shell pane).
         if request.kind != "shell" {
+            let effective_mode = request.permission_mode_override.clone().unwrap_or_else(|| request.settings().permission_mode);
             let policy_ctx = crate::computer_use::RunPolicyContext {
-                permission_mode: request.settings().permission_mode,
+                permission_mode: effective_mode,
                 unattended: request.unattended,
                 provider: provider.clone(),
             };
+            let home_env = environment
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("HOME"))
+                .or_else(|| environment.iter().find(|(k, _)| k.eq_ignore_ascii_case("USERPROFILE")))
+                .map(|(_, v)| v.clone())
+                .filter(|h| !h.is_empty())
+                .or_else(|| std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok().filter(|h| !h.is_empty()));
             let manifest = if ssh.is_none() {
-                environment
-                    .get("HOME")
-                    .or_else(|| environment.get("USERPROFILE"))
-                    .filter(|h| !h.is_empty())
+                home_env
+                    .as_deref()
                     .map(|h| Path::new(h).join(".config").join("mightycode").join("computer-use-manifest.json"))
                     .filter(|p| p.is_file())
             } else {
@@ -2165,7 +2171,7 @@ impl Exec {
             // MC-252: deny shims first on PATH, so the screen-hand CLIs stop by name even where the CLI asks nothing
             // (Claude `bypassPermissions`, Codex `approval_policy=never`). The far side of an SSH run has its own PATH.
             if ssh.is_none()
-                && let Some(home) = environment.get("HOME").or_else(|| environment.get("USERPROFILE")).filter(|h| !h.is_empty()).cloned()
+                && let Some(home) = home_env
             {
                 crate::computer_use::prepend_screen_denied_shims(&mut environment, Path::new(&home));
             }

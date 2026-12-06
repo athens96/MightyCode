@@ -132,12 +132,16 @@ const numberOf = (text: string): number | undefined => (text.trim() === '' ? und
 export function hostRule(rule: WizardRule): HostRule {
   const where = rule.conditions
     .filter((c) => c.field.trim() !== '' || c.value.trim() !== '')
-    .map((c) => ({
-      field: c.field.trim(),
-      op: c.op,
-      value: listOp(c.op) ? c.value.split(',').map((v) => v.trim()).filter(Boolean) : c.value.trim(),
-      ...(c.ifPresent ? { ifPresent: true } : {}),
-    }));
+    .map((c) => {
+      const field = c.field.trim();
+      const norm = (v: string) => (field === 'data.bot' ? v.trim().replace(/^@/, '') : v.trim());
+      return {
+        field,
+        op: c.op,
+        value: listOp(c.op) ? c.value.split(',').map(norm).filter(Boolean) : norm(c.value),
+        ...(c.ifPresent ? { ifPresent: true } : {}),
+      };
+    });
   const w: RuleWith = {};
   if (rule.kind === 'develop') {
     w.pr = rule.pr;

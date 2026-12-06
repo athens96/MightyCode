@@ -788,7 +788,7 @@ async fn start_again(host: &Arc<Host>, id: &str, retry: &CliLoginRetry) -> Resul
     if runtime.as_ref().is_none_or(|r| !r.available) {
         return Err(Some(strings::get("composer.hint.refreshRuntime")));
     }
-    let request = {
+    let (pane_for_policy, request) = {
         let mut view = host.view();
         let pane = view.snapshot.session(id).cloned().ok_or_else(refused)?;
         let current = crate::panes::ui(&mut view, id).is_ok_and(|ui| ui.submission == submission);
@@ -808,8 +808,11 @@ async fn start_again(host: &Arc<Host>, id: &str, retry: &CliLoginRetry) -> Resul
         request.settings = pane.settings.clone();
         request.resume_id = pane.resume_id.clone();
         request.attachments = retry.request.attachments.clone();
-        request
+        request.unattended = retry.request.unattended || pane.parent_session_id.is_some();
+        (pane, request)
     };
+    let mut request = request;
+    request.unattended = request.unattended || crate::setup::is_unattended_pane(host, &pane_for_policy);
     // C# LoginRecovery.cs:411 `PrepareStyleRunRequest`: the style's grants and plan-mode launch, its approval read again (styles.rs).
     let request = crate::styles::prepare_run(host, id, request).await.map_err(Some)?;
     if !accounts.is_current(retry) {

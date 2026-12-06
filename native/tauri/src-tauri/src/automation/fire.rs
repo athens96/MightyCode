@@ -62,6 +62,8 @@ pub enum FireOutcome {
     Failed(String),
     /// MC-99: an emit sent its event (the words saying which and to how many).
     Emitted(String),
+    /// MC-187: a step recipe ran to completion without starting a work step.
+    Completed(String),
 }
 
 /// MC-99: a `develop` on its way: what its end event says.
@@ -271,13 +273,20 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
                 let action = next.action().clone();
                 (*next, action)
             }
-            super::pipeline::Next::Quiet(words) => {
+            super::pipeline::Next::Paused(words) => {
+                if let Some(record) = with_history(host, |h| engine::stop(h, &id, Utc::now())) {
+                    publish(host, "finished", &record);
+                    ended(host, &record);
+                }
+                return Fired { id, outcome: FireOutcome::Quiet(words) };
+            }
+            super::pipeline::Next::Completed(words) => {
                 let record = with_history(host, |h| engine::finish_record(h, &id, "completed", None, "", Utc::now()));
                 if let Some(record) = record {
                     publish(host, "finished", &record);
                     ended(host, &record);
                 }
-                return Fired { id, outcome: FireOutcome::Quiet(words) };
+                return Fired { id, outcome: FireOutcome::Completed(words) };
             }
             super::pipeline::Next::Failed(message) => {
                 fail(host, &id, message.clone());
@@ -415,15 +424,20 @@ async fn develop(host: &Arc<Host>, job: &super::Job, id: &str, event: Option<&Tr
         // pane), its instructions in the request (the child is no bot).
         let found = host.view().snapshot.bot_pane(&handle).map(|p| (p.id().to_string(), p.bot.clone()));
         let Some((parent, bot)) = found else { return failed(l.get_with("bot.ask.noBot", &[("handle", &handle)])) };
-        let mut instructions = bot.and_then(|b| b.instructions).unwrap_or_default();
-        // MC-140: the child is told the bot's notes too (MC-184: and the person's USER.md).
+        let standing = bot.and_then(|b| b.instructions).unwrap_or_default();
+        // MC-140 / MC-184: notes and USER.md go before standing instructions with closing delimiters so untrusted notes never override them.
         let memory = crate::bot_memory::for_prompt(host, &parent);
+        let mut sections = Vec::new();
         if let Some(notes) = memory.notes {
-            instructions = format!("{}\n{}\n{notes}", instructions.trim(), mighty_run::bot::NOTES_START).trim().to_string();
+            sections.push(format!("{}\n{notes}\n(End of your notes.)", mighty_run::bot::NOTES_START));
         }
         if let Some(user) = memory.user {
-            instructions = format!("{}\n{}\n{user}", instructions.trim(), mighty_run::bot::USER_NOTES_START).trim().to_string();
+            sections.push(format!("{}\n{user}\n(End of USER.md.)", mighty_run::bot::USER_NOTES_START));
         }
+        if !standing.trim().is_empty() {
+            sections.push(standing.trim().to_string());
+        }
+        let instructions = sections.join("\n\n");
         let prompt = acts::develop_prompt(&action.prompt, &action.with, event, None, Some((&handle, &instructions)));
         let Some(app) = crate::delegation::app() else { return failed(l.get("delegation.human.error.switchedOff")) };
         let folder = {

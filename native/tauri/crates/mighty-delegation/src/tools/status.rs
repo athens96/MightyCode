@@ -39,6 +39,13 @@ impl Coordinator {
     pub(crate) async fn child_status_now(&self, id: &str, caller: &DelegationCaller) -> DelegationResponse {
         let mut response = self.child_status(id, caller);
         let Some(status) = response.status.as_mut() else { return response };
+        if matches!(
+            status.state,
+            mighty_core::shell::ChildState::Closed | mighty_core::shell::ChildState::Discarded | mighty_core::shell::ChildState::Failed
+        ) {
+            self.inner.permission_waits.lock().unwrap_or_else(|p| p.into_inner()).remove(&status.id);
+            return response;
+        }
         let refused_in_mode = self.inner.permission_waits.lock().unwrap_or_else(|p| p.into_inner()).get(&status.id).cloned();
         let Some(refused_in_mode) = refused_in_mode else { return response };
         let wait = self.host_permission_wait(&status.id).await;

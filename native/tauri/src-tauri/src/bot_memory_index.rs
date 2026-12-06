@@ -87,17 +87,31 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
 
 /// The sources in `<data>`: each bot's notes file (USER.md aside: the person's, told to every bot already) and the reports.
 pub fn sources(data_dir: &Path) -> Vec<Source> {
+    const MAX_SOURCE_BYTES: u64 = 256 * 1024;
     let stamp = |path: &Path| -> Option<String> {
-        let meta = std::fs::metadata(path).ok()?;
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_SOURCE_BYTES {
+            return None;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            if meta.file_attributes() & 0x400 != 0 {
+                return None;
+            }
+        }
         let time = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         Some(format!("{}:{time}", meta.len()))
     };
     let mut out = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(data_dir.join("bot-memory")) {
+    let dir = data_dir.join("bot-memory");
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink())
+        && let Ok(entries) = std::fs::read_dir(&dir)
+    {
         for entry in entries.flatten() {
             let path = entry.path();
             let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
-            if !name.ends_with(".md") || name == crate::bot_memory::USER_FILE {
+            if !name.ends_with(".md") || name.eq_ignore_ascii_case(crate::bot_memory::USER_FILE) {
                 continue;
             }
             if let Some(stamp) = stamp(&path) {

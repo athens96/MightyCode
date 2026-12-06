@@ -167,6 +167,8 @@ pub const SERVICE: &str = "dev.mightycode.native.remote";
 pub const LEGACY_SERVICE: &str = "dev.mightyclaude.native.remote";
 /// The phone pairing's secrets (new in the Rust app; no legacy service).
 pub const PAIRING_SERVICE: &str = "dev.mightycode.native.pairing";
+/// MC-185: the credential vault's API tokens for sandboxed runs (separate from `remote_key` / `pairing_secrets`).
+pub const VAULT_SERVICE: &str = "dev.mightycode.native.vault";
 
 /// `RemoteWorkspaceValidation.key`: `^[A-Za-z0-9_-]{43,128}$`, the same rule as the pairing key's; or a computer paired through the
 /// relay's secret (mighty-remote `PairedSecret::encode`: `{"v":1,"relay","sid","pk","clientId",…}`, which that crate checks member by
@@ -188,6 +190,11 @@ fn pairing_secrets(text: &str) -> bool {
     mighty_platform::pairing::vaulted::Secrets::decode(text).is_some()
 }
 
+/// MC-185: a sandbox credential vault secret (non-empty UTF-8 up to 8 KiB, no control characters).
+fn vault_secret(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 8 * 1024 && !text.chars().any(char::is_control)
+}
+
 impl KeychainVault {
     /// The user's default keychains (the login keychain).
     pub fn user() -> KeychainVault {
@@ -207,6 +214,16 @@ impl KeychainVault {
     /// [`KeychainVault::pairing`] in one keychain only (a test's throwaway file keychain).
     pub fn pairing_only(keychain: security_framework::os::macos::keychain::SecKeychain) -> KeychainVault {
         KeychainVault { keychains: Keychains { only: Some(keychain) }, ..KeychainVault::pairing() }
+    }
+
+    /// MC-185: the credential vault's secrets in the user's default keychains, service [`VAULT_SERVICE`].
+    pub fn credentials() -> KeychainVault {
+        KeychainVault { keychains: Keychains { only: None }, service: VAULT_SERVICE, legacy: None, valid: vault_secret }
+    }
+
+    /// [`KeychainVault::credentials`] in one keychain only (a test's throwaway file keychain).
+    pub fn credentials_only(keychain: security_framework::os::macos::keychain::SecKeychain) -> KeychainVault {
+        KeychainVault { keychains: Keychains { only: Some(keychain) }, ..KeychainVault::credentials() }
     }
 
     /// The item's text when this service keeps text of its shape (`valid`), read while no silent Claude read has the Keychain's

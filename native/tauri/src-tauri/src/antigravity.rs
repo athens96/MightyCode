@@ -272,6 +272,7 @@ pub async fn answer(host: &Arc<Host>, id: &str, request: &PermissionRequest, dec
             run.resume_id = pane.resume_id.clone();
             run
         };
+        run.unattended = pane.parent_session_id.is_some() || crate::setup::is_unattended_pane(host, &pane);
         run.antigravity_grant = Some(continuation.grant.clone());
         run.antigravity_card = Some(card.clone());
         service.take_antigravity_card(id);

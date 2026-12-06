@@ -68,10 +68,17 @@ impl Cdp {
         if let Some(session) = session {
             message["sessionId"] = Value::String(session.to_string());
         }
-        tokio::time::timeout_at(deadline, self.write(&message))
-            .await
-            .map_err(|_| format!("{method}: no answer in time"))?
-            .map_err(|e| e.to_string())?;
+        match tokio::time::timeout_at(deadline, self.write(&message)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                self.closed = true;
+                return Err(error.to_string());
+            }
+            Err(_) => {
+                self.closed = true;
+                return Err(format!("{method}: no answer in time"));
+            }
+        }
         loop {
             let value = self.read(deadline).await.ok_or_else(|| format!("{method}: no answer in time"))??;
             if value["id"].as_u64() == Some(id) {
@@ -99,7 +106,10 @@ impl Cdp {
                 self.closed = true;
                 Err(error.to_string())
             }
-            Err(_) => Err(format!("{method}: no answer in time")),
+            Err(_) => {
+                self.closed = true;
+                Err(format!("{method}: no answer in time"))
+            }
         }
     }
 
@@ -178,26 +188,37 @@ impl Cdp {
             if self.closed {
                 return Some(Err("the browser closed the connection".into()));
             }
-            // `read_until` appends what it read to `partial`, so a read that ran out of time loses nothing.
-            let next = tokio::time::timeout_at(deadline, self.reader.read_until(0, &mut self.partial)).await.ok()?;
-            match next {
-                Ok(0) | Err(_) => {
+            let avail = tokio::time::timeout_at(deadline, self.reader.fill_buf()).await.ok()?;
+            match avail {
+                Ok([]) | Err(_) => {
                     self.closed = true;
                     return Some(Err("the browser closed the connection".into()));
                 }
-                Ok(_) if self.partial.last() == Some(&0) => {
-                    self.partial.pop();
-                    let parsed = serde_json::from_slice::<Value>(&self.partial);
-                    self.partial.clear();
-                    if let Ok(value) = parsed {
-                        return Some(Ok(value));
+                Ok(chunk) => {
+                    if let Some(nul) = chunk.iter().position(|&b| b == 0) {
+                        if self.partial.len() + nul > MAXIMUM_MESSAGE {
+                            self.reader.consume(nul + 1);
+                            self.closed = true;
+                            return Some(Err("the browser sent a message that is too long".into()));
+                        }
+                        self.partial.extend_from_slice(&chunk[..nul]);
+                        self.reader.consume(nul + 1);
+                        let parsed = serde_json::from_slice::<Value>(&self.partial);
+                        self.partial.clear();
+                        if let Ok(value) = parsed {
+                            return Some(Ok(value));
+                        }
+                    } else {
+                        let len = chunk.len();
+                        if self.partial.len() + len > MAXIMUM_MESSAGE {
+                            self.reader.consume(len);
+                            self.closed = true;
+                            return Some(Err("the browser sent a message that is too long".into()));
+                        }
+                        self.partial.extend_from_slice(chunk);
+                        self.reader.consume(len);
                     }
                 }
-                Ok(_) if self.partial.len() > MAXIMUM_MESSAGE => {
-                    self.closed = true;
-                    return Some(Err("the browser sent a message that is too long".into()));
-                }
-                Ok(_) => {}
             }
         }
     }
@@ -276,6 +297,7 @@ pub async fn check_page(cdp: &mut Cdp, url: &str, limits: PageLimits, look: Look
             None => reason,
         });
     }
+    cdp.guard = None;
     let _ = cdp.call(None, "Target.closeTarget", json!({ "targetId": target }), short()).await;
     (page, screenshot)
 }

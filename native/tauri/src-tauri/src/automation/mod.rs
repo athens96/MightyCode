@@ -988,7 +988,7 @@ pub fn trigger_spec_words(locale: &Locale, trigger: &TriggerSpec) -> String {
     if !trigger.conditions.is_empty() {
         words.push(mighty_core::automation::condition::words(&trigger.conditions));
     }
-    if !trigger.action.kind.is_ask() {
+    if !trigger.action.kind.is_ask() || !trigger.action.steps.is_empty() {
         words.push(trigger.action.words());
     }
     let policy = trigger.policy.words(&trigger.action);

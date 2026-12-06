@@ -298,6 +298,9 @@ impl Action {
 
     /// MC-99: what it does in a few words (`develop · PR`, `run /release {{task.version}}`, `emit release.asked`); empty for `ask`.
     pub fn words(&self) -> String {
+        if !self.steps.is_empty() {
+            return self.steps.iter().map(|s| s.kind.name()).collect::<Vec<_>>().join(" → ");
+        }
         match self.kind {
             ActionKind::Ask => String::new(),
             ActionKind::Develop => {

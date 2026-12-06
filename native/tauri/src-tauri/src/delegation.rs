@@ -104,15 +104,23 @@ impl DelegationWindow for Window {
                 return Err(CLOSING.into());
             }
             let mut workspace_for_memory = None;
+            let mut pane_for_policy = None;
             {
                 let view = host.view();
-                if let Some(pane) = view.snapshot.session(&request.session_id).filter(|pane| pane.kind() == "claude") {
-                    let workspace = view.snapshot.workspace(pane.workspace_id()).cloned();
-                    request.model = pane.model().to_string();
-                    request.settings = pane.settings.clone();
-                    request.registered_models = crate::runs::registered_models_for(pane.provider(), workspace.as_ref(), &view.snapshot);
-                    workspace_for_memory = workspace;
+                if let Some(pane) = view.snapshot.session(&request.session_id) {
+                    pane_for_policy = Some(pane.clone());
+                    if pane.kind() == "claude" {
+                        let workspace = view.snapshot.workspace(pane.workspace_id()).cloned();
+                        request.model = pane.model().to_string();
+                        request.settings = pane.settings.clone();
+                        request.registered_models = crate::runs::registered_models_for(pane.provider(), workspace.as_ref(), &view.snapshot);
+                        workspace_for_memory = workspace;
+                    }
                 }
+            }
+            if let Some(pane) = pane_for_policy.as_ref() {
+                request.unattended =
+                    request.unattended || pane.parent_session_id.is_some() || crate::setup::is_unattended_pane(&host, pane);
             }
             if request.kind == "claude" && request.memory_context.is_none() {
                 request.memory_context = crate::shared_memory::context_for_pane(&host, workspace_for_memory.as_ref());

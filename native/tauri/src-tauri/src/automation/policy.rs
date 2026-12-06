@@ -223,24 +223,36 @@ pub(crate) fn tell_missed(host: &Arc<Host>, jobs: &[Job], now: DateTime<Utc>) {
 /// who does it.
 pub fn what_words(locale: &Locale, job: &Job, event: Option<&TriggerEvent>) -> String {
     let action = job.action();
-    let kind = locale.get(super::do_key(action.kind));
-    let detail = match action.kind {
-        ActionKind::Run => mighty_core::automation::action::run_command(&action.with, event)
-            .unwrap_or_else(|_| action.with.command.clone().unwrap_or_default()),
-        ActionKind::Emit => action.with.event.clone().unwrap_or_default(),
-        ActionKind::Develop => {
-            let mut words = vec![];
-            if action.with.pr() {
-                words.push(locale.get("automation.do.withPr"));
+    let effective = action.effective_kind();
+    let kind = locale.get(super::do_key(effective));
+    let detail = if !action.steps.is_empty() {
+        let joined = action
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| mighty_core::automation::steps::describe(s, i + 1))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        joined.chars().take(160).collect()
+    } else {
+        match action.kind {
+            ActionKind::Run => mighty_core::automation::action::run_command(&action.with, event)
+                .unwrap_or_else(|_| action.with.command.clone().unwrap_or_default()),
+            ActionKind::Emit => action.with.event.clone().unwrap_or_default(),
+            ActionKind::Develop => {
+                let mut words = vec![];
+                if action.with.pr() {
+                    words.push(locale.get("automation.do.withPr"));
+                }
+                if action.with.merge() {
+                    words.push(locale.get("automation.do.withMerge"));
+                }
+                words.join(" · ")
             }
-            if action.with.merge() {
-                words.push(locale.get("automation.do.withMerge"));
-            }
-            words.join(" · ")
+            ActionKind::Ask => action.prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(80).collect(),
         }
-        ActionKind::Ask => action.prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(80).collect(),
     };
-    let who = match (action.kind, action.mode) {
+    let who = match (effective, action.mode) {
         (ActionKind::Emit, _) => String::new(),
         (_, FireMode::Heartbeat) => action.pane.clone().unwrap_or_default(),
         _ => mighty_run::providers::name(action.agent()).to_string(),
@@ -345,7 +357,10 @@ fn start(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String) {
             *n = n.saturating_sub(1);
         }
         // MC-140: a start that came to nothing is not one of `maxRuns`.
-        if !matches!(fired.outcome, super::fire::FireOutcome::Started | super::fire::FireOutcome::Emitted(_)) {
+        if !matches!(
+            fired.outcome,
+            super::fire::FireOutcome::Started | super::fire::FireOutcome::Emitted(_) | super::fire::FireOutcome::Completed(_)
+        ) {
             super::with_state(|s| s.policy.entry(job.key.clone()).or_default().unstarted());
             super::save_state(&host);
         }

@@ -2216,16 +2216,51 @@ fn count_rust_skips(text: &str) -> usize {
     count + count_macro_ignores(text)
 }
 
+fn has_macro_attr_rule(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    let mut has_macro_rules = false;
+    let mut has_attr_metavar = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"macro_rules") && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_')) {
+            let mut j = i + "macro_rules".len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'!') {
+                has_macro_rules = true;
+            }
+        }
+        if bytes[i] == b'#' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'[')
+                && let Some(end) = find_attr_close(&code[j + 1..])
+                && code[j + 1..j + 1 + end].contains('$')
+            {
+                has_attr_metavar = true;
+            }
+        }
+        if has_macro_rules && has_attr_metavar {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// MC-253: `macro_rules!` that put a caller's attribute on a test (`#[$attr]`) can switch it off with a bare `ignore` in the call
 /// (`my_test!(name, ignore)`): macros are not expanded, so, in a file with such a macro, each `ignore` word in a macro call (outside
 /// `#[...]`, strings and the `macro_rules!` bodies, which are counted on their own) counts as a skip.
 fn count_macro_ignores(text: &str) -> usize {
-    if !text.contains("macro_rules!") || !text.contains("#[$") {
-        return 0;
-    }
     let lines: Vec<&str> = text.lines().map(strip_rust_line_comment).collect();
     let joined = lines.join("\n");
     let code = strip_rust_block_comments(&joined).into_owned();
+    if !has_macro_attr_rule(&code) {
+        return 0;
+    }
     let bytes = code.as_bytes();
     let close_of = |open: usize| -> Option<usize> {
         let (mut depth, mut i, mut in_str, mut escaped) = (0usize, open, false, false);
@@ -2259,18 +2294,35 @@ fn count_macro_ignores(text: &str) -> usize {
     let mut count = 0usize;
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes[i] != b'!' || i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
+        if bytes[i] != b'!' {
             i += 1;
             continue;
         }
-        let start = code[..i].rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |p| p + 1);
-        let name = &code[start..i];
-        let open = code[i + 1..].find(|c: char| !c.is_whitespace()).map(|p| i + 1 + p);
-        let Some(open) = open.filter(|&o| matches!(bytes[o], b'(' | b'[' | b'{')) else {
+        let before = code[..i].trim_end();
+        if before.is_empty() || !before.as_bytes().last().is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_') {
             i += 1;
             continue;
-        };
-        let Some(close) = close_of(open) else {
+        }
+        let start = before.rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |p| p + 1);
+        let name = &before[start..];
+        let mut cursor = i + 1;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if name == "macro_rules" {
+            // Skip past the macro name identifier to find its `{...}`/`(...)`/`[...]` definition body.
+            while cursor < bytes.len() && (bytes[cursor].is_ascii_alphanumeric() || bytes[cursor] == b'_') {
+                cursor += 1;
+            }
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+        }
+        if !bytes.get(cursor).is_some_and(|b| matches!(b, b'(' | b'[' | b'{')) {
+            i += 1;
+            continue;
+        }
+        let Some(close) = close_of(cursor) else {
             i += 1;
             continue;
         };
@@ -2280,7 +2332,7 @@ fn count_macro_ignores(text: &str) -> usize {
         }
         // The call's words: strings and attributes dropped.
         let mut words = String::new();
-        let inner = &code[open + 1..close];
+        let inner = &code[cursor + 1..close];
         let (mut in_str, mut escaped, mut skip_to) = (false, false, 0usize);
         for (at, ch) in inner.char_indices() {
             if at < skip_to {
@@ -2307,7 +2359,7 @@ fn count_macro_ignores(text: &str) -> usize {
             }
         }
         count += words.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| *w == "ignore").count();
-        i = open + 1;
+        i = close + 1;
     }
     count
 }
@@ -2421,8 +2473,124 @@ pub fn extract_rust_test_names(text: &str) -> Vec<String> {
     names
 }
 
+/// Byte-preserving Rust masker: replaces comment bodies and string/char interiors with spaces (preserving newlines and byte offsets).
+fn mask_rust_comments_and_strings(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    let push_blank = |out: &mut Vec<u8>, b: u8| out.push(if b == b'\n' { b'\n' } else { b' ' });
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                out.push(b' ');
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            out.extend_from_slice(b"  ");
+            i += 2;
+            let mut depth = 1usize;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    out.extend_from_slice(b"  ");
+                    i += 2;
+                    depth += 1;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    out.extend_from_slice(b"  ");
+                    i += 2;
+                    depth -= 1;
+                } else {
+                    push_blank(&mut out, bytes[i]);
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Raw string literals (`r"..."`, `r#"..."#`, `br#"..."#`).
+        if (b == b'r' || (b == b'b' && bytes.get(i + 1) == Some(&b'r')))
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+        {
+            let prefix_len = if b == b'b' { 2 } else { 1 };
+            let mut hashes = 0usize;
+            while bytes.get(i + prefix_len + hashes) == Some(&b'#') {
+                hashes += 1;
+            }
+            if bytes.get(i + prefix_len + hashes) == Some(&b'"') {
+                let open_end = i + prefix_len + hashes + 1;
+                out.extend_from_slice(&bytes[i..open_end]);
+                i = open_end;
+                while i < bytes.len() {
+                    if bytes[i] == b'"' && bytes[i + 1..].iter().take(hashes).filter(|&&c| c == b'#').count() == hashes {
+                        out.push(b'"');
+                        out.resize(out.len() + hashes, b'#');
+                        i += 1 + hashes;
+                        break;
+                    }
+                    push_blank(&mut out, bytes[i]);
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        if b == b'"' {
+            out.push(b'"');
+            i += 1;
+            let mut escaped = false;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if escaped {
+                    escaped = false;
+                    push_blank(&mut out, c);
+                    i += 1;
+                } else if c == b'\\' {
+                    escaped = true;
+                    out.push(b' ');
+                    i += 1;
+                } else if c == b'"' {
+                    out.push(b'"');
+                    i += 1;
+                    break;
+                } else {
+                    push_blank(&mut out, c);
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if b == b'\'' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'\\' {
+                if let Some(rel_end) = bytes[i + 2..].iter().take(12).position(|&c| c == b'\'' || c == b'\n')
+                    && bytes[i + 2 + rel_end] == b'\''
+                {
+                    let end = i + 2 + rel_end;
+                    out.push(b'\'');
+                    out.resize(out.len() + (end - (i + 1)), b' ');
+                    out.push(b'\'');
+                    i = end + 1;
+                    continue;
+                }
+            } else if let Some(ch) = text[i + 1..].chars().next() {
+                let after = i + 1 + ch.len_utf8();
+                if bytes.get(after) == Some(&b'\'') {
+                    out.push(b'\'');
+                    out.resize(out.len() + ch.len_utf8(), b' ');
+                    out.push(b'\'');
+                    i = after + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(b);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+}
+
 /// MC-253: the tests of `names` (one entry per test) whose body does nothing: empty, only comments, or `assert!(true)`.
 pub fn empty_rust_tests(text: &str, names: &[String]) -> Vec<String> {
+    let masked = mask_rust_comments_and_strings(text);
     let mut out = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     for name in names {
@@ -2432,17 +2600,29 @@ pub fn empty_rust_tests(text: &str, names: &[String]) -> Vec<String> {
         seen.push(name);
         let declared = names.iter().filter(|n| *n == name).count();
         let mut empty = 0usize;
-        let needle = format!("fn {name}");
         let mut from = 0usize;
-        while let Some(rel) = text[from..].find(&needle) {
-            let at = from + rel;
-            from = at + needle.len();
-            let boundary_before = text[..at].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
-            let boundary_after = text[from..].chars().next().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
-            if !boundary_before || !boundary_after {
+        while let Some(rel) = masked[from..].find("fn") {
+            let fn_at = from + rel;
+            let after_fn = fn_at + 2;
+            from = after_fn;
+            let boundary_before = masked[..fn_at].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            if !boundary_before {
                 continue;
             }
-            if rust_fn_body(&text[from..]).is_some_and(rust_body_does_nothing) {
+            let ws_len = masked[after_fn..].find(|c: char| !c.is_whitespace()).unwrap_or(0);
+            if ws_len == 0 {
+                continue;
+            }
+            let name_at = after_fn + ws_len;
+            if !masked[name_at..].starts_with(name.as_str()) {
+                continue;
+            }
+            let after_name = name_at + name.len();
+            let boundary_after = masked[after_name..].chars().next().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            if !boundary_after {
+                continue;
+            }
+            if rust_fn_body(&masked[after_name..]).is_some_and(rust_body_does_nothing) {
                 empty += 1;
             }
         }

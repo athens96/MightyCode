@@ -38,6 +38,19 @@ pub struct Report {
 /// The last check's outcome (Settings' box shows it) and whether one is running.
 static LAST: Mutex<Option<Report>> = Mutex::new(None);
 static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static RUN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub struct RunToken;
+
+impl Drop for RunToken {
+    fn drop(&mut self) {
+        RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+pub fn begin_run() -> Option<RunToken> {
+    RUNNING.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).ok().map(|_| RunToken)
+}
 
 pub fn last() -> Option<Report> {
     LAST.lock().unwrap_or_else(|p| p.into_inner()).clone()
@@ -151,42 +164,77 @@ fn roots(host: &Host) -> Vec<PathBuf> {
     out
 }
 
-/// Every `<dir>/<skill>/SKILL.md`.
-fn skills_in(dir: &Path, out: &mut Vec<PathBuf>) {
+fn is_plain_path(path: &Path, is_dir: bool) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    if meta.file_type().is_symlink() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        if meta.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    if is_dir { meta.is_dir() } else { meta.is_file() }
+}
+
+fn plain_file_under(base: &Path, target: &Path) -> bool {
+    let Ok(rel) = target.strip_prefix(base) else { return false };
+    let mut cur = base.to_path_buf();
+    let mut parts = rel.components().peekable();
+    while let Some(part) = parts.next() {
+        cur.push(part);
+        let is_dir = parts.peek().is_some();
+        if !is_plain_path(&cur, is_dir) {
+            return false;
+        }
+    }
+    let (Ok(canon_base), Ok(canon_target)) = (std::fs::canonicalize(base), std::fs::canonicalize(target)) else {
+        return false;
+    };
+    canon_target.starts_with(canon_base)
+}
+
+/// Every `<dir>/<skill>/SKILL.md` under `base` with no symlinks or junctions along the path.
+fn skills_in(base: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+    if !is_plain_path(dir, true) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut found: Vec<PathBuf> = entries.flatten().map(|e| e.path().join("SKILL.md")).filter(|p| p.is_file()).collect();
+    let mut found: Vec<PathBuf> = entries.flatten().map(|e| e.path().join("SKILL.md")).filter(|p| plain_file_under(base, p)).collect();
     found.sort();
     out.extend(found);
 }
 
 /// The files the scan reads (writable: the fix may write them), at most [`MAX_FILES`].
-fn files(roots: &[PathBuf], data_dir: &Path) -> Vec<(PathBuf, bool)> {
+pub(crate) fn files(roots: &[PathBuf], data_dir: &Path) -> Vec<(PathBuf, bool)> {
     let mut paths: Vec<(PathBuf, bool)> = Vec::new();
     for root in roots {
         let yaml = root.join(".mighty.yaml");
-        if yaml.is_file() {
+        if plain_file_under(root, &yaml) {
             paths.push((yaml, true));
         }
         let mut skills = Vec::new();
         for dir in SKILL_DIRS {
-            skills_in(&root.join(dir), &mut skills);
+            skills_in(root, &root.join(dir), &mut skills);
         }
         paths.extend(skills.into_iter().map(|p| (p, true)));
     }
     if let Some(home) = home() {
         let mut skills = Vec::new();
         for dir in SKILL_DIRS {
-            skills_in(&home.join(dir), &mut skills);
+            skills_in(&home, &home.join(dir), &mut skills);
         }
         paths.extend(skills.into_iter().map(|p| (p, true)));
     }
     // MC-186: the person's bot skills (`<data>/bot-skills/<slug>/SKILL.md`).
     let mut skills = Vec::new();
-    skills_in(&data_dir.join(mighty_core::bot_skills::GLOBAL_DIR), &mut skills);
+    skills_in(data_dir, &data_dir.join(mighty_core::bot_skills::GLOBAL_DIR), &mut skills);
     paths.extend(skills.into_iter().map(|p| (p, true)));
     // The app's own schedules and triggers: read, never written here (the app holds them in memory).
     let jobs = crate::automation::store::settings_path(data_dir);
-    if jobs.is_file() {
+    if is_plain_path(&jobs, false) {
         paths.push((jobs, false));
     }
     let mut seen = BTreeSet::new();
@@ -195,9 +243,9 @@ fn files(roots: &[PathBuf], data_dir: &Path) -> Vec<(PathBuf, bool)> {
     paths
 }
 
-fn read_small(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+pub(crate) fn read_small(path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_FILE_BYTES {
         return None;
     }
     std::fs::read_to_string(path).ok()
@@ -246,9 +294,11 @@ async fn fix_one(host: &Arc<Host>, scanned: &Scanned) -> bool {
     match &scanned.source {
         Source::File { path, writable: true } => {
             let (path, text) = (path.clone(), clean);
-            tauri::async_runtime::spawn_blocking(move || mighty_core::automation::write_atomic(&path, text.as_bytes()).is_ok())
-                .await
-                .unwrap_or(false)
+            tauri::async_runtime::spawn_blocking(move || {
+                is_plain_path(&path, false) && mighty_core::automation::write_atomic(&path, text.as_bytes()).is_ok()
+            })
+            .await
+            .unwrap_or(false)
         }
         Source::File { writable: false, .. } => false,
         Source::Instructions { pane } => {
@@ -265,7 +315,18 @@ async fn fix_one(host: &Arc<Host>, scanned: &Scanned) -> bool {
 
 /// One check: the setup's findings and the scan's; with `fix`, the hidden characters stripped first where the app may.
 pub async fn run(host: &Arc<Host>, fix: bool) -> Report {
+    let _run_guard = RUN_LOCK.lock().await;
     RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
+    let token = RunToken;
+    run_inner(host, fix, token).await
+}
+
+pub async fn run_with_token(host: &Arc<Host>, fix: bool, token: RunToken) -> Report {
+    let _run_guard = RUN_LOCK.lock().await;
+    run_inner(host, fix, token).await
+}
+
+async fn run_inner(host: &Arc<Host>, fix: bool, _token: RunToken) -> Report {
     let mut findings = bot_doctor::diagnose(&facts(host));
     let mut fixed = Vec::new();
     let writes = may_fix(host);
@@ -284,7 +345,6 @@ pub async fn run(host: &Arc<Host>, fix: bool) -> Report {
     }
     let report = Report { findings, fixed, at: mighty_core::time::now_o() };
     *LAST.lock().unwrap_or_else(|p| p.into_inner()) = Some(report.clone());
-    RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
     report
 }
 

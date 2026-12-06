@@ -159,12 +159,34 @@ pub fn command_value(command: &str, value: &str) -> Option<&'static str> {
     (!is_plain(value)).then_some("it is more than a plain word")
 }
 
+/// Why `value` may not go into a shell command (no leading-`/` slash-command exemption).
+pub fn shell_value(value: &str) -> Option<&'static str> {
+    if clean(value) != value || value.contains(['\n', '\r', '\t']) {
+        return Some("it has line breaks or invisible characters");
+    }
+    if value.starts_with('-') {
+        return Some("it starts like an option");
+    }
+    if value.starts_with('#') {
+        return Some("it starts a comment");
+    }
+    (!is_plain(value)).then_some("it is more than a plain word")
+}
+
 /// The first value of `event` the `run` command `command` may not take, with why.
 pub fn unsafe_value(command: &str, event: &TriggerEvent) -> Option<(String, &'static str)> {
     super::action::placeholders(command).into_iter().find_map(|name| {
         let value = event.fields.get(&name)?;
         // The app's own words need no check, and the person wrote the command they stand in.
         (!own(&name, &event.fields)).then(|| command_value(command, value)).flatten().map(|why| (name, why))
+    })
+}
+
+/// The first value of `event` an OS shell step command `command` may not take, with why.
+pub fn unsafe_shell_value(command: &str, event: &TriggerEvent) -> Option<(String, &'static str)> {
+    super::action::placeholders(command).into_iter().find_map(|name| {
+        let value = event.fields.get(&name)?;
+        (!own(&name, &event.fields)).then(|| shell_value(value)).flatten().map(|why| (name, why))
     })
 }
 

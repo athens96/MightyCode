@@ -188,8 +188,10 @@ pub fn references(text: &str) -> Vec<(String, String)> {
             && let Some((id, field)) = path.rsplit_once('.')
         {
             out.push((id.to_string(), field.to_string()));
+            rest = &after[close + 2..];
+        } else {
+            rest = after;
         }
-        rest = &after[close + 2..];
     }
     out
 }
@@ -369,7 +371,7 @@ pub fn fill_parts(text: &str, results: &BTreeMap<String, StepResult>, command: b
                 .unwrap_or_default();
                 let outsider = matches!(field, "output" | "reason");
                 if command && outsider && !value.is_empty() {
-                    if let Some(why) = outside::command_value(text, &value) {
+                    if let Some(why) = outside::shell_value(&value) {
                         return Err(format!("steps.{id}.{field} cannot go into a command: {why}"));
                     }
                     out.push_str(&value);

@@ -192,7 +192,7 @@ pub(crate) fn outcome_of(job: &Job, fired: super::fire::Fired) -> TriggerOutcome
     let (outcome, reason) = match fired.outcome {
         FireOutcome::Started => (Outcome::Fired, None),
         // MC-99: an emit fired another event (its words).
-        FireOutcome::Emitted(words) => (Outcome::Fired, Some(words)),
+        FireOutcome::Emitted(words) | FireOutcome::Completed(words) => (Outcome::Fired, Some(words)),
         FireOutcome::Asleep(words) => (Outcome::Asleep, Some(words)),
         FireOutcome::OverBudget(words) => (Outcome::Budget, Some(words)),
         // MC-144: 모두 멈춤.

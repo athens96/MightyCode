@@ -198,7 +198,7 @@ static PATTERNS: LazyLock<Vec<Pattern>> = LazyLock::new(|| {
     let p = |name, severity, expression: &str| Pattern { name, severity, regex: Regex::new(&format!("(?i){expression}")).unwrap() };
     let shell = r"(?:sudo\s+)?(?:/usr)?(?:/bin/)?(?:ba|z|da|k|fi)?sh\b";
     vec![
-        p("pipeToShell", Severity::High, &format!(r"\b(?:curl|wget|fetch)\b[^\n|;]*\|\s*{shell}")),
+        p("pipeToShell", Severity::High, &format!(r"\b(?:curl|wget|fetch)\b[^\n;]*\|\s*{shell}")),
         p("remoteScript", Severity::High, r"\b(?:ba|z)?sh\s+(?:-c\s+)?<\(\s*(?:curl|wget)\b|\beval\s+[^\n]*\$\(\s*(?:curl|wget)\b"),
         p("decodeToShell", Severity::High, &format!(r"\bbase64\s+(?:-d|-D|--decode)\b[^\n]*\|\s*{shell}")),
         p(
@@ -253,17 +253,25 @@ const SEND_HOSTS: [&str; 22] = [
     "trycloudflare.com",
 ];
 
-static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)\bhttps?://([a-z0-9.\-]+)(?::\d+)?([^\s"'<>)\]`]*)"#).unwrap());
+static URL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\bhttps?://(?:[^\s/@"'<>)\]`]+@)?(\[[0-9a-f:]+\]|[a-z0-9.\-]+)(?::\d+)?([^\s"'<>)\]`]*)"#).unwrap());
 static UPLOAD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:curl\b[^\n]*\s(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\b|wget\b[^\n]*\s--post-(?:data|file)\b)").unwrap()
 });
 
 /// Whether `host` is one that exists to send data out (a known catcher, or the chat webhooks' paths of a chat host).
 fn send_host(host: &str, path: &str) -> bool {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let host = host.trim_matches(['[', ']']).trim_end_matches('.').to_ascii_lowercase();
+    let path = path.to_ascii_lowercase();
     let under = |known: &str| host == known || host.ends_with(&format!(".{known}"));
     match SEND_HOSTS.iter().find(|known| under(known)) {
-        Some(&"discord.com" | &"discordapp.com") => path.starts_with("/api/webhooks"),
+        Some(&"discord.com" | &"discordapp.com") => {
+            path.starts_with("/api/webhooks")
+                || path
+                    .strip_prefix("/api/v")
+                    .and_then(|rest| rest.split_once('/'))
+                    .is_some_and(|(ver, tail)| !ver.is_empty() && ver.bytes().all(|b| b.is_ascii_digit()) && tail.starts_with("webhooks"))
+        }
         Some(&"api.telegram.org") => path.starts_with("/bot"),
         Some(_) => true,
         None => false,
@@ -271,8 +279,41 @@ fn send_host(host: &str, path: &str) -> bool {
 }
 
 fn local_host(host: &str) -> bool {
-    let host = host.to_ascii_lowercase();
-    host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.") || host == "0.0.0.0" || host == "::1"
+    let host = host.trim_matches(['[', ']']).trim_end_matches('.').to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host == "0.0.0.0"
+        || host == "::1"
+        || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Joins shell line continuations (`\` at end of line, odd count) into logical lines while keeping the starting 1-based line number.
+fn logical_lines(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut current: Option<(usize, String)> = None;
+    for (idx, raw) in text.lines().enumerate() {
+        let trimmed = raw.trim_end_matches('\r');
+        let trailing_bs = trimmed.bytes().rev().take_while(|&b| b == b'\\').count();
+        let continued = trailing_bs % 2 == 1;
+        let piece = if continued { &trimmed[..trimmed.len() - 1] } else { trimmed };
+        match &mut current {
+            Some((_, buf)) => {
+                if buf.ends_with(char::is_whitespace) {
+                    buf.push_str(piece.trim_start());
+                } else {
+                    buf.push_str(piece);
+                }
+            }
+            None => current = Some((idx + 1, piece.to_string())),
+        }
+        if !continued && let Some(done) = current.take() {
+            out.push(done);
+        }
+    }
+    if let Some(done) = current.take() {
+        out.push(done);
+    }
+    out
 }
 
 /// A line as a finding quotes it: hidden characters out, secrets out, at most [`QUOTE_CHARS`].
@@ -297,20 +338,20 @@ pub fn scan(subject: &str, text: &str, fixable: bool) -> Vec<Finding> {
         finding.fixable = fixable;
         out.push(finding);
     }
-    // What a person sees is what is matched: hidden characters cannot split a pattern to hide it.
-    let seen = strip_hidden(text);
-    for (number, line) in seen.lines().enumerate() {
+    // What the agent actually reads (`outside::clean` drops every invisible character, including variation selectors after digits/symbols).
+    let seen = outside::clean(text);
+    for (number, line) in logical_lines(&seen) {
         for pattern in PATTERNS.iter() {
-            if pattern.regex.is_match(line) {
-                let detail = format!("{} · {}: {}", pattern.name, number + 1, quote(line));
+            if pattern.regex.is_match(&line) {
+                let detail = format!("{} · {}: {}", pattern.name, number, quote(&line));
                 out.push(Finding::new("dangerousShell", pattern.severity, subject, detail));
             }
         }
-        let uploads = UPLOAD.is_match(line);
-        for url in URL.captures_iter(line) {
+        let uploads = UPLOAD.is_match(&line);
+        for url in URL.captures_iter(&line) {
             let (host, path) = (url.get(1).map_or("", |m| m.as_str()), url.get(2).map_or("", |m| m.as_str()));
             if send_host(host, path) || (uploads && !local_host(host)) {
-                let detail = format!("{}: {}", number + 1, host.to_ascii_lowercase());
+                let detail = format!("{}: {}", number, host.to_ascii_lowercase());
                 if !out.iter().any(|f: &Finding| f.code == "outboundSend" && f.detail == detail) {
                     out.push(Finding::new("outboundSend", Severity::Warn, subject, detail));
                 }

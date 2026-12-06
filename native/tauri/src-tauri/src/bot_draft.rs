@@ -39,7 +39,9 @@ pub(crate) fn mcp_servers(folder: &Path) -> Vec<String> {
 /// The context of the workspace `workspace` (its id), or none.
 fn context(host: &Host, workspace: Option<&str>) -> Context {
     let view = host.view();
-    let found = workspace.and_then(|id| view.snapshot.workspaces().iter().find(|w| w.id() == id && w.remote.is_none() && !w.is_bot_home()));
+    let found = workspace.and_then(|id| {
+        view.snapshot.workspaces().iter().find(|w| w.id() == id && w.remote.is_none() && w.ssh.is_none() && !w.is_bot_home())
+    });
     let bots = view.snapshot.sessions().iter().filter_map(|s| s.bot.as_ref().map(|b| format!("@{}", b.handle))).take(32).collect();
     Context {
         workspace: found.map(|w| (w.name().to_string(), w.path().to_string())),
@@ -83,6 +85,13 @@ pub fn has_secret(text: &str) -> bool {
     mighty_core::shared_memory::sanitize_secrets_in_words(text).1 > 0
 }
 
+fn has_bot_content(spec: &BotSpec) -> bool {
+    spec.name.as_deref().is_some_and(|n| !n.trim().is_empty())
+        || spec.instructions.as_deref().is_some_and(|i| !i.trim().is_empty())
+        || !spec.schedules.is_empty()
+        || !spec.triggers.is_empty()
+}
+
 /// The first JSON object in `answer` that reads as a spec.
 pub fn read_spec(answer: &str) -> Result<BotSpec, String> {
     let mut start = 0;
@@ -94,7 +103,8 @@ pub fn read_spec(answer: &str) -> Result<BotSpec, String> {
             && value.is_object()
         {
             match BotSpec::parse(&value.to_string()) {
-                Ok(spec) => return Ok(spec),
+                Ok(spec) if has_bot_content(&spec) => return Ok(spec),
+                Ok(_) => last_error = String::from("the answer holds an empty bot"),
                 Err(error) => last_error = error,
             }
         }
@@ -112,6 +122,15 @@ pub fn make_safe(mut spec: BotSpec, context: &Context) -> BotSpec {
         spec.permission = None;
     }
     spec.usage_limit_fallback = None;
+    for schedule in &mut spec.schedules {
+        schedule.with.merge = None;
+    }
+    for trigger in &mut spec.triggers {
+        if trigger.policy.approve == Some(false) {
+            trigger.policy.approve = None;
+        }
+        trigger.with.merge = None;
+    }
     if spec.workspace.is_none()
         && spec.folder.is_none()
         && let Some((_, path)) = &context.workspace
@@ -171,6 +190,9 @@ pub async fn draft(host: &Arc<Host>, words: &str, workspace: Option<&str>) -> Re
     }
     let spec = make_safe(read_spec(&answer.body).map_err(|e| l.get_with("bot.draft.unreadable", &[("reason", &e)]))?, &context);
     let text = serde_json::to_string(&spec).map_err(|e| e.to_string())?;
+    if has_secret(&text) {
+        return Err(l.get("bot.draft.secret"));
+    }
     crate::bot::propose(host, &text, false, l.get("bot.draft.origin"))
 }
 

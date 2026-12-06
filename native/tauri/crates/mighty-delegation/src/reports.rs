@@ -303,6 +303,7 @@ impl Coordinator {
         if found.awaited_run_id.as_deref() == Some(run_id) {
             return None;
         }
+        let waiting_for_permission = self.inner.permission_waits.lock().unwrap_or_else(|p| p.into_inner()).contains_key(id);
         let context = self.prune_context().await;
         // Nothing below suspends until the await is saved.
         let mut state = self.lock();
@@ -317,8 +318,8 @@ impl Coordinator {
         let ended_unreported =
             child.state == ChildState::Ended || child.state == ChildState::Reported && child.report_run_id.as_deref() != Some(run_id);
         if child.run_id.as_deref() == Some(run_id) && ended_unreported && child.notifies_parent() {
-            let made =
-                Notice::new(&mighty_core::wire::new_id(), id, child.report_revision, NoticeKind::EndedWithoutReport, DeliveryLane::Pending);
+            let kind = if waiting_for_permission { NoticeKind::WaitingForPermission } else { NoticeKind::EndedWithoutReport };
+            let made = Notice::new(&mighty_core::wire::new_id(), id, child.report_revision, kind, DeliveryLane::Pending);
             next.notices.push(made.clone());
             notice = Some(made);
         } else if child.run_id.as_deref() != Some(run_id) && is_idle_between_runs(child.state) {

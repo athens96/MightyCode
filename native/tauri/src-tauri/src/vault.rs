@@ -16,6 +16,16 @@ use crate::methods::text;
 
 /// The entries as last read or saved (None until first read).
 static ENTRIES: Mutex<Option<VaultFile>> = Mutex::new(None);
+/// Serializes vault mutations (`vaultSave`, `vaultDelete`) across async Keychain I/O.
+static WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn secret_vault(host: &Arc<Host>) -> Arc<dyn mighty_platform::SecretVault> {
+    #[cfg(target_os = "macos")]
+    if host.writes() && host.smoke.is_none() {
+        return Arc::new(mighty_platform_macos::secrets::KeychainVault::credentials());
+    }
+    crate::remote::secret_vault(host)
+}
 
 fn entries_lock() -> std::sync::MutexGuard<'static, Option<VaultFile>> {
     ENTRIES.lock().unwrap_or_else(|p| p.into_inner())
@@ -55,7 +65,7 @@ pub fn run_set(host: &Arc<Host>) -> VaultSet {
     if entries.is_empty() {
         return VaultSet::default();
     }
-    let secrets = crate::remote::secret_vault(host);
+    let secrets = secret_vault(host);
     let bindings: Vec<Binding> =
         entries.iter().filter_map(|entry| secrets.load(&vault::secret_item(&entry.name)).and_then(|s| Binding::new(entry, &s))).collect();
     let weak = Arc::downgrade(host);
@@ -89,7 +99,7 @@ fn hosts_of(args: &Value) -> Vec<String> {
 /// The entries as the page shows them: never a secret, whether one is kept.
 async fn listing(host: &Arc<Host>) -> Result<Value, String> {
     let entries = entries(host);
-    let secrets = crate::remote::secret_vault(host);
+    let secrets = secret_vault(host);
     let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
     let kept: Vec<bool> = tauri::async_runtime::spawn_blocking(move || {
         names.iter().map(|n| secrets.load(&vault::secret_item(n)).is_some_and(|s| !s.is_empty())).collect()
@@ -118,6 +128,7 @@ async fn listing(host: &Arc<Host>) -> Result<Value, String> {
 pub fn register(methods: &mut Registry) {
     methods.add("vaultGet", |host: Arc<Host>, _args| async move { listing(&host).await });
     methods.add("vaultSave", |host: Arc<Host>, args| async move {
+        let _write_guard = WRITE_LOCK.lock().await;
         let name = text(&args, "name").map(str::trim).unwrap_or_default().to_string();
         let header = text(&args, "header").map(str::trim).filter(|h| !h.is_empty()).map(str::to_string);
         let secret = text(&args, "secret").filter(|s| !s.is_empty()).map(str::to_string);
@@ -126,6 +137,9 @@ pub fn register(methods: &mut Registry) {
         let created_at = existing.and_then(|i| current[i].created_at.clone()).or_else(|| Some(mighty_core::time::now_o()));
         let entry = VaultEntry { name: name.clone(), hosts: hosts_of(&args), header, created_at };
         entry.check().map_err(|e| error_words(&host, e.code()))?;
+        if existing.is_none() && current.iter().any(|e| vault::env_name(&e.name) == vault::env_name(&name)) {
+            return Err(error_words(&host, "name"));
+        }
         if existing.is_none() && current.len() >= vault::MAX_ENTRIES {
             return Err(error_words(&host, "tooMany"));
         }
@@ -136,7 +150,7 @@ pub fn register(methods: &mut Registry) {
             return Err(error_words(&host, "secret"));
         }
         if let Some(secret) = secret {
-            let secrets = crate::remote::secret_vault(&host);
+            let secrets = secret_vault(&host);
             let item = vault::secret_item(&name);
             tauri::async_runtime::spawn_blocking(move || secrets.save(&item, &secret))
                 .await
@@ -152,14 +166,19 @@ pub fn register(methods: &mut Registry) {
         listing(&host).await
     });
     methods.add("vaultDelete", |host: Arc<Host>, args| async move {
+        let _write_guard = WRITE_LOCK.lock().await;
         let name = text(&args, "name").map(str::trim).unwrap_or_default().to_string();
         let mut current = entries(&host);
         current.retain(|e| e.name != name);
         keep(&host, current)?;
         if vault::valid_name(&name) {
-            let secrets = crate::remote::secret_vault(&host);
+            let secrets = secret_vault(&host);
             let item = vault::secret_item(&name);
-            let _ = tauri::async_runtime::spawn_blocking(move || secrets.delete(&item)).await;
+            match tauri::async_runtime::spawn_blocking(move || secrets.delete(&item)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => host.log.line(&format!("sandbox: vault entry '{name}' keychain delete failed ({e})")),
+                Err(e) => host.log.line(&format!("sandbox: vault entry '{name}' keychain delete task failed ({e})")),
+            }
             host.log.line(&format!("sandbox: vault entry '{name}' removed"));
         }
         listing(&host).await

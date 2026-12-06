@@ -36,9 +36,10 @@ fn tone(severity: Severity) -> Token {
 }
 
 fn start(host: &Arc<Host>, fix: bool) {
+    let Some(token) = crate::bot_doctor::begin_run() else { return };
     let worker = host.clone();
     crate::native::act(host, async move {
-        crate::bot_doctor::run(&worker, fix).await;
+        crate::bot_doctor::run_with_token(&worker, fix, token).await;
         redraw(&worker);
         Ok(())
     });

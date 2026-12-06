@@ -23,6 +23,7 @@ import { LoopCreateHost } from '../loops/LoopCreateSheet';
 import { LoopDetail } from '../loops/LoopDetail';
 import { closeLoopDetailEvent, openLoopDetailEvent } from '../loops/events';
 import type { LoopListAnswer } from '../loops/types';
+import { crossedLoopGap } from '../store/store';
 import { pruneClosedTerminals } from '../panes/terminal/entries';
 
 const LazySurfaces = lazy(() => import('../native/Surfaces').then((m) => ({ default: m.Surfaces })));
@@ -297,17 +298,35 @@ export function Shell() {
     void bridge.call('nativeState').catch(() => {});
     // MC-119: read whether loops are enabled and the current loop list on start.
     void bridge.call<LoopListAnswer>('loopList', {}).then((value) => {
-      if (value) store.dispatch({ kind: 'loops', enabled: Boolean(value.enabled), loops: Array.isArray(value.loops) ? value.loops : [], rev: value.rev });
+      if (!value) return;
+      const sawGap = crossedLoopGap(store.getState().loops);
+      store.dispatch({ kind: 'loops', enabled: Boolean(value.enabled), loops: Array.isArray(value.loops) ? value.loops : [], rev: value.rev });
+      if (sawGap) {
+        void bridge.call<LoopListAnswer>('loopList', {}).then((latest) => {
+          if (latest) store.dispatch({ kind: 'loops', enabled: Boolean(latest.enabled), loops: Array.isArray(latest.loops) ? latest.loops : [], rev: latest.rev });
+        }, () => {});
+      }
     }, () => {});
   }, [bridge, store]);
   // MC-239: a loops push that did not follow the last one: read the whole list again.
   const loopsNeedResync = useStoreSelector((state) => state.loops.needsResync === true);
+  const [loopsResyncRetry, setLoopsResyncRetry] = useState(0);
   useEffect(() => {
     if (!loopsNeedResync) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     void bridge.call<LoopListAnswer>('loopList', {}).then((value) => {
-      if (value) store.dispatch({ kind: 'loops', enabled: Boolean(value.enabled), loops: Array.isArray(value.loops) ? value.loops : [], rev: value.rev });
-    }, () => {});
-  }, [bridge, store, loopsNeedResync]);
+      if (!cancelled && value) {
+        store.dispatch({ kind: 'loops', enabled: Boolean(value.enabled), loops: Array.isArray(value.loops) ? value.loops : [], rev: value.rev });
+      }
+    }, () => {
+      if (!cancelled) timer = setTimeout(() => setLoopsResyncRetry((n) => n + 1), 1500);
+    });
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [bridge, store, loopsNeedResync, loopsResyncRetry]);
   // A notification's click selected a pane: its row comes into view and closes any open loop detail.
   useEffect(() => {
     if (!selected) return;
