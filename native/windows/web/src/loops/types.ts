@@ -249,6 +249,9 @@ export interface LoopsState {
   rev?: number;
   /** MC-239: a delta did not follow the last one: the page must read the whole list again (`loopList`). */
   needsResync?: boolean;
+  /** The newest delta revision dropped for a gap: a whole list older than it (an answer that crossed that push) leaves
+   *  `needsResync` set, so the list is read again. */
+  aheadRev?: number;
 }
 
 export interface LoopStartArgs {

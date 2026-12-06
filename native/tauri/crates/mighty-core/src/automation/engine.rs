@@ -82,7 +82,7 @@ pub fn skip(
     record
 }
 
-/// MC-144: [`skip`], for one that comes often (a precheck that found nothing to do): when the job's newest record is a skip for the
+/// MC-144: [`skip`], for one that comes often (a precheck that found nothing to do): when the job's newest record is a same-day skip for the
 /// same reason, that one says this time instead and becomes the newest, so a job that skips every few minutes keeps one record and
 /// the runs stay in the capped history.
 pub fn skip_quietly(
@@ -97,7 +97,11 @@ pub fn skip_quietly(
     let newest = history.records.iter().rposition(same);
     let alike = newest.filter(|at| {
         let record = &history.records[*at];
-        record.state == RecordState::Skipped && record.reason == reason && record.error.is_none()
+        // One record per day at most: the 7- and 30-day metrics count a record's `times` by its last fire, so a record that
+        // gathered weeks of quiet passes would count them all in this week.
+        let same_day =
+            DateTime::parse_from_rfc3339(&record.fired_at).is_ok_and(|at| at.with_timezone(&Utc).date_naive() == now.date_naive());
+        record.state == RecordState::Skipped && record.reason == reason && record.error.is_none() && same_day
     });
     let Some(at) = alike else {
         // A first quiet skip counts itself (`times: 1`): the metrics tell it from 모두 멈춤 and a missed catch-up, which are skips too.

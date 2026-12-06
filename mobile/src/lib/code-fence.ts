@@ -49,7 +49,9 @@ export function fenceLanguage(info: string | null | undefined): FenceLanguage {
   const label = info?.split(/\s+/).find((word) => word.length > 0) ?? null;
   if (!label) return { label: null, language: 'plain' };
   const name = label.toLowerCase();
-  return { label, language: ALIASES[name] ?? sourceLanguage(name) };
+  // Own keys only: `constructor` or `__proto__` must not find Object's members and reach the highlighter.
+  const alias = Object.prototype.hasOwnProperty.call(ALIASES, name) ? ALIASES[name] : undefined;
+  return { label, language: alias ?? sourceLanguage(name) };
 }
 
 /** Past this a fence is drawn uncoloured: a streamed reply re-colours it on every chunk. */

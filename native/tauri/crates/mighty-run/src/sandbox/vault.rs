@@ -229,6 +229,8 @@ pub struct Binding {
     pub placeholder: String,
     secret: Secret,
     rules: Vec<HostRule>,
+    /// The rules written with their port (`host:80`): only these take the secret in a plain-HTTP request.
+    plain_rules: Vec<HostRule>,
     header: Option<(String, String)>,
     relay: Option<Target>,
 }
@@ -242,6 +244,7 @@ impl Binding {
             placeholder: placeholder(&entry.name),
             secret: Secret::new(secret)?,
             rules: entry.rules(),
+            plain_rules: entry.hosts.iter().filter(|h| port_written(h)).filter_map(|h| HostRule::parse(h)).collect(),
             header: entry.header.as_deref().and_then(parse_header),
             relay: entry.relay_target(),
         })
@@ -252,9 +255,21 @@ impl Binding {
         self.rules.iter().any(|r| r.matches(target))
     }
 
+    /// Whether the secret may go to `target` in a plain-HTTP request: only to a host the person listed with that port on purpose
+    /// (a host written without one means HTTPS, port 443).
+    pub fn allows_plain(&self, target: &Target) -> bool {
+        self.plain_rules.iter().any(|r| r.matches(target))
+    }
+
     fn header_line(&self) -> Option<(String, String)> {
         self.header.as_ref().map(|(name, value)| (name.clone(), value.replace(SECRET_MARK, self.secret.expose())))
     }
+}
+
+/// Whether a host rule as typed names its port (`example.com:80`, `[::1]:8080`), rather than taking HTTPS's 443.
+fn port_written(text: &str) -> bool {
+    let text = text.trim();
+    Target::parse(text.strip_prefix("*.").unwrap_or(text), 0).is_some()
 }
 
 /// Where a warning goes (the app's log); it is never given a secret.
@@ -425,6 +440,7 @@ impl VaultSet {
     /// placeholder stays (and is logged). Toward a bound host the request asks for an uncompressed answer, names that host in `Host`
     /// and closes the connection after the answer. `default_port`: the scheme's (80 for plain HTTP, 443 for the relay's TLS).
     /// When `only_header_of` is `Some(name)`, only that entry's configured `header` is injected so same-host entries cannot overwrite it.
+    /// `plain`: a plain-HTTP request, where a secret goes only to a host listed with that port ([`Binding::allows_plain`]).
     fn rewrite(
         &self,
         first: String,
@@ -432,6 +448,7 @@ impl VaultSet {
         target: &Target,
         default_port: u16,
         only_header_of: Option<&str>,
+        plain: bool,
     ) -> (String, Vec<String>, Vec<String>) {
         let mut headers = headers;
         let mut injected = Vec::new();
@@ -441,7 +458,7 @@ impl VaultSet {
             let needle = binding.placeholder.as_bytes();
             let in_line = contains_placeholder(first.as_bytes(), needle);
             let in_headers = headers.iter().any(|h| contains_placeholder(h.as_bytes(), needle));
-            let allowed = binding.allows(target);
+            let allowed = if plain { binding.allows_plain(target) } else { binding.allows(target) };
             if (in_line || in_headers) && !allowed {
                 self.warn(&format!(
                     "vault: the placeholder of '{}' was sent toward {}, which is not one of its hosts; it was left as it is",
@@ -505,7 +522,7 @@ impl VaultSet {
             self.note_unbound(head, target);
             return Rewritten { head: head.to_vec(), injected: vec![] };
         };
-        let (first, headers, injected) = self.rewrite(first, headers, target, 80, None);
+        let (first, headers, injected) = self.rewrite(first, headers, target, 80, None, true);
         Rewritten { head: join_head(&first, &headers), injected }
     }
 
@@ -544,7 +561,7 @@ impl VaultSet {
         if tail.contains(' ') || tail.chars().any(char::is_control) || tail.starts_with("//") {
             return Err(RelayRefusal::Bad);
         }
-        let (first, headers, _) = self.rewrite(format!("{method} {tail} HTTP/1.1"), headers, &target, 443, Some(&binding.name));
+        let (first, headers, _) = self.rewrite(format!("{method} {tail} HTTP/1.1"), headers, &target, 443, Some(&binding.name), false);
         Ok(Relay { name: binding.name.clone(), target, head: join_head(&first, &headers) })
     }
 }
@@ -711,6 +728,23 @@ mod tests {
 
     fn t(text: &str) -> Target {
         Target::parse(text, 443).unwrap()
+    }
+
+    #[test]
+    fn a_plain_http_request_gets_the_secret_only_on_a_port_the_person_wrote() {
+        // `api.github.com` (no port) means HTTPS: a plain-HTTP request aimed at port 443 must not carry the secret.
+        let https =
+            VaultSet::new(vec![Binding::new(&entry("gh", &["api.github.com"], Some("Authorization: Bearer {secret}")), DUMMY).unwrap()]);
+        let head = format!("GET http://api.github.com:443/user HTTP/1.1\r\nHost: api.github.com\r\nX-Token: {}\r\n\r\n", placeholder("gh"));
+        let wire = https.rewrite_forward(head.as_bytes(), &t("api.github.com:443"));
+        assert!(!String::from_utf8(wire.head).unwrap().contains(DUMMY) && wire.injected.is_empty());
+        // `example.com:80`, written on purpose: plain HTTP to port 80 gets it.
+        let plain =
+            VaultSet::new(vec![Binding::new(&entry("ex", &["example.com:80"], Some("Authorization: Bearer {secret}")), DUMMY).unwrap()]);
+        let head = "GET http://example.com/x HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        let wire = plain.rewrite_forward(head.as_bytes(), &t("example.com:80"));
+        assert!(String::from_utf8(wire.head).unwrap().contains(DUMMY) && wire.injected == ["ex"]);
+        assert!(port_written("*.example.com:8080") && port_written("[::1]:80") && !port_written("api.github.com"));
     }
 
     #[test]

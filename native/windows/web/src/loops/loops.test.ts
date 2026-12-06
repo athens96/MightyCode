@@ -966,11 +966,13 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
       store.dispatch({ kind: 'loops', delta: true, rev: 5, order: ['a'], loops: [a] });
       expect(store.getState().loops.needsResync).toBe(true);
       expect(store.getState().loops.loops).toHaveLength(0);
-      // The whole list read at rev 4 arrives after that delta (rev 5) was dropped: taken, and the resync flag clears.
+      // The whole list read at rev 4 arrives after that delta (rev 5) was dropped: taken, but it is older than the dropped
+      // delta, so the page still asks for the list.
       store.dispatch({ kind: 'loops', enabled: true, rev: 4, loops: [a] });
-      expect(store.getState().loops.needsResync).toBeUndefined();
+      expect(store.getState().loops.needsResync).toBe(true);
       store.dispatch({ kind: 'loops', delta: true, rev: 5, order: ['a'], loops: [{ ...a, goal: 'new' }] });
       expect(store.getState().loops.loops[0]?.goal).toBe('new');
+      expect(store.getState().loops.needsResync).toBeUndefined();
       // An older whole list (it crossed the push) never overwrites it, and an old delta is ignored.
       store.dispatch({ kind: 'loops', enabled: true, rev: 4, loops: [a] });
       expect(store.getState().loops.loops[0]?.goal).toBe('new');

@@ -580,7 +580,7 @@ const titlePreset = preset({ id: 'title', label: 'bot.wizard.cond.title', words:
 /** MC-236: the recommended filters of a loop's event: merged into the main line (a missing field still passes), one workspace, one bot. */
 const loopBasePreset = preset({ id: 'loopBase', label: 'bot.wizard.cond.base', words: 'bot.wizard.cond.baseWords', field: 'data.baseBranch', op: 'eq', ifPresent: true, start: 'main', hint: 'main' });
 const loopWorkspacePreset = preset({ id: 'loopWorkspace', label: 'bot.wizard.cond.loopWorkspace', words: 'bot.wizard.cond.loopWorkspaceWords', field: 'data.workspace', op: 'eq', hint: 'my-app' });
-const loopBotPreset = preset({ id: 'loopBot', label: 'bot.wizard.cond.loopBot', words: 'bot.wizard.cond.loopBotWords', field: 'data.bot', op: 'eq', hint: '@release' });
+const loopBotPreset = preset({ id: 'loopBot', label: 'bot.wizard.cond.loopBot', words: 'bot.wizard.cond.loopBotWords', field: 'data.bot', op: 'eq', hint: 'release' });
 
 /** Each kind's presets, what the + 조건 menu offers: a pull request's, a CI run's or a merge's target branch, label and author
  *  left out; an issue's label; a MightyWork task's stage, tag and title. */

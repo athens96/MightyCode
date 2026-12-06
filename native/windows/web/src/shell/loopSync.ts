@@ -46,12 +46,15 @@ export function startLoopResync({
   dispatchLoops,
   onSettled,
   scheduleRetry,
+  stillNeeded,
   retryMs = 1500,
 }: {
   callList: () => Promise<LoopListAnswer | null | undefined>;
   dispatchLoops: (msg: LoopsPayload) => void;
   onSettled: () => void;
   scheduleRetry: () => void;
+  /** Whether the page still needs the whole list after the answer was taken (it crossed a later push): asks again. */
+  stillNeeded?: () => boolean;
   retryMs?: number;
 }): () => void {
   let cancelled = false;
@@ -65,6 +68,7 @@ export function startLoopResync({
       if (value) {
         dispatchLoops(toPayload(value));
         onSettled();
+        if (stillNeeded?.()) retry();
       } else {
         retry();
       }

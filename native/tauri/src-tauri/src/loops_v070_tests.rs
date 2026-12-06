@@ -880,3 +880,36 @@ fn a_whole_list_and_the_next_delta_follow_each_other_by_revision() {
     let delta = crate::loops::loops_message(&mut pushed, &list("paused")).unwrap();
     assert_eq!(delta["rev"].as_u64().unwrap(), read + 1, "the delta right after a read is one above it");
 }
+
+#[test]
+fn a_loop_bot_filter_typed_with_an_at_sign_matches_the_bare_handle() {
+    let mut record = LoopRecord::draft("loop-x".into(), "p-bot", "ws-1", "goal", vec![]);
+    record.bot = Some("release".into()); // loops.rs: record.bot = Some(handle), the handle without @
+    let payload = build_loop_event_payload(&record, Some("my-app"), None, None);
+    let event = app_event("loop.merged", Some(&payload));
+    // What the wizard writes for the loopBot chip when the person types its placeholder, @release.
+    let miss = first_miss(&[Condition::new("data.bot", Op::Eq, "@release")], &event);
+    assert!(miss.is_none(), "the bot @release's loop must pass the bot filter typed as its hint shows");
+}
+
+#[test]
+fn bot_memory_search_keeps_finding_reports_once_the_report_box_is_full() {
+    let dir = TempDir::new("memory-reports");
+    std::fs::create_dir_all(dir.path().join("bot-memory")).unwrap();
+    let report = |n: usize| {
+        json!({"id": format!("r{n}"), "handle": "reviewer", "pane": "pane-b", "status": "ok",
+        "summary": format!("PR {n} review done: the checkout flow change looks fine; two small naming notes and one missing test were left on it"),
+        "items": [{"text": "after a rerun CI passed on all three platforms and the flaky e2e test was quarantined"}, {"text": "left two comments on the change about error handling in the payment adapter"}],
+        "at": "2026-12-01T10:00:00Z", "record": format!("rec-{n}"), "job": "pr-review", "reason": "github pr_opened", "costUsd": 0.12, "seconds": 95, "read": true, "eventUrl": format!("https://github.com/acme/shop/pull/{n}")})
+    };
+    let write = |count: usize| {
+        let text = serde_json::to_string(&json!({"reports": (0..count).map(report).collect::<Vec<_>>()})).unwrap();
+        std::fs::write(dir.path().join("bot-reports.json"), &text).unwrap();
+        text.len()
+    };
+    assert!(write(200) < 256 * 1024);
+    assert!(!crate::bot_memory_index::search_data(dir.path(), "quarantined", None, 10).unwrap().is_empty());
+    assert!(write(800) > 256 * 1024, "a full box is past a notes file's cap"); // bot_report.rs MAX_REPORTS
+    let hits = crate::bot_memory_index::search_data(dir.path(), "quarantined", None, 10).unwrap().len();
+    assert!(hits > 0, "a full report box must still be searchable");
+}

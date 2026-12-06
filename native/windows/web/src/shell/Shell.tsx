@@ -315,6 +315,7 @@ export function Shell() {
       dispatchLoops: (msg) => store.dispatch(msg),
       onSettled: () => setLoopsGapPending(false),
       scheduleRetry: () => setLoopsResyncRetry((n) => n + 1),
+      stillNeeded: () => store.getState().loops.needsResync === true,
     });
   }, [bridge, store, loopsNeedResync, loopsGapPending, loopsResyncRetry]);
   // A notification's click selected a pane: its row comes into view and closes any open loop detail.

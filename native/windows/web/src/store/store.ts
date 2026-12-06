@@ -442,7 +442,11 @@ export function reduce(state: StoreState, message: StoreMessage): StoreState {
       if (message.delta && message.order && rev !== undefined) {
         // MC-239: a delta applies only on top of the push right before it; an older one is a stale arrival, a later one means a gap.
         if (last !== undefined && rev <= last) return state;
-        if (last === undefined || rev !== last + 1) return state.loops.needsResync ? state : { ...state, loops: { ...state.loops, needsResync: true } };
+        if (last === undefined || rev !== last + 1) {
+          const aheadRev = Math.max(state.loops.aheadRev ?? rev, rev);
+          if (state.loops.needsResync && state.loops.aheadRev === aheadRev) return state;
+          return { ...state, loops: { ...state.loops, needsResync: true, aheadRev } };
+        }
       } else if (!message.delta && rev !== undefined && last !== undefined && rev <= last) {
         // A whole list older than what the page holds (an answer that crossed a later push) is not taken.
         return state;
@@ -453,7 +457,13 @@ export function reduce(state: StoreState, message: StoreMessage): StoreState {
         for (const loop of message.loops) byId.set(loop.id, loop);
         loops = message.order.flatMap((id) => { const loop = byId.get(id); return loop ? [loop] : []; });
       }
-      return { ...state, loops: { enabled: message.enabled ?? state.loops.enabled, loops, rev: rev ?? last } };
+      const next = rev ?? last;
+      const ahead = state.loops.aheadRev;
+      // A whole list older than a delta already dropped (it crossed that push): taken, but read again.
+      if (ahead !== undefined && (next === undefined || next < ahead)) {
+        return { ...state, loops: { enabled: message.enabled ?? state.loops.enabled, loops, rev: next, needsResync: true, aheadRev: ahead } };
+      }
+      return { ...state, loops: { enabled: message.enabled ?? state.loops.enabled, loops, rev: next } };
     }
     case 'shell':
       return { ...state, shell: message.shell };

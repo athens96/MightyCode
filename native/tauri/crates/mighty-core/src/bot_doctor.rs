@@ -138,25 +138,46 @@ pub fn diagnose(facts: &Facts) -> Vec<Finding> {
 
 // ── the static scan ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/// Whether `c` at this place is part of an emoji or a byte-order mark rather than hidden text: a variation selector after a symbol
-/// or a keycap digit, a zero-width joiner between two symbols, a BOM at the very start.
-fn benign(prev: Option<char>, c: char, next: Option<char>, first: bool) -> bool {
+/// Whether `x` is a letter or mark of a script whose spelling uses the zero-width (non-)joiner: Arabic and Syriac (Persian, Urdu,
+/// Kurdish) and the Indic scripts, where U+200C/U+200D after a virama or between letters decide how the letters are drawn.
+fn joins_letters(x: Option<char>) -> bool {
+    x.is_some_and(|x| {
+        matches!(u32::from(x), 0x0600..=0x06FF | 0x0700..=0x074F | 0x0750..=0x077F | 0x08A0..=0x08FF | 0x0900..=0x0DFF
+            | 0xFB50..=0xFDFF | 0xFE70..=0xFEFC)
+    })
+}
+
+/// Whether `x` is a CJK ideograph, which an ideographic variation selector after it draws in a registered variant (葛 + U+E0100).
+fn ideograph(x: Option<char>) -> bool {
+    x.is_some_and(|x| matches!(u32::from(x), 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF))
+}
+
+/// Whether the character at `i` is part of an emoji, a word or a byte-order mark rather than hidden text: a variation selector
+/// after a symbol or a keycap digit, a variation selector after an ideograph (the glyph a Japanese place name is written with), a zero-width joiner between two symbols (the first may end in a variation selector, as in
+/// 🏳️‍🌈), a zero-width (non-)joiner between letters of a script that spells with it, a BOM at the very start.
+fn benign(chars: &[char], i: usize) -> bool {
+    let at = |j: Option<usize>| j.and_then(|j| chars.get(j).copied());
+    let (prev, c, next) = (at(i.checked_sub(1)), chars[i], at(Some(i + 1)));
     let symbol = |x: Option<char>| x.is_some_and(|x| u32::from(x) >= 0x2000 && !outside::invisible(x));
+    let selector = |x: Option<char>| matches!(x, Some('\u{FE0E}' | '\u{FE0F}'));
     match u32::from(c) {
         0xFE0E | 0xFE0F => symbol(prev) || prev.is_some_and(|p| p.is_ascii_digit() || p == '#' || p == '*'),
-        0x200D => symbol(prev) && symbol(next),
-        0xFEFF => first,
+        0xFE00..=0xFE0D | 0xE0100..=0xE01EF => ideograph(prev),
+        0x200D if symbol(next) && (symbol(prev) || (selector(prev) && symbol(at(i.checked_sub(2))))) => true,
+        0x200C | 0x200D => joins_letters(prev) && joins_letters(next),
+        0xFEFF => i == 0,
         _ => false,
     }
 }
 
-/// Whether `c` is hidden text here: an invisible character ([`outside::invisible`]) that is not part of an emoji, or a control
-/// character other than a line break, a carriage return or a tab.
-fn hidden(prev: Option<char>, c: char, next: Option<char>, first: bool) -> bool {
+/// Whether the character at `i` is hidden text: an invisible character ([`outside::invisible`]) that is not part of an emoji or a
+/// word, or a control character other than a line break, a carriage return or a tab.
+fn hidden(chars: &[char], i: usize) -> bool {
+    let c = chars[i];
     if matches!(c, '\n' | '\r' | '\t') {
         return false;
     }
-    (outside::invisible(c) || c.is_control()) && !benign(prev, c, next, first)
+    (outside::invisible(c) || c.is_control()) && !benign(chars, i)
 }
 
 /// The hidden characters of `text`: how many, and the first one's code point.
@@ -165,8 +186,7 @@ pub fn hidden_chars(text: &str) -> (usize, Option<char>) {
     let mut count = 0;
     let mut first_seen = None;
     for (i, c) in chars.iter().enumerate() {
-        let (prev, next) = (i.checked_sub(1).map(|p| chars[p]), chars.get(i + 1).copied());
-        if hidden(prev, *c, next, i == 0) {
+        if hidden(&chars, i) {
             count += 1;
             first_seen.get_or_insert(*c);
         }
@@ -179,8 +199,7 @@ pub fn strip_hidden(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     for (i, c) in chars.iter().enumerate() {
-        let (prev, next) = (i.checked_sub(1).map(|p| chars[p]), chars.get(i + 1).copied());
-        if !hidden(prev, *c, next, i == 0) {
+        if !hidden(&chars, i) {
             out.push(*c);
         }
     }
@@ -431,6 +450,25 @@ mod tests {
             assert_eq!(strip_hidden(fine), fine);
         }
         assert_eq!(hidden_chars("a\u{200D}b").0, 1, "a joiner between letters is hidden");
+        // A joiner after an emoji's variation selector (rainbow flag, heart on fire, man detective) and a Persian word's
+        // non-joiner are visible text: `--fix` must not change them.
+        for fine in [
+            "Ship it \u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",
+            "Thanks \u{2764}\u{FE0F}\u{200D}\u{1F525}",
+            "Review \u{1F575}\u{FE0F}\u{200D}\u{2642}\u{FE0F}",
+            "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}",
+            "\u{0915}\u{094D}\u{200C}\u{0937}",
+        ] {
+            assert_eq!(hidden_chars(fine).0, 0, "{fine:?}");
+            assert_eq!(strip_hidden(fine), fine);
+        }
+        assert_eq!(hidden_chars("a\u{FE0F}\u{200D}\u{1F308}").0, 2, "a selector and joiner after a letter stay hidden");
+        assert_eq!(hidden_chars("a\u{200C}b").0, 1, "a non-joiner between Latin letters is hidden");
+        let kanji = "葛\u{E0100}城市";
+        assert_eq!(hidden_chars(kanji).0, 0, "an ideographic variation selector picks a visible glyph");
+        assert_eq!(strip_hidden(kanji), kanji);
+        assert_eq!(hidden_chars("a\u{E0100}b").0, 1, "a variation selector after a Latin letter is hidden");
+        assert_eq!(hidden_chars("\u{E0001}\u{E0041}").0, 2, "tag characters stay hidden");
         let found = scan("SKILL.md", text, true);
         assert_eq!(found[0].code, "hiddenUnicode");
         assert!(found[0].fixable && found[0].detail.starts_with("3 · U+200B"));

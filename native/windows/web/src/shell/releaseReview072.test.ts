@@ -24,7 +24,8 @@ describe('release review 0.7.2 fixes', () => {
       loops: [loop('l1', 'stale')],
     });
     expect(afterCrossedList.loops.rev).toBe(6);
-    expect(crossedLoopGap(afterCrossedList.loops)).toBe(false);
+    // Older than the dropped delta: the list is read again.
+    expect(crossedLoopGap(afterCrossedList.loops)).toBe(true);
   });
 
   it('strips leading @ from data.bot conditions in hostRule so loopBotPreset matches loop events', () => {

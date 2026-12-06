@@ -69,12 +69,68 @@ pub fn index_path(data_dir: &Path) -> PathBuf {
     data_dir.join("bot-memory").join("index.sqlite")
 }
 
+const INDEX_VERSION: i64 = 2;
+
+/// Hiragana, katakana and the CJK ideographs: languages written without spaces between words. Hangul is left out, Korean is
+/// written with spaces.
+fn spaceless(c: char) -> bool {
+    matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF66..=0xFF9F)
+}
+
+/// The text as indexed and searched: each Japanese or Chinese character its own word, so a word inside a run (`デプロイ` in
+/// `金曜日にはデプロイしない`) is found as the phrase of its characters. `unicode61` alone keeps the whole run one token.
+pub fn segment(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 2);
+    for c in text.chars() {
+        if spaceless(c) {
+            out.push(' ');
+            out.push(c);
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A snippet of segmented text read back: no space between two Japanese or Chinese characters, highlight marks included.
+fn unsegment(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mark = |c: char| c == '«' || c == '»';
+    let near = |from: usize, step: isize| -> Option<char> {
+        let mut at = from as isize + step;
+        while at >= 0 && (at as usize) < chars.len() {
+            let c = chars[at as usize];
+            if !mark(c) {
+                return Some(c);
+            }
+            at += step;
+        }
+        None
+    };
+    let mut out = String::with_capacity(text.len());
+    for (i, &c) in chars.iter().enumerate() {
+        if c == ' ' && near(i, -1).is_some_and(spaceless) && near(i, 1).is_some_and(spaceless) {
+            continue;
+        }
+        out.push(c);
+    }
+    out.replace("»«", "")
+}
+
 /// Opens (and makes) the index.
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     if let Some(folder) = path.parent() {
         let _ = std::fs::create_dir_all(folder);
     }
     let conn = Connection::open(path)?;
+    // Version 2 splits Japanese and Chinese text into one token per character (see `segment`): an index made before is
+    // dropped and built again from the sources.
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version < INDEX_VERSION {
+        conn.execute_batch("DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS sources;")?;
+        conn.pragma_update(None, "user_version", INDEX_VERSION)?;
+    }
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS sources(key TEXT PRIMARY KEY, stamp TEXT NOT NULL);
          CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(
@@ -88,9 +144,11 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
 /// The sources in `<data>`: each bot's notes file (USER.md aside: the person's, told to every bot already) and the reports.
 pub fn sources(data_dir: &Path) -> Vec<Source> {
     const MAX_SOURCE_BYTES: u64 = 256 * 1024;
-    let stamp = |path: &Path| -> Option<String> {
+    // The reports file holds up to 400 reports (`bot_report::MAX_REPORTS`), well past a notes file's cap when full.
+    const MAX_REPORTS_BYTES: u64 = 8 * 1024 * 1024;
+    let stamp_under = |path: &Path, cap: u64| -> Option<String> {
         let meta = std::fs::symlink_metadata(path).ok()?;
-        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_SOURCE_BYTES {
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > cap {
             return None;
         }
         #[cfg(windows)]
@@ -114,13 +172,13 @@ pub fn sources(data_dir: &Path) -> Vec<Source> {
             if !name.ends_with(".md") || name.eq_ignore_ascii_case(crate::bot_memory::USER_FILE) {
                 continue;
             }
-            if let Some(stamp) = stamp(&path) {
+            if let Some(stamp) = stamp_under(&path, MAX_SOURCE_BYTES) {
                 out.push(Source { key: name, stamp, path });
             }
         }
     }
     let reports = data_dir.join(REPORTS);
-    if let Some(stamp) = stamp(&reports) {
+    if let Some(stamp) = stamp_under(&reports, MAX_REPORTS_BYTES) {
         out.push(Source { key: REPORTS.into(), stamp, path: reports });
     }
     out.sort_by(|a, b| a.key.cmp(&b.key));
@@ -181,7 +239,7 @@ pub fn sync(conn: &mut Connection, found: &[Source], read: impl Fn(&Source) -> V
         for doc in read(source) {
             tx.execute(
                 "INSERT INTO docs(body, kind, source, pane, bot, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![sanitize_secrets_in_words(&doc.body).0, doc.kind, source.key, doc.pane, doc.bot, doc.at],
+                params![segment(&sanitize_secrets_in_words(&doc.body).0), doc.kind, source.key, doc.pane, doc.bot, doc.at],
             )?;
         }
         tx.execute(
@@ -200,7 +258,7 @@ pub fn fts_query(text: &str, all: bool) -> Option<String> {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .take(12)
-        .map(|w| format!("\"{}\"*", w.to_lowercase()))
+        .map(|w| format!("\"{}\"*", segment(&w.to_lowercase()).split_whitespace().collect::<Vec<_>>().join(" ")))
         .collect();
     (!words.is_empty()).then(|| words.join(if all { " AND " } else { " OR " }))
 }
@@ -242,7 +300,7 @@ pub fn search(conn: &Connection, text: &str, bot: Option<(&str, &str)>, limit: u
 fn safe(text: &str) -> String {
     let (text, _) = sanitize_secrets_in_words(text);
     let line: Vec<&str> = text.split_whitespace().collect();
-    let (line, _) = sanitize_secrets_in_words(&outside::clean(&line.join(" ")));
+    let (line, _) = sanitize_secrets_in_words(&outside::clean(&unsegment(&line.join(" "))));
     line
 }
 
@@ -356,5 +414,20 @@ mod tests {
         assert_eq!(fts_query("CI main", true).as_deref(), Some("\"ci\"* AND \"main\"*"));
         assert_eq!(fts_query("NEAR(a b) OR c", false).as_deref(), Some("\"near\"* OR \"a\"* OR \"b\"* OR \"or\"* OR \"c\"*"));
         assert_eq!(fts_query("\"*", true), None);
+    }
+
+    #[test]
+    fn a_word_inside_a_japanese_or_chinese_note_is_found() {
+        let dir = std::env::temp_dir().join(format!("mighty-memory-cjk-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("bot-memory")).unwrap();
+        std::fs::write(
+            dir.join("bot-memory/pane-a.md"),
+            "- 金曜日にはデプロイしない\n- 我们周五不部署代码\n- 배포는 금요일에 하지 않는다\n",
+        )
+        .unwrap();
+        assert_eq!(search_data(&dir, "금요일", None, 10).unwrap().len(), 1, "ko");
+        assert_eq!(search_data(&dir, "デプロイ", None, 10).unwrap().len(), 1, "ja");
+        assert_eq!(search_data(&dir, "部署", None, 10).unwrap().len(), 1, "zh");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1984,6 +1984,40 @@ fn find_attr_close(body: &str) -> Option<usize> {
     None
 }
 
+/// One string-aware pass over `bytes`: for each byte of `opens`, the index of the byte of `closes` that balances it (any of them closes
+/// the innermost open one), `u32::MAX` where none does. MC-253: the guard's whole-file scans look a close up here instead of reading
+/// on to the end of the file from every opener, which made a file of unclosed openers take minutes.
+fn balance_table(bytes: &[u8], opens: &[u8], closes: &[u8]) -> Vec<u32> {
+    let mut table = vec![u32::MAX; bytes.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    let (mut in_str, mut escaped) = (false, false);
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+        } else if b == b'"' {
+            in_str = true;
+        } else if opens.contains(&b) {
+            stack.push(i);
+        } else if closes.contains(&b)
+            && let Some(open) = stack.pop()
+        {
+            table[open] = i as u32;
+        }
+    }
+    table
+}
+
+/// The close [`balance_table`] found for the opener at `open`.
+fn balanced(table: &[u32], open: usize) -> Option<usize> {
+    table.get(open).filter(|c| **c != u32::MAX).map(|c| *c as usize)
+}
+
 /// Whether `line` contains a Rust ignore test attribute (including spaced forms like `#[ ignore ]` and `cfg_attr(..., ignore)`)
 /// or an unconditionally-false outer/inner cfg attribute that disables tests (`#[cfg(any())]`, `#![cfg(any())]`, `#[cfg(false)]`,
 /// `#[cfg(FALSE)]`, `#[cfg(not(all()))]`, `#[cfg(all(test, any()))]`; MC-246).
@@ -2218,6 +2252,13 @@ fn count_rust_skips(text: &str) -> usize {
 
 fn has_macro_attr_rule(code: &str) -> bool {
     let bytes = code.as_bytes();
+    let squares = balance_table(bytes, b"[", b"]");
+    // dollars[k]: how many `$` come before byte k, so whether an attribute holds one is a subtraction.
+    let mut dollars = Vec::with_capacity(bytes.len() + 1);
+    dollars.push(0u32);
+    for &b in bytes {
+        dollars.push(dollars.last().copied().unwrap_or(0) + u32::from(b == b'$'));
+    }
     let mut has_macro_rules = false;
     let mut has_attr_metavar = false;
     let mut i = 0usize;
@@ -2237,8 +2278,8 @@ fn has_macro_attr_rule(code: &str) -> bool {
                 j += 1;
             }
             if bytes.get(j) == Some(&b'[')
-                && let Some(end) = find_attr_close(&code[j + 1..])
-                && code[j + 1..j + 1 + end].contains('$')
+                && let Some(end) = balanced(&squares, j)
+                && dollars[end] > dollars[j + 1]
             {
                 has_attr_metavar = true;
             }
@@ -2263,35 +2304,10 @@ fn count_macro_ignores(text: &str) -> usize {
         return 0;
     }
     let bytes = code.as_bytes();
-    let close_of = |open: usize| -> Option<usize> {
-        let (mut depth, mut i, mut in_str, mut escaped) = (0usize, open, false, false);
-        while i < bytes.len() {
-            let b = bytes[i];
-            if in_str {
-                if escaped {
-                    escaped = false;
-                } else if b == b'\\' {
-                    escaped = true;
-                } else if b == b'"' {
-                    in_str = false;
-                }
-            } else {
-                match b {
-                    b'"' => in_str = true,
-                    b'(' | b'[' | b'{' => depth += 1,
-                    b')' | b']' | b'}' => {
-                        depth = depth.saturating_sub(1);
-                        if depth == 0 {
-                            return Some(i);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            i += 1;
-        }
-        None
-    };
+    let groups = balance_table(bytes, b"([{", b")]}");
+    let squares = balance_table(bytes, b"[", b"]");
+    // The next `[` at or after a place in a call: places only move forward, so it is searched for again only once passed.
+    let (mut square_from, mut next_square) = (usize::MAX, None::<usize>);
     let mut count = 0usize;
     let mut i = 0usize;
     while i < bytes.len() {
@@ -2304,7 +2320,8 @@ fn count_macro_ignores(text: &str) -> usize {
             i += 1;
             continue;
         }
-        let start = before.rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |p| p + 1);
+        // Past the found character by its width: a multi-byte one (a combining mark) must not split the slice.
+        let start = before.char_indices().rev().find(|(_, c)| !(c.is_alphanumeric() || *c == '_')).map_or(0, |(p, c)| p + c.len_utf8());
         let name = &before[start..];
         let mut cursor = i + 1;
         while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
@@ -2323,7 +2340,7 @@ fn count_macro_ignores(text: &str) -> usize {
             i += 1;
             continue;
         }
-        let Some(close) = close_of(cursor) else {
+        let Some(close) = balanced(&groups, cursor) else {
             i += 1;
             continue;
         };
@@ -2352,9 +2369,16 @@ fn count_macro_ignores(text: &str) -> usize {
             if ch == '"' {
                 in_str = true;
             } else if ch == '#'
-                && let Some(end) = inner[at..].find('[').and_then(|b| find_attr_close(&inner[at + b + 1..]).map(|e| at + b + 1 + e))
+                && let Some(end) = {
+                    let from = cursor + 1 + at;
+                    if square_from > from || next_square.is_some_and(|q| q < from) {
+                        next_square = code[from..].find('[').map(|b| from + b);
+                        square_from = from;
+                    }
+                    next_square.filter(|q| *q < close).and_then(|q| balanced(&squares, q)).filter(|e| *e < close)
+                }
             {
-                skip_to = end + 1;
+                skip_to = end - (cursor + 1) + 1;
             } else {
                 words.push(ch);
             }
@@ -2604,6 +2628,10 @@ pub fn empty_rust_tests(text: &str, names: &[String]) -> Vec<String> {
         entry.0 += 1;
     }
     let masked = mask_rust_comments_and_strings(text);
+    let braces = balance_table(masked.as_bytes(), b"{", b"}");
+    // The first `{` or `;` at or after the last place searched from: names only move forward, so it is searched for again only once
+    // passed (each function reading on to the end of the file made a file of bodiless declarations quadratic).
+    let (mut stop_from, mut stop) = (usize::MAX, None::<usize>);
     let mut from = 0usize;
     while let Some(rel) = masked[from..].find("fn") {
         let fn_at = from + rel;
@@ -2624,9 +2652,16 @@ pub fn empty_rust_tests(text: &str, names: &[String]) -> Vec<String> {
         }
         let ident = &after_ws[..if raw { 2 + ident_len } else { ident_len }];
         let after_name = &ident_rest[ident_len..];
-        if let Some((_, empty)) = counts.get_mut(ident)
-            && rust_fn_body(after_name).is_some_and(rust_body_does_nothing)
-        {
+        let Some((_, empty)) = counts.get_mut(ident) else { continue };
+        let name_end = masked.len() - after_name.len();
+        if stop_from > name_end || stop.is_some_and(|at| at < name_end) {
+            stop = masked[name_end..].find(['{', ';']).map(|at| name_end + at);
+            stop_from = name_end;
+        }
+        let body =
+            stop.filter(|at| masked.as_bytes()[*at] == b'{').and_then(|at| balanced(&braces, at).map(|close| &masked[at + 1..close]));
+        // A body that does nothing has at most 16 visible bytes (`assert_eq!(1,1);`): a longer one is not read through.
+        if body.is_some_and(|b| b.bytes().filter(|c| !c.is_ascii_whitespace()).take(17).count() <= 16 && rust_body_does_nothing(b)) {
             *empty += 1;
         }
     }
@@ -2636,42 +2671,6 @@ pub fn empty_rust_tests(text: &str, names: &[String]) -> Vec<String> {
         out.extend(std::iter::repeat_n(name.to_string(), empty.min(declared)));
     }
     out
-}
-
-/// The text between the `{` that opens the function body in `after_name` and its balanced `}`; None for a declaration without one.
-fn rust_fn_body(after_name: &str) -> Option<&str> {
-    let open = after_name.find(['{', ';'])?;
-    if after_name.as_bytes()[open] == b';' {
-        return None;
-    }
-    let bytes = after_name.as_bytes();
-    let (mut depth, mut i, mut in_str, mut escaped) = (0usize, open, false, false);
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_str {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_str = false;
-            }
-        } else {
-            match b {
-                b'"' => in_str = true,
-                b'{' => depth += 1,
-                b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(&after_name[open + 1..i]);
-                    }
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-    None
 }
 
 fn rust_body_does_nothing(body: &str) -> bool {

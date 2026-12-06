@@ -33,8 +33,9 @@ fn vault_rejects_smuggling_isolates_same_host_relay_and_handles_prefix_and_env_c
         Binding::new(&entry("gh_read", &["api.github.com"], Some("Authorization: Bearer {secret}")), "secret-read-token-1").unwrap();
     let b_admin =
         Binding::new(&entry("gh_admin", &["api.github.com"], Some("Authorization: Bearer {secret}")), "secret-admin-token-2").unwrap();
-    let b_short = Binding::new(&entry("api", &["api.example.com"], None), "short-secret-value-1").unwrap();
-    let b_long = Binding::new(&entry("api-prod", &["api.example.com"], None), "long-secret-value-2").unwrap();
+    // The port is written: a plain-HTTP request gets a secret only on a port the person named (MC-185).
+    let b_short = Binding::new(&entry("api", &["api.example.com:443"], None), "short-secret-value-1").unwrap();
+    let b_long = Binding::new(&entry("api-prod", &["api.example.com:443"], None), "long-secret-value-2").unwrap();
 
     let warnings = Arc::new(Mutex::new(Vec::<String>::new()));
     let w = warnings.clone();

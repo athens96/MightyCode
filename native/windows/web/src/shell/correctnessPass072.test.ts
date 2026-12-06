@@ -42,7 +42,8 @@ describe('correctness pass 0.7.2 loop resync fixes', () => {
     await Promise.resolve();
 
     expect(gapPending).toBe(true);
-    expect(state.loops.needsResync).toBeUndefined();
+    // The rev 6 list crossed the dropped rev 7 delta: the store keeps asking too.
+    expect(state.loops.needsResync).toBe(true);
 
     let settled = false;
     // 1st attempt rejects, 2nd returns null/undefined, 3rd returns rev 7.
@@ -86,6 +87,7 @@ describe('correctness pass 0.7.2 loop resync fixes', () => {
     expect(settled).toBe(true);
     expect(gapPending).toBe(false);
     expect(state.loops.rev).toBe(7);
+    expect(state.loops.needsResync).toBeUndefined();
   });
 
   it('cancels in-flight initial loopList and pending resync retry on unmount cleanup', async () => {

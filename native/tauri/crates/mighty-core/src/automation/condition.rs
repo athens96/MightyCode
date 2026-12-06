@@ -110,6 +110,16 @@ fn same(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
+/// A bot's handle field (`bot`, `data.bot`): events carry the handle bare (`release`), people type it as `@release`.
+fn holds_a_handle(field: &str) -> bool {
+    field == "bot" || field.ends_with(".bot")
+}
+
+fn bare_handle(value: &str) -> &str {
+    let value = value.trim();
+    value.strip_prefix('@').unwrap_or(value)
+}
+
 /// A list field's items: split at commas when it has any (`bug,good first issue`), else at spaces.
 fn items(text: &str) -> Vec<&str> {
     let parts: Vec<&str> = if text.contains(',') { text.split(',').collect() } else { text.split_whitespace().collect() };
@@ -178,6 +188,7 @@ impl Condition {
             (_, None) => false,
             (Op::Matches, Some(seen)) => regex_of(&self.values[0]).is_ok_and(|r| r.is_match(seen)),
             (Op::Has, Some(seen)) => items(seen).into_iter().any(|item| self.values.iter().any(|v| same(item, v))),
+            (_, Some(seen)) if holds_a_handle(self.field.trim()) => self.values.iter().any(|v| same(bare_handle(seen), bare_handle(v))),
             (_, Some(seen)) => self.values.iter().any(|v| same(seen, v)),
         };
         if held != self.op.negated() {
