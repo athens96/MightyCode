@@ -170,6 +170,28 @@ export function progressTime(row: Pick<MobileProgressRow, 'state' | 'startedAt' 
 }
 
 /**
+ * The progress bar under the panel's header (MC-260, the agent pane's MC-259 bar): the share of the plan finished (done, stopped and failed
+ * steps) and the share in progress after it, each 0…1.
+ */
+export function progressShares(rows: readonly Pick<MobileProgressRow, 'state'>[]): { finished: number; current: number } {
+  if (rows.length === 0) return { finished: 0, current: 0 };
+  const finished = rows.filter((row) => row.state === 'done' || row.state === 'stopped' || row.state === 'failed').length;
+  const current = rows.filter((row) => row.state === 'current').length;
+  return { finished: finished / rows.length, current: current / rows.length };
+}
+
+/** `top` laid over `under` at `weight` (0…1), as CSS `color-mix(in srgb, top weight, under)`: both `#rrggbb`, else `under` unchanged. */
+export function mixColor(top: string, under: string, weight: number): string {
+  const channels = (hex: string): number[] | undefined =>
+    /^#[0-9a-f]{6}$/i.test(hex) ? [1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16)) : undefined;
+  const a = channels(top);
+  const b = channels(under);
+  if (!a || !b) return under;
+  const share = Math.min(1, Math.max(0, weight));
+  return `#${a.map((value, at) => Math.round(value * share + b[at]! * (1 - share)).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/**
  * Which run the progress panel is about (the desktops' rule): `pinned`, a new request, until the reader scrolls; else the run whose rows
  * cross a third of the way down the visible list (`heights` are the runs' measured rows in order, under a header `headerHeight` tall),
  * else the nearest; else the newest. Runs without progress (notice runs) give way to the request before them.

@@ -17,12 +17,14 @@ import {
   inkColor,
   logClock,
   markWord,
+  mixColor,
   parseAdvisor,
   parseCard,
   parseDelegate,
   parseFlowLog,
   parseProgress,
   progressRunIndex,
+  progressShares,
   progressTime,
   parseReturning,
   parseRole,
@@ -406,5 +408,63 @@ describe('the progress panel scrolls through every step and background line', ()
     press(byTestID(renderer!, 'mighty-progress-fold'));
     expect(renderer!.root.findAll((node) => node.props.testID === 'mighty-progress-rows')).toHaveLength(0);
     expect(renderer!.root.findAll((node) => node.props.testID === 'mighty-progress-background')).toHaveLength(0);
+  });
+});
+
+describe('the progress panel wears the agent pane’s look (MC-260, MC-259 option B)', () => {
+  let renderer: ReactTestRenderer | undefined;
+  afterEach(() => {
+    act(() => renderer?.unmount());
+    renderer = undefined;
+  });
+
+  it('mixes colours as CSS color-mix does, and leaves a colour it cannot read alone', () => {
+    expect(mixColor('#2459E6', '#FFFFFF', 0)).toBe('#ffffff');
+    expect(mixColor('#2459E6', '#FFFFFF', 1)).toBe('#2459e6');
+    expect(mixColor('#000000', '#FFFFFF', 0.5)).toBe('#808080');
+    expect(mixColor('#000000', '#FFFFFF', 2)).toBe('#000000');
+    expect(mixColor('rgba(0,0,0,0.5)', '#FFFFFF', 0.5)).toBe('#FFFFFF');
+  });
+
+  it('counts stopped and failed steps as finished and the step in progress after them', () => {
+    expect(progressShares([])).toEqual({ finished: 0, current: 0 });
+    expect(progressShares([{ state: 'done' }, { state: 'stopped' }, { state: 'failed' }, { state: 'current' }, { state: 'pending' }])).toEqual({
+      finished: 0.6,
+      current: 0.2,
+    });
+  });
+
+  it('draws an accent header band and the progress bar, which stays when the panel folds', () => {
+    const progress = parseProgress({
+      heading: '요청 4',
+      title: '진행 상황',
+      rows: [
+        { index: 0, text: '1. 점검', state: 'done' },
+        { index: 1, text: '2. 노트', state: 'current' },
+        { index: 2, text: '3. CI', state: 'pending' },
+        { index: 3, text: '4. 배포', state: 'pending' },
+      ],
+      hidden: 0,
+      running: true,
+    })!;
+    act(() => {
+      renderer = TestRenderer.create(createElement(ProgressPanel, { progress }));
+    });
+    const card = StyleSheet.flatten(byTestID(renderer!, 'mighty-progress').props.style);
+    expect(card.backgroundColor).toBe(mixColor(lightPalette.accent, lightPalette.surface, 0.03));
+    expect(card.borderColor).toBe(mixColor(lightPalette.accent, lightPalette.border, 0.3));
+    // The card rule: one edge all round, no coloured left stripe.
+    expect(card.borderLeftWidth).toBeUndefined();
+    expect(card.borderLeftColor).toBeUndefined();
+    const title = renderer!.root.findAll((node) => node.type === Text && node.props.children === '진행 상황')[0]!;
+    expect(StyleSheet.flatten(title.props.style).color).toBe(lightPalette.accent);
+    const width = (id: string) => StyleSheet.flatten(byTestID(renderer!, id).props.style).width;
+    expect(width('mighty-progress-bar-done')).toBe('25%');
+    expect(width('mighty-progress-bar-current')).toBe('25%');
+    press(byTestID(renderer!, 'mighty-progress-fold'));
+    expect(renderer!.root.findAll((node) => node.props.testID === 'mighty-progress-bar')).not.toHaveLength(0);
+    // No plan, no bar.
+    act(() => renderer!.update(createElement(ProgressPanel, { progress: { ...progress, rows: [] } })));
+    expect(renderer!.root.findAll((node) => node.props.testID === 'mighty-progress-bar')).toHaveLength(0);
   });
 });

@@ -758,14 +758,52 @@ impl<'a> Painter<'a> {
     /// slim thumb at its right once the list outgrows it, as the plan's box does. Returns the box, how tall the list is and the scroll
     /// it took. The spinner's centre is [`Painter::spinner`].
     pub fn progress_card(&mut self, progress: &CompanionProgress, collapsed: bool, area: PetRect, scroll: Option<f64>) -> PlanBox {
-        use crate::progress::{HEADER_HEIGHT, ROW_HEIGHT, SECTION_HEIGHT};
+        use crate::progress::{HEADER_HEIGHT, HEADING_HEIGHT, ROW_HEIGHT, SECTION_HEIGHT};
         let outer = std::mem::take(&mut self.items);
+        // MC-260: the agent pane's panel (MC-259 option B): the card washed with the accent, an accent band behind the heading over a
+        // hairline in the accent, the edge tinted too, so the card reads apart from the bubble under it.
         let card = self.color(Token::Card);
+        let accent = self.palette[Token::Accent];
         self.fill(area, PROGRESS_CORNER, card);
-        let edge = paint(self.palette[Token::Ink], 0.10);
-        self.hairline(area, PROGRESS_CORNER, edge, metrics::STROKE_LINE);
+        self.fill(area, PROGRESS_CORNER, paint(accent, 0.03));
+        let band = self.color(Token::AccentSoft);
+        if area.height <= HEADER_HEIGHT + 0.5 {
+            self.fill(area, PROGRESS_CORNER, band);
+        } else {
+            // The band keeps the card's top corners and a square foot: a taller rounded fill clipped to the heading.
+            let head = PetRect::new(area.x, area.y, area.width, HEADER_HEIGHT);
+            let tall = PetRect::new(area.x, area.y, area.width, HEADER_HEIGHT + PROGRESS_CORNER);
+            self.items.push(PetItem::Clip { rect: head, items: vec![PetItem::Fill { rect: tall, radius: PROGRESS_CORNER, color: band }] });
+            let foot = PetRect::new(area.x, area.y + HEADER_HEIGHT - metrics::STROKE_LINE, area.width, metrics::STROKE_LINE);
+            self.fill(foot, 0.0, paint(accent, 0.22));
+        }
+        self.hairline(area, PROGRESS_CORNER, paint(accent, 0.35), metrics::STROKE_LINE);
         let (x, w) = (area.x + metrics::SPACING_MD, area.width - 2.0 * metrics::SPACING_MD);
-        let middle = area.y + HEADER_HEIGHT / 2.0;
+        let middle = area.y + HEADING_HEIGHT / 2.0;
+        // The page's progress bar under the heading, folded too: done steps (stopped and failed count as finished) in the done green, the
+        // step in progress in the run blue after them, on the track. Inset as a slim pill so a folded card's round foot never cuts it.
+        if !progress.rows.is_empty() {
+            let total = progress.rows.len() as f64;
+            let finished = progress
+                .rows
+                .iter()
+                .filter(|row| matches!(row.state, ProgressState::Done | ProgressState::Stopped | ProgressState::Failed))
+                .count() as f64;
+            let current = progress.rows.iter().filter(|row| row.state == ProgressState::Current).count() as f64;
+            const BAR: f64 = 3.0;
+            let y = area.y + HEADING_HEIGHT;
+            let track = self.color(Token::Track);
+            self.fill(PetRect::new(x, y, w, BAR), BAR / 2.0, track);
+            let done_width = w * finished / total;
+            if current > 0.0 {
+                let run = self.color(Token::Run);
+                self.fill(PetRect::new(x, y, (done_width + w * current / total).min(w), BAR), BAR / 2.0, run);
+            }
+            if finished > 0.0 {
+                let done = self.color(Token::Done);
+                self.fill(PetRect::new(x, y, done_width, BAR), BAR / 2.0, done);
+            }
+        }
         // The right of the heading first: the chevron, the state's pill and the spinner before it.
         const CHEVRON: f64 = 9.0;
         let gap = metrics::SPACING_XS;
@@ -799,7 +837,7 @@ impl<'a> Painter<'a> {
         self.icon(ICONS, "\u{E9D5}", 10.0, x + 5.0, middle, accent, None);
         let mut cursor = x + 10.0 + gap;
         let title = self.text(&progress.title, 10.0, 700, WIDE, 1, None, false);
-        self.put(&title, cursor, (middle - title.height / 2.0).round(), Token::Ink);
+        self.put(&title, cursor, (middle - title.height / 2.0).round(), Token::Accent);
         cursor += title.width + gap;
         let count = progress.count.as_deref().map(|c| self.text(c, 10.0, 600, WIDE, 1, None, true));
         let count_width = count.as_ref().map_or(0.0, |c| c.width + gap);

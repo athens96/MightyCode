@@ -8,6 +8,8 @@ import {
   cardFigures,
   inkColor,
   logClock,
+  mixColor,
+  progressShares,
   progressTime,
   statusText,
   stillRunning,
@@ -271,51 +273,68 @@ export function ProgressPanel({ progress, onRequest }: { progress: MobileProgres
           </Pressable>
         ) : null}
       </View>
-      <Pressable accessibilityRole="button" onPress={onRequest} disabled={!onRequest} testID="mighty-progress-request">
-        <View style={styles.progressRequestRow}>
-          <StatusDot tone={toneOf(progress.status)} testID="mighty-progress-dot" />
-          <Text style={styles.progressHeading}>{progress.heading}</Text>
-          <Text style={styles.progressState}>{progress.stateWord}</Text>
-        </View>
-        {progress.request ? (
-          <Text numberOfLines={2} style={styles.progressRequest}>
-            {progress.request}
-          </Text>
-        ) : null}
-      </Pressable>
-      {!folded && progress.rows.length > 0 ? (
-        <ScrollView ref={rowsView} style={styles.progressRowsRoom} contentContainerStyle={styles.progressRows} nestedScrollEnabled testID="mighty-progress-rows">
-          {progress.rows.map((row) => (
-            <ProgressLine
-              key={row.index}
-              line={row}
-              time={progressTime(row, progress.running, now)}
-              testID={`mighty-progress-row-${row.index}`}
-              onTop={(top) => {
-                rowTops.current.set(row.index, top);
-                if (row.index === focusIndex) reveal();
-              }}
-            />
-          ))}
-          {progress.more ? <Text style={styles.progressMore}>{progress.more}</Text> : null}
-        </ScrollView>
-      ) : null}
-      {!folded && background.length > 0 ? (
-        <View style={styles.progressBackground} testID="mighty-progress-background">
-          <View style={styles.progressBackgroundHead}>
-            <Text style={styles.progressBackgroundTitle}>{t('graph.progress.background')}</Text>
-            <Text style={styles.progressBackgroundCount} testID="mighty-progress-background-count">
-              {`${background.filter((line) => line.state === 'current').length}/${background.length + backgroundHidden}`}
-            </Text>
+      {progress.rows.length > 0 ? <ProgressBar rows={progress.rows} /> : null}
+      <View style={styles.progressBody}>
+        <Pressable accessibilityRole="button" onPress={onRequest} disabled={!onRequest} testID="mighty-progress-request">
+          <View style={styles.progressRequestRow}>
+            <StatusDot tone={toneOf(progress.status)} testID="mighty-progress-dot" />
+            <Text style={styles.progressHeading}>{progress.heading}</Text>
+            <Text style={styles.progressState}>{progress.stateWord}</Text>
           </View>
-          <ScrollView style={styles.progressBackgroundRoom} contentContainerStyle={styles.progressRows} nestedScrollEnabled>
-            {background.map((line) => (
-              <ProgressLine key={line.id} line={line} time={progressTime(line, true, now)} testID={`mighty-progress-background-${line.id}`} />
+          {progress.request ? (
+            <Text numberOfLines={2} style={styles.progressRequest}>
+              {progress.request}
+            </Text>
+          ) : null}
+        </Pressable>
+        {!folded && progress.rows.length > 0 ? (
+          <ScrollView ref={rowsView} style={styles.progressRowsRoom} contentContainerStyle={styles.progressRows} nestedScrollEnabled testID="mighty-progress-rows">
+            {progress.rows.map((row) => (
+              <ProgressLine
+                key={row.index}
+                line={row}
+                time={progressTime(row, progress.running, now)}
+                testID={`mighty-progress-row-${row.index}`}
+                onTop={(top) => {
+                  rowTops.current.set(row.index, top);
+                  if (row.index === focusIndex) reveal();
+                }}
+              />
             ))}
-            {backgroundHidden > 0 ? <Text style={styles.progressMore}>{t('graph.progress.more', { count: backgroundHidden })}</Text> : null}
+            {progress.more ? <Text style={styles.progressMore}>{progress.more}</Text> : null}
           </ScrollView>
-        </View>
-      ) : null}
+        ) : null}
+        {!folded && background.length > 0 ? (
+          <View style={styles.progressBackground} testID="mighty-progress-background">
+            <View style={styles.progressBackgroundHead}>
+              <Text style={styles.progressBackgroundTitle}>{t('graph.progress.background')}</Text>
+              <Text style={styles.progressBackgroundCount} testID="mighty-progress-background-count">
+                {`${background.filter((line) => line.state === 'current').length}/${background.length + backgroundHidden}`}
+              </Text>
+            </View>
+            <ScrollView style={styles.progressBackgroundRoom} contentContainerStyle={styles.progressRows} nestedScrollEnabled>
+              {background.map((line) => (
+                <ProgressLine key={line.id} line={line} time={progressTime(line, true, now)} testID={`mighty-progress-background-${line.id}`} />
+              ))}
+              {backgroundHidden > 0 ? <Text style={styles.progressMore}>{t('graph.progress.more', { count: backgroundHidden })}</Text> : null}
+            </ScrollView>
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+/** The bar under the header, folded too (the agent pane's MC-259 bar): the finished share in the done green, the step in progress after it
+ * in the run blue, on the track. */
+function ProgressBar({ rows }: { rows: readonly Pick<MobileProgressRow, 'state'>[] }) {
+  const palette = usePalette();
+  const styles = useStyles(makeStyles);
+  const { finished, current } = progressShares(rows);
+  return (
+    <View style={styles.progressBar} testID="mighty-progress-bar">
+      <View style={{ backgroundColor: palette.done, width: `${finished * 100}%` }} testID="mighty-progress-bar-done" />
+      <View style={{ backgroundColor: palette.run, width: `${current * 100}%` }} testID="mighty-progress-bar-current" />
     </View>
   );
 }
@@ -363,17 +382,37 @@ function ProgressLine({
 const makeStyles = (palette: Palette) =>
   StyleSheet.create({
     flex: { flex: 1 },
+    // MC-260, the agent pane's panel (MC-259 option B): the card washed with the accent and edged in it, lifted on an accent shadow, so it
+    // reads apart from the conversation under it; the header an accent band over an accent hairline, the bar under it.
     progress: {
-      backgroundColor: palette.surfaceRaised,
+      backgroundColor: mixColor(palette.accent, palette.surface, 0.03),
+      borderColor: mixColor(palette.accent, palette.border, 0.3),
       borderRadius: radius.lg,
-      gap: spacing.xs,
+      borderWidth: StyleSheet.hairlineWidth * 2,
+      elevation: 3,
       marginHorizontal: spacing.lg,
       marginTop: spacing.sm,
+      // No overflow clip: iOS would clip the shadow with it, so the header band rounds its own top corners instead.
+      shadowColor: palette.accent,
+      shadowOffset: { width: 0, height: 4 },
+      shadowOpacity: 0.16,
+      shadowRadius: spacing.xl,
+    },
+    progressHead: {
+      alignItems: 'center',
+      backgroundColor: palette.accentMuted,
+      borderBottomColor: mixColor(palette.accent, palette.accentMuted, 0.22),
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderTopLeftRadius: radius.lg - StyleSheet.hairlineWidth * 2,
+      borderTopRightRadius: radius.lg - StyleSheet.hairlineWidth * 2,
+      flexDirection: 'row',
+      gap: spacing.sm,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.sm,
     },
-    progressHead: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm },
-    progressTitle: { color: palette.text, fontSize: 13, fontWeight: '800' },
+    progressBar: { backgroundColor: palette.track, flexDirection: 'row', height: 3 },
+    progressBody: { gap: spacing.xs, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
+    progressTitle: { color: palette.accent, fontSize: 13, fontWeight: '800' },
     progressCount: { color: palette.textMuted, fontSize: 12, fontWeight: '600' },
     progressFold: { color: palette.textMuted, fontSize: 14, fontWeight: '700' },
     progressRequestRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm },

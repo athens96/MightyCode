@@ -17,8 +17,12 @@ use mighty_graph::support;
 pub const VISIBLE_LINES: usize = 8;
 /// The list's box at its tallest.
 pub const MAXIMUM_LIST: f64 = VISIBLE_LINES as f64 * ROW_HEIGHT + SECTION_HEIGHT;
-/// The heading, a line, the "외 N개" and "백그라운드" lines.
-pub const HEADER_HEIGHT: f64 = 26.0;
+/// The heading's line: the title, the counts, the state pill and the fold chevron sit in its middle.
+pub const HEADING_HEIGHT: f64 = 26.0;
+/// The room under the heading for the progress bar (MC-260, the agent pane's MC-259 bar), inside the tinted header band.
+pub const BAR_ROOM: f64 = 5.0;
+/// The header band: the heading and the bar under it; the band's foot divider sits on its bottom edge.
+pub const HEADER_HEIGHT: f64 = HEADING_HEIGHT + BAR_ROOM;
 pub const ROW_HEIGHT: f64 = 20.0;
 pub const SECTION_HEIGHT: f64 = 18.0;
 /// The card's padding under its last line, and the gap to the bubble.
