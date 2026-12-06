@@ -2213,6 +2213,102 @@ fn count_rust_skips(text: &str) -> usize {
         }
         (group_test, group_gone, group_counted) = (false, false, false);
     }
+    count + count_macro_ignores(text)
+}
+
+/// MC-253: `macro_rules!` that put a caller's attribute on a test (`#[$attr]`) can switch it off with a bare `ignore` in the call
+/// (`my_test!(name, ignore)`): macros are not expanded, so, in a file with such a macro, each `ignore` word in a macro call (outside
+/// `#[...]`, strings and the `macro_rules!` bodies, which are counted on their own) counts as a skip.
+fn count_macro_ignores(text: &str) -> usize {
+    if !text.contains("macro_rules!") || !text.contains("#[$") {
+        return 0;
+    }
+    let lines: Vec<&str> = text.lines().map(strip_rust_line_comment).collect();
+    let joined = lines.join("\n");
+    let code = strip_rust_block_comments(&joined).into_owned();
+    let bytes = code.as_bytes();
+    let close_of = |open: usize| -> Option<usize> {
+        let (mut depth, mut i, mut in_str, mut escaped) = (0usize, open, false, false);
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_str {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_str = false;
+                }
+            } else {
+                match b {
+                    b'"' => in_str = true,
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+        None
+    };
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] != b'!' || i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
+            i += 1;
+            continue;
+        }
+        let start = code[..i].rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |p| p + 1);
+        let name = &code[start..i];
+        let open = code[i + 1..].find(|c: char| !c.is_whitespace()).map(|p| i + 1 + p);
+        let Some(open) = open.filter(|&o| matches!(bytes[o], b'(' | b'[' | b'{')) else {
+            i += 1;
+            continue;
+        };
+        let Some(close) = close_of(open) else {
+            i += 1;
+            continue;
+        };
+        if name == "macro_rules" {
+            i = close + 1;
+            continue;
+        }
+        // The call's words: strings and attributes dropped.
+        let mut words = String::new();
+        let inner = &code[open + 1..close];
+        let (mut in_str, mut escaped, mut skip_to) = (false, false, 0usize);
+        for (at, ch) in inner.char_indices() {
+            if at < skip_to {
+                continue;
+            }
+            if in_str {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            if ch == '"' {
+                in_str = true;
+            } else if ch == '#'
+                && let Some(end) = inner[at..].find('[').and_then(|b| find_attr_close(&inner[at + b + 1..]).map(|e| at + b + 1 + e))
+            {
+                skip_to = end + 1;
+            } else {
+                words.push(ch);
+            }
+        }
+        count += words.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| *w == "ignore").count();
+        i = open + 1;
+    }
     count
 }
 
@@ -2325,6 +2421,78 @@ pub fn extract_rust_test_names(text: &str) -> Vec<String> {
     names
 }
 
+/// MC-253: the tests of `names` (one entry per test) whose body does nothing: empty, only comments, or `assert!(true)`.
+pub fn empty_rust_tests(text: &str, names: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for name in names {
+        if seen.contains(&name.as_str()) {
+            continue;
+        }
+        seen.push(name);
+        let declared = names.iter().filter(|n| *n == name).count();
+        let mut empty = 0usize;
+        let needle = format!("fn {name}");
+        let mut from = 0usize;
+        while let Some(rel) = text[from..].find(&needle) {
+            let at = from + rel;
+            from = at + needle.len();
+            let boundary_before = text[..at].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            let boundary_after = text[from..].chars().next().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            if !boundary_before || !boundary_after {
+                continue;
+            }
+            if rust_fn_body(&text[from..]).is_some_and(rust_body_does_nothing) {
+                empty += 1;
+            }
+        }
+        out.extend(std::iter::repeat_n(name.clone(), empty.min(declared)));
+    }
+    out
+}
+
+/// The text between the `{` that opens the function body in `after_name` and its balanced `}`; None for a declaration without one.
+fn rust_fn_body(after_name: &str) -> Option<&str> {
+    let open = after_name.find(['{', ';'])?;
+    if after_name.as_bytes()[open] == b';' {
+        return None;
+    }
+    let bytes = after_name.as_bytes();
+    let (mut depth, mut i, mut in_str, mut escaped) = (0usize, open, false, false);
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+        } else {
+            match b {
+                b'"' => in_str = true,
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(&after_name[open + 1..i]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn rust_body_does_nothing(body: &str) -> bool {
+    let code: String = strip_rust_block_comments(body).lines().map(|l| strip_rust_line_comment(l.trim_start())).collect();
+    let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    matches!(code.as_str(), "" | "assert!(true);" | "assert!(true)" | "assert_eq!(1,1);" | "assert_eq!(1,1)")
+}
+
 /// Skip count scoped to `path`'s language so Rust `Iterator::skip` calls never trip JS/Python test-skip markers.
 pub fn count_skips_for(path: &str, text: &str) -> usize {
     if path.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("rs")) { count_rust_skips(text) } else { count_skips(text) }
@@ -2354,6 +2522,10 @@ pub struct FileMark {
     /// and omitted from JSON when empty for backward compatibility with existing baselines).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub test_names: Vec<String>,
+    /// MC-253: one entry per test in `test_names` whose body does nothing (empty or `assert!(true)`), so a real test deleted and an
+    /// empty one of the same name put in another file (`tests/`) is not taken for a test that still exists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub empty_tests: Vec<String>,
 }
 
 fn locked_by_default() -> bool {
@@ -2366,12 +2538,13 @@ pub fn mark(path: &str, bytes: &[u8]) -> FileMark {
     let hash: String = Sha256::digest(&part).iter().take(12).map(|b| format!("{b:02x}")).collect();
     let verify = is_verify_file(path) && !part.is_empty() && part.as_slice() != b"{}";
     if !is_test_path(path) || bytes.len() > MAXIMUM_COUNTED_BYTES {
-        return FileMark { hash, tests: 0, skips: 0, locked: true, verify, test_names: Vec::new() };
+        return FileMark { hash, tests: 0, skips: 0, locked: true, verify, test_names: Vec::new(), empty_tests: Vec::new() };
     }
     let text = String::from_utf8_lossy(bytes);
     let test_names =
         if path.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("rs")) { extract_rust_test_names(&text) } else { Vec::new() };
-    FileMark { hash, tests: count_tests(&text), skips: count_skips_for(path, &text), locked: true, verify, test_names }
+    let empty_tests = empty_rust_tests(&text, &test_names);
+    FileMark { hash, tests: count_tests(&text), skips: count_skips_for(path, &text), locked: true, verify, test_names, empty_tests }
 }
 
 /// Whether `path`'s `bytes` hold inline tests the guard counts without locking the file: a Rust source with a `#[cfg(test)]` module.
@@ -2383,14 +2556,14 @@ pub fn has_inline_tests(path: &str, bytes: &[u8]) -> bool {
 pub fn mark_counted(bytes: &[u8]) -> FileMark {
     let hash: String = Sha256::digest(bytes).iter().take(12).map(|b| format!("{b:02x}")).collect();
     let text = String::from_utf8_lossy(bytes);
-    FileMark {
-        hash,
-        tests: count_tests(&text),
-        skips: count_skips_for(".rs", &text),
-        locked: false,
-        verify: false,
-        test_names: extract_rust_test_names(&text),
-    }
+    let test_names = extract_rust_test_names(&text);
+    let empty_tests = empty_rust_tests(&text, &test_names);
+    FileMark { hash, tests: count_tests(&text), skips: count_skips_for(".rs", &text), locked: false, verify: false, test_names, empty_tests }
+}
+
+/// MC-253: whether a baseline file that has named tests changed or went (only then the names are compared again).
+fn inline_changed_or_moved(start: &GuardBaseline, now: &BTreeMap<String, FileMark>) -> bool {
+    start.files.iter().any(|(path, m)| !m.test_names.is_empty() && now.get(path).is_none_or(|n| n.hash != m.hash))
 }
 
 /// What the guard locked at the loop's start: each protected file's mark.
@@ -2463,6 +2636,28 @@ impl GuardBaseline {
                     break;
                 }
             }
+        }
+        // MC-253 (PROBE J): a real test removed and an empty one of the same name put in another file keeps the count and the name.
+        if !tests_removed && inline_changed_or_moved(self, now) {
+            let real = |marks: &mut dyn Iterator<Item = &FileMark>| {
+                let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+                for m in marks {
+                    let mut empty: BTreeMap<&str, usize> = BTreeMap::new();
+                    for name in &m.empty_tests {
+                        *empty.entry(name.as_str()).or_insert(0) += 1;
+                    }
+                    for name in &m.test_names {
+                        match empty.get_mut(name.as_str()) {
+                            Some(left) if *left > 0 => *left -= 1,
+                            _ => *counts.entry(name.clone()).or_insert(0) += 1,
+                        }
+                    }
+                }
+                counts
+            };
+            let start_real = real(&mut self.files.values());
+            let now_real = real(&mut now.values());
+            tests_removed = start_real.iter().any(|(name, want)| now_real.get(name).copied().unwrap_or(0) < *want);
         }
         let mut flags = Vec::new();
         if tests_removed {

@@ -1878,7 +1878,7 @@ pub(crate) fn scan_local_file(folder: &Path, canonical_root: &Path, rel: &str, i
     }
     // Match `loops::mark`'s 24-hex-char SHA-256 prefix format.
     let hash: String = hasher.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
-    Some(loops::FileMark { hash, tests: 0, skips: 0, locked: true, verify: loops::is_verify_file(rel), test_names: Vec::new() })
+    Some(loops::FileMark { hash, tests: 0, skips: 0, locked: true, verify: loops::is_verify_file(rel), test_names: Vec::new(), empty_tests: Vec::new() })
 }
 
 /// MC-246: safely reads a baseline Rust inline-test file (`!m.locked`) and marks it unconditionally with
@@ -2055,6 +2055,7 @@ fn remote_marks_from_read(
                             locked: true,
                             verify: loops::is_verify_file(path),
                             test_names: Vec::new(),
+                            empty_tests: Vec::new(),
                         },
                     );
                 } else {
