@@ -1169,7 +1169,7 @@ fn parse_layer(input: &str) -> Result<ParsedLayer, String> {
     })
 }
 
-/// A schedule's or trigger's action keys (`prompt`, `agent`, `model`, `worktree`, `mode`, `pane`; MC-99: `do` and `with`) into
+/// A schedule's or trigger's action keys (`prompt`, `agent`, `model`, `worktree`, `mode`, `pane`; MC-99: `do`, `with` and MC-187's `steps`) into
 /// `action`; false for any other key.
 fn decode_action_key(action: &mut Action, key: &str, item: &YamlValue, field: &str) -> Result<bool, String> {
     let text = |item: &YamlValue| -> Result<Option<String>, String> {
@@ -1212,6 +1212,17 @@ fn decode_action_key(action: &mut Action, key: &str, item: &YamlValue, field: &s
                 return Err(format!("'{field}.with' contains invisible formatting characters."));
             }
             action.with = serde_json::from_value(json).map_err(|e| format!("'{field}.with': {e}."))?;
+        }
+        // MC-187: a recipe of up to six steps; in the configuration, so in its hash: a changed step asks for approval again.
+        "steps" => {
+            let YamlValue::Seq(items) = item else {
+                return Err(format!("'{field}.steps' must be a list of steps: {{ id, do, run | prompt, … }}."));
+            };
+            let json = serde_json::Value::Array(items.iter().map(yaml_json).collect());
+            if has_invisible_format_chars(&json.to_string()) {
+                return Err(format!("'{field}.steps' contains invisible formatting characters."));
+            }
+            action.steps = serde_json::from_value(json).map_err(|e| format!("'{field}.steps': {e}."))?;
         }
         _ => return Ok(false),
     }

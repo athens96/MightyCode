@@ -5535,5 +5535,9 @@
   "computerUse.pane.waitingLine": "{role} awaiting approval · {summary}",
   "computerUse.permission.accessibility": "Accessibility",
   "computerUse.permission.screenRecording": "Screen Recording",
-  "computerUse.pane.macPermissionsMissing": "Allow {permissions} in macOS System Settings to let screen-hand tools inspect or control apps."
+  "computerUse.pane.macPermissionsMissing": "Allow {permissions} in macOS System Settings to let screen-hand tools inspect or control apps.",
+  "automation.steps.failed": "Step '{step}' could not finish: {reason}",
+  "automation.steps.quiet": "{done} of {all} steps done; the agent was not called.",
+  "automation.steps.noBot": "A report step works only for a job sent to a bot.",
+  "automation.steps.heading": "Steps"
 }

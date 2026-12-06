@@ -28,6 +28,7 @@ pub mod chain;
 pub mod fire;
 pub mod github;
 pub mod pause;
+pub mod pipeline;
 pub mod policy;
 pub mod precheck;
 pub mod store;

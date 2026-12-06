@@ -5535,5 +5535,9 @@
   "computerUse.pane.waitingLine": "{role} 等待批准 · {summary}",
   "computerUse.permission.accessibility": "辅助功能",
   "computerUse.permission.screenRecording": "录屏",
-  "computerUse.pane.macPermissionsMissing": "请在 macOS 系统设置中允许 {permissions} 权限，以便屏幕操作工具正常工作。"
+  "computerUse.pane.macPermissionsMissing": "请在 macOS 系统设置中允许 {permissions} 权限，以便屏幕操作工具正常工作。",
+  "automation.steps.failed": "步骤“{step}”未能完成:{reason}",
+  "automation.steps.quiet": "已完成 {done}/{all} 个步骤,未调用代理。",
+  "automation.steps.noBot": "报告步骤只能用于发给机器人的任务。",
+  "automation.steps.heading": "步骤"
 }

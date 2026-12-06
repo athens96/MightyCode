@@ -207,6 +207,7 @@ mighty bot run @pr-keeper --job daily # 立即运行机器人的计划或触发�
   - 请求始终按机器人窗格自己的设置和权限运行。调用方无法扩大权限。
   - 机器人不能向自己发送请求；正在处理其他机器人交给它的请求时，也不能调用机器人（只能调用一层）。被拒绝时，`ask_bot` 会在 `refused` 中返回原因。
   - 当天预算用完后不再发送。
+- **步骤配方**:在 `.mighty.yaml` 的计划或触发器(或机器人规格)中写 `steps:`,任务就按顺序执行最多 6 个步骤,而不是一个请求。类型有 `shell`(在工作区文件夹中最多 60 秒,保留退出码和输出的前 4KB)、`decide`(便宜的模型以只读方式阅读,只回答 `{route, reason}`)、`ask`、`develop`、`loop`(交给代理的工作)、`emit`(发送事件)和 `report`(生成机器人报告)。每个步骤可带条件,如 `when: steps.<id>.route == fix` 或 `steps.<id>.exit != 0`,后面的步骤用 `{{steps.<id>.output}}`、`.route`、`.reason`、`.exit` 读取前面的值。输出和理由来自外部,所以用 `<<<…>>>` 包起来,只作为数据而不是指令传递,shell 命令只接受简短的普通词。`ask`、`develop`、`loop` 中只执行第一个条件成立的步骤。修改步骤后需重新批准 `.mighty.yaml`,批准表会列出所有步骤。运行记录会保存每个步骤的耗时、退出码和所选路线。没有 `steps` 的计划或触发器照旧运行。
 
 ### 配方 {#recipes}
 新建机器人向导中的三个模板会整体建好一个触发器（来源、条件、动作和策略）。在{{ui:bot.wizard.step.when}}步骤中，可用项目的条件标签和{{ui:bot.wizard.advanced}}里手动填写的条件修改条件；在{{ui:bot.wizard.step.limits}}步骤中修改{{ui:automation.form.do}}和策略（批准、只做一次等）；建好之后在[计划与触发器](settings.md#schedules)表单中修改。

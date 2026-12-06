@@ -202,7 +202,7 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
         return Fired { id: String::new(), outcome: FireOutcome::Quiet(words) };
     }
     // MC-99: an emit runs no agent: another event, and nothing to record.
-    if action.kind == ActionKind::Emit {
+    if action.kind == ActionKind::Emit && action.steps.is_empty() {
         let outcome = match super::chain::emit_action(host, &job, &action, event.as_ref()) {
             Ok(words) => FireOutcome::Emitted(words),
             Err(words) => FireOutcome::Failed(words),
@@ -262,6 +262,29 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
     publish(host, "fired", &record);
     host.log.line(&format!("automation: '{}' fired ({}, {})", job.name(), job.kind(), action.kind.name()));
 
+    // MC-187: a recipe of steps: its shell and decide steps run first; the first work step it reaches is the request that follows.
+    let (job, action) = if action.steps.is_empty() {
+        (job, action)
+    } else {
+        match super::pipeline::run(host, &job, &id, event.as_ref()).await {
+            super::pipeline::Next::Work(next) => {
+                let action = next.action().clone();
+                (*next, action)
+            }
+            super::pipeline::Next::Quiet(words) => {
+                let record = with_history(host, |h| engine::finish_record(h, &id, "completed", None, "", Utc::now()));
+                if let Some(record) = record {
+                    publish(host, "finished", &record);
+                    ended(host, &record);
+                }
+                return Fired { id, outcome: FireOutcome::Quiet(words) };
+            }
+            super::pipeline::Next::Failed(message) => {
+                fail(host, &id, message.clone());
+                return Fired { id, outcome: FireOutcome::Failed(message) };
+            }
+        }
+    };
     // MC-99: a run's command filled from the event; one it lacks a value for never runs.
     let prompt = match action.kind {
         // MC-144: nor one a value from outside would change.

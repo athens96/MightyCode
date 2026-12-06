@@ -5535,5 +5535,9 @@
   "computerUse.pane.waitingLine": "{role} 승인 대기 · {summary}",
   "computerUse.permission.accessibility": "손쉬운 사용",
   "computerUse.permission.screenRecording": "화면 기록",
-  "computerUse.pane.macPermissionsMissing": "화면 조작을 쓰려면 macOS 시스템 설정에서 {permissions} 권한을 허용해 주세요."
+  "computerUse.pane.macPermissionsMissing": "화면 조작을 쓰려면 macOS 시스템 설정에서 {permissions} 권한을 허용해 주세요.",
+  "automation.steps.failed": "단계 '{step}'을(를) 끝내지 못했습니다: {reason}",
+  "automation.steps.quiet": "단계 {done}/{all}개를 마쳤고 에이전트는 부르지 않았습니다.",
+  "automation.steps.noBot": "보고 단계는 봇에게 보내는 일에만 쓸 수 있습니다.",
+  "automation.steps.heading": "단계"
 }

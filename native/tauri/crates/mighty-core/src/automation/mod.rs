@@ -13,6 +13,7 @@
 //! - [`outside`]: MC-144's handling of what came from outside: values wrapped in a request, refused in a command, and who made them.
 //! - [`engine`]: what a fire does to the history (its record, pane, card, end, cost, result link) and which job a retry fires.
 //! - [`plan`]: which schedules are due with the clock given, the catch-up rule for fires the app missed, and when to wake next.
+//! - [`steps`]: MC-187's recipe of steps (shell, decide, ask, develop, loop, emit, report), their `when` gates and handed-on values.
 //! - [`records`]: the run history, capped by count and size, and a pane's result link.
 //! - [`wake`]: MC-39's OS wake-up for the next fire while the app is closed (the LaunchAgent, the scheduled task), when to register
 //!   it again, and when a server the OS started for schedules quits.
@@ -30,6 +31,7 @@ pub mod policy;
 pub mod records;
 pub mod recurrence;
 pub mod spec;
+pub mod steps;
 pub mod wait;
 pub mod wake;
 pub mod watch;

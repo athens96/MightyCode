@@ -2,6 +2,7 @@
 //! `mighty bot new`), and which permission is wider than which — the rule for an agent that asks a bot which may do more than itself.
 
 use crate::automation::spec::{ActionKind, TriggerSource};
+use crate::automation::steps::StepKind;
 use crate::bot_spec::{BotSpec, BotTrigger};
 
 /// A thing the approval sheet warns of.
@@ -99,8 +100,9 @@ pub fn risks(spec: &BotSpec, permission: &str, home: &str) -> Vec<Risk> {
         if acts && !asks {
             out.push(Risk::Unattended(name_of(trigger, i + 1)));
         }
-        let works =
-            matches!(trigger.kind, ActionKind::Develop | ActionKind::Run) || (trigger.kind == ActionKind::Ask && reach(permission) >= 3);
+        let works = matches!(trigger.kind, ActionKind::Develop | ActionKind::Run)
+            || (trigger.kind == ActionKind::Ask && reach(permission) >= 3)
+            || trigger.steps.iter().any(|s| matches!(s.kind, StepKind::Develop | StepKind::Loop));
         if from_outside(&trigger.on) && works && !asks && trigger.conditions.is_empty() {
             out.push(Risk::OutsideInput(name_of(trigger, i + 1)));
         }
@@ -109,6 +111,9 @@ pub fn risks(spec: &BotSpec, permission: &str, home: &str) -> Vec<Risk> {
         }
     }
     out.extend(spec.schedules.iter().filter_map(|s| s.precheck.as_deref()).map(|c| Risk::Shell(c.trim().to_string())));
+    // MC-187: the app runs a recipe's shell steps by itself, too.
+    let steps = spec.schedules.iter().flat_map(|s| &s.steps).chain(spec.triggers.iter().flat_map(|t| &t.steps));
+    out.extend(steps.filter(|s| s.kind == StepKind::Shell).filter_map(|s| s.run.as_deref()).map(|c| Risk::Shell(c.trim().to_string())));
     if spec.budget_per_day.is_none() && !(spec.schedules.is_empty() && spec.triggers.is_empty()) {
         out.push(Risk::NoBudget);
     }

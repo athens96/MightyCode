@@ -57,6 +57,7 @@ pub fn begin(history: &mut History, job: &JobRef, start: Begin, id: String, now:
         finished_at: skipped.then(|| text(now)),
         retry_of: start.retry_of,
         event_url: start.event_url,
+        steps: vec![],
     };
     history.push(record.clone());
     record
@@ -118,6 +119,13 @@ pub fn stop(history: &mut History, id: &str, now: DateTime<Utc>) -> Option<RunRe
 pub fn attach(history: &mut History, id: &str, pane: &str) {
     if let Some(record) = history.get_mut(id) {
         record.pane = Some(pane.to_string());
+    }
+}
+
+/// MC-187: what each step of the record `id`'s recipe came to.
+pub fn set_steps(history: &mut History, id: &str, steps: Vec<super::steps::StepRun>) {
+    if let Some(record) = history.get_mut(id) {
+        record.steps = steps;
     }
 }
 

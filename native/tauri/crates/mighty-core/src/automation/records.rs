@@ -91,6 +91,9 @@ pub struct RunRecord {
     /// The page of the event that fired it (a pull request, a workflow run, an issue).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_url: Option<String>,
+    /// MC-187: what each step of a recipe came to (none for a job without steps).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<super::steps::StepRun>,
 }
 
 impl RunRecord {
@@ -259,6 +262,7 @@ mod tests {
             finished_at: None,
             retry_of: None,
             event_url: None,
+            steps: vec![],
         }
     }
 

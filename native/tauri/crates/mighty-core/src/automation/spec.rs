@@ -15,6 +15,7 @@ use super::mapping::{WebhookMap, WebhookPreset, valid_field_name};
 use super::mcp_watch::{self, McpItem};
 use super::policy::Policy;
 use super::recurrence::Recurrence;
+use super::steps::{self, Step, StepKind};
 
 /// The most schedules, and triggers, a workspace keeps (each source).
 pub const MAX_SCHEDULES: usize = 32;
@@ -250,9 +251,17 @@ pub struct Action {
     /// MC-99: what that kind takes (`with`).
     #[serde(default, rename = "with", skip_serializing_if = "With::is_empty")]
     pub with: With,
+    /// MC-187: a recipe of steps run in place of the one request (`super::steps`); none: the job runs as it always did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
 }
 
 impl Action {
+    /// MC-187: whether one of its steps is of `kind`.
+    pub fn has_step(&self, kind: StepKind) -> bool {
+        self.steps.iter().any(|s| s.kind == kind)
+    }
+
     /// MC-99: whether it waits for the person unless its policy says otherwise: a `run`, and a `develop` that merges.
     pub fn approval_by_default(&self) -> bool {
         match self.kind {
@@ -296,10 +305,11 @@ impl Action {
 
     pub fn validate(&self, providers: &[&str]) -> Result<(), String> {
         // MC-99: a run's command and an emit's event say what to do; their prompt is only context.
-        if self.prompt.trim().is_empty() && matches!(self.kind, ActionKind::Ask | ActionKind::Develop) {
+        if self.prompt.trim().is_empty() && self.steps.is_empty() && matches!(self.kind, ActionKind::Ask | ActionKind::Develop) {
             return Err("the prompt is empty".into());
         }
         self.with.validate(self.kind)?;
+        steps::validate(&self.steps)?;
         if self.prompt.chars().count() > MAX_PROMPT_CHARS {
             return Err(format!("the prompt is longer than {MAX_PROMPT_CHARS} characters"));
         }

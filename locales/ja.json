@@ -5535,5 +5535,9 @@
   "computerUse.pane.waitingLine": "{role} 承認待ち · {summary}",
   "computerUse.permission.accessibility": "アクセシビリティ",
   "computerUse.permission.screenRecording": "画面収録",
-  "computerUse.pane.macPermissionsMissing": "画面操作を使うには macOS システム設定で {permissions} 権限を許可してください。"
+  "computerUse.pane.macPermissionsMissing": "画面操作を使うには macOS システム設定で {permissions} 権限を許可してください。",
+  "automation.steps.failed": "ステップ「{step}」を終えられませんでした: {reason}",
+  "automation.steps.quiet": "{all} 件中 {done} 件のステップを終え、エージェントは呼びませんでした。",
+  "automation.steps.noBot": "レポートのステップはボットに送る作業でのみ使えます。",
+  "automation.steps.heading": "ステップ"
 }

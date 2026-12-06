@@ -187,13 +187,16 @@ pub fn mark_outside(event: &mut TriggerEvent) {
 /// the action develops, runs a command, or asks an agent that works without asking (`permission`, the bot's own mode).
 /// `policy.approve: false` is the person's word that it need not.
 pub fn asks_first(policy: &Policy, action: &Action, event: &TriggerEvent, permission: &str) -> bool {
+    use super::steps::StepKind;
     policy.approve.is_none()
         && is_outsider(event)
-        && match action.kind {
-            ActionKind::Develop | ActionKind::Run => true,
-            ActionKind::Ask => matches!(permission, "fullAccess" | "auto"),
-            ActionKind::Emit => false,
-        }
+        && (action.has_step(StepKind::Develop)
+            || action.has_step(StepKind::Loop)
+            || match action.kind {
+                ActionKind::Develop | ActionKind::Run => true,
+                ActionKind::Ask => matches!(permission, "fullAccess" | "auto"),
+                ActionKind::Emit => false,
+            })
 }
 
 #[cfg(test)]

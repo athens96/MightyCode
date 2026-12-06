@@ -137,6 +137,8 @@ struct Form {
     once_per: bool,
     /// MC-144: a schedule's precheck command.
     precheck: String,
+    /// MC-187: the job's recipe of steps (written in `.mighty.yaml` or by a bot's spec; the form keeps them as they are).
+    steps: Vec<mighty_core::automation::steps::Step>,
     concurrency: String,
     cooldown: String,
     policy_cap: String,
@@ -172,6 +174,7 @@ impl Form {
             command: action.with.command.clone().unwrap_or_default(),
             emit_event: action.with.event.clone().unwrap_or_default(),
             emit_data: action.with.data.iter().map(|(k, v)| format!("{k} = {v}")).collect::<Vec<_>>().join("\n"),
+            steps: action.steps.clone(),
             ..Form::default()
         };
         match &job.item {
@@ -348,6 +351,7 @@ impl Form {
             pane: if self.heartbeat { text(&self.pane) } else { None },
             kind,
             with,
+            steps: self.steps.clone(),
         })
     }
 
