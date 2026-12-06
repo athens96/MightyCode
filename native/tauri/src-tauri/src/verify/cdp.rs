@@ -359,7 +359,8 @@ async fn visit(
     }
     use base64::Engine as _;
     let decode = |shot: &Value| base64::engine::general_purpose::STANDARD.decode(shot["data"].as_str()?).ok();
-    let png = decode(&cdp.call(s, "Page.captureScreenshot", json!({ "format": "png", "captureBeyondViewport": false }), deadline).await.ok()?)?;
+    let png =
+        decode(&cdp.call(s, "Page.captureScreenshot", json!({ "format": "png", "captureBeyondViewport": false }), deadline).await.ok()?)?;
     // A picture above the limit is sent as a JPEG of the same page; the PNG stays for the card.
     let jpeg = if png.len() > look.png_limit {
         let params = json!({ "format": "jpeg", "quality": 70, "captureBeyondViewport": false });
@@ -390,7 +391,13 @@ mod tests {
     }
 
     /// A fake browser: answers each call it knows, and on `Page.navigate` sends the page's events before the load.
-    async fn fake_browser(stream: DuplexStream, hang_on_navigate: bool, redirect: bool, big_png: bool, log: Arc<std::sync::Mutex<Vec<Value>>>) {
+    async fn fake_browser(
+        stream: DuplexStream,
+        hang_on_navigate: bool,
+        redirect: bool,
+        big_png: bool,
+        log: Arc<std::sync::Mutex<Vec<Value>>>,
+    ) {
         let (read, mut write) = tokio::io::split(stream);
         let mut read = BufReader::new(read);
         while let Some(call) = receive(&mut read).await {
@@ -407,7 +414,9 @@ mod tests {
                     let url = call["params"]["url"].as_str().unwrap().to_string();
                     if redirect {
                         // The page's request, then a redirect off the worktree's ports and a sub-frame's request, all paused.
-                        for (request, frame) in [(&url, "F"), (&"http://evil.example/".to_string(), "F"), (&"http://127.0.0.1:1/ad".to_string(), "G")] {
+                        for (request, frame) in
+                            [(&url, "F"), (&"http://evil.example/".to_string(), "F"), (&"http://127.0.0.1:1/ad".to_string(), "G")]
+                        {
                             let paused = json!({"method": "Fetch.requestPaused", "sessionId": "S1", "params": {"requestId": format!("r-{request}"), "frameId": frame, "request": {"url": request}}});
                             transmit(&mut write, paused).await;
                         }

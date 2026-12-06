@@ -324,8 +324,15 @@ pub fn open(host: &Arc<Host>, id: String) {
             .placeholder(locale.get("bot.dialog.budgetHint"))
             .on_text(move |words| into_budget.set(words));
         let sleep = El::check_box(asleep_field.get(), locale.get("bot.dialog.asleep")).on_toggle(move |on| into_asleep.set(on));
-        let mut parts =
-            vec![wrapped(locale.get("bot.dialog.message")), name, words, kept, wrapped(memory_more.clone()), wrapped(locale.get("bot.dialog.permission")), permission];
+        let mut parts = vec![
+            wrapped(locale.get("bot.dialog.message")),
+            name,
+            words,
+            kept,
+            wrapped(memory_more.clone()),
+            wrapped(locale.get("bot.dialog.permission")),
+            permission,
+        ];
         if show_fallback {
             let fallback_combo = El::combo_box(fallback_field.get() as i32, fallback_words.iter().map(|w| w.clone().into()).collect())
                 .named(locale.get("bot.dialog.usageLimitFallback"))

@@ -2558,7 +2558,15 @@ pub fn mark_counted(bytes: &[u8]) -> FileMark {
     let text = String::from_utf8_lossy(bytes);
     let test_names = extract_rust_test_names(&text);
     let empty_tests = empty_rust_tests(&text, &test_names);
-    FileMark { hash, tests: count_tests(&text), skips: count_skips_for(".rs", &text), locked: false, verify: false, test_names, empty_tests }
+    FileMark {
+        hash,
+        tests: count_tests(&text),
+        skips: count_skips_for(".rs", &text),
+        locked: false,
+        verify: false,
+        test_names,
+        empty_tests,
+    }
 }
 
 /// MC-253: whether a baseline file that has named tests changed or went (only then the names are compared again).

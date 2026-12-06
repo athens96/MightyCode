@@ -468,7 +468,9 @@ fn start(request: &SpawnRequest) -> Result<Child> {
     let devtools = if request.devtools_pipe { Some((pipe(false)?, pipe(true)?)) } else { None };
     let devtools_args: Vec<String> = devtools
         .iter()
-        .map(|(commands, answers)| format!("--remote-debugging-io-pipes={},{}", raw(&commands.child) as usize, raw(&answers.child) as usize))
+        .map(|(commands, answers)| {
+            format!("--remote-debugging-io-pipes={},{}", raw(&commands.child) as usize, raw(&answers.child) as usize)
+        })
         .collect();
     let devtools_ends = match devtools {
         Some((commands, answers)) => {

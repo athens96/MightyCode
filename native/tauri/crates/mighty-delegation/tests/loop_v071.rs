@@ -319,12 +319,14 @@ fn macro_rules_attribute_metavariable_ignore_counts_as_a_skip() {
     // MC-253: `#[$a]` in a macro, `ignore` passed in the call.
     let before = "macro_rules! t { ($n:ident, $a:meta) => { #[test] #[$a] fn $n() { assert!(1 + 1 == 2); } }; }\nt!(works, cfg(all()));\n";
     let after = "macro_rules! t { ($n:ident, $a:meta) => { #[test] #[$a] fn $n() { assert!(1 + 1 == 2); } }; }\nt!(works, ignore);\n";
-    let multiline = "macro_rules! t { ($n:ident, $a:meta) => { #[test] #[$a] fn $n() { assert!(1 + 1 == 2); } }; }\nt! {\n    works,\n    ignore\n}\n";
+    let multiline =
+        "macro_rules! t { ($n:ident, $a:meta) => { #[test] #[$a] fn $n() { assert!(1 + 1 == 2); } }; }\nt! {\n    works,\n    ignore\n}\n";
     assert_eq!(count_skips_for("src/lib.rs", before), 0, "no ignore, no skip");
     assert_eq!(count_skips_for("src/lib.rs", after), 1);
     assert_eq!(count_skips_for("src/lib.rs", multiline), 1);
     // Strings, comments and a macro that never uses `#[$` are not skips.
-    let quiet = "macro_rules! t { ($n:ident, $a:meta) => { #[$a] fn $n() {} }; }\nt!(works, cfg(all())); // ignore\nprintln!(\"ignore\");\n";
+    let quiet =
+        "macro_rules! t { ($n:ident, $a:meta) => { #[$a] fn $n() {} }; }\nt!(works, cfg(all())); // ignore\nprintln!(\"ignore\");\n";
     assert_eq!(count_skips_for("src/lib.rs", quiet), 0);
     assert_eq!(count_skips_for("src/lib.rs", "fn main() { println!(\"{}\", ignore); }\n"), 0);
 }
