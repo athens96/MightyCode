@@ -254,88 +254,78 @@ pub fn for_prompt<'a>(skills: impl IntoIterator<Item = &'a Skill>) -> Option<Str
     (!out.is_empty()).then_some(out)
 }
 
-fn find_event_open(text: &str) -> Option<usize> {
-    let mut offset = 0;
-    while let Some(at) = text[offset..].find('<') {
-        let start = offset + at;
-        let after = text[start + 1..].trim_start();
-        if after.get(..5).is_some_and(|w| w.eq_ignore_ascii_case("event"))
-            && after[5..].chars().next().is_some_and(|c| c == '>' || c.is_whitespace())
-        {
-            return Some(start);
-        }
-        offset = start + 1;
-    }
-    None
+fn is_event_open_at(slice: &str) -> bool {
+    let after = slice[1..].trim_start();
+    after.get(..5).is_some_and(|w| w.eq_ignore_ascii_case("event"))
+        && after[5..].chars().next().is_some_and(|c| c == '>' || c.is_whitespace())
 }
 
-fn after_event_close(text: &str) -> &str {
-    let mut offset = 0;
-    while let Some(at) = text[offset..].find('<') {
+fn find_event_close_end(slice: &str) -> Option<usize> {
+    let mut offset = 1;
+    while let Some(at) = slice[offset..].find('<') {
         let start = offset + at;
-        let inner = text[start + 1..].trim_start();
+        let inner = slice[start + 1..].trim_start();
         if let Some(after_slash) = inner.strip_prefix('/') {
             let after = after_slash.trim_start();
             if after.get(..5).is_some_and(|w| w.eq_ignore_ascii_case("event"))
                 && after[5..].chars().next().is_some_and(|c| c == '>' || c.is_whitespace())
                 && let Some(gt) = after[5..].find('>')
             {
-                return &after[5 + gt + 1..];
+                let close_ptr = after[5 + gt + 1..].as_ptr() as usize;
+                let base_ptr = slice.as_ptr() as usize;
+                return Some(close_ptr - base_ptr);
             }
         }
         offset = start + 1;
     }
-    ""
+    None
 }
 
-fn strip_untrusted_fences(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while !rest.is_empty() {
-        let next_angle = rest.find("<<<");
-        let next_event = find_event_open(rest);
-        match (next_angle, next_event) {
-            (None, None) => {
-                out.push_str(rest);
-                break;
+fn strip_untrusted_fences(input: &str) -> std::borrow::Cow<'_, str> {
+    let mut out: Option<String> = None;
+    let mut last_copied = 0usize;
+    let mut cursor = 0usize;
+    while let Some(rel) = input[cursor..].find('<') {
+        let open = cursor + rel;
+        let slice = &input[open..];
+        let next_end = if slice.starts_with("<<<") {
+            Some(input[open + 3..].find(">>>").map_or(input.len(), |end| open + 3 + end + 3))
+        } else if is_event_open_at(slice) {
+            Some(find_event_close_end(slice).map_or(input.len(), |end| open + end))
+        } else {
+            None
+        };
+        match next_end {
+            Some(end) => {
+                let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
+                buf.push_str(&input[last_copied..open]);
+                buf.push(' ');
+                cursor = end;
+                last_copied = end;
             }
-            (Some(a), None) => {
-                out.push_str(&rest[..a]);
-                out.push(' ');
-                rest = match rest[a + 3..].find(">>>") {
-                    Some(end) => &rest[a + 3 + end + 3..],
-                    None => "",
-                };
-            }
-            (None, Some(e)) => {
-                out.push_str(&rest[..e]);
-                out.push(' ');
-                rest = after_event_close(&rest[e..]);
-            }
-            (Some(a), Some(e)) if a <= e => {
-                out.push_str(&rest[..a]);
-                out.push(' ');
-                rest = match rest[a + 3..].find(">>>") {
-                    Some(end) => &rest[a + 3 + end + 3..],
-                    None => "",
-                };
-            }
-            (Some(_), Some(e)) => {
-                out.push_str(&rest[..e]);
-                out.push(' ');
-                rest = after_event_close(&rest[e..]);
+            None => {
+                cursor = open + 1;
             }
         }
     }
-    out
+    match out {
+        None => std::borrow::Cow::Borrowed(input),
+        Some(mut buf) => {
+            buf.push_str(&input[last_copied..]);
+            std::borrow::Cow::Owned(buf)
+        }
+    }
 }
 
 /// The skills a request names with `@skill:<slug>` (at the start or after a space or a bracket, outside untrusted `<<<...>>>` and
 /// `<event>...</event>` fences), each once, at most [`MAX_INVOKED`].
 pub fn invoked(input: &str) -> Vec<String> {
+    if !input.contains(MENTION) {
+        return Vec::new();
+    }
     let cleaned = strip_untrusted_fences(input);
     let mut out: Vec<String> = Vec::new();
-    let mut rest = cleaned.as_str();
+    let mut rest = cleaned.as_ref();
     let mut before: Option<char> = None;
     while let Some(at) = rest.find(MENTION) {
         let prev = rest[..at].chars().last().or(before);

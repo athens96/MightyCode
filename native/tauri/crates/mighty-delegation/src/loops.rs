@@ -2255,6 +2255,9 @@ fn has_macro_attr_rule(code: &str) -> bool {
 /// (`my_test!(name, ignore)`): macros are not expanded, so, in a file with such a macro, each `ignore` word in a macro call (outside
 /// `#[...]`, strings and the `macro_rules!` bodies, which are counted on their own) counts as a skip.
 fn count_macro_ignores(text: &str) -> usize {
+    if !text.contains("macro_rules") || !text.contains('#') || !text.contains('$') {
+        return 0;
+    }
     let code = mask_rust_comments_and_strings(text);
     if !has_macro_attr_rule(&code) {
         return 0;
@@ -2588,43 +2591,49 @@ fn mask_rust_comments_and_strings(text: &str) -> String {
 
 /// MC-253: the tests of `names` (one entry per test) whose body does nothing: empty, only comments, or `assert!(true)`.
 pub fn empty_rust_tests(text: &str, names: &[String]) -> Vec<String> {
-    let masked = mask_rust_comments_and_strings(text);
-    let mut out = Vec::new();
-    let mut seen: Vec<&str> = Vec::new();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let mut order: Vec<&str> = Vec::with_capacity(names.len());
+    let mut counts: std::collections::HashMap<&str, (usize, usize)> = std::collections::HashMap::with_capacity(names.len());
     for name in names {
-        if seen.contains(&name.as_str()) {
+        let entry = counts.entry(name.as_str()).or_insert_with(|| {
+            order.push(name.as_str());
+            (0, 0)
+        });
+        entry.0 += 1;
+    }
+    let masked = mask_rust_comments_and_strings(text);
+    let mut from = 0usize;
+    while let Some(rel) = masked[from..].find("fn") {
+        let fn_at = from + rel;
+        let after_fn = fn_at + 2;
+        from = after_fn;
+        if !masked[..fn_at].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_')) {
             continue;
         }
-        seen.push(name);
-        let declared = names.iter().filter(|n| *n == name).count();
-        let mut empty = 0usize;
-        let mut from = 0usize;
-        while let Some(rel) = masked[from..].find("fn") {
-            let fn_at = from + rel;
-            let after_fn = fn_at + 2;
-            from = after_fn;
-            let boundary_before = masked[..fn_at].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
-            if !boundary_before {
-                continue;
-            }
-            let ws_len = masked[after_fn..].find(|c: char| !c.is_whitespace()).unwrap_or(0);
-            if ws_len == 0 {
-                continue;
-            }
-            let name_at = after_fn + ws_len;
-            if !masked[name_at..].starts_with(name.as_str()) {
-                continue;
-            }
-            let after_name = name_at + name.len();
-            let boundary_after = masked[after_name..].chars().next().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
-            if !boundary_after {
-                continue;
-            }
-            if rust_fn_body(&masked[after_name..]).is_some_and(rust_body_does_nothing) {
-                empty += 1;
-            }
+        let after_ws = masked[after_fn..].trim_start();
+        if after_ws.len() == masked[after_fn..].len() {
+            continue;
         }
-        out.extend(std::iter::repeat_n(name.clone(), empty.min(declared)));
+        let raw = after_ws.starts_with("r#");
+        let ident_rest = after_ws.strip_prefix("r#").unwrap_or(after_ws);
+        let ident_len = ident_rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(ident_rest.len());
+        if ident_len == 0 {
+            continue;
+        }
+        let ident = &after_ws[..if raw { 2 + ident_len } else { ident_len }];
+        let after_name = &ident_rest[ident_len..];
+        if let Some((_, empty)) = counts.get_mut(ident)
+            && rust_fn_body(after_name).is_some_and(rust_body_does_nothing)
+        {
+            *empty += 1;
+        }
+    }
+    let mut out = Vec::new();
+    for name in order {
+        let (declared, empty) = counts[name];
+        out.extend(std::iter::repeat_n(name.to_string(), empty.min(declared)));
     }
     out
 }

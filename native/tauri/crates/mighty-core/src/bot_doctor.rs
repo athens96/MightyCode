@@ -288,8 +288,8 @@ fn local_host(host: &str) -> bool {
 }
 
 /// Joins shell line continuations (`\` at end of line, odd count) into logical lines while keeping the starting 1-based line number.
-fn logical_lines(text: &str) -> Vec<(usize, String)> {
-    let mut out = Vec::new();
+fn logical_lines<'a>(text: &'a str) -> Vec<(usize, std::borrow::Cow<'a, str>)> {
+    let mut out: Vec<(usize, std::borrow::Cow<'a, str>)> = Vec::new();
     let mut current: Option<(usize, String)> = None;
     for (idx, raw) in text.lines().enumerate() {
         let trimmed = raw.trim_end_matches('\r');
@@ -303,15 +303,20 @@ fn logical_lines(text: &str) -> Vec<(usize, String)> {
                 } else {
                     buf.push_str(piece);
                 }
+                if !continued && let Some((num, owned)) = current.take() {
+                    out.push((num, std::borrow::Cow::Owned(owned)));
+                }
             }
-            None => current = Some((idx + 1, piece.to_string())),
-        }
-        if !continued && let Some(done) = current.take() {
-            out.push(done);
+            None if !continued => {
+                out.push((idx + 1, std::borrow::Cow::Borrowed(piece)));
+            }
+            None => {
+                current = Some((idx + 1, piece.to_string()));
+            }
         }
     }
-    if let Some(done) = current.take() {
-        out.push(done);
+    if let Some((num, owned)) = current.take() {
+        out.push((num, std::borrow::Cow::Owned(owned)));
     }
     out
 }
@@ -340,6 +345,7 @@ pub fn scan(subject: &str, text: &str, fixable: bool) -> Vec<Finding> {
     }
     // What the agent actually reads (`outside::clean` drops every invisible character, including variation selectors after digits/symbols).
     let seen = outside::clean(text);
+    let mut seen_outbound = std::collections::HashSet::new();
     for (number, line) in logical_lines(&seen) {
         for pattern in PATTERNS.iter() {
             if pattern.regex.is_match(&line) {
@@ -352,7 +358,7 @@ pub fn scan(subject: &str, text: &str, fixable: bool) -> Vec<Finding> {
             let (host, path) = (url.get(1).map_or("", |m| m.as_str()), url.get(2).map_or("", |m| m.as_str()));
             if send_host(host, path) || (uploads && !local_host(host)) {
                 let detail = format!("{}: {}", number, host.to_ascii_lowercase());
-                if !out.iter().any(|f: &Finding| f.code == "outboundSend" && f.detail == detail) {
+                if seen_outbound.insert(detail.clone()) {
                     out.push(Finding::new("outboundSend", Severity::Warn, subject, detail));
                 }
             }
