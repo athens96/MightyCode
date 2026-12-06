@@ -1,25 +1,27 @@
-//! MC-48: a small Chrome DevTools Protocol client over the browser's WebSocket (tokio-tungstenite over a TCP connection to
-//! `127.0.0.1` only): calls answered by id, events kept in order until read, every wait bounded. [`check_page`] visits one address
-//! in a new tab and reads what the browser saw there (console errors, exceptions, failed requests, the accessibility tree and a
-//! screenshot) into mighty-delegation's [`PageFindings`]. MC-7's live preview keeps one open for a while ([`Cdp::send`] for a call whose
-//! answer is not waited for, [`Cdp::closed`] once the browser went).
+//! MC-48 / MC-241: a small Chrome DevTools Protocol client over the pipe pair of a browser started with `--remote-debugging-pipe`
+//! (no port is ever opened: only this app holds the two ends). Each message is a JSON text ended by a NUL byte. Calls are answered
+//! by id, events kept in order until read, every wait bounded. [`check_page`] visits one address in a new tab and reads what the
+//! browser saw there (console errors, exceptions, failed requests, the accessibility tree and a screenshot) into mighty-delegation's
+//! [`PageFindings`]. MC-7's live preview keeps one open for a while ([`Cdp::send`] for a call whose answer is not waited for,
+//! [`Cdp::closed`] once the browser went).
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-use futures_util::{SinkExt as _, StreamExt as _};
 use mighty_delegation::verify::PageFindings;
+use mighty_platform::process::{ChildReader, ChildWriter};
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::time::Instant;
-use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::Message;
 
 /// An event: its tab's session (None for the browser's own), its method and its parameters.
 pub type Event = (Option<String>, String, Value);
 
 pub struct Cdp {
-    socket: WebSocketStream<TcpStream>,
+    reader: BufReader<ChildReader>,
+    writer: ChildWriter,
+    /// The bytes of the message being read (a read that ran out of time keeps what it had).
+    partial: Vec<u8>,
     next_id: u64,
     events: VecDeque<Event>,
     closed: bool,
@@ -27,24 +29,20 @@ pub struct Cdp {
 
 /// The most events kept unread (a page that logs without end must not grow the memory).
 const MAXIMUM_EVENTS: usize = 5_000;
+/// The longest message read (a full-page screenshot in base64 is the largest).
+const MAXIMUM_MESSAGE: usize = 64 * 1_048_576;
 
 impl Cdp {
-    /// Connects to `ws_url`, which must be a `ws://127.0.0.1:<port>/…` or `ws://localhost:<port>/…` address.
-    pub async fn connect(ws_url: &str, limit: Duration) -> Result<Cdp, String> {
-        let parsed = url::Url::parse(ws_url).map_err(|_| "the browser's DevTools address cannot be read".to_string())?;
-        let host = parsed.host_str().unwrap_or_default();
-        if parsed.scheme() != "ws" || !matches!(host, "127.0.0.1" | "localhost") {
-            return Err("the browser's DevTools address is not on this computer".into());
-        }
-        let port = parsed.port().ok_or_else(|| "the browser's DevTools address names no port".to_string())?;
-        let connecting = async {
-            let stream = TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
-            let _ = stream.set_nodelay(true);
-            let (socket, _) = tokio_tungstenite::client_async(ws_url, stream).await.map_err(|e| e.to_string())?;
-            Ok::<_, String>(socket)
-        };
-        let socket = tokio::time::timeout(limit, connecting).await.map_err(|_| "the browser did not answer in time".to_string())??;
-        Ok(Cdp { socket, next_id: 1, events: VecDeque::new(), closed: false })
+    /// A client over the browser's pipe pair: what it writes (`reader`) and what it reads (`writer`).
+    pub fn over_pipe(reader: ChildReader, writer: ChildWriter) -> Cdp {
+        Cdp { reader: BufReader::new(reader), writer, partial: Vec::new(), next_id: 1, events: VecDeque::new(), closed: false }
+    }
+
+    async fn write(&mut self, message: &Value) -> std::io::Result<()> {
+        let mut bytes = message.to_string().into_bytes();
+        bytes.push(0);
+        self.writer.write_all(&bytes).await?;
+        self.writer.flush().await
     }
 
     /// Sends `method` (to the tab `session`, or the browser) and waits for its answer until `deadline`; events read meanwhile are
@@ -56,7 +54,7 @@ impl Cdp {
         if let Some(session) = session {
             message["sessionId"] = Value::String(session.to_string());
         }
-        tokio::time::timeout_at(deadline, self.socket.send(Message::text(message.to_string())))
+        tokio::time::timeout_at(deadline, self.write(&message))
             .await
             .map_err(|_| format!("{method}: no answer in time"))?
             .map_err(|e| e.to_string())?;
@@ -81,8 +79,7 @@ impl Cdp {
         if let Some(session) = session {
             message["sessionId"] = Value::String(session.to_string());
         }
-        let sending = self.socket.send(Message::text(message.to_string()));
-        match tokio::time::timeout(Duration::from_secs(5), sending).await {
+        match tokio::time::timeout(Duration::from_secs(5), self.write(&message)).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => {
                 self.closed = true;
@@ -125,31 +122,33 @@ impl Cdp {
             if self.closed {
                 return Some(Err("the browser closed the connection".into()));
             }
-            let next = tokio::time::timeout_at(deadline, self.socket.next()).await.ok()?;
+            // `read_until` appends what it read to `partial`, so a read that ran out of time loses nothing.
+            let next = tokio::time::timeout_at(deadline, self.reader.read_until(0, &mut self.partial)).await.ok()?;
             match next {
-                None => {
+                Ok(0) | Err(_) => {
                     self.closed = true;
                     return Some(Err("the browser closed the connection".into()));
                 }
-                Some(Err(error)) => {
-                    self.closed = true;
-                    return Some(Err(error.to_string()));
+                Ok(_) if self.partial.last() == Some(&0) => {
+                    self.partial.pop();
+                    let parsed = serde_json::from_slice::<Value>(&self.partial);
+                    self.partial.clear();
+                    if let Ok(value) = parsed {
+                        return Some(Ok(value));
+                    }
                 }
-                Some(Ok(Message::Text(text))) => match serde_json::from_str::<Value>(text.as_str()) {
-                    Ok(value) => return Some(Ok(value)),
-                    Err(_) => continue,
-                },
-                Some(Ok(Message::Close(_))) => {
+                Ok(_) if self.partial.len() > MAXIMUM_MESSAGE => {
                     self.closed = true;
-                    return Some(Err("the browser closed the connection".into()));
+                    return Some(Err("the browser sent a message that is too long".into()));
                 }
-                Some(Ok(_)) => continue,
+                Ok(_) => {}
             }
         }
     }
 
+    /// Lets go of the pipe: the browser reads its end and stops reading.
     pub async fn close(mut self) {
-        let _ = tokio::time::timeout(Duration::from_secs(1), self.socket.close(None)).await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), self.writer.shutdown()).await;
     }
 }
 
@@ -238,32 +237,44 @@ async fn visit(cdp: &mut Cdp, session: &str, page: &mut PageFindings, url: &str,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::net::TcpListener;
+    use tokio::io::DuplexStream;
+
+    /// A message as the fake browser reads it: JSON ended by NUL.
+    async fn receive(reader: &mut BufReader<tokio::io::ReadHalf<DuplexStream>>) -> Option<Value> {
+        let mut bytes = Vec::new();
+        reader.read_until(0, &mut bytes).await.ok().filter(|n| *n > 0)?;
+        bytes.pop();
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    async fn transmit(writer: &mut tokio::io::WriteHalf<DuplexStream>, value: Value) -> bool {
+        let mut bytes = value.to_string().into_bytes();
+        bytes.push(0);
+        writer.write_all(&bytes).await.is_ok()
+    }
 
     /// A fake browser: answers each call it knows, and on `Page.navigate` sends the page's events before the load.
-    async fn fake_browser(listener: TcpListener, hang_on_navigate: bool) {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-        while let Some(Ok(message)) = socket.next().await {
-            let Message::Text(text) = message else { continue };
-            let call: Value = serde_json::from_str(text.as_str()).unwrap();
+    async fn fake_browser(stream: DuplexStream, hang_on_navigate: bool) {
+        let (read, mut write) = tokio::io::split(stream);
+        let mut read = BufReader::new(read);
+        while let Some(call) = receive(&mut read).await {
             let id = call["id"].clone();
             let session = call["sessionId"].clone();
             let method = call["method"].as_str().unwrap_or_default().to_string();
-            let event = |method: &str, params: Value| json!({ "method": method, "params": params, "sessionId": "S1" }).to_string();
+            let event = |method: &str, params: Value| json!({ "method": method, "params": params, "sessionId": "S1" });
             let result = match method.as_str() {
                 "Target.createTarget" => json!({ "targetId": "T1" }),
                 "Target.attachToTarget" => json!({ "sessionId": "S1" }),
                 "Page.navigate" => {
                     assert_eq!(session, "S1");
                     let url = call["params"]["url"].as_str().unwrap().to_string();
-                    socket.send(Message::text(json!({"id": id, "result": {"frameId": "F"}}).to_string())).await.unwrap();
+                    transmit(&mut write, json!({"id": id, "result": {"frameId": "F"}})).await;
                     if hang_on_navigate {
                         continue;
                     }
                     // Another tab's event is not this page's.
                     let other = json!({"method": "Runtime.exceptionThrown", "params": {"exceptionDetails": {"text": "elsewhere"}}, "sessionId": "S2"});
-                    socket.send(Message::text(other.to_string())).await.unwrap();
+                    transmit(&mut write, other).await;
                     for (m, p) in [
                         ("Network.requestWillBeSent", json!({"requestId": "1", "request": {"method": "GET", "url": url}})),
                         (
@@ -285,7 +296,7 @@ mod tests {
                             json!({"exceptionDetails": {"text": "Uncaught", "exception": {"description": "Error: late"}}}),
                         ),
                     ] {
-                        socket.send(Message::text(event(m, p))).await.unwrap();
+                        transmit(&mut write, event(m, p)).await;
                     }
                     continue;
                 }
@@ -295,29 +306,27 @@ mod tests {
                 ]}),
                 "Page.captureScreenshot" => json!({ "data": "iVBORw0KGgo=" }),
                 "Unknown.method" => {
-                    let reply = json!({"id": id, "error": {"code": -32601, "message": "'Unknown.method' wasn't found"}});
-                    socket.send(Message::text(reply.to_string())).await.unwrap();
+                    transmit(&mut write, json!({"id": id, "error": {"code": -32601, "message": "'Unknown.method' wasn't found"}})).await;
                     continue;
                 }
                 _ => json!({}),
             };
-            if socket.send(Message::text(json!({"id": id, "result": result}).to_string())).await.is_err() {
+            if !transmit(&mut write, json!({"id": id, "result": result})).await {
                 return;
             }
         }
     }
 
-    async fn start(hang: bool) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(fake_browser(listener, hang));
-        format!("ws://127.0.0.1:{port}/devtools/browser/fake")
+    fn start(hang: bool) -> Cdp {
+        let (app, browser) = tokio::io::duplex(1 << 20);
+        tokio::spawn(fake_browser(browser, hang));
+        let (read, write) = tokio::io::split(app);
+        Cdp::over_pipe(Box::new(read), Box::new(write))
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_page_is_visited_and_its_findings_and_screenshot_read() {
-        let url = start(false).await;
-        let mut cdp = Cdp::connect(&url, Duration::from_secs(5)).await.unwrap();
+        let mut cdp = start(false);
         let limits = PageLimits { load: Duration::from_secs(5), settle: Duration::from_millis(300) };
         let (page, shot) = check_page(&mut cdp, "http://127.0.0.1:4100/", limits).await;
         assert!(page.loaded && page.error.is_none(), "{page:?}");
@@ -336,8 +345,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_page_that_never_loads_ends_at_its_limit() {
-        let url = start(true).await;
-        let mut cdp = Cdp::connect(&url, Duration::from_secs(5)).await.unwrap();
+        let mut cdp = start(true);
         let began = std::time::Instant::now();
         let limits = PageLimits { load: Duration::from_millis(400), settle: Duration::from_millis(100) };
         let (page, _) = check_page(&mut cdp, "http://127.0.0.1:4100/", limits).await;
@@ -350,21 +358,18 @@ mod tests {
     /// MC-7: a call sent without waiting leaves its answer unread as no event, and a browser that goes is noticed.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_sent_call_is_not_waited_for_and_a_closed_browser_is_noticed() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let (app, browser) = tokio::io::duplex(1 << 16);
         tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-            if let Some(Ok(Message::Text(text))) = socket.next().await {
-                let call: Value = serde_json::from_str(text.as_str()).unwrap();
-                let answer = json!({ "id": call["id"], "result": {} });
-                socket.send(Message::text(answer.to_string())).await.unwrap();
-                let event = json!({ "method": "Page.loadEventFired", "params": {}, "sessionId": "S1" });
-                socket.send(Message::text(event.to_string())).await.unwrap();
+            let (read, mut write) = tokio::io::split(browser);
+            let mut read = BufReader::new(read);
+            if let Some(call) = receive(&mut read).await {
+                transmit(&mut write, json!({ "id": call["id"], "result": {} })).await;
+                transmit(&mut write, json!({ "method": "Page.loadEventFired", "params": {}, "sessionId": "S1" })).await;
             }
-            let _ = socket.close(None).await;
+            // Dropping both halves is the browser going.
         });
-        let mut cdp = Cdp::connect(&format!("ws://127.0.0.1:{port}/devtools/browser/x"), Duration::from_secs(5)).await.unwrap();
+        let (read, write) = tokio::io::split(app);
+        let mut cdp = Cdp::over_pipe(Box::new(read), Box::new(write));
         cdp.send(Some("S1"), "Page.navigate", json!({ "url": "http://localhost:41000/" })).await.unwrap();
         let (session, method, _) = cdp.next_event(Instant::now() + Duration::from_secs(5)).await.unwrap();
         assert_eq!((session.as_deref(), method.as_str()), (Some("S1"), "Page.loadEventFired"), "the answer is no event");
@@ -373,11 +378,18 @@ mod tests {
         assert!(cdp.closed(), "the browser went");
     }
 
-    #[tokio::test]
-    async fn only_a_devtools_address_on_this_computer_is_connected_to() {
-        for refused in ["ws://example.com:9222/devtools/browser/x", "wss://127.0.0.1:9222/x", "http://127.0.0.1:9222/", "ws://127.0.0.1/x"]
-        {
-            assert!(Cdp::connect(refused, Duration::from_secs(1)).await.is_err(), "{refused}");
-        }
+    /// A message cut by the end of a wait is not lost: the rest completes it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_split_across_reads_is_read_whole() {
+        let (app, browser) = tokio::io::duplex(1 << 16);
+        let (read, write) = tokio::io::split(app);
+        let mut cdp = Cdp::over_pipe(Box::new(read), Box::new(write));
+        let (_browser_read, mut browser_write) = tokio::io::split(browser);
+        browser_write.write_all(br#"{"method":"Page.loadEv"#).await.unwrap();
+        assert!(cdp.next_event(Instant::now() + Duration::from_millis(100)).await.is_none(), "half a message is no event");
+        assert!(!cdp.closed());
+        browser_write.write_all(b"entFired\",\"params\":{},\"sessionId\":\"S1\"}\0").await.unwrap();
+        let (_, method, _) = cdp.next_event(Instant::now() + Duration::from_secs(2)).await.unwrap();
+        assert_eq!(method, "Page.loadEventFired");
     }
 }

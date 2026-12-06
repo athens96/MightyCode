@@ -463,8 +463,24 @@ fn start(request: &SpawnRequest) -> Result<Child> {
         None => None,
     };
 
+    // MC-241: the DevTools pair for `--remote-debugging-pipe`: the browser reads the first handle and writes the second, which its
+    // `--remote-debugging-io-pipes=<read>,<write>` names (the handle values are the same in the child: they are inherited, not copied).
+    let devtools = if request.devtools_pipe { Some((pipe(false)?, pipe(true)?)) } else { None };
+    let devtools_args: Vec<String> = devtools
+        .iter()
+        .map(|(commands, answers)| format!("--remote-debugging-io-pipes={},{}", raw(&commands.child) as usize, raw(&answers.child) as usize))
+        .collect();
+    let devtools_ends = match devtools {
+        Some((commands, answers)) => {
+            let (writer, reader) = (async_pipe(commands.app)?, async_pipe(answers.app)?);
+            Some((writer, reader, commands.child, answers.child))
+        }
+        None => None,
+    };
     let program = text(&request.program);
-    let mut command = wide(command_line(&program, &request.args, request.shell_command.as_deref()));
+    let mut all_args = request.args.clone();
+    all_args.extend(devtools_args);
+    let mut command = wide(command_line(&program, &all_args, request.shell_command.as_deref()));
     // `ProcessStartInfo.Environment`: this process's environment without the names the request takes out, then the request's laid
     // over it, names ignoring case.
     let mut variables = Variables::process();
@@ -481,10 +497,13 @@ fn start(request: &SpawnRequest) -> Result<Child> {
     // bInheritHandles = TRUE with its launch gate alone (ChildProcess.cs:152), which cannot stop another thread's inheritable
     // handle (a std::process::Command spawn) leaking in. The list keeps the port's contract; the creation flags are C#'s plus
     // EXTENDED_STARTUPINFO_PRESENT, which only says the list is there.
-    let inherited: [HANDLE; 3] = [raw(&stdin.child), raw(&stdout.child), raw(&stderr.child)];
+    let mut inherited: Vec<HANDLE> = vec![raw(&stdin.child), raw(&stdout.child), raw(&stderr.child)];
+    if let Some((_, _, commands, answers)) = &devtools_ends {
+        inherited.extend([raw(commands), raw(answers)]);
+    }
     let mut attributes = AttributeList::new(2)?;
     // SAFETY: `inherited` outlives CreateProcessW below.
-    unsafe { attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited.as_ptr().cast(), size_of_val(&inherited))? };
+    unsafe { attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited.as_ptr().cast(), size_of_val(inherited.as_slice()))? };
     // The child is in the job from its creation (C# assigns it after CreateProcess, ChildProcess.cs:153): an app that ends between
     // the two would leave a suspended child in no job, which nothing ever ends (a `git status` outlived the smoke that way).
     let jobs: [HANDLE; 1] = [raw(&job)];
@@ -549,6 +568,10 @@ fn start(request: &SpawnRequest) -> Result<Child> {
     }
     drop(thread);
     drop((stdin.child, stdout.child, stderr.child));
+    let devtools = devtools_ends.map(|(writer, reader, commands, answers)| {
+        drop((commands, answers));
+        (writer, reader)
+    });
     drop(attributes);
     drop(_gate);
 
@@ -567,7 +590,11 @@ fn start(request: &SpawnRequest) -> Result<Child> {
         killed: AtomicBool::new(false),
         closed: tokio::sync::Mutex::new(false),
     });
-    Ok(Child::new(child.dwProcessId, Box::new(ClosingWriter(Some(input))), Box::new(output), Box::new(error), control))
+    let mut started = Child::new(child.dwProcessId, Box::new(ClosingWriter(Some(input))), Box::new(output), Box::new(error), control);
+    if let Some((writer, reader)) = devtools {
+        started.devtools = Some((Box::new(reader), Box::new(writer)));
+    }
+    Ok(started)
 }
 
 /// The child's stdin: `shutdown` closes it (C# `Input.Close()`), so the child reads its end; a named pipe's own shutdown does

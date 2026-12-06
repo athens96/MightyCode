@@ -1,5 +1,5 @@
 //! MC-48: the browser check — a Chromium-family browser already installed on this computer (Chrome, Edge, Chromium, Brave, found at
-//! their known places; never downloaded), started headless on a private profile folder with DevTools on a loopback port it picks,
+//! their known places; never downloaded), started headless on a private profile folder with DevTools over a pipe pair (MC-241),
 //! visiting each address of this worktree's dev server ([`mighty_delegation::verify::allowed_browser_url`]: localhost within the pane's
 //! port block or its run action's address, nothing else) and stopped afterwards with everything it started. The screenshots are kept
 //! in `<data>/verify-screenshots` (the newest [`SCREENSHOTS_KEPT`]).
@@ -16,7 +16,7 @@ use crate::host::Host;
 
 /// The screenshots kept.
 pub const SCREENSHOTS_KEPT: usize = 100;
-/// How long the browser may take to open its DevTools port.
+/// How long the browser may take to answer its first DevTools call.
 const START_LIMIT: Duration = Duration::from_secs(10);
 
 /// The time limits of one check: the agent's tool must answer within the MCP call's 30 s.
@@ -77,23 +77,11 @@ fn keep_newest(dir: &Path, kept: usize) {
     }
 }
 
-/// The browser's DevTools address once it wrote `DevToolsActivePort` in its profile folder (the port, then the browser's path).
-pub(crate) async fn devtools_address(profile: &Path, limit: Duration) -> Option<String> {
-    let file = profile.join("DevToolsActivePort");
-    let deadline = tokio::time::Instant::now() + limit;
-    while tokio::time::Instant::now() < deadline {
-        if let Ok(text) = tokio::fs::read_to_string(&file).await {
-            let mut lines = text.lines();
-            if let (Some(port), Some(path)) = (lines.next(), lines.next())
-                && let Ok(port) = port.trim().parse::<u16>()
-                && path.starts_with("/devtools/browser/")
-            {
-                return Some(format!("ws://127.0.0.1:{port}{}", path.trim()));
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    None
+/// MC-241: the DevTools client over the pipe pair of a browser started with [`private_args`] and `devtools_pipe` (a start that made
+/// none says so).
+pub(crate) fn attach_devtools(child: &mut mighty_platform::Child) -> Result<Cdp, String> {
+    let (reader, writer) = child.devtools.take().ok_or_else(|| "no DevTools pipe".to_string())?;
+    Ok(Cdp::over_pipe(reader, writer))
 }
 
 /// The browser's start: headless, its own profile, DevTools on loopback only, nothing of the person's browser used.
@@ -101,16 +89,17 @@ fn launch_request(program: &Path, profile: &Path) -> SpawnRequest {
     let mut args = vec!["--headless=new".to_string()];
     args.extend(private_args(profile));
     args.extend(["--mute-audio".to_string(), "--hide-scrollbars".into(), "--window-size=1280,800".into(), "about:blank".into()]);
-    SpawnRequest::new(program, args, profile)
+    let mut request = SpawnRequest::new(program, args, profile);
+    request.devtools_pipe = true;
+    request
 }
 
-/// What every browser this app starts gets (MC-48's check, MC-7's preview): DevTools on a loopback port it picks and its own profile
-/// folder, no extensions, sync, first-run pages or background traffic. `--remote-allow-origins` is never given, so no web page (the
-/// previewed one included) can open the DevTools socket: the browser refuses a connection that carries an `Origin`.
+/// What every browser this app starts gets (MC-48's check, MC-7's preview): DevTools over a pipe pair only this app holds
+/// (`--remote-debugging-pipe`, MC-241: no port is opened, so no web page and no other program of the person can drive the browser)
+/// and its own profile folder, no extensions, sync, first-run pages or background traffic.
 pub(crate) fn private_args(profile: &Path) -> Vec<String> {
     vec![
-        "--remote-debugging-port=0".to_string(),
-        "--remote-debugging-address=127.0.0.1".into(),
+        "--remote-debugging-pipe".to_string(),
         format!("--user-data-dir={}", profile.display()),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
@@ -166,11 +155,11 @@ pub async fn check(host: &Arc<Host>, targets: &[url::Url], limits: CheckLimits, 
     let control = child.control();
     drop_output(&mut child);
     let mut report = BrowserReport { browser: Some(name), pages: Vec::new(), unavailable: None };
-    match devtools_address(&profile, limits.start).await {
-        None => report.unavailable = Some(host.locale.get_with("verify.browser.startFailed", &[("reason", "no DevTools port")])),
-        Some(address) => match Cdp::connect(&address, limits.start).await {
+    match attach_devtools(&mut child) {
+        Err(error) => report.unavailable = Some(host.locale.get_with("verify.browser.startFailed", &[("reason", &error)])),
+        Ok(mut client) => match client.call(None, "Browser.getVersion", serde_json::json!({}), tokio::time::Instant::now() + limits.start).await {
             Err(error) => report.unavailable = Some(host.locale.get_with("verify.browser.startFailed", &[("reason", &error)])),
-            Ok(mut client) => {
+            Ok(_) => {
                 let dir = screenshot_dir(host);
                 let _ = std::fs::create_dir_all(&dir);
                 for (index, target) in targets.iter().enumerate() {
@@ -212,22 +201,12 @@ mod tests {
     }
 
     #[test]
-    fn the_browser_starts_headless_on_its_own_profile_with_loopback_devtools() {
+    fn the_browser_starts_headless_on_its_own_profile_with_devtools_on_a_pipe_and_no_port() {
         let request = launch_request(Path::new("/Applications/Chrome"), Path::new("/tmp/profile"));
         assert!(request.args.contains(&"--headless=new".to_string()));
-        assert!(request.args.contains(&"--remote-debugging-address=127.0.0.1".to_string()));
+        assert!(request.args.contains(&"--remote-debugging-pipe".to_string()));
+        assert!(request.devtools_pipe, "the host makes the pipe pair");
+        assert!(!request.args.iter().any(|a| a.starts_with("--remote-debugging-port") || a.starts_with("--remote-debugging-address")));
         assert!(request.args.iter().any(|a| a == "--user-data-dir=/tmp/profile"));
-    }
-
-    #[tokio::test]
-    async fn the_devtools_address_is_read_from_the_profile() {
-        let dir = std::env::temp_dir().join(format!("mc-verify-devtools-{}", mighty_core::wire::new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(devtools_address(&dir, Duration::from_millis(200)).await.is_none(), "none before the browser wrote it");
-        std::fs::write(dir.join("DevToolsActivePort"), "9333\n/devtools/browser/abc\n").unwrap();
-        assert_eq!(devtools_address(&dir, Duration::from_secs(1)).await.as_deref(), Some("ws://127.0.0.1:9333/devtools/browser/abc"));
-        std::fs::write(dir.join("DevToolsActivePort"), "9333\n/elsewhere\n").unwrap();
-        assert!(devtools_address(&dir, Duration::from_millis(200)).await.is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

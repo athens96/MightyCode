@@ -39,7 +39,7 @@ verify:
 ## 브라우저 점검 (`src-tauri/src/verify/browser.rs`, `cdp.rs`)
 
 - 브라우저: `verify::browser_candidates`가 OS별 알려진 설치 경로(Mac `/Applications`·`~/Applications`의 Chrome, Edge, Chromium, Brave / Windows `ProgramFiles`, `ProgramFiles(x86)`, `LocalAppData` 아래 / Linux `/usr/bin` 등)를 순서대로 본다. 내려받지 않는다. 없으면 "설치된 브라우저가 없다"고 적고 실패로 치지 않는다.
-- 실행: `--headless=new --remote-debugging-port=0 --remote-debugging-address=127.0.0.1 --user-data-dir=<data>/verify-browser/<id>` 등(확장·동기화·백그라운드 네트워크 끔). 프로필의 `DevToolsActivePort`에서 주소를 읽고, 끝나면 `ChildControl::kill`로 브라우저와 그 자식을 모두 끝내고 프로필을 지운다.
+- 실행: `--headless=new --remote-debugging-pipe --user-data-dir=<data>/verify-browser/<id>` 등(확장·동기화·백그라운드 네트워크 끔; MC-241: 포트를 열지 않고 `SpawnRequest::devtools_pipe`가 만든 파이프로 CDP를 NUL로 끝나는 JSON으로 주고받는다). 끝나면 `ChildControl::kill`로 브라우저와 그 자식을 모두 끝내고 프로필을 지운다.
 - CDP 클라이언트: tokio-tungstenite(이미 lock에 있음)로 `ws://127.0.0.1`에만 연결한다. 페이지마다 `Target.createTarget` → `attachToTarget(flatten)` → `Runtime/Log/Network/Page.enable` → `Page.navigate` → `Page.loadEventFired`까지(검증 20초, 도구 5초) 기다린 뒤 잠깐(1.5초/0.7초) 더 모은다. `Runtime.consoleAPICalled`(error/assert), `Runtime.exceptionThrown`, `Log.entryAdded`(error, network 출처 제외), `Network.responseReceived`(400 이상), `Network.loadingFailed`(취소 제외)를 센다. `Accessibility.getFullAXTree`는 무시되지 않은 노드를 `역할 "이름"` 60줄로 줄이고 이름 없는 버튼·링크·이미지·입력칸을 따로 센다. `Page.captureScreenshot` PNG는 `<data>/verify-screenshots/<영수증 id>-<회차>-<n>.png`(최근 100개 유지).
 - 실패로 치는 것: 페이지 오류(불러오지 못함), 콘솔 오류, 예외, 실패한 요청. 이름 없는 컨트롤은 세기만 한다.
 - 주소 규칙(`verify::allowed_browser_url`): `http(s)`, 호스트는 `localhost`·`127.0.0.1`·`[::1]`, 사용자 정보 없음, 포트는 그 창의 포트 범위(worktree 또는 메인 체크아웃) 안이거나 실행 액션이 출력한 주소의 포트. 경로는 `/`로 시작하고 `//`로 시작하지 않는다. SSH 워크스페이스는 원격 포트로 확인한 뒤 MC-33의 `ssh::forward::open`으로 이 컴퓨터 포트에 연결해 연다.

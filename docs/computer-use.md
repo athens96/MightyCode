@@ -60,10 +60,10 @@ mighty-terminal MCP 서버의 도구 가운데 웹이나 화면에 닿는 것이
 | macOS 화면 입력 | 없음 | `native/tauri/crates/mighty-platform-macos/src`의 `impl RemoteInput for` | MC-170 |
 | Windows 화면 캡처 | 없음 | `native/tauri/crates/mighty-platform-windows/src`의 `impl ScreenCapture for` | MC-170 |
 | Windows 화면 입력 | 없음 | `native/tauri/crates/mighty-platform-windows/src`의 `impl RemoteInput for` | MC-170 |
-| 인증 없는 루프백 DevTools 포트를 여는 브라우저 | 있음 | `native/tauri/src-tauri/src/verify/browser.rs`의 `--remote-debugging-port=` | MC-241 |
+| 인증 없는 루프백 DevTools 포트를 여는 브라우저 | 없음 | `native/tauri/src-tauri/src/verify/browser.rs`의 `--remote-debugging-port=` | MC-241 |
 | 모든 창이 함께 쓰는 스크린샷 폴더의 경로를 에이전트에게 줌 | 있음 | `native/tauri/src-tauri/src/verify/mod.rs`의 `"screenshotFolder"` | MC-164 |
 
-DevTools 포트: 앱이 띄운 브라우저(점검·프리뷰)의 포트에는 같은 사용자의 어떤 프로그램이든 붙을 수 있다. 웹 페이지의 연결은 `--remote-allow-origins`를 주지 않아 막히지만, 에이전트의 셸 명령은 막히지 않는다. 그래서 도구에만 승인과 허용 목록을 두면 셸로 건너뛸 수 있다. 손이나 로그인 프로필을 만들기 전에 `--remote-debugging-pipe`로 바꾼다(MC-241, 안전층에서 떼어 0.7.x에 먼저 한다). 로그인 프로필 폴더도 같은 사용자의 셸이 읽을 수 있다. Mac 샌드박스는 앱 데이터 폴더 읽기를 막지만 기본으로 꺼져 있으므로, 로그인 프로필(MC-167)은 샌드박스가 켜진 워크스페이스에서만 쓴다.
+DevTools 포트: 0.7.2부터(MC-241) 앱이 띄운 브라우저(점검·프리뷰)는 포트를 열지 않고 `--remote-debugging-pipe`로 앱과만 주고받는다. 맥은 자식의 fd 3(읽기)·fd 4(쓰기)로, Windows는 상속 핸들 두 개와 `--remote-debugging-io-pipes=<읽기>,<쓰기>`로 넘긴다. 같은 사용자의 다른 프로그램이나 에이전트의 셸 명령이 붙을 길이 없다. (전에는 루프백 포트에 누구나 붙을 수 있어 도구의 승인과 허용 목록을 셸로 건너뛸 수 있었다.) 로그인 프로필 폴더도 같은 사용자의 셸이 읽을 수 있다. Mac 샌드박스는 앱 데이터 폴더 읽기를 막지만 기본으로 꺼져 있으므로, 로그인 프로필(MC-167)은 샌드박스가 켜진 워크스페이스에서만 쓴다.
 
 스크린샷 폴더: 다른 창과 워크스페이스의 화면도 같은 폴더에 최근 100장이 남는다. 파일을 읽을 수 있는 에이전트는 남의 화면도 볼 수 있다. 그림을 답에 넣으면서(MC-164) 폴더 경로는 빼고 창마다 나눈다.
 
