@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { useServices } from '../app/context';
 import { Icon } from '../icons/Icon';
 import type { ShellBlockRun } from '../store/models';
+import { EditorCode } from './EditorCode';
 import { shellBlockBusy } from './shellBlocks';
 
 export interface ShellBlockProps {
@@ -15,7 +16,7 @@ export interface ShellBlockProps {
 /**
  * A reply's shell block with its Run link on the language line (spec: run-shell-blocks): the click runs `command` in the agent's
  * terminal pane (MainWindow.ShellBlockRuns.cs), the pane's `shellRuns` record brings its state, and its output stands
- * under the code in the code style. Reads only the pane's records, so a streamed line elsewhere draws nothing here.
+ * under the code in the code style. The block itself is the reply's editor code (EditorCode.tsx), Run on its bar. Reads only the pane's records, so a streamed line elsewhere draws nothing here.
  */
 export function ShellBlock({ text, language, paneId, runKey, command }: ShellBlockProps) {
   const { store } = useServices();
@@ -30,16 +31,14 @@ export function ShellBlock({ text, language, paneId, runKey, command }: ShellBlo
   const remote = useSyncExternalStore(store.subscribe, readRemote, readRemote);
   // A record of another command (the entry was replaced or edited since) is not this block's run.
   const record = runs?.find((run) => run.key === runKey && run.command === command);
-  const name = language?.split(' ').find((word) => word.length > 0);
   return (
     <>
-      <div className="code-block" data-code-block="" data-shell-block={runKey}>
-        <div className="code-language shell-block-head">
-          <span>{name}</span>
-          {!remote && <ShellBlockAction paneId={paneId} runKey={runKey} command={command} record={record} busy={shellBlockBusy(runs, runKey, command)} />}
-        </div>
-        <pre data-text="" data-code="">{text.replace(/[\r\n]+$/, '')}</pre>
-      </div>
+      <EditorCode
+        text={text}
+        language={language}
+        shellBlock={runKey}
+        action={!remote && <ShellBlockAction paneId={paneId} runKey={runKey} command={command} record={record} busy={shellBlockBusy(runs, runKey, command)} />}
+      />
       {record && record.output.length > 0 && (
         <div className="code-block shell-block-output" data-code-block="" data-shell-output={runKey}>
           <pre data-text="" data-code="">{record.output.replace(/[\r\n]+$/, '')}</pre>

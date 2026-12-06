@@ -365,8 +365,14 @@
 .mighty-empty-note { margin-left: var(--space-sm); min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 400; color: var(--ink2); }
 /* The role view's progress panel (FlowParts ProgressPanel, macOS MightyGraphProgressPanel): fixed over the diagram's top-left corner, the request in view.
    The camera keeps its room (camera.ts ProgressSafeLeft: these 8 + 280 and a 16 gap) while it shows; a narrow pane opens it folded (ProgressFoldWidth). */
-.mighty-progress { position: absolute; left: var(--space-md); top: var(--space-md); z-index: 1; box-sizing: border-box; width: min(280px, calc(100% - 2 * var(--space-md))); max-height: calc(100% - 2 * var(--space-md)); overflow-y: auto; display: flex; flex-direction: column; border-radius: var(--radius-block); border: var(--stroke-line) solid var(--line); background: var(--card); color: var(--ink); box-shadow: 0 2px 6px color-mix(in srgb, black 12%, transparent); }
-.mighty-progress .flow-outline-head { height: 29px; }
+/* MC-259 B: the panel reads as a layer over the diagram, not one more block: an accent-tinted surface, border and shadow, a tinted
+   header band and a thin bar of the plan's progress under it. Its border stays the same on all four sides (no side stripe). */
+.mighty-progress { position: absolute; left: var(--space-md); top: var(--space-md); z-index: 1; box-sizing: border-box; width: min(280px, calc(100% - 2 * var(--space-md))); max-height: calc(100% - 2 * var(--space-md)); overflow-y: auto; display: flex; flex-direction: column; border-radius: var(--radius-block); border: var(--stroke-line) solid color-mix(in srgb, var(--accent) 30%, var(--line)); background: color-mix(in srgb, var(--accent) 3%, var(--card)); color: var(--ink); box-shadow: 0 8px 24px color-mix(in srgb, var(--accent) 16%, transparent), 0 1px 3px color-mix(in srgb, black 10%, transparent); }
+.mighty-progress .flow-outline-head { height: 29px; background: var(--accent-soft); border-bottom-color: color-mix(in srgb, var(--accent) 22%, transparent); }
+.mighty-progress .flow-outline-head .flow-outline-title { color: var(--accent); }
+.mighty-progress-bar { flex: none; display: flex; height: 3px; background: var(--track); }
+.mighty-progress-bar > i { display: block; height: 100%; background: var(--done); transition: width var(--motion-standard) var(--motion-easing); }
+.mighty-progress-bar > i.current { background: var(--run); }
 .mighty-progress-request { flex: none; display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: var(--space-sm) var(--inset-graph-block-body-h); border: 0; border-bottom: var(--stroke-line) solid var(--line); background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; }
 .mighty-progress[data-collapsed] .mighty-progress-request { border-bottom: 0; }
 .mighty-progress-request:hover { background: var(--track); }

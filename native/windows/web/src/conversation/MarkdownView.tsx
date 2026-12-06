@@ -1,5 +1,7 @@
 import { createContext, memo, useContext, useMemo, type ReactNode } from 'react';
 import { useServices } from '../app/context';
+import { codeText } from './codeHighlight';
+import { EditorCode } from './EditorCode';
 import { markdown, type Block, type Inline } from './markdown';
 import type { Question } from './questionnaire';
 import { ShellBlock } from './ShellBlock';
@@ -9,7 +11,7 @@ import { runnableBlocks, shellBlockKey, type RunnableBlock } from './shellBlocks
 const ShellBlocks = createContext<{ paneId: string; entryId: string; blocks: ReadonlyMap<Block, RunnableBlock> } | null>(null);
 
 /**
- * A code block (AgentTranscript.Code): its language over the code in mono on the code surface. `data-code-block` is what
+ * A tool's output or a shell pane's text (AgentTranscript.Code): mono on the code surface. `data-code-block` is what
  * "copy code block" finds under the pointer; the text inside is the block's whole code.
  */
 export function CodeBlock({ text, language }: { text: string; language?: string | null }) {
@@ -17,7 +19,7 @@ export function CodeBlock({ text, language }: { text: string; language?: string 
   return (
     <div className="code-block" data-code-block="">
       {name && <div className="code-language">{name}</div>}
-      <pre data-text="" data-code="">{text.replace(/[\r\n]+$/, '')}</pre>
+      <pre data-text="" data-code="">{codeText(text)}</pre>
     </div>
   );
 }
@@ -135,7 +137,7 @@ function Blocks({ blocks }: { blocks: readonly Block[] }): ReactNode {
         const runnable = shell?.blocks.get(block);
         return shell && runnable
           ? <ShellBlock key={index} text={block.text} language={block.language} paneId={shell.paneId} runKey={shellBlockKey(shell.entryId, runnable.index)} command={runnable.command} />
-          : <CodeBlock key={index} text={block.text} language={block.language} />;
+          : <EditorCode key={index} text={block.text} language={block.language} />;
       }
       case 'questionnaire':
         return <Questionnaire key={index} questions={block.questions} />;

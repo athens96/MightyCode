@@ -105,3 +105,17 @@ describe('MC-127: the progress panel always says what is under way', () => {
     expect(html).toContain('status-glyph tone-run');
   });
 });
+
+describe('the progress panel\'s bar (MC-259 B)', () => {
+  it('fills the finished share and the step under way, and draws nothing without a plan', () => {
+    const rows: FlowProgressCopy['rows'] = [
+      { index: 0, text: '1', state: 'done' }, { index: 1, text: '2', state: 'failed' },
+      { index: 2, text: '3', state: 'current' }, { index: 3, text: '4', state: 'pending' },
+    ];
+    const html = render(progress({ rows }));
+    expect(html).toContain('data-testid="mighty-progress-bar"');
+    expect(html).toContain('<i class="done" style="width:50%"></i><i class="current" style="width:25%"></i>');
+    expect(html.indexOf('mighty-progress-bar')).toBeLessThan(html.indexOf('mighty-progress-request'));
+    expect(render(progress({ rows: [] }))).not.toContain('mighty-progress-bar');
+  });
+});

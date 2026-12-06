@@ -137,6 +137,11 @@ export function tokenStyleSheet(): string {
     // The design's own families, behind a family the text setting chose (theme/text.ts).
     `--font-design-body:${quoteFamilies(metrics.font.body)}, sans-serif;` +
     `--font-design-mono:${quoteFamilies(metrics.font.mono)}, monospace;` +
+    // A reply's fenced code is an always-dark editor tab in the file pane's Pierre dark colours (MC-259), in both themes.
+    '--code-editor-surface:#0a0a0a;--code-editor-bar:#141922;--code-editor-line:#1f2633;--code-editor-ink:#e5e5e5;' +
+    '--code-editor-label:#8fa1b8;--code-editor-number:#4b5565;--code-editor-button:rgba(255,255,255,0.08);' +
+    '--code-editor-button-hover:rgba(255,255,255,0.16);--code-editor-button-ink:#c9d1dc;--code-editor-link:#6cb6ff;' +
+    '--code-editor-done:#5ecf9a;--code-editor-error:#ff7b72;--code-editor-focus:#009fff;' +
     // The agents' brand marks (ProviderMark.swift), the same in both themes.
     Object.entries(tokens.windowsOnly.provider).filter((entry): entry is [string, string[]] => Array.isArray(entry[1])).map(([name, colors]) => `--provider-${name}:${colors[0]};`).join('');
   const extra = (theme: 'light' | 'dark') => {

@@ -64,6 +64,16 @@ export interface Palette {
   /** Fenced code: an ink block in both modes. */
   codeSurface: string;
   codeText: string;
+  /** The fence's top bar (language word, copy button) and the bar's words. */
+  codeBar: string;
+  codeLabel: string;
+  /** Fence colours on the ink block, the same in both modes. */
+  codeKeyword: string;
+  codeString: string;
+  codeComment: string;
+  codeNumber: string;
+  /** Inline code: a neutral grey wash with body ink, as GitHub draws it. */
+  codeInline: string;
   /** Mighty block tints, kept apart by hue; AA as words and under white/ink glyphs. */
   blockAgent: string;
   blockTask: string;
@@ -189,6 +199,13 @@ export const lightPalette: Palette = {
   markStop: '#667085',
   codeSurface: '#0E1320',
   codeText: '#D8DEEA',
+  codeBar: '#161C2B',
+  codeLabel: '#8FA1B8',
+  codeKeyword: '#FF7AB2',
+  codeString: '#5ECF9A',
+  codeComment: '#8A94A6',
+  codeNumber: '#FFB86B',
+  codeInline: '#EAEEF4',
   blockAgent: '#6D3FD9',
   blockTask: '#0A7480',
   blockSteer: '#A33D8F',
@@ -239,6 +256,13 @@ export const darkPalette: Palette = {
   markStop: '#A9B1C2',
   codeSurface: '#05070D',
   codeText: '#D8DEEA',
+  codeBar: '#0E1320',
+  codeLabel: '#8FA1B8',
+  codeKeyword: '#FF7AB2',
+  codeString: '#5ECF9A',
+  codeComment: '#8A94A6',
+  codeNumber: '#FFB86B',
+  codeInline: '#283043',
   blockAgent: '#B9A0FF',
   blockTask: '#5ED3E0',
   blockSteer: '#E58FD0',

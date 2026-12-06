@@ -154,6 +154,19 @@ export function scrollRowIntoView(list: HTMLElement | null, row: HTMLElement | n
   list.scrollTop = Math.max(0, top - Math.floor(list.clientHeight / 3));
 }
 
+/** The panel's thin bar under its header (MC-259 B): the share of the plan finished, then the step under way. */
+function ProgressBar({ rows }: { rows: readonly FlowProgressRowCopy[] }) {
+  const finished = rows.filter((row) => row.state === 'done' || row.state === 'stopped' || row.state === 'failed').length;
+  const current = rows.filter((row) => row.state === 'current').length;
+  const share = (count: number) => (100 * count) / rows.length + '%';
+  return (
+    <div className="mighty-progress-bar" aria-hidden="true" data-testid="mighty-progress-bar">
+      <i className="done" style={{ width: share(finished) }} />
+      {current > 0 && <i className="current" style={{ width: share(current) }} />}
+    </div>
+  );
+}
+
 /**
  * The role view's progress panel (macOS MightyGraphProgressPanel, Core FlowSteps.Progress), over the diagram's top-left corner where it stays while
  * the diagram scrolls under it: the request in view ("요청 27" and its first line) with its state, then its plan — every step with its mark (done, the
@@ -194,6 +207,7 @@ export function ProgressPanel({ paneId, progress, onReveal, narrow = false }: { 
           <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} size={12} weight={2} />
         </button>
       </div>
+      {progress.rows.length > 0 && <ProgressBar rows={progress.rows} />}
       <button type="button" className="mighty-progress-request" title={progress.requestHelp} data-testid="mighty-progress-request" onClick={() => onReveal(progress.requestNodeId)}>
         <span className="mighty-progress-heading">
           <span className="mighty-progress-ordinal">{progress.heading}</span>

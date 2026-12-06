@@ -1,8 +1,12 @@
-import { Component, useMemo, type ReactNode } from 'react';
-import { ScrollView, StyleSheet, Text, View, type TextStyle } from 'react-native';
+import { Component, useMemo, useState, type ReactNode } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View, type TextStyle } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import Markdown, { MarkdownIt, type RenderRules } from 'react-native-markdown-display';
+import { fenceLanguage, MAX_FENCE_HIGHLIGHT } from '@/lib/code-fence';
+import { highlight, splitLines, type TokenKind } from '@/lib/highlight';
+import { t } from '@/lib/i18n';
 import { isOpenableLink, prepareMarkdown } from '@/lib/markdown';
-import { headingFontFamily, monoFontFamily, radius, spacing, useStyles, type Palette } from '@/theme';
+import { headingFontFamily, monoFontFamily, radius, spacing, usePalette, useStyles, type Palette } from '@/theme';
 
 /**
  * One parser for every result on the phone: bare URLs become links, a single
@@ -15,109 +19,209 @@ const parser = MarkdownIt({ html: false, linkify: true, breaks: true, typographe
 const CELL_WIDTH = 140;
 
 /**
- * The reply reads as a card of prose: generous leading, the two top heading levels in
- * bold Avenir Next, inline code on the blue wash, fenced code as an ink block, quotes set
- * off by a thin rule. The accent is kept for links.
+ * The reply reads as GitHub draws Markdown: 1.6 leading, roomy paragraphs, the two top
+ * headings ruled underneath, inline code on a neutral grey wash in body ink, fenced code as
+ * a coloured ink block under a bar with its language and a copy button, quotes set off by a
+ * thin rule. The accent is kept for links.
+ *
+ * A paragraph is a plain column: the library's own paragraph is a wrapping row, and a row
+ * measures its one text child narrower than the line it then draws, so the ends of long
+ * lines (often Korean, often after a break) were clipped. Inline code carries no padding or
+ * border for the same reason: a nested text with insets is measured without them.
  */
-const makeMarkdownStyles = (palette: Palette, size: number) =>
-  StyleSheet.create({
-    body: { color: palette.text, fontSize: size, lineHeight: Math.round(size * 1.53) },
+const makeMarkdownStyles = (palette: Palette, size: number) => {
+  const gap = size >= 15 ? spacing.xl : spacing.lg;
+  return StyleSheet.create({
+    body: { color: palette.text, fontSize: size, lineHeight: Math.round(size * 1.6) },
     heading1: {
+      borderBottomColor: palette.border,
+      borderBottomWidth: StyleSheet.hairlineWidth,
       color: palette.text,
       fontFamily: headingFontFamily,
       fontSize: size + 5,
       fontWeight: '700',
-      lineHeight: Math.round((size + 6) * 1.3),
-      marginBottom: spacing.sm,
-      marginTop: spacing.xs,
+      lineHeight: Math.round((size + 5) * 1.35),
+      marginBottom: spacing.lg,
+      marginTop: spacing.lg,
+      paddingBottom: spacing.sm,
     },
     heading2: {
+      borderBottomColor: palette.border,
+      borderBottomWidth: StyleSheet.hairlineWidth,
       color: palette.text,
       fontFamily: headingFontFamily,
       fontSize: size + 2,
       fontWeight: '700',
-      lineHeight: Math.round((size + 3) * 1.3),
-      marginBottom: spacing.xs,
-      marginTop: spacing.xs,
+      lineHeight: Math.round((size + 2) * 1.4),
+      marginBottom: spacing.lg,
+      marginTop: spacing.lg,
+      paddingBottom: spacing.sm,
     },
     heading3: {
       color: palette.text,
       fontFamily: headingFontFamily,
-      fontSize: size,
+      fontSize: size + 1,
       fontWeight: '700',
-      marginBottom: spacing.xs,
+      lineHeight: Math.round((size + 1) * 1.45),
+      marginBottom: spacing.md,
+      marginTop: spacing.md,
     },
-    heading4: { color: palette.text, fontSize: size, fontWeight: '600', marginBottom: spacing.xs },
+    heading4: { color: palette.text, fontSize: size, fontWeight: '600', marginBottom: spacing.md, marginTop: spacing.sm },
     heading5: { color: palette.textMuted, fontSize: size - 1, fontWeight: '600', marginBottom: spacing.xs },
     heading6: { color: palette.textMuted, fontSize: size - 2, fontWeight: '600', marginBottom: spacing.xs },
     em: { fontStyle: 'italic' },
     s: { textDecorationLine: 'line-through' },
-    paragraph: { marginBottom: spacing.sm, marginTop: 0 },
+    paragraph: { marginBottom: gap, marginTop: 0 },
     strong: { fontWeight: '600' },
     link: { color: palette.accent, textDecorationLine: 'underline' },
-    bullet_list: { marginBottom: spacing.sm },
-    ordered_list: { marginBottom: spacing.sm },
+    bullet_list: { marginBottom: gap },
+    ordered_list: { marginBottom: gap },
+    list_item: { marginBottom: spacing.sm },
+    bullet_list_icon: { color: palette.textMuted, marginLeft: spacing.sm, marginRight: spacing.lg },
+    ordered_list_icon: { color: palette.textMuted, marginLeft: spacing.sm, marginRight: spacing.lg },
     code_inline: {
-      backgroundColor: palette.accentMuted,
+      backgroundColor: palette.codeInline,
       borderRadius: radius.sm,
-      color: palette.accent,
+      borderWidth: 0,
+      color: palette.text,
       fontFamily: monoFontFamily,
       fontSize: size - 2,
+      padding: 0,
     },
-    code_block: {
-      backgroundColor: palette.codeSurface,
-      borderRadius: radius.md,
-      borderWidth: 0,
-      color: palette.codeText,
-      fontFamily: monoFontFamily,
-      fontSize: 12,
-      lineHeight: 18,
-      padding: spacing.md,
-    },
-    fence: {
-      backgroundColor: palette.codeSurface,
-      borderRadius: radius.md,
-      borderWidth: 0,
-      color: palette.codeText,
-      fontFamily: monoFontFamily,
-      fontSize: 12,
-      lineHeight: 18,
-      padding: spacing.md,
-    },
+    code_block: { color: palette.codeText, fontFamily: monoFontFamily, fontSize: 12, lineHeight: 19 },
+    fence: { color: palette.codeText, fontFamily: monoFontFamily, fontSize: 12, lineHeight: 19 },
     blockquote: {
       backgroundColor: 'transparent',
       borderLeftColor: palette.border,
-      borderLeftWidth: 2,
-      marginBottom: spacing.sm,
-      paddingHorizontal: spacing.md,
+      borderLeftWidth: 3,
+      marginBottom: gap,
+      marginLeft: 0,
+      paddingHorizontal: spacing.lg,
     },
-    hr: { backgroundColor: palette.border, height: StyleSheet.hairlineWidth, marginVertical: spacing.md },
-    table: { borderColor: palette.border, borderRadius: radius.sm, borderWidth: StyleSheet.hairlineWidth, marginBottom: spacing.sm },
+    hr: { backgroundColor: palette.border, height: 1, marginVertical: spacing.xl },
+    table: { borderColor: palette.border, borderRadius: radius.md, borderWidth: StyleSheet.hairlineWidth, marginBottom: gap },
     thead: { backgroundColor: palette.surfaceRaised },
     tr: { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: palette.border, flexDirection: 'row' },
-    th: { color: palette.text, flex: 0, fontWeight: '600', padding: spacing.xs, width: CELL_WIDTH },
-    td: { color: palette.text, flex: 0, padding: spacing.xs, width: CELL_WIDTH },
-    image: { borderRadius: radius.sm, marginBottom: spacing.sm },
+    th: { color: palette.text, flex: 0, fontWeight: '600', padding: spacing.md, width: CELL_WIDTH },
+    td: { color: palette.text, flex: 0, padding: spacing.md, width: CELL_WIDTH },
+    image: { borderRadius: radius.sm, marginBottom: gap },
     image_alt: { color: palette.textMuted, fontStyle: 'italic' },
+    // The rules below draw these themselves; the library's own entries are not used.
+    paragraphBox: { marginBottom: gap, marginTop: 0, width: '100%' },
+    fenceBox: { backgroundColor: palette.codeSurface, borderRadius: radius.md, marginBottom: gap, overflow: 'hidden' },
+    fenceBar: {
+      alignItems: 'center',
+      backgroundColor: palette.codeBar,
+      flexDirection: 'row',
+      gap: spacing.md,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.sm,
+    },
+    fenceLabel: { color: palette.codeLabel, flex: 1, fontFamily: monoFontFamily, fontSize: 11, fontWeight: '600', textTransform: 'uppercase' },
+    fenceCopy: { color: palette.codeLabel, fontSize: 12, fontWeight: '600' },
+    fenceCopied: { color: palette.codeString, fontSize: 12, fontWeight: '600' },
+    fenceScroll: { paddingHorizontal: spacing.xl, paddingVertical: spacing.lg },
   });
+};
 
 // Two fixed factories: `useStyles` caches by factory identity.
 const regularStyles = (palette: Palette) => makeMarkdownStyles(palette, 15);
 const compactStyles = (palette: Palette) => makeMarkdownStyles(palette, 13);
 
+function tokenColor(palette: Palette, kind: TokenKind | undefined): string | undefined {
+  switch (kind) {
+    case 'keyword':
+      return palette.codeKeyword;
+    case 'string':
+      return palette.codeString;
+    case 'comment':
+      return palette.codeComment;
+    case 'number':
+      return palette.codeNumber;
+    default:
+      return undefined;
+  }
+}
+
+/** The bar's copy button: the whole block's code, then a short "copied" mark. */
+function CopyCode({ code, styles }: { code: string; styles: Record<string, TextStyle> }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Pressable
+      accessibilityLabel={t('menu.copyCodeBlock')}
+      accessibilityRole="button"
+      hitSlop={spacing.lg}
+      onPress={() => {
+        void Clipboard.setStringAsync(code).then(() => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        });
+      }}
+    >
+      <Text style={copied ? styles.fenceCopied : styles.fenceCopy}>{copied ? '✓' : t('pane.copyButton')}</Text>
+    </Pressable>
+  );
+}
+
+/** A fenced block: a bar with the fence's language and a copy button over the coloured code. */
+function CodeFence({ code, info, styles, codeStyle }: { code: string; info: string | null; styles: Record<string, any>; codeStyle: TextStyle }) {
+  const palette = usePalette();
+  const { label, language } = fenceLanguage(info);
+  const lines = useMemo(
+    () => splitLines(code, code.length > MAX_FENCE_HIGHLIGHT ? [] : highlight(code, language)),
+    [code, language],
+  );
+  return (
+    <View style={styles.fenceBox}>
+      <View style={styles.fenceBar}>
+        <Text style={styles.fenceLabel} numberOfLines={1}>
+          {label ?? ''}
+        </Text>
+        <CopyCode code={code} styles={styles} />
+      </View>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.fenceScroll}>
+        <Text selectable style={codeStyle}>
+          {lines.map((segments, row) => (
+            <Text key={row}>
+              {segments.map((segment, at) => {
+                const color = tokenColor(palette, segment.kind);
+                return color ? (
+                  <Text key={at} style={{ color }}>
+                    {segment.text}
+                  </Text>
+                ) : (
+                  segment.text
+                );
+              })}
+              {row < lines.length - 1 ? '\n' : ''}
+            </Text>
+          ))}
+        </Text>
+      </ScrollView>
+    </View>
+  );
+}
+
 /** A code block keeps its lines: it scrolls sideways instead of wrapping. */
 function codeRule(key: 'fence' | 'code_block'): RenderRules[string] {
   return (node, _children, _parent, styles, inheritedStyles = {}) => {
-    const content = typeof node.content === 'string' ? node.content.replace(/\n$/, '') : '';
-    return (
-      <ScrollView key={node.key} horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: spacing.sm }}>
-        <Text selectable style={[inheritedStyles, styles[key]]}>
-          {content}
-        </Text>
-      </ScrollView>
-    );
+    const content = typeof node.content === 'string' ? node.content.replace(/\n+$/, '') : '';
+    // The fence's info string (` ```ts `); the library keeps it but does not type it.
+    const sourceInfo = (node as { sourceInfo?: unknown }).sourceInfo;
+    const info = key === 'fence' && typeof sourceInfo === 'string' ? sourceInfo : null;
+    return <CodeFence key={node.key} code={content} info={info} styles={styles} codeStyle={StyleSheet.flatten([inheritedStyles, styles[key]])} />;
   };
 }
+
+/** A paragraph as a column holding its one run of text (see `makeMarkdownStyles`). */
+const paragraphRule: NonNullable<RenderRules[string]> = (node, children, _parent, styles) => (
+  <View key={node.key} style={styles.paragraphBox}>
+    {children}
+  </View>
+);
+
+/** A line break as a bare newline inside the paragraph's text, with no box of its own. */
+const breakRule: NonNullable<RenderRules[string]> = (node) => <Text key={node.key}>{'\n'}</Text>;
 
 /**
  * An image is never fetched: its alt text stands in, as in the Mac's messages. The
@@ -135,6 +239,9 @@ export const imageRule: NonNullable<RenderRules[string]> = (node, _children, _pa
 
 /** A table wider than the phone scrolls sideways instead of squeezing every column. */
 export const rules: RenderRules = {
+  paragraph: paragraphRule,
+  hardbreak: breakRule,
+  softbreak: breakRule,
   fence: codeRule('fence'),
   code_block: codeRule('code_block'),
   image: imageRule,
