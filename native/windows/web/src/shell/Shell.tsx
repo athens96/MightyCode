@@ -296,9 +296,17 @@ export function Shell() {
     void bridge.call('nativeState').catch(() => {});
     // MC-119: read whether loops are enabled and the current loop list on start.
     void bridge.call<LoopListAnswer>('loopList', {}).then((value) => {
-      if (value) store.dispatch({ kind: 'loops', enabled: Boolean(value.enabled), loops: Array.isArray(value.loops) ? value.loops : [] });
+      if (value) store.dispatch({ kind: 'loops', enabled: Boolean(value.enabled), loops: Array.isArray(value.loops) ? value.loops : [], rev: value.rev });
     }, () => {});
   }, [bridge, store]);
+  // MC-239: a loops push that did not follow the last one: read the whole list again.
+  const loopsNeedResync = useStoreSelector((state) => state.loops.needsResync === true);
+  useEffect(() => {
+    if (!loopsNeedResync) return;
+    void bridge.call<LoopListAnswer>('loopList', {}).then((value) => {
+      if (value) store.dispatch({ kind: 'loops', enabled: Boolean(value.enabled), loops: Array.isArray(value.loops) ? value.loops : [], rev: value.rev });
+    }, () => {});
+  }, [bridge, store, loopsNeedResync]);
   // A notification's click selected a pane: its row comes into view and closes any open loop detail.
   useEffect(() => {
     if (!selected) return;

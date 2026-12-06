@@ -867,3 +867,15 @@ fn the_release_check_template_treats_the_loop_title_as_data_and_cannot_chain_for
     assert_eq!(trigger.policy.once_per, Some(mighty_core::automation::policy::OncePer::Subject));
     assert_eq!(trigger.policy.daily_cap, Some(LOOP_RELEASE_DAILY_CAP));
 }
+
+/// MC-239: the whole list the page reads (`loopList`) carries the revision it is at, and the next delta is exactly one above it.
+#[test]
+fn a_whole_list_and_the_next_delta_follow_each_other_by_revision() {
+    let list = |state: &str| json!({ "enabled": true, "loops": [{ "id": "a", "state": state }] });
+    let mut pushed = crate::loops::Pushed::default();
+    let first = crate::loops::loops_message(&mut pushed, &list("running")).unwrap();
+    let read = crate::loops::remember_full_for_test(&mut pushed, &list("running"));
+    assert_eq!(read, first["rev"].as_u64().unwrap() + 1, "a list read after a push is one revision on");
+    let delta = crate::loops::loops_message(&mut pushed, &list("paused")).unwrap();
+    assert_eq!(delta["rev"].as_u64().unwrap(), read + 1, "the delta right after a read is one above it");
+}

@@ -569,7 +569,7 @@ fn hash_text(text: &str) -> u64 {
 }
 
 /// MC-239: the page is sent the whole `list` ([`list_json`]'s answer): what it holds is now what the next delta is measured from.
-fn remember_full(pushed: &mut Pushed, list: &Value) {
+fn remember_full(pushed: &mut Pushed, list: &Value) -> u64 {
     pushed.rev += 1;
     pushed.enabled = list["enabled"].as_bool();
     pushed.order.clear();
@@ -579,13 +579,19 @@ fn remember_full(pushed: &mut Pushed, list: &Value) {
         pushed.hashes.insert(id.clone(), hash_text(&record.to_string()));
         pushed.order.push(id);
     }
+    pushed.rev
+}
+
+#[cfg(test)]
+pub(crate) fn remember_full_for_test(pushed: &mut Pushed, list: &Value) -> u64 {
+    remember_full(pushed, list)
 }
 
 /// MC-239: the message that brings a page holding what `pushed` says up to `list`: `{ delta, rev, enabled, order, loops }` with only
 /// the records that changed; None when nothing did. A page with no baseline yet (`pushed.enabled` unset) is sent the whole list.
 pub(crate) fn loops_message(pushed: &mut Pushed, list: &Value) -> Option<Value> {
     if pushed.enabled.is_none() {
-        remember_full(pushed, list);
+        let _ = remember_full(pushed, list);
         let mut message = list.clone();
         message["kind"] = json!("loops");
         message["rev"] = json!(pushed.rev);
@@ -3873,8 +3879,8 @@ fn arg(args: &Value, key: &str) -> Result<String, String> {
 pub fn register(methods: &mut Registry) {
     methods.add("loopList", |host: Arc<Host>, _args| async move {
         // MC-239: the page takes this whole list, so later pushes are deltas from it.
-        let list = list_json(&host);
-        remember_full(&mut lock(&PUSHED), &list);
+        let mut list = list_json(&host);
+        list["rev"] = json!(remember_full(&mut lock(&PUSHED), &list));
         Ok(list)
     });
 

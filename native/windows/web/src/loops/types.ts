@@ -226,6 +226,8 @@ export interface LoopRecord {
 export interface LoopListAnswer {
   enabled: boolean;
   loops: LoopRecord[];
+  /** MC-239: the host's push revision this whole list is at. */
+  rev?: number;
 }
 
 /** host → web: pushed whenever a loop record or the enabled switch changes. */
@@ -243,6 +245,10 @@ export interface LoopsMessage {
 export interface LoopsState {
   enabled: boolean;
   loops: readonly LoopRecord[];
+  /** MC-239: the last push revision applied; a delta applies only on top of the one before it. */
+  rev?: number;
+  /** MC-239: a delta did not follow the last one: the page must read the whole list again (`loopList`). */
+  needsResync?: boolean;
 }
 
 export interface LoopStartArgs {
