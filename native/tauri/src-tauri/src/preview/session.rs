@@ -1,5 +1,5 @@
 //! MC-7: the preview browser — one Chromium-family browser installed here (MC-48's [`browser::installed`]), started with its window
-//! on a private profile folder of this run (`<data>/preview-browser/<id>`, removed when it ends) and DevTools on a loopback port, and
+//! on a private profile folder of this run (`<data>/preview-browser/<id>`, removed when it ends) and DevTools over a pipe pair (MC-241), and
 //! one task that owns its DevTools connection: it takes the page's commands ([`Command`]) and reads the browser's events.
 //!
 //! - Each pane has at most one preview, a window of that browser. Its top-frame navigations are paused (DevTools `Fetch`) and let
@@ -27,7 +27,7 @@ use crate::host::Host;
 use crate::verify::browser;
 use crate::verify::cdp::Cdp;
 
-/// How long the browser may take to open its DevTools port.
+/// How long the browser may take to answer its first DevTools call.
 const START_LIMIT: Duration = Duration::from_secs(15);
 /// How long one command's DevTools calls may take.
 const CALL_LIMIT: Duration = Duration::from_secs(10);
@@ -118,7 +118,9 @@ pub fn profile_root(host: &Host) -> PathBuf {
 pub fn launch_request(program: &Path, profile: &Path) -> SpawnRequest {
     let mut args = browser::private_args(profile);
     args.extend(["--window-size=1280,860".to_string(), "about:blank".into()]);
-    SpawnRequest::new(program, args, profile)
+    let mut request = SpawnRequest::new(program, args, profile);
+    request.devtools_pipe = true;
+    request
 }
 
 async fn launch(host: &Arc<Host>) -> Result<Browser, String> {
@@ -144,9 +146,8 @@ async fn launch(host: &Arc<Host>) -> Result<Browser, String> {
     let control = child.control();
     browser::drop_output(&mut child);
     let connected = async {
-        let address = browser::devtools_address(&profile, START_LIMIT).await.ok_or("no DevTools port")?;
-        let mut cdp = Cdp::connect(&address, START_LIMIT).await?;
-        let deadline = Instant::now() + CALL_LIMIT;
+        let mut cdp = browser::attach_devtools(&mut child)?;
+        let deadline = Instant::now() + START_LIMIT.max(CALL_LIMIT);
         cdp.call(None, "Target.setDiscoverTargets", json!({ "discover": true }), deadline).await?;
         let targets = cdp.call(None, "Target.getTargets", json!({}), deadline).await?;
         let spare = targets["targetInfos"]
@@ -704,8 +705,9 @@ mod tests {
         assert_eq!(request.program, PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"));
         assert_ne!(Some(request.program.clone()), std::env::current_exe().ok(), "never the app's own webview");
         assert!(request.args.iter().any(|a| a == "--user-data-dir=/data/preview-browser/x"), "its own profile, not the person's");
-        assert!(request.args.contains(&"--remote-debugging-address=127.0.0.1".to_string()));
-        assert!(request.args.contains(&"--remote-debugging-port=0".to_string()));
+        assert!(request.args.contains(&"--remote-debugging-pipe".to_string()), "MC-241: DevTools on a pipe only the app holds");
+        assert!(request.devtools_pipe);
+        assert!(!request.args.iter().any(|a| a.starts_with("--remote-debugging-port")), "no port for any program to join");
         assert!(request.args.contains(&"--disable-extensions".to_string()));
         assert!(!request.args.iter().any(|a| a.starts_with("--headless")), "the person sees the window");
         for refused in ["--remote-allow-origins", "--load-extension", "--disable-web-security", "--allow-file-access-from-files"] {

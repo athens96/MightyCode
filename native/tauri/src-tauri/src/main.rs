@@ -891,6 +891,8 @@ fn main() {
             if let Some(host) = app.try_state::<Arc<Host>>() {
                 // Quit began (C# QuitAsync sets `closing` first): no run, sign-in, retry or read starts during the teardown below.
                 host.begin_closing();
+                // MC-239: the loops' kept rounds wait in memory for a short flush: they are written before anything shuts down.
+                loop_rounds::flush_all(&host);
                 // W9-C: a ready update installs on quit (`--relaunch 0`) before anything shuts down, as C#'s quit path starts it.
                 app_update::quit_hook(&host, false);
                 // The model lists read and reconcile nothing more (C# `modelRefreshes?.Shutdown()`, before the last save).

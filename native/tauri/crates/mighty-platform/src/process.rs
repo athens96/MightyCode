@@ -33,6 +33,10 @@ pub struct SpawnRequest {
     /// MC-42, Windows only: start the child with a restricted copy of this process's token (the agent sandbox). A host that cannot
     /// make one refuses the spawn (`Invalid`) rather than start it unrestricted; such a request is never handed to the daemon.
     pub restricted: Option<RestrictedLaunch>,
+    /// MC-241: give the child a private pipe pair for the Chrome DevTools Protocol, as `--remote-debugging-pipe` reads it: the
+    /// browser reads from fd 3 and writes to fd 4 on the Mac; on Windows the two inheritable handles are named by an added
+    /// `--remote-debugging-io-pipes=<read>,<write>` argument. The app's ends are [`Child::devtools`]. No port is ever opened.
+    pub devtools_pipe: bool,
 }
 
 /// MC-42: the token a sandboxed run starts with on Windows: this process's own, write-restricted to `restricting_sids` (plus the
@@ -56,6 +60,7 @@ impl SpawnRequest {
             env_remove: Vec::new(),
             shell_command: None,
             restricted: None,
+            devtools_pipe: false,
         }
     }
 
@@ -82,6 +87,7 @@ impl fmt::Debug for SpawnRequest {
             .field("env_remove", &self.env_remove)
             .field("shell_command", &self.shell_command.is_some())
             .field("restricted", &self.restricted.is_some())
+            .field("devtools_pipe", &self.devtools_pipe)
             .finish()
     }
 }
@@ -132,12 +138,15 @@ pub struct Child {
     pub stdin: Option<ChildWriter>,
     pub stdout: Option<ChildReader>,
     pub stderr: Option<ChildReader>,
+    /// MC-241: the app's ends of the DevTools pipe pair of a [`SpawnRequest::devtools_pipe`] start: (read what the browser writes,
+    /// write what the browser reads). Messages are JSON texts each ended by a NUL byte.
+    pub devtools: Option<(ChildReader, ChildWriter)>,
     control: Arc<dyn ChildControl>,
 }
 
 impl Child {
     pub fn new(id: u32, stdin: ChildWriter, stdout: ChildReader, stderr: ChildReader, control: Arc<dyn ChildControl>) -> Child {
-        Child { id, stdin: Some(stdin), stdout: Some(stdout), stderr: Some(stderr), control }
+        Child { id, stdin: Some(stdin), stdout: Some(stdout), stderr: Some(stderr), devtools: None, control }
     }
 
     /// The control alone, for a task that kills or waits while another reads the pipes.

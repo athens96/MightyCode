@@ -278,14 +278,32 @@ pub fn result(response: &DelegationResponse) -> Value {
                 None => text.push_str(" Its REPORT.md copy is no longer kept."),
             }
         }
-        return answer(
-            &text,
-            "status",
-            json!({
-                "id": status.id, "agent": status.agent, "state": status.state.name(), "revision": status.revision,
-                "head": status.head, "report": status.report, "reportTruncated": status.report_truncated,
-            }),
-        );
+        // MC-120: a run that ended on refused actions waits for a human; said first so it is not read as a failure.
+        let mut structured = json!({
+            "id": status.id, "agent": status.agent, "state": status.state.name(), "revision": status.revision,
+            "head": status.head, "report": status.report, "reportTruncated": status.report_truncated,
+        });
+        if let Some(permission) = &status.permission {
+            let mut said = if permission.state == "waitingForPermission" {
+                "\n\nIt is waiting for permission, not failed: its agent refused actions it was not allowed to run".to_string()
+            } else {
+                "\n\nIts last run stopped on actions its agent refused; that card has been answered".to_string()
+            };
+            if !permission.denied.is_empty() {
+                said.push_str(&format!(" ({})", permission.denied.join("; ")));
+            }
+            said.push_str(&format!(
+                ". Its pane's mode was {}",
+                if permission.refused_in_mode.is_empty() { "unknown" } else { &permission.refused_in_mode }
+            ));
+            if let Some(mode) = &permission.mode {
+                said.push_str(&format!(" and is {mode} now"));
+            }
+            said.push_str(&format!(". {}", permission.next));
+            text.push_str(&said);
+            structured["permission"] = serde_json::to_value(permission).unwrap_or(Value::Null);
+        }
+        return answer(&text, "status", structured);
     }
     if let Some(merged) = &response.merged {
         return answer(

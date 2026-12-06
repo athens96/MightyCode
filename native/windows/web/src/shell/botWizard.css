@@ -153,3 +153,4 @@ section.bot-wizard-limit { padding: 9px 11px; border: 1px solid var(--line); bor
 .bot-wizard-words textarea { resize: vertical; width: 100%; }
 .bot-wizard-words-row { display: flex; align-items: center; gap: var(--space-sm); justify-content: space-between; }
 .bot-wizard-words-row small { flex: 1; min-width: 0; }
+.bot-wizard-presets { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-left: 6px; }

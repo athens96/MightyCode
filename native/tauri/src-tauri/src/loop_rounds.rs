@@ -305,28 +305,89 @@ fn path(host: &Host, id: &str) -> Option<PathBuf> {
     plain.then(|| host.data_dir.join("loop-rounds").join(format!("{id}.json")))
 }
 
-/// The kept rounds of the loop `id`, by run id.
-pub fn load(host: &Host, id: &str) -> BTreeMap<String, Round> {
-    let bytes = path(host, id).and_then(|p| std::fs::read(p).ok());
-    bytes.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+/// MC-239: the rounds of every loop this process kept or read (by their file), so a check's end edits memory, not the whole file
+/// again; `dirty` ones wait for the next flush (a moment after the last edit, or when the app quits).
+#[derive(Default)]
+struct Cache {
+    rounds: std::collections::HashMap<PathBuf, BTreeMap<String, Round>>,
+    dirty: std::collections::HashSet<PathBuf>,
+    flush_pending: bool,
 }
 
-/// One round of the loop `id` made or changed. Only its driver writes a loop's file.
-pub fn keep(host: &Host, id: &str, run_id: &str, edit: impl FnOnce(&mut Round)) {
-    let Some(file) = path(host, id) else { return };
-    let mut rounds = load(host, id);
-    let round = rounds.entry(run_id.to_string()).or_insert_with(|| Round { run_id: run_id.to_string(), ..Round::default() });
-    edit(round);
+static CACHE: std::sync::LazyLock<std::sync::Mutex<Cache>> = std::sync::LazyLock::new(Default::default);
+
+/// How long after an edit the rounds are written: edits close together (one per finished check) make one write.
+const FLUSH_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
+
+fn cache() -> std::sync::MutexGuard<'static, Cache> {
+    CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn read_file(file: &std::path::Path) -> BTreeMap<String, Round> {
+    std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn write_file(file: &std::path::Path, rounds: &BTreeMap<String, Round>) {
     if let Some(parent) = file.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(bytes) = serde_json::to_vec(&rounds) {
-        let _ = mighty_core::automation::write_atomic(&file, &bytes);
+    if let Ok(bytes) = serde_json::to_vec(rounds) {
+        let _ = mighty_core::automation::write_atomic(file, &bytes);
     }
+}
+
+/// The kept rounds of the loop `id`, by run id.
+pub fn load(host: &Host, id: &str) -> BTreeMap<String, Round> {
+    let Some(file) = path(host, id) else { return BTreeMap::new() };
+    cache().rounds.entry(file.clone()).or_insert_with(|| read_file(&file)).clone()
+}
+
+/// One round of the loop `id` made or changed. Only its driver writes a loop's file. The edit is made in memory and written by a
+/// flush a moment later (or by [`flush_all`]), so the checks of one round make one write.
+pub fn keep(host: &Host, id: &str, run_id: &str, edit: impl FnOnce(&mut Round)) {
+    let Some(file) = path(host, id) else { return };
+    if edit_cached(file, run_id, edit) {
+        std::thread::spawn(|| {
+            std::thread::sleep(FLUSH_DELAY);
+            cache().flush_pending = false;
+            flush_dirty();
+        });
+    }
+}
+
+/// Edits one round in the cache; true when a delayed flush must be started for it.
+fn edit_cached(file: PathBuf, run_id: &str, edit: impl FnOnce(&mut Round)) -> bool {
+    let mut cache = cache();
+    let rounds = cache.rounds.entry(file.clone()).or_insert_with(|| read_file(&file));
+    let round = rounds.entry(run_id.to_string()).or_insert_with(|| Round { run_id: run_id.to_string(), ..Round::default() });
+    edit(round);
+    cache.dirty.insert(file);
+    !std::mem::replace(&mut cache.flush_pending, true)
+}
+
+/// Writes every loop's edited rounds now.
+fn flush_dirty() {
+    let mut cache = cache();
+    let dirty: Vec<PathBuf> = cache.dirty.drain().collect();
+    for file in dirty {
+        if let Some(rounds) = cache.rounds.get(&file) {
+            write_file(&file, rounds);
+        }
+    }
+}
+
+/// The loops' edited rounds are written now (the app quits).
+pub fn flush_all(_host: &Host) {
+    flush_dirty();
 }
 
 pub fn forget(host: &Host, id: &str) {
     if let Some(file) = path(host, id) {
+        {
+            let mut cache = cache();
+            cache.rounds.remove(&file);
+            cache.dirty.remove(&file);
+        }
         let _ = std::fs::remove_file(file);
     }
 }
@@ -505,5 +566,49 @@ mod tests {
         runs[3].status = Some("running".into());
         assert!(went_on(&runs, "2026-12-04T08:06", "2026-12-04T08:19").is_empty(), "not before it ended");
         assert_eq!(one_turn(&runs, 4), ["thanks"]);
+    }
+
+    #[test]
+    fn edits_wait_in_memory_for_one_write_and_keep_their_order() {
+        // MC-239: many checks' edits, one file write; a read in between sees every edit.
+        let dir = std::env::temp_dir().join(format!("loop-rounds-cache-{}", std::process::id()));
+        let file = dir.join("l1.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        for n in 0..40 {
+            edit_cached(file.clone(), "run-1", |round| round.files.push(File { path: format!("f{n}"), ..File::default() }));
+        }
+        assert!(!file.exists(), "nothing is written per edit");
+        assert_eq!(cache().rounds[&file]["run-1"].files.len(), 40);
+        assert_eq!(cache().rounds[&file]["run-1"].files[39].path, "f39", "edits keep the order they were made in");
+        flush_dirty();
+        let on_disk = read_file(&file);
+        assert_eq!(on_disk["run-1"].files.len(), 40);
+        assert!(!cache().dirty.contains(&file), "a flushed file is clean");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// MC-239 benchmark: 2000 check edits to one loop's rounds, in memory against the whole file read and written every time.
+    #[test]
+    fn cached_edits_are_cheaper_than_rewriting_the_file_each_time() {
+        let dir = std::env::temp_dir().join(format!("loop-rounds-bench-{}", std::process::id()));
+        let cached = dir.join("cached.json");
+        let plain = dir.join("plain.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        let started = std::time::Instant::now();
+        for n in 0..300 {
+            edit_cached(cached.clone(), "r", |round| round.files.push(File { path: format!("f{n}"), ..File::default() }));
+        }
+        flush_dirty();
+        let with_cache = started.elapsed();
+        let started = std::time::Instant::now();
+        for n in 0..300 {
+            let mut rounds = read_file(&plain);
+            rounds.entry("r".into()).or_default().files.push(File { path: format!("f{n}"), ..File::default() });
+            write_file(&plain, &rounds);
+        }
+        let without = started.elapsed();
+        eprintln!("loop_rounds 300 edits: cached {with_cache:?}, file each time {without:?}");
+        assert!(with_cache < without, "{with_cache:?} should be under {without:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
