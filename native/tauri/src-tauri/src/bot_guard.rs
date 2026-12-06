@@ -290,7 +290,13 @@ mod tests {
         for language in mighty_core::locale::LANGUAGES {
             let l = Locale::new(language);
             let text = lines(&l, &spec, "an agent", "manual", "/Users/kim", &[]).join("\n");
-            for part in ["1. check [shell]: npm test --hidden-flag", "2. pick [decide]", "quiet | fix", "3. work [develop]: Fix it (when steps.pick.route == fix)", "4. tell [report]: done"] {
+            for part in [
+                "1. check [shell]: npm test --hidden-flag",
+                "2. pick [decide]",
+                "quiet | fix",
+                "3. work [develop]: Fix it (when steps.pick.route == fix)",
+                "4. tell [report]: done",
+            ] {
                 assert!(text.contains(part), "{language}: {part}\n{text}");
             }
             assert!(!text.contains("automation.steps"), "{language}: {text}");

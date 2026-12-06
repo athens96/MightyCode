@@ -5582,5 +5582,7 @@
   "phone.bots.pause.resumed": "已恢复机器人。",
   "phone.bots.unmute": "打开通知",
   "phone.bots.toast.muted": "已关闭 @{handle} 的通知。",
-  "phone.bots.toast.unmuted": "已打开 @{handle} 的通知。"
+  "phone.bots.toast.unmuted": "已打开 @{handle} 的通知。",
+  "bot.draft.secret": "草稿中含有看起来像密码或密钥的内容,因此未显示。请不要在描述中包含这类值,然后重试。",
+  "automation.jobs.stepsOf": "{job}:{count} 个步骤"
 }

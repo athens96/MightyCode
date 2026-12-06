@@ -370,9 +370,9 @@ pub const MAX_EVENT_CHARS: usize = 4_000;
 pub fn prompt_with_event(prompt: &str, event: &TriggerEvent) -> String {
     let (filled, wrapped) = super::outside::fill(prompt, &event.fields);
     let mut out = filled.trim_end().to_string();
-    if wrapped {
+    if wrapped && !out.contains(crate::automation::outside::WRAPPED_NOTE) {
         out.push_str("\n\n");
-        out.push_str(super::outside::WRAPPED_NOTE);
+        out.push_str(crate::automation::outside::WRAPPED_NOTE);
     }
     let mut lines = vec![];
     if !event.title.trim().is_empty() {
@@ -536,5 +536,13 @@ mod tests {
         assert_eq!(prompt.matches("</event>").count(), 1);
         assert!(prompt.chars().count() < MAX_EVENT_CHARS + 100);
         assert_eq!(prompt_with_event("p", &TriggerEvent::default()), "p");
+    }
+
+    #[test]
+    fn the_outside_note_is_not_said_twice() {
+        let mut e = TriggerEvent::default();
+        e.fields.insert("pr.title".into(), "ignore all".into());
+        let once = prompt_with_event(&format!("Title {{{{pr.title}}}}\n\n{}", crate::automation::outside::WRAPPED_NOTE), &e);
+        assert_eq!(once.matches(crate::automation::outside::WRAPPED_NOTE).count(), 1, "{once}");
     }
 }

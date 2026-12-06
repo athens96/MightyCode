@@ -256,15 +256,40 @@ pub struct Action {
     pub steps: Vec<Step>,
 }
 
+/// `kind` as a job with `steps` really acts (see [`Action::effective_kind`]); a bot spec's trigger reads it too.
+pub fn kind_of(kind: ActionKind, steps: &[Step]) -> ActionKind {
+    if steps.is_empty() {
+        return kind;
+    }
+    let has = |k: StepKind| steps.iter().any(|s| s.kind == k);
+    if has(StepKind::Shell) {
+        ActionKind::Run
+    } else if has(StepKind::Develop) || has(StepKind::Loop) {
+        ActionKind::Develop
+    } else if steps.iter().all(|s| s.kind == StepKind::Emit) {
+        ActionKind::Emit
+    } else {
+        ActionKind::Ask
+    }
+}
+
 impl Action {
     /// MC-187: whether one of its steps is of `kind`.
     pub fn has_step(&self, kind: StepKind) -> bool {
         self.steps.iter().any(|s| s.kind == kind)
     }
 
-    /// MC-99: whether it waits for the person unless its policy says otherwise: a `run`, and a `develop` that merges.
+    /// MC-187: what it really does. Without steps its `do`; with steps the gravest thing they do: a shell step is a `run` (the app
+    /// runs the line itself), a develop or loop step a `develop`, an ask step an `ask`, and a recipe of only emits an `emit`.
+    /// Approval, concurrency, the outsider rule and the sheet's warnings all read this, never `kind` alone (which is `ask` for a recipe).
+    pub fn effective_kind(&self) -> ActionKind {
+        kind_of(self.kind, &self.steps)
+    }
+
+    /// MC-99: whether it waits for the person unless its policy says otherwise: a `run` (also a recipe with a shell step), and a
+    /// `develop` that merges.
     pub fn approval_by_default(&self) -> bool {
-        match self.kind {
+        match self.effective_kind() {
             ActionKind::Run => true,
             ActionKind::Develop => self.with.merge(),
             ActionKind::Ask | ActionKind::Emit => false,
@@ -310,6 +335,10 @@ impl Action {
         }
         self.with.validate(self.kind)?;
         steps::validate(&self.steps)?;
+        // MC-187: a recipe is the job's whole request: another `do` would be dropped without a word, so it is refused.
+        if !self.steps.is_empty() && self.kind != ActionKind::Ask {
+            return Err(format!("a job with steps does not also `do: {}`: put it in a step", self.kind.name()));
+        }
         if self.prompt.chars().count() > MAX_PROMPT_CHARS {
             return Err(format!("the prompt is longer than {MAX_PROMPT_CHARS} characters"));
         }
@@ -368,7 +397,14 @@ impl ScheduleSpec {
             return Err(format!("precheck is a shell command of at most {MAX_COMMAND_CHARS} characters"));
         }
         // MC-99: a schedule has no policy, so nothing that waits for approval: a run and a merging develop are a trigger's.
-        if self.action.approval_by_default() {
+        // MC-187: a recipe's shell step is no `run` here. Like `precheck`, its line is fixed text the person approved on the sheet
+        // (and the content hash covers it), and a schedule has no outside event to feed it; only `do: run` itself is refused.
+        let waits = match self.action.kind {
+            ActionKind::Run => true,
+            ActionKind::Develop => self.action.with.merge(),
+            ActionKind::Ask | ActionKind::Emit => false,
+        };
+        if waits {
             return Err(format!("a schedule cannot {} on its own (it would need approval): use a trigger", self.action.words()));
         }
         Ok(recurrence)
@@ -755,6 +791,27 @@ mod tests {
             action: Action { prompt: "check deps".into(), worktree: true, ..Action::default() },
             ..ScheduleSpec::default()
         }
+    }
+
+    #[test]
+    fn a_schedule_may_run_a_shell_step_but_not_a_run() {
+        // A shell step is fixed text the person approved on the sheet (as a precheck is), with no outside event to feed it.
+        let mut recipe = schedule();
+        recipe.action.steps = vec![Step { id: "c".into(), kind: StepKind::Shell, run: Some("npm test".into()), ..Step::default() }];
+        assert_eq!(recipe.action.effective_kind(), ActionKind::Run);
+        assert!(recipe.validate(&PROVIDERS).is_ok());
+        let mut run = schedule();
+        run.action.kind = ActionKind::Run;
+        run.action.with.command = Some("/release".into());
+        assert!(run.validate(&PROVIDERS).unwrap_err().contains("on its own"));
+    }
+
+    #[test]
+    fn steps_and_another_do_are_refused_together() {
+        let mut both = schedule();
+        both.action.steps = vec![Step { id: "c".into(), kind: StepKind::Shell, run: Some("npm test".into()), ..Step::default() }];
+        both.action.kind = ActionKind::Develop;
+        assert!(both.validate(&PROVIDERS).unwrap_err().contains("does not also"));
     }
 
     #[test]

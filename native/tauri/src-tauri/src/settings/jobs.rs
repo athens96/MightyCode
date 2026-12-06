@@ -468,6 +468,11 @@ pub fn preset_for_bot(host: &Arc<Host>, workspace: &str, handle: &str, agent: &s
 }
 
 /// A time as the box shows it: local, to the minute.
+/// MC-187: a job's steps, one line each (`1. check [shell]: npm test`).
+fn step_lines(job: &Job) -> Vec<String> {
+    job.action().steps.iter().enumerate().map(|(i, step)| mighty_core::automation::steps::describe(step, i + 1)).collect()
+}
+
 fn shown_time(at: DateTime<Utc>) -> String {
     at.with_timezone(&Local).format("%m-%d %H:%M").to_string()
 }
@@ -595,6 +600,14 @@ pub fn jobs(host: &Arc<Host>, ui: &mut Ui) -> El {
             .enabled(host.writes());
             let words = locale.get_with("automation.jobs.yamlPending", &[("hash", &status.hash[..status.hash.len().min(12)])]);
             rows.add(ui.settings_labeled(ui.settings_text(words, TextStyle::size(12.0)), approve, false));
+            // MC-187: what the approval would let run: each recipe of `.mighty.yaml` with its steps and shell commands.
+            for job in
+                automation::jobs().iter().filter(|j| j.workspace == workspace && j.origin == Origin::Yaml && !j.action().steps.is_empty())
+            {
+                let steps = &job.action().steps;
+                let head = locale.get_with("automation.jobs.stepsOf", &[("job", job.name()), ("count", &steps.len().to_string())]);
+                rows.add(caption(ui, [vec![head], step_lines(job)].concat().join("\n")).aid("settings-jobs-yaml-steps"));
+            }
         }
     }
 
@@ -755,6 +768,11 @@ fn job_row(
     }
     if !facts.is_empty() {
         lines.push(caption(ui, facts.join(" · ")));
+    }
+    // MC-187: its recipe, step by step (each shell command shown).
+    let recipe = step_lines(job);
+    if !recipe.is_empty() {
+        lines.push(caption(ui, recipe.join("\n")).aid(format!("{aid}-steps")));
     }
     if let Item::Trigger(TriggerSpec { on: TriggerSource::Webhook { .. }, .. }) = &job.item {
         let port = listening.unwrap_or_else(|| automation::listener_settings().port);

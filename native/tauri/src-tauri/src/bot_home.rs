@@ -84,9 +84,9 @@ fn onboarding(host: &Host, pane: &str, handle: &str, jobs: &[Job], records: &[Ru
     }
     let folder = {
         let view = host.view();
-        view.snapshot.session(pane).and_then(|s| {
-            s.working_folder.clone().or_else(|| view.snapshot.workspace(s.workspace_id()).map(|w| w.path().to_string()))
-        })
+        view.snapshot
+            .session(pane)
+            .and_then(|s| s.working_folder.clone().or_else(|| view.snapshot.workspace(s.workspace_id()).map(|w| w.path().to_string())))
     };
     let mut facts = vec![];
     if let Some(folder) = folder.as_deref().filter(|f| !f.is_empty()) {

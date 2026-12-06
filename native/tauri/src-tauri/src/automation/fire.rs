@@ -266,7 +266,7 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
     let (job, action) = if action.steps.is_empty() {
         (job, action)
     } else {
-        match super::pipeline::run(host, &job, &id, event.as_ref()).await {
+        match super::pipeline::run(host, &job, &id, event.as_ref(), asked).await {
             super::pipeline::Next::Work(next) => {
                 let action = next.action().clone();
                 (*next, action)

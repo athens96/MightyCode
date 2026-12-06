@@ -39,10 +39,11 @@ pub fn compute<'a>(records: impl IntoIterator<Item = &'a RunRecord>, now: DateTi
         if at < since || at > now + Duration::minutes(5) {
             continue;
         }
-        // A skip with no error is a quiet one (nothing to do now); one with a reason (budget, asleep) is a run that did not happen.
+        // Only a precheck's "nothing to do" is a quiet pass (`skip_quietly` counts it in `times`); 모두 멈춤, a missed catch-up, a
+        // budget or a sleeping bot are skips that did not happen for another reason.
         if record.state == RecordState::Skipped {
             if record.error.is_none() {
-                m.quiet = m.quiet.saturating_add(record.times.max(1));
+                m.quiet = m.quiet.saturating_add(record.times);
             }
             continue;
         }
@@ -94,7 +95,9 @@ mod tests {
         let mut over = at(record("g", RecordState::Skipped), 1, now);
         over.error = Some("budget".into());
         let old = at(record("h", RecordState::Done), 20, now);
-        let all = [done, done2, failed, retry, stopped, quiet, over, old];
+        // 모두 멈춤 and a missed catch-up are skips with no error and no `times`: not quiet passes.
+        let paused = at(record("i", RecordState::Skipped), 1, now);
+        let all = [done, done2, failed, retry, stopped, quiet, over, old, paused];
         let week = compute(&all, now, 7);
         assert_eq!((week.runs, week.done, week.failed, week.quiet, week.interventions), (5, 3, 1, 40, 2));
         assert_eq!(week.success_percent, Some(75));

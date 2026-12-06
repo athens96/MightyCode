@@ -61,16 +61,24 @@ fn work_action(base: &Action, step: &Step, prompt: String) -> Action {
     action
 }
 
-/// The text of a step with the earlier steps' values and the event's fields filled in.
-fn filled(text: &str, results: &BTreeMap<String, StepResult>, event: Option<&TriggerEvent>) -> Result<String, String> {
-    let text = steps::fill(text, results, false)?;
+/// The text of a step the pipeline itself sends (a decide's question, a report's words) with the earlier steps' values and the
+/// event's fields filled in. The steps go first and break the `{{` of what they printed (`steps::fill_parts`), so no step's output
+/// opens a placeholder of the event pass; `note`: whether the "this came from outside" line follows a wrapped value.
+fn filled(text: &str, results: &BTreeMap<String, StepResult>, event: Option<&TriggerEvent>, note: bool) -> Result<String, String> {
+    let text = if note { steps::fill(text, results, false)? } else { steps::fill_parts(text, results, false)?.0 };
     Ok(match event {
         Some(event) => prompt_with_event(&text, event),
         None => text,
     })
 }
 
-async fn shell(host: &Arc<Host>, job: &Job, step: &Step, results: &BTreeMap<String, StepResult>, event: Option<&TriggerEvent>) -> Result<StepResult, String> {
+async fn shell(
+    host: &Arc<Host>,
+    job: &Job,
+    step: &Step,
+    results: &BTreeMap<String, StepResult>,
+    event: Option<&TriggerEvent>,
+) -> Result<StepResult, String> {
     let template = step.run.as_deref().unwrap_or("");
     let command = steps::fill(template, results, true)?;
     if let Some((field, _)) = event.and_then(|e| outside::unsafe_value(&command, e)) {
@@ -105,10 +113,18 @@ async fn decide(
     results: &BTreeMap<String, StepResult>,
     event: Option<&TriggerEvent>,
 ) -> Result<StepResult, String> {
-    let question = filled(step.prompt.as_deref().unwrap_or(""), results, event)?;
+    let question = filled(step.prompt.as_deref().unwrap_or(""), results, event, true)?;
     let prompt = steps::decide_prompt(&question, &step.routes);
     let action = job.action();
-    let answer = crate::advisor::ask_within(host, action.agent(), step.model.as_deref().or(action.model.as_deref()), &prompt, &job.workspace_path, DECIDE_LIMIT).await?;
+    let answer = crate::advisor::ask_within(
+        host,
+        action.agent(),
+        step.model.as_deref().or(action.model.as_deref()),
+        &prompt,
+        &job.workspace_path,
+        DECIDE_LIMIT,
+    )
+    .await?;
     let spent = answer.cost_usd;
     let decision = steps::parse_decision(&answer.body, &step.routes);
     with_history(host, |h| {
@@ -121,14 +137,26 @@ async fn decide(
 }
 
 /// Runs `job`'s steps for the record `id`; each step's line goes into the record as it ends.
-pub async fn run(host: &Arc<Host>, job: &Job, id: &str, event: Option<&TriggerEvent>) -> Next {
+pub async fn run(host: &Arc<Host>, job: &Job, id: &str, event: Option<&TriggerEvent>, asked: bool) -> Next {
     let base = job.action().clone();
     let mut results: BTreeMap<String, StepResult> = BTreeMap::new();
     let mut lines: Vec<StepRun> = vec![];
     let mut work: Option<Action> = None;
     let mut failed: Option<String> = None;
     for step in &base.steps {
-        let mut line = StepRun { id: step.id.clone(), kind: step.kind.name().into(), state: StepState::Skipped, ms: 0, exit: None, route: None, note: None };
+        // 모두 멈춤 stops a recipe that is already running too, between its steps; what a person started goes on.
+        if !asked && super::paused() {
+            return Next::Quiet(host.locale.get("automation.paused.skip"));
+        }
+        let mut line = StepRun {
+            id: step.id.clone(),
+            kind: step.kind.name().into(),
+            state: StepState::Skipped,
+            ms: 0,
+            exit: None,
+            route: None,
+            note: None,
+        };
         if let Some(why) = failed.as_ref().map(|_| "an earlier step failed".to_string()).or_else(|| {
             let gate = step.gate().ok().flatten()?;
             (!gate.holds(&results)).then(|| format!("when {} did not hold", step.when.as_deref().unwrap_or_default()))
@@ -138,7 +166,8 @@ pub async fn run(host: &Arc<Host>, job: &Job, id: &str, event: Option<&TriggerEv
             line.note = Some("another step is the work".into());
         } else if step.kind.is_work() {
             let started = Instant::now();
-            match filled(step.prompt.as_deref().unwrap_or(""), &results, event) {
+            // The work request is filled with the steps only: `fire` fills the event into it once, as it does any request.
+            match steps::fill(step.prompt.as_deref().unwrap_or(""), &results, false) {
                 Ok(prompt) => {
                     work = Some(work_action(&base, step, prompt));
                     line.state = StepState::Done;
@@ -183,6 +212,9 @@ pub async fn run(host: &Arc<Host>, job: &Job, id: &str, event: Option<&TriggerEv
         let step = lines.iter().find(|l| l.state == StepState::Failed).map(|l| l.id.clone()).unwrap_or_default();
         return Next::Failed(host.locale.get_with("automation.steps.failed", &[("step", &step), ("reason", &why)]));
     }
+    if !asked && super::paused() {
+        return Next::Quiet(host.locale.get("automation.paused.skip"));
+    }
     match work {
         Some(action) => Next::Work(Box::new(with_action(job, action))),
         None => {
@@ -192,18 +224,31 @@ pub async fn run(host: &Arc<Host>, job: &Job, id: &str, event: Option<&TriggerEv
     }
 }
 
-fn emit(host: &Arc<Host>, job: &Job, step: &Step, results: &BTreeMap<String, StepResult>, event: Option<&TriggerEvent>) -> Result<StepResult, String> {
+fn emit(
+    host: &Arc<Host>,
+    job: &Job,
+    step: &Step,
+    results: &BTreeMap<String, StepResult>,
+    event: Option<&TriggerEvent>,
+) -> Result<StepResult, String> {
     let mut data = BTreeMap::new();
     for (key, value) in &step.data {
-        data.insert(key.clone(), steps::fill(value, results, false)?);
+        data.insert(key.clone(), steps::fill_parts(value, results, false)?.0);
     }
     let with = With { event: step.event.clone(), data, ..With::default() };
     let action = Action { kind: ActionKind::Emit, with, mode: FireMode::New, ..Action::default() };
     super::chain::emit_action(host, job, &action, event).map(|words| StepResult { output: words, ..StepResult::default() })
 }
 
-fn report(host: &Arc<Host>, job: &Job, id: &str, step: &Step, results: &BTreeMap<String, StepResult>, event: Option<&TriggerEvent>) -> Result<StepResult, String> {
-    let words = filled(step.prompt.as_deref().unwrap_or(""), results, event)?;
+fn report(
+    host: &Arc<Host>,
+    job: &Job,
+    id: &str,
+    step: &Step,
+    results: &BTreeMap<String, StepResult>,
+    event: Option<&TriggerEvent>,
+) -> Result<StepResult, String> {
+    let words = filled(step.prompt.as_deref().unwrap_or(""), results, event, false)?;
     let Some(handle) = job.action().bot() else { return Err(host.locale.get("automation.steps.noBot")) };
     crate::bot_report::from_step(host, id, job.name(), &handle, &words);
     Ok(StepResult { output: words, ..StepResult::default() })

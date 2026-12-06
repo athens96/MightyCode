@@ -95,14 +95,13 @@ pub fn risks(spec: &BotSpec, permission: &str, home: &str) -> Vec<Risk> {
         out.push(Risk::Folder(folder.trim().to_string()));
     }
     for (i, trigger) in spec.triggers.iter().enumerate() {
-        let acts = matches!(trigger.kind, ActionKind::Run) || (trigger.kind == ActionKind::Develop && trigger.with.merge());
+        let kind = crate::automation::spec::kind_of(trigger.kind, &trigger.steps);
+        let acts = matches!(kind, ActionKind::Run) || (kind == ActionKind::Develop && trigger.with.merge());
         let asks = trigger.policy.approve.unwrap_or(acts);
         if acts && !asks {
             out.push(Risk::Unattended(name_of(trigger, i + 1)));
         }
-        let works = matches!(trigger.kind, ActionKind::Develop | ActionKind::Run)
-            || (trigger.kind == ActionKind::Ask && reach(permission) >= 3)
-            || trigger.steps.iter().any(|s| matches!(s.kind, StepKind::Develop | StepKind::Loop));
+        let works = matches!(kind, ActionKind::Develop | ActionKind::Run) || (kind == ActionKind::Ask && reach(permission) >= 3);
         if from_outside(&trigger.on) && works && !asks && trigger.conditions.is_empty() {
             out.push(Risk::OutsideInput(name_of(trigger, i + 1)));
         }
@@ -195,5 +194,24 @@ mod tests {
             assert!(wide_folder(wide, "C:\\Users\\kim"), "{wide}");
         }
         assert!(!wide_folder("D:\\work", "C:\\Users\\kim"));
+    }
+
+    #[test]
+    fn a_recipe_s_shell_step_is_a_run_to_the_sheet() {
+        let shell = |approve: Option<bool>| {
+            let mut trigger = serde_json::json!({
+                "name": "pr", "on": {"type": "github", "events": ["pr_opened"]},
+                "steps": [{"id": "t", "do": "shell", "run": "npm test"}, {"id": "w", "do": "ask", "prompt": "fix"}]
+            });
+            if let Some(a) = approve {
+                trigger["policy"] = serde_json::json!({ "approve": a });
+            }
+            spec(serde_json::json!({"name": "a", "budgetPerDay": 1.0, "triggers": [trigger]}))
+        };
+        assert_eq!(risks(&shell(None), "manual", "/Users/kim"), vec![Risk::Shell("npm test".into())], "it asks by default, as a run does");
+        assert_eq!(
+            risks(&shell(Some(false)), "manual", "/Users/kim"),
+            vec![Risk::Unattended("pr".into()), Risk::OutsideInput("pr".into()), Risk::Shell("npm test".into())]
+        );
     }
 }

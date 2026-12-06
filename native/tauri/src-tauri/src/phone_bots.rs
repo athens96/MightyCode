@@ -346,7 +346,9 @@ pub fn check(action: &BotAction, seen: &Seen, device: &str, l: &mighty_core::loc
             Ok(Target::Bot { pane: pane.clone(), job: Some(chosen.clone()) })
         }
         BotAction::PauseAll { .. } | BotAction::ResumeAll => Ok(Target::All),
-        BotAction::Mute { handle, .. } | BotAction::Sleep { handle, .. } => bot(handle).map(|(_, pane, _)| Target::Bot { pane: pane.clone(), job: None }),
+        BotAction::Mute { handle, .. } | BotAction::Sleep { handle, .. } => {
+            bot(handle).map(|(_, pane, _)| Target::Bot { pane: pane.clone(), job: None })
+        }
         BotAction::ReportRead(id) | BotAction::ReportRerun(id) => {
             let (_, reruns) =
                 seen.reports.iter().find(|(r, _)| r == id).ok_or_else(|| refusal(404, l.get("remote.error.reportNotFound")))?;
@@ -641,7 +643,13 @@ mod tests {
         let mut sleeping = bot("p2", "문서", Some("ws-1"));
         sleeping.asleep = true;
         let rows = vec![
-            PhoneBot { bot: independent, facts: Some(facts("run")), jobs: vec!["PR review".into(), "Daily".into()], muted: false, home: None },
+            PhoneBot {
+                bot: independent,
+                facts: Some(facts("run")),
+                jobs: vec!["PR review".into(), "Daily".into()],
+                muted: false,
+                home: None,
+            },
             PhoneBot { bot: sleeping, facts: Some(facts("idle")), jobs: vec![], muted: false, home: None },
         ];
         let value = payload(&rows, &[report("r1", "needs", false), report("r0", "ok", false)], &[approval("a1")], false);
@@ -785,7 +793,11 @@ mod tests {
         assert_eq!(status(parse(&route(&["bots", "x", "mute"]), &body(json!({"stop": true})))), 400);
         let (l, seen) = (en(), Seen::default());
         let legacy = mighty_platform::pairing::identity_file::LEGACY;
-        assert_eq!(check(&BotAction::PauseAll { stop: true }, &seen, legacy, &l).unwrap(), Target::All, "the emergency stop is for every phone");
+        assert_eq!(
+            check(&BotAction::PauseAll { stop: true }, &seen, legacy, &l).unwrap(),
+            Target::All,
+            "the emergency stop is for every phone"
+        );
         assert_eq!(status(check(&BotAction::ResumeAll, &seen, legacy, &l)), 403, "a release lets work start");
         assert_eq!(check(&BotAction::ResumeAll, &seen, "phone-1", &l).unwrap(), Target::All);
         assert_eq!(status(check(&BotAction::Mute { handle: "nobody".into(), on: true }, &seen, "phone-1", &l)), 404);

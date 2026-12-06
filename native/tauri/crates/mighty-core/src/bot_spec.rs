@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::automation::condition::Condition;
 use crate::automation::policy::Policy;
-use crate::automation::steps::Step;
 use crate::automation::spec::{Action, ActionKind, CatchUp, FireMode, ScheduleSpec, SourceRead, TriggerSource, TriggerSpec, With};
+use crate::automation::steps::Step;
 use crate::model::{BOT_INSTRUCTIONS_LIMIT, PaneBot, USAGE_LIMIT_PROVIDERS};
 
 /// The most schedules, and triggers, one spec makes.
@@ -69,7 +69,16 @@ pub struct BotTrigger {
 impl BotTrigger {
     /// A trigger on `on` that asks `prompt` (every event, no policy).
     pub fn ask(on: TriggerSource, prompt: String) -> BotTrigger {
-        BotTrigger { name: None, on, conditions: vec![], prompt, kind: ActionKind::Ask, with: With::default(), policy: Policy::default(), steps: vec![] }
+        BotTrigger {
+            name: None,
+            on,
+            conditions: vec![],
+            prompt,
+            kind: ActionKind::Ask,
+            with: With::default(),
+            policy: Policy::default(),
+            steps: vec![],
+        }
     }
 }
 
@@ -96,7 +105,16 @@ struct BotTriggerRead {
 impl From<BotTriggerRead> for BotTrigger {
     fn from(read: BotTriggerRead) -> BotTrigger {
         let (on, conditions) = read.on.with(read.conditions);
-        BotTrigger { name: read.name, on, conditions, prompt: read.prompt, kind: read.kind, with: read.with, policy: read.policy, steps: read.steps }
+        BotTrigger {
+            name: read.name,
+            on,
+            conditions,
+            prompt: read.prompt,
+            kind: read.kind,
+            with: read.with,
+            policy: read.policy,
+            steps: read.steps,
+        }
     }
 }
 
@@ -402,7 +420,9 @@ mod tests {
     #[test]
     fn a_spec_may_start_paused() {
         let json = |paused: &str| {
-            format!(r#"{{"name":"a","schedules":[{{"cron":"0 9 * * *","prompt":"p"}}],"triggers":[{{"on":{{"type":"webhook"}},"prompt":"p"}}]{paused}}}"#)
+            format!(
+                r#"{{"name":"a","schedules":[{{"cron":"0 9 * * *","prompt":"p"}}],"triggers":[{{"on":{{"type":"webhook"}},"prompt":"p"}}]{paused}}}"#
+            )
         };
         let on = BotSpec::parse(&json("")).unwrap();
         let (s, t) = on.jobs("a");

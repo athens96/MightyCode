@@ -187,16 +187,13 @@ pub fn mark_outside(event: &mut TriggerEvent) {
 /// the action develops, runs a command, or asks an agent that works without asking (`permission`, the bot's own mode).
 /// `policy.approve: false` is the person's word that it need not.
 pub fn asks_first(policy: &Policy, action: &Action, event: &TriggerEvent, permission: &str) -> bool {
-    use super::steps::StepKind;
     policy.approve.is_none()
         && is_outsider(event)
-        && (action.has_step(StepKind::Develop)
-            || action.has_step(StepKind::Loop)
-            || match action.kind {
-                ActionKind::Develop | ActionKind::Run => true,
-                ActionKind::Ask => matches!(permission, "fullAccess" | "auto"),
-                ActionKind::Emit => false,
-            })
+        && match action.effective_kind() {
+            ActionKind::Develop | ActionKind::Run => true,
+            ActionKind::Ask => matches!(permission, "fullAccess" | "auto"),
+            ActionKind::Emit => false,
+        }
 }
 
 #[cfg(test)]
@@ -302,5 +299,27 @@ mod tests {
         assert!(!asks_first(&Policy::default(), &act(ActionKind::Emit), &e, "fullAccess"));
         let trusted = Policy { approve: Some(false), ..Policy::default() };
         assert!(!asks_first(&trusted, &act(ActionKind::Develop), &e, "fullAccess"));
+    }
+
+    #[test]
+    fn a_recipe_asks_by_what_its_steps_do() {
+        use crate::automation::steps::{Step, StepKind};
+        let step = |kind| Step { id: "s".into(), kind, ..Step::default() };
+        let recipe = |kinds: &[StepKind]| Action { steps: kinds.iter().map(|k| step(*k)).collect(), ..Action::default() };
+        let mut e = event(&[]);
+        mark_outside(&mut e);
+        let ask = |a: &Action| asks_first(&Policy::default(), a, &e, "manual");
+        // A fork's pull request must not run a shell step, a develop or a loop without asking.
+        assert!(ask(&recipe(&[StepKind::Shell, StepKind::Decide, StepKind::Ask])));
+        assert!(ask(&recipe(&[StepKind::Decide, StepKind::Develop])));
+        assert!(ask(&recipe(&[StepKind::Loop])));
+        assert!(!ask(&recipe(&[StepKind::Decide, StepKind::Ask])));
+        assert!(!ask(&recipe(&[StepKind::Emit])));
+        let shell = recipe(&[StepKind::Shell]);
+        assert!(shell.approval_by_default(), "a shell step waits like `do: run`");
+        assert!(Policy::default().approves(&shell));
+        assert_eq!(Policy::default().concurrency(&shell), Some(1));
+        assert_eq!(Policy::default().concurrency(&recipe(&[StepKind::Develop])), Some(1), "M6");
+        assert_eq!(Policy::default().concurrency(&recipe(&[StepKind::Ask])), None);
     }
 }
