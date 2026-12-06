@@ -141,6 +141,15 @@ impl TerminalServer {
                         out.prop_str("type", Some("string"));
                         out.end_object();
                         out.end_object();
+                        // MC-164: the screen size and the theme the page is shown in.
+                        for (field, words) in [("viewport", ["desktop", "phone"]), ("theme", ["light", "dark"])] {
+                            out.name(field);
+                            out.begin_object();
+                            out.prop_str("type", Some("string"));
+                            out.name("enum");
+                            out.strings(&words.map(str::to_string));
+                            out.end_object();
+                        }
                         out.end_object();
                     } else if tool.name == tools::CREATE_BOT || tool.name == tools::UPDATE_BOT {
                         // MC-65: the bot's spec, an object.
@@ -267,12 +276,27 @@ impl TerminalServer {
         let Value::Object(reply_map) = &answer.value else { return refused() };
         let success = reply_map.get("ok") == Some(&Value::Bool(true));
         // The result as the app wrote it (`GetRawText`), and as Wire.Json writes it again (`structuredContent`).
+        // MC-164: a result may carry `images` ([{mimeType, data}], base64): they go out as image content, not as text.
+        let mut images: Vec<(String, String)> = Vec::new();
         let (raw, value) = if success {
             let Some(value) = reply_map.get("result") else { return refused() };
             if answer.writable(value).is_err() {
                 return refused();
             }
-            (raw_member(&reply, "result").unwrap_or_else(|| wire(value)), value.clone())
+            let mut value = value.clone();
+            let mut stripped = false;
+            if let Some(Value::Array(list)) = value.as_object_mut().and_then(|map| map.remove("images")) {
+                stripped = true;
+                for image in list.iter().take(MAXIMUM_IMAGES) {
+                    if let (Some(mime), Some(data)) = (image["mimeType"].as_str(), image["data"].as_str())
+                        && matches!(mime, "image/png" | "image/jpeg")
+                    {
+                        images.push((mime.to_string(), data.to_string()));
+                    }
+                }
+            }
+            let raw = if stripped { wire(&value) } else { raw_member(&reply, "result").unwrap_or_else(|| wire(&value)) };
+            (raw, value)
         } else {
             let Ok(text) = answer.text(reply_map.get("error")) else { return refused() };
             let mut object = serde_json::Map::new();
@@ -288,6 +312,13 @@ impl TerminalServer {
             out.prop_str("type", Some("text"));
             out.prop_str("text", Some(&raw));
             out.end_object();
+            for (mime, data) in &images {
+                out.begin_object();
+                out.prop_str("type", Some("image"));
+                out.prop_str("data", Some(data));
+                out.prop_str("mimeType", Some(mime));
+                out.end_object();
+            }
             out.end_array();
             out.name("structuredContent");
             out.value(&value);
@@ -296,6 +327,9 @@ impl TerminalServer {
         })
     }
 }
+
+/// MC-164: the most images one answer carries.
+const MAXIMUM_IMAGES: usize = 3;
 
 fn wire(value: &Value) -> String {
     let mut out = JsonOut::new();
@@ -330,4 +364,38 @@ fn error(id: &str, code: i64, message: &str) -> String {
     out.end_object();
     out.end_object();
     out.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// MC-164: a result's `images` go out as MCP image content (not as text), beside the findings as text and structured content.
+    #[tokio::test]
+    async fn a_browser_checks_screenshots_are_image_content_and_not_text() {
+        let transport: TerminalTransport = Arc::new(|_tool, _arguments| {
+            Box::pin(async {
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "result": {
+                        "available": true,
+                        "pages": [{"url": "http://localhost:4100/", "screenshot": "tool-1-1.png"}],
+                        "images": [{"mimeType": "image/png", "data": "iVBORw0KGgo="}, {"mimeType": "text/html", "data": "x"}]
+                    }
+                })
+                .to_string())
+            })
+        });
+        let server = TerminalServer::new(transport);
+        let line = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"mighty_browser_check","arguments":{"viewport":"phone","theme":"dark"}}}"#;
+        let answer: Value = serde_json::from_str(&server.handle(line).await.unwrap()).unwrap();
+        let content = answer["result"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2, "the text and the one image of a kind that is allowed: {answer}");
+        assert_eq!(content[0]["type"], "text");
+        assert!(!content[0]["text"].as_str().unwrap().contains("iVBOR"), "the picture is not text too");
+        assert!(content[0]["text"].as_str().unwrap().contains("tool-1-1.png"));
+        assert_eq!((content[1]["type"].as_str(), content[1]["mimeType"].as_str()), (Some("image"), Some("image/png")));
+        assert_eq!(content[1]["data"], "iVBORw0KGgo=");
+        assert!(answer["result"]["structuredContent"].get("images").is_none());
+    }
 }

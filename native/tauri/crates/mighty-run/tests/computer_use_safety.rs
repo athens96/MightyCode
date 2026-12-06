@@ -417,6 +417,7 @@ fn unattended_full_access_run_gets_deny_shims_first_on_path() {
     }
     #[cfg(unix)]
     {
+        #[allow(clippy::disallowed_methods, reason = "the check runs the deny shim itself, as an agent's shell would")]
         let out = std::process::Command::new(dir.join("cua-driver")).output().unwrap();
         assert_eq!(out.status.code(), Some(126));
         assert!(String::from_utf8_lossy(&out.stderr).contains("blocked"));

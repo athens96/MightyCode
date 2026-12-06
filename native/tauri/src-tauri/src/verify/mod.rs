@@ -762,7 +762,27 @@ pub(crate) async fn browser_step(
         Ok(targets) => targets,
         Err(reason) => return BrowserReport::unavailable(reason),
     };
-    browser::check(host, &targets, browser::CheckLimits::VERIFY, prefix).await
+    let allows = allows_for(&scope, &targets, ctx.ssh());
+    let spec = browser::CheckSpec {
+        pane: &ctx.pane,
+        targets: &targets,
+        allows: Some(allows),
+        limits: browser::CheckLimits::VERIFY,
+        look: cdp::Look::DEFAULT,
+        prefix,
+    };
+    browser::check(host, spec).await
+}
+
+/// MC-164: where a visited page's top frame may go: the pane's own addresses, as MC-7's preview allows them (one rule: the preview's
+/// [`crate::preview::Allowed`] and `navigation_allowed`). An SSH workspace's pages are on forwarded local ports, which are the ones allowed.
+fn allows_for(scope: &BrowserScope, targets: &[url::Url], ssh: bool) -> cdp::Allows {
+    let allowed = if ssh {
+        crate::preview::Allowed::new(None, targets.iter().map(url::Url::to_string).collect())
+    } else {
+        crate::preview::Allowed::new(scope.block, scope.detected.clone().into_iter().collect())
+    };
+    std::sync::Arc::new(move |url: &str| crate::preview::session::navigation_allowed(&allowed, url, true))
 }
 
 /// An SSH workspace's addresses through a forward of each port to this computer (MC-33's 로컬로 연결); a local one's as they are.
@@ -812,18 +832,29 @@ pub async fn tool(host: &Arc<Host>, pane_id: &str, arguments: &str) -> Result<Va
     let scope = scope_of(host, &ctx, detected);
     let targets = browser::targets(&base, &paths, &scope)?;
     let prefix = format!("tool-{}", mighty_core::wire::new_id());
-    let report = browser::check(host, &targets, browser::CheckLimits::TOOL, &prefix).await;
+    let spec = browser::CheckSpec {
+        pane: pane_id,
+        targets: &targets,
+        allows: Some(allows_for(&scope, &targets, false)),
+        limits: browser::CheckLimits::TOOL,
+        look: cdp::Look::named(args["viewport"].as_str(), args["theme"].as_str()),
+        prefix: &prefix,
+    };
+    let (report, pictures) = browser::check_with_pictures(host, spec).await;
     if let Some(reason) = &report.unavailable {
         return Ok(json!({ "available": false, "reason": reason }));
     }
     let counts = report.counts();
+    // MC-164: the screenshots go in the answer as images (the MCP server sends them as image content); the answer holds no folder
+    // path, only each file's name.
+    let images: Vec<Value> = pictures.iter().map(|p| json!({ "mimeType": p.mime, "data": p.data })).collect();
     Ok(json!({
         "available": true,
         "browser": report.browser,
         "passed": !report.failed(),
         "counts": counts,
         "pages": report.pages,
-        "screenshotFolder": browser::screenshot_dir(host).to_string_lossy(),
+        "images": images,
     }))
 }
 
@@ -904,7 +935,7 @@ pub fn register(methods: &mut Registry) {
         if !browser::screenshot_name_ok(&name) {
             return Err("Invalid request.".into());
         }
-        let path = browser::screenshot_dir(&host).join(&name);
+        let path = browser::screenshot_dir(&host, &pane_arg(&args)?).join(&name);
         let bytes = tauri::async_runtime::spawn_blocking(move || std::fs::read(path).ok()).await.map_err(|e| e.to_string())?;
         let url = crate::files::web_image_url(bytes, "image/png").ok_or_else(|| host.locale.get("verify.error.screenshotGone"))?;
         Ok(json!({ "url": url }))

@@ -4,7 +4,7 @@
 
 ## 한눈에
 
-- 지금: 에이전트는 dev 서버를 열어 오류와 접근성 요약을 읽을 수 있다. 화면 그림을 받거나 누르지는 못한다. (0.7.1에서는 공식 공개 컴퓨터 유즈 CLI·스킬을 Settings › 구성 요소에서 고정 버전·안전 기본값으로 설치하고 정책으로 제어할 수 있다.)
+- 지금: 에이전트는 dev 서버를 열어 오류와 접근성 요약을 읽고 화면 그림을 받을 수 있다(0.7.2). 누르지는 못한다. (0.7.1에서는 공식 공개 컴퓨터 유즈 CLI·스킬을 Settings › 구성 요소에서 고정 버전·안전 기본값으로 설치하고 정책으로 제어할 수 있다.)
 - 자리: CLI에 든 컴퓨터 유즈는 우리 창에서 안 되거나 확인되지 않아, 앱이 도구로 내야 Claude와 Codex가 함께 쓴다.
 - 첫 묶음(0.7.x, 눈): MC-163 → MC-241 → MC-164. 새 OS 권한이 필요 없고, 루프의 검증에 화면 그림이 붙는다.
 - 그다음(0.8.0, 손): 안전층 뒤에 브라우저 손, 그 뒤에 앱에 넣은 드라이버로 화면 손. 무인 실행(루프·봇·예약)은 화면 손을 쓰지 못한다.
@@ -24,7 +24,7 @@ mighty-terminal MCP 서버의 도구 가운데 웹이나 화면에 닿는 것이
 | 도구 | 보기 | 손 | 범위 |
 |---|---|---|---|
 | `open_url` | 아니요 | 아니요 | 사용자의 기본 브라우저로 http(s) 주소를 열기만 한다 |
-| `mighty_browser_check` | 오류·접근성 요약 | 아니요 | 창의 dev 서버를 창 없는 비공개 프로필 브라우저로 연다. 스크린샷은 저장하고 파일 이름과 모든 창이 함께 쓰는 폴더의 절대 경로를 돌려준다. 답에 그림은 없다 |
+| `mighty_browser_check` | 오류·접근성 요약(눌러 볼 요소에 `[e3]` 같은 번호), 화면 그림 | 아니요 | 창의 dev 서버를 창 없는 비공개 프로필 브라우저로 연다. `viewport`(desktop·phone)와 `theme`(light·dark)를 고를 수 있다. 스크린샷은 창마다 따로 둔 폴더에 저장하고, 답에는 그림(PNG, 600KB를 넘으면 JPEG)과 파일 이름만 넣고 폴더 경로는 넣지 않는다. 페이지가 맨 위 프레임을 허용 주소 밖으로 보내면(리디렉션·스크립트) 막고 그 페이지를 실패로 적는다 |
 
 ## 브라우저 점검을 쓸 수 없거나 덜 보는 때
 
@@ -53,19 +53,19 @@ mighty-terminal MCP 서버의 도구 가운데 웹이나 화면에 닿는 것이
 
 | 항목 | 상태 | 코드에서 찾는 것 | 일감 |
 |---|---|---|---|
-| 도구 답의 그림 | 없음 | `native/tauri/crates/mighty-delegation/src/mcp`의 `"image"` | MC-164 |
-| 브라우저 점검의 이동 차단 | 없음 | `native/tauri/src-tauri/src/verify/cdp.rs`의 `"Fetch.enable"` | MC-164 |
+| 도구 답의 그림 | 있음 | `native/tauri/crates/mighty-delegation/src/mcp`의 `"image"` | MC-164 |
+| 브라우저 점검의 이동 차단 | 있음 | `native/tauri/src-tauri/src/verify/cdp.rs`의 `"Fetch.enable"` | MC-164 |
 | 라이브 프리뷰의 이동 차단(맨 위 프레임만, 페이지 안 프레임과 하위 요청은 막지 않음) | 있음 | `native/tauri/src-tauri/src/preview/session.rs`의 `"Fetch.enable"` | MC-7 |
 | macOS 화면 캡처 | 없음 | `native/tauri/crates/mighty-platform-macos/src`의 `impl ScreenCapture for` | MC-170 |
 | macOS 화면 입력 | 없음 | `native/tauri/crates/mighty-platform-macos/src`의 `impl RemoteInput for` | MC-170 |
 | Windows 화면 캡처 | 없음 | `native/tauri/crates/mighty-platform-windows/src`의 `impl ScreenCapture for` | MC-170 |
 | Windows 화면 입력 | 없음 | `native/tauri/crates/mighty-platform-windows/src`의 `impl RemoteInput for` | MC-170 |
 | 인증 없는 루프백 DevTools 포트를 여는 브라우저 | 없음 | `native/tauri/src-tauri/src/verify/browser.rs`의 `--remote-debugging-port=` | MC-241 |
-| 모든 창이 함께 쓰는 스크린샷 폴더의 경로를 에이전트에게 줌 | 있음 | `native/tauri/src-tauri/src/verify/mod.rs`의 `"screenshotFolder"` | MC-164 |
+| 모든 창이 함께 쓰는 스크린샷 폴더의 경로를 에이전트에게 줌 | 없음 | `native/tauri/src-tauri/src/verify/mod.rs`의 `"screenshotFolder"` | MC-164 |
 
 DevTools 포트: 0.7.2부터(MC-241) 앱이 띄운 브라우저(점검·프리뷰)는 포트를 열지 않고 `--remote-debugging-pipe`로 앱과만 주고받는다. 맥은 자식의 fd 3(읽기)·fd 4(쓰기)로, Windows는 상속 핸들 두 개와 `--remote-debugging-io-pipes=<읽기>,<쓰기>`로 넘긴다. 같은 사용자의 다른 프로그램이나 에이전트의 셸 명령이 붙을 길이 없다. (전에는 루프백 포트에 누구나 붙을 수 있어 도구의 승인과 허용 목록을 셸로 건너뛸 수 있었다.) 로그인 프로필 폴더도 같은 사용자의 셸이 읽을 수 있다. Mac 샌드박스는 앱 데이터 폴더 읽기를 막지만 기본으로 꺼져 있으므로, 로그인 프로필(MC-167)은 샌드박스가 켜진 워크스페이스에서만 쓴다.
 
-스크린샷 폴더: 다른 창과 워크스페이스의 화면도 같은 폴더에 최근 100장이 남는다. 파일을 읽을 수 있는 에이전트는 남의 화면도 볼 수 있다. 그림을 답에 넣으면서(MC-164) 폴더 경로는 빼고 창마다 나눈다.
+스크린샷 폴더: 0.7.2부터(MC-164) 스크린샷은 `verify-screenshots/<창>`에 창마다 따로 최근 100장이 남고, 도구의 답은 폴더 경로를 주지 않는다(그림과 파일 이름만). 이전 버전이 공용 폴더에 남긴 파일은 다음 점검 때 지운다.
 
 화면 캡처와 입력: 직접 구현하지 않고 드라이버(cua-driver)를 앱에 넣어 우리 도구와 정책 뒤에 두는 쪽으로 정했다. 넣을지의 확정은 MC-169의 답을 보고 한다. 넣게 되면 위 표의 화면 캡처·입력 네 줄은 드라이버를 띄우는 코드를 찾는 줄로 바꾼다(MC-170).
 
@@ -95,7 +95,7 @@ DevTools 포트: 0.7.2부터(MC-241) 앱이 띄운 브라우저(점검·프리�
 | `http://192.168.0.10:4100/` | 거절 |
 | `file:///etc/passwd` | 거절 |
 
-`2130706433`은 `127.0.0.1`을 숫자 하나로 쓴 것이라 읽은 뒤에는 같은 주소다. 포트를 쓰지 않으면 80(https는 443)으로 본다. 이 규칙은 처음 여는 주소에만 적용된다. 점검이 연 페이지가 다른 주소로 옮겨 가는 것은 아직 막지 않는다(MC-164).
+`2130706433`은 `127.0.0.1`을 숫자 하나로 쓴 것이라 읽은 뒤에는 같은 주소다. 포트를 쓰지 않으면 80(https는 443)으로 본다. 이 규칙은 처음 여는 주소에 적용되고, 0.7.2부터(MC-164) 점검이 연 탭의 맨 위 프레임이 옮겨 가는 것도 프리뷰와 같은 규칙으로 막는다(`Fetch`로 문서 요청을 멈추고 허용 밖이면 `BlockedByClient`; 페이지 안 프레임과 하위 요청은 막지 않는다).
 
 ## 할 일
 
