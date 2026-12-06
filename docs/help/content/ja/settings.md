@@ -313,6 +313,8 @@ Claudeの行を開くと、{{ui:settings.cliAccounts.resetModelsButton}}と{{ui:
 
 CLIを最初にインストールした方法(npm、Homebrewなど)をそのまま使います。CLIごとの前回のアップデートの結果はそのCLIの行を開くと表示され、プラグインのアップデートの結果は{{ui:settings.components.groupPlugins}}グループの下に表示されます。
 
+アプリには Mighty Code チームが作った Claude Code プラグイン(`mighty-workflow`: 複数のタスクをサブエージェントで並列に実装する `parallel-subagents` スキル)も含まれています。Claude CLI があれば、アプリを開いて少し後にこのプラグインをユーザー範囲にインストールするので、ターミナルで実行した `claude` でも使えます。アプリのアップデートで新しいバージョンが入るとアップデートします。削除したプラグインは、新しいバージョンが出るまで再インストールしません。
+
 ## アプリ情報 {#about}
 {{ui:settings.nav.about}}タブでは、アプリをアップデートし、データの保存場所を確認します。
 - {{ui:settings.appUpdate.sectionTitle}}: 現在のバージョン、自動アップデートのスイッチ、状態とボタン、リリースノートがあります。[アップデート](getting-started.md#update)を参照してください。たたまれた{{ui:settings.advancedTitle}}には{{ui:settings.appUpdate.manifestUrlAddressLabel}}の欄と署名の説明があり、アドレスを入力してあれば最初から開いています。

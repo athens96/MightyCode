@@ -10,6 +10,7 @@
 //! - [`smoke`]: the smoke's fixture snapshots and fake reader (MainWindow.Plugins.cs), so no CLI starts in a smoke.
 
 pub mod browser;
+pub mod bundled;
 pub mod claude;
 pub mod codex;
 pub mod model;

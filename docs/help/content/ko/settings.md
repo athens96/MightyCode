@@ -313,6 +313,8 @@ Claude 줄을 펼치면 {{ui:settings.cliAccounts.resetModelsButton}}, {{ui:sett
 
 CLI를 처음 설치한 방법(npm, Homebrew 등)을 그대로 씁니다. CLI마다 마지막 업데이트의 결과는 그 CLI 줄을 펼치면 보이고, 플러그인 업데이트의 결과는 {{ui:settings.components.groupPlugins}} 묶음 아래에 보입니다.
 
+앱은 Mighty Code 팀이 만든 Claude Code 플러그인(`mighty-workflow`: 여러 일감을 하위 에이전트로 나눠 병렬로 구현하는 `parallel-subagents` 스킬)도 함께 가지고 있습니다. Claude CLI가 있으면 앱을 연 뒤 잠시 후 이 플러그인을 사용자 범위로 설치하므로, 터미널에서 실행한 `claude`에서도 쓸 수 있습니다. 앱 업데이트로 새 버전이 들어오면 업데이트합니다. 지운 플러그인은 새 버전이 나올 때까지 다시 설치하지 않습니다.
+
 ## 앱 정보 {#about}
 {{ui:settings.nav.about}} 탭에서는 앱을 업데이트하고 데이터 저장 위치를 봅니다.
 - {{ui:settings.appUpdate.sectionTitle}}: 지금 버전, 자동 업데이트 스위치, 상태와 단추, 릴리스 노트가 있습니다. [업데이트](getting-started.md#update)를 보세요. 접힌 {{ui:settings.advancedTitle}} 항목에는 {{ui:settings.appUpdate.manifestUrlAddressLabel}} 칸과 서명 안내가 있고, 주소를 넣어 두었으면 처음부터 펼쳐져 있습니다.

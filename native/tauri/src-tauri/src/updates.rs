@@ -79,6 +79,20 @@ fn shared(app: &AppHandle) -> Option<Arc<Host>> {
     app.try_state::<Arc<Host>>().map(|host| host.inner().clone())
 }
 
+/// MC-258 (claude_skills.rs): the app's own Claude marketplace copy in `dir` registered and its `plugins` installed or updated at
+/// user scope, through the shared plugin gate, run from the home folder and cancelled when the app quits. None before the updates
+/// exist.
+pub async fn install_bundled_plugins(
+    host: &Host,
+    dir: &str,
+    market: &mighty_updates::plugins::bundled::BundledMarketplace,
+    plugins: &[String],
+) -> Option<mighty_updates::plugins::bundled::BundledInstallResult> {
+    let updates = of(host)?;
+    let home = Workspace { name: Some("Home".into()), path: Some(home()), ..Workspace::default() };
+    Some(updates.operations.install_bundled(&home, dir, market, plugins, &updates.closing, None).await)
+}
+
 /// The user's profile folder, where the automatic plugin update runs and the native Claude install lives.
 fn home() -> String {
     std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default()

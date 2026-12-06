@@ -24,7 +24,7 @@
 #     14.0, both URL schemes, the usage strings, NSLocalNetworkUsageDescription and Bonjour's _mightyclaude._tcp, CFBundleVersion the
 #     commit count, the update address and key) without NSPrincipalClass and with MightyEngine=tauri; the *.lproj InfoPlist.strings,
 #     MightyCode.icns, mightycode.png, ThirdPartyLicenses, Ghostty's runtime resources in Ghostty.app's layout (Resources/ghostty with
-#     shell-integration, Resources/terminfo), pets, mods/mighty-bridge (without tests/) and Agents; no Frameworks folder: no browser
+#     shell-integration, Resources/terminfo), pets, mods/mighty-bridge (without tests/), claude-marketplace (MC-258) and Agents; no Frameworks folder: no browser
 #     engine (there is no in-app browser; web pages open in the default browser) and no WebRTC.framework;
 #  6. signed inside out by scripts/sign-macos.sh: MIGHTY_CODESIGN_IDENTITY (default ad hoc, "-"), under the hardened runtime with a
 #     Developer ID identity or MIGHTY_HARDENED_RUNTIME=1;
@@ -185,6 +185,10 @@ ditto "$GHOSTTY_RESOURCES/terminfo" "$RESOURCES/terminfo"
 ditto "$ROOT/assets/pets" "$RESOURCES/pets"
 # tests/ holds the mod's dev-only checks (and node_modules after npm ci); never ship it.
 rsync -a --exclude /tests "$ROOT/mods/mighty-bridge/" "$RESOURCES/mods/mighty-bridge/"
+# MC-258: the team's own Claude Code plugins (the repository's marketplace), which the app installs into the user's Claude Code.
+mkdir -p "$RESOURCES/claude-marketplace"
+ditto "$ROOT/.claude-plugin" "$RESOURCES/claude-marketplace/.claude-plugin"
+ditto "$ROOT/claude-plugins" "$RESOURCES/claude-marketplace/claude-plugins"
 # The agents' files (Tauri's resource folder is Contents/Resources: runs.rs `agents_directory`).
 mkdir -p "$RESOURCES/Agents"
 find "$ROOT/assets/Agents" -maxdepth 1 -type f -exec cp {} "$RESOURCES/Agents/" \;
@@ -193,7 +197,8 @@ find "$ROOT/assets/Agents" -maxdepth 1 -type f -exec cp {} "$RESOURCES/Agents/" 
 for required in Contents/MacOS/MightyCode Contents/Info.plist Contents/Resources/MightyCode.icns Contents/Resources/ko.lproj/InfoPlist.strings \
     Contents/Resources/ghostty/shell-integration/zsh/.zshenv Contents/Resources/ghostty/shell-integration/bash/ghostty.bash \
     Contents/Resources/terminfo/78/xterm-ghostty Contents/Resources/pets/mighty-raccoon/pet.json \
-    Contents/Resources/mods/mighty-bridge/.claude-plugin/plugin.json Contents/Resources/Agents/pi-ask-user.js \
+    Contents/Resources/mods/mighty-bridge/.claude-plugin/plugin.json Contents/Resources/claude-marketplace/.claude-plugin/marketplace.json \
+    Contents/Resources/Agents/pi-ask-user.js \
     Contents/Resources/Agents/opencode-questions.md Contents/Resources/ThirdPartyLicenses/Ghostty-LICENSE \
     Contents/Resources/ThirdPartyLicenses/rust-crates-NOTICES.txt Contents/Resources/ThirdPartyLicenses/page-packages-NOTICES.txt; do
     [ -f "$APP/$required" ] || fail "the bundle lacks $required"

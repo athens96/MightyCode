@@ -539,6 +539,83 @@ impl ClaudePluginReader {
         };
         work.await.unwrap_or_else(Stop::auto_update)
     }
+
+    /// MC-258: registers the app's own marketplace copy in `marketplace_dir` (or refreshes it when a marketplace of that name is
+    /// registered) and installs or updates each of `plugins` at user scope. Run from `workspace` (the user's home); never beside
+    /// another operation or read.
+    pub async fn install_bundled(
+        &self,
+        workspace: &Workspace,
+        marketplace_dir: &str,
+        market: &super::bundled::BundledMarketplace,
+        plugins: &[String],
+        cancel: &CancellationToken,
+    ) -> super::bundled::BundledInstallResult {
+        use super::bundled::{BundledInstallResult, valid_name};
+        let _operating = match self.core.begin_auto_update(cancel) {
+            Ok(operating) => operating,
+            Err(refused) => return BundledInstallResult::new(&refused.status, refused.detail),
+        };
+        if !valid_name(&market.name) || !paths::rooted(marketplace_dir) || plugins.iter().any(|p| !valid_name(p)) {
+            return BundledInstallResult::new("failed", "invalid marketplace or plugin name");
+        }
+        let core = &self.core;
+        let work = async {
+            let cwd = core.local_directory(workspace.path())?;
+            let (executable, version) = Self::command(core, &cwd, cancel).await?;
+            let snapshot = Self::list(core, &executable, &cwd, &version, cancel).await?;
+            if snapshot.status != status::READY {
+                let kind = if matches!(snapshot.status.as_str(), status::MISSING | status::UNSUPPORTED) { "skipped" } else { "failed" };
+                return Ok(BundledInstallResult::new(kind, snapshot.detail));
+            }
+            let registered = snapshot.marketplaces.iter().any(|m| m.name == market.name);
+            let arguments: Vec<&str> = if registered {
+                vec!["plugin", "marketplace", "update", &market.name]
+            } else {
+                vec!["plugin", "marketplace", "add", marketplace_dir, "--scope", "user"]
+            };
+            let result = match core.runner.run(core.call(&executable, &arguments, &cwd, OPERATION_TIMEOUT), cancel.clone()).await {
+                Ok(result) => result,
+                Err(RunError::Cancelled) => return Err(Stop::Cancelled),
+                Err(RunError::Failed(message)) => return Ok(BundledInstallResult::new("failed", message)),
+            };
+            cancelled(cancel)?;
+            if !registered && (result.timed_out || result.exit_code != 0) {
+                return Ok(BundledInstallResult::new("failed", support::output(&result)));
+            }
+            let mut outcome = BundledInstallResult::new("succeeded", "");
+            for plugin in plugins {
+                cancelled(cancel)?;
+                let id = market.plugin_id(plugin);
+                let present = snapshot.installed.iter().any(|p| p.plugin_id == id && p.scope == "user");
+                let verb = if present { "update" } else { "install" };
+                let call = core.call(&executable, &["plugin", verb, &id, "--scope", "user", "--json"], &cwd, OPERATION_TIMEOUT);
+                let result = match core.runner.run(call, cancel.clone()).await {
+                    Ok(result) => result,
+                    Err(RunError::Cancelled) => return Err(Stop::Cancelled),
+                    Err(RunError::Failed(_)) => {
+                        outcome.failed.push(plugin.clone());
+                        continue;
+                    }
+                };
+                match PluginAutoUpdateResult::claude_outcome(&result) {
+                    "updated" => outcome.installed.push(plugin.clone()),
+                    _ => outcome.failed.push(plugin.clone()),
+                }
+            }
+            if !outcome.failed.is_empty() {
+                outcome.status = "failed".into();
+                outcome.detail = format!("failed: {}", outcome.failed.join(", "));
+            }
+            Ok(outcome)
+        };
+        work.await.unwrap_or_else(|stop| match stop {
+            Stop::Cancelled => BundledInstallResult::new("cancelled", ""),
+            Stop::Failure { status: kind, detail, .. } => {
+                BundledInstallResult::new(if matches!(kind, status::MISSING | status::UNSUPPORTED) { "skipped" } else { "failed" }, detail)
+            }
+        })
+    }
 }
 
 enum Target {

@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "mightycode",
-  "description": "Skills and agents the Mighty Code team works with. Install the external plugins and gstack with scripts/claude/install-skills.sh.",
+  "description": "Claude Code skills made by the Mighty Code team. The Mighty Code app installs them for you.",
   "owner": {
     "name": "Mighty Code"
   },

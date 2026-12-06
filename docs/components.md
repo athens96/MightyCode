@@ -81,3 +81,14 @@ Homebrew, Bun, gstack은 Windows 항목이 없다. gstack의 `./setup`은 bash �
 ## 플러그인
 
 `ComponentCatalog.requiredPlugins`에 등록된 마켓플레이스 플러그인은 해당 CLI가 설치된 경우에만 검사하고, **플러그인 설치**가 기존 Claude/Codex 플러그인 서비스로 사용자 범위에 설치한다. 현재 목록은 비어 있다. Mighty 모드·펫·모바일 리모트가 쓰는 Claude Mod(`mods/mighty-bridge`)는 앱에 내장되어 실행마다 `--plugin-dir`로 연결되므로 에이전트에 따로 설치할 것이 없다.
+
+**팀 스킬 (MC-258).** 저장소는 Claude Code 플러그인 마켓플레이스 `mightycode`(`.claude-plugin/marketplace.json`, 플러그인은 `claude-plugins/`)다. 빌드가 이 두 폴더를 `claude-marketplace`로 앱에 넣는다(Mac `Contents/Resources`, Windows exe 옆).
+- **언제**: 앱을 연 지 20초 뒤에 확인한다. 스모크 실행이나 앱이 기기를 바꿀 수 없는 실행에서는 하지 않는다.
+- **무엇을**: 번들 플러그인 버전이 `<데이터 폴더>/claude-skills.json`에 기록된 버전과 다른 것만 대상이다. 마켓플레이스를 `<데이터 폴더>/claude-marketplace`로 복사한 뒤 순서대로 실행한다.
+  1. `claude plugin marketplace add <복사본> --scope user`. 같은 이름이 이미 등록되어 있으면 `marketplace update <이름>`을 실행한다.
+  2. `claude plugin install <플러그인>@mightycode --scope user --json`. 이미 설치되어 있으면 `plugin update`를 실행한다.
+- **기록**: 성공한 플러그인만 버전을 기록한다. 그래서 같은 버전은 다시 설치하지 않고, 사용자가 지운 플러그인은 새 버전이 나올 때까지 그대로 둔다.
+- **CLI가 없으면**: 기록하지 않고 다음 시작에 다시 확인한다.
+- **다른 플러그인 작업 중이면**: 1분 간격으로 최대 10번 다시 시도한다.
+
+구현: `mighty-updates/src/plugins/bundled.rs`, `ClaudePluginReader::install_bundled`, `src-tauri/src/claude_skills.rs`. 플러그인을 추가하거나 고치는 방법은 [team-skills.md](team-skills.md)를 본다.

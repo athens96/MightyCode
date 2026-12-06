@@ -14,7 +14,7 @@
 #
 # Steps: the version check; npm ci (the page, the Tauri CLI); `tauri build --target <triple>` and MC-43's `mighty.exe` (crates/mighty-cli),
 # both release with the C runtime static through native/tauri/.cargo/config.toml, so RUSTFLAGS must be unset; both exes' PE machine; the
-# staging folder (MightyCode.exe, bin\mighty.exe, claude-mods, Agents, pets, LICENSE.txt, ThirdPartyLicenses, build-info.json) and its required files, exactly
+# staging folder (MightyCode.exe, bin\mighty.exe, claude-mods, claude-marketplace, Agents, pets, LICENSE.txt, ThirdPartyLicenses, build-info.json) and its required files, exactly
 # one MightyCode.exe and no link in it; check-imports.ps1 on both exes (no C runtime DLL); release\MightyCode-windows-<arch>.zip with the exe at its root, at most 512 MiB, and its .sha256; with -Installer the setup
 # program from native/windows/installer/MightyCode.iss and its .sha256. Needs Node, the Rust toolchain with the MSVC linker
 # (scripts/env.ps1 on the development PC) and, with -Installer, Inno Setup 6 (ISCC.exe, or MIGHTY_ISCC). Windows PowerShell 5.1 or 7.
@@ -148,6 +148,10 @@ try {
     $mods = Join-Path $OutputDirectory 'claude-mods'
     New-Item -ItemType Directory -Force $mods | Out-Null
     Get-ChildItem -LiteralPath $bridge -Force | Where-Object { $_.Name -ne 'tests' } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $mods -Recurse }
+    # MC-258: the team's own Claude Code plugins (the repository's marketplace), which the app installs into the user's Claude Code.
+    $marketplace = Join-Path $OutputDirectory 'claude-marketplace'
+    New-Item -ItemType Directory -Force $marketplace | Out-Null
+    foreach ($folder in @('.claude-plugin', 'claude-plugins')) { Copy-Item -LiteralPath (Join-Path $root $folder) -Destination $marketplace -Recurse }
     # The agents' files (assets\Agents, flat).
     $agents = Join-Path $OutputDirectory 'Agents'
     New-Item -ItemType Directory -Force $agents | Out-Null
@@ -174,7 +178,7 @@ try {
     }
     [IO.File]::WriteAllText((Join-Path $OutputDirectory 'build-info.json'), ($info | ConvertTo-Json) + "`n", $utf8)
 
-    foreach ($required in @('MightyCode.exe', 'bin\mighty.exe', 'LICENSE.txt', 'build-info.json', 'claude-mods\.claude-plugin\plugin.json', 'Agents\pi-ask-user.js',
+    foreach ($required in @('MightyCode.exe', 'bin\mighty.exe', 'LICENSE.txt', 'build-info.json', 'claude-mods\.claude-plugin\plugin.json', 'claude-marketplace\.claude-plugin\marketplace.json', 'Agents\pi-ask-user.js',
             'Agents\opencode-questions.md', 'pets\mighty-raccoon\pet.json', 'pets\mighty-raccoon\spritesheet.webp', 'Assets\MightyCode.ico',
             'ThirdPartyLicenses\WebView2-LICENSE.txt', 'ThirdPartyLicenses\WebView2-NOTICE.txt', 'ThirdPartyLicenses\xterm-LICENSE',
             'ThirdPartyLicenses\lucide-LICENSE', 'ThirdPartyLicenses\rust-crates-NOTICES.txt', 'ThirdPartyLicenses\page-packages-NOTICES.txt')) {

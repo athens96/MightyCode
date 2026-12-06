@@ -313,6 +313,8 @@ The agent CLIs are updated separately from the app.
 
 Each CLI is updated the way it was installed (npm, Homebrew and so on). The last update's result for each CLI shows when you open its row, and the plugin updates' results under the {{ui:settings.components.groupPlugins}} group.
 
+The app also carries the Claude Code plugin the Mighty Code team makes (`mighty-workflow`: the `parallel-subagents` skill, which builds several tasks in parallel with subagents). When the Claude CLI is installed, the app installs it at user scope shortly after it opens, so `claude` run in a terminal has it too. An app update with a new version updates it. A plugin you removed is not installed again until a new version ships.
+
 ## About {#about}
 The {{ui:settings.nav.about}} tab updates the app and shows where its data is kept.
 - {{ui:settings.appUpdate.sectionTitle}}: the current version, the automatic-update switch, the state and its button, and the release notes. See [Updates](getting-started.md#update). The folded {{ui:settings.advancedTitle}} group holds the {{ui:settings.appUpdate.manifestUrlAddressLabel}} field and a note about signatures; it is open by itself when an address was entered.

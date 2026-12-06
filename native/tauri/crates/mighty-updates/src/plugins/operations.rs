@@ -218,6 +218,44 @@ impl PluginOperations {
         result
     }
 
+    /// MC-258: the app's own marketplace copy registered and its `plugins` installed or updated at user scope
+    /// ([`ClaudePluginReader::install_bundled`]), under the same app-wide gate. `home` is the user's home folder as a workspace.
+    pub async fn install_bundled(
+        &self,
+        home: &Workspace,
+        marketplace_dir: &str,
+        market: &super::bundled::BundledMarketplace,
+        plugins: &[String],
+        cancel: &CancellationToken,
+        reader_factory: Option<ReaderFactory>,
+    ) -> super::bundled::BundledInstallResult {
+        use super::bundled::BundledInstallResult;
+        let Some(_running) = self.reserve() else { return BundledInstallResult::new("busy", auto_strings::busy()) };
+        let reader = match reader_factory {
+            Some(factory) => factory("claude"),
+            None => {
+                let environment = match &self.environment {
+                    Some(environment) => {
+                        let refreshed = tokio::select! {
+                            _ = cancel.cancelled() => None,
+                            refreshed = environment.resolve(None, false) => Some(refreshed),
+                        };
+                        let Some(refreshed) = refreshed else { return BundledInstallResult::new("cancelled", "") };
+                        refreshed.values
+                    }
+                    None => BTreeMap::new(),
+                };
+                self.reader_with("claude", environment)
+            }
+        };
+        let result = match &reader {
+            ProviderReader::Claude(claude) => claude.install_bundled(home, marketplace_dir, market, plugins, cancel).await,
+            ProviderReader::Codex(_) => BundledInstallResult::new("failed", "not a Claude reader"),
+        };
+        reader.shutdown();
+        result
+    }
+
     /// The install button's call: the browser assembles the arguments from the values the list just returned, runs them through
     /// the reader and reads the result back; this object only decides that it may start at all.
     pub async fn install(

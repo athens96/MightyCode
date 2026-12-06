@@ -38,6 +38,7 @@ mod bot_skills;
 mod bot_wizard;
 mod build_info;
 mod cards;
+mod claude_skills;
 mod companion;
 mod compare;
 mod composer;
@@ -783,6 +784,8 @@ fn main() {
             app.manage(host.clone());
             // C# `BeginAutomaticUpdates`: the automatic updates' 60 s tick from the start (updates.rs, W6-D).
             let _ = updates::of(&host);
+            // MC-258: the team's own Claude Code skills (the shipped `claude-marketplace`) installed into the user's Claude Code.
+            claude_skills::start(&host, platform.paths.data_dir());
             // The user's settings outside the state (the text setting: frame.rs).
             app.manage(platform.prefs.clone());
             // W6's ports: the terminal window, the font families, the HTTPS GET (platform.rs; a smoke's fakes).

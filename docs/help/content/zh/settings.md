@@ -313,6 +313,8 @@ triggers:
 
 更新时沿用 CLI 最初的安装方式（npm、Homebrew 等）。每个 CLI 上次更新的结果在展开该 CLI 一行后显示，插件更新的结果显示在{{ui:settings.components.groupPlugins}}组下方。
 
+应用还自带 Mighty Code 团队制作的 Claude Code 插件（`mighty-workflow`：用子代理并行实现多个任务的 `parallel-subagents` 技能）。安装了 Claude CLI 时，应用会在打开后不久把它安装到用户范围，因此在终端中运行的 `claude` 也能使用。应用更新带来新版本时会更新它。删除的插件在新版本发布前不会再次安装。
+
 ## 关于 {#about}
 在{{ui:settings.nav.about}}标签页中可以更新应用，并查看数据存储位置。
 - {{ui:settings.appUpdate.sectionTitle}}：包括当前版本、自动更新开关、状态和按钮以及发行说明。请参阅[更新](getting-started.md#update)。折叠的{{ui:settings.advancedTitle}}中有{{ui:settings.appUpdate.manifestUrlAddressLabel}}输入框和签名说明；填写过地址时会自动展开。
