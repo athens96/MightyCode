@@ -86,6 +86,8 @@ impl Coordinator {
     /// waits for the next report. A run already recorded, or a child that takes no runs, changes nothing.
     pub(crate) async fn child_run_started_now(&self, id: &str, run_id: &str) {
         let _turn = self.inner.run_turns.lock().await;
+        // MC-120: a new run is past whatever the last one waited on.
+        self.inner.permission_waits.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
         match self.file().child(id) {
             Some(found) if found.run_id.as_deref() != Some(run_id) => {}
             _ => return,
@@ -182,6 +184,13 @@ impl Coordinator {
                 _ => {}
             }
         }
+        // MC-120: a run that ended on actions its agent refused waits for a human, not a failure: the parent hears so, and child_status
+        // can say what was refused and whether the pane's mode changed since.
+        let waiting = if end == ChildRunEnd::Quit { None } else { self.host_permission_wait(id).await };
+        let waiting_mode = match &waiting {
+            Some(_) => self.host_pane_state(id).await.map(|pane| pane.permission_mode),
+            None => None,
+        };
         let context = self.prune_context().await;
         let notice = {
             // Nothing below suspends until the end is saved, so the same end reported twice finds it recorded.
@@ -200,6 +209,7 @@ impl Coordinator {
                 Notice::new(&mighty_core::wire::new_id(), id, child.report_revision, kind, DeliveryLane::Pending)
             };
             let mut notice = None;
+            let unreported = if waiting.is_some() { NoticeKind::WaitingForPermission } else { NoticeKind::EndedWithoutReport };
             let last_merge_head = next.merges.iter().rev().find(|merge| merge.child_id == id).map(|merge| merge.child_head.clone());
             let reported = match (&report, &head) {
                 (Some(read), Some(head)) if Some(&read.digest) != child.report_digest.as_ref() => {
@@ -232,12 +242,12 @@ impl Coordinator {
                 // Nothing new since the report, which still stands: the card can merge it.
                 child = standing;
                 if child.awaited_run_id.as_deref() == Some(run_id) && child.notifies_parent() {
-                    notice = Some(new_notice(&child, NoticeKind::EndedWithoutReport));
+                    notice = Some(new_notice(&child, unreported));
                 }
             } else {
                 child = child.applied(ChildStateEvent::EndWithoutReport);
                 if child.awaited_run_id.as_deref() == Some(run_id) && child.notifies_parent() {
-                    notice = Some(new_notice(&child, NoticeKind::EndedWithoutReport));
+                    notice = Some(new_notice(&child, unreported));
                 }
             }
             next.children[index] = child;
@@ -247,6 +257,13 @@ impl Coordinator {
             self.save_or_keep(&mut state, next, &context);
             notice
         };
+        {
+            let mut waits = self.inner.permission_waits.lock().unwrap_or_else(|p| p.into_inner());
+            match &waiting {
+                Some(_) => waits.insert(id.to_string(), waiting_mode.unwrap_or_default()),
+                None => waits.remove(id),
+            };
+        }
         let locale = self.locale();
         match committed.outcome {
             AutoCommitOutcome::Unmerged => self.host_note(locale.get("delegation.autoCommit.unmerged"), id).await,

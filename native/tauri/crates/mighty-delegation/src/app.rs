@@ -169,6 +169,10 @@ impl DelegationHost for HostLink {
         }
         Box::pin(async {})
     }
+    fn permission_wait(&self, session_id: String) -> BoxFuture<'_, Option<crate::host::DelegationPermissionWait>> {
+        let wait = self.0.upgrade().and_then(|app| app.permission_wait_now(&session_id));
+        Box::pin(async move { wait })
+    }
     fn agent_availability(&self, provider: String) -> BoxFuture<'_, DelegationAgentAvailability> {
         let availability = self.0.upgrade().map_or(DelegationAgentAvailability::Ready, |app| app.window.agent_availability(&provider));
         Box::pin(async move { availability })
@@ -498,6 +502,20 @@ impl DelegationApp {
         let refused = activity == DelegationPaneActivity::Finished
             && (service.closing() || app_host::run_refusal(pane).is_some() || self.window.run_blocked(pane).is_some() || !runs(pane));
         Some(app_host::pane_state(pane, workspace, run_id.as_deref(), activity, refused))
+    }
+
+    /// MC-120: the Antigravity card the pane waits on, its refused actions in words (`command: git status`).
+    fn permission_wait_now(&self, session_id: &str) -> Option<crate::host::DelegationPermissionWait> {
+        let card = self.service()?.antigravity_card(session_id)?;
+        let denied = card
+            .actions
+            .iter()
+            .map(|action| match action.target.as_deref().filter(|target| !target.is_empty()) {
+                Some(target) => format!("{}: {target}", action.kind),
+                None => format!("{}: {}", action.kind, action.display_name),
+            })
+            .collect();
+        Some(crate::host::DelegationPermissionWait { denied })
     }
 
     /// C# `IDelegationHost.Note`: the app's note in the pane's transcript, as a system line. Nothing for a closed pane.

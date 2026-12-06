@@ -359,12 +359,15 @@ pub enum NoticeKind {
     Reported,
     EndedWithoutReport,
     FailedToStart,
+    /// MC-120: its run ended on actions its agent refused (an Antigravity card), waiting for a human to allow them or change its mode.
+    WaitingForPermission,
 }
 
 delegation_names!(serde NoticeKind {
     Reported => "reported",
     EndedWithoutReport => "ended_without_report",
     FailedToStart => "failed_to_start",
+    WaitingForPermission => "waiting_for_permission",
 });
 
 /// `Notice`: a pointer to one child event for the parent (M/DelegationModel.swift:155-174). The report body is read through
@@ -519,6 +522,7 @@ impl DelegationChildStatus {
             report: current.map(|copy| copy.text.clone()),
             report_truncated: current.is_some_and(|copy| copy.truncated),
             agent: agent_name(child.agent()),
+            permission: None,
         }
     }
 }

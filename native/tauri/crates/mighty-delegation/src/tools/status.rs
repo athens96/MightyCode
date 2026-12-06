@@ -3,7 +3,7 @@
 
 use crate::coordinator::{Coordinator, not_your_child_message};
 use crate::copy::DelegationCopyKind;
-use crate::request::{DelegationCaller, DelegationChildStatus, DelegationChildSummary, DelegationResponse};
+use crate::request::{DelegationCaller, DelegationChildStatus, DelegationChildSummary, DelegationPermissionStatus, DelegationResponse};
 
 impl Coordinator {
     /// list_children from `caller`: its children in the order they were made, each with its id, agent, state and current report
@@ -32,5 +32,34 @@ impl Coordinator {
             },
             None => DelegationResponse::failure(not_your_child_message(id)),
         }
+    }
+
+    /// child_status as the tool answers it: [`Coordinator::child_status`], and for a child whose last run ended on refused actions
+    /// (MC-120) what was refused, whether its card is still open, and the pane's mode then and now — read from the pane as it is.
+    pub(crate) async fn child_status_now(&self, id: &str, caller: &DelegationCaller) -> DelegationResponse {
+        let mut response = self.child_status(id, caller);
+        let Some(status) = response.status.as_mut() else { return response };
+        let refused_in_mode = self.inner.permission_waits.lock().unwrap_or_else(|p| p.into_inner()).get(&status.id).cloned();
+        let Some(refused_in_mode) = refused_in_mode else { return response };
+        let wait = self.host_permission_wait(&status.id).await;
+        let mode = self.host_pane_state(&status.id).await.map(|pane| pane.permission_mode);
+        let mode_changed = mode.as_deref().is_some_and(|now| !refused_in_mode.is_empty() && now != refused_in_mode);
+        let waiting = wait.is_some();
+        let next = match (waiting, mode_changed) {
+            (true, false) => {
+                "A human must allow the refused actions on the child's card or change its pane's mode; then send it a follow_up."
+            }
+            (true, true) => "Its pane's mode changed since the refusal; send it a follow_up to carry on (its card is still open).",
+            (false, _) => "Its card was answered; send it a follow_up to carry on.",
+        };
+        status.permission = Some(DelegationPermissionStatus {
+            state: if waiting { "waitingForPermission" } else { "answered" }.to_string(),
+            denied: wait.map(|wait| wait.denied).unwrap_or_default(),
+            refused_in_mode,
+            mode,
+            mode_changed,
+            next: next.to_string(),
+        });
+        response
     }
 }

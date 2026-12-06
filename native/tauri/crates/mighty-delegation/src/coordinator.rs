@@ -240,6 +240,9 @@ pub(crate) struct Inner {
     /// MC-38: the children whose run an earlier app kept running and this launch took back: the launch's sweep of runs quitting
     /// killed leaves them running.
     pub(crate) adopted_runs: Mutex<std::collections::HashSet<String>>,
+    /// MC-120: the children whose last run ended on refused actions (an Antigravity card), each with the pane's mode at that end. A new
+    /// run of the child clears it; kept in memory only, as the cards are.
+    pub(crate) permission_waits: Mutex<HashMap<String, String>>,
     rows: watch::Sender<Vec<DelegationChildRow>>,
     held_rows: watch::Sender<IndexMap<String, Vec<DelegationDeliveryItem>>>,
 }
@@ -299,6 +302,7 @@ impl Coordinator {
                 merge_turns: tokio::sync::Mutex::new(()),
                 run_turns: tokio::sync::Mutex::new(()),
                 adopted_runs: Mutex::new(std::collections::HashSet::new()),
+                permission_waits: Mutex::new(HashMap::new()),
                 rows,
                 held_rows,
             }),
@@ -517,6 +521,11 @@ impl Coordinator {
         host_task(async move { host.note(text, id).await }).await;
     }
 
+    pub(crate) async fn host_permission_wait(&self, session_id: &str) -> Option<crate::host::DelegationPermissionWait> {
+        let (host, id) = (self.inner.host.clone(), session_id.to_string());
+        host_task(async move { host.permission_wait(id).await }).await.flatten()
+    }
+
     pub(crate) async fn host_agent_availability(&self, provider: &str) -> crate::host::DelegationAgentAvailability {
         let (host, provider) = (self.inner.host.clone(), provider.to_string());
         host_task(async move { host.agent_availability(provider).await }).await.unwrap_or_default()
@@ -552,7 +561,7 @@ impl Coordinator {
                     .await
             }
             "list_children" => self.list_children(&caller),
-            "child_status" => self.child_status(&value("child"), &caller),
+            "child_status" => Box::pin(self.child_status_now(&value("child"), &caller)).await,
             "merge" => Box::pin(self.merge_now(&value("child"), &value("expected_head"), &caller)).await,
             "follow_up" => Box::pin(self.follow_up_now(&value("child"), &value("text"), &caller)).await,
             // discard, which the call already refused: only a human discards.
