@@ -290,7 +290,7 @@ describe('the 언제 step made simpler (MC-104)', () => {
         prompts: tp.jobs.map(() => null),
         extra: [],
         rules: tp.jobs.map((job) => job.rule ?? null),
-        project: '', permission: '', budget: 3, greet: true,
+        project: '', permission: '', budget: 3, greet: true, startPaused: true,
       });
     }
   });

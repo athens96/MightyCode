@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use mighty_core::automation::metrics;
 use mighty_core::automation::records::{RecordState, RunRecord};
 use mighty_core::locale::Locale;
 use mighty_core::model::PaneBot;
@@ -57,13 +58,70 @@ pub fn run_row(l: &Locale, record: &RunRecord) -> Value {
         "costUsd": record.cost_usd,
         "url": link(&record.url).or_else(|| link(&record.event_url)),
         "pane": record.pane,
+        // MC-187: what each step of a recipe came to.
+        "steps": record.steps,
+    })
+}
+
+/// Whether `record` is a run of one of `jobs`.
+fn is_of(jobs: &[Job], record: &RunRecord) -> bool {
+    jobs.iter().any(|j| j.workspace == record.workspace && j.origin.name() == record.origin && j.name() == record.name)
+}
+
+/// MC-183: the bot's figures over the last 7 and 30 days.
+pub fn metrics(jobs: &[Job], records: &[RunRecord], now: DateTime<Utc>) -> Value {
+    let own: Vec<&RunRecord> = records.iter().filter(|r| is_of(jobs, r)).collect();
+    json!([metrics::compute(own.iter().copied(), now, 7), metrics::compute(own.iter().copied(), now, 30)])
+}
+
+/// MC-188: what a bot just made says before it has run once: a read-only look at where it works, its jobs (all turned off), and the
+/// question whether to turn them on. Null once any of its jobs is on or has run.
+fn onboarding(host: &Host, pane: &str, handle: &str, jobs: &[Job], records: &[RunRecord]) -> Value {
+    let l = host.locale;
+    let own: Vec<&Job> = jobs.iter().filter(|j| j.origin == Origin::App).collect();
+    if own.is_empty() || own.iter().any(|j| j.enabled()) || records.iter().any(|r| is_of(jobs, r)) {
+        return Value::Null;
+    }
+    let folder = {
+        let view = host.view();
+        view.snapshot.session(pane).and_then(|s| {
+            s.working_folder.clone().or_else(|| view.snapshot.workspace(s.workspace_id()).map(|w| w.path().to_string()))
+        })
+    };
+    let mut facts = vec![];
+    if let Some(folder) = folder.as_deref().filter(|f| !f.is_empty()) {
+        facts.push(l.get_with("botHome.onboarding.folder", &[("folder", folder)]));
+        if let Some(branch) = crate::workspace_mcp::git_head_branch(std::path::Path::new(folder)) {
+            facts.push(l.get_with("botHome.onboarding.branch", &[("branch", &branch)]));
+        }
+        let mcp = crate::bot_draft::mcp_servers(std::path::Path::new(folder));
+        if !mcp.is_empty() {
+            facts.push(l.get_with("botHome.onboarding.mcp", &[("count", &mcp.len().to_string()), ("names", &mcp.join(", "))]));
+        }
+    }
+    facts.push(l.get_with("botHome.onboarding.jobs", &[("count", &own.len().to_string())]));
+    let rows: Vec<Value> = own
+        .iter()
+        .map(|j| {
+            let what = match &j.item {
+                Item::Schedule(s) => s.when().to_string(),
+                Item::Trigger(t) => crate::automation::trigger_spec_words(&l, t),
+            };
+            json!({ "key": j.key, "name": j.name(), "what": what, "schedule": matches!(j.item, Item::Schedule(_)) })
+        })
+        .collect();
+    json!({
+        "greeting": l.get_with("botHome.onboarding.hello", &[("handle", handle)]),
+        "facts": facts,
+        "jobs": rows,
+        "ask": l.get("botHome.onboarding.ask"),
     })
 }
 
 /// The newest runs of the jobs (by workspace, origin and name), newest first, quiet skips of one job in a row as one row with how
 /// many (`times`).
 pub fn run_rows(l: &Locale, jobs: &[Job], records: &[RunRecord]) -> Vec<Value> {
-    let of = |r: &RunRecord| jobs.iter().any(|j| j.workspace == r.workspace && j.origin.name() == r.origin && j.name() == r.name);
+    let of = |r: &RunRecord| is_of(jobs, r);
     let mut out: Vec<(&RunRecord, usize)> = vec![];
     for record in records.iter().filter(|r| of(r)) {
         let alike = out.last().is_some_and(|(last, _)| {
@@ -146,6 +204,8 @@ fn model(host: &Arc<Host>, pane: &str) -> Value {
         "approvals": approvals,
         "jobs": rows,
         "runs": run_rows(&l, &jobs, &records),
+        "metrics": metrics(&jobs, &records, Utc::now()),
+        "onboarding": onboarding(host, pane, &bot.handle, &jobs, &records),
     })
 }
 
@@ -287,5 +347,31 @@ mod tests {
         assert!(rows[0]["url"].is_null(), "only http links");
         let many: Vec<RunRecord> = (0..50).map(|i| record(&i.to_string(), "a", RecordState::Done, None)).collect();
         assert_eq!(run_rows(&l, &[job("a", true)], &many).len(), MAX_RUNS);
+    }
+
+    /// MC-183: the figures count only the bot's own runs; MC-187: a run row carries its steps.
+    #[test]
+    fn the_figures_are_the_bot_s_own_and_a_run_row_has_its_steps() {
+        let l = Locale::new("en");
+        let now = Utc::now();
+        let mut mine = record("1", "a", RecordState::Done, None);
+        mine.fired_at = now.to_rfc3339();
+        mine.cost_usd = Some(0.5);
+        mine.steps = vec![mighty_core::automation::steps::StepRun {
+            id: "check".into(),
+            kind: "shell".into(),
+            state: mighty_core::automation::steps::StepState::Done,
+            ms: 12,
+            exit: Some(0),
+            route: None,
+            note: None,
+        }];
+        let mut other = record("2", "someone else's", RecordState::Failed, Some("x"));
+        other.fired_at = now.to_rfc3339();
+        let figures = metrics(&[job("a", true)], &[mine.clone(), other], now);
+        assert_eq!(figures[0]["runs"], 1);
+        assert_eq!(figures[0]["successPercent"], 100);
+        assert_eq!(figures[1]["days"], 30);
+        assert_eq!(run_row(&l, &mine)["steps"][0]["id"], "check");
     }
 }

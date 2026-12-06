@@ -10,7 +10,7 @@ import type { BotHomeModel, RunState } from './botHomeRules';
 const t = translator([en]);
 const none = () => {};
 const actions: BotHomeActions = {
-  onRun: none, onTurn: none, onDecide: none, onMute: none, onSleep: none, onResume: none, onSettings: none, onOpenPane: none, onOpenUrl: none, onClose: none,
+  onRun: none, onTurn: none, onEnable: none, onDecide: none, onMute: none, onSleep: none, onResume: none, onSettings: none, onOpenPane: none, onOpenUrl: none, onClose: none,
 };
 const home = (state: RunState): BotHomeModel => ({
   pane: 'p', handle: 'kong', title: 'kong', agent: 'Claude Code', permission: 'Ask', wide: false, asleep: false, muted: false, paused: false, spent: 0, approvals: [], runs: [],

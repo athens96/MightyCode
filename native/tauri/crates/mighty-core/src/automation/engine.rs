@@ -58,6 +58,7 @@ pub fn begin(history: &mut History, job: &JobRef, start: Begin, id: String, now:
         retry_of: start.retry_of,
         event_url: start.event_url,
         steps: vec![],
+        times: 0,
     };
     history.push(record.clone());
     record
@@ -100,6 +101,7 @@ pub fn skip_quietly(
     });
     let Some(at) = alike else { return skip(history, job, reason, scheduled_for, id, now) };
     let mut record = history.records.remove(at);
+    record.times = record.times.max(1).saturating_add(1);
     record.fired_at = text(now);
     record.finished_at = Some(text(now));
     record.scheduled_for = scheduled_for.map(text);

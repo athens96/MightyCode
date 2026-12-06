@@ -858,6 +858,8 @@ async fn create(host: &Arc<Host>, args: &Value) -> Value {
     if !instructions.is_empty() {
         spec.instructions = Some(instructions);
     }
+    // MC-188: a template's schedules and triggers start turned off unless the person turned them on in the last step.
+    spec.start_paused = args.get("startPaused").and_then(Value::as_bool) != Some(false);
     spec.workspace = workspace;
     if spec.workspace.is_none() {
         spec.folder = folder_of;

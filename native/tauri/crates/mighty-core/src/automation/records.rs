@@ -91,9 +91,16 @@ pub struct RunRecord {
     /// The page of the event that fired it (a pull request, a workflow run, an issue).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_url: Option<String>,
+    /// MC-183: how many fires of the same quiet skip this record stands for (0: one). Skips that come often are kept as one record.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub times: u32,
     /// MC-187: what each step of a recipe came to (none for a job without steps).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<super::steps::StepRun>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl RunRecord {
@@ -240,7 +247,7 @@ fn is_result_url(url: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn record(id: &str, state: RecordState) -> RunRecord {
@@ -263,6 +270,7 @@ mod tests {
             retry_of: None,
             event_url: None,
             steps: vec![],
+            times: 0,
         }
     }
 

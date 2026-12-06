@@ -136,6 +136,10 @@ pub struct BotSpec {
     /// them all.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub add_jobs: bool,
+    /// MC-188: its schedules and triggers are made turned off (the person turns them on once they have seen the bot work). A
+    /// template's and a sentence's draft start so: nothing is spent before the person says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub start_paused: bool,
 }
 
 impl BotSpec {
@@ -183,7 +187,7 @@ impl BotSpec {
                 rrule: s.rrule.clone().filter(|r| !r.trim().is_empty()),
                 catch_up: s.catch_up.unwrap_or_default(),
                 precheck: s.precheck.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string),
-                enabled: true,
+                enabled: !self.start_paused,
                 action: action(&s.prompt, s.kind, &s.with, &s.steps),
             })
             .collect();
@@ -194,7 +198,7 @@ impl BotSpec {
             .map(|(i, t)| TriggerSpec {
                 name: named(&t.name, "trigger", i + 1),
                 on: t.on.clone(),
-                enabled: true,
+                enabled: !self.start_paused,
                 conditions: t.conditions.clone(),
                 action: action(&t.prompt, t.kind, &t.with, &t.steps),
                 policy: t.policy.clone(),
@@ -392,6 +396,22 @@ mod tests {
         let plain = BotSpec::parse(r#"{"schedules":[{"cron":"0 9 * * *","prompt":"p"}]}"#).unwrap();
         assert!(!serde_json::to_string(&plain).unwrap().contains("steps"));
         assert!(crate::bot_risk::risks(&spec, "manual", "/h").contains(&crate::bot_risk::Risk::Shell("npm test".into())));
+    }
+
+    /// MC-188: a spec that starts paused makes its jobs turned off; without it they are on, as before.
+    #[test]
+    fn a_spec_may_start_paused() {
+        let json = |paused: &str| {
+            format!(r#"{{"name":"a","schedules":[{{"cron":"0 9 * * *","prompt":"p"}}],"triggers":[{{"on":{{"type":"webhook"}},"prompt":"p"}}]{paused}}}"#)
+        };
+        let on = BotSpec::parse(&json("")).unwrap();
+        let (s, t) = on.jobs("a");
+        assert!(s[0].enabled && t[0].enabled);
+        assert!(!serde_json::to_string(&on).unwrap().contains("startPaused"));
+        let off = BotSpec::parse(&json(r#","startPaused":true"#)).unwrap();
+        let (s, t) = off.jobs("a");
+        assert!(!s[0].enabled && !t[0].enabled);
+        assert_eq!(BotSpec::parse(&serde_json::to_string(&off).unwrap()).unwrap(), off);
     }
 
     #[test]

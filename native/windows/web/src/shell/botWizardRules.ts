@@ -293,6 +293,8 @@ export interface WizardChoices {
   /** Dollars a day; 0 for no limit. */
   budget: number;
   greet: boolean;
+  /** MC-188: the schedules and triggers are made turned on (off, paused, unless the person says so in the last step). */
+  startOn: boolean;
   /** MC-226: independent bot's usage-limit fallback choice ('' | 'off' | 'auto' | 'claude' | 'codex' | 'gemini'). */
   usageLimitFallback?: string;
 }
@@ -379,6 +381,7 @@ export function choicesFor(model: WizardModel, template: WizardTemplate, earlier
     permission: earlier?.agent === agent ? earlier.permission : '',
     budget: earlier?.budget ?? 3,
     greet: earlier?.greet ?? true,
+    startOn: earlier?.startOn ?? false,
   };
 }
 
@@ -872,6 +875,8 @@ export function createRequest(choices: WizardChoices): Record<string, unknown> {
     permission: choices.permission,
     budget: choices.budget > 0 ? choices.budget : null,
     greet: choices.greet,
+    // MC-188: a template's schedules and triggers start paused: nothing is spent before the person turns them on.
+    startPaused: !choices.startOn,
   };
   if (workspace === null && supportsUsageLimitFallback(choices.agent) && fallback && fallback !== 'off' && fallback !== choices.agent) {
     payload.usageLimitFallback = fallback;

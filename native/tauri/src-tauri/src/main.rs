@@ -28,6 +28,7 @@ mod automation;
 mod bodies;
 mod bot;
 mod bot_guard;
+mod bot_draft;
 mod bot_home;
 mod bot_memory;
 mod bot_report;

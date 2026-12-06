@@ -98,6 +98,9 @@ pub fn lines(l: &Locale, spec: &BotSpec, origin: &str, permission: &str, home: &
         text if text.is_empty() => line,
         text => format!("{line}\n{text}"),
     };
+    if spec.start_paused && !(schedules.is_empty() && triggers.is_empty()) {
+        lines.push(l.get("bot.approve.paused"));
+    }
     // MC-187: every step of a recipe, none left out: the sheet is all the person sees before it runs by itself.
     let with_steps = |mut line: String, action: &mighty_core::automation::spec::Action| {
         if !action.steps.is_empty() {
