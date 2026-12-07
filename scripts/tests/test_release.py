@@ -887,5 +887,91 @@ class ReleaseManifestWorkflowTests(unittest.TestCase):
 
 
 
+class PhoneTests(unittest.TestCase):
+    """`phone` sends the JavaScript bundle over the air only to the runtime of the APK on the download page."""
+    LIVE = {"version": "0.7.4", "runtimeVersion": "a" * 40, "channel": "preview"}
+
+    def run_phone(self, *flags, live=LIVE, local="a" * 40, dirty=""):
+        calls = []
+
+        def sh(args, **kwargs):
+            calls.append((list(args), kwargs.get("cwd")))
+            if args[:2] == ["git", "status"]:
+                return dirty
+            if args[:2] == ["git", "rev-parse"]:
+                return "abc1234"
+            return ""
+        fetch = patch.object(release, "fetch_json", side_effect=live if isinstance(live, Exception) else (lambda url: live))
+        with fetch, patch.object(release, "phone_fingerprint", return_value=local), patch.object(release, "sh", side_effect=sh), \
+                patch.object(release, "read_version_file", return_value="0.7.5"):
+            error = None
+            try:
+                release.step_phone(release.parser().parse_args(["phone"] + list(flags)))
+            except release.ReleaseError as raised:
+                error = str(raised)
+        return error, [c for c in calls if c[0][:2] == ["npx", "eas-cli"]]
+
+    def test_no_published_fingerprint_means_a_new_apk_first(self):
+        error, sent = self.run_phone("--yes", live=release.FetchError("404"))
+        self.assertIn("manifest --apk", error)
+        self.assertEqual(sent, [])
+
+    def test_a_native_change_refuses_the_bundle(self):
+        error, sent = self.run_phone("--yes", local="b" * 40)
+        self.assertIn("네이티브", error)
+        self.assertEqual(sent, [])
+
+    def test_uncommitted_phone_changes_refuse_the_bundle(self):
+        error, sent = self.run_phone("--yes", dirty=" M mobile/app.json")
+        self.assertIn("커밋하지 않은", error)
+        self.assertEqual(sent, [])
+
+    def test_without_yes_it_only_shows_the_command(self):
+        error, sent = self.run_phone()
+        self.assertIn("--yes", error)
+        self.assertEqual(sent, [])
+
+    def test_with_yes_it_publishes_to_the_preview_channel_from_mobile(self):
+        error, sent = self.run_phone("--yes")
+        self.assertIsNone(error)
+        [(command, cwd)] = sent
+        self.assertEqual(cwd, release.MOBILE)
+        self.assertEqual(command[command.index("--channel") + 1], "preview")
+        self.assertEqual(command[command.index("--platform") + 1], "android")
+        self.assertEqual(command[command.index("--message") + 1], "0.7.5 (abc1234)")
+        self.assertIn("--non-interactive", command)
+
+    def test_a_published_value_that_is_not_a_fingerprint_stops(self):
+        error, sent = self.run_phone("--yes", live={"runtimeVersion": "../x"})
+        self.assertIn("runtimeVersion", error)
+        self.assertEqual(sent, [])
+
+    def test_the_apk_must_hold_the_runtime(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as temp:
+            path = os.path.join(temp, "app.apk")
+            with zipfile.ZipFile(path, "w") as apk:
+                apk.writestr("assets/fingerprint", "c" * 40)
+                apk.writestr("classes.dex", ("d" * 40).encode())
+            self.assertTrue(release.apk_has_runtime(path, "c" * 40))
+            self.assertFalse(release.apk_has_runtime(path, "d" * 40))
+            old = os.path.join(temp, "old.apk")
+            with zipfile.ZipFile(old, "w") as apk:
+                apk.writestr("classes.dex", b"")
+            with self.assertRaises(release.ReleaseError):  # built before expo-updates
+                release.apk_has_runtime(old, "c" * 40)
+            with open(os.path.join(temp, "bad.apk"), "w") as f:
+                f.write("no zip")
+            with self.assertRaises(release.ReleaseError):
+                release.apk_has_runtime(os.path.join(temp, "bad.apk"), "c" * 40)
+
+    def test_the_fingerprint_goes_up_right_after_its_apk(self):
+        keys = [key for key, *_ in release.upload_plan("0.7.4", "f", apk="app.apk", fingerprint="f/fingerprint.json")]
+        at = keys.index("mightycode/android/MightyCode-android.apk")
+        self.assertEqual(keys[at + 1], "mightycode/android/fingerprint.json")
+        self.assertNotIn("mightycode/android/fingerprint.json",
+                         [key for key, *_ in release.upload_plan("0.7.4", "f", fingerprint="f/fingerprint.json")])
+
+
 if __name__ == "__main__":
     unittest.main()

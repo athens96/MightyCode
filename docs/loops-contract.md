@@ -237,7 +237,7 @@ The goal turn lists each criterion with its command and, for a `command` one wit
 | `stopped` | the person stopped it |
 
 Quitting the app never stops a loop (MC-237): it pauses as `appClosed`. Where the turn's run went on without the app (the background
-daemon), the app takes it back as it starts and the loop goes on with it: the turn is one iteration with every run it had
+background bot), the app takes it back as it starts and the loop goes on with it: the turn is one iteration with every run it had
 (`earlierRuns`), its last answer is the report's, and the criteria are checked when it ends. Otherwise the person resumes it. A loop
 that an earlier version ended as `person` at the quit is given its lost turn when its rounds are read.
 

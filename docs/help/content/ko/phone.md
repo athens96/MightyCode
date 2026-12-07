@@ -10,6 +10,8 @@ section: phone
 ## 휴대폰 앱 받기 {#get-app}
 [다운로드 페이지](https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode/index.html)에서 Android 앱(APK)을 받아 설치합니다.
 
+작은 수정은 앱이 스스로 받습니다. 앱을 열 때 새 버전을 받아 두면 {{ui:phone.tabs.hosts}} 탭 위에 안내가 뜨고, **{{ui:phone.bundleUpdate.restart}}**을 누르거나 다음에 앱을 다시 열 때 적용됩니다. 앱의 기본 부분(권한, 알림, 음성 같은 기능)이 바뀐 버전은 지금처럼 다운로드 페이지에서 APK를 다시 받아야 합니다.
+
 ## 연결하기 {#pair}
 컴퓨터에서:
 1. {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.remote.phoneTab}} 탭을 엽니다.

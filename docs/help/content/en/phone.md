@@ -10,6 +10,8 @@ The computer and the phone connect through a relay server. The default relay is 
 ## Get the phone app {#get-app}
 Download the Android app (APK) from the [download page](https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode/index.html) and install it.
 
+Small fixes reach the app on their own. When the app downloads a new version as it opens, a notice appears at the top of the {{ui:phone.tabs.hosts}} tab; tap **{{ui:phone.bundleUpdate.restart}}**, or it takes effect the next time you open the app. A version that changes the app's built-in parts (permissions, notifications, features such as speech) still needs the APK from the download page.
+
 ## Pair your phone {#pair}
 On the computer:
 1. Open {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → the {{ui:settings.remote.phoneTab}} tab.

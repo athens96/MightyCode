@@ -149,7 +149,7 @@ pub fn start(host: &Arc<Host>) {
 }
 
 /// The setting turned on or off. On: the daemon starts (or the running one is connected) for the work started from now on. Off: new
-/// work runs in the app again; what the daemon holds keeps running until it ends (or 데몬 중지).
+/// work runs in the app again; what the daemon holds keeps running until it ends (or 백그라운드 봇 중지).
 pub fn set_enabled(host: &Arc<Host>, on: bool) {
     if !host.may_change_machine() {
         return;
@@ -398,7 +398,7 @@ async fn offer_stop_old(host: &Arc<Host>, client: Arc<DaemonClient>) {
     }
 }
 
-/// 데몬 중지: every process the daemon holds ends and it exits (whatever its version). Work the app runs from then on runs in the app.
+/// 백그라운드 봇 중지: every process the daemon holds ends and it exits (whatever its version). Work the app runs from then on runs in the app.
 pub async fn stop(host: &Arc<Host>) {
     app().generation.fetch_add(1, Ordering::SeqCst);
     let held = lock(&app().client).clone().filter(|client| !client.is_closed());
@@ -603,7 +603,7 @@ pub fn status_words(host: &Arc<Host>) -> String {
     }
 }
 
-/// Whether there is a daemon to stop (Settings' 데몬 중지).
+/// Whether there is a daemon to stop (Settings' 백그라운드 봇 중지).
 pub fn stoppable() -> bool {
     matches!(phase(), Phase::Connected | Phase::Mismatch(_))
 }

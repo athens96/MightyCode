@@ -3,6 +3,19 @@
     "name": "Mighty Code",
     "slug": "might-code",
     "version": "1.1.0",
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "updates": {
+      "url": "https://mighty-phone-updates.athens96.workers.dev/android/manifest",
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0,
+      "codeSigningCertificate": "./certs/phone-update-certificate.pem",
+      "codeSigningMetadata": {
+        "keyid": "main",
+        "alg": "rsa-v1_5-sha256"
+      }
+    },
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "mightycode",
@@ -101,6 +114,7 @@
       ],
       "expo-screen-orientation",
       "./plugins/with-no-media-projection",
+      "./plugins/with-gradle-memory",
       "./plugins/with-ios-scene-lifecycle"
     ],
     "experiments": {

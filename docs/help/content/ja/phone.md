@@ -10,6 +10,8 @@ section: phone
 ## スマートフォンアプリを入手する {#get-app}
 [ダウンロードページ](https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode/index.html)からAndroidアプリ(APK)をダウンロードしてインストールします。
 
+小さな修正はアプリが自分で受け取ります。アプリを開いたときに新しいバージョンをダウンロードすると、{{ui:phone.tabs.hosts}}タブの上に案内が出ます。**{{ui:phone.bundleUpdate.restart}}**を押すか、次にアプリを開いたときに適用されます。アプリの基本部分(権限、通知、音声などの機能)が変わるバージョンは、これまでどおりダウンロードページからAPKを入れ直してください。
+
 ## 接続する {#pair}
 コンピュータで:
 1. {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.remote.phoneTab}}タブを開きます。
