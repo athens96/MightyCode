@@ -36,5 +36,11 @@ fn main() {
     println!("cargo:rustc-env=MIGHTY_BUILD_RELEASE={}", if release { "1" } else { "0" });
     println!("cargo:rustc-env=MIGHTY_BUILD_UPDATE_PUBLIC_KEY={}", key.unwrap_or_default());
     println!("cargo:rustc-env=MIGHTY_BUILD_UPDATE_URL={}", url.unwrap_or_default());
-    tauri_build::build()
+    // tauri-build 2.7 links the VC runtime statically but the UCRT dynamically unless told not to (`static_vcruntime`, which passes
+    // `/NODEFAULTLIB:libucrt.lib /DEFAULTLIB:ucrt.lib`). That overrides `.cargo/config.toml`'s `+crt-static`, so MightyCode.exe would import
+    // api-ms-win-crt-*.dll; `the_exe_imports_no_c_runtime_dll` and scripts/check-imports.ps1 catch it (MC-265 follow-up).
+    let windows = tauri_build::WindowsAttributes::new().static_vc_runtime(false);
+    if let Err(error) = tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows)) {
+        panic!("{error:#}");
+    }
 }
