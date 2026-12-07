@@ -1,0 +1,162 @@
+name: Phone update
+# Builds the phone app's JavaScript bundle at a commit on main and signs it as an over-the-air update with
+# MIGHTY_PHONE_UPDATE_SIGNING_KEY, the only copy of the private key, kept as a secret of the `release` environment (main only).
+# Dispatched by `scripts/release.py phone` (docs/release.md "폰 앱 번들 업데이트"); publishes nothing.
+# Two jobs: `build` runs npm and Expo without the secret; `sign` gets the secret on a fresh runner that never ran npm,
+# so no dependency's install script shares a machine with the key.
+run-name: Phone update ${{ inputs.commit }} [${{ inputs.request }}]
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Commit on main to build (40-hex sha). An older one rebuilds it with a newer createdAt (rollback).
+        required: true
+      request:
+        description: Token release.py puts in the run name to find this run
+        required: false
+        default: manual
+permissions:
+  actions: read
+  contents: read
+env:
+  COMMIT: ${{ inputs.commit }}
+  REQUEST: ${{ inputs.request }}
+  # The runtime of the APK on the download page, published with it by `release.py manifest --apk`.
+  PUBLIC_FINGERPRINT_URL: https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode/android/fingerprint.json
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check the inputs
+        run: |
+          set -euo pipefail
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::input commit is not a 40-hex sha"; exit 1; }
+          [[ "$REQUEST" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { echo "::error::input request is not [A-Za-z0-9._-]{1,64}"; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the commit (it must be on main)
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$COMMIT" "$GITHUB_SHA" || { echo "::error::commit $COMMIT is not in the history of $GITHUB_SHA (main)"; exit 1; }
+          git checkout --detach "$COMMIT"
+          echo "VERSION at $COMMIT: $(tr -d '[:space:]' < VERSION)"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install the phone app's packages
+        working-directory: mobile
+        run: npm ci --no-audit --no-fund
+      - name: Point GOOGLE_SERVICES_JSON at a stand-in file
+        # app.config.js adds the Firebase plugins only with it, and they change the config and the fingerprint. The file
+        # itself is in fingerprint.config.js ignorePaths, so a stand-in gives the APK's fingerprint; the bundle holds none of it.
+        run: |
+          printf '%s\n' '{"project_info":{}}' > "$RUNNER_TEMP/google-services.json"
+          echo "GOOGLE_SERVICES_JSON=$RUNNER_TEMP/google-services.json" >> "$GITHUB_ENV"
+      - name: Check the runtime against the APK on the download page
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/build"
+          npx expo-updates fingerprint:generate --platform android > "$RUNNER_TEMP/fingerprint.json"
+          curl -fsSL -H 'Cache-Control: no-cache' "$PUBLIC_FINGERPRINT_URL" -o "$RUNNER_TEMP/public-fingerprint.json"
+          python3 - <<'PY'
+          import json, os, re, sys
+          temp = os.environ["RUNNER_TEMP"]
+          with open(os.path.join(temp, "fingerprint.json"), encoding="utf-8") as f:
+              local = json.load(f).get("hash")
+          with open(os.path.join(temp, "public-fingerprint.json"), encoding="utf-8") as f:
+              public = json.load(f)
+          published = public.get("runtimeVersion") if isinstance(public, dict) else None
+          for name, value in (("this commit", local), ("the download page", published)):
+              if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{40}", value):
+                  print(f"::error::the runtime fingerprint of {name} is not 40 hex: {value!r}")
+                  sys.exit(1)
+          print(f"runtime of {os.environ['COMMIT']}: {local}")
+          print(f"runtime of the APK on the download page ({public.get('version', '?')}): {published}")
+          if local != published:
+              print("::error::native code changed: ship a new APK (release.py manifest --apk), not an over-the-air update")
+              sys.exit(1)
+          with open(os.path.join(temp, "build", "runtime"), "w", encoding="ascii") as f:
+              f.write(local)
+          PY
+      - name: Export the bundle and the public config
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          npx expo config --type public --json > "$RUNNER_TEMP/build/expo-config.json"
+          npx expo export --platform android --output-dir "$RUNNER_TEMP/build/dist"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: phone-update-build
+          path: ${{ runner.temp }}/build
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The scripts and the certificate come from main's head (GITHUB_SHA), not from the built commit, which may be older.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read VERSION at the commit
+        run: |
+          set -euo pipefail
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::input commit is not a 40-hex sha"; exit 1; }
+          git merge-base --is-ancestor "$COMMIT" "$GITHUB_SHA" || { echo "::error::commit $COMMIT is not in the history of $GITHUB_SHA (main)"; exit 1; }
+          BUILD_VERSION="$(git show "$COMMIT:VERSION" | tr -d '[:space:]')"
+          [[ "$BUILD_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION at $COMMIT is not x.y.z"; exit 1; }
+          echo "BUILD_VERSION=$BUILD_VERSION" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: phone-update-build
+          path: build/
+      - name: Check the runtime again
+        run: |
+          set -euo pipefail
+          RUNTIME="$(tr -d '[:space:]' < build/runtime)"
+          [[ "$RUNTIME" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the build's runtime is not 40 hex"; exit 1; }
+          PUBLISHED="$(curl -fsSL -H 'Cache-Control: no-cache' "$PUBLIC_FINGERPRINT_URL" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("runtimeVersion", ""))')"
+          [ "$RUNTIME" = "$PUBLISHED" ] || { echo "::error::native code changed: the download page's runtime is now $PUBLISHED, the build's $RUNTIME"; exit 1; }
+          echo "RUNTIME=$RUNTIME" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install cryptography (hash-pinned)
+        run: |
+          python3 -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: --no-deps -r scripts/requirements-sign.txt
+      - name: Sign the update with the phone update key
+        env:
+          MIGHTY_PHONE_UPDATE_SIGNING_KEY: ${{ secrets.MIGHTY_PHONE_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MIGHTY_PHONE_UPDATE_SIGNING_KEY:-}" ]; then
+            echo "::error::secret MIGHTY_PHONE_UPDATE_SIGNING_KEY is empty or not available to this run (environment release)"
+            exit 1
+          fi
+          (umask 077 && printf '%s\n' "$MIGHTY_PHONE_UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/phone-update-signing.pem")
+          python3 scripts/make-phone-update.py \
+            --dist build/dist --config build/expo-config.json \
+            --runtime "$RUNTIME" --version "$BUILD_VERSION" --commit "$COMMIT" \
+            --sign-key "$RUNNER_TEMP/phone-update-signing.pem" \
+            --cert mobile/certs/phone-update-certificate.pem --out out
+      - name: Delete the key file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/phone-update-signing.pem"
+      - name: Verify the update with the app's certificate
+        run: |
+          python3 scripts/make-phone-update.py --verify out --cert mobile/certs/phone-update-certificate.pem --runtime "$RUNTIME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: MightyCode-phone-update
+          path: out/
+          if-no-files-found: error
