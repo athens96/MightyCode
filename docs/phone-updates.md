@@ -56,7 +56,7 @@ accept: multipart/mixed,application/expo+json,application/json
    "manifest": "<서명한 매니페스트 본문 그대로, JSON 문자열>"}
   ```
 
-- `mightycode/phone/android/<runtime>/<updateId>/<sha256 hex><.ext>`: 번들을 포함한 모든 애셋. 바뀌지 않으므로 `public, max-age=31536000, immutable`. 매니페스트의 애셋 `url`은 `<공개 주소>/phone/android/<runtime>/<updateId>/<sha256 hex><.ext>`입니다. 앱은 애셋 `hash`가 없으면 확인하지 않으므로, 매니페스트의 모든 애셋(번들 포함)에 `hash`(파일 SHA-256의 base64url, 패딩 없음)가 있어야 합니다.
+- `mightycode/phone/android/<runtime>/<updateId>/<sha256 hex><.ext>`: 번들을 포함한 모든 애셋. 바뀌지 않으므로 `public, max-age=31536000, immutable`. 매니페스트의 애셋 `url`은 `<공개 주소>/phone/android/<runtime>/<updateId>/<sha256 hex><.ext>`입니다. 앱은 애셋 `hash`가 없으면 확인하지 않으므로, 매니페스트의 모든 애셋(번들 포함)에 `hash`(파일 SHA-256의 base64url, 패딩 없음)가 있어야 합니다. 애셋 `key`는 파일의 MD5 hex입니다: Metro가 `dist/assets`의 파일을 그 이름으로 내보내고, 번들은 애셋을 그 값으로 찾으며, APK에 든 애셋도 같은 값으로 묶여 있습니다(SHA-256으로 두면 업데이트에서 새로 생기거나 바뀐 이미지·글꼴을 찾지 못합니다). `make-phone-update.py`는 `metadata.json`의 경로가 `dist` 밖(절대 경로, `..`, 링크)을 가리키면 거부합니다: 서명 작업에서 키 파일이 바로 옆에 있기 때문입니다.
 - `mightycode/android/fingerprint.json`(이미 있음): 다운로드 페이지 APK의 런타임입니다. `release.py manifest --apk`가 APK와 함께 올립니다.
 
 앱은 자기 런타임과 같은 `runtimeVersion`이고, 지금 돌고 있는 것보다 `createdAt`이 새로운 업데이트만 띄웁니다.

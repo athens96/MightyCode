@@ -32,12 +32,30 @@ class UpdateError(Exception):
     pass
 
 
-def sha256(path):
-    h = hashlib.sha256()
+def digests(path):
+    """(sha256 digest, md5 hex) of a file. The md5 hex is the asset key: Metro names exported assets by it, the bundle
+    asks expo-updates for an asset by it, and the APK's embedded assets are keyed by it. sha256 is the integrity hash."""
+    sha, md5 = hashlib.sha256(), hashlib.md5(usedforsecurity=False)
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.digest()
+            sha.update(chunk)
+            md5.update(chunk)
+    return sha.digest(), md5.hexdigest()
+
+
+def inside(dist, rel_path):
+    """The file rel_path names inside dist, or UpdateError. metadata.json comes from the build job, which ran npm: a
+    path out of dist (absolute, .., or through a link) could name the signing key next to it, so none is followed."""
+    if (not isinstance(rel_path, str) or not rel_path or os.path.isabs(rel_path) or "\\" in rel_path
+            or any(part in ("", ".", "..") for part in rel_path.split("/"))):
+        raise UpdateError(f"{rel_path!r} from metadata.json is not a plain relative path inside {dist}")
+    root = os.path.realpath(dist)
+    source = os.path.join(root, *rel_path.split("/"))
+    if os.path.realpath(source) != source:
+        raise UpdateError(f"{rel_path} from metadata.json goes through a link")
+    if not os.path.isfile(source):
+        raise UpdateError(f"{rel_path} from metadata.json is not in {dist}")
+    return source
 
 
 def b64url(raw):
@@ -132,27 +150,25 @@ def build(dist, config, runtime, version, commit, sign_key, cert, out, public_ba
     files = {}  # name in <out>/<id>/ -> source path
 
     def entry(rel_path, ext):
-        source = os.path.join(dist, rel_path)
-        if not os.path.isfile(source):
-            raise UpdateError(f"{rel_path} from metadata.json is not in {dist}")
-        if not EXT_RE.match(ext):
+        source = inside(dist, rel_path)
+        if not isinstance(ext, str) or not EXT_RE.match(ext):
             raise UpdateError(f"{rel_path}: odd file extension {ext!r}")
-        raw = sha256(source)
-        name = f"{raw.hex()}.{ext}"
+        raw, md5 = digests(source)
+        name = f"{raw.hex()}.{ext}"  # the file in R2: immutable, named by its sha256
         files[name] = source
-        return {"hash": b64url(raw), "key": raw.hex(), "contentType": content_type(ext),
-                "url": asset_url(public_base, runtime, update_id, name)}, ext
+        return {"hash": b64url(raw), "key": md5, "contentType": content_type(ext),
+                "url": asset_url(public_base, runtime, update_id, name)}, ext, name
 
     bundle = android["bundle"]
-    launch, bundle_ext = entry(bundle, os.path.splitext(bundle)[1].lstrip("."))
+    launch, bundle_ext, launch_name = entry(bundle, os.path.splitext(str(bundle))[1].lstrip("."))
     if bundle_ext not in ("hbc", "js"):
         raise UpdateError(f"the bundle {bundle} is neither .hbc nor .js")
-    assets, seen = [], {launch["key"]}
+    assets, seen = [], {launch_name}
     for item in android.get("assets", []):
-        asset, ext = entry(item["path"], item["ext"])
-        if asset["key"] in seen:  # the same bytes twice: one asset is enough
+        asset, ext, name = entry(item["path"], item["ext"])
+        if name in seen:  # the same bytes twice: one asset is enough
             continue
-        seen.add(asset["key"])
+        seen.add(name)
         assets.append({**asset, "fileExtension": f".{ext}"})
     manifest = {
         "id": update_id, "createdAt": created_at(now), "runtimeVersion": runtime,
@@ -225,15 +241,17 @@ def verify_update(folder, cert, runtime=None, public_base=PUBLIC_BASE):
             raise UpdateError("an asset is not an object")
         key, url = str(asset.get("key")), str(asset.get("url"))
         name = url[len(prefix):] if url.startswith(prefix) else ""
-        if not re.fullmatch(r"[0-9a-f]{64}\.[A-Za-z0-9]{1,16}", name) or not name.startswith(key + "."):
-            raise UpdateError(f"asset url {url} is not {prefix}<sha256 hex>.<ext> of its key")
-        if asset is not launch and asset.get("fileExtension") != name[len(key):]:
+        if not re.fullmatch(r"[0-9a-f]{64}\.[A-Za-z0-9]{1,16}", name):
+            raise UpdateError(f"asset url {url} is not {prefix}<sha256 hex>.<ext>")
+        if not re.fullmatch(r"[0-9a-f]{32}", key):
+            raise UpdateError(f"asset {name}: key {key!r} is not the md5 hex the app looks assets up by")
+        if asset is not launch and asset.get("fileExtension") != name[64:]:
             raise UpdateError(f"asset {name}: fileExtension {asset.get('fileExtension')!r} does not match its url")
         path = os.path.join(folder, update_id, name)
-        if not os.path.isfile(path):
+        if os.path.islink(path) or not os.path.isfile(path):
             raise UpdateError(f"asset {name} is missing from {update_id}/")
-        raw = sha256(path)
-        if raw.hex() != key or asset.get("hash") != b64url(raw):
+        raw, md5 = digests(path)
+        if raw.hex() != name[:64] or md5 != key or asset.get("hash") != b64url(raw):
             raise UpdateError(f"asset {name}: its file does not match the manifest's key/hash")
         if any(name == seen for seen, _ in files):
             raise UpdateError(f"asset {name} is listed twice")

@@ -112,17 +112,18 @@ class MakePhoneUpdateTests(unittest.TestCase):
         self.assertEqual(manifest["extra"]["mighty"], {"version": "0.7.4", "commit": COMMIT})
         base = f"{tool.PUBLIC_BASE}/phone/android/{RUNTIME}/{manifest['id']}/"
         launch = manifest["launchAsset"]
-        key = hashlib.sha256(BUNDLE).hexdigest()
-        self.assertEqual(launch, {"hash": b64url_sha(BUNDLE), "key": key, "contentType": "application/javascript",
-                                  "url": base + key + ".hbc"})
+        # key: the md5 hex Metro names the asset by and the bundle looks it up by; the file in R2 is named by its sha256.
+        self.assertEqual(launch, {"hash": b64url_sha(BUNDLE), "key": hashlib.md5(BUNDLE).hexdigest(),
+                                  "contentType": "application/javascript",
+                                  "url": base + hashlib.sha256(BUNDLE).hexdigest() + ".hbc"})
         self.assertNotIn("=", launch["hash"])
         expected = [(PNG, "png", "image/png"), (TTF, "ttf", "font/ttf")]
         self.assertEqual(len(manifest["assets"]), 2)
         for asset, (data, ext, mime) in zip(manifest["assets"], expected):
-            key = hashlib.sha256(data).hexdigest()
-            self.assertEqual(asset, {"hash": b64url_sha(data), "key": key, "contentType": mime, "fileExtension": f".{ext}",
-                                     "url": base + f"{key}.{ext}"})
-            with open(os.path.join(self.out, manifest["id"], f"{key}.{ext}"), "rb") as f:
+            name = hashlib.sha256(data).hexdigest()
+            self.assertEqual(asset, {"hash": b64url_sha(data), "key": hashlib.md5(data).hexdigest(), "contentType": mime,
+                                     "fileExtension": f".{ext}", "url": base + f"{name}.{ext}"})
+            with open(os.path.join(self.out, manifest["id"], f"{name}.{ext}"), "rb") as f:
                 self.assertEqual(f.read(), data)
         self.assertEqual(sorted(os.listdir(self.out)), sorted(["update.json", manifest["id"]]))
         self.assertEqual(len(os.listdir(os.path.join(self.out, manifest["id"]))), 3)
@@ -225,6 +226,42 @@ class MakePhoneUpdateTests(unittest.TestCase):
             tool.verify_update(self.out, self.cert, RUNTIME)
         self.rewrite(lambda e: e.update(format=tool.FORMAT, signature=e["signature"].replace('keyid="main"', 'keyid="old"')))
         with self.assertRaisesRegex(tool.UpdateError, "signature header"):
+            tool.verify_update(self.out, self.cert, RUNTIME)
+
+    def write_metadata(self, bundle, assets):
+        with open(os.path.join(self.dist, "metadata.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": 0, "bundler": "metro", "fileMetadata": {"android": {"bundle": bundle, "assets": assets}}}, f)
+
+    def test_never_takes_a_file_from_outside_the_build_output(self):
+        # The sign job writes the key next to build/dist; metadata.json comes from the build job, which ran npm.
+        secret = os.path.join(self.temp, "phone-update-signing.pem")
+        with open(secret, "w") as f:
+            f.write("-----BEGIN PRIVATE KEY-----\n")
+        os.symlink(secret, os.path.join(self.dist, "assets", "link"))
+        os.symlink(os.path.dirname(secret), os.path.join(self.dist, "up"))
+        bundle = "_expo/static/js/android/index-0123.hbc"
+        for path in (secret, "../phone-update-signing.pem", "assets/../../phone-update-signing.pem", "assets/link",
+                     "up/phone-update-signing.pem", "./assets/aaa", "assets//aaa", "assets\\aaa", "", None):
+            self.write_metadata(bundle, [{"path": path, "ext": "png"}])
+            with self.assertRaises(tool.UpdateError, msg=repr(path)):
+                self.build()
+            self.assertFalse(os.path.exists(self.out), repr(path))
+        self.write_metadata(secret, [])
+        with self.assertRaises(tool.UpdateError):
+            self.build()
+        self.write_metadata(bundle, [{"path": "assets/aaa", "ext": "../png"}])
+        with self.assertRaisesRegex(tool.UpdateError, "extension"):
+            self.build()
+
+    def test_verify_refuses_a_signed_update_keyed_by_sha256(self):
+        # The 0.7.4 review: a sha256 key is signed fine, but the bundle asks for an asset by its md5, so new assets never load.
+        manifest = self.manifest_of(self.build())
+        asset = manifest["assets"][0]
+        asset["key"] = asset["url"].rsplit("/", 1)[1][:64]
+        body = tool.canonical(manifest)
+        header = tool.signature_header(tool.sign(body.encode("ascii"), self.key))
+        self.rewrite(lambda e: e.update(manifest=body, signature=header))
+        with self.assertRaisesRegex(tool.UpdateError, "md5 hex"):
             tool.verify_update(self.out, self.cert, RUNTIME)
 
     def test_bad_inputs_are_refused(self):
