@@ -7,9 +7,14 @@
       "policy": "fingerprint"
     },
     "updates": {
-      "url": "https://u.expo.dev/f559dc82-b5f1-44f6-b926-1a660cdb81b4",
+      "url": "https://mighty-phone-updates.athens96.workers.dev/android/manifest",
       "checkAutomatically": "ON_LOAD",
-      "fallbackToCacheTimeout": 0
+      "fallbackToCacheTimeout": 0,
+      "codeSigningCertificate": "./certs/phone-update-certificate.pem",
+      "codeSigningMetadata": {
+        "keyid": "main",
+        "alg": "rsa-v1_5-sha256"
+      }
     },
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",

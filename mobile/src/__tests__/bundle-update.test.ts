@@ -34,12 +34,20 @@ describe('over-the-air configuration', () => {
   const app = JSON.parse(fs.readFileSync(path.join(root, 'app.json'), 'utf8')).expo;
   const eas = JSON.parse(fs.readFileSync(path.join(root, 'eas.json'), 'utf8'));
 
-  it('ties bundles to the native fingerprint and this project', () => {
+  it('ties bundles to the native fingerprint and our own update server (MC-271)', () => {
     expect(app.runtimeVersion).toEqual({ policy: 'fingerprint' });
-    expect(app.updates.url).toBe(`https://u.expo.dev/${app.extra.eas.projectId}`);
+    // Not EAS Update: its free plan cannot sign updates, so the app asks our Worker instead.
+    expect(app.updates.url).toBe('https://mighty-phone-updates.athens96.workers.dev/android/manifest');
   });
-  it('builds the sideloaded APK on the preview channel', () => {
-    expect(eas.build.preview.channel).toBe('preview');
+  it('takes only updates signed by the release key', () => {
+    expect(app.updates.codeSigningMetadata).toEqual({ keyid: 'main', alg: 'rsa-v1_5-sha256' });
+    const pem = fs.readFileSync(path.join(root, app.updates.codeSigningCertificate), 'utf8');
+    expect(pem).toMatch(/^-----BEGIN CERTIFICATE-----\n[\s\S]+\n-----END CERTIFICATE-----\s*$/);
+    // Only the public certificate lives in the repository; the private key is a CI secret.
+    expect(pem).not.toMatch(/PRIVATE KEY/);
+  });
+  it('builds the sideloaded APK without an EAS Update channel', () => {
+    expect(eas.build.preview.channel).toBeUndefined();
   });
   it('gives the release build enough Gradle memory for the dex merge', () => {
     expect(app.plugins).toContain('./plugins/with-gradle-memory');

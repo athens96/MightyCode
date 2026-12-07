@@ -16,6 +16,8 @@
 *.p12
 *.p8
 *.pem
+# The public certificate the app checks over-the-air updates against (MC-271); its private key is never here.
+!certs/phone-update-certificate.pem
 *.tsbuildinfo
 .DS_Store
 .env*.local
