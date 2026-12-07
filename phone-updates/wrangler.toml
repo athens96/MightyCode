@@ -1,0 +1,18 @@
+# Mighty Code phone update server (docs/phone-updates.md). Serves the phone app's signed
+# over-the-air update manifests (expo-updates protocol v1) from R2: GET /android/manifest and
+# GET /healthz. It holds no key and no secret and signs nothing: the envelopes in R2 are signed
+# by the release pipeline. Deployed by hand from this folder: npx wrangler deploy
+name = "mighty-phone-updates"
+main = "src/worker.ts"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+# The release bucket. Keys are relative to the bucket and start with "mightycode/":
+#   mightycode/phone/android/<runtime>/update.json
+[[r2_buckets]]
+binding = "UPDATES"
+bucket_name = "mightycode"
+
+# The code logs only the runtime and the outcome, never request headers.
+[observability]
+enabled = true
