@@ -21,7 +21,7 @@
 | `system.json` | 앱 버전, OS 이름·아키텍처·버전, CLI마다 id·이름·설치 여부·버전, CLI를 읽었는지 |
 | `settings-summary.json` | `summary::settings_summary`: 워크스페이스 수(원격, SSH, 샌드박스, 창 worktree 모드, 이슈 트래커, MightyWork 연결), 창 수(제공자별, 상태별), 켜진 기능(상태 줄, 완료 알림, CLI·플러그인 자동 업데이트·로그인, 체크리스트, 다른 워크스페이스 참조, 직접 사용량 조회, 앱 자동 업데이트, 업데이트 주소를 바꿨는지, 단계별 모델·모델 기본값이 있는지), 휴대폰(켜짐, 직접 연결, 예전 앱 허용, 공유한 것만, 릴레이 주소를 바꿨는지), 화면(언어, 테마, 배치). 이름·경로·주소·키는 넣지 않는다 |
 | `logs/host.log`, `logs/host.log.1` | 앱 로그와 그 앞 파일(`LogFile::dir`, 보통 `<데이터>/tauri-logs`) |
-| `logs/daemon.log` | 백그라운드 데몬(`<데이터>/daemon/daemon.log`) |
+| `logs/daemon.log` | 백그라운드 봇(`<데이터>/daemon/daemon.log`) |
 | `logs/startup.log`, `logs/perf.log` | 시작 단계와 성능 기록(`<데이터>/`) |
 
 로그는 각각 마지막 2MB(`MAX_LOG_BYTES`)만, 잘렸으면 첫 줄바꿈 뒤부터 넣는다. 없는 로그는 `notFound`에 이름만 적는다. 대화, 요청과 답, 파일 내용, 워크스페이스·창 이름, 경로, 환경 변수는 넣지 않는다.
@@ -36,7 +36,7 @@
 4. `urlCredentials`: `scheme://user:pass@host`의 `user:pass`.
 5. `secretTokens`: Core의 `mighty_core::shared_memory::sanitize_secrets` — PEM 개인 키, `*_TOKEN=`·`*_PASSWORD=` 같은 대입 줄, `Bearer` 값, 커밋 검사와 같은 제공자 키 접두사(AWS, GitHub, GitLab, Slack, Anthropic, OpenAI, Google, Stripe).
 6. `secretFields`: 이름이 password, passwd, passphrase, secret, token, api key, access key, private key, pairing key/code, client secret, session key, signature로 끝나는 필드·대입·쿼리·플래그의 값(`"pairingKey": "…"`, `password=…`, `?token=…`, `--token …`). 값이 `null`·`true`·`false`·빈 값·이미 지운 값이면 두고, `inputTokens`·`tokenCount`처럼 이름이 그 말로 끝나지 않으면 건드리지 않는다.
-7. `longHex`: 48자리 이상의 16진수(제어 API·데몬 토큰, 해시). 40자리 커밋 해시는 남긴다.
+7. `longHex`: 48자리 이상의 16진수(제어 API·백그라운드 봇 토큰, 해시). 40자리 커밋 해시는 남긴다.
 8. `email`: 이메일 주소(계정 로그인 이름).
 9. `commitScan`: 마지막으로 Git 워크벤치의 커밋 전 검사 패턴(`git_workbench::scan_text_secrets`)을 다시 돌려, 아직 걸리는 줄은 통째로 `[redacted: 종류]`(`redact_secret_text`)로 바꾼다. 커밋 시트가 막는 것은 묶음에도 남지 않는다.
 

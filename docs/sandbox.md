@@ -34,7 +34,7 @@ A Mac without `/usr/bin/sandbox-exec` refuses a sandboxed run with `sandbox.warn
 cannot be made (a folder path holding `"` or a control character, the run folder being `/` or the home folder) refuses the run
 (`sandbox.error.prepare`): someone who turned the sandbox on never gets an unsandboxed run by surprise because of a bad path.
 
-A sandboxed run is **not handed to the background daemon** (MC-3): its proxy and gate live in the app, so it ends with the app.
+A sandboxed run is **not handed to the background bot** (MC-3): its proxy and gate live in the app, so it ends with the app.
 
 ## How a run is wrapped
 
@@ -66,7 +66,7 @@ non-canonical rule silently matches nothing (found while building this: `touch` 
 | Always closed (relative to home) |
 |---|
 | `.ssh`, `.aws`, `.gnupg`, `.config/gh`, `.config/gcloud`, `.azure`, `.kube`, `.docker/config.json`, `.netrc`, `.git-credentials`, `.password-store`, `Library/Cookies`, `Library/Safari`, `Library/Messages`, `Library/Mail`, `Library/Application Support/Google/Chrome`, `Library/Application Support/Firefox`, `Library/Application Support/com.apple.TCC` |
-| The app's data folder (`~/Library/Application Support/MightyCode`: state, tokens, control and daemon sockets), except `<data>/agent-io` (the run's MCP config file and the agent IO socket), re-opened for reading |
+| The app's data folder (`~/Library/Application Support/MightyCode`: state, tokens, control and background bot sockets), except `<data>/agent-io` (the run's MCP config file and the agent IO socket), re-opened for reading |
 | `Library/Keychains`, for the providers that do not sign in through the keychain |
 | Every *other* provider's sign-in files (below) |
 
@@ -87,7 +87,7 @@ Keychain access means `~/Library/Keychains` is readable and `com.apple.SecurityS
 `com.apple.security.agent` may be looked up. Items of other apps still need macOS's own consent; the database file is encrypted.
 
 Unix sockets: only the agent IO socket (`MIGHTY_AGENT_IO_SOCKET`) and sockets inside the provider's own folders. Not the control
-socket, the daemon socket, ssh's ControlMaster (`/tmp/mc-<uid>-ssh`), ssh-agent or Docker.
+socket, the background bot socket, ssh's ControlMaster (`/tmp/mc-<uid>-ssh`), ssh-agent or Docker.
 
 ### Writes
 
@@ -208,7 +208,7 @@ Off by default, per workspace, as on the Mac; the settings box marks it **실험
 (`sandbox::windows::guarantees`). It needs **no administrator rights**: no AppContainer loopback exemption, no firewall rule, no
 second user account. A sandboxed run that cannot be sandboxed is refused, never run unsandboxed (MC-35's rule): an agent the
 sandbox cannot hold (Hermes), a program inside a writable folder, a change outside the approval, a change that fails, a network or
-non-NTFS folder, or a host that cannot make the token (`ProcessHost::spawn` answers `Invalid`; the daemon never gets such a run).
+non-NTFS folder, or a host that cannot make the token (`ProcessHost::spawn` answers `Invalid`; the background bot never gets such a run).
 
 ### The options and the decision
 
@@ -243,7 +243,7 @@ the proxy, the gate and the 이번만/항상/거부 cards — but nothing forces
    `SetTokenInformation(TokenIntegrityLevel, Low)` → a default DACL naming the user, SYSTEM, the logon SID and the synthetic SIDs →
    `CreateProcessAsUserW` (a restricted copy of the caller's own primary token needs no privilege) into the kill-on-close job, which
    also gets UI limits (`HANDLES`, both clipboards, `SYSTEMPARAMETERS`, `DISPLAYSETTINGS`, `GLOBALATOMS`, `DESKTOP`, `EXITWINDOWS`).
-   Such a request never goes to the background daemon (`RoutedProcesses::spawn_keyed` keeps it local); the run ends with the app.
+   Such a request never goes to the background bot (`RoutedProcesses::spawn_keyed` keeps it local); the run ends with the app.
 6. At the end: the proxy stops, the run's temporary folder is removed.
 
 The synthetic SIDs are `S-1-5-21-<4 × u32 of SHA-256("MightyCode.Sandbox/<kind>/<value>")>` (the shape OpenAI's Codex gives the
