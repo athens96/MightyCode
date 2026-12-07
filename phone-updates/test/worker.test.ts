@@ -283,6 +283,14 @@ describe('isSignatureHeader', () => {
     expect(isSignatureHeader('sig="", keyid="main"')).toBe(false);
     expect(isSignatureHeader('')).toBe(false);
   });
+
+  it('refuses text a response header cannot carry (control and non-ASCII characters)', () => {
+    expect(isSignatureHeader('sig="c2ln",\nkeyid="main"')).toBe(false);
+    expect(isSignatureHeader('sig="c2ln",\tkeyid="main"')).toBe(false);
+    expect(isSignatureHeader('sig="c2ln", keyid="main", alg="rsa-v1_5-sha256\r"')).toBe(false);
+    expect(isSignatureHeader('sig="c2ln", keyid="main", x="\u00e9"')).toBe(false);
+    expect(isSignatureHeader('sig="c2ln", keyid="main", x="\u4e00"')).toBe(false);
+  });
 });
 
 describe('end to end', () => {

@@ -53,13 +53,15 @@ function log(outcome: string, runtime?: string): void {
 
 const SFV_MEMBER = /^([a-z*][a-z0-9_.*-]*)="([^"\\]*)"$/;
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+// RFC 8941 headers are visible ASCII and spaces; anything else would make the Response constructor throw.
+const HEADER_TEXT = /^[\x20-\x7E]+$/;
 
 /**
  * True when `value` reads as the RFC 8941 dictionary expo-updates expects in `expo-signature`:
  * `sig="<base64>", keyid="main"[, alg="rsa-v1_5-sha256"]`, string members only.
  */
 export function isSignatureHeader(value: string): boolean {
-  if (value.length === 0 || value.length > 4096) return false;
+  if (value.length > 4096 || !HEADER_TEXT.test(value)) return false;
   const members = new Map<string, string>();
   for (const part of value.split(',')) {
     const match = SFV_MEMBER.exec(part.trim());
