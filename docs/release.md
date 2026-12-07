@@ -19,7 +19,7 @@ check → version → push → ci → download → manifest → page → upload 
 | main에 있는 `.github/workflows/release-manifest.yml`과 환경 `release`의 시크릿 `MIGHTY_UPDATE_SIGNING_KEY` | `manifest` — CI가 서명한다. 개인 키는 이 시크릿에만 있고 어느 PC에도 없다. `workflow_dispatch` 워크플로라 기본 브랜치(main)에 있어야 부를 수 있다. 설정은 아래 [서명 키와 GitHub 설정](#서명-키와-github-설정) |
 | (대안) 업데이트 서명 키 파일 경로 | 키 파일이 있을 때만: `check --sign-key`나 `manifest --sign-key`로 주면 CI 대신 로컬에서 서명한다. 스크립트는 경로만 넘기고 내용은 `make-update-manifest.py`만 읽는다 |
 | (폰 앱의 네이티브 부분을 바꿨다면) EAS `preview` 프로필로 만든 APK, 환경 변수 `GOOGLE_SERVICES_JSON` | `manifest --apk` |
-| (폰 앱의 JavaScript만 바꿨다면) `npx eas-cli login`, `GOOGLE_SERVICES_JSON` | `phone` — 아래 [폰 앱 번들 업데이트](#폰-앱-번들-업데이트) |
+| (폰 앱의 JavaScript만 바꿨다면) main에 있는 `.github/workflows/phone-update.yml`과 환경 `release`의 시크릿 `MIGHTY_PHONE_UPDATE_SIGNING_KEY`, `gh`·`wrangler` 로그인, `GOOGLE_SERVICES_JSON` | `phone` — CI가 번들을 빌드·서명하고 R2에 올린다. 아래 [폰 앱 번들 업데이트](#폰-앱-번들-업데이트) |
 
 ## 단계
 
@@ -106,7 +106,7 @@ gh workflow run release-manifest.yml --ref main -f version=<버전> \
 - `--sign-key <경로>`(또는 `check --sign-key`로 기억한 경로): 키 파일이 있을 때만 쓰는 대안. CI를 부르지 않고 `make-update-manifest.py`로 로컬에서 서명한다(Python `cryptography`). 확인은 같다. **새 키를 만들어 쓰지 않는다** — 설치된 앱은 지금 공개 키로만 확인하므로 업데이트가 멈춘다.
 
 - `--apk <경로>`: 그 APK를 `release/<버전>/MightyCode-<버전>.apk`로 복사해 올리기·GitHub 첨부에 넣는다. APK 버전이 릴리스 버전과 다르면 `--apk-version`. 빼려면 `--no-apk`.
-- `--apk`를 주면 지금 `mobile/`의 런타임 지문(`npx expo-updates fingerprint:generate --platform android`, `GOOGLE_SERVICES_JSON`이 있어야 한다)을 계산해 APK의 `assets/fingerprint`(expo-updates가 빌드 때 적고 번들을 청할 때 읽는 런타임)와 같은지 보고(다르면 이 트리에서 만든 APK가 아니고, 없으면 expo-updates가 든 APK가 아니므로 멈춘다), `release/<버전>/fingerprint.json`(`version`, `runtimeVersion`, `channel`)에 적는다. 이 파일이 APK와 함께 올라가 `phone`의 기준이 된다.
+- `--apk`를 주면 지금 `mobile/`의 런타임 지문(`npx expo-updates fingerprint:generate --platform android`, `GOOGLE_SERVICES_JSON`이 있어야 한다)을 계산해 APK의 `assets/fingerprint`(expo-updates가 빌드 때 적고 번들을 청할 때 읽는 런타임)와 같은지 보고(다르면 이 트리에서 만든 APK가 아니고, 없으면 expo-updates가 든 APK가 아니므로 멈춘다), `release/<버전>/fingerprint.json`(`version`, `runtimeVersion`)에 적는다. 이 파일이 APK와 함께 올라가 `phone`의 기준이 된다.
 - `--apk`가 없으면 폰 APK(`mightycode/android/MightyCode-android.apk`)는 그대로 두고, 노트의 Android 줄은 공개 페이지의 이전 APK 버전과 그 GitHub 릴리스 링크로 채운다. 노트에 폰 APK가 그대로라고 적어 둔다.
 - 릴리스 노트 템플릿(`release/<버전>-notes.md`)은 고치지 않고, `{{DATE}}`·`{{MAC_BUILD}}`·`{{ANDROID}}`·SHA-256·크기 표를 지금 상태로 채운 본문을 `release/<버전>/release-notes.md`에 새로 쓴다. `github`가 같은 일을 다시 해서 그 파일을 쓰므로, 다시 받거나 다시 서명해도 본문의 값이 옛것으로 남지 않는다.
 - 노트 파일은 BOM이 있어도 읽는다. `update-notes.md`가 비었거나 채워지지 않았으면 멈춘다.
@@ -185,29 +185,48 @@ gh workflow run release-manifest.yml --ref main -f version=<버전> \
 
 ## 폰 앱 번들 업데이트
 
-폰 앱(`mobile/`)은 `expo-updates`로 JavaScript 번들만 바꿀 수 있다(EAS Update, 채널 `preview`). 번들은 **같은 런타임**의 APK에만 간다. 런타임은 `app.json`의 `runtimeVersion: {policy: "fingerprint"}`, 곧 네이티브 부분(모듈·플러그인·권한·Expo 버전·`android/`를 만드는 설정)의 지문이다. `mobile/fingerprint.config.js`가 릴리스마다 바뀌는 버전 필드(`version`, `versionCode`, `buildNumber`)와 저장소 밖의 `google-services.json` 경로를 지문에서 뺀다 — 그래서 Firebase 설정만 바꿨을 때는 지문이 같아도 새 APK를 직접 내야 한다.
+폰 앱(`mobile/`)은 `expo-updates`로 APK를 다시 깔지 않고 JavaScript 번들만 바꿀 수 있다. 번들은 우리 서버에서만 받는다: Cloudflare Worker `mighty-phone-updates`(`phone-updates/`, [phone-updates.md](phone-updates.md))가 R2에 둔 서명된 매니페스트를 돌려준다. EAS Update 무료 요금제는 업데이트에 서명하지 못해서 쓰지 않는다. 앱은 `mobile/certs/phone-update-certificate.pem`(RSA 2048)으로 매니페스트의 서명을 확인하고, 서명이 틀리면 받지 않는다. 개인 키는 GitHub 환경 `release`의 시크릿 `MIGHTY_PHONE_UPDATE_SIGNING_KEY`에만 있다. 데스크톱의 `latest.json`처럼 CI만 서명하고, 어느 PC에도 키가 없다.
+
+번들은 **같은 런타임**의 APK에만 간다. 런타임은 `app.json`의 `runtimeVersion: {policy: "fingerprint"}`, 곧 네이티브 부분(모듈·플러그인·권한·Expo 버전·`android/`를 만드는 설정)의 지문이다. `mobile/fingerprint.config.js`가 릴리스마다 바뀌는 버전 필드(`version`, `versionCode`, `buildNumber`)와 저장소 밖의 `google-services.json` 경로를 지문에서 뺀다 — 그래서 Firebase 설정만 바꿨을 때는 지문이 같아도 새 APK를 직접 내야 한다.
 
 ```bash
-# 폰 앱의 JavaScript만 바뀌었는지 보고, 보낼 명령을 보여 준다 (보내지 않는다).
+# HEAD의 번들을 CI가 빌드·서명하게 하고, 받아서 확인한 뒤 올릴 순서를 보여 준다 (올리지 않는다).
 GOOGLE_SERVICES_JSON=<경로> python scripts/release.py phone
-# 보낸다: mobile/에서 npx eas-cli update --channel preview --platform android --environment preview --message "<버전> (<커밋>)" --non-interactive
-GOOGLE_SERVICES_JSON=<경로> python scripts/release.py phone --yes [--message "<설명>"]
+# 같은 일을 하고 R2에 올린 뒤 Worker가 그 매니페스트를 주는지 확인한다.
+GOOGLE_SERVICES_JSON=<경로> python scripts/release.py phone --yes
+# 되돌리기: main의 예전 커밋을 다시 빌드해 낸다.
+python scripts/release.py phone --commit <예전 main 커밋> --yes
+# 멈추기: 지금 번들을 내린다 (Worker가 "업데이트 없음"으로 답한다).
+python scripts/release.py phone --withdraw [--yes]
 ```
 
-`phone`은 릴리스 단계가 아니라 진행 중인 릴리스가 없어도 돈다. 보내기 전에:
+`phone`은 릴리스 단계가 아니라 진행 중인 릴리스가 없어도 돈다. 준비물은 `gh auth login`, `wrangler login`, `pip install cryptography`이다. 순서:
 
-- 공개 `android/fingerprint.json`(마지막으로 낸 APK의 런타임 지문)을 읽는다. 없으면 번들을 받을 APK가 아직 없으므로 멈춘다 — `expo-updates`가 든 APK를 `manifest --apk`로 먼저 낸다.
-- 지금 `mobile/`의 지문이 그것과 다르면 네이티브가 바뀐 것이므로 멈춘다. 이때는 APK를 새로 만들어 `manifest --apk`로 낸다.
-- `mobile/`이나 `VERSION`에 커밋하지 않은 변경이 있으면 멈춘다. 보낸 번들은 커밋으로 되짚을 수 있어야 한다.
+1. 공개 `android/fingerprint.json`(마지막으로 낸 APK의 런타임 지문)을 읽는다. 없으면 번들을 받을 APK가 아직 없으므로 멈춘다 — `expo-updates`가 든 APK를 `manifest --apk`로 먼저 낸다.
+2. 보낼 커밋은 `--commit`이나 HEAD다. `git fetch origin main` 뒤 그 커밋이 `origin/main`에 없으면 멈춘다 — 먼저 push한다. CI는 main의 커밋만 빌드한다.
+3. HEAD를 보낼 때는 지금 `mobile/`의 지문(`GOOGLE_SERVICES_JSON`이 있어야 한다)이 공개 지문과 다르면 멈춘다. 네이티브가 바뀐 것이므로 APK를 새로 만들어 `manifest --apk`로 낸다. `mobile/`이나 `VERSION`에 커밋하지 않은 변경이 있어도 멈춘다. 보낸 번들은 커밋으로 되짚을 수 있어야 한다. 예전 커밋(`--commit`)은 이 확인을 건너뛰고 CI가 그 커밋의 런타임을 본다.
+4. `gh workflow run phone-update.yml --ref main -f commit=<sha> -f request=<토큰>`으로 CI를 부르고, 실행 이름의 `[<토큰>]`으로 이번 실행을 찾아 끝날 때까지 본다(`manifest`와 같은 방식). 워크플로는 잡 둘로 돈다. `build` 잡은 시크릿 없이 그 커밋을 꺼내 `npm ci`, 대신 쓸 `google-services.json`으로 지문을 계산해 공개 지문과 다르면 실패하고("native code changed: ship a new APK"), `npx expo config --type public --json`과 `npx expo export --platform android`를 만든다. `sign` 잡(환경 `release`, main만)은 npm을 돌리지 않은 새 러너에서 시크릿을 umask 077 파일로 쓰고 `scripts/make-phone-update.py`로 서명한 뒤 `always()` 단계에서 지운다. 결과를 앱의 인증서로 다시 확인하고 아티팩트 `MightyCode-phone-update`로 남긴다. 아무것도 내보내지 않는다.
+5. 아티팩트를 `release/phone/<토큰>/`에 받아 `make-phone-update.py`의 같은 확인(`--verify`)을 저장소의 인증서로 다시 한다: 봉투 형식, 서명, 런타임이 공개 지문과 같은지, 모든 파일의 SHA-256이 매니페스트와 같은지, 빌드한 커밋이 고른 커밋인지.
+6. 올릴 순서를 보여 준다. 파일을 모두 먼저(`public, max-age=31536000, immutable`), `update.json`을 맨 나중에(`no-cache`) 올린다. `--yes`가 없으면 여기서 멈춘다. `phone`만 돌려도 CI는 한 번 빌드하고, `phone --yes`는 다시 빌드해서 올린다.
+7. `--yes`면 `wrangler r2 object put`으로 올리고(실패하면 세 번까지 다시), Worker에 폰과 같은 헤더로 물어 200, 같은 매니페스트, 같은 `expo-signature`가 오는지 본다.
 
-번들은 폰이 앱을 열 때 받아 두고, 호스트 화면 위 안내의 「다시 시작」을 누르거나 다음에 앱을 다시 열 때 쓴다. 폰에 보이는 버전(호스트 화면 아래)은 번들의 버전이다. 잘못 보낸 번들은 `npx eas-cli update:republish`나 `npx eas-cli update:rollback`으로 되돌린다.
+R2에는 `mightycode/phone/android/<런타임>/update.json`(지금 번들의 봉투 하나, 이것만 바꾸면 한 번에 바뀐다)과 `mightycode/phone/android/<런타임>/<업데이트 id>/<sha256><.확장자>`(번들과 그림·글꼴, 바뀌지 않는다)가 생긴다. 폰은 앱을 열 때 번들을 받아 두고 「새 버전을 받아 두었습니다」 안내를 띄운다. 「다시 시작」을 누르거나 다음에 앱을 다시 열면 새 번들로 바뀐다. 폰에 보이는 버전(호스트 화면 아래)은 번들의 버전이다.
+
+- **되돌리기**: `phone --commit <예전 main 커밋> --yes`. 앱은 지금 쓰는 번들보다 `createdAt`이 새 번들만 받으므로 예전 `update.json`을 다시 올려서는 되돌릴 수 없다. 예전 커밋을 새 `createdAt`으로 다시 빌드해 낸다. 그 커밋의 런타임이 공개 지문과 다르면 CI가 멈춘다.
+- **멈추기**: `phone --withdraw --yes`는 공개 런타임의 `update.json`을 지운다(`wrangler r2 object delete`). Worker는 204("업데이트 없음")로 답하고, 폰은 이미 받은 번들을 그대로 쓴다. `--yes`가 없으면 명령만 보여 준다.
+
+처음 한 번 하는 설정:
+
+1. 키와 인증서: `npx expo-updates codesigning:generate`로 만들었다(끝남). 인증서는 `mobile/certs/phone-update-certificate.pem`으로 저장소에 있다. 개인 키는 저장소에 넣지 않는다 — 시크릿에 넣고 소유자가 오프라인으로 보관한다. 키를 새로 만들면 지금 깔린 APK는 새 번들을 받지 못한다.
+2. GitHub 환경 `release`에 시크릿 `MIGHTY_PHONE_UPDATE_SIGNING_KEY`를 둔다(개인 키 PEM 내용 그대로, PKCS#8이나 PKCS#1). 이 시크릿을 부르는 곳은 `phone-update.yml`의 서명 단계 하나다. 워크플로는 `workflow_dispatch`라 main에 있어야 부를 수 있다.
+3. Worker를 `phone-updates/`에서 배포한다([phone-updates.md](phone-updates.md)). 릴리스는 Worker를 배포하지 않는다.
 
 로컬 APK 빌드(`eas build --local`)는 빌드 폴더에서 다시 계산한 지문이 이 PC의 지문과 다르면 멈춘다. `node_modules`를 손으로 고쳤거나 그 안에 빌드 찌꺼기가 있으면 생기므로, `npx expo-updates fingerprint:generate --platform android --debug`를 두 곳에서 돌려 `sources`를 비교하고 그 파일을 되돌린다.
 
 ## 그 밖
 
 - 도움말 사이트를 바꿨다면 따로 올린다: `node scripts/help/build.mjs --shots <dir>` 후 `scripts/help/upload.sh --dry-run`, 그다음 `scripts/help/upload.sh`.
-- 테스트: `python -m unittest scripts/tests/test_release.py` (네트워크·실제 키 없이 페이지 치환, 매니페스트 서명 확인, CI 서명 호출·실행 찾기·받기(가짜 gh와 일회용 키), 단계 순서, wrangler 명령을 본다).
+- 테스트: `python -m unittest scripts/tests/test_release.py scripts/tests/test_make_phone_update.py` (네트워크·실제 키 없이 페이지 치환, 매니페스트 서명 확인, CI 서명 호출·실행 찾기·받기(가짜 gh와 일회용 키), 단계 순서, wrangler 명령, 폰 번들의 매니페스트·서명·확인·올리는 순서를 본다).
 
 ## Claude Code로 릴리스할 때
 
