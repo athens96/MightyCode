@@ -62,4 +62,15 @@ describe('AssistantMarkdown on the phone', () => {
     const coloured = renderer.root.findAllByType(Text).filter((node) => typeof flat(node.props.style).color === 'string' && node.props.children === 'export');
     expect(coloured.length).toBe(1);
   });
+
+  it("puts a fence's code straight on the block's ink, not on the library's light box (MC-267)", () => {
+    for (const source of ["```bash\nbash /tmp/install.sh\n```", '    indented code']) {
+      const renderer = draw(source);
+      const code = renderer.root.findAllByType(Text).find((node) => node.props.selectable === true)!;
+      const style = flat(code.props.style);
+      expect(style.backgroundColor).toBe('transparent');
+      expect(style.borderWidth).toBe(0);
+      expect(style.padding).toBe(0);
+    }
+  });
 });

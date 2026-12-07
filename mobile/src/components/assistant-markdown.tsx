@@ -88,8 +88,10 @@ const makeMarkdownStyles = (palette: Palette, size: number) => {
       fontSize: size - 2,
       padding: 0,
     },
-    code_block: { color: palette.codeText, fontFamily: monoFontFamily, fontSize: 12, lineHeight: 19 },
-    fence: { color: palette.codeText, fontFamily: monoFontFamily, fontSize: 12, lineHeight: 19 },
+    // The library merges its own light box (#f5f5f5, a grey border, padding) under these
+    // entries; the code sits straight on the fence's ink, so that box is cleared (MC-267).
+    code_block: fenceCode(palette),
+    fence: fenceCode(palette),
     blockquote: {
       backgroundColor: 'transparent',
       borderLeftColor: palette.border,
@@ -123,6 +125,20 @@ const makeMarkdownStyles = (palette: Palette, size: number) => {
     fenceScroll: { paddingHorizontal: spacing.xl, paddingVertical: spacing.lg },
   });
 };
+
+/** Code text inside a fenced block: no box of its own, on the block's ink. */
+export function fenceCode(palette: Palette): TextStyle {
+  return {
+    backgroundColor: 'transparent',
+    borderRadius: 0,
+    borderWidth: 0,
+    color: palette.codeText,
+    fontFamily: monoFontFamily,
+    fontSize: 12,
+    lineHeight: 19,
+    padding: 0,
+  };
+}
 
 // Two fixed factories: `useStyles` caches by factory identity.
 const regularStyles = (palette: Palette) => makeMarkdownStyles(palette, 15);
