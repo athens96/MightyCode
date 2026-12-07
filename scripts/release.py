@@ -12,16 +12,18 @@
     release.py github --yes
     release.py verify
     release.py status | next [...]
+    release.py phone [--yes] [--message TEXT]   (the phone bundle over the air, when only JavaScript changed)
 
 State lives in release/<ver>/state.json (release/ is gitignored). Every step needs the steps
 before it (unless --force). Steps that publish (push, upload, github) do nothing without --yes.
 latest.json is signed by the release-manifest.yml workflow with the repository secret MIGHTY_UPDATE_SIGNING_KEY
 (the only copy of the key). With --sign-key the key is only a path handed to make-update-manifest.py; this script never reads it.
 """
-import argparse, base64, datetime, difflib, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request
+import argparse, base64, datetime, difflib, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RELEASE_ROOT = os.path.join(ROOT, "release")
+MOBILE = os.path.join(ROOT, "mobile")
 PUBLIC_BASE = "https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode"
 BUCKET = "mightycode"
 # Where the apps from before the rename to Mighty Code (0.4.53 and older) look for updates and the download page
@@ -33,6 +35,13 @@ LEGACY_BUCKET = "mightyclaude"
 PUBLIC_KEY = "C02DD3qWG+A5gJdYwpaEnvpzYugo354CLtUtU+oXmZ4="
 FORMAT = "mightyclaude-update-v1"
 REPO = "athens96/MightyCode"
+# The phone app's runtime fingerprint (mobile/fingerprint.config.js) decides which installed APKs an over-the-air bundle
+# may go to. Each new APK publishes its own next to it, and `phone` sends a bundle only when mobile/ still has that
+# fingerprint (docs/release.md "폰 앱 번들 업데이트").
+PHONE_FINGERPRINT = "fingerprint.json"
+PHONE_FINGERPRINT_KEY = "android/fingerprint.json"
+PHONE_CHANNEL = "preview"  # mobile/eas.json, profile preview
+FINGERPRINT_RE = re.compile(r"^[0-9a-f]{40}$")
 STEPS = ["check", "version", "push", "ci", "download", "manifest", "page", "upload", "github", "verify"]
 # Re-running these replaces files the later steps used, so the later steps must run again.
 PRODUCERS = {"ci", "download", "manifest", "page"}
@@ -166,6 +175,43 @@ def version_tuple(version):
 def read_version_file():
     with open(os.path.join(ROOT, "VERSION"), encoding="utf-8") as f:
         return f.read().strip()
+
+
+def phone_fingerprint():
+    """mobile/'s runtime fingerprint for Android, as EAS computes it when it builds or publishes."""
+    if not os.environ.get("GOOGLE_SERVICES_JSON"):
+        # app.config.js adds the Firebase plugins only with it, and the plugins are part of the fingerprint.
+        raise ReleaseError("GOOGLE_SERVICES_JSON이 없습니다 — APK를 만들 때와 같은 설정으로 지문을 계산해야 합니다")
+    out = sh(["npx", "expo-updates", "fingerprint:generate", "--platform", "android"], cwd=MOBILE)
+    try:
+        value = json.loads(out)["hash"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise ReleaseError(f"런타임 지문을 읽지 못했습니다: {error}")
+    if not FINGERPRINT_RE.match(value or ""):
+        raise ReleaseError(f"런타임 지문이 이상합니다: {value!r}")
+    return value
+
+
+def apk_has_runtime(path, fingerprint):
+    """True when the APK was built for that runtime: with the fingerprint policy, expo-updates writes the runtime it was
+    built with to assets/fingerprint and reads it from there to ask for bundles."""
+    try:
+        with zipfile.ZipFile(path) as apk:
+            try:
+                built = apk.read("assets/fingerprint").decode("ascii", "replace").strip()
+            except KeyError:
+                raise ReleaseError("APK에 assets/fingerprint가 없습니다 — expo-updates가 든 APK가 아닙니다")
+    except (OSError, zipfile.BadZipFile) as error:
+        raise ReleaseError(f"APK를 읽지 못했습니다: {error}")
+    return built == fingerprint
+
+
+def write_phone_fingerprint(folder, apk_version, fingerprint):
+    path = os.path.join(folder, PHONE_FINGERPRINT)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"version": apk_version, "runtimeVersion": fingerprint, "channel": PHONE_CHANNEL}, f, indent=2)
+        f.write("\n")
+    return path
 
 
 # ---------------------------------------------------------------- state
@@ -421,15 +467,18 @@ CONTENT_TYPES = {".zip": "application/zip", ".exe": "application/vnd.microsoft.p
                  ".apk": "application/vnd.android.package-archive", ".json": "application/json", ".html": "text/html; charset=utf-8"}
 
 
-def upload_plan(version, folder, apk=None, names=PACKAGES):
-    """(key, file, content type, cache control) in upload order: packages, latest.json, APK, download page.
-    The APK key is fixed (the old one is overwritten), so it goes only once the update itself is live."""
+def upload_plan(version, folder, apk=None, names=PACKAGES, fingerprint=None):
+    """(key, file, content type, cache control) in upload order: packages, latest.json, APK, its fingerprint, download page.
+    The APK key is fixed (the old one is overwritten), so it goes only once the update itself is live; its runtime
+    fingerprint follows it, so a phone bundle is never aimed at an APK that is not public yet."""
     def entry(key, path, cache=None):
         return (f"mightycode/{key}", path, CONTENT_TYPES[os.path.splitext(path)[1]], cache)
     plan = [entry(f"{version}/{name}", os.path.join(folder, name)) for name in names]
     plan.append(entry("latest.json", os.path.join(folder, "latest.json"), "no-cache"))
     if apk:
         plan.append(entry("android/MightyCode-android.apk", apk, "no-cache"))  # fixed key, so never cached long
+        if fingerprint:
+            plan.append(entry(PHONE_FINGERPRINT_KEY, fingerprint, "no-cache"))
     # The public bucket URL does not add index.html, so the page is also written at the folder key.
     page = os.path.join(folder, "index.html")
     plan += [entry("index.html", page, "no-cache"), ("mightycode/", page, CONTENT_TYPES[".html"], "no-cache")]
@@ -827,6 +876,13 @@ def step_manifest(state, a):
             shutil.copyfile(a.apk, copy)
         data["apk"] = {"version": apk_version, "path": copy, "sha256": digest(copy), "size": os.path.getsize(copy)}
         say(f"  APK {apk_version}: {data['apk']['size']:,} B")
+        # Phone bundles go to this APK's runtime from now on, so it must be the runtime of mobile/ as it is here.
+        runtime = phone_fingerprint()
+        if not apk_has_runtime(copy, runtime):
+            raise ReleaseError(f"APK에 지금 mobile/의 런타임 지문({runtime})이 없습니다 — 이 트리에서 만든 APK인지 확인하세요")
+        path = write_phone_fingerprint(folder, apk_version, runtime)
+        data["apk"].update(runtime=runtime, fingerprint=path, fingerprintSha256=digest(path))
+        say(f"  런타임 지문 {runtime} → {rel(path)}")
     elif a.no_apk:
         data.pop("apk", None)
     if "apk" not in data:
@@ -886,7 +942,7 @@ def step_upload(state, a):
     version, folder, data = state["version"], release_dir(state["version"]), state["data"]
     apk = data.get("apk")
     files = files_of(state)
-    plan = upload_plan(version, folder, apk and apk["path"], package_names(files))
+    plan = upload_plan(version, folder, apk and apk["path"], package_names(files), apk and apk.get("fingerprint"))
     # Nothing goes up unless every file is the one recorded, and the manifest still matches them and the public key.
     if not has_packages(files):
         raise ReleaseError("받은 패키지 기록이 없거나 모자랍니다. release.py download")
@@ -950,6 +1006,8 @@ def recorded_sums(state):
     sums = {os.path.join(folder, name): info["sha256"] for name, info in files_of(state).items()}
     if data.get("apk"):
         sums[data["apk"]["path"]] = data["apk"]["sha256"]
+        if data["apk"].get("fingerprint"):
+            sums[data["apk"]["fingerprint"]] = data["apk"]["fingerprintSha256"]
     return sums
 
 
@@ -1028,6 +1086,17 @@ def step_verify(state, a):
         say(f"  [{'v' if got == size else ' '}] {url}  {got:,} B")
         if got != size:
             problems.append(f"{url} 크기 {got} ≠ {size}")
+    runtime = (data.get("apk") or {}).get("runtime")
+    if runtime:
+        url = f"{PUBLIC_BASE}/{PHONE_FINGERPRINT_KEY}"
+        try:
+            live = fetch_json(url).get("runtimeVersion")
+        except (FetchError, AttributeError) as error:
+            live = None
+            problems.append(str(error))
+        say(f"  [{'v' if live == runtime else ' '}] {url}  {live}")
+        if live != runtime:
+            problems.append(f"공개 런타임 지문 {live} ≠ {runtime}")
     try:
         page = fetch(f"{PUBLIC_BASE}/").decode("utf-8")
         ok = page_version(page) == version and f'href="{version}/' in page
@@ -1071,6 +1140,39 @@ def emit_release_done(version):
         say("  release.done 이벤트를 보냈습니다 (mighty event emit).")
 
 
+def step_phone(a):
+    """Sends the phone app's JavaScript bundle over the air (EAS Update) to the APK on the download page, but only when
+    mobile/ still has that APK's runtime fingerprint. A native change needs a new APK instead (manifest --apk)."""
+    url = f"{PUBLIC_BASE}/{PHONE_FINGERPRINT_KEY}"
+    try:
+        live = fetch_json(url)
+    except FetchError as error:
+        raise ReleaseError(f"공개 APK의 런타임 지문이 없습니다 ({error}).\n"
+                           "  번들 업데이트를 받을 수 있는 APK가 아직 공개되지 않았습니다 — 새 APK로 릴리스하세요 (manifest --apk)")
+    published = live.get("runtimeVersion") if isinstance(live, dict) else None
+    if not FINGERPRINT_RE.match(published or ""):
+        raise ReleaseError(f"{url}의 runtimeVersion이 이상합니다: {published!r}")
+    local = phone_fingerprint()
+    say(f"  공개 APK {live.get('version', '?')}: {published}")
+    say(f"  지금 mobile/:  {local}")
+    if local != published:
+        raise ReleaseError("폰 앱의 네이티브 부분이 바뀌었습니다 — 번들 업데이트로는 보낼 수 없습니다.\n"
+                           "  새 APK를 만들어 릴리스에 넣으세요 (eas build … --profile preview, 그다음 manifest --apk)")
+    # What goes out is what is committed: a bundle cannot be traced back to an uncommitted tree.
+    dirty = sh(["git", "status", "--porcelain", "--", "mobile", "VERSION"])
+    if dirty:
+        raise ReleaseError(f"mobile/에 커밋하지 않은 변경이 있습니다:\n{dirty}")
+    version = read_version_file()
+    commit = sh(["git", "rev-parse", "--short", "HEAD"])
+    command = ["npx", "eas-cli", "update", "--channel", PHONE_CHANNEL, "--platform", "android", "--environment", PHONE_CHANNEL,
+               "--message", a.message or f"{version} ({commit})", "--non-interactive"]
+    if not a.yes:
+        say("할 명령 (mobile/에서): " + " ".join(f'"{p}"' if " " in p else p for p in command))
+        raise ReleaseError("보내려면 --yes (eas-cli가 로그인되어 있어야 합니다)")
+    sh(command, capture=False, cwd=MOBILE)
+    say(f"번들 {version}을(를) 채널 {PHONE_CHANNEL}에 보냈습니다. 폰은 다음에 앱을 열 때 받아 두고, 다시 시작하면 씁니다.")
+
+
 def step_status(state, a):
     say(f"릴리스 {state['version']}")
     for step in STEPS:
@@ -1093,7 +1195,7 @@ def run_step(step, state, a):
 
 def parser():
     p = argparse.ArgumentParser(description="Mighty Code 릴리스를 한 단계씩 (docs/release.md)")
-    p.add_argument("step", choices=STEPS + ["status", "next"])
+    p.add_argument("step", choices=STEPS + ["status", "next", "phone"])
     p.add_argument("--version", help="릴리스 버전 x.y.z (check에서 정하면 이후 단계는 기억합니다)")
     p.add_argument("--summary", help="version: 릴리스 커밋 제목의 한 줄 요약")
     p.add_argument("--co-author", help="version: 커밋에 붙일 Co-Authored-By 값")
@@ -1105,7 +1207,8 @@ def parser():
     p.add_argument("--timeout-min", type=int, default=180)
     p.add_argument("--poll-sec", type=int, default=60)
     p.add_argument("--dry-run", action="store_true", help="upload: 명령만 보여 주기")
-    p.add_argument("--yes", action="store_true", help="push/upload/github: 정말 내보내기")
+    p.add_argument("--yes", action="store_true", help="push/upload/github/phone: 정말 내보내기")
+    p.add_argument("--message", help="phone: 번들 업데이트에 붙일 설명 (기본: VERSION과 커밋)")
     p.add_argument("--force", action="store_true", help="앞 단계가 끝나지 않았어도 실행 (push/upload/github 제외)")
     p.add_argument("--redownload", action="store_true", help="download: 이미 받은 파일도 다시 받기")
     p.add_argument("--allow-unreadable-live", action="store_true", help="upload: 공개 latest.json을 읽지 못해도 올리기")
@@ -1121,6 +1224,9 @@ def main(argv=None):
             pass
     a = parser().parse_args(argv)
     try:
+        if a.step == "phone":  # not a release step: it needs no release in progress
+            step_phone(a)
+            return 0
         if a.step == "check" and a.version:
             version_tuple(a.version)
             os.makedirs(RELEASE_ROOT, exist_ok=True)

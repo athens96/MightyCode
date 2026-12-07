@@ -10,6 +10,8 @@ section: phone
 ## 获取手机应用 {#get-app}
 从[下载页面](https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode/index.html)下载 Android 应用（APK）并安装。
 
+小的修复会自动送到应用。应用打开时下载了新版本，{{ui:phone.tabs.hosts}} 标签顶部会出现提示；点 **{{ui:phone.bundleUpdate.restart}}**，或下次打开应用时生效。改动了应用内置部分（权限、通知、语音等功能）的版本，仍需从下载页面重新下载 APK。
+
 ## 连接手机 {#pair}
 在电脑上：
 1. 打开{{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.remote.phoneTab}}标签页。

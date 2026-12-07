@@ -3,6 +3,7 @@ import { FlatList, Linking, Pressable, RefreshControl, StyleSheet, Text, View } 
 import { router } from 'expo-router';
 import Constants from 'expo-constants';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { BundleUpdateBanner } from '@/components/bundle-update-banner';
 import { LiveDot, RouteBadge, reachabilityColor, reachabilityKeys } from '@/components/host-status';
 import { ConfirmDialog } from '@/components/sheets';
 import { Badge, Button, EmptyState, ScreenTitle } from '@/components/ui';
@@ -110,7 +111,12 @@ export default function HostsTab() {
           { paddingTop: insets.top + spacing.md, paddingBottom: spacing.xl },
         ]}
         ItemSeparatorComponent={() => <View style={styles.separator} />}
-        ListHeaderComponent={<ScreenTitle title={t('phone.tabs.hosts')} style={styles.title} />}
+        ListHeaderComponent={
+          <>
+            <ScreenTitle title={t('phone.tabs.hosts')} style={styles.title} />
+            <BundleUpdateBanner />
+          </>
+        }
         refreshControl={
           <RefreshControl
             refreshing={refreshing}

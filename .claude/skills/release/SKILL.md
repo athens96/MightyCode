@@ -52,8 +52,12 @@ this step only when there is nothing on `main` past `origin/main` and no unrelea
 4. `python scripts/release.py push --yes`.
 5. Start these as background commands, side by side:
    - `python scripts/release.py ci`
-   - only when the phone app changed since the last release (`git diff --stat <last "(release) x.y.z:" commit> -- mobile`): the EAS preview APK in `mobile/`, `npx eas-cli build -p android --profile preview --non-interactive` (with `--local --output release/<version>/app.apk` to build it on this machine).
+   - only when the phone app changed since the last release (`git diff --stat <last "(release) x.y.z:" commit> -- mobile`):
+     first `python scripts/release.py phone` (with `GOOGLE_SERVICES_JSON` set). It compares mobile/'s runtime fingerprint with
+     the published APK's. When it stops with "네이티브가 바뀌었습니다" or finds no published fingerprint, build the EAS preview APK in
+     `mobile/`: `npx eas-cli build -p android --profile preview --non-interactive` (with `--local --output release/<version>/app.apk`
+     to build it on this machine). When the fingerprints match, build no APK; the bundle goes out in step 8.
 6. When the notes agent reports, read both note files and correct what needs it.
 7. CI failed: hand the run to the `ci-failure` agent, fix the cause, commit and push the fix, then `python scripts/release.py ci --commit <fix sha>` in the background again.
-8. When the notifications say CI (and the APK) are done, in order: `download` → `manifest` (with `--apk <path>` for a new APK) → `page` (show its diff) → `upload --dry-run` → `upload --yes` → `github --yes` → `verify` → `scripts/help/upload.sh` (`--dry-run` first) when the help pages changed.
+8. When the notifications say CI (and the APK) are done, in order: `download` → `manifest` (with `--apk <path>` for a new APK) → `page` (show its diff) → `upload --dry-run` → `upload --yes` → `github --yes` → `verify` → `phone --yes` when step 5 found a JavaScript-only phone change → `scripts/help/upload.sh` (`--dry-run` first) when the help pages changed.
 9. Offer to update this Mac's app to the new version (its own update, which restarts the app); only on the user's yes.

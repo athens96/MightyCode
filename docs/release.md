@@ -18,7 +18,8 @@ check → version → push → ci → download → manifest → page → upload 
 | `pip install cryptography` | 서명 확인 (로컬 서명을 고르면 서명에도) |
 | main에 있는 `.github/workflows/release-manifest.yml`과 환경 `release`의 시크릿 `MIGHTY_UPDATE_SIGNING_KEY` | `manifest` — CI가 서명한다. 개인 키는 이 시크릿에만 있고 어느 PC에도 없다. `workflow_dispatch` 워크플로라 기본 브랜치(main)에 있어야 부를 수 있다. 설정은 아래 [서명 키와 GitHub 설정](#서명-키와-github-설정) |
 | (대안) 업데이트 서명 키 파일 경로 | 키 파일이 있을 때만: `check --sign-key`나 `manifest --sign-key`로 주면 CI 대신 로컬에서 서명한다. 스크립트는 경로만 넘기고 내용은 `make-update-manifest.py`만 읽는다 |
-| (폰 앱을 바꿨다면) EAS `preview` 프로필로 만든 APK | `manifest --apk` |
+| (폰 앱의 네이티브 부분을 바꿨다면) EAS `preview` 프로필로 만든 APK, 환경 변수 `GOOGLE_SERVICES_JSON` | `manifest --apk` |
+| (폰 앱의 JavaScript만 바꿨다면) `npx eas-cli login`, `GOOGLE_SERVICES_JSON` | `phone` — 아래 [폰 앱 번들 업데이트](#폰-앱-번들-업데이트) |
 
 ## 단계
 
@@ -105,6 +106,7 @@ gh workflow run release-manifest.yml --ref main -f version=<버전> \
 - `--sign-key <경로>`(또는 `check --sign-key`로 기억한 경로): 키 파일이 있을 때만 쓰는 대안. CI를 부르지 않고 `make-update-manifest.py`로 로컬에서 서명한다(Python `cryptography`). 확인은 같다. **새 키를 만들어 쓰지 않는다** — 설치된 앱은 지금 공개 키로만 확인하므로 업데이트가 멈춘다.
 
 - `--apk <경로>`: 그 APK를 `release/<버전>/MightyCode-<버전>.apk`로 복사해 올리기·GitHub 첨부에 넣는다. APK 버전이 릴리스 버전과 다르면 `--apk-version`. 빼려면 `--no-apk`.
+- `--apk`를 주면 지금 `mobile/`의 런타임 지문(`npx expo-updates fingerprint:generate --platform android`, `GOOGLE_SERVICES_JSON`이 있어야 한다)을 계산해 APK의 `assets/fingerprint`(expo-updates가 빌드 때 적고 번들을 청할 때 읽는 런타임)와 같은지 보고(다르면 이 트리에서 만든 APK가 아니고, 없으면 expo-updates가 든 APK가 아니므로 멈춘다), `release/<버전>/fingerprint.json`(`version`, `runtimeVersion`, `channel`)에 적는다. 이 파일이 APK와 함께 올라가 `phone`의 기준이 된다.
 - `--apk`가 없으면 폰 APK(`mightycode/android/MightyCode-android.apk`)는 그대로 두고, 노트의 Android 줄은 공개 페이지의 이전 APK 버전과 그 GitHub 릴리스 링크로 채운다. 노트에 폰 APK가 그대로라고 적어 둔다.
 - 릴리스 노트 템플릿(`release/<버전>-notes.md`)은 고치지 않고, `{{DATE}}`·`{{MAC_BUILD}}`·`{{ANDROID}}`·SHA-256·크기 표를 지금 상태로 채운 본문을 `release/<버전>/release-notes.md`에 새로 쓴다. `github`가 같은 일을 다시 해서 그 파일을 쓰므로, 다시 받거나 다시 서명해도 본문의 값이 옛것으로 남지 않는다.
 - 노트 파일은 BOM이 있어도 읽는다. `update-notes.md`가 비었거나 채워지지 않았으면 멈춘다.
@@ -132,6 +134,7 @@ gh workflow run release-manifest.yml --ref main -f version=<버전> \
 | 4–5 | `mightycode/<버전>/MightyCode-windows-{x64,arm64}-setup.exe` | `application/vnd.microsoft.portable-executable` | — |
 | 6 | `mightycode/latest.json` | `application/json` | `no-cache` |
 | 7 | `mightycode/android/MightyCode-android.apk` (APK가 있을 때만) | `application/vnd.android.package-archive` | `no-cache` |
+| 7′ | `mightycode/android/fingerprint.json` (APK와 함께, 그 런타임 지문) | `application/json` | `no-cache` |
 | 8–9 | `mightycode/index.html`, `mightycode/` | `text/html; charset=utf-8` | `no-cache` |
 | 10–12 | 옛 버킷 `mightyclaude`의 `mightyclaude/latest.json`(같은 파일), `mightyclaude/index.html`·`mightyclaude/`(새 주소로 보내는 페이지 `legacy-index.html`) | `application/json`, `text/html; charset=utf-8` | `no-cache` |
 
@@ -146,7 +149,7 @@ gh workflow run release-manifest.yml --ref main -f version=<버전> \
 
 ### verify
 
-공개 `latest.json`을 다시 받아 서명·버전·파일과의 일치를 확인하고, 각 패키지(와 APK) 주소의 `Content-Length`가 받은 파일 크기와 같은지, 페이지가 새 버전인지, GitHub 릴리스가 초안이 아니고 첨부가 다 있는지 본다. 주소 하나를 읽지 못해도 나머지를 계속 보고, 실패한 항목을 모아 마지막에 알려 준다.
+공개 `latest.json`을 다시 받아 서명·버전·파일과의 일치를 확인하고, 각 패키지(와 APK) 주소의 `Content-Length`가 받은 파일 크기와 같은지, 새 APK를 냈으면 공개 `android/fingerprint.json`이 그 런타임 지문인지, 페이지가 새 버전인지, GitHub 릴리스가 초안이 아니고 첨부가 다 있는지 본다. 주소 하나를 읽지 못해도 나머지를 계속 보고, 실패한 항목을 모아 마지막에 알려 준다.
 
 ## 서명 키와 GitHub 설정
 
@@ -180,6 +183,27 @@ gh workflow run release-manifest.yml --ref main -f version=<버전> \
 - hardened runtime의 권한: 앱은 터미널이라서 Apple Events·마이크·카메라를 가진다(창에서 실행한 명령이 요청하면 macOS가 앱에 묻는데, 권한이 없으면 묻지 않고 거부한다). JIT 권한은 없다: 앱 안 브라우저가 없어(웹 페이지는 기본 브라우저에서 열림) 앱 프로세스에서 도는 브라우저 엔진이 없고, 화면의 WKWebView는 따로 된 프로세스에서 돈다. 헬퍼 앱·내장 Node도 없다. Developer ID가 아닌 인증서(`Mighty Claude Dev`, ad-hoc)는 Team ID가 없어 라이브러리 검증을 통과할 수 없으므로 `MIGHTY_HARDENED_RUNTIME=1`로 시험할 때만 `disable-library-validation`이 붙는다.
 - Developer ID로 서명 주체가 바뀐 첫 버전으로 업데이트하면 키체인 "항상 허용"과 화면 기록·손쉬운 사용 권한을 한 번 다시 줘야 한다. 업데이트 노트에 적는다.
 
+## 폰 앱 번들 업데이트
+
+폰 앱(`mobile/`)은 `expo-updates`로 JavaScript 번들만 바꿀 수 있다(EAS Update, 채널 `preview`). 번들은 **같은 런타임**의 APK에만 간다. 런타임은 `app.json`의 `runtimeVersion: {policy: "fingerprint"}`, 곧 네이티브 부분(모듈·플러그인·권한·Expo 버전·`android/`를 만드는 설정)의 지문이다. `mobile/fingerprint.config.js`가 릴리스마다 바뀌는 버전 필드(`version`, `versionCode`, `buildNumber`)와 저장소 밖의 `google-services.json` 경로를 지문에서 뺀다 — 그래서 Firebase 설정만 바꿨을 때는 지문이 같아도 새 APK를 직접 내야 한다.
+
+```bash
+# 폰 앱의 JavaScript만 바뀌었는지 보고, 보낼 명령을 보여 준다 (보내지 않는다).
+GOOGLE_SERVICES_JSON=<경로> python scripts/release.py phone
+# 보낸다: mobile/에서 npx eas-cli update --channel preview --platform android --environment preview --message "<버전> (<커밋>)" --non-interactive
+GOOGLE_SERVICES_JSON=<경로> python scripts/release.py phone --yes [--message "<설명>"]
+```
+
+`phone`은 릴리스 단계가 아니라 진행 중인 릴리스가 없어도 돈다. 보내기 전에:
+
+- 공개 `android/fingerprint.json`(마지막으로 낸 APK의 런타임 지문)을 읽는다. 없으면 번들을 받을 APK가 아직 없으므로 멈춘다 — `expo-updates`가 든 APK를 `manifest --apk`로 먼저 낸다.
+- 지금 `mobile/`의 지문이 그것과 다르면 네이티브가 바뀐 것이므로 멈춘다. 이때는 APK를 새로 만들어 `manifest --apk`로 낸다.
+- `mobile/`이나 `VERSION`에 커밋하지 않은 변경이 있으면 멈춘다. 보낸 번들은 커밋으로 되짚을 수 있어야 한다.
+
+번들은 폰이 앱을 열 때 받아 두고, 호스트 화면 위 안내의 「다시 시작」을 누르거나 다음에 앱을 다시 열 때 쓴다. 폰에 보이는 버전(호스트 화면 아래)은 번들의 버전이다. 잘못 보낸 번들은 `npx eas-cli update:republish`나 `npx eas-cli update:rollback`으로 되돌린다.
+
+로컬 APK 빌드(`eas build --local`)는 빌드 폴더에서 다시 계산한 지문이 이 PC의 지문과 다르면 멈춘다. `node_modules`를 손으로 고쳤거나 그 안에 빌드 찌꺼기가 있으면 생기므로, `npx expo-updates fingerprint:generate --platform android --debug`를 두 곳에서 돌려 `sources`를 비교하고 그 파일을 되돌린다.
+
 ## 그 밖
 
 - 도움말 사이트를 바꿨다면 따로 올린다: `node scripts/help/build.mjs --shots <dir>` 후 `scripts/help/upload.sh --dry-run`, 그다음 `scripts/help/upload.sh`.
@@ -189,7 +213,7 @@ gh workflow run release-manifest.yml --ref main -f version=<버전> \
 
 저장소의 `.claude/`에 릴리스를 돕는 역할이 있고, 이 저장소에서 연 Claude Code가 읽는다. 할 일과 순서는 이 문서 그대로다.
 
-- 스킬 `release`(`.claude/skills/release/SKILL.md`): "릴리즈 해"처럼 릴리스를 부탁하면 위 단계를 밟는다. 노트는 `release-notes`에게 백그라운드로 맡기고, `ci`와 (폰 앱이 바뀌었으면) EAS `preview` APK 빌드를 백그라운드 명령으로 나란히 돌린 뒤, 알림이 오면 `download`부터 `verify`와 `scripts/help/upload.sh`까지 잇는다. `--yes` 단계는 사용자가 릴리스를 부탁했을 때만 돌린다.
+- 스킬 `release`(`.claude/skills/release/SKILL.md`): "릴리즈 해"처럼 릴리스를 부탁하면 위 단계를 밟는다. 노트는 `release-notes`에게 백그라운드로 맡기고, `ci`와 (폰 앱의 네이티브가 바뀌었으면) EAS `preview` APK 빌드를 백그라운드 명령으로 나란히 돌린 뒤, 알림이 오면 `download`부터 `verify`와 `scripts/help/upload.sh`까지 잇는다. 폰 앱의 JavaScript만 바뀌었으면 APK 대신 `verify` 뒤에 `phone --yes`로 번들을 보낸다. `--yes` 단계는 사용자가 릴리스를 부탁했을 때만 돌린다.
 - 에이전트 `release-notes`(Haiku): 마지막 릴리스 커밋(`(release) x.y.z:`) 뒤의 커밋으로 `release/<버전>-notes.md`(한국어·English·简体中文·日本語)와 `release/<버전>/update-notes.md`를 채운다. 다른 파일은 건드리지 않고 커밋·push·`release.py`를 하지 않는다.
 - 에이전트 `ci-failure`(Haiku): 실패한 실행을 `gh run view --log-failed`로 읽고 실패한 잡, 테스트나 파일, 오류 글, 그럴듯한 원인을 알려 준다. 읽기만 한다.
 - 두 에이전트에는 `color:`가 없다. Claude Code의 여덟 색이 모두 Mighty Code 흐름의 상태나 역할 색이라(파랑 실행, 청록 메인, 분홍 조언자, 노랑·주황 대기, 초록 완료, 빨강 오류, 보라 하위 에이전트) 기본 하위 에이전트 보라로 둔다.
