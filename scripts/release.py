@@ -12,14 +12,15 @@
     release.py github --yes
     release.py verify
     release.py status | next [...]
-    release.py phone [--yes] [--message TEXT]   (the phone bundle over the air, when only JavaScript changed)
+    release.py phone [--commit SHA] [--yes]      (the phone bundle over the air, when only JavaScript changed)
+    release.py phone --withdraw [--yes]          (stop offering the current phone bundle)
 
 State lives in release/<ver>/state.json (release/ is gitignored). Every step needs the steps
 before it (unless --force). Steps that publish (push, upload, github) do nothing without --yes.
 latest.json is signed by the release-manifest.yml workflow with the repository secret MIGHTY_UPDATE_SIGNING_KEY
 (the only copy of the key). With --sign-key the key is only a path handed to make-update-manifest.py; this script never reads it.
 """
-import argparse, base64, datetime, difflib, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
+import argparse, base64, datetime, difflib, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RELEASE_ROOT = os.path.join(ROOT, "release")
@@ -36,11 +37,19 @@ PUBLIC_KEY = "C02DD3qWG+A5gJdYwpaEnvpzYugo354CLtUtU+oXmZ4="
 FORMAT = "mightyclaude-update-v1"
 REPO = "athens96/MightyCode"
 # The phone app's runtime fingerprint (mobile/fingerprint.config.js) decides which installed APKs an over-the-air bundle
-# may go to. Each new APK publishes its own next to it, and `phone` sends a bundle only when mobile/ still has that
-# fingerprint (docs/release.md "폰 앱 번들 업데이트").
+# may go to. Each new APK publishes its own next to it, and `phone` sends a bundle only for that fingerprint
+# (docs/release.md "폰 앱 번들 업데이트").
 PHONE_FINGERPRINT = "fingerprint.json"
 PHONE_FINGERPRINT_KEY = "android/fingerprint.json"
-PHONE_CHANNEL = "preview"  # mobile/eas.json, profile preview
+# Over-the-air bundles: phone-update.yml builds and signs one in CI (the key is only the release environment's secret
+# MIGHTY_PHONE_UPDATE_SIGNING_KEY), `phone` checks it with the app's certificate and puts it in R2 under
+# mightycode/phone/android/<runtime>/, and the Worker mighty-phone-updates serves it to the app (docs/phone-updates.md).
+PHONE_WORKFLOW = "phone-update.yml"
+PHONE_ARTIFACT = "MightyCode-phone-update"
+PHONE_CERT = os.path.join(MOBILE, "certs", "phone-update-certificate.pem")
+PHONE_UPDATE_SCRIPT = os.path.join(ROOT, "scripts", "make-phone-update.py")
+PHONE_MANIFEST_URL = "https://mighty-phone-updates.athens96.workers.dev/android/manifest"  # mobile/app.json updates.url
+PHONE_IMMUTABLE = "public, max-age=31536000, immutable"
 FINGERPRINT_RE = re.compile(r"^[0-9a-f]{40}$")
 STEPS = ["check", "version", "push", "ci", "download", "manifest", "page", "upload", "github", "verify"]
 # Re-running these replaces files the later steps used, so the later steps must run again.
@@ -112,6 +121,18 @@ def fetch(url):
         with urllib.request.urlopen(request, timeout=30) as response:
             return response.read()
     except (OSError, ValueError) as error:  # URLError/HTTPError/timeouts are OSErrors
+        raise FetchError(f"{url}을(를) 읽지 못했습니다: {error}")
+
+
+def fetch_response(url, headers):
+    """(status, headers with lowercase names, body) of a GET; an HTTP error status is an answer, not an exception."""
+    request = urllib.request.Request(url, headers={"Cache-Control": "no-cache", "User-Agent": "mightyclaude-release", **headers})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status, {k.lower(): v for k, v in response.headers.items()}, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, {k.lower(): v for k, v in error.headers.items()}, error.read()
+    except (OSError, ValueError) as error:
         raise FetchError(f"{url}을(를) 읽지 못했습니다: {error}")
 
 
@@ -209,7 +230,7 @@ def apk_has_runtime(path, fingerprint):
 def write_phone_fingerprint(folder, apk_version, fingerprint):
     path = os.path.join(folder, PHONE_FINGERPRINT)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump({"version": apk_version, "runtimeVersion": fingerprint, "channel": PHONE_CHANNEL}, f, indent=2)
+        json.dump({"version": apk_version, "runtimeVersion": fingerprint}, f, indent=2)
         f.write("\n")
     return path
 
@@ -511,6 +532,22 @@ def wrangler_command(key, path, content_type, cache, bucket=BUCKET):
     return command + ["--remote"]
 
 
+def put_all(commands, again):
+    """`wrangler r2 object put` each (bucket, key, file, content type, cache control) in order; stops at the first that
+    fails three times. again: the command that starts over."""
+    for index, (bucket, *entry) in enumerate(commands, 1):
+        say(f"  [{index}/{len(commands)}] {bucket}/{entry[0]} ({entry[2]})")
+        for attempt in (1, 2, 3):  # R2 answers an occasional 500 "internal error, try again"
+            try:
+                sh(wrangler_command(*entry, bucket=bucket))
+                break
+            except ReleaseError as error:
+                if attempt == 3:
+                    raise ReleaseError(f"{entry[0]} 세 번 실패 — 다시 `{again}` (처음부터 다시 올려도 됩니다)\n{error}")
+                say(f"    다시 시도 ({attempt})")
+                time.sleep(attempt * 5)
+
+
 # ---------------------------------------------------------------- steps
 
 def files_of(state):
@@ -801,6 +838,38 @@ def step_download(state, a):
     say("다음: release.py manifest [--apk PATH]")
 
 
+def dispatch_and_wait(workflow, command, token, a, again):
+    """Run `gh workflow run` (command) and wait for the run on main whose name carries [token]; the completed run.
+    again: the command to run when it takes too long."""
+    sh(command)
+    deadline = time.time() + a.timeout_min * 60
+    seen = None
+    while True:
+        # Filtered here, not with --event/--branch: GitHub's filtered run list can miss a new run for most of an hour (0.6.9).
+        runs = json.loads(sh(["gh", "run", "list", "--workflow", workflow,
+                              "--json", "databaseId,displayTitle,status,conclusion,url,createdAt,headBranch,headSha",
+                              "--limit", "20"]) or "[]")
+        mine = [r for r in runs if r.get("headBranch") == "main" and f"[{token}]" in r.get("displayTitle", "")]
+        if len(mine) > 1:
+            raise ReleaseError(f"요청 {token}의 실행이 {len(mine)}개입니다: " + ", ".join(str(r["databaseId"]) for r in mine))
+        run = mine[0] if mine else None
+        status = (run or {}).get("status", "아직 없음")
+        if status != seen:
+            say(f"  {workflow}: {status}" + (f"  {run['url']}" if run else ""))
+            seen = status
+        if run and run["status"] == "completed":
+            return run
+        if time.time() > deadline:
+            raise ReleaseError(f"{workflow} 실행이 시간 안에 끝나지 않았습니다 (요청 {token}). 다시 `{again}`")
+        time.sleep(min(a.poll_sec, 15))
+
+
+def download_artifact(run, artifact, target):
+    """The run's artifact into an emptied folder."""
+    shutil.rmtree(target, ignore_errors=True)
+    sh(["gh", "run", "download", str(run["databaseId"]), "-n", artifact, "-D", target])
+
+
 def ci_manifest(state, a, notes):
     """Dispatch release-manifest.yml for this release, wait for it, and put its latest.json(+unsigned) in the release folder."""
     version, folder, data = state["version"], release_dir(state["version"]), state["data"]
@@ -818,34 +887,13 @@ def ci_manifest(state, a, notes):
     for name in ("latest.json", "latest.unsigned.json"):  # never verify a manifest left from an earlier run
         if os.path.exists(os.path.join(folder, name)):
             os.remove(os.path.join(folder, name))
-    sh(command)
-    deadline = time.time() + a.timeout_min * 60
-    seen = None
-    while True:
-        # Filtered here, not with --event/--branch: GitHub's filtered run list can miss a new run for most of an hour (0.6.9).
-        runs = json.loads(sh(["gh", "run", "list", "--workflow", MANIFEST_WORKFLOW,
-                              "--json", "databaseId,displayTitle,status,conclusion,url,createdAt,headBranch,headSha",
-                              "--limit", "20"]) or "[]")
-        mine = [r for r in runs if r.get("headBranch") == "main" and f"[{token}]" in r.get("displayTitle", "")]
-        if len(mine) > 1:
-            raise ReleaseError(f"요청 {token}의 실행이 {len(mine)}개입니다: " + ", ".join(str(r["databaseId"]) for r in mine))
-        run = mine[0] if mine else None
-        status = (run or {}).get("status", "아직 없음")
-        if status != seen:
-            say(f"  {MANIFEST_WORKFLOW}: {status}" + (f"  {run['url']}" if run else ""))
-            seen = status
-        if run and run["status"] == "completed":
-            break
-        if time.time() > deadline:
-            raise ReleaseError(f"{MANIFEST_WORKFLOW} 실행이 시간 안에 끝나지 않았습니다 (요청 {token}). 다시 `release.py manifest`")
-        time.sleep(min(a.poll_sec, 15))
+    run = dispatch_and_wait(MANIFEST_WORKFLOW, command, token, a, "release.py manifest")
     data["manifestRun"], data["manifestRunSha"] = run["databaseId"], run.get("headSha")
     save_state(state)
     if run["conclusion"] != "success":
         raise ReleaseError(f"{MANIFEST_WORKFLOW}: {run['conclusion']} {run['url']}  (로그: gh run view {run['databaseId']} --log-failed)")
     temp = os.path.join(folder, "_download", MANIFEST_ARTIFACT)
-    shutil.rmtree(temp, ignore_errors=True)
-    sh(["gh", "run", "download", str(run["databaseId"]), "-n", MANIFEST_ARTIFACT, "-D", temp])
+    download_artifact(run, MANIFEST_ARTIFACT, temp)
     for name in ("latest.json", "latest.unsigned.json"):
         if not os.path.exists(os.path.join(temp, name)):
             raise ReleaseError(f"{MANIFEST_ARTIFACT}에 {name}이(가) 없습니다")
@@ -977,17 +1025,7 @@ def step_upload(state, a):
         if not a.dry_run:
             raise ReleaseError("올리려면 --yes (wrangler가 로그인되어 있어야 합니다)")
         return
-    for index, (bucket, *entry) in enumerate(commands, 1):
-        say(f"  [{index}/{len(commands)}] {bucket}/{entry[0]} ({entry[2]})")
-        for attempt in (1, 2, 3):  # R2 answers an occasional 500 "internal error, try again"
-            try:
-                sh(wrangler_command(*entry, bucket=bucket))
-                break
-            except ReleaseError as error:
-                if attempt == 3:
-                    raise ReleaseError(f"{entry[0]} 세 번 실패 — 다시 `release.py upload --yes` (처음부터 다시 올려도 됩니다)\n{error}")
-                say(f"    다시 시도 ({attempt})")
-                time.sleep(attempt * 5)
+    put_all(commands, "release.py upload --yes")
     mark_done(state, "upload")
     say("올리기 완료. 다음: release.py github --yes")
 
@@ -1140,9 +1178,16 @@ def emit_release_done(version):
         say("  release.done 이벤트를 보냈습니다 (mighty event emit).")
 
 
-def step_phone(a):
-    """Sends the phone app's JavaScript bundle over the air (EAS Update) to the APK on the download page, but only when
-    mobile/ still has that APK's runtime fingerprint. A native change needs a new APK instead (manifest --apk)."""
+def phone_update_module():
+    """scripts/make-phone-update.py, whose verify_update is the one check of an update folder (CI runs it too)."""
+    spec = importlib.util.spec_from_file_location("make_phone_update", PHONE_UPDATE_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def public_phone_runtime():
+    """(runtime, APK version) of the APK on the download page."""
     url = f"{PUBLIC_BASE}/{PHONE_FINGERPRINT_KEY}"
     try:
         live = fetch_json(url)
@@ -1152,25 +1197,103 @@ def step_phone(a):
     published = live.get("runtimeVersion") if isinstance(live, dict) else None
     if not FINGERPRINT_RE.match(published or ""):
         raise ReleaseError(f"{url}의 runtimeVersion이 이상합니다: {published!r}")
-    local = phone_fingerprint()
-    say(f"  공개 APK {live.get('version', '?')}: {published}")
-    say(f"  지금 mobile/:  {local}")
-    if local != published:
-        raise ReleaseError("폰 앱의 네이티브 부분이 바뀌었습니다 — 번들 업데이트로는 보낼 수 없습니다.\n"
-                           "  새 APK를 만들어 릴리스에 넣으세요 (eas build … --profile preview, 그다음 manifest --apk)")
-    # What goes out is what is committed: a bundle cannot be traced back to an uncommitted tree.
-    dirty = sh(["git", "status", "--porcelain", "--", "mobile", "VERSION"])
-    if dirty:
-        raise ReleaseError(f"mobile/에 커밋하지 않은 변경이 있습니다:\n{dirty}")
-    version = read_version_file()
-    commit = sh(["git", "rev-parse", "--short", "HEAD"])
-    command = ["npx", "eas-cli", "update", "--channel", PHONE_CHANNEL, "--platform", "android", "--environment", PHONE_CHANNEL,
-               "--message", a.message or f"{version} ({commit})", "--non-interactive"]
+    return published, live.get("version", "?")
+
+
+def phone_key(runtime, name):
+    return f"mightycode/phone/android/{runtime}/{name}"
+
+
+def phone_upload_plan(folder, runtime, update_id, files):
+    """(bucket, key, file, content type, cache control): every asset first, then update.json, the one switch to the new
+    update, so a phone never sees a manifest whose assets are not there yet."""
+    plan = [(BUCKET, phone_key(runtime, f"{update_id}/{name}"), os.path.join(folder, update_id, name), content_type, PHONE_IMMUTABLE)
+            for name, content_type in files]
+    plan.append((BUCKET, phone_key(runtime, "update.json"), os.path.join(folder, "update.json"), CONTENT_TYPES[".json"], "no-cache"))
+    return plan
+
+
+def phone_live(runtime):
+    """What the Worker answers a phone of that runtime: (status, headers, body)."""
+    return fetch_response(PHONE_MANIFEST_URL, {
+        "expo-platform": "android", "expo-protocol-version": "1", "expo-runtime-version": runtime,
+        "expo-expect-signature": 'sig, keyid="main", alg="rsa-v1_5-sha256"',
+        "accept": "multipart/mixed,application/expo+json,application/json"})
+
+
+def withdraw_phone(a, runtime):
+    """Delete the runtime's update.json, so the Worker answers "no update" (204). Phones keep the bundle they have."""
+    command = ["wrangler", "r2", "object", "delete", f"{BUCKET}/{phone_key(runtime, 'update.json')}", "--remote"]
+    say("할 명령: " + " ".join(command))
     if not a.yes:
-        say("할 명령 (mobile/에서): " + " ".join(f'"{p}"' if " " in p else p for p in command))
-        raise ReleaseError("보내려면 --yes (eas-cli가 로그인되어 있어야 합니다)")
-    sh(command, capture=False, cwd=MOBILE)
-    say(f"번들 {version}을(를) 채널 {PHONE_CHANNEL}에 보냈습니다. 폰은 다음에 앱을 열 때 받아 두고, 다시 시작하면 씁니다.")
+        raise ReleaseError("내리려면 --yes (wrangler가 로그인되어 있어야 합니다)")
+    sh(command)
+    status, _, _ = phone_live(runtime)
+    if status != 204:
+        raise ReleaseError(f"지운 뒤에도 {PHONE_MANIFEST_URL}이(가) {status}로 답합니다 (204여야 합니다)")
+    say("번들을 내렸습니다. 폰은 이미 받은 번들을 그대로 쓰고, 새 번들은 받지 않습니다.")
+
+
+def step_phone(a):
+    """Sends the phone app's JavaScript bundle over the air to the APK on the download page: CI (phone-update.yml) builds
+    a commit on main and signs it, this checks it with the app's certificate and puts it in R2. A native change needs a
+    new APK instead (manifest --apk)."""
+    published, apk_version = public_phone_runtime()
+    say(f"  공개 APK {apk_version}: {published}")
+    if a.withdraw:
+        withdraw_phone(a, published)
+        return
+    sh(["git", "fetch", "origin", "main", "--quiet"], check=False)
+    commit = sh(["git", "rev-parse", "--verify", f"{a.commit or 'HEAD'}^{{commit}}"])
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ReleaseError(f"커밋을 찾지 못했습니다: {a.commit or 'HEAD'}")
+    if not sh_ok(["git", "merge-base", "--is-ancestor", commit, "origin/main"]):
+        raise ReleaseError(f"{commit[:8]}이(가) origin/main에 없습니다 — 먼저 main에 push하세요 (CI는 main의 커밋만 빌드합니다)")
+    if commit == sh(["git", "rev-parse", "HEAD"]):
+        local = phone_fingerprint()
+        say(f"  지금 mobile/:  {local}")
+        if local != published:
+            raise ReleaseError("폰 앱의 네이티브 부분이 바뀌었습니다 — 번들 업데이트로는 보낼 수 없습니다.\n"
+                               "  새 APK를 만들어 릴리스에 넣으세요 (eas build … --profile preview, 그다음 manifest --apk)")
+        # What goes out is what is committed: a bundle cannot be traced back to an uncommitted tree.
+        dirty = sh(["git", "status", "--porcelain", "--", "mobile", "VERSION"])
+        if dirty:
+            raise ReleaseError(f"mobile/에 커밋하지 않은 변경이 있습니다:\n{dirty}")
+    else:
+        say(f"  {commit[:8]}은(는) HEAD가 아닙니다 (되돌리기) — 그 커밋의 런타임은 CI가 확인합니다")
+    token = f"phone-{commit[:8]}-{os.urandom(4).hex()}"  # the run name carries it, so the run found is this dispatch's
+    command = ["gh", "workflow", "run", PHONE_WORKFLOW, "--ref", "main", "-f", f"commit={commit}", "-f", f"request={token}"]
+    say("CI가 번들을 빌드하고 release 환경의 시크릿 키로 서명합니다 (아무것도 내보내지 않음):")
+    say("  " + " ".join(command))
+    run = dispatch_and_wait(PHONE_WORKFLOW, command, token, a, "release.py phone")
+    if run["conclusion"] != "success":
+        raise ReleaseError(f"{PHONE_WORKFLOW}: {run['conclusion']} {run['url']}  (로그: gh run view {run['databaseId']} --log-failed)")
+    folder = os.path.join(RELEASE_ROOT, "phone", token)
+    download_artifact(run, PHONE_ARTIFACT, folder)
+    tool = phone_update_module()
+    try:
+        envelope, manifest, files = tool.verify_update(folder, PHONE_CERT, runtime=published, public_base=PUBLIC_BASE)
+    except tool.UpdateError as error:
+        raise ReleaseError(f"CI가 만든 번들을 믿을 수 없습니다: {error}")
+    mighty = manifest["extra"]["mighty"]
+    if mighty["commit"] != commit:
+        raise ReleaseError(f"CI가 {commit}이(가) 아니라 {mighty['commit']}을(를) 빌드했습니다")
+    say(f"  {rel(folder)}: 번들 {mighty['version']} ({commit[:8]}), 업데이트 {manifest['id']}, {manifest['createdAt']}, "
+        f"파일 {len(files)}개 — 앱의 인증서로 서명·런타임·해시 확인")
+    plan = phone_upload_plan(folder, published, manifest["id"], files)
+    if not a.yes:
+        say(f"올릴 순서 ({len(plan)}개, 아무것도 보내지 않음):")
+        for bucket, *entry in plan:
+            say("  " + " ".join(wrangler_command(*entry, bucket=bucket)))
+        raise ReleaseError("올리려면 --yes (wrangler가 로그인되어 있어야 합니다)")
+    put_all(plan, "release.py phone --yes")
+    status, headers, body = phone_live(published)
+    if status != 200:
+        raise ReleaseError(f"{PHONE_MANIFEST_URL}이(가) {status}로 답합니다 (200이어야 합니다)")
+    if body != envelope["manifest"].encode("ascii") or headers.get("expo-signature") != envelope["signature"]:
+        raise ReleaseError(f"{PHONE_MANIFEST_URL}이(가) 올린 번들과 다른 매니페스트나 서명을 줍니다")
+    say(f"번들 {mighty['version']} ({commit[:8]})을(를) 런타임 {published[:12]}… 폰에 냈습니다. 폰은 다음에 앱을 열 때 받아 두고 "
+        "「새 버전을 받아 두었습니다」 안내를 띄웁니다. 「다시 시작」을 누르거나 앱을 다시 열면 새 번들로 바뀝니다.")
 
 
 def step_status(state, a):
@@ -1203,12 +1326,12 @@ def parser():
     p.add_argument("--apk", help="manifest: 이번에 함께 낼 Android APK")
     p.add_argument("--apk-version", help="manifest: APK 버전 (기본: 릴리스 버전)")
     p.add_argument("--no-apk", action="store_true", help="manifest: 전에 고른 APK를 빼기")
-    p.add_argument("--commit", help="ci: 릴리스 커밋 대신 쓸 그 뒤의 main 커밋 (CI 수정)")
+    p.add_argument("--commit", help="ci: 릴리스 커밋 대신 쓸 그 뒤의 main 커밋 (CI 수정). phone: HEAD 대신 보낼 main 커밋 (되돌리기)")
     p.add_argument("--timeout-min", type=int, default=180)
     p.add_argument("--poll-sec", type=int, default=60)
     p.add_argument("--dry-run", action="store_true", help="upload: 명령만 보여 주기")
-    p.add_argument("--yes", action="store_true", help="push/upload/github/phone: 정말 내보내기")
-    p.add_argument("--message", help="phone: 번들 업데이트에 붙일 설명 (기본: VERSION과 커밋)")
+    p.add_argument("--yes", action="store_true", help="push/upload/github/phone: 정말 내보내기 (phone --withdraw: 정말 내리기)")
+    p.add_argument("--withdraw", action="store_true", help="phone: 지금 번들을 내려 폰이 더 받지 않게 하기")
     p.add_argument("--force", action="store_true", help="앞 단계가 끝나지 않았어도 실행 (push/upload/github 제외)")
     p.add_argument("--redownload", action="store_true", help="download: 이미 받은 파일도 다시 받기")
     p.add_argument("--allow-unreadable-live", action="store_true", help="upload: 공개 latest.json을 읽지 못해도 올리기")

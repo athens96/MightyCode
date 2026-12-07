@@ -887,64 +887,257 @@ class ReleaseManifestWorkflowTests(unittest.TestCase):
 
 
 
-class PhoneTests(unittest.TestCase):
-    """`phone` sends the JavaScript bundle over the air only to the runtime of the APK on the download page."""
-    LIVE = {"version": "0.7.4", "runtimeVersion": "a" * 40, "channel": "preview"}
+class PhoneUpdateWorkflowTests(unittest.TestCase):
+    """phone-update.yml: pinned actions, inputs only through env, and the key only in the sign job of the release environment."""
 
-    def run_phone(self, *flags, live=LIVE, local="a" * 40, dirty=""):
-        calls = []
+    WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "phone-update.yml"
+
+    def test_actions_are_pinned_and_run_blocks_take_no_expressions(self):
+        text = self.WORKFLOW.read_text(encoding="utf-8")
+        uses = re.findall(r"uses: (\S+)", text)
+        self.assertTrue(uses)
+        for action in uses:
+            self.assertRegex(action, r"^actions/[a-z-]+@[0-9a-f]{40}$")
+        lines = text.splitlines()
+        for index, line in enumerate(lines):
+            if re.match(r"\s*(- )?run: \|", line):
+                indent = len(line) - len(line.lstrip(" -"))
+                for body in lines[index + 1:]:
+                    if body.strip() and len(body) - len(body.lstrip()) <= indent:
+                        break
+                    self.assertNotIn("${{", body)
+            elif re.match(r"\s*(- )?run: ", line):
+                self.assertNotIn("${{", line)
+
+    def test_the_secret_is_only_in_the_sign_job(self):
+        text = self.WORKFLOW.read_text(encoding="utf-8")
+        build, sign = text.split("\n  sign:\n")
+        self.assertNotIn("secrets.", build)
+        self.assertNotIn("environment:", build)
+        self.assertIn("environment: release", sign)
+        self.assertEqual(text.count("secrets.MIGHTY_PHONE_UPDATE_SIGNING_KEY"), 1)
+        self.assertNotIn("npm", sign)  # no dependency's install script runs next to the key
+        self.assertIn("--require-hashes --only-binary=:all: --no-deps -r scripts/requirements-sign.txt", sign)
+        self.assertIn("if: always()", sign)
+        self.assertIn("name: MightyCode-phone-update", sign)
+
+
+class PhoneTests(unittest.TestCase):
+    """`phone`: CI builds and signs the bundle of a commit on main, release.py checks it with the app's certificate, puts it in
+    R2 (assets first, update.json last) and reads it back from the Worker. gh, git, wrangler and the Worker are fakes; the
+    signing key and certificate are throwaway ones made here."""
+    LIVE = {"version": "0.7.4", "runtimeVersion": "a" * 40}
+    HEAD = "1" * 40
+    OLD = "2" * 40
+
+    @staticmethod
+    def make_key_and_cert(folder, name):
+        """A throwaway RSA key (PKCS#8 PEM) and its self-signed certificate; their paths."""
+        import datetime as dt
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+        now = dt.datetime.now(dt.timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject).public_key(key.public_key()).serial_number(1)
+                .not_valid_before(now).not_valid_after(now + dt.timedelta(days=1)).sign(key, hashes.SHA256()))
+        key_path, cert_path = os.path.join(folder, f"{name}.key"), os.path.join(folder, f"{name}.pem")
+        with open(key_path, "wb") as f:
+            f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        with open(cert_path, "wb") as f:
+            f.write(cert.public_bytes(serialization.Encoding.PEM))
+        return key_path, cert_path
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keys = tempfile.TemporaryDirectory()
+        cls.key, cls.cert = cls.make_key_and_cert(cls.keys.name, "main")
+        _, cls.other_cert = cls.make_key_and_cert(cls.keys.name, "other")
+        cls.dist = os.path.join(cls.keys.name, "dist")
+        os.makedirs(os.path.join(cls.dist, "assets"))
+        with open(os.path.join(cls.dist, "index.hbc"), "wb") as f:
+            f.write(b"bundle")
+        with open(os.path.join(cls.dist, "assets", "x"), "wb") as f:
+            f.write(b"png")
+        with open(os.path.join(cls.dist, "metadata.json"), "w") as f:
+            json.dump({"fileMetadata": {"android": {"bundle": "index.hbc", "assets": [{"path": "assets/x", "ext": "png"}]}}}, f)
+        cls.config = os.path.join(cls.keys.name, "config.json")
+        with open(cls.config, "w") as f:
+            json.dump({"name": "Mighty Code", "android": {"googleServicesFile": "/tmp/g.json"}}, f)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.keys.cleanup()
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        for name, value in (("RELEASE_ROOT", temp.name), ("PHONE_CERT", self.cert)):
+            patcher = patch.object(release, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        sleep = patch.object(release.time, "sleep")
+        sleep.start()
+        self.addCleanup(sleep.stop)
+        self.calls, self.dispatches, self.folder = [], [], None
+
+    def run_phone(self, *flags, live=LIVE, local="a" * 40, dirty="", on_main=True, built_runtime="a" * 40,
+                  conclusion="success", worker=None):
+        """worker(envelope): the Worker's (status, headers, body); default the uploaded envelope served as it should be."""
+        tool = release.phone_update_module()
 
         def sh(args, **kwargs):
-            calls.append((list(args), kwargs.get("cwd")))
+            args = list(args)
+            self.calls.append(args)
+            if args[:2] == ["git", "rev-parse"]:
+                ref = args[-1].replace("^{commit}", "")
+                return {"HEAD": self.HEAD, self.HEAD: self.HEAD, "older": self.OLD}[ref]
             if args[:2] == ["git", "status"]:
                 return dirty
-            if args[:2] == ["git", "rev-parse"]:
-                return "abc1234"
-            return ""
+            if args[:2] == ["git", "fetch"]:
+                return ""
+            if args[:3] == ["gh", "workflow", "run"]:
+                self.dispatches.append(dict(args[i + 1].split("=", 1) for i, x in enumerate(args) if x == "-f"))
+                return ""
+            if args[:3] == ["gh", "run", "list"]:
+                self.assertEqual(args[args.index("--workflow") + 1], "phone-update.yml")
+                token = self.dispatches[-1]["request"]
+                return json.dumps([{"databaseId": 5, "displayTitle": f"Phone update x [{token}]", "status": "completed",
+                                    "conclusion": conclusion, "url": "u", "headBranch": "main", "headSha": "m"}])
+            if args[:3] == ["gh", "run", "download"]:
+                self.assertEqual(args[args.index("-n") + 1], "MightyCode-phone-update")
+                self.folder = args[args.index("-D") + 1]
+                tool.build(self.dist, self.config, built_runtime, "0.7.5", self.dispatches[-1]["commit"], self.key, self.cert,
+                           self.folder)
+                return ""
+            if args[0] == "wrangler":
+                return ""
+            raise AssertionError(args)
+
+        def fetch_response(url, headers):
+            self.assertEqual(url, release.PHONE_MANIFEST_URL)
+            self.assertEqual(headers["expo-runtime-version"], "a" * 40)
+            self.assertEqual(headers["expo-protocol-version"], "1")
+            self.assertEqual(headers["expo-platform"], "android")
+            if self.folder is None:  # nothing uploaded in this run (withdraw)
+                return (204, {}, b"") if worker is None else worker(None)
+            with open(os.path.join(self.folder, "update.json"), encoding="ascii") as f:
+                envelope = json.load(f)
+            if worker:
+                return worker(envelope)
+            return 200, {"expo-signature": envelope["signature"]}, envelope["manifest"].encode("ascii")
         fetch = patch.object(release, "fetch_json", side_effect=live if isinstance(live, Exception) else (lambda url: live))
         with fetch, patch.object(release, "phone_fingerprint", return_value=local), patch.object(release, "sh", side_effect=sh), \
-                patch.object(release, "read_version_file", return_value="0.7.5"):
-            error = None
+                patch.object(release, "sh_ok", return_value=on_main), patch.object(release, "fetch_response", side_effect=fetch_response):
             try:
                 release.step_phone(release.parser().parse_args(["phone"] + list(flags)))
             except release.ReleaseError as raised:
-                error = str(raised)
-        return error, [c for c in calls if c[0][:2] == ["npx", "eas-cli"]]
+                return str(raised)
+        return None
+
+    def puts(self):
+        return [c[4] for c in self.calls if c[:4] == ["wrangler", "r2", "object", "put"]]
+
+    def gh_runs(self):
+        return [c for c in self.calls if c[:3] == ["gh", "workflow", "run"]]
 
     def test_no_published_fingerprint_means_a_new_apk_first(self):
-        error, sent = self.run_phone("--yes", live=release.FetchError("404"))
+        error = self.run_phone("--yes", live=release.FetchError("404"))
         self.assertIn("manifest --apk", error)
-        self.assertEqual(sent, [])
-
-    def test_a_native_change_refuses_the_bundle(self):
-        error, sent = self.run_phone("--yes", local="b" * 40)
-        self.assertIn("네이티브", error)
-        self.assertEqual(sent, [])
-
-    def test_uncommitted_phone_changes_refuse_the_bundle(self):
-        error, sent = self.run_phone("--yes", dirty=" M mobile/app.json")
-        self.assertIn("커밋하지 않은", error)
-        self.assertEqual(sent, [])
-
-    def test_without_yes_it_only_shows_the_command(self):
-        error, sent = self.run_phone()
-        self.assertIn("--yes", error)
-        self.assertEqual(sent, [])
-
-    def test_with_yes_it_publishes_to_the_preview_channel_from_mobile(self):
-        error, sent = self.run_phone("--yes")
-        self.assertIsNone(error)
-        [(command, cwd)] = sent
-        self.assertEqual(cwd, release.MOBILE)
-        self.assertEqual(command[command.index("--channel") + 1], "preview")
-        self.assertEqual(command[command.index("--platform") + 1], "android")
-        self.assertEqual(command[command.index("--message") + 1], "0.7.5 (abc1234)")
-        self.assertIn("--non-interactive", command)
+        self.assertEqual(self.gh_runs(), [])
 
     def test_a_published_value_that_is_not_a_fingerprint_stops(self):
-        error, sent = self.run_phone("--yes", live={"runtimeVersion": "../x"})
+        error = self.run_phone("--yes", live={"runtimeVersion": "../x"})
         self.assertIn("runtimeVersion", error)
-        self.assertEqual(sent, [])
+        self.assertEqual(self.calls, [])
+
+    def test_a_commit_not_on_origin_main_stops_before_ci(self):
+        error = self.run_phone("--yes", on_main=False)
+        self.assertIn("push", error)
+        self.assertEqual(self.gh_runs(), [])
+
+    def test_a_native_change_at_head_refuses_the_bundle(self):
+        error = self.run_phone("--yes", local="b" * 40)
+        self.assertIn("네이티브", error)
+        self.assertEqual(self.gh_runs(), [])
+
+    def test_uncommitted_phone_changes_refuse_the_bundle(self):
+        error = self.run_phone("--yes", dirty=" M mobile/app.json")
+        self.assertIn("커밋하지 않은", error)
+        self.assertEqual(self.gh_runs(), [])
+
+    def test_without_yes_ci_builds_and_it_shows_the_plan_but_uploads_nothing(self):
+        error = self.run_phone()
+        self.assertIn("--yes", error)
+        [dispatch] = self.gh_runs()
+        self.assertEqual(dispatch[3:6], ["phone-update.yml", "--ref", "main"])
+        self.assertEqual(self.dispatches[0]["commit"], self.HEAD)
+        self.assertRegex(self.dispatches[0]["request"], r"^phone-11111111-[0-9a-f]{8}$")
+        self.assertTrue(self.folder.startswith(os.path.join(release.RELEASE_ROOT, "phone")))
+        self.assertEqual(self.puts(), [])
+
+    def test_with_yes_assets_go_up_before_update_json_and_the_worker_is_checked(self):
+        self.assertIsNone(self.run_phone("--yes"))
+        puts = [c for c in self.calls if c[:4] == ["wrangler", "r2", "object", "put"]]
+        with open(os.path.join(self.folder, "update.json"), encoding="ascii") as f:
+            update_id = json.loads(json.load(f)["manifest"])["id"]
+        prefix = f"mightycode/mightycode/phone/android/{'a' * 40}/"
+        self.assertEqual(len(puts), 3)
+        self.assertEqual(puts[-1][4], prefix + "update.json")
+        self.assertEqual(puts[-1][puts[-1].index("--cache-control") + 1], "no-cache")
+        for put in puts[:-1]:
+            self.assertTrue(put[4].startswith(prefix + update_id + "/"), put[4])
+            self.assertEqual(put[put.index("--cache-control") + 1], "public, max-age=31536000, immutable")
+            self.assertEqual(put[-1], "--remote")
+        self.assertEqual(puts[0][puts[0].index("--content-type") + 1], "application/javascript")
+
+    def test_an_older_commit_is_rebuilt_without_the_local_fingerprint_check(self):
+        self.assertIsNone(self.run_phone("--commit", "older", "--yes", local="b" * 40))  # HEAD's fingerprint would stop it
+        self.assertEqual(self.dispatches[0]["commit"], self.OLD)
+        self.assertFalse([c for c in self.calls if c[:2] == ["git", "status"]])
+
+    def test_a_failed_run_stops_without_downloading(self):
+        error = self.run_phone("--yes", conclusion="failure")
+        self.assertIn("failure", error)
+        self.assertIsNone(self.folder)
+        self.assertEqual(self.puts(), [])
+
+    def test_a_build_for_another_runtime_is_refused(self):
+        error = self.run_phone("--yes", built_runtime="b" * 40)
+        self.assertIn("믿을 수 없습니다", error)
+        self.assertEqual(self.puts(), [])
+
+    def test_a_build_signed_with_another_key_is_refused(self):
+        with patch.object(release, "PHONE_CERT", self.other_cert):
+            error = self.run_phone("--yes")
+        self.assertIn("does not verify", error)
+        self.assertEqual(self.puts(), [])
+
+    def test_a_worker_that_answers_something_else_fails(self):
+        cases = [lambda e: (204, {}, b""),
+                 lambda e: (200, {"expo-signature": e["signature"]}, b"{}"),
+                 lambda e: (200, {"expo-signature": 'sig="AAAA", keyid="main"'}, e["manifest"].encode("ascii"))]
+        for worker in cases:
+            self.calls, self.dispatches, self.folder = [], [], None
+            error = self.run_phone("--yes", worker=worker)
+            self.assertIsNotNone(error)
+            self.assertIn(release.PHONE_MANIFEST_URL, error)
+            self.assertTrue(self.puts())  # it fails after the upload, saying so
+
+    def test_withdraw_without_yes_only_shows_the_delete(self):
+        error = self.run_phone("--withdraw")
+        self.assertIn("--yes", error)
+        self.assertFalse([c for c in self.calls if c[0] == "wrangler"])
+        self.assertEqual(self.gh_runs(), [])
+
+    def test_withdraw_with_yes_deletes_the_runtimes_update_json(self):
+        self.assertIsNone(self.run_phone("--withdraw", "--yes"))
+        self.assertEqual(self.calls, [["wrangler", "r2", "object", "delete",
+                                       f"mightycode/mightycode/phone/android/{'a' * 40}/update.json", "--remote"]])
+        error = self.run_phone("--withdraw", "--yes", worker=lambda e: (200, {}, b"{}"))
+        self.assertIn("204", error)
 
     def test_the_apk_must_hold_the_runtime(self):
         import zipfile
