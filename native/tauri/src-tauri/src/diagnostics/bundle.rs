@@ -66,7 +66,7 @@ fn about(name: &str) -> &'static str {
         "settings-summary.json" => "Which features are on and how many workspaces and panes there are; no names, paths or addresses.",
         "logs/host.log" => "The app's log (its last 2 MB).",
         "logs/host.log.1" => "The app's previous log (its last 2 MB).",
-        "logs/daemon.log" => "The background daemon's log.",
+        "logs/daemon.log" => "The background bot's log.",
         "logs/startup.log" => "The app's start-up stages.",
         "logs/perf.log" => "The app's performance measurements.",
         _ => "A log.",
