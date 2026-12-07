@@ -27,13 +27,13 @@ sha2 = "0.10"
 getrandom = "0.3"
 tauri.workspace = true
 tokio = { workspace = true, features = ["sync", "net", "rt", "time", "io-util", "macros"] }
-webview2-com = "0.38"
+webview2-com = "0.39"
 # The Direct2D calls' points and transforms (`Vector2`, `Matrix3x2`; already in the lock as a dependency of `windows`): the pet (pet.rs,
 # W8-E).
-windows-numerics = "0.2"
+windows-numerics = "0.3"
 # The toast activator's COM objects (`#[implement]` of `IClassFactory` and `INotificationActivationCallback`, activator.rs, W9-F): the
-# macro names `windows_core` itself, so it is a direct dependency (the version `windows` 0.61 already brings, in the lock).
-windows-core = "0.61"
+# macro names `windows_core` itself, so it is a direct dependency (the version `windows` 0.62 already brings, in the lock).
+windows-core = "0.62"
 # W8-C: SO_EXCLUSIVEADDRUSE on the direct and sharing listeners through socket2's raw setsockopt (net.rs).
 socket2 = { version = "0.6", features = ["all"] }
 # Data_Pdf, Foundation, Storage_Streams, Win32_System_WinRT: a PDF's first page (files.rs, W4). Data_Xml_Dom, UI_Notifications: the
@@ -43,7 +43,7 @@ socket2 = { version = "0.6", features = ["all"] }
 # renamed install's shortcuts (`IShellLinkW`, `IPersistFile`, update.rs, W9-B); Win32_UI_Notifications: the toast activator's
 # `INotificationActivationCallback` (activator.rs, W9-F). W9-B: Win32_Storage_FileSystem, which `IShellLinkW::GetPath` needs (a
 # shortcut's target, update.rs).
-windows = { version = "0.61", features = [
+windows = { version = "0.62", features = [
     "Data_Pdf",
     "Data_Xml_Dom",
     "Foundation",

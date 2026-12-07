@@ -6,8 +6,8 @@ resolver = "3"
 edition = "2024"
 license = "MIT"
 publish = false
-# Let chains (`if let … && let …`) need 1.88.
-rust-version = "1.88"
+# Tauri 2.12 (tao 0.37.3, the fix for the file-dialog sheet deadlock, MC-265) needs 1.90.
+rust-version = "1.90"
 
 [workspace.dependencies]
 mighty-core = { path = "crates/mighty-core" }

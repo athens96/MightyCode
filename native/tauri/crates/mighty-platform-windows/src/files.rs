@@ -141,11 +141,11 @@ fn first_page(data: &[u8], size: &(dyn Fn(f64, f64) -> Option<(u32, u32)> + Sync
     let stream = InMemoryRandomAccessStream::new()?;
     let writer = DataWriter::CreateDataWriter(&stream)?;
     writer.WriteBytes(data)?;
-    writer.StoreAsync()?.get()?;
-    writer.FlushAsync()?.get()?;
+    writer.StoreAsync()?.join()?;
+    writer.FlushAsync()?.join()?;
     writer.DetachStream()?;
     stream.Seek(0)?;
-    let document = PdfDocument::LoadFromStreamAsync(&stream)?.get()?;
+    let document = PdfDocument::LoadFromStreamAsync(&stream)?.join()?;
     if document.PageCount()? == 0 {
         return Ok(None);
     }
@@ -159,10 +159,10 @@ fn first_page(data: &[u8], size: &(dyn Fn(f64, f64) -> Option<(u32, u32)> + Sync
             options.SetDestinationWidth(pixels_wide)?;
             options.SetDestinationHeight(pixels_high)?;
             let rendered = InMemoryRandomAccessStream::new()?;
-            page.RenderWithOptionsToStreamAsync(&rendered, &options)?.get()?;
+            page.RenderWithOptionsToStreamAsync(&rendered, &options)?.join()?;
             let length = rendered.Size()? as u32;
             let reader = DataReader::CreateDataReader(&rendered.GetInputStreamAt(0)?)?;
-            reader.LoadAsync(length)?.get()?;
+            reader.LoadAsync(length)?.join()?;
             let mut bytes = vec![0u8; length as usize];
             reader.ReadBytes(&mut bytes)?;
             Some(bytes)
