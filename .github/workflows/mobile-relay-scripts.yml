@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'relay/**'
+      - 'phone-updates/**'
       - 'mobile/**'
       - 'scripts/**'
       - 'locales/**'
@@ -21,6 +22,7 @@ on:
   pull_request:
     paths:
       - 'relay/**'
+      - 'phone-updates/**'
       - 'mobile/**'
       - 'scripts/**'
       - 'locales/**'
@@ -88,6 +90,29 @@ jobs:
           npm test
       - name: Audit production dependencies (Cloudflare relay)
         working-directory: relay/cloudflare
+        run: npm audit --omit=dev --audit-level=high
+
+  phone-updates:
+    name: Phone updates (Cloudflare Worker)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: phone-updates/package-lock.json
+      - name: Install, typecheck and test phone update Worker
+        working-directory: phone-updates
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+      - name: Audit production dependencies (phone update Worker)
+        working-directory: phone-updates
         run: npm audit --omit=dev --audit-level=high
 
   mobile:
