@@ -446,6 +446,9 @@ exit 0
         .map(|a| a.summary)
         .collect();
     assert!(rows.iter().any(|r| r.contains(&format!("127.0.0.1:{unlisted}"))), "the refusal is a row in the pane: {rows:?}");
+    // MC-264: the run's last status is sent before its end closes the sandbox (`RunEnd` removes the profile, then takes the run off
+    // the list), so the profile is looked for once the run is off the list.
+    common::until(|| !manager.is_running("pane"), 10_000, "the run's end is done").await;
     assert!(std::fs::read_dir(place.at("profiles/runs")).map(|d| d.count()).unwrap_or(0) == 0, "the profile goes with the run");
     manager.dispose().await;
     let events = events.lock().unwrap().clone();
