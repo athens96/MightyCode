@@ -48,7 +48,7 @@ subtle = "2"
 zeroize = "1"
 # One WebSocket and TLS stack (D5): tokio-tungstenite over native-tls (SChannel on Windows, Security.framework on the Mac), with a
 # CONNECT tunnel through the system's proxy before TLS (W8-A); the direct listener's server side wraps an upgraded socket (W8-C).
-tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
 tokio-native-tls = "0.3"
 # The WebSocket's Stream and Sink (W8-A's relay connection reads and writes a `WebSocketStream` from its own tasks); already in the lock
 # through tokio-tungstenite.
