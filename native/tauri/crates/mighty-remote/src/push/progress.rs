@@ -40,6 +40,21 @@ pub const PHASE_FINISHING: &str = "finishing";
 pub const PHASE_STOPPED: &str = "stopped";
 
 const MAX_LABEL_SCALARS: usize = 80;
+/// How many plan steps around the current one a progress push names (`progress.labels`).
+pub const MAX_STEP_LABELS: usize = 5;
+/// The longest step name in `progress.labels`, in Unicode scalars.
+pub const MAX_STEP_LABEL_SCALARS: usize = 40;
+
+/// The names of the plan steps around the current one (MC-284): the phone's card shows the current step big and these around
+/// it. Sent as `"labelsFrom"` and `"labels"` next to `step` and `total`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepLabels {
+    /// The 0-based place in the plan of the first name.
+    pub from: u32,
+    /// Up to [`MAX_STEP_LABELS`] names in plan order, each redacted like `label` and cut to [`MAX_STEP_LABEL_SCALARS`]; a step
+    /// with no usable text is "" so the places stay aligned.
+    pub texts: Vec<String>,
+}
 
 /// Structured progress payload embedded inside `"progress":{...}` on a v1 push message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +69,8 @@ pub struct LiveProgress {
     /// One character per plan step, giving its kind and state (the code is in [`crate::push::steps`]); sent as
     /// `"steps"` next to `step` and `total`, only when its length is `total` and at most [`MAX_STEPS`].
     pub steps: Option<String>,
+    /// The names of the steps around the current one; sent only with `step` and `total`, and only when they fit in the plan.
+    pub labels: Option<StepLabels>,
 }
 
 /// One pane's live progress observation handed to [`LiveProgressPlanner`].
@@ -97,8 +114,8 @@ impl std::fmt::Debug for LiveProgressMessage {
 }
 
 impl LiveProgressMessage {
-    /// UTF-8 JSON within [`MAXIMUM_PLAINTEXT`] (2048 bytes); trims `summary`, then `progress.label`, then `progress.steps`
-    /// if needed.
+    /// UTF-8 JSON within [`MAXIMUM_PLAINTEXT`] (2048 bytes); trims `summary`, then `progress.labels` (with `labelsFrom`), then
+    /// `progress.label`, then `progress.steps` if needed.
     pub fn encoded_for_push(&self) -> Option<Vec<u8>> {
         let data = self.encode();
         if data.len() <= MAXIMUM_PLAINTEXT {
@@ -109,7 +126,12 @@ impl LiveProgressMessage {
         if data.len() <= MAXIMUM_PLAINTEXT {
             return Some(data);
         }
-        let trimmed = LiveProgressMessage { progress: LiveProgress { label: None, ..no_summary.progress }, ..no_summary };
+        let no_labels = LiveProgressMessage { progress: LiveProgress { labels: None, ..no_summary.progress }, ..no_summary };
+        let data = no_labels.encode();
+        if data.len() <= MAXIMUM_PLAINTEXT {
+            return Some(data);
+        }
+        let trimmed = LiveProgressMessage { progress: LiveProgress { label: None, ..no_labels.progress }, ..no_labels };
         let data = trimmed.encode();
         if data.len() <= MAXIMUM_PLAINTEXT {
             return Some(data);
@@ -139,6 +161,16 @@ impl LiveProgressMessage {
             json.push_str(&format!(",\"step\":{},\"total\":{}", step.min(total), total));
             if let Some(steps) = self.progress.steps.as_deref().filter(|s| valid_steps(s, total)) {
                 field(&mut json, "steps", steps, false);
+            }
+            if let Some(labels) = self.progress.labels.as_ref().filter(|l| valid_labels(l, total)) {
+                json.push_str(&format!(",\"labelsFrom\":{},\"labels\":[", labels.from));
+                for (index, text) in labels.texts.iter().enumerate() {
+                    if index > 0 {
+                        json.push(',');
+                    }
+                    string(&mut json, &clip(text, MAX_STEP_LABEL_SCALARS));
+                }
+                json.push(']');
             }
         }
         if let Some(label) = self.progress.label.as_deref().filter(|l| !l.is_empty()) {
@@ -256,10 +288,21 @@ fn valid_steps(steps: &str, total: u32) -> bool {
     steps.len() == total as usize && steps.len() <= MAX_STEPS && steps.chars().all(is_step_code)
 }
 
+/// Step names the phone can place in a plan of `total` steps: one to [`MAX_STEP_LABELS`] of them, all inside the plan.
+fn valid_labels(labels: &StepLabels, total: u32) -> bool {
+    (1..=MAX_STEP_LABELS).contains(&labels.texts.len()) && labels.from as u64 + labels.texts.len() as u64 <= total as u64
+}
+
 fn field(json: &mut String, name: &str, value: &str, first: bool) {
     json.push_str(if first { "\"" } else { ",\"" });
     json.push_str(name);
-    json.push_str("\":\"");
+    json.push_str("\":");
+    string(json, value);
+}
+
+/// A JSON string as Swift's `JSONEncoder` escapes it.
+fn string(json: &mut String, value: &str) {
+    json.push('"');
     for c in value.chars() {
         match c {
             '"' => json.push_str("\\\""),
@@ -362,6 +405,28 @@ struct TodoMetrics {
     steps: Option<String>,
     /// The kind of the item in progress, else of the next pending one.
     current_kind: Option<StepKind>,
+    /// The names of the steps around the current one.
+    labels: Option<StepLabels>,
+}
+
+/// The window of step names a progress push carries: from the step before the current one (the item in progress, else the next
+/// pending one, else the last), up to [`MAX_STEP_LABELS`], slid back at the plan's end so up to that many are sent.
+fn step_labels(items: &[TodoItem], current: Option<usize>) -> Option<StepLabels> {
+    if items.is_empty() {
+        return None;
+    }
+    let current = current.unwrap_or(items.len() - 1);
+    let from = current.saturating_sub(1).min(items.len().saturating_sub(MAX_STEP_LABELS));
+    let texts = items
+        .iter()
+        .skip(from)
+        .take(MAX_STEP_LABELS)
+        .map(|item| {
+            let in_progress = item.status.as_deref() == Some("in_progress");
+            sanitize_preview(item_text(item, in_progress), MAX_STEP_LABEL_SCALARS)
+        })
+        .collect();
+    Some(StepLabels { from: from as u32, texts })
 }
 
 /// The text a todo item's kind is read from: the words the progress panel shows for it (mighty-graph `progress_of`), so
@@ -420,12 +485,13 @@ fn todo_metrics(todos: Option<&TodoProgress>) -> Option<TodoMetrics> {
     };
     let kind_of = |item: &TodoItem| step_kind(item_text(item, state_of(item) == StepState::Current));
     let steps = (items.len() <= MAX_STEPS).then(|| items.iter().map(|item| step_code(kind_of(item), state_of(item))).collect());
-    let current_kind = items
+    let current = items
         .iter()
-        .find(|item| state_of(item) == StepState::Current)
-        .or_else(|| items.iter().find(|item| state_of(item) == StepState::Pending))
-        .map(kind_of);
-    Some(TodoMetrics { step, total, percent, label, all_completed, steps, current_kind })
+        .position(|item| state_of(item) == StepState::Current)
+        .or_else(|| items.iter().position(|item| state_of(item) == StepState::Pending));
+    let current_kind = current.map(|index| kind_of(&items[index]));
+    let labels = step_labels(&items[..total as usize], current.filter(|index| *index < total as usize));
+    Some(TodoMetrics { step, total, percent, label, all_completed, steps, current_kind, labels })
 }
 
 fn phase_percent(phase: &str, activity_steps: usize) -> u8 {
@@ -495,7 +561,7 @@ pub fn extract_progress_snapshots(
             let started_at_ms = session.run_timing.map(|t| t.started_at.to_chrono().timestamp_millis()).filter(|ms| *ms > 0);
 
             let turn_just_started = !waiting && activity.is_none() && recent_activity_count == 0;
-            let (step, total, percent, label, indeterminate, phase, steps) = if let Some(todos) =
+            let (step, total, percent, label, indeterminate, phase, steps, labels) = if let Some(todos) =
                 todo_metrics(session.todo_progress.as_ref()).filter(|todos| !(turn_just_started && todos.all_completed))
             {
                 let hint = activity_hint.as_deref().or(todos.label.as_deref()).unwrap_or("");
@@ -505,12 +571,12 @@ pub fn extract_progress_snapshots(
                     (PHASE_WORKING, Some(kind)) => phase_of_kind(kind),
                     (phase, _) => phase,
                 };
-                (Some(todos.step), Some(todos.total), todos.percent, todos.label, false, phase, todos.steps)
+                (Some(todos.step), Some(todos.total), todos.percent, todos.label, false, phase, todos.steps, todos.labels)
             } else {
                 let hint = activity_hint.as_deref().unwrap_or("");
                 let phase = if turn_just_started { PHASE_STARTING } else { infer_phase(activity, hint, waiting) };
                 let pct = phase_percent(phase, recent_activity_count);
-                (None, None, pct, None, !waiting, phase, None)
+                (None, None, pct, None, !waiting, phase, None, None)
             };
 
             let summary = label.clone().unwrap_or_default();
@@ -521,7 +587,17 @@ pub fn extract_progress_snapshots(
                 title,
                 status: status.to_string(),
                 summary,
-                progress: Some(LiveProgress { percent, phase: phase.to_string(), step, total, label, started_at_ms, indeterminate, steps }),
+                progress: Some(LiveProgress {
+                    percent,
+                    phase: phase.to_string(),
+                    step,
+                    total,
+                    label,
+                    started_at_ms,
+                    indeterminate,
+                    steps,
+                    labels,
+                }),
             }
         })
         .collect()
@@ -689,6 +765,7 @@ impl LiveProgressPlanner {
                 started_at_ms: None,
                 indeterminate: false,
                 steps: None,
+                labels: None,
             },
             seq,
             at: at.to_string(),
@@ -878,6 +955,10 @@ impl LiveProgressPlanner {
     ) -> LiveProgressMessage {
         let summary = sanitize_preview(&snap.summary, 200);
         let label = raw_progress.label.as_deref().map(|l| sanitize_preview(l, MAX_LABEL_SCALARS)).filter(|l| !l.is_empty());
+        let labels = raw_progress.labels.as_ref().map(|labels| StepLabels {
+            from: labels.from,
+            texts: labels.texts.iter().take(MAX_STEP_LABELS).map(|text| sanitize_preview(text, MAX_STEP_LABEL_SCALARS)).collect(),
+        });
         if !self.active.contains_key(&snap.session_id) {
             let run_seq = self.next_run_seq(&snap.session_id);
             self.active.insert(
@@ -931,7 +1012,7 @@ impl LiveProgressPlanner {
             title: clip(&snap.title, 80),
             summary,
             session_id: snap.session_id.clone(),
-            progress: LiveProgress { percent, label, ..raw_progress.clone() },
+            progress: LiveProgress { percent, label, labels, ..raw_progress.clone() },
             seq,
             at: at.to_string(),
         }

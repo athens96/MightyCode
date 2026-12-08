@@ -76,6 +76,7 @@ fn live(step: u32, total: u32, steps: Option<&str>) -> LiveProgress {
         started_at_ms: None,
         indeterminate: false,
         steps: steps.map(str::to_string),
+        labels: None,
     }
 }
 
@@ -224,7 +225,8 @@ fn todo_items_become_a_steps_code_and_their_text_stays_on_the_host() {
     assert_eq!(progress.steps.as_deref(), Some("awV4"));
     assert_eq!((progress.step, progress.total), (Some(3), Some(4)));
 
-    let encoded = message(LiveProgress { label: None, ..progress }).encoded_for_push().expect("fits");
+    // The step names travel only in `label` and `labels` (MC-284), redacted: the code itself carries none.
+    let encoded = message(LiveProgress { label: None, labels: None, ..progress }).encoded_for_push().expect("fits");
     let parsed: Value = serde_json::from_slice(&encoded).unwrap();
     assert_eq!(parsed["progress"]["steps"], "awV4");
     let text = String::from_utf8(encoded).unwrap();
