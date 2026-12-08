@@ -27,6 +27,8 @@ struct Hub {
     waiting: HashMap<String, oneshot::Sender<Socket>>,
     /// Every client socket's close code as the relay sent it (the checks read what a phone was told).
     client_closes: Vec<u16>,
+    /// How many host control sockets have attached so far.
+    links: usize,
 }
 
 pub struct PairingRelay {
@@ -78,6 +80,12 @@ impl PairingRelay {
     /// Whether a host's control socket is attached now.
     pub fn host_attached(&self) -> bool {
         self.hub.lock().unwrap().control.as_ref().is_some_and(|c| !c.is_closed())
+    }
+
+    /// How many host control sockets have attached so far. MC-264: a host that was just disposed can still look attached until the
+    /// relay reads its close, so a check that starts another host waits for this count to pass the one it read before.
+    pub fn host_links(&self) -> usize {
+        self.hub.lock().unwrap().links
     }
 }
 
@@ -177,7 +185,11 @@ async fn accept(tcp: TcpStream, hub: Arc<Mutex<Hub>>) {
 async fn control(socket: Socket, hub: Arc<Mutex<Hub>>) {
     let (mut sink, mut stream) = socket.split();
     let (notices, mut queue) = mpsc::unbounded_channel();
-    hub.lock().unwrap().control = Some(notices);
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.control = Some(notices);
+        hub.links += 1;
+    }
     loop {
         tokio::select! {
             notice = queue.recv() => match notice {
