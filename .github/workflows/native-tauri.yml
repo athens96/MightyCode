@@ -108,9 +108,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'page unit tests failed' }
       - name: Rust — format
         working-directory: native/tauri
+        # One package at a time: `cargo fmt --all` hands rustfmt every target's root file in one command line, and at 373 files
+        # that passed Windows' 32,767-character limit ("The filename or extension is too long", os error 206, MC-288).
         run: |
-          cargo fmt --all --check
-          if ($LASTEXITCODE -ne 0) { throw 'cargo fmt --check failed' }
+          $packages = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages.name
+          if ($LASTEXITCODE -ne 0 -or -not $packages) { throw 'cargo metadata failed' }
+          foreach ($package in $packages) {
+            cargo fmt -p $package --check
+            if ($LASTEXITCODE -ne 0) { throw "cargo fmt --check failed ($package)" }
+          }
       - name: Rust — clippy
         working-directory: native/tauri
         run: |
