@@ -782,11 +782,37 @@ MobilePushMessage {
   kind: "completed" | "failed" | "permission" | "question" | "plan" | "signin",
   hostId, hostName, workspace, title, summary, sessionId,   // hostName·workspace·title 80자, summary 200자(유니코드 스칼라), summary는 한 줄
   permission?: { requestId, runId, buttons: "claude" | "antigravity" | "antigravityOnce" | "none" },  // kind가 permission일 때만
+  changes?: { count, files: [..] }, // kind가 completed·failed이고 바뀐 파일을 알 때만(MC-284)
   at                              // ISO 8601 UTC, 초 단위
 }
 ```
 
-인코딩한 평문이 2048바이트를 넘으면(제어 문자는 6바이트로 이스케이프된다) `summary`를 비워 보내고, 비워도 넘으면 그 푸시를 건너뛴다(로그에는 id만).
+인코딩한 평문이 2048바이트를 넘으면(제어 문자는 6바이트로 이스케이프된다) `changes`를 빼고, 그래도 넘으면 `summary`를 비워 보내고, 비워도 넘으면 그 푸시를 건너뛴다(로그에는 id만).
+
+**`changes`(MC-284).** 완료·실패 알림에 그 실행이 바꾼 파일을 싣는다. 휴대폰은 결과 줄 아래에 바뀐 파일을 보인다(MC-283).
+- `count`는 바뀐 파일 수(1~9999), `files`는 그중 앞의 최대 3개다. 각 항목은 저장소 맨 위 폴더에서 본 경로(`/`로 구분)이고, 유니코드 스칼라 60개를 넘으면 앞쪽 폴더를 통째로 덜어 `…/`를 붙인다(파일 이름이 중요하므로 끝을 남긴다: `…/src/features/Login.tsx`). 파일 이름만으로도 넘으면 `…`와 끝 59자다.
+- 출처는 데스크톱의 최종 결과와 같다: 실행 폴더의 git 스냅샷(체크포인트, `mighty-run` `checkpoints.rs`)이 가장 최근 요청(그 요청의 실행과 알림 실행)에서 본 파일을 파일마다 한 번, 처음 바뀐 순서로 모은다. 이름이 바뀐 파일은 한 파일이다. 스냅샷 하나가 목록에 다 싣지 못한 파일(`more`)도 수에 더한다.
+- 이름에는 평범한 상대 경로만 싣는다: `/`·`\`·`~`로 시작하거나 드라이브 문자(`C:`)가 있거나 `..`이나 제어 문자가 든 경로는 이름에서 빼고(수에는 센다), 폴더·파일 이름 하나하나를 진행 알림의 `label`과 같은 규칙으로 가린다. 파일 내용은 보내지 않는다.
+- 모르면 키를 뺀다: 폴더가 git 저장소가 아니거나(스냅샷 없음), 바뀐 파일이 없거나, 아래 기다림이 끝나도 마지막 스냅샷이 오지 않았을 때다.
+- 실행의 마지막 스냅샷(끝 `end`, 알림 실행은 `turn`)은 실행이 끝난 뒤 따로 찍힌다. 호스트는 그 스냅샷을 찍는 중이면(`Checkpoints::ending`) 완료·실패 알림을 잡아 두고 250ms 틱마다 창을 다시 읽어, 찍히면 `changes`를 실어 보낸다. 최대 4초(`CHANGES_WAIT_MS`)를 기다리고 그 뒤에는 `changes` 없이 보낸다. 휴대폰 리모트를 끄면 잡아 둔 알림은 버린다.
+- 구버전 휴대폰은 이 키를 무시한다.
+
+**진행 알림(`kind: "progress"`).** 안드로이드의 진행 카드를 켠 휴대폰(`kinds`에 `progress`)에만 가는 실시간 진행 상황이다(`mighty-remote` `push/progress.rs`). 봉인·전송은 위와 같고, 평문은 `{ v: 1, id, kind: "progress", hostId, hostName, workspace, title, summary, sessionId, progress: {..}, at }`이다. `progress` 안:
+
+| 키 | 뜻 |
+| --- | --- |
+| `percent` | 0~100(실행 안에서 줄지 않는다) |
+| `phase` | `starting` `analyzing` `working` `verifying` `waiting` `finishing` `stopped` |
+| `step`, `total` | 할 일 목록이 있을 때만: 지금 단계 번호(1부터)와 단계 수 |
+| `steps` | `step`·`total`과 함께, 60단계 이하일 때만: 단계마다 종류와 상태를 한 글자로(MC-275, `push/steps.rs`) |
+| `labelsFrom`, `labels` | `step`·`total`과 함께만(MC-284): 지금 단계 주변 단계 이름 묶음. `labels`는 1~5개의 문자열, `labelsFrom`은 첫 이름의 계획 안 위치(0부터)이고 `labelsFrom + labels.length ≤ total`이다 |
+| `label` | 지금 단계 이름(가림 처리, 80자) |
+| `startedAtMs`, `indeterminate`, `seq`, `timeoutMs` | 실행 시작 시각, 단계 없는 실행의 흐르는 막대, 세션마다 늘어나는 순번, 카드를 유지할 시간(`stopped`에는 없다) |
+
+- **`labels` 묶음**: 지금 단계 i(진행 중인 항목, 없으면 다음 대기 항목, 그것도 없으면 마지막 항목)의 바로 앞(`max(0, i-1)`)부터 최대 5개다. 끝에 5개가 남지 않으면 시작을 앞으로 당겨 5개를 채운다(단계가 5개 이하면 모두). 이름은 데스크톱 진행 패널이 보이는 글(진행 중 항목은 `activeForm`, 나머지는 `content`)을 `label`과 같은 규칙(한 줄로, 비밀 가림: 토큰·키·URL 비밀번호·JWT·`password:` 다음 낱말·긴 무작위 낱말)으로 가린 뒤 유니코드 스칼라 40개로 자른 것이다. 쓸 글이 없는 단계는 `""`로 자리를 지킨다.
+- `labels`가 바뀌기만 해서는 새로 보내지 않는다(보내는 때는 지금 규칙 그대로). 대신 나가는 진행 푸시는 모두 그때의 묶음을 싣는다. `stopped`에는 없다.
+- **크기**: 평문이 2048바이트를 넘으면 `summary` → `labels`·`labelsFrom`(둘 함께) → `label` → `steps` 순서로 뺀다.
+- 구버전 휴대폰은 `labels`·`labelsFrom`을 무시한다.
 
 **무엇을 언제 보내는가** (`MobilePushPlanner`; 공유 고정 파일의 `planner` 단계가 같은 규칙을 모든 구현에 건다). 호스트는 보이는 실행 창(휴대폰이 볼 수 있는 것만: 파일 창과 다른 컴퓨터의 워크스페이스는 뺀다)을 그때그때 플래너에게 준다.
 1. 처음 보는 상태는 기준선이다. 앱이 켜질 때, 그리고 **휴대폰 리모트를 껐다가 다시 켤 때** 이미 있던 요청과 끝난 실행은 알리지 않는다. 껐다 켜기 전에 보낸 id는 다시 쓰지 않는다. 휴대폰 리모트가 꺼져 있는 동안과 앱을 끝내는 중에는 아무것도 보내지 않는다.
