@@ -37,6 +37,24 @@ export interface NativeLiveProgressPayload {
   groupId: string;
   sortKey: string;
   deepLink: string;
+  /** MC-285 (an older module ignores these and draws the MC-275 card): see `LiveProgressSpec`. */
+  stepTitle: string;
+  stepRows: Array<{ label: string; state: 'done' | 'current' | 'pending' | 'failed' }>;
+  stepRowsMore: number;
+  /** "+2단계 더", or "" when nothing is left out. */
+  moreText: string;
+  actions: Array<{ id: string; title: string }>;
+  resultLine: string;
+  changedFiles: string[];
+  changedMore: number;
+  question: string;
+  ringText: string;
+  ringPercent: number;
+  bar: string;
+  /** Passed to the button's headless task; ids only, never a secret. "" when absent. */
+  target: { storageId: string; sessionId: string; requestId: string; runId: string; buttons: string };
+  /** The words the module shows by itself: the 멈출까요? card, and while a button's answer is on its way. */
+  texts: { stopPrompt: string; stopConfirm: string; stopCancel: string; sending: string; failed: string };
 }
 
 export interface MightyLiveProgressNativeModule {
@@ -44,6 +62,11 @@ export interface MightyLiveProgressNativeModule {
   supportsPromotedLiveUpdates(): boolean;
   ensureChannel(channelId: string, name: string, description: string, importance: number): boolean;
   showProgress(payload: NativeLiveProgressPayload): boolean;
+  /**
+   * Redraws a shown card with `text` as what happened; its buttons stay only with `keepActions`. With `requestId`, only a card
+   * still asking about that request changes. False when no such card is shown.
+   */
+  showOutcome?(id: string, tag: string, text: string, keepActions: boolean, requestId: string | null): boolean;
   cancel(id: string, tag?: string | null): boolean;
   cancelAll(): boolean;
 }
@@ -113,6 +136,22 @@ export function showNativeLiveProgress(payload: NativeLiveProgressPayload): bool
   if (!mod) return false;
   try {
     return mod.showProgress(payload) === true;
+  } catch {
+    return false;
+  }
+}
+
+export function showNativeLiveOutcome(
+  id: string,
+  tag: string,
+  text: string,
+  keepActions: boolean,
+  requestId?: string,
+): boolean {
+  const mod = nativeModule();
+  if (!mod || typeof mod.showOutcome !== 'function') return false;
+  try {
+    return mod.showOutcome(id, tag, text, keepActions, requestId ?? null) === true;
   } catch {
     return false;
   }

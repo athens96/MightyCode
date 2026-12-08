@@ -35,6 +35,10 @@ internal data class ProgressStylePayload(
   val groupId: String,
   val sortKey: String,
   val contentIntent: PendingIntent?,
+  /** The card's buttons (MC-285), at most three. */
+  val actions: List<Pair<String, PendingIntent>> = emptyList(),
+  /** Kept with the card, so a button can draw it again. */
+  val extras: Bundle = Bundle(),
 )
 
 /**
@@ -159,9 +163,13 @@ internal object ProgressStyleCompat {
         .setGroup(payload.groupId)
         .setSortKey(payload.sortKey)
         .setStyle(style as Notification.Style)
+        .addExtras(payload.extras)
 
       if (payload.contentIntent != null) {
         builder.setContentIntent(payload.contentIntent)
+      }
+      for ((title, intent) in payload.actions) {
+        builder.addAction(Notification.Action.Builder(null as Icon?, title, intent).build())
       }
       if (payload.ongoing && payload.timeoutAfterMs > 0L) {
         builder.setTimeoutAfter(payload.timeoutAfterMs)

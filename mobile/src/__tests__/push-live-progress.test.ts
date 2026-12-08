@@ -843,8 +843,10 @@ describe('Android native live-progress module contract', () => {
       resolve(root, 'modules/live-progress/android/src/main/res/layout/mighty_live_progress_collapsed.xml'),
       'utf8',
     );
-    expect(collapsed).toContain('mighty_live_track');
-    expect(collapsed).toContain('mighty_live_title');
-    expect(collapsed).toContain('mighty_live_content');
+    // MC-285 B: the ring, the current step, the task, the segmented bar.
+    expect(collapsed).toContain('mighty_live_ring');
+    expect(collapsed).toContain('mighty_live_step_title');
+    expect(collapsed).toContain('mighty_live_small');
+    expect(collapsed).toContain('mighty_live_bar');
   });
 });

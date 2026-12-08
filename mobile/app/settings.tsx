@@ -4,6 +4,7 @@ import Constants from 'expo-constants';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SettingRow, SettingSwitch, SettingsSection } from '@/components/settings-rows';
 import { t } from '@/lib/i18n';
+import { isLiveActivitySupported } from '@/lib/push/live-activity';
 import { liveProgressSettings } from '@/lib/push/live-progress-settings';
 import { PUSH_KINDS, type PushKind } from '@/lib/push/message';
 import { clearAllLiveProgress } from '@/lib/push/runtime';
@@ -35,12 +36,15 @@ export default function SettingsScreen() {
   const liveProgress = useSyncExternalStore(liveProgressSettings.subscribe, liveProgressSettings.get);
   const tabs = useSyncExternalStore(tabSettings.subscribe, tabSettings.get);
   const [allowed, setAllowed] = useState(true);
+  // An iPhone shows the live card as a Live Activity, when the user allows them for the app (MC-286).
+  const [liveActivities, setLiveActivities] = useState(() => isLiveActivitySupported());
   const version = Constants.expoConfig?.version;
 
   // The user may turn notifications on in the phone's settings and come back.
   useEffect(() => {
     const check = () => {
       notificationsAllowed().then(setAllowed).catch(() => undefined);
+      setLiveActivities(isLiveActivitySupported());
     };
     check();
     const subscription = AppState.addEventListener('change', (state) => {
@@ -81,6 +85,14 @@ export default function SettingsScreen() {
           <SettingSwitch
             label={t('phone.settings.liveProgress')}
             caption={t('phone.settings.liveProgressHint')}
+            value={liveProgress.enabled}
+            onChange={setLiveProgress}
+          />
+        ) : null}
+        {Platform.OS === 'ios' && liveActivities ? (
+          <SettingSwitch
+            label={t('phone.settings.liveProgress')}
+            caption={t('phone.settings.liveProgressHintIos')}
             value={liveProgress.enabled}
             onChange={setLiveProgress}
           />

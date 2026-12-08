@@ -82,14 +82,16 @@ export function PushRoot() {
     void liveProgressSettings.ready.then(kindsMoved);
     const appState = AppState.addEventListener('change', (state) => {
       if (state !== 'inactive') pushViewing.setActive(state === 'active');
+      // An iPhone asks for live updates only while Live Activities are allowed, which the user may change in Settings.
+      if (state === 'active' && Platform.OS === 'ios') kindsMoved();
       // In the background the pushes draw the cards again.
       if (state !== 'active') setLiveSyncHosts([]);
     });
 
-    // Sync Android Uber/KakaoMap live progress cards whenever live host/loop state moves.
+    // Sync Android Uber/KakaoMap live progress cards (an iPhone's Live Activities, MC-286) whenever live host/loop state moves.
     let liveSyncTimer: ReturnType<typeof setTimeout> | undefined;
     const cleanups: Array<() => void> = [];
-    if (Platform.OS === 'android') {
+    if (Platform.OS === 'android' || Platform.OS === 'ios') {
       const coordinator = createLiveProgressSync({
         show: (spec) => displayLiveProgress(spec),
         cancel: (id, tag) => cancelLiveProgress(id, tag),

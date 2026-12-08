@@ -22,6 +22,8 @@ import { setSecretItem } from '@/lib/host-secrets';
 import { answerFromNotification } from '@/lib/push/actions';
 import { isDeviceLocked } from '@/lib/push/device-lock';
 import { loadedHosts, withHostClient } from '@/lib/push/host-lease';
+import { ensureIosCategories, iosCategoryFor } from '@/lib/push/ios-categories';
+import { endAllLiveActivities, endLiveActivity, isLiveActivitySupported, showLiveActivity } from '@/lib/push/live-activity';
 import {
   buildLiveProgressSpec,
   buildSettledProgressSpec,
@@ -29,12 +31,14 @@ import {
   liveSlotId,
   toNativeLiveProgressPayload,
   type LiveProgressSpec,
+  type LiveSessionMemory,
 } from '@/lib/push/live-progress';
 import {
   cancelAllNativeLiveProgress,
   cancelNativeLiveProgress,
   ensureLiveProgressChannel,
   isLiveProgressNativeSupported,
+  showNativeLiveOutcome,
   showNativeLiveProgress,
 } from '@/lib/push/live-progress-native';
 import { liveProgressSettings } from '@/lib/push/live-progress-settings';
@@ -42,7 +46,6 @@ import {
   parseAnyPushMessage,
   PUSH_PROGRESS_KIND,
   type PushMessage,
-  type PushProgress,
   type RegisterKind,
 } from '@/lib/push/message';
 import {
@@ -158,6 +161,8 @@ export function plainBody(text: string): string {
 
 function toNotification(spec: PushNotificationSpec, message?: Pick<PushMessage, 'kind' | 'sessionId' | 'at'>): Notification {
   const storageId = spec.data['storageId'];
+  // iOS shows a permission alert's buttons from its category (lib/push/ios-categories.ts).
+  const categoryId = Platform.OS === 'ios' && spec.actions.length > 0 ? iosCategoryFor(spec.data['buttons']) : undefined;
   const visual =
     message && storageId
       ? notificationVisualMeta(message.kind, storageId, message.sessionId, message.at)
@@ -169,6 +174,7 @@ function toNotification(spec: PushNotificationSpec, message?: Pick<PushMessage, 
     subtitle: plainText(spec.subText),
     body: plainBody(spec.body),
     data: spec.data,
+    ...(categoryId !== undefined ? { ios: { categoryId } } : {}),
     android: {
       channelId: spec.channelId,
       visibility: VISIBILITY,
@@ -239,10 +245,14 @@ async function cancelNotifeeSafe(id: string, tag?: string): Promise<void> {
 }
 
 /**
- * Displays a live progress card via native Android Uber/ProgressStyle module, else Notifee progress bar. Android only:
- * an iPhone would show every update as a new banner, so nothing is shown there.
+ * Displays a live progress card via native Android Uber/ProgressStyle module, else Notifee progress bar. An iPhone shows
+ * it as a Live Activity when it can (MC-286), never as notifications: each update would be a new banner.
  */
 export async function displayLiveProgress(spec: LiveProgressSpec): Promise<void> {
+  if (Platform.OS === 'ios') {
+    await showLiveActivity(spec);
+    return;
+  }
   if (Platform.OS !== 'android') return;
   await ensureChannels();
   if (Platform.OS === 'android' && isLiveProgressNativeSupported()) {
@@ -254,6 +264,7 @@ export async function displayLiveProgress(spec: LiveProgressSpec): Promise<void>
 
 /** Cancels one live progress card across both the native renderer and Notifee fallback. */
 export async function cancelLiveProgress(id: string, tag = LIVE_NOTIFICATION_TAG): Promise<void> {
+  if (Platform.OS === 'ios') await endLiveActivity(id);
   if (Platform.OS === 'android' && isLiveProgressNativeSupported()) {
     cancelNativeLiveProgress(id, tag);
   }
@@ -270,14 +281,20 @@ export async function dismissSessionLiveProgress(storageId: string, sessionId: s
 /** Cancels every active native live progress card (e.g. when the user switches the feature off). */
 export function clearAllLiveProgress(): void {
   activeLiveSessions.clear();
+  if (Platform.OS === 'ios') void endAllLiveActivities();
   if (Platform.OS === 'android' && isLiveProgressNativeSupported()) {
     cancelAllNativeLiveProgress();
   }
 }
 
+/** An iPhone draws live progress as Live Activities when it can (MC-286): iOS 16.2+, the widget built in, allowed by the user. */
+function iosLiveActivities(): boolean {
+  return Platform.OS === 'ios' && isLiveActivitySupported();
+}
+
 const MAX_ACTIVE_LIVE_SESSIONS = 128;
 const seenPushIds = new SeenPushIds();
-const activeLiveSessions = new Map<string, Pick<PushProgress, 'percent' | 'step' | 'total' | 'startedAtMs' | 'steps'>>();
+const activeLiveSessions = new Map<string, LiveSessionMemory>();
 /** The newest live update applied per `storageId:sessionId` (its `seq`): an older one arriving late is dropped. */
 const liveSeqs = new Map<string, number>();
 /**
@@ -324,7 +341,7 @@ export function acceptLiveSeq(sessionKey: string, seq: number | undefined): bool
 
 function rememberLiveSession(
   key: string,
-  state: Pick<PushProgress, 'percent' | 'step' | 'total' | 'startedAtMs' | 'steps'>,
+  state: LiveSessionMemory,
 ): void {
   if (activeLiveSessions.has(key)) {
     activeLiveSessions.delete(key);
@@ -375,7 +392,7 @@ export async function showPush(
     const sessionKey = `${storageId}:${message.sessionId}`;
 
     if (message.kind === PUSH_PROGRESS_KIND) {
-      if (Platform.OS !== 'android') return;
+      if (Platform.OS !== 'android' && !iosLiveActivities()) return;
       await liveProgressSettings.ready;
       if (!liveProgressSettings.get().enabled) return;
       if (!acceptLiveSeq(sessionKey, message.progress.seq)) return;
@@ -394,6 +411,9 @@ export async function showPush(
         total: message.progress.total,
         startedAtMs: message.progress.startedAtMs,
         steps: message.progress.steps,
+        label: message.progress.label,
+        labels: message.progress.labels,
+        labelsFrom: message.progress.labelsFrom,
       });
       await displayLiveProgress(buildLiveProgressSpec(message, storageId));
       return;
@@ -419,13 +439,19 @@ export async function showPush(
           return;
         }
       }
-      if (Platform.OS === 'android' || previousLive !== undefined) {
+      // iOS: the Live Activity shows the result for a few minutes, then ends; the alert below still sounds.
+      const iosSettled =
+        iosLiveActivities() && liveEnabled && (await showLiveActivity(buildSettledProgressSpec(message, storageId, previousLive)));
+      if (iosSettled) {
+        const settledAt = Date.parse(message.at);
+        boundedSet(settledLiveCards, liveSlotId(storageId, message.sessionId), Number.isFinite(settledAt) ? settledAt : Date.now());
+      } else if (Platform.OS === 'android' || previousLive !== undefined) {
         await cancelLiveProgress(liveSlotId(storageId, message.sessionId), LIVE_NOTIFICATION_TAG);
       }
     } else if (
       (message.kind === 'permission' || message.kind === 'question' || message.kind === 'plan') &&
       previousLive !== undefined &&
-      Platform.OS === 'android' &&
+      (Platform.OS === 'android' || iosLiveActivities()) &&
       liveEnabled
     ) {
       // Pause the live progress route in amber while the interactive attention alert is waiting.
@@ -439,6 +465,7 @@ export async function showPush(
       await dismissSessionLiveProgress(storageId, message.sessionId);
     }
 
+    if (Platform.OS === 'ios') await ensureIosCategories().catch(() => undefined);
     await notifee.displayNotification(toNotification(notificationFor(message, storageId, handle), message));
   } catch {
     // A push that cannot be shown is dropped.
@@ -513,7 +540,9 @@ export async function handleNotificationEvent({ type, detail }: Event, open?: (p
   if (type !== EventType.ACTION_PRESS) return;
   const outcome = await answerFromNotification(
     {
-      isDeviceLocked,
+      // iOS runs these buttons only once the phone is unlocked (`authenticationRequired`), and in the background, where
+      // the app-state check (device-lock.ts) would always read "locked".
+      isDeviceLocked: Platform.OS === 'ios' ? () => false : isDeviceLocked,
       respond: (storageId, sessionId, body) =>
         withHostClient(
           storageId,
@@ -537,10 +566,19 @@ export async function handleNotificationEvent({ type, detail }: Event, open?: (p
     detail.pressAction?.id as PushAction,
   );
   const update = outcomeUpdate(outcome);
+  // MC-285: the live card asking about the same request shows the answer too, without its buttons.
+  if (outcome !== 'locked' && data.requestId !== undefined && Platform.OS === 'android') {
+    showNativeLiveOutcome(liveSlotId(data.storageId, data.sessionId), LIVE_NOTIFICATION_TAG, update.body, false, data.requestId);
+  }
+  // iOS: the note replaces the alert quietly, and keeps the buttons only when they still work.
+  const { categoryId, ...iosRest } = notification.ios ?? {};
   try {
     await notifee.displayNotification({
       ...notification,
       body: plainBody(update.body),
+      ...(Platform.OS === 'ios'
+        ? { ios: { ...iosRest, ...(update.keepActions && categoryId ? { categoryId } : {}), interruptionLevel: 'passive' as const } }
+        : {}),
       android: {
         ...notification.android,
         channelId: notification.android?.channelId ?? CHANNEL_ATTENTION,
@@ -634,12 +672,12 @@ export async function syncAllHosts(fcmToken?: string): Promise<boolean> {
 }
 
 /**
- * The kinds sent to every host: the alert switches, and `progress` on Android while the live card is on (an iPhone never
- * asks for it, so its host sends it no live updates at all).
+ * The kinds sent to every host: the alert switches, and `progress` while the live card is on, on Android and on an iPhone
+ * that can show Live Activities (another iPhone never asks for it, so its host sends it no live updates at all).
  */
 export function registerKinds(): RegisterKind[] {
   const kinds: RegisterKind[] = enabledKinds(pushSettings.get());
-  if (Platform.OS === 'android' && liveProgressSettings.get().enabled) kinds.push(PUSH_PROGRESS_KIND);
+  if ((Platform.OS === 'android' || iosLiveActivities()) && liveProgressSettings.get().enabled) kinds.push(PUSH_PROGRESS_KIND);
   return kinds;
 }
 
@@ -675,6 +713,7 @@ export function requestSync(delayMs = SYNC_DEBOUNCE_MS): void {
 /** Foreground start: channels, listeners and the token, then the one-time Android 13 prompt. Returns a cleanup. */
 export async function startPush(): Promise<() => void> {
   await ensureChannels().catch(() => undefined);
+  if (Platform.OS === 'ios') await ensureIosCategories().catch(() => undefined);
   const messaging = messagingOrNull();
   if (messaging === null) {
     await askOnce().catch(() => undefined);

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The card's note when it says what a button did or asks "멈출까요?": a soft grey tint, even on all sides. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#1F8A94A6" />
+    <corners android:radius="8dp" />
+</shape>

@@ -468,16 +468,15 @@ describe('the Android module', () => {
   const read = (name: string) => readFileSync(resolve(dir, name), 'utf8');
 
   it('reads the steps and the hidden counts, and an older payload without them still draws', () => {
-    const module = read('MightyLiveProgressModule.kt');
-    expect(module).toContain('parseSteps(payload["steps"])');
-    expect(module).toContain('payload["hiddenBefore"]');
-    expect(module).toContain('payload["hiddenAfter"]');
-    expect(module).toContain('payload["trackPercent"] as? Number)?.toInt() ?: percent');
+    const card = read('LiveCard.kt');
+    expect(card).toContain('list("steps")');
+    expect(card).toContain('int("hiddenBefore"');
+    expect(card).toContain('int("hiddenAfter"');
+    expect(card).toContain('int("trackPercent", 0, 100, percent)');
   });
 
-  it('draws kind glyphs on the canvas and marks hidden steps on Android 16 through optional calls', () => {
+  it('draws kind glyphs on the Android 16 tracker and marks hidden steps there through optional calls', () => {
     const renderer = read('ProgressTrackRenderer.kt');
-    expect(renderer).toContain('private fun renderStepTrack(');
     expect(renderer).toContain('private fun drawKindGlyph(');
     const compat = read('ProgressStyleCompat.kt');
     for (const method of ['setProgressStartIcon', 'setProgressEndIcon']) {

@@ -35,6 +35,8 @@ dist/
 example
 expo-env.d.ts
 ios/
+# The live-progress module's iOS sources (MC-286) are tracked like its android/.
+!/modules/live-progress/ios/
 node_modules/
 npm-debug.*
 web-build/

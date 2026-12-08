@@ -109,6 +109,8 @@ Windows PC에서도 같습니다. 다만 Windows 방화벽이 연결을 막지 �
 - 처음 앱을 열 때 알림을 허용할지 한 번 묻습니다(Android 13 이상). 종류별로 끄려면 {{ui:phone.tabs.hosts}} 탭의 {{ui:phone.settings.title}}에서 {{ui:phone.settings.notifications}} 스위치를 바꿉니다. 시스템 설정에서 이 앱의 알림이 꺼져 있으면 {{ui:phone.settings.title}} 화면이 그렇다고 알려 줍니다.
 - 권한 요청 알림에서 바로 {{ui:permission.allow}} 또는 {{ui:permission.deny}}를 누를 수 있습니다. Antigravity 카드는 {{ui:permission.allowOnce}}·{{ui:antigravity.permission.allowAlways}}·{{ui:antigravity.permission.deny}}입니다. 명령이 이어 붙거나 지울 수 있는 것처럼 이번만 허용할 수 있는 카드에는 {{ui:antigravity.permission.allowAlways}} 버튼이 없습니다. 질문과 계획 알림에는 버튼이 없고, 누르면 앱에서 답합니다. 규칙으로 허용할 수 있는 작업이 하나도 없는 Antigravity 카드도 버튼 없이 오니, 눌러서 앱에서 답하세요.
 - 버튼은 휴대폰 잠금을 푼 뒤에만 동작합니다. 잠겨 있을 때 누르면 알림이 "{{ui:phone.push.outcome.locked}}"로 바뀌고 버튼은 남습니다. 컴퓨터에서 먼저 답했다면 "{{ui:phone.push.outcome.already}}"로, 답을 보내지 못했다면 "{{ui:phone.push.outcome.failed}}"로 바뀝니다. 마지막 경우는 알림을 눌러 앱에서 답하세요.
+- {{ui:phone.settings.liveProgress}}를 켜 두면 실행 중인 작업이 알림창에 진행 카드로 보입니다. 동그라미 안의 숫자(예: 3/7)는 몇 번째 단계인지, 큰 글씨는 지금 하는 단계, 작은 글씨는 작업 이름입니다. 아래 막대는 단계 수만큼 나뉘어 끝난 단계와 남은 단계를 보여 줍니다. 카드를 펼치면 바로 앞에 끝난 단계, 지금 단계, 다음 두 단계가 목록으로 보이고, 나머지는 "+2단계 더"처럼 셉니다. Android 16 이상에서는 상태 표시줄에도 3/7처럼 보이고, 목록 없이 단계 이름과 막대만 나옵니다.
+- 진행 카드의 버튼은 앱을 열지 않아도 동작합니다. 실행 중에는 {{ui:phone.push.action.stop}}·{{ui:phone.push.action.open}} 버튼이 있습니다. {{ui:phone.push.action.stop}} 버튼을 누르면 "{{ui:phone.push.action.stopPrompt}}"라고 한 번 더 묻고, 15초 안에 다시 눌러야 멈춥니다. 허용을 기다릴 때는 무엇을 묻는지와 {{ui:permission.allow}}·{{ui:permission.deny}} 버튼이 나오고, 여기서 답해도 허용 요청 알림에 결과가 같이 적힙니다. 끝나면 결과 한 줄과 바뀐 파일, {{ui:phone.push.action.result}} 버튼이, 실패하면 {{ui:phone.push.action.retry}} 버튼이 나옵니다. {{ui:phone.push.action.retry}} 버튼은 그 창에 "{{ui:phone.push.retryPrompt}}"를 보냅니다. 이 버튼들도 잠금을 푼 뒤에만 동작합니다.
 - 워크스페이스마다 알림을 끌 수 있습니다. 워크스페이스 이름 옆의 종을 누르면 그 워크스페이스의 알림이 꺼지고, 종에 빗금이 그어집니다. 다시 누르면 켜집니다. 처음에는 모두 켜져 있고, 이 휴대폰에만 적용되므로 같은 컴퓨터에 연결한 다른 휴대폰에는 그대로 옵니다. 앱이 그 워크스페이스를 아직 본 적이 없거나 하루 넘게 호스트의 목록을 받지 못했으면 알림이 올 수 있습니다.
 - 알림을 누르면 그 세션이 열립니다. 휴대폰에서 그 세션을 보고 있는 동안에는 그 세션의 알림이 오지 않습니다.
 - 트리거의 일이 승인을 기다린다는 알림을 누르면 {{ui:phone.tabs.bots}} 탭의 {{ui:automation.approvals.title}}가 열립니다. 창이 없는 봇 리포트 알림은 {{ui:phone.bots.view.reports}}을 엽니다.
@@ -117,6 +119,8 @@ Windows PC에서도 같습니다. 다만 Windows 방화벽이 연결을 막지 �
 - 컴퓨터 앱과 휴대폰 앱이 모두 이 기능이 있는 버전이어야 합니다. 이 기능이 없는 컴퓨터 앱에서는 알림이 오지 않습니다. 아주 오래된 휴대폰 앱으로 페어링했다면 다시 페어링하세요.
 - 0.4.58에서 기본 릴레이가 새 서버로 바뀌었습니다. 그 전에 연결한 휴대폰에 알림이 오지 않으면 QR 코드로 한 번 다시 연결하세요.
 - 컴퓨터에서 휴대폰 연결을 끈 동안에는 컴퓨터가 아무것도 보내지 않고, 다시 켜면 그동안 있었던 일은 알리지 않습니다.
+- iPhone 앱(아직 배포 전)에서는 실행 중인 작업이 잠금 화면과 Dynamic Island에 Live Activity로 보입니다. 지금 단계 이름과 몇 번째 단계인지, 단계 막대, 걸린 시간이 나오고, 확인을 기다리면 주황으로 바뀝니다. 카드나 열기 단추를 누르면 그 세션이 열립니다. 작업이 끝나면 결과를 몇 분 보여 주고 사라집니다. Live Activity는 앱이 열려 있을 때 시작되고, 앱이 열려 있거나 iPhone이 알림으로 앱을 잠깐 깨울 때만 바뀝니다. 한동안 바뀌지 않으면 "갱신 멈춤"으로 보입니다. 앱이 꺼져 있어도 바뀌는 기능은 다음에 나옵니다. {{ui:phone.settings.title}}의 {{ui:phone.settings.liveProgress}}로 끌 수 있습니다(iPhone 설정에서 이 앱의 Live Activity를 허용했을 때만 보입니다).
+- iPhone에서는 권한 요청 알림을 길게 누르면 {{ui:permission.allow}}·{{ui:permission.deny}} 버튼이 나옵니다. 버튼을 누르면 iPhone이 먼저 잠금을 풀게 한 뒤 답을 보냅니다.
 
 앱이 멈추면 멈춘 곳만 개발자에게 보냅니다. 대화·명령·경로는 보내지 않고, {{ui:phone.settings.title}}에서 {{ui:phone.settings.crashReports}}를 끌 수 있습니다.
 
