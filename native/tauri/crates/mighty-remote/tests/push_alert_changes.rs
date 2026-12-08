@@ -95,6 +95,19 @@ fn files_past_a_snapshots_list_are_counted_and_the_count_is_capped() {
 }
 
 #[test]
+fn the_same_files_past_the_list_in_two_snapshots_are_not_counted_twice() {
+    let mut step = checkpoint("step", vec![file("a"), file("b")]);
+    step.more = Some(50);
+    let mut end = checkpoint("end", vec![file("a"), file("b")]);
+    end.more = Some(50);
+    let runs = vec![run("r", "completed", vec![checkpoint("start", vec![]), step, end])];
+    assert_eq!(known(run_changes(&pane("completed", runs), NOT_ENDING)).count, 52);
+    // More files named over the snapshots than any one snapshot holds: they are all counted.
+    let runs = vec![run("r", "completed", vec![checkpoint("step", vec![file("a")]), checkpoint("end", vec![file("b"), file("c")])])];
+    assert_eq!(known(run_changes(&pane("completed", runs), NOT_ENDING)).count, 3);
+}
+
+#[test]
 fn changes_are_pending_until_the_last_snapshot_is_taken() {
     let runs = vec![run("run-1", "completed", vec![checkpoint("start", vec![]), checkpoint("step", vec![file("a.rs")])])];
     // The end's snapshot is being taken.
@@ -104,6 +117,9 @@ fn changes_are_pending_until_the_last_snapshot_is_taken() {
     assert_eq!(run_changes(&pane("completed", unended), NOT_ENDING), RunChanges::Pending);
     // Taken (with nothing new since the last step): what the steps saw is all of it.
     assert_eq!(known(run_changes(&pane("completed", runs), NOT_ENDING)).files, vec!["a.rs"]);
+    // The end is asked for before even the run's start snapshot reached the pane (the one worker was busy): still pending.
+    let none_yet = vec![run("run-1", "completed", vec![])];
+    assert_eq!(run_changes(&pane("completed", none_yet), &|id| id == "run-1"), RunChanges::Pending);
 }
 
 #[test]
@@ -111,8 +127,8 @@ fn changes_are_unknown_without_snapshots_while_running_or_when_nothing_changed()
     let changed = vec![run("r", "completed", vec![checkpoint("end", vec![file("a")])])];
     assert_eq!(run_changes(&pane("running", changed.clone()), NOT_ENDING), RunChanges::Unknown, "not settled");
     assert_eq!(run_changes(&pane("stopped", changed), NOT_ENDING), RunChanges::Unknown, "a stopped run has no alert");
-    // Not in a git repository: no snapshot at all, so nothing is ever pending.
-    assert_eq!(run_changes(&pane("completed", vec![run("r", "completed", vec![])]), &|_| true), RunChanges::Unknown);
+    // Not in a git repository: no snapshot at all, so once the end is taken nothing is pending.
+    assert_eq!(run_changes(&pane("completed", vec![run("r", "completed", vec![])]), NOT_ENDING), RunChanges::Unknown);
     assert_eq!(run_changes(&pane("completed", vec![]), NOT_ENDING), RunChanges::Unknown);
     // Snapshots, but nothing changed.
     assert_eq!(

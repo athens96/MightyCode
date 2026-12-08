@@ -68,25 +68,31 @@ pub fn run_changes(session: &RunSession, ending: &dyn Fn(&str) -> bool) -> RunCh
     let request = request_of(newest.id());
     let checkpoints: Vec<&RunCheckpoint> =
         runs.iter().filter(|run| request_of(run.id()) == request).flat_map(|run| run.checkpoints()).collect();
+    // The end's snapshot is being taken. Asked before the empty check: the one worker may not have delivered even the run's
+    // `start` yet (a big untracked tree, another pane's snapshot ahead in the queue, the prune at app start).
+    if ending(newest.id()) {
+        return RunChanges::Pending;
+    }
     // No snapshot at all: the folder is not in a git repository (or the snapshots are off).
     if checkpoints.is_empty() {
         return RunChanges::Unknown;
     }
-    // The end's snapshot is being taken, or the diagram block has not ended yet (so its end is not even asked for).
-    if ending(newest.id()) || !mighty_core::graph::terminal(newest.status()) {
+    // The diagram block has not ended yet, so its end is not even asked for.
+    if !mighty_core::graph::terminal(newest.status()) {
         return RunChanges::Pending;
     }
     changes_of(&checkpoints).map_or(RunChanges::Unknown, RunChanges::Known)
 }
 
 /// The files over `checkpoints`, each once in the order it first changed (a renamed file is found by its old path); None when
-/// none changed.
+/// none changed. The count never says more than changed: the files past a snapshot's list are not named, so the same ones
+/// in two snapshots cannot be told apart. It is the larger of the files named and the largest single snapshot.
 fn changes_of(checkpoints: &[&RunCheckpoint]) -> Option<PushChanges> {
     let mut order: Vec<String> = vec![];
     let mut places: HashMap<String, usize> = HashMap::new();
-    let mut more: u64 = 0;
+    let mut largest: u64 = 0;
     for checkpoint in checkpoints.iter().filter(|c| c.kind != "start" && c.base.is_some()) {
-        more += checkpoint.more.unwrap_or(0).max(0) as u64;
+        largest = largest.max(checkpoint.files.len() as u64 + checkpoint.more.unwrap_or(0).max(0) as u64);
         for file in &checkpoint.files {
             let known = places.get(&file.path).or_else(|| file.old_path.as_ref().and_then(|old| places.get(old))).copied();
             match known {
@@ -103,7 +109,7 @@ fn changes_of(checkpoints: &[&RunCheckpoint]) -> Option<PushChanges> {
             }
         }
     }
-    let count = (order.len() as u64 + more).min(MAX_CHANGED_COUNT as u64) as u32;
+    let count = (order.len() as u64).max(largest).min(MAX_CHANGED_COUNT as u64) as u32;
     if count == 0 {
         return None;
     }
