@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use mighty_core::graph::{CheckpointFile, MAXIMUM_CHECKPOINT_FILES, MightyGraphRun, RunCheckpoint};
@@ -698,6 +698,15 @@ pub fn newest_tree(runs: &[MightyGraphRun], request: &str) -> Option<String> {
 #[derive(Clone)]
 pub struct Checkpoints {
     jobs: mpsc::UnboundedSender<Job>,
+    /// The runs whose last snapshot (a run's `end`, a notice run's `turn`) was asked for and is not taken yet: until it is, what
+    /// the run changed is not all known (the phone's completed alert waits for it, MC-284). One that saw nothing new leaves no
+    /// checkpoint, so this is the only sign that it is done.
+    ending: Arc<Mutex<HashSet<String>>>,
+}
+
+/// Whether a snapshot of `kind` is a run's last one.
+fn is_last(kind: &str) -> bool {
+    kind == "end" || kind == "turn"
 }
 
 impl Checkpoints {
@@ -705,21 +714,39 @@ impl Checkpoints {
     /// [`KEEP_DAYS`] days are removed first.
     pub fn start(snapshots: Snapshots, deliver: Arc<dyn Fn(RunEvent) + Send + Sync>) -> Checkpoints {
         let (jobs, mut receiver) = mpsc::unbounded_channel::<Job>();
+        let ending: Arc<Mutex<HashSet<String>>> = Arc::default();
+        let taken = ending.clone();
         tokio::spawn(async move {
             let pruned = snapshots.clone();
             let _ = tokio::task::spawn_blocking(move || pruned.prune()).await;
             let mut worker = Worker::default();
             while let Some(job) = receiver.recv().await {
-                if let Some(event) = worker.take(&snapshots, job).await {
+                let last = is_last(&job.kind).then(|| job.run_id.clone());
+                let event = worker.take(&snapshots, job).await;
+                // Delivered first, so a reader that sees the run no longer ending also sees its checkpoint.
+                if let Some(event) = event {
                     deliver(event);
+                }
+                if let Some(run_id) = last {
+                    taken.lock().unwrap_or_else(|e| e.into_inner()).remove(&run_id);
                 }
             }
         });
-        Checkpoints { jobs }
+        Checkpoints { jobs, ending }
     }
 
     pub fn ask(&self, job: Job) {
-        let _ = self.jobs.send(job);
+        if is_last(&job.kind) {
+            self.ending.lock().unwrap_or_else(|e| e.into_inner()).insert(job.run_id.clone());
+        }
+        if self.jobs.send(job).is_err() {
+            self.ending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+    }
+
+    /// Whether `run_id`'s last snapshot was asked for and is not taken yet.
+    pub fn ending(&self, run_id: &str) -> bool {
+        self.ending.lock().unwrap_or_else(|e| e.into_inner()).contains(run_id)
     }
 
     /// Sweeps snapshot stores under `base` enforcing age (`keep_days`), per-repo byte cap, and total byte cap (the caps spare the

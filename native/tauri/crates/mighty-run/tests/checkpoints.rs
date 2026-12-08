@@ -155,6 +155,62 @@ async fn the_worker_sends_each_runs_checkpoints_and_skips_a_step_that_changed_no
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// MC-284: a run's last snapshot (its end, a notice run's turn) is `ending` from the ask until it is taken, also when it saw
+/// nothing new and leaves no checkpoint; one that saw changes is delivered before the run stops ending.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runs_last_snapshot_is_ending_until_it_is_taken_even_with_nothing_new() {
+    let (base, folder) = repository("ending").await;
+    let snapshots = Snapshots::new(base.join("snapshots"), Git::new(processes(), hooks(&base)));
+    let sent: Arc<Mutex<Vec<RunEvent>>> = Arc::default();
+    let into = sent.clone();
+    let checkpoints = Checkpoints::start(snapshots, Arc::new(move |event| into.lock().unwrap().push(event)));
+    let job = |run: &str, kind: &str| Job {
+        session_id: "pane".into(),
+        run_id: run.into(),
+        folder: folder.clone(),
+        kind: kind.into(),
+        label: None,
+        step_key: None,
+        base: None,
+    };
+    let taken = |run: &'static str| {
+        let checkpoints = checkpoints.clone();
+        async move {
+            for _ in 0..200 {
+                if !checkpoints.ending(run) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            panic!("the last snapshot of {run} was never taken");
+        }
+    };
+    checkpoints.ask(job("run", "start"));
+    assert!(!checkpoints.ending("run"), "a start is not a run's last snapshot");
+    for _ in 0..200 {
+        if !sent.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    std::fs::write(folder.join("a.txt"), "changed\n").unwrap();
+    checkpoints.ask(job("run", "end"));
+    assert!(checkpoints.ending("run"));
+    taken("run").await;
+    {
+        let sent = sent.lock().unwrap();
+        let last = sent.last().and_then(|e| e.graph_run.as_ref()).expect("the end's checkpoint");
+        assert_eq!(last.checkpoints().last().map(|c| c.kind.as_str()), Some("end"), "delivered before the run stops ending");
+    }
+    // A notice turn that changed nothing: no checkpoint, and still taken.
+    let count = sent.lock().unwrap().len();
+    checkpoints.ask(job("run:notice:1", "turn"));
+    assert!(checkpoints.ending("run:notice:1"));
+    taken("run:notice:1").await;
+    assert_eq!(sent.lock().unwrap().len(), count, "nothing new, no checkpoint");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_outside_a_repository_has_no_snapshot() {
     let base = std::env::temp_dir().join(format!("mc-checkpoints-none-{}", mighty_core::wire::new_id()));

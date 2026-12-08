@@ -523,6 +523,12 @@ impl RunService {
         let _ = self.shared.checkpoints.set(crate::checkpoints::Checkpoints::start(snapshots, deliver));
     }
 
+    /// Whether the last snapshot of the graph run `run_id` (its end, a notice run's turn) is still being taken: what it changed is
+    /// not all known yet (checkpoints.rs). False with the snapshots off.
+    pub fn checkpoint_ending(&self, run_id: &str) -> bool {
+        self.shared.checkpoints.get().is_some_and(|checkpoints| checkpoints.ending(run_id))
+    }
+
     /// The app's reader of the panes' bodies the load left on disk (set once; a later call changes nothing).
     pub fn set_body_loader(&self, loader: BodyLoader) {
         let _ = self.body_loader.set(loader);
