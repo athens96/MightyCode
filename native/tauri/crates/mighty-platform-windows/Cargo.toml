@@ -30,7 +30,7 @@ tokio = { workspace = true, features = ["sync", "net", "rt", "time", "io-util", 
 webview2-com = "0.39"
 # The Direct2D calls' points and transforms (`Vector2`, `Matrix3x2`; already in the lock as a dependency of `windows`): the pet (pet.rs,
 # W8-E).
-windows-numerics = "0.3"
+windows-numerics = "0.101"
 # The toast activator's COM objects (`#[implement]` of `IClassFactory` and `INotificationActivationCallback`, activator.rs, W9-F): the
 # macro names `windows_core` itself, so it is a direct dependency (the version `windows` 0.62 already brings, in the lock).
 windows-core = "0.62"
