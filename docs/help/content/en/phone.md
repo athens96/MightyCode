@@ -119,6 +119,8 @@ Your phone gets a notification when a run on a connected computer (Mac or Window
 - Both the desktop app and the phone app need a version with this feature. A desktop app without it sends no notifications. If you paired with a very old phone app, pair again.
 - The default relay moved to a new server in 0.4.58. If a phone paired before then gets no notifications, pair it again once with the QR code.
 - While phone access is off on the computer it sends nothing, and when you turn it back on it does not report what happened in the meantime.
+- In the iPhone app (not released yet) a running task shows as a Live Activity on the Lock Screen and in the Dynamic Island: the current step's name and number, a bar of the steps and the time it has run. It turns orange while it waits for you. Tap the card or its Open button to open the session. When the task ends, the result stays for a few minutes and then goes away. A Live Activity starts while the app is open, and it changes only while the app is open or iPhone briefly wakes the app for a notification. If it has not changed for a while, it says "No update". Updates while the app is closed come in a later version. Turn it off with {{ui:phone.settings.liveProgress}} in {{ui:phone.settings.title}} (shown only when Live Activities are allowed for the app in the iPhone's Settings).
+- On iPhone, touch and hold a permission notification to see {{ui:permission.allow}} and {{ui:permission.deny}}. When you tap one, iPhone first asks you to unlock, then the answer is sent.
 
 When the app crashes it sends the developers only where it stopped, never conversations, commands or paths. You can turn {{ui:phone.settings.crashReports}} off in {{ui:phone.settings.title}}.
 
