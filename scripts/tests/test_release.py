@@ -1292,5 +1292,237 @@ class PhoneTests(unittest.TestCase):
                          [key for key, *_ in release.upload_plan("0.7.4", "f", fingerprint="f/fingerprint.json")])
 
 
+def check(name, bucket, run=1, workflow="Native clients — Windows", event="pull_request"):
+    return {"name": name, "bucket": bucket, "workflow": workflow, "event": event,
+            "link": f"https://github.com/{release.REPO}/actions/runs/{run}/job/{run}0"}
+
+
+class PrChecksVerdictTests(unittest.TestCase):
+    """MC-281: pr-watch's decision over `gh pr checks --json` (the first failure ends the watch)."""
+
+    def test_one_failure_fails_at_once_while_others_still_run(self):
+        verdict = release.pr_checks_verdict([check("Windows x64", "fail", run=9), check("macos", "pending"), check("changes", "pass")])
+        self.assertTrue(verdict.startswith("fail: "))
+        self.assertIn("Native clients — Windows / Windows x64", verdict)
+        self.assertIn("/actions/runs/9/job/90", verdict)
+        self.assertNotIn("macos", verdict)
+
+    def test_running_or_no_checks_yet_is_pending(self):
+        self.assertEqual(release.pr_checks_verdict([]), "pending")
+        self.assertEqual(release.pr_checks_verdict([check("macos", "pending"), check("changes", "pass")]), "pending")
+        self.assertEqual(release.pr_checks_verdict([check("macos", "queued-by-a-later-gh"), check("changes", "pass")]), "pending")
+
+    def test_passed_and_skipped_checks_pass(self):
+        self.assertEqual(release.pr_checks_verdict([check("macos", "pass"), check("notarize-macos", "skipping")]), "pass")
+
+    def test_a_cancel_waits_while_checks_run_and_fails_once_nothing_is_left(self):
+        self.assertEqual(release.pr_checks_verdict([check("macos", "cancel"), check("windows", "pending")]), "pending")
+        verdict = release.pr_checks_verdict([check("macos", "cancel", run=5), check("windows", "pass")])
+        self.assertTrue(verdict.startswith("fail: 취소됨 "))
+        self.assertIn("/runs/5/", verdict)
+
+    def test_a_commit_status_without_a_workflow_is_named_alone(self):
+        self.assertEqual(release.check_label({"name": ".github/dependabot.yml", "workflow": ""}), ".github/dependabot.yml")
+
+
+class PrWatchTests(unittest.TestCase):
+    """MC-281: `release.py pr-watch` polls the PR's checks and stops at the first failure."""
+
+    def watch(self, answers, argv=("pr-watch", "83"), branch="release/0.7.6", prs=None):
+        """Run pr-watch with gh answering `gh pr checks` from `answers` (check lists, or an exception to raise) in turn."""
+        calls = {"checks": 0, "lists": []}
+        said = []
+        temp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, temp, True)
+
+        def sh(args, **_):
+            if args[:3] == ["gh", "pr", "checks"]:
+                answer = answers[min(calls["checks"], len(answers) - 1)]
+                calls["checks"] += 1
+                if isinstance(answer, Exception):
+                    raise answer
+                return json.dumps(answer)
+            if args[:3] == ["gh", "pr", "list"]:
+                head = args[args.index("--head") + 1]
+                calls["lists"].append(head)
+                number = (prs or {}).get(head)
+                return json.dumps([{"number": number, "headRefOid": "f00d"}] if number else [])
+            if args[:2] == ["git", "rev-parse"]:
+                return branch
+            raise AssertionError(args)
+        with patch.object(release, "sh", side_effect=sh), patch.object(release.time, "sleep"), \
+                patch.object(release, "say", side_effect=said.append), patch.object(release, "RELEASE_ROOT", temp):
+            code = release.main(list(argv) + ["--interval", "0"])
+        return code, calls, "\n".join(said)
+
+    def test_stops_at_the_first_failure_with_its_name_and_link(self):
+        running = [check("Windows x64", "pending"), check("macos", "pending")]
+        failed = [check("Windows x64", "fail", run=48), check("macos", "pending")]
+        code, calls, said = self.watch([running, running, failed, AssertionError("watched on after the failure")])
+        self.assertEqual(code, 1)
+        self.assertEqual(calls["checks"], 3)
+        self.assertIn("Native clients — Windows / Windows x64", said)
+        self.assertIn("/actions/runs/48/job/480", said)
+        self.assertIn("gh run view 48 --log-failed", said)
+
+    def test_all_passed_exits_zero(self):
+        code, calls, said = self.watch([[check("macos", "pending")], [check("macos", "pass"), check("notarize-macos", "skipping")]])
+        self.assertEqual((code, calls["checks"]), (0, 2))
+        self.assertIn("pass: Native clients — Windows / macos", said)
+        self.assertIn("모두 통과", said)
+
+    def test_a_finished_check_is_said_once(self):
+        done = [check("changes", "pass"), check("macos", "pending")]
+        code, _, said = self.watch([done, done, done, [check("changes", "pass"), check("macos", "pass")]])
+        self.assertEqual(code, 0)
+        self.assertEqual(said.count("pass: Native clients — Windows / changes"), 1)
+
+    def test_a_cancel_is_a_warning_until_nothing_else_runs(self):
+        code, _, said = self.watch([[check("macos", "cancel", run=7), check("windows", "pending")],
+                                    [check("macos", "cancel", run=7), check("windows", "pass")]])
+        self.assertEqual(code, 1)
+        self.assertIn("※ 취소됨", said)
+        self.assertIn("취소된 채 끝났습니다", said)
+        self.assertIn("gh run rerun 7 --failed", said)
+
+    def test_gh_errors_are_retried_and_no_checks_yet_is_pending(self):
+        flaky = release.ReleaseError("실패: gh pr checks\nHTTP 502")
+        none_yet = release.ReleaseError("실패: gh pr checks\nno checks reported on the 'release/0.7.6' branch")
+        code, calls, said = self.watch([flaky, none_yet, flaky, [check("macos", "pass")]])
+        self.assertEqual((code, calls["checks"]), (0, 4))
+        self.assertEqual(said.count("gh pr checks 실패"), 2)
+
+    def test_gh_failing_again_and_again_stops(self):
+        code, calls, said = self.watch([release.ReleaseError("실패: gh pr checks\nHTTP 502")])
+        self.assertEqual((code, calls["checks"]), (1, release.PR_WATCH_RETRIES))
+        self.assertIn("잇달아 실패", said)
+
+    def test_without_a_number_it_watches_the_release_branch_or_the_current_branch_pr(self):
+        code, calls, said = self.watch([[check("macos", "pass")]], argv=("pr-watch", "--version", "0.7.6"), branch="feature/x",
+                                       prs={"feature/x": 90})
+        self.assertEqual(code, 0)
+        self.assertEqual(calls["lists"], ["release/0.7.6", "feature/x"])
+        self.assertIn("PR #90", said)
+        code, calls, said = self.watch([[check("macos", "pass")]], argv=("pr-watch",), branch="main")
+        self.assertEqual((code, calls["checks"]), (1, 0))
+        self.assertIn("열린 PR을 찾지 못했습니다", said)
+
+    def test_it_is_listed_as_a_command(self):
+        self.assertIn("pr-watch", release.parser().format_help())
+
+
+class UnpushedReleasePrTests(unittest.TestCase):
+    """MC-281: `check` accepts main ahead of origin/main only when it is the passing release PR's tip, unpushed."""
+
+    HEAD = "c0ffee"
+
+    def fake(self, tip=HEAD, pr=None, checks=None, fetch_ok=True, ancestor=True, ahead="3"):
+        pr = {"number": 84, "headRefOid": self.HEAD} if pr is None else pr
+        checks = [check("macos", "pass"), check("notarize-macos", "skipping")] if checks is None else checks
+
+        def sh(args, **_):
+            if args == ["git", "rev-parse", "--abbrev-ref", "HEAD"]:
+                return "main"
+            if args == ["git", "status", "--porcelain"]:
+                return ""
+            if args[:2] == ["git", "fetch"]:
+                if not fetch_ok and "release/" in args[3]:
+                    raise release.ReleaseError("실패: git fetch\nfatal: couldn't find remote ref")
+                return ""
+            if args == ["git", "rev-parse", "HEAD"]:
+                return self.HEAD
+            if args == ["git", "rev-parse", "origin/release/0.7.6"]:
+                return tip
+            if args[:3] == ["git", "rev-list", "--count"]:
+                return {"HEAD..origin/main": "0", "origin/main..HEAD": ahead}[args[3]]
+            if args[:3] == ["gh", "pr", "list"]:
+                self.assertEqual(args[args.index("--head") + 1], "release/0.7.6")
+                return json.dumps([pr] if pr else [])
+            if args[:3] == ["gh", "pr", "checks"]:
+                return json.dumps(checks)
+            raise AssertionError(args)
+
+        def sh_ok(args):
+            if args[:3] == ["git", "merge-base", "--is-ancestor"]:
+                return ancestor
+            return True
+        return patch.object(release, "sh", side_effect=sh), patch.object(release, "sh_ok", side_effect=sh_ok)
+
+    def judge(self, **kwargs):
+        fake_sh, fake_ok = self.fake(**kwargs)
+        with fake_sh, fake_ok:
+            return release.unpushed_release_pr("0.7.6", "3")
+
+    def test_the_passing_release_pr_tip_is_accepted(self):
+        ok, text, _ = self.judge()
+        self.assertTrue(ok, text)
+        self.assertIn("PR #84", text)
+        self.assertIn("검사 1개 통과·1개 건너뜀", text)
+
+    def test_anything_short_of_the_passing_pr_tip_is_refused(self):
+        cases = [({"fetch_ok": False}, "release/0.7.6가 없음"), ({"tip": "beef"}, "origin/release/0.7.6와 다름"),
+                 ({"ancestor": False}, "빨리 감기"), ({"pr": {}}, "열린 PR 없음"),
+                 ({"pr": {"number": 84, "headRefOid": "beef"}}, "PR #84의 끝"),
+                 ({"checks": [check("macos", "pending")]}, "pending"), ({"checks": [check("macos", "fail")]}, "fail"),
+                 ({"checks": [check("macos", "cancel")]}, "취소됨"), ({"checks": []}, "pending")]
+        for kwargs, words in cases:
+            with self.subTest(kwargs):
+                ok, text, hint = self.judge(**kwargs)
+                self.assertFalse(ok)
+                self.assertIn(words, text)
+                self.assertIn("릴리스 PR(release/0.7.6)", hint)
+
+    def run_check(self, **kwargs):
+        temp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, temp, True)
+        fake_sh, fake_ok = self.fake(**kwargs)
+        rows = []
+        with fake_sh, fake_ok, patch.object(release, "RELEASE_ROOT", temp), \
+                patch.object(release, "fetch_json", return_value={"version": "0.7.5"}), \
+                patch.object(release, "read_version_file", return_value="0.7.5"), \
+                patch.object(release.shutil, "which", return_value="/usr/bin/wrangler"), \
+                patch.object(release, "say", side_effect=rows.append):
+            state = release.load_state("0.7.6")
+            try:
+                release.step_check(state, release.parser().parse_args(["check", "--version", "0.7.6"]))
+            except release.ReleaseError:
+                pass
+        return state, "\n".join(rows)
+
+    def test_check_passes_with_the_unpushed_merge_and_still_fails_without_a_passing_pr(self):
+        state, said = self.run_check()
+        self.assertIn("check", state["done"], said)
+        self.assertIn("[v] push 안 된 로컬 커밋 3개 = 통과한 릴리스 PR #84", said)
+        state, said = self.run_check(checks=[check("macos", "pending")])
+        self.assertNotIn("check", state["done"])
+        self.assertIn("[ ] push 안 된 로컬 커밋 3개", said)
+
+    def test_check_with_nothing_ahead_asks_for_no_pr(self):
+        state, said = self.run_check(ahead="0", pr={}, checks=[check("macos", "fail")])
+        self.assertIn("check", state["done"], said)
+        self.assertIn("[v] push 안 된 로컬 커밋 없음", said)
+
+
+class PushTests(unittest.TestCase):
+    """MC-281: push sends the unpushed release PR commits and the release commit in one `git push origin main`."""
+
+    def test_one_push_carries_the_merge_and_the_release_commit(self):
+        temp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, temp, True)
+        pushes, said = [], []
+
+        def sh(args, **_):
+            if args[:2] == ["git", "push"]:
+                pushes.append(args)
+            return "4" if args[:3] == ["git", "rev-list", "--count"] else ""
+        state = {"version": "0.7.6", "data": {"commit": "c0ffee"}, "done": {}}
+        with patch.object(release, "sh", side_effect=sh), patch.object(release, "sh_ok", return_value=False), \
+                patch.object(release, "RELEASE_ROOT", temp), patch.object(release, "say", side_effect=said.append):
+            release.step_push(state, release.parser().parse_args(["push", "--yes"]))
+        self.assertEqual(pushes, [["git", "push", "origin", "main"]])
+        self.assertIn("커밋 4개: 병합한 릴리스 PR 커밋과 릴리스 커밋", "\n".join(said))
+        self.assertIn("push", state["done"])
+
+
 if __name__ == "__main__":
     unittest.main()
