@@ -429,6 +429,21 @@ describe('handleNotificationEvent', () => {
     expect(update.android).toEqual(expect.objectContaining({ actions: [], onlyAlertOnce: true, visibility: 0 }));
   });
 
+  it('shows the answer on the live card asking about the same request too (MC-285)', async () => {
+    const { runtime, m } = load();
+    m.lease.clients['pair-b'] = { respondPermission: jest.fn(async () => ({ ok: true })) };
+    const showOutcome = jest.fn(() => true);
+    const g = globalThis as { expo?: { modules?: Record<string, unknown> } };
+    const saved = g.expo;
+    g.expo = { ...saved, modules: { ...saved?.modules, MightyLiveProgress: { showOutcome } } };
+    try {
+      await runtime.handleNotificationEvent({ type: 2, detail: { notification: permissionNotification, pressAction: { id: 'allow' } } } as never);
+    } finally {
+      g.expo = saved;
+    }
+    expect(showOutcome).toHaveBeenCalledWith('live:pair-b:pane-1', 'mighty-live', t('phone.push.outcome.allowed'), false, 'req-1');
+  });
+
   it('sends nothing from a locked phone and keeps the buttons', async () => {
     const { runtime, m } = load();
     const respondPermission = jest.fn();

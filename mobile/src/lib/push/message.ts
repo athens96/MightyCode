@@ -56,6 +56,20 @@ export interface PushProgress {
    * the code has `total` characters. A code that is not a string, too long or the wrong length is left out, not refused.
    */
   steps?: ProgressStep[];
+  /**
+   * MC-284: the names of up to `MAX_PROGRESS_LABELS` consecutive plan steps, from the 0-based plan index `labelsFrom` (a name may
+   * be ""). Only with `step` and `total`, and only when they fit in the plan; anything else is left out, not refused.
+   */
+  labelsFrom?: number;
+  labels?: string[];
+}
+
+/** MC-284: what a finished or failed run changed: how many files, and the first few names. */
+export interface PushChanges {
+  /** 1..9999 changed files. */
+  count: number;
+  /** At most `MAX_CHANGED_FILES` names, each at most 60 characters. */
+  files: string[];
 }
 
 /** The plaintext a host seals (native/macos/Sources/MightyCore/Remote/MobilePush.swift MobilePushMessage). */
@@ -71,6 +85,8 @@ export interface PushMessage {
   sessionId: string;
   permission?: { requestId: string; runId: string; buttons: PushButtons };
   progress?: PushProgress;
+  /** On a completed or failed result only (MC-284); absent from older hosts. */
+  changes?: PushChanges;
   at: string;
 }
 
@@ -100,6 +116,13 @@ const LIMITS: Record<TextField, number> = {
 
 const MAX_PROGRESS_LABEL = 80;
 const MAX_STEP_COUNT = 1_000;
+/** The most step names one update carries, and the longest name. */
+export const MAX_PROGRESS_LABELS = 5;
+const MAX_STEP_LABEL = 40;
+/** The most changed file names a result carries, and the longest name. */
+export const MAX_CHANGED_FILES = 3;
+const MAX_CHANGED_FILE = 60;
+const MAX_CHANGED_COUNT = 9_999;
 
 function text(value: unknown, limit: number): value is string {
   return typeof value === 'string' && [...value].length <= limit;
@@ -155,7 +178,33 @@ export function parsePushProgress(value: unknown): PushProgress | null {
     const steps = parseStepsCode(p['steps']);
     if (steps !== undefined && steps.length === parsed.total) parsed.steps = steps;
   }
+  if (parsed.total !== undefined) {
+    const from = finiteInt(p['labelsFrom'], 0, parsed.total - 1);
+    const labels = p['labels'];
+    if (
+      from !== null &&
+      Array.isArray(labels) &&
+      labels.length >= 1 &&
+      labels.length <= MAX_PROGRESS_LABELS &&
+      from + labels.length <= parsed.total &&
+      labels.every((label) => text(label, MAX_STEP_LABEL))
+    ) {
+      parsed.labelsFrom = from;
+      parsed.labels = labels as string[];
+    }
+  }
   return parsed;
+}
+
+/** A result's changes, or undefined for anything malformed (the result itself still shows). */
+export function parsePushChanges(value: unknown): PushChanges | undefined {
+  const c = record(value);
+  if (!c) return undefined;
+  const count = finiteInt(c['count'], 1, MAX_CHANGED_COUNT);
+  const files = c['files'];
+  if (count === null || !Array.isArray(files) || files.length > MAX_CHANGED_FILES) return undefined;
+  if (!files.every((file) => text(file, MAX_CHANGED_FILE) && file !== '')) return undefined;
+  return { count, files: files as string[] };
 }
 
 function parseCommonFields(m: Record<string, unknown>): Omit<PushMessage, 'kind' | 'permission' | 'progress'> | null {
@@ -210,6 +259,10 @@ export function parseAnyPushMessage(bytes: Uint8Array): AnyPushMessage | null {
   if ('progress' in m && m['progress'] !== undefined) {
     const progress = parsePushProgress(m['progress']);
     if (progress !== null) message.progress = progress;
+  }
+  if (message.kind === 'completed' || message.kind === 'failed') {
+    const changes = parsePushChanges(m['changes']);
+    if (changes !== undefined) message.changes = changes;
   }
   return message;
 }

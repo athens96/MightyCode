@@ -29,12 +29,14 @@ import {
   liveSlotId,
   toNativeLiveProgressPayload,
   type LiveProgressSpec,
+  type LiveSessionMemory,
 } from '@/lib/push/live-progress';
 import {
   cancelAllNativeLiveProgress,
   cancelNativeLiveProgress,
   ensureLiveProgressChannel,
   isLiveProgressNativeSupported,
+  showNativeLiveOutcome,
   showNativeLiveProgress,
 } from '@/lib/push/live-progress-native';
 import { liveProgressSettings } from '@/lib/push/live-progress-settings';
@@ -277,7 +279,7 @@ export function clearAllLiveProgress(): void {
 
 const MAX_ACTIVE_LIVE_SESSIONS = 128;
 const seenPushIds = new SeenPushIds();
-const activeLiveSessions = new Map<string, Pick<PushProgress, 'percent' | 'step' | 'total' | 'startedAtMs' | 'steps'>>();
+const activeLiveSessions = new Map<string, LiveSessionMemory>();
 /** The newest live update applied per `storageId:sessionId` (its `seq`): an older one arriving late is dropped. */
 const liveSeqs = new Map<string, number>();
 /**
@@ -324,7 +326,7 @@ export function acceptLiveSeq(sessionKey: string, seq: number | undefined): bool
 
 function rememberLiveSession(
   key: string,
-  state: Pick<PushProgress, 'percent' | 'step' | 'total' | 'startedAtMs' | 'steps'>,
+  state: LiveSessionMemory,
 ): void {
   if (activeLiveSessions.has(key)) {
     activeLiveSessions.delete(key);
@@ -394,6 +396,9 @@ export async function showPush(
         total: message.progress.total,
         startedAtMs: message.progress.startedAtMs,
         steps: message.progress.steps,
+        label: message.progress.label,
+        labels: message.progress.labels,
+        labelsFrom: message.progress.labelsFrom,
       });
       await displayLiveProgress(buildLiveProgressSpec(message, storageId));
       return;
@@ -537,6 +542,10 @@ export async function handleNotificationEvent({ type, detail }: Event, open?: (p
     detail.pressAction?.id as PushAction,
   );
   const update = outcomeUpdate(outcome);
+  // MC-285: the live card asking about the same request shows the answer too, without its buttons.
+  if (outcome !== 'locked' && data.requestId !== undefined && Platform.OS === 'android') {
+    showNativeLiveOutcome(liveSlotId(data.storageId, data.sessionId), LIVE_NOTIFICATION_TAG, update.body, false, data.requestId);
+  }
   try {
     await notifee.displayNotification({
       ...notification,
