@@ -32,6 +32,10 @@ class MightyLiveProgressModule : Module() {
     private const val DEFAULT_CHANNEL = "live"
     private const val DEFAULT_ACCENT = "#2A5FEE"
     private const val DEFAULT_TRACK = "#DDE1E9"
+    private val STEP_KINDS = setOf("analyze", "work", "verify", "finish")
+    private val STEP_STATES = setOf("done", "current", "pending")
+    /** The payload shows at most five steps; anything past this is not drawn. */
+    private const val MAX_SHOWN_STEPS = 12
   }
 
   private fun stableNotificationId(id: String): Int {
@@ -84,6 +88,22 @@ class MightyLiveProgressModule : Module() {
     return out
   }
 
+  /** The shown plan steps (MC-275); an older payload has none and draws the plain track. Unknown values fall back to a pending work step. */
+  private fun parseSteps(raw: Any?): List<TrackStep> {
+    val list = raw as? List<*> ?: return emptyList()
+    val out = ArrayList<TrackStep>(minOf(list.size, MAX_SHOWN_STEPS))
+    for (item in list) {
+      if (out.size >= MAX_SHOWN_STEPS) break
+      val map = item as? Map<*, *> ?: continue
+      val kind = (map["kind"] as? String)?.takeIf { it in STEP_KINDS } ?: "work"
+      val state = (map["state"] as? String)?.takeIf { it in STEP_STATES } ?: "pending"
+      out.add(TrackStep(kind, state))
+    }
+    return out
+  }
+
+  private fun parseCount(raw: Any?): Int = ((raw as? Number)?.toInt() ?: 0).coerceIn(0, 9_999)
+
   private fun parseMilestones(raw: Any?): List<TrackMilestone> {
     val list = raw as? List<*> ?: return emptyList()
     val out = ArrayList<TrackMilestone>(list.size)
@@ -115,6 +135,9 @@ class MightyLiveProgressModule : Module() {
     trackColor: Int,
     segments: List<TrackSegment>,
     milestones: List<TrackMilestone>,
+    steps: List<TrackStep>,
+    hiddenBefore: Int,
+    hiddenAfter: Int,
     startedAtMs: Long,
     ongoing: Boolean,
     timeoutAfterMs: Long,
@@ -132,9 +155,11 @@ class MightyLiveProgressModule : Module() {
     val expandedBadge = ProgressTrackRenderer.renderBadgePill(context, badgeLabel, accentColor, phase, expanded = true)
     val collapsedTrack = ProgressTrackRenderer.renderTrackBitmap(
       context, percent, phase, accentColor, trackColor, segments, milestones, expanded = false,
+      steps = steps, hiddenBefore = hiddenBefore, hiddenAfter = hiddenAfter,
     )
     val expandedTrack = ProgressTrackRenderer.renderTrackBitmap(
       context, percent, phase, accentColor, trackColor, segments, milestones, expanded = true,
+      steps = steps, hiddenBefore = hiddenBefore, hiddenAfter = hiddenAfter,
     )
 
     val collapsed = RemoteViews(pkg, R.layout.mighty_live_progress_collapsed).apply {
@@ -247,11 +272,16 @@ class MightyLiveProgressModule : Module() {
       val stageCurrent = (payload["stageCaption"] as? String) ?: ""
       val stageEnd = (payload["stageEnd"] as? String) ?: ""
       val percent = ((payload["percent"] as? Number)?.toInt() ?: 0).coerceIn(0, 100)
+      // The marker's place on the drawn track (relative to the shown steps); an older payload has only `percent`.
+      val trackPercent = ((payload["trackPercent"] as? Number)?.toInt() ?: percent).coerceIn(0, 100)
       val phase = (payload["phase"] as? String) ?: "working"
       val accentColor = ProgressTrackRenderer.parseColorOr(payload["accentColor"] as? String, Color.parseColor(DEFAULT_ACCENT))
       val trackColor = ProgressTrackRenderer.parseColorOr(payload["trackColor"] as? String, Color.parseColor(DEFAULT_TRACK))
       val segments = parseSegments(payload["segments"])
       val milestones = parseMilestones(payload["milestones"])
+      val steps = parseSteps(payload["steps"])
+      val hiddenBefore = if (steps.isEmpty()) 0 else parseCount(payload["hiddenBefore"])
+      val hiddenAfter = if (steps.isEmpty()) 0 else parseCount(payload["hiddenAfter"])
       val startedAtMs = (payload["startedAtMs"] as? Number)?.toLong() ?: 0L
       val ongoing = (payload["ongoing"] as? Boolean) ?: false
       val timeoutAfterMs = ((payload["timeoutAfterMs"] as? Number)?.toLong() ?: 0L).coerceIn(0L, 30L * 60_000L)
@@ -275,11 +305,14 @@ class MightyLiveProgressModule : Module() {
             content = contentLine,
             subText = subText,
             shortCriticalText = shortCriticalText,
-            percent = percent,
+            percent = trackPercent,
             phase = phase,
             accentColor = accentColor,
             segments = segments,
             milestones = milestones,
+            steps = steps,
+            hiddenBefore = hiddenBefore,
+            hiddenAfter = hiddenAfter,
             startedAtMs = startedAtMs,
             ongoing = ongoing,
             timeoutAfterMs = timeoutAfterMs,
@@ -307,12 +340,15 @@ class MightyLiveProgressModule : Module() {
         stageStart = stageStart,
         stageCurrent = stageCurrent,
         stageEnd = stageEnd,
-        percent = percent,
+        percent = trackPercent,
         phase = phase,
         accentColor = accentColor,
         trackColor = trackColor,
         segments = segments,
         milestones = milestones,
+        steps = steps,
+        hiddenBefore = hiddenBefore,
+        hiddenAfter = hiddenAfter,
         startedAtMs = startedAtMs,
         ongoing = ongoing,
         timeoutAfterMs = timeoutAfterMs,

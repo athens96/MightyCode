@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
@@ -27,6 +28,15 @@ internal data class TrackMilestone(
   val position: Int,
   val reached: Boolean,
   val current: Boolean,
+)
+
+/**
+ * One shown plan step (MC-275): `kind` is analyze, work, verify or finish; `state` is done, current or pending. The payload
+ * sends at most five of them, with the count of steps left out on each side.
+ */
+internal data class TrackStep(
+  val kind: String,
+  val state: String,
 )
 
 /**
@@ -63,6 +73,9 @@ internal object ProgressTrackRenderer {
     return Color.argb(a, Color.red(color), Color.green(color), Color.blue(color))
   }
 
+  /** Phases whose own glyph (pause, cross, stop, check) the marker shows instead of the step's kind. */
+  private val PHASE_GLYPHS = setOf("waiting", "failed", "stopped", "completed")
+
   fun renderTrackBitmap(
     context: Context,
     percent: Int,
@@ -72,18 +85,17 @@ internal object ProgressTrackRenderer {
     segments: List<TrackSegment>,
     milestones: List<TrackMilestone>,
     expanded: Boolean,
+    steps: List<TrackStep> = emptyList(),
+    hiddenBefore: Int = 0,
+    hiddenAfter: Int = 0,
   ): Bitmap {
+    if (steps.isNotEmpty()) {
+      return renderStepTrack(context, phase, accentColor, trackColor, segments, steps, hiddenBefore, hiddenAfter, expanded)
+    }
     val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
     val night = isNightMode(context)
-    val screenWidthDp = context.resources.displayMetrics.widthPixels / density
-    val shadeWidthDp = min(screenWidthDp, 412f)
-    val widthDp = if (expanded) {
-      (shadeWidthDp - 48f).coerceIn(240f, 364f)
-    } else {
-      (shadeWidthDp - 68f).coerceIn(220f, 344f)
-    }
-    val heightDp = if (expanded) 24f else 15f
-    val widthPx = max(1, (widthDp * density).roundToInt())
+    val heightDp = if (expanded) EXPANDED_HEIGHT_DP else COLLAPSED_HEIGHT_DP
+    val widthPx = trackWidthPx(context, density, expanded)
     val heightPx = max(1, (heightDp * density).roundToInt())
 
     val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
@@ -220,6 +232,276 @@ internal object ProgressTrackRenderer {
     return bitmap
   }
 
+  private const val COLLAPSED_HEIGHT_DP = 18f
+  private const val EXPANDED_HEIGHT_DP = 24f
+
+  private fun trackWidthPx(context: Context, density: Float, expanded: Boolean): Int {
+    val screenWidthDp = context.resources.displayMetrics.widthPixels / density
+    val shadeWidthDp = min(screenWidthDp, 412f)
+    val widthDp = if (expanded) {
+      (shadeWidthDp - 48f).coerceIn(240f, 364f)
+    } else {
+      (shadeWidthDp - 68f).coerceIn(220f, 344f)
+    }
+    return max(1, (widthDp * density).roundToInt())
+  }
+
+  /**
+   * The track of a run with plan steps: a node per shown step on a rail, each with a glyph for its kind (magnifier: analyze,
+   * pencil: work, shield: verify, flag: finish). Done nodes are filled with their segment colour and a white glyph, the
+   * current node is larger with a glow (the phase glyph while waiting, failed or stopped), pending nodes are outlined grey.
+   * Steps left out show as a faded dashed rail with "‹ +N" on the left or "+N ›" on the right.
+   */
+  private fun renderStepTrack(
+    context: Context,
+    phase: String,
+    accentColor: Int,
+    trackColor: Int,
+    segments: List<TrackSegment>,
+    steps: List<TrackStep>,
+    hiddenBefore: Int,
+    hiddenAfter: Int,
+    expanded: Boolean,
+  ): Bitmap {
+    val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+    val night = isNightMode(context)
+    val widthPx = trackWidthPx(context, density, expanded)
+    val heightPx = max(1, ((if (expanded) EXPANDED_HEIGHT_DP else COLLAPSED_HEIGHT_DP) * density).roundToInt())
+    val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+
+    val centerY = heightPx / 2f
+    val nodeR = (if (expanded) 6.2f else 4.7f) * density
+    val currentR = (if (expanded) 8.0f else 6.1f) * density
+    val glowR = currentR + (if (expanded) 2.4f else 1.6f) * density
+    val padX = glowR + 0.5f * density
+    val railHeight = (if (expanded) 3.2f else 2.6f) * density
+
+    val surfaceColor = if (night) Color.parseColor("#1B2233") else Color.WHITE
+    val railColor = if (night) withAlpha(Color.WHITE, 0.16f) else if (trackColor != 0) trackColor else Color.parseColor("#DDE1E9")
+    val mutedColor = if (night) withAlpha(Color.WHITE, 0.55f) else Color.parseColor("#8A94A6")
+    val pendingStroke = if (night) withAlpha(Color.WHITE, 0.32f) else Color.parseColor("#B6BFCF")
+    val pendingGlyph = if (night) withAlpha(Color.WHITE, 0.45f) else Color.parseColor("#9AA3B2")
+
+    // The ends: "‹ +N" and "+N ›" with a dashed stub of rail toward the first and last node.
+    val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      textSize = (if (expanded) 10f else 8.5f) * density
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+      color = mutedColor
+    }
+    val chevronW = (if (expanded) 3.6f else 3.0f) * density
+    val chevronH = (if (expanded) 3.6f else 3.0f) * density
+    val labelGap = 2.0f * density
+    val stubLen = (if (expanded) 12f else 9f) * density
+    fun sideWidth(hidden: Int): Float =
+      if (hidden > 0) chevronW + labelGap + labelPaint.measureText("+$hidden") + labelGap + stubLen else 0f
+    val leftSide = sideWidth(hiddenBefore)
+    val rightSide = sideWidth(hiddenAfter)
+    val nodesStart = padX + leftSide
+    val nodesEnd = max(nodesStart, widthPx - padX - rightSide)
+    val count = steps.size
+    fun nodeX(i: Int): Float =
+      if (count <= 1) (nodesStart + nodesEnd) / 2f else nodesStart + (nodesEnd - nodesStart) * (i.toFloat() / (count - 1))
+
+    val chevronPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+      strokeWidth = 1.4f * density
+      strokeCap = Paint.Cap.ROUND
+      strokeJoin = Paint.Join.ROUND
+      color = mutedColor
+    }
+    val stubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+      strokeWidth = railHeight * 0.8f
+      strokeCap = Paint.Cap.ROUND
+      color = withAlpha(mutedColor, 0.55f)
+      pathEffect = DashPathEffect(floatArrayOf(2.2f * density, 2.2f * density), 0f)
+    }
+    val fm = labelPaint.fontMetrics
+    val baseline = centerY - (fm.ascent + fm.descent) / 2f
+    if (hiddenBefore > 0) {
+      val x = padX
+      canvas.drawPath(
+        Path().apply {
+          moveTo(x + chevronW, centerY - chevronH)
+          lineTo(x, centerY)
+          lineTo(x + chevronW, centerY + chevronH)
+        },
+        chevronPaint,
+      )
+      val textX = x + chevronW + labelGap
+      canvas.drawText("+$hiddenBefore", textX, baseline, labelPaint)
+      val stubStart = textX + labelPaint.measureText("+$hiddenBefore") + labelGap
+      canvas.drawLine(stubStart, centerY, nodeX(0), centerY, stubPaint)
+    }
+    if (hiddenAfter > 0) {
+      val x = widthPx - padX
+      canvas.drawPath(
+        Path().apply {
+          moveTo(x - chevronW, centerY - chevronH)
+          lineTo(x, centerY)
+          lineTo(x - chevronW, centerY + chevronH)
+        },
+        chevronPaint,
+      )
+      val label = "+$hiddenAfter"
+      val textX = x - chevronW - labelGap - labelPaint.measureText(label)
+      canvas.drawText(label, textX, baseline, labelPaint)
+      canvas.drawLine(nodeX(count - 1), centerY, textX - labelGap, centerY, stubPaint)
+    }
+
+    // The rail between the nodes, coloured up to each done step.
+    fun doneColor(i: Int): Int = if (segments.size == count) segments[i].color else accentColor
+    val railPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.FILL
+      color = railColor
+    }
+    if (count > 1) {
+      canvas.drawRoundRect(
+        RectF(nodeX(0), centerY - railHeight / 2f, nodeX(count - 1), centerY + railHeight / 2f),
+        railHeight / 2f,
+        railHeight / 2f,
+        railPaint,
+      )
+      for (i in 0 until count - 1) {
+        if (steps[i].state != "done") continue
+        railPaint.color = doneColor(i)
+        canvas.drawRect(nodeX(i), centerY - railHeight / 2f, nodeX(i + 1), centerY + railHeight / 2f, railPaint)
+      }
+    }
+
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    for ((i, step) in steps.withIndex()) {
+      val cx = nodeX(i)
+      when (step.state) {
+        "done" -> {
+          val fill = doneColor(i)
+          paint.style = Paint.Style.FILL
+          paint.color = surfaceColor
+          canvas.drawCircle(cx, centerY, nodeR + 1.0f * density, paint)
+          paint.color = fill
+          canvas.drawCircle(cx, centerY, nodeR, paint)
+          drawKindGlyph(canvas, cx, centerY, nodeR, step.kind, Color.WHITE, fill, density)
+        }
+        "current" -> {
+          paint.style = Paint.Style.FILL
+          paint.color = withAlpha(accentColor, if (night) 0.34f else 0.24f)
+          canvas.drawCircle(cx, centerY, glowR, paint)
+          paint.color = surfaceColor
+          canvas.drawCircle(cx, centerY, currentR + 1.4f * density, paint)
+          paint.color = accentColor
+          canvas.drawCircle(cx, centerY, currentR, paint)
+          if (phase in PHASE_GLYPHS) {
+            drawTrackerGlyph(canvas, cx, centerY, currentR, phase, density)
+          } else {
+            drawKindGlyph(canvas, cx, centerY, currentR, step.kind, Color.WHITE, accentColor, density)
+          }
+        }
+        else -> {
+          paint.style = Paint.Style.FILL
+          paint.color = surfaceColor
+          canvas.drawCircle(cx, centerY, nodeR, paint)
+          paint.style = Paint.Style.STROKE
+          paint.strokeWidth = 1.3f * density
+          paint.color = pendingStroke
+          canvas.drawCircle(cx, centerY, nodeR - 0.65f * density, paint)
+          drawKindGlyph(canvas, cx, centerY, nodeR, step.kind, pendingGlyph, surfaceColor, density)
+        }
+      }
+    }
+    return bitmap
+  }
+
+  /**
+   * A step kind's glyph inside a node of radius `radius`: magnifier (analyze), pencil (work), shield with a check (verify),
+   * flag (finish). `holeColor` is the node's fill, used to cut details out of filled shapes.
+   */
+  private fun drawKindGlyph(
+    canvas: Canvas,
+    cx: Float,
+    cy: Float,
+    radius: Float,
+    kind: String,
+    color: Int,
+    holeColor: Int,
+    density: Float,
+  ) {
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      this.color = color
+      strokeCap = Paint.Cap.ROUND
+      strokeJoin = Paint.Join.ROUND
+    }
+    val r = radius
+    when (kind) {
+      "analyze" -> {
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = max(1.0f * density, r * 0.17f)
+        canvas.drawCircle(cx - r * 0.10f, cy - r * 0.10f, r * 0.30f, paint)
+        paint.strokeWidth = max(1.1f * density, r * 0.20f)
+        canvas.drawLine(cx + r * 0.12f, cy + r * 0.12f, cx + r * 0.40f, cy + r * 0.40f, paint)
+      }
+      "verify" -> {
+        paint.style = Paint.Style.FILL
+        val shield = Path().apply {
+          moveTo(cx, cy - r * 0.52f)
+          lineTo(cx + r * 0.42f, cy - r * 0.34f)
+          lineTo(cx + r * 0.42f, cy + r * 0.02f)
+          quadTo(cx + r * 0.38f, cy + r * 0.38f, cx, cy + r * 0.54f)
+          quadTo(cx - r * 0.38f, cy + r * 0.38f, cx - r * 0.42f, cy + r * 0.02f)
+          lineTo(cx - r * 0.42f, cy - r * 0.34f)
+          close()
+        }
+        canvas.drawPath(shield, paint)
+        paint.style = Paint.Style.STROKE
+        paint.color = holeColor
+        paint.strokeWidth = max(0.8f * density, r * 0.12f)
+        canvas.drawPath(
+          Path().apply {
+            moveTo(cx - r * 0.18f, cy + r * 0.01f)
+            lineTo(cx - r * 0.04f, cy + r * 0.15f)
+            lineTo(cx + r * 0.20f, cy - r * 0.13f)
+          },
+          paint,
+        )
+      }
+      "finish" -> {
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = max(0.9f * density, r * 0.14f)
+        canvas.drawLine(cx - r * 0.28f, cy - r * 0.46f, cx - r * 0.28f, cy + r * 0.48f, paint)
+        paint.style = Paint.Style.FILL
+        canvas.drawPath(
+          Path().apply {
+            moveTo(cx - r * 0.28f, cy - r * 0.46f)
+            lineTo(cx + r * 0.42f, cy - r * 0.46f)
+            lineTo(cx + r * 0.24f, cy - r * 0.27f)
+            lineTo(cx + r * 0.42f, cy - r * 0.08f)
+            lineTo(cx - r * 0.28f, cy - r * 0.08f)
+            close()
+          },
+          paint,
+        )
+      }
+      else -> {
+        // Pencil: a body and a tip, drawn level and turned 45 degrees.
+        paint.style = Paint.Style.FILL
+        val save = canvas.save()
+        canvas.rotate(-45f, cx, cy)
+        val half = r * 0.14f
+        canvas.drawRect(cx - r * 0.24f, cy - half, cx + r * 0.50f, cy + half, paint)
+        canvas.drawPath(
+          Path().apply {
+            moveTo(cx - r * 0.30f, cy - half)
+            lineTo(cx - r * 0.30f, cy + half)
+            lineTo(cx - r * 0.56f, cy)
+            close()
+          },
+          paint,
+        )
+        canvas.restoreToCount(save)
+      }
+    }
+  }
+
   private fun drawTrackerGlyph(
     canvas: Canvas,
     cx: Float,
@@ -291,8 +573,11 @@ internal object ProgressTrackRenderer {
     }
   }
 
-  /** High-DPI tracker `Icon` for Android 16+ `Notification.ProgressStyle.setProgressTrackerIcon`. */
-  fun renderTrackerIcon(context: Context, accentColor: Int, phase: String): Icon? {
+  /**
+   * High-DPI tracker `Icon` for Android 16+ `Notification.ProgressStyle.setProgressTrackerIcon`: the current step's kind
+   * glyph when there is one, else (and while waiting, failed, stopped or completed) the phase glyph.
+   */
+  fun renderTrackerIcon(context: Context, accentColor: Int, phase: String, kind: String? = null): Icon? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
     val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
     val sizePx = max(24, (24f * density).roundToInt())
@@ -313,7 +598,56 @@ internal object ProgressTrackRenderer {
       color = accentColor
     }
     canvas.drawCircle(cx, cy, radius, discPaint)
-    drawTrackerGlyph(canvas, cx, cy, radius, phase, density)
+    if (kind != null && phase !in PHASE_GLYPHS) {
+      drawKindGlyph(canvas, cx, cy, radius, kind, Color.WHITE, accentColor, density)
+    } else {
+      drawTrackerGlyph(canvas, cx, cy, radius, phase, density)
+    }
+    return Icon.createWithBitmap(bitmap)
+  }
+
+  /**
+   * Android 16 `ProgressStyle` start or end icon saying the track goes on: a "‹" (start) or "›" (end) chevron over a
+   * small "+N" for the steps left out on that side.
+   */
+  fun renderEdgeIcon(context: Context, hidden: Int, start: Boolean): Icon? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || hidden <= 0) return null
+    val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+    val sizePx = max(24, (24f * density).roundToInt())
+    val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val color = Color.parseColor("#8A94A6")
+    val cx = sizePx / 2f
+    val chevronCy = sizePx * 0.32f
+    val w = sizePx * 0.13f
+    val h = sizePx * 0.17f
+    val chevron = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+      strokeWidth = max(1.6f * density, sizePx * 0.08f)
+      strokeCap = Paint.Cap.ROUND
+      strokeJoin = Paint.Join.ROUND
+      this.color = color
+    }
+    val tip = if (start) -w else w
+    canvas.drawPath(
+      Path().apply {
+        moveTo(cx - tip, chevronCy - h)
+        lineTo(cx + tip, chevronCy)
+        lineTo(cx - tip, chevronCy + h)
+      },
+      chevron,
+    )
+    val label = "+${min(hidden, 999)}"
+    val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      textSize = sizePx * 0.36f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+      textAlign = Paint.Align.CENTER
+      this.color = color
+    }
+    val maxWidth = sizePx * 0.96f
+    val measured = text.measureText(label)
+    if (measured > maxWidth) text.textSize *= maxWidth / measured
+    canvas.drawText(label, cx, sizePx * 0.92f, text)
     return Icon.createWithBitmap(bitmap)
   }
 

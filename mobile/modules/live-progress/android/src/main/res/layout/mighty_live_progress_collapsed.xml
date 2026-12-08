@@ -58,7 +58,7 @@
     <ImageView
         android:id="@+id/mighty_live_track"
         android:layout_width="match_parent"
-        android:layout_height="15dp"
+        android:layout_height="18dp"
         android:layout_marginTop="2dp"
         android:contentDescription="@null"
         android:scaleType="fitXY" />
