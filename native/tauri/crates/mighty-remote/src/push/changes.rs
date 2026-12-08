@@ -120,18 +120,23 @@ fn changes_of(checkpoints: &[&RunCheckpoint]) -> Option<PushChanges> {
 /// A changed file's path as an alert may show it: only a plain relative path (no absolute one, no `..`, no control
 /// characters), redacted, and cut from the front to [`MAX_CHANGED_PATH_SCALARS`] keeping the file name.
 fn shown_path(path: &str) -> Option<String> {
-    let windows_drive = path.as_bytes().get(1) == Some(&b':');
-    if path.is_empty()
-        || path.starts_with(['/', '\\', '~'])
-        || windows_drive
-        || path.chars().any(char::is_control)
-        || path.split(['/', '\\']).any(|part| part == "..")
-    {
+    if path.is_empty() || unsafe_path(path) {
         return None;
     }
     // Each folder and name on its own, so a token-like one is caught however deep it sits.
     let redacted: Vec<String> = path.split('/').map(|part| sanitize_preview(part, 2_048)).collect();
-    redacted.iter().any(|part| !part.is_empty()).then(|| shorten(&redacted.join("/")))
+    let shown = redacted.join("/");
+    // Checked again after the trim: a folder named " " or ".. " would otherwise turn into `/…` or `..`.
+    (redacted.iter().any(|part| !part.is_empty()) && !unsafe_path(&shown)).then(|| shorten(&shown))
+}
+
+/// An absolute path (`/`, `\`, `~`, a drive letter), a `..` part, or a character that draws differently from its bytes
+/// (control, bidi override or isolate, line or paragraph separator).
+fn unsafe_path(path: &str) -> bool {
+    path.starts_with(['/', '\\', '~'])
+        || path.as_bytes().get(1) == Some(&b':')
+        || path.chars().any(|c| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}'))
+        || path.split(['/', '\\']).any(|part| part.trim() == "..")
 }
 
 /// `path` at most [`MAX_CHANGED_PATH_SCALARS`] long: whole folders dropped from the front behind `…/`, and a file name too long

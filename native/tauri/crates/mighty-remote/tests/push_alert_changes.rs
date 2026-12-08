@@ -164,6 +164,19 @@ fn only_plain_relative_paths_are_named_redacted_and_shortened_from_the_front() {
 }
 
 #[test]
+fn a_path_that_turns_unsafe_once_trimmed_or_draws_differently_is_not_named() {
+    // Legal repo paths under a folder named " " or ".. ", and ones with a bidi override or a line separator.
+    let files =
+        [" /etc/passwd", " ~/.ssh/id_rsa", "src/.. /.. /escape.rs", " C:/x.dll", "src/\u{202e}gpj.exe", "src/a\u{2028}b.rs", "ok.rs"]
+            .into_iter()
+            .map(file)
+            .collect();
+    let changes = known(run_changes(&pane("completed", vec![run("r", "completed", vec![checkpoint("end", files)])]), NOT_ENDING));
+    assert_eq!(changes.count, 7, "every changed file is still counted");
+    assert_eq!(changes.files, vec!["ok.rs"]);
+}
+
+#[test]
 fn a_long_path_keeps_its_end() {
     assert_eq!(shorten("src/Login.tsx"), "src/Login.tsx");
     let exact = "a".repeat(MAX_CHANGED_PATH_SCALARS);
