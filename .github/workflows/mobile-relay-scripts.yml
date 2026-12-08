@@ -176,6 +176,7 @@ jobs:
         run: |
           bash scripts/tests/test-release-size-gate.sh
           bash scripts/tests/test-ci-changes.sh
+          bash scripts/tests/test-help-upload.sh
           bash scripts/tests/test-license-notices.sh
 
   rust-audit:
