@@ -12,6 +12,7 @@
     release.py github --yes
     release.py verify
     release.py status | next [...]
+    release.py pr-watch [<PR 번호>] [--interval 60]   (PR 검사를 보다 첫 실패에서 바로 멈춤, 릴리스 PR 단계)
     release.py phone [--commit SHA] [--yes]      (the phone bundle over the air, when only JavaScript changed)
     release.py phone --withdraw [--yes]          (stop offering the current phone bundle)
 
@@ -563,6 +564,80 @@ def has_packages(files):
     return set(PACKAGES) <= set(files) and set(files) <= set(PACKAGES + OPTIONAL_PACKAGES)
 
 
+def open_pr(head):
+    """The open PR whose branch is `head`: {"number", "headRefOid"}, or None."""
+    found = json.loads(sh(["gh", "pr", "list", "--head", head, "--state", "open", "--json", "number,headRefOid"]) or "[]")
+    return found[0] if found else None
+
+
+def pr_checks(number):
+    """A PR's checks (`gh pr checks --json`). gh lists only the newest run of each check (name, workflow, event) on the PR's
+    head commit. A PR whose CI has not registered a check yet has none."""
+    try:
+        return json.loads(sh(["gh", "pr", "checks", str(number), "--json", "name,bucket,link,workflow,event"]) or "[]")
+    except ReleaseError as error:
+        if "no checks reported" in str(error):
+            return []
+        raise
+
+
+def check_label(check):
+    # A commit status (dependabot's) has no workflow.
+    return " / ".join(part for part in (check.get("workflow"), check.get("name") or "?") if part)
+
+
+def pr_checks_verdict(checks):
+    """"pass", "pending" or "fail: <checks and links>" for a PR's checks (pr_checks). One failed check is a failure at once,
+    while others still run. A cancelled check is the newest run of that check (gh lists no older one), so once nothing is left
+    running it counts as a failure; while checks run it may still be a newer push's leftover. Skipped checks pass. A PR with no
+    check yet, or a bucket gh may add later, is pending."""
+    def listed(found):
+        return "\n".join(check_label(c) + (f"  {c['link']}" if c.get("link") else "") for c in found)
+    failed = [c for c in checks if c.get("bucket") == "fail"]
+    if failed:
+        return "fail: " + listed(failed)
+    if not checks or any(c.get("bucket") not in ("pass", "skipping", "cancel") for c in checks):
+        return "pending"
+    cancelled = [c for c in checks if c.get("bucket") == "cancel"]
+    if cancelled:
+        return "fail: 취소됨 " + listed(cancelled)
+    return "pass"
+
+
+def unpushed_release_pr(version, ahead):
+    """(ok, text, hint) for local main ahead of origin/main. It is fine only when main is the passing release PR's tip: the PR's
+    commits fast-forwarded locally and not pushed, so `push` sends them with the release commit and main's CI runs once, on the
+    release commit (GitHub runs a push's workflows only for the pushed head)."""
+    branch = f"release/{version}"
+    hint = f"{ahead}개 — 릴리스 PR({branch})의 검사를 끝내고 그 끝으로 main을 맞추거나, 먼저 push하세요"
+    text = f"push 안 된 로컬 커밋 {ahead}개"
+    try:
+        sh(["git", "fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", "--quiet"])
+    except ReleaseError:
+        return False, f"{text}: origin에 {branch}가 없음", hint
+    head = sh(["git", "rev-parse", "HEAD"])
+    if sh(["git", "rev-parse", f"origin/{branch}"]) != head:
+        return False, f"{text}: main 끝이 origin/{branch}와 다름", hint
+    if not sh_ok(["git", "merge-base", "--is-ancestor", "origin/main", "HEAD"]):
+        return False, f"{text}: origin/main에서 빨리 감기(fast-forward)가 아님", hint
+    try:
+        pr = open_pr(branch)
+        checks = pr_checks(pr["number"]) if pr else []
+    except (ReleaseError, ValueError) as error:
+        return False, f"{text}: 릴리스 PR을 읽지 못함 ({str(error).splitlines()[0]})", hint
+    if not pr:
+        return False, f"{text}: {branch}의 열린 PR 없음", hint
+    if pr.get("headRefOid") != head:
+        return False, f"{text}: PR #{pr['number']}의 끝이 main 끝과 다름", hint
+    verdict = pr_checks_verdict(checks)
+    if verdict != "pass":
+        return False, f"{text}: PR #{pr['number']} 검사가 아직 통과하지 않음 ({verdict.splitlines()[0]})", hint
+    passed = sum(c.get("bucket") == "pass" for c in checks)
+    skipped = len(checks) - passed
+    return True, (f"{text} = 통과한 릴리스 PR #{pr['number']}({branch})의 끝, 검사 {passed}개 통과"
+                  + (f"·{skipped}개 건너뜀" if skipped else "") + " — push 단계가 릴리스 커밋과 한 번에 올립니다"), ""
+
+
 def step_check(state, a):
     version = state["version"]
     rows = []
@@ -579,7 +654,10 @@ def step_check(state, a):
     behind = sh(["git", "rev-list", "--count", "HEAD..origin/main"], check=False)
     item(behind == "0", "origin/main보다 뒤처지지 않음", "git pull --ff-only")
     ahead = sh(["git", "rev-list", "--count", "origin/main..HEAD"], check=False)
-    item(ahead == "0", "push 안 된 로컬 커밋 없음", f"{ahead}개 — 먼저 push하거나 정리하세요")
+    if ahead == "0":
+        item(True, "push 안 된 로컬 커밋 없음")
+    else:
+        item(*unpushed_release_pr(version, ahead))
     item(sh_ok(["gh", "auth", "status"]), "gh 로그인", "gh auth login")
     item(bool(shutil.which("wrangler")), "wrangler 설치됨 (로그인은 확인하지 않음 — upload 전에 wrangler login)", "npm i -g wrangler")
     try:
@@ -665,7 +743,7 @@ def step_version(state, a):
     state["data"]["commit"] = sh(["git", "rev-parse", "HEAD"])
     ensure_notes(version)
     mark_done(state, "version")
-    say("다음 (올리기): release.py push --yes   (= git push origin main)")
+    say("다음 (올리기): release.py push --yes   (= git push origin main, 아직 올리지 않은 병합 커밋도 함께)")
 
 
 def step_push(state, a):
@@ -674,10 +752,15 @@ def step_push(state, a):
     if sh_ok(["git", "merge-base", "--is-ancestor", commit, "origin/main"]):
         say("origin/main에 이미 릴리스 커밋이 있습니다")
     else:
+        # One push for the merged release PR and the release commit: GitHub runs a push's workflows only for the pushed head,
+        # so main's CI runs once, on the release commit, instead of first on the merge (the PR already tested that tree)
+        # while the release commit's macOS jobs wait behind it on the one self-hosted Mac runner.
+        count = sh(["git", "rev-list", "--count", "origin/main..HEAD"], check=False) or "?"
+        what = "릴리스 커밋" if count == "1" else "병합한 릴리스 PR 커밋과 릴리스 커밋"
         if not a.yes:
-            say("올리려면: release.py push --yes   (git push origin main 을 실행합니다)")
+            say(f"올리려면: release.py push --yes   (git push origin main 을 실행합니다 — 커밋 {count}개: {what})")
             raise ReleaseError("--yes 없이 push하지 않습니다")
-        say("git push origin main …")
+        say(f"git push origin main … (커밋 {count}개: {what}을 한 번에 올려 main CI는 릴리스 커밋에서 한 번만 돕니다)")
         sh(["git", "push", "origin", "main"], capture=False)
     mark_done(state, "push")
     say("다음: release.py ci")
@@ -1363,6 +1446,75 @@ def step_phone(a):
         "「새 버전을 받아 두었습니다」 안내를 띄웁니다. 「다시 시작」을 누르거나 앱을 다시 열면 새 번들로 바뀝니다.")
 
 
+# `gh pr checks` failing this many times in a row (network, GitHub) ends pr-watch; fewer are retried at the next poll.
+PR_WATCH_RETRIES = 5
+
+
+def watched_pr(a):
+    """pr-watch's PR: the one named, else the open PR of release/<the version being released>, else of the current branch."""
+    if a.target:
+        if not a.target.isdigit():
+            raise ReleaseError(f"PR 번호가 아닙니다: {a.target}")
+        return a.target
+    heads = []
+    try:
+        heads.append(f"release/{resolve_version(a.version)}")
+    except ReleaseError:
+        pass
+    branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False)
+    if branch and branch not in ("HEAD", "main") and branch not in heads:
+        heads.append(branch)
+    for head in heads:
+        pr = open_pr(head)
+        if pr:
+            say(f"{head}의 PR #{pr['number']}")
+            return str(pr["number"])
+    raise ReleaseError(f"열린 PR을 찾지 못했습니다 ({', '.join(heads) or '브랜치 없음'}) — release.py pr-watch <PR 번호>")
+
+
+def step_pr_watch(a):
+    """Watch a PR's checks and stop at the first failure (`gh pr checks --watch` waits for every check, so a failure waited half
+    an hour in 0.7.5). Exit 0 when all pass, 1 with the failing check and its link as soon as one fails."""
+    number = watched_pr(a)
+    say(f"PR #{number}의 검사를 {a.poll_sec}초마다 봅니다 — 하나라도 실패하면 바로 멈춥니다")
+    deadline = time.time() + a.timeout_min * 60
+    seen, errors = {}, 0
+    while True:
+        try:
+            checks = pr_checks(number)
+            errors = 0
+        except (ReleaseError, ValueError) as error:
+            errors += 1
+            if errors >= PR_WATCH_RETRIES:
+                raise ReleaseError(f"gh pr checks가 {errors}번 잇달아 실패했습니다: {error}")
+            say(f"  gh pr checks 실패 — 다음에 다시 봅니다 ({errors}/{PR_WATCH_RETRIES}): {str(error).splitlines()[0]}")
+            time.sleep(a.poll_sec)
+            continue
+        for check in checks:
+            key = (check.get("workflow"), check.get("name"), check.get("event"))
+            bucket = check.get("bucket")
+            if bucket != "pending" and seen.get(key) != bucket:
+                note = "  ※ 취소됨 — 더 새 실행이 없으면 끝에 실패로 봅니다" if bucket == "cancel" else ""
+                say(f"  {bucket}: {check_label(check)}" + (f"  {check['link']}" if bucket != "pass" and check.get("link") else "") + note)
+            seen[key] = bucket
+        verdict = pr_checks_verdict(checks)
+        if verdict == "pass":
+            say(f"PR #{number}: 검사 {len(checks)}개가 모두 통과했습니다")
+            return
+        if verdict.startswith("fail: "):
+            runs = sorted(set(re.findall(r"/actions/runs/(\d+)", verdict)))
+            if verdict.startswith("fail: 취소됨 "):
+                # Nothing failed, but a check ended cancelled with no newer run to wait for: run it again.
+                raise ReleaseError(f"PR #{number} 검사가 취소된 채 끝났습니다:\n  " + verdict[len("fail: 취소됨 "):].replace("\n", "\n  ")
+                                   + "".join(f"\n  다시 돌리기: gh run rerun {run} --failed" for run in runs))
+            raise ReleaseError(f"PR #{number} 검사 실패:\n  " + verdict[len("fail: "):].replace("\n", "\n  ")
+                               + "".join(f"\n  로그: gh run view {run} --log-failed" for run in runs)
+                               + "\n  ci-failure 에이전트에게 그 실행을 넘기세요")
+        if time.time() > deadline:
+            raise ReleaseError(f"PR #{number}의 검사가 {a.timeout_min}분 안에 끝나지 않았습니다. 다시 `release.py pr-watch {number}`")
+        time.sleep(a.poll_sec)
+
+
 def step_status(state, a):
     say(f"릴리스 {state['version']}")
     for step in STEPS:
@@ -1385,7 +1537,9 @@ def run_step(step, state, a):
 
 def parser():
     p = argparse.ArgumentParser(description="Mighty Code 릴리스를 한 단계씩 (docs/release.md)")
-    p.add_argument("step", choices=STEPS + ["status", "next", "phone"])
+    p.add_argument("step", choices=STEPS + ["status", "next", "phone", "pr-watch"],
+                   help="릴리스 단계, 또는 status·next·phone·pr-watch (PR 검사를 보다 첫 실패에서 멈추기)")
+    p.add_argument("target", nargs="?", help="pr-watch: PR 번호 (기본: release/<버전>이나 지금 브랜치의 열린 PR)")
     p.add_argument("--version", help="릴리스 버전 x.y.z (check에서 정하면 이후 단계는 기억합니다)")
     p.add_argument("--summary", help="version: 릴리스 커밋 제목의 한 줄 요약")
     p.add_argument("--co-author", help="version: 커밋에 붙일 Co-Authored-By 값")
@@ -1394,8 +1548,8 @@ def parser():
     p.add_argument("--apk-version", help="manifest: APK 버전 (기본: 릴리스 버전)")
     p.add_argument("--no-apk", action="store_true", help="manifest: 전에 고른 APK를 빼기")
     p.add_argument("--commit", help="ci: 릴리스 커밋 대신 쓸 그 뒤의 main 커밋 (CI 수정). phone: HEAD 대신 보낼 main 커밋 (되돌리기)")
-    p.add_argument("--timeout-min", type=int, default=180)
-    p.add_argument("--poll-sec", type=int, default=60)
+    p.add_argument("--timeout-min", type=int, default=180, help="ci·pr-watch: 이만큼(분) 기다려도 끝나지 않으면 멈추기")
+    p.add_argument("--poll-sec", "--interval", type=int, default=60, help="ci·pr-watch: 몇 초마다 볼지")
     p.add_argument("--dry-run", action="store_true", help="upload: 명령만 보여 주기")
     p.add_argument("--yes", action="store_true", help="push/upload/github/phone: 정말 내보내기 (phone --withdraw: 정말 내리기)")
     p.add_argument("--withdraw", action="store_true", help="phone: 지금 번들을 내려 폰이 더 받지 않게 하기")
@@ -1412,10 +1566,16 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8", errors="replace")
         except AttributeError:
             pass
-    a = parser().parse_args(argv)
+    p = parser()
+    a = p.parse_args(argv)
+    if a.target and a.step != "pr-watch":
+        p.error(f"'{a.step}'는 {a.target}을(를) 받지 않습니다 (PR 번호는 pr-watch만)")
     try:
         if a.step == "phone":  # not a release step: it needs no release in progress
             step_phone(a)
+            return 0
+        if a.step == "pr-watch":  # watches the release PR before `check`, so it needs no release in progress either
+            step_pr_watch(a)
             return 0
         if a.step == "check" and a.version:
             version_tuple(a.version)
