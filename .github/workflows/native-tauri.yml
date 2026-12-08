@@ -25,6 +25,7 @@ on:
       - 'assets/**'
       - 'mods/**'
       - 'docs/help/**'
+      - 'docs/automation.md'
       - 'scripts/fixtures/**'
       - 'scripts/fetch-ghosttykit.sh'
       - 'scripts/ci-changes.sh'

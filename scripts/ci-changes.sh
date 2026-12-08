@@ -16,7 +16,7 @@
 #   - any other push: no help, and the platform is skipped when every changed file belongs to the other one only
 #     (macOS: native/windows/ except native/windows/web/, the page both OSes ship, and relay/; Windows: relay/).
 #     rust runs with the platform when a changed file is one the Rust workspace builds, tests or reads (native/tauri, the page,
-#     native/contracts, locales, styles, assets, mods, docs/help, scripts/fixtures,
+#     native/contracts, locales, styles, assets, mods, docs/help, docs/automation.md (a test reads its example), scripts/fixtures,
 #     libghostty's fetch, VERSION, the two workflows and this script). Anything else, or a push whose range cannot be read (a
 #     force-push), runs both.
 # The two workflows run on pushes to main only: a pull request's Rust checks are native-tauri.yml's, whose pull_request
@@ -32,7 +32,7 @@ case "$platform" in
   *) echo "unknown platform $platform" >&2; exit 2 ;;
 esac
 # native-tauri.yml's pull_request paths cover the same files (scripts/tests/test-ci-changes.sh checks it).
-rust_paths='^(native/(tauri|windows|contracts)/|locales/|styles/|assets/|mods/|docs/help/|scripts/fixtures/|scripts/fetch-ghosttykit\.sh$|scripts/ci-changes\.sh$|VERSION$|\.github/workflows/native-(windows|macos)\.yml$)'
+rust_paths='^(native/(tauri|windows|contracts)/|locales/|styles/|assets/|mods/|docs/help/|docs/automation\.md$|scripts/fixtures/|scripts/fetch-ghosttykit\.sh$|scripts/ci-changes\.sh$|VERSION$|\.github/workflows/native-(windows|macos)\.yml$)'
 # What a release commit may change and still skip the Rust checks (see the header).
 version_only='^(VERSION|CHANGELOG\.md|native/tauri/Cargo\.lock|native/tauri/src-tauri/Cargo\.toml|release/.+)$'
 run=true
@@ -44,7 +44,8 @@ only_version_bump() {
   # The changes job checks out the whole history, so the parent is there unless something went wrong.
   git cat-file -e "${GITHUB_SHA}~1^{commit}" 2>/dev/null || return 1
   local files changed
-  files="$(git diff --name-only "${GITHUB_SHA}~1" "$GITHUB_SHA")" || return 1
+  # --no-renames: a moved file shows both paths, so a Rust file moved under release/ still counts as a Rust change.
+  files="$(git diff --no-renames --name-only "${GITHUB_SHA}~1" "$GITHUB_SHA")" || return 1
   if grep -Evq "$version_only" <<<"$files"; then
     return 1
   fi

@@ -99,6 +99,16 @@ commit "$repo" "(release) 0.1.1: notes" >/dev/null
 expect "release commit with a Rust change" "$(decide "$repo" macos push "$before" "(release) 0.1.1: notes")" \
   "run=true rust=true help=true"
 
+# 2b. A release commit that moves a Rust file under release/ keeps them: the move removes a Rust path (--no-renames).
+repo="$(new_repo release-moving-rust)"
+before="$(git -C "$repo" rev-parse HEAD)"
+bump_version "$repo"
+mkdir -p "$repo/release"
+git -C "$repo" mv native/tauri/src-tauri/src/main.rs release/main.rs
+commit "$repo" "(release) 0.1.1: notes" >/dev/null
+expect "release commit moving a Rust file under release/" "$(decide "$repo" macos push "$before" "(release) 0.1.1: notes")" \
+  "run=true rust=true help=true"
+
 # 3. A release commit whose Cargo.toml bumps a dependency too (only `version = "..."` lines may change) keeps them.
 repo="$(new_repo release-with-dependency)"
 before="$(git -C "$repo" rev-parse HEAD)"
@@ -165,7 +175,7 @@ tauri_paths="$(awk '/^  pull_request:/ { on = 1; next } on && /^  [a-z_]+:/ { ex
   "$PROJECT_ROOT/.github/workflows/native-tauri.yml" | sed "s/^      - '\(.*\)'$/\1/")"
 [[ -n "$tauri_paths" ]] || fail "native-tauri.yml's pull_request paths were not found"
 for file in native/tauri/src-tauri/src/main.rs native/windows/web/src/App.tsx native/windows/other.txt \
-  native/contracts/a.json locales/ko.json styles/a/style.json assets/icons/a.png mods/a/b.js docs/help/ko/a.md \
+  native/contracts/a.json locales/ko.json styles/a/style.json assets/icons/a.png mods/a/b.js docs/help/ko/a.md docs/automation.md \
   scripts/fixtures/a.json scripts/fetch-ghosttykit.sh scripts/ci-changes.sh VERSION \
   .github/workflows/native-windows.yml .github/workflows/native-macos.yml; do
   grep -Eq "$rust_paths" <<<"$file" || fail "$file is not in ci-changes.sh's rust_paths (update this list with it)"
