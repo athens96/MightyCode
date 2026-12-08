@@ -82,6 +82,8 @@ CI는 커밋마다 다 돌지 않는다(`scripts/ci-changes.sh`, 2026-11-13). �
 
 `ci`는 먼저 `git fetch origin main`을 하고, 고른 커밋이 origin/main에 없으면 바로 멈춘다("먼저 main에 push하세요") — 기능 브랜치 커밋을 태그하거나 오지 않을 CI를 180분 기다리지 않는다. `ci`가 다른 커밋이나 다른 실행을 고르면 `download` 이후 단계가 모두 다시 해야 하는 것으로 돌아간다.
 
+**러너를 못 받은 잡**(MC-272): GitHub의 `macos-latest`(arm64)가 모자라면 잡이 15분쯤 기다리다 단계 하나 돌지 않고 취소된다(0.7.4의 `notarize-macos`가 두 번). 실행이 실패로 끝나면 `ci`가 `gh run view <id> --json jobs`로 잡을 보고, 성공·건너뜀이 아닌데 단계를 하나도 돌리지 않은 잡의 주석(`gh api repos/<저장소>/check-runs/<잡 id>/annotations`)을 읽는다. 주석에 "was not acquired by Runner"나 "Due to capacity constraints"(대소문자 무시)가 있으면 러너를 못 받은 잡이다. 실패한 잡이 모두 그렇다면 "GitHub 러너 부족 — … (코드 실패 아님)"과 잡 이름을 보여 주고 `gh run rerun <id> --failed`를 한 번 돌린 뒤 다시 기다린다(새 시도가 목록에 뜰 때까지 이전 시도는 끝난 것으로 보지 않는다). 다시 돌린 뒤에도 그러면 GitHub 용량 문제라고 알리고 멈춘다 — 나중에 다시 `release.py ci`. 진짜로 실패한 잡이 하나라도 있으면 지금처럼 "CI 실패"로 멈추고, 러너를 못 받은 잡은 따로 적는다. 주석을 읽지 못하면 진짜 실패로 본다.
+
 ### download
 
 `gh run download`로 `MightyCode-native-macos`, `MightyCode-native-windows-x64`, `MightyCode-native-windows-arm64`를 받는다. 아티팩트마다 어느 실행에서 받았는지 `state.json`에 적어 두고, 파일이 있고 같은 실행에서 받은 것일 때만 다시 받지 않는다(`--redownload`로 강제로 다시 받기). 실행이 바뀌었으면(`ci --commit`) 새로 받는다. 300 MiB(`wrangler r2 object put` 한도)보다 큰 파일이 있으면 여기서 멈춘다 — 크기 게이트(480 MiB)는 통과해도 이 스크립트로는 올릴 수 없다. 서명된 `latest.json`은 `manifest` 단계가 따로 받는다.
@@ -226,7 +228,7 @@ R2에는 `mightycode/phone/android/<런타임>/update.json`(지금 번들의 봉
 ## 그 밖
 
 - 도움말 사이트를 바꿨다면 따로 올린다: `node scripts/help/build.mjs --shots <dir>` 후 `scripts/help/upload.sh --dry-run`, 그다음 `scripts/help/upload.sh`.
-- 테스트: `python -m unittest scripts/tests/test_release.py scripts/tests/test_make_phone_update.py` (네트워크·실제 키 없이 페이지 치환, 매니페스트 서명 확인, CI 서명 호출·실행 찾기·받기(가짜 gh와 일회용 키), 단계 순서, wrangler 명령, 폰 번들의 매니페스트·서명·확인·올리는 순서를 본다).
+- 테스트: `python -m unittest scripts/tests/test_release.py scripts/tests/test_make_phone_update.py` (네트워크·실제 키 없이 페이지 치환, 매니페스트 서명 확인, CI 서명 호출·실행 찾기·받기(가짜 gh와 일회용 키), 러너를 못 받은 잡 가려내기·한 번 다시 돌리기, 단계 순서, wrangler 명령, 폰 번들의 매니페스트·서명·확인·올리는 순서를 본다).
 
 ## Claude Code로 릴리스할 때
 

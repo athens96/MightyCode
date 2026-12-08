@@ -60,5 +60,6 @@ this step only when there is nothing on `main` past `origin/main` and no unrelea
      to build it on this machine). When the fingerprints match, build no APK; the bundle goes out in step 8.
 6. When the notes agent reports, read both note files and correct what needs it.
 7. CI failed: hand the run to the `ci-failure` agent, fix the cause, commit and push the fix, then `python scripts/release.py ci --commit <fix sha>` in the background again.
+   `ci` itself reruns jobs GitHub cancelled for want of a hosted runner, once; when it stops with "GitHub 러너 부족", nothing needs fixing: run `ci` again later.
 8. When the notifications say CI (and the APK) are done, in order: `download` → `manifest` (with `--apk <path>` for a new APK) → `page` (show its diff) → `upload --dry-run` → `upload --yes` → `github --yes` → `verify` → `phone --yes` when step 5 found a JavaScript-only phone change (CI builds and signs again, then it uploads to R2 and checks the Worker) → `scripts/help/upload.sh` (`--dry-run` first) when the help pages changed.
 9. Offer to update this Mac's app to the new version (its own update, which restarts the app); only on the user's yes.
