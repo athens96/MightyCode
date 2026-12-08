@@ -44,7 +44,6 @@ import {
   parseAnyPushMessage,
   PUSH_PROGRESS_KIND,
   type PushMessage,
-  type PushProgress,
   type RegisterKind,
 } from '@/lib/push/message';
 import {
