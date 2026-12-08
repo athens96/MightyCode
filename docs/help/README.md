@@ -16,7 +16,11 @@ node scripts/help/build.mjs --check                  # validate only
 node scripts/help/build.mjs                          # pages; pictures not encoded before are placeholders
 node scripts/help/build.mjs --shots ~/Downloads/MightyCode-macos-help-shots   # with the CI pictures (needs cwebp)
 scripts/help/upload.sh --dry-run                     # list what would be uploaded
+scripts/help/upload.sh                               # upload what changed, 8 at a time (--jobs N)
+scripts/help/upload.sh --all                         # upload everything, e.g. after a content type or cache rule changed
 ```
+
+The upload compares each object's public ETag, content type and cache-control with the local file and skips the ones that match.
 
 `--shots` takes the unzipped artifact as it is. A picture missing for one language falls back to the Korean one.
 

@@ -27,29 +27,41 @@ role view draws each task as a card on the request's spine, with the agents and 
 The unreleased commits go through a PR first, so CI and review see the same tree before `release.py` writes the release commit. Skip
 this step only when there is nothing on `main` past `origin/main` and no unreleased commit since the last `(release) x.y.z:` commit.
 
-1. `git switch -c release/<version>`, `git push -u origin release/<version>`, then `gh pr create --base main` by hand. Do not use gstack's
-   `/ship`: it bumps VERSION and writes CHANGELOG, which `release.py` and the `release-notes` agent own. Body: why, what changed, scope,
-   blast radius, the local checks already run. Never touch VERSION, CHANGELOG or TODOS.md here.
-2. Review and drive the PR with the best toolkit installed, checked in this order (MC-116, the user's choice of 2026-11-27):
-   - **pstack** (`~/.claude/plugins/cache/*/pstack` exists): follow pstack's `interrogate` skill on the branch diff (adversaries on
-     different models; only findings proven by a run survive; it reports, it does not fix), then its `poteto-mode` Babysit playbook in
-     `drive` mode on the PR (conflicts → threads → CI; one fresh build for a flake; never rebase, force-push or merge). Read the skill
-     and playbook files from the plugin and follow them; Cursor-only steps (Bugbot, Cursor cloud verifiers, `/deslop`) are skipped with a note.
-   - **else omc** (`~/.claude/plugins/cache/*/oh-my-claudecode` exists): `oh-my-claudecode:interrogate` on the diff, then
-     `oh-my-claudecode:babysit` on the PR.
-   - **else**: a read-only review agent (`oh-my-claudecode:code-reviewer` or general-purpose) on `git diff origin/main...release/<version>`,
-     `gh pr checks <n> --watch` in the background, and the `ci-failure` agent for each failed run.
-3. Fix real findings and the PR's own CI failures on the branch. A failure that also fails on runs without the PR's commits is not the
-   PR's: record it as an MC task and say so (until MC-115 is fixed, three jobs of "Native clients — Tauri (0.5)" fail this way).
-4. Merge by fast-forwarding: `git switch main && git merge --ff-only release/<version> && git push origin main`. The PR then reads merged.
-   The user's release request is the merge decision; with no release request, stop at merge-ready and ask.
+1. `git switch -c release/<version>`. Do not push it yet.
+2. Review first, locally, before the PR exists (MC-281: a review fix pushed while the PR's CI runs restarts that CI; 0.7.5 lost 26
+   minutes so). Review `git diff origin/main...release/<version>` with the best toolkit installed, checked in this order (MC-116, the
+   user's choice of 2026-11-27):
+   - **pstack** (`~/.claude/plugins/cache/*/pstack` exists): pstack's `interrogate` skill on the branch diff (adversaries on different
+     models; only findings proven by a run survive; it reports, it does not fix).
+   - **else omc** (`~/.claude/plugins/cache/*/oh-my-claudecode` exists): `oh-my-claudecode:interrogate` on the diff.
+   - **else**: a read-only review agent (`oh-my-claudecode:code-reviewer` or general-purpose) on the diff.
+
+   Fix real findings on the branch and commit them.
+3. Then `git push -u origin release/<version>` and `gh pr create --base main` by hand. Do not use gstack's `/ship`: it bumps VERSION and
+   writes CHANGELOG, which `release.py` and the `release-notes` agent own. Body: why, what changed, scope, blast radius, the review
+   and local checks already run. Never touch VERSION, CHANGELOG or TODOS.md here.
+4. Watch the PR's CI with `python scripts/release.py pr-watch <n>` as a background command (not `gh pr checks --watch`, which returns
+   only when every check is done: 0.7.5's Windows failure waited half an hour). It stops at the first failed check with its name and
+   link: hand that run to the `ci-failure` agent right away. Drive the PR with the same toolkit: pstack's `poteto-mode` Babysit
+   playbook in `drive` mode (conflicts → threads → CI; one fresh build for a flake; never rebase, force-push or merge; read the
+   playbook from the plugin and follow it; Cursor-only steps such as Bugbot, Cursor cloud verifiers and `/deslop` are skipped with a
+   note), else `oh-my-claudecode:babysit`, else the `ci-failure` agent for each failed run.
+5. Fix the PR's own CI failures on the branch, push, and run `pr-watch` again. A failure that also fails on runs without the PR's
+   commits is not the PR's: record it as an MC task and say so (until MC-115 is fixed, three jobs of "Native clients — Tauri (0.5)"
+   fail this way).
+6. Merge by fast-forwarding, and do not push main: `git switch main && git merge --ff-only release/<version>`. `release.py check`
+   accepts the unpushed merge when main's tip is the passing PR's tip, and `release.py push --yes` sends the merge and the release
+   commit in one push, so main's CI runs once, on the release commit (GitHub runs a push's workflows only for the pushed head; a
+   separate main push ran the PR's tree again and the release commit's macOS jobs waited about 32 minutes behind it, because the
+   self-hosted Mac runner takes one job at a time). The PR reads merged after that push. The user's release request is the merge
+   decision; with no release request, stop at merge-ready and ask.
 
 ## Steps
 
 1. `python scripts/release.py check --version <version>` makes the two note templates.
 2. Start the `release-notes` agent in the background with the version, and go on.
 3. `python scripts/release.py version --summary "<one line>"` makes the release commit (not pushed).
-4. `python scripts/release.py push --yes`.
+4. `python scripts/release.py push --yes` (the one main push: the release PR's merge and the release commit together).
 5. Start these as background commands, side by side:
    - `python scripts/release.py ci`
    - only when the phone app changed since the last release (`git diff --stat <last "(release) x.y.z:" commit> -- mobile`):
