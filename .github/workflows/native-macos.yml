@@ -1,6 +1,9 @@
 name: Native clients — macOS
 on:
+  # Pushes to main only: a pull request's branch runs once, as the pull request (a branch push ran a second copy that waited
+  # behind the one before it), and the tag a published release creates runs nothing (MC-280).
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -15,7 +18,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  # Cancel superseded PR runs; never cancel pushes or dispatches on main.
+  # Cancel superseded PR runs; never cancel a push (main's only) or a dispatch.
   group: native-macos-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.ref == 'refs/heads/main' && github.run_id || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
@@ -24,9 +27,10 @@ env:
   MAC_ZIP_ARTIFACT: ${{ (vars.MIGHTY_MAC_NOTARIZE == '1' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) && 'MightyCode-native-macos-unsigned' || 'MightyCode-native-macos' }}
 jobs:
   changes:
-    # Whether this run builds and tests the Mac app, whether it runs the Rust checks (rust: pushes that change what the Rust
-    # workspace builds or reads) and whether it captures the help screenshots (release commits and full dispatches only):
-    # scripts/ci-changes.sh.
+    # Whether this run builds and tests the Mac app, whether it runs the Rust checks (rust: main's pushes that change what the
+    # Rust workspace builds or reads, but not a release commit that only bumps the version, and dispatches) and whether it
+    # captures the help screenshots (release commits and full dispatches only): scripts/ci-changes.sh. The whole history is
+    # fetched so it can read the push's range and a release commit's parent.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -49,7 +53,7 @@ jobs:
   macos-tests:
     # The design-token gate and the mod's checks, on their own runner beside the build job.
     # The self-hosted Mac (runner label mighty-mac) for main pushes and dispatches, GitHub's runner for pull requests
-    # and branches: a pull request's code never runs on that Mac.
+    # and dispatches on other branches: a pull request's code never runs on that Mac.
     needs: changes
     if: needs.changes.outputs.run == 'true'
     runs-on: ${{ fromJSON((github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.hosted != true) && '["self-hosted", "mighty-mac"]' || '"macos-latest"') }}
@@ -72,12 +76,13 @@ jobs:
       # The Rust app's tests, smokes and delegation records (S1-S3 through delegation-record.py) run in native-tauri.yml.
 
   macos-rust:
-    # The shared Rust crates' format, lints and tests on the Mac, the gate main's pushes had not had (native-tauri.yml runs the
-    # same checks on pull requests only); a debug build of its own beside the release build. The same runner rule as
-    # macos-tests (ci-changes.sh never sets rust for a pull request, so a pull request's code never runs here either), and the
-    # self-hosted Mac's own Rust toolchain as the macos job uses it. cargo test runs no app window. Its twin is
-    # native-windows.yml's rust job. After the macos job (whether it passed or not): on the one self-hosted Mac the release build
-    # goes first, so macos-smoke and notarize-macos on GitHub's runners are not held behind these checks.
+    # The shared Rust crates' format, lints and tests on the Mac for main's pushes and dispatches; a pull request's Rust checks
+    # are native-tauri.yml's only (its pull_request paths are ci-changes.sh's rust_paths), and a release commit that only
+    # bumps the version skips them (its release PR ran them on the same tree). A debug build of its own beside the release
+    # build. The same runner rule as macos-tests (ci-changes.sh never sets rust for a pull request, so a pull request's code
+    # never runs here either), and the self-hosted Mac's own Rust toolchain as the macos job uses it. cargo test runs no app
+    # window. Its twin is native-windows.yml's rust job. After the macos job (whether it passed or not): on the one self-hosted
+    # Mac the release build goes first, so macos-smoke and notarize-macos on GitHub's runners are not held behind these checks.
     needs: [changes, macos]
     if: ${{ !cancelled() && needs.changes.outputs.rust == 'true' }}
     name: Rust checks (macOS)
@@ -183,7 +188,7 @@ jobs:
         run: bash scripts/build-tauri-macos.sh
       - name: Gate the release package size before upload
         run: scripts/check-release-size.sh release/MightyCode-macos.zip
-      # Without notarization (any branch, or main before the repository variable
+      # Without notarization (a pull request, another branch's dispatch, or main before the repository variable
       # MIGHTY_MAC_NOTARIZE is 1) this ad-hoc zip is the release package. With it,
       # the zip goes to the notarize-macos job, which signs, notarizes and adds the dmg.
       - uses: actions/upload-artifact@v7

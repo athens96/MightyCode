@@ -21,6 +21,14 @@ check → version → push → ci → download → manifest → page → upload 
 | (폰 앱의 네이티브 부분을 바꿨다면) EAS `preview` 프로필로 만든 APK, 환경 변수 `GOOGLE_SERVICES_JSON` | `manifest --apk` |
 | (폰 앱의 JavaScript만 바꿨다면) main에 있는 `.github/workflows/phone-update.yml`과 환경 `release`의 시크릿 `MIGHTY_PHONE_UPDATE_SIGNING_KEY`, `gh`·`wrangler` 로그인, `GOOGLE_SERVICES_JSON` | `phone` — CI가 번들을 빌드·서명하고 R2에 올린다. 아래 [폰 앱 번들 업데이트](#폰-앱-번들-업데이트) |
 
+## 릴리스 PR (check 앞)
+
+릴리스하지 않은 커밋은 먼저 PR(`release/<버전>` → `main`)을 거친다. 그래야 CI와 리뷰가 릴리스 커밋 전에 같은 트리를 본다. 순서는 시간을 줄이도록 정했다(MC-281, 0.7.5가 4시간 46분 걸린 까닭들):
+
+1. **리뷰를 먼저, PR을 열기 전에.** `git switch -c release/<버전>`을 만들고 push하기 전에 `git diff origin/main...release/<버전>`을 리뷰한다(pstack `interrogate`, 없으면 omc `interrogate`, 없으면 읽기만 하는 리뷰 에이전트). 고칠 것을 그 브랜치에 커밋한 뒤에 `git push -u origin release/<버전>`과 `gh pr create --base main`을 한다. PR의 CI가 도는 중에 리뷰 수정을 올리면 CI가 처음부터 다시 돈다(0.7.5에서 26분).
+2. **PR CI는 `pr-watch`로 본다.** `gh pr checks <n> --watch`는 모든 검사가 끝나야 돌아오므로 0.7.5의 Windows 실패를 30분 늦게 알았다. `python scripts/release.py pr-watch [<PR 번호>]`는 `gh pr checks <n> --json name,bucket,link,workflow,event`를 `--interval`초(기본 60)마다 읽어 끝난 검사를 한 줄씩 보여 주고, 검사 하나가 실패하는 순간 그 이름·링크와 `gh run view <id> --log-failed`를 보여 주고 1로 끝난다. 모두 통과하면(건너뛴 검사 포함) 0으로 끝난다. PR 번호를 빼면 `release/<릴리스 중인 버전>`, 그다음 지금 브랜치의 열린 PR을 본다. `gh`가 실패하면 다음 차례에 다시 읽고 다섯 번 잇달아 실패하면 멈춘다. 아직 검사가 하나도 없으면 기다린다. 취소된 검사는 경고 줄만 보여 주고 계속 본다. gh는 검사(워크플로·이름·이벤트)마다 가장 새 실행만 보여 주므로, 다른 검사가 다 끝났는데 취소된 것이 남으면 더 올 실행이 없는 것이라 실패로 보고 `gh run rerun <id> --failed`를 알려 준다. `--timeout-min`(기본 180분) 안에 끝나지 않아도 멈춘다. 릴리스 단계가 아니라 진행 중인 릴리스가 없어도 돈다.
+3. **병합한 main을 따로 push하지 않는다.** PR이 통과하면 `git switch main && git merge --ff-only release/<버전>`만 하고 push하지 않는다. `check`가 이 push 안 된 병합을 받아들이고(아래), `push`가 병합 커밋과 릴리스 커밋을 한 번에 올린다. GitHub는 한 push의 워크플로를 push한 끝 커밋에서만 돌리므로 main CI는 릴리스 커밋에서 한 번만 돈다. 0.7.5에서는 병합을 먼저 push해 PR이 이미 시험한 트리를 main CI가 한 번 더 돌렸고, 자체 호스팅 맥 러너가 잡을 하나씩만 받아 릴리스 커밋의 macOS 잡이 그 뒤에서 32분쯤 기다렸다. PR은 그 push 뒤에 merged로 바뀐다.
+
 ## 단계
 
 ```bash
@@ -34,7 +42,7 @@ python scripts/release.py check --version 0.4.48
 # 2. VERSION을 올리고 로컬에 릴리스 커밋 "(release) 0.4.48: <요약>"을 만든다. push는 하지 않는다.
 python scripts/release.py version --summary "<한 줄 요약>" [--co-author "Claude Opus 5.5 <noreply@anthropic.com>"]
 
-# 3. git push origin main
+# 3. git push origin main (push 안 된 릴리스 PR 병합 커밋과 릴리스 커밋을 한 번에)
 python scripts/release.py push --yes
 
 # 4. 그 커밋의 native-macos·native-windows 실행(push 이벤트)이 끝날 때까지 1분마다 본다.
@@ -66,7 +74,7 @@ python scripts/release.py verify
 
 ### check
 
-`--version`으로 정한 버전을 `release/.current`에 적어 두므로, 이후 단계는 버전을 다시 주지 않아도 된다. 버전은 `x.y.z`이어야 하고 공개 `latest.json`의 버전보다 커야 한다. origin/main보다 뒤처져 있거나 push 안 된 로컬 커밋이 있어도 멈춘다. wrangler는 설치만 보고 로그인은 확인하지 않는다(`wrangler whoami`를 부르지 않는다) — `upload` 전에 `wrangler login`이 되어 있어야 한다. 서명은 기본이 CI라 `gh workflow view release-manifest.yml`로 워크플로가 보이는지 확인하고, `--sign-key`를 주면 대신 그 파일이 있는지 본다. 확인하지 못한 항목이 있으면 끝나지 않은 것으로 남고, 고친 뒤 다시 돌리면 된다. 노트 파일이 이미 있으면 건드리지 않는다.
+`--version`으로 정한 버전을 `release/.current`에 적어 두므로, 이후 단계는 버전을 다시 주지 않아도 된다. 버전은 `x.y.z`이어야 하고 공개 `latest.json`의 버전보다 커야 한다. origin/main보다 뒤처져 있어도 멈춘다. push 안 된 로컬 커밋이 있으면 그것이 통과한 릴리스 PR을 빨리 감기로 병합한 것일 때만 넘어간다: `git fetch origin release/<버전>`이 되고, HEAD가 `origin/release/<버전>`과 같고, `origin/main`이 HEAD의 조상이고, 그 브랜치의 열린 PR(`gh pr list --head release/<버전> --state open`)의 끝이 HEAD이고, 그 PR의 검사(`gh pr checks`)가 모두 끝나 실패·취소 없이 통과(건너뜀 포함)했을 때다. 어느 PR의 검사 몇 개가 통과했는지 보여 주고, 아니면 릴리스 PR의 검사를 끝내거나 먼저 push하라고 알린다. 앞선 커밋이 없으면 PR을 묻지 않는다. wrangler는 설치만 보고 로그인은 확인하지 않는다(`wrangler whoami`를 부르지 않는다) — `upload` 전에 `wrangler login`이 되어 있어야 한다. 서명은 기본이 CI라 `gh workflow view release-manifest.yml`로 워크플로가 보이는지 확인하고, `--sign-key`를 주면 대신 그 파일이 있는지 본다. 확인하지 못한 항목이 있으면 끝나지 않은 것으로 남고, 고친 뒤 다시 돌리면 된다. 노트 파일이 이미 있으면 건드리지 않는다.
 
 ### version
 
@@ -228,13 +236,13 @@ R2에는 `mightycode/phone/android/<런타임>/update.json`(지금 번들의 봉
 ## 그 밖
 
 - 도움말 사이트를 바꿨다면 따로 올린다: `node scripts/help/build.mjs --shots <dir>` 후 `scripts/help/upload.sh --dry-run`, 그다음 `scripts/help/upload.sh`.
-- 테스트: `python -m unittest scripts/tests/test_release.py scripts/tests/test_make_phone_update.py` (네트워크·실제 키 없이 페이지 치환, 매니페스트 서명 확인, CI 서명 호출·실행 찾기·받기(가짜 gh와 일회용 키), 러너를 못 받은 잡 가려내기·한 번 다시 돌리기, 단계 순서, wrangler 명령, 폰 번들의 매니페스트·서명·확인·올리는 순서를 본다).
+- 테스트: `python -m unittest scripts/tests/test_release.py scripts/tests/test_make_phone_update.py` (네트워크·실제 키 없이 페이지 치환, 매니페스트 서명 확인, CI 서명 호출·실행 찾기·받기(가짜 gh와 일회용 키), 러너를 못 받은 잡 가려내기·한 번 다시 돌리기, `pr-watch`의 판정·첫 실패에서 멈추기·gh 오류 재시도, `check`가 통과한 릴리스 PR 끝의 push 안 된 병합만 받아들이기, `push`가 한 번에 올리기, 단계 순서, wrangler 명령, 폰 번들의 매니페스트·서명·확인·올리는 순서를 본다).
 
 ## Claude Code로 릴리스할 때
 
 저장소의 `.claude/`에 릴리스를 돕는 역할이 있고, 이 저장소에서 연 Claude Code가 읽는다. 할 일과 순서는 이 문서 그대로다.
 
-- 스킬 `release`(`.claude/skills/release/SKILL.md`): "릴리즈 해"처럼 릴리스를 부탁하면 위 단계를 밟는다. 노트는 `release-notes`에게 백그라운드로 맡기고, `ci`와 (폰 앱의 네이티브가 바뀌었으면) EAS `preview` APK 빌드를 백그라운드 명령으로 나란히 돌린 뒤, 알림이 오면 `download`부터 `verify`와 `scripts/help/upload.sh`까지 잇는다. 폰 앱의 JavaScript만 바뀌었으면 APK 대신 `verify` 뒤에 `phone --yes`로 번들을 보낸다. `--yes` 단계는 사용자가 릴리스를 부탁했을 때만 돌린다.
+- 스킬 `release`(`.claude/skills/release/SKILL.md`): "릴리즈 해"처럼 릴리스를 부탁하면 위 단계를 밟는다. 먼저 [릴리스 PR](#릴리스-pr-check-앞)을 리뷰한 뒤 열고 `pr-watch`를 백그라운드로 돌려 첫 실패를 바로 `ci-failure`에게 넘기며, 병합한 main은 `push` 단계까지 올리지 않는다. 노트는 `release-notes`에게 백그라운드로 맡기고, `ci`와 (폰 앱의 네이티브가 바뀌었으면) EAS `preview` APK 빌드를 백그라운드 명령으로 나란히 돌린 뒤, 알림이 오면 `download`부터 `verify`와 `scripts/help/upload.sh`까지 잇는다. 폰 앱의 JavaScript만 바뀌었으면 APK 대신 `verify` 뒤에 `phone --yes`로 번들을 보낸다. `--yes` 단계는 사용자가 릴리스를 부탁했을 때만 돌린다.
 - 에이전트 `release-notes`(Haiku): 마지막 릴리스 커밋(`(release) x.y.z:`) 뒤의 커밋으로 `release/<버전>-notes.md`(한국어·English·简体中文·日本語)와 `release/<버전>/update-notes.md`를 채운다. 다른 파일은 건드리지 않고 커밋·push·`release.py`를 하지 않는다.
 - 에이전트 `ci-failure`(Haiku): 실패한 실행을 `gh run view --log-failed`로 읽고 실패한 잡, 테스트나 파일, 오류 글, 그럴듯한 원인을 알려 준다. 읽기만 한다.
 - 두 에이전트에는 `color:`가 없다. Claude Code의 여덟 색이 모두 Mighty Code 흐름의 상태나 역할 색이라(파랑 실행, 청록 메인, 분홍 조언자, 노랑·주황 대기, 초록 완료, 빨강 오류, 보라 하위 에이전트) 기본 하위 에이전트 보라로 둔다.

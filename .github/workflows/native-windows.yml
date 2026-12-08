@@ -1,6 +1,9 @@
 name: Native clients — Windows
 on:
+  # Pushes to main only: a pull request's branch runs once, as the pull request (a branch push ran a second copy that waited
+  # behind the one before it), and the tag a published release creates runs nothing (MC-280).
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -11,13 +14,15 @@ on:
 permissions:
   contents: read
 concurrency:
-  # Cancel superseded PR runs; never cancel pushes or dispatches on main.
+  # Cancel superseded PR runs; never cancel a push (main's only) or a dispatch.
   group: native-windows-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.ref == 'refs/heads/main' && github.run_id || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   changes:
     # Whether this run builds and tests Windows (skipped when only Mac or relay files changed) and runs the Rust checks
-    # (rust: pushes that change what the Rust workspace builds or reads): scripts/ci-changes.sh.
+    # (rust: main's pushes that change what the Rust workspace builds or reads, but not a release commit that only bumps the
+    # version, and dispatches): scripts/ci-changes.sh. The whole history is fetched so it can read the push's range and a
+    # release commit's parent.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -37,10 +42,11 @@ jobs:
         run: bash scripts/ci-changes.sh windows
 
   rust:
-    # The shared Rust crates' format, lints and tests on Windows, the gate main's pushes had not had (native-tauri.yml runs the
-    # same checks on pull requests only). A debug build of its own, beside the release build below, on x64 alone: the
-    # crates' logic does not differ by architecture, and the arm64 release build still compiles everything. Its twin is
-    # native-macos.yml's macos-rust.
+    # The shared Rust crates' format, lints and tests on Windows for main's pushes and dispatches; a pull request's Rust checks
+    # are native-tauri.yml's only (its pull_request paths are ci-changes.sh's rust_paths), and a release commit that only
+    # bumps the version skips them (its release PR ran them on the same tree). A debug build of its own, beside the release
+    # build below, on x64 alone: the crates' logic does not differ by architecture, and the arm64 release build still
+    # compiles everything. Its twin is native-macos.yml's macos-rust.
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     name: Rust checks (Windows)
