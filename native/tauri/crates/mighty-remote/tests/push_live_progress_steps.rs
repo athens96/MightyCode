@@ -1,7 +1,7 @@
 //! MC-275: the steps code of the live card (one character per plan step, kind and state), how a step's kind is read from its
 //! text in four languages, and how the code travels in a progress push.
 
-use mighty_core::model::{RunSession, TodoItem, TodoProgress, Workspace};
+use mighty_core::model::{AgentActivity, RunSession, TodoItem, TodoProgress, Workspace};
 use mighty_remote::push::progress::{
     self, LiveProgress, LiveProgressMessage, LiveProgressPlanner, LiveProgressSnapshot, PHASE_ANALYZING, PHASE_FINISHING, PHASE_VERIFYING,
     PHASE_WORKING, PROGRESS,
@@ -27,10 +27,26 @@ fn session_with(items: Vec<TodoItem>) -> RunSession {
 }
 
 fn progress_of(items: Vec<TodoItem>) -> LiveProgress {
+    progress_of_session(session_with(items))
+}
+
+fn progress_of_session(session: RunSession) -> LiveProgress {
     let workspaces = vec![Workspace { id: Some("ws-1".into()), name: Some("demo".into()), ..Workspace::default() }];
-    let session = session_with(items);
     let snapshots = progress::extract_progress_snapshots(&[&session], &workspaces, &|_| false);
     snapshots.into_iter().next().and_then(|s| s.progress).expect("a running session has progress")
+}
+
+fn activity(kind: &str, tool: Option<&str>, summary: &str) -> AgentActivity {
+    AgentActivity {
+        id: "a1".into(),
+        provider: "claude".into(),
+        kind: kind.into(),
+        state: "running".into(),
+        summary: summary.into(),
+        tool_name: tool.map(str::to_string),
+        output: None,
+        duration_ms: None,
+    }
 }
 
 fn message(progress: LiveProgress) -> LiveProgressMessage {
@@ -88,6 +104,18 @@ fn a_step_kind_is_read_in_korean_english_japanese_and_chinese() {
         ("변경 검증", StepKind::Verify),
         ("main에 병합", StepKind::Finish),
         ("일감 갱신", StepKind::Finish),
+        ("구현", StepKind::Work),
+        ("리뷰", StepKind::Verify),
+        ("코드 검토", StepKind::Verify),
+        ("로그 살펴보고", StepKind::Analyze),
+        ("테스트 돌려보고", StepKind::Verify),
+        ("빌드 확인", StepKind::Verify),
+        ("테스트 확인", StepKind::Verify),
+        ("동작 확인", StepKind::Verify),
+        ("결과 보고", StepKind::Finish),
+        ("작업 보고", StepKind::Finish),
+        ("코드 정리", StepKind::Finish),
+        ("요구사항 정리", StepKind::Work),
         // English (the verb comes first).
         ("Investigate the failing build", StepKind::Analyze),
         ("Read notification.ts", StepKind::Analyze),
@@ -132,11 +160,57 @@ fn a_compound_step_takes_its_latest_kind() {
 
 #[test]
 fn a_korean_todo_label_picks_the_phase_the_english_words_miss() {
-    assert_eq!(progress::infer_phase(None, "코드베이스 조사", false), PHASE_ANALYZING);
-    assert_eq!(progress::infer_phase(None, "변경 검증", false), PHASE_VERIFYING);
-    assert_eq!(progress::infer_phase(None, "검사·커밋·맥 빌드 설치 대기", false), PHASE_FINISHING);
-    assert_eq!(progress::infer_phase(None, "알림 렌더러 구현", false), PHASE_WORKING);
-    assert_eq!(progress::infer_phase(None, "", false), PHASE_WORKING);
+    let phase = |content: &str| progress_of(vec![todo("앞 단계", "completed"), todo(content, "in_progress")]).phase;
+    assert_eq!(phase("코드베이스 조사"), PHASE_ANALYZING);
+    assert_eq!(phase("변경 검증"), PHASE_VERIFYING);
+    assert_eq!(phase("검사·커밋·맥 빌드 설치 대기"), PHASE_FINISHING);
+    assert_eq!(phase("알림 렌더러 구현"), PHASE_WORKING);
+    // English words in the activity still pick the phase first.
+    let session = RunSession {
+        current_activity: Some(activity("tool", Some("Read"), "notification.ts")),
+        ..session_with(vec![todo("검사·커밋·맥 빌드 설치 대기", "in_progress")])
+    };
+    assert_eq!(progress_of_session(session).phase, PHASE_ANALYZING);
+}
+
+#[test]
+fn an_activity_or_summary_alone_never_picks_a_phase_by_step_kind() {
+    // No todos: what the agent says or runs leaves the phase as on main, so a run never sticks at "finishing".
+    assert_eq!(progress::infer_phase(None, "Claude is finishing the response", false), PHASE_WORKING);
+    assert_eq!(progress::infer_phase(None, "응답 마무리 중", false), PHASE_WORKING);
+    assert_eq!(progress::infer_phase(None, "cat release/notes.md", false), PHASE_WORKING);
+    let workspaces = vec![Workspace { id: Some("ws-1".into()), name: Some("demo".into()), ..Workspace::default() }];
+    for (kind, tool, summary) in [
+        ("message", None, "Claude is finishing the response"),
+        ("message", None, "응답 마무리 중"),
+        ("command_execution", Some("command_execution"), "cat release/notes.md"),
+    ] {
+        let session = RunSession {
+            id: Some("pane-1".into()),
+            workspace_id: Some("ws-1".into()),
+            title: Some("Claude 1".into()),
+            kind: Some("claude".into()),
+            status: Some("running".into()),
+            current_activity: Some(activity(kind, tool, summary)),
+            ..RunSession::default()
+        };
+        let snapshots = progress::extract_progress_snapshots(&[&session], &workspaces, &|_| false);
+        let p = snapshots[0].progress.as_ref().expect("running");
+        assert_eq!(p.phase, PHASE_WORKING, "{summary}");
+        assert_eq!(p.steps, None);
+    }
+}
+
+#[test]
+fn the_kind_of_the_step_in_progress_is_read_from_its_active_form_as_the_panel_shows_it() {
+    let item = TodoItem {
+        content: Some("Notes".into()),
+        status: Some("in_progress".into()),
+        active_form: Some("Running the tests".into()),
+        id: None,
+    };
+    let done = TodoItem { status: Some("completed".into()), ..item.clone() };
+    assert_eq!(progress_of(vec![done, item]).steps.as_deref(), Some("wV"));
 }
 
 #[test]

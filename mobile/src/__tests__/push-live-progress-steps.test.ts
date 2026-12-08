@@ -124,6 +124,18 @@ describe('a step kind from its text', () => {
     ['단위 테스트 실행', 'verify'],
     ['main에 병합', 'finish'],
     ['일감 갱신', 'finish'],
+    ['구현', 'work'],
+    ['리뷰', 'verify'],
+    ['코드 검토', 'verify'],
+    ['로그 살펴보고', 'analyze'],
+    ['테스트 돌려보고', 'verify'],
+    ['빌드 확인', 'verify'],
+    ['테스트 확인', 'verify'],
+    ['동작 확인', 'verify'],
+    ['결과 보고', 'finish'],
+    ['작업 보고', 'finish'],
+    ['코드 정리', 'finish'],
+    ['요구사항 정리', 'work'],
     // English: the verb comes first.
     ['Investigate the failing build', 'analyze'],
     ['Implement the step window', 'work'],
@@ -157,11 +169,11 @@ describe('a step kind from its text', () => {
     expect(stepKindFromText('Show the latest result')).toBe('work');
   });
 
-  it('picks the phase of a Korean step the English words miss', () => {
-    expect(inferPhaseFromText('코드베이스 조사')).toBe('analyzing');
-    expect(inferPhaseFromText('검사·커밋·맥 빌드 설치 대기')).toBe('finishing');
-    expect(inferPhaseFromText('변경 검증')).toBe('verifying');
-    expect(inferPhaseFromText('알림 렌더러 구현')).toBe('working');
+  it('leaves a summary or preview alone at working, as on main', () => {
+    expect(inferPhaseFromText('Review the diff')).toBe('working');
+    expect(inferPhaseFromText('응답 마무리 중')).toBe('working');
+    expect(inferPhaseFromText('cat release/notes.md')).toBe('working');
+    expect(inferPhaseFromText('코드베이스 조사')).toBe('working');
   });
 });
 
@@ -262,6 +274,29 @@ describe('cards with steps', () => {
     expect(toNativeLiveProgressPayload(bare).trackPercent).toBe(40);
   });
 
+  it('keeps the steps when a settled push brings progress without a count', () => {
+    const previous = { percent: 40, step: 2, total: 3, steps: parseStepsCode('aV4') };
+    const failed: PushMessage = {
+      v: 1,
+      id: 'run:pane-1:1:failed',
+      kind: 'failed',
+      hostId: 'host-1',
+      hostName: 'Mac',
+      workspace: 'demo',
+      title: 'Claude 1',
+      summary: 'tests failed',
+      sessionId: 'pane-1',
+      progress: { percent: 40, phase: 'failed' },
+      at: '2026-12-08T00:00:00Z',
+    };
+    const spec = buildSettledProgressSpec(failed, 'pair-a', previous);
+    expect(kinds(spec.steps)).toEqual(['analyze', 'verify', 'finish']);
+    expect(spec.progressText).toBe('2/3');
+    // A count of its own brings its own steps (none here: kinds from the count).
+    const counted = buildSettledProgressSpec({ ...failed, progress: { percent: 40, phase: 'failed', step: 1, total: 2 } }, 'pair-a', previous);
+    expect(counted.steps).toHaveLength(2);
+  });
+
   it('keeps the steps on a waiting card and marks them all done on a completed one', () => {
     const previous = { percent: 40, step: 2, total: 3, steps: parseStepsCode('aW4') };
     const permission: PushMessage = {
@@ -293,7 +328,6 @@ describe('cards with steps', () => {
   });
 
   it('reads the steps of the host progress panel, whose rows are a window of the plan', () => {
-    const state: Pick<MobileState, 'hostName' | 'workspaces'> = { hostName: 'Studio', workspaces: [{ id: 'ws-1', name: 'app', path: '/app' }] };
     const session = {
       id: 'pane-9',
       workspaceId: 'ws-1',
@@ -345,7 +379,7 @@ describe('cards with steps', () => {
         ],
       },
     } as unknown as MobileSessionDetail;
-    const spec = buildLiveProgressFromSession('host-1', state, session, detail)!;
+    const spec = buildLiveProgressFromSession('host-1', panelState, session, detail)!;
     expect(spec.step).toBe(6);
     expect(spec.total).toBe(10);
     expect(spec.progressText).toBe('6/10');
@@ -353,7 +387,81 @@ describe('cards with steps', () => {
     expect(stepsCode(spec.steps)).toBe('awV44');
     expect([spec.hiddenBefore, spec.hiddenAfter]).toEqual([3, 2]);
   });
+
+  it('takes the phase from the step in progress, never from the activity or preview alone', () => {
+    const withRows = (current: string) =>
+      buildLiveProgressFromSession('host-1', panelState, panelSession, panelDetail([
+        { index: 0, text: '1. 앞 단계', state: 'done' },
+        { index: 1, text: `2. ${current}`, state: 'current' },
+      ]))!;
+    expect(withRows('코드베이스 조사').phase).toBe('analyzing');
+    expect(withRows('검사·커밋·맥 빌드 설치 대기').phase).toBe('finishing');
+    expect(withRows('알림 렌더러 구현').phase).toBe('working');
+    // "3. 빌드 확인" without its number is a check, as the host reads the same words.
+    expect(stepsCode(withRows('빌드 확인').steps)).toBe('wV');
+
+    const noRows = (preview: string) =>
+      buildLiveProgressFromSession('host-1', panelState, { ...panelSession, preview: { text: preview } } as MobileSessionSummary, {
+        ...panelDetail([]),
+        mighty: undefined,
+        entries: [{ kind: 'assistant', activity: { summary: preview } }],
+      } as unknown as MobileSessionDetail)!;
+    expect(noRows('Review the diff').phase).toBe('working');
+    expect(noRows('응답 마무리 중').phase).toBe('working');
+    expect(noRows('cat release/notes.md').phase).toBe('working');
+  });
 });
+
+const panelState: Pick<MobileState, 'hostName' | 'workspaces'> = {
+  hostName: 'Studio',
+  workspaces: [{ id: 'ws-1', name: 'app', path: '/app' }],
+};
+const panelSession = {
+  id: 'pane-9',
+  workspaceId: 'ws-1',
+  title: 'MC-275',
+  kind: 'claude',
+  provider: 'claude',
+  model: 'opus',
+  status: 'running',
+  revision: 4,
+  updatedAt: '2026-12-08T00:00:00Z',
+  pendingPermissions: 0,
+  pendingQuestions: 0,
+  queued: 0,
+  terminal: false,
+} as MobileSessionSummary;
+function panelDetail(rows: Array<{ index: number; text: string; state: string }>): MobileSessionDetail {
+  return {
+    protocol: 1,
+    revision: 4,
+    session: panelSession,
+    entries: [],
+    permissions: [],
+    queued: [],
+    mighty: {
+      style: 'cli',
+      runs: [
+        {
+          id: 'run-1',
+          input: 'MC-275',
+          status: 'running',
+          blocks: [],
+          progress: {
+            title: 'Progress',
+            heading: 'Req 1',
+            request: 'MC-275',
+            stateWord: 'running',
+            status: 'running',
+            running: true,
+            hidden: 0,
+            rows,
+          },
+        },
+      ],
+    },
+  } as unknown as MobileSessionDetail;
+}
 
 describe('the Android module', () => {
   const dir = resolve(__dirname, '../../modules/live-progress/android/src/main/java/dev/mightycode/liveprogress');

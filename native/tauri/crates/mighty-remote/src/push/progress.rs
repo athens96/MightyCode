@@ -324,12 +324,16 @@ pub fn infer_phase(activity: Option<&AgentActivity>, fallback_text: &str, waitin
     if is_analyze_text(&lower) {
         return PHASE_ANALYZING;
     }
-    // Todo labels are often Korean, Japanese or Chinese: the step's kind picks the phase then, as on the phone.
-    match step_kind(fallback_text) {
+    PHASE_WORKING
+}
+
+/// The phase a plan step's kind suggests.
+fn phase_of_kind(kind: StepKind) -> &'static str {
+    match kind {
         StepKind::Analyze => PHASE_ANALYZING,
+        StepKind::Work => PHASE_WORKING,
         StepKind::Verify => PHASE_VERIFYING,
         StepKind::Finish => PHASE_FINISHING,
-        StepKind::Work => PHASE_WORKING,
     }
 }
 
@@ -356,15 +360,17 @@ struct TodoMetrics {
     all_completed: bool,
     /// The steps code ([`crate::push::steps`]); `None` for a plan longer than [`MAX_STEPS`].
     steps: Option<String>,
+    /// The kind of the item in progress, else of the next pending one.
+    current_kind: Option<StepKind>,
 }
 
-/// The text a todo item says what it does with: its content, else its active form.
-fn item_text(item: &TodoItem) -> &str {
-    item.content
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| item.active_form.as_deref().filter(|s| !s.trim().is_empty()))
-        .unwrap_or("")
+/// The text a todo item's kind is read from: the words the progress panel shows for it (mighty-graph `progress_of`), so
+/// the phone, which reads the kind from the panel's rows while it is open, gets the same kind. That is the active form of
+/// the item in progress, and the content of any other.
+fn item_text(item: &TodoItem, in_progress: bool) -> &str {
+    let content = item.content.as_deref().filter(|s| !s.trim().is_empty());
+    let active = item.active_form.as_deref().filter(|s| !s.trim().is_empty());
+    if in_progress { active.or(content) } else { content.or(active) }.unwrap_or("")
 }
 
 fn todo_metrics(todos: Option<&TodoProgress>) -> Option<TodoMetrics> {
@@ -407,20 +413,19 @@ fn todo_metrics(todos: Option<&TodoProgress>) -> Option<TodoMetrics> {
     let step = (completed + u32::from(in_progress > 0 || completed < total)).min(total).max(1);
     let weighted = (completed as f64) + if in_progress > 0 { 0.5 } else { 0.0 };
     let percent = ((weighted / total as f64) * 100.0).round().clamp(8.0, 95.0) as u8;
-    let steps = (items.len() <= MAX_STEPS).then(|| {
-        items
-            .iter()
-            .map(|item| {
-                let state = match item.status.as_deref().unwrap_or("pending") {
-                    "completed" => StepState::Done,
-                    "in_progress" => StepState::Current,
-                    _ => StepState::Pending,
-                };
-                step_code(step_kind(item_text(item)), state)
-            })
-            .collect()
-    });
-    Some(TodoMetrics { step, total, percent, label, all_completed, steps })
+    let state_of = |item: &TodoItem| match item.status.as_deref().unwrap_or("pending") {
+        "completed" => StepState::Done,
+        "in_progress" => StepState::Current,
+        _ => StepState::Pending,
+    };
+    let kind_of = |item: &TodoItem| step_kind(item_text(item, state_of(item) == StepState::Current));
+    let steps = (items.len() <= MAX_STEPS).then(|| items.iter().map(|item| step_code(kind_of(item), state_of(item))).collect());
+    let current_kind = items
+        .iter()
+        .find(|item| state_of(item) == StepState::Current)
+        .or_else(|| items.iter().find(|item| state_of(item) == StepState::Pending))
+        .map(kind_of);
+    Some(TodoMetrics { step, total, percent, label, all_completed, steps, current_kind })
 }
 
 fn phase_percent(phase: &str, activity_steps: usize) -> u8 {
@@ -494,7 +499,12 @@ pub fn extract_progress_snapshots(
                 todo_metrics(session.todo_progress.as_ref()).filter(|todos| !(turn_just_started && todos.all_completed))
             {
                 let hint = activity_hint.as_deref().or(todos.label.as_deref()).unwrap_or("");
-                let phase = infer_phase(activity, hint, waiting);
+                // English words in the activity or label pick the phase; when they leave it at working, the kind of the
+                // step in progress does (todo labels are often Korean, Japanese or Chinese). Never from the activity alone.
+                let phase = match (infer_phase(activity, hint, waiting), todos.current_kind) {
+                    (PHASE_WORKING, Some(kind)) => phase_of_kind(kind),
+                    (phase, _) => phase,
+                };
                 (Some(todos.step), Some(todos.total), todos.percent, todos.label, false, phase, todos.steps)
             } else {
                 let hint = activity_hint.as_deref().unwrap_or("");

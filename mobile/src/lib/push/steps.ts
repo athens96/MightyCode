@@ -58,10 +58,10 @@ export function stepsCode(steps: readonly ProgressStep[]): string {
 
 // Copied byte for byte from native/tauri/crates/mighty-remote/src/push/steps.rs: keep them in step. They run on lower-cased
 // text; an English keyword must start a word, CJK keywords match anywhere.
-const ANALYZE = String.raw`(?:^|[^a-z0-9_])(?:investigat|inspect|explor|reads?(?:[^a-z0-9_]|$)|reading|search|finds?(?:[^a-z0-9_]|$)|finding|look(?:s|ing)?\s+(?:at|into|for|over|through)|plan(?:s|ned|ning)?(?:[^a-z0-9_]|$)|design|research|analy[sz]|understand|diagnos|audit)|조사|확인|파악|분석|읽|찾|설계|검토|살펴|탐색|계획|調査|確認|把握|分析|読|探|検索|設計|計画|調べ|调查|确认|了解|阅读|查找|搜索|设计|规划|计划|查看|研究`;
+const ANALYZE = String.raw`(?:^|[^a-z0-9_])(?:investigat|inspect|explor|reads?(?:[^a-z0-9_]|$)|reading|search|finds?(?:[^a-z0-9_]|$)|finding|look(?:s|ing)?\s+(?:at|into|for|over|through)|plan(?:s|ned|ning)?(?:[^a-z0-9_]|$)|design|research|analy[sz]|understand|diagnos|audit)|조사|확인|파악|분석|읽|찾|설계|살펴|탐색|계획|調査|確認|把握|分析|読|探|検索|設計|計画|調べ|调查|确认|了解|阅读|查找|搜索|设计|规划|计划|查看|研究`;
 const WORK = String.raw`(?:^|[^a-z0-9_])(?:implement|edit|writ(?:e|es|ing)(?:[^a-z0-9_]|$)|wrote|rewrit|fix|add(?:s|ed|ing)?(?:[^a-z0-9_]|$)|creat|make(?:s)?(?:[^a-z0-9_]|$)|making|updat|refactor|chang|modif|renam|remov|delet|migrat|port(?:s|ed|ing)?(?:[^a-z0-9_]|$)|wire|wiring|replac|extract|introduc|draft)|구현|수정|작성|추가|만들|고치|고침|변경|반영|개선|리팩|삭제|제거|적용|바꾸|바꿔|옮기|実装|修正|作成|追加|変更|書き|書く|直す|直し|改善|削除|实现|修改|修复|编写|添加|新增|创建|更改|改进|删除|重构|替换`;
-const VERIFY = String.raw`(?:^|[^a-z0-9_])(?:test|check(?:s|ed|ing|list)?(?:[^a-z0-9_]|$)|verif|lint|typecheck|tsc(?:[^a-z0-9_]|$)|build|rebuild|compil|review|validat|clippy|jest|vitest|pytest|ci(?:[^a-z0-9_]|$)|qa(?:[^a-z0-9_]|$)|smoke)|검사|테스트|빌드|리뷰|검증|점검|컴파일|検証|テスト|ビルド|レビュー|検査|チェック|コンパイル|测试|检查|构建|编译|审查|验证|评审`;
-const FINISH = String.raw`(?:^|[^a-z0-9_])(?:commit|merg|releas|deploy|git\s+push|push(?:es|ed|ing)?\s+to|clean\s*up|wrap(?:s|ped|ping)?\s+up|report(?:s|ed|ing)?(?:[^a-z0-9_]|$)|publish|ship(?:s|ped|ping)?(?:[^a-z0-9_]|$)|finaliz|finish|hand\s*off|install(?:s|ed|ing)?\s+(?:the\s+)?(?:app|build|release|update)|update\s+(?:the\s+)?(?:task|ticket|issue)|close\s+(?:the\s+)?(?:task|ticket|issue))|커밋|병합|머지|배포|릴리스|릴리즈|정리|설치\s*대기|일감\s*(?:갱신|업데이트|완료)|보고|마무리|푸시|コミット|マージ|リリース|デプロイ|プッシュ|整理|報告|仕上げ|公開|提交|合并|发布|部署|推送|清理|报告|收尾`;
+const VERIFY = String.raw`(?:^|[^a-z0-9_])(?:test|check(?:s|ed|ing|list)?(?:[^a-z0-9_]|$)|verif|lint|typecheck|tsc(?:[^a-z0-9_]|$)|build|rebuild|compil|review|validat|clippy|jest|vitest|pytest|ci(?:[^a-z0-9_]|$)|qa(?:[^a-z0-9_]|$)|smoke)|(?:동작|빌드|테스트)\s*확인|검사|테스트|빌드|리뷰|검토|검증|점검|컴파일|検証|テスト|ビルド|レビュー|検査|チェック|コンパイル|测试|检查|构建|编译|审查|验证|评审`;
+const FINISH = String.raw`(?:^|[^a-z0-9_])(?:commit|merg|releas|deploy|git\s+push|push(?:es|ed|ing)?\s+to|clean\s*up|wrap(?:s|ped|ping)?\s+up|report(?:s|ed|ing)?(?:[^a-z0-9_]|$)|publish|ship(?:s|ped|ping)?(?:[^a-z0-9_]|$)|finaliz|finish|hand\s*off|install(?:s|ed|ing)?\s+(?:the\s+)?(?:app|build|release|update)|update\s+(?:the\s+)?(?:task|ticket|issue)|close\s+(?:the\s+)?(?:task|ticket|issue))|커밋|병합|머지|배포|릴리스|릴리즈|(?:변경|코드|작업)\s*정리|설치\s*대기|일감\s*(?:갱신|업데이트|완료)|(?:^|\s)보고|(?:결과|작업|완료)\s*보고|마무리|푸시|コミット|マージ|リリース|デプロイ|プッシュ|整理|報告|仕上げ|公開|提交|合并|发布|部署|推送|清理|报告|收尾`;
 const SEPARATORS = String.raw`[·•,，、;；/→&+]|->|\s(?:and|then)\s|\s및\s|그리고|然后|并且|そして`;
 
 /** The keyword patterns, exported so a test can hold them to the host's copy. */
@@ -97,7 +97,7 @@ function partKind(part: string): StepKind | undefined {
     if (last) {
       pattern.all.lastIndex = 0;
       for (let m = pattern.all.exec(part); m !== null; m = pattern.all.exec(part)) {
-        at = m.index;
+        at = m.index + m[0].length;
         if (m[0].length === 0) pattern.all.lastIndex += 1;
       }
     } else {
@@ -113,7 +113,8 @@ function partKind(part: string): StepKind | undefined {
  * The kind of a step from its text, in English, Korean, Japanese or Chinese; `work` when nothing matches. The rule (the
  * host's `step_kind` has the same one):
  * 1. The text is cut into parts at list separators (`·`, `,`, `/`, `、`, `→`, `&`, `+`, ` and `, ` then `, ` 및 `, ...).
- * 2. In each part the verb decides: the last keyword in a part with Hangul or kana (the verb comes last), otherwise the first.
+ * 2. In each part the verb decides: in a part with Hangul or kana (the verb comes last) the keyword that ends last wins
+ *    ("빌드 확인" is a check, "코드 확인" a look), otherwise the keyword that starts first.
  * 3. A compound step (two or more parts with a kind) takes the latest kind in the order analyze, work, verify, finish:
  *    "검사·커밋·맥 빌드 설치 대기" is a `finish` step.
  */

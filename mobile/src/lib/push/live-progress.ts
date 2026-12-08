@@ -450,8 +450,12 @@ export function inferPhaseFromText(text: string): PushProgressPhase {
   if (/(commit|merge|finish|cleanup|summary)/.test(lower)) {
     return 'finishing';
   }
-  // Steps are often in Korean, Japanese or Chinese: the step's kind picks the phase then.
-  switch (stepKindFromText(text)) {
+  return 'working';
+}
+
+/** The phase a plan step's kind suggests. */
+function phaseOfKind(kind: StepKind): PushProgressPhase {
+  switch (kind) {
     case 'analyze':
       return 'analyzing';
     case 'verify':
@@ -624,8 +628,8 @@ export function buildSettledProgressSpec(
     percent: fallbackPercent,
     step: message.progress?.step ?? previous?.step,
     total: message.progress?.total ?? previous?.total,
-    // The previous steps only go with the previous count: a result that brings its own progress brings its own steps.
-    steps: message.progress ? message.progress.steps : previous?.steps,
+    // The steps go with the count they came with: a result that brings its own count brings its own steps.
+    steps: message.progress?.total !== undefined ? message.progress.steps : previous?.steps,
     label: message.progress?.label,
     startedAtMs: message.progress?.startedAtMs ?? previous?.startedAtMs ?? (Date.parse(message.at) || undefined),
     indeterminate: false,
@@ -641,10 +645,13 @@ export function buildSettledProgressSpec(
   });
 }
 
+/** The panel's "3. " step number (`graph.step.title`), which is not part of what the step says. */
+const ROW_NUMBER = /^\s*\d+\.\s+/;
+
 /**
  * Every plan step from the host's progress panel rows: the rows are a window of the plan (each knows its place, `index`),
  * so steps before the first row are done and steps after the last are pending, of unknown kind. A row's kind comes from its
- * text, its state from the row's.
+ * text without the step number (the host reads the same words for the push), its state from the row's.
  */
 function stepsFromRows(rows: readonly MobileProgressRow[], hidden: number): ProgressStep[] {
   const firstIndex = rows[0]?.index;
@@ -653,7 +660,7 @@ function stepsFromRows(rows: readonly MobileProgressRow[], hidden: number): Prog
   for (let i = 0; i < before; i += 1) steps.push({ kind: 'work', state: 'done' });
   for (const row of rows) {
     const state = row.state === 'done' ? 'done' : row.state === 'current' || row.state === 'failed' ? 'current' : 'pending';
-    steps.push({ kind: stepKindFromText(row.text), state });
+    steps.push({ kind: stepKindFromText(row.text.replace(ROW_NUMBER, '')), state });
   }
   const total = rows.length + hidden;
   while (steps.length < total) steps.push({ kind: 'work', state: 'pending' });
@@ -737,6 +744,10 @@ export function buildLiveProgressFromSession(
       contentLine = label;
     }
     phase = isWaiting ? 'waiting' : inferPhaseFromText(latestActivity?.summary || currentRow?.text || '');
+    // When English words leave it at working, the kind of the step in progress picks the phase (as on the host); the
+    // activity or the preview alone never does.
+    const focusStep = next >= 0 ? steps[next] : undefined;
+    if (phase === 'working' && focusStep) phase = phaseOfKind(focusStep.kind);
     startedAtMs = rows[0]?.startedAt;
   } else if (detail?.verify && (detail.verify.status === 'running' || detail.verify.status === 'repairing')) {
     phase = isWaiting ? 'waiting' : 'verifying';
