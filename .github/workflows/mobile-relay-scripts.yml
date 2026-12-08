@@ -1,6 +1,8 @@
 name: Mobile, Relay & Scripts
 on:
+  # Pushes to main only: a pull request's branch runs once, as the pull request (MC-280).
   push:
+    branches: [main]
     paths:
       - 'relay/**'
       - 'phone-updates/**'
@@ -42,7 +44,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  # Cancel superseded PR runs; never cancel pushes or dispatches on main.
+  # Cancel superseded PR runs; never cancel a push (main's only) or a dispatch.
   group: mobile-relay-scripts-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.ref == 'refs/heads/main' && github.run_id || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
