@@ -15,7 +15,7 @@ use sha2::Sha256;
 
 use crate::push::planner::{COUNT_MEMORY, clip, one_line};
 use crate::push::seal::MAXIMUM_PLAINTEXT;
-use crate::push::steps::{MAX_STEPS, StepState, is_step_code, step_code, step_kind};
+use crate::push::steps::{MAX_STEPS, StepKind, StepState, is_step_code, step_code, step_kind};
 
 /// Wire `kind` for live progress updates.
 pub const PROGRESS: &str = "progress";
@@ -324,7 +324,13 @@ pub fn infer_phase(activity: Option<&AgentActivity>, fallback_text: &str, waitin
     if is_analyze_text(&lower) {
         return PHASE_ANALYZING;
     }
-    PHASE_WORKING
+    // Todo labels are often Korean, Japanese or Chinese: the step's kind picks the phase then, as on the phone.
+    match step_kind(fallback_text) {
+        StepKind::Analyze => PHASE_ANALYZING,
+        StepKind::Verify => PHASE_VERIFYING,
+        StepKind::Finish => PHASE_FINISHING,
+        StepKind::Work => PHASE_WORKING,
+    }
 }
 
 fn is_verify_text(lower: &str) -> bool {

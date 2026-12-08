@@ -3,7 +3,8 @@
 
 use mighty_core::model::{RunSession, TodoItem, TodoProgress, Workspace};
 use mighty_remote::push::progress::{
-    self, LiveProgress, LiveProgressMessage, LiveProgressPlanner, LiveProgressSnapshot, PHASE_WORKING, PROGRESS,
+    self, LiveProgress, LiveProgressMessage, LiveProgressPlanner, LiveProgressSnapshot, PHASE_ANALYZING, PHASE_FINISHING, PHASE_VERIFYING,
+    PHASE_WORKING, PROGRESS,
 };
 use mighty_remote::push::seal;
 use mighty_remote::push::steps::{MAX_STEPS, StepKind, StepState, is_step_code, step_code, step_kind};
@@ -127,6 +128,15 @@ fn a_compound_step_takes_its_latest_kind() {
     // Words that only look like a keyword.
     assert_eq!(step_kind("Add push notifications"), StepKind::Work);
     assert_eq!(step_kind("Show the latest result"), StepKind::Work);
+}
+
+#[test]
+fn a_korean_todo_label_picks_the_phase_the_english_words_miss() {
+    assert_eq!(progress::infer_phase(None, "코드베이스 조사", false), PHASE_ANALYZING);
+    assert_eq!(progress::infer_phase(None, "변경 검증", false), PHASE_VERIFYING);
+    assert_eq!(progress::infer_phase(None, "검사·커밋·맥 빌드 설치 대기", false), PHASE_FINISHING);
+    assert_eq!(progress::infer_phase(None, "알림 렌더러 구현", false), PHASE_WORKING);
+    assert_eq!(progress::infer_phase(None, "", false), PHASE_WORKING);
 }
 
 #[test]
