@@ -13,13 +13,25 @@ name: Native clients — Tauri (0.5)
 on:
   push:
     branches: [feat/tauri, mac-base]
+  # A pull request's only Rust checks (native-macos.yml and native-windows.yml run theirs on main's pushes only), so these paths
+  # are scripts/ci-changes.sh's rust_paths, everything the Rust workspace builds, tests or reads, plus this workflow (MC-280).
   pull_request:
     paths:
       - 'native/tauri/**'
-      - 'native/windows/web/**'
+      - 'native/windows/**'
       - 'native/contracts/**'
       - 'locales/**'
+      - 'styles/**'
+      - 'assets/**'
+      - 'mods/**'
+      - 'docs/help/**'
+      - 'scripts/fixtures/**'
+      - 'scripts/fetch-ghosttykit.sh'
+      - 'scripts/ci-changes.sh'
+      - 'VERSION'
       - '.github/workflows/native-tauri.yml'
+      - '.github/workflows/native-windows.yml'
+      - '.github/workflows/native-macos.yml'
   workflow_dispatch:
     inputs:
       notarize_dry_run:

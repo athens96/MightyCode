@@ -29,6 +29,7 @@ case "$platform" in
   windows) other='^(relay/)'; shared='^$' ;;
   *) echo "unknown platform $platform" >&2; exit 2 ;;
 esac
+# native-tauri.yml's pull_request paths cover the same files (scripts/tests/test-ci-changes.sh checks it).
 rust_paths='^(native/(tauri|windows|contracts)/|locales/|styles/|assets/|mods/|docs/help/|scripts/fixtures/|scripts/fetch-ghosttykit\.sh$|scripts/ci-changes\.sh$|VERSION$|\.github/workflows/native-(windows|macos)\.yml$)'
 # What a release commit may change and still skip the Rust checks (see the header).
 version_only='^(VERSION|CHANGELOG\.md|native/tauri/Cargo\.lock|native/tauri/src-tauri/Cargo\.toml|release/.+)$'

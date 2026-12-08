@@ -156,4 +156,27 @@ expect "pull request" "$(decide "$repo" macos pull_request "" "")" "run=true rus
 expect "workflow_dispatch (macOS)" "$(decide "$repo" macos workflow_dispatch "" "")" "run=true rust=true help=true"
 expect "workflow_dispatch (Windows)" "$(decide "$repo" windows workflow_dispatch "" "")" "run=true rust=true help=false"
 
+# 9. A pull request's Rust checks are native-tauri.yml's alone, so its pull_request paths take every file rust_paths names: one
+#    file under each of rust_paths' entries must match both.
+rust_paths="$(sed -n "s/^rust_paths='\(.*\)'$/\1/p" "$SCRIPT")"
+[[ -n "$rust_paths" ]] || fail "rust_paths was not found in ci-changes.sh"
+tauri_paths="$(awk '/^  pull_request:/ { on = 1; next } on && /^  [a-z_]+:/ { exit } on && /^      - / { print }' \
+  "$PROJECT_ROOT/.github/workflows/native-tauri.yml" | sed "s/^      - '\(.*\)'$/\1/")"
+[[ -n "$tauri_paths" ]] || fail "native-tauri.yml's pull_request paths were not found"
+for file in native/tauri/src-tauri/src/main.rs native/windows/web/src/App.tsx native/windows/other.txt \
+  native/contracts/a.json locales/ko.json styles/a/style.json assets/icons/a.png mods/a/b.js docs/help/ko/a.md \
+  scripts/fixtures/a.json scripts/fetch-ghosttykit.sh scripts/ci-changes.sh VERSION \
+  .github/workflows/native-windows.yml .github/workflows/native-macos.yml; do
+  grep -Eq "$rust_paths" <<<"$file" || fail "$file is not in ci-changes.sh's rust_paths (update this list with it)"
+  covered=false
+  while IFS= read -r pattern; do
+    # GitHub's ** and * both stand for any characters here; the paths use no other glob.
+    glob="${pattern//\*\*/*}"
+    # shellcheck disable=SC2053
+    if [[ "$file" == $glob ]]; then covered=true; break; fi
+  done <<<"$tauri_paths"
+  [[ "$covered" == true ]] || fail "native-tauri.yml's pull_request paths miss $file, which ci-changes.sh's rust_paths names"
+done
+echo "ok - native-tauri.yml's pull_request paths cover rust_paths"
+
 echo "PASS: ci-changes.sh skips the Rust checks only for a release commit that bumps the version and nothing else"
