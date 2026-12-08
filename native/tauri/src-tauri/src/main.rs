@@ -70,6 +70,8 @@ mod logfile;
 mod loop_rounds;
 mod loops;
 #[cfg(test)]
+mod loops_mc266_tests;
+#[cfg(test)]
 mod loops_v070_tests;
 #[cfg(test)]
 mod loops_v071_tests;

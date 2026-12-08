@@ -162,23 +162,7 @@ fn find(host: &Host, id: &str) -> Option<LoopRecord> {
 /// Keeps `record` (replacing the one of its id, else first) and tells the page. Past [`loops::MAXIMUM_LOOPS_KEPT`] the oldest finished
 /// ones go.
 fn save(host: &Arc<Host>, record: &LoopRecord) {
-    let dropped = with_store(host, |s| {
-        match s.loops.iter_mut().find(|l| l.id == record.id) {
-            Some(slot) => *slot = record.clone(),
-            None => s.loops.insert(0, record.clone()),
-        }
-        let mut dropped = Vec::new();
-        while s.loops.len() > loops::MAXIMUM_LOOPS_KEPT {
-            // MC-249: the oldest completed one first (its bot is gone), then the oldest finished.
-            let Some(index) =
-                s.loops.iter().rposition(|l| l.completed_at.is_some()).or_else(|| s.loops.iter().rposition(|l| l.state.finished()))
-            else {
-                break;
-            };
-            dropped.push(s.loops.remove(index).id);
-        }
-        (dropped, true)
-    });
+    let dropped = with_store(host, |s| (keep_record(s, record), true));
     for id in dropped {
         if let Some(file) = guard_path(host, &id) {
             let _ = std::fs::remove_file(file);
@@ -186,6 +170,26 @@ fn save(host: &Arc<Host>, record: &LoopRecord) {
         crate::loop_rounds::forget(host, &id);
     }
     push(host);
+}
+
+/// [`save`]'s edit of the store: `record` replaces the one of its id (else goes first), and past [`loops::MAXIMUM_LOOPS_KEPT`] the
+/// oldest finished ones go. Their ids.
+pub(crate) fn keep_record(s: &mut Store, record: &LoopRecord) -> Vec<String> {
+    match s.loops.iter_mut().find(|l| l.id == record.id) {
+        Some(slot) => *slot = record.clone(),
+        None => s.loops.insert(0, record.clone()),
+    }
+    let mut dropped = Vec::new();
+    while s.loops.len() > loops::MAXIMUM_LOOPS_KEPT {
+        // MC-249: the oldest completed one first (its bot is gone), then the oldest finished.
+        let Some(index) =
+            s.loops.iter().rposition(|l| l.completed_at.is_some()).or_else(|| s.loops.iter().rposition(|l| l.state.finished()))
+        else {
+            break;
+        };
+        dropped.push(s.loops.remove(index).id);
+    }
+    dropped
 }
 
 /// Active (running or paused) loop currently associated with `pane`, if any.

@@ -505,9 +505,16 @@ pub fn rounds(host: &Host, snapshot: &AppSnapshot, id: &str, allowed: Option<&[S
     crate::loops::rounds_value(host, id).ok_or_else(|| refusal(404, l.get("loop.host.error.notFound")))
 }
 
-/// [`mighty_remote::phone::desk::PhoneDesk::loop_action`]: pause, resume, stop, note, forget, draft, or start a loop.
-pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRequest) -> Result<Value, MobileError> {
-    let l = host.locale;
+/// MC-246: what [`act`] decides before it touches any loop: the request parsed, the loop (by `workspace_of`, its workspace in the
+/// loop store) or the workspace it names held to what the phone sees, and the work-starting verbs refused while the computer's Loops
+/// switch (`enabled`) is off. The action to carry out.
+pub(crate) fn admit(
+    request: &MobileLoopRequest,
+    snapshot: &AppSnapshot,
+    enabled: bool,
+    workspace_of: impl Fn(&str) -> Option<String>,
+    l: &mighty_core::locale::Locale,
+) -> Result<LoopAction, MobileError> {
     let action = parse(&request.id, &request.verb, &request.body)?;
     let allowed = request.allowed.as_deref();
     let visible_ids: Vec<String> = match &action {
@@ -525,12 +532,16 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRe
                 Vec::new()
             }
         }
-        _ => crate::loops::workspace_of(host, action.id())
-            .filter(|ws| sees(snapshot, allowed, ws))
-            .map(|_| vec![action.id().to_string()])
-            .unwrap_or_default(),
+        _ => workspace_of(action.id()).filter(|ws| sees(snapshot, allowed, ws)).map(|_| vec![action.id().to_string()]).unwrap_or_default(),
     };
-    check_with_enabled(&action, crate::loops::enabled(host), &visible_ids, &request.device, &l)?;
+    check_with_enabled(&action, enabled, &visible_ids, &request.device, l)?;
+    Ok(action)
+}
+
+/// [`mighty_remote::phone::desk::PhoneDesk::loop_action`]: pause, resume, stop, note, forget, draft, or start a loop.
+pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRequest) -> Result<Value, MobileError> {
+    let l = host.locale;
+    let action = admit(&request, snapshot, crate::loops::enabled(host), |id| crate::loops::workspace_of(host, id), &l)?;
     let busy = |words: String| refusal(409, words);
     let record = match action {
         LoopAction::Pause(id) => {
