@@ -4,7 +4,8 @@
 //!
 //! The server is hyper's HTTP/1.1 on `127.0.0.1:0` (C#: Kestrel with 64 connections, 8 KiB of headers, 5 s to send them).
 //! Deviation: each connection closes after its response (Kestrel keeps one open for a second), which every client handles. As
-//! Kestrel does, a body an early answer left unread is read and dropped first (up to 1 MiB, 5 s), so the client gets the answer.
+//! Kestrel does, a body an early answer left unread is read and dropped first (up to 1 MiB, 5 s), so the client gets the answer; a
+//! 401 or 403 is answered at once and what is left of its body is read after the answer, before the connection closes (MC-264).
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
@@ -388,13 +389,17 @@ async fn start(inner: Arc<Inner>, port: u16) -> std::io::Result<Host> {
                     let inner = inner.clone();
                     async move { Ok::<_, Infallible>(handle(&inner, remote, request).await) }
                 });
-                let _ = http1::Builder::new()
+                let served = http1::Builder::new()
                     .timer(TokioTimer::new())
                     .header_read_timeout(Duration::from_secs(5))
                     .max_buf_size(8192)
                     .keep_alive(false)
                     .serve_connection(TokioIo::new(stream), service)
+                    .without_shutdown()
                     .await;
+                if let Ok(parts) = served {
+                    linger(parts.io.into_inner()).await;
+                }
                 drop(slot);
             });
         }
@@ -421,6 +426,32 @@ async fn drain(body: &mut Incoming) {
                 return;
             }
             left -= length;
+        }
+    })
+    .await;
+}
+
+/// How long a connection whose answer is written waits for the client to close before it is closed anyway ([`linger`]).
+const LINGER: Duration = Duration::from_secs(5);
+
+/// MC-264: the end of a connection whose answer is written. Closing a socket with bytes it has not read sends a reset instead of a
+/// normal close, and a reset makes the client lose an answer it has not read yet (always on Windows: `no status line: ""` in the
+/// tests). A 401 or 403 is sent before the body is read, so the body is still coming: the host stops writing (the client sees the
+/// end of the answer), then reads and drops what is left until the client closes, at most [`DRAIN_LIMIT`] bytes for at most
+/// [`LINGER`]. The answer itself is not delayed.
+async fn linger(mut stream: tokio::net::TcpStream) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    if stream.shutdown().await.is_err() {
+        return;
+    }
+    let mut left = DRAIN_LIMIT;
+    let mut buffer = [0u8; 8192];
+    let _ = tokio::time::timeout(LINGER, async {
+        while left > 0 {
+            match stream.read(&mut buffer).await {
+                Ok(0) | Err(_) => return,
+                Ok(read) => left = left.saturating_sub(read),
+            }
         }
     })
     .await;
