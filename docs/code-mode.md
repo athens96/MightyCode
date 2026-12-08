@@ -1,6 +1,6 @@
 # Claude 코드 모드 (실험): 쓸 때와 안 쓸 때
 
-> 코드: `native/tauri/crates/mighty-run/src/code_mode.rs`. 테스트: `native/tauri/crates/mighty-run/tests/code_mode.rs`, `native/tauri/crates/mighty-run/tests/code_mode_continued.rs`, `native/tauri/crates/mighty-run/tests/code_mode_refusal.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh_told.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh_nested.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh_long_record.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh_other_clis.rs`, `native/tauri/crates/mighty-core/tests/terminal_code_mode.rs`. 일감: MC-194(묶음), MC-195(판단), MC-196(코드 모드 세션 이어가기), MC-197(터미널 창 스위치), MC-199(실물 표본), MC-200(거절 안내), MC-205(SSH 워크스페이스), MC-215(SSH 창 알림), MC-219(SSH 가장 새 줄).
+> 코드: `native/tauri/crates/mighty-run/src/code_mode.rs`. 테스트: `native/tauri/crates/mighty-run/tests/code_mode.rs`, `native/tauri/crates/mighty-run/tests/code_mode_continued.rs`, `native/tauri/crates/mighty-run/tests/code_mode_refusal.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh_told.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh_nested.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh_long_record.rs`, `native/tauri/crates/mighty-run/tests/code_mode_ssh_other_clis.rs`, `native/tauri/crates/mighty-run/tests/code_mode_pane.rs`, `native/tauri/crates/mighty-core/tests/terminal_code_mode.rs`, `native/tauri/crates/mighty-core/tests/pane_code_mode.rs`. 일감: MC-194(묶음), MC-195(판단), MC-196(코드 모드 세션 이어가기), MC-197(터미널 창 스위치), MC-199(실물 표본), MC-200(거절 안내), MC-205(SSH 워크스페이스), MC-215(SSH 창 알림), MC-219(SSH 가장 새 줄), MC-204(에이전트 창의 새 세션 스위치).
 > 조사일 2026-12-02, Claude Code 2.1.334. 출처: [공식 문서](https://code.claude.com/docs/en/code-mode)와 아래 "재 본 것".
 
 코드 모드는 Claude Code 2.1.323에 들어온 실험 기능이다. Claude가 도구를 하나씩 부르는 대신 JavaScript 한 덩어리를 써서 여러 도구 호출을 한 번에 실행한다. 그 코드는 `REPL`이라는 도구 하나로 실행되고, 코드 안의 셸 명령·파일 편집·MCP 호출은 원래 도구 이름(`Bash`, `Edit` 등)으로 권한 규칙과 `PreToolUse` 훅을 거친다. 실험 기능이라 언제든 바뀌거나 없어질 수 있다.
@@ -21,7 +21,10 @@
 
 | 실행 | 판단 | 실행에 적는 값 |
 | --- | --- | --- |
-| 헤드리스: 에이전트 창, 루프, 봇, 위임 자식, 한 번짜리 읽기(모델 목록, 조언, 작업 지도, 커밋 메시지) | `Skip(Headless)` | 환경에 `0` |
+| 헤드리스: 에이전트 창(코드 모드 세션 이어가기와 새 세션 스위치는 아래 줄), 루프, 봇, 위임 자식, 한 번짜리 읽기(모델 목록, 조언, 작업 지도, 커밋 메시지) | `Skip(Headless)` | 환경에 `0` |
+| 에이전트 창에서 사람이 시작하는 새 Claude 세션, 실험실 스위치를 켰고 앱이 찾은 CLI가 2.1.323 이상이거나 버전을 모름 (MC-204) | `Use` | 환경에 `1`, `--settings`의 `env`에 `1` |
+| 위와 같은 새 세션, 스위치가 꺼짐(기본) | `Skip(NotChosen)` | 환경에 `0` |
+| 위와 같은 새 세션, 스위치를 켰지만 앱이 찾은 CLI가 2.1.323 미만 | `Skip(VersionTooOld)` | 환경에 `0` (스위치 설명이 까닭을 알림) |
 | 코드 모드로 진행한 세션을 이어가는 에이전트 창 실행 (MC-196) | `Use` | 환경에 `1`, `--settings`의 `env`에 `1` |
 | SSH 워크스페이스의 Claude 실행 | `Skip(Headless)` | `0`을 먼 쪽에 전달(`ssh::FORWARDED_ENV`) |
 | SSH 워크스페이스의 Codex·pi·Antigravity 실행 | 해당 없음 | 이 컴퓨터의 값은 보내지 않음: 먼 쪽 머신의 값 그대로 |
@@ -31,7 +34,7 @@
 | 터미널 창, 스위치를 켰지만 앱이 찾은 CLI가 2.1.323 미만 | `Skip(VersionTooOld)` | 건드리지 않음 |
 | SSH 기기의 터미널 창, 에이전트 창에 딸린 터미널 | 판단하지 않음 | 건드리지 않음 |
 
-- **헤드리스는 왜 끄나.** 아무도 그 실행에 코드 모드를 고르지 않았기 때문이다. 코드 모드로 만든 세션은 그 뒤로 코드 모드로만 이어갈 수 있어서, 앱이 말없이 켜면 그 세션의 앞날이 묶인다. 그리고 `0`은 다른 곳의 `1`을 이기므로, 사용자의 셸이나 설정에 있는 값이 앱 실행에 새어 들지 않는다. 기술적으로 못 여는 것은 아니다(아래 "재 본 것"). 에이전트 창에서 고를 수 있게 하는 일은 MC-204이다.
+- **헤드리스는 왜 끄나.** 아무도 그 실행에 코드 모드를 고르지 않았기 때문이다. 코드 모드로 만든 세션은 그 뒤로 코드 모드로만 이어갈 수 있어서, 앱이 말없이 켜면 그 세션의 앞날이 묶인다. 그리고 `0`은 다른 곳의 `1`을 이기므로, 사용자의 셸이나 설정에 있는 값이 앱 실행에 새어 들지 않는다. 기술적으로 못 여는 것은 아니다(아래 "재 본 것"). 에이전트 창의 새 세션만은 사람이 실험실 스위치로 고를 수 있다(MC-204, 아래 "에이전트 창의 스위치").
 - **이어가는 실행은 왜 켜나 (MC-196).** Claude Code는 코드 모드 세션을 코드 모드 없이 이어가기를 거절한다. 그 세션을 이어갈 길이 그것뿐이다. 실행을 시작할 때 `code_mode::recorded`가 이어갈 세션의 기록(`<Claude 폴더>/projects/*/<세션>.jsonl`)에서 `{"type":"repl-mode","replMode":true}` 줄을 찾는다. 기록의 앞뒤 1 MiB씩만 읽고, 읽은 마지막 줄이 기준이다. 포크한 창의 첫 실행(`--fork-session`)도 원본 세션의 기록으로 같은 판단을 한다.
 - **터미널에서 안 쓸 때는 왜 건드리지 않나.** 터미널 창은 사용자의 셸이다. 사용자가 직접 켠 값은 그대로 둔다.
 - **버전을 모르면 왜 쓰나.** 앱이 CLI를 아직 찾지 않았거나 못 찾았어도 터미널의 `PATH`에는 `claude`가 있을 수 있다. 코드 모드가 없는 CLI는 이 변수를 무시하므로 넣어서 잃는 것이 없다. 반대로 건너뛰면 스위치를 켰는데도 조용히 안 켜지는 경우가 생긴다.
@@ -76,6 +79,21 @@
 - 앱이 찾은 Claude Code가 2.1.323 미만이면 스위치 설명이 그 버전과 함께 업데이트가 필요하다고 알려 주고, 변수는 넣지 않는다.
 - SSH 기기의 터미널 창에는 적용되지 않는다. 앱은 먼 쪽 셸에 환경을 전달하지 않는다. 에이전트 창에 딸린 터미널(에이전트가 명령을 실행하는 곳)에도 적용되지 않는다.
 - 실험 기능이라 공개 도움말과 사이트에는 쓰지 않았다.
+
+## 에이전트 창의 스위치 (MC-204)
+
+설정 › 실험실의 **에이전트 창의 새 세션을 코드 모드로 시작 (실험)**. 터미널 창 스위치 바로 아래에 있다. 기본은 꺼짐이고 상태 파일에 `paneCodeMode`로 저장된다(한 번도 바꾸지 않았으면 쓰지 않는다).
+
+- 켜면 그 뒤에 **이 컴퓨터의 에이전트 창에서 사람이 시작하는 새 Claude 세션**이 코드 모드로 시작한다(`code_mode::Surface::Pane`). 실행을 받을 때(`RunService::launch`) `code_mode::starts_pane_session`과 `Launch::pane(스위치, 앱이 찾은 CLI 버전)`으로 정해 실행 요청의 `pane_code_mode`에 적는다. 이 값은 저장하지 않고 원격의 JSON에서 읽지도 않는다. 실행 관리자는 이 값이 있는 새 세션에 `code_mode`를 켜서 `--settings`의 `env`와 환경에 `1`을 넣는다.
+- 창에는 CLI가 세션 이름을 알려 준 때(스트림의 `session_id`) 한 줄을 남긴다(`run.notice.codeModeStarted`): 이 세션이 코드 모드(실험)로 시작했고 앞으로도 코드 모드로만 이어진다는 말이다. CLI가 시작하지 못해 세션이 생기지 않으면 아무 말도 하지 않는다. 앱이 찾은 CLI가 코드 모드가 있는 버전(2.1.323 이상)으로 확인될 때만 알린다: 실행을 받을 때 버전을 아직 몰라 켰는데 실행하면서 찾은 CLI가 그보다 오래되었으면, 변수는 들어가지만(그 CLI는 무시한다) 알리지 않는다.
+- 알림은 창과 세션의 쌍마다 한 번이다(MC-214와 같은 기억, `code_mode_told`). 다음 차례에 그 세션을 이어갈 때(MC-196의 기록 판단으로 코드 모드)는 "이어갑니다" 알림(`codeModeContinued`)을 다시 하지 않는다. 같은 창이 나중에 다른 코드 모드 세션을 이어가면 그 세션은 따로 "이어갑니다"를 알린다. 창을 닫으면 그 창의 기억을 지운다. 앱을 다시 열면 이어가는 실행이 한 번 다시 알린다(MC-214와 같다).
+- **코드 모드로 시작한 세션은 그 뒤로 코드 모드로만 이어갈 수 있다.** 스위치를 다시 꺼도 이미 시작한 세션은 기록을 따라 코드 모드로 이어간다. 스위치는 새 세션에만 쓰인다.
+- 적용하지 않는 실행(표시): 세션을 이어가거나 포크하는 실행(`resume_id`, `fork_session`: 기록이 정함), 루프와 봇(창의 `bot`; 루프의 창에도 붙는다), 예약·트리거 실행(`unattended`), 위임 자식과 비교 실행의 자식(`parent_session_id`, `compare_member`), 백그라운드에서 이어받은 실행(`adopted`), 사용 한도 뒤 앱이 스스로 보내는 첫 실행(이어받는 창의 `continued_from` 인계, 같은 창의 인라인 인계), 원격·SSH 워크스페이스, 다른 CLI와 셸 창. 원격 컴퓨터가 이 컴퓨터의 공유 워크스페이스에 보내는 실행은 `RunService::launch`를 거치지 않으므로 해당하지 않는다. 스위치 설명은 이것을 "앱이 스스로 시작하는 실행(루프, 봇, 예약 실행, 위임한 자식 창, 비교 실행)과 SSH 워크스페이스"로 줄여 말한다.
+- 이 실행들이 새 세션을 코드 모드로 시작하지 않을 뿐이다. 코드 모드로 시작한 세션을 루프나 예약 실행이 이어가면 그 실행은 기록에 따라 코드 모드를 쓴다(MC-196, `Surface::Continued`). 스위치 설명도 그렇게 말한다.
+- 사람이 고른 일감에서 바로 보내는 창(연동 일감의 "바로 시작")과 로그인 뒤 다시 보내는 요청은 사람이 시작한 새 세션이라 적용한다.
+- 앱이 찾은 Claude Code가 2.1.323 미만이면 스위치 설명이 그 버전과 함께 업데이트가 필요하다고 알려 주고(`settings.agents.paneCodeModeOldCli`), 실행은 `0`으로 시작한다. 앱이 아직 CLI를 찾지 않았으면 버전을 모르는 것으로 보고 켠다(코드 모드가 없는 CLI는 변수를 무시한다). 스위치를 켜면 앱이 Claude CLI를 한 번 찾아 둔다.
+- 실험 기능이라 공개 도움말과 사이트에는 쓰지 않았다.
+- **아직 재지 않은 것:** 긴 작업에서 코드 모드와 보통 모드의 시간·토큰 비교. 아래 비교는 1분 안쪽의 작은 요청뿐이고, 실제 Claude 실행은 비용이 들어 이 일감에서 재지 않았다.
 
 ## 어떤 작업에 맞나
 
@@ -166,6 +184,8 @@ clean CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --print --max-turns 1 --resume
 
 ## 아직 모르는 것
 
+- **사용자 설정의 `1`이 헤드리스의 `0`을 이기는가.** 앱이 코드 모드를 쓰지 않는 실행은 프로세스 환경에만 `0`을 넣고 `--settings`에는 아무것도 넣지 않는다. 사용자의 `~/.claude/settings.json`의 `env`에 `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`이 있을 때 `--print` 실행에서 어느 쪽이 이기는지는 재지 않았다("한 곳이라도 `0`이면 이긴다"는 공식 문서의 말과 위 표의 `--settings`에 `1`·환경에 `0` 결과뿐이다). 실제 Claude 실행이 필요해 MC-204 검토에서 열린 질문으로 남겼다. 동작은 바꾸지 않았다.
+
 - 실제 SSH 기기에서의 동작. 먼 쪽 스크립트는 이 컴퓨터의 `sh`·`bash`·`zsh`와 stand-in `ssh`로만 돌려 봤다.
 - 코드 모드 실행에서 **질문 카드를 답하지 않고 거절**했을 때. 질문의 답, 계획의 승인·취소·다시 쓰기, 보통 도구의 거절은 쟀다.
-- 긴 작업에서의 이득. 위 비교는 1분 안쪽의 작은 요청이다.
+- 긴 작업에서의 이득(걸린 시간, 토큰). 위 비교는 1분 안쪽의 작은 요청이다. 에이전트 창 스위치(MC-204)를 넣은 뒤에도 재지 않았다.

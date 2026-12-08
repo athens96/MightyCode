@@ -83,6 +83,7 @@ import {
   whyProgressNow,
   whyTurn,
 } from '@/lib/loops';
+import { loopWhyStopped } from '@/lib/loop-stop';
 import { mergeConfirmText, parseWarnings } from '@/lib/merge-checks';
 import { useHostsStore } from '@/store/hosts';
 import { useHostClient, useHostState } from '@/store/live';
@@ -663,6 +664,8 @@ export default function LoopDetailScreen() {
   const long = loop ? ranLong(loop, now) : false;
   const phaseLabel = loop?.state === 'running' ? phaseWords(loop.phase, t) : '';
   const stopLabel = loop ? pauseReasonWords(loop, t) || stopReasonWords(loop.stopReason, t) : '';
+  // MC-274: a loop that failed or was stopped says why in a sentence, and what to do.
+  const whyStopped = loop ? loopWhyStopped(loop, t) : null;
   const showReasonChip =
     Boolean(stopLabel) && !(loop?.state === 'passed' && loop?.stopReason === 'passed' && !loop?.pauseReason);
   const guardFlags = loop?.guard?.flags ?? [];
@@ -970,6 +973,26 @@ export default function LoopDetailScreen() {
                   ) : null}
                 </View>
                 <Text style={styles.warnText}>{t(pauseGuideKey(loop))}</Text>
+              </View>
+            ) : null}
+
+            {whyStopped ? (
+              <View style={styles.card} testID="loop-why-stopped">
+                <View style={styles.inlineRow}>
+                  <StatusDot tone={chip!.tone} />
+                  <Text style={styles.checkName}>{t('loop.ui.why.title')}</Text>
+                </View>
+                {whyStopped.sentences.map((sentence, index) => (
+                  <Text key={index} style={styles.goal}>{sanitizeDisplayText(sentence)}</Text>
+                ))}
+                {whyStopped.fixes.length > 0 ? (
+                  <View style={styles.infoBox}>
+                    <Text style={styles.sectionLabel}>{t('loop.ui.why.fixTitle')}</Text>
+                    {whyStopped.fixes.map((fix) => (
+                      <Text key={fix} style={styles.infoText}>{'• '}{fix}</Text>
+                    ))}
+                  </View>
+                ) : null}
               </View>
             ) : null}
 

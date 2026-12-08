@@ -87,6 +87,11 @@ pub struct StartRunRequest {
     /// run has it on ([`crate::code_mode::Surface::Continued`]). Set as the run starts, from the session's record on this computer
     /// ([`crate::code_mode::recorded`]); never saved, never read from a remote's JSON.
     pub code_mode: bool,
+    /// MC-204: this run starts a new Claude session the person asked for in an agent pane on this computer, with 실험실's "에이전트 창의
+    /// 새 세션을 코드 모드로 시작" on and a CLI not known to be too old ([`crate::code_mode::Surface::Pane`],
+    /// [`crate::code_mode::starts_pane_session`]): it has Code Mode on, as [`StartRunRequest::code_mode`] has it. Set when the run is
+    /// accepted; never saved, never read from a remote's JSON.
+    pub pane_code_mode: bool,
     /// MC-3: the pane takes back a run an earlier app kept running in the background daemon ([`crate::service::RunService::adopt`]):
     /// the child is the daemon's (attached, not started), its output read from where that app stopped reading, and nothing is written
     /// to it before the person answers (no prompt, no handshake's prompt). Never saved, never read from a remote's JSON.
@@ -161,6 +166,7 @@ impl StartRunRequest {
             memory_context: None,
             fork_session: false,
             code_mode: false,
+            pane_code_mode: false,
             adopted: false,
             kept: None,
             handoff_prefix: None,
