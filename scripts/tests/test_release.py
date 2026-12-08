@@ -864,6 +864,12 @@ class RunnerNotAcquiredTests(unittest.TestCase):
         notes = {5: NO_RUNNER_NOTES, 6: [{"message": "The operation was canceled."}], 7: NO_RUNNER_NOTES}
         self.assertEqual(release.classify_jobs(jobs, notes.get), {"failed": ["macos", "windows", "timed"], "no_runner": []})
 
+    def test_a_job_a_newer_run_cancelled_is_not_a_runner_shortage(self):
+        # Run 47862702727's macos-tests: cancelled for PR #78's newer run, with the capacity notice beside it.
+        notes = [{"message": "Canceling since a higher priority waiting request for native-macos-pr-78 exists"}, NO_RUNNER_NOTES[1]]
+        jobs = [job(8, "macos-tests", "cancelled", steps=0)]
+        self.assertEqual(release.classify_jobs(jobs, lambda _: notes), {"failed": ["macos-tests"], "no_runner": []})
+
     def test_unreadable_annotations_count_as_a_real_failure(self):
         with patch.object(release, "sh", side_effect=release.ReleaseError("gh api failed")):
             self.assertEqual(release.job_annotations(3), [])

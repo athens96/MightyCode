@@ -706,6 +706,9 @@ def build_skipped(run_id):
 # GitHub's annotations on a job that never got a hosted runner (0.7.4's notarize-macos on macos-latest, MC-272): the job
 # is cancelled after about 15 minutes in the queue and runs no step. Matched lower-case.
 NO_RUNNER_MARKS = ("was not acquired by runner", "due to capacity constraints")
+# A job a newer run of the same concurrency group cancelled: GitHub may also leave the capacity notice on it, but it is no
+# runner shortage.
+PREEMPTED_MARK = "higher priority waiting request"
 JOB_OK = {"success", "skipped", "neutral"}
 
 
@@ -722,7 +725,8 @@ def classify_jobs(jobs, annotations):
         ran = any(s.get("conclusion") not in (None, "", "skipped") for s in job.get("steps") or [])
         messages = [] if ran or conclusion not in ("cancelled", "failure") else \
             [str(n.get("message", "")).lower() for n in annotations(job.get("databaseId")) or []]
-        if any(mark in m for m in messages for mark in NO_RUNNER_MARKS):
+        preempted = any(PREEMPTED_MARK in m for m in messages)
+        if not preempted and any(mark in m for m in messages for mark in NO_RUNNER_MARKS):
             no_runner.append(job.get("name", "?"))
         else:
             failed.append(job.get("name", "?"))
