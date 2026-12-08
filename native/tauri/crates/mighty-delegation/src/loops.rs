@@ -5011,12 +5011,15 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         };
+        // The layout of the platform the test runs on: `detect_checks` looks for this one.
+        let (bin, python, pytest_exe, sep) =
+            if cfg!(windows) { ("Scripts", "python.exe", "pytest.exe", "\\") } else { ("bin", "python", "pytest", "/") };
         put("server/pytest.ini", "[pytest]\n");
         put("server/.venv/pyvenv.cfg", "home = /usr/bin\n");
-        put("server/.venv/bin/python", "");
-        put("server/.venv/bin/pytest", "");
+        put(&format!("server/.venv/{bin}/{python}"), "");
+        put(&format!("server/.venv/{bin}/{pytest_exe}"), "");
         // MC-273 review: programs without a pyvenv.cfg are no virtual environment.
-        put("plain/.venv/bin/pytest", "");
+        put(&format!("plain/.venv/{bin}/{pytest_exe}"), "");
         put("tools/pyproject.toml", "[tool.pytest.ini_options]\n");
         put("plain/pytest.ini", "[pytest]\n");
         put("venv/lib/pkg/pytest.ini", "[pytest]\n");
@@ -5027,21 +5030,23 @@ mod tests {
             pytest(&detect_checks(&root)),
             [
                 ("pytest".to_string(), Some("plain".to_string())),
-                (".venv/bin/python -m pytest".to_string(), Some("server".to_string())),
+                (format!(".venv{sep}{bin}{sep}{python} -m pytest"), Some("server".to_string())),
                 ("pytest".to_string(), Some("tools".to_string())),
             ]
         );
-        put("venv/bin/pytest", "");
+        put(&format!("venv/{bin}/{pytest_exe}"), "");
         assert_eq!(pytest(&detect_checks(&root))[2].0, "pytest", "no pyvenv.cfg at the top yet");
         put("venv/pyvenv.cfg", "home = /usr/bin\n");
         assert_eq!(
             pytest(&detect_checks(&root))[2],
-            ("../venv/bin/pytest".to_string(), Some("tools".to_string())),
+            (format!("..{sep}venv{sep}{bin}{sep}{pytest_exe}"), Some("tools".to_string())),
             "the top's environment, its own pytest when it has no python"
         );
-        assert_eq!(venv_pytest(&root.join("server"), 0, true), None, "Windows looks in Scripts");
-        put("server/.venv/Scripts/python.exe", "");
-        assert_eq!(venv_pytest(&root.join("server"), 1, true).as_deref(), Some(r"..\.venv\Scripts\python.exe -m pytest"));
+        put("win/.venv/pyvenv.cfg", "home = C:\\Python\n");
+        put("win/.venv/bin/python", "");
+        assert_eq!(venv_pytest(&root.join("win"), 0, true), None, "Windows looks in Scripts");
+        put("win/.venv/Scripts/python.exe", "");
+        assert_eq!(venv_pytest(&root.join("win"), 1, true).as_deref(), Some(r"..\.venv\Scripts\python.exe -m pytest"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
