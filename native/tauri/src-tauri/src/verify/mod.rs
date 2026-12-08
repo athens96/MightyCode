@@ -704,6 +704,19 @@ pub(crate) fn apply_venv(env: &mut BTreeMap<String, String>, root: &Path, cwd: &
     let programs = programs.to_string_lossy().to_string();
     env.insert(key, if current.is_empty() { programs } else { format!("{programs}{separator}{current}") });
     env.insert("VIRTUAL_ENV".into(), at.join(name).to_string_lossy().to_string());
+    // MC-273 review: the environment a loop's worktree links from the person's workspace has the project installed from there (an
+    // editable `.pth` naming the workspace's `src`, or a copy), so the check would test that code, not the worktree's. The project's
+    // own `src` and folder go first: `PYTHONPATH` is read before the installed packages.
+    let mut first: Vec<String> = Vec::new();
+    let src = at.join("src");
+    if std::fs::symlink_metadata(&src).is_ok_and(|m| m.is_dir()) {
+        first.push(src.to_string_lossy().to_string());
+    }
+    first.push(at.to_string_lossy().to_string());
+    if let Some(old) = env.get("PYTHONPATH").filter(|v| !v.is_empty()) {
+        first.push(old.clone());
+    }
+    env.insert("PYTHONPATH".into(), first.join(&separator.to_string()));
     true
 }
 
@@ -1004,6 +1017,15 @@ mod tests {
         let path = env["PATH"].clone();
         assert_eq!(path, format!("{}:/usr/bin:/bin", bin.display()));
         assert_eq!(env["VIRTUAL_ENV"], root.join("server/.venv").to_string_lossy());
+        assert_eq!(env["PYTHONPATH"], root.join("server").to_string_lossy(), "the project's folder before what is installed");
+        let mut with_src = BTreeMap::from([("PYTHONPATH".to_string(), "/elsewhere".to_string())]);
+        std::fs::create_dir_all(root.join("server/src")).unwrap();
+        assert!(apply_venv(&mut with_src, &root, &cwd, false));
+        assert_eq!(
+            with_src["PYTHONPATH"],
+            format!("{}:{}:/elsewhere", root.join("server/src").display(), root.join("server").display()),
+            "MC-273 review: a src layout's own code is tested, not the workspace's the linked environment has installed"
+        );
         let out = std::process::Command::new("/bin/sh").args(["-c", "pytest"]).current_dir(&cwd).env("PATH", &path).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "venv-pytest-ran");
         assert!(!apply_venv(&mut with_path(), &root, &root, false), "the top folder has none");
