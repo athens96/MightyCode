@@ -1,6 +1,9 @@
 {
-  "platforms": ["android"],
+  "platforms": ["android", "ios"],
   "android": {
     "modules": ["dev.mightycode.liveprogress.MightyLiveProgressModule"]
+  },
+  "ios": {
+    "modules": ["MightyLiveProgressModule"]
   }
 }
