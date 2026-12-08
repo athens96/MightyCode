@@ -34,8 +34,8 @@ class MightyLiveProgressModule : Module() {
     private const val DEFAULT_TRACK = "#DDE1E9"
     private val STEP_KINDS = setOf("analyze", "work", "verify", "finish")
     private val STEP_STATES = setOf("done", "current", "pending")
-    /** The payload shows at most five steps; anything past this is not drawn. */
-    private const val MAX_SHOWN_STEPS = 12
+    /** The phone shows at most five steps (`MAX_VISIBLE_STEPS`); anything past them is not drawn. */
+    private const val MAX_SHOWN_STEPS = 5
   }
 
   private fun stableNotificationId(id: String): Int {

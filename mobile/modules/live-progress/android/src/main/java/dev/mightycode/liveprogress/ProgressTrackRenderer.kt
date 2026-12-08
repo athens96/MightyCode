@@ -232,6 +232,9 @@ internal object ProgressTrackRenderer {
     return bitmap
   }
 
+  /** The grey of secondary marks (the hidden-step chevrons and counts) on a light or a dark shade. */
+  private fun mutedColor(night: Boolean): Int = if (night) withAlpha(Color.WHITE, 0.55f) else Color.parseColor("#8A94A6")
+
   private const val COLLAPSED_HEIGHT_DP = 18f
   private const val EXPANDED_HEIGHT_DP = 24f
 
@@ -279,7 +282,7 @@ internal object ProgressTrackRenderer {
 
     val surfaceColor = if (night) Color.parseColor("#1B2233") else Color.WHITE
     val railColor = if (night) withAlpha(Color.WHITE, 0.16f) else if (trackColor != 0) trackColor else Color.parseColor("#DDE1E9")
-    val mutedColor = if (night) withAlpha(Color.WHITE, 0.55f) else Color.parseColor("#8A94A6")
+    val mutedColor = mutedColor(night)
     val pendingStroke = if (night) withAlpha(Color.WHITE, 0.32f) else Color.parseColor("#B6BFCF")
     val pendingGlyph = if (night) withAlpha(Color.WHITE, 0.45f) else Color.parseColor("#9AA3B2")
 
@@ -616,7 +619,7 @@ internal object ProgressTrackRenderer {
     val sizePx = max(24, (24f * density).roundToInt())
     val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
-    val color = Color.parseColor("#8A94A6")
+    val color = mutedColor(isNightMode(context))
     val cx = sizePx / 2f
     val chevronCy = sizePx * 0.32f
     val w = sizePx * 0.13f
