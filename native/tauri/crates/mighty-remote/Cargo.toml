@@ -35,7 +35,7 @@ sha2.workspace = true
 # Preview text's extra secret shapes (push::progress::redact_preview_extras).
 regex.workspace = true
 base64 = "0.23"
-getrandom = "0.3"
+getrandom = "0.4"
 uuid.workspace = true
 url = "2"
 unicode-segmentation.workspace = true
