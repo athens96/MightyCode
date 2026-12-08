@@ -93,11 +93,21 @@ function quoted(value) {
   return `"${value}"`;
 }
 
+// Whether the project already has the widget target. The xcode library writes the name quoted (`"MightyLiveActivity"`), and
+// `pbxTargetByName` compares it unquoted, so a prebuild over an existing ios/ folder would add the target again.
+function hasWidgetTarget(project) {
+  const targets = project.pbxNativeTargetSection();
+  return Object.keys(targets).some((key) => {
+    const target = targets[key];
+    return target && typeof target === 'object' && String(target.name).replace(/"/g, '') === TARGET;
+  });
+}
+
 function withWidgetTarget(config) {
   const bundleId = widgetBundleId(config);
   return withXcodeProject(config, (next) => {
     const project = next.modResults;
-    if (project.pbxTargetByName(TARGET)) return next;
+    if (hasWidgetTarget(project)) return next;
     const objects = project.hash.project.objects;
     // A fresh Expo project has no target dependencies yet; `addTarget` needs both sections to link the app to the widget.
     objects.PBXTargetDependency = objects.PBXTargetDependency || {};
