@@ -5637,6 +5637,7 @@
   "phone.push.progress.percentSummary": "{phase} · {percent}%",
   "phone.settings.liveProgress": "실시간 작업 진행 바",
   "phone.settings.liveProgressHint": "작업이 실행되는 동안 현재 상태와 진행선을 한 줄 알림으로 실시간 표시합니다.",
+  "phone.settings.liveProgressHintIos": "작업이 실행되는 동안 잠금 화면과 Dynamic Island에 지금 단계를 보여 줍니다. 앱이 열려 있거나 iPhone이 앱을 깨울 때만 바뀝니다.",
   "usageLimit.pane.continuedHere": "{from} 사용 한도에 도달해 이전 창({title})에서 하던 일을 요약과 함께 이어받았습니다.",
   "usageLimit.pane.continuedTo": "{from} 사용 한도에 도달하여 {to} 새 창({title})에서 이어 갑니다.",
   "usageLimit.pane.continuedToWithReset": "{from} 사용 한도에 도달하여 {to} 새 창({title})에서 이어 갑니다. 한도 초기화: {reset}",

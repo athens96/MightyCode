@@ -5637,6 +5637,7 @@
   "phone.push.progress.percentSummary": "{phase} · {percent}%",
   "phone.settings.liveProgress": "Live progress bar",
   "phone.settings.liveProgressHint": "Shows a compact one-line status and progress track while tasks are running.",
+  "phone.settings.liveProgressHintIos": "Shows the current step on the Lock Screen and in the Dynamic Island while a task runs. It updates only while the app is open or iPhone wakes it.",
   "usageLimit.pane.continuedHere": "{from} hit its usage limit. Continuing work from \"{title}\" with a handoff summary.",
   "usageLimit.pane.continuedTo": "{from} hit its usage limit. Continuing in a new {to} pane ({title}).",
   "usageLimit.pane.continuedToWithReset": "{from} hit its usage limit. Continuing in a new {to} pane ({title}). Limit resets: {reset}",

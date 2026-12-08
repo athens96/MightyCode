@@ -5637,6 +5637,7 @@
   "phone.push.progress.percentSummary": "{phase} · {percent}%",
   "phone.settings.liveProgress": "实时任务进度条",
   "phone.settings.liveProgressHint": "任务运行期间，在通知栏以单行状态与进度线实时展示进展。",
+  "phone.settings.liveProgressHintIos": "任务运行期间，在锁定屏幕和灵动岛上显示当前步骤。只在应用打开或 iPhone 唤醒应用时更新。",
   "usageLimit.pane.continuedHere": "{from} 已达到使用限额，正在携带摘要从原窗格（{title}）继续工作。",
   "usageLimit.pane.continuedTo": "{from} 已达到使用限额，正在新的 {to} 窗格（{title}）中继续。",
   "usageLimit.pane.continuedToWithReset": "{from} 已达到使用限额，正在新的 {to} 窗格（{title}）中继续。限额重置：{reset}",
