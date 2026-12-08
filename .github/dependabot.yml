@@ -1,6 +1,10 @@
 # Monthly dependency updates across Rust, Node/TypeScript and GitHub Actions (MC-268).
 # Each folder opens one grouped PR for its minor and patch updates; a major update still
 # gets its own PR, with at most three PRs open per folder, so the queue stays reviewable.
+# Dependabot never rebases its PRs by itself (rebase-strategy: disabled, MC-280): every push to main rebased each open PR,
+# and each rebase started its push and pull_request runs, about 40 runs that filled GitHub's macOS runners while a
+# release commit's smoke and notarization waited. Refresh a stale or conflicting PR by hand with the comment
+# `@dependabot rebase` on it.
 version: 2
 updates:
 
@@ -9,6 +13,7 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
+    rebase-strategy: disabled
     groups:
       minor-and-patch:
         update-types: [minor, patch]
@@ -18,6 +23,7 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
+    rebase-strategy: disabled
     groups:
       minor-and-patch:
         update-types: [minor, patch]
@@ -27,6 +33,7 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
+    rebase-strategy: disabled
     # The Expo SDK pins these (SDK 57: react 19.2.3, react-native 0.86.3); they move only with an
     # Expo SDK upgrade (`npx expo install --fix`), never on their own.
     ignore:
@@ -42,6 +49,7 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
+    rebase-strategy: disabled
     groups:
       minor-and-patch:
         update-types: [minor, patch]
@@ -51,6 +59,7 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
+    rebase-strategy: disabled
     groups:
       minor-and-patch:
         update-types: [minor, patch]
@@ -60,6 +69,7 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
+    rebase-strategy: disabled
     groups:
       minor-and-patch:
         update-types: [minor, patch]
@@ -69,6 +79,7 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
+    rebase-strategy: disabled
     groups:
       minor-and-patch:
         update-types: [minor, patch]
