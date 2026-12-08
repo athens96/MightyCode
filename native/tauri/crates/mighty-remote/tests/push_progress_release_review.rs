@@ -60,6 +60,7 @@ fn snap(id: &str, phase: &str) -> LiveProgressSnapshot {
             label: None,
             started_at_ms: None,
             indeterminate: false,
+            steps: None,
         }),
     }
 }
