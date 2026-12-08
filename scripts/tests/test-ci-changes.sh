@@ -108,19 +108,20 @@ commit "$repo" "(release) 0.1.1: notes" >/dev/null
 expect "release commit with a dependency bump" "$(decide "$repo" windows push "$before" "(release) 0.1.1: notes")" \
   "run=true rust=true help=false"
 
-# 4. A version-only release commit pushed together with a Rust change keeps them: the push range counts, not only the
-#    release commit.
+# 4. A version-only release commit pushed together with the release PR's merged commits skips them too: its parent is the
+#    PR's tip, whose checks ran them (release.py check refuses any other unpushed commit), so only the release commit's own
+#    diff counts.
 repo="$(new_repo release-on-top-of-rust)"
 before="$(git -C "$repo" rev-parse HEAD)"
 echo 'fn main() { println!("hi"); }' > "$repo/native/tauri/src-tauri/src/main.rs"
 commit "$repo" "fix: something" >/dev/null
 bump_version "$repo"
 commit "$repo" "(release) 0.1.1: notes" >/dev/null
-expect "release commit pushed with a Rust commit" "$(decide "$repo" macos push "$before" "(release) 0.1.1: notes")" \
-  "run=true rust=true help=true"
-# A push range that cannot be read (a force-push) keeps them too.
+expect "release commit pushed with the PR's Rust commit" "$(decide "$repo" macos push "$before" "(release) 0.1.1: notes")" \
+  "run=true rust=false help=true"
+# The push range is not read at all, so one that cannot be read (a force-push) changes nothing.
 expect "release commit with an unreadable push range" \
-  "$(decide "$repo" macos push 1111111111111111111111111111111111111111 "(release) 0.1.1: notes")" "run=true rust=true help=true"
+  "$(decide "$repo" macos push 1111111111111111111111111111111111111111 "(release) 0.1.1: notes")" "run=true rust=false help=true"
 
 # 5. A release commit without a parent (nothing to compare) keeps them.
 repo="$WORK/root-release"

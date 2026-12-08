@@ -7,10 +7,12 @@
 #     when the build commit's push run skipped the build).
 #   - pull_request: run, no help, no rust (native-tauri.yml runs the Rust checks on pull requests).
 #   - push of a release commit ("(release) x.y.z: ..."): run and help (the help site's pictures come from it). rust only when
-#     the push changes more than the version: the release PR (the release skill's step 0) ran the Rust checks on the same tree,
-#     and the release commit only bumps VERSION, the app's version line in native/tauri/src-tauri/Cargo.toml and
-#     native/tauri/Cargo.lock (CHANGELOG.md and release/ may come with it). Any other file, a Cargo line other than a
-#     `version = "..."` one, or a commit whose parent or push range cannot be read keeps rust.
+#     the release commit itself changes more than the version. Its parent is the release PR's tip, whose checks ran the Rust
+#     checks on that tree (release.py check refuses unpushed commits unless HEAD is origin/release/<version> and that PR's
+#     checks all passed), so the PR's merged commits arriving in the same push do not count. The release commit only bumps
+#     VERSION, the app's version line in native/tauri/src-tauri/Cargo.toml and native/tauri/Cargo.lock (CHANGELOG.md and
+#     release/ may come with it). Any other file, a Cargo line other than a `version = "..."` one, or a parent that cannot be
+#     read keeps rust.
 #   - any other push: no help, and the platform is skipped when every changed file belongs to the other one only
 #     (macOS: native/windows/ except native/windows/web/, the page both OSes ship, and relay/; Windows: relay/).
 #     rust runs with the platform when a changed file is one the Rust workspace builds, tests or reads (native/tauri, the page,
@@ -37,29 +39,19 @@ run=true
 rust=true
 help=false
 
-# Whether the pushed release commit, and everything else the push brought, only bumps the version.
+# Whether the pushed release commit itself only bumps the version (against its parent, the release PR's tested tip).
 only_version_bump() {
   # The changes job checks out the whole history, so the parent is there unless something went wrong.
   git cat-file -e "${GITHUB_SHA}~1^{commit}" 2>/dev/null || return 1
-  local ranges=("${GITHUB_SHA}~1")
-  if [[ -n "${BEFORE:-}" && ! "${BEFORE}" =~ ^0+$ ]]; then
-    git cat-file -e "${BEFORE}^{commit}" 2>/dev/null || return 1
-    ranges+=("$BEFORE")
+  local files changed
+  files="$(git diff --name-only "${GITHUB_SHA}~1" "$GITHUB_SHA")" || return 1
+  if grep -Evq "$version_only" <<<"$files"; then
+    return 1
   fi
-  local base files changed
-  for base in "${ranges[@]}"; do
-    files="$(git diff --name-only "$base" "$GITHUB_SHA")" || return 1
-    if grep -Evq "$version_only" <<<"$files"; then
-      return 1
-    fi
-    # In the Cargo files only `version = "..."` lines may change (a dependency's bump stays a Rust change).
-    changed="$(git diff -U0 "$base" "$GITHUB_SHA" -- native/tauri/Cargo.lock native/tauri/src-tauri/Cargo.toml)" || return 1
-    changed="$(grep -E '^[+-]' <<<"$changed" | grep -Ev '^(\+\+\+|---) ' | grep -Ev '^[+-]version = "[^"]*"$' || true)"
-    if [[ -n "$changed" ]]; then
-      return 1
-    fi
-  done
-  return 0
+  # In the Cargo files only `version = "..."` lines may change (a dependency's bump stays a Rust change).
+  changed="$(git diff -U0 "${GITHUB_SHA}~1" "$GITHUB_SHA" -- native/tauri/Cargo.lock native/tauri/src-tauri/Cargo.toml)" || return 1
+  changed="$(grep -E '^[+-]' <<<"$changed" | grep -Ev '^(\+\+\+|---) ' | grep -Ev '^[+-]version = "[^"]*"$' || true)"
+  [[ -z "$changed" ]]
 }
 
 case "${EVENT:-push}" in
