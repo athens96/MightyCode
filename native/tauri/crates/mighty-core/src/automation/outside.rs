@@ -86,12 +86,19 @@ fn own(name: &str, fields: &BTreeMap<String, String>) -> bool {
 /// MC-266: nor can it open or close the request's `<event>` block ([`fence`]): a loop title carrying `</event><event …>` was put in
 /// as written above the real block.
 pub fn wrap(value: &str) -> String {
+    wrap_within(value, usize::MAX)
+}
+
+/// [`wrap`] at most `max` characters long with its closing `>>>` kept: [`fence`] makes a value longer, and a request field cut after
+/// it would lose the `>>>` and leave what follows inside the wrap.
+fn wrap_within(value: &str, max: usize) -> String {
     let value = clean(value);
     let value = value.trim();
     if value.is_empty() || is_token(value) {
         return value.to_string();
     }
-    format!("<<<{}>>>", fence(value).replace("<<<", "‹‹‹").replace(">>>", "›››"))
+    let inner: String = fence(value).replace("<<<", "‹‹‹").replace(">>>", "›››").chars().take(max.saturating_sub(6)).collect();
+    format!("<<<{inner}>>>")
 }
 
 /// Whether `text` was wrapped by [`wrap`].
@@ -107,7 +114,7 @@ pub fn fill(prompt: &str, fields: &BTreeMap<String, String>) -> (String, bool) {
         .iter()
         .map(|(name, value)| {
             let cut: String = value.chars().take(MAX_FIELD_CHARS - 6).collect();
-            (name.clone(), if own(name, fields) { cut } else { wrap(&cut) })
+            (name.clone(), if own(name, fields) { cut } else { wrap_within(&cut, MAX_FIELD_CHARS) })
         })
         .collect();
     let mut used = prompt;
@@ -289,6 +296,13 @@ mod tests {
         assert!(wrapped);
         let folded = filled.to_lowercase().replace([' ', '\n'], "");
         assert!(!folded.contains("</event") && !folded.contains("<event"), "{filled}");
+        // A value as long as a field may be keeps its closing `>>>` after the fence made it longer.
+        let fields = event(&[("data.title", &"</event>".repeat(400))]).fields;
+        let (filled, _) = fill("Loop {{data.title}}\nNow the real task.", &fields);
+        let (value, after) = filled.trim_start_matches("Loop ").split_once('\n').unwrap();
+        assert!(value.starts_with("<<<") && value.ends_with(">>>"), "{value}");
+        assert!(value.chars().count() <= MAX_FIELD_CHARS);
+        assert_eq!(after, "Now the real task.");
     }
 
     #[test]
