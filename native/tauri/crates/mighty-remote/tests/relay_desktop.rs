@@ -676,24 +676,16 @@ async fn the_person_at_the_host_allows_or_refuses_a_new_device() {
             })
         })
     };
+    // MC-264: the last host's link can still look attached while it goes; a phone sent then reaches that host. This host's own link
+    // is waited for.
+    let links = relay.host_links();
     let silent_host = relay_host_with(&folder, identity.clone(), phones.clone(), None, options(silent, Duration::from_millis(300)));
     silent_host.apply(settings(&relay.url, true)).await.unwrap();
-    until(|| relay.host_attached(), 5000, "the host's link").await;
+    until(|| relay.host_links() > links && relay.host_attached(), 5000, "this host's link").await;
     let phone_link = silent_host.pairing_url();
     let phone_id = new_client_id();
     let auth = json!({"type":"auth","pairingKey":member(&phone_link, "key"),"clientId":phone_id,"clientName":"Phone"});
-    // 4404: the link seen attached was the last host's, going; this host's is coming.
-    let mut tries = 0;
-    let (answer, _, _) = loop {
-        match phone(&relay.url, &phone_link, auth.clone()).await {
-            Ok(done) => break done,
-            Err(None | Some(4404)) if tries < 50 => {
-                tries += 1;
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
-            Err(code) => panic!("the phone was not answered: {code:?}"),
-        }
-    };
+    let (answer, _, _) = phone(&relay.url, &phone_link, auth.clone()).await.unwrap();
     assert_eq!(answer["reason"], "approval-denied", "not answered in time is refused");
     until(|| dropped.load(Ordering::SeqCst) == 1, 2000, "the question dropped (its dialog closes)").await;
     assert!(identity.devices().is_empty());
@@ -713,9 +705,10 @@ async fn the_person_at_the_host_allows_or_refuses_a_new_device() {
         })
     };
     asked.lock().unwrap().clear();
+    let links = relay.host_links();
     let host = relay_host_with(&folder, identity.clone(), phones.clone(), None, options(allowing, Duration::from_secs(10)));
     host.apply(settings(&relay.url, true)).await.unwrap();
-    until(|| relay.host_attached(), 5000, "the host's link").await;
+    until(|| relay.host_links() > links && relay.host_attached(), 5000, "this host's link").await;
     let phone_link = host.pairing_url();
     let key = member(&phone_link, "key");
     let first = json!({"type":"auth","pairingKey":key,"clientId":phone_id,"clientName":"Phone"});

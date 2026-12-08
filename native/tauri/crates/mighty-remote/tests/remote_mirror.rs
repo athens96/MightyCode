@@ -481,6 +481,29 @@ fn details_are_bounded_and_revisions_move_with_them() {
     assert!(cut.logs.len() == 1 && cut.logs[0].text().len() == 32 * 1024 && cut.graph_runs.len() == 1, "then the text, the graph kept");
     let tight = mirror::fitted(mirror::session(&big, &[], &[], None, None), 20_000);
     assert!(tight.logs.len() == 1 && tight.graph_runs.is_empty(), "and last the graph emptied");
+    // MC-264: the search drops exactly what dropping one at a time did, whatever the budget.
+    let size =
+        |s: &mighty_remote::remote::mirror::MirrorSession| serde_json::to_vec(&serde_json::Value::Object(mirror::write(s))).unwrap().len();
+    let one_at_a_time = |mut s: mighty_remote::remote::mirror::MirrorSession, budget: usize| {
+        while size(&s) > budget && s.graph_runs.len() > 1 {
+            s.graph_runs.remove(0);
+        }
+        while size(&s) > budget && s.logs.len() > 1 {
+            s.logs.remove(0);
+            s.has_older = true;
+        }
+        (s.graph_runs.len(), s.logs.len(), s.has_older)
+    };
+    let whole = size(&mirror::session(&big, &[], &[], None, None));
+    for budget in (40_000..whole + 1000).step_by(50_021) {
+        let fitted = mirror::fitted(mirror::session(&big, &[], &[], None, None), budget);
+        assert_eq!(
+            (fitted.graph_runs.len(), fitted.logs.len(), fitted.has_older),
+            one_at_a_time(mirror::session(&big, &[], &[], None, None), budget),
+            "budget {budget}"
+        );
+        assert!(size(&fitted) <= budget || fitted.logs.len() == 1, "budget {budget}");
+    }
     assert_eq!(mirror::utf8_prefix("가나다", 7), "가나", "a cut never splits a character");
     // A revision moves whenever the detail does, and stays while nothing changed.
     let pane = host_pane("pane-1", "ws", 3);

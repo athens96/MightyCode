@@ -595,6 +595,45 @@ async fn unauthorized_and_forbidden_return_immediately_without_draining_body() {
     bridge.dispose().await;
 }
 
+/// MC-264: a refusal sent before the body was read (401, 403) reaches a client that went on to send that body. Closing a socket
+/// with unread bytes resets the connection, and on Windows the reset discards the answer the client had not read yet (the
+/// `no status line: ""` failures), so the host stops writing and reads what is left before it closes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_before_the_body_is_not_lost_to_a_reset() {
+    let bridge = ModBridge::new();
+    let (_received, sink) = counting();
+    let connection = bridge.register(sink, false).await.unwrap();
+    let address = connection.url.trim_start_matches("http://").split('/').next().unwrap().to_string();
+
+    for (label, extra_header, expected) in [
+        ("401 unauthorized", format!("Authorization: Bearer {}\r\n", "0".repeat(64)), UNAUTHORIZED),
+        ("403 forbidden", format!("Authorization: Bearer {}\r\nOrigin: https://evil.example\r\n", connection.token), FORBIDDEN),
+    ] {
+        let body = vec![b' '; 256 * 1024];
+        let head = format!(
+            "POST /events HTTP/1.1\r\nHost: {address}\r\n{extra_header}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let (mut reader, mut writer) = TcpStream::connect(&address).await.unwrap().into_split();
+        let write = tokio::spawn(async move {
+            let result = async {
+                writer.write_all(head.as_bytes()).await?;
+                writer.write_all(&body).await?;
+                writer.flush().await
+            }
+            .await;
+            (writer, result)
+        });
+        assert_eq!(status_line(&mut reader).await, expected, "{label}");
+        let (_writer, written) = write.await.unwrap();
+        assert!(written.is_ok(), "{label}: the body could not be sent: {written:?}");
+        let mut rest = Vec::new();
+        let end = reader.read_to_end(&mut rest).await;
+        assert!(end.is_ok(), "{label}: the connection was reset: {end:?}");
+    }
+    bridge.dispose().await;
+}
+
 /// P1-SEC-1: `Connection::deliver` drops `self.state` before invoking the receive callback, so calling `dispose()` from inside
 /// the callback does not deadlock.
 #[tokio::test(flavor = "multi_thread")]

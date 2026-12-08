@@ -187,37 +187,57 @@ fn size(session: &MirrorSession) -> usize {
 
 /// `Fitted(value, budget)`: `value` cut until its JSON is at most `budget` bytes: the oldest graph runs first (keeping one), then the
 /// oldest entries (keeping one, and `has_older` says so), then each remaining text to 32 KiB, and last the graph emptied.
+///
+/// MC-264: how many runs or entries go is found by a binary search, a few writes of the JSON instead of one for each item dropped.
+/// Dropping one at a time wrote a 3 MB detail some 55 times, which took seconds in a debug build and, on a loaded CI runner, longer
+/// than a relay client waits for its answer.
 pub fn fitted(value: MirrorSession, budget: usize) -> MirrorSession {
     const CUT: usize = 32 * 1024;
     let mut session = value;
-    while size(&session) > budget {
-        if session.graph_runs.len() > 1 {
-            session.graph_runs.remove(0);
-            continue;
-        }
-        if session.logs.len() > 1 {
-            session.logs.remove(0);
-            session.has_older = true;
-            continue;
-        }
-        let mut changed = false;
-        if session.logs.iter().any(|l| l.text().len() > CUT) {
-            for entry in &mut session.logs {
-                if entry.text().len() > CUT {
-                    entry.text = Some(utf8_prefix(entry.text(), CUT).to_string());
-                }
+    if size(&session) <= budget {
+        return session;
+    }
+    let mut runs = std::mem::take(&mut session.graph_runs);
+    let drop = fewest(runs.len(), |k| {
+        session.graph_runs = runs[k..].to_vec();
+        size(&session) <= budget
+    });
+    session.graph_runs = runs.split_off(drop);
+    let mut logs = std::mem::take(&mut session.logs);
+    let older = session.has_older;
+    let drop = fewest(logs.len(), |k| {
+        session.logs = logs[k..].to_vec();
+        session.has_older = older || k > 0;
+        size(&session) <= budget
+    });
+    session.logs = logs.split_off(drop);
+    session.has_older = older || drop > 0;
+    if size(&session) > budget {
+        for entry in &mut session.logs {
+            if entry.text().len() > CUT {
+                entry.text = Some(utf8_prefix(entry.text(), CUT).to_string());
             }
-            changed = true;
         }
         if !session.graph_runs.is_empty() && size(&session) > budget {
             session.graph_runs.clear();
-            changed = true;
-        }
-        if !changed {
-            break;
         }
     }
     session
+}
+
+/// How many of `len` oldest items to drop, keeping at least one: the fewest for which `fits` holds, or `len - 1` when none does.
+/// `fits` is monotone (dropping more never makes the JSON longer), so it is asked about `log2(len)` counts.
+fn fewest(len: usize, mut fits: impl FnMut(usize) -> bool) -> usize {
+    let (mut low, mut high) = (0, len.saturating_sub(1));
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if fits(middle) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    low
 }
 
 /// `Utf8Prefix(text, bytes)`: the longest start of `text` of at most `bytes` UTF-8 bytes, never part of a character.

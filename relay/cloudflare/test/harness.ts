@@ -7,6 +7,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { rmSync } from 'node:fs';
+import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 
 export interface LocalWorker {
@@ -15,9 +16,39 @@ export interface LocalWorker {
   stop(): Promise<void>;
 }
 
-/** `wrangler dev` on a free-ish port with `vars` and Durable Object state in `state`, once /healthz answers. */
+/** A loopback port no socket is bound to now, as the OS hands one out. */
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const { port } = server.address() as AddressInfo;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
+}
+
+/**
+ * `wrangler dev` with `vars` and Durable Object state in `state`, once it says it is ready on its port and /healthz answers.
+ *
+ * MC-262: a port picked at random could be one an earlier worker still serves (this file's, or another file's started with other
+ * vars). That worker answered /healthz before this one failed to bind, so a test spoke to it: `push store limits` got
+ * 503 `push-unavailable` from a worker without the FCM secret. The port now comes from the OS, and a worker counts as started only
+ * when its own output names that port; one that lost the port in the moment between the two exits, and is started again.
+ */
 export async function startWorker(state: string, vars: Record<string, string>): Promise<LocalWorker> {
-  const port = 8799 + Math.floor(Math.random() * 400);
+  for (let attempt = 1; ; attempt++) {
+    const started = await startOn(await freePort(), state, vars);
+    if (started.worker !== null) return started.worker;
+    if (!started.portTaken || attempt === 3) throw new Error(`wrangler dev did not start:\n${started.output}`);
+  }
+}
+
+async function startOn(
+  port: number,
+  state: string,
+  vars: Record<string, string>,
+): Promise<{ worker: LocalWorker | null; portTaken: boolean; output: string }> {
   const base = `127.0.0.1:${port}`;
   const varArgs = Object.entries(vars).flatMap(([key, value]) => ['--var', `${key}:${value}`]);
   const worker: ChildProcess = spawn(
@@ -28,28 +59,38 @@ export async function startWorker(state: string, vars: Record<string, string>): 
   let output = '';
   worker.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
   worker.stderr?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  const exited = new Promise<void>((resolve) => worker.once('exit', () => resolve()));
   const deadline = Date.now() + 90_000;
   for (;;) {
-    try {
-      if ((await fetch(`http://${base}/healthz`)).status === 200) break;
-    } catch {
-      // not up yet
+    if (worker.exitCode !== null || worker.signalCode !== null) {
+      return { worker: null, portTaken: output.includes('Address already in use'), output };
     }
-    if (Date.now() > deadline || worker.exitCode !== null) {
+    if (output.includes(`Ready on http://${base}`)) {
+      try {
+        if ((await fetch(`http://${base}/healthz`)).status === 200) break;
+      } catch {
+        // not answering yet
+      }
+    }
+    if (Date.now() > deadline) {
       worker.kill('SIGTERM');
-      throw new Error(`wrangler dev did not start:\n${output}`);
+      return { worker: null, portTaken: false, output };
     }
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 300))]);
   }
   return {
-    base,
-    stop: () =>
-      new Promise((resolve) => {
-        if (worker.exitCode !== null) return resolve();
-        worker.once('exit', () => resolve());
-        worker.kill('SIGTERM');
-        setTimeout(() => { worker.kill('SIGKILL'); resolve(); }, 5000);
-      }),
+    worker: {
+      base,
+      stop: () =>
+        new Promise((resolve) => {
+          if (worker.exitCode !== null) return resolve();
+          worker.once('exit', () => resolve());
+          worker.kill('SIGTERM');
+          setTimeout(() => { worker.kill('SIGKILL'); resolve(); }, 5000);
+        }),
+    },
+    portTaken: false,
+    output,
   };
 }
 
