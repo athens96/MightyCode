@@ -752,6 +752,7 @@ impl RunService {
         // A delegated child's close reaches delegation (C# `PaneClosed`).
         for pane in closed {
             self.shared.forget_antigravity(pane.id());
+            self.manager.forget_pane(pane.id());
             if let Some(hooks) = &self.shared.delegation {
                 hooks.pane_closed(&pane);
             }

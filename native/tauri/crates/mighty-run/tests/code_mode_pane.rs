@@ -84,7 +84,7 @@ fn only_a_new_claude_session_the_person_starts_in_a_pane_here_is_the_switchs() {
 async fn a_new_pane_session_starts_in_code_mode_once_the_person_switched_it_on() {
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt as _;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use mighty_core::model::AppSnapshot;
@@ -117,17 +117,16 @@ async fn a_new_pane_session_starts_in_code_mode_once_the_person_switched_it_on()
     values.insert(ENV.into(), "1".into());
     values.insert("HOME".into(), home.to_string_lossy().into_owned());
     values.remove("CLAUDE_CONFIG_DIR");
-    let version = Arc::new(std::sync::Mutex::new("2.1.334 (Claude Code)".to_string()));
-    let catalog_for = |version: &Arc<std::sync::Mutex<String>>| {
-        let (command, version) = (cli.to_string_lossy().into_owned(), version.clone());
+    let catalog_for = |command: &Path, version: Option<&str>| {
+        let found = CliCommand::new(command.to_string_lossy().into_owned(), vec![], version);
         let finder: Finder = Arc::new(move |_provider: String| {
-            let found = CliCommand::new(command.clone(), vec![], Some(version.lock().unwrap().as_str()));
+            let found = found.clone();
             Box::pin(async move { Some(found) })
         });
         let environment = Arc::new(mighty_platform::fake::FakeShellEnvironment::new(values.clone()));
         Arc::new(ProviderCatalog::new(common::processes(), environment, Some(finder)))
     };
-    let catalog = catalog_for(&version);
+    let catalog = catalog_for(&cli, Some("2.1.334 (Claude Code)"));
     catalog.find("claude").await;
     let options = || RunServiceOptions {
         plugin_directory: common::plugin(&directory),
@@ -229,6 +228,25 @@ async fn a_new_pane_session_starts_in_code_mode_once_the_person_switched_it_on()
     assert_eq!(settings_env("chosen").as_deref(), Some("1"));
     assert_eq!((told(&service, "chosen", &started), told(&service, "chosen", &continued)), (1, 0), "told once for the session");
 
+    // Another Code Mode session the pane then continues is told of as any continued one: the pane was told of its own session only.
+    let other = "c0000000-0000-4000-8000-000000000001";
+    let line = format!("{{\"type\":\"repl-mode\",\"replMode\":true,\"sessionId\":\"{other}\"}}\n");
+    std::fs::write(records.join(format!("{other}.jsonl")), line).unwrap();
+    run_once(&service, place("chosen"), "chosen".into(), ask("chosen", Some(other))).await;
+    assert_eq!(read("chosen", "code-mode"), "1");
+    assert_eq!((told(&service, "chosen", &started), told(&service, "chosen", &continued)), (1, 1), "the other session's own notice");
+
+    // The pane closed, and one with its id opened again: what the closed pane was told went with it.
+    service
+        .update(|s| AppSnapshot { sessions: Some(s.sessions().iter().filter(|p| p.id() != "chosen").cloned().collect()), ..s.clone() })
+        .unwrap();
+    service
+        .update(|s| AppSnapshot { sessions: Some(s.sessions().iter().cloned().chain([panes[0].clone()]).collect()), ..s.clone() })
+        .unwrap();
+    run_once(&service, place("chosen"), "chosen".into(), ask("chosen", session.as_deref())).await;
+    assert_eq!(read("chosen", "code-mode"), "1");
+    assert_eq!(told(&service, "chosen", &continued), 1, "the new pane is told its session goes on in Code Mode");
+
     // A pane that continues a session that ran without Code Mode keeps it off: the switch is for new sessions alone.
     run_once(&service, place("plain"), "plain".into(), ask("plain", Some("b0000000-0000-4000-8000-000000000003"))).await;
     assert_eq!(read("plain", "code-mode"), "0");
@@ -245,14 +263,35 @@ async fn a_new_pane_session_starts_in_code_mode_once_the_person_switched_it_on()
     }
     service.dispose().await;
 
+    let on = AppSnapshot { pane_code_mode: Some(true), ..snapshot.clone() };
+
     // A CLI the app found too old: the switch stays on, the run keeps Code Mode off.
-    *version.lock().unwrap() = "2.1.300 (Claude Code)".into();
-    let old = catalog_for(&version);
+    let old = catalog_for(&cli, Some("2.1.300 (Claude Code)"));
     old.find("claude").await;
-    let (service, _events) = RunService::new(AppSnapshot { pane_code_mode: Some(true), ..snapshot.clone() }, old, options());
+    let (service, _events) = RunService::new(on.clone(), old, options());
     run_once(&service, place("off"), "off".into(), ask("off", None)).await;
     assert_eq!(read("off", "code-mode"), "0");
     assert_eq!(settings_env("off"), None);
+    assert_eq!(told(&service, "off", &started), 0);
+    service.dispose().await;
+
+    // A CLI whose version the app had not read yet as the run was accepted: the run has Code Mode on (a CLI without it ignores it),
+    // but once it turns out too old the pane is not told that its session goes on only in Code Mode.
+    let (service, _events) = RunService::new(on.clone(), catalog_for(&cli, Some("2.1.300 (Claude Code)")), options());
+    run_once(&service, place("off"), "off".into(), ask("off", None)).await;
+    assert_eq!(read("off", "code-mode"), "1");
+    assert_eq!(settings_env("off").as_deref(), Some("1"));
+    assert_eq!(told(&service, "off", &started), 0);
+    service.dispose().await;
+
+    // A CLI that does not start: no session was made, and nothing is said of one.
+    let (service, _events) = RunService::new(on.clone(), catalog_for(&directory.join("missing"), Some("2.1.334")), options());
+    service.start(ask("off", None)).await.unwrap();
+    let ended = || {
+        !service.is_session_running("off")
+            && service.snapshot().session("off").and_then(|s| s.status.clone()).is_some_and(|status| status != "running")
+    };
+    common::until(ended, 30_000, "the run that cannot start ends").await;
     assert_eq!(told(&service, "off", &started), 0);
     service.dispose().await;
     common::remove_when_free(&directory).await;
@@ -268,5 +307,11 @@ async fn run_once(service: &mighty_run::service::RunService, folder: std::path::
             && !service.is_session_running(&name)
             && service.snapshot().session(&name).and_then(|s| s.status.clone()).as_deref() != Some("running")
     };
-    common::until(ended, 30_000, &format!("{name}'s run ends")).await;
+    let started = std::time::Instant::now();
+    while !ended() {
+        // What the pane said, when the run does not end as it should.
+        let said = || service.snapshot().session(&name).map(|pane| pane.logs().iter().map(|e| e.text().to_string()).collect::<Vec<_>>());
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "{name}'s run ends: {:?}", said());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
