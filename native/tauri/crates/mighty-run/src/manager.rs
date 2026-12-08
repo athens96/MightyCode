@@ -315,6 +315,9 @@ struct Run {
     activity_id: String,
     activity_bytes: AtomicUsize,
     finalizing: AtomicBool,
+    /// MC-204: this run starts a new session in Code Mode, and the CLI the app found is known to have it: the pane is told once the
+    /// CLI names the session ([`RunManager`]'s `code_mode_told`).
+    code_mode_starting: AtomicBool,
     finished: AtomicBool,
     plan_cancelled: AtomicBool,
     turn_result_seen: AtomicBool,
@@ -401,6 +404,7 @@ struct Inner {
     disposed: Mutex<bool>,
     bridge: ModBridge,
     /// MC-214: the panes told that their session is continued in Claude Code's Code Mode, as (pane, session): told once each.
+    /// MC-204: a pane told that a session it started is in Code Mode has it here too, so the runs that continue it say nothing more.
     code_mode_told: Mutex<HashSet<(String, String)>>,
 }
 
@@ -565,6 +569,11 @@ impl RunManager {
         lock(&self.inner.runs).contains_key(id)
     }
 
+    /// A closed pane's Code Mode notices go with it (MC-204).
+    pub fn forget_pane(&self, id: &str) {
+        lock(&self.inner.code_mode_told).retain(|(pane, _)| pane != id);
+    }
+
     /// The process id of the CLI running for pane `id` (MC-26: its ports); None while none runs or it has not started.
     pub fn process_id(&self, id: &str) -> Option<u32> {
         lock(&self.inner.runs).get(id).map(|run| run.child_pid.load(Ordering::SeqCst)).filter(|&pid| pid > 0)
@@ -644,6 +653,7 @@ impl RunManager {
                 activity_id: wire::new_id(),
                 activity_bytes: AtomicUsize::new(0),
                 finalizing: AtomicBool::new(false),
+                code_mode_starting: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
                 plan_cancelled: AtomicBool::new(false),
                 turn_result_seen: AtomicBool::new(false),
@@ -1494,7 +1504,7 @@ impl Exec {
     fn parser_hooks(inner: &Arc<Inner>, run: &Arc<Run>, tracker: Option<SharedSink>) -> ParserHooks {
         let emit = inner.options.emit.clone();
         let (log_run, log_emit) = (run.clone(), emit.clone());
-        let (resume_run, resume_emit) = (run.clone(), emit.clone());
+        let (resume_run, resume_emit, resume_inner) = (run.clone(), emit.clone(), inner.clone());
         let (activity_run, activity_emit) = (run.clone(), emit.clone());
         let (usage_run, usage_emit) = (run.clone(), emit.clone());
         let (entry_run, entry_emit) = (run.clone(), emit.clone());
@@ -1527,6 +1537,14 @@ impl Exec {
         ParserHooks {
             log: Some(Arc::new(move |kind, text| Exec::log(&log_run, &log_emit, kind, text))),
             resume: Some(Arc::new(move |id| {
+                // MC-204: the session a run started in Code Mode is named: the pane is told once for it, and the runs that continue it
+                // are not told again (MC-214).
+                if resume_run.code_mode_starting.load(Ordering::SeqCst) {
+                    let told = (resume_run.request.session_id.clone(), id.to_lowercase());
+                    if lock(&resume_inner.code_mode_told).insert(told) {
+                        Exec::log(&resume_run, &resume_emit, "system", &strings::get("run.notice.codeModeStarted"));
+                    }
+                }
                 resume_emit(RunEvent { resume_id: Some(id.to_string()), ..RunEvent::new(&resume_run.request.session_id, "resume") })
             })),
             activity: Some(Arc::new(move |value| Exec::activity(&activity_run, &activity_emit, &value))),
@@ -2122,6 +2140,7 @@ impl Exec {
         }
         // MC-195: the app's Claude runs are headless, here and on an SSH machine: Code Mode stays off whatever the person's shell or
         // settings say (a shell pane's command is the person's own and keeps what they set).
+        let mut starts_in_code_mode = false;
         if provider == "claude" && request.kind != "shell" {
             // MC-196: except the run that continues a session that ran in Code Mode, which Claude Code continues no other way. The
             // session's record is read on this computer; an SSH machine's is not here to read (MC-205: its far side looks).
@@ -2140,7 +2159,17 @@ impl Exec {
                     Self::log(&run, &self.emit, "system", &strings::get("run.notice.codeModeContinued"));
                 }
             }
-            let launch = if request.code_mode { crate::code_mode::Launch::continued() } else { crate::code_mode::Launch::headless() };
+            // MC-204: a new session the person starts in an agent pane on this computer, with 실험실's switch on (decided as the run
+            // was accepted): Code Mode on, in `--settings` as for a continued run. The pane is told once the CLI names the session.
+            starts_in_code_mode = request.pane_code_mode && ssh.is_none() && request.resume_id.is_none() && !request.fork_session;
+            if starts_in_code_mode {
+                request.code_mode = true;
+            }
+            let launch = match (request.code_mode, starts_in_code_mode) {
+                (true, true) => crate::code_mode::Launch::pane(true, None),
+                (true, false) => crate::code_mode::Launch::continued(),
+                (false, _) => crate::code_mode::Launch::headless(),
+            };
             launch.apply(&mut environment);
         }
         // MC-166: apply computer-use safety environment (telemetry off, bounded permission mode, browser content boundaries & confirm actions,
@@ -2257,6 +2286,13 @@ impl Exec {
             let command = command
                 .ok_or_else(|| Failure::Error(strings::get_with("run.error.cliNotInstalled", &[("name", providers::name(&provider))])))?;
             self.cancelled()?;
+            // MC-204: the pane is told that the session this run starts goes on only in Code Mode when the CLI is known to have it (one
+            // without Code Mode ignores the variable, and its session is an ordinary one).
+            let has_code_mode =
+                providers::version_triple(command.version.as_deref()).is_some_and(|version| version >= crate::code_mode::MINIMUM_VERSION);
+            if starts_in_code_mode && has_code_mode && !request.adopted {
+                run.code_mode_starting.store(true, Ordering::SeqCst);
+            }
             if codex_approvals && !providers::supports_codex_approvals(command.version.as_deref()) {
                 return Err(Failure::Error("Codex approval requests require stable Codex CLI 0.153.4 or later.".into()));
             }
@@ -3084,6 +3120,7 @@ mod tests {
             activity_id: wire::new_id(),
             activity_bytes: AtomicUsize::new(0),
             finalizing: AtomicBool::new(false),
+            code_mode_starting: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             plan_cancelled: AtomicBool::new(false),
             turn_result_seen: AtomicBool::new(false),

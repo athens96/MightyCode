@@ -20,6 +20,13 @@ export interface NativeLiveProgressPayload {
   trackColor: string;
   segments: Array<{ weight: number; color: string }>;
   milestones: Array<{ position: number; reached: boolean; current: boolean }>;
+  /** The shown plan steps (at most 5), drawn as nodes with a kind glyph; empty for one plain bar. Older modules ignore it. */
+  steps: Array<{ kind: 'analyze' | 'work' | 'verify' | 'finish'; state: 'done' | 'current' | 'pending' }>;
+  /** Plan steps left out before and after `steps`: the track shows it goes on ("‹ +N", "+N ›"). */
+  hiddenBefore: number;
+  hiddenAfter: number;
+  /** The marker's place on the drawn track (relative to the shown steps); `percent` is the whole run's. */
+  trackPercent: number;
   startedAtMs: number;
   ongoing: boolean;
   /** `Notification.Builder.setTimeoutAfter`; 0 keeps the card until it is replaced or cancelled. */

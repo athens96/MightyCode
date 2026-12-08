@@ -346,6 +346,11 @@ pub fn load(host: &Host, id: &str) -> BTreeMap<String, Round> {
 /// flush a moment later (or by [`flush_all`]), so the checks of one round make one write.
 pub fn keep(host: &Host, id: &str, run_id: &str, edit: impl FnOnce(&mut Round)) {
     let Some(file) = path(host, id) else { return };
+    keep_file(file, run_id, edit);
+}
+
+/// [`keep`] for the rounds file `file` (MC-266: the concurrent loops test keeps rounds in its own folder).
+pub(crate) fn keep_file(file: PathBuf, run_id: &str, edit: impl FnOnce(&mut Round)) {
     if edit_cached(file, run_id, edit) {
         std::thread::spawn(|| {
             std::thread::sleep(FLUSH_DELAY);
@@ -366,7 +371,7 @@ fn edit_cached(file: PathBuf, run_id: &str, edit: impl FnOnce(&mut Round)) -> bo
 }
 
 /// Writes every loop's edited rounds now.
-fn flush_dirty() {
+pub(crate) fn flush_dirty() {
     let mut cache = cache();
     let dirty: Vec<PathBuf> = cache.dirty.drain().collect();
     for file in dirty {

@@ -689,7 +689,7 @@ def find_run(workflow, commit):
     runs = []
     for event in ("push", "workflow_dispatch"):
         found = json.loads(sh(["gh", "run", "list", "--commit", commit, "--workflow", workflow, "--event", event,
-                               "--json", "databaseId,status,conclusion,url,headBranch,createdAt", "--limit", "20"]) or "[]")
+                               "--json", "databaseId,status,conclusion,url,headBranch,createdAt,attempt", "--limit", "20"]) or "[]")
         runs += [r for r in found if (event == "push" or r.get("headBranch") == "main") and r.get("conclusion") != "cancelled"]
     runs.sort(key=lambda r: (r.get("headBranch") == "main", r.get("createdAt", "")), reverse=True)
     return runs[0] if runs else None
@@ -701,6 +701,45 @@ def build_skipped(run_id):
     jobs = json.loads(sh(["gh", "run", "view", str(run_id), "--json", "jobs"]) or "{}").get("jobs", [])
     builds = [j for j in jobs if j.get("name") != "changes"]
     return bool(builds) and all(j.get("conclusion") == "skipped" for j in builds)
+
+
+# GitHub's annotations on a job that never got a hosted runner (0.7.4's notarize-macos on macos-latest, MC-272): the job
+# is cancelled after about 15 minutes in the queue and runs no step. Matched lower-case.
+NO_RUNNER_MARKS = ("was not acquired by runner", "due to capacity constraints")
+JOB_OK = {"success", "skipped", "neutral"}
+
+
+def classify_jobs(jobs, annotations):
+    """Split a completed run's jobs (`gh run view --json jobs`) that did not succeed into
+    {"failed": [names], "no_runner": [names]}. no_runner: cancelled or failed without running a step, with an annotation
+    saying no hosted runner took it. annotations(job_id) gives the job's check-run annotations; it is asked only for
+    those jobs."""
+    failed, no_runner = [], []
+    for job in jobs:
+        conclusion = job.get("conclusion") or ""
+        if job.get("status") not in (None, "completed") or conclusion in JOB_OK:
+            continue
+        ran = any(s.get("conclusion") not in (None, "", "skipped") for s in job.get("steps") or [])
+        messages = [] if ran or conclusion not in ("cancelled", "failure") else \
+            [str(n.get("message", "")).lower() for n in annotations(job.get("databaseId")) or []]
+        if any(mark in m for m in messages for mark in NO_RUNNER_MARKS):
+            no_runner.append(job.get("name", "?"))
+        else:
+            failed.append(job.get("name", "?"))
+    return {"failed": failed, "no_runner": no_runner}
+
+
+def job_annotations(job_id):
+    """A job's check-run annotations; none when they cannot be read (the job then counts as a real failure)."""
+    try:
+        return json.loads(sh(["gh", "api", f"repos/{REPO}/check-runs/{job_id}/annotations"]) or "[]")
+    except (ReleaseError, ValueError):
+        return []
+
+
+def run_failures(run_id):
+    jobs = json.loads(sh(["gh", "run", "view", str(run_id), "--json", "jobs"]) or "{}").get("jobs", [])
+    return classify_jobs(jobs, job_annotations)
 
 
 def step_ci(state, a):
@@ -720,11 +759,17 @@ def step_ci(state, a):
     deadline = time.time() + a.timeout_min * 60
     seen = {}
     dispatched = {}  # workflow name -> when release.py asked for its full run (runs made before it do not count)
+    rerun = {}  # workflow name -> (run id, attempt) rerun once because no hosted runner took some of its jobs
+    failures = {}
     while True:
         runs = {name: find_run(workflow, commit) for name, workflow in WORKFLOWS.items()}
         for name, since in dispatched.items():
             if runs[name] and runs[name].get("createdAt", "") < since:
                 runs[name] = None
+        for name, (run_id, attempt) in rerun.items():
+            # Until GitHub starts the new attempt the list still shows the old, completed one.
+            if runs[name] and runs[name]["databaseId"] == run_id and runs[name].get("attempt", 1) <= attempt:
+                runs[name] = dict(runs[name], status="재실행 대기")
         for name, run in runs.items():
             status = (run or {}).get("status", "아직 없음")
             if seen.get(name) != status:
@@ -735,7 +780,23 @@ def step_ci(state, a):
             # started by hand on main builds it, when the build commit is main's head (a dispatch builds main's head).
             skipped = [name for name, r in runs.items() if r["conclusion"] == "success" and name not in dispatched and build_skipped(r["databaseId"])]
             if not skipped:
-                break
+                failures = {name: run_failures(r["databaseId"]) for name, r in runs.items() if r["conclusion"] != "success"}
+                stalled = {name: f["no_runner"] for name, f in failures.items() if f["no_runner"] and not f["failed"]}
+                if not stalled or len(stalled) < len(failures):
+                    break
+                listed = "; ".join(f"{name}: {', '.join(jobs)}" for name, jobs in stalled.items())
+                again = [name for name in stalled if name in rerun]
+                if again:
+                    raise ReleaseError(f"GitHub 러너 부족 — 다시 돌린 뒤에도 GitHub 호스트 러너가 잡을 받지 않았습니다({listed}). "
+                                       "코드 실패가 아닙니다. 나중에 다시 `release.py ci`"
+                                       + "".join(f"\n  {name}: gh run rerun {runs[name]['databaseId']} --failed" for name in again))
+                say(f"  GitHub 러너 부족 — 러너가 받지 않아 취소된 잡(코드 실패 아님): {listed}. 한 번 다시 돌립니다")
+                for name in stalled:
+                    run = runs[name]
+                    sh(["gh", "run", "rerun", str(run["databaseId"]), "--failed"])
+                    rerun[name] = (run["databaseId"], run.get("attempt", 1))
+                    seen.pop(name, None)
+                continue
             if sh(["git", "rev-parse", "origin/main"]) != commit:
                 raise ReleaseError(f"{', '.join(skipped)} CI가 {commit[:8]}의 빌드를 건너뛰었습니다(다른 플랫폼 파일만 바뀜). "
                                    "main의 마지막 커밋으로 `release.py ci --commit <sha>`를 하면 그 커밋의 전체 실행을 시작합니다")
@@ -752,7 +813,9 @@ def step_ci(state, a):
     failed = [f"{name}: {r['conclusion']} {r['url']}  (로그: gh run view {r['databaseId']} --log-failed)"
               for name, r in runs.items() if r["conclusion"] != "success"]
     if failed:
-        raise ReleaseError("CI 실패 — 고친 커밋을 main에 올린 뒤 `release.py ci --commit <sha>`:\n  " + "\n  ".join(failed))
+        no_runner = [f"{name}: {', '.join(f['no_runner'])}" for name, f in failures.items() if f["no_runner"]]
+        raise ReleaseError("CI 실패 — 고친 커밋을 main에 올린 뒤 `release.py ci --commit <sha>`:\n  " + "\n  ".join(failed)
+                           + ("\n러너가 받지 않아 취소된 잡(GitHub 러너 부족, 코드 실패 아님):\n  " + "\n  ".join(no_runner) if no_runner else ""))
     new = {"buildCommit": commit, "build": build, "runs": {n: r["databaseId"] for n, r in runs.items()}}
     changed = any(state["data"].get(k) != v for k, v in new.items())
     state["data"].update(new)

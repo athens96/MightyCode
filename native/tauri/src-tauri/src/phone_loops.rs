@@ -303,6 +303,15 @@ fn shows_progress(record: &LoopRecord) -> bool {
 pub fn loop_value(record: &LoopRecord, snapshot: &AppSnapshot, progress: Option<Value>) -> Value {
     let mut value = serde_json::to_value(record).unwrap_or_else(|_| json!({}));
     if let Some(map) = value.as_object_mut() {
+        // MC-274: the phone says why in a sentence and what to do; the output tails stay on the desktop.
+        if let Some(detail) = map.get_mut("stopDetail").and_then(Value::as_object_mut) {
+            detail.remove("output");
+            for criterion in detail.get_mut("criteria").and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(criterion) = criterion.as_object_mut() {
+                    criterion.remove("output");
+                }
+            }
+        }
         if shows_progress(record)
             && let Some(progress) = progress
         {
@@ -398,6 +407,11 @@ fn hash_records(
         )
             .hash(&mut hash);
         r.merged_base_branch.hash(&mut hash);
+        // MC-274: why it stopped (its outputs are not sent, so not hashed).
+        r.stop_detail
+            .as_ref()
+            .map(|d| (&d.phase, d.iteration, d.criteria.iter().map(|c| (&c.id, &c.said)).collect::<Vec<_>>(), &d.message))
+            .hash(&mut hash);
         // MC-248/249: the merge step and 루프 완료 change what the phone shows.
         r.completed_at.hash(&mut hash);
         r.merge_step.as_ref().map(|s| serde_json::to_string(s).unwrap_or_default()).hash(&mut hash);
@@ -491,9 +505,16 @@ pub fn rounds(host: &Host, snapshot: &AppSnapshot, id: &str, allowed: Option<&[S
     crate::loops::rounds_value(host, id).ok_or_else(|| refusal(404, l.get("loop.host.error.notFound")))
 }
 
-/// [`mighty_remote::phone::desk::PhoneDesk::loop_action`]: pause, resume, stop, note, forget, draft, or start a loop.
-pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRequest) -> Result<Value, MobileError> {
-    let l = host.locale;
+/// MC-246: what [`act`] decides before it touches any loop: the request parsed, the loop (by `workspace_of`, its workspace in the
+/// loop store) or the workspace it names held to what the phone sees, and the work-starting verbs refused while the computer's Loops
+/// switch (`enabled`) is off. The action to carry out.
+pub(crate) fn admit(
+    request: &MobileLoopRequest,
+    snapshot: &AppSnapshot,
+    enabled: bool,
+    workspace_of: impl Fn(&str) -> Option<String>,
+    l: &mighty_core::locale::Locale,
+) -> Result<LoopAction, MobileError> {
     let action = parse(&request.id, &request.verb, &request.body)?;
     let allowed = request.allowed.as_deref();
     let visible_ids: Vec<String> = match &action {
@@ -511,12 +532,16 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRe
                 Vec::new()
             }
         }
-        _ => crate::loops::workspace_of(host, action.id())
-            .filter(|ws| sees(snapshot, allowed, ws))
-            .map(|_| vec![action.id().to_string()])
-            .unwrap_or_default(),
+        _ => workspace_of(action.id()).filter(|ws| sees(snapshot, allowed, ws)).map(|_| vec![action.id().to_string()]).unwrap_or_default(),
     };
-    check_with_enabled(&action, crate::loops::enabled(host), &visible_ids, &request.device, &l)?;
+    check_with_enabled(&action, enabled, &visible_ids, &request.device, l)?;
+    Ok(action)
+}
+
+/// [`mighty_remote::phone::desk::PhoneDesk::loop_action`]: pause, resume, stop, note, forget, draft, or start a loop.
+pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRequest) -> Result<Value, MobileError> {
+    let l = host.locale;
+    let action = admit(&request, snapshot, crate::loops::enabled(host), |id| crate::loops::workspace_of(host, id), &l)?;
     let busy = |words: String| refusal(409, words);
     let record = match action {
         LoopAction::Pause(id) => {
@@ -685,6 +710,43 @@ mod tests {
         paused.state = LoopState::Paused;
         let d4 = digest(true, &[paused], &snap, Some(&allowed), |_| None);
         assert_ne!(d1, d4, "digest moves when loop state changes");
+    }
+
+    /// MC-274: the phone gets why a loop stopped (the criterion, its command, what it said) but none of the output tails.
+    #[test]
+    fn the_phone_gets_the_stop_detail_without_its_output() {
+        use mighty_delegation::loops::{LoopStop, StopCause, StopCriterion, StopDetail, StopPhase};
+        let snap = snapshot_with_workspaces();
+        let mut failed = record("l1", "p1", "ws-1", LoopState::Failed);
+        failed.stop_reason = Some(LoopStop::CriterionUnrunnable);
+        failed.stop_detail = Some(StopDetail {
+            reason: LoopStop::CriterionUnrunnable,
+            phase: StopPhase::Baseline,
+            iteration: None,
+            criteria: vec![StopCriterion {
+                id: "c1".into(),
+                title: "Python tests".into(),
+                command: Some("pytest".into()),
+                cwd: Some("server".into()),
+                exit_code: Some(127),
+                timed_out: false,
+                cause: StopCause::CommandNotFound,
+                said: "sh: pytest: command not found".into(),
+                output: "collecting\nsh: pytest: command not found".into(),
+            }],
+            command: None,
+            message: None,
+            output: "setup output".into(),
+        });
+        let value = loop_value(&failed, &snap, None);
+        let detail = &value["stopDetail"];
+        assert_eq!(detail["reason"], "criterionUnrunnable");
+        assert_eq!(detail["criteria"][0]["said"], "sh: pytest: command not found");
+        assert_eq!(detail["criteria"][0]["cwd"], "server");
+        assert!(detail.get("output").is_none() && detail["criteria"][0].get("output").is_none(), "{detail}");
+        let before = digest(true, std::slice::from_ref(&failed), &snap, None, |_| None);
+        failed.stop_detail.as_mut().unwrap().criteria[0].said = "other".into();
+        assert_ne!(before, digest(true, &[failed], &snap, None, |_| None), "the digest follows what the phone shows");
     }
 
     /// MC-245: off hides every entry on the phone too (the help says so, and the desktop hides its loops tab).
