@@ -80,6 +80,7 @@ fn snap(session_id: &str, status: &str, phase: Option<&str>, percent: u8, summar
             label: None,
             started_at_ms: Some(1_760_000_000_000),
             indeterminate: false,
+            steps: None,
         }),
     }
 }
@@ -152,9 +153,12 @@ fn extract_progress_snapshots_reads_todos_activities_and_waiting_state() {
     assert_eq!(p1.label.as_deref(), Some("Running verification tests"));
     assert_eq!(p1.started_at_ms, Some(1_760_000_000_000));
     assert!(!p1.indeterminate);
+    // Design (analyze, done), Run tests (verify, current), Commit (finish, pending).
+    assert_eq!(p1.steps.as_deref(), Some("aV4"));
 
     let p2 = snapshots[1].progress.as_ref().expect("waiting progress");
     assert_eq!(p2.phase, PHASE_WAITING);
+    assert_eq!(p2.steps, None);
 }
 
 #[test]
@@ -353,6 +357,7 @@ fn live_progress_message_encodes_safely_redacts_debug_and_carries_seq_and_collap
             label: Some("Secret step".into()),
             started_at_ms: Some(1_760_000_000_000),
             indeterminate: false,
+            steps: None,
         },
         seq: 1_760_000_000_123,
         at: "2026-12-02T03:00:00Z".into(),

@@ -9,12 +9,13 @@
 use std::collections::{HashMap, HashSet};
 
 use hkdf::Hkdf;
-use mighty_core::model::{AgentActivity, RunSession, TodoProgress, Workspace};
+use mighty_core::model::{AgentActivity, RunSession, TodoItem, TodoProgress, Workspace};
 use mighty_core::shared_memory::sanitize_secrets_in_words;
 use sha2::Sha256;
 
 use crate::push::planner::{COUNT_MEMORY, clip, one_line};
 use crate::push::seal::MAXIMUM_PLAINTEXT;
+use crate::push::steps::{MAX_STEPS, StepKind, StepState, is_step_code, step_code, step_kind};
 
 /// Wire `kind` for live progress updates.
 pub const PROGRESS: &str = "progress";
@@ -50,6 +51,9 @@ pub struct LiveProgress {
     pub label: Option<String>,
     pub started_at_ms: Option<i64>,
     pub indeterminate: bool,
+    /// One character per plan step, giving its kind and state (the code is in [`crate::push::steps`]); sent as
+    /// `"steps"` next to `step` and `total`, only when its length is `total` and at most [`MAX_STEPS`].
+    pub steps: Option<String>,
 }
 
 /// One pane's live progress observation handed to [`LiveProgressPlanner`].
@@ -93,7 +97,8 @@ impl std::fmt::Debug for LiveProgressMessage {
 }
 
 impl LiveProgressMessage {
-    /// UTF-8 JSON within [`MAXIMUM_PLAINTEXT`] (2048 bytes); trims `summary` then `progress.label` if needed.
+    /// UTF-8 JSON within [`MAXIMUM_PLAINTEXT`] (2048 bytes); trims `summary`, then `progress.label`, then `progress.steps`
+    /// if needed.
     pub fn encoded_for_push(&self) -> Option<Vec<u8>> {
         let data = self.encode();
         if data.len() <= MAXIMUM_PLAINTEXT {
@@ -106,6 +111,11 @@ impl LiveProgressMessage {
         }
         let trimmed = LiveProgressMessage { progress: LiveProgress { label: None, ..no_summary.progress }, ..no_summary };
         let data = trimmed.encode();
+        if data.len() <= MAXIMUM_PLAINTEXT {
+            return Some(data);
+        }
+        let bare = LiveProgressMessage { progress: LiveProgress { steps: None, ..trimmed.progress }, ..trimmed };
+        let data = bare.encode();
         (data.len() <= MAXIMUM_PLAINTEXT).then_some(data)
     }
 
@@ -127,6 +137,9 @@ impl LiveProgressMessage {
             && total > 0
         {
             json.push_str(&format!(",\"step\":{},\"total\":{}", step.min(total), total));
+            if let Some(steps) = self.progress.steps.as_deref().filter(|s| valid_steps(s, total)) {
+                field(&mut json, "steps", steps, false);
+            }
         }
         if let Some(label) = self.progress.label.as_deref().filter(|l| !l.is_empty()) {
             field(&mut json, "label", label, false);
@@ -238,6 +251,11 @@ fn looks_random(word: &str) -> bool {
         && bare.chars().any(|c| c.is_ascii_digit())
 }
 
+/// A steps code the phone can read for a plan of `total` steps: one code character per step, at most [`MAX_STEPS`].
+fn valid_steps(steps: &str, total: u32) -> bool {
+    steps.len() == total as usize && steps.len() <= MAX_STEPS && steps.chars().all(is_step_code)
+}
+
 fn field(json: &mut String, name: &str, value: &str, first: bool) {
     json.push_str(if first { "\"" } else { ",\"" });
     json.push_str(name);
@@ -309,6 +327,16 @@ pub fn infer_phase(activity: Option<&AgentActivity>, fallback_text: &str, waitin
     PHASE_WORKING
 }
 
+/// The phase a plan step's kind suggests.
+fn phase_of_kind(kind: StepKind) -> &'static str {
+    match kind {
+        StepKind::Analyze => PHASE_ANALYZING,
+        StepKind::Work => PHASE_WORKING,
+        StepKind::Verify => PHASE_VERIFYING,
+        StepKind::Finish => PHASE_FINISHING,
+    }
+}
+
 fn is_verify_text(lower: &str) -> bool {
     ["test", "spec", "jest", "vitest", "pytest", "cargo check", "cargo test", "build", "lint", "typecheck", "tsc", "verify"]
         .iter()
@@ -323,7 +351,29 @@ fn is_finish_text(lower: &str) -> bool {
     ["git commit", "git merge", "commit", "summary", "cleanup"].iter().any(|needle| lower.contains(needle))
 }
 
-fn todo_metrics(todos: Option<&TodoProgress>) -> Option<(u32, u32, u8, Option<String>, bool)> {
+/// What a session's todo list says about its progress.
+struct TodoMetrics {
+    step: u32,
+    total: u32,
+    percent: u8,
+    label: Option<String>,
+    all_completed: bool,
+    /// The steps code ([`crate::push::steps`]); `None` for a plan longer than [`MAX_STEPS`].
+    steps: Option<String>,
+    /// The kind of the item in progress, else of the next pending one.
+    current_kind: Option<StepKind>,
+}
+
+/// The text a todo item's kind is read from: the words the progress panel shows for it (mighty-graph `progress_of`), so
+/// the phone, which reads the kind from the panel's rows while it is open, gets the same kind. That is the active form of
+/// the item in progress, and the content of any other.
+fn item_text(item: &TodoItem, in_progress: bool) -> &str {
+    let content = item.content.as_deref().filter(|s| !s.trim().is_empty());
+    let active = item.active_form.as_deref().filter(|s| !s.trim().is_empty());
+    if in_progress { active.or(content) } else { content.or(active) }.unwrap_or("")
+}
+
+fn todo_metrics(todos: Option<&TodoProgress>) -> Option<TodoMetrics> {
     let items = todos?.items.as_deref()?;
     if items.is_empty() {
         return None;
@@ -363,7 +413,19 @@ fn todo_metrics(todos: Option<&TodoProgress>) -> Option<(u32, u32, u8, Option<St
     let step = (completed + u32::from(in_progress > 0 || completed < total)).min(total).max(1);
     let weighted = (completed as f64) + if in_progress > 0 { 0.5 } else { 0.0 };
     let percent = ((weighted / total as f64) * 100.0).round().clamp(8.0, 95.0) as u8;
-    Some((step, total, percent, label, all_completed))
+    let state_of = |item: &TodoItem| match item.status.as_deref().unwrap_or("pending") {
+        "completed" => StepState::Done,
+        "in_progress" => StepState::Current,
+        _ => StepState::Pending,
+    };
+    let kind_of = |item: &TodoItem| step_kind(item_text(item, state_of(item) == StepState::Current));
+    let steps = (items.len() <= MAX_STEPS).then(|| items.iter().map(|item| step_code(kind_of(item), state_of(item))).collect());
+    let current_kind = items
+        .iter()
+        .find(|item| state_of(item) == StepState::Current)
+        .or_else(|| items.iter().find(|item| state_of(item) == StepState::Pending))
+        .map(kind_of);
+    Some(TodoMetrics { step, total, percent, label, all_completed, steps, current_kind })
 }
 
 fn phase_percent(phase: &str, activity_steps: usize) -> u8 {
@@ -433,18 +495,22 @@ pub fn extract_progress_snapshots(
             let started_at_ms = session.run_timing.map(|t| t.started_at.to_chrono().timestamp_millis()).filter(|ms| *ms > 0);
 
             let turn_just_started = !waiting && activity.is_none() && recent_activity_count == 0;
-            let (step, total, percent, label, indeterminate, phase) = if let Some((step, total, pct, todo_label, all_completed)) =
-                todo_metrics(session.todo_progress.as_ref()).filter(|(_, _, _, _, all_completed)| !(turn_just_started && *all_completed))
+            let (step, total, percent, label, indeterminate, phase, steps) = if let Some(todos) =
+                todo_metrics(session.todo_progress.as_ref()).filter(|todos| !(turn_just_started && todos.all_completed))
             {
-                let _ = all_completed;
-                let hint = activity_hint.as_deref().or(todo_label.as_deref()).unwrap_or("");
-                let phase = infer_phase(activity, hint, waiting);
-                (Some(step), Some(total), pct, todo_label, false, phase)
+                let hint = activity_hint.as_deref().or(todos.label.as_deref()).unwrap_or("");
+                // English words in the activity or label pick the phase; when they leave it at working, the kind of the
+                // step in progress does (todo labels are often Korean, Japanese or Chinese). Never from the activity alone.
+                let phase = match (infer_phase(activity, hint, waiting), todos.current_kind) {
+                    (PHASE_WORKING, Some(kind)) => phase_of_kind(kind),
+                    (phase, _) => phase,
+                };
+                (Some(todos.step), Some(todos.total), todos.percent, todos.label, false, phase, todos.steps)
             } else {
                 let hint = activity_hint.as_deref().unwrap_or("");
                 let phase = if turn_just_started { PHASE_STARTING } else { infer_phase(activity, hint, waiting) };
                 let pct = phase_percent(phase, recent_activity_count);
-                (None, None, pct, None, !waiting, phase)
+                (None, None, pct, None, !waiting, phase, None)
             };
 
             let summary = label.clone().unwrap_or_default();
@@ -455,7 +521,7 @@ pub fn extract_progress_snapshots(
                 title,
                 status: status.to_string(),
                 summary,
-                progress: Some(LiveProgress { percent, phase: phase.to_string(), step, total, label, started_at_ms, indeterminate }),
+                progress: Some(LiveProgress { percent, phase: phase.to_string(), step, total, label, started_at_ms, indeterminate, steps }),
             }
         })
         .collect()
@@ -471,6 +537,8 @@ struct ActiveRunState {
     last_phase: String,
     last_step: Option<u32>,
     last_total: Option<u32>,
+    /// The last steps code sent: a step that finished or began out of order changes it without moving `step`.
+    last_steps: Option<String>,
     last_summary: String,
     workspace: String,
     title: String,
@@ -620,6 +688,7 @@ impl LiveProgressPlanner {
                 label: None,
                 started_at_ms: None,
                 indeterminate: false,
+                steps: None,
             },
             seq,
             at: at.to_string(),
@@ -672,6 +741,7 @@ impl LiveProgressPlanner {
                             last_phase: progress.phase.clone(),
                             last_step: progress.step,
                             last_total: progress.total,
+                            last_steps: progress.steps.clone(),
                             last_summary: snap.summary.clone(),
                             workspace: snap.workspace.clone(),
                             title: snap.title.clone(),
@@ -733,7 +803,8 @@ impl LiveProgressPlanner {
                 continue;
             }
             let phase_changed = raw_progress.phase != prev.last_phase;
-            let step_changed = raw_progress.step != prev.last_step || raw_progress.total != prev.last_total;
+            let step_changed =
+                raw_progress.step != prev.last_step || raw_progress.total != prev.last_total || raw_progress.steps != prev.last_steps;
             if phase_changed || step_changed {
                 candidates.push(Candidate { index, rank: 1, last_sent_ms: prev.last_sent_ms });
                 continue;
@@ -784,6 +855,7 @@ impl LiveProgressPlanner {
                     last_phase: progress.phase.clone(),
                     last_step: progress.step,
                     last_total: progress.total,
+                    last_steps: progress.steps.clone(),
                     last_summary: String::new(),
                     workspace: snap.workspace.clone(),
                     title: snap.title.clone(),
@@ -819,6 +891,7 @@ impl LiveProgressPlanner {
                     last_phase: String::new(),
                     last_step: None,
                     last_total: None,
+                    last_steps: None,
                     last_summary: String::new(),
                     workspace: String::new(),
                     title: String::new(),
@@ -839,6 +912,7 @@ impl LiveProgressPlanner {
         prev.last_phase = raw_progress.phase.clone();
         prev.last_step = raw_progress.step;
         prev.last_total = raw_progress.total;
+        prev.last_steps = raw_progress.steps.clone();
         if !summary.is_empty() {
             prev.last_summary = summary.clone();
         }
