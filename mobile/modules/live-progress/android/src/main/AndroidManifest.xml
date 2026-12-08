@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <application>
+        <!-- MC-285: a live card's buttons. Only the card's own PendingIntents reach them. -->
+        <receiver
+            android:name="dev.mightycode.liveprogress.LiveProgressActionReceiver"
+            android:exported="false" />
+        <service
+            android:name="dev.mightycode.liveprogress.LiveProgressActionService"
+            android:exported="false" />
+    </application>
+</manifest>
