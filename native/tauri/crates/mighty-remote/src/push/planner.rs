@@ -10,6 +10,7 @@ use mighty_core::model::{RunSession, Workspace};
 use mighty_core::permission::ToolPermissionRequest;
 use mighty_run::antigravity::permissions::PermissionRequest as AntigravityCard;
 
+use crate::push::changes::{RunChanges, run_changes};
 use crate::push::message::{COMPLETED, FAILED, PERMISSION, PushMessage, PushPermission, PushRequest, SIGNIN};
 
 /// `MobilePushPane.PreviewLimit`: the longest preview handed to the planner, in Unicode scalars (it clips again for the message).
@@ -31,6 +32,8 @@ pub struct PushPane {
     pub preview: Option<String>,
     pub requests: Vec<PushRequest>,
     pub sign_in_lost: bool,
+    /// What the pane's newest run changed, for its completed or failed alert (MC-284).
+    pub changes: RunChanges,
 }
 
 impl PushPane {
@@ -50,6 +53,7 @@ impl PushPane {
             preview: preview.map(str::to_string),
             requests,
             sign_in_lost: false,
+            changes: RunChanges::Unknown,
         }
     }
 }
@@ -57,6 +61,8 @@ impl PushPane {
 /// `MobilePushPane.Project`: the panes as the planner sees them — only the panes the phone can see (no files or work map panes, no other
 /// computer's workspaces); the pending requests minus the ones a style is answering on its own, then the pane's Antigravity card; a
 /// confirmed lost sign-in, never a raw auth failure; and the raw run status, so a pane waiting on a permission is still "running".
+/// A settled pane also says what its newest run changed ([`run_changes`]; `run_ending` tells which graph run's last snapshot is
+/// still being taken).
 pub fn project(
     sessions: &[&RunSession],
     workspaces: &[Workspace],
@@ -64,6 +70,7 @@ pub fn project(
     auto_allowed: &dyn Fn(&str, &ToolPermissionRequest) -> bool,
     antigravity: &dyn Fn(&str) -> Option<AntigravityCard>,
     sign_in_lost: &dyn Fn(&str) -> bool,
+    run_ending: &dyn Fn(&str) -> bool,
 ) -> Vec<PushPane> {
     let mut names: HashMap<&str, &str> = HashMap::new();
     for workspace in workspaces {
@@ -102,6 +109,7 @@ pub fn project(
                 preview,
                 requests,
                 sign_in_lost: sign_in_lost(id),
+                changes: run_changes(session, run_ending),
             }
         })
         .collect()
@@ -245,6 +253,8 @@ impl Planner {
             summary: clip(&one_line(summary), 200),
             session_id: pane.session_id.clone(),
             permission,
+            // A pane whose changes are still being read gets them from the hub, which holds the alert for them.
+            changes: (kind == COMPLETED || kind == FAILED).then(|| pane.changes.known().cloned()).flatten(),
             at: at.into(),
         });
     }

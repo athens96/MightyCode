@@ -323,9 +323,15 @@ async fn tick(host: Arc<Host>, relay: Arc<RelayHost>, push: Arc<PushHub>) {
             let source = Panes(host.clone());
             let _ = push.observe(&source);
             let _ = push.observe_progress(&source.progress());
-        } else if enabled && paired_devices > 0 && push.progress_due() {
+        } else if enabled && paired_devices > 0 {
+            // A finished run's alert waiting for the files it changed (its folder's last snapshot): sent once they are read.
+            if push.holding() {
+                let _ = push.observe(&Panes(host.clone()));
+            }
             // A live run with nothing reported: a held-back update or the heartbeat that keeps the phone's card up.
-            let _ = push.observe_progress(&Panes(host.clone()).progress());
+            if push.progress_due() {
+                let _ = push.observe_progress(&Panes(host.clone()).progress());
+            }
         }
         if relay.status().connections == 0 {
             continue;
@@ -361,6 +367,7 @@ fn project(service: &mighty_run::service::RunService, sign_in_lost: &dyn Fn(&str
         &|_, _| false,
         &|id| service.antigravity_card(id),
         sign_in_lost,
+        &|run_id| service.checkpoint_ending(run_id),
     )
 }
 

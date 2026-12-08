@@ -216,7 +216,7 @@ pub(crate) fn scoped_collapse_key(key: &[u8; 32], handle: &str, session_id: &str
 
 /// Redacts embedded credentials (Bearer tokens, API keys, inline `KEY=value` secrets, PEM blocks)
 /// before live tool activities or todo labels can leave the host in OS notifications.
-fn sanitize_preview(raw: &str, max_scalars: usize) -> String {
+pub(crate) fn sanitize_preview(raw: &str, max_scalars: usize) -> String {
     let bounded = clip(&one_line(raw), 2048);
     if bounded.is_empty() {
         return String::new();

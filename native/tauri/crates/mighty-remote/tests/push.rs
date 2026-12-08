@@ -17,6 +17,7 @@ use mighty_core::model::{AgentActivity, LogEntry, RemoteWorkspaceReference, RunS
 use mighty_core::permission::ToolPermissionRequest;
 use mighty_platform::{BoxFuture, PlatformError};
 use mighty_remote::identity::{AuthRequest, Identity, PushDevice, PushRegistrationResult, hash};
+use mighty_remote::push::changes::{CHANGES_WAIT_MS, PushChanges, RunChanges};
 use mighty_remote::push::hub::{PushHub, PushSeams, PushSource};
 use mighty_remote::push::message::{self, CardAction, PushCard, PushMessage, PushPermission, PushRequest};
 use mighty_remote::push::planner::{self, Planner, PushPane};
@@ -61,6 +62,7 @@ fn message_of(value: &Value) -> PushMessage {
         summary: s(value, "summary").into(),
         session_id: s(value, "sessionId").into(),
         permission: value.get("permission").map(permission_of),
+        changes: None,
         at: s(value, "at").into(),
     }
 }
@@ -79,6 +81,7 @@ fn pane_of(value: &Value) -> PushPane {
             .map(|r| PushRequest::new(s(r, "id"), s(r, "runId"), s(r, "kind"), s(r, "summary"), s(r, "buttons")))
             .collect(),
         sign_in_lost: value["signInLost"].as_bool().unwrap_or(false),
+        changes: Default::default(),
     }
 }
 
@@ -105,6 +108,7 @@ fn simple_message(kind: &str, session: &str) -> PushMessage {
         summary: String::new(),
         session_id: session.into(),
         permission: None,
+        changes: None,
         at: "t".into(),
     }
 }
@@ -203,6 +207,7 @@ fn mobile_push_a_message_is_encoded_as_the_macs_jsonencoder_writes_it() {
         summary: "\u{1F600}\u{7f}\u{2028}가<&".into(),
         session_id: "s".into(),
         permission: Some(PushPermission { request_id: "r".into(), run_id: "u".into(), buttons: message::BUTTONS_CLAUDE.into() }),
+        changes: None,
         at: "t".into(),
     };
     // `~` stands for a backslash.
@@ -852,6 +857,7 @@ fn mobile_push_the_panes_are_projected_as_the_mac_projects_them() {
             &|session, request| session == "pane-a" && request.id == "styled",
             &|id| (id == "pane-a").then(|| card.clone()),
             &|id| id == "pane-b",
+            &|_| false,
         )
     };
     let panes = project();
@@ -1209,8 +1215,90 @@ async fn mobile_push_a_run_between_two_ticks_is_still_pushed() {
         &|_, _| false,
         &|_| None,
         &|_| false,
+        &|_| false,
     );
     assert!(projected.len() == 1 && projected[0].requests.is_empty(), "only the requests of panes still there");
+    push.dispose();
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// The pushed messages since `from`, opened as the phone opens them.
+fn sent_messages(transport: &Recording, from: usize, token: &str, client: &str) -> Vec<Value> {
+    let key = key_of(token, client);
+    transport.sent.lock().unwrap()[from..]
+        .iter()
+        .map(|(request, _, _)| serde_json::from_slice::<Value>(&seal::open(&request.payload, &key, &request.handle).unwrap()).unwrap())
+        .collect()
+}
+
+async fn observed(push: &Arc<PushHub>, source: &Panes, transport: &Recording, token: &str, client: &str) -> Vec<Value> {
+    let from = transport.count();
+    settle(push.observe(source)).await;
+    sent_messages(transport, from, token, client)
+}
+
+/// MC-284: a completed or failed alert waits for its run's last snapshot (the files it changed), read again with nothing reported,
+/// and goes out with `changes` once they are known, or without them after `CHANGES_WAIT_MS`.
+#[tokio::test]
+async fn mobile_push_a_finished_run_waits_for_the_files_it_changed() {
+    let directory = temp("changes");
+    let (identity, client, token) = paired(&directory);
+    let (push, seams) = hub(&identity, vec![]);
+    let transport = seams.transport.clone();
+    let registered = push.register(&client, &"h".repeat(43), &[message::COMPLETED.into(), message::FAILED.into()]);
+    assert_eq!(registered, PushRegistrationResult::Saved, "registered");
+    let source = Panes::default();
+    let pane = |status: &str, changes: RunChanges| PushPane {
+        changes,
+        ..PushPane::new("pane-1", "demo", "Claude 1", status, Some("done"), vec![])
+    };
+    let (t, c) = (token.as_str(), client.as_str());
+    source.set(vec![pane("running", RunChanges::Unknown)]);
+    assert!(observed(&push, &source, &transport, t, c).await.is_empty(), "the baseline");
+
+    // Ended while its last snapshot is taken: held, and the panes are read again without any note.
+    source.set(vec![pane("completed", RunChanges::Pending)]);
+    push.changed();
+    assert!(observed(&push, &source, &transport, t, c).await.is_empty(), "held for its changes");
+    assert!(push.holding());
+    assert!(observed(&push, &source, &transport, t, c).await.is_empty(), "still being taken");
+    let changes = PushChanges { count: 2, files: vec!["src/a.rs".into(), "b.md".into()] };
+    source.set(vec![pane("completed", RunChanges::Known(changes))]);
+    let sent = observed(&push, &source, &transport, t, c).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["id"], "run:pane-1:1:completed");
+    assert_eq!(sent[0]["changes"], json!({"count": 2, "files": ["src/a.rs", "b.md"]}));
+    assert!(!push.holding());
+    assert!(observed(&push, &source, &transport, t, c).await.is_empty(), "sent once");
+
+    // A snapshot that never comes: the alert goes out without changes after the wait.
+    source.set(vec![pane("running", RunChanges::Unknown)]);
+    push.changed();
+    assert!(observed(&push, &source, &transport, t, c).await.is_empty());
+    source.set(vec![pane("error", RunChanges::Pending)]);
+    push.changed();
+    assert!(observed(&push, &source, &transport, t, c).await.is_empty(), "held");
+    *seams.clock.lock().unwrap() += CHANGES_WAIT_MS - 1;
+    assert!(observed(&push, &source, &transport, t, c).await.is_empty(), "not yet");
+    *seams.clock.lock().unwrap() += 1;
+    let sent = observed(&push, &source, &transport, t, c).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["id"], "run:pane-1:2:failed");
+    assert!(sent[0].get("changes").is_none());
+
+    // Switched off while one is held: it is dropped, and nothing old goes out when switched on again.
+    source.set(vec![pane("running", RunChanges::Unknown)]);
+    push.changed();
+    assert!(observed(&push, &source, &transport, t, c).await.is_empty());
+    source.set(vec![pane("completed", RunChanges::Pending)]);
+    push.changed();
+    assert!(observed(&push, &source, &transport, t, c).await.is_empty());
+    seams.on.store(false, Ordering::SeqCst);
+    assert!(observed(&push, &source, &transport, t, c).await.is_empty());
+    assert!(!push.holding(), "dropped while off");
+    seams.on.store(true, Ordering::SeqCst);
+    source.set(vec![pane("completed", RunChanges::Known(PushChanges { count: 1, files: vec![] }))]);
+    assert!(observed(&push, &source, &transport, t, c).await.is_empty(), "the baseline again");
     push.dispose();
     let _ = std::fs::remove_dir_all(&directory);
 }

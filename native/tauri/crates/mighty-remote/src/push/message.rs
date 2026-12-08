@@ -7,6 +7,7 @@ use mighty_core::permission::{PLAN_TOOL, ToolPermissionRequest};
 use mighty_run::antigravity::permissions::PermissionRequest as AntigravityCard;
 use mighty_run::questionnaire::UserQuestionnaire;
 
+use crate::push::changes::{MAX_CHANGED_COUNT, MAX_CHANGED_FILES, PushChanges};
 use crate::push::seal::MAXIMUM_PLAINTEXT;
 
 /// `MobilePushKinds.All`, in the host's order.
@@ -55,6 +56,8 @@ pub struct PushMessage {
     pub summary: String,
     pub session_id: String,
     pub permission: Option<PushPermission>,
+    /// A completed or failed alert's changed files (MC-284), when they are known: written as `"changes"` before `at`.
+    pub changes: Option<PushChanges>,
     pub at: String,
 }
 
@@ -65,14 +68,21 @@ impl std::fmt::Debug for PushMessage {
 }
 
 impl PushMessage {
-    /// UTF-8 JSON within the 2048-byte limit; the summary goes first when it does not fit. None means it does not fit even without the
-    /// summary: skip this push and log its id only. The limit is measured on the bytes the Mac's `JSONEncoder` writes.
+    /// UTF-8 JSON within the 2048-byte limit; `changes` goes first when it does not fit, then the summary. None means it does not fit
+    /// even without them: skip this push and log its id only. The limit is measured on the bytes the Mac's `JSONEncoder` writes.
     pub fn encoded_for_push(&self) -> Option<Vec<u8>> {
         let data = self.encode();
         if data.len() <= MAXIMUM_PLAINTEXT {
             return Some(data);
         }
-        let data = PushMessage { summary: String::new(), ..self.clone() }.encode();
+        let unchanged = PushMessage { changes: None, ..self.clone() };
+        if self.changes.is_some() {
+            let data = unchanged.encode();
+            if data.len() <= MAXIMUM_PLAINTEXT {
+                return Some(data);
+            }
+        }
+        let data = PushMessage { summary: String::new(), ..unchanged }.encode();
         (data.len() <= MAXIMUM_PLAINTEXT).then_some(data)
     }
 
@@ -94,6 +104,15 @@ impl PushMessage {
             field(&mut json, "buttons", &permission.buttons, false);
             json.push('}');
         }
+        if let Some(changes) = self.changes.as_ref().filter(|c| (1..=MAX_CHANGED_COUNT).contains(&c.count)) {
+            json.push_str(&format!(",\"changes\":{{\"count\":{},\"files\":[", changes.count));
+            for (index, file) in changes.files.iter().take(MAX_CHANGED_FILES).enumerate() {
+                json.push_str(if index > 0 { ",\"" } else { "\"" });
+                escape(&mut json, file);
+                json.push('"');
+            }
+            json.push_str("]}");
+        }
         field(&mut json, "at", &self.at, false);
         json.push('}');
         json.into_bytes()
@@ -106,6 +125,12 @@ fn field(json: &mut String, name: &str, value: &str, first: bool) {
     json.push_str(if first { "\"" } else { ",\"" });
     json.push_str(name);
     json.push_str("\":\"");
+    escape(json, value);
+    json.push('"');
+}
+
+/// A string's characters as Swift escapes them inside quotes.
+fn escape(json: &mut String, value: &str) {
     for c in value.chars() {
         match c {
             '"' => json.push_str("\\\""),
@@ -120,7 +145,6 @@ fn field(json: &mut String, name: &str, value: &str, first: bool) {
             c => json.push(c),
         }
     }
-    json.push('"');
 }
 
 /// One action of an Antigravity card as a push reads it (C# `MobileAntigravityAction`'s `Rule` and `OnceOnly`).

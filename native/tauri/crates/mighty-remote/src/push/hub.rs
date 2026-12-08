@@ -18,6 +18,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::identity::{Identity, PushRegistrationResult, RotationSubscription};
+use crate::push::changes::{CHANGES_WAIT_MS, RunChanges};
 use crate::push::message::{self, PushMessage, PushPermission};
 use crate::push::planner::{Planner, PushPane};
 use crate::push::progress::{self, LiveProgressMessage, LiveProgressPlanner, LiveProgressSnapshot};
@@ -89,6 +90,25 @@ struct Planning {
     planner: Planner,
     /// The panes last handed to the planner; None while phone remote access is off, so the next hand-off starts it over.
     last: Option<Vec<PushPane>>,
+    /// Completed and failed alerts waiting for their run's changed files (MC-284), each with the time it goes out without them.
+    held: Vec<(PushMessage, i64)>,
+}
+
+impl Planning {
+    /// The held alerts whose pane's changes are known now (or can no longer come, or waited [`CHANGES_WAIT_MS`]), with them.
+    fn release(&mut self, panes: &[PushPane], now: i64) -> Vec<PushMessage> {
+        let mut released = vec![];
+        self.held.retain(|(message, until)| {
+            let pane = panes.iter().find(|pane| pane.session_id == message.session_id);
+            if pane.is_some_and(|pane| pane.changes == RunChanges::Pending) && now < *until {
+                return true;
+            }
+            let changes = pane.and_then(|pane| pane.changes.known().cloned());
+            released.push(PushMessage { changes, ..message.clone() });
+            false
+        });
+        released
+    }
 }
 
 /// C# `MobilePushHub`: which phone wants what, which session each has on screen, and what to send.
@@ -191,7 +211,7 @@ impl PushHub {
             seams: RwLock::new(seams),
             viewing: Mutex::new(HashMap::new()),
             started: Mutex::new(HashSet::new()),
-            planning: Mutex::new(Planning { planner: Planner::new(), last: None }),
+            planning: Mutex::new(Planning { planner: Planner::new(), last: None, held: vec![] }),
             live_progress: Mutex::new(LiveProgressPlanner::with_epoch(started_ms)),
             sends: Mutex::new(SendLog::default()),
             progress_looked: std::sync::atomic::AtomicI64::new(0),
@@ -284,15 +304,23 @@ impl PushHub {
             return vec![];
         }
         if !(self.seams().remote_on)() {
-            lock(&self.planning).last = None;
+            let mut planning = lock(&self.planning);
+            planning.last = None;
+            planning.held.clear();
+            drop(planning);
             lock(&self.started).clear();
             lock(&self.live_progress).reset();
             self.changed();
             return vec![];
         }
-        let previous = lock(&self.planning).last.clone();
+        let (previous, holding) = {
+            let planning = lock(&self.planning);
+            (planning.last.clone(), !planning.held.is_empty())
+        };
         let moved = self.moved.swap(false, Ordering::SeqCst);
+        // A held alert's run may have had its last snapshot taken meanwhile, which no note reports: the panes are read again.
         if !moved
+            && !holding
             && previous.as_ref().is_some_and(|panes| panes.iter().all(|pane| source.sign_in_lost(&pane.session_id) == pane.sign_in_lost))
         {
             return vec![];
@@ -324,6 +352,8 @@ impl PushHub {
 
     /// `Push`: one hand-off — the first after phone remote access came on starts the planner over (what changed meanwhile is not
     /// pushed), the same panes again decide nothing, and what the planner decides is sealed per phone and sent off the caller's task.
+    /// A completed or failed alert whose run's changed files are still being read is held until they are, at most
+    /// [`CHANGES_WAIT_MS`] (MC-284); each hand-off lets go of the ones that are ready.
     pub fn push(self: &Arc<Self>, panes: &[PushPane]) -> Vec<JoinHandle<()>> {
         let seams = self.seams();
         let now = (seams.clock)();
@@ -332,22 +362,38 @@ impl PushHub {
             // Off or shut down, nothing goes out whatever the caller hands on.
             if self.stopped() || !(seams.remote_on)() {
                 planning.last = None;
+                planning.held.clear();
                 return vec![];
             }
-            if planning.last.as_deref() == Some(panes) {
-                return vec![];
+            let mut messages = planning.release(panes, now);
+            if planning.last.as_deref() != Some(panes) {
+                if planning.last.is_none() {
+                    planning.planner.reset();
+                }
+                planning.last = Some(panes.to_vec());
+                for message in planning.planner.observe(panes, &self.identity.host_id(), &self.host_name, &at_text(now)) {
+                    let pending = matches!(message.kind.as_str(), message::COMPLETED | message::FAILED)
+                        && panes.iter().any(|pane| pane.session_id == message.session_id && pane.changes == RunChanges::Pending);
+                    if pending {
+                        planning.held.push((message, now + CHANGES_WAIT_MS));
+                    } else {
+                        messages.push(message);
+                    }
+                }
             }
-            if planning.last.is_none() {
-                planning.planner.reset();
-            }
-            planning.last = Some(panes.to_vec());
-            planning.planner.observe(panes, &self.identity.host_id(), &self.host_name, &at_text(now))
+            messages
         };
         if messages.is_empty() {
             return vec![];
         }
         let hub = self.clone();
         vec![tokio::spawn(async move { hub.send(messages, now, seams).await })]
+    }
+
+    /// Whether a completed or failed alert waits for its run's changed files: the panes should be read again although nothing was
+    /// reported ([`PushHub::observe`]).
+    pub fn holding(&self) -> bool {
+        !lock(&self.planning).held.is_empty()
     }
 
     /// Whether live progress should be looked at although nothing was reported: a run is live and the last look is
@@ -411,6 +457,7 @@ impl PushHub {
             summary: clip(summary, 200),
             session_id: clip(session_id, 128),
             permission,
+            changes: None,
             at: at_text(now),
         };
         let hub = self.clone();
