@@ -569,12 +569,12 @@ impl RunManager {
         lock(&self.inner.runs).contains_key(id)
     }
 
-    /// The process id of the CLI running for pane `id` (MC-26: its ports); None while none runs or it has not started.
     /// A closed pane's Code Mode notices go with it (MC-204).
     pub fn forget_pane(&self, id: &str) {
         lock(&self.inner.code_mode_told).retain(|(pane, _)| pane != id);
     }
 
+    /// The process id of the CLI running for pane `id` (MC-26: its ports); None while none runs or it has not started.
     pub fn process_id(&self, id: &str) -> Option<u32> {
         lock(&self.inner.runs).get(id).map(|run| run.child_pid.load(Ordering::SeqCst)).filter(|&pid| pid > 0)
     }
