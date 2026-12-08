@@ -90,14 +90,14 @@ function sealed(overrides: Record<string, unknown>, nonceByte = 0x42): string {
 function fakeModule(supported = true) {
   return {
     isLiveActivitySupported: jest.fn(() => supported),
-    startOrUpdateActivity: jest.fn(async () => true),
-    endActivity: jest.fn(async () => true),
+    startOrUpdateActivity: jest.fn(async (_id: string, _state: unknown, _staleAfterSec: number) => true),
+    endActivity: jest.fn(async (_id: string, _state: unknown, _dismissAfterSec: number) => true),
     endAll: jest.fn(async () => true),
   };
 }
 
-const notifee = () =>
-  (jest.requireMock('react-native-notify-kit') as { default: Record<string, jest.Mock> }).default;
+type NotifeeMock = Record<'createChannel' | 'displayNotification' | 'cancelNotification' | 'requestPermission' | 'setNotificationCategories', jest.Mock>;
+const notifee = () => (jest.requireMock('react-native-notify-kit') as { default: NotifeeMock }).default;
 const platform = () => (jest.requireMock('react-native') as { Platform: { OS: string } }).Platform;
 
 function load(os: 'ios' | 'android' = 'ios', native: ReturnType<typeof fakeModule> | null = fakeModule()) {
