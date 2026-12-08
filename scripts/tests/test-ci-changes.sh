@@ -1,0 +1,159 @@
+#!/bin/bash
+# Proves scripts/ci-changes.sh's decisions on throwaway git repositories (no network): what a release commit that only
+# bumps the version runs (the build, the smoke and the help screenshots, but not the Rust checks the release PR already
+# ran), that a release commit or push touching anything else keeps the Rust checks, and what pull requests and dispatches
+# run.
+set -euo pipefail
+
+PROJECT_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+SCRIPT="$PROJECT_ROOT/scripts/ci-changes.sh"
+
+fail() {
+  echo "FAIL: $1" >&2
+  exit 1
+}
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/mighty-ci-changes.XXXXXX")"
+cleanup() { rm -rf "$WORK"; }
+trap cleanup EXIT
+
+# A repository with the files a release commit touches, at version 0.1.0.
+new_repo() {
+  local repo="$WORK/$1"
+  mkdir -p "$repo/native/tauri/src-tauri/src"
+  git -C "$repo" init -q
+  git -C "$repo" config user.email ci@example.invalid
+  git -C "$repo" config user.name ci
+  git -C "$repo" config commit.gpgsign false
+  echo 0.1.0 > "$repo/VERSION"
+  printf '[[package]]\nname = "mightycode"\nversion = "0.1.0"\n\n[[package]]\nname = "serde"\nversion = "1.0.0"\n' \
+    > "$repo/native/tauri/Cargo.lock"
+  printf '[package]\nname = "mightycode"\nversion = "0.1.0"\n\n[dependencies]\nserde = "1.0.0"\n' \
+    > "$repo/native/tauri/src-tauri/Cargo.toml"
+  echo 'fn main() {}' > "$repo/native/tauri/src-tauri/src/main.rs"
+  echo '# notes' > "$repo/README.md"
+  git -C "$repo" add .
+  git -C "$repo" commit -qm "base"
+  echo "$repo"
+}
+
+# The version bump release.py's version step makes: VERSION and the app's own version line in the two Cargo files.
+bump_version() {
+  local repo="$1" from="${2:-0.1.0}" to="${3:-0.1.1}" file
+  echo "$to" > "$repo/VERSION"
+  for file in native/tauri/Cargo.lock native/tauri/src-tauri/Cargo.toml; do
+    sed -i.bak "3s/\"$from\"/\"$to\"/" "$repo/$file" && rm "$repo/$file.bak"
+  done
+}
+
+commit() {
+  local repo="$1" message="$2"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm "$message"
+  git -C "$repo" rev-parse HEAD
+}
+
+# decide <repo> <platform> <event> <before> <message> → "run=… rust=… help=…"
+decide() {
+  local repo="$1" platform="$2" event="$3" before="$4" message="$5" out
+  out="$WORK/output-$RANDOM"
+  (cd "$repo" && EVENT="$event" BEFORE="$before" MESSAGE="$message" FULL="" GITHUB_SHA="$(git rev-parse HEAD)" \
+    GITHUB_OUTPUT="$out" bash "$SCRIPT" "$platform" >/dev/null) || fail "ci-changes.sh $platform failed ($event, $message)"
+  tr '\n' ' ' < "$out" | sed 's/ $//'
+}
+
+expect() {
+  local what="$1" got="$2" wanted="$3"
+  [[ "$got" == "$wanted" ]] || fail "$what: got '$got', wanted '$wanted'"
+  echo "ok - $what"
+}
+
+# 1. A release commit that only bumps the version: the build, the smoke and the help screenshots run, the Rust checks do not.
+repo="$(new_repo version-only)"
+before="$(git -C "$repo" rev-parse HEAD)"
+bump_version "$repo"
+commit "$repo" "(release) 0.1.1: notes" >/dev/null
+expect "version-only release commit (macOS)" "$(decide "$repo" macos push "$before" "(release) 0.1.1: notes")" \
+  "run=true rust=false help=true"
+expect "version-only release commit (Windows)" "$(decide "$repo" windows push "$before" "(release) 0.1.1: notes")" \
+  "run=true rust=false help=false"
+# Without github.event.before (a dispatch-less local run) the commit's own parent decides.
+expect "version-only release commit, no push range" "$(decide "$repo" macos push "" "(release) 0.1.1: notes")" \
+  "run=true rust=false help=true"
+# CHANGELOG.md and release/ may come with it.
+mkdir -p "$repo/release"
+echo notes > "$repo/release/0.1.2-notes.md"
+echo '# 0.1.2' > "$repo/CHANGELOG.md"
+bump_version "$repo" 0.1.1 0.1.2
+before="$(git -C "$repo" rev-parse HEAD)"
+commit "$repo" "(release) 0.1.2: notes" >/dev/null
+expect "release commit with CHANGELOG.md and release/ notes" "$(decide "$repo" macos push "$before" "(release) 0.1.2: notes")" \
+  "run=true rust=false help=true"
+
+# 2. A release commit that also changes a Rust file keeps the Rust checks.
+repo="$(new_repo release-with-rust)"
+before="$(git -C "$repo" rev-parse HEAD)"
+bump_version "$repo"
+echo 'fn main() { println!("hi"); }' > "$repo/native/tauri/src-tauri/src/main.rs"
+commit "$repo" "(release) 0.1.1: notes" >/dev/null
+expect "release commit with a Rust change" "$(decide "$repo" macos push "$before" "(release) 0.1.1: notes")" \
+  "run=true rust=true help=true"
+
+# 3. A release commit whose Cargo.toml bumps a dependency too (only `version = "..."` lines may change) keeps them.
+repo="$(new_repo release-with-dependency)"
+before="$(git -C "$repo" rev-parse HEAD)"
+bump_version "$repo"
+sed -i.bak 's/serde = "1.0.0"/serde = "1.0.1"/' "$repo/native/tauri/src-tauri/Cargo.toml" && rm "$repo/native/tauri/src-tauri/Cargo.toml.bak"
+commit "$repo" "(release) 0.1.1: notes" >/dev/null
+expect "release commit with a dependency bump" "$(decide "$repo" windows push "$before" "(release) 0.1.1: notes")" \
+  "run=true rust=true help=false"
+
+# 4. A version-only release commit pushed together with a Rust change keeps them: the push range counts, not only the
+#    release commit.
+repo="$(new_repo release-on-top-of-rust)"
+before="$(git -C "$repo" rev-parse HEAD)"
+echo 'fn main() { println!("hi"); }' > "$repo/native/tauri/src-tauri/src/main.rs"
+commit "$repo" "fix: something" >/dev/null
+bump_version "$repo"
+commit "$repo" "(release) 0.1.1: notes" >/dev/null
+expect "release commit pushed with a Rust commit" "$(decide "$repo" macos push "$before" "(release) 0.1.1: notes")" \
+  "run=true rust=true help=true"
+# A push range that cannot be read (a force-push) keeps them too.
+expect "release commit with an unreadable push range" \
+  "$(decide "$repo" macos push 1111111111111111111111111111111111111111 "(release) 0.1.1: notes")" "run=true rust=true help=true"
+
+# 5. A release commit without a parent (nothing to compare) keeps them.
+repo="$WORK/root-release"
+mkdir -p "$repo"
+git -C "$repo" init -q
+git -C "$repo" config user.email ci@example.invalid
+git -C "$repo" config user.name ci
+git -C "$repo" config commit.gpgsign false
+echo 0.1.0 > "$repo/VERSION"
+commit "$repo" "(release) 0.1.0: first" >/dev/null
+expect "release commit without a parent" "$(decide "$repo" macos push "" "(release) 0.1.0: first")" \
+  "run=true rust=true help=true"
+
+# 6. An ordinary push touching native/tauri runs the Rust checks; one touching only the README does not.
+repo="$(new_repo push)"
+before="$(git -C "$repo" rev-parse HEAD)"
+echo 'fn main() { println!("hi"); }' > "$repo/native/tauri/src-tauri/src/main.rs"
+commit "$repo" "fix: something" >/dev/null
+expect "push touching native/tauri (macOS)" "$(decide "$repo" macos push "$before" "fix: something")" \
+  "run=true rust=true help=false"
+expect "push touching native/tauri (Windows)" "$(decide "$repo" windows push "$before" "fix: something")" \
+  "run=true rust=true help=false"
+before="$(git -C "$repo" rev-parse HEAD)"
+echo '# more notes' >> "$repo/README.md"
+commit "$repo" "docs: readme" >/dev/null
+expect "push touching only the README" "$(decide "$repo" macos push "$before" "docs: readme")" \
+  "run=true rust=false help=false"
+
+# 7. A pull request builds and tests without the Rust checks (native-tauri.yml runs those) or the help screenshots.
+expect "pull request" "$(decide "$repo" macos pull_request "" "")" "run=true rust=false help=false"
+
+# 8. A dispatch runs everything; the help screenshots unless `full` is false.
+expect "workflow_dispatch (macOS)" "$(decide "$repo" macos workflow_dispatch "" "")" "run=true rust=true help=true"
+expect "workflow_dispatch (Windows)" "$(decide "$repo" windows workflow_dispatch "" "")" "run=true rust=true help=false"
+
+echo "PASS: ci-changes.sh skips the Rust checks only for a release commit that bumps the version and nothing else"
