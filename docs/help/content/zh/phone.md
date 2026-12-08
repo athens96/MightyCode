@@ -109,6 +109,8 @@ Windows 电脑也一样，只是需要一条 Windows 防火墙规则，以免连
 - 第一次打开应用时（Android 13 及以上）会询问一次是否允许通知。要按类型关闭，请在 {{ui:phone.tabs.hosts}} 标签页打开 {{ui:phone.settings.title}}，修改 {{ui:phone.settings.notifications}} 下的开关。如果系统设置里该应用的通知被关闭，{{ui:phone.settings.title}} 会提示。
 - 收到权限请求通知时，可以直接点 {{ui:permission.allow}} 或 {{ui:permission.deny}}。Antigravity 卡片提供 {{ui:permission.allowOnce}}、{{ui:antigravity.permission.allowAlways}} 和 {{ui:antigravity.permission.deny}}。只能允许一次的卡片（例如串联命令或可能删除数据的命令）没有 {{ui:antigravity.permission.allowAlways}}。问题和计划的通知没有按钮，点开后在应用里回答。没有任何可允许操作的 Antigravity 卡片同样不带按钮，点开后在应用里回答。
 - 按钮只有在手机解锁后才起作用。锁屏时点按，通知会变为“{{ui:phone.push.outcome.locked}}”，按钮仍保留。如果已在电脑上回答，通知会变为 {{ui:phone.push.outcome.already}}；如果答复没能发出，会变为 {{ui:phone.push.outcome.failed}}。最后这种情况请点开通知，在应用里回答。
+- 打开 {{ui:phone.settings.liveProgress}} 后，正在运行的任务会以进度卡片显示在通知栏中。圆圈里的数字（例如 3/7）表示进行到第几步，大字是当前步骤，小字是任务名称。下方的进度条按步骤数分段，能看出哪些步骤已完成、哪些还没做。展开卡片后，会列出刚完成的一步、当前步骤和接下来的两步，其余的以“还有 2 步”这样的数字表示。在 Android 16 及以上版本，状态栏也会显示 3/7，卡片只显示步骤名称和进度条，不显示列表。
+- 进度卡片上的按钮不用打开应用也能使用。运行中有 {{ui:phone.push.action.stop}} 和 {{ui:phone.push.action.open}}。点按 {{ui:phone.push.action.stop}} 会再问一次“{{ui:phone.push.action.stopPrompt}}”，15 秒内再点一次才会停止。等待允许时，会显示询问的内容以及 {{ui:permission.allow}}、{{ui:permission.deny}}，在这里回答后，权限请求通知上也会写明结果。任务完成后会显示一行结果、改动的文件和 {{ui:phone.push.action.result}}；失败时显示 {{ui:phone.push.action.retry}}。{{ui:phone.push.action.retry}} 会向该窗格发送“{{ui:phone.push.retryPrompt}}”。这些按钮同样只在手机解锁后才起作用。
 - 可以按工作区关闭通知。点按工作区名称旁的铃铛，该工作区的通知就会关闭，铃铛上会出现斜线。再点一次即可重新开启。所有工作区一开始都是开启的，这个设置只对这部手机有效，连接同一台电脑的其他手机照常收到。应用还没见过该工作区，或超过一天没有收到电脑的列表时，通知仍可能送达。
 - 点按通知会打开对应的会话。手机正在显示某个会话时，不会收到关于它的通知。
 - 点按“触发器操作等待批准”的通知会打开 {{ui:phone.tabs.bots}} 标签页的 {{ui:automation.approvals.title}}。没有窗口的机器人报告通知会打开 {{ui:phone.bots.view.reports}}。
