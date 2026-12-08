@@ -568,6 +568,11 @@ pub fn record_setup_failure(host: &Host, workspace_id: &str, pane_id: &str, comm
     crate::attention::setup_failed(host, pane_id, command, exit_code);
 }
 
+/// MC-274: the newest failed worktree setup of `pane_id` (its command and raw output), when one is kept.
+pub fn setup_failure(host: &Host, pane_id: &str) -> Option<TaskRunSnapshot> {
+    lock(&state(host).setup_failures).get(pane_id).cloned()
+}
+
 /// Clears any stored setup failure when a pane's worktree setup succeeds.
 pub fn clear_setup_failure(host: &Host, pane_id: &str) {
     let st = state(host);
