@@ -20,6 +20,11 @@ internal data class ProgressStylePayload(
   val accentColor: Int,
   val segments: List<TrackSegment>,
   val milestones: List<TrackMilestone>,
+  /** The shown plan steps (MC-275); empty for a run without steps or an older payload. */
+  val steps: List<TrackStep> = emptyList(),
+  /** Plan steps left out before and after `steps`: shown as a chevron start or end icon with "+N". */
+  val hiddenBefore: Int = 0,
+  val hiddenAfter: Int = 0,
   val startedAtMs: Long,
   val ongoing: Boolean,
   /** An ongoing card the host stopped updating goes away after this long (0: never). */
@@ -113,11 +118,30 @@ internal object ProgressStyleCompat {
         }
       }
 
-      // Moving tracker icon (navigation puck)
-      val trackerIcon = ProgressTrackRenderer.renderTrackerIcon(context, payload.accentColor, payload.phase)
+      // Moving tracker icon (navigation puck): the current step's kind glyph, or the phase glyph
+      val currentKind = payload.steps.firstOrNull { it.state == "current" }?.kind
+      val trackerIcon = ProgressTrackRenderer.renderTrackerIcon(context, payload.accentColor, payload.phase, currentKind)
       if (trackerIcon != null) {
         runCatching {
           progressStyleClass.getMethod("setProgressTrackerIcon", Icon::class.java).invoke(style, trackerIcon)
+        }
+      }
+
+      // Steps left out of the shown window: a chevron with "+N" at that end says the track goes on
+      if (payload.steps.isNotEmpty()) {
+        if (payload.hiddenBefore > 0) {
+          ProgressTrackRenderer.renderEdgeIcon(context, payload.hiddenBefore, start = true)?.let { icon ->
+            runCatching {
+              progressStyleClass.getMethod("setProgressStartIcon", Icon::class.java).invoke(style, icon)
+            }
+          }
+        }
+        if (payload.hiddenAfter > 0) {
+          ProgressTrackRenderer.renderEdgeIcon(context, payload.hiddenAfter, start = false)?.let { icon ->
+            runCatching {
+              progressStyleClass.getMethod("setProgressEndIcon", Icon::class.java).invoke(style, icon)
+            }
+          }
         }
       }
 

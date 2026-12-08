@@ -514,6 +514,7 @@ export interface AppSnapshot {
   agentChecklist?: boolean;
   crossWorkspaceLookup?: boolean;
   terminalCodeMode?: boolean;
+  paneCodeMode?: boolean;
   botsEnabled?: boolean;
   usageLimitHandoff?: boolean;
   usageLimitAgents?: string[];

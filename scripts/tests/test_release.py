@@ -828,6 +828,126 @@ class TauriVersionTests(unittest.TestCase):
             release.write_tauri_version("0.5.0")
 
 
+# The annotations GitHub left on 0.7.4's notarize-macos (run 47884331575, job 146865180018), which never got a runner.
+NO_RUNNER_NOTES = [
+    {"annotation_level": "failure", "message": "The job was not acquired by Runner of type hosted even after multiple attempts"},
+    {"annotation_level": "notice", "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."},
+]
+
+
+def job(job_id, name, conclusion, steps=1):
+    return {"databaseId": job_id, "name": name, "status": "completed", "conclusion": conclusion,
+            "steps": [{"name": f"step {i}", "status": "completed", "conclusion": conclusion} for i in range(steps)]}
+
+
+class RunnerNotAcquiredTests(unittest.TestCase):
+    """MC-272: jobs no hosted runner took are told apart from real failures, rerun once, then reported as GitHub's."""
+
+    def test_a_cancelled_job_without_steps_and_the_runner_annotation_is_no_runner(self):
+        asked = []
+
+        def notes(job_id):
+            asked.append(job_id)
+            return NO_RUNNER_NOTES if job_id == 3 else []
+        jobs = [job(1, "changes", "success"), job(2, "macos-smoke", "success"), job(3, "notarize-macos", "cancelled", steps=0),
+                job(4, "skipped one", "skipped", steps=0)]
+        self.assertEqual(release.classify_jobs(jobs, notes), {"failed": [], "no_runner": ["notarize-macos"]})
+        self.assertEqual(asked, [3])  # only the job that ran nothing is looked up
+
+    def test_either_wording_in_any_case_counts(self):
+        for message in ["THE JOB WAS NOT ACQUIRED BY RUNNER of type hosted", NO_RUNNER_NOTES[1]["message"]]:
+            jobs = [job(3, "notarize-macos", "failure", steps=0)]
+            self.assertEqual(release.classify_jobs(jobs, lambda _: [{"message": message}])["no_runner"], ["notarize-macos"])
+
+    def test_a_job_that_ran_steps_or_has_other_annotations_is_a_real_failure(self):
+        jobs = [job(5, "macos", "failure"), job(6, "windows", "cancelled", steps=0), job(7, "timed", "timed_out", steps=0)]
+        notes = {5: NO_RUNNER_NOTES, 6: [{"message": "The operation was canceled."}], 7: NO_RUNNER_NOTES}
+        self.assertEqual(release.classify_jobs(jobs, notes.get), {"failed": ["macos", "windows", "timed"], "no_runner": []})
+
+    def test_unreadable_annotations_count_as_a_real_failure(self):
+        with patch.object(release, "sh", side_effect=release.ReleaseError("gh api failed")):
+            self.assertEqual(release.job_annotations(3), [])
+
+    def fake_ci(self, macos_attempts, windows="success"):
+        """gh for step_ci: the macOS run's jobs per attempt (a list of job lists); a rerun starts the next attempt."""
+        calls = {"rerun": [], "attempt": 1}
+
+        def sh(args, **_):
+            if args[:2] == ["git", "rev-parse"]:
+                return args[2]
+            if args[:2] == ["git", "fetch"]:
+                return ""
+            if args[:2] == ["git", "show"]:
+                return "0.4.48"
+            if args[:2] == ["git", "rev-list"]:
+                return "1360"
+            if args[:3] == ["gh", "run", "list"]:
+                macos = "macos" in args[args.index("--workflow") + 1]
+                jobs = macos_attempts[calls["attempt"] - 1]
+                ok = all(j["conclusion"] in ("success", "skipped") for j in jobs)
+                conclusion = ("success" if ok else "failure") if macos else windows
+                return json.dumps([{"databaseId": 7 if macos else 8, "status": "completed", "headBranch": "main",
+                                    "attempt": calls["attempt"] if macos else 1, "conclusion": conclusion, "url": "u", "createdAt": "t"}])
+            if args[:3] == ["gh", "run", "view"]:
+                if args[3] == "8":
+                    return json.dumps({"jobs": [job(80, "build", windows, steps=3)]})
+                return json.dumps({"jobs": [job(70, "changes", "success")] + macos_attempts[calls["attempt"] - 1]})
+            if args[:2] == ["gh", "api"]:
+                return json.dumps(NO_RUNNER_NOTES if args[2].endswith("/check-runs/71/annotations") else [])
+            if args[:3] == ["gh", "run", "rerun"]:
+                calls["rerun"].append(args[3:])
+                calls["attempt"] += 1
+                return ""
+            raise AssertionError(args)
+        return patch.object(release, "sh", side_effect=sh), calls
+
+    def run_ci(self, fake):
+        state = {"version": "0.4.48", "data": {"commit": "c0ffee"}, "done": {}}
+        args = release.parser().parse_args(["ci", "--poll-sec", "0"])
+        with patch.object(release, "sh_ok", return_value=True), patch.object(release, "save_state"), fake, \
+                patch.object(release.time, "sleep"):
+            release.step_ci(state, args)
+        return state
+
+    def test_no_runner_jobs_are_rerun_once_and_then_ci_passes(self):
+        stalled = [job(71, "notarize-macos", "cancelled", steps=0)]
+        fake, calls = self.fake_ci([stalled, [job(72, "notarize-macos", "success")]])
+        state = self.run_ci(fake)
+        self.assertEqual(calls["rerun"], [["7", "--failed"]])
+        self.assertEqual(state["data"]["runs"], {"macos": 7, "windows": 8})
+        self.assertIn("ci", state["done"])
+
+    def test_the_old_attempt_still_listed_after_the_rerun_is_not_read_as_finished(self):
+        stalled = [job(71, "notarize-macos", "cancelled", steps=0)]
+        fake, calls = self.fake_ci([stalled, [job(72, "notarize-macos", "success")]])
+        lag = {"left": 2}
+        real_find = release.find_run
+
+        def find_run(workflow, commit):
+            run = real_find(workflow, commit)
+            if calls["rerun"] and "macos" in workflow and lag["left"]:  # GitHub has not started attempt 2 yet
+                lag["left"] -= 1
+                return dict(run, attempt=1, conclusion="failure")
+            return run
+        with patch.object(release, "find_run", side_effect=find_run):
+            state = self.run_ci(fake)
+        self.assertEqual(calls["rerun"], [["7", "--failed"]])
+        self.assertIn("ci", state["done"])
+
+    def test_no_runner_again_after_the_rerun_stops_as_a_capacity_problem(self):
+        stalled = [job(71, "notarize-macos", "cancelled", steps=0)]
+        fake, calls = self.fake_ci([stalled, stalled])
+        with self.assertRaisesRegex(release.ReleaseError, "(?s)GitHub 러너 부족.*notarize-macos.*코드 실패가 아닙니다.*나중에"):
+            self.run_ci(fake)
+        self.assertEqual(calls["rerun"], [["7", "--failed"]])
+
+    def test_a_real_failure_stops_as_before_and_names_the_no_runner_jobs_apart(self):
+        fake, calls = self.fake_ci([[job(71, "notarize-macos", "cancelled", steps=0)]], windows="failure")
+        with self.assertRaisesRegex(release.ReleaseError, "(?s)CI 실패.*windows: failure.*러너가 받지 않아.*macos: notarize-macos"):
+            self.run_ci(fake)
+        self.assertEqual(calls["rerun"], [])
+
+
 class ReleaseManifestWorkflowTests(unittest.TestCase):
     """release-manifest.yml accepts main push and workflow_dispatch runs, and installs cryptography with --no-deps."""
 

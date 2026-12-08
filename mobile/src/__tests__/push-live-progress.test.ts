@@ -296,7 +296,11 @@ describe('Uber/KakaoMap live progress presentation model', () => {
     expect(spec.milestones).toHaveLength(6);
     expect(spec.milestones[0]?.position).toBe(0);
     expect(spec.milestones.at(-1)?.position).toBe(100);
-    expect(spec.milestones.filter((m) => m.reached).length).toBe(4);
+    // Steps 1 and 2 are done: the start and the two boundaries after them are reached; step 3 is in progress.
+    expect(spec.milestones.filter((m) => m.reached).length).toBe(3);
+    expect(spec.steps.map((s) => s.state)).toEqual(['done', 'done', 'current', 'pending', 'pending']);
+    expect(spec.steps[2]?.kind).toBe('verify');
+    expect(spec.trackPercent).toBe(50);
   });
 
   it('keeps Android 16 shortCriticalText within 7 scalars across all phases and locales', () => {
@@ -365,7 +369,9 @@ describe('Uber/KakaoMap live progress presentation model', () => {
     expect(meta.timestamp).toBe(Date.parse('2026-12-02T03:00:00Z'));
 
     expect(buildSegments('working', 55).reduce((s, seg) => s + seg.weight, 0)).toBe(100);
-    expect(buildMilestones('working', 55)).toHaveLength(5);
+    // No steps: one plain bar, its two ends and nothing between (MC-275).
+    expect(buildSegments('working', 55)).toHaveLength(1);
+    expect(buildMilestones('working', 55)).toHaveLength(2);
   });
 
   it('extracts step-accurate live specs from MobileSessionDetail Mighty progress and MobileLoop', () => {

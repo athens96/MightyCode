@@ -3,8 +3,7 @@ import { KEY_SEPARATOR } from '@/lib/keys';
 import {
   buildLiveProgressFromLoop,
   buildLiveProgressFromSession,
-  buildMilestones,
-  buildSegments,
+  buildTrack,
   LIVE_NOTIFICATION_TAG,
   liveProgressSignature,
   MAX_LIVE_NOTIFICATIONS,
@@ -64,14 +63,15 @@ export function createLiveProgressSync(
     }
     if (spec.percent >= prev.percent) return spec;
     const clampedPercent = prev.percent;
+    // A track of steps does not follow the percent; a plain bar does.
+    const track = spec.steps.length === 0 ? buildTrack(spec.phase, clampedPercent) : undefined;
     return {
       ...spec,
       percent: clampedPercent,
       progressText: progressReadoutFor(spec.phase, clampedPercent, spec.step, spec.total),
       shortCriticalText: shortCriticalTextFor(spec.phase, clampedPercent, spec.step, spec.total),
       stageCaption: stageCaptionFor(spec.phase, clampedPercent, spec.step, spec.total),
-      segments: buildSegments(spec.phase, clampedPercent, spec.step, spec.total),
-      milestones: buildMilestones(spec.phase, clampedPercent, spec.step, spec.total),
+      ...(track && { segments: track.segments, milestones: track.milestones, trackPercent: track.trackPercent }),
       data: {
         ...spec.data,
         percent: String(clampedPercent),
