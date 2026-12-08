@@ -68,6 +68,10 @@ pub struct AppSnapshot {
     /// MC-197: 실험실's "터미널 창의 Claude에서 코드 모드 사용 (실험)": a terminal pane's shell starts with Claude Code's Code
     /// Mode turned on (off unless true; [`AppSnapshot::terminal_code_mode_on`]). Saved as `terminalCodeMode`, only once it was set.
     pub terminal_code_mode: Option<bool>,
+    /// MC-204: 실험실's "에이전트 창의 새 세션을 코드 모드로 시작 (실험)": a new Claude session the person starts in an agent pane on
+    /// this computer starts in Claude Code's Code Mode (off unless true; [`AppSnapshot::pane_code_mode_on`]). Saved as `paneCodeMode`,
+    /// only once it was set.
+    pub pane_code_mode: Option<bool>,
     /// MC-228: 실험실's "봇 (베타)": shows the Bots tab in the sidebar (on unless false; [`AppSnapshot::bots_enabled_on`]).
     /// Saved as `botsEnabled`, only once it was set.
     pub bots_enabled: Option<bool>,
@@ -119,6 +123,7 @@ impl Default for AppSnapshot {
             agent_checklist: None,
             cross_workspace_lookup: None,
             terminal_code_mode: None,
+            pane_code_mode: None,
             bots_enabled: None,
             usage_limit_handoff: None,
             usage_limit_agents: None,
@@ -212,6 +217,7 @@ impl Wire for AppSnapshot {
             agent_checklist: lenient_bool(o.get("agentChecklist")).or_else(|| lenient_bool(o.get("antigravityChecklist"))),
             cross_workspace_lookup: lenient_bool(o.get("crossWorkspaceLookup")),
             terminal_code_mode: lenient_bool(o.get("terminalCodeMode")),
+            pane_code_mode: lenient_bool(o.get("paneCodeMode")),
             bots_enabled: lenient_bool(o.get("botsEnabled")),
             usage_limit_handoff: lenient_bool(o.get("usageLimitHandoff")),
             usage_limit_agents: lenient_strings(o.get("usageLimitAgents")),
@@ -253,6 +259,12 @@ impl AppSnapshot {
     /// experimental).
     pub fn terminal_code_mode_on(&self) -> bool {
         self.terminal_code_mode == Some(true)
+    }
+
+    /// Whether a new Claude session the person starts in an agent pane on this computer starts in Code Mode: off unless the person
+    /// switched it on (it is experimental, and a session started in Code Mode is continued only in Code Mode).
+    pub fn pane_code_mode_on(&self) -> bool {
+        self.pane_code_mode == Some(true)
     }
 
     /// Whether the beta Bots tab is shown in the sidebar: on unless explicitly switched off so existing bots and schedules stay
@@ -347,6 +359,7 @@ impl AppSnapshot {
         out.prop_opt_bool("agentChecklist", self.agent_checklist);
         out.prop_opt_bool("crossWorkspaceLookup", self.cross_workspace_lookup);
         out.prop_opt_bool("terminalCodeMode", self.terminal_code_mode);
+        out.prop_opt_bool("paneCodeMode", self.pane_code_mode);
         out.prop_opt_bool("botsEnabled", self.bots_enabled);
         out.prop_opt_bool("usageLimitHandoff", self.usage_limit_handoff);
         out.prop_strings("usageLimitAgents", self.usage_limit_agents.as_ref());
@@ -438,6 +451,7 @@ impl AppSnapshot {
             agent_checklist,
             cross_workspace_lookup,
             terminal_code_mode,
+            pane_code_mode,
             bots_enabled,
             usage_limit_handoff,
             usage_limit_agents,
@@ -471,6 +485,7 @@ impl AppSnapshot {
             && agent_checklist == &other.agent_checklist
             && cross_workspace_lookup == &other.cross_workspace_lookup
             && terminal_code_mode == &other.terminal_code_mode
+            && pane_code_mode == &other.pane_code_mode
             && bots_enabled == &other.bots_enabled
             && usage_limit_handoff == &other.usage_limit_handoff
             && usage_limit_agents == &other.usage_limit_agents

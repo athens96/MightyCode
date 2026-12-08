@@ -57,6 +57,37 @@ fn the_environment_says_one_to_use_it_and_zero_only_where_the_app_must_keep_it_o
     }
 }
 
+/// MC-204: a new session the person starts in an agent pane uses Code Mode once they chose it and the CLI has it; otherwise it carries
+/// `0` as every launch the app makes itself does, and a CLI known to be too old keeps its own reason (the switch's row names it).
+#[test]
+fn a_pane_launch_uses_it_when_the_person_chose_it_and_carries_zero_otherwise() {
+    let pane = |chosen, version| Launch::pane(chosen, version);
+    assert_eq!(pane(true, None).surface, Surface::Pane);
+    assert_eq!(pane(true, Some("2.1.334 (Claude Code)")).decide(), Decision::Use);
+    assert_eq!(pane(true, Some("2.1.323")).decide(), Decision::Use, "the first version with Code Mode");
+    assert_eq!(pane(true, Some("3.0.0")).decide(), Decision::Use);
+    assert_eq!(pane(true, None).decide(), Decision::Use, "a version the app has not read yet is no reason to skip");
+    assert_eq!(pane(true, Some("2.1.322 (Claude Code)")).decide(), Decision::Skip(Reason::VersionTooOld));
+    assert_eq!(pane(false, Some("2.1.334")).decide(), Decision::Skip(Reason::NotChosen), "never on by itself");
+    assert_eq!(pane(false, Some("2.1.300")).decide(), Decision::Skip(Reason::NotChosen));
+
+    assert_eq!(pane(true, Some("2.1.334")).value(), Some("1"));
+    for launch in [pane(false, Some("2.1.334")), pane(false, None), pane(true, Some("2.1.300"))] {
+        assert_eq!(launch.value(), Some("0"), "{launch:?}: an app run keeps the person's own 1 out");
+        let mut environment = BTreeMap::from([(ENV.to_string(), "1".to_string())]);
+        assert!(matches!(launch.apply(&mut environment), Decision::Skip(_)));
+        assert_eq!(environment.get(ENV).map(String::as_str), Some("0"), "{launch:?}");
+    }
+    let mut environment = BTreeMap::from([(ENV.to_string(), "0".to_string())]);
+    assert_eq!(pane(true, Some("2.1.334")).apply(&mut environment), Decision::Use);
+    assert_eq!(environment.get(ENV).map(String::as_str), Some("1"));
+
+    // The other surfaces' values are as they were.
+    assert_eq!((Launch::headless().value(), Launch::continued().value()), (Some("0"), Some("1")));
+    assert_eq!((terminal(false, None).value(), terminal(true, Some("2.1.300")).value()), (None, None));
+    assert_eq!(terminal(true, Some("2.1.334")).value(), Some("1"));
+}
+
 #[test]
 fn the_one_shot_reads_keep_code_mode_off() {
     let inherited = mighty_platform::fake::FakeShellEnvironment::new(BTreeMap::from([(ENV.to_string(), "1".to_string())]));

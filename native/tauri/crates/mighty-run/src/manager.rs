@@ -402,6 +402,9 @@ struct Inner {
     bridge: ModBridge,
     /// MC-214: the panes told that their session is continued in Claude Code's Code Mode, as (pane, session): told once each.
     code_mode_told: Mutex<HashSet<(String, String)>>,
+    /// MC-204: the panes told that the session their last run started is in Code Mode, before Claude Code named that session: the
+    /// pane's next run, which continues it, is not told again that it goes on in Code Mode.
+    code_mode_started: Mutex<HashSet<String>>,
 }
 
 /// C# `RunManager`.
@@ -477,6 +480,7 @@ impl RunManager {
                 disposed: Mutex::new(false),
                 bridge: ModBridge::new(),
                 code_mode_told: Mutex::new(HashSet::new()),
+                code_mode_started: Mutex::new(HashSet::new()),
             }
         });
         RunManager { inner }
@@ -2135,12 +2139,32 @@ impl Exec {
                 // MC-214: the pane says so, once for a session: the run's cards read as any run's (its stream has no `REPL`), and
                 // a pane that goes on with its session passes no list that marks it (MC-211). A run taken back from the daemon was
                 // started, and told of, by an earlier app.
+                // MC-204: a pane whose last run started this session in Code Mode was told so then.
                 let told = (request.session_id.clone(), session.to_lowercase());
-                if request.code_mode && !request.adopted && lock(&inner.code_mode_told).insert(told) {
+                let started = lock(&inner.code_mode_started).remove(&request.session_id);
+                if request.code_mode && !request.adopted && lock(&inner.code_mode_told).insert(told) && !started {
                     Self::log(&run, &self.emit, "system", &strings::get("run.notice.codeModeContinued"));
                 }
             }
-            let launch = if request.code_mode { crate::code_mode::Launch::continued() } else { crate::code_mode::Launch::headless() };
+            // MC-204: a new session the person starts in an agent pane on this computer, with 실험실's switch on (decided as the run
+            // was accepted): Code Mode on, in `--settings` as for a continued run, and the pane told once that the session it starts
+            // goes on only in Code Mode.
+            let starts = request.pane_code_mode && ssh.is_none() && request.resume_id.is_none() && !request.fork_session;
+            if request.resume_id.is_none() {
+                lock(&inner.code_mode_started).remove(&request.session_id);
+            }
+            if starts {
+                request.code_mode = true;
+                if !request.adopted {
+                    lock(&inner.code_mode_started).insert(request.session_id.clone());
+                    Self::log(&run, &self.emit, "system", &strings::get("run.notice.codeModeStarted"));
+                }
+            }
+            let launch = match (request.code_mode, starts) {
+                (true, true) => crate::code_mode::Launch::pane(true, None),
+                (true, false) => crate::code_mode::Launch::continued(),
+                (false, _) => crate::code_mode::Launch::headless(),
+            };
             launch.apply(&mut environment);
         }
         // MC-166: apply computer-use safety environment (telemetry off, bounded permission mode, browser content boundaries & confirm actions,

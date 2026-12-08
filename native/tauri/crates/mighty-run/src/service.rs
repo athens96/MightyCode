@@ -1051,6 +1051,10 @@ impl RunService {
                     }
                 }
             }
+            // MC-204: the run the app sends itself after a usage limit carries its handoff (a continuation pane's first run, or the
+            // inline one), taken off below: it is no new session the person started.
+            let app_handoff = pane.continued_from.as_ref().and_then(|link| link.handoff.as_deref()).is_some_and(|h| !h.trim().is_empty())
+                || request.handoff_prefix.as_deref().is_some_and(|h| !h.trim().is_empty());
             // MC-225: a usage-limit continuation pane's first run prepends its handoff summary while keeping the transcript clean.
             if !remote
                 && request.kind == "claude"
@@ -1104,6 +1108,13 @@ impl RunService {
                 memory.skills = skills.as_deref().and_then(|source| source.list(skill_folder.as_deref()));
                 request.input = crate::bot::with_memory(bot, &memory, &request.input);
             }
+            // MC-204: 실험실's "에이전트 창의 새 세션을 코드 모드로 시작", for a new Claude session the person starts in an agent pane on
+            // this computer (after the fork above: a forked pane's first run that forks nothing starts a new session). The CLI's
+            // version is the one the app already found: an unknown one is no reason to skip, and a CLI without Code Mode ignores it.
+            let version = self.manager.providers().known("claude").and_then(|command| command.version);
+            request.pane_code_mode = crate::code_mode::starts_pane_session(&request, &pane, &workspace, app_handoff)
+                && crate::code_mode::Launch::pane(state.snapshot.pane_code_mode_on(), version.as_deref()).decide()
+                    == crate::code_mode::Decision::Use;
             // The run's diagram block is named here, so a send can answer with it before the runner's first event.
             request.graph_run_id =
                 (!remote && request.kind != "shell" && GRAPH_PROVIDERS.contains(&request.provider.as_str())).then(wire::new_id);
