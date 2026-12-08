@@ -29,6 +29,7 @@ import { roundOf, whyTurn, type LoopRoundsAnswer, type LoopTurn } from './rounds
 import type { WorktreeStatus } from '../pane/worktree';
 import type { LoopAgentNote, LoopRecord } from './types';
 import { useLoopRounds } from './useLoopRounds';
+import { LoopWhyStopped } from './LoopWhyStopped';
 import './loops.css';
 
 /**
@@ -719,6 +720,9 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
               </div>
             )}
             {error && <div className="loop-detail-error" role="alert" data-testid="loop-detail-error">{error}</div>}
+
+            {/* MC-274: a loop that failed or was stopped says why, with the criterion, command and output, and what to do. */}
+            <LoopWhyStopped loop={loop} canRestart={hasWorkspace} />
 
             <LoopProgressCard loop={loop} liveRound={rounds?.live ?? null} whyNow={whyNow} onOpenBot={handleViewPane} />
 

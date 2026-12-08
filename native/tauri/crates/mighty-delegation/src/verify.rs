@@ -167,7 +167,7 @@ impl RoundResult {
 // ── the failure summary and its hash ────────────────────────────────────────────────────────────────────────────────────
 
 /// The last `lines` lines of `text`, ANSI and control characters gone.
-fn tail_lines(text: &str, lines: usize) -> String {
+pub fn tail_lines(text: &str, lines: usize) -> String {
     let clean = strip_ansi(text);
     let all: Vec<&str> = clean.lines().collect();
     let from = all.len().saturating_sub(lines);

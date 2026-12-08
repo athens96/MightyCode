@@ -98,6 +98,95 @@ pub enum LoopStop {
     PrepareFailed,
 }
 
+/// MC-274: where a loop was when it ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StopPhase {
+    /// The bot's worktree was being made ready.
+    Prepare,
+    /// The criteria's first run, before the goal.
+    Baseline,
+    /// A turn (`iteration` says which) or the checks after it.
+    Iteration,
+    Improve,
+    Judge,
+}
+
+/// MC-274: what a failed check's own words say went wrong, so the page can say it plainly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StopCause {
+    /// The shell found no such command (exit 127, "command not found", "is not recognized").
+    CommandNotFound,
+    /// The process could not start at all.
+    CouldNotStart,
+    NoPackageJson,
+    MissingScript,
+    NoCargoToml,
+    NoGoMod,
+    TimedOut,
+    /// It ran and failed.
+    Failed,
+}
+
+/// MC-274: one criterion a stop is about: what it ran, where, how it ended, and the end of its output (masked).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopCriterion {
+    pub id: String,
+    /// The criterion's plain title.
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
+    pub cause: StopCause,
+    /// The line of the output (or the start error) that says it, at most [`STOP_SAID_CHARS`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub said: String,
+    /// The last [`STOP_OUTPUT_LINES`] lines of the output, at most [`STOP_OUTPUT_CHARS`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output: String,
+}
+
+/// MC-274: why a loop ended other than passed, kept with the record so the page can name the criterion, the command and what it said.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopDetail {
+    pub reason: LoopStop,
+    pub phase: StopPhase,
+    /// The turn it ended in or after (`phase: iteration`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iteration: Option<u32>,
+    /// The criteria it is about: the ones that could not run, failed the same way twice, or still fail at a limit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub criteria: Vec<StopCriterion>,
+    /// A command of its own (`prepareFailed`: the setup command).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// What went wrong in words (`prepareFailed`'s why, a judge's last reason, how a turn ended), masked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The end of the command's output (`prepareFailed`), masked.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output: String,
+}
+
+/// MC-274: lines kept from the end of a stopped criterion's output.
+pub const STOP_OUTPUT_LINES: usize = 40;
+/// MC-274: characters kept from the end of a stopped criterion's output.
+pub const STOP_OUTPUT_CHARS: usize = 4_000;
+/// MC-274: characters of the line that says what went wrong.
+pub const STOP_SAID_CHARS: usize = 300;
+/// MC-274: characters of a stop's message.
+pub const STOP_MESSAGE_CHARS: usize = 600;
+/// MC-274: criteria a stop names at most.
+pub const MAXIMUM_STOP_CRITERIA: usize = 8;
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Limits {
@@ -742,6 +831,9 @@ pub struct LoopRecord {
     pub finished_at: Option<String>,
     #[serde(default)]
     pub stop_reason: Option<LoopStop>,
+    /// MC-274: why it ended, in detail; set whenever it ends other than passed (absent on older records).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_detail: Option<StopDetail>,
     #[serde(default)]
     pub base_commit: Option<String>,
     /// The person asked to pause; the loop stops after the current turn and its checks (the page shows "멈추는 중").
@@ -1051,6 +1143,7 @@ impl LoopRecord {
             started_at: None,
             finished_at: None,
             stop_reason: None,
+            stop_detail: None,
             base_commit: None,
             pausing: false,
             active_minutes: 0.0,
@@ -1508,7 +1601,7 @@ impl DetectedCheck {
 /// `package.json`'s `typecheck` and `lint` scripts, `cargo check`). The root first, then folders up to three levels down (no hidden,
 /// `node_modules`, `target`, `dist`, `build`, `vendor`, `out`, `Pods`; links not followed); at most three tests and three checks.
 pub fn detect_checks(root: &std::path::Path) -> Vec<DetectedCheck> {
-    const SKIP: [&str; 7] = ["node_modules", "target", "dist", "build", "vendor", "out", "Pods"];
+    const SKIP: [&str; 9] = ["node_modules", "target", "dist", "build", "vendor", "out", "Pods", "venv", "__pycache__"];
     // MC-131: every test suite a nearby folder has, up to six (a repository's app, phone and server each have their own), so the
     // main one is not crowded out by shallower folders; the person unticks what the goal does not touch.
     const MAXIMUM_TESTS: usize = 6;
@@ -1553,7 +1646,11 @@ pub fn detect_checks(root: &std::path::Path) -> Vec<DetectedCheck> {
         if dir.join("pytest.ini").is_file()
             || std::fs::read(dir.join("pyproject.toml")).is_ok_and(|b| String::from_utf8_lossy(&b).contains("[tool.pytest"))
         {
-            tests.push(found("tests", "Python", "pytest"));
+            // MC-273: pytest is often only in the project's virtual environment, not on PATH.
+            let command = venv_pytest(&dir, 0, cfg!(windows))
+                .or_else(|| (depth > 0).then(|| venv_pytest(root, depth, cfg!(windows))).flatten())
+                .unwrap_or_else(|| "pytest".to_string());
+            tests.push(found("tests", "Python", &command));
         }
         if depth >= 3 {
             continue;
@@ -1572,6 +1669,34 @@ pub fn detect_checks(root: &std::path::Path) -> Vec<DetectedCheck> {
     checks.truncate(MAXIMUM_EACH);
     tests.extend(checks);
     tests
+}
+
+/// MC-273: the names a Python virtual environment's folder goes by.
+pub const VENV_FOLDERS: [&str; 2] = [".venv", "venv"];
+
+/// MC-273: the virtual environment in `dir` (`.venv`, then `venv`) and its program folder (`bin`, Windows `Scripts`), when it has a
+/// `python` or a `pytest` there.
+pub fn venv_in(dir: &std::path::Path, windows: bool) -> Option<(&'static str, std::path::PathBuf)> {
+    let (bin, python, pytest) = if windows { ("Scripts", "python.exe", "pytest.exe") } else { ("bin", "python", "pytest") };
+    VENV_FOLDERS.into_iter().find_map(|name| {
+        let programs = dir.join(name).join(bin);
+        (std::fs::symlink_metadata(programs.join(python)).is_ok() || std::fs::symlink_metadata(programs.join(pytest)).is_ok())
+            .then_some((name, programs))
+    })
+}
+
+/// MC-273: the pytest command of the virtual environment in `venv_dir` as a criterion `depth` folders below it runs it: its Python's
+/// `-m pytest` (`.venv/bin/python -m pytest`, `../.venv/bin/python -m pytest`), or its own `pytest` when it has no Python.
+pub fn venv_pytest(venv_dir: &std::path::Path, depth: usize, windows: bool) -> Option<String> {
+    let (name, programs) = venv_in(venv_dir, windows)?;
+    let (separator, bin, python, pytest) =
+        if windows { ("\\", "Scripts", "python.exe", "pytest.exe") } else { ("/", "bin", "python", "pytest") };
+    let up = format!("..{separator}").repeat(depth);
+    Some(if std::fs::symlink_metadata(programs.join(python)).is_ok() {
+        format!("{up}{name}{separator}{bin}{separator}{python} -m pytest")
+    } else {
+        format!("{up}{name}{separator}{bin}{separator}{pytest}")
+    })
 }
 
 /// MC-131: criteria that would read the same ("JS/TS 테스트가 모두 통과" for two folders) get their folder after the title, so the
@@ -3088,6 +3213,14 @@ pub trait LoopHost {
     fn now(&mut self) -> String;
     /// The failure summary (secrets redacted) of the failing checks.
     fn summarize(&mut self, round: &RoundResult) -> String;
+    /// MC-274: `text` with secrets masked, for what a stop keeps (a check's output is masked when it is captured already).
+    fn redact(&self, text: &str) -> String {
+        text.to_string()
+    }
+    /// MC-274: how the newest turn that ended badly ended, in the host's words (masked), when it knows.
+    fn turn_failure(&mut self) -> Option<String> {
+        None
+    }
     /// The record changed: keep it and tell the page.
     fn update(&mut self, record: &LoopRecord);
     /// MC-137: the folder's files as they are now, by a name [`LoopHost::restore`] takes; None where they cannot be put back (a loop
@@ -3217,22 +3350,138 @@ pub fn unrunnable(result: &CheckResult) -> bool {
     if result.passed != Some(false) {
         return false;
     }
-    result.commands.iter().filter(|c| !c.passed && !c.timed_out).any(|c| {
-        if c.exit_code == Some(127) || (c.exit_code.is_none() && c.error.is_some()) {
-            return true;
+    result.commands.iter().filter(|c| !c.passed && !c.timed_out).any(|c| unrunnable_sign(c).is_some())
+}
+
+/// Only what the tool itself says before it runs anything: a test that fails on a missing file is a failure, not this.
+const UNRUNNABLE_SIGNS: [(&str, StopCause); 6] = [
+    ("could not read package.json", StopCause::NoPackageJson),
+    ("npm error missing script", StopCause::MissingScript),
+    ("npm err! missing script", StopCause::MissingScript),
+    ("could not find `cargo.toml`", StopCause::NoCargoToml),
+    ("go: go.mod file not found", StopCause::NoGoMod),
+    ("is not recognized as an internal or external command", StopCause::CommandNotFound),
+];
+
+/// MC-129/MC-274: why a failed command could not run at all, with the line that says so (None: it ran).
+fn unrunnable_sign(c: &CommandResult) -> Option<(StopCause, String)> {
+    if c.exit_code.is_none()
+        && let Some(error) = &c.error
+    {
+        return Some((StopCause::CouldNotStart, error.clone()));
+    }
+    let text = verify::strip_ansi(&c.output);
+    let lower = text.to_lowercase();
+    for (sign, cause) in UNRUNNABLE_SIGNS {
+        if lower.contains(sign) {
+            let line = text.lines().find(|l| l.to_lowercase().contains(sign)).unwrap_or_default();
+            return Some((cause, line.trim().to_string()));
         }
-        let text = verify::strip_ansi(&c.output).to_lowercase();
-        // Only what the tool itself says before it runs anything: a test that fails on a missing file is a failure, not this.
-        const SIGNS: [&str; 6] = [
-            "could not read package.json",
-            "npm error missing script",
-            "npm err! missing script",
-            "could not find `cargo.toml`",
-            "go: go.mod file not found",
-            "is not recognized as an internal or external command",
-        ];
-        SIGNS.iter().any(|sign| text.contains(sign))
-    })
+    }
+    if c.exit_code == Some(127) {
+        let line = text
+            .lines()
+            .rev()
+            .find(|l| {
+                let l = l.to_lowercase();
+                l.contains("not found") || l.contains("no such file")
+            })
+            .or_else(|| text.lines().rev().find(|l| !l.trim().is_empty()))
+            .unwrap_or_default();
+        return Some((StopCause::CommandNotFound, line.trim().to_string()));
+    }
+    None
+}
+
+/// MC-274: what one criterion's result says for a stop: how its first failing command ended, the line that says it and the end of its
+/// output, all through `redact` (the output is masked when it is captured; this masks the start error and anything left).
+pub fn stop_criterion(criterion: &Criterion, result: &CheckResult, redact: &dyn Fn(&str) -> String) -> StopCriterion {
+    let command = result.commands.iter().find(|c| !c.passed).or_else(|| result.commands.first());
+    let (cause, said, output, exit_code, timed_out) = match command {
+        Some(c) => {
+            let (cause, said) = if c.timed_out {
+                (StopCause::TimedOut, String::new())
+            } else if let Some(found) = unrunnable_sign(c) {
+                found
+            } else {
+                let text = verify::strip_ansi(&c.output);
+                (StopCause::Failed, text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default().trim().to_string())
+            };
+            let tail = verify::tail_lines(&c.output, STOP_OUTPUT_LINES);
+            (cause, said, tail, c.exit_code, c.timed_out)
+        }
+        // A check with no command of its own (the browser's, one refused before it ran): its summary is what there is.
+        None => (StopCause::Failed, result.summary.lines().next().unwrap_or_default().to_string(), result.summary.clone(), None, false),
+    };
+    StopCriterion {
+        id: criterion.id.clone(),
+        title: criterion.text.clone(),
+        command: criterion.check.command.clone().or_else(|| command.map(|c| c.command.clone())).map(|c| redact(&c)),
+        cwd: criterion.check.cwd.clone(),
+        exit_code,
+        timed_out,
+        cause,
+        said: verify::cap_chars(&redact(&said), STOP_SAID_CHARS),
+        output: verify::cap_chars_tail(redact(&output).trim_end(), STOP_OUTPUT_CHARS),
+    }
+}
+
+/// MC-274: the criteria a stop names from what a round found: the deciding ones `results` failed (and `only` keeps), in the criteria's
+/// order, at most [`MAXIMUM_STOP_CRITERIA`].
+pub fn stop_criteria(
+    criteria: &[Criterion],
+    results: &[CheckResult],
+    only: impl Fn(&CheckResult) -> bool,
+    redact: &dyn Fn(&str) -> String,
+) -> Vec<StopCriterion> {
+    criteria
+        .iter()
+        .filter(|c| c.decides())
+        .filter_map(|c| results.iter().find(|r| r.id == c.id && r.passed == Some(false) && only(r)).map(|r| stop_criterion(c, r, redact)))
+        .take(MAXIMUM_STOP_CRITERIA)
+        .collect()
+}
+
+/// MC-274: the stop's phase as the record stands when it ends (before its phase is set to done), with the turn it was in.
+pub fn stop_phase(record: &LoopRecord) -> (StopPhase, Option<u32>) {
+    let turn = record.iterations.last().map(|i| i.n);
+    match record.phase {
+        LoopPhase::Prepare => (StopPhase::Prepare, None),
+        LoopPhase::Improve => (StopPhase::Improve, turn),
+        LoopPhase::Judge => (StopPhase::Judge, turn),
+        _ if turn.is_none() => (StopPhase::Baseline, None),
+        _ => (StopPhase::Iteration, turn),
+    }
+}
+
+/// MC-274: the detail of a stop for `reason` from the record alone: its phase, and at a limit or a repeated failure the deciding
+/// criteria that still fail, with what their last check said (the evidence's summary; the driver puts the full output where it has it).
+pub fn stop_detail_of(record: &LoopRecord, reason: LoopStop) -> StopDetail {
+    let (phase, iteration) = stop_phase(record);
+    let criteria = match reason {
+        LoopStop::MaxIterations | LoopStop::MaxMinutes | LoopStop::MaxCost | LoopStop::Budget | LoopStop::SameFailure => record
+            .criteria
+            .iter()
+            .filter(|c| c.decides() && c.status == CriterionStatus::Failed)
+            .take(MAXIMUM_STOP_CRITERIA)
+            .map(|c| {
+                let summary = c.evidence.as_ref().map(|e| e.summary.clone()).unwrap_or_default();
+                StopCriterion {
+                    id: c.id.clone(),
+                    title: c.text.clone(),
+                    command: c.check.command.clone(),
+                    cwd: c.check.cwd.clone(),
+                    exit_code: None,
+                    timed_out: false,
+                    cause: StopCause::Failed,
+                    said: verify::cap_chars(summary.lines().next().unwrap_or_default(), STOP_SAID_CHARS),
+                    output: verify::cap_chars_tail(&summary, STOP_OUTPUT_CHARS),
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    StopDetail { reason, phase, iteration, criteria, command: None, message: None, output: String::new() }
 }
 
 /// Whether every deciding criterion (a command or a verify one) passed in `results` before the goal: then nothing in the criteria
@@ -3264,6 +3513,13 @@ pub fn round_hash(results: &[CheckResult], guard: &Guard) -> String {
 
 /// Ends `record` in `state` for `reason`.
 fn finish<H: LoopHost>(host: &mut H, record: &mut LoopRecord, state: LoopState, reason: Option<LoopStop>) {
+    // MC-274: why, in detail: what the driver put there for this reason, else what the record alone tells.
+    record.stop_detail = match reason {
+        Some(reason) if state != LoopState::Passed && reason != LoopStop::Passed => {
+            Some(record.stop_detail.take().filter(|d| d.reason == reason).unwrap_or_else(|| stop_detail_of(record, reason)))
+        }
+        _ => None,
+    };
     unfinished(record);
     record.state = state;
     record.phase = LoopPhase::Done;
@@ -3792,6 +4048,8 @@ pub fn turn_found(iteration: &mut Iteration, mut runs: Vec<String>, changes: Cha
 /// Runs the loop in `record` (already `running`, its criteria locked) from `start` until it passes, stops or is paused.
 pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: Start, words: &PromptWords) {
     let mut previous_hash: Option<String> = None;
+    // MC-274: a loop that goes on is not stopped: what ended it before no longer says why.
+    record.stop_detail = None;
     // MC-139: going on after three refusals is the person's word to try again: without it the next refusal would pause it at once, with
     // no repair in between.
     if record.pause_reason.take().as_deref() == Some("judgeRejected") {
@@ -3809,8 +4067,19 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                 if host.control() == Control::Stop {
                     return finish(host, record, LoopState::Stopped, Some(LoopStop::Person));
                 }
-                record.baseline = Some(baseline_of(&results, host.now()));
+                let at = host.now();
+                record.baseline = Some(baseline_of(&results, at.clone()));
+                // MC-274: what failed at the start keeps its evidence, as a turn's checks do (what passed stays pending: the goal's
+                // turn has not been checked yet).
+                for c in record.criteria.iter_mut() {
+                    if let Some(r) = results.iter().find(|r| r.id == c.id && r.passed == Some(false)) {
+                        apply_check_result(c, r, &at);
+                    }
+                }
                 if record.criteria.iter().filter(|c| c.decides()).any(|c| results.iter().any(|r| r.id == c.id && unrunnable(r))) {
+                    let mut detail = stop_detail_of(record, LoopStop::CriterionUnrunnable);
+                    detail.criteria = stop_criteria(&record.criteria, &results, unrunnable, &|t| host.redact(t));
+                    record.stop_detail = Some(detail);
                     return finish(host, record, LoopState::Failed, Some(LoopStop::CriterionUnrunnable));
                 }
                 record.require_new_test = needs_new_test(&record.criteria, &results);
@@ -3896,6 +4165,10 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                             last.cost_usd += cost;
                         }
                         record.cost_usd += cost;
+                        let mut detail = stop_detail_of(record, LoopStop::RepairEnded);
+                        detail.message =
+                            host.turn_failure().map(|m| verify::cap_chars(&host.redact(&m), STOP_MESSAGE_CHARS)).filter(|m| !m.is_empty());
+                        record.stop_detail = Some(detail);
                         return finish(host, record, LoopState::Failed, Some(LoopStop::RepairEnded));
                     }
                     TurnOutcome::UsageLimit { run_id, cost_usd, resets_at, resets_at_epoch } => {
@@ -4129,6 +4402,17 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             _ => None,
         };
         if let Some((state, reason)) = stop {
+            if reason != LoopStop::Person {
+                // MC-274: the criteria this round failed, with their own output, and a judge's last word when it said no.
+                let mut detail = stop_detail_of(record, reason);
+                let named = stop_criteria(&record.criteria, &deciding_failed, |_| true, &|t| host.redact(t));
+                if !named.is_empty() {
+                    detail.criteria = named;
+                }
+                detail.message =
+                    rejected.as_deref().map(|r| verify::cap_chars(&host.redact(r), STOP_MESSAGE_CHARS)).filter(|m| !m.is_empty());
+                record.stop_detail = Some(detail);
+            }
             return finish(host, record, state, Some(reason));
         }
         if host.control() == Control::Pause {
@@ -4707,6 +4991,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// MC-273: a Python project with a virtual environment is checked with that environment's Python (pytest is rarely on PATH); one at
+    /// the top serves a folder below it; without one it stays plain `pytest`. The environment's own files are never searched.
+    #[test]
+    fn a_python_project_with_a_venv_suggests_its_pytest() {
+        let root = std::env::temp_dir().join(format!("mighty-loop-venv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let put = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        put("server/pytest.ini", "[pytest]\n");
+        put("server/.venv/bin/python", "");
+        put("server/.venv/bin/pytest", "");
+        put("tools/pyproject.toml", "[tool.pytest.ini_options]\n");
+        put("plain/pytest.ini", "[pytest]\n");
+        put("venv/lib/pkg/pytest.ini", "[pytest]\n");
+        let pytest = |found: &[DetectedCheck]| -> Vec<(String, Option<String>)> {
+            found.iter().filter(|c| c.language == "Python").map(|c| (c.command.clone(), c.cwd.clone())).collect()
+        };
+        assert_eq!(
+            pytest(&detect_checks(&root)),
+            [
+                ("pytest".to_string(), Some("plain".to_string())),
+                (".venv/bin/python -m pytest".to_string(), Some("server".to_string())),
+                ("pytest".to_string(), Some("tools".to_string())),
+            ]
+        );
+        put("venv/bin/pytest", "");
+        assert_eq!(
+            pytest(&detect_checks(&root))[2],
+            ("../venv/bin/pytest".to_string(), Some("tools".to_string())),
+            "the top's environment, its own pytest when it has no python"
+        );
+        assert_eq!(venv_pytest(&root.join("server"), 0, true), None, "Windows looks in Scripts");
+        put("server/.venv/Scripts/python.exe", "");
+        assert_eq!(venv_pytest(&root.join("server"), 1, true).as_deref(), Some(r"..\.venv\Scripts\python.exe -m pytest"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// MC-131: two suites that read alike get their folders, and the goal names where each command runs.
     #[test]
     fn alike_criteria_are_told_apart_and_the_goal_names_their_folder() {
@@ -4843,6 +5167,191 @@ mod tests {
         block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
         assert_eq!((record.state, record.stop_reason), (LoopState::Failed, Some(LoopStop::SameFailure)));
         assert_eq!(record.iterations.len(), 2);
+    }
+
+    // ── MC-274: why it stopped ──
+
+    /// The MightyTrade case: `pytest` is not on PATH in the server folder; the stop names it, its folder and what the shell said, and
+    /// the failed criterion keeps its evidence from the start.
+    #[test]
+    fn an_unrunnable_criterion_is_named_in_the_stop_detail() {
+        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut pytest = command("c2", "pytest");
+        pytest.text = "Python 테스트".into();
+        pytest.check.cwd = Some("server".into());
+        host.checks
+            .push_back(vec![result("c1", true, ""), unrunnable_result("c2", Some(127), "collecting\nsh: pytest: command not found", None)]);
+        let mut record = running(vec![command("c1", "npm test"), pytest]);
+        record.baseline = None;
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        assert_eq!(record.stop_reason, Some(LoopStop::CriterionUnrunnable));
+        let detail = record.stop_detail.as_ref().expect("a stop other than passed says why");
+        assert_eq!((detail.reason, detail.phase, detail.iteration), (LoopStop::CriterionUnrunnable, StopPhase::Baseline, None));
+        assert_eq!(detail.criteria.len(), 1, "only the one that could not run");
+        let c = &detail.criteria[0];
+        assert_eq!(
+            (c.id.as_str(), c.title.as_str(), c.command.as_deref(), c.cwd.as_deref()),
+            ("c2", "Python 테스트", Some("pytest"), Some("server"))
+        );
+        assert_eq!((c.cause, c.exit_code, c.said.as_str()), (StopCause::CommandNotFound, Some(127), "sh: pytest: command not found"));
+        assert!(c.output.ends_with("command not found"), "{}", c.output);
+        assert_eq!(record.criteria[1].status, CriterionStatus::Failed, "MC-274: the start's failure is kept with its evidence");
+        assert!(record.criteria[1].evidence.is_some());
+        assert_eq!(record.criteria[0].status, CriterionStatus::Pending, "what passed at the start waits for the goal's turn");
+        let value = serde_json::to_value(&record).unwrap();
+        assert_eq!(value["stopDetail"]["phase"], "baseline");
+        assert_eq!(value["stopDetail"]["criteria"][0]["cause"], "commandNotFound");
+        assert_eq!(value["stopDetail"]["criteria"][0]["exitCode"], 127);
+    }
+
+    /// Each cause a tool says before it runs anything is told apart; the start error of a command that never started is the words.
+    #[test]
+    fn the_cause_of_an_unrunnable_check_is_read_from_its_words() {
+        let c = command("c1", "npm test");
+        let cause = |r: CheckResult| stop_criterion(&c, &r, &|t| t.to_string()).cause;
+        assert_eq!(cause(unrunnable_result("c1", Some(254), "npm error Could not read package.json", None)), StopCause::NoPackageJson);
+        assert_eq!(cause(unrunnable_result("c1", Some(1), "npm error Missing script: \"test\"", None)), StopCause::MissingScript);
+        assert_eq!(cause(unrunnable_result("c1", Some(101), "error: could not find `Cargo.toml` in `/x`", None)), StopCause::NoCargoToml);
+        assert_eq!(cause(unrunnable_result("c1", Some(1), "go: go.mod file not found in current directory", None)), StopCause::NoGoMod);
+        assert_eq!(cause(unrunnable_result("c1", None, "", Some("spawn failed"))), StopCause::CouldNotStart);
+        assert_eq!(cause(unrunnable_result("c1", Some(1), "test result: FAILED", None)), StopCause::Failed);
+        let mut slow = result("c1", false, "running");
+        slow.commands[0].timed_out = true;
+        assert_eq!(cause(slow), StopCause::TimedOut);
+        // The output is kept to its last lines and masked by the host's redactor.
+        let long: String = (0..100).map(|n| format!("line {n} token=SECRET\n")).collect();
+        let kept = stop_criterion(&c, &result("c1", false, &long), &|t| t.replace("SECRET", "[redacted]"));
+        assert_eq!(kept.output.lines().count(), STOP_OUTPUT_LINES);
+        assert!(kept.output.starts_with("line 60 ") && !kept.output.contains("SECRET") && kept.said == "line 99 token=[redacted]");
+    }
+
+    #[test]
+    fn the_same_failure_twice_is_named_with_its_last_output() {
+        let mut host = Fake { budget: true, ..Fake::default() };
+        for _ in 0..3 {
+            host.checks.push_back(vec![result("c1", false, "error at line 12")]);
+        }
+        let mut record = running(vec![command("c1", "npm test")]);
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        let detail = record.stop_detail.as_ref().expect("why");
+        assert_eq!((detail.reason, detail.phase, detail.iteration), (LoopStop::SameFailure, StopPhase::Iteration, Some(2)));
+        assert_eq!(detail.criteria.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c1"]);
+        assert_eq!((detail.criteria[0].cause, detail.criteria[0].output.as_str()), (StopCause::Failed, "error at line 12"));
+    }
+
+    #[test]
+    fn a_limit_names_what_still_fails() {
+        let mut host = Fake { budget: true, ..Fake::default() };
+        host.checks.push_back(vec![result("c1", true, ""), result("c2", false, "failure kind a")]);
+        host.checks.push_back(vec![result("c2", false, "failure kind b")]);
+        let mut record = running(vec![command("c1", "npm test"), command("c2", "cargo test")]);
+        record.limits.max_iterations = 2;
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        assert_eq!(record.stop_reason, Some(LoopStop::MaxIterations));
+        let detail = record.stop_detail.as_ref().expect("why");
+        assert_eq!((detail.phase, detail.iteration), (StopPhase::Iteration, Some(2)));
+        assert_eq!(detail.criteria.len(), 1);
+        assert_eq!((detail.criteria[0].command.as_deref(), detail.criteria[0].output.as_str()), (Some("cargo test"), "failure kind b"));
+        // Over the budget at a usage limit, with no round of its own: the failing criteria as the record has them.
+        let mut host = Fake { budget: false, ..Fake::default() };
+        host.checks.push_back(vec![result("c1", false, "x")]);
+        let mut record = running(vec![command("c1", "t")]);
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        let detail = record.stop_detail.as_ref().expect("why");
+        assert_eq!((detail.reason, detail.criteria.len()), (LoopStop::Budget, 1));
+    }
+
+    /// A turn that ended badly says how, when the host knows; the person's stop and a closed pane say only where.
+    #[test]
+    fn a_turn_that_ended_badly_and_the_persons_stop_say_where() {
+        struct Failing(Fake);
+        impl LoopHost for Failing {
+            async fn turn(&mut self, prompt: String) -> TurnOutcome {
+                self.0.turn(prompt).await
+            }
+            async fn check(&mut self, criteria: &[Criterion]) -> Vec<CheckResult> {
+                self.0.check(criteria).await
+            }
+            async fn guard(&mut self) -> Guard {
+                self.0.guard().await
+            }
+            async fn changes(&mut self, runs: &[String]) -> Changes {
+                self.0.changes(runs).await
+            }
+            fn control(&mut self) -> Control {
+                self.0.control()
+            }
+            fn budget_allows(&mut self) -> bool {
+                true
+            }
+            fn elapsed_minutes(&mut self) -> f64 {
+                0.0
+            }
+            fn now(&mut self) -> String {
+                self.0.now()
+            }
+            fn summarize(&mut self, round: &RoundResult) -> String {
+                self.0.summarize(round)
+            }
+            fn update(&mut self, record: &LoopRecord) {
+                self.0.update(record);
+            }
+            fn redact(&self, text: &str) -> String {
+                text.replace("sk-live", "[redacted]")
+            }
+            fn turn_failure(&mut self) -> Option<String> {
+                Some("error: api key sk-live rejected".into())
+            }
+        }
+        let mut fake = Fake::default();
+        fake.outcomes.push_back(TurnOutcome::Ended { run_id: None, cost_usd: None });
+        let mut host = Failing(fake);
+        let mut record = running(vec![command("c1", "t")]);
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        let detail = record.stop_detail.as_ref().expect("why");
+        assert_eq!((detail.reason, detail.phase, detail.iteration), (LoopStop::RepairEnded, StopPhase::Iteration, Some(1)));
+        assert_eq!(detail.message.as_deref(), Some("error: api key [redacted] rejected"));
+
+        let mut host = Fake { budget: true, ..Fake::default() };
+        host.outcomes.push_back(TurnOutcome::PaneClosed);
+        let mut record = running(vec![command("c1", "t")]);
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        let detail = record.stop_detail.as_ref().expect("why");
+        assert_eq!((detail.reason, detail.phase, detail.criteria.len()), (LoopStop::PaneClosed, StopPhase::Iteration, 0));
+
+        // A loop that passes has none, also when an earlier end had one.
+        let mut host = Fake { budget: true, ..Fake::default() };
+        host.checks.push_back(vec![result("c1", true, "")]);
+        let mut record = running(vec![command("c1", "t")]);
+        record.stop_detail = Some(stop_detail_of(&record, LoopStop::Person));
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        assert_eq!((record.state, record.stop_detail.clone()), (LoopState::Passed, None));
+    }
+
+    /// prepareFailed is decided by the host while the record is still preparing: its phase says so.
+    #[test]
+    fn a_stop_while_preparing_is_in_the_prepare_phase() {
+        let mut record = running(vec![command("c1", "t")]);
+        record.phase = LoopPhase::Prepare;
+        let detail = stop_detail_of(&record, LoopStop::PrepareFailed);
+        assert_eq!((detail.reason, detail.phase, detail.iteration), (LoopStop::PrepareFailed, StopPhase::Prepare, None));
+        assert!(detail.criteria.is_empty());
+    }
+
+    /// A record kept before MC-274 (no `stopDetail`) still loads; one with it reads back the same.
+    #[test]
+    fn a_record_without_a_stop_detail_still_loads() {
+        let mut record = running(vec![command("c1", "npm test")]);
+        record.state = LoopState::Failed;
+        record.stop_reason = Some(LoopStop::SameFailure);
+        let mut old = serde_json::to_value(&record).unwrap();
+        assert!(old.get("stopDetail").is_none(), "none is not written");
+        old.as_object_mut().unwrap().remove("stopDetail");
+        let back: LoopRecord = serde_json::from_value(old).unwrap();
+        assert_eq!(back.stop_detail, None);
+        record.stop_detail = Some(stop_detail_of(&record, LoopStop::SameFailure));
+        let back: LoopRecord = serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
+        assert_eq!(back, record);
     }
 
     #[test]

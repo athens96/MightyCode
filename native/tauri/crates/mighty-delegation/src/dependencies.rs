@@ -2,6 +2,9 @@
 //! there found no `jest` (exit 127) and the loop ended before its first turn. Each `node_modules` the criteria's folders use is copied
 //! from the workspace: on an APFS volume every file is a clone (no space, seconds), elsewhere a real copy up to [`MAXIMUM_COPY_BYTES`].
 //! Nothing is run, and nothing is linked to the workspace's own folder, so what the agent installs never reaches it.
+//!
+//! MC-273: a Python virtual environment (`.venv`, `venv`) is the exception: its scripts name the absolute folder it was made in, so a
+//! copy would run the workspace's anyway. It is linked entry by entry under a real folder of the same name ([`link_venvs`]).
 
 use std::path::{Component, Path, PathBuf};
 
@@ -86,6 +89,80 @@ pub fn carry(relative: &[String], source: &Path, target: &Path) -> Carried {
             Ok(()) => out.copied.push(one.clone()),
             Err(_) => {
                 // Never a half folder: a tool would find it and fail in stranger ways than without one.
+                let _ = std::fs::remove_dir_all(&to);
+                out.skipped.push((one.clone(), Skip::Failed));
+            }
+        }
+    }
+    out
+}
+
+/// MC-273: the Python virtual environments (`.venv`, `venv`) the criteria's folders (`None`: the top) may use, relative: at the top and in
+/// each folder and those above it, as a check's `PATH` finds them.
+pub fn venvs_wanted<'a>(folders: impl IntoIterator<Item = Option<&'a str>>) -> Vec<String> {
+    let mut out: Vec<String> = crate::loops::VENV_FOLDERS.iter().map(|v| v.to_string()).collect();
+    for folder in folders.into_iter().flatten() {
+        let mut at = String::new();
+        for part in folder.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".") {
+            if part == ".." {
+                break;
+            }
+            if !at.is_empty() {
+                at.push('/');
+            }
+            at.push_str(part);
+            for venv in crate::loops::VENV_FOLDERS {
+                let one = format!("{at}/{venv}");
+                if !out.contains(&one) {
+                    out.push(one);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// MC-273: those of `wanted` that `source` has as a virtual environment (a real folder with its `pyvenv.cfg`, reached through real
+/// folders only) and `target` has nothing at, where the target's folder above it is real too.
+pub fn venvs_missing(wanted: &[String], source: &Path, target: &Path) -> Vec<String> {
+    wanted
+        .iter()
+        .filter(|relative| {
+            let (from, to) = (source.join(relative), target.join(relative));
+            real_folder(&from)
+                && from.parent().is_some_and(|parent| inside_by_real_folders(source, parent))
+                && std::fs::symlink_metadata(from.join("pyvenv.cfg")).is_ok_and(|m| m.is_file())
+                && to.parent().is_some_and(|parent| inside_by_real_folders(target, parent))
+                && std::fs::symlink_metadata(&to).is_err()
+        })
+        .cloned()
+        .collect()
+}
+
+/// MC-273: links each of `relative` (from [`venvs_missing`]) into `target` (blocking): a real folder at the same place whose every entry
+/// (`bin`, `lib`, `pyvenv.cfg`, …) links to the source's, so the worktree's checks use the person's installed packages without a
+/// copy, and git sees an ignored folder rather than a link. Nothing in the source is changed; a folder half made is taken away again
+/// (its links only: removing a link never touches what it points to).
+pub fn link_venvs(relative: &[String], source: &Path, target: &Path) -> Carried {
+    let mut out = Carried::default();
+    for one in relative {
+        let (from, to) = (source.join(one), target.join(one));
+        // Only a folder made here is ever taken away again.
+        if std::fs::create_dir(&to).is_err() {
+            out.skipped.push((one.clone(), Skip::Failed));
+            continue;
+        }
+        let made = (|| -> std::io::Result<()> {
+            for entry in std::fs::read_dir(&from)? {
+                let entry = entry?;
+                let original = entry.path();
+                make_link(&original, &original, &to.join(entry.file_name()))?;
+            }
+            Ok(())
+        })();
+        match made {
+            Ok(()) => out.copied.push(one.clone()),
+            Err(_) => {
                 let _ = std::fs::remove_dir_all(&to);
                 out.skipped.push((one.clone(), Skip::Failed));
             }
@@ -257,6 +334,47 @@ mod tests {
         assert_eq!(again, ["web/node_modules"]);
         carry(&again, &source, &target);
         assert!(copy.join("jest/index.js").is_file());
+    }
+
+    #[test]
+    fn virtual_environments_are_looked_for_at_the_top_and_in_each_folder() {
+        assert_eq!(
+            venvs_wanted([Some("server"), None, Some("server/api")]),
+            [".venv", "venv", "server/.venv", "server/venv", "server/api/.venv", "server/api/venv"]
+        );
+    }
+
+    /// MC-273: an existing virtual environment is linked into the worktree (a real folder of links, nothing copied); a missing one, one
+    /// the worktree already has, and one behind a link are left alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_virtual_environment_is_linked_and_a_missing_one_left_alone() {
+        use std::os::unix::fs::symlink;
+        let root = Temp::new("venv");
+        let (source, target) = (root.0.join("ws"), root.0.join("wt"));
+        put(&source.join("server/.venv/pyvenv.cfg"), "home = /usr/bin\n");
+        put(&source.join("server/.venv/bin/pytest"), "#!/bin/sh\necho ok\n");
+        put(&source.join("server/.venv/lib/site.py"), "x");
+        put(&source.join("other/venv/bin/python"), "not a venv: no pyvenv.cfg");
+        std::fs::create_dir_all(target.join("server")).unwrap();
+        std::fs::create_dir_all(target.join("other")).unwrap();
+        let wanted = venvs_wanted([Some("server"), Some("other"), Some("gone")]);
+        let found = venvs_missing(&wanted, &source, &target);
+        assert_eq!(found, ["server/.venv"]);
+        assert_eq!(link_venvs(&found, &source, &target), Carried { copied: found.clone(), skipped: vec![] });
+        let linked = target.join("server/.venv");
+        assert!(std::fs::symlink_metadata(&linked).unwrap().is_dir(), "a real folder, so git reads its ignore rule");
+        assert_eq!(std::fs::read_link(linked.join("bin")).unwrap(), source.join("server/.venv/bin"));
+        assert_eq!(std::fs::read_to_string(linked.join("bin/pytest")).unwrap(), "#!/bin/sh\necho ok\n");
+        assert!(venvs_missing(&wanted, &source, &target).is_empty(), "made once");
+        // Taking the worktree's folder away leaves the person's environment whole.
+        std::fs::remove_dir_all(&linked).unwrap();
+        assert!(source.join("server/.venv/bin/pytest").is_file() && source.join("server/.venv/lib/site.py").is_file());
+        // A venv that is itself a link (it may point anywhere) is not linked.
+        let elsewhere = root.0.join("elsewhere-venv");
+        put(&elsewhere.join("pyvenv.cfg"), "x");
+        symlink(&elsewhere, source.join(".venv")).unwrap();
+        assert!(!venvs_missing(&wanted, &source, &target).contains(&".venv".to_string()));
     }
 
     #[cfg(unix)]

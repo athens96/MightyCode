@@ -682,8 +682,16 @@ pub fn on_run_finished(
         tauri::async_runtime::spawn(async move { after_merge_turn(&host, &id, &ended).await });
         return true;
     }
+    // MC-274: how a turn that ended badly ended, for the loop's stop detail (taken by the driver, or replaced by the next end).
+    if ended != "completed" && ended != "stopped" && lock(&LIVE).values().any(|l| l.pane == pane) {
+        let words = reason.map_or_else(|| ended.to_string(), |r| format!("{ended}: {r}"));
+        lock(&TURN_FAILURES).insert(pane.to_string(), words);
+    }
     turn_ended(pane, || turn_outcome_with_limit(ended, newest_run(host, pane), cost, reason, resets_at, resets_at_epoch))
 }
+
+/// MC-274: per pane, how its loop's newest turn that ended badly ended (`error: reason`).
+static TURN_FAILURES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 
 /// The turn end of `pane` handed to its live loop (`outcome` read only when one waits). LIVE is let go before `occupies` takes it
 /// again: held over it, every run's end in a pane without a live loop locked the run pump for good.
@@ -817,6 +825,7 @@ impl AppLoopHost {
 
 impl LoopHost for AppLoopHost {
     async fn turn(&mut self, prompt: String) -> TurnOutcome {
+        lock(&TURN_FAILURES).remove(&self.ctx.pane);
         // MC-136: a bot whose worktree went would be run in the workspace's own folder.
         if !worktree_stands(self.bot, &self.ctx) {
             return TurnOutcome::PaneClosed;
@@ -1025,6 +1034,14 @@ impl LoopHost for AppLoopHost {
         let secrets: Vec<String> = self.ctx.config.config.worktree.env.values().cloned().collect();
         let redactor = |text: &str| crate::verify::redact_with(text, &secrets);
         verify::failure_summary(round, &redactor)
+    }
+
+    fn redact(&self, text: &str) -> String {
+        crate::verify::redact_with(text, &ctx_worktree_secrets(&self.ctx))
+    }
+
+    fn turn_failure(&mut self) -> Option<String> {
+        lock(&TURN_FAILURES).remove(&self.ctx.pane)
     }
 
     fn update(&mut self, record: &LoopRecord) {
@@ -2766,17 +2783,33 @@ async fn prepare(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, preparati
     if mighty_delegation::git::merge::has_tracked_changes(&places.git, &preparation.source.to_string_lossy()).await == Some(true) {
         crate::pane_worktree::append_system_note(host, &record.pane_id, l.get("loop.host.note.uncommitted"));
     }
-    let wanted = dependencies::wanted(record.criteria.iter().map(|c| c.check.cwd.as_deref()));
+    let folders = || record.criteria.iter().map(|c| c.check.cwd.as_deref());
+    let wanted = dependencies::wanted(folders());
     let mut missing = dependencies::missing(&wanted, &preparation.source, &folder);
     // Only what git ignores: a copy it would list would end up in the loop's changes.
     let dir = folder.to_string_lossy().to_string();
-    let mut ignored = Vec::new();
-    for one in missing.drain(..) {
-        let check = mighty_delegation::git::run(&places.git, &["check-ignore", "-q", "--", &format!("{one}/x")], &dir, 10.0).await;
-        if check.is_some_and(|r| r.exit_code == 0) {
-            ignored.push(one);
+    let ignored_of = |list: Vec<String>| async {
+        let mut ignored = Vec::new();
+        for one in list {
+            let check = mighty_delegation::git::run(&places.git, &["check-ignore", "-q", "--", &format!("{one}/x")], &dir, 10.0).await;
+            if check.is_some_and(|r| r.exit_code == 0) {
+                ignored.push(one);
+            }
+        }
+        ignored
+    };
+    // MC-273: the person's Python virtual environments, linked (never copied) where the worktree lacks them.
+    let venvs = ignored_of(dependencies::venvs_missing(&dependencies::venvs_wanted(folders()), &preparation.source, &folder)).await;
+    if !venvs.is_empty() {
+        let (source, target) = (preparation.source.clone(), folder.clone());
+        let linked =
+            tauri::async_runtime::spawn_blocking(move || dependencies::link_venvs(&venvs, &source, &target)).await.unwrap_or_default();
+        if !linked.copied.is_empty() {
+            let note = l.get_with("loop.host.note.venvs", &[("folders", &linked.copied.join(", "))]);
+            crate::pane_worktree::append_system_note(host, &record.pane_id, note);
         }
     }
+    let ignored = ignored_of(std::mem::take(&mut missing)).await;
     if ignored.is_empty() {
         return Ok(Some(()));
     }
@@ -2819,15 +2852,28 @@ fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option
             show(&host, &record.id, |_| Some(Progress::new(json!("prepare"), since)));
             let ended = match prepare(&host, &ctx, &record, preparation).await {
                 Ok(Some(())) => None,
-                Ok(None) => Some((LoopState::Stopped, LoopStop::Person)),
+                Ok(None) => Some((LoopState::Stopped, LoopStop::Person, None)),
                 Err(why) => {
-                    crate::pane_worktree::append_system_note(&host, &record.pane_id, why);
-                    Some((LoopState::Failed, LoopStop::PrepareFailed))
+                    crate::pane_worktree::append_system_note(&host, &record.pane_id, why.clone());
+                    Some((LoopState::Failed, LoopStop::PrepareFailed, Some(why)))
                 }
             };
-            if let Some((state, reason)) = ended {
+            if let Some((state, reason, why)) = ended {
                 lock(&LIVE).remove(&record.id);
                 lock(&PROGRESS).remove(&record.id);
+                // MC-274: why, in detail: the setup command and the end of its output when it was the one that failed.
+                let secrets = ctx_worktree_secrets(&ctx);
+                let mut detail = loops::stop_detail_of(&record, reason);
+                detail.message = why.map(|w| verify::cap_chars(&crate::verify::redact_with(&w, &secrets), loops::STOP_MESSAGE_CHARS));
+                if reason == LoopStop::PrepareFailed
+                    && let Some(failure) = crate::repo_tasks::setup_failure(&host, &record.pane_id)
+                {
+                    detail.command = Some(crate::verify::redact_with(&failure.command, &secrets));
+                    let tail = verify::tail_lines(&failure.output, loops::STOP_OUTPUT_LINES);
+                    detail.output =
+                        verify::cap_chars_tail(crate::verify::redact_with(&tail, &secrets).trim_end(), loops::STOP_OUTPUT_CHARS);
+                }
+                record.stop_detail = Some(detail);
                 record.state = state;
                 record.phase = loops::LoopPhase::Done;
                 record.stop_reason = Some(reason);
@@ -2928,6 +2974,7 @@ async fn drive_to_end(host: &Arc<Host>, mut ctx: Context, mut record: LoopRecord
         }
         // 멈추기 pressed as it paused: no one else would end it.
         if record.state == LoopState::Paused && control == Some(Control::Stop) {
+            record.stop_detail = Some(loops::stop_detail_of(&record, LoopStop::Person));
             record.state = LoopState::Stopped;
             record.phase = loops::LoopPhase::Done;
             record.pause_reason = None;
@@ -3268,6 +3315,7 @@ fn taken_up(records: &mut [LoopRecord], id: &str, ended: bool) -> Option<LoopRec
     if ended {
         // It is not over: what ended it is cleared; it checks the folder as it is first.
         record.stop_reason = None;
+        record.stop_detail = None;
         record.finished_at = None;
         record.phase = loops::LoopPhase::Verify;
     }
@@ -3280,6 +3328,7 @@ fn taken_up(records: &mut [LoopRecord], id: &str, ended: bool) -> Option<LoopRec
 /// MC-149: the paused loop `id` stopped by the person; None when it is paused no more (it was taken up meanwhile).
 fn stopped_while_paused(records: &mut [LoopRecord], id: &str, at: String) -> Option<LoopRecord> {
     let record = records.iter_mut().find(|r| r.id == id && r.state == LoopState::Paused)?;
+    record.stop_detail = Some(loops::stop_detail_of(record, LoopStop::Person));
     record.state = LoopState::Stopped;
     record.phase = loops::LoopPhase::Done;
     record.stop_reason = Some(LoopStop::Person);

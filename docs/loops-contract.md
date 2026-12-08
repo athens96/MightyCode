@@ -39,6 +39,7 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "completedAt": null,            // MC-249: when the person pressed 루프 완료 (bot, pane and worktree closed; the record and report stay in 완료 until loopDelete); omitted when unset
   "mergeStep": null,              // MC-248: the merge as a step of the loop (see "Merge step"); omitted when unset, cleared once merged
   "stopReason": null,            // see Stop reasons; set when state is passed/failed/stopped
+  "stopDetail": null,            // MC-274: why it ended other than passed (see Stop detail); omitted when unset (older records have none)
   "baseCommit": "a91c2e0…",      // HEAD of the pane's run folder when the loop started (null outside git)
   "baseline": { "at": "…", "passed": ["c1"], "failed": [] }, // MC-128: the criteria run once before the goal (absent before it ran)
   "requireNewTest": true,        // MC-128: every deciding criterion already passed at the start (see Baseline)
@@ -132,7 +133,10 @@ its own worktree, named as a bot (`bot`: its handle) and titled "루프 · <titl
 unborn branch, no room) the loop is **refused**: it never falls back to the workspace's folder. A start that fails after the pane was
 made discards the pane and its worktree. The loop then is in phase `prepare`: it waits for the worktree's copies and setup command (a
 failed one ends it: `prepareFailed`), copies the workspace's installed `node_modules` of the criteria's folders that git ignores
-(cloned where the volume can, else up to 2 GB; a link leaving the workspace is left out; nothing is run or linked), says so when the
+(cloned where the volume can, else up to 2 GB; a link leaving the workspace is left out; nothing is run or linked), links each Python
+virtual environment (`.venv`, `venv` with a `pyvenv.cfg`, at the top and in each criterion's folder and those above it) that git
+ignores and the worktree lacks (MC-273: a real folder of the same name whose entries link to the workspace's; never copied, since a
+venv's scripts name the folder they were made in; one that is itself a link is left out), says so when the
 workspace has uncommitted changes (the worktree starts from the last commit), and only then reads the guard's baseline and runs the
 criteria. A bot whose worktree is gone is not run (`paneClosed`), checked or resumed in the workspace's folder. When it passes, the
 changes stay on the bot's worktree branch for the person to review and merge with the worktree's own merge; the record then says
@@ -249,6 +253,38 @@ is still read and written, the sheet no longer asks for it, and the cost shows w
 `criterionUnrunnable` (MC-129: the baseline found a deciding criterion's command cannot run here at all — exit 127, a process that
 could not start, npm without a package.json or the script, cargo without a Cargo.toml, go without a go.mod; the loop ends before the
 goal is sent, so no turn is spent and the agent is not led to make the missing file up).
+
+MC-273: a check (a loop's or the turn verification's) whose folder, or a folder above it inside the run folder, has a virtual
+environment runs with that environment's `bin` (Windows `Scripts`) first on `PATH` and `VIRTUAL_ENV` set. A Python project the
+sheet proposes is checked with its environment's Python when it has one (`.venv/bin/python -m pytest`, `../.venv/bin/python -m pytest`
+for one at the top), else with `pytest`.
+
+## Stop detail
+
+MC-274: `stopDetail` is set whenever a loop ends other than `passed` (cleared when it goes on, and absent on records from before it):
+
+```jsonc
+"stopDetail": {
+  "reason": "criterionUnrunnable",   // the stopReason
+  "phase": "baseline",               // prepare | baseline | iteration | improve | judge
+  "iteration": 3,                    // phase iteration: the turn it ended in or after
+  "criteria": [{                     // criterionUnrunnable: those that could not run; sameFailure: those that failed again;
+                                     // maxIterations, budget (and the old maxCost, maxMinutes): those still failing. At most 8.
+    "id": "c2", "title": "Python 테스트", "command": "pytest", "cwd": "server",
+    "exitCode": 127, "timedOut": false,
+    "cause": "commandNotFound",      // commandNotFound | couldNotStart | noPackageJson | missingScript | noCargoToml | noGoMod | timedOut | failed
+    "said": "sh: pytest: command not found", // the line that says it (≤ 300 characters)
+    "output": "…"                    // the last 40 lines, ≤ 4,000 characters
+  }],
+  "command": "npm ci",               // prepareFailed: the worktree's setup command, when it was the one that failed
+  "message": "…",                    // prepareFailed: why; repairEnded: how the turn ended ("error: …"); a judge's last refusal
+  "output": "…"                      // prepareFailed: the end of the setup command's output
+}
+```
+
+Every text in it is masked as the failure summary is (the host's secret redactor and the workspace's `worktree.env` values).
+`paneClosed` and `person` carry only `phase` (and `iteration`). The phone gets it without any `output`. The criteria that failed in the
+baseline keep their status and `evidence` from it (MC-274; before, a loop that stopped there had none).
 
 ## Page methods (the page calls; JSON in, JSON out; errors are strings)
 

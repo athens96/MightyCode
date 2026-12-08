@@ -765,6 +765,28 @@ export interface MobileLoopAgentNote {
   delivered?: boolean;
 }
 
+/** MC-274: one criterion a stop is about. */
+export interface MobileLoopStopCriterion {
+  id: string;
+  title: string;
+  command?: string | null;
+  cwd?: string | null;
+  exitCode?: number | null;
+  timedOut?: boolean;
+  cause: string;
+  said?: string;
+}
+
+/** MC-274: why a loop ended other than passed. */
+export interface MobileLoopStopDetail {
+  reason: string;
+  phase: string;
+  iteration?: number | null;
+  criteria?: MobileLoopStopCriterion[];
+  command?: string | null;
+  message?: string | null;
+}
+
 export interface MobileLoop {
   id: string;
   paneId: string;
@@ -792,6 +814,8 @@ export interface MobileLoop {
   startedAt?: string | null;
   finishedAt?: string | null;
   stopReason?: string | null;
+  /** MC-274: why it ended, in detail (the desktop keeps the output tails; the phone gets none). */
+  stopDetail?: MobileLoopStopDetail | null;
   pauseReason?: string | null;
   usageLimitFallback?: string | null;
   limitResetsAt?: string | null;

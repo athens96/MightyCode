@@ -19,6 +19,47 @@ export type LoopStopReason =
   | 'prepareFailed'
   | (string & {});
 
+/** MC-274: what a failed check's own words say went wrong. */
+export type LoopStopCause =
+  | 'commandNotFound'
+  | 'couldNotStart'
+  | 'noPackageJson'
+  | 'missingScript'
+  | 'noCargoToml'
+  | 'noGoMod'
+  | 'timedOut'
+  | 'failed'
+  | (string & {});
+
+/** MC-274: one criterion a stop is about (its output tail is masked; the phone gets none). */
+export interface LoopStopCriterion {
+  id: string;
+  title: string;
+  command?: string | null;
+  cwd?: string | null;
+  exitCode?: number | null;
+  timedOut?: boolean;
+  cause: LoopStopCause;
+  /** The line that says what went wrong. */
+  said?: string;
+  /** The last lines of its output. */
+  output?: string;
+}
+
+/** MC-274: why a loop ended other than passed. Absent on records from before it. */
+export interface LoopStopDetail {
+  reason: LoopStopReason;
+  phase: 'prepare' | 'baseline' | 'iteration' | 'improve' | 'judge' | (string & {});
+  iteration?: number | null;
+  criteria?: LoopStopCriterion[];
+  /** prepareFailed: the setup command. */
+  command?: string | null;
+  /** What went wrong in words (masked). */
+  message?: string | null;
+  /** prepareFailed: the end of the setup command's output (masked). */
+  output?: string;
+}
+
 export interface CriterionCheck {
   kind: 'command' | 'verifyConfig' | 'checklist' | (string & {});
   name?: string;
@@ -176,6 +217,8 @@ export interface LoopRecord {
   startedAt: string;
   finishedAt?: string | null;
   stopReason?: LoopStopReason | null;
+  /** MC-274: why it ended, in detail (the criteria, commands and output involved). */
+  stopDetail?: LoopStopDetail | null;
   baseCommit?: string | null;
   /** The person asked to pause; the loop stops after its current turn and checks. */
   pausing?: boolean;
