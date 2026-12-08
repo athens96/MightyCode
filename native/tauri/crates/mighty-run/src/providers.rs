@@ -614,8 +614,9 @@ pub fn arguments(
                     }
                 }
             }
-            // MC-196: a run that continues a Code Mode session has Code Mode on. A `--print` run takes it from here alone (the
-            // variable in the process's own environment does not turn it on).
+            // MC-196: a run that continues a Code Mode session has Code Mode on (MC-204: and so does a new session the person
+            // started in Code Mode). A `--print` run takes it from here alone (the variable in the process's own environment does
+            // not turn it on).
             if request.code_mode {
                 env.insert(crate::code_mode::ENV.into(), Value::String("1".into()));
             }

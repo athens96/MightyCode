@@ -6,4 +6,5 @@ pub mod planner;
 pub mod progress;
 pub mod recipients;
 pub mod seal;
+pub mod steps;
 pub mod transport;

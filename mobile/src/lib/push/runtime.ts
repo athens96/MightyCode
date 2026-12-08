@@ -277,7 +277,7 @@ export function clearAllLiveProgress(): void {
 
 const MAX_ACTIVE_LIVE_SESSIONS = 128;
 const seenPushIds = new SeenPushIds();
-const activeLiveSessions = new Map<string, Pick<PushProgress, 'percent' | 'step' | 'total' | 'startedAtMs'>>();
+const activeLiveSessions = new Map<string, Pick<PushProgress, 'percent' | 'step' | 'total' | 'startedAtMs' | 'steps'>>();
 /** The newest live update applied per `storageId:sessionId` (its `seq`): an older one arriving late is dropped. */
 const liveSeqs = new Map<string, number>();
 /**
@@ -324,7 +324,7 @@ export function acceptLiveSeq(sessionKey: string, seq: number | undefined): bool
 
 function rememberLiveSession(
   key: string,
-  state: Pick<PushProgress, 'percent' | 'step' | 'total' | 'startedAtMs'>,
+  state: Pick<PushProgress, 'percent' | 'step' | 'total' | 'startedAtMs' | 'steps'>,
 ): void {
   if (activeLiveSessions.has(key)) {
     activeLiveSessions.delete(key);
@@ -393,6 +393,7 @@ export async function showPush(
         step: message.progress.step,
         total: message.progress.total,
         startedAtMs: message.progress.startedAtMs,
+        steps: message.progress.steps,
       });
       await displayLiveProgress(buildLiveProgressSpec(message, storageId));
       return;

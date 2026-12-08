@@ -1,6 +1,7 @@
 import { redactNotificationText } from '@/lib/push/redact';
 import type {
   MobileLoop,
+  MobileProgressRow,
   MobileSessionDetail,
   MobileSessionSummary,
   MobileState,
@@ -15,6 +16,14 @@ import {
   type PushProgressPhase,
 } from '@/lib/push/message';
 import { CHANNEL_LIVE, CHANNEL_WORK, notificationPath } from '@/lib/push/notification';
+import {
+  stepKindFromPhase,
+  stepKindFromText,
+  stepsCode,
+  windowSteps,
+  type ProgressStep,
+  type StepKind,
+} from '@/lib/push/steps';
 
 export { CHANNEL_LIVE };
 export const LIVE_NOTIFICATION_TAG = 'mighty-live';
@@ -29,6 +38,15 @@ const COLOR_STOP = '#667085';
 const COLOR_TRACK = '#DDE1E9';
 const COLOR_ANALYZE = '#4B7BF5';
 const COLOR_VERIFY = '#0A7480';
+/** A done step's tint by kind: the glyph says the kind, the tint only hints it. */
+const KIND_COLOR: Record<StepKind, string> = {
+  analyze: COLOR_ANALYZE,
+  work: COLOR_RUN,
+  verify: COLOR_VERIFY,
+  finish: COLOR_DONE,
+};
+/** The most plan steps the phone lays out from a bare step count. */
+const MAX_COUNTED_STEPS = 1_000;
 
 /** Literal locale keys so `scripts/check-locales.js` tracks every usage statically. */
 const PHASE_KEY: Record<PushProgressPhase, string> = {
@@ -57,6 +75,22 @@ export interface LiveProgressMilestone {
   reached: boolean;
   /** True when this waypoint is the active focus stop. */
   current: boolean;
+}
+
+/** One plan step the card draws as a node with a glyph for its kind. */
+export type LiveProgressStep = ProgressStep;
+
+/** What the card's track draws: the shown steps (or none: one plain bar), and where the marker sits on it. */
+export interface LiveProgressTrack {
+  segments: LiveProgressSegment[];
+  milestones: LiveProgressMilestone[];
+  /** The shown steps, at most `MAX_VISIBLE_STEPS`; empty when the run has no steps (one bar with the phase marker). */
+  steps: LiveProgressStep[];
+  /** Plan steps left out before and after `steps` (the card marks that the track goes on). */
+  hiddenBefore: number;
+  hiddenAfter: number;
+  /** The marker's place on the drawn track (0..100): relative to the shown steps, not the whole plan. */
+  trackPercent: number;
 }
 
 export interface LiveProgressSpec {
@@ -92,6 +126,12 @@ export interface LiveProgressSpec {
   trackColor: string;
   segments: LiveProgressSegment[];
   milestones: LiveProgressMilestone[];
+  /** The shown plan steps (see `LiveProgressTrack`). */
+  steps: LiveProgressStep[];
+  hiddenBefore: number;
+  hiddenAfter: number;
+  /** The marker's place on the drawn track; `percent` stays the whole run's progress. */
+  trackPercent: number;
   step?: number;
   total?: number;
   startedAtMs?: number;
@@ -251,106 +291,117 @@ export function stageCaptionFor(
 }
 
 /**
- * Builds ordered colored segments along the 100-unit route line (Uber `ProgressStyle` & Canvas).
- * Multi-step runs show discrete step segments; phase-based runs show the 4-stage route arc.
+ * Every plan step of the run: the host's steps when they match the count, else `total` steps of unknown kind (`work`) with
+ * the one in progress taking the phase's kind, else none. A run that completed has every step done; a running one with no
+ * step in progress works on its first pending step.
  */
+export function resolveSteps(
+  phase: PushProgressPhase,
+  step?: number,
+  total?: number,
+  steps?: readonly ProgressStep[],
+): ProgressStep[] {
+  const normalized = normalizeStepTotal(step, total);
+  let list: ProgressStep[];
+  if (steps && steps.length > 0 && (normalized === null || steps.length === normalized.total)) {
+    list = steps.map((s) => ({ kind: s.kind, state: s.state }));
+  } else if (normalized !== null) {
+    const count = Math.min(normalized.total, MAX_COUNTED_STEPS);
+    const current = Math.min(normalized.step, count) - 1;
+    const currentKind = stepKindFromPhase(phase);
+    list = Array.from({ length: count }, (_, i): ProgressStep => ({
+      kind: i === current ? currentKind : 'work',
+      state: i < current ? 'done' : i === current ? 'current' : 'pending',
+    }));
+  } else {
+    return [];
+  }
+  if (phase === 'completed') return list.map((s) => ({ kind: s.kind, state: 'done' }));
+  if (!list.some((s) => s.state === 'current')) {
+    const next = list.findIndex((s) => s.state === 'pending');
+    if (next >= 0) list[next] = { kind: list[next]!.kind, state: 'current' };
+  }
+  return list;
+}
+
+function equalWeights(count: number): number[] {
+  const base = Math.floor(100 / count);
+  let remainder = 100 - base * count;
+  return Array.from({ length: count }, () => {
+    const extra = remainder > 0 ? 1 : 0;
+    remainder -= extra;
+    return base + extra;
+  });
+}
+
+/**
+ * The track of a card. With steps, one equal segment per shown step (done: its kind's tint, current: the phase colour,
+ * pending: the track grey), milestones at the step boundaries, and the marker in the middle of the focus step. Without
+ * steps, one plain bar in the phase colour up to `percent`: no made-up stage divisions.
+ */
+export function buildTrack(
+  phase: PushProgressPhase,
+  percent: number,
+  step?: number,
+  total?: number,
+  steps?: readonly ProgressStep[],
+): LiveProgressTrack {
+  const accent = phaseAccentColor(phase);
+  const completed = phase === 'completed';
+  const window = windowSteps(resolveSteps(phase, step, total, steps));
+  const shown = window.steps;
+  if (shown.length === 0) {
+    const clamped = completed ? 100 : clampPercent(percent);
+    return {
+      segments: [{ weight: 100, color: accent }],
+      milestones: [
+        { position: 0, reached: true, current: false },
+        { position: 100, reached: completed, current: false },
+      ],
+      steps: [],
+      hiddenBefore: 0,
+      hiddenAfter: 0,
+      trackPercent: clamped,
+    };
+  }
+  const count = shown.length;
+  const weights = equalWeights(count);
+  const segments = shown.map((s, i) => ({
+    weight: weights[i]!,
+    color: completed ? COLOR_DONE : s.state === 'done' ? KIND_COLOR[s.kind] : s.state === 'current' ? accent : COLOR_TRACK,
+  }));
+  const focus = shown[window.focus];
+  const focusPlace = focus === undefined ? 0 : focus.state === 'done' ? window.focus + 1 : focus.state === 'current' ? window.focus + 0.5 : window.focus;
+  const trackPercent = completed ? 100 : clampPercent((focusPlace / count) * 100);
+  const active = isActivePhase(phase);
+  const milestones = Array.from({ length: count + 1 }, (_, i): LiveProgressMilestone => ({
+    position: Math.round((i * 100) / count),
+    reached: completed || i === 0 || shown[i - 1]!.state === 'done',
+    current: active && i === window.focus,
+  }));
+  return { segments, milestones, steps: shown, hiddenBefore: window.hiddenBefore, hiddenAfter: window.hiddenAfter, trackPercent };
+}
+
+/** The track's segments (see `buildTrack`). */
 export function buildSegments(
   phase: PushProgressPhase,
   percent: number,
   step?: number,
   total?: number,
+  steps?: readonly ProgressStep[],
 ): LiveProgressSegment[] {
-  const accent = phaseAccentColor(phase);
-  if (phase === 'completed') {
-    return [{ weight: 100, color: COLOR_DONE }];
-  }
-  if (phase === 'failed') {
-    const reached = Math.max(8, clampPercent(percent));
-    const rest = 100 - reached;
-    return rest > 0
-      ? [
-          { weight: reached, color: COLOR_ERR },
-          { weight: rest, color: COLOR_TRACK },
-        ]
-      : [{ weight: 100, color: COLOR_ERR }];
-  }
-  if (phase === 'stopped') {
-    const reached = Math.max(8, clampPercent(percent));
-    const rest = 100 - reached;
-    return rest > 0
-      ? [
-          { weight: reached, color: COLOR_STOP },
-          { weight: rest, color: COLOR_TRACK },
-        ]
-      : [{ weight: 100, color: COLOR_STOP }];
-  }
-
-  // Discrete step segments (2..8 steps) -> crisp per-step Uber route bars!
-  const normalized = normalizeStepTotal(step, total);
-  if (normalized !== null && normalized.total >= 2 && normalized.total <= 8) {
-    const cleanTotal = normalized.total;
-    const cleanStep = normalized.step;
-    const baseWeight = Math.floor(100 / cleanTotal);
-    let remainder = 100 - baseWeight * cleanTotal;
-    const segments: LiveProgressSegment[] = [];
-    for (let i = 1; i <= cleanTotal; i += 1) {
-      const weight = baseWeight + (remainder > 0 ? 1 : 0);
-      if (remainder > 0) remainder -= 1;
-      const doneStep = i < cleanStep;
-      const currentStep = i === cleanStep;
-      const color = doneStep ? COLOR_RUN : currentStep ? accent : COLOR_TRACK;
-      segments.push({ weight, color });
-    }
-    return segments;
-  }
-
-  // Standard 4-stage AI workflow route: analyze (25) -> work (40) -> verify (25) -> finish (10)
-  const stageWeights = [25, 40, 25, 10] as const;
-  const stageColors = [COLOR_ANALYZE, COLOR_RUN, COLOR_VERIFY, COLOR_DONE] as const;
-  if (phase === 'waiting') {
-    const clamped = Math.max(10, clampPercent(percent));
-    const rest = 100 - clamped;
-    return rest > 0
-      ? [
-          { weight: clamped, color: COLOR_WAIT },
-          { weight: rest, color: COLOR_TRACK },
-        ]
-      : [{ weight: 100, color: COLOR_WAIT }];
-  }
-  return stageWeights.map((weight, idx) => ({ weight, color: stageColors[idx]! }));
+  return buildTrack(phase, percent, step, total, steps).segments;
 }
 
-/**
- * Computes waypoint nodes along the horizontal route line (0..100).
- */
+/** The track's waypoints (0..100) at the shown step boundaries, or the two ends of a plain bar (see `buildTrack`). */
 export function buildMilestones(
   phase: PushProgressPhase,
   percent: number,
   step?: number,
   total?: number,
+  steps?: readonly ProgressStep[],
 ): LiveProgressMilestone[] {
-  const clamped = clampPercent(percent);
-  let positions: number[];
-
-  const cleanTotal = total !== undefined && Number.isFinite(total) ? Math.floor(total) : undefined;
-  if (cleanTotal !== undefined && cleanTotal >= 2 && cleanTotal <= 6) {
-    positions = Array.from({ length: cleanTotal + 1 }, (_, i) => Math.round((i * 100) / cleanTotal));
-  } else {
-    // Clean 5-node route: start (0) -> analyze (25) -> work (60) -> verify (85) -> done (100)
-    positions = [0, 25, 60, 85, 100];
-  }
-
-  let activeIdx = 0;
-  for (let i = 0; i < positions.length; i += 1) {
-    if (positions[i]! <= clamped) activeIdx = i;
-  }
-  if (phase === 'completed') activeIdx = positions.length - 1;
-
-  return positions.map((position, idx) => ({
-    position,
-    reached: phase === 'completed' ? true : position <= clamped,
-    current: idx === activeIdx && isActivePhase(phase),
-  }));
+  return buildTrack(phase, percent, step, total, steps).milestones;
 }
 
 function buildDeepLink(path: string): string {
@@ -402,6 +453,20 @@ export function inferPhaseFromText(text: string): PushProgressPhase {
   return 'working';
 }
 
+/** The phase a plan step's kind suggests. */
+function phaseOfKind(kind: StepKind): PushProgressPhase {
+  switch (kind) {
+    case 'analyze':
+      return 'analyzing';
+    case 'verify':
+      return 'verifying';
+    case 'finish':
+      return 'finishing';
+    default:
+      return 'working';
+  }
+}
+
 interface BuildCoreInput {
   id: string;
   storageId: string;
@@ -414,6 +479,7 @@ interface BuildCoreInput {
   percent: number;
   step?: number;
   total?: number;
+  steps?: readonly ProgressStep[];
   label?: string;
   startedAtMs?: number;
   indeterminate?: boolean;
@@ -438,6 +504,7 @@ function assembleSpec(input: BuildCoreInput): LiveProgressSpec {
   const statusLine = `${badgeLabel} · ${cleanTitle}`;
   const accentColor = phaseAccentColor(input.phase);
   const tier = input.phase === 'waiting' ? 'attention' : active ? 'live' : 'work';
+  const track = buildTrack(input.phase, percent, input.step, input.total, input.steps);
 
   const spec: LiveProgressSpec = {
     id: input.id,
@@ -459,8 +526,12 @@ function assembleSpec(input: BuildCoreInput): LiveProgressSpec {
     phase: input.phase,
     accentColor,
     trackColor: COLOR_TRACK,
-    segments: buildSegments(input.phase, percent, input.step, input.total),
-    milestones: buildMilestones(input.phase, percent, input.step, input.total),
+    segments: track.segments,
+    milestones: track.milestones,
+    steps: track.steps,
+    hiddenBefore: track.hiddenBefore,
+    hiddenAfter: track.hiddenAfter,
+    trackPercent: track.trackPercent,
     indeterminate: input.indeterminate ?? false,
     ongoing: active,
     timeoutAfterMs: active ? (input.timeoutMs ?? LIVE_TIMEOUT_DEFAULT_MS) : 0,
@@ -492,6 +563,7 @@ export function buildLiveProgressSpec(message: LivePushMessage, storageId: strin
     percent: progress.percent,
     step: progress.step,
     total: progress.total,
+    steps: progress.steps,
     label: progress.label,
     startedAtMs,
     indeterminate: progress.indeterminate ?? false,
@@ -515,7 +587,7 @@ export function buildLiveProgressSpec(message: LivePushMessage, storageId: strin
 export function buildSettledProgressSpec(
   message: PushMessage,
   storageId: string,
-  previous?: Pick<PushProgress, 'percent' | 'step' | 'total' | 'startedAtMs'>,
+  previous?: Pick<PushProgress, 'percent' | 'step' | 'total' | 'startedAtMs' | 'steps'>,
 ): LiveProgressSpec {
   const isWaiting = message.kind === 'permission' || message.kind === 'question' || message.kind === 'plan';
   const phase: PushProgressPhase =
@@ -556,6 +628,8 @@ export function buildSettledProgressSpec(
     percent: fallbackPercent,
     step: message.progress?.step ?? previous?.step,
     total: message.progress?.total ?? previous?.total,
+    // The steps go with the count they came with: a result that brings its own count brings its own steps.
+    steps: message.progress?.total !== undefined ? message.progress.steps : previous?.steps,
     label: message.progress?.label,
     startedAtMs: message.progress?.startedAtMs ?? previous?.startedAtMs ?? (Date.parse(message.at) || undefined),
     indeterminate: false,
@@ -569,6 +643,28 @@ export function buildSettledProgressSpec(
     },
     onlyAlertOnce: isWaiting,
   });
+}
+
+/** The panel's "3. " step number (`graph.step.title`), which is not part of what the step says. */
+const ROW_NUMBER = /^\s*\d+\.\s+/;
+
+/**
+ * Every plan step from the host's progress panel rows: the rows are a window of the plan (each knows its place, `index`),
+ * so steps before the first row are done and steps after the last are pending, of unknown kind. A row's kind comes from its
+ * text without the step number (the host reads the same words for the push), its state from the row's.
+ */
+function stepsFromRows(rows: readonly MobileProgressRow[], hidden: number): ProgressStep[] {
+  const firstIndex = rows[0]?.index;
+  const before = typeof firstIndex === 'number' && Number.isInteger(firstIndex) && firstIndex > 0 ? Math.min(firstIndex, hidden) : 0;
+  const steps: ProgressStep[] = [];
+  for (let i = 0; i < before; i += 1) steps.push({ kind: 'work', state: 'done' });
+  for (const row of rows) {
+    const state = row.state === 'done' ? 'done' : row.state === 'current' || row.state === 'failed' ? 'current' : 'pending';
+    steps.push({ kind: stepKindFromText(row.text.replace(ROW_NUMBER, '')), state });
+  }
+  const total = rows.length + hidden;
+  while (steps.length < total) steps.push({ kind: 'work', state: 'pending' });
+  return steps;
 }
 
 /**
@@ -590,6 +686,7 @@ export function buildLiveProgressFromSession(
   const workspaceName = state.workspaces.find((w) => w.id === session.workspaceId)?.name ?? '';
   let step: number | undefined;
   let total: number | undefined;
+  let steps: ProgressStep[] | undefined;
   let label: string | undefined;
   let percent: number;
   let phase: PushProgressPhase;
@@ -631,21 +728,26 @@ export function buildLiveProgressFromSession(
 
   if (latestProgress && latestProgress.rows.length > 0) {
     const rows = latestProgress.rows;
-    const computedTotal = rows.length + Math.max(0, latestProgress.hidden);
-    const doneRows = rows.filter((row) => row.state === 'done').length;
+    const hidden = Number.isFinite(latestProgress.hidden) ? Math.max(0, Math.floor(latestProgress.hidden)) : 0;
+    const computedTotal = rows.length + hidden;
     const currentRow = rows.find((row) => row.state === 'current') ?? rows.find((row) => row.state === 'pending');
+    steps = stepsFromRows(rows, hidden);
+    const doneSteps = steps.filter((s) => s.state === 'done').length;
+    const focus = steps.findIndex((s) => s.state === 'current');
+    const next = focus >= 0 ? focus : steps.findIndex((s) => s.state === 'pending');
     total = computedTotal;
-    step = Math.min(computedTotal, doneRows + (currentRow ? 1 : 0));
-    percent =
-      computedTotal > 0
-        ? clampPercent(((doneRows + (currentRow?.state === 'current' ? 0.5 : 0)) / computedTotal) * 100)
-        : 50;
+    step = next >= 0 ? next + 1 : computedTotal;
+    percent = clampPercent(((doneSteps + (focus >= 0 ? 0.5 : 0)) / computedTotal) * 100);
     percent = Math.max(8, Math.min(95, percent));
     if (currentRow) {
       label = redactNotificationText(currentRow.text);
       contentLine = label;
     }
     phase = isWaiting ? 'waiting' : inferPhaseFromText(latestActivity?.summary || currentRow?.text || '');
+    // When English words leave it at working, the kind of the step in progress picks the phase (as on the host); the
+    // activity or the preview alone never does.
+    const focusStep = next >= 0 ? steps[next] : undefined;
+    if (phase === 'working' && focusStep) phase = phaseOfKind(focusStep.kind);
     startedAtMs = rows[0]?.startedAt;
   } else if (detail?.verify && (detail.verify.status === 'running' || detail.verify.status === 'repairing')) {
     phase = isWaiting ? 'waiting' : 'verifying';
@@ -689,6 +791,7 @@ export function buildLiveProgressFromSession(
     percent,
     step,
     total,
+    steps,
     label,
     startedAtMs,
     indeterminate,
@@ -808,6 +911,10 @@ export function toNativeLiveProgressPayload(spec: LiveProgressSpec): NativeLiveP
     trackColor: spec.trackColor,
     segments: spec.segments,
     milestones: spec.milestones,
+    steps: spec.steps.map((s) => ({ kind: s.kind, state: s.state })),
+    hiddenBefore: spec.hiddenBefore,
+    hiddenAfter: spec.hiddenAfter,
+    trackPercent: spec.trackPercent,
     startedAtMs: spec.startedAtMs ?? 0,
     ongoing: spec.ongoing,
     timeoutAfterMs: spec.timeoutAfterMs,
@@ -829,6 +936,9 @@ export function liveProgressSignature(spec: LiveProgressSpec): string {
     spec.percent,
     spec.step ?? null,
     spec.total ?? null,
+    stepsCode(spec.steps),
+    spec.hiddenBefore,
+    spec.hiddenAfter,
     spec.title,
     spec.contentLine,
     spec.stageCaption,

@@ -78,6 +78,7 @@ fn snap(session_id: &str, status: &str, phase: Option<&str>, percent: u8, summar
             label: None,
             started_at_ms: Some(1_760_000_000_000),
             indeterminate: false,
+            steps: None,
         }),
     }
 }

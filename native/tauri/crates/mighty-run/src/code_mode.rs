@@ -8,6 +8,11 @@
 //! - A **headless** launch (an agent pane's run, a loop's, a bot's, a delegated child's, the one-shot reads) does not use it. These
 //!   launches carry `0`, whatever the person's shell or settings say. (`claude --print` does have Code Mode, but only when the
 //!   variable comes in `--settings`' `env`: 2.1.334 run with the variable in the process's environment lists the ordinary tools.)
+//! - A **pane** launch (MC-204) is a headless one that starts a new session the person asked for in an agent pane on this computer
+//!   (not a loop's, a bot's, a delegated child's, a scheduled one or an SSH workspace's: [`starts_pane_session`]). It uses Code Mode
+//!   when the person chose it (실험실's switch, off until they turn it on) and the CLI the app found is not known to be too old, in
+//!   `--settings` and in its environment as a continued launch does; otherwise it carries `0` as every headless launch does. The
+//!   session it starts is then continued only in Code Mode (the continued launch below), so the switch decides a session's whole life.
 //! - A **continued** launch (MC-196) is a headless one that continues a session that ran in Code Mode: Claude Code refuses to
 //!   continue such a session with Code Mode off, so this run has it on, in `--settings` ([`crate::providers::arguments`]) and in
 //!   its environment. Its stream names the calls Claude's code makes as an ordinary run names them (`Bash`, `Edit`, `Write`; `REPL`
@@ -25,7 +30,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use mighty_core::model::{RunSession, Workspace};
 use mighty_platform::{BoxFuture, CliEnvironment, ShellEnvironment};
+
+use crate::model::StartRunRequest;
 
 /// The variable Claude Code reads.
 pub const ENV: &str = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE";
@@ -43,6 +51,8 @@ pub enum Surface {
     Continued,
     /// The person's interactive `claude` in a terminal pane.
     Terminal,
+    /// MC-204: a headless run that starts a new session the person asked for in an agent pane on this computer.
+    Pane,
 }
 
 /// Why a launch does not use Code Mode.
@@ -86,13 +96,18 @@ impl Launch<'_> {
         Launch { surface: Surface::Continued, chosen: false, version: None }
     }
 
+    /// MC-204: a new session the person starts in an agent pane, with their choice and the version of the CLI the app found.
+    pub fn pane(chosen: bool, version: Option<&str>) -> Launch<'_> {
+        Launch { surface: Surface::Pane, chosen, version }
+    }
+
     /// Whether this launch uses Code Mode, and why not.
     pub fn decide(&self) -> Decision {
         match self.surface {
             Surface::Headless => return Decision::Skip(Reason::Headless),
             // The session's own past decides: it is continued in Code Mode or not at all.
             Surface::Continued => return Decision::Use,
-            Surface::Terminal => {}
+            Surface::Terminal | Surface::Pane => {}
         }
         if !self.chosen {
             return Decision::Skip(Reason::NotChosen);
@@ -103,26 +118,46 @@ impl Launch<'_> {
         }
     }
 
+    /// What the launch's environment carries: `1` to use Code Mode, `0` to keep it off whatever is set elsewhere, None to leave
+    /// what the person set themselves. Only a terminal is the person's own shell: every launch the app makes itself (a pane's too,
+    /// when it does not use Code Mode) carries `0`.
+    pub fn value(&self) -> Option<&'static str> {
+        match (self.decide(), self.surface) {
+            (Decision::Use, _) => Some("1"),
+            (Decision::Skip(_), Surface::Terminal) => None,
+            (Decision::Skip(_), _) => Some("0"),
+        }
+    }
+
     /// Writes this launch's decision into its environment.
     pub fn apply(&self, environment: &mut BTreeMap<String, String>) -> Decision {
-        let decision = self.decide();
-        if let Some(value) = decision.value() {
+        if let Some(value) = self.value() {
             environment.insert(ENV.into(), value.into());
         }
-        decision
+        self.decide()
     }
 }
 
-impl Decision {
-    /// What the launch's environment carries: `1` to use Code Mode, `0` to keep it off whatever is set elsewhere, None to leave
-    /// what the person set themselves (a terminal is their own shell).
-    pub fn value(self) -> Option<&'static str> {
-        match self {
-            Decision::Use => Some("1"),
-            Decision::Skip(Reason::Headless) => Some("0"),
-            Decision::Skip(_) => None,
-        }
-    }
+/// MC-204: whether `request` starts a new Claude session the person asked for in agent pane `pane` of `workspace` on this computer:
+/// the one launch 실험실's "에이전트 창의 새 세션을 코드 모드로 시작" is for. Never a run that continues or forks a session (its
+/// record decides, MC-196), a shell pane's, another CLI's, a remote or SSH workspace's, a loop's or a bot's (`bot`, which a loop's pane
+/// has too), a scheduled or triggered one (`unattended`), a delegated child's or a compare run's (`parent_session_id`,
+/// `compare_member`), one taken back from the daemon (`adopted`), or the first run the app sends itself after a usage limit
+/// (`app_handoff`: a continuation pane's handoff or the inline handoff).
+pub fn starts_pane_session(request: &StartRunRequest, pane: &RunSession, workspace: &Workspace, app_handoff: bool) -> bool {
+    request.provider == "claude"
+        && request.kind == "claude"
+        && pane.kind() == "claude"
+        && request.resume_id.is_none()
+        && !request.fork_session
+        && !request.unattended
+        && !request.adopted
+        && workspace.remote.is_none()
+        && workspace.ssh.is_none()
+        && pane.bot.is_none()
+        && pane.parent_session_id.is_none()
+        && pane.compare_member.is_none()
+        && !app_handoff
 }
 
 /// What Claude Code says (on its error stream, before it ends with 1) when it is asked to continue a Code Mode session with Code Mode

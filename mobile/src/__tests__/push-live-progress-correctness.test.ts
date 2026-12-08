@@ -467,6 +467,6 @@ describe('buildLiveProgressFromSession stale-turn and numeric edge cases', () =>
     const segs = buildSegments('working', 42, 2.4, 3.7);
     expect(segs.reduce((sum, seg) => sum + seg.weight, 0)).toBe(100);
     expect(buildMilestones('working', 42, 2.4, 3.7)).toHaveLength(4);
-    expect(buildMilestones('working', 42, 1, Number.NaN)).toHaveLength(5);
+    expect(buildMilestones('working', 42, 1, Number.NaN)).toHaveLength(2);
   });
 });

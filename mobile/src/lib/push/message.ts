@@ -1,4 +1,5 @@
 import { utf8Decode } from '@/api/relay/crypto';
+import { parseStepsCode, type ProgressStep } from '@/lib/push/steps';
 
 export const PUSH_KINDS = ['completed', 'failed', 'permission', 'question', 'plan', 'signin', 'budget'] as const;
 export type PushKind = (typeof PUSH_KINDS)[number];
@@ -50,6 +51,11 @@ export interface PushProgress {
   seq?: number;
   /** How long the card may stay up without a newer update (clamped to `LIVE_TIMEOUT_MIN_MS..LIVE_TIMEOUT_MAX_MS`). */
   timeoutMs?: number;
+  /**
+   * Each plan step's kind and state, from the host's steps code (`steps.ts`); only with `step` and `total`, and only when
+   * the code has `total` characters. A code that is not a string, too long or the wrong length is left out, not refused.
+   */
+  steps?: ProgressStep[];
 }
 
 /** The plaintext a host seals (native/macos/Sources/MightyCore/Remote/MobilePush.swift MobilePushMessage). */
@@ -144,6 +150,10 @@ export function parsePushProgress(value: unknown): PushProgress | null {
   if (p['timeoutMs'] !== undefined) {
     if (typeof p['timeoutMs'] !== 'number' || !Number.isFinite(p['timeoutMs'])) return null;
     parsed.timeoutMs = Math.min(LIVE_TIMEOUT_MAX_MS, Math.max(LIVE_TIMEOUT_MIN_MS, Math.floor(p['timeoutMs'])));
+  }
+  if (p['steps'] !== undefined && parsed.total !== undefined) {
+    const steps = parseStepsCode(p['steps']);
+    if (steps !== undefined && steps.length === parsed.total) parsed.steps = steps;
   }
   return parsed;
 }

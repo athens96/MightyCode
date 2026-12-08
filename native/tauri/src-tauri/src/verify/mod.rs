@@ -18,7 +18,7 @@
 pub mod browser;
 pub mod cdp;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -651,13 +651,15 @@ async fn command_request(
     let folder = ctx.local_folder();
     let cwd = crate::repo_tasks::resolve_task_cwd(&folder, spec.cwd.as_deref())?;
     let ws_folder = ctx.workspace.path().to_string();
-    let mut request = crate::repo_tasks::shell_request(&spec.command, cwd);
+    let mut request = crate::repo_tasks::shell_request(&spec.command, cwd.clone());
     for (key, value) in crate::repo_tasks::login_shell_env(host, Some(Path::new(&ws_folder))).await {
         request = request.env(key, value);
     }
     for (key, value) in &config.worktree.env {
         request = request.env(key.clone(), value.clone());
     }
+    // MC-273: a check in a folder with a Python virtual environment runs with it, as `source .venv/bin/activate` would.
+    apply_venv(&mut request.env, &folder, &cwd, cfg!(windows));
     match &ctx.record {
         Some(record) => {
             for (key, value) in record.environment(&ws_folder) {
@@ -674,6 +676,35 @@ async fn command_request(
     }
     let sandbox = sandboxed(host, ctx, &folder, &mut request).await?;
     Ok((request, sandbox))
+}
+
+/// MC-273: lays the nearest Python virtual environment (`.venv`, `venv`) between `cwd` and `root` onto a check's variables `env`: its
+/// program folder (`bin`, Windows `Scripts`) first on `PATH`, before the `PATH` the check would have had, and `VIRTUAL_ENV`. Windows
+/// reads names ignoring case and lays them in order (the login's `Path` would win over a `PATH` beside it), so there every spelling
+/// is taken out and the one value written under the name it had. Whether one was found.
+pub(crate) fn apply_venv(env: &mut BTreeMap<String, String>, root: &Path, cwd: &Path, windows: bool) -> bool {
+    let mut at = cwd;
+    let (name, programs) = loop {
+        if let Some(found) = mighty_delegation::loops::venv_in(at, windows) {
+            break found;
+        }
+        match at.parent() {
+            Some(parent) if at != root && parent.starts_with(root) => at = parent,
+            _ => return false,
+        }
+    };
+    let keys: Vec<String> = env.keys().filter(|k| if windows { k.eq_ignore_ascii_case("PATH") } else { *k == "PATH" }).cloned().collect();
+    // The value the check would get: the last one laid on.
+    let current = keys.last().and_then(|k| env.get(k).cloned()).or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+    let key = keys.last().cloned().unwrap_or_else(|| "PATH".to_string());
+    for k in &keys {
+        env.remove(k);
+    }
+    let separator = if windows { ';' } else { ':' };
+    let programs = programs.to_string_lossy().to_string();
+    env.insert(key, if current.is_empty() { programs } else { format!("{programs}{separator}{current}") });
+    env.insert("VIRTUAL_ENV".into(), at.join(name).to_string_lossy().to_string());
+    true
 }
 
 /// The run's sandbox laid on `request` when the workspace has it on (as the agent's run gets it: the same profile, the network
@@ -945,6 +976,63 @@ pub fn register(methods: &mut Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MC-273: a check in a folder with a virtual environment finds that environment's `pytest` by `PATH`, as an activated shell would;
+    /// one above the folder counts too, and nothing outside the workspace does.
+    #[cfg(unix)]
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the test runs the shell a check runs, with the variables the check gets; no child of the app"
+    )]
+    fn a_check_in_a_folder_with_a_venv_finds_its_pytest() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = std::env::temp_dir().join(format!("mighty-venv-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("server/.venv/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(root.join("server/tests")).unwrap();
+        std::fs::write(bin.join("pytest"), "#!/bin/sh\necho venv-pytest-ran\n").unwrap();
+        std::fs::set_permissions(bin.join("pytest"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cwd = root.join("server/tests");
+        let with_path = || BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
+        let mut env = with_path();
+        assert!(!apply_venv(&mut env, &root, &cwd, false), "MC-273 review: no pyvenv.cfg, no virtual environment");
+        assert_eq!(env, with_path());
+        std::fs::write(root.join("server/.venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        assert!(apply_venv(&mut env, &root, &cwd, false));
+        let path = env["PATH"].clone();
+        assert_eq!(path, format!("{}:/usr/bin:/bin", bin.display()));
+        assert_eq!(env["VIRTUAL_ENV"], root.join("server/.venv").to_string_lossy());
+        let out = std::process::Command::new("/bin/sh").args(["-c", "pytest"]).current_dir(&cwd).env("PATH", &path).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "venv-pytest-ran");
+        assert!(!apply_venv(&mut with_path(), &root, &root, false), "the top folder has none");
+        assert!(!apply_venv(&mut with_path(), &root.join("server/tests"), &cwd, false), "one above the workspace is not looked at");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// MC-273 review: on Windows the login's variable is spelled `Path` and names are read ignoring case, laid in order: the check gets
+    /// one PATH, under the name it had, starting with the environment's `Scripts`.
+    #[test]
+    fn a_windows_check_gets_one_path_starting_with_the_venv() {
+        let root = std::env::temp_dir().join(format!("mighty-venv-windows-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let scripts = root.join(".venv").join("Scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(scripts.join("python.exe"), "").unwrap();
+        std::fs::write(root.join(".venv/pyvenv.cfg"), "home = C:\\Python313\n").unwrap();
+        let mut env = BTreeMap::from([
+            ("PATH".to_string(), r"C:\from-worktree-env".to_string()),
+            ("Path".to_string(), r"C:\Windows;C:\Windows\System32".to_string()),
+            ("NO_COLOR".to_string(), "1".to_string()),
+        ]);
+        assert!(apply_venv(&mut env, &root, &root, true));
+        let paths: Vec<(&String, &String)> = env.iter().filter(|(k, _)| k.eq_ignore_ascii_case("PATH")).collect();
+        assert_eq!(paths.len(), 1, "{env:?}");
+        assert_eq!(paths[0].0, "Path");
+        assert_eq!(*paths[0].1, format!(r"{};C:\Windows;C:\Windows\System32", scripts.display()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn env_values_and_secret_lines_never_reach_the_agent() {

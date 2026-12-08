@@ -3,6 +3,7 @@
 //! Switches moved here keep the exact storage they used before so existing values are never reset:
 //! - 봇 (베타): `AppSnapshot.bots_enabled` (default on)
 //! - 터미널 창의 Claude에서 코드 모드 사용 (실험): `AppSnapshot.terminal_code_mode` (default off)
+//! - 에이전트 창의 새 세션을 코드 모드로 시작 (실험): `AppSnapshot.pane_code_mode` (default off, MC-204)
 //! - 사용 한도에 걸리면 다른 에이전트로 이어서 하기 (실험): `AppSnapshot.usage_limit_handoff` (default off) + `usage_limit_agents`
 //!
 //! 루프 left this tab in 0.7.0 (MC-244), when it stopped being a beta: its switch is in 일반 › 에이전트 창 (`general::agents`).
@@ -23,11 +24,12 @@ use crate::host::Host;
 /// 실험실 section body. Runs on every Settings render; never performs blocking I/O.
 pub fn labs(host: &Arc<Host>, ui: &mut Ui) -> El {
     let locale = ui.locale();
-    let (bots_on, code_mode, handoff_on, configured_agents) = {
+    let (bots_on, code_mode, pane_code_mode, handoff_on, configured_agents) = {
         let view = host.view();
         (
             view.snapshot.bots_enabled_on(),
             view.snapshot.terminal_code_mode_on(),
+            view.snapshot.pane_code_mode_on(),
             view.snapshot.usage_limit_handoff_on(),
             view.snapshot.usage_limit_agents.clone(),
         )
@@ -56,6 +58,20 @@ pub fn labs(host: &Arc<Host>, ui: &mut Ui) -> El {
             locale.get_with("settings.agents.codeModeOldCli", &[("version", version.as_str())])
         }
         _ => locale.get("settings.agents.codeModeDescription"),
+    };
+    let words = ui.settings_titled(&label, description);
+    rows.add(ui.settings_labeled(words, switch, true));
+
+    // MC-204: 에이전트 창의 새 세션을 코드 모드로 시작 (실험): stored in `AppSnapshot.pane_code_mode`. The run reads it as it is accepted
+    // (`mighty_run::code_mode::starts_pane_session`); a CLI known to be too old is named here, and the run keeps Code Mode off.
+    let label = locale.get("settings.agents.paneCodeModeToggle");
+    let to = host.clone();
+    let switch = ui.settings_switch(&label, pane_code_mode, Some("settings-pane-code-mode"), move |on| set_pane_code_mode(&to, on));
+    let description = match (Launch::pane(true, version.as_deref()).decide(), &version) {
+        (Decision::Skip(Reason::VersionTooOld), Some(version)) => {
+            locale.get_with("settings.agents.paneCodeModeOldCli", &[("version", version.as_str())])
+        }
+        _ => locale.get("settings.agents.paneCodeModeDescription"),
     };
     let words = ui.settings_titled(&label, description);
     rows.add(ui.settings_labeled(words, switch, true));
@@ -253,6 +269,19 @@ fn set_terminal_code_mode(host: &Arc<Host>, on: bool) {
     let host = host.clone();
     crate::native::act(&host.clone(), async move {
         host.view().update(|state| state.terminal_code_mode = Some(on))?;
+        if on && let Some(runs) = host.runs() {
+            runs.catalog.find("claude").await;
+        }
+        Ok(())
+    });
+}
+
+/// MC-204: saved; the next new session an agent pane starts reads it. Turning it on looks the Claude CLI up, so its version is known
+/// to the run and to this row.
+fn set_pane_code_mode(host: &Arc<Host>, on: bool) {
+    let host = host.clone();
+    crate::native::act(&host.clone(), async move {
+        host.view().update(|state| state.pane_code_mode = Some(on))?;
         if on && let Some(runs) = host.runs() {
             runs.catalog.find("claude").await;
         }
