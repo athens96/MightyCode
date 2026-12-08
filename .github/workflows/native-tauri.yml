@@ -51,7 +51,8 @@ jobs:
     name: Tauri ${{ matrix.os }}
     runs-on: ${{ matrix.runner }}
     # Mac stage Step 0: the Mac leg's smoke (up to its own limit, 400 s on the Mac since the integration) made the job longer.
-    timeout-minutes: 60
+    # The Mac leg's passing runs took 53–58 minutes, and one cancelled at 60 while its Rust tests still passed (MC-288).
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
