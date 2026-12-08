@@ -38,21 +38,6 @@ export const LIVE_ACTIVITY_RESULT_DISMISS_SEC = 5 * 60;
 
 type StepRowState = 'done' | 'current' | 'pending' | 'failed';
 
-/**
- * Fields MC-285 adds to `LiveProgressSpec` (the current step's name, the plan's rows, the result); read as optional until
- * that lands, with the older fields as the fallback.
- */
-type RichSpec = LiveProgressSpec &
-  Partial<{
-    stepTitle: string;
-    stepRows: Array<{ label: string; state: StepRowState }>;
-    stepRowsMore: number;
-    resultLine: string;
-    changedFiles: string[];
-    changedMore: number;
-    question: string;
-  }>;
-
 const SEGMENT: Record<StepRowState, string> = { done: 'd', current: 'c', pending: 'p', failed: 'f' };
 
 /** One character per plan step: the shown window of steps with the steps before it done and after it pending. */
@@ -81,8 +66,7 @@ function stepCount(spec: LiveProgressSpec): { index: number; total: number } {
 
 /** The Live Activity's state for a card the app built (from a push or from the connected host's own state). */
 export function liveActivityStateFor(spec: LiveProgressSpec): LiveActivityState {
-  const rich = spec as RichSpec;
-  const rows = rich.stepRows ?? [];
+  const rows = spec.stepRows;
   const currentAt = rows.findIndex((row) => row.state === 'current' || row.state === 'failed');
   const currentRow = currentAt >= 0 ? rows[currentAt] : undefined;
   const nextRow = rows.slice(currentAt + 1).find((row) => row.state === 'pending');
@@ -92,19 +76,19 @@ export function liveActivityStateFor(spec: LiveProgressSpec): LiveActivityState 
   const state: LiveActivityState = {
     title: spec.title,
     hostName: spec.subText,
-    stepTitle: rich.stepTitle || currentRow?.label || spec.contentLine,
+    stepTitle: spec.stepTitle || currentRow?.label || spec.contentLine,
     stepIndex: index,
     stepTotal: total,
     percent: spec.percent,
     phase: spec.phase,
     segments: segmentsFor(spec),
-    contentLine: (waiting && rich.question) || spec.contentLine,
+    contentLine: (waiting && spec.question) || spec.contentLine,
     startedAtMs: spec.startedAtMs ?? 0,
     waiting,
     deepLink: spec.deepLink,
   };
   if (currentAt >= 0 && nextRow && !settled) state.nextTitle = nextRow.label;
-  if (settled) state.resultLine = rich.resultLine || spec.contentLine;
+  if (settled) state.resultLine = spec.resultLine || spec.contentLine;
   return state;
 }
 

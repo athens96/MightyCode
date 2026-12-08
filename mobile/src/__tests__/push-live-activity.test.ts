@@ -181,8 +181,9 @@ describe('liveActivityStateFor', () => {
 
   it('draws a plain bar for a run without a plan or with a very long one', () => {
     const { activity, live } = load();
-    const plain = activity.liveActivityStateFor(progressPush(live, {}));
-    expect(plain).toEqual(expect.objectContaining({ stepIndex: 0, stepTotal: 0, segments: '', stepTitle: 'theme.css 색 변수를 나누는 중' }));
+    const plainSpec = progressPush(live, {});
+    const plain = activity.liveActivityStateFor(plainSpec);
+    expect(plain).toEqual(expect.objectContaining({ stepIndex: 0, stepTotal: 0, segments: '', stepTitle: plainSpec.stepTitle }));
     const long = activity.liveActivityStateFor(progressPush(live, { step: 2, total: activity.MAX_ACTIVITY_SEGMENTS + 1 }));
     expect(long.segments).toBe('');
     expect(long.stepTotal).toBe(activity.MAX_ACTIVITY_SEGMENTS + 1);
@@ -193,6 +194,7 @@ describe('liveActivityStateFor', () => {
     const spec = {
       ...progressPush(live, { phase: 'waiting', step: 4, total: 7 }),
       question: '명령 실행: npm test',
+      stepTitle: '스타일 고치기',
       stepRows: [
         { label: '원인 찾기', state: 'done' },
         { label: '스타일 고치기', state: 'current' },
