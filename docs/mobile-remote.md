@@ -803,7 +803,7 @@ MobilePushMessage {
 | --- | --- |
 | `percent` | 0~100(실행 안에서 줄지 않는다) |
 | `phase` | `starting` `analyzing` `working` `verifying` `waiting` `finishing` `stopped` |
-| `step`, `total` | 할 일 목록이 있을 때만: 지금 단계 번호(1부터)와 단계 수 |
+| `step`, `total` | 할 일 목록이 있을 때만: 지금 단계 번호(1부터)와 단계 수. 목록은 창의 가장 최근 요청의 단계다(데스크톱 진행 상황 패널과 같다, MC-288). 창의 할 일 목록은 여러 요청에 걸쳐 최대 100개를 남기므로 그것을 세지 않는다. 요청에 단계가 아직 없으면 그 요청의 목록(또는 실행이 적히지 않은 목록)만 쓴다 |
 | `steps` | `step`·`total`과 함께, 60단계 이하일 때만: 단계마다 종류와 상태를 한 글자로(MC-275, `push/steps.rs`) |
 | `labelsFrom`, `labels` | `step`·`total`과 함께만(MC-284): 지금 단계 주변 단계 이름 묶음. `labels`는 1~5개의 문자열, `labelsFrom`은 첫 이름의 계획 안 위치(0부터)이고 `labelsFrom + labels.length ≤ total`이다 |
 | `label` | 지금 단계 이름(가림 처리, 80자) |

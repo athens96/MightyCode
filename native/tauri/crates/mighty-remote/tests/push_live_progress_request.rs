@@ -1,0 +1,97 @@
+//! MC-288: a progress push counts the steps of the pane's newest request, as the desktop's progress panel does, not the pane's
+//! whole checklist, which keeps up to 100 tasks across the session's requests.
+
+use mighty_core::graph::{FlowStep, MightyGraphRun};
+use mighty_core::model::{RunSession, TodoItem, TodoProgress, Workspace};
+use mighty_remote::push::progress::{self, LiveProgress};
+
+fn todo(content: &str, status: &str) -> TodoItem {
+    TodoItem { content: Some(content.into()), status: Some(status.into()), active_form: None, id: None }
+}
+
+fn step(content: &str, status: &str) -> FlowStep {
+    FlowStep {
+        key: Some(format!("text:{content}")),
+        content: Some(content.into()),
+        active_form: None,
+        status: Some(status.into()),
+        started_at: None,
+        ended_at: None,
+    }
+}
+
+fn request(id: &str, steps: Option<Vec<FlowStep>>) -> MightyGraphRun {
+    MightyGraphRun { id: Some(id.into()), status: Some("running".into()), steps, ..MightyGraphRun::default() }
+}
+
+/// A session of 98 earlier tasks, all done, and then `list` (the pane's checklist names `list_run` as its run).
+fn pane(runs: Vec<MightyGraphRun>, list: Vec<TodoItem>, list_run: Option<&str>) -> RunSession {
+    let mut items: Vec<TodoItem> = (0..88).map(|n| todo(&format!("old task {n}"), "completed")).collect();
+    items.extend(list);
+    RunSession {
+        id: Some("pane-1".into()),
+        workspace_id: Some("ws-1".into()),
+        title: Some("Claude 1".into()),
+        kind: Some("claude".into()),
+        status: Some("running".into()),
+        todo_progress: Some(TodoProgress { run_id: list_run.map(str::to_string), items: Some(items) }),
+        graph_runs: Some(runs),
+        ..RunSession::default()
+    }
+}
+
+fn progress(session: &RunSession) -> Option<LiveProgress> {
+    let workspaces = vec![Workspace { id: Some("ws-1".into()), name: Some("demo".into()), ..Workspace::default() }];
+    progress::extract_progress_snapshots(&[session], &workspaces, &|_| false).into_iter().next().and_then(|s| s.progress)
+}
+
+fn release_steps() -> Vec<FlowStep> {
+    let names = ["릴리스 PR", "점검", "노트 작성", "버전 커밋", "푸시", "CI와 APK", "노트 검토", "CI 실패 수정", "배포", "맥 업데이트"];
+    names.iter().enumerate().map(|(n, name)| step(name, if n == 0 { "in_progress" } else { "pending" })).collect()
+}
+
+fn release_list() -> Vec<TodoItem> {
+    let names = ["릴리스 PR", "점검", "노트 작성", "버전 커밋", "푸시", "CI와 APK", "노트 검토", "CI 실패 수정", "배포", "맥 업데이트"];
+    names.iter().enumerate().map(|(n, name)| todo(name, if n == 0 { "in_progress" } else { "pending" })).collect()
+}
+
+#[test]
+fn the_card_counts_the_newest_requests_steps_not_the_whole_session() {
+    let session = pane(vec![request("run-1", None), request("run-2", Some(release_steps()))], release_list(), Some("run-2"));
+    let live = progress(&session).expect("a running pane has progress");
+    assert_eq!((live.step, live.total), (Some(1), Some(10)));
+    let steps = live.steps.expect("ten steps fit the code");
+    assert_eq!(steps.chars().count(), 10);
+    let labels = live.labels.expect("names around the current step");
+    assert_eq!(labels.from, 0);
+    assert_eq!(labels.texts.first().map(String::as_str), Some("릴리스 PR"));
+}
+
+#[test]
+fn a_notice_run_after_the_request_does_not_hide_its_steps() {
+    let notice = MightyGraphRun { notice_run: Some(true), ..request("run-3", None) };
+    let session = pane(vec![request("run-2", Some(release_steps())), notice], release_list(), Some("run-2"));
+    let live = progress(&session).expect("a running pane has progress");
+    assert_eq!(live.total, Some(10));
+}
+
+#[test]
+fn a_request_without_steps_yet_does_not_show_an_earlier_requests_list() {
+    // The new request has made no task list yet; the pane's list is still the earlier request's.
+    let session = pane(vec![request("run-1", Some(release_steps())), request("run-2", None)], release_list(), Some("run-1"));
+    let live = progress(&session).expect("a running pane has progress");
+    assert_eq!(live.total, None);
+    assert!(live.steps.is_none());
+}
+
+#[test]
+fn a_pane_without_request_steps_still_reads_its_own_list() {
+    // A list tied to no run (or to this request) is the request's own.
+    let session = pane(vec![request("run-2", None)], release_list(), None);
+    assert_eq!(progress(&session).and_then(|p| p.total), Some(98));
+    let session = pane(vec![request("run-2", None)], release_list(), Some("run-2"));
+    assert_eq!(progress(&session).and_then(|p| p.total), Some(98));
+    let mut no_runs = pane(vec![], release_list(), Some("run-2"));
+    no_runs.graph_runs = None;
+    assert_eq!(progress(&no_runs).and_then(|p| p.total), Some(98));
+}

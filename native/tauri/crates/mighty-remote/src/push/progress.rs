@@ -438,6 +438,32 @@ fn item_text(item: &TodoItem, in_progress: bool) -> &str {
     if in_progress { active.or(content) } else { content.or(active) }.unwrap_or("")
 }
 
+/// The checklist a progress push counts (MC-288): the steps of the pane's newest request, as the desktop's progress panel shows
+/// them (mighty-run `flow_steps::record`, which leaves out the tasks an earlier request left behind). The pane's own list is the
+/// whole session's, up to 100 tasks across its requests, so it would show a release's ten steps as 98 with +87 and +8 beside the
+/// card. A request with no steps recorded yet takes the pane's list only when that list is this request's (an agent whose runs
+/// record no steps, or a list not tied to a run).
+fn request_checklist(session: &RunSession) -> Option<TodoProgress> {
+    let list = session.todo_progress.as_ref();
+    let Some(request) = session.graph_runs.as_deref().unwrap_or_default().iter().rev().find(|run| !run.is_notice()) else {
+        return list.cloned();
+    };
+    if let Some(steps) = request.steps.as_deref() {
+        let items = steps
+            .iter()
+            .map(|step| TodoItem {
+                content: step.content.clone(),
+                status: step.status.clone(),
+                active_form: step.active_form.clone(),
+                id: step.key.clone(),
+            })
+            .collect();
+        return Some(TodoProgress { items: Some(items), run_id: request.id.clone() });
+    }
+    let ours = |run_id: &str| request.id.as_deref() == Some(run_id) || request.source_run_id.as_deref() == Some(run_id);
+    list.filter(|list| list.run_id.as_deref().is_none_or(ours)).cloned()
+}
+
 fn todo_metrics(todos: Option<&TodoProgress>) -> Option<TodoMetrics> {
     let items = todos?.items.as_deref()?;
     if items.is_empty() {
@@ -562,7 +588,7 @@ pub fn extract_progress_snapshots(
 
             let turn_just_started = !waiting && activity.is_none() && recent_activity_count == 0;
             let (step, total, percent, label, indeterminate, phase, steps, labels) = if let Some(todos) =
-                todo_metrics(session.todo_progress.as_ref()).filter(|todos| !(turn_just_started && todos.all_completed))
+                todo_metrics(request_checklist(session).as_ref()).filter(|todos| !(turn_just_started && todos.all_completed))
             {
                 let hint = activity_hint.as_deref().or(todos.label.as_deref()).unwrap_or("");
                 // English words in the activity or label pick the phase; when they leave it at working, the kind of the
