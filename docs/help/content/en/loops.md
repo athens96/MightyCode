@@ -71,7 +71,7 @@ A loop may also pause itself: when a check command ran out of time twice, when t
 
 A loop ends without passing when it reaches the iteration limit, the same failure happens twice, the daily budget is reached, a criterion's command cannot run in this folder, or the worktree could not be prepared.
 
-A finished loop's detail shows a {{ui:loop.ui.why.title}} card: which criterion's command failed, in which folder and how, the end of its output, and how to fix it. The {{ui:loop.ui.why.restart}} button opens a new loop with the same goal. When a Python project has a virtual environment (`.venv`, `venv`), the checks use its commands, and the bot's worktree is linked to it.
+A finished loop's detail shows a {{ui:loop.ui.why.title}} card: which criterion's command failed, in which folder and how, the end of its output, and how to fix it. The {{ui:loop.ui.why.restart}} button opens a new loop with the same goal. When a Python project has a virtual environment (`.venv`, `venv`), the checks use its commands, and the bot's worktree is linked to it. A linked environment shares its packages with your own: what the bot installs or removes with `pip install` changes yours too.
 
 > [!tip]
 > To tell a running loop something, write it in the {{ui:loop.ui.notes.title}} box in the detail and press {{ui:loop.ui.notes.send}}. It does not interrupt the loop: the note is passed along as background for the next turn. A note carries up to 500 characters.

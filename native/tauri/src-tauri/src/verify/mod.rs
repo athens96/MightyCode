@@ -18,7 +18,7 @@
 pub mod browser;
 pub mod cdp;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -652,22 +652,14 @@ async fn command_request(
     let cwd = crate::repo_tasks::resolve_task_cwd(&folder, spec.cwd.as_deref())?;
     let ws_folder = ctx.workspace.path().to_string();
     let mut request = crate::repo_tasks::shell_request(&spec.command, cwd.clone());
-    let login = crate::repo_tasks::login_shell_env(host, Some(Path::new(&ws_folder))).await;
-    let mut path = login.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| v.clone());
-    for (key, value) in login {
+    for (key, value) in crate::repo_tasks::login_shell_env(host, Some(Path::new(&ws_folder))).await {
         request = request.env(key, value);
     }
     for (key, value) in &config.worktree.env {
-        if key.eq_ignore_ascii_case("PATH") {
-            path = Some(value.clone());
-        }
         request = request.env(key.clone(), value.clone());
     }
     // MC-273: a check in a folder with a Python virtual environment runs with it, as `source .venv/bin/activate` would.
-    let path = path.or_else(|| std::env::var("PATH").ok());
-    for (key, value) in venv_env(&folder, &cwd, path.as_deref(), cfg!(windows)) {
-        request = request.env(key, value);
-    }
+    apply_venv(&mut request.env, &folder, &cwd, cfg!(windows));
     match &ctx.record {
         Some(record) => {
             for (key, value) in record.environment(&ws_folder) {
@@ -686,26 +678,33 @@ async fn command_request(
     Ok((request, sandbox))
 }
 
-/// MC-273: the variables a check in `cwd` gets from the nearest Python virtual environment (`.venv`, `venv`) between `cwd` and `root`:
-/// its program folder (`bin`, Windows `Scripts`) first on `PATH` (after `path`, the one it would have had) and `VIRTUAL_ENV`. None
-/// found: nothing.
-pub(crate) fn venv_env(root: &Path, cwd: &Path, path: Option<&str>, windows: bool) -> Vec<(String, String)> {
+/// MC-273: lays the nearest Python virtual environment (`.venv`, `venv`) between `cwd` and `root` onto a check's variables `env`: its
+/// program folder (`bin`, Windows `Scripts`) first on `PATH`, before the `PATH` the check would have had, and `VIRTUAL_ENV`. Windows
+/// reads names ignoring case and lays them in order (the login's `Path` would win over a `PATH` beside it), so there every spelling
+/// is taken out and the one value written under the name it had. Whether one was found.
+pub(crate) fn apply_venv(env: &mut BTreeMap<String, String>, root: &Path, cwd: &Path, windows: bool) -> bool {
     let mut at = cwd;
-    loop {
-        if let Some((name, programs)) = mighty_delegation::loops::venv_in(at, windows) {
-            let separator = if windows { ';' } else { ':' };
-            let programs = programs.to_string_lossy().to_string();
-            let path = match path.filter(|p| !p.is_empty()) {
-                Some(rest) => format!("{programs}{separator}{rest}"),
-                None => programs,
-            };
-            return vec![("PATH".into(), path), ("VIRTUAL_ENV".into(), at.join(name).to_string_lossy().to_string())];
+    let (name, programs) = loop {
+        if let Some(found) = mighty_delegation::loops::venv_in(at, windows) {
+            break found;
         }
         match at.parent() {
             Some(parent) if at != root && parent.starts_with(root) => at = parent,
-            _ => return Vec::new(),
+            _ => return false,
         }
+    };
+    let keys: Vec<String> = env.keys().filter(|k| if windows { k.eq_ignore_ascii_case("PATH") } else { *k == "PATH" }).cloned().collect();
+    // The value the check would get: the last one laid on.
+    let current = keys.last().and_then(|k| env.get(k).cloned()).or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+    let key = keys.last().cloned().unwrap_or_else(|| "PATH".to_string());
+    for k in &keys {
+        env.remove(k);
     }
+    let separator = if windows { ';' } else { ':' };
+    let programs = programs.to_string_lossy().to_string();
+    env.insert(key, if current.is_empty() { programs } else { format!("{programs}{separator}{current}") });
+    env.insert("VIRTUAL_ENV".into(), at.join(name).to_string_lossy().to_string());
+    true
 }
 
 /// The run's sandbox laid on `request` when the workspace has it on (as the agent's run gets it: the same profile, the network
@@ -996,14 +995,42 @@ mod tests {
         std::fs::write(bin.join("pytest"), "#!/bin/sh\necho venv-pytest-ran\n").unwrap();
         std::fs::set_permissions(bin.join("pytest"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let cwd = root.join("server/tests");
-        let env = venv_env(&root, &cwd, Some("/usr/bin:/bin"), false);
-        let path = env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).expect("PATH is set");
+        let with_path = || BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
+        let mut env = with_path();
+        assert!(!apply_venv(&mut env, &root, &cwd, false), "MC-273 review: no pyvenv.cfg, no virtual environment");
+        assert_eq!(env, with_path());
+        std::fs::write(root.join("server/.venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        assert!(apply_venv(&mut env, &root, &cwd, false));
+        let path = env["PATH"].clone();
         assert_eq!(path, format!("{}:/usr/bin:/bin", bin.display()));
-        assert!(env.iter().any(|(k, v)| k == "VIRTUAL_ENV" && *v == root.join("server/.venv").to_string_lossy()));
+        assert_eq!(env["VIRTUAL_ENV"], root.join("server/.venv").to_string_lossy());
         let out = std::process::Command::new("/bin/sh").args(["-c", "pytest"]).current_dir(&cwd).env("PATH", &path).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "venv-pytest-ran");
-        assert!(venv_env(&root, &root, Some("/bin"), false).is_empty(), "the top folder has none");
-        assert!(venv_env(&root.join("server/tests"), &cwd, Some("/bin"), false).is_empty(), "one above the workspace is not looked at");
+        assert!(!apply_venv(&mut with_path(), &root, &root, false), "the top folder has none");
+        assert!(!apply_venv(&mut with_path(), &root.join("server/tests"), &cwd, false), "one above the workspace is not looked at");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// MC-273 review: on Windows the login's variable is spelled `Path` and names are read ignoring case, laid in order: the check gets
+    /// one PATH, under the name it had, starting with the environment's `Scripts`.
+    #[test]
+    fn a_windows_check_gets_one_path_starting_with_the_venv() {
+        let root = std::env::temp_dir().join(format!("mighty-venv-windows-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let scripts = root.join(".venv").join("Scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(scripts.join("python.exe"), "").unwrap();
+        std::fs::write(root.join(".venv/pyvenv.cfg"), "home = C:\\Python313\n").unwrap();
+        let mut env = BTreeMap::from([
+            ("PATH".to_string(), r"C:\from-worktree-env".to_string()),
+            ("Path".to_string(), r"C:\Windows;C:\Windows\System32".to_string()),
+            ("NO_COLOR".to_string(), "1".to_string()),
+        ]);
+        assert!(apply_venv(&mut env, &root, &root, true));
+        let paths: Vec<(&String, &String)> = env.iter().filter(|(k, _)| k.eq_ignore_ascii_case("PATH")).collect();
+        assert_eq!(paths.len(), 1, "{env:?}");
+        assert_eq!(paths[0].0, "Path");
+        assert_eq!(*paths[0].1, format!(r"{};C:\Windows;C:\Windows\System32", scripts.display()));
         let _ = std::fs::remove_dir_all(&root);
     }
 

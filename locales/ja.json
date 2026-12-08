@@ -5273,7 +5273,7 @@
   "loop.host.note.dependenciesSkipped": "依存関係をコピーできませんでした(大きすぎるか読み取れません): {folders}",
   "loop.host.stop.prepareFailed": "ワークツリーを準備できませんでした",
   "loop.ui.stop.prepareFailed": "ワークツリーを準備できませんでした",
-  "loop.host.note.venvs": "仮想環境をワークツリーにリンクしました: {folders}",
+  "loop.host.note.venvs": "仮想環境をワークツリーにリンクしました: {folders}。パッケージは元の仮想環境と共有するため、ボットが pip でインストール・削除すると元の仮想環境も変わります。",
   "loop.ui.why.title": "止まった理由",
   "loop.ui.why.fixTitle": "どうすればよいか",
   "loop.ui.why.command": "コマンド",

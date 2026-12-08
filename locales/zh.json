@@ -5273,7 +5273,7 @@
   "loop.host.note.dependenciesSkipped": "未能复制这些依赖(过大或无法读取): {folders}",
   "loop.host.stop.prepareFailed": "无法准备好工作树",
   "loop.ui.stop.prepareFailed": "工作树未就绪",
-  "loop.host.note.venvs": "已将虚拟环境链接到工作树: {folders}",
+  "loop.host.note.venvs": "已将虚拟环境链接到工作树: {folders}。软件包与原虚拟环境共用，机器人用 pip 安装或删除时，原虚拟环境也会改变。",
   "loop.ui.why.title": "为什么停止",
   "loop.ui.why.fixTitle": "怎么办",
   "loop.ui.why.command": "命令",

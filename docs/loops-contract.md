@@ -135,8 +135,11 @@ made discards the pane and its worktree. The loop then is in phase `prepare`: it
 failed one ends it: `prepareFailed`), copies the workspace's installed `node_modules` of the criteria's folders that git ignores
 (cloned where the volume can, else up to 2 GB; a link leaving the workspace is left out; nothing is run or linked), links each Python
 virtual environment (`.venv`, `venv` with a `pyvenv.cfg`, at the top and in each criterion's folder and those above it) that git
-ignores and the worktree lacks (MC-273: a real folder of the same name whose entries link to the workspace's; never copied, since a
-venv's scripts name the folder they were made in; one that is itself a link is left out), says so when the
+ignores (or that ignores itself: its own `.gitignore` has a `*` line, as uv and Python 3.13 write it) and the worktree lacks
+(MC-273: a real folder of the same name whose entries link to the workspace's, its `.gitignore` and `pyvenv.cfg` copied as real
+files; never copied whole, since a venv's scripts name the folder they were made in; one that is itself a link is left out). **The
+linked environment shares its packages with the person's**: what the bot installs or removes with `pip` changes the workspace's
+environment too, and the bot pane's note says so. It then says so when the
 workspace has uncommitted changes (the worktree starts from the last commit), and only then reads the guard's baseline and runs the
 criteria. A bot whose worktree is gone is not run (`paneClosed`), checked or resumed in the workspace's folder. When it passes, the
 changes stay on the bot's worktree branch for the person to review and merge with the worktree's own merge; the record then says
@@ -255,7 +258,8 @@ could not start, npm without a package.json or the script, cargo without a Cargo
 goal is sent, so no turn is spent and the agent is not led to make the missing file up).
 
 MC-273: a check (a loop's or the turn verification's) whose folder, or a folder above it inside the run folder, has a virtual
-environment runs with that environment's `bin` (Windows `Scripts`) first on `PATH` and `VIRTUAL_ENV` set. A Python project the
+environment (a folder with its own `pyvenv.cfg` file) runs with that environment's `bin` (Windows `Scripts`) first on `PATH` and
+`VIRTUAL_ENV` set; on Windows every spelling of `PATH` is replaced by the one value, under the name it had. A Python project the
 sheet proposes is checked with its environment's Python when it has one (`.venv/bin/python -m pytest`, `../.venv/bin/python -m pytest`
 for one at the top), else with `pytest`.
 

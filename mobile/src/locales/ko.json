@@ -5273,7 +5273,7 @@
   "loop.host.note.dependenciesSkipped": "의존성을 복사하지 못했습니다(너무 크거나 읽을 수 없음): {folders}",
   "loop.host.stop.prepareFailed": "워크트리를 준비하지 못함",
   "loop.ui.stop.prepareFailed": "워크트리를 준비하지 못함",
-  "loop.host.note.venvs": "가상환경을 워크트리에 연결했습니다: {folders}",
+  "loop.host.note.venvs": "가상환경을 워크트리에 연결했습니다: {folders}. 패키지를 원래 가상환경과 함께 쓰므로, 봇이 pip install로 설치하거나 지우면 원래 가상환경도 바뀝니다.",
   "loop.ui.why.title": "왜 멈췄나",
   "loop.ui.why.fixTitle": "어떻게 하면 되나",
   "loop.ui.why.command": "명령",

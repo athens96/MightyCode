@@ -5273,7 +5273,7 @@
   "loop.host.note.dependenciesSkipped": "These dependencies were not copied (too large or unreadable): {folders}",
   "loop.host.stop.prepareFailed": "The worktree could not be made ready",
   "loop.ui.stop.prepareFailed": "Worktree not ready",
-  "loop.host.note.venvs": "Linked the virtual environments into the worktree: {folders}",
+  "loop.host.note.venvs": "Linked the virtual environments into the worktree: {folders}. They share their packages with your own environment, so what the bot installs or removes with pip changes yours too.",
   "loop.ui.why.title": "Why it stopped",
   "loop.ui.why.fixTitle": "What to do",
   "loop.ui.why.command": "Command",

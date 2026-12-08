@@ -1674,14 +1674,16 @@ pub fn detect_checks(root: &std::path::Path) -> Vec<DetectedCheck> {
 /// MC-273: the names a Python virtual environment's folder goes by.
 pub const VENV_FOLDERS: [&str; 2] = [".venv", "venv"];
 
-/// MC-273: the virtual environment in `dir` (`.venv`, then `venv`) and its program folder (`bin`, Windows `Scripts`), when it has a
-/// `python` or a `pytest` there.
+/// MC-273: the virtual environment in `dir` (`.venv`, then `venv`) and its program folder (`bin`, Windows `Scripts`): a folder with its
+/// own `pyvenv.cfg` (a real file, not a link) and a `python` or a `pytest` there.
 pub fn venv_in(dir: &std::path::Path, windows: bool) -> Option<(&'static str, std::path::PathBuf)> {
     let (bin, python, pytest) = if windows { ("Scripts", "python.exe", "pytest.exe") } else { ("bin", "python", "pytest") };
     VENV_FOLDERS.into_iter().find_map(|name| {
-        let programs = dir.join(name).join(bin);
-        (std::fs::symlink_metadata(programs.join(python)).is_ok() || std::fs::symlink_metadata(programs.join(pytest)).is_ok())
-            .then_some((name, programs))
+        let venv = dir.join(name);
+        let programs = venv.join(bin);
+        let configured = std::fs::symlink_metadata(venv.join("pyvenv.cfg")).is_ok_and(|m| m.is_file());
+        let runs = std::fs::symlink_metadata(programs.join(python)).is_ok() || std::fs::symlink_metadata(programs.join(pytest)).is_ok();
+        (configured && runs).then_some((name, programs))
     })
 }
 
@@ -3396,7 +3398,14 @@ fn unrunnable_sign(c: &CommandResult) -> Option<(StopCause, String)> {
 /// MC-274: what one criterion's result says for a stop: how its first failing command ended, the line that says it and the end of its
 /// output, all through `redact` (the output is masked when it is captured; this masks the start error and anything left).
 pub fn stop_criterion(criterion: &Criterion, result: &CheckResult, redact: &dyn Fn(&str) -> String) -> StopCriterion {
-    let command = result.commands.iter().find(|c| !c.passed).or_else(|| result.commands.first());
+    // A check that could not run is about the command that could not (a lint before it may have failed the ordinary way).
+    let command = result
+        .commands
+        .iter()
+        .find(|c| !c.passed && !c.timed_out && unrunnable_sign(c).is_some())
+        .filter(|_| unrunnable(result))
+        .or_else(|| result.commands.iter().find(|c| !c.passed))
+        .or_else(|| result.commands.first());
     let (cause, said, output, exit_code, timed_out) = match command {
         Some(c) => {
             let (cause, said) = if c.timed_out {
@@ -5003,8 +5012,11 @@ mod tests {
             std::fs::write(path, text).unwrap();
         };
         put("server/pytest.ini", "[pytest]\n");
+        put("server/.venv/pyvenv.cfg", "home = /usr/bin\n");
         put("server/.venv/bin/python", "");
         put("server/.venv/bin/pytest", "");
+        // MC-273 review: programs without a pyvenv.cfg are no virtual environment.
+        put("plain/.venv/bin/pytest", "");
         put("tools/pyproject.toml", "[tool.pytest.ini_options]\n");
         put("plain/pytest.ini", "[pytest]\n");
         put("venv/lib/pkg/pytest.ini", "[pytest]\n");
@@ -5020,6 +5032,8 @@ mod tests {
             ]
         );
         put("venv/bin/pytest", "");
+        assert_eq!(pytest(&detect_checks(&root))[2].0, "pytest", "no pyvenv.cfg at the top yet");
+        put("venv/pyvenv.cfg", "home = /usr/bin\n");
         assert_eq!(
             pytest(&detect_checks(&root))[2],
             ("../venv/bin/pytest".to_string(), Some("tools".to_string())),
@@ -5205,6 +5219,22 @@ mod tests {
     }
 
     /// Each cause a tool says before it runs anything is told apart; the start error of a command that never started is the words.
+    #[test]
+    fn an_unrunnable_check_names_the_command_that_could_not_run() {
+        let c = command("c1", "npm run lint && pytest");
+        let mut r = result("c1", false, "src/a.ts: 2 problems");
+        r.commands[0].name = "lint".into();
+        r.commands[0].command = "npm run lint".into();
+        let mut test = r.commands[0].clone();
+        (test.name, test.command, test.exit_code, test.output) =
+            ("test".into(), "pytest".into(), Some(127), "sh: pytest: command not found".into());
+        r.commands.push(test);
+        assert!(unrunnable(&r));
+        let named = stop_criterion(&c, &r, &|t| t.to_string());
+        assert_eq!((named.cause, named.exit_code), (StopCause::CommandNotFound, Some(127)));
+        assert_eq!((named.said.as_str(), named.output.as_str()), ("sh: pytest: command not found", "sh: pytest: command not found"));
+    }
+
     #[test]
     fn the_cause_of_an_unrunnable_check_is_read_from_its_words() {
         let c = command("c1", "npm test");

@@ -2799,7 +2799,13 @@ async fn prepare(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, preparati
         ignored
     };
     // MC-273: the person's Python virtual environments, linked (never copied) where the worktree lacks them.
-    let venvs = ignored_of(dependencies::venvs_missing(&dependencies::venvs_wanted(folders()), &preparation.source, &folder)).await;
+    // One that ignores itself (its own `.gitignore` says `*`, as uv and Python 3.13 write it) is ignored too: git cannot tell that
+    // in the worktree before the folder is there.
+    let (mut venvs, ask): (Vec<String>, Vec<String>) =
+        dependencies::venvs_missing(&dependencies::venvs_wanted(folders()), &preparation.source, &folder)
+            .into_iter()
+            .partition(|one| dependencies::venv_ignores_itself(&preparation.source.join(one)));
+    venvs.extend(ignored_of(ask).await);
     if !venvs.is_empty() {
         let (source, target) = (preparation.source.clone(), folder.clone());
         let linked =
@@ -2825,6 +2831,13 @@ async fn prepare(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, preparati
         crate::pane_worktree::append_system_note(host, &record.pane_id, note);
     }
     Ok(Some(()))
+}
+
+/// MC-274: the end of a command's raw output as a stop keeps it: masked whole first (a private key's header may lie above the lines
+/// kept, and only it marks the lines after it as the key's), then its last lines.
+fn masked_tail(output: &str, secrets: &[String]) -> String {
+    let masked = crate::verify::redact_with(output, secrets);
+    verify::cap_chars_tail(verify::tail_lines(&masked, loops::STOP_OUTPUT_LINES).trim_end(), loops::STOP_OUTPUT_CHARS)
 }
 
 /// Makes the loop's folder ready, reads the guard's baseline there (after the setup: what it changed is the start, not the agent's),
@@ -2869,9 +2882,7 @@ fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option
                     && let Some(failure) = crate::repo_tasks::setup_failure(&host, &record.pane_id)
                 {
                     detail.command = Some(crate::verify::redact_with(&failure.command, &secrets));
-                    let tail = verify::tail_lines(&failure.output, loops::STOP_OUTPUT_LINES);
-                    detail.output =
-                        verify::cap_chars_tail(crate::verify::redact_with(&tail, &secrets).trim_end(), loops::STOP_OUTPUT_CHARS);
+                    detail.output = masked_tail(&failure.output, &secrets);
                 }
                 record.stop_detail = Some(detail);
                 record.state = state;
@@ -4090,6 +4101,21 @@ pub async fn set_usage_limit_fallback(host: &Arc<Host>, id: &str, fallback: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MC-274 review: a failed setup's output is masked whole before its end is kept: a private key whose header lies above the last
+    /// 40 lines is still masked to its last line, and so is a `worktree.env` value.
+    #[test]
+    fn a_setup_outputs_end_is_masked_as_a_whole() {
+        let body: Vec<String> = (0..60).map(|n| format!("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC{n:03}")).collect();
+        let output = format!(
+            "setting up\n-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\ntoken hunter2-value\nnpm ERR! setup failed",
+            body.join("\n")
+        );
+        let kept = masked_tail(&output, &["hunter2-value".to_string()]);
+        assert_eq!(kept.lines().count(), loops::STOP_OUTPUT_LINES);
+        assert!(body.iter().all(|line| !kept.contains(line.as_str())), "{kept}");
+        assert!(!kept.contains("hunter2-value") && kept.contains("[redacted") && kept.ends_with("npm ERR! setup failed"), "{kept}");
+    }
 
     #[test]
     fn a_runs_end_in_a_pane_without_a_loop_returns_at_once() {

@@ -139,10 +139,22 @@ pub fn venvs_missing(wanted: &[String], source: &Path, target: &Path) -> Vec<Str
         .collect()
 }
 
-/// MC-273: links each of `relative` (from [`venvs_missing`]) into `target` (blocking): a real folder at the same place whose every entry
-/// (`bin`, `lib`, `pyvenv.cfg`, …) links to the source's, so the worktree's checks use the person's installed packages without a
-/// copy, and git sees an ignored folder rather than a link. Nothing in the source is changed; a folder half made is taken away again
-/// (its links only: removing a link never touches what it points to).
+/// The entries of a virtual environment [`link_venvs`] copies rather than links.
+const COPIED: [&str; 2] = [".gitignore", "pyvenv.cfg"];
+
+/// MC-273 review: whether the virtual environment at `venv` ignores itself: its own `.gitignore` (a real file) has a `*` line, as uv
+/// and Python 3.13's `venv` write it. Git cannot tell that in a worktree that does not have the folder yet.
+pub fn venv_ignores_itself(venv: &Path) -> bool {
+    let file = venv.join(".gitignore");
+    std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file())
+        && std::fs::read_to_string(&file).is_ok_and(|text| text.lines().any(|line| line.trim() == "*"))
+}
+
+/// MC-273: links each of `relative` (from [`venvs_missing`]) into `target` (blocking): a real folder at the same place whose entries
+/// (`bin`, `lib`, …) link to the source's, so the worktree's checks use the person's installed packages without a copy, and git sees
+/// an ignored folder rather than a link. Its `.gitignore` and `pyvenv.cfg` are copied as real files. The packages are shared: what is
+/// installed through the worktree's environment lands in the person's. Nothing else in the source is changed; a folder half made is
+/// taken away again (its links and copies only: removing a link never touches what it points to).
 pub fn link_venvs(relative: &[String], source: &Path, target: &Path) -> Carried {
     let mut out = Carried::default();
     for one in relative {
@@ -156,7 +168,14 @@ pub fn link_venvs(relative: &[String], source: &Path, target: &Path) -> Carried 
             for entry in std::fs::read_dir(&from)? {
                 let entry = entry?;
                 let original = entry.path();
-                make_link(&original, &original, &to.join(entry.file_name()))?;
+                let place = to.join(entry.file_name());
+                // Git reads no `.gitignore` through a link, and a venv is told by its own `pyvenv.cfg`: both are copied, small as
+                // they are.
+                if COPIED.iter().any(|name| entry.file_name() == *name) && entry.file_type()?.is_file() {
+                    std::fs::copy(&original, &place)?;
+                } else {
+                    make_link(&original, &original, &place)?;
+                }
             }
             Ok(())
         })();
@@ -375,6 +394,35 @@ mod tests {
         put(&elsewhere.join("pyvenv.cfg"), "x");
         symlink(&elsewhere, source.join(".venv")).unwrap();
         assert!(!venvs_missing(&wanted, &source, &target).contains(&".venv".to_string()));
+    }
+
+    /// MC-273 review: a venv ignored only by its own `.gitignore` (`*`, as uv and Python 3.13 write it) is told as ignored, and its
+    /// linked folder carries that `.gitignore` as a real file, so git in the worktree lists nothing under it.
+    #[cfg(unix)]
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "the test's own git, no child of the app")]
+    fn a_venv_that_ignores_itself_stays_out_of_the_worktrees_changes() {
+        let root = Temp::new("venv-ignore");
+        let (source, target) = (root.0.join("ws"), root.0.join("wt"));
+        put(&source.join("server/.venv/pyvenv.cfg"), "home = /usr/bin\n");
+        put(&source.join("server/.venv/.gitignore"), "# created by uv\n*\n");
+        put(&source.join("server/.venv/bin/pytest"), "#!/bin/sh\n");
+        put(&source.join("plain/.venv/.gitignore"), "__pycache__/\n");
+        put(&target.join("server/app.py"), "print()\n");
+        assert!(venv_ignores_itself(&source.join("server/.venv")));
+        assert!(!venv_ignores_itself(&source.join("plain/.venv")), "a .gitignore without a * line");
+        let found = venvs_missing(&venvs_wanted([Some("server")]), &source, &target);
+        assert_eq!(link_venvs(&found, &source, &target).copied, ["server/.venv"]);
+        let linked = target.join("server/.venv");
+        for copied in [".gitignore", "pyvenv.cfg"] {
+            assert!(std::fs::symlink_metadata(linked.join(copied)).unwrap().is_file(), "{copied} is a real file");
+        }
+        assert!(std::fs::symlink_metadata(linked.join("bin")).unwrap().file_type().is_symlink());
+        let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(&target).output().unwrap();
+        assert!(git(&["init", "-q"]).status.success());
+        let status = git(&["status", "--porcelain", "--untracked-files=all"]);
+        let listed = String::from_utf8_lossy(&status.stdout).to_string();
+        assert_eq!(listed.trim(), "?? server/app.py", "nothing under the linked venv: {listed}");
     }
 
     #[cfg(unix)]
