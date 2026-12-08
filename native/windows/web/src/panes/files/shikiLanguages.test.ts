@@ -6,14 +6,27 @@ import {
   BUNDLED_PIERRE_THEMES,
   BUNDLED_SHIKI_LANGUAGES,
   BUNDLED_SHIKI_LANGUAGE_NAMES,
+  FILETYPE_ANCHOR,
+  RESOLVE_LANGUAGE_THROW,
   generatePrunedShikiLangsModule,
   generatePrunedThemesModule,
   isBundledShikiLanguage,
   patchFiletypeSource,
   patchResolveLanguageSource,
 } from './shikiLanguages';
+// The installed files as they are on disk (`?raw` loads them before the build's own patches run).
+import installedResolveLanguage from '../../../node_modules/@pierre/diffs/dist/highlighter/languages/resolveLanguage.js?raw';
+import installedFiletype from '../../../node_modules/@pierre/diffs/dist/utils/getFiletypeFromFileName.js?raw';
 
 describe('shiki language and theme pruning', () => {
+  // Each patch returns the source unchanged when its anchor is missing, so a @pierre/diffs update
+  // that rewrites these lines would turn the patches off without an error. The installed files must still match.
+  it('finds both patch anchors in the installed @pierre/diffs', () => {
+    expect(installedResolveLanguage).toContain(RESOLVE_LANGUAGE_THROW);
+    expect(installedFiletype).toContain(FILETYPE_ANCHOR);
+    expect(patchResolveLanguageSource(installedResolveLanguage)).not.toContain('not found in bundled or custom languages');
+  });
+
   it('keeps pierre-dark and pierre-light and omits unused Shiki/Pierre themes', () => {
     expect(BUNDLED_PIERRE_THEMES).toEqual(['pierre-light', 'pierre-dark']);
     const moduleCode = generatePrunedThemesModule();
@@ -85,7 +98,7 @@ return getFiletypeFromFileName;
   });
 
   it('patches resolveLanguage to return a valid plaintext fallback grammar and tokenizes cleanly with Shiki', async () => {
-    const snippet = 'if (loader == null) throw new Error(`resolveLanguage: "${lang}" not found in bundled or custom languages`);';
+    const snippet = RESOLVE_LANGUAGE_THROW;
     const patched = patchResolveLanguageSource(snippet);
     expect(patched).not.toContain('throw new Error');
     expect(patched).toContain('text.plain.');

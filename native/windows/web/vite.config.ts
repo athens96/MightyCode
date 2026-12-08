@@ -47,12 +47,14 @@ function pruneShiki(): Plugin {
           return 'export function createOnigurumaEngine() { throw new Error("Oniguruma WASM engine is not bundled"); }';
         case VIRTUAL_PIERRE_THEMES: return generatePrunedThemesModule();
         case VIRTUAL_PIERRE_HIGHLIGHTS:
-          return 'export class LiveTokenizer {} export function codeToTokens() { throw new Error("Highlights backend is not bundled"); } export function isSupportedLanguage() { return false; }';
+          return 'export class LiveTokenizer {} export function codeToTokens() { throw new Error("Highlights backend is not bundled"); } export function isSupportedLanguage() { return false; } export function registerLanguages() {}';
         case VIRTUAL_PIERRE_HIGHLIGHTS_THEMES: return 'export const themes = {};';
         default: return null;
       }
     },
     transform(code, id) {
+      // A `?raw` import is the file's text as a string (a test reads it to check the anchors below), never patched.
+      if (/[?&]raw\b/.test(id)) return null;
       const normalized = id.replace(/\\/g, '/').split('?')[0] ?? '';
       if (normalized.endsWith('/@pierre/diffs/dist/highlighter/languages/resolveLanguage.js')) {
         const next = patchResolveLanguageSource(code);

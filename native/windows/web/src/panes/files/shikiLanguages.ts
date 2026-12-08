@@ -170,15 +170,22 @@ export { createTheme, pierreThemes, shikiThemes, themes };
 `;
 }
 
+/** The line of @pierre/diffs 1.7.2's `resolveLanguage.js` that `patchResolveLanguageSource` replaces. */
+export const RESOLVE_LANGUAGE_THROW =
+  'if (loader == null && !RegisteredHighlightsLanguages.has(lang)) throw new Error(`resolveLanguage: "${lang}" not found in bundled or custom languages`);';
+
+/** The line of `getFiletypeFromFileName.js` that `patchFiletypeSource` puts its table rewrite before. */
+export const FILETYPE_ANCHOR = 'function getFiletypeFromFileName(fileName) {';
+
 /**
  * Patches `@pierre/diffs/dist/highlighter/languages/resolveLanguage.js` so any unbundled
  * language requested directly falls back to a plaintext TextMate grammar instead of throwing.
  */
 export function patchResolveLanguageSource(code: string): string {
-  const target = 'if (loader == null) throw new Error(`resolveLanguage: "${lang}" not found in bundled or custom languages`);';
+  const target = RESOLVE_LANGUAGE_THROW;
   if (!code.includes(target)) return code;
   const fallback =
-    'if (loader == null) { const resolvedLang = { name: lang, data: [{ name: lang, scopeName: "text.plain." + lang, patterns: [], repository: {} }] }; if (!ResolvedLanguages.has(lang)) ResolvedLanguages.set(lang, resolvedLang); return resolvedLang; }';
+    'if (loader == null && !RegisteredHighlightsLanguages.has(lang)) { const resolvedLang = { name: lang, data: [{ name: lang, scopeName: "text.plain." + lang, patterns: [], repository: {} }] }; if (!ResolvedLanguages.has(lang)) ResolvedLanguages.set(lang, resolvedLang); return resolvedLang; }';
   return code.replace(target, fallback);
 }
 
@@ -187,7 +194,7 @@ export function patchResolveLanguageSource(code: string): string {
  * grammars resolve directly to `"text"` (plaintext) and `.h`/`.svg` map cleanly to bundled grammars.
  */
 export function patchFiletypeSource(code: string): string {
-  const anchor = 'function getFiletypeFromFileName(fileName) {';
+  const anchor = FILETYPE_ANCHOR;
   if (!code.includes(anchor)) return code;
   const keptList = JSON.stringify([...BUNDLED_SHIKI_LANGUAGE_NAMES]);
   const overrides = JSON.stringify(EXTENSION_FORMAT_OVERRIDES);
