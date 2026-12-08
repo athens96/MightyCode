@@ -16,7 +16,7 @@
     "@noble/ciphers": "^1.3.0",
     "@noble/curves": "^1.9.7",
     "@noble/hashes": "^1.8.0",
-    "@react-native-firebase/app": "~26.4.0",
+    "@react-native-firebase/app": "~27.2.0",
     "@react-native-firebase/crashlytics": "~26.4.0",
     "@react-native-firebase/messaging": "~26.4.0",
     "expo": "~57.0.23",
