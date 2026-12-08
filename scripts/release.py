@@ -1566,7 +1566,10 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8", errors="replace")
         except AttributeError:
             pass
-    a = parser().parse_args(argv)
+    p = parser()
+    a = p.parse_args(argv)
+    if a.target and a.step != "pr-watch":
+        p.error(f"'{a.step}'는 {a.target}을(를) 받지 않습니다 (PR 번호는 pr-watch만)")
     try:
         if a.step == "phone":  # not a release step: it needs no release in progress
             step_phone(a)

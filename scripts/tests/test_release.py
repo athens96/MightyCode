@@ -1407,8 +1407,10 @@ class PrWatchTests(unittest.TestCase):
         self.assertEqual((code, calls["checks"]), (1, 0))
         self.assertIn("열린 PR을 찾지 못했습니다", said)
 
-    def test_it_is_listed_as_a_command(self):
+    def test_it_is_listed_as_a_command_and_only_it_takes_a_pr_number(self):
         self.assertIn("pr-watch", release.parser().format_help())
+        with patch("sys.stderr"), self.assertRaises(SystemExit):
+            release.main(["check", "83"])
 
 
 class UnpushedReleasePrTests(unittest.TestCase):
