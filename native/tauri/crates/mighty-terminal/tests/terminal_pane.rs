@@ -186,6 +186,36 @@ async fn the_shells_activity_moves_the_pane() {
     assert!(!pane.read_activity(), "a closed pane is not read");
 }
 
+/// MC-296: `claude` holds the terminal for as long as it is open; its title (`✳` while it waits, a turning glyph while it works) says
+/// whether the pane runs. The fake terminal echoes its input, so the input carries the title the program would print.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_waits_for_input_leaves_the_pane_idle() {
+    let fixture = Fixture::new("title");
+    let pane = fixture.pane(PaneKind::Shell, Some(fixture.folder.clone()));
+    pane.handle_message(&json!({"type": "ready", "columns": 80, "rows": 24})).await;
+    fixture.ptys.set_busy(0, Some(true));
+    let title = |text: &'static str| {
+        let pane = pane.clone();
+        async move {
+            pane.handle_message(&json!({"type": "input", "text": text})).await;
+            for _ in 0..200 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                pane.read_activity();
+            }
+        }
+    };
+    title("\u{1b}]0;\u{25d0} Greeting reply\u{7}").await;
+    assert_eq!(fixture.window.statuses(), ["idle", "running"], "claude works");
+    title("\u{1b}]0;\u{2733} Greeting reply\u{7}").await;
+    assert_eq!(fixture.window.statuses(), ["idle", "running", "idle"], "claude waits for the next request");
+    fixture.ptys.set_busy(0, Some(false));
+    pane.read_activity();
+    fixture.ptys.set_busy(0, Some(true));
+    pane.read_activity();
+    assert_eq!(fixture.window.statuses(), ["idle", "running", "idle", "running"], "the prompt forgot it: the next command runs");
+    pane.dispose().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn output_waits_for_a_ready_page_and_a_second_ready_takes_the_look_again() {
     let fixture = Fixture::new("ready-again");
