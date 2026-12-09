@@ -53,6 +53,8 @@ C# 0.4.59와 같은 키를 같은 순서로 쓰고(`native/contracts/fixtures/pe
 
 **페이지 엔진 프로세스**: Mac은 WKWebView의 `com.apple.WebKit.*`(WebContent, Networking, GPU) 중 시스템이 앱에 책임을 묻는 것
 (`responsibility_get_pid_responsible_for_pid`. launchd가 띄우므로 앱의 자식이 아니다), Windows는 앱 아래의 `msedgewebview2.exe` 전부.
+이 Mac 함수는 SDK에 없으므로 링크하지 않고 처음 쓸 때 `dlsym`으로 찾는다. 없는 macOS에서도 앱은 뜨고, 그때 웹 쪽 값은 알 수 없음으로
+남는다: `memory.webRssMB`·`webProcesses`와 `idle.web`이 `null`, perf.log 줄은 `web unknown`.
 
 **null이 되는 값**: Windows에는 프로세스별 깨어남 횟수를 싸게 읽을 길이 없어(문맥 전환은 스레드별, `NtQuerySystemInformation`) `wakeups`,
 `wakeupsPerSecond`, `idleWakeups`가 `null`이다. Mac의 `wakeups`는 `ri_interrupt_wkups`, `idleWakeups`는 `ri_pkg_idle_wkups`

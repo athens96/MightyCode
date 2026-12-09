@@ -404,9 +404,15 @@ fn mb(bytes: u64) -> f64 {
     round1(bytes as f64 / 1_048_576.0)
 }
 
-/// A phase's `memory`: the host's and the page engine's resident memory as the phase ended.
+/// A phase's `memory`: the host's and the page engine's resident memory as the phase ended; the web's null when its processes could
+/// not be looked for (`ProcessUsage::web_known`).
 fn memory_json(usage: &ProcessUsage) -> Value {
-    json!({"hostRssMB": mb(usage.host.rss_bytes), "webRssMB": mb(usage.web.rss_bytes), "webProcesses": usage.web_processes})
+    let known = usage.web_known;
+    json!({
+        "hostRssMB": mb(usage.host.rss_bytes),
+        "webRssMB": known.then(|| mb(usage.web.rss_bytes)),
+        "webProcesses": known.then_some(usage.web_processes),
+    })
 }
 
 /// The keys every phase ends with after C#'s.
@@ -431,8 +437,14 @@ fn rate_json(rate: &Rate) -> Value {
 
 /// The idle phase: its length, the host's and the page engine's use over it, then the keys every phase ends with.
 fn idle_json(seconds: f64, before: &ProcessUsage, after: &ProcessUsage, long_tasks: Value, push_volume: Value) -> Value {
-    let mut web = rate_json(&rate(before.web, after.web, seconds));
-    web["processes"] = json!(after.web_processes);
+    // The web's use is null when its processes could not be looked for.
+    let web = if before.web_known && after.web_known {
+        let mut web = rate_json(&rate(before.web, after.web, seconds));
+        web["processes"] = json!(after.web_processes);
+        web
+    } else {
+        Value::Null
+    };
     let mut phase = json!({
         "seconds": round1(seconds),
         "host": rate_json(&rate(before.host, after.host, seconds)),
@@ -1415,7 +1427,7 @@ mod tests {
         ];
         // As the scenario builds it, MC-299's additions with it: the idle phase first, each phase's memory and push volume, the big
         // state's round and the everyday line.
-        let usage = ProcessUsage::default();
+        let usage = ProcessUsage { web_known: true, ..ProcessUsage::default() };
         for round in [Round::First, Round::BigState] {
             if round == Round::BigState {
                 result.insert("bigState".into(), json!({"seeded": {"loops": 20}, "phases": {}}));
@@ -1455,11 +1467,13 @@ mod tests {
             host: Usage { rss_bytes: 0, cpu_ns: 0, wakeups: Some(0), idle_wakeups: Some(0) },
             web: Usage { rss_bytes: 0, cpu_ns: 0, wakeups: None, idle_wakeups: None },
             web_processes: 3,
+            web_known: true,
         };
         let after = ProcessUsage {
             host: Usage { rss_bytes: 150 * mb, cpu_ns: 600_000_000, wakeups: Some(900), idle_wakeups: Some(90) },
             web: Usage { rss_bytes: 400 * mb, cpu_ns: 300_000_000, wakeups: None, idle_wakeups: None },
             web_processes: 3,
+            web_known: true,
         };
         let volume = crate::perf_meter::Pushes::default().json(30.0);
         let idle = idle_json(30.0, &before, &after, json!({"observed": false}), volume);
@@ -1470,6 +1484,11 @@ mod tests {
         assert_eq!(idle["web"]["processes"], 3);
         assert_eq!(idle["memory"], json!({"hostRssMB": 150.0, "webRssMB": 400.0, "webProcesses": 3}));
         assert_eq!(idle["pushVolume"], json!({"pushes": 0, "bytes": 0, "bytesPerSecond": 0.0, "top": []}));
+        // A Mac without the call that finds the WebKit processes: unknown, not none.
+        let unknown = ProcessUsage { web_known: false, ..after.clone() };
+        let idle = idle_json(30.0, &before, &unknown, json!({}), json!({}));
+        assert_eq!(idle["web"], Value::Null);
+        assert_eq!(idle["memory"], json!({"hostRssMB": 150.0, "webRssMB": null, "webProcesses": null}));
     }
 
     /// The big state's rounds go under `bigState.phases` with ids of their own.

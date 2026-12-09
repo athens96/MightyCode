@@ -36,7 +36,7 @@ pub fn sample() -> ProcessUsage {
             count += 1;
         }
     }
-    ProcessUsage { host, web, web_processes: count }
+    ProcessUsage { host, web, web_processes: count, web_known: true }
 }
 
 /// The pids under `root` (children, theirs, …) whose image is WebView2's.

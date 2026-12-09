@@ -188,12 +188,17 @@ fn line(from: Instant, before: &ProcessUsage, pushes_before: &Pushes, now: &Mark
     let web = rate(before.web, now.usage.web, seconds);
     let (count, bytes) = now.pushes.since(pushes_before).totals();
     let per = |x: u64| if seconds > 0.0 { x as f64 / seconds } else { 0.0 };
+    // The web processes could not be looked for (a Mac without the call that finds them): unknown, not none.
+    let web = if before.web_known && now.usage.web_known {
+        format!("x{} {}", now.usage.web_processes, part(&web))
+    } else {
+        "unknown".to_string()
+    };
     format!(
-        "    usage   over {:.0} s | host {} | web x{} {} | push {:.1} KB/s {:.1}/s | long tasks {} max {:.0}ms{}",
+        "    usage   over {:.0} s | host {} | web {} | push {:.1} KB/s {:.1}/s | long tasks {} max {:.0}ms{}",
         seconds,
         part(&host),
-        now.usage.web_processes,
-        part(&web),
+        web,
         per(bytes) / 1024.0,
         per(count),
         long.count,
@@ -277,6 +282,7 @@ mod tests {
             host: Usage { rss_bytes: 100 * mb, cpu_ns: 0, wakeups: Some(0), idle_wakeups: Some(0) },
             web: Usage { rss_bytes: 0, cpu_ns: 0, wakeups: None, idle_wakeups: None },
             web_processes: 2,
+            web_known: true,
         };
         let mut pushed = Pushes::default();
         pushed.add("delta", 300 * 1024);
@@ -286,6 +292,7 @@ mod tests {
                 host: Usage { rss_bytes: 200 * mb, cpu_ns: 3_000_000_000, wakeups: Some(3000), idle_wakeups: Some(30) },
                 web: Usage { rss_bytes: 300 * mb, cpu_ns: 1_500_000_000, wakeups: None, idle_wakeups: None },
                 web_processes: 3,
+                web_known: true,
             },
             pushes: pushed,
         };
@@ -295,6 +302,9 @@ mod tests {
             "    usage   over 300 s | host rss 200.0 MB cpu 1.00% wake 10.0/s | web x3 rss 300.0 MB cpu 0.50% wake - | push 1.0 KB/s 0.0/s | long tasks 2 max 180ms sampled"
         );
         assert!(!text.contains(" ms "), "perf::log_steps would read it as a timed step");
+        let unknown = Mark { usage: ProcessUsage { web_known: false, ..now.usage.clone() }, ..now };
+        let text = line(from, &before, &Pushes::default(), &unknown, LongTasks::default());
+        assert!(text.contains("| web unknown |"), "{text}");
     }
 
     #[test]

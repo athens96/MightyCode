@@ -40,6 +40,9 @@ pub struct ProcessUsage {
     pub web: Usage,
     /// How many there were.
     pub web_processes: u32,
+    /// Whether the page engine's processes could be looked for at all: false on a Mac whose libSystem lacks the call that finds them
+    /// (`mighty-platform-macos` `usage`); `web` is then empty and means unknown, not none.
+    pub web_known: bool,
 }
 
 /// The use between two samples of the same process or group, per second of wall time.

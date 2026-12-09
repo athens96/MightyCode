@@ -3,7 +3,9 @@
 //! WKWebView's WebContent, Networking and GPU processes are XPC services launchd starts (their parent is 1), so they are found by the
 //! process the system holds responsible for them (`responsibility_get_pid_responsible_for_pid`, libSystem's, what Activity Monitor
 //! groups by), among the processes named `com.apple.WebKit.*`. The CLIs the app starts are its responsibility too, which is why the name
-//! is checked. Blocking but quick (one pass over the process table): call it off the UI thread.
+//! is checked. That call is not in the SDK, so it is looked up when first needed (`dlsym`) rather than linked: a macOS without it still
+//! starts the app, and the sample then says the web processes are unknown (`web_known: false`) instead of guessing. Their parent is
+//! launchd, so the process tree cannot stand in. Blocking but quick (one pass over the process table): call it off the UI thread.
 
 use mighty_platform::usage::{ProcessUsage, Usage};
 
@@ -15,9 +17,22 @@ struct Timebase {
 }
 
 unsafe extern "C" {
-    /// libSystem's (not in the SDK's headers): the pid the system holds responsible for `pid`, or -1.
-    fn responsibility_get_pid_responsible_for_pid(pid: libc::pid_t) -> libc::pid_t;
     fn mach_timebase_info(info: *mut Timebase) -> libc::c_int;
+}
+
+/// libSystem's `responsibility_get_pid_responsible_for_pid` (not in the SDK's headers): the pid the system holds responsible for
+/// `pid`, or -1.
+type Responsible = unsafe extern "C" fn(libc::pid_t) -> libc::pid_t;
+
+/// The call, looked up once; None on a macOS that does not have it.
+fn responsible_lookup() -> Option<Responsible> {
+    static FOUND: std::sync::OnceLock<Option<Responsible>> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        // SAFETY: dlsym over every image the process loaded, with a NUL-terminated name.
+        let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"responsibility_get_pid_responsible_for_pid".as_ptr()) };
+        // SAFETY: a non-null address of that function, whose C signature is `pid_t (pid_t)`.
+        (!symbol.is_null()).then(|| unsafe { std::mem::transmute::<*mut libc::c_void, Responsible>(symbol) })
+    })
 }
 
 /// The page engine's helpers' names start so (`com.apple.WebKit.WebContent`, `.Networking`, `.GPU`).
@@ -25,16 +40,24 @@ const WEBKIT: &str = "com.apple.WebKit.";
 
 /// The app's processes now.
 pub fn sample() -> ProcessUsage {
+    sample_with(responsible_lookup())
+}
+
+/// [`sample`] with the responsibility call it found, or none.
+fn sample_with(responsible: Option<Responsible>) -> ProcessUsage {
     // SAFETY: plain call.
     let own = unsafe { libc::getpid() };
     let host = usage(own).unwrap_or_default();
+    let Some(responsible) = responsible else {
+        return ProcessUsage { host, web: Usage::default(), web_processes: 0, web_known: false };
+    };
     let (mut web, mut count) = (Usage::default(), 0u32);
     for pid in all_pids() {
         if pid == own || pid <= 0 || !name(pid).starts_with(WEBKIT) {
             continue;
         }
         // SAFETY: plain call on a pid; a gone process answers -1.
-        if unsafe { responsibility_get_pid_responsible_for_pid(pid) } != own {
+        if unsafe { responsible(pid) } != own {
             continue;
         }
         if let Some(one) = usage(pid) {
@@ -42,7 +65,7 @@ pub fn sample() -> ProcessUsage {
             count += 1;
         }
     }
-    ProcessUsage { host, web, web_processes: count }
+    ProcessUsage { host, web, web_processes: count, web_known: true }
 }
 
 /// Every pid now (`proc_listallpids`, with room for the processes that start while it is read).
@@ -118,6 +141,15 @@ mod tests {
         assert!(now.host.wakeups.is_some());
         // A test binary has no WebKit helpers of its own.
         assert_eq!(now.web_processes, 0);
+        assert_eq!(now.web_known, responsible_lookup().is_some());
+    }
+
+    #[test]
+    fn without_the_responsibility_call_the_web_processes_are_unknown_not_none() {
+        let now = sample_with(None);
+        assert!(!now.web_known);
+        assert_eq!((now.web, now.web_processes), (Usage::default(), 0));
+        assert!(now.host.rss_bytes > 0, "the host is still read");
     }
 
     #[test]
