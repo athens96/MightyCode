@@ -46,6 +46,7 @@ pub mod git;
 pub mod help_demo_cli;
 pub mod host;
 pub mod json;
+pub mod loop_tools;
 pub mod loops;
 pub mod machine;
 pub mod mcp;
