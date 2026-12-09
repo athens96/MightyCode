@@ -1988,3 +1988,23 @@
   .loop-criterion-aside { max-width: 100%; width: 100%; padding-left: 32px; }
   .loop-round-section { grid-template-columns: 1fr; gap: var(--space-xs); }
 }
+
+/* MC-293: a connected computer's loops. The group's state and every status are a small round dot with words; cards keep a uniform
+   border on all four sides. */
+.sidebar-remote-loop-note {
+  padding: 2px var(--space-xs) var(--space-xs) 22px;
+  color: var(--sidebar-ink2);
+  font-size: var(--type-state);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.remote-loop-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-xs);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.remote-loop-line.muted { color: var(--ink2); }
+.remote-loop-line .loop-dot { flex: none; transform: translateY(-1px); }
+.remote-loop-goal { white-space: pre-wrap; overflow-wrap: anywhere; }

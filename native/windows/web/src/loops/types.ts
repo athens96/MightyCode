@@ -264,6 +264,31 @@ export interface LoopRecord {
   agentNotes?: LoopAgentNote[];
   /** MC-141: what it does now. */
   progress?: LoopProgress | null;
+  /** MC-293: a loop of a connected computer (it runs there; this computer only watches and steers it). */
+  remote?: { connectionId: string; hostName: string } | null;
+  /** MC-293: the mirrored pane here of a remote loop's bot pane, when this computer shows it. */
+  remotePaneId?: string | null;
+}
+
+/** MC-293: one connected computer's loops in the loops tab (`remoteLoopList`, the `remoteLoops` push). */
+export interface RemoteLoopGroup {
+  connectionId: string;
+  hostName: string;
+  /** The mirror reads that computer now; otherwise the loops are as last seen and nothing can be done to them. */
+  live: boolean;
+  /** That computer's Loops switch. */
+  enabled: boolean;
+  /** Why its loops could not be read (no full access there, …). */
+  error?: string | null;
+  /** It had more loops than one answer carries (the newest are shown). */
+  cut?: boolean;
+  loops: LoopRecord[];
+}
+
+/** host → web: the connected computers' loops moved (MC-293). */
+export interface RemoteLoopsMessage {
+  kind: 'remoteLoops';
+  groups: RemoteLoopGroup[];
 }
 
 export interface LoopListAnswer {

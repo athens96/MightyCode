@@ -14,7 +14,7 @@ import { applyAnswer, drawsDiagram, failRequest, nextDeadline, reconcile, type P
 import { nodeId, RequestStep } from '../mighty/layout';
 import { applyVerify, type VerifyPane } from '../mighty/verify';
 import { reducePreview, type PreviewPane } from '../preview/preview';
-import type { LoopRecord, LoopsState } from '../loops/types';
+import type { LoopRecord, LoopsState, RemoteLoopGroup } from '../loops/types';
 
 export interface StoreState {
   snapshot: AppSnapshot | null;
@@ -72,6 +72,8 @@ export interface StoreState {
   preview?: Readonly<Record<string, PreviewPane>>;
   /** MC-119: whether loops are enabled and the host's loop list, newest first. */
   loops: LoopsState;
+  /** MC-293: the connected computers' loops, a group per computer (they run there; here they are watched and steered). */
+  remoteLoops?: readonly RemoteLoopGroup[];
 }
 
 /** A view the page shows before the host's state says so. */
@@ -465,6 +467,8 @@ export function reduce(state: StoreState, message: StoreMessage): StoreState {
       }
       return { ...state, loops: { enabled: message.enabled ?? state.loops.enabled, loops, rev: next } };
     }
+    case 'remoteLoops':
+      return { ...state, remoteLoops: message.groups };
     case 'shell':
       return { ...state, shell: message.shell };
     case 'dialog':
