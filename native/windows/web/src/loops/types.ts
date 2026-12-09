@@ -244,6 +244,8 @@ export interface LoopRecord {
   /** MC-138: who judges the goal ("auto" or an agent; absent: nobody) and what was said, oldest first. */
   judge?: string | null;
   judgements?: LoopJudgement[];
+  /** MC-295: the person's rubric the judge reads with the goal, fixed at the start. */
+  rubric?: string | null;
   /** MC-145: the commit the bot's branch was merged as. */
   mergedCommit?: string | null;
   /** Target branch the bot's branch was merged into (kept after the bot pane/worktree is cleaned up). */
@@ -315,6 +317,8 @@ export interface WorkspaceLoopStartArgs {
   /** MC-137, MC-138: what happens after the criteria pass (null and 'off': nothing). */
   improve: LoopImprove | null;
   judge: string;
+  /** MC-295: the person's rubric for the judge, omitted when empty or when nobody judges. */
+  rubric?: string;
   /** MC-227: usage-limit continuation target ('auto' or provider id), omitted when off. */
   usageLimitFallback?: string;
 }

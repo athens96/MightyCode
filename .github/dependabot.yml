@@ -14,6 +14,20 @@ updates:
       interval: monthly
     open-pull-requests-limit: 3
     rebase-strategy: disabled
+    # windows-rs and webview2-com must be the versions Tauri (wry) uses, so the WebView2 COM types we hand to wry are its
+    # own: they move when Tauri moves (`cargo update` after a Tauri bump, MC-265), never alone. windows-core and
+    # windows-numerics 0.101 alone failed every Windows build (PRs #85, #75; MC-290).
+    ignore:
+      - dependency-name: windows
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: windows-core
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: windows-numerics
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: windows-sys
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: webview2-com
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       minor-and-patch:
         update-types: [minor, patch]
@@ -36,10 +50,31 @@ updates:
     rebase-strategy: disabled
     # The Expo SDK pins these (SDK 57: react 19.2.3, react-native 0.86.3); they move only with an
     # Expo SDK upgrade (`npx expo install --fix`), never on their own.
+    # The native modules below are pinned by the SDK too (`npx expo install --check`): reanimated 4.8 and worklets 0.14 need a
+    # newer react-native than SDK 57's, which broke npm ci on PR #81 (MC-290). The expo packages and jest-expo take patches
+    # inside their SDK; their majors are the next SDK. The @react-native-firebase packages share one version, so a major of
+    # one alone breaks the others' peer range (PR #82); move them together by hand.
     ignore:
       - dependency-name: react
       - dependency-name: react-dom
       - dependency-name: react-native
+      - dependency-name: react-native-reanimated
+      - dependency-name: react-native-worklets
+      - dependency-name: react-native-screens
+      - dependency-name: react-native-safe-area-context
+      - dependency-name: react-native-svg
+      - dependency-name: react-native-gesture-handler
+      - dependency-name: react-native-webview
+      - dependency-name: react-native-web
+      - dependency-name: "@types/react"
+      - dependency-name: expo
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "expo-*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: jest-expo
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@react-native-firebase/*"
+        update-types: ["version-update:semver-major"]
     groups:
       minor-and-patch:
         update-types: [minor, patch]

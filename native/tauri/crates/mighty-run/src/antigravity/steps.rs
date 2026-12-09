@@ -27,7 +27,7 @@ pub use crate::checklist::step_text;
 /// typed). Checked with agy 1.5.13: it writes `task.md` in the conversation's brain folder first and edits it after each step.
 pub const CHECKLIST_INSTRUCTION: &str = concat!(
     crate::checklist::agy_checklist_start!(),
-    " in a file named task.md in your artifact directory for this conversation (~/.gemini/antigravity-cli/brain/<this conversation id>/task.md). Write one line per step in the user's language: `- [ ] step` to do, `- [/] step` in progress, `- [x] step` done. Write it before you start the work, then update it as each step starts and finishes. Skip it when the request takes a single step. Never mention the checklist or task.md in your answer."
+    " in a file named task.md in your artifact directory for this conversation (~/.gemini/antigravity-cli/brain/<this conversation id>/task.md). Write one line per step in the user's language: `- [ ] step` to do, `- [/] step` in progress, `- [x] step` done. Write it before you start the work, then update it as each step starts and finishes. Skip it when the request takes a single step. The app shows the checklist itself, so leave it and task.md out of your answer."
 );
 
 /// The most task boundaries kept for one request (the panel and the saved checklist keep 100).

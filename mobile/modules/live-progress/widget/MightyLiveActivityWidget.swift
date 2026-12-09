@@ -2,10 +2,12 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-// The widget extension that draws the Live Activity of a running task (MC-286): the lock screen card (the approved
-// design B: a ring with n/m, the current step, the task and computer, the elapsed time and a bar of the plan's steps)
-// and the Dynamic Island. plugins/with-ios-live-activity.js builds it as the MightyLiveActivity target; the state comes
-// from MightyLiveActivityAttributes.swift (one file, compiled into the app module and here).
+// The widget extension that draws the phone's Live Activity (MC-286, MC-307). On the lock screen one task is a task card
+// (design B: a ring with n/m, the current step, the task and computer, the elapsed time, a bar of the plan's steps) with
+// its step list; several tasks are a dashboard with a row each (H2), the waiting one with its answer buttons. The
+// Dynamic Island shows the first task, and its step list when long-pressed (H7). plugins/with-ios-live-activity.js
+// builds it as the MightyLiveActivity target; the state comes from MightyLiveActivityAttributes.swift (one file,
+// compiled into the app module and here).
 
 @main
 struct MightyLiveActivityBundle: WidgetBundle {
@@ -32,17 +34,25 @@ private func text(_ key: String) -> String {
   NSLocalizedString(key, comment: "")
 }
 
-/// What the views read off one state.
+private typealias LiveTask = MightyLiveActivityAttributes.LiveTask
+
+/// What the views read off one task.
 private struct LiveLook {
-  let state: MightyLiveActivityAttributes.ContentState
+  let task: LiveTask
   let stale: Bool
 
-  var completed: Bool { state.phase == "completed" }
-  var failed: Bool { state.phase == "failed" }
-  var stopped: Bool { state.phase == "stopped" }
+  var completed: Bool { task.phase == "completed" }
+  var failed: Bool { task.phase == "failed" }
+  var stopped: Bool { task.phase == "stopped" }
   var settled: Bool { completed || failed || stopped }
-  var waiting: Bool { state.waiting || state.phase == "waiting" }
-  var hasPlan: Bool { state.stepTotal > 0 && state.stepIndex > 0 }
+  var waiting: Bool { (task.waiting || task.phase == "waiting") && task.note == nil }
+  var hasPlan: Bool { task.stepTotal > 0 && task.stepIndex > 0 }
+
+  /// A waiting task's answer buttons, while no answer is on its way.
+  var answers: [MightyLiveActivityAttributes.Action] {
+    guard task.note == nil, task.target != nil else { return [] }
+    return Array((task.actions ?? []).prefix(3))
+  }
 
   var accent: Color {
     if completed { return Palette.done }
@@ -66,44 +76,49 @@ private struct LiveLook {
   }
 
   var count: String? {
-    hasPlan ? "\(min(state.stepIndex, state.stepTotal))/\(state.stepTotal)" : nil
+    hasPlan ? "\(min(task.stepIndex, task.stepTotal))/\(task.stepTotal)" : nil
   }
 
   /// The ring's filled part: the current step half done (3/7 → 36%), all of it when completed, else the percent.
   var fraction: Double {
     if completed { return 1 }
     if hasPlan {
-      return min(1, max(0, (Double(min(state.stepIndex, state.stepTotal)) - 0.5) / Double(state.stepTotal)))
+      return min(1, max(0, (Double(min(task.stepIndex, task.stepTotal)) - 0.5) / Double(task.stepTotal)))
     }
-    return min(1, max(0.08, Double(state.percent) / 100))
+    return min(1, max(0.08, Double(task.percent) / 100))
   }
 
   var headline: String {
-    if settled, let result = state.resultLine, !result.isEmpty { return result }
-    return state.stepTitle.isEmpty ? state.title : state.stepTitle
+    if settled, let result = task.resultLine, !result.isEmpty { return result }
+    return task.stepTitle.isEmpty ? task.title : task.stepTitle
   }
 
-  /// A second line under the headline: the question while waiting, what happens now while running.
+  /// A second line under the headline: what a button did, the question while waiting, what happens now while running.
   var detail: String? {
+    if let note = task.note, !note.isEmpty { return note }
     if settled { return nil }
-    let line = state.contentLine.trimmingCharacters(in: .whitespaces)
+    let line = task.contentLine.trimmingCharacters(in: .whitespaces)
     if line.isEmpty || line == headline { return nil }
     return line
   }
 
   var source: String {
-    let task = state.title == headline ? "" : state.title
-    return [task, state.hostName].filter { !$0.isEmpty }.joined(separator: " · ")
+    let name = task.title == headline ? "" : task.title
+    return [name, task.hostName].filter { !$0.isEmpty }.joined(separator: " · ")
   }
 
   var next: String? {
-    guard !settled, let next = state.nextTitle, !next.isEmpty else { return nil }
+    guard !settled, let next = task.nextTitle, !next.isEmpty else { return nil }
     return String(format: text("live.next"), next)
+  }
+
+  var startedAt: Date? {
+    task.startedAtMs > 0 ? Date(timeIntervalSince1970: task.startedAtMs / 1000) : nil
   }
 
   var glyph: String {
     if waiting { return "pause.fill" }
-    switch state.phase {
+    switch task.phase {
     case "completed": return "checkmark"
     case "failed": return "xmark"
     case "stopped": return "stop.fill"
@@ -116,7 +131,7 @@ private struct LiveLook {
   }
 
   var url: URL? {
-    URL(string: state.deepLink)
+    URL(string: task.deepLink)
   }
 }
 
@@ -158,19 +173,20 @@ private struct ProgressRing: View {
 /// One thin cell per plan step (done, current, pending, failed), or one plain bar for a run without a plan.
 private struct StepBar: View {
   let look: LiveLook
+  var height: CGFloat = 5
 
   var body: some View {
-    let cells = Array(look.state.segments)
+    let cells = Array(look.task.segments)
     if cells.isEmpty {
-      ProgressView(value: Double(look.completed ? 100 : look.state.percent), total: 100)
+      ProgressView(value: Double(look.completed ? 100 : look.task.percent), total: 100)
         .progressViewStyle(.linear)
         .tint(look.accent)
     } else {
       HStack(spacing: cells.count > 20 ? 1.5 : 3) {
         ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
-          RoundedRectangle(cornerRadius: 2.5)
+          RoundedRectangle(cornerRadius: height / 2)
             .fill(color(for: cell))
-            .frame(height: 5)
+            .frame(height: height)
         }
       }
     }
@@ -183,6 +199,55 @@ private struct StepBar: View {
     case "c": return look.accent
     case "f": return Palette.failed
     default: return Palette.rail
+    }
+  }
+}
+
+/// The short step list (H7): ✓ done, ● now, ○ next, ✕ failed, with "+N단계 더" after the last row.
+private struct StepList: View {
+  let look: LiveLook
+  let rows: [MightyLiveActivityAttributes.Row]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 1) {
+      ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+        HStack(spacing: 6) {
+          Text(mark(row.state))
+            .font(.system(size: 10, weight: .bold))
+            .foregroundColor(markColor(row.state))
+            .frame(width: 12)
+          Text(row.label)
+            .font(.system(size: 12, weight: row.state == "c" ? .bold : .regular))
+            .foregroundColor(row.state == "c" ? .white : row.state == "d" ? Palette.muted : .white.opacity(0.78))
+            .lineLimit(1)
+          Spacer(minLength: 4)
+          if index == rows.count - 1, let more = look.task.rowsMore, !more.isEmpty {
+            Text(more)
+              .font(.system(size: 11))
+              .foregroundColor(Palette.muted)
+              .lineLimit(1)
+          }
+        }
+        .frame(height: 14)
+      }
+    }
+  }
+
+  private func mark(_ state: String) -> String {
+    switch state {
+    case "d": return "✓"
+    case "c": return "●"
+    case "f": return "✕"
+    default: return "○"
+    }
+  }
+
+  private func markColor(_ state: String) -> Color {
+    switch state {
+    case "d": return Palette.done
+    case "c": return look.accent
+    case "f": return Palette.failed
+    default: return Palette.muted
     }
   }
 }
@@ -202,7 +267,7 @@ private struct Trailing: View {
         .font(.system(size: 12, weight: .bold))
         .foregroundColor(look.statusColor)
         .lineLimit(1)
-    } else if let started = look.state.startedAt {
+    } else if let started = look.startedAt {
       Text(started, style: .timer)
         .font(.system(size: 12))
         .monospacedDigit()
@@ -230,19 +295,49 @@ private struct OpenButton: View {
   }
 }
 
-private struct LockScreenCard: View {
+/// MC-307: the answer buttons of a waiting task, run in place (iOS 17+, after the unlock); 열기 before iOS 17.
+private struct AnswerButtons: View {
+  let look: LiveLook
+  var compact = false
+
+  var body: some View {
+    if #available(iOS 17.0, *), let target = look.task.target, !look.answers.isEmpty {
+      HStack(spacing: compact ? 5 : 8) {
+        ForEach(Array(look.answers.enumerated()), id: \.offset) { index, action in
+          Button(intent: MightyLiveAnswerIntent(cardId: look.task.id, action: action.id, target: target)) {
+            Text(action.title)
+              .font(.system(size: compact ? 11.5 : 12.5, weight: .bold))
+              .foregroundColor(index == 0 ? Palette.waitInk : .white)
+              .lineLimit(1)
+              .padding(.horizontal, compact ? 9 : 14)
+              .padding(.vertical, compact ? 4 : 6)
+              .background(Capsule().fill(index == 0 ? Palette.wait : Palette.rail))
+          }
+          .buttonStyle(.plain)
+        }
+      }
+    } else if !compact {
+      OpenButton(look: look)
+    }
+  }
+}
+
+/// One task on the lock screen: the card, with the step list while it runs, or the answer buttons while it waits.
+private struct TaskCard: View {
   let look: LiveLook
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    let rows = look.settled || look.waiting ? [] : (look.task.rows ?? [])
+    VStack(alignment: .leading, spacing: rows.isEmpty ? 10 : 6) {
       HStack(alignment: .center, spacing: 12) {
-        ProgressRing(look: look)
+        ProgressRing(look: look, size: rows.isEmpty ? 44 : 40)
         VStack(alignment: .leading, spacing: 2) {
           Text(look.headline)
             .font(.system(size: 15, weight: .heavy))
             .foregroundColor(.white)
             .lineLimit(look.settled ? 2 : 1)
-          if let detail = look.detail {
+          // The list says what happens next, so a running card keeps only two lines over it.
+          if rows.isEmpty, let detail = look.detail {
             Text(detail)
               .font(.system(size: 12.5))
               .foregroundColor(look.waiting ? Palette.wait : .white.opacity(0.85))
@@ -258,26 +353,148 @@ private struct LockScreenCard: View {
         Spacer(minLength: 0)
         Trailing(look: look)
       }
+      if !rows.isEmpty {
+        StepList(look: look, rows: rows)
+      }
       HStack(alignment: .center, spacing: 10) {
         StepBar(look: look)
-        OpenButton(look: look)
+        if look.answers.isEmpty {
+          OpenButton(look: look)
+        } else {
+          AnswerButtons(look: look)
+        }
       }
     }
     .padding(.horizontal, 14)
-    .padding(.vertical, 12)
+    .padding(.vertical, rows.isEmpty ? 12 : 10)
   }
 }
+
+/// A small round mark for a dashboard row: ! waiting, ✓ done, ✕ failed, else the phase's glyph.
+private struct Badge: View {
+  let look: LiveLook
+
+  var body: some View {
+    ZStack {
+      Circle().fill(look.accent)
+      Image(systemName: look.waiting ? "exclamationmark" : look.glyph)
+        .font(.system(size: 10, weight: .bold))
+        .foregroundColor(look.waiting ? Palette.waitInk : .white)
+    }
+    .frame(width: 22, height: 22)
+  }
+}
+
+/// One row of the dashboard (H2): the task with n/m and a small bar, the question with its buttons, or the result.
+private struct DashboardRow: View {
+  let look: LiveLook
+
+  var body: some View {
+    HStack(alignment: .center, spacing: 8) {
+      Link(destination: look.url ?? URL(string: "mightycode://")!) {
+        HStack(alignment: .center, spacing: 10) {
+          Badge(look: look)
+          VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+              Text(look.task.title.isEmpty ? look.headline : look.task.title)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundColor(.white)
+                .lineLimit(1)
+              Spacer(minLength: 4)
+              if look.answers.isEmpty {
+                Text(look.statusWord ?? look.count ?? "")
+                  .font(.system(size: 12, weight: .bold))
+                  .monospacedDigit()
+                  .foregroundColor(look.statusWord == nil ? Palette.runText : look.statusColor)
+                  .lineLimit(1)
+              }
+            }
+            if let line = secondLine {
+              Text(line)
+                .font(.system(size: 12))
+                .foregroundColor(look.waiting || look.task.note != nil ? Palette.wait : Palette.muted)
+                .lineLimit(1)
+            } else {
+              StepBar(look: look, height: 4)
+            }
+          }
+        }
+      }
+      if !look.answers.isEmpty {
+        AnswerButtons(look: look, compact: true)
+      }
+    }
+  }
+
+  /// The question or a button's note, the result of an ended run; nil draws the bar.
+  private var secondLine: String? {
+    if let note = look.task.note, !note.isEmpty { return note }
+    if look.waiting { return look.detail ?? look.headline }
+    if look.settled { return look.task.resultLine ?? look.headline }
+    return nil
+  }
+}
+
+/// Several tasks on the lock screen (H2): 작업 N개 · 확인 필요 M, a row each, and how many more there are.
+private struct Dashboard: View {
+  let state: MightyLiveActivityAttributes.ContentState
+  let stale: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 7) {
+      HStack(spacing: 6) {
+        Text(state.summary)
+          .font(.system(size: 12.5, weight: .bold))
+          .foregroundColor(Palette.muted)
+          .lineLimit(1)
+        Spacer(minLength: 4)
+        if !state.moreLine.isEmpty {
+          Text(state.moreLine)
+            .font(.system(size: 12))
+            .foregroundColor(Palette.muted)
+            .lineLimit(1)
+        }
+      }
+      ForEach(Array(state.tasks.enumerated()), id: \.offset) { _, task in
+        DashboardRow(look: LiveLook(task: task, stale: stale))
+      }
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10)
+  }
+}
+
+private struct LockScreen: View {
+  let state: MightyLiveActivityAttributes.ContentState
+  let stale: Bool
+
+  var body: some View {
+    if state.tasks.count <= 1 && state.more == 0, let task = state.tasks.first {
+      TaskCard(look: LiveLook(task: task, stale: stale))
+    } else {
+      Dashboard(state: state, stale: stale)
+    }
+  }
+}
+
+/// A state with no task never comes from the app; drawn as an empty run rather than crashing the widget.
+private let emptyTask = LiveTask(
+  id: "", title: "", hostName: "", stepTitle: "", nextTitle: nil, stepIndex: 0, stepTotal: 0, percent: 0,
+  phase: "working", segments: "", contentLine: "", startedAtMs: 0, resultLine: nil, waiting: false, deepLink: "",
+  rows: nil, rowsMore: nil, actions: nil, target: nil, note: nil
+)
 
 struct MightyLiveActivityWidget: Widget {
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: MightyLiveActivityAttributes.self) { context in
-      let look = LiveLook(state: context.state, stale: context.isStale)
-      LockScreenCard(look: look)
+      let first = LiveLook(task: context.state.tasks.first ?? emptyTask, stale: context.isStale)
+      LockScreen(state: context.state, stale: context.isStale)
         .activityBackgroundTint(Palette.card.opacity(0.92))
         .activitySystemActionForegroundColor(.white)
-        .widgetURL(look.url)
+        .widgetURL(first.url)
     } dynamicIsland: { context in
-      let look = LiveLook(state: context.state, stale: context.isStale)
+      let look = LiveLook(task: context.state.tasks.first ?? emptyTask, stale: context.isStale)
+      let rows = look.settled || look.waiting ? [] : (look.task.rows ?? [])
       return DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
           ProgressRing(look: look).padding(.leading, 4)
@@ -288,10 +505,10 @@ struct MightyLiveActivityWidget: Widget {
               .font(.system(size: 15, weight: .heavy))
               .foregroundColor(.white)
               .lineLimit(1)
-            if let line = look.next ?? look.detail {
+            if let line = look.waiting || look.task.note != nil ? look.detail : (rows.isEmpty ? look.next ?? look.detail : nil) {
               Text(line)
                 .font(.system(size: 12))
-                .foregroundColor(look.waiting ? Palette.wait : Palette.muted)
+                .foregroundColor(look.waiting || look.task.note != nil ? Palette.wait : Palette.muted)
                 .lineLimit(1)
             }
           }
@@ -301,9 +518,18 @@ struct MightyLiveActivityWidget: Widget {
           Trailing(look: look).padding(.trailing, 4)
         }
         DynamicIslandExpandedRegion(.bottom) {
-          HStack(spacing: 10) {
-            StepBar(look: look)
-            OpenButton(look: look)
+          VStack(alignment: .leading, spacing: 6) {
+            if !rows.isEmpty {
+              StepList(look: look, rows: rows)
+            }
+            HStack(spacing: 10) {
+              StepBar(look: look)
+              if look.answers.isEmpty {
+                OpenButton(look: look)
+              } else {
+                AnswerButtons(look: look)
+              }
+            }
           }
           .padding(.horizontal, 4)
         }

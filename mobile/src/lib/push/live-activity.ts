@@ -1,15 +1,27 @@
 import { Platform, TurboModuleRegistry } from 'react-native';
 
-import type { LiveProgressSpec } from '@/lib/push/live-progress';
+import { t } from '@/lib/i18n';
+import type { LiveActionTarget, LiveProgressSpec } from '@/lib/push/live-progress';
 
 /**
- * The iPhone's live progress card (MC-286): a Live Activity on the lock screen and in the Dynamic Island, drawn by the
- * MightyLiveActivity widget extension (modules/live-progress/widget) from the state below. The app starts, updates and
- * ends it itself while it runs (in front, or woken by a silent push); iOS starts one only while the app is in front.
+ * The iPhone's live progress card (MC-286, MC-307): one Live Activity for the phone, on the lock screen and in the
+ * Dynamic Island, drawn by the MightyLiveActivity widget extension (modules/live-progress/widget) from the state below.
+ * It holds every running task: one task is a task card with its step list, several are a dashboard with a row each, and
+ * the first task (the one waiting for the user, else the one already in front, else the one that moved last) is the one
+ * the Dynamic Island shows. The app starts, updates and ends it itself while it runs (in front, or woken by a silent
+ * push); iOS starts one only while the app is in front, and a started one takes the later tasks as rows.
  */
 
-/** `MightyLiveActivityAttributes.ContentState` in modules/live-progress/ios, as the module takes it. */
-export interface LiveActivityState {
+/** One step row of the first task's list: d done, c current, p pending, f failed. */
+export interface LiveActivityRow {
+  label: string;
+  state: 'd' | 'c' | 'p' | 'f';
+}
+
+/** One task, as `MightyLiveActivityAttributes.LiveTask` in modules/live-progress/ios decodes it. */
+export interface LiveActivityTask {
+  /** The card's slot (`live:<storageId>:<sessionId>`). */
+  id: string;
   title: string;
   /** The computer and workspace. */
   hostName: string;
@@ -29,16 +41,56 @@ export interface LiveActivityState {
   resultLine?: string;
   waiting: boolean;
   deepLink: string;
+  /** The first task only: the short step list (one done step, the current one, the next two). */
+  rows?: LiveActivityRow[];
+  /** "+N단계 더" after the list. */
+  rowsMore?: string;
+  /** A waiting task's answer buttons (iOS 17+ runs them in place), and what they act on. */
+  actions?: Array<{ id: string; title: string }>;
+  target?: LiveActionTarget;
+  /** What a button did, in place of the question ("보내는 중…", "허용함"). */
+  note?: string;
 }
 
+/** `MightyLiveActivityAttributes.ContentState`: the module takes it as JSON. */
+export interface LiveActivityState {
+  /** In the order drawn: waiting, running, settled; the first one is the Dynamic Island's. */
+  tasks: LiveActivityTask[];
+  /** "작업 4개 · 확인 필요 1" over the dashboard. */
+  summary: string;
+  /** Tasks left out of `tasks`, and the words for them ("+2개 더"; empty when none). */
+  more: number;
+  moreLine: string;
+}
+
+/** The one Live Activity's slot. */
+export const LIVE_ACTIVITY_SLOT = 'mighty-live';
 /** The longest plan drawn as one cell per step; a longer one is a plain bar. */
 export const MAX_ACTIVITY_SEGMENTS = 40;
+/** Rows the dashboard draws: the lock screen card is at most 160 points high. */
+export const MAX_ACTIVITY_ROWS = 3;
 /** How long a completed or failed run's result stays on the lock screen. */
 export const LIVE_ACTIVITY_RESULT_DISMISS_SEC = 5 * 60;
+/**
+ * ActivityKit takes a state of at most 4 KB, and the module encodes it again (escaping every `/`), so the JSON sent stays
+ * well under it.
+ */
+export const MAX_ACTIVITY_STATE_BYTES = 3300;
+/** Text lengths kept, for the same limit. */
+const MAX_TITLE = 60;
+const MAX_LINE = 90;
+const MAX_LABEL = 40;
+
+const ANSWERS: readonly string[] = ['allow', 'deny', 'once', 'always'];
 
 type StepRowState = 'done' | 'current' | 'pending' | 'failed';
 
-const SEGMENT: Record<StepRowState, string> = { done: 'd', current: 'c', pending: 'p', failed: 'f' };
+const SEGMENT: Record<StepRowState, LiveActivityRow['state']> = { done: 'd', current: 'c', pending: 'p', failed: 'f' };
+
+function clip(value: string, max: number): string {
+  const chars = Array.from(value);
+  return chars.length <= max ? value : `${chars.slice(0, max - 1).join('')}…`;
+}
 
 /** One character per plan step: the shown window of steps with the steps before it done and after it pending. */
 function segmentsFor(spec: LiveProgressSpec): string {
@@ -64,8 +116,8 @@ function stepCount(spec: LiveProgressSpec): { index: number; total: number } {
   return { index: Math.min(step, total), total };
 }
 
-/** The Live Activity's state for a card the app built (from a push or from the connected host's own state). */
-export function liveActivityStateFor(spec: LiveProgressSpec): LiveActivityState {
+/** One task of the Live Activity, for a card the app built (from a push or from the connected host's own state). */
+export function liveActivityTaskFor(spec: LiveProgressSpec): LiveActivityTask {
   const rows = spec.stepRows;
   const currentAt = rows.findIndex((row) => row.state === 'current' || row.state === 'failed');
   const currentRow = currentAt >= 0 ? rows[currentAt] : undefined;
@@ -73,30 +125,175 @@ export function liveActivityStateFor(spec: LiveProgressSpec): LiveActivityState 
   const settled = spec.phase === 'completed' || spec.phase === 'failed';
   const waiting = spec.phase === 'waiting';
   const { index, total } = stepCount(spec);
-  const state: LiveActivityState = {
-    title: spec.title,
-    hostName: spec.subText,
-    stepTitle: spec.stepTitle || currentRow?.label || spec.contentLine,
+  const task: LiveActivityTask = {
+    id: spec.id,
+    title: clip(spec.title, MAX_TITLE),
+    hostName: clip(spec.subText, MAX_TITLE),
+    stepTitle: clip(spec.stepTitle || currentRow?.label || spec.contentLine, MAX_TITLE),
     stepIndex: index,
     stepTotal: total,
     percent: spec.percent,
     phase: spec.phase,
     segments: segmentsFor(spec),
-    contentLine: (waiting && spec.question) || spec.contentLine,
+    contentLine: clip((waiting && spec.question) || spec.contentLine, MAX_LINE),
     startedAtMs: spec.startedAtMs ?? 0,
     waiting,
     deepLink: spec.deepLink,
   };
-  if (currentAt >= 0 && nextRow && !settled) state.nextTitle = nextRow.label;
-  if (settled) state.resultLine = spec.resultLine || spec.contentLine;
-  return state;
+  if (currentAt >= 0 && nextRow && !settled) task.nextTitle = clip(nextRow.label, MAX_LABEL);
+  if (settled) task.resultLine = clip(spec.resultLine || spec.contentLine, MAX_LINE);
+  if (!settled && !waiting && rows.length > 0) {
+    task.rows = rows.map((row) => ({ label: clip(row.label, MAX_LABEL), state: SEGMENT[row.state] ?? 'p' }));
+    if (spec.stepRowsMore > 0) task.rowsMore = t('phone.push.progress.more', { count: String(spec.stepRowsMore) });
+  }
+  const answers = waiting ? spec.actions.filter((action) => ANSWERS.includes(action.id)) : [];
+  if (answers.length > 0 && spec.target.requestId) {
+    task.actions = answers.map((action) => ({ id: action.id, title: action.title }));
+    task.target = { ...spec.target };
+  }
+  return task;
+}
+
+interface BoardEntry {
+  task: LiveActivityTask;
+  /** When the app last changed the task (ms); 0 for a task read back from the activity. */
+  updatedAt: number;
+  /** When it completed or failed; it leaves the board `LIVE_ACTIVITY_RESULT_DISMISS_SEC` later. */
+  settledAt?: number;
+  /** First seen: keeps rows in place while they run. */
+  order: number;
+}
+
+function tier(task: LiveActivityTask): number {
+  if (task.waiting && task.note === undefined) return 0;
+  if (task.phase === 'completed' || task.phase === 'failed') return 2;
+  return 1;
+}
+
+/**
+ * The tasks of the phone's Live Activity. It lives as long as the JS runtime; after a relaunch it is read back from the
+ * activity itself (`currentState`), so a task woken by a later push joins the ones already shown.
+ */
+class LiveBoard {
+  private readonly entries = new Map<string, BoardEntry>();
+  private front: string | null = null;
+  private nextOrder = 0;
+  private seeded = false;
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  has(id: string): boolean {
+    return this.entries.has(id);
+  }
+
+  task(id: string): LiveActivityTask | undefined {
+    return this.entries.get(id)?.task;
+  }
+
+  /** Takes the tasks the activity shows now, once, before the first change. */
+  seed(state: LiveActivityState | null): void {
+    if (this.seeded) return;
+    this.seeded = true;
+    for (const task of state?.tasks ?? []) {
+      if (typeof task?.id !== 'string' || this.entries.has(task.id)) continue;
+      const settled = task.phase === 'completed' || task.phase === 'failed';
+      this.entries.set(task.id, { task, updatedAt: 0, order: this.nextOrder++, ...(settled ? { settledAt: Date.now() } : {}) });
+    }
+    this.front = state?.tasks?.[0]?.id ?? null;
+  }
+
+  put(task: LiveActivityTask, now: number): void {
+    const prior = this.entries.get(task.id);
+    const settled = task.phase === 'completed' || task.phase === 'failed';
+    this.entries.set(task.id, {
+      task,
+      updatedAt: now,
+      order: prior?.order ?? this.nextOrder++,
+      ...(settled ? { settledAt: prior?.settledAt ?? now } : {}),
+    });
+  }
+
+  /** Changes a task in place (a button's note), without making it the one that moved last. */
+  patch(id: string, change: (task: LiveActivityTask) => LiveActivityTask): boolean {
+    const entry = this.entries.get(id);
+    if (!entry) return false;
+    entry.task = change(entry.task);
+    return true;
+  }
+
+  remove(id: string): void {
+    this.entries.delete(id);
+    if (this.front === id) this.front = null;
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.front = null;
+  }
+
+  /** Drops results shown long enough. */
+  prune(now: number): void {
+    for (const [id, entry] of this.entries) {
+      if (entry.settledAt !== undefined && now - entry.settledAt >= LIVE_ACTIVITY_RESULT_DISMISS_SEC * 1000) this.remove(id);
+    }
+  }
+
+  /**
+   * The state to draw, or null when no task is left. The first task is the one in front: a waiting one, else the one
+   * already in front, else the one the app changed last (as Android picks its one Live Update, MC-306).
+   */
+  state(): LiveActivityState | null {
+    const all = [...this.entries.values()];
+    if (all.length === 0) return null;
+    const pick = [...all].sort(
+      (a, b) =>
+        tier(a.task) - tier(b.task) ||
+        Number(b.task.id === this.front) - Number(a.task.id === this.front) ||
+        b.updatedAt - a.updatedAt,
+    )[0]!;
+    this.front = pick.task.id;
+    const ordered = all.sort(
+      (a, b) =>
+        Number(b.task.id === this.front) - Number(a.task.id === this.front) || tier(a.task) - tier(b.task) || a.order - b.order,
+    );
+    const tasks = ordered.slice(0, MAX_ACTIVITY_ROWS).map(({ task }, index) => {
+      if (index === 0) return task;
+      const { rows: _rows, rowsMore: _more, ...rest } = task;
+      return rest;
+    });
+    const more = ordered.length - tasks.length;
+    const attention = ordered.filter(({ task }) => tier(task) === 0).length;
+    const summary = [
+      t('phone.push.group.tasks', { count: String(ordered.length) }),
+      ...(attention > 0 ? [t('phone.push.group.attention', { count: String(attention) })] : []),
+    ].join(' · ');
+    return { tasks, summary, more, moreLine: more > 0 ? t('phone.push.group.more', { count: String(more) }) : '' };
+  }
+
+  /** Whether every task ended: the activity then ends too, showing the results for a few minutes. */
+  settled(): boolean {
+    return [...this.entries.values()].every(({ task }) => tier(task) === 2);
+  }
+
+  /** The longest time without an update after which the activity reads stale: the running cards' timeouts. */
+  staleAfterSec(timeouts: Map<string, number>): number {
+    let longest = 0;
+    for (const id of this.entries.keys()) longest = Math.max(longest, timeouts.get(id) ?? 0);
+    return longest;
+  }
 }
 
 interface MightyLiveActivityNativeModule {
   isLiveActivitySupported(): boolean;
-  startOrUpdateActivity(id: string, state: LiveActivityState, staleAfterSec: number): Promise<boolean>;
-  endActivity(id: string, finalState: LiveActivityState | null, dismissAfterSec: number): Promise<boolean>;
+  startOrUpdateActivity(id: string, state: string, staleAfterSec: number): Promise<boolean>;
+  endActivity(id: string, finalState: string | null, dismissAfterSec: number): Promise<boolean>;
   endAll(): Promise<boolean>;
+  currentState?(id: string): string | null;
+  startActionDelivery?(): void;
+  finishAction?(token: string): void;
+  addListener?(event: string, listener: (event: Record<string, unknown>) => void): { remove(): void };
 }
 
 const MODULE_NAME = 'MightyLiveProgress';
@@ -116,7 +313,7 @@ function nativeModule(): MightyLiveActivityNativeModule | null {
   }
 }
 
-/** Whether this iPhone can show Live Activities now (iOS 16.2+, a build with the widget, and the user allows them). */
+/** Whether this iPhone can show Live Activities now (iOS 16.4+, a build with the widget, and the user allows them). */
 export function isLiveActivitySupported(): boolean {
   const mod = nativeModule();
   if (!mod || typeof mod.isLiveActivitySupported !== 'function') return false;
@@ -127,45 +324,207 @@ export function isLiveActivitySupported(): boolean {
   }
 }
 
+const board = new LiveBoard();
+/** Each running card's timeout in seconds (the activity reads stale after the longest one without an update). */
+const timeouts = new Map<string, number>();
+/** Changes go to the module one at a time, in order. */
+let queue: Promise<unknown> = Promise.resolve();
+
+function serial<T>(work: () => Promise<T>): Promise<T> {
+  const run = queue.then(work, work);
+  queue = run.catch(() => undefined);
+  return run;
+}
+
+function readState(mod: MightyLiveActivityNativeModule): LiveActivityState | null {
+  if (typeof mod.currentState !== 'function') return null;
+  try {
+    const json = mod.currentState(LIVE_ACTIVITY_SLOT);
+    if (typeof json !== 'string' || json === '') return null;
+    const state = JSON.parse(json) as LiveActivityState;
+    return Array.isArray(state?.tasks) ? state : null;
+  } catch {
+    return null;
+  }
+}
+
+function utf8Bytes(text: string): number {
+  let bytes = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+
 /**
- * Shows a card as the slot's Live Activity: a running or waiting run starts or updates it (stale after the card's
- * timeout), a completed or failed one shows its result for a few minutes and ends, a stopped one ends at once.
- * True when an activity was shown or ended with the result.
+ * The state as JSON within `MAX_ACTIVITY_STATE_BYTES`: the other tasks lose their second lines first, then the first
+ * task its step list, then the last rows go to "+N개 더".
+ */
+export function fitActivityState(state: LiveActivityState): string {
+  let next: LiveActivityState = state;
+  const steps: Array<(s: LiveActivityState) => LiveActivityState | null> = [
+    (s) => ({
+      ...s,
+      tasks: s.tasks.map((task, index) => {
+        if (index === 0) return task;
+        const { nextTitle: _next, ...rest } = task;
+        return { ...rest, contentLine: '', hostName: '' };
+      }),
+    }),
+    (s) => {
+      const [first, ...others] = s.tasks;
+      if (!first) return null;
+      const { rows: _rows, rowsMore: _more, ...rest } = first;
+      return { ...s, tasks: [rest, ...others] };
+    },
+  ];
+  let json = JSON.stringify(next);
+  for (const step of steps) {
+    if (utf8Bytes(json) <= MAX_ACTIVITY_STATE_BYTES) return json;
+    next = step(next) ?? next;
+    json = JSON.stringify(next);
+  }
+  while (utf8Bytes(json) > MAX_ACTIVITY_STATE_BYTES && next.tasks.length > 1) {
+    const more = next.more + 1;
+    next = { ...next, tasks: next.tasks.slice(0, -1), more, moreLine: t('phone.push.group.more', { count: String(more) }) };
+    json = JSON.stringify(next);
+  }
+  return json;
+}
+
+/**
+ * Draws the board: running or waiting tasks start or update the activity (stale after the longest timeout); when every
+ * task ended it ends, showing the results for a few minutes; with no task left it ends at once.
+ */
+async function draw(mod: MightyLiveActivityNativeModule): Promise<boolean> {
+  board.prune(Date.now());
+  const state = board.state();
+  if (state === null) return (await mod.endActivity(LIVE_ACTIVITY_SLOT, null, 0)) === true;
+  const json = fitActivityState(state);
+  if (board.settled()) return (await mod.endActivity(LIVE_ACTIVITY_SLOT, json, LIVE_ACTIVITY_RESULT_DISMISS_SEC)) === true;
+  return (await mod.startOrUpdateActivity(LIVE_ACTIVITY_SLOT, json, board.staleAfterSec(timeouts))) === true;
+}
+
+/**
+ * Shows a card on the Live Activity: a running or waiting run is a task on it, a completed or failed one shows its
+ * result for a few minutes, a stopped one leaves. True when the activity shows it (or showed the result as it ended).
  */
 export async function showLiveActivity(spec: LiveProgressSpec): Promise<boolean> {
   const mod = nativeModule();
   if (!mod) return false;
-  try {
-    if (spec.phase === 'stopped') return (await mod.endActivity(spec.id, null, 0)) === true;
-    const state = liveActivityStateFor(spec);
-    if (spec.phase === 'completed' || spec.phase === 'failed') {
-      return (await mod.endActivity(spec.id, state, LIVE_ACTIVITY_RESULT_DISMISS_SEC)) === true;
+  return serial(async () => {
+    try {
+      board.seed(readState(mod));
+      if (spec.phase === 'stopped') {
+        const had = board.has(spec.id);
+        board.remove(spec.id);
+        timeouts.delete(spec.id);
+        return (await draw(mod)) && had;
+      }
+      board.put(liveActivityTaskFor(spec), Date.now());
+      const ongoing = spec.phase !== 'completed' && spec.phase !== 'failed';
+      if (ongoing && spec.timeoutAfterMs > 0) timeouts.set(spec.id, Math.round(spec.timeoutAfterMs / 1000));
+      else timeouts.delete(spec.id);
+      return await draw(mod);
+    } catch {
+      return false;
     }
-    const staleAfterSec = spec.timeoutAfterMs > 0 ? Math.round(spec.timeoutAfterMs / 1000) : 0;
-    return (await mod.startOrUpdateActivity(spec.id, state, staleAfterSec)) === true;
-  } catch {
-    return false;
-  }
+  });
 }
 
-/** Ends the slot's Live Activity at once. */
+/** Takes one task off the Live Activity (it ends with the last one). */
 export async function endLiveActivity(id: string): Promise<void> {
   const mod = nativeModule();
   if (!mod) return;
-  try {
-    await mod.endActivity(id, null, 0);
-  } catch {
-    // Best-effort: iOS ends a forgotten activity itself after eight hours.
-  }
+  await serial(async () => {
+    try {
+      board.seed(readState(mod));
+      if (!board.has(id)) return;
+      board.remove(id);
+      timeouts.delete(id);
+      await draw(mod);
+    } catch {
+      // Best-effort: iOS ends a forgotten activity itself after eight hours.
+    }
+  });
 }
 
-/** Ends every Live Activity (the switch went off). */
+/** Ends the Live Activity (the switch went off). */
 export async function endAllLiveActivities(): Promise<void> {
   const mod = nativeModule();
+  board.clear();
+  timeouts.clear();
   if (!mod) return;
+  await serial(async () => {
+    try {
+      await mod.endAll();
+    } catch {
+      // Best-effort, as above.
+    }
+  });
+}
+
+/**
+ * MC-307: what a button on the activity did, in place of the waiting task's question. `busy` shows the note while the
+ * answer is on its way (the buttons hide); `keep` puts it under the question and leaves the buttons (pressing again can
+ * help); `done` replaces the question and drops the buttons. With `requestId`, only a task asking about that request
+ * changes.
+ */
+export async function noteLiveActivityTask(
+  id: string,
+  note: string,
+  mode: 'busy' | 'keep' | 'done',
+  requestId?: string,
+): Promise<void> {
+  const mod = nativeModule();
+  if (!mod) return;
+  await serial(async () => {
+    try {
+      board.seed(readState(mod));
+      // Only the task still asking about this request: a newer update may already have moved it on.
+      if (requestId !== undefined && board.task(id)?.target?.requestId !== requestId) return;
+      const changed = board.patch(id, (task) => {
+        const { note: _note, actions, target, ...rest } = task;
+        if (mode === 'busy') return { ...task, note };
+        if (mode === 'keep') return { ...rest, contentLine: note, ...(actions ? { actions } : {}), ...(target ? { target } : {}) };
+        return { ...rest, note };
+      });
+      if (changed) await draw(mod);
+    } catch {
+      // The answer stands; only its note on the activity is missing.
+    }
+  });
+}
+
+/** A button pressed on the activity (iOS 17+), as the module reports it. */
+export interface LiveActivityActionEvent extends Record<string, unknown> {
+  token: string;
+}
+
+/**
+ * Listens for the activity's buttons: iOS runs them in the app (woken in the background when it is not running), and the
+ * module hands each one here; `finish` tells iOS the button's work is done.
+ */
+export function listenForLiveActivityActions(handle: (event: Record<string, unknown>) => Promise<void>): () => void {
+  const mod = nativeModule();
+  if (!mod || typeof mod.addListener !== 'function' || typeof mod.startActionDelivery !== 'function') return () => undefined;
+  const subscription = mod.addListener('onLiveAction', (event) => {
+    const token = typeof event['token'] === 'string' ? event['token'] : '';
+    void handle(event)
+      .catch(() => undefined)
+      .finally(() => {
+        try {
+          if (token) mod.finishAction?.(token);
+        } catch {
+          // iOS ends the button's work itself after a while.
+        }
+      });
+  });
   try {
-    await mod.endAll();
+    mod.startActionDelivery();
   } catch {
-    // Best-effort, as above.
+    // An older build without the buttons.
   }
+  return () => subscription.remove();
 }

@@ -10,7 +10,7 @@ import type { WizardModel } from '../shell/botWizardRules';
 import { openLoopCreateEvent, openLoopDetail, type OpenLoopCreateDetail } from './events';
 import {
   addCustomCriterion, buildWorkspaceLoopStartArgs, criterionDetail, editDraftCriterionText, formFromDraft,
-  defaultAfter, lensWords, loopJudges, loopLenses, MAXIMUM_IMPROVE_ROUNDS, removeDraftCriterion, supportsLoopUsageLimitFallback, toggleDraftCriterion, toggleLens,
+  defaultAfter, lensWords, loopJudges, loopLenses, MAXIMUM_IMPROVE_ROUNDS, removeDraftCriterion, RUBRIC_CHARS, supportsLoopUsageLimitFallback, toggleDraftCriterion, toggleLens,
   type LoopAfter, type LoopDraftForm,
 } from './model';
 import type { LoopRecord } from './types';
@@ -501,6 +501,22 @@ export function LoopAfterFields({ after, busy, onChange }: { after: LoopAfter; b
       </div>
       {after.rounds > 0 && after.lenses.length > 0 && <p className="loop-create-hint">{t('loop.ui.create.improveNote')}</p>}
       {after.judge !== 'off' && <p className="loop-create-hint" data-testid="loop-create-judge-note">{t('loop.ui.create.judgeNote')}</p>}
+      {after.judge !== 'off' && (
+        <>
+          <label className="loop-create-after-title" htmlFor="loop-create-rubric">{t('loop.ui.create.rubric')}</label>
+          <textarea
+            id="loop-create-rubric"
+            className="loop-create-textarea"
+            data-testid="loop-create-rubric"
+            value={after.rubric ?? ''}
+            maxLength={RUBRIC_CHARS}
+            placeholder={t('loop.ui.create.rubricPlaceholder')}
+            disabled={busy}
+            onChange={(event) => onChange({ ...after, rubric: event.target.value })}
+          />
+          <p className="loop-create-hint">{t('loop.ui.create.rubricNote')}</p>
+        </>
+      )}
     </div>
   );
 }

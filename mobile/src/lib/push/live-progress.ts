@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 import { redactNotificationText } from '@/lib/push/redact';
 import type {
   MobileLoop,
@@ -625,6 +627,14 @@ function liveActions(
   }
 }
 
+/**
+ * Whether the card's title also shows the step count (`2/5 · name`): on Android 16 and later the card is a platform
+ * Live Update (ProgressStyle), which draws no ring, so the count goes in the title. The older card draws the ring.
+ */
+export function titleCarriesStepCount(): boolean {
+  return Platform.OS === 'android' && Number(Platform.Version) >= 36;
+}
+
 interface BuildCoreInput {
   id: string;
   storageId: string;
@@ -694,6 +704,8 @@ function assembleSpec(input: BuildCoreInput): LiveProgressSpec {
   if (plan.length > 0) {
     ringPercent = input.phase === 'completed' ? 100 : clampPercent(((done + current) / plan.length) * 100);
     ringText = `${input.phase === 'completed' ? plan.length : focus + 1}/${plan.length}`;
+    // Android 16's Live Update card has no ring: its title carries the count, as the app's progress panel does.
+    if (active && titleCarriesStepCount()) stepTitle = `${ringText} · ${stepTitle}`;
   }
   const bar =
     plan.length > 0 && plan.length <= MAX_BAR_STEPS
@@ -1197,6 +1209,8 @@ export function toNativeLiveProgressPayload(spec: LiveProgressSpec): NativeLiveP
       stopCancel: t('phone.push.action.stopCancel'),
       sending: t('phone.push.outcome.sending'),
       failed: t('phone.push.outcome.failed'),
+      groupTasks: t('phone.push.group.tasks', { count: '{count}' }),
+      groupAttention: t('phone.push.group.attention', { count: '{count}' }),
     },
   };
 }
