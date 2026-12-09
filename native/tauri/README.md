@@ -70,7 +70,7 @@ The VS 2022 Build Tools on the development PC are not registered with vswhere, s
 | `--smoke-real-claude` | The smoke sends one real request with the installed `claude` CLI instead (below). Needs `--smoke-test`. |
 | `--read-only` | W9: nothing is written, whatever the build (wins over `--allow-state-write` and the installed release's default). |
 | `--help-capture`, `-language ko\|en\|zh\|ja` | W9-H: the help site's pictures (C#'s `--help-capture`), a smoke run on an empty profile; `-language` defaults to `ko`. |
-| `--perf-scenario` | W9-H: C#'s timing scenario (`scripts/perf-scenario.ps1`); needs `--smoke-test` and an empty profile. |
+| `--perf-scenario` | W9-H: C#'s timing scenario (`scripts/perf-scenario.ps1`); needs `--smoke-test` and an empty profile. MC-299 adds idle, memory, bigState and pushVolume and runs on CI (`.github/workflows/perf.yml`, `docs/performance.md`). |
 | `-Embedding`, `----AppNotificationActivated:…` | W9-F: Action Center's activation of the toast's COM class; the run serves it. |
 | `--update-helper …` | W9-B: the update helper in C#'s grammar (`--staged`, `--install`, `--package`, `--sha256`, `--size`, `--pid`, `--backup`, `--relaunch`), served before any profile, log or window. |
 

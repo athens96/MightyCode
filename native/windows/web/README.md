@@ -44,6 +44,8 @@ The app's one window shows this page; there is no other front end. How to build 
   answer) is timed in the page with `performance.now()` until the animation frame after the DOM shows the result; each phase
   keeps the host's stall probe and adds `pageLongTasks` (PerformanceObserver 'longtask': count, sum, max, over 100/250 ms).
   Each run's `perf-result.json` and `perf.log` go to `release/perf/`.
+  MC-299: `.github/workflows/perf.yml` runs it on GitHub's Mac and Windows runners (idle, memory, bigState, pushVolume:
+  `docs/performance.md`), and `src/app/longTasks.ts` reports the page's long tasks to the host's everyday perf.log line.
 - CI (`.github/workflows/native-tauri.yml`): `npm ci`, `npm run typecheck` and `npm test` here before the app's build, then the
   smoke on Windows and the Mac, its result and logs kept as the `tauri-smoke-<os>` artifact.
 

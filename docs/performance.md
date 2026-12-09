@@ -1,0 +1,81 @@
+# 성능 측정 (MC-299)
+
+앱이 얼마나 빠르고 가벼운지 재는 두 가지: GitHub 호스티드 러너에서 도는 **성능 시나리오**와, 앱이 평소에 `perf.log`에 남기는
+**평소 사용 기록**. 기준값 잡기(MC-300), 병목 고치기(MC-301~303), CI 성능 예산(MC-304)은 이 두 기록을 쓴다.
+
+## 성능 시나리오 (`src-tauri/src/perf.rs`)
+
+`MightyCode --smoke-test --perf-scenario --smoke-exit --profile <빈 폴더>`가 스모크 대신 돈다. 빈 프로필에 Claude 창 4개(창마다 기록
+300개, 끝난 요청 15개)를 만들고 페이지에서 단계마다 시간을 잰다. AI에는 아무것도 보내지 않는다(보내기는 앱 자신의 `--help-demo-cli`가
+바로 답한다). 결과는 프로필의 `perf-result.json`, 단계 표시와 호스트의 느린 단계는 `perf.log`.
+
+### 돌리는 법
+
+- **CI**: `.github/workflows/perf.yml`. Actions 탭에서 *Perf scenario*를 직접 실행(`runs`: OS마다 몇 번)하거나, `release/*` 브랜치에서
+  `main`으로 여는 릴리스 PR에서 돈다. `macos-latest`(Apple silicon)와 `windows-2025`에서 릴리스 빌드(`npm run tauri build -- --no-bundle`,
+  기본 기능의 `dev-harness` 포함)를 만들어 돌리고, 결과를 아티팩트 `perf-result-macos`, `perf-result-windows`로 남긴다. 필수 검사가 아니다.
+  self-hosted Mac 러너는 쓰지 않는다(그 Mac에서는 앱을 하나 더 띄우면 안 된다).
+- **손으로**: `pwsh scripts/perf-scenario.ps1 -Executable <MightyCode 실행 파일> [-Runs N] [-State <폴더>] [-Out <폴더>]`. 실행마다 새
+  프로필에서 돌리고 `perf-result.json`, `perf.log`, 앱 로그를 `<Out>/<시각>-tauri-page-<n>/`(기본 `release/perf/`)에 모아 표로 보인다.
+  `-State`는 `workspace-state.json`이 있는 폴더로, 그 창들을 복사본에서 읽어 잰다(`MIGHTY_PERF_STATE`). 창이 열리므로 도는 동안 컴퓨터를
+  만지지 않는다. 개발 Mac에서는 앱을 하나 더 띄우지 않으므로 돌리지 않는다.
+
+### 순서
+
+한 바퀴는 `idle` → `switchTabsMighty` → `addPane` → `streamMighty` → `sendBlockMighty`. 각 단계 앞에 2초 쉰다. 첫 바퀴가 끝나면
+**큰 상태**를 띄우고 같은 바퀴를 한 번 더 돈다(`bigState`).
+
+- 큰 상태: 긴 대화 창 4개(첫 바퀴와 같은 창), 루프 20개, 알림 200개. 루프는 앱이 처음 읽기 전에 프로필의 `loops.json`에 써 둔 끝난
+  루프 20개(`perf::seed_profile`)다. 루프 스위치가 기본처럼 꺼져 있어 첫 바퀴에는 페이지에 보이지 않고, 큰 상태에서 켠다. 루프마다 창과
+  워크스페이스는 만든 id라 어떤 창도 루프를 돌리지 않는다. 알림은 시나리오의 창들에 붙은 끝난 요청 알림 200개(3개 중 1개는 안 읽음).
+  모두 시나리오의 빈 프로필 안에만 쓴다. 사용자의 상태 파일은 건드리지 않는다.
+
+### `perf-result.json`
+
+C# 0.4.59와 같은 키를 같은 순서로 쓰고(`native/contracts/fixtures/perf-result-csharp-0.4.59.json`, 테스트가 확인), MC-299의 키를 덧붙인다.
+
+| 키 | 뜻 |
+|---|---|
+| `completed`, `startedAt`, `finishedAt`, `errors` | 끝까지 돌았는지, 시각, 페이지·호스트 오류 |
+| `paneCount`, `tabCount`, `totalLogEntries`, `activePaneLogEntries`, `graphRuns`, `windowSize` | 잰 상태 |
+| `phases.<단계>` | 첫 바퀴의 단계들 |
+| `phases.<단계>.ops`, `opMedian`, `opP95`, `opMax`, `capped` | 동작마다 동작에서 DOM이 결과를 보인 다음 프레임까지(ms). 30초에 걸린 동작 수 |
+| `phases.<단계>.stall` | 앱 UI 스레드에 16ms마다 보낸 틱이 늦은 정도: `lateBeyond33SumMs`, `maxLateMs`, `over100`, `over250` |
+| `phases.<단계>.pageLongTasks` | 페이지의 long task(`observed`: 엔진이 Long Tasks API를 지원하는지. WebKit은 `false`라 Mac에서는 0) |
+| `phases.<단계>.memory` | 단계가 끝날 때 상주 메모리: `hostRssMB`(앱 프로세스), `webRssMB`(페이지 엔진 프로세스 합), `webProcesses` |
+| `phases.<단계>.pushVolume` | 단계 동안 호스트 → 페이지 메시지: `pushes`, `bytes`, `bytesPerSecond`, `top`(바이트가 많은 종류 8개: `kind`, `pushes`, `bytes`). 호출의 답은 `result` 종류로 센다 |
+| `phases.idle` | 30초 동안 아무것도 하지 않은 상태(멈춤 탐지 틱도 멈춘다). `seconds`, `host`·`web`마다 `cpuMs`, `cpuPercent`(코어 하나 기준), `wakeups`, `wakeupsPerSecond`, `idleWakeups`, `web.processes`, 그리고 `pageLongTasks`, `memory`, `pushVolume` |
+| `bigState.seeded` | 큰 상태: `panes`, `logEntries`, `loops`, `loopsEnabled`, `notices` |
+| `bigState.phases.<단계>` | 큰 상태에서 다시 잰 단계들(모양은 `phases`와 같다) |
+| `everydayLine` | 시나리오 전체에 대한 평소 사용 기록 한 줄(아래) |
+| `perfLog`, `perfLogSteps` | `perf.log` 경로와 단계별로 더한 호스트의 느린 단계(16ms 이상) |
+| `fullRenders`, `tabSwitchesInPlace`, `paneAddsInPlace`, `gc` | C# 호스트에만 있던 값. Rust 호스트에서는 늘 0 |
+
+**페이지 엔진 프로세스**: Mac은 WKWebView의 `com.apple.WebKit.*`(WebContent, Networking, GPU) 중 시스템이 앱에 책임을 묻는 것
+(`responsibility_get_pid_responsible_for_pid`. launchd가 띄우므로 앱의 자식이 아니다), Windows는 앱 아래의 `msedgewebview2.exe` 전부.
+
+**null이 되는 값**: Windows에는 프로세스별 깨어남 횟수를 싸게 읽을 길이 없어(문맥 전환은 스레드별, `NtQuerySystemInformation`) `wakeups`,
+`wakeupsPerSecond`, `idleWakeups`가 `null`이다. Mac의 `wakeups`는 `ri_interrupt_wkups`, `idleWakeups`는 `ri_pkg_idle_wkups`
+(활성 상태 보기의 "유휴 깨우기")다. 메모리는 Mac은 `ri_resident_size`, Windows는 작업 집합(working set)이다.
+
+## 평소 사용 기록 (`src-tauri/src/perf_meter.rs`)
+
+앱이 평소에 5분마다 `<데이터>/perf.log`에 한 줄을 남긴다. 진단 묶음이 이미 이 파일을 넣으므로(`logs/perf.log`) 사용자의 실제 수치를
+앱을 하나 더 띄우지 않고 얻는다. 어디로도 보내지 않는다. 1MB를 넘으면 `perf.log.1`로 옮기고 새로 쓴다. 스모크에서는 쓰지 않는다(스모크는
+프로필의 파일을 하나하나 비교한다). 성능 시나리오는 끝에 한 줄을 직접 쓴다.
+
+```
+2026-12-09T14:05:00.123     usage   over 300 s | host rss 212.4 MB cpu 0.80% wake 12.1/s | web x3 rss 388.0 MB cpu 1.20% wake 30.2/s | push 1.2 KB/s 3.4/s | long tasks 2 max 180ms sampled
+```
+
+- `host`, `web xN`: 앱 프로세스와 페이지 엔진 프로세스 N개의 상주 메모리, 그동안의 CPU(코어 하나 기준), 초당 깨어남(Windows는 `-`)
+- `push`: 호스트 → 페이지 메시지의 초당 바이트와 초당 개수
+- `long tasks`: 그동안 페이지의 100ms 이상 작업 수와 가장 긴 것. 페이지(`app/longTasks.ts`)가 10초에 한 번까지 `perfLongTasks`로
+  알린다. WebView2는 Long Tasks API로 모두 센다. WebKit에는 그 API가 없어 1초 타이머가 늦은 정도를 재며(100ms 이상이면 그 길이의 작업
+  하나), 타이머가 돌 때 걸친 작업만 보이므로 수와 최댓값이 실제보다 작거나 같다. 이때 줄 끝에 `sampled`가 붙는다. 창이 가려져 있을 때와
+  10초 넘게 늦은 경우(잠자기)는 세지 않는다.
+
+줄에 ` ms `가 없으므로 시나리오의 `perfLogSteps`가 이 줄을 단계로 읽지 않는다.
+
+push 수는 `host.rs`의 메시지 스레드와 `surface.rs`의 push에서 센다: 메시지마다 잠금 한 번과 맵 조회 한 번이고, 처음 본 종류가 아니면
+할당이 없다.

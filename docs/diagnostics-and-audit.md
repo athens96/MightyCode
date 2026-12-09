@@ -22,7 +22,7 @@
 | `settings-summary.json` | `summary::settings_summary`: 워크스페이스 수(원격, SSH, 샌드박스, 창 worktree 모드, 이슈 트래커, MightyWork 연결), 창 수(제공자별, 상태별), 켜진 기능(상태 줄, 완료 알림, CLI·플러그인 자동 업데이트·로그인, 체크리스트, 다른 워크스페이스 참조, 직접 사용량 조회, 앱 자동 업데이트, 업데이트 주소를 바꿨는지, 단계별 모델·모델 기본값이 있는지), 휴대폰(켜짐, 직접 연결, 예전 앱 허용, 공유한 것만, 릴레이 주소를 바꿨는지), 화면(언어, 테마, 배치). 이름·경로·주소·키는 넣지 않는다 |
 | `logs/host.log`, `logs/host.log.1` | 앱 로그와 그 앞 파일(`LogFile::dir`, 보통 `<데이터>/tauri-logs`) |
 | `logs/daemon.log` | 백그라운드 봇(`<데이터>/daemon/daemon.log`) |
-| `logs/startup.log`, `logs/perf.log` | 시작 단계와 성능 기록(`<데이터>/`) |
+| `logs/startup.log`, `logs/perf.log` | 시작 단계와 성능 기록(`<데이터>/`. perf.log의 5분마다 한 줄은 [performance.md](performance.md)) |
 
 로그는 각각 마지막 2MB(`MAX_LOG_BYTES`)만, 잘렸으면 첫 줄바꿈 뒤부터 넣는다. 없는 로그는 `notFound`에 이름만 적는다. 대화, 요청과 답, 파일 내용, 워크스페이스·창 이름, 경로, 환경 변수는 넣지 않는다.
 
