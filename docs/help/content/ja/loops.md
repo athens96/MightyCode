@@ -81,6 +81,7 @@ section: loops
 
 - **{{ui:loop.ui.create.improve}}**: {{ui:loop.ui.lens.security}}、{{ui:loop.ui.lens.correctness}}、{{ui:loop.ui.lens.performance}}、{{ui:loop.ui.lens.ux}}のうち選んだ観点ごとにボットがもう1ターン作業し、すべての基準をもう一度確認します。失敗した場合はその改善だけを元に戻すので、合格した状態は保たれます。
 - **{{ui:loop.ui.create.judge}}**: 基準に合格した後、別のエージェントが目標と変更内容を読み取り専用で見て、目標を達成したかを判定します。不足と判定されると、その理由を付けて修正の反復をもう一度行います。{{ui:loop.ui.create.judgeAuto}}の場合、作業したエージェントとは別の会社のエージェントに目標と変更内容(秘密に見える行は伏せます)が送信されることがあります。送信したくない場合は{{ui:loop.ui.create.judgeOff}}を選んでください。
+- **{{ui:loop.ui.create.rubric}}**: 判定のときに一緒に確かめる基準を1行に1つずつ書きます(任意)。判定するエージェントが各項目を目標の一部として確かめます。ループの開始時にループの記録に保存されるため作業するボットは変更できず、判定をオフにすると送信しません。
 
 ## 結果を見てマージする {#finish}
 ループが終わると、{{ui:loop.ui.final.title}}に目標、行ったこと、変わったもの、基準ごとの結果、変更されたファイルが表示されます。{{ui:loop.ui.report.copy}}ボタンは要約をMarkdownでコピーします。

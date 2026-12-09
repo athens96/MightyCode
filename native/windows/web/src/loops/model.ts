@@ -484,9 +484,14 @@ export interface LoopAfter {
   lenses: LoopLens[];
   rounds: number;
   judge: string;
+  /** The person's rubric for the judge: what "reached" means beyond the goal's words. Sent only with a judge. */
+  rubric?: string;
 }
 
-export const defaultAfter: LoopAfter = { lenses: [...loopLenses], rounds: 1, judge: 'auto' };
+/** The longest rubric the host takes (loops.rs RUBRIC_CHARS); the field stops typing there. */
+export const RUBRIC_CHARS = 6_000;
+
+export const defaultAfter: LoopAfter = { lenses: [...loopLenses], rounds: 1, judge: 'auto', rubric: '' };
 
 /** Ticks or unticks a lens, keeping the order they run in. */
 export function toggleLens(after: LoopAfter, lens: LoopLens): LoopAfter {
@@ -844,6 +849,7 @@ export function buildWorkspaceLoopStartArgs(
     usageLimitFallback && usageLimitFallback.trim() !== '' && usageLimitFallback.trim() !== 'off'
       ? usageLimitFallback.trim()
       : undefined;
+  const rubric = after.judge !== 'off' ? (after.rubric ?? '').trim() : '';
   return {
     ok: true,
     args: {
@@ -853,6 +859,7 @@ export function buildWorkspaceLoopStartArgs(
       ...(model ? { model } : {}),
       improve,
       judge: after.judge,
+      ...(rubric ? { rubric } : {}),
       ...(fallback ? { usageLimitFallback: fallback } : {}),
     },
   };
