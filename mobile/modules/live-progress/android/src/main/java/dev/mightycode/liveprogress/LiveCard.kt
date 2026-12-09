@@ -24,6 +24,9 @@ internal data class CardTexts(
   val stopCancel: String,
   val sending: String,
   val failed: String,
+  /** A group summary's title (MC-306): "작업 {count}개", and " · 확인 필요 {count}" while cards wait. */
+  val groupTasks: String,
+  val groupAttention: String,
 )
 
 /**
@@ -167,7 +170,9 @@ internal class LiveCard(val raw: Map<String, Any?>) {
     get() {
       val t = map("texts")
       fun s(key: String) = t[key] as? String ?: ""
-      return CardTexts(s("stopPrompt"), s("stopConfirm"), s("stopCancel"), s("sending"), s("failed"))
+      return CardTexts(
+        s("stopPrompt"), s("stopConfirm"), s("stopCancel"), s("sending"), s("failed"), s("groupTasks"), s("groupAttention"),
+      )
     }
 
   val segments: List<TrackSegment>

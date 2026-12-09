@@ -22,7 +22,7 @@ import {
   activeLoopForPane, addCustomCriterion, buildLoopStartArgs, buildWorkspaceLoopStartArgs, criterionDetail, normalizeCheckFolder, editDraftCriterionText, drivenMinutes, elapsedMinutes,
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
   iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
-  defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, rowChip, stateChip, toggleDraftCriterion, toggleLens,
+  defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, RUBRIC_CHARS, rowChip, stateChip, type LoopAfter, toggleDraftCriterion, toggleLens,
   formatElapsed, loopContinues, loopMergeAction, MERGE_ATTEMPTS, mergeStepActive, mergeStepLine, loopOfBotPane, loopOffersResolve, loopReview, offersDiscard, loopStages, progressLine, progressWords, verdictChip,
 } from './model';
 import { buildLoopReport } from './report';
@@ -397,6 +397,16 @@ describe('loop create-sheet logic (MC-119)', () => {
     expect(asked({ lenses: ['ux'], rounds: 2, judge: 'codex' })).toEqual({ improve: { lenses: ['ux'], rounds: 2 }, judge: 'codex' });
     expect(asked({ ...defaultAfter, rounds: 0, judge: 'off' })).toEqual({ improve: null, judge: 'off' });
     expect(asked({ ...defaultAfter, lenses: [] }).improve).toBeNull();
+    // MC-295: the rubric goes with the start only when someone judges and it says something.
+    const rubricOf = (after: LoopAfter) => {
+      const res = buildWorkspaceLoopStartArgs(at, base, after);
+      if (!res.ok) throw new Error(res.errorKey);
+      return res.args.rubric;
+    };
+    expect(rubricOf(defaultAfter)).toBeUndefined();
+    expect(rubricOf({ ...defaultAfter, rubric: '  - Errors show a message\n' })).toBe('- Errors show a message');
+    expect(rubricOf({ ...defaultAfter, rubric: '   ' })).toBeUndefined();
+    expect(rubricOf({ ...defaultAfter, judge: 'off', rubric: '- Errors show a message' })).toBeUndefined();
     const without = toggleLens(defaultAfter, 'security');
     expect(without.lenses).toEqual(['correctness', 'performance', 'ux']);
     expect(toggleLens(without, 'security').lenses).toEqual([...loopLenses]);
@@ -870,6 +880,9 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect(draw()).toContain('data-testid="loop-create-judge-note"');
     expect(draw({ ...defaultAfter, judge: 'off' })).not.toContain('data-testid="loop-create-judge-note"');
     expect(draw().match(/data-testid="loop-create-lens-/g)).toHaveLength(loopLenses.length);
+    expect(draw()).toContain('data-testid="loop-create-rubric"');
+    expect(draw()).toContain(`maxLength="${RUBRIC_CHARS}"`);
+    expect(draw({ ...defaultAfter, judge: 'off' })).not.toContain('data-testid="loop-create-rubric"');
   });
 
   it('MC-139: the dev host starts what the sheet sends: a workspace, with what follows a pass', async () => {

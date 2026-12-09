@@ -1,9 +1,11 @@
+import { Platform } from 'react-native';
 import notifee from 'react-native-notify-kit';
 
 import { t } from '@/lib/i18n';
 import { answerFromNotification, type PermissionBody } from '@/lib/push/actions';
 import { isDeviceLocked } from '@/lib/push/device-lock';
 import { withHostClient } from '@/lib/push/host-lease';
+import { listenForLiveActivityActions, noteLiveActivityTask } from '@/lib/push/live-activity';
 import type { LiveActionId } from '@/lib/push/live-progress';
 import { showNativeLiveOutcome } from '@/lib/push/live-progress-native';
 import { PUSH_BUTTONS, type PushButtons } from '@/lib/push/message';
@@ -174,10 +176,13 @@ async function settleAttentionNotifications(event: LiveActionEvent, body: string
     const notification = entry.notification as Parameters<typeof notifee.displayNotification>[0] | undefined;
     const data = notificationData(notification?.data as Record<string, unknown> | undefined);
     if (!notification || data === null || data.storageId !== event.storageId || data.requestId !== event.requestId) continue;
+    // iOS: the alert's buttons come from its category, so the note drops the category and replaces the alert quietly.
+    const { categoryId: _category, ...ios } = notification.ios ?? {};
     await notifee.displayNotification({
       ...notification,
       body,
       android: { ...notification.android, onlyAlertOnce: true, actions: [] },
+      ...(notification.ios ? { ios: { ...ios, interruptionLevel: 'passive' as const } } : {}),
     });
   }
 }
@@ -202,4 +207,41 @@ export async function runLiveCardAction(data: unknown, deps: LiveActionDeps = ho
       // The answer stands; only the other notification's note is missing.
     }
   }
+}
+
+/**
+ * iOS asks for the unlock before it runs a Live Activity button (`requiresAuthentication`), and in the background the
+ * app-state check (device-lock.ts) would always read "locked".
+ */
+const activityDeps: LiveActionDeps = { ...hostDeps, isDeviceLocked: () => false };
+
+/**
+ * MC-307: an answer button on the iPhone's Live Activity (iOS 17+). The task says "보내는 중…" while the answer goes to the
+ * host on the pairing it was shown for, then what happened, as the Android card does (`runLiveCardAction`).
+ */
+export async function runLiveActivityAction(data: unknown, deps: LiveActionDeps = activityDeps): Promise<void> {
+  const event = parseLiveActionEvent(data);
+  if (event === null || !ANSWERS.includes(event.action)) return;
+  await noteLiveActivityTask(event.cardId, t('phone.push.outcome.sending'), 'busy', event.requestId);
+  let outcome: LiveOutcome | null;
+  try {
+    outcome = await performLiveAction(deps, event);
+  } catch {
+    outcome = 'sendFailed';
+  }
+  if (outcome === null) return;
+  const update = liveOutcomeUpdate(outcome);
+  await noteLiveActivityTask(event.cardId, update.body, update.keepActions ? 'keep' : 'done', event.requestId);
+  if (outcome === 'locked') return;
+  try {
+    await settleAttentionNotifications(event, update.body);
+  } catch {
+    // The answer stands; only the other notification's note is missing.
+  }
+}
+
+/** Registered in index.js, so a button that woke the app in the background is heard before anything mounts. */
+export function listenForLiveCardActions(): () => void {
+  if (Platform.OS !== 'ios') return () => undefined;
+  return listenForLiveActivityActions(runLiveActivityAction);
 }

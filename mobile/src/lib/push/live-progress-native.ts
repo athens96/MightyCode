@@ -54,7 +54,16 @@ export interface NativeLiveProgressPayload {
   /** Passed to the button's headless task; ids only, never a secret. "" when absent. */
   target: { storageId: string; sessionId: string; requestId: string; runId: string; buttons: string };
   /** The words the module shows by itself: the 멈출까요? card, and while a button's answer is on its way. */
-  texts: { stopPrompt: string; stopConfirm: string; stopCancel: string; sending: string; failed: string };
+  texts: {
+    stopPrompt: string;
+    stopConfirm: string;
+    stopCancel: string;
+    sending: string;
+    failed: string;
+    /** A group summary's title (MC-306), with `{count}` left for the module to fill: "작업 {count}개", "확인 필요 {count}". */
+    groupTasks: string;
+    groupAttention: string;
+  };
 }
 
 export interface MightyLiveProgressNativeModule {

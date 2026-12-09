@@ -23,7 +23,13 @@ import { answerFromNotification } from '@/lib/push/actions';
 import { isDeviceLocked } from '@/lib/push/device-lock';
 import { loadedHosts, withHostClient } from '@/lib/push/host-lease';
 import { ensureIosCategories, iosCategoryFor } from '@/lib/push/ios-categories';
-import { endAllLiveActivities, endLiveActivity, isLiveActivitySupported, showLiveActivity } from '@/lib/push/live-activity';
+import {
+  endAllLiveActivities,
+  endLiveActivity,
+  isLiveActivitySupported,
+  noteLiveActivityTask,
+  showLiveActivity,
+} from '@/lib/push/live-activity';
 import {
   buildLiveProgressSpec,
   buildSettledProgressSpec,
@@ -569,6 +575,10 @@ export async function handleNotificationEvent({ type, detail }: Event, open?: (p
   // MC-285: the live card asking about the same request shows the answer too, without its buttons.
   if (outcome !== 'locked' && data.requestId !== undefined && Platform.OS === 'android') {
     showNativeLiveOutcome(liveSlotId(data.storageId, data.sessionId), LIVE_NOTIFICATION_TAG, update.body, false, data.requestId);
+  }
+  // MC-307: the same on the iPhone's Live Activity, whose task drops its buttons.
+  if (outcome !== 'locked' && data.requestId !== undefined && Platform.OS === 'ios') {
+    await noteLiveActivityTask(liveSlotId(data.storageId, data.sessionId), update.body, 'done', data.requestId);
   }
   // iOS: the note replaces the alert quietly, and keeps the buttons only when they still work.
   const { categoryId, ...iosRest } = notification.ios ?? {};

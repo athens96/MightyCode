@@ -81,6 +81,7 @@ section: loops
 
 - **{{ui:loop.ui.create.improve}}**：在 {{ui:loop.ui.lens.security}}、{{ui:loop.ui.lens.correctness}}、{{ui:loop.ui.lens.performance}}、{{ui:loop.ui.lens.ux}} 中，每选一个视角，机器人就多工作一个回合，并重新检查所有标准。如果检查失败，只会撤销那一次改进，因此通过的状态会保持不变。
 - **{{ui:loop.ui.create.judge}}**：标准通过后，由另一个代理以只读方式查看目标和更改内容，判定目标是否达成。如果判定为不足，会附上理由再进行一次修复迭代。选择 {{ui:loop.ui.create.judgeAuto}} 时，目标和更改内容（看起来像机密的行会被遮盖）可能会发送给与执行工作的代理不同公司的代理。不想发送时请选择 {{ui:loop.ui.create.judgeOff}}。
+- **{{ui:loop.ui.create.rubric}}**：可选，每行写一条判定时一并检查的标准。判定的代理会把每一条当作目标的一部分来检查。它在循环开始时保存在循环记录中，执行工作的机器人无法更改；关闭判定时不会发送。
 
 ## 查看结果并合并 {#finish}
 循环结束后，{{ui:loop.ui.final.title}} 会显示目标、做了什么、改了什么、每条标准的结果以及更改的文件。{{ui:loop.ui.report.copy}} 按钮会把摘要以 Markdown 形式复制。

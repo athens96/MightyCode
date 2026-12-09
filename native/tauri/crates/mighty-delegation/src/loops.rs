@@ -871,6 +871,10 @@ pub struct LoopRecord {
     /// MC-138: who judges the goal once the criteria pass: an agent, "auto" (another one than the loop's), or nobody (None).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judge: Option<String>,
+    /// The person's rubric for the judge: what "reached" means beyond the goal's words (quality bar, cases that must hold). It is fixed
+    /// at the start and kept in the record, never read from the work's files, so the agent being judged cannot rewrite it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rubric: Option<String>,
     /// MC-138: what the judges said, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub judgements: Vec<Judgement>,
@@ -1156,6 +1160,7 @@ impl LoopRecord {
             improvements: Vec::new(),
             improve_end: None,
             judge: None,
+            rubric: None,
             judgements: Vec::new(),
             judged_before: 0,
             merged_commit: None,

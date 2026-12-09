@@ -81,6 +81,7 @@ Two things can be chosen under {{ui:loop.ui.create.after}} when you start.
 
 - **{{ui:loop.ui.create.improve}}**: for each lens you choose among {{ui:loop.ui.lens.security}}, {{ui:loop.ui.lens.correctness}}, {{ui:loop.ui.lens.performance}} and {{ui:loop.ui.lens.ux}}, the bot works one more turn and every criterion is checked again. If a check fails, only that improvement is undone, so the passing state is kept.
 - **{{ui:loop.ui.create.judge}}**: after the criteria pass, another agent reads the goal and the changes, read-only, and judges whether the goal was met. If it says no, its reason goes into another repair iteration. With {{ui:loop.ui.create.judgeAuto}}, the goal and the changes (lines that look like secrets are masked) may be sent to an agent from a different company than the one that did the work. Choose {{ui:loop.ui.create.judgeOff}} to send nothing.
+- **{{ui:loop.ui.create.rubric}}**: optional items, one per line, for the judge to check as part of the goal. They are saved with the loop when it starts, so the bot doing the work cannot change them, and they are not sent when judging is off.
 
 ## Reading the result and merging {#finish}
 When a loop ends, {{ui:loop.ui.final.title}} shows the goal, what was done, what changed, the result of each criterion and the changed files. {{ui:loop.ui.report.copy}} copies the summary as Markdown.
