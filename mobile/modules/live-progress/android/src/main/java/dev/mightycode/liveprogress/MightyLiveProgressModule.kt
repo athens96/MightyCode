@@ -5,7 +5,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
-import androidx.core.app.NotificationManagerCompat
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
@@ -57,7 +56,7 @@ class MightyLiveProgressModule : Module() {
 
     Function("showProgress") { payload: Map<String, Any?> ->
       val context = appContext.reactContext ?: return@Function false
-      LiveCardNotifier.post(context, LiveCard(payload))
+      LiveCardNotifier.post(context, LiveCard(payload), fromApp = true)
     }
 
     Function("showOutcome") { id: String, tag: String, text: String, keepActions: Boolean, requestId: String? ->
@@ -67,32 +66,12 @@ class MightyLiveProgressModule : Module() {
 
     Function("cancel") { id: String, tag: String? ->
       val context = appContext.reactContext ?: return@Function false
-      try {
-        NotificationManagerCompat.from(context).cancel(
-          tag?.takeIf { it.isNotBlank() } ?: DEFAULT_TAG,
-          LiveCardNotifier.stableNotificationId(id),
-        )
-        true
-      } catch (_: Throwable) {
-        false
-      }
+      LiveCardNotifier.cancel(context, id, tag?.takeIf { it.isNotBlank() } ?: DEFAULT_TAG)
     }
 
     Function("cancelAll") {
       val context = appContext.reactContext ?: return@Function false
-      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return@Function false
-      try {
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-          ?: return@Function false
-        for (active in manager.activeNotifications) {
-          if (active.tag == DEFAULT_TAG) {
-            manager.cancel(active.tag, active.id)
-          }
-        }
-        true
-      } catch (_: Throwable) {
-        false
-      }
+      LiveCardNotifier.cancelAll(context)
     }
   }
 }

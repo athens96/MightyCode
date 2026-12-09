@@ -245,6 +245,9 @@ describe('the running card (B + A)', () => {
       stopCancel: '취소',
       sending: '보내는 중…',
       failed: t('phone.push.outcome.failed'),
+      // MC-306: the group summary's words, `{count}` left for the module.
+      groupTasks: '작업 {count}개',
+      groupAttention: '확인 필요 {count}',
     });
     // The payload carries ids, never a pairing's secrets.
     expect(JSON.stringify(payload)).not.toMatch(/token|pairingKey|secret/i);

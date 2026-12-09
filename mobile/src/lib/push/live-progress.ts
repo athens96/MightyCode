@@ -1209,6 +1209,8 @@ export function toNativeLiveProgressPayload(spec: LiveProgressSpec): NativeLiveP
       stopCancel: t('phone.push.action.stopCancel'),
       sending: t('phone.push.outcome.sending'),
       failed: t('phone.push.outcome.failed'),
+      groupTasks: t('phone.push.group.tasks', { count: '{count}' }),
+      groupAttention: t('phone.push.group.attention', { count: '{count}' }),
     },
   };
 }

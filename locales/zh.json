@@ -5639,6 +5639,8 @@
   "phone.push.progress.stepSummary": "第 {step}/{total} 步 · {phase}",
   "phone.push.progress.percentSummary": "{phase} · {percent}%",
   "phone.push.progress.more": "还有 {count} 步",
+  "phone.push.group.tasks": "{count} 个任务",
+  "phone.push.group.attention": "{count} 个待确认",
   "phone.push.action.stop": "停止",
   "phone.push.action.stopCancel": "取消",
   "phone.push.action.stopPrompt": "要停止吗？",
