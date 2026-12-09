@@ -16,9 +16,30 @@ export interface PushSendOptions {
   readonly ttlSecs?: number;
 }
 
+/**
+ * MC-287: one Live Activity update. `contentState` is the activity's state as the relay builds it (the host's sealed board and
+ * empty neutral fields: the relay, FCM and APNs read no task); the times are seconds since the epoch.
+ */
+export interface LiveActivityPush {
+  readonly contentState: Readonly<Record<string, unknown>>;
+  readonly event: 'update' | 'end';
+  readonly timestamp: number;
+  readonly staleDate?: number;
+  readonly dismissalDate?: number;
+  /** 10 or 5 (APNs budgets 10). */
+  readonly priority: 5 | 10;
+  /** `<bundle id>.push-type.liveactivity`. */
+  readonly topic: string;
+}
+
 /** Delivers one data-only message to one FCM registration token. */
 export interface PushSender {
   send(fcmToken: string, data: Readonly<Record<string, string>>, options?: PushSendOptions): Promise<PushSendResult>;
+  /**
+   * MC-287: one Live Activity update through the phone's FCM token to its activity's token. `invalid-token` here means the
+   * activity's token: the phone's FCM token is not judged by it.
+   */
+  sendLiveActivity?(fcmToken: string, liveActivityToken: string, push: LiveActivityPush): Promise<PushSendResult>;
 }
 
 export interface ServiceAccount {
@@ -151,6 +172,47 @@ export class FcmHttpV1Core implements PushSender {
     data: Readonly<Record<string, string>>,
     options?: PushSendOptions,
   ): Promise<PushSendResult> {
+    const ttlSecs = options?.ttlSecs !== undefined && Number.isFinite(options.ttlSecs) && options.ttlSecs > 0
+      ? Math.min(3600, Math.floor(options.ttlSecs))
+      : 3600;
+    const androidConfig: Record<string, string> = { priority: 'HIGH', ttl: `${ttlSecs}s` };
+    if (options?.collapseKey !== undefined && options.collapseKey !== '') {
+      androidConfig['collapse_key'] = options.collapseKey;
+    }
+    return this.#post({
+      token: fcmToken,
+      data,
+      android: androidConfig,
+      apns: {
+        headers: { 'apns-priority': '10' },
+        payload: { aps: { 'content-available': 1, 'mutable-content': 1 } },
+      },
+    });
+  }
+
+  /**
+   * MC-287: FCM HTTP v1 sends a Live Activity update when `apns.live_activity_token` is set: the message still names the phone's
+   * FCM token, and APNs takes the `liveactivity` push type on the activity's topic.
+   */
+  async sendLiveActivity(fcmToken: string, liveActivityToken: string, push: LiveActivityPush): Promise<PushSendResult> {
+    const aps: Record<string, unknown> = { timestamp: push.timestamp, event: push.event, 'content-state': push.contentState };
+    if (push.staleDate !== undefined) aps['stale-date'] = push.staleDate;
+    if (push.dismissalDate !== undefined) aps['dismissal-date'] = push.dismissalDate;
+    return this.#post({
+      token: fcmToken,
+      apns: {
+        live_activity_token: liveActivityToken,
+        headers: {
+          'apns-priority': String(push.priority),
+          'apns-push-type': 'liveactivity',
+          'apns-topic': push.topic,
+        },
+        payload: { aps },
+      },
+    });
+  }
+
+  async #post(message: Record<string, unknown>): Promise<PushSendResult> {
     let access: string;
     try {
       access = await this.#accessToken();
@@ -163,28 +225,11 @@ export class FcmHttpV1Core implements PushSender {
     this.#tokenFailing = false;
     let response: Awaited<ReturnType<FetchLike>>;
     let error: FcmError = { codes: [], namesToken: false };
-    const ttlSecs = options?.ttlSecs !== undefined && Number.isFinite(options.ttlSecs) && options.ttlSecs > 0
-      ? Math.min(3600, Math.floor(options.ttlSecs))
-      : 3600;
-    const androidConfig: Record<string, string> = { priority: 'HIGH', ttl: `${ttlSecs}s` };
-    if (options?.collapseKey !== undefined && options.collapseKey !== '') {
-      androidConfig['collapse_key'] = options.collapseKey;
-    }
     try {
       response = await this.#fetch(`https://fcm.googleapis.com/v1/projects/${this.#account.projectId}/messages:send`, {
         method: 'POST',
         headers: { authorization: `Bearer ${access}`, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          message: {
-            token: fcmToken,
-            data,
-            android: androidConfig,
-            apns: {
-              headers: { 'apns-priority': '10' },
-              payload: { aps: { 'content-available': 1, 'mutable-content': 1 } },
-            },
-          },
-        }),
+        body: JSON.stringify({ message }),
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
       if (response.status === 200) return { kind: 'sent' };
