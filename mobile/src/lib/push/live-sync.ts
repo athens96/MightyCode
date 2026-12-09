@@ -116,6 +116,8 @@ export function createLiveProgressSync(
       // 2. Active running / waiting user sessions (skip panes already represented by a running loop).
       for (const session of state.sessions) {
         if (isAgentIOPane(session.kind)) continue;
+        // A shell pane is "running" for as long as its command runs (a dev server for days): that is no agent's work.
+        if (session.kind === 'shell') continue;
         if (snapshot.isWorkspaceMuted(host.id, session.workspaceId)) continue;
         if (
           snapshot.viewing !== null &&
