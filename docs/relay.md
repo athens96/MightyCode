@@ -183,14 +183,16 @@ QR/문자열: `mightycode://pair?v=2&sid=<serverId>&pk=<b64url 공개키>&relay=
 
 | 메서드 · 경로 | 인증 | 본문 | 성공 | 오류(`{ "error": "<code>" }`) |
 |---|---|---|---|---|
-| `POST /push/v1/handles` | 없음 | `{ fcmToken }` | 201 `{ handle, secret }` | 400 `bad-request` · 429 `rate-limited` · 503 `full` |
-| `PUT /push/v1/handles/{handle}` | `Authorization: Bearer <secret>` | `{ fcmToken }` | 204 | 400 · 404 `unknown-handle` · 429 |
+| `POST /push/v1/handles` | 없음 | `{ fcmToken, liveActivityToken? }` | 201 `{ handle, secret }` | 400 `bad-request` · 429 `rate-limited` · 503 `full` |
+| `PUT /push/v1/handles/{handle}` | `Authorization: Bearer <secret>` | `{ fcmToken, liveActivityToken? }` | 204 | 400 · 404 `unknown-handle` · 429 |
 | `DELETE /push/v1/handles/{handle}` | `Authorization: Bearer <secret>` | | 204 | 404 · 429 |
 | `POST /push/v1/send` | `Authorization: Bearer <hostToken>` | `{ serverId, handle, payload }` | 202 `{ ok: true }` | 400 · 401 `unauthorized` · 403 `foreign-handle` · 404 `unknown-handle` · 410 `token-gone` · 413 `too-large` · 429 `rate-limited` · 502 `fcm-failed` · 503 `push-unavailable` |
+| `POST /push/v1/live` (Cloudflare 릴레이만) | `Authorization: Bearer <hostToken>` | `{ serverId, handle, payload, event: "update", timestamp, priority: 5\|10, staleDate? }` | 202 `{ ok: true }` | 400 · 401 · 403 · 404 · 409 `no-live-activity` · 410 `live-activity-gone` · 413 · 429 · 502 `fcm-failed` · 503 |
 
 - **핸들**과 **비밀**은 각각 32 무작위 바이트 base64url(43자)이다. 폰은 핸들을 페어링된 호스트에게만(m1 `POST /m1/push/register`) 주고, 비밀은 자기만 갖는다. 비밀 없이는 핸들의 토큰을 바꾸거나 지울 수 없다. 릴레이는 비밀의 SHA-256만 저장한다.
 - **호스트 인증**은 제어 소켓과 같다: `SHA-256(hostToken) == serverId`. 릴레이는 핸들을 처음 보낸 `serverId`에 묶고, 다른 `serverId`의 전송은 403이다. 폰은 호스트마다 다른 핸들을 받는다.
 - **FCM 메시지**: 데이터 전용 `{ v: "1", h: <handle>, p: <payload> }`, `android.priority: HIGH`, `ttl: 3600s`. `payload`는 `^[A-Za-z0-9_-]{24,3072}$`.
+- **Live Activity 갱신**(MC-287): iPhone은 핸들 등록·갱신에 Live Activity 푸시 토큰(`liveActivityToken`, 16진수, `null`이면 지움, 빠지면 그대로)을 함께 줄 수 있다. `POST /push/v1/live`는 그 토큰으로 FCM HTTP v1 `apns.live_activity_token` 메시지를 보낸다: 헤더 `apns-push-type: liveactivity`, `apns-topic: <번들>.push-type.liveactivity`(번들은 `APNS_BUNDLE_ID`, 기본 `xyz.woorizip.mightycode`), `apns-priority`는 호스트가 준 값(기다림·완료 10, 나머지 5), `aps`는 `{ timestamp, event, content-state: { tasks: [], summary: "", more: 0, moreLine: "", sealed: <payload> }, stale-date? }`. `payload`는 호스트가 폰 키로 봉인한 작업판(AAD `mighty-live-v1:<handle>`, `^[A-Za-z0-9_-]{24,3400}$`)이라 릴레이·Google·Apple은 작업 이름을 읽을 수 없다. 토큰이 없으면 409, FCM이 토큰을 무효라고 하면 Live Activity 토큰만 지우고 410으로 답한다(핸들은 그대로). 호스트는 이 두 응답이나 404를 받으면 폰이 다시 등록할 때까지 그 폰에 Live Activity를 보내지 않는다. 한도는 `/push/v1/send`와 같이 센다. Node 릴레이에는 이 라우트가 없다(404).
 - **토큰 정리**: FCM이 토큰 자체를 무효라고 할 때만(`UNREGISTERED`, 또는 등록 토큰을 지목한 `INVALID_ARGUMENT`) 릴레이가 핸들을 지우고 410으로 답한다. 호스트는 410·404·403을 받으면 그 기기의 핸들을 지운다. `SENDER_ID_MISMATCH`(서비스 계정 키가 앱과 다른 Firebase 프로젝트), 오류 코드 없는 404·`NOT_FOUND`, 토큰을 지목하지 않은 `INVALID_ARGUMENT`는 릴레이 설정 문제라 핸들을 두고 502 `{ error: "fcm-failed", fcmError: <FCM 오류 코드> }`로 답하며, 로그에는 FCM 오류 코드만 남긴다(핸들·토큰 없음). FCM이 바쁘면(429·5xx) 502와 `Retry-After`다.
 - **전체 전송 한도**: serverId별·IP별 한도를 먼저 세고, 핸들이 그 serverId에 묶여 FCM까지 갈 때만 전체 한도를 쓴다. 모르는 핸들(404)·남의 핸들(403)은 전체 한도를 쓰지 않는다.
 - **FCM 연결**: FCM 요청과 액세스 토큰 교환은 각각 10초 안에 끝나야 한다(넘으면 502와 `Retry-After`). 액세스 토큰 교환이 실패하기 시작하면 `[push] FCM access token exchange failing`, 다시 되면 `[push] FCM access token exchange working again`을 한 번씩만 남긴다.
