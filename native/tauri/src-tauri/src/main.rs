@@ -91,6 +91,7 @@ mod pane_worktree;
 mod panes;
 #[cfg(feature = "dev-harness")]
 mod perf;
+mod perf_meter;
 mod phone;
 mod phone_bots;
 mod phone_loops;
@@ -620,6 +621,11 @@ fn main() {
     });
     #[cfg(not(feature = "dev-harness"))]
     let smoke: Option<Smoke> = None;
+    // MC-299: the perf scenario's loops, in its empty profile before the app first reads them (perf.rs `seed_profile`).
+    #[cfg(feature = "dev-harness")]
+    if options.smoke_test && options.perf_scenario {
+        perf::seed_profile(&data_dir);
+    }
     let theme = snapshot.theme().to_string();
     let mut parts = Some((state, banner, log, smoke));
     let debugging_port = options.remote_debugging_port;
@@ -777,6 +783,8 @@ fn main() {
             retention_gc::start_background_tasks(&host);
             app_update::start(&host, &platform);
             host.start_clocks();
+            // MC-299: the everyday line in perf.log every 5 minutes (perf_meter.rs; not in a smoke).
+            perf_meter::start(&host);
             // Mac stage: the menu bar (menu.rs, M-F; nothing on Windows, Tauri's default macOS menu until then).
             if let Err(error) = menu::install(app.handle()) {
                 host.log.line(&format!("menu: {error}"));

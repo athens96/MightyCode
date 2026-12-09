@@ -19,12 +19,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use mighty_core::graph::MightyGraphRun;
 use mighty_core::model::{AgentActivity, LogEntry, RunSession};
 use mighty_core::wire;
+use mighty_delegation::loops::{Criterion, Iteration, LoopPhase, LoopRecord, LoopState, LoopStop};
+use mighty_platform::usage::{ProcessUsage, Rate, rate};
 use mighty_run::RunEvent;
 use mighty_run::model::CliCommand;
 use serde_json::{Map, Value, json};
@@ -42,6 +44,11 @@ const STREAM_SECONDS: u64 = 8;
 const EVENTS_PER_SECOND: u64 = 25;
 const TYPING_EVERY_MS: f64 = 500.0;
 const SENDS: usize = 10;
+/// MC-299: the idle phase's length.
+const IDLE_SECONDS: u64 = 30;
+/// MC-299: the big state's loops (written before the app reads its loops, switched off until `bigState`) and notices.
+const BIG_LOOPS: usize = 20;
+const BIG_NOTICES: usize = 200;
 
 /// The page's half of the scenario, installed once (C# `PerfPageHelper`, as it is).
 const PAGE_HELPER: &str = "(() => { if (window.__perf) return true; const p = window.__perf = { longTasks: [], observing: false, frame: () => new Promise(r => requestAnimationFrame(() => r())), \
@@ -201,20 +208,33 @@ impl Stalls {
 
 /// The probe: a tick asked of the app's UI thread (Tauri's main thread) 16 ms after the last one ran; each tick's lateness is the time
 /// since the last one less the 16 ms asked for. The system timer's 15.6 ms step makes an idle tick some 15 ms late, which is why only
-/// lateness beyond 33 ms is summed (C#'s note, the same here).
+/// lateness beyond 33 ms is summed (C#'s note, the same here). MC-299: paused for the idle phase, whose wakeups its ticks would be.
 struct Probe {
     stalls: Arc<Mutex<Option<Stalls>>>,
     stop: Arc<AtomicBool>,
+    paused: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl Probe {
     fn start(host: &Host) -> Probe {
         let stalls: Arc<Mutex<Option<Stalls>>> = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
-        let (app, kept, stopping) = (host.app.clone(), stalls.clone(), stop.clone());
+        let paused: Arc<(Mutex<bool>, Condvar)> = Arc::default();
+        let (app, kept, stopping, held) = (host.app.clone(), stalls.clone(), stop.clone(), paused.clone());
         let _ = std::thread::Builder::new().name("perf-probe".into()).spawn(move || {
             let mut last = Instant::now();
             while !stopping.load(Ordering::SeqCst) {
+                {
+                    let (flag, wake) = &*held;
+                    let mut on = flag.lock().unwrap_or_else(|p| p.into_inner());
+                    if *on {
+                        while *on && !stopping.load(Ordering::SeqCst) {
+                            on = wake.wait(on).unwrap_or_else(|p| p.into_inner());
+                        }
+                        // The pause is not lateness.
+                        last = Instant::now();
+                    }
+                }
                 std::thread::sleep(Duration::from_millis(16));
                 let (sender, ran) = std::sync::mpsc::channel();
                 if app
@@ -233,7 +253,17 @@ impl Probe {
                 }
             }
         });
-        Probe { stalls, stop }
+        Probe { stalls, stop, paused }
+    }
+
+    /// Holds the ticks (the thread waits, waking nothing) until [`Probe::resume`].
+    fn pause(&self) {
+        *self.paused.0.lock().unwrap_or_else(|p| p.into_inner()) = true;
+    }
+
+    fn resume(&self) {
+        *self.paused.0.lock().unwrap_or_else(|p| p.into_inner()) = false;
+        self.paused.1.notify_all();
     }
 
     fn begin(&self) {
@@ -248,6 +278,7 @@ impl Probe {
 impl Drop for Probe {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.resume();
     }
 }
 
@@ -361,6 +392,57 @@ fn send_extra() -> Map<String, Value> {
     extra
 }
 
+// ── MC-299's measures (keys C#'s result does not have: each phase's `memory` and `pushVolume`, the `idle` phase, `bigState`,
+// `everydayLine`) ──
+
+/// The app's processes now, read off the runtime's threads.
+async fn usage_now() -> ProcessUsage {
+    tokio::task::spawn_blocking(crate::platform::process_usage).await.unwrap_or_default()
+}
+
+fn mb(bytes: u64) -> f64 {
+    round1(bytes as f64 / 1_048_576.0)
+}
+
+/// A phase's `memory`: the host's and the page engine's resident memory as the phase ended.
+fn memory_json(usage: &ProcessUsage) -> Value {
+    json!({"hostRssMB": mb(usage.host.rss_bytes), "webRssMB": mb(usage.web.rss_bytes), "webProcesses": usage.web_processes})
+}
+
+/// The keys every phase ends with after C#'s.
+fn add_measures(phase: &mut Value, memory: Value, push_volume: Value) {
+    if let Some(phase) = phase.as_object_mut() {
+        phase.insert("memory".into(), memory);
+        phase.insert("pushVolume".into(), push_volume);
+    }
+}
+
+/// One process group's use over the idle phase; a count the OS does not keep is null.
+fn rate_json(rate: &Rate) -> Value {
+    let round2 = |x: f64| (x * 100.0).round() / 100.0;
+    json!({
+        "cpuMs": round1(rate.cpu_ms),
+        "cpuPercent": round2(rate.cpu_percent),
+        "wakeups": rate.wakeups,
+        "wakeupsPerSecond": rate.wakeups_per_second.map(round1),
+        "idleWakeups": rate.idle_wakeups,
+    })
+}
+
+/// The idle phase: its length, the host's and the page engine's use over it, then the keys every phase ends with.
+fn idle_json(seconds: f64, before: &ProcessUsage, after: &ProcessUsage, long_tasks: Value, push_volume: Value) -> Value {
+    let mut web = rate_json(&rate(before.web, after.web, seconds));
+    web["processes"] = json!(after.web_processes);
+    let mut phase = json!({
+        "seconds": round1(seconds),
+        "host": rate_json(&rate(before.host, after.host, seconds)),
+        "web": web,
+        "pageLongTasks": long_tasks,
+    });
+    add_measures(&mut phase, memory_json(after), push_volume);
+    phase
+}
+
 /// The last keys, once every phase ran.
 fn finish_result(result: &mut Map<String, Value>, log_path: &Path, log: &str, finished_at: &str) {
     result.insert("perfLog".into(), json!(log_path.to_string_lossy()));
@@ -438,16 +520,47 @@ impl Scenario {
         let (mut ops, mut extra) = (vec![], Map::new());
         self.probe.begin();
         let watch = Instant::now();
+        let pushed = crate::perf_meter::pushes();
         self.log.mark(&format!("perf phase {name}"));
         self.host.log.line(&format!("perf scenario: phase {name}"));
         js(&self.host, "window.__perf.longTasks.length = 0").await?;
         let outcome = body(self, &mut ops, &mut extra).await;
         let stall = self.probe.take();
+        let volume = crate::perf_meter::pushes().since(&pushed).json(watch.elapsed().as_secs_f64());
         self.log.mark("perf idle");
         outcome?;
+        let memory = memory_json(&usage_now().await);
+        let long_tasks = self.long_tasks().await?;
+        let mut phase = phase_json(&ops, watch.elapsed().as_secs_f64() * 1000.0, &stall, extra, long_tasks);
+        add_measures(&mut phase, memory, volume);
+        Ok(phase)
+    }
+
+    /// The page's long tasks since the phase began.
+    async fn long_tasks(&self) -> Result<Value, String> {
         let long_tasks: String = serde_json::from_str(&js(&self.host, PAGE_LONG_TASKS).await?).unwrap_or_else(|_| "{}".into());
-        let long_tasks = serde_json::from_str(&long_tasks).unwrap_or_else(|_| json!({}));
-        Ok(phase_json(&ops, watch.elapsed().as_secs_f64() * 1000.0, &stall, extra, long_tasks))
+        Ok(serde_json::from_str(&long_tasks).unwrap_or_else(|_| json!({})))
+    }
+
+    /// MC-299's `idle`: after the two idle seconds every phase has, [`IDLE_SECONDS`] in which nothing is done (the stall probe held too,
+    /// as its ticks would be wakeups), the host's and the page engine's CPU and wakeups over them.
+    async fn idle(&self, name: &str) -> Result<Value, String> {
+        tokio::time::sleep(Duration::from_millis(IDLE_MS)).await;
+        self.log.mark(&format!("perf phase {name}"));
+        self.host.log.line(&format!("perf scenario: phase {name}"));
+        js(&self.host, "window.__perf.longTasks.length = 0").await?;
+        self.probe.pause();
+        let before = usage_now().await;
+        let pushed = crate::perf_meter::pushes();
+        let watch = Instant::now();
+        tokio::time::sleep(Duration::from_secs(IDLE_SECONDS)).await;
+        let seconds = watch.elapsed().as_secs_f64();
+        let after = usage_now().await;
+        let volume = crate::perf_meter::pushes().since(&pushed).json(seconds);
+        self.probe.resume();
+        self.log.mark("perf idle");
+        let long_tasks = self.long_tasks().await?;
+        Ok(idle_json(seconds, &before, &after, long_tasks, volume))
     }
 }
 
@@ -529,24 +642,49 @@ fn write(path: &Path, result: &Map<String, Value>) {
     let _ = std::fs::write(path, serde_json::to_vec_pretty(&Value::Object(result.clone())).unwrap_or_default());
 }
 
-fn set_phase(result: &mut Map<String, Value>, name: &str, phase: Value) {
-    if let Some(phases) = result.get_mut("phases").and_then(Value::as_object_mut) {
+/// Which round of phases: the first, or MC-299's again over the big state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Round {
+    First,
+    BigState,
+}
+
+impl Round {
+    /// The phase's name in perf.log, and in its run's and sends' ids: the big state's carry its prefix, so no id is used twice.
+    fn label(self, name: &str) -> String {
+        match self {
+            Round::First => name.to_string(),
+            Round::BigState => format!("bigState-{name}"),
+        }
+    }
+}
+
+/// A phase's result, under the result's `phases` (the first round) or `bigState.phases`.
+fn set_phase(result: &mut Map<String, Value>, round: Round, name: &str, phase: Value) {
+    let phases = match round {
+        Round::First => result.get_mut("phases"),
+        Round::BigState => result.get_mut("bigState").and_then(|b| b.get_mut("phases")),
+    };
+    if let Some(phases) = phases.and_then(Value::as_object_mut) {
         phases.insert(name.into(), phase);
     }
 }
 
-/// The scenario itself (C# `RunPerfScenario`'s body), writing the result after each phase.
+/// The result as it is now, with the errors so far.
+fn write_now(scenario: &Scenario, result: &mut Map<String, Value>, result_path: &Path) {
+    result.insert("errors".into(), json!(scenario.errors.lock().unwrap_or_else(|p| p.into_inner()).clone()));
+    write(result_path, result);
+}
+
+/// The scenario itself (C# `RunPerfScenario`'s body), writing the result after each phase. MC-299: the phases run a second time over
+/// the big state, and the everyday perf.log line is written once at the end.
 async fn scenario_steps(scenario: &Scenario, result: &mut Map<String, Value>, result_path: &Path) -> Result<(), String> {
     let host = &scenario.host;
-    let errors = scenario.errors.clone();
-    let write_now = |result: &mut Map<String, Value>| {
-        result.insert("errors".into(), json!(errors.lock().unwrap_or_else(|p| p.into_inner()).clone()));
-        write(result_path, result);
-    };
     // The smoke's fixture providers: no CLI is read for a model list or a sign-in.
     let engine = host.engine()?;
     engine.use_fixture_runtime();
     host.panes_changed();
+    crate::perf_meter::begin();
     let started = Instant::now();
     let (workspace, facts) = seed(host).await?;
     scenario.log.step("perf seed", started);
@@ -582,26 +720,59 @@ async fn scenario_steps(scenario: &Scenario, result: &mut Map<String, Value>, re
         window: window_size(host),
     };
     add_page_facts(result, &facts);
-    write_now(result);
+    write_now(scenario, result, result_path);
+
+    phases(scenario, result, result_path, &active, &tabs, Round::First).await?;
+
+    // MC-299: the big state, then every phase again.
+    let seeded = big_state(host, &workspace).await?;
+    result.insert("bigState".into(), json!({"seeded": seeded, "phases": {}}));
+    write_now(scenario, result, result_path);
+    phases(scenario, result, result_path, &active, &tabs, Round::BigState).await?;
+
+    let log_path = host.data_dir.join("perf.log");
+    // The everyday line (perf_meter.rs), as the app writes it every 5 minutes outside a smoke: over the whole scenario here.
+    let everyday = crate::perf_meter::write_line(&log_path);
+    result.insert("everydayLine".into(), json!(everyday.trim()));
+    finish_result(result, &log_path, &std::fs::read_to_string(&log_path).unwrap_or_default(), &local_o());
+    write_now(scenario, result, result_path);
+    Ok(())
+}
+
+/// One round of the phases: idle (MC-299), the tab switches, the added panes, the stream and the sends.
+async fn phases(
+    scenario: &Scenario,
+    result: &mut Map<String, Value>,
+    result_path: &Path,
+    active: &str,
+    tabs: &[String],
+    round: Round,
+) -> Result<(), String> {
+    let host = &scenario.host;
+    let engine = host.engine()?;
+
+    let phase = scenario.idle(&round.label("idle")).await?;
+    set_phase(result, round, "idle", phase);
+    write_now(scenario, result, result_path);
 
     let phase = scenario
-        .phase("switchTabsMighty", async |s: &Scenario, ops: &mut Vec<f64>, _: &mut Map<String, Value>| {
-            let now = s.host.current().active_session_id.clone().unwrap_or_else(|| active.clone());
+        .phase(&round.label("switchTabsMighty"), async |s: &Scenario, ops: &mut Vec<f64>, _: &mut Map<String, Value>| {
+            let now = s.host.current().active_session_id.clone().unwrap_or_else(|| active.to_string());
             let at = tabs.iter().position(|t| *t == now).map_or(-1, |at| at as i64);
             for round in 0..ROUNDS {
                 let next = (at + 1 + round as i64).rem_euclid(tabs.len().max(1) as i64) as usize;
                 s.page_op(ops, &click_tab(&tabs[next])).await?;
             }
-            s.page_op(&mut vec![], &click_tab(&active)).await?;
+            s.page_op(&mut vec![], &click_tab(active)).await?;
             settled(&s.host).await;
             Ok(())
         })
         .await?;
-    set_phase(result, "switchTabsMighty", phase);
-    write_now(result);
+    set_phase(result, round, "switchTabsMighty", phase);
+    write_now(scenario, result, result_path);
 
     let phase = scenario
-        .phase("addPane", async |s: &Scenario, ops: &mut Vec<f64>, extra: &mut Map<String, Value>| {
+        .phase(&round.label("addPane"), async |s: &Scenario, ops: &mut Vec<f64>, extra: &mut Map<String, Value>| {
             let before: Vec<String> = s.host.current().sessions().iter().map(|p| p.id().to_string()).collect();
             for _ in 0..ADDED_PANES {
                 s.page_op(ops, ADD_PANE).await?;
@@ -613,30 +784,30 @@ async fn scenario_steps(scenario: &Scenario, result: &mut Map<String, Value>, re
                 s.page_op(&mut closes, &close_tab(id)).await?;
             }
             extra.extend(add_pane_extra(&closes, added.len()));
-            s.page_op(&mut vec![], &click_tab(&active)).await?;
+            s.page_op(&mut vec![], &click_tab(active)).await?;
             settled(&s.host).await;
             Ok(())
         })
         .await?;
-    set_phase(result, "addPane", phase);
-    write_now(result);
+    set_phase(result, round, "addPane", phase);
+    write_now(scenario, result, result_path);
 
-    let name = "streamMighty";
+    let name = round.label("streamMighty");
     let phase = scenario
-        .phase(name, async |s: &Scenario, ops: &mut Vec<f64>, extra: &mut Map<String, Value>| {
-            stream_answer(s, &active, name, extra, ops).await
+        .phase(&name, async |s: &Scenario, ops: &mut Vec<f64>, extra: &mut Map<String, Value>| {
+            stream_answer(s, active, &name, extra, ops).await
         })
         .await?;
-    set_phase(result, name, phase);
-    write_now(result);
+    set_phase(result, round, "streamMighty", phase);
+    write_now(scenario, result, result_path);
     scenario.page_op(&mut vec![], &type_draft("")).await?;
 
     // Natural submit B1: Enter in the composer until the page draws the sent request (the conversation's bubble, the diagram's request
     // block), before the host has answered; the target is one frame, 50 ms or less. The start goes to this exe's canned CLI, which puts
     // the request's graph run and user entry on the pane as a run does and ends at once, so the page's block gives way to them before the
     // next send. Nothing reaches a real CLI.
-    let name = "sendBlockMighty";
-    let script = send_script(&host.data_dir, name)?;
+    let name = round.label("sendBlockMighty");
+    let script = send_script(&host.data_dir, &name)?;
     let executable = std::env::current_exe().map_err(|e| format!("the app's own binary is not known: {e}"))?;
     let canned = CliCommand::new(
         executable.to_string_lossy().into_owned(),
@@ -645,12 +816,12 @@ async fn scenario_steps(scenario: &Scenario, result: &mut Map<String, Value>, re
     );
     engine.catalog.set_override("claude", Some(canned));
     let phase = scenario
-        .phase(name, async |s: &Scenario, ops: &mut Vec<f64>, extra: &mut Map<String, Value>| {
+        .phase(&name, async |s: &Scenario, ops: &mut Vec<f64>, extra: &mut Map<String, Value>| {
             for turn in 1..=SENDS {
                 s.page_op(&mut vec![], &type_draft(&format!("perf send {name} {turn}"))).await?;
                 s.page_op(ops, SEND_AND_SEE).await?;
                 // The run ends before the next send, so the next Enter starts a request rather than queuing one.
-                let id = active.clone();
+                let id = active.to_string();
                 let host = s.host.clone();
                 crate::help_capture::wait(30.0, move || host.current().session(&id).is_some_and(|p| p.status() != "running")).await;
                 settled(&s.host).await;
@@ -660,10 +831,8 @@ async fn scenario_steps(scenario: &Scenario, result: &mut Map<String, Value>, re
         })
         .await;
     engine.catalog.set_override("claude", None);
-    set_phase(result, name, phase?);
-    let log_path = host.data_dir.join("perf.log");
-    finish_result(result, &log_path, &std::fs::read_to_string(&log_path).unwrap_or_default(), &local_o());
-    write_now(result);
+    set_phase(result, round, "sendBlockMighty", phase?);
+    write_now(scenario, result, result_path);
     Ok(())
 }
 
@@ -969,6 +1138,106 @@ fn folder(host: &Host, folders: &Path, name: &str) -> Result<String, String> {
     Ok(id)
 }
 
+// ── MC-299's big state ──
+
+/// Written into the empty profile before the app starts (main.rs, `--perf-scenario`): [`BIG_LOOPS`] finished loops in `loops.json`,
+/// with loops switched off as they are by default. The app reads its loops once, before the scenario begins, so they cannot be added
+/// later without a hook in loops.rs; switched off, the page keeps them out of sight for the first round, and [`big_state`] switches
+/// them on. Each loop's pane and workspace are its own made-up ones: the loops tab lists every loop, and no pane drives one.
+pub fn seed_profile(data_dir: &Path) {
+    let loops: Vec<LoopRecord> = (0..BIG_LOOPS).map(perf_loop).collect();
+    let _ = std::fs::create_dir_all(data_dir);
+    let _ = std::fs::write(data_dir.join("loops.json"), json!({"enabled": false, "loops": loops}).to_string());
+}
+
+/// A finished loop as one that ran four rounds leaves it: three criteria and its rounds; most passed, some failed, one stopped.
+pub fn perf_loop(index: usize) -> LoopRecord {
+    let at = mighty_core::time::now_o();
+    let goal = format!("Perf loop {}: make the module's tests pass and keep the build green.", index + 1);
+    // From JSON, as loops.json is read: fields other parts add to these records with their defaults do not break this seed.
+    let criteria: Vec<Criterion> = (0..3)
+        .filter_map(|c| {
+            serde_json::from_value(json!({
+                "id": format!("c{c}"), "text": format!("Check {} passes", c + 1),
+                "check": {"kind": "command", "command": format!("npm test -- part{c}")}, "level": "L2", "status": "passed",
+            }))
+            .ok()
+        })
+        .collect();
+    let mut record =
+        LoopRecord::draft(format!("perf-loop-{index:02}"), &format!("perf-loop-pane-{index:02}"), "perf-loops", &goal, criteria);
+    let (state, stop, last) = match index % 10 {
+        0 => (LoopState::Stopped, LoopStop::Person, "stopped"),
+        1 | 2 => (LoopState::Failed, LoopStop::MaxIterations, "failed"),
+        _ => (LoopState::Passed, LoopStop::Passed, "passed"),
+    };
+    record.state = state;
+    record.phase = LoopPhase::Done;
+    record.stop_reason = Some(stop);
+    record.started_at = Some(at.clone());
+    record.finished_at = Some(at.clone());
+    record.active_minutes = 12.0 + index as f64;
+    record.cost_usd = 0.8;
+    record.iterations = (1..=4u32)
+        .filter_map(|n| {
+            serde_json::from_value::<Iteration>(json!({
+                "n": n, "kind": if n == 1 { "build" } else { "repair" }, "runId": format!("perf-loop-run-{index}-{n}"),
+                "startedAt": at, "finishedAt": at, "outcome": if n == 4 { last } else { "failed" },
+                "failed": if n == 4 { vec![] } else { vec!["c1".to_string()] }, "changedFiles": 3, "added": 40, "removed": 12, "costUsd": 0.2,
+            }))
+            .ok()
+        })
+        .collect();
+    record
+}
+
+/// The big state over the first round's: the loops seeded at the start switched on (the page now lists them), and [`BIG_NOTICES`]
+/// finished-run notices on the scenario's panes (the 알림 함's list and the bell's count). Its facts: what the page now holds.
+async fn big_state(host: &Arc<Host>, workspace: &str) -> Result<Map<String, Value>, String> {
+    crate::loops::set_enabled(host, true);
+    let loops = crate::loops::with_list_snapshot(host, |_, records| records.len());
+    let state = host.current();
+    let panes: Vec<&Arc<RunSession>> = state.sessions().iter().filter(|s| s.workspace_id() == workspace && s.kind() == "claude").collect();
+    if panes.is_empty() {
+        return Err("the scenario has no Claude pane for the notices".into());
+    }
+    let name = state.workspace(workspace).map(|w| w.name().to_string()).unwrap_or_default();
+    // The oldest first, as notices.rs keeps them; every third one still unread.
+    let notices: Vec<crate::notices::Notice> = (0..BIG_NOTICES)
+        .rev()
+        .map(|index| {
+            let pane = panes[index % panes.len()];
+            crate::notices::Notice {
+                id: format!("perf-notice-{index:03}"),
+                pane: pane.id().to_string(),
+                workspace_id: Some(workspace.to_string()),
+                workspace: name.clone(),
+                title: pane.title().to_string(),
+                status: if index % 9 == 0 { "failed" } else { "ok" }.into(),
+                summary: format!("Request {} finished: the module's tests pass and the build is green again.", index + 1),
+                request: Some(format!("Pane request {}: look at the module and fix what is slow.", index + 1)),
+                run: pane.graph_runs().last().and_then(|r| r.id.clone()),
+                at: (chrono::Utc::now() - chrono::Duration::minutes(index as i64)).to_rfc3339(),
+                seconds: Some(60 + index as u64),
+                read: index % 3 != 0,
+            }
+        })
+        .collect();
+    let notices = crate::notices::seed_for_perf(host, notices);
+    let facts = json!({
+        "panes": panes.len(),
+        "logEntries": panes.iter().map(|p| p.logs().len()).sum::<usize>(),
+        "loops": loops,
+        "loopsEnabled": crate::loops::enabled(host),
+        "notices": notices,
+    });
+    drop(state);
+    host.schedule();
+    settled(host).await;
+    host.log.line(&format!("perf scenario: big state {facts}"));
+    Ok(facts.as_object().cloned().unwrap_or_default())
+}
+
 /// A made-up Claude pane (C# `PerfPane`): 300 entries (requests, Markdown answers with headings, lists and code, tool calls) and 15
 /// finished requests for the diagram.
 pub fn perf_pane(workspace: &str, pane: usize) -> RunSession {
@@ -1144,18 +1413,103 @@ mod tests {
             ("streamMighty", stream_extra(200, 0, 8000.0)),
             ("sendBlockMighty", send_extra()),
         ];
-        for (name, body) in bodies {
-            let phase = phase_json(&[10.0, 20.0], 1000.0, &stall, body, long_tasks.clone());
-            result["phases"].as_object_mut().unwrap().insert(name.into(), phase);
+        // As the scenario builds it, MC-299's additions with it: the idle phase first, each phase's memory and push volume, the big
+        // state's round and the everyday line.
+        let usage = ProcessUsage::default();
+        for round in [Round::First, Round::BigState] {
+            if round == Round::BigState {
+                result.insert("bigState".into(), json!({"seeded": {"loops": 20}, "phases": {}}));
+            }
+            let idle = idle_json(30.0, &usage, &usage, long_tasks.clone(), crate::perf_meter::Pushes::default().json(30.0));
+            set_phase(&mut result, round, "idle", idle);
+            for (name, body) in bodies.clone() {
+                let mut phase = phase_json(&[10.0, 20.0], 1000.0, &stall, body, long_tasks.clone());
+                add_measures(&mut phase, memory_json(&usage), crate::perf_meter::Pushes::default().json(1.0));
+                set_phase(&mut result, round, name, phase);
+            }
         }
+        result.insert("everydayLine".into(), json!("usage"));
         finish_result(&mut result, Path::new("perf.log"), "10:00:00.000     20.0 ms perf seed\n", &local_o());
         let (mut ours, mut theirs) = (vec![], vec![]);
         key_paths(&Value::Object(result), "", &mut ours);
         key_paths(&fixture, "", &mut theirs);
-        assert_eq!(ours, theirs);
+        // C#'s keys in C#'s order, once MC-299's are left out (they are added only, never put between two of C#'s).
+        let added = ["idle", "memory", "pushVolume", "bigState", "everydayLine"];
+        let theirs_only = |path: &String| !path.split('/').any(|segment| added.contains(&segment.trim_end_matches("[]")));
+        assert!(theirs.iter().all(theirs_only), "C#'s result has none of MC-299's keys");
+        assert_eq!(ours.iter().filter(|p| theirs_only(p)).cloned().collect::<Vec<_>>(), theirs);
+        assert!(ours.contains(&"/bigState/phases/sendBlockMighty/pushVolume/top".to_string()), "{ours:?}");
+        assert!(ours.contains(&"/phases/idle/web/wakeupsPerSecond".to_string()), "{ours:?}");
         // With MIGHTY_PERF_STATE, C#'s three facts come before synthesizedPanes.
         let imported: Vec<String> = seed_facts(Some(("C:\\state", 2, 9)), 0).keys().cloned().collect();
         assert_eq!(imported, ["importedFrom", "importedWorkspaces", "importedPanes", "synthesizedPanes"]);
+    }
+
+    /// MC-299's idle phase: CPU as a share of one core and wakeups a second over its length, the memory as it ended; a count the OS
+    /// does not keep (Windows' wakeups) is null rather than 0.
+    #[test]
+    fn the_idle_phase_reads_two_samples_as_rates() {
+        use mighty_platform::usage::Usage;
+        let mb = 1_048_576;
+        let before = ProcessUsage {
+            host: Usage { rss_bytes: 0, cpu_ns: 0, wakeups: Some(0), idle_wakeups: Some(0) },
+            web: Usage { rss_bytes: 0, cpu_ns: 0, wakeups: None, idle_wakeups: None },
+            web_processes: 3,
+        };
+        let after = ProcessUsage {
+            host: Usage { rss_bytes: 150 * mb, cpu_ns: 600_000_000, wakeups: Some(900), idle_wakeups: Some(90) },
+            web: Usage { rss_bytes: 400 * mb, cpu_ns: 300_000_000, wakeups: None, idle_wakeups: None },
+            web_processes: 3,
+        };
+        let volume = crate::perf_meter::Pushes::default().json(30.0);
+        let idle = idle_json(30.0, &before, &after, json!({"observed": false}), volume);
+        assert_eq!(idle["seconds"], 30.0);
+        assert_eq!(idle["host"], json!({"cpuMs": 600.0, "cpuPercent": 2.0, "wakeups": 900, "wakeupsPerSecond": 30.0, "idleWakeups": 90}));
+        assert_eq!(idle["web"]["cpuPercent"], 1.0);
+        assert_eq!(idle["web"]["wakeups"], Value::Null);
+        assert_eq!(idle["web"]["processes"], 3);
+        assert_eq!(idle["memory"], json!({"hostRssMB": 150.0, "webRssMB": 400.0, "webProcesses": 3}));
+        assert_eq!(idle["pushVolume"], json!({"pushes": 0, "bytes": 0, "bytesPerSecond": 0.0, "top": []}));
+    }
+
+    /// The big state's rounds go under `bigState.phases` with ids of their own.
+    #[test]
+    fn the_big_state_round_is_kept_apart() {
+        let mut result = result_skeleton("t");
+        set_phase(&mut result, Round::BigState, "idle", json!(1));
+        assert!(result.get("bigState").is_none(), "nothing until the big state is seeded");
+        result.insert("bigState".into(), json!({"seeded": {}, "phases": {}}));
+        set_phase(&mut result, Round::BigState, "idle", json!(1));
+        set_phase(&mut result, Round::First, "idle", json!(2));
+        assert_eq!(result["bigState"]["phases"]["idle"], 1);
+        assert_eq!(result["phases"]["idle"], 2);
+        assert_eq!(Round::First.label("streamMighty"), "streamMighty");
+        assert_eq!(Round::BigState.label("streamMighty"), "bigState-streamMighty");
+    }
+
+    /// The loops the profile starts with read back as the app's loop store reads loops.json: every one finished (no pane drives one),
+    /// with its criteria and rounds, and loops switched off until the big state.
+    #[test]
+    fn the_seeded_loops_read_as_the_app_reads_them() {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("mighty-perf-loops-{}-{nanos}", std::process::id()));
+        seed_profile(&dir);
+        let store: crate::loops::Store = serde_json::from_slice(&std::fs::read(dir.join("loops.json")).unwrap()).expect("loops.json reads");
+        assert!(!store.enabled);
+        assert_eq!(store.loops.len(), BIG_LOOPS);
+        assert!(store.loops.iter().all(|l| l.state.finished()));
+        assert!(store.loops.iter().all(|l| l.criteria.len() == 3 && l.iterations.len() == 4), "no criterion or round failed to read");
+        assert_eq!(store.loops.iter().filter(|l| l.state == LoopState::Passed).count(), 14);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// perf.log's everyday line (perf_meter.rs) is no timed step.
+    #[test]
+    fn the_everyday_line_is_not_a_step() {
+        let log = "10:00:00.000     mark    perf phase idle\n\
+2026-12-09T10:05:00.000     usage   over 300 s | host rss 200.0 MB cpu 1.00% wake 10.0/s | web x3 rss 300.0 MB cpu 0.50% wake - | push 1.0 KB/s 0.0/s | long tasks 2 max 180ms\n";
+        let steps = log_steps(log);
+        assert!(steps.is_empty(), "{steps:?}");
     }
 
     /// The send script answers each send.

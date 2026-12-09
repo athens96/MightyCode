@@ -494,6 +494,8 @@ impl Host {
             .name("host-message".into())
             .spawn(move || {
                 for message in outgoing {
+                    // MC-299: what the page is sent, by kind (perf_meter.rs).
+                    crate::perf_meter::pushed(&message.kind, message.json.len());
                     match RawValue::from_string(message.json) {
                         Ok(raw) => {
                             let _ = emitter.emit_to(WINDOW, EVENT, &raw);

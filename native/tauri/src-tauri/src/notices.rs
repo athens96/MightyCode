@@ -84,6 +84,18 @@ fn cut(text: &str, max: usize) -> String {
     out
 }
 
+/// MC-299: the perf scenario's big state (perf.rs): `notices` kept as runs' ends keep them, in the scenario's own profile. How many
+/// are kept now.
+#[cfg(feature = "dev-harness")]
+pub fn seed_for_perf(host: &Host, notices: Vec<Notice>) -> usize {
+    with_store(host, |store| {
+        for notice in notices {
+            keep(store, notice);
+        }
+        (store.notices.len(), true)
+    })
+}
+
 /// Keeps `notice`, the newest last, the oldest let go of past [`MAX_NOTICES`].
 fn keep(store: &mut Store, notice: Notice) {
     store.notices.push(notice);

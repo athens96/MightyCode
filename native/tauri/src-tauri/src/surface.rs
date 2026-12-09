@@ -211,7 +211,12 @@ pub fn live_panes(host: &Host) -> HashSet<String> {
 /// page before the snapshot.
 pub fn page_push(app: tauri::AppHandle) -> Push {
     Arc::new(move |message| {
-        let _ = app.emit_to(WINDOW, EVENT, &message);
+        // MC-299: counted by kind with the outbox's (perf_meter.rs); the text emit would have written is written once here.
+        let text = message.to_string();
+        crate::perf_meter::pushed(message.get("kind").and_then(serde_json::Value::as_str).unwrap_or("surface"), text.len());
+        if let Ok(raw) = serde_json::value::RawValue::from_string(text) {
+            let _ = app.emit_to(WINDOW, EVENT, &raw);
+        }
     })
 }
 

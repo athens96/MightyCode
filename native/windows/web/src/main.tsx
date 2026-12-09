@@ -15,6 +15,7 @@ import { dispatchReview, isReviewPush } from './review/queue';
 import { installTokens, savedTheme } from './theme/tokens';
 import { installAutoTooltips } from './shell/autoTooltip';
 import { installReversedTapFix } from './shell/reversedTap';
+import { startLongTaskReport } from './app/longTasks';
 import './styles.css';
 import './conversation/conversation.css';
 import './composer/composer.css';
@@ -65,6 +66,8 @@ async function start(bridge: Bridge): Promise<void> {
       </ServicesContext.Provider>
     </StrictMode>,
   );
+  // MC-299: the page's long tasks for the host's everyday perf.log line (app/longTasks.ts), in the Rust host's build only.
+  if (import.meta.env.MODE === 'tauri') startLongTaskReport((report) => void bridge.call('perfLongTasks', report).catch(() => {}));
   // The host sends the whole state only after this, so nothing pushed before the store listens is lost.
   await bridge.call('ready');
 }
