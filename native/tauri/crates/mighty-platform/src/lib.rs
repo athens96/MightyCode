@@ -47,6 +47,8 @@ pub mod surface;
 pub mod unsupported;
 pub mod update;
 pub mod update_transport;
+/// MC-299: the app's processes' memory, CPU and wakeups, for the perf scenario and perf.log.
+pub mod usage;
 
 pub use accounts::ClaudeCredentials;
 pub use activator::{ToastActivation, ToastActivator};

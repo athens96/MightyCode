@@ -83,6 +83,9 @@ mod text;
 pub mod update;
 #[cfg(windows)]
 pub mod update_transport;
+/// MC-299: the host's and its WebView2 processes' memory and CPU time.
+#[cfg(windows)]
+pub mod usage;
 #[cfg(windows)]
 pub mod user_environment;
 #[cfg(windows)]
