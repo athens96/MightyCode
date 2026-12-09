@@ -147,7 +147,10 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
                 return Err(unknown());
             }
             for key in body.keys() {
-                if !matches!(key.as_str(), "workspaceId" | "agent" | "model" | "goal" | "criteria" | "limits" | "improve" | "judge") {
+                if !matches!(
+                    key.as_str(),
+                    "workspaceId" | "agent" | "model" | "goal" | "criteria" | "limits" | "improve" | "judge" | "rubric"
+                ) {
                     return Err(bad_body());
                 }
             }
@@ -191,6 +194,7 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
             let after_raw = json!({
                 "improve": body.get("improve").cloned().unwrap_or(Value::Null),
                 "judge": body.get("judge").cloned().unwrap_or(Value::Null),
+                "rubric": body.get("rubric").cloned().unwrap_or(Value::Null),
                 "usageLimitFallback": Value::Null,
             });
             return Ok(LoopAction::Start(Box::new(StartArgs {
@@ -707,6 +711,23 @@ mod tests {
         assert_eq!(status(parse(" ", "pause", &empty)), 404);
         let non_empty = json!({"force": true}).as_object().cloned().unwrap();
         assert_eq!(status(parse("l1", "stop", &non_empty)), 400);
+    }
+
+    /// MC-293 × MC-295: a loop started from another computer keeps the person's rubric for the judge.
+    #[test]
+    fn a_remote_start_keeps_the_rubric() {
+        let body =
+            json!({"workspaceId": "ws-1", "goal": "g", "criteria": [], "judge": "auto", "rubric": "- a wrong password shows an error"})
+                .as_object()
+                .cloned()
+                .unwrap();
+        let LoopAction::Start(args) = parse("", "start", &body).unwrap() else { panic!("a start") };
+        assert_eq!(args.after_raw["rubric"], json!("- a wrong password shows an error"));
+        assert!(crate::loops::After::read(&args.after_raw).is_some());
+        let mut bad = body.clone();
+        bad.insert("rubric".into(), json!(3));
+        let LoopAction::Start(args) = parse("", "start", &bad).unwrap() else { panic!("a start") };
+        assert!(crate::loops::After::read(&args.after_raw).is_none(), "a rubric that is not text is refused");
     }
 
     /// MC-293: 병합 is a verb of the shared handler (the remote mirror's, and the phone's), with no body, and it starts work.
