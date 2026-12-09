@@ -200,8 +200,16 @@ pub fn link_venvs(relative: &[String], source: &Path, target: &Path) -> Carried 
 }
 
 /// MC-278: a venv's program folder `from` copied to `to`: each file copied (with its mode), each link made again as it was written.
+/// A text script that names the person's venv (pip's `#!…/.venv/bin/python3`, `activate`'s `VIRTUAL_ENV`) names the worktree's
+/// instead: run from the worktree, `pip` would otherwise run the person's Python and write the scripts it installs to their `bin`.
 fn copy_programs(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir(to)?;
+    let (Some(venv), Some(own)) = (from.parent(), to.parent()) else { return Err(std::io::ErrorKind::InvalidInput.into()) };
+    let mut names: Vec<String> = vec![venv.to_string_lossy().into_owned()];
+    if let Ok(real) = std::fs::canonicalize(venv) {
+        names.push(real.to_string_lossy().into_owned());
+    }
+    let own = own.to_string_lossy();
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let (path, place) = (entry.path(), to.join(entry.file_name()));
@@ -210,9 +218,38 @@ fn copy_programs(from: &Path, to: &Path) -> std::io::Result<()> {
             make_link(&std::fs::read_link(&path)?, &path, &place)?;
         } else if kind.is_file() {
             std::fs::copy(&path, &place)?;
+            if entry.metadata()?.len() <= SCRIPT_BYTES
+                && let Ok(text) = std::fs::read_to_string(&place)
+            {
+                let renamed = names.iter().fold(text.clone(), |text, name| rename_venv(&text, name, &own));
+                if renamed != text {
+                    std::fs::write(&place, renamed)?;
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// The largest program file read as a script whose venv path is renamed; a venv's scripts are a few KB, its binaries are left alone.
+const SCRIPT_BYTES: u64 = 256 * 1024;
+
+/// `text` with each whole mention of the folder `from` (not `from` as the start of a longer name, such as `.venv2`) made `to`.
+fn rename_venv(text: &str, from: &str, to: &str) -> String {
+    if from.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(from) {
+        let after = &rest[at + from.len()..];
+        let whole = !after.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        out.push_str(&rest[..at]);
+        out.push_str(if whole { to } else { from });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn real_folder(path: &Path) -> bool {
@@ -457,6 +494,28 @@ mod tests {
         let status = git(&["status", "--porcelain", "--untracked-files=all"]);
         let listed = String::from_utf8_lossy(&status.stdout).to_string();
         assert_eq!(listed.trim(), "?? server/app.py", "nothing under the linked venv: {listed}");
+    }
+
+    /// MC-278 review: the copied scripts run the worktree's Python, so what `pip` installs from the worktree lands in the worktree's
+    /// `bin`, not the person's; a longer name that only starts with the venv's path, and a binary, are left as they were.
+    #[cfg(unix)]
+    #[test]
+    fn the_copied_scripts_name_the_worktrees_venv() {
+        let root = Temp::new("venv-scripts");
+        let (source, target) = (root.0.join("ws"), root.0.join("wt"));
+        let (venv, own) = (source.join(".venv"), target.join(".venv"));
+        let (venv_s, own_s) = (venv.to_string_lossy().into_owned(), own.to_string_lossy().into_owned());
+        put(&venv.join("pyvenv.cfg"), "home = /usr/bin\n");
+        put(&venv.join("bin/pip"), &format!("#!{venv_s}/bin/python3\nimport sys\n"));
+        put(&venv.join("bin/activate"), &format!("VIRTUAL_ENV='{venv_s}'\nOTHER='{venv_s}2/x'\n"));
+        std::fs::write(venv.join("bin/blob"), [0xffu8, 0xfe, 0x00, 0x01]).unwrap();
+        put(&target.join("app.py"), "print()\n");
+        let found = venvs_missing(&venvs_wanted([None]), &source, &target);
+        assert_eq!(link_venvs(&found, &source, &target).copied, [".venv"]);
+        assert_eq!(std::fs::read_to_string(own.join("bin/pip")).unwrap(), format!("#!{own_s}/bin/python3\nimport sys\n"));
+        assert_eq!(std::fs::read_to_string(own.join("bin/activate")).unwrap(), format!("VIRTUAL_ENV='{own_s}'\nOTHER='{venv_s}2/x'\n"));
+        assert_eq!(std::fs::read(own.join("bin/blob")).unwrap(), [0xffu8, 0xfe, 0x00, 0x01]);
+        assert_eq!(std::fs::read_to_string(venv.join("bin/pip")).unwrap(), format!("#!{venv_s}/bin/python3\nimport sys\n"));
     }
 
     #[cfg(unix)]
