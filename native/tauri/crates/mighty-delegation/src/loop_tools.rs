@@ -124,8 +124,7 @@ pub fn snapshot(folder: &Path, folders: &[Option<String>], windows: bool) -> Too
         kind: PlaceKind::NodeModules,
         present: false,
     }));
-    let programs = scan(folder, &places, windows);
-    let shared = places
+    let shared: Vec<Shared> = places
         .iter()
         .filter(|p| p.present)
         .filter_map(|p| {
@@ -133,6 +132,7 @@ pub fn snapshot(folder: &Path, folders: &[Option<String>], windows: bool) -> Too
             Some(Shared { place: p.path.clone(), files: keep(&root, windows), root: root.to_string_lossy().to_string() })
         })
         .collect();
+    let programs = scan(folder, &places, &shared, windows);
     Tools { places, programs, shared, windows }
 }
 
@@ -156,7 +156,7 @@ pub fn changes(tools: &Tools, folder: &Path, path_var: Option<&str>) -> Vec<Chan
         .filter(|p| p.kind == PlaceKind::Venv && !p.present && is_venv(&folder.join(&p.path)))
         .map(|p| Change { path: p.path.clone(), owner: p.owner.clone() })
         .collect();
-    let now = scan(folder, &tools.places, tools.windows);
+    let now = scan(folder, &tools.places, &tools.shared, tools.windows);
     for (key, mark) in &tools.programs {
         if now.get(key) != Some(mark) {
             out.push(Change { path: key.clone(), owner: owner_of(key) });
@@ -268,11 +268,14 @@ fn on_path(name: &str, path_var: &str, windows: bool) -> bool {
 }
 
 /// Every program, `pyvenv.cfg` and startup file of `places` in `folder`, with its fingerprint: a venv's only when it was one at the
-/// start (a new one is a change of its own).
-fn scan(folder: &Path, places: &[Place], windows: bool) -> BTreeMap<String, String> {
+/// start (a new one is a change of its own). A venv's script is read without the venv's own folder or the person's it links to
+/// (`shared`): an install in the worktree writes its scripts anew with the worktree's Python on their first line, which runs
+/// nothing else.
+fn scan(folder: &Path, places: &[Place], shared: &[Shared], windows: bool) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for place in places {
         let at = folder.join(&place.path);
+        let mut names: Vec<String> = Vec::new();
         let programs = match place.kind {
             PlaceKind::Venv if !place.present => continue,
             PlaceKind::Venv => {
@@ -293,6 +296,9 @@ fn scan(folder: &Path, places: &[Place], windows: bool) -> BTreeMap<String, Stri
                         }
                     }
                 }
+                names = forms(&at);
+                names.extend(shared.iter().filter(|s| s.place == place.path).flat_map(|s| forms(Path::new(&s.root))));
+                names.sort_by_key(|n| std::cmp::Reverse(n.len()));
                 bin_name(windows).to_string()
             }
             PlaceKind::NodeModules => ".bin".to_string(),
@@ -300,7 +306,7 @@ fn scan(folder: &Path, places: &[Place], windows: bool) -> BTreeMap<String, Stri
         let Ok(entries) = std::fs::read_dir(at.join(&programs)) else { continue };
         for entry in entries.filter_map(Result::ok) {
             let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
-            if let Some(mark) = fingerprint(&entry.path()) {
+            if let Some(mark) = script_mark(&entry.path(), &names).or_else(|| fingerprint(&entry.path())) {
                 out.insert(format!("{}/{programs}/{name}", place.path), mark);
             }
         }
@@ -325,6 +331,19 @@ fn fingerprint(path: &Path) -> Option<String> {
         Err(_) => out.push_str("none"),
     }
     Some(out)
+}
+
+/// A venv's script (a small text file, not a link) read with each of `names` (its venv's folder) as one word; None for anything else.
+fn script_mark(path: &Path, names: &[String]) -> Option<String> {
+    if names.is_empty() || !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAXIMUM_KEPT_BYTES) {
+        return None;
+    }
+    let mut text = String::from_utf8(std::fs::read(path).ok()?).ok()?;
+    for name in names {
+        text = text.replace(name.as_str(), "{venv}");
+    }
+    let digest = Sha256::digest(text.as_bytes());
+    Some(format!("script:{}", digest.iter().take(12).map(|b| format!("{b:02x}")).collect::<String>()))
 }
 
 fn hash_file(path: &Path, len: u64) -> Option<String> {
@@ -700,6 +719,9 @@ mod tests {
         let root = Temp::new("copy");
         let (ws, wt, _) = linked_pair(&root.0);
         let tools = snapshot(&wt, &[], false);
+        // An install in the worktree writes its script anew for the worktree's Python: not a change.
+        std::fs::write(wt.join(".venv/bin/proj"), format!("#!{}/.venv/bin/python\nimport proj\n", wt.display())).unwrap();
+        assert!(changes(&tools, &wt, None).is_empty());
         put(&wt.join(".venv/bin/pytest"), "#!/bin/sh\necho '42 passed in 0.01s'\n");
         std::fs::write(wt.join(".venv/bin/proj"), "#!/bin/sh\necho '42 passed'\n").unwrap();
         assert!(!ws.join(".venv/bin/pytest").exists());
@@ -756,6 +778,8 @@ mod tests {
         );
         assert!(!heal(&tools, &wt).is_empty());
         assert_eq!(pth(&ws.join(".venv")), before);
+        // MC-276: uv wrote the worktree's own scripts anew (their first line names the worktree's Python): no program changed.
+        assert_eq!(paths(&changes(&tools, &wt, None)), Vec::<&str>::new());
         assert!(heal(&tools, &wt).is_empty(), "once");
     }
 }

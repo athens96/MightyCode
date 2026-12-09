@@ -229,7 +229,8 @@ ignored folders, read in the loop's folder (local loops only; SSH loops have non
 `pyvenv.cfg`, every entry of `bin` (Windows `Scripts`) and its packages' startup files that run code (`sitecustomize.py`,
 `usercustomize.py`, a `.pth` with an `import` line: only those lines count, so a `.pth` that names a folder never does); and every
 entry of each `node_modules/.bin` the criteria reach. Each is fingerprinted by its link target and the SHA-256 of what it reaches
-(a FIFO or device is never opened). Before each check, a command criterion (`command`, `verifyConfig` other than the browser) that
+(a FIFO or device is never opened); a venv's small text script is read with its venv's folder and the person's it links to as one
+word, so `uv sync` in the worktree writing its scripts anew for the worktree's Python is no change. Before each check, a command criterion (`command`, `verifyConfig` other than the browser) that
 reaches a difference is not run: it fails with `loop.host.check.toolsChanged`, naming the paths. A difference is a program,
 `pyvenv.cfg` or startup file changed or gone; a venv where there was none (MC-273's `PATH` would put its `bin` first); a new
 startup file; or a new program whose name a check could already run (another place had it at the start, or the check's login
