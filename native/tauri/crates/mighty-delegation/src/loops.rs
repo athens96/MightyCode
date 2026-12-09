@@ -2894,6 +2894,10 @@ pub struct GuardBaseline {
     /// MC-128: the guard could not read the folder at the start ("ssh", "noGit"): it stays off for the whole loop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
+    /// MC-276: the programs the checks could run from folders git does not list (`.venv/bin`, `node_modules/.bin`), and (MC-278) the
+    /// person's venv files a linked venv shares, at the start. Empty over SSH and in a baseline from before it.
+    #[serde(default, skip_serializing_if = "crate::loop_tools::Tools::is_empty")]
+    pub tools: crate::loop_tools::Tools,
 }
 
 impl GuardBaseline {
@@ -4954,7 +4958,7 @@ mod tests {
     fn a_verify_file_that_appears_is_flagged() {
         let mut files = BTreeMap::new();
         files.insert("src/a.test.ts".to_string(), mark("src/a.test.ts", b"it('a', () => {})"));
-        let baseline = GuardBaseline { files: files.clone(), unavailable: None };
+        let baseline = GuardBaseline { files: files.clone(), ..GuardBaseline::default() };
         let mut now = files.clone();
         now.insert("src/b.test.ts".into(), mark("src/b.test.ts", b"it('b', () => {})"));
         assert!(baseline.compare(&now).flags.is_empty(), "a new test file is welcome");

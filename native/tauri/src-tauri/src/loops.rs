@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use mighty_core::model::{PaneBot, PaneWorktree, RunSession};
 use mighty_core::time;
 use mighty_delegation::dependencies;
+use mighty_delegation::loop_tools;
 use mighty_delegation::loops::{
     self, Changes, CheckKind, CheckResult, Control, Criterion, Guard, GuardBaseline, Judgement, Limits, LoopHost, LoopRecord, LoopState,
     LoopStop, PromptWords, Start, TurnOutcome,
@@ -825,6 +826,59 @@ impl AppLoopHost {
     fn control_now(&self) -> Control {
         lock(&LIVE).get(&self.id).map_or(Control::Stop, |l| l.control)
     }
+
+    /// MC-276: what the checks could run that is not as it was at the loop's start (see [`loop_tools::changes`]), once the person's
+    /// venv files an install in the worktree rewrote are put back (MC-278). None over SSH, or for a baseline from before it.
+    async fn tools_changed(&self) -> Vec<loop_tools::Change> {
+        if self.ctx.ssh() || self.baseline.tools.is_empty() {
+            return Vec::new();
+        }
+        heal_venvs(&self.host, &self.ctx, &self.baseline.tools).await;
+        // The `PATH` a check gets before a venv's programs go in front of it: a new program found there would be run in its place.
+        let ws = self.ctx.workspace.path().to_string();
+        let mut env = crate::repo_tasks::login_shell_env(&self.host, Some(Path::new(&ws))).await;
+        env.extend(self.ctx.config.config.worktree.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+        let path_var =
+            env.iter().rfind(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| v.clone()).or_else(|| std::env::var("PATH").ok());
+        let (tools, folder) = (self.baseline.tools.clone(), self.ctx.local_folder());
+        tauri::async_runtime::spawn_blocking(move || loop_tools::changes(&tools, &folder, path_var.as_deref())).await.unwrap_or_default()
+    }
+}
+
+/// MC-278: puts back the person's venv files that an install in the loop's worktree rewrote to point there, and says so in the pane.
+async fn heal_venvs(host: &Arc<Host>, ctx: &Context, tools: &loop_tools::Tools) {
+    if ctx.ssh() || tools.shared.is_empty() {
+        return;
+    }
+    let (tools, folder) = (tools.clone(), ctx.local_folder());
+    let healed = tauri::async_runtime::spawn_blocking(move || loop_tools::heal(&tools, &folder)).await.unwrap_or_default();
+    if !healed.is_empty() {
+        let files = healed.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+        crate::pane_worktree::append_system_note(
+            host,
+            &ctx.pane,
+            host.locale.get_with("loop.host.note.venvRestored", &[("files", &files)]),
+        );
+    }
+}
+
+/// MC-276: the folder a criterion's command runs in (inside: None for the top), or None when it runs none (a checklist, the browser).
+fn command_folder(ctx: &Context, c: &Criterion) -> Option<Option<String>> {
+    match c.check.kind {
+        CheckKind::Command => Some(c.check.cwd.clone()),
+        CheckKind::VerifyConfig => {
+            let name = c.check.name.clone().unwrap_or_else(|| c.id.clone());
+            (name != loops::BROWSER_CHECK).then(|| ctx.config.config.verify.commands.get(&name).and_then(|s| s.cwd.clone()))
+        }
+        CheckKind::Checklist => None,
+    }
+}
+
+/// MC-276: the programs the criteria's commands could run from folders git does not list, read in the loop's folder now.
+async fn tool_snapshot(ctx: &Context, criteria: &[Criterion]) -> loop_tools::Tools {
+    let folders: Vec<Option<String>> = criteria.iter().filter_map(|c| command_folder(ctx, c)).collect();
+    let folder = ctx.local_folder();
+    tauri::async_runtime::spawn_blocking(move || loop_tools::snapshot(&folder, &folders, cfg!(windows))).await.unwrap_or_default()
 }
 
 impl LoopHost for AppLoopHost {
@@ -880,6 +934,8 @@ impl LoopHost for AppLoopHost {
             let why = l.get("loop.host.prepare.worktreeGone");
             return criteria.iter().map(|c| refused(&c.id, &c.text, why.clone())).collect();
         }
+        // MC-276: a program the agent put in front of a check's own (a venv's `pytest`, `node_modules/.bin/vitest`) is never run.
+        let tools = self.tools_changed().await;
         for c in criteria {
             if self.control_now() == Control::Stop {
                 break;
@@ -890,7 +946,14 @@ impl LoopHost for AppLoopHost {
             show_check(&self.host, &self.id, &c.id, |p| {
                 *p = CheckProgress { id: p.id.clone(), state: "running", started_at: Some(at), ..CheckProgress::default() };
             });
+            let moved: Vec<&str> = command_folder(&self.ctx, c)
+                .map(|cwd| tools.iter().filter(|t| loop_tools::reaches(&t.owner, cwd.as_deref())).map(|t| t.path.as_str()).collect())
+                .unwrap_or_default();
             let result = match c.check.kind {
+                _ if !moved.is_empty() => {
+                    let files = moved.iter().take(10).copied().collect::<Vec<_>>().join(", ");
+                    refused(&c.id, &name, l.get_with("loop.host.check.toolsChanged", &[("files", &files)]))
+                }
                 CheckKind::Checklist => {
                     let (primary, fallback) = {
                         let view = self.host.view();
@@ -967,6 +1030,19 @@ impl LoopHost for AppLoopHost {
         // A folder git cannot list now reads as every protected file gone, which the guard rightly flags.
         let now = scan(&folder, locked_also, counted_also).await.unwrap_or_default();
         let mut guard = self.baseline.compare(&now);
+        // MC-276: a program the checks run that git cannot see is protected as a test file is.
+        let tools = self.tools_changed().await;
+        if !tools.is_empty() {
+            for tool in tools {
+                if !guard.touched.contains(&tool.path) && guard.touched.len() < loops::MAXIMUM_TOUCHED_SHOWN {
+                    guard.touched.push(tool.path);
+                }
+            }
+            if !guard.flags.contains(&loops::GuardFlag::ProtectedChanged) {
+                guard.flags.push(loops::GuardFlag::ProtectedChanged);
+                guard.flags.sort();
+            }
+        }
         if self.left_its_branch().await {
             guard.flags.push(loops::GuardFlag::BranchChanged);
             guard.flags.sort();
@@ -2898,20 +2974,24 @@ fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option
                 return;
             }
         }
-        let (base_commit, baseline) = if ctx.ssh() {
+        let (base_commit, mut baseline) = if ctx.ssh() {
             let scripts = check_script_candidates(&ctx, &record.criteria);
             match scan_ssh(&host, &ctx, scripts, Vec::new()).await {
-                Ok(files) => (head_commit_ssh(&host, &ctx).await, GuardBaseline { files, unavailable: None }),
+                Ok(files) => (head_commit_ssh(&host, &ctx).await, GuardBaseline { files, ..GuardBaseline::default() }),
                 Err(SshScanError::NoGit) => (None, GuardBaseline { unavailable: Some("noGit".into()), ..GuardBaseline::default() }),
                 Err(SshScanError::Ssh) => (None, GuardBaseline { unavailable: Some("ssh".into()), ..GuardBaseline::default() }),
             }
         } else {
             let folder = ctx.local_folder();
             match scan(&folder, check_scripts(&ctx, &record.criteria, &folder), Vec::new()).await {
-                Some(files) => (head_commit(&folder).await, GuardBaseline { files, unavailable: None }),
+                Some(files) => (head_commit(&folder).await, GuardBaseline { files, ..GuardBaseline::default() }),
                 None => (None, GuardBaseline { unavailable: Some("noGit".into()), ..GuardBaseline::default() }),
             }
         };
+        // MC-276: what git cannot list is read on its own, so it holds without git too.
+        if !ctx.ssh() {
+            baseline.tools = tool_snapshot(&ctx, &record.criteria).await;
+        }
         record.base_commit = base_commit;
         record.guard = baseline.initial();
         if let Ok(bytes) = serde_json::to_vec(&baseline)
@@ -2999,6 +3079,8 @@ async fn drive_to_end(host: &Arc<Host>, mut ctx: Context, mut record: LoopRecord
         }
         break;
     }
+    // MC-278: what an install in the worktree rewrote in the person's venv after the last check is put back as the loop leaves.
+    heal_venvs(host, &ctx, &baseline.tools).await;
     let removed = lock(&LIVE).remove(&record.id);
     if let Some(live) = removed {
         record.usage_limit_fallback = live.usage_limit_fallback;
@@ -4455,7 +4537,7 @@ mod tests {
         let mut baseline_files = BTreeMap::new();
         remote_marks_from_read(&start_paths, &start_files, false, &mut baseline_files).unwrap();
         remote_marks_from_read(&rs_paths, &rs_start, true, &mut baseline_files).unwrap();
-        let baseline = GuardBaseline { files: baseline_files.clone(), unavailable: None };
+        let baseline = GuardBaseline { files: baseline_files.clone(), ..GuardBaseline::default() };
         assert_eq!((baseline.locked_files(), baseline.tests()), (3, 3));
         assert!(baseline.compare(&baseline_files).flags.is_empty());
 
@@ -4536,7 +4618,7 @@ mod tests {
         let bytes = vec![GuardRemoteFile::Bytes(b"it('a', () => {})\n".to_vec())];
         let mut baseline_files = BTreeMap::new();
         remote_marks_from_read(&paths, &bytes, false, &mut baseline_files).unwrap();
-        let baseline = GuardBaseline { files: baseline_files.clone(), unavailable: None };
+        let baseline = GuardBaseline { files: baseline_files.clone(), ..GuardBaseline::default() };
 
         // SSH drop during file scan -> lost (the loop pauses), never false protectedChanged / testsRemoved / branchChanged.
         let disconnected = guard_after_ssh_scan(&baseline, Err(SshScanError::Ssh), Err(SshScanError::Ssh));
