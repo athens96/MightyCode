@@ -1,0 +1,94 @@
+name: Perf scenario
+# MC-299: the app's timing scenario (native/tauri/src-tauri/src/perf.rs, `--smoke-test --perf-scenario`) on GitHub's hosted Mac and
+# Windows runners, through scripts/perf-scenario.ps1: tab switches, added panes, an 8 s stream, send-to-drawn, an idle phase's CPU and
+# wakeups, each phase's memory and host -> page push volume, then every phase again over a big state (20 loops, 200 notices). It
+# measures and keeps perf-result.json (docs/performance.md); it is no gate and no required check. Never on a self-hosted runner: the
+# Mac it would use is the owner's, where a second copy of the app must not start.
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Scenario runs per OS (each in a fresh profile)
+        type: number
+        default: 1
+  # Release PRs: release/* into main (the job's `if` below).
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  perf:
+    name: Perf ${{ matrix.os }}
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release/')
+    runs-on: ${{ matrix.runner }}
+    # The release build (the Mac's like native-tauri.yml's debug one, close to an hour cold), then two rounds of phases.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Apple silicon (arm64), as the Mac app ships.
+          - os: macos
+            runner: macos-latest
+          - os: windows
+            runner: windows-2025
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_TERM_COLOR: always
+      # As native-tauri.yml: rustc finds the runners' Visual Studio itself.
+      MIGHTY_TAURI_ENV: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            native/windows/web/package-lock.json
+            native/tauri/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/tauri -> target
+          key: perf-${{ matrix.os }}
+      - name: libghostty for the Mac's terminal (the Mac crate's build.rs links it with MIGHTY_MAC_NATIVE=1)
+        if: matrix.os == 'macos'
+        shell: bash
+        run: |
+          xcframework="$(bash scripts/fetch-ghosttykit.sh "$RUNNER_TEMP/ghosttykit")"
+          echo "MIGHTY_MAC_NATIVE=1" >> "$GITHUB_ENV"
+          echo "MIGHTY_GHOSTTY_XCFRAMEWORK=$xcframework" >> "$GITHUB_ENV"
+      - name: Install the page's and the Tauri CLI's packages
+        run: |
+          npm ci --no-audit --no-fund --prefix native/windows/web
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci (page) failed' }
+          npm ci --no-audit --no-fund --prefix native/tauri
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci (Tauri CLI) failed' }
+      - name: Build the app (release, with the dev harness's scenario; no bundle)
+        working-directory: native/tauri
+        # beforeBuildCommand builds the page with --mode tauri into dist-tauri/. The default features keep `dev-harness`, which has
+        # --perf-scenario; what is measured is otherwise the release build.
+        run: |
+          npm run tauri build -- --no-bundle
+          if ($LASTEXITCODE -ne 0) { throw 'tauri build failed' }
+      - name: Run the perf scenario
+        # The scenario itself has no limit once it runs (smoke.rs); the script stops a run after 30 minutes.
+        timeout-minutes: 40
+        run: |
+          $exe = if ($IsWindows) { 'native/tauri/target/release/MightyCode.exe' } else { 'native/tauri/target/release/MightyCode' }
+          $runs = if ('${{ inputs.runs }}') { [int]'${{ inputs.runs }}' } else { 1 }
+          ./scripts/perf-scenario.ps1 -Executable $exe -Runs $runs -Out "$env:RUNNER_TEMP/perf"
+      - name: Keep perf-result.json, perf.log and the logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-result-${{ matrix.os }}
+          path: ${{ runner.temp }}/perf
+          if-no-files-found: warn
