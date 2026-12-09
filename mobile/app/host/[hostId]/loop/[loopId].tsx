@@ -246,10 +246,12 @@ export default function LoopDetailScreen() {
   // MC-248 parity: while the merge step runs (resolve, check, repair, merge) the host merges by itself; a hand merge would race it.
   const stepping = loop ? mergeStepActive(loop) : false;
   const worktree = paneSession?.worktree;
-  const canControl = hasCapability(capabilities, 'loopControl');
-  const canCheck = hasCapability(capabilities, 'mergeChecks');
-  const canWorkMap = hasCapability(capabilities, 'workMap');
-  const canFiles = hasCapability(capabilities, 'files');
+  // MC-293: a loop that runs on a computer this one is connected to is shown here as that computer last sent it, without controls.
+  const readOnly = loop?.readOnly === true;
+  const canControl = !readOnly && hasCapability(capabilities, 'loopControl');
+  const canCheck = !readOnly && hasCapability(capabilities, 'mergeChecks');
+  const canWorkMap = !readOnly && hasCapability(capabilities, 'workMap');
+  const canFiles = !readOnly && hasCapability(capabilities, 'files');
 
   const [busy, setBusy] = useState<LoopVerb | 'forget' | 'discard' | 'merge' | 'resolve' | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
@@ -287,7 +289,7 @@ export default function LoopDetailScreen() {
 
   const fetchRounds = useCallback(
     (force = false) => {
-      if (!client || !loopId) return;
+      if (!client || !loopId || readOnly) return;
       if (roundsInFlight.current && !force) return;
       roundsAbort.current?.abort();
       const controller = new AbortController();
@@ -311,7 +313,7 @@ export default function LoopDetailScreen() {
           if (!controller.signal.aborted) setRoundsLoading(false);
         });
     },
-    [client, loopId],
+    [client, loopId, readOnly],
   );
 
   useEffect(() => {
@@ -874,6 +876,11 @@ export default function LoopDetailScreen() {
               ) : null}
 
               {entry?.error ? <ErrorBanner message={entry.error} /> : null}
+              {readOnly ? (
+                <Text style={styles.note} testID="loop-remote-read-only">
+                  {t('phone.loops.remoteReadOnly', { computer: sanitizeDisplayText(loop.computer ?? '') })}
+                </Text>
+              ) : null}
 
               <View style={styles.actions}>
                 <Button
@@ -881,7 +888,7 @@ export default function LoopDetailScreen() {
                   label={t(copied ? 'loop.ui.report.copied' : 'loop.ui.report.copy')}
                   onPress={() => void handleCopyReport()}
                 />
-                {loop.state === 'running' ? (
+                {!readOnly && loop.state === 'running' ? (
                   loop.pausing ? (
                     <Button
                       compact
@@ -901,7 +908,7 @@ export default function LoopDetailScreen() {
                     />
                   )
                 ) : null}
-                {loop.state === 'paused' ? (
+                {!readOnly && loop.state === 'paused' ? (
                   <Button
                     compact
                     tone="primary"
@@ -911,7 +918,7 @@ export default function LoopDetailScreen() {
                     onPress={() => runAction('resume')}
                   />
                 ) : null}
-                {loop.state === 'running' || loop.state === 'paused' ? (
+                {!readOnly && (loop.state === 'running' || loop.state === 'paused') ? (
                   <Button
                     compact
                     tone="danger"
@@ -921,7 +928,7 @@ export default function LoopDetailScreen() {
                     onPress={() => setConfirmStop(true)}
                   />
                 ) : null}
-                {continues ? (
+                {!readOnly && continues ? (
                   <Button
                     compact
                     tone="primary"
@@ -1220,7 +1227,7 @@ export default function LoopDetailScreen() {
               ) : null}
             </View>
 
-            {loop.state === 'passed' ? (
+            {loop.state === 'passed' && !readOnly ? (
               <LoopFinishBar
                 loop={loop}
                 report={report}

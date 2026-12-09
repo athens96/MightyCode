@@ -795,6 +795,9 @@ export interface MobileLoop {
   branch?: string;
   baseBranch?: string;
   paneOpen?: boolean;
+  /** MC-293: the connected computer this loop runs on; such a loop is shown as last seen, without controls. */
+  computer?: string;
+  readOnly?: boolean;
   title: string;
   goal: string;
   state: LoopState;

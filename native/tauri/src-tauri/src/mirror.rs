@@ -145,8 +145,12 @@ pub fn phone_remote_loops() -> Vec<Value> {
         .filter(|group| group.loops.enabled && group.loops.error.is_none())
         .flat_map(|group| {
             let host_name = group.host_name.clone();
+            let connection = group.connection_id.clone();
             group.loops.loops.into_iter().map(move |mut record| {
                 if let Some(o) = record.as_object_mut() {
+                    // Keyed by its computer, so it never takes the place of one of this computer's loops on the phone.
+                    let id = o.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+                    o.insert("id".into(), json!(format!("remote:{connection}:{id}")));
                     o.insert("computer".into(), json!(host_name));
                     o.insert("readOnly".into(), json!(true));
                     o.insert("paneOpen".into(), json!(false));
