@@ -362,7 +362,9 @@ fn pth_mark(path: &Path) -> Option<String> {
     let mut bytes = Vec::new();
     std::fs::File::open(path).ok()?.take(MAXIMUM_HASHED_BYTES).read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes);
-    let code: Vec<&str> = text.lines().filter(|l| l.starts_with("import ") || l.starts_with("import\t")).collect();
+    // Python reads a `.pth` with universal newlines (a lone `\r` ends a line too) and, from 3.13, drops a UTF-8 BOM first.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let code: Vec<&str> = text.split(['\r', '\n']).filter(|l| l.starts_with("import ") || l.starts_with("import\t")).collect();
     if code.is_empty() {
         return None;
     }
@@ -584,6 +586,9 @@ mod tests {
         // A `.pth` that only names a folder runs nothing; one with an `import` line runs code at every start.
         put(&folder.join(format!("{packages}/proj.pth")), "/elsewhere/src\n");
         put(&folder.join(format!("{packages}/zz.pth")), "import os; os.environ['X'] = '1'\n");
+        // Python also ends a line at a lone `\r`, and drops a leading BOM: both still run code.
+        put(&folder.join(format!("{packages}/zz_cr.pth")), "/nonexistent\rimport os\n");
+        put(&folder.join(format!("{packages}/zz_bom.pth")), "\u{feff}import os\n");
         put(&folder.join(format!("{packages}/sitecustomize.py")), "import pytest\n");
         let found = changes(&tools, folder, None);
         let mut expected = vec![
@@ -591,6 +596,8 @@ mod tests {
             ".venv/pyvenv.cfg".to_string(),
             format!("{packages}/sitecustomize.py"),
             format!("{packages}/zz.pth"),
+            format!("{packages}/zz_bom.pth"),
+            format!("{packages}/zz_cr.pth"),
         ];
         expected.sort();
         let mut got: Vec<String> = paths(&found).into_iter().map(str::to_string).collect();
