@@ -180,10 +180,19 @@ impl LiveActivityBoard {
 
     /// A live progress update the host sent: the run's task now (a `stopped` takes it off).
     pub fn progress(&mut self, message: &LiveProgressMessage, now_ms: i64) {
+        let prior = self.entries.get(&message.session_id).map(|e| &e.task);
         if message.progress.phase == PHASE_STOPPED {
-            self.remove(&message.session_id);
+            // A run that ended keeps its result on the board for a while: the `stopped` that follows its completed alert (even one
+            // held back by the update interval) must not take the result off before any update said the run ended.
+            if !prior.is_some_and(|task| settled(&task.phase)) {
+                self.remove(&message.session_id);
+            }
             return;
         }
+        // A question the run still waits on keeps its text and its buttons: the progress update of the same wait carries neither.
+        let asked = prior
+            .filter(|task| message.progress.phase == PHASE_WAITING && task.phase == PHASE_WAITING && task.request.is_some())
+            .map(|task| (task.line.clone(), task.request.clone()));
         let progress = &message.progress;
         let (step, total) = match (progress.step, progress.total) {
             (Some(step), Some(total)) if total > 0 && step > 0 => (step.min(total), total),
@@ -208,7 +217,12 @@ impl LiveActivityBoard {
             }
             labels[at].get_or_insert_with(|| label.to_string());
         }
-        let line = if message.summary.is_empty() { progress.label.clone().unwrap_or_default() } else { message.summary.clone() };
+        let mut line = if message.summary.is_empty() { progress.label.clone().unwrap_or_default() } else { message.summary.clone() };
+        let mut request = None;
+        if let Some((asked_line, asked_request)) = asked {
+            line = asked_line;
+            request = asked_request;
+        }
         let task = Task {
             session_id: message.session_id.clone(),
             title: message.title.clone(),
@@ -222,7 +236,7 @@ impl LiveActivityBoard {
             line,
             started_at_ms: progress.started_at_ms.unwrap_or(0),
             result: None,
-            request: None,
+            request,
         };
         self.put(task, now_ms);
     }
