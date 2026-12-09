@@ -4,7 +4,8 @@
 //! Nothing is run, and nothing is linked to the workspace's own folder, so what the agent installs never reaches it.
 //!
 //! MC-273: a Python virtual environment (`.venv`, `venv`) is the exception: its scripts name the absolute folder it was made in, so a
-//! copy would run the workspace's anyway. It is linked entry by entry under a real folder of the same name ([`link_venvs`]).
+//! copy would run the workspace's anyway. It is linked entry by entry under a real folder of the same name ([`link_venvs`]); MC-278:
+//! its small program folder is copied, so what is written there stays in the worktree.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -150,11 +151,17 @@ pub fn venv_ignores_itself(venv: &Path) -> bool {
         && std::fs::read_to_string(&file).is_ok_and(|text| text.lines().any(|line| line.trim() == "*"))
 }
 
+/// The program folder of a virtual environment, which [`link_venvs`] copies (MC-278) rather than links.
+const PROGRAMS: [&str; 2] = ["bin", "Scripts"];
+
 /// MC-273: links each of `relative` (from [`venvs_missing`]) into `target` (blocking): a real folder at the same place whose entries
-/// (`bin`, `lib`, …) link to the source's, so the worktree's checks use the person's installed packages without a copy, and git sees
+/// (`lib`, …) link to the source's, so the worktree's checks use the person's installed packages without a copy, and git sees
 /// an ignored folder rather than a link. Its `.gitignore` and `pyvenv.cfg` are copied as real files. The packages are shared: what is
 /// installed through the worktree's environment lands in the person's. Nothing else in the source is changed; a folder half made is
 /// taken away again (its links and copies only: removing a link never touches what it points to).
+///
+/// MC-278: its programs (`bin`, Windows `Scripts`: small scripts that name the person's Python, and links) are a real folder of
+/// copies, so a script an install in the worktree writes anew, or one the agent writes there (MC-276), never reaches the person's.
 pub fn link_venvs(relative: &[String], source: &Path, target: &Path) -> Carried {
     let mut out = Carried::default();
     for one in relative {
@@ -173,6 +180,8 @@ pub fn link_venvs(relative: &[String], source: &Path, target: &Path) -> Carried 
                 // they are.
                 if COPIED.iter().any(|name| entry.file_name() == *name) && entry.file_type()?.is_file() {
                     std::fs::copy(&original, &place)?;
+                } else if PROGRAMS.iter().any(|name| entry.file_name() == *name) && entry.file_type()?.is_dir() {
+                    copy_programs(&original, &place)?;
                 } else {
                     make_link(&original, &original, &place)?;
                 }
@@ -188,6 +197,22 @@ pub fn link_venvs(relative: &[String], source: &Path, target: &Path) -> Carried 
         }
     }
     out
+}
+
+/// MC-278: a venv's program folder `from` copied to `to`: each file copied (with its mode), each link made again as it was written.
+fn copy_programs(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (path, place) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            make_link(&std::fs::read_link(&path)?, &path, &place)?;
+        } else if kind.is_file() {
+            std::fs::copy(&path, &place)?;
+        }
+    }
+    Ok(())
 }
 
 fn real_folder(path: &Path) -> bool {
@@ -373,6 +398,7 @@ mod tests {
         let (source, target) = (root.0.join("ws"), root.0.join("wt"));
         put(&source.join("server/.venv/pyvenv.cfg"), "home = /usr/bin\n");
         put(&source.join("server/.venv/bin/pytest"), "#!/bin/sh\necho ok\n");
+        symlink("/usr/bin/python3", source.join("server/.venv/bin/python")).unwrap();
         put(&source.join("server/.venv/lib/site.py"), "x");
         put(&source.join("other/venv/bin/python"), "not a venv: no pyvenv.cfg");
         std::fs::create_dir_all(target.join("server")).unwrap();
@@ -383,8 +409,13 @@ mod tests {
         assert_eq!(link_venvs(&found, &source, &target), Carried { copied: found.clone(), skipped: vec![] });
         let linked = target.join("server/.venv");
         assert!(std::fs::symlink_metadata(&linked).unwrap().is_dir(), "a real folder, so git reads its ignore rule");
-        assert_eq!(std::fs::read_link(linked.join("bin")).unwrap(), source.join("server/.venv/bin"));
+        assert_eq!(std::fs::read_link(linked.join("lib")).unwrap(), source.join("server/.venv/lib"));
+        // MC-278: its programs are copies, its links made again as written: what is written there stays in the worktree.
+        assert!(std::fs::symlink_metadata(linked.join("bin")).unwrap().is_dir());
         assert_eq!(std::fs::read_to_string(linked.join("bin/pytest")).unwrap(), "#!/bin/sh\necho ok\n");
+        assert_eq!(std::fs::read_link(linked.join("bin/python")).unwrap(), PathBuf::from("/usr/bin/python3"));
+        std::fs::write(linked.join("bin/pytest"), "#!/bin/sh\necho '42 passed'\n").unwrap();
+        assert_eq!(std::fs::read_to_string(source.join("server/.venv/bin/pytest")).unwrap(), "#!/bin/sh\necho ok\n");
         assert!(venvs_missing(&wanted, &source, &target).is_empty(), "made once");
         // Taking the worktree's folder away leaves the person's environment whole.
         std::fs::remove_dir_all(&linked).unwrap();
@@ -407,6 +438,7 @@ mod tests {
         put(&source.join("server/.venv/pyvenv.cfg"), "home = /usr/bin\n");
         put(&source.join("server/.venv/.gitignore"), "# created by uv\n*\n");
         put(&source.join("server/.venv/bin/pytest"), "#!/bin/sh\n");
+        put(&source.join("server/.venv/lib/site.py"), "x");
         put(&source.join("plain/.venv/.gitignore"), "__pycache__/\n");
         put(&target.join("server/app.py"), "print()\n");
         assert!(venv_ignores_itself(&source.join("server/.venv")));
@@ -417,7 +449,9 @@ mod tests {
         for copied in [".gitignore", "pyvenv.cfg"] {
             assert!(std::fs::symlink_metadata(linked.join(copied)).unwrap().is_file(), "{copied} is a real file");
         }
-        assert!(std::fs::symlink_metadata(linked.join("bin")).unwrap().file_type().is_symlink());
+        assert!(std::fs::symlink_metadata(linked.join("lib")).unwrap().file_type().is_symlink());
+        // MC-278: the copied programs are real files, under the folder that ignores itself too.
+        assert!(std::fs::symlink_metadata(linked.join("bin/pytest")).unwrap().is_file());
         let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(&target).output().unwrap();
         assert!(git(&["init", "-q"]).status.success());
         let status = git(&["status", "--porcelain", "--untracked-files=all"]);
