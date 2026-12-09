@@ -42,6 +42,21 @@ class LiveProgressActionReceiver : BroadcastReceiver() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
       return PendingIntent.getBroadcast(context, LiveCardNotifier.stableNotificationId("act:${card.id}:$action"), intent, flags)
     }
+
+    /** Sent when the user swipes the card away (MC-306): its group's summary may have to go. */
+    internal fun dismissIntent(context: Context, card: LiveCard): PendingIntent {
+      val intent = Intent(context, LiveProgressActionReceiver::class.java).apply {
+        setPackage(context.packageName)
+        putExtra(EXTRA_CARD, card.id)
+        putExtra(EXTRA_TAG, card.tag)
+        putExtra(EXTRA_ACTION, DISMISSED)
+      }
+      val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+      return PendingIntent.getBroadcast(context, LiveCardNotifier.stableNotificationId("dismiss:${card.id}"), intent, flags)
+    }
+
+    private const val DISMISSED = "dismissed"
   }
 
   override fun onReceive(context: Context, intent: Intent) {
@@ -66,6 +81,7 @@ class LiveProgressActionReceiver : BroadcastReceiver() {
         }
         startTask(app, intent, card)
       }
+      DISMISSED -> LiveCardNotifier.dismissed(app, id, tag)
       "allow", "deny", "once", "always", "retry" -> {
         val (card, _) = LiveCardNotifier.shown(app, id, tag) ?: return
         startTask(app, intent, card)

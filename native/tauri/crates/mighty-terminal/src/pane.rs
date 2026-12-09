@@ -220,6 +220,8 @@ pub struct TerminalPane {
     events: Arc<dyn PaneEvents>,
     state: Mutex<State>,
     pending: Mutex<BoundedText>,
+    /// MC-296: what the program holding the shell's terminal says of itself in its window title, read from the shell's output.
+    title_watch: Mutex<crate::activity::TitleWatch>,
     /// Held from the moment output is taken (or the reset decided) until its post is done, so a chunk read before a restart never
     /// reaches the page after that restart's reset. Taken before the state lock; never while the pane's other locks are held.
     outbox: Mutex<()>,
@@ -351,6 +353,7 @@ impl TerminalPane {
             events,
             state: Mutex::new(state),
             pending: Mutex::new(BoundedText::default()),
+            title_watch: Mutex::new(crate::activity::TitleWatch::default()),
             outbox: Mutex::new(()),
             weak: weak.clone(),
         })
@@ -642,12 +645,13 @@ impl TerminalPane {
     }
 
     /// One reading of the shell's activity (C# `ShellProcessProbe.IsBusy` then `ApplyShellActivity`): the pane is running while a
-    /// command occupies its terminal and idle at its prompt; a pane that has exited or failed keeps that (decided by the window against
+    /// command occupies its terminal and idle at its prompt, or while that command says in its title that it waits for input (MC-296,
+    /// [`crate::activity::TitleWatch`]); a pane that has exited or failed keeps that (decided by the window against
     /// the status it has then, [`PaneEvents::activity`]), and a reading that could not be taken or of a shell the pane no longer has
     /// changes nothing. Whether a shell was read.
     pub fn read_activity(&self) -> bool {
         let Some(control) = self.attached() else { return false };
-        let busy = control.busy();
+        let busy = crate::activity::busy_with_title(control.busy(), &mut lock(&self.title_watch));
         let still = self.attached().is_some_and(|current| Arc::ptr_eq(&current, &control));
         if let Some(busy) = busy.filter(|_| still) {
             self.events.activity(&self.options.id, busy);
@@ -742,6 +746,7 @@ impl TerminalPane {
             TerminalPane::theme_messages(&state, &mut effects, look);
             generation
         };
+        lock(&self.title_watch).forget();
         tokio::spawn(TerminalPane::pump(self.weak.clone(), session.output, drained_sender));
         tokio::spawn(TerminalPane::observe_exit(self.weak.clone(), generation, control, drained));
         // Attached: idle until a reading says a command runs (M/LocalTerminalSession.swift:144).
@@ -757,6 +762,7 @@ impl TerminalPane {
             if let Some(pane) = pane.upgrade()
                 && !text.is_empty()
             {
+                lock(&pane.title_watch).feed(&text);
                 pane.receive(&text);
             }
         }

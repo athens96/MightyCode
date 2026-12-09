@@ -34,7 +34,7 @@ tokio = { workspace = true, features = ["sync", "time", "rt", "macros", "io-util
 sha2.workspace = true
 uuid.workspace = true
 unicode-segmentation.workspace = true
-getrandom = "0.3"
+getrandom = "0.4"
 # open_url's address (`Uri.TryCreate`, `AbsoluteUri`; W7-C's agent_io::tools): the parser Tauri already brings.
 url = "2"
 # The user's Codex `config.toml`, read for its `shell_environment_policy.exclude` (agent_io::mcp_config).

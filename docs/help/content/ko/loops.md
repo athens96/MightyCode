@@ -81,6 +81,7 @@ section: loops
 
 - **{{ui:loop.ui.create.improve}}**: {{ui:loop.ui.lens.security}}, {{ui:loop.ui.lens.correctness}}, {{ui:loop.ui.lens.performance}}, {{ui:loop.ui.lens.ux}} 가운데 고른 관점마다 봇이 한 턴씩 더 일하고, 모든 기준을 다시 확인합니다. 실패하면 그 개선만 되돌리므로 통과한 상태는 유지됩니다.
 - **{{ui:loop.ui.create.judge}}**: 기준을 통과한 뒤, 다른 에이전트가 목표와 변경 내용을 읽기 전용으로 보고 목표를 이뤘는지 판정합니다. 부족하다고 하면 그 이유를 붙여 고치는 반복을 더 합니다. {{ui:loop.ui.create.judgeAuto}} 값이면 작업한 에이전트와 다른 회사의 에이전트에게 목표와 변경 내용(비밀로 보이는 줄은 가림)이 전송될 수 있습니다. 보내지 않으려면 {{ui:loop.ui.create.judgeOff}} 값을 고르세요.
+- **{{ui:loop.ui.create.rubric}}**: 판정할 때 함께 볼 기준을 한 줄에 하나씩 적습니다(선택). 판정하는 에이전트가 각 항목을 목표의 일부로 확인합니다. 루프를 시작할 때 루프 기록에 저장되므로 작업하는 봇이 바꿀 수 없고, 판정을 끄면 보내지 않습니다.
 
 ## 결과 보고 병합하기 {#finish}
 루프가 끝나면 {{ui:loop.ui.final.title}} 화면에 목표, 한 일, 바뀐 것, 기준별 결과, 바뀐 파일이 나옵니다. {{ui:loop.ui.report.copy}} 단추는 요약을 마크다운으로 복사합니다.

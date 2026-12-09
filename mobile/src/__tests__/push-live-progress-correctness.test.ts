@@ -222,6 +222,33 @@ describe('createLiveProgressSync error isolation and retry correctness', () => {
   });
 });
 
+describe('createLiveProgressSync skips shell panes', () => {
+  it('makes no card for a running shell pane (a dev server runs for days), only for the agent pane', async () => {
+    const shown: string[] = [];
+    const sync = createLiveProgressSync({ show: async (spec) => void shown.push(spec.id), cancel: async () => {} });
+    const shell: MobileSessionSummary = { ...makeRunningSession('pane-shell', '2026-12-02T03:00:06Z'), kind: 'shell', title: '명령' };
+    const r = await sync.reconcile({
+      hosts: [{ id: 'h1', name: 'Mac' }],
+      states: {
+        h1: {
+          protocol: 1,
+          revision: 1,
+          hostName: 'Mac',
+          workspaces: [{ id: 'ws-1', name: 'demo', path: '/demo' }],
+          sessions: [shell, makeRunningSession('pane-agent', '2026-12-02T03:00:05Z')],
+        },
+      },
+      details: {},
+      loopsByHost: {},
+      viewing: null,
+      enabled: true,
+      isWorkspaceMuted: () => false,
+    });
+    expect(r).toEqual({ shown: 1, cancelled: 0 });
+    expect(shown).toEqual([liveSlotId('h1', 'pane-agent')]);
+  });
+});
+
 describe('runtime showPush and openNotification edge cases', () => {
   afterEach(() => {
     delete (globalThis as { expo?: unknown }).expo;

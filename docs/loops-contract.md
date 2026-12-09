@@ -47,6 +47,7 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "bot": "모카",                  // MC-135: the handle of the loop's own bot
   "improve": { "lenses": ["security"], "rounds": 1 }, "improvements": [ /* the ledger */ ], "improveEnd": "rounds", // MC-137
   "judge": "auto", "judgements": [ /* oldest first */ ], "judgedBefore": 3, // MC-138; judgedBefore: refusals the person went on after
+  "rubric": "- A wrong password shows an error", // MC-295: the person's rubric for the judge; absent when none or nobody judges
   "pauseReason": "judgeRejected", // why it paused itself (see States; also "usageLimit" in MC-227)
   "usageLimitFallback": "auto",  // MC-227: optional ("auto" | "claude" | "codex" | "gemini"); absent when off
   "limitResetsAt": "5:00 PM",    // MC-227: sanitized quota reset hint when paused for "usageLimit"
@@ -149,14 +150,16 @@ merged with git) and the detail offers no merge. `loopDraft` with
 <pane>`) still run in that pane.
 
 After a pass (MC-137, MC-138; both asked for by `loopStart` in a workspace, `improve` `{lenses, rounds}` and `judge`, absent for a pane's
-loop; anything else in them refuses the start):
+loop; anything else in them refuses the start). With a judge, `loopStart` may also take `rubric` (MC-295): the person's own words for what
+reaching the goal means, at most 6,000 characters (longer or not a string refuses the start), kept in the record and never read from the
+work's files, so the judged agent cannot rewrite it:
 
 1. **Judge.** When every criterion passes, another agent judges whether the **goal** is reached (phase `judge`). `judge` is `auto` (the
    first installed and signed-in agent other than the one that did the work, else that same agent in a new conversation, said as
    `sameAgent`) or an agent named by the person. It runs read-only (as an advisor does, 10 minutes, ended when the loop
    stops) in a **copy** of the snapshot (MC-139), outside the worktree and without the files agents take instructions or settings from
    (`CLAUDE.md`, `AGENTS.md`, `.claude/`, `.mcp.json`, …), so neither it nor a hook of its CLI writes into the work and the judged agent
-   cannot instruct it. With `auto`, one that fails or gives no clear verdict is followed by the next. It is given the goal, the criteria's evidence and the diff from `baseCommit` (secrets redacted, cut), never the working agent's conversation.
+   cannot instruct it. With `auto`, one that fails or gives no clear verdict is followed by the next. It is given the goal, the rubric when there is one, the criteria's evidence and the diff from `baseCommit` (secrets redacted, cut), never the working agent's conversation.
    Its answer counts only with exactly one line `VERDICT: MET` or `VERDICT: NOT_MET`. `notMet` sends a repair turn with its reasons, as
    a failed round (its own iteration, the same limits); three in a row pause the loop (`pauseReason: "judgeRejected"`); going on asks
    for a repair again and counts anew. Files that changed while they were judged are checked and judged again, twice at most

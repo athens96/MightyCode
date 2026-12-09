@@ -163,9 +163,26 @@ describe('the new wire data (MC-284)', () => {
 });
 
 describe('the running card (B + A)', () => {
+  it('puts the step count in the title only for Android 16 Live Updates, which draw no ring', () => {
+    const platform = (jest.requireMock('react-native') as { Platform: { OS: string; Version: number | string } }).Platform;
+    try {
+      platform.Version = 35;
+      expect(buildLiveProgressSpec(running(), 'host-a').stepTitle).toBe('스타일 고치기');
+      platform.OS = 'ios';
+      platform.Version = '18.0';
+      expect(buildLiveProgressSpec(running(), 'host-a').stepTitle).toBe('스타일 고치기');
+    } finally {
+      platform.OS = 'android';
+      platform.Version = 36;
+    }
+    // A finished card names its outcome, with no count.
+    const finished = running();
+    finished.progress.phase = 'completed';
+    expect(buildLiveProgressSpec(finished, 'host-a').stepTitle).toBe(t('phone.push.phase.completed'));
+  });
   it('names the current step, the task, and lists one done step, the current one and the next two', () => {
     const spec = buildLiveProgressSpec(running(), 'host-a');
-    expect(spec.stepTitle).toBe('스타일 고치기');
+    expect(spec.stepTitle).toBe('3/7 · 스타일 고치기');
     expect(spec.title).toBe('로그인 화면 다크 모드 고치기');
     expect(spec.contentLine).toBe('theme.css 의 색 변수를 다크 모드용으로 나누는 중');
     expect(spec.stepRows).toEqual([
@@ -195,11 +212,11 @@ describe('the running card (B + A)', () => {
 
   it('still reads well from a host that sends no names: the label, else the phase, and no list', () => {
     const withLabel = buildLiveProgressSpec(live({ percent: 36, phase: 'working', step: 3, total: 7, label: '3. 스타일 고치기' }), 'h');
-    expect(withLabel.stepTitle).toBe('스타일 고치기');
+    expect(withLabel.stepTitle).toBe('3/7 · 스타일 고치기');
     expect(withLabel.stepRows).toEqual([]);
     expect(withLabel.stepRowsMore).toBe(0);
     const bare = buildLiveProgressSpec(live({ percent: 58, phase: 'verifying', step: 2, total: 4 }), 'h');
-    expect(bare.stepTitle).toBe(t('phone.push.phase.verifying'));
+    expect(bare.stepTitle).toBe(`2/4 · ${t('phone.push.phase.verifying')}`);
     expect(bare.ringText).toBe('2/4');
     const noPlan = buildLiveProgressSpec(live({ percent: 30, phase: 'analyzing', indeterminate: true }), 'h');
     expect(noPlan.ringText).toBe('⋯');
@@ -218,7 +235,7 @@ describe('the running card (B + A)', () => {
 
   it('gives the native card the new fields, the +N words and the module\'s own texts', () => {
     const payload = toNativeLiveProgressPayload(buildLiveProgressSpec(running(), 'host-a'));
-    expect(payload.stepTitle).toBe('스타일 고치기');
+    expect(payload.stepTitle).toBe('3/7 · 스타일 고치기');
     expect(payload.moreText).toBe('+2단계 더');
     expect(payload.actions).toEqual([{ id: 'stop', title: '멈추기' }, { id: 'open', title: '열기' }]);
     expect(payload.target).toEqual({ storageId: 'host-a', sessionId: 'pane-1', requestId: '', runId: '', buttons: '' });
@@ -228,6 +245,9 @@ describe('the running card (B + A)', () => {
       stopCancel: '취소',
       sending: '보내는 중…',
       failed: t('phone.push.outcome.failed'),
+      // MC-306: the group summary's words, `{count}` left for the module.
+      groupTasks: '작업 {count}개',
+      groupAttention: '확인 필요 {count}',
     });
     // The payload carries ids, never a pairing's secrets.
     expect(JSON.stringify(payload)).not.toMatch(/token|pairingKey|secret/i);
@@ -355,7 +375,7 @@ describe('the foreground card from the host state', () => {
 
   it('fills the same fields from the panel rows\' own words', () => {
     const spec = buildLiveProgressFromSession('host-a', state, session, detail())!;
-    expect(spec.stepTitle).toBe('스타일 고치기');
+    expect(spec.stepTitle).toBe('3/7 · 스타일 고치기');
     expect(spec.stepRows).toEqual([
       { label: '원인 찾기', state: 'done' },
       { label: '스타일 고치기', state: 'current' },
