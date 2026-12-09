@@ -386,6 +386,33 @@ and serves three routes over the existing end-to-end encrypted `/m1/*` tunnel (n
 | `GET /m1/loops/{id}/rounds` | `{ "protocol": 1, "rounds": { <run id>: Round }, "live"?: Round }` (404 outside allowed workspaces) |
 | `POST /m1/loops/{id}/{pause\|resume\|stop}` | the updated loop record (`resume` requires a non-legacy paired device, else 403 `legacyClient`) |
 
+`POST /m1/loops/{id}/merge` (MC-293) takes an empty body and answers `{ "id", "merge" }` with `loopMerge`'s answer; it is held to
+the same allowed workspaces as the other verbs and, like `resume`, refused to a legacy paired device (403 `legacyClient`).
+
+## Loops on a connected computer (MC-293)
+
+A loop on a computer this one is connected to (remote mirror) runs there: its bot, checks, judge, worktree and merge. This computer
+only watches and steers it through the mirror's loop routes (`docs/remote-workspaces.md`, "루프와 봇"), which the other computer
+serves only while it allows full access or over its SSH tunnel. The host drives them through the phone's handlers above, as the
+device `remote-mirror`.
+
+| page method | args | answer |
+|---|---|---|
+| `remoteLoopList` | `{}` | `{ "groups": RemoteLoopGroup[] }` |
+| `remoteLoopAction` | `{ "connectionId", "id", "verb": "pause"\|"resume"\|"stop"\|"note"\|"merge"\|"forget", "body"? }` | the other computer's answer (`note`'s body is `{ "text" }`) |
+| `remoteLoopRounds` | `{ "connectionId", "id" }` | the other computer's `rounds` answer |
+| `remoteLoopDraft` / `remoteLoopStart` | `loopDraft` / `loopStart`'s args, `workspaceId` the mirror workspace's | the record that computer drafted or started |
+
+`RemoteLoopGroup` is `{ connectionId, hostName, live, enabled, loops: LoopRecord[], cut?, error? }`; each record carries
+`remote: { connectionId, hostName }` and `remotePaneId` (the mirror pane of its bot, when shown here). The host pushes
+`{ "kind": "remoteLoops", "groups" }` whenever a group moves. `live` is false while the connection is down: the page keeps the last
+list, view only, and the next poll after it reconnects brings it up to date. `error` is the other computer's refusal (full access off).
+The page keys a remote loop `remote:{connectionId}:{id}` so it never takes a local loop's place.
+
+The phone sees these loops too, in `GET /m1/loops`, only while this computer's loops switch is on and the phone may see every
+workspace: each with `id: "remote:{connectionId}:{id}"`, `computer`, `readOnly: true` and `paneOpen: false`. The phone names the
+computer and shows no controls and no rounds for them.
+
 ## Locale keys
 
 Host notes and errors use `loop.host.*`; the page's words use `loop.ui.*`; mobile-only words use `phone.loops.*`. Each side adds only its own prefix, in all four

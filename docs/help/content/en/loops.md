@@ -96,8 +96,16 @@ If you do not want the result, {{ui:loop.ui.action.discard}} removes the unmerge
 ## When the usage limit is reached {#usage-limit}
 When the bot's agent reaches its usage limit, the loop does not fail: it pauses and shows when the limit resets. If {{ui:settings.labs.usageLimitToggle}} is on in the {{ui:settings.nav.labs}} tab of Settings, you can turn on {{ui:loop.ui.fallback.toggle}} for a loop so that another signed-in agent goes on with it. This part is experimental.
 
+## Loops on another computer {#remote}
+When you [connect to another computer](remote.md#mirror), its loops appear in the {{ui:loop.ui.tab}} tab in a group named "Remote · computer name". The loops run on that computer, with its bots and checks; from this computer you watch and steer them.
+- Click a loop to see its goal, criteria and current state, and to {{ui:loop.ui.action.pause}}, {{ui:loop.ui.action.resume}}, {{ui:loop.ui.action.stop}}, send a note, merge or {{ui:loop.ui.action.complete}}. A merge happens in that computer's repository.
+- When you start a loop and pick "name · Remote · computer" as its workspace, the loop starts on that computer. The agent has to be one signed in on that computer.
+- If the connection drops, the loops stay as last seen and can't be steered. Once reconnected, they catch up.
+- That computer must have {{ui:settings.remote.allowFullAccess}} on for its loops to show and be steered, because a loop runs the commands its criteria name. If it is off, the group says why.
+- Each iteration's detailed record is seen on that computer.
+
 ## On the phone {#phone}
-{{platform:phone}} The phone app's {{ui:loop.ui.tab}} tab, along the bottom, shows the loops of the connected computers with their state, what they are doing now and their iteration records. You can pause, continue and stop a loop. Starting and merging are done on the computer. If loops are off on the computer, they do not appear on the phone either.
+{{platform:phone}} The phone app's {{ui:loop.ui.tab}} tab, along the bottom, shows the loops of the connected computers with their state, what they are doing now and their iteration records. You can pause, continue and stop a loop. Starting and merging are done on the computer. If loops are off on the computer, they do not appear on the phone either. Loops of the other computers that computer is [connected to remotely](remote.md#mirror) appear too, tagged with the computer's name, to view only.
 
 ## Command line and automation {#cli}
 Loops can also be driven with the [mighty command](settings.md#cli). Loops must be on in Settings.
