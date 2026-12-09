@@ -5641,6 +5641,7 @@
   "phone.push.progress.more": "还有 {count} 步",
   "phone.push.group.tasks": "{count} 个任务",
   "phone.push.group.attention": "{count} 个待确认",
+  "phone.push.group.more": "还有 {count} 个",
   "phone.push.action.stop": "停止",
   "phone.push.action.stopCancel": "取消",
   "phone.push.action.stopPrompt": "要停止吗？",

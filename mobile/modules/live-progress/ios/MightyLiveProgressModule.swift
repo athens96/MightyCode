@@ -2,53 +2,16 @@ import ActivityKit
 import ExpoModulesCore
 import Foundation
 
-/// The state JS sends (`LiveActivityState` in src/lib/push/live-activity.ts).
-struct LiveActivityStateRecord: Record {
-  @Field var title: String = ""
-  @Field var hostName: String = ""
-  @Field var stepTitle: String = ""
-  @Field var nextTitle: String?
-  @Field var stepIndex: Int = 0
-  @Field var stepTotal: Int = 0
-  @Field var percent: Int = 0
-  @Field var phase: String = "working"
-  @Field var segments: String = ""
-  @Field var contentLine: String = ""
-  /// Epoch ms; 0 when unknown.
-  @Field var startedAtMs: Double = 0
-  @Field var resultLine: String?
-  @Field var waiting: Bool = false
-  @Field var deepLink: String = ""
-
-  func contentState() -> MightyLiveActivityAttributes.ContentState {
-    MightyLiveActivityAttributes.ContentState(
-      title: title,
-      hostName: hostName,
-      stepTitle: stepTitle,
-      nextTitle: nextTitle?.isEmpty == false ? nextTitle : nil,
-      stepIndex: max(0, stepIndex),
-      stepTotal: max(0, stepTotal),
-      percent: min(100, max(0, percent)),
-      phase: phase,
-      segments: String(segments.prefix(MightyLiveProgressModule.maxSegments)),
-      contentLine: contentLine,
-      startedAt: startedAtMs > 0 ? Date(timeIntervalSince1970: startedAtMs / 1000) : nil,
-      resultLine: resultLine?.isEmpty == false ? resultLine : nil,
-      waiting: waiting,
-      deepLink: deepLink
-    )
-  }
-}
-
-/// iOS side of the live progress card (MC-286): a Live Activity per running task on the lock screen and in the Dynamic
-/// Island. Android draws the same cards as notifications (android/…/MightyLiveProgressModule.kt).
+/// iOS side of the live progress card (MC-286, MC-307): one Live Activity for the phone, on the lock screen and in the
+/// Dynamic Island, holding every running task (src/lib/push/live-activity.ts builds its state). Android draws the same
+/// cards as notifications (android/…/MightyLiveProgressModule.kt).
 ///
-/// The app updates the activities itself, while it runs (in front, or woken by a silent push); iOS lets an app start
-/// one only while it is in front, so a start from the background fails and the regular notifications stay.
+/// The app updates the activity itself, while it runs (in front, or woken by a silent push); iOS lets an app start one
+/// only while it is in front, so a start from the background fails and the regular notifications stay.
 public final class MightyLiveProgressModule: Module {
-  /// Like Android's three cards: a fourth run replaces the oldest one that is not waiting for the user.
-  static let maxActivities = 3
-  static let maxSegments = 40
+  /// ActivityKit takes a state of at most 4 KB.
+  static let maxStateBytes = 4096
+  static let maxTasks = 3
 
   private typealias LiveActivity = Activity<MightyLiveActivityAttributes>
 
@@ -60,18 +23,38 @@ public final class MightyLiveProgressModule: Module {
     live().first { $0.attributes.slot == id }
   }
 
+  /// The state JS sends as JSON, or nil when it does not decode or is too large for ActivityKit.
+  private static func decode(_ json: String) -> MightyLiveActivityAttributes.ContentState? {
+    guard let data = json.data(using: .utf8), data.count <= maxStateBytes,
+      var state = try? JSONDecoder().decode(MightyLiveActivityAttributes.ContentState.self, from: data)
+    else { return nil }
+    if state.tasks.count > maxTasks {
+      state.more += state.tasks.count - maxTasks
+      state.tasks = Array(state.tasks.prefix(maxTasks))
+    }
+    return state
+  }
+
   public func definition() -> ModuleDefinition {
     Name("MightyLiveProgress")
+
+    Events("onLiveAction")
 
     Function("isLiveActivitySupported") { () -> Bool in
       ActivityAuthorizationInfo().areActivitiesEnabled
     }
 
     /// Updates the slot's activity, or starts one (only while the app is in front). `staleAfterSec` marks it stale when
-    /// no newer update comes in that long (the card's timeout), so a run the host stopped telling about does not look live.
-    AsyncFunction("startOrUpdateActivity") { (id: String, state: LiveActivityStateRecord, staleAfterSec: Double) async -> Bool in
+    /// no newer update comes in that long (the longest running card's timeout), so tasks the host stopped telling about
+    /// do not look live.
+    AsyncFunction("startOrUpdateActivity") { (id: String, json: String, staleAfterSec: Double) async -> Bool in
+      guard let state = Self.decode(json) else { return false }
+      // An activity of another slot is one task's card from a build before MC-307: this one shows its task now.
+      for activity in LiveActivity.activities where activity.attributes.slot != id {
+        await activity.end(nil, dismissalPolicy: .immediate)
+      }
       let content = ActivityContent(
-        state: state.contentState(),
+        state: state,
         staleDate: staleAfterSec > 0 ? Date().addingTimeInterval(staleAfterSec) : nil
       )
       if let activity = Self.find(id) {
@@ -79,13 +62,9 @@ public final class MightyLiveProgressModule: Module {
         return true
       }
       guard ActivityAuthorizationInfo().areActivitiesEnabled else { return false }
-      let running = Self.live()
-      if running.count >= Self.maxActivities {
-        let replaceable = running
-          .filter { !$0.content.state.waiting }
-          .min { ($0.content.state.startedAt ?? .distantPast) < ($1.content.state.startedAt ?? .distantPast) }
-        guard let oldest = replaceable else { return false }
-        await oldest.end(nil, dismissalPolicy: .immediate)
+      // One activity for the phone: an ended one still showing its results, or one of an older build, makes way.
+      for activity in LiveActivity.activities {
+        await activity.end(nil, dismissalPolicy: .immediate)
       }
       do {
         _ = try LiveActivity.request(
@@ -99,14 +78,38 @@ public final class MightyLiveProgressModule: Module {
       }
     }
 
-    /// Ends the slot's activity: with `finalState` it shows that result until `dismissAfterSec` (0 or less: at once).
-    AsyncFunction("endActivity") { (id: String, finalState: LiveActivityStateRecord?, dismissAfterSec: Double) async -> Bool in
-      guard let activity = Self.find(id) else { return false }
-      let content = finalState.map { ActivityContent(state: $0.contentState(), staleDate: nil) }
+    /// Ends the slot's activity: with `finalJson` it shows that state until `dismissAfterSec` (0 or less: at once).
+    AsyncFunction("endActivity") { (id: String, finalJson: String?, dismissAfterSec: Double) async -> Bool in
+      guard let activity = LiveActivity.activities.first(where: { $0.attributes.slot == id }) else { return false }
+      let content = finalJson.flatMap(Self.decode).map { ActivityContent(state: $0, staleDate: nil) }
       let policy: ActivityUIDismissalPolicy =
         content != nil && dismissAfterSec > 0 ? .after(Date().addingTimeInterval(dismissAfterSec)) : .immediate
       await activity.end(content, dismissalPolicy: policy)
       return true
+    }
+
+    /// The state the slot's running activity shows now, as JSON (JS reads its tasks back after a relaunch).
+    Function("currentState") { (id: String) -> String? in
+      guard let activity = Self.find(id),
+        let data = try? JSONEncoder().encode(activity.content.state)
+      else { return nil }
+      return String(data: data, encoding: .utf8)
+    }
+
+    /// MC-307: JS listens for the activity's buttons now; the ones pressed before go to it first.
+    Function("startActionDelivery") { [weak self] in
+      Task { @MainActor in
+        MightyLiveActions.attach { event in
+          self?.sendEvent("onLiveAction", event.mapValues { $0 as Any? })
+        }
+      }
+    }
+
+    /// JS finished a button's work: iOS may let the app sleep again.
+    Function("finishAction") { (token: String) in
+      Task { @MainActor in
+        MightyLiveActions.finish(token)
+      }
     }
 
     AsyncFunction("endAll") { () async -> Bool in

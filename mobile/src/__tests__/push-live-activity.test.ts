@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 // MC-286: the iPhone's live card is a Live Activity, and its permission alerts carry 허용/거절 through a category.
+// MC-307: one Live Activity for the phone holds every task (a card for one, a dashboard for several) and answers in place.
 
 jest.mock('@react-native-firebase/messaging', () => ({
   getMessaging: jest.fn(() => ({ name: 'messaging' })),
@@ -88,12 +89,34 @@ function sealed(overrides: Record<string, unknown>, nonceByte = 0x42): string {
 
 /** The iOS module, as the app sees it on a phone that allows Live Activities. */
 function fakeModule(supported = true) {
+  const listeners: Array<(event: Record<string, unknown>) => void> = [];
   return {
+    listeners,
     isLiveActivitySupported: jest.fn(() => supported),
-    startOrUpdateActivity: jest.fn(async (_id: string, _state: unknown, _staleAfterSec: number) => true),
-    endActivity: jest.fn(async (_id: string, _state: unknown, _dismissAfterSec: number) => true),
+    startOrUpdateActivity: jest.fn(async (_id: string, _state: string, _staleAfterSec: number) => true),
+    endActivity: jest.fn(async (_id: string, _state: string | null, _dismissAfterSec: number) => true),
     endAll: jest.fn(async () => true),
+    currentState: jest.fn((_id: string): string | null => null),
+    startActionDelivery: jest.fn(),
+    finishAction: jest.fn((_token: string) => undefined),
+    addListener: jest.fn((_event: string, listener: (event: Record<string, unknown>) => void) => {
+      listeners.push(listener);
+      return { remove: jest.fn() };
+    }),
   };
+}
+
+type ActivityState = import('@/lib/push/live-activity').LiveActivityState;
+
+/** The state the module was last given to show (started, updated or ended with). */
+function lastState(native: ReturnType<typeof fakeModule>): ActivityState {
+  const calls = [
+    ...native.startOrUpdateActivity.mock.invocationCallOrder.map((order, i) => [order, native.startOrUpdateActivity.mock.calls[i]![1]] as const),
+    ...native.endActivity.mock.invocationCallOrder.map((order, i) => [order, native.endActivity.mock.calls[i]![1]] as const),
+  ].sort((a, b) => a[0] - b[0]);
+  const json = calls[calls.length - 1]?.[1];
+  if (typeof json !== 'string') throw new Error('no state shown');
+  return JSON.parse(json) as ActivityState;
 }
 
 type NotifeeMock = Record<'createChannel' | 'displayNotification' | 'cancelNotification' | 'requestPermission' | 'setNotificationCategories', jest.Mock>;
@@ -117,6 +140,7 @@ function load(os: 'ios' | 'android' = 'ios', native: ReturnType<typeof fakeModul
   return {
     runtime: require('@/lib/push/runtime') as Runtime,
     activity: require('@/lib/push/live-activity') as LiveActivity,
+    actions: require('@/lib/push/live-actions') as typeof import('@/lib/push/live-actions'),
     live: require('@/lib/push/live-progress') as LiveProgress,
     native,
     lease,
@@ -129,7 +153,12 @@ afterAll(() => {
 
 const t = (key: string): string => (require('@/lib/i18n') as typeof import('@/lib/i18n')).t(key);
 
-function progressPush(live: LiveProgress, progress: Record<string, unknown>, title = '로그인 화면 다크 모드 고치기'): LiveProgressSpec {
+function progressPush(
+  live: LiveProgress,
+  progress: Record<string, unknown>,
+  title = '로그인 화면 다크 모드 고치기',
+  sessionId = 'pane-1',
+): LiveProgressSpec {
   return live.buildLiveProgressSpec(
     {
       v: 1,
@@ -140,7 +169,7 @@ function progressPush(live: LiveProgress, progress: Record<string, unknown>, tit
       workspace: 'demo',
       title,
       summary: 'theme.css 색 변수를 나누는 중',
-      sessionId: 'pane-1',
+      sessionId,
       progress: { percent: 40, phase: 'working', ...progress },
       at: '2026-12-08T00:00:00Z',
     } as never,
@@ -148,11 +177,11 @@ function progressPush(live: LiveProgress, progress: Record<string, unknown>, tit
   );
 }
 
-describe('liveActivityStateFor', () => {
+describe('liveActivityTaskFor', () => {
   it('turns a planned run into n/m, one cell per step and the card link', () => {
     const { activity, live } = load();
     const spec = progressPush(live, { step: 3, total: 7, startedAtMs: 1_000 });
-    const state = activity.liveActivityStateFor(spec);
+    const state = activity.liveActivityTaskFor(spec);
     expect(state).toEqual(
       expect.objectContaining({
         title: '로그인 화면 다크 모드 고치기',
@@ -171,10 +200,10 @@ describe('liveActivityStateFor', () => {
 
   it('marks the failed step, fills a completed plan and carries the result line', () => {
     const { activity, live } = load();
-    const failed = activity.liveActivityStateFor(progressPush(live, { phase: 'failed', step: 5, total: 7 }));
+    const failed = activity.liveActivityTaskFor(progressPush(live, { phase: 'failed', step: 5, total: 7 }));
     expect(failed.segments).toBe('ddddfpp');
     expect(failed.resultLine).toBe('theme.css 색 변수를 나누는 중');
-    const done = activity.liveActivityStateFor(progressPush(live, { phase: 'completed', step: 7, total: 7 }));
+    const done = activity.liveActivityTaskFor(progressPush(live, { phase: 'completed', step: 7, total: 7 }));
     expect(done.segments).toBe('ddddddd');
     expect(done.percent).toBe(100);
   });
@@ -182,9 +211,9 @@ describe('liveActivityStateFor', () => {
   it('draws a plain bar for a run without a plan or with a very long one', () => {
     const { activity, live } = load();
     const plainSpec = progressPush(live, {});
-    const plain = activity.liveActivityStateFor(plainSpec);
+    const plain = activity.liveActivityTaskFor(plainSpec);
     expect(plain).toEqual(expect.objectContaining({ stepIndex: 0, stepTotal: 0, segments: '', stepTitle: plainSpec.stepTitle }));
-    const long = activity.liveActivityStateFor(progressPush(live, { step: 2, total: activity.MAX_ACTIVITY_SEGMENTS + 1 }));
+    const long = activity.liveActivityTaskFor(progressPush(live, { step: 2, total: activity.MAX_ACTIVITY_SEGMENTS + 1 }));
     expect(long.segments).toBe('');
     expect(long.stepTotal).toBe(activity.MAX_ACTIVITY_SEGMENTS + 1);
   });
@@ -201,29 +230,166 @@ describe('liveActivityStateFor', () => {
         { label: '테스트 추가', state: 'pending' },
       ],
     } as LiveProgressSpec;
-    const state = activity.liveActivityStateFor(spec);
+    const state = activity.liveActivityTaskFor(spec);
     expect(state).toEqual(
       expect.objectContaining({ stepTitle: '스타일 고치기', nextTitle: '테스트 추가', contentLine: '명령 실행: npm test', waiting: true }),
     );
   });
 });
 
+describe('liveActivityTaskFor (MC-307)', () => {
+  it('gives a running task its step list and a waiting one its answers', () => {
+    const { activity, live } = load();
+    const running = {
+      ...progressPush(live, { step: 2, total: 7 }),
+      stepRows: [
+        { label: '원인 확인', state: 'done' },
+        { label: '스타일 고치기', state: 'current' },
+        { label: '테스트 실행', state: 'pending' },
+        { label: '맥 빌드', state: 'pending' },
+      ],
+      stepRowsMore: 2,
+    } as LiveProgressSpec;
+    expect(activity.liveActivityTaskFor(running)).toEqual(
+      expect.objectContaining({
+        rows: [
+          { label: '원인 확인', state: 'd' },
+          { label: '스타일 고치기', state: 'c' },
+          { label: '테스트 실행', state: 'p' },
+          { label: '맥 빌드', state: 'p' },
+        ],
+        rowsMore: '+2단계 더',
+      }),
+    );
+    const waiting = {
+      ...progressPush(live, { phase: 'waiting' }),
+      actions: [
+        { id: 'allow', title: '허용' },
+        { id: 'deny', title: '거절' },
+        { id: 'open', title: '열기' },
+      ],
+      target: { storageId: 'pair-b', sessionId: 'pane-1', requestId: 'req-1', runId: 'run-1', buttons: 'claude' },
+    } as LiveProgressSpec;
+    const task = activity.liveActivityTaskFor(waiting);
+    expect(task.actions).toEqual([
+      { id: 'allow', title: '허용' },
+      { id: 'deny', title: '거절' },
+    ]);
+    expect(task.target).toEqual(waiting.target);
+    expect(task.rows).toBeUndefined();
+  });
+
+  it('leaves the answers out when there is no request to answer', () => {
+    const { activity, live } = load();
+    const waiting = {
+      ...progressPush(live, { phase: 'waiting' }),
+      actions: [{ id: 'allow', title: '허용' }],
+      target: { storageId: 'pair-b', sessionId: 'pane-1' },
+    } as LiveProgressSpec;
+    expect(activity.liveActivityTaskFor(waiting).actions).toBeUndefined();
+  });
+});
+
 describe('showLiveActivity', () => {
-  it('starts or updates a running card, stale after its timeout', async () => {
+  it('starts or updates the one activity, stale after the card\'s timeout', async () => {
     const { activity, live, native } = load();
     const spec = progressPush(live, { step: 3, total: 7, timeoutMs: 120_000 });
     expect(await activity.showLiveActivity(spec)).toBe(true);
-    expect(native!.startOrUpdateActivity).toHaveBeenCalledWith(spec.id, activity.liveActivityStateFor(spec), 120);
+    const [slot, , staleAfter] = native!.startOrUpdateActivity.mock.calls[0]!;
+    expect(slot).toBe(activity.LIVE_ACTIVITY_SLOT);
+    expect(staleAfter).toBe(120);
+    expect(lastState(native!)).toEqual({ tasks: [activity.liveActivityTaskFor(spec)], summary: '작업 1개', more: 0, moreLine: '' });
   });
 
-  it('ends a result after a few minutes and a stopped run at once', async () => {
+  it('ends with the result for a few minutes, and at once when the last task stopped', async () => {
     const { activity, live, native } = load();
     const done = progressPush(live, { phase: 'completed' });
-    await activity.showLiveActivity(done);
-    expect(native!.endActivity).toHaveBeenCalledWith(done.id, activity.liveActivityStateFor(done), activity.LIVE_ACTIVITY_RESULT_DISMISS_SEC);
-    await activity.showLiveActivity(progressPush(live, { phase: 'stopped' }));
-    expect(native!.endActivity).toHaveBeenLastCalledWith(done.id, null, 0);
+    expect(await activity.showLiveActivity(done)).toBe(true);
+    const [slot, json, dismissAfter] = native!.endActivity.mock.calls[0]!;
+    expect([slot, dismissAfter]).toEqual([activity.LIVE_ACTIVITY_SLOT, activity.LIVE_ACTIVITY_RESULT_DISMISS_SEC]);
+    expect(JSON.parse(json!).tasks).toEqual([activity.liveActivityTaskFor(done)]);
+    expect(await activity.showLiveActivity(progressPush(live, { phase: 'stopped' }))).toBe(true);
+    expect(native!.endActivity).toHaveBeenLastCalledWith(activity.LIVE_ACTIVITY_SLOT, null, 0);
     expect(native!.startOrUpdateActivity).not.toHaveBeenCalled();
+  });
+
+  it('puts every task on one activity: the waiting one first, three rows and how many more', async () => {
+    const { activity, live, native } = load();
+    await activity.showLiveActivity(progressPush(live, { step: 1, total: 3 }, '터미널 표시 고치기', 'pane-1'));
+    await activity.showLiveActivity(progressPush(live, { step: 2, total: 4 }, '릴리스 노트 쓰기', 'pane-2'));
+    await activity.showLiveActivity(progressPush(live, { phase: 'waiting', step: 2, total: 4 }, '테스트 고치기', 'pane-3'));
+    await activity.showLiveActivity(progressPush(live, { step: 1, total: 2 }, '문서 정리', 'pane-4'));
+    const state = lastState(native!);
+    expect(state.tasks.map((task) => task.title)).toEqual(['테스트 고치기', '터미널 표시 고치기', '릴리스 노트 쓰기']);
+    expect(state).toEqual(expect.objectContaining({ summary: '작업 4개 · 확인 필요 1', more: 1, moreLine: '+1개 더' }));
+    expect(native!.startOrUpdateActivity.mock.calls.every(([slot]) => slot === activity.LIVE_ACTIVITY_SLOT)).toBe(true);
+  });
+
+  it('keeps the task in front while another one moves, and only it carries the step list', async () => {
+    const { activity, live, native } = load();
+    const rows = { stepRows: [{ label: '고치기', state: 'current' }], stepRowsMore: 0 };
+    await activity.showLiveActivity({ ...progressPush(live, { step: 1, total: 3 }, 'A', 'pane-1'), ...rows } as LiveProgressSpec);
+    await activity.showLiveActivity({ ...progressPush(live, { step: 1, total: 3 }, 'B', 'pane-2'), ...rows } as LiveProgressSpec);
+    await activity.showLiveActivity({ ...progressPush(live, { step: 2, total: 3 }, 'B', 'pane-2'), ...rows } as LiveProgressSpec);
+    const state = lastState(native!);
+    expect(state.tasks.map((task) => task.title)).toEqual(['A', 'B']);
+    expect(state.tasks[0]!.rows).toHaveLength(1);
+    expect(state.tasks[1]!.rows).toBeUndefined();
+  });
+
+  it('keeps an ended task as a result row while others run, and drops it after five minutes', async () => {
+    const { activity, live, native } = load();
+    const now = jest.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(1_000_000);
+      await activity.showLiveActivity(progressPush(live, { step: 1, total: 2 }, 'A', 'pane-1'));
+      await activity.showLiveActivity(progressPush(live, { phase: 'completed' }, 'B', 'pane-2'));
+      expect(lastState(native!).tasks.map((task) => task.phase)).toEqual(['working', 'completed']);
+      now.mockReturnValue(1_000_000 + activity.LIVE_ACTIVITY_RESULT_DISMISS_SEC * 1000);
+      await activity.showLiveActivity(progressPush(live, { step: 2, total: 2 }, 'A', 'pane-1'));
+      expect(lastState(native!).tasks.map((task) => task.title)).toEqual(['A']);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('reads the tasks back from the activity after a relaunch', async () => {
+    const { activity, live, native } = load();
+    const earlier = activity.liveActivityTaskFor(progressPush(live, { step: 1, total: 3 }, '이전 작업', 'pane-9'));
+    native!.currentState.mockReturnValue(JSON.stringify({ tasks: [earlier], summary: '작업 1개', more: 0, moreLine: '' }));
+    await activity.showLiveActivity(progressPush(live, { step: 1, total: 2 }, '새 작업', 'pane-1'));
+    expect(lastState(native!).tasks.map((task) => task.title)).toEqual(['이전 작업', '새 작업']);
+    expect(native!.currentState).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes one task off, and ends the activity with the last one', async () => {
+    const { activity, live, native } = load();
+    const a = progressPush(live, { step: 1, total: 2 }, 'A', 'pane-1');
+    await activity.showLiveActivity(a);
+    await activity.showLiveActivity(progressPush(live, { step: 1, total: 2 }, 'B', 'pane-2'));
+    await activity.endLiveActivity(a.id);
+    expect(lastState(native!).tasks.map((task) => task.title)).toEqual(['B']);
+    await activity.endLiveActivity('live:pair-b:pane-2');
+    expect(native!.endActivity).toHaveBeenLastCalledWith(activity.LIVE_ACTIVITY_SLOT, null, 0);
+  });
+
+  it('keeps the state under the size ActivityKit takes', () => {
+    const { activity, live } = load();
+    const long = '가'.repeat(80);
+    const task = {
+      ...activity.liveActivityTaskFor(progressPush(live, { step: 2, total: 7 }, long)),
+      hostName: long,
+      contentLine: long,
+      nextTitle: long,
+      rows: Array.from({ length: 4 }, () => ({ label: long, state: 'p' as const })),
+      rowsMore: long,
+    };
+    const state = { tasks: [task, task, task], summary: '작업 3개', more: 0, moreLine: '' };
+    const json = activity.fitActivityState(state);
+    expect(Buffer.byteLength(json, 'utf8')).toBeLessThanOrEqual(activity.MAX_ACTIVITY_STATE_BYTES);
+    const fitted = JSON.parse(json) as ActivityState;
+    expect(fitted.tasks.length + fitted.more).toBe(3);
+    expect(fitted.tasks[0]!.title).toBe(task.title);
   });
 
   it('does nothing on Android or without the module', async () => {
@@ -234,6 +400,109 @@ describe('showLiveActivity', () => {
     const bare = load('ios', null);
     expect(bare.activity.isLiveActivitySupported()).toBe(false);
     expect(await bare.activity.showLiveActivity(progressPush(bare.live, {}))).toBe(false);
+  });
+});
+
+describe('the Live Activity\'s answer buttons (MC-307)', () => {
+  function waitingSpec(live: LiveProgress): LiveProgressSpec {
+    return {
+      ...progressPush(live, { phase: 'waiting', step: 2, total: 4 }),
+      question: '명령 실행: npm install',
+      actions: [
+        { id: 'allow', title: '허용' },
+        { id: 'deny', title: '거절' },
+      ],
+      target: { storageId: 'pair-b', sessionId: 'pane-1', requestId: 'req-1', runId: 'run-1', buttons: 'claude' },
+    } as LiveProgressSpec;
+  }
+
+  const flush = async () => {
+    for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+
+  it('answers on the pairing the task was shown for, then shows what happened without the buttons', async () => {
+    const { activity, actions, live, native } = load();
+    const spec = waitingSpec(live);
+    await activity.showLiveActivity(spec);
+    expect(lastState(native!).tasks[0]!.actions).toHaveLength(2);
+    const respond = jest.fn(async () => undefined);
+    await actions.runLiveActivityAction(
+      { cardId: spec.id, action: 'allow', storageId: 'pair-b', sessionId: 'pane-1', requestId: 'req-1', runId: 'run-1', buttons: 'claude' },
+      {
+        isDeviceLocked: () => false,
+        respond,
+        stillPending: async () => true,
+        stop: async () => undefined,
+        submit: async () => undefined,
+      },
+    );
+    expect(respond).toHaveBeenCalledWith('pair-b', 'pane-1', { requestId: 'req-1', runId: 'run-1', allow: true });
+    const task = lastState(native!).tasks[0]!;
+    expect(task.note).toBe(t('phone.push.outcome.allowed'));
+    expect(task.actions).toBeUndefined();
+  });
+
+  it('hears a button that woke the app, and tells iOS when its work is done', async () => {
+    const { activity, actions, live, native, lease } = load();
+    const spec = waitingSpec(live);
+    await activity.showLiveActivity(spec);
+    const respondPermission = jest.fn(async () => ({ ok: true }));
+    lease.clients['pair-b'] = {
+      respondPermission,
+      session: jest.fn(async () => ({ permissions: [{ id: 'req-1', runId: 'run-1' }] })),
+    };
+    actions.listenForLiveCardActions();
+    expect(native!.startActionDelivery).toHaveBeenCalledTimes(1);
+    native!.listeners[0]!({
+      token: 'tok-1',
+      cardId: spec.id,
+      action: 'deny',
+      storageId: 'pair-b',
+      sessionId: 'pane-1',
+      requestId: 'req-1',
+      runId: 'run-1',
+      buttons: 'claude',
+    });
+    await flush();
+    expect(respondPermission).toHaveBeenCalledWith('pane-1', { requestId: 'req-1', runId: 'run-1', allow: false }, expect.any(AbortSignal));
+    expect(native!.finishAction).toHaveBeenCalledWith('tok-1');
+    expect(lastState(native!).tasks[0]!.note).toBe(t('phone.push.outcome.denied'));
+  });
+
+  it('drops the buttons when the permission notification answered the same request', async () => {
+    const { activity, runtime, live, native, lease } = load();
+    const spec = waitingSpec(live);
+    await activity.showLiveActivity(spec);
+    lease.clients['pair-b'] = { respondPermission: jest.fn(async () => ({ ok: true })) };
+    const notification = {
+      id: 'n-1',
+      title: 'title',
+      body: 'body',
+      data: { storageId: 'pair-b', sessionId: 'pane-1', kind: 'permission', requestId: 'req-1', runId: 'run-1', buttons: 'claude' },
+      ios: { categoryId: 'permission-claude' },
+    };
+    await runtime.handleNotificationEvent({ type: 2, detail: { notification, pressAction: { id: 'allow' } } } as never);
+    const task = lastState(native!).tasks[0]!;
+    expect(task.note).toBe(t('phone.push.outcome.allowed'));
+    expect(task.actions).toBeUndefined();
+  });
+
+  it('leaves a task alone that already moved past the answered request', async () => {
+    const { activity, live, native } = load();
+    await activity.showLiveActivity(progressPush(live, { step: 3, total: 4 }));
+    const shown = native!.startOrUpdateActivity.mock.calls.length;
+    await activity.noteLiveActivityTask('live:pair-b:pane-1', t('phone.push.outcome.allowed'), 'done', 'req-1');
+    expect(native!.startOrUpdateActivity.mock.calls.length).toBe(shown);
+    expect(lastState(native!).tasks[0]!.note).toBeUndefined();
+  });
+
+  it('ignores anything but an answer', async () => {
+    const { actions } = load();
+    const respond = jest.fn(async () => undefined);
+    const deps = { isDeviceLocked: () => false, respond, stillPending: async () => true, stop: jest.fn(), submit: jest.fn() };
+    await actions.runLiveActivityAction({ cardId: 'live:pair-b:pane-1', action: 'stopConfirm', storageId: 'pair-b', sessionId: 'pane-1' }, deps);
+    expect(respond).not.toHaveBeenCalled();
+    expect(deps.stop).not.toHaveBeenCalled();
   });
 });
 
@@ -254,10 +523,11 @@ describe('the iPhone runtime', () => {
     const { runtime, native } = load();
     await runtime.showPush({ data: { v: '1', h: seal.handle, p: progress(1) } });
     expect(native!.startOrUpdateActivity).toHaveBeenCalledTimes(1);
-    expect(native!.startOrUpdateActivity.mock.calls[0]![0]).toBe('live:pair-b:pane-1');
+    expect(native!.startOrUpdateActivity.mock.calls[0]![0]).toBe('mighty-live');
+    expect(lastState(native!).tasks[0]!.id).toBe('live:pair-b:pane-1');
     expect(notifee().displayNotification).not.toHaveBeenCalled();
     await runtime.showPush({ data: { v: '1', h: seal.handle, p: progress(2, 'stopped') } });
-    expect(native!.endActivity).toHaveBeenCalledWith('live:pair-b:pane-1', null, 0);
+    expect(native!.endActivity).toHaveBeenCalledWith('mighty-live', null, 0);
   });
 
   it('shows the result on the Live Activity and still sounds the alert', async () => {
@@ -267,8 +537,10 @@ describe('the iPhone runtime', () => {
       data: { v: '1', h: seal.handle, p: sealed({ kind: 'completed', permission: undefined, id: 'completed:pane-1:1', summary: '테스트 3개 추가' }, 9) },
     });
     const [id, state, dismissAfter] = native!.endActivity.mock.calls[0]!;
-    expect(id).toBe('live:pair-b:pane-1');
-    expect(state).toEqual(expect.objectContaining({ phase: 'completed', resultLine: '테스트 3개 추가' }));
+    expect(id).toBe('mighty-live');
+    expect(JSON.parse(state!).tasks[0]).toEqual(
+      expect.objectContaining({ id: 'live:pair-b:pane-1', phase: 'completed', resultLine: '테스트 3개 추가' }),
+    );
     expect(dismissAfter).toBeGreaterThan(0);
     expect(runtime.liveCardSettledAt('live:pair-b:pane-1')).toBeDefined();
     expect(notifee().displayNotification).toHaveBeenCalledTimes(1);
@@ -305,9 +577,10 @@ describe('the iPhone runtime', () => {
     expect(update.ios).toEqual({ interruptionLevel: 'passive' });
   });
 
-  it('ends every Live Activity when the switch goes off', () => {
+  it('ends every Live Activity when the switch goes off', async () => {
     const { runtime, native } = load();
     runtime.clearAllLiveProgress();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(native!.endAll).toHaveBeenCalledTimes(1);
   });
 });

@@ -82,7 +82,7 @@ class LiveProgressActionReceiver : BroadcastReceiver() {
         startTask(app, intent, card)
       }
       DISMISSED -> LiveCardNotifier.dismissed(app, id, tag)
-            "allow", "deny", "once", "always", "retry" -> {
+      "allow", "deny", "once", "always", "retry" -> {
         val (card, _) = LiveCardNotifier.shown(app, id, tag) ?: return
         startTask(app, intent, card)
       }

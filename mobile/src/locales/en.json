@@ -5641,6 +5641,7 @@
   "phone.push.progress.more": "+{count} more steps",
   "phone.push.group.tasks": "{count} tasks",
   "phone.push.group.attention": "{count} need you",
+  "phone.push.group.more": "+{count} more",
   "phone.push.action.stop": "Stop",
   "phone.push.action.stopCancel": "Cancel",
   "phone.push.action.stopPrompt": "Stop it?",
