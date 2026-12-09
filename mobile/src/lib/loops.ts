@@ -1313,6 +1313,10 @@ export function parseLoop(value: unknown): MobileLoop | undefined {
   const baseBranch = text(raw.baseBranch);
   if (baseBranch) loop.baseBranch = baseBranch;
   if (typeof raw.paneOpen === 'boolean') loop.paneOpen = raw.paneOpen;
+  // MC-293: a loop from a computer the host is connected to: named with that computer, shown without controls.
+  const computer = text(raw.computer);
+  if (computer) loop.computer = computer;
+  if (raw.readOnly === true) loop.readOnly = true;
   if (raw.pausing === true) loop.pausing = true;
   if (typeof raw.activeMinutes === 'number' && Number.isFinite(raw.activeMinutes)) loop.activeMinutes = raw.activeMinutes;
   const activeAt = text(raw.activeAt);

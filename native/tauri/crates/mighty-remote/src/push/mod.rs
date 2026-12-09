@@ -2,6 +2,7 @@
 
 pub mod changes;
 pub mod hub;
+pub mod live_activity;
 pub mod message;
 pub mod planner;
 pub mod progress;

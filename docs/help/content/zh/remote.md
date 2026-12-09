@@ -94,6 +94,7 @@ Tailscale 共享只在这台电脑的 Tailscale 地址上接受连接。每次�
 - 断开连接后，窗格保持最后的样子，无法发送。删除连接会移除该服务器的工作区。这些窗格不会保存在本机，重新打开应用后需要连接才会再次出现。
 - 对话最多显示最近 80 条，不显示图片。重命名窗格以及更改模型、权限模式请在那台电脑上进行。命令窗格不显示，[远程窗格不能使用的功能](#use)同样不可用。
 - 向以完全权限运行的窗格发送内容以及“始终允许”，仅在那台电脑打开了 {{ui:settings.remote.allowFullAccess}} 时可用。 向那台电脑无法限制的智能体窗格发送内容和作答（允许工具、回答问题、计划）也需要打开这个开关：Mac 上是 Antigravity、pi、opencode 和 Hermes，Windows 上是 Claude 以外的所有智能体。
+- 那台电脑的[循环](loops.md#remote)会按电脑分组显示在本机的 {{ui:loop.ui.tab}} 标签页中，可以在这里暂停、继续、发送备注和合并。循环在那台电脑上运行。本机的其他智能体可以用 `@机器人名@电脑名` 调用那台电脑的机器人。两者都仅在那台电脑打开了 {{ui:settings.remote.allowFullAccess}} 时可用。[SSH 机器](#ssh)的 Mighty Code 服务器无需此开关。
 - 如果那台电脑的 Mighty Code 是不支持此功能的旧版本，窗格不会出现，标题会说明原因。此时请用 {{ui:settings.remote.connectionsTitle}} 列表中的 {{ui:settings.remote.openButton}} 按钮，把其工作区作为本机的远程窗格使用（Tailscale 连接）。
 
 ## 使用远程窗格 {#use}

@@ -679,6 +679,45 @@ describe('mobile loop screens: LoopDetailScreen, LoopCreateScreen, PaneLoopBand,
     }
   });
 
+  it('shows a loop from a connected computer as last seen, named with that computer, without controls (MC-293)', async () => {
+    const remoteLoop = makeLoop({
+      id: 'remote:conn-1:far-1',
+      state: 'running',
+      phase: 'build',
+      finishedAt: null,
+      stopReason: null,
+      paneOpen: false,
+      computer: 'studio-pc',
+      readOnly: true,
+    });
+    const roundsFn = jest.fn(async () => makeRounds());
+    mockClient = {
+      loops: jest.fn(async () => ({ protocol: 1, enabled: true, loops: [remoteLoop] })),
+      loopRounds: roundsFn,
+    };
+    useLoopsStore.getState().apply('h-mob', { protocol: 1, enabled: true, loops: [remoteLoop] }, 1);
+    mockParams = { hostId: 'h-mob', loopId: remoteLoop.id };
+
+    let renderer: ReactTestRenderer | undefined;
+    try {
+      await act(async () => {
+        renderer = TestRenderer.create(createElement(LoopDetailScreen));
+        await flush();
+      });
+      expect(collectText(renderer!)).toContain(t('phone.loops.remoteReadOnly', { computer: 'studio-pc' }));
+      const labels = renderer!.root.findAllByType(Button).map((btn) => btn.props.label);
+      expect(labels).toContain(t('loop.ui.report.copy'));
+      expect(labels).not.toContain(t('loop.ui.action.pause'));
+      expect(labels).not.toContain(t('loop.ui.action.stop'));
+      expect(labels).not.toContain(t('loop.ui.notes.send'));
+      expect(roundsFn).not.toHaveBeenCalled();
+    } finally {
+      act(() => {
+        renderer?.unmount();
+      });
+    }
+  });
+
   it('drafts criteria, starts a loop in LoopCreateScreen, and registers the route above tabs', async () => {
     const appDir = path.join(__dirname, '..', '..', 'app');
     const files: string[] = [];

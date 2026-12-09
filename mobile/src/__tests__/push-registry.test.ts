@@ -55,13 +55,37 @@ describe('push handles', () => {
     const fetch = relay([{ status: 201, body: { handle: HANDLE, secret: SECRET } }, { status: 204 }], calls);
     const now = () => 5_000;
     const first = await ensurePushHandle({ store, fetch, now }, 'host-a', 'wss://relay.example.invalid', 'token-1');
-    expect(first).toEqual({ handle: HANDLE, secret: SECRET, relayUrl: 'wss://relay.example.invalid', fcmToken: 'token-1', checkedAt: 5_000 });
+    expect(first).toEqual({ handle: HANDLE, secret: SECRET, relayUrl: 'wss://relay.example.invalid', fcmToken: 'token-1', liveToken: '', checkedAt: 5_000 });
     expect(calls[0]).toEqual({ url: 'https://relay.example.invalid/push/v1/handles', method: 'POST', body: JSON.stringify({ fcmToken: 'token-1' }) });
     expect(await ensurePushHandle({ store, fetch, now }, 'host-a', 'wss://relay.example.invalid', 'token-1')).toEqual(first);
     expect(calls).toHaveLength(1);
     await ensurePushHandle({ store, fetch, now }, 'host-a', 'wss://relay.example.invalid', 'token-2');
     expect(calls[1]).toEqual({ url: `https://relay.example.invalid/push/v1/handles/${HANDLE}`, method: 'PUT', body: JSON.stringify({ fcmToken: 'token-2' }), auth: `Bearer ${SECRET}` });
     expect((await readPushHandle(store, 'host-a'))?.fcmToken).toBe('token-2');
+  });
+
+  it('MC-287: gives the relay the Live Activity token with the FCM token, and null once the activity is gone', async () => {
+    const store = memoryStore();
+    const calls: Call[] = [];
+    const live = 'ab'.repeat(32);
+    const fetch = relay([{ status: 201, body: { handle: HANDLE, secret: SECRET } }, { status: 204 }, { status: 204 }], calls);
+    const now = () => 5_000;
+    const made = await ensurePushHandle({ store, fetch, now }, 'host-a', 'wss://relay.example.invalid', 'token-1', live);
+    expect(made?.liveToken).toBe(live);
+    expect(calls[0]!.body).toBe(JSON.stringify({ fcmToken: 'token-1', liveActivityToken: live }));
+    expect(await ensurePushHandle({ store, fetch, now }, 'host-a', 'wss://relay.example.invalid', 'token-1', live)).toEqual(made);
+    expect(calls).toHaveLength(1);
+    // Android never names one: the relay keeps whatever it has.
+    expect(await ensurePushHandle({ store, fetch, now }, 'host-a', 'wss://relay.example.invalid', 'token-1')).toEqual(made);
+    expect(calls).toHaveLength(1);
+    await ensurePushHandle({ store, fetch, now }, 'host-a', 'wss://relay.example.invalid', 'token-1', '');
+    expect(calls[1]).toEqual({
+      url: `https://relay.example.invalid/push/v1/handles/${HANDLE}`,
+      method: 'PUT',
+      body: JSON.stringify({ fcmToken: 'token-1', liveActivityToken: null }),
+      auth: `Bearer ${SECRET}`,
+    });
+    expect((await readPushHandle(store, 'host-a'))?.liveToken).toBe('');
   });
 
   it('registers again when the relay forgot the handle', async () => {
@@ -81,7 +105,7 @@ describe('push handles', () => {
     const other = 'o'.repeat(43);
     const fetch = relay([{ status: 204 }, { status: 201, body: { handle: other, secret: SECRET } }], calls);
     const made = await ensurePushHandle({ store, fetch }, 'host-a', 'wss://new.example.invalid', 't');
-    expect(made).toEqual({ handle: other, secret: SECRET, relayUrl: 'wss://new.example.invalid', fcmToken: 't', checkedAt: expect.any(Number) });
+    expect(made).toEqual({ handle: other, secret: SECRET, relayUrl: 'wss://new.example.invalid', fcmToken: 't', liveToken: '', checkedAt: expect.any(Number) });
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       `DELETE https://old.example.invalid/push/v1/handles/${HANDLE}`,
       'POST https://new.example.invalid/push/v1/handles',
@@ -131,7 +155,7 @@ describe('an unchanged handle', () => {
     await store.setItemAsync('mightyclaude.push.v1.host-a', saved(1_000));
     const calls: Call[] = [];
     const record = await ensurePushHandle({ store, fetch: relay([{ status: 204 }], calls), now: () => 1_000 + DAY }, 'host-a', 'wss://relay.example.invalid', 'token');
-    expect(record).toEqual({ handle: HANDLE, secret: SECRET, relayUrl: 'wss://relay.example.invalid', fcmToken: 'token', checkedAt: 1_000 + DAY });
+    expect(record).toEqual({ handle: HANDLE, secret: SECRET, relayUrl: 'wss://relay.example.invalid', fcmToken: 'token', liveToken: '', checkedAt: 1_000 + DAY });
     expect(calls).toEqual([{ url: `https://relay.example.invalid/push/v1/handles/${HANDLE}`, method: 'PUT', body: JSON.stringify({ fcmToken: 'token' }), auth: `Bearer ${SECRET}` }]);
     expect((await readPushHandle(store, 'host-a'))?.checkedAt).toBe(1_000 + DAY);
   });

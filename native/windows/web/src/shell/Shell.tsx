@@ -21,8 +21,10 @@ import { Sidebar, sidebarSearchId } from './Sidebar';
 import { toggleReview, useReviewOpen } from '../review/queue';
 import { LoopCreateHost } from '../loops/LoopCreateSheet';
 import { LoopDetail } from '../loops/LoopDetail';
+import { RemoteLoopDetail } from '../loops/RemoteLoopDetail';
+import { findRemoteLoop } from '../loops/remote';
 import { closeLoopDetailEvent, openLoopDetailEvent } from '../loops/events';
-import type { LoopListAnswer } from '../loops/types';
+import type { LoopListAnswer, RemoteLoopGroup } from '../loops/types';
 import { startInitialLoopSync, startLoopResync } from './loopSync';
 import { pruneClosedTerminals } from '../panes/terminal/entries';
 
@@ -153,6 +155,11 @@ export function Shell() {
   // Subscribe only to the currently open loop (if any) so background loop progress ticks never re-render Shell.
   const selectedLoop = useStoreSelector(
     (state) => (selectedLoopId ? state.loops.loops.find((l) => l.id === selectedLoopId && (state.loops.enabled || l.state === 'running')) ?? null : null),
+  );
+  // MC-293: a connected computer's loop, opened from its group in the loops tab.
+  const selectedRemote = useStoreSelector(
+    (state) => findRemoteLoop(state.remoteLoops, selectedLoopId),
+    (a, b) => a === b || (a !== null && b !== null && a.group === b.group && a.loop === b.loop),
   );
   useEffect(() => {
     const onOpenLoop = (event: Event) => {
@@ -305,6 +312,13 @@ export function Shell() {
       onGapCrossed: () => setLoopsGapPending(true),
     });
   }, [bridge, store]);
+  // MC-293: the connected computers' loops on start (later ones come as `remoteLoops` pushes).
+  useEffect(() => {
+    void bridge.call<{ groups: RemoteLoopGroup[] }>('remoteLoopList', {}).then(
+      (answer) => { if (answer?.groups) store.dispatch({ kind: 'remoteLoops', groups: answer.groups }); },
+      () => {},
+    );
+  }, [bridge, store]);
   // MC-239: a loops push that did not follow the last one: read the whole list again.
   const loopsNeedResync = useStoreSelector((state) => state.loops.needsResync === true);
   const [loopsResyncRetry, setLoopsResyncRetry] = useState(0);
@@ -330,9 +344,10 @@ export function Shell() {
   useMenu(blocked || modalPanelOpen, openUsageReportFromMenu);
   if (!hasSnapshot || !shell) return <div className="shell-loading" data-testid="loading">{t('launch.preparing')}</div>;
   const width = live ?? savedWidth;
-  const header = selectedLoop || shell.dashboard ? undefined : shell.header;
+  const header = selectedLoop || selectedRemote || shell.dashboard ? undefined : shell.header;
   const counts = header ? shell.workspaces.find((w) => w.id === header.id)?.counts : undefined;
   const main = selectedLoop ? <LoopDetail key={selectedLoop.id} loop={selectedLoop} />
+    : selectedRemote ? <RemoteLoopDetail key={selectedLoopId ?? ''} loop={selectedRemote.loop} group={selectedRemote.group} />
     : shell.dashboard ? <Dashboard model={shell.dashboard} onUsage={() => setUsageOpen(true)} />
     : !hasWorkspaces ? <Welcome setupNeeded={shell.setupNeeded} />
     : shell.layout ? <Layout layout={shell.layout} />
@@ -341,7 +356,7 @@ export function Shell() {
     <MenuHost>
       <div className={'shell' + (collapsed ? ' collapsed' : '')} data-testid="shell" style={{ gridTemplateColumns: collapsed ? '0 1fr' : `${width}px 1fr` }}>
         <div className="sidebar-column">
-          {!collapsed && <Sidebar selectedLoopId={selectedLoop?.id ?? null} />}
+          {!collapsed && <Sidebar selectedLoopId={selectedLoop?.id ?? (selectedRemote ? selectedLoopId : null)} />}
           {!collapsed && <Grip width={width} setLive={setLive} />}
         </div>
         <div className="detail">

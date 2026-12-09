@@ -80,6 +80,98 @@ pub struct MirrorCounts {
     pub queue_actions: Vec<String>,
     pub branch: Option<String>,
     pub base: Option<String>,
+    /// MC-293: the host pane's bot name, when it is one (from its list).
+    pub bot: Option<String>,
+}
+
+/// MC-293: a connected computer's loops as this PC last read them (`GET /v2/mirror/loops`). They run there; here they are only
+/// shown and steered. Kept while the connection is down (shown as not connected), read again when it comes back.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RemoteLoops {
+    /// The host's loop digest they were read at (the list's `loops`); None until read, or after a reconnect.
+    pub revision: Option<String>,
+    /// The host's Loops switch.
+    pub enabled: bool,
+    /// The host's loop records, as its phone handlers give them (its workspace and pane ids).
+    pub loops: Vec<serde_json::Value>,
+    /// The host had more than one answer carries.
+    pub cut: bool,
+    /// Why they could not be read (the host does not allow it without full access, …); None when they were.
+    pub error: Option<String>,
+}
+
+impl RemoteLoops {
+    fn read(revision: &str, value: &serde_json::Value) -> RemoteLoops {
+        RemoteLoops {
+            revision: Some(revision.to_string()),
+            enabled: value.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(false),
+            loops: value
+                .get("loops")
+                .and_then(serde_json::Value::as_array)
+                .map(|loops| loops.iter().filter(|l| l.get("id").and_then(serde_json::Value::as_str).is_some()).cloned().collect())
+                .unwrap_or_default(),
+            cut: value.get("cut").and_then(serde_json::Value::as_bool).unwrap_or(false),
+            error: None,
+        }
+    }
+}
+
+/// MC-293: one connected computer's loops, for the loops tab's group of that computer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteLoopGroup {
+    pub connection_id: String,
+    pub host_name: String,
+    /// The mirror reads the computer now (else what is shown is as it was last read, and nothing can be done to it).
+    pub live: bool,
+    pub loops: RemoteLoops,
+}
+
+/// MC-293: a bot of a connected computer (a mirrored pane whose host pane is a bot), asked here as `@name@computer`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteBot {
+    /// The mirrored pane here.
+    pub pane_id: String,
+    pub connection_id: String,
+    pub host_name: String,
+    pub handle: String,
+    pub title: String,
+    pub status: String,
+    pub workspace: Option<String>,
+}
+
+impl RemoteBot {
+    /// How an agent here names it: `@name@computer`, the computer as [`computer_tag`] writes it.
+    pub fn address(&self) -> String {
+        format!("@{}@{}", self.handle, computer_tag(&self.host_name))
+    }
+}
+
+/// MC-293: a computer's name as a bot's address carries it: letters and digits kept, every run of anything else one `-`
+/// (`Young's MacBook Pro` is `Young-s-MacBook-Pro`).
+pub fn computer_tag(host_name: &str) -> String {
+    let mut tag = String::new();
+    for c in host_name.trim().chars() {
+        if c.is_alphanumeric() {
+            tag.push(c);
+        } else if !tag.ends_with('-') {
+            tag.push('-');
+        }
+    }
+    tag.trim_matches('-').to_string()
+}
+
+/// MC-293: what two computer names are compared by: their letters and digits, without case.
+fn computer_key(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// MC-293: `@name@computer` split into the bot's name and the computer's; None for a name without a computer.
+pub fn remote_address(text: &str) -> Option<(String, String)> {
+    let rest = text.trim().strip_prefix('@').unwrap_or(text.trim());
+    let (name, computer) = rest.split_once('@')?;
+    let name = mighty_core::model::PaneBot::handle_of(name)?;
+    let computer = computer.trim();
+    (!computer.is_empty() && !computer.contains('@')).then(|| (name, computer.to_string()))
 }
 
 impl MirrorCounts {
@@ -196,6 +288,8 @@ struct Book {
     requests: HashMap<String, Vec<(ToolPermissionRequest, String)>>,
     /// The status each connection had when last seen.
     seen: HashMap<String, RemoteConnectionStatus>,
+    /// MC-293: each connection's loops as last read.
+    loops: HashMap<String, RemoteLoops>,
     closing: bool,
 }
 
@@ -439,6 +533,10 @@ impl MirrorDesk {
                 connection_id.into(),
                 Poll { serial, link: MirrorLink::of("live"), revision: None, stop: stop.clone(), wake: wake.clone(), done: done.clone() },
             );
+            // MC-293: a new poll reads the loops again (they stay shown until it has).
+            if let Some(loops) = book.loops.get_mut(connection_id) {
+                loops.revision = None;
+            }
         }
         let desk = self.clone();
         let id = connection_id.to_string();
@@ -465,7 +563,11 @@ impl MirrorDesk {
 
     /// `RemoveMirrors(connectionId)`: the connection's mirrored workspaces and panes go (the connection was removed).
     pub fn remove_mirrors(&self, connection_id: &str) {
-        let removed = self.book().polls.remove(connection_id);
+        let removed = {
+            let mut book = self.book();
+            book.loops.remove(connection_id);
+            book.polls.remove(connection_id)
+        };
         if let Some(poll) = removed {
             poll.stop.stop();
         }
@@ -588,7 +690,138 @@ impl MirrorDesk {
         if moved || !state.unchanged {
             self.0.stage.changed();
         }
+        self.fetch_loops(id, serial, state.loops.as_deref()).await;
         self.fetch_details(id, serial, stop).await
+    }
+
+    /// MC-293: the host's loops read again when their digest moved. A host without them (an older one) has none here; a refusal (no
+    /// full access there) is kept as the group's words until the digest moves; a passing failure is asked again at the next pass. A
+    /// failure here never ends the mirror.
+    async fn fetch_loops(&self, id: &str, serial: u64, digest: Option<&str>) {
+        let Some(digest) = digest else {
+            if self.book().loops.remove(id).is_some() {
+                self.0.stage.changed();
+            }
+            return;
+        };
+        if self.book().loops.get(id).and_then(|l| l.revision.as_deref()) == Some(digest) {
+            return;
+        }
+        let next = match self.0.client.mirror_loops(id).await {
+            Ok(value) => RemoteLoops::read(digest, &value),
+            Err(error) if transient(&error) => return,
+            Err(error) => RemoteLoops { revision: Some(digest.to_string()), error: Some(error.message()), ..RemoteLoops::default() },
+        };
+        {
+            let mut book = self.book();
+            if book.closing || !book.polls.get(id).is_some_and(|p| p.serial == serial) {
+                return;
+            }
+            book.loops.insert(id.to_string(), next);
+        }
+        self.0.stage.changed();
+    }
+
+    /// MC-293: every connection's loops as last read, a group per computer (connected or not), in the client's order.
+    pub fn remote_loops(&self) -> Vec<RemoteLoopGroup> {
+        let connections = self.0.client.connections();
+        let book = self.book();
+        connections
+            .into_iter()
+            .filter_map(|c| {
+                let loops = book.loops.get(&c.id)?.clone();
+                let live = c.status == RemoteConnectionStatus::Connected
+                    && book.polls.get(&c.id).is_some_and(|p| p.link.phase == "live" && !p.stop.is_set());
+                Some(RemoteLoopGroup { connection_id: c.id.clone(), host_name: c.name.clone(), live, loops })
+            })
+            .collect()
+    }
+
+    /// MC-293: why nothing can be done to a computer's loops now (it is not connected); None when it can.
+    fn loops_blocked(&self, connection_id: &str) -> Option<String> {
+        let connection = self.0.client.connection(connection_id)?;
+        (connection.status != RemoteConnectionStatus::Connected)
+            .then(|| get_with("remote.mirror.error.disconnected", &[("host", &connection.name)]))
+    }
+
+    /// MC-293: an action on a computer's loop (or a draft or start in its shared workspace), taken there by its own rules; the host's
+    /// answer. The loops are read again at once.
+    pub async fn loop_action(
+        &self,
+        connection_id: &str,
+        target: super::client::LoopTarget<'_>,
+        verb: &str,
+        body: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        if self.0.client.connection(connection_id).is_none() {
+            return Err(get("remote.mirror.status.removed"));
+        }
+        if let Some(reason) = self.loops_blocked(connection_id) {
+            return Err(reason);
+        }
+        let done = self.0.client.mirror_loop_action(connection_id, target, verb, body).await.map_err(|e| e.message());
+        if verb != "draft" {
+            let mut book = self.book();
+            if let Some(loops) = book.loops.get_mut(connection_id) {
+                loops.revision = None;
+            }
+            if let Some(poll) = book.polls.get_mut(connection_id) {
+                poll.revision = None;
+                poll.wake.store(true, Ordering::SeqCst);
+            }
+        }
+        done
+    }
+
+    /// MC-293: one of a computer's loops' rounds.
+    pub async fn loop_rounds(&self, connection_id: &str, loop_id: &str) -> Result<serde_json::Value, String> {
+        if let Some(reason) = self.loops_blocked(connection_id) {
+            return Err(reason);
+        }
+        self.0.client.mirror_loop_rounds(connection_id, loop_id).await.map_err(|e| e.message())
+    }
+
+    /// MC-293: the connected computers' bots this PC mirrors (their host panes are bots), in the state's order.
+    pub fn remote_bots(&self) -> Vec<RemoteBot> {
+        let snapshot = self.0.stage.snapshot();
+        let book = self.book();
+        snapshot
+            .sessions()
+            .iter()
+            .filter_map(|s| {
+                let mirror = s.mirror.as_ref()?;
+                let handle = book.counts.get(s.id())?.bot.clone()?;
+                Some(RemoteBot {
+                    pane_id: s.id().to_string(),
+                    connection_id: mirror.connection_id.clone(),
+                    host_name: mirror.host_name.clone(),
+                    handle,
+                    title: s.title().to_string(),
+                    status: s.status().to_string(),
+                    workspace: snapshot.workspace(s.workspace_id()).map(|w| w.name().to_string()),
+                })
+            })
+            .collect()
+    }
+
+    /// MC-293: the mirrored bot `@name@computer` names (the computer by its letters and digits, without case; the bot as its own name
+    /// answers); None when no connected computer's mirrored pane is that bot.
+    pub fn remote_bot(&self, address: &str) -> Option<RemoteBot> {
+        let (name, computer) = remote_address(address)?;
+        let key = computer_key(&computer);
+        let wanted = mighty_core::model::PaneBot::key(&name);
+        self.remote_bots().into_iter().find(|b| computer_key(&b.host_name) == key && mighty_core::model::PaneBot::key(&b.handle) == wanted)
+    }
+
+    /// MC-293: `ask_bot` to a computer's bot, asked there as its own agents ask it (a bot in a loop takes it as a note); the host's
+    /// answer. Refused before anything goes when the computer is not connected.
+    pub async fn ask_bot(&self, bot: &RemoteBot, prompt: &str) -> Result<serde_json::Value, String> {
+        if let Some(reason) = self.loops_blocked(&bot.connection_id) {
+            return Err(reason);
+        }
+        let answer = self.0.client.mirror_ask_bot(&bot.connection_id, &bot.handle, prompt).await.map_err(|e| e.message())?;
+        self.wake(&bot.connection_id);
+        Ok(answer)
     }
 
     /// `MirrorPauseAsync`: one second while a pane of this connection runs or waits, or the user looks at one of its workspaces; five
@@ -650,6 +883,7 @@ impl MirrorDesk {
                         pending: summary.pending,
                         queued: summary.queued,
                         branch: summary.branch.clone(),
+                        bot: summary.bot.clone(),
                         queued_items,
                         ..counts
                     },

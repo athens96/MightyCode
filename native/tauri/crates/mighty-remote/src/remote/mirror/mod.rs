@@ -92,6 +92,9 @@ pub struct MirrorSummary {
     pub pending: i64,
     pub queued: i64,
     pub branch: Option<String>,
+    /// MC-293: the pane's bot name (`리뷰어` for `@리뷰어`) when it is one, so a client asks it as `@리뷰어@computer`; left out by
+    /// older hosts and for a pane that is no bot.
+    pub bot: Option<String>,
 }
 
 /// C# `RemoteMirrorQueued`: a request waiting in a host pane's queue. `run_now` (MC-49, `runNow` on the wire, left out by older hosts and
@@ -148,6 +151,9 @@ pub struct MirrorState {
     pub unchanged: bool,
     pub workspaces: Vec<RemoteSharedWorkspace>,
     pub sessions: Vec<MirrorSummary>,
+    /// MC-293: the digest of the host's loops (`GET /v2/mirror/loops`), which moves whenever they change; None from a host without
+    /// the loop routes.
+    pub loops: Option<String>,
 }
 
 /// C# `RemoteMirrorPane`: a pane's detail and the revision it was read at.
@@ -183,6 +189,7 @@ pub(crate) const SUMMARY: &[Member] = &[
     Member("pending", Whole, Required),
     Member("queued", Whole, Required),
     Member("branch", Text, Nullable),
+    Member("bot", Text, Nullable),
 ];
 pub(crate) const STATE: &[Member] = &[
     Member("protocol", Whole, Required),
@@ -192,6 +199,7 @@ pub(crate) const STATE: &[Member] = &[
     Member("workspaces", List(&Record(SHARED)), Required),
     Member("sessions", List(&Record(SUMMARY)), Required),
     Member("unchanged", Flag, Nullable),
+    Member("loops", Text, Nullable),
 ];
 pub(crate) const DETAIL: &[Member] = &[
     Member("protocol", Whole, Required),
@@ -267,6 +275,7 @@ impl MirrorSummary {
             pending: whole(o, "pending"),
             queued: whole(o, "queued"),
             branch: opt_text(o, "branch"),
+            bot: opt_text(o, "bot"),
         }
     }
 
@@ -283,6 +292,7 @@ impl MirrorSummary {
         o.insert("pending".into(), self.pending.into());
         o.insert("queued".into(), self.queued.into());
         put(&mut o, "branch", self.branch.clone().map(Value::String));
+        put(&mut o, "bot", self.bot.clone().map(Value::String));
         Value::Object(o)
     }
 }
@@ -298,6 +308,8 @@ pub struct WireMirrorState {
     pub workspaces: Vec<RemoteSharedWorkspace>,
     pub sessions: Vec<MirrorSummary>,
     pub unchanged: Option<bool>,
+    /// MC-293: the host's loop digest (see [`MirrorState::loops`]).
+    pub loops: Option<String>,
 }
 
 impl WireMirrorState {
@@ -314,6 +326,7 @@ impl WireMirrorState {
                 .collect(),
             sessions: items(&o, "sessions").map(MirrorSummary::read).collect(),
             unchanged: o.get("unchanged").and_then(Value::as_bool),
+            loops: opt_text(&o, "loops"),
         })
     }
 
@@ -326,6 +339,7 @@ impl WireMirrorState {
         o.insert("workspaces".into(), Value::Array(self.workspaces.iter().map(shared_value).collect()));
         o.insert("sessions".into(), Value::Array(self.sessions.iter().map(MirrorSummary::to_value).collect()));
         put(&mut o, "unchanged", self.unchanged.map(Value::Bool));
+        put(&mut o, "loops", self.loops.clone().map(Value::String));
         Value::Object(o)
     }
 }

@@ -18,7 +18,7 @@ use mighty_run::questionnaire::UserQuestionAnswer;
 use mighty_run::strings::get;
 use serde_json::{Map, Value, json};
 
-use super::host::{MirrorHost, Refusal};
+use super::host::{LoopRefusal, MirrorHost, Refusal};
 use super::{MirrorPane, MirrorPaneInfo, MirrorQueued, MirrorSession, MirrorSummary, QueuePlace, support};
 use crate::phone::desk::{ActionAnswer, MobileError};
 use crate::phone::router::Router;
@@ -95,6 +95,8 @@ impl DeskMirrorHost {
                     pending: permissions.len() as i64 + i64::from((self.card)(session.id())),
                     queued: waiting.len() as i64,
                     branch,
+                    // MC-293: a bot is asked from a connected computer as `@name@this-computer`.
+                    bot: session.bot.as_ref().map(|b| b.handle.clone()).filter(|h| support::valid_bot_name(h)),
                 }
             })
             .collect()
@@ -117,6 +119,24 @@ impl DeskMirrorHost {
         }
         Ok(answer)
     }
+}
+
+/// MC-293: a phone handler's refusal as the mirror answers it: its status and words (a failure of the desk's own is the host's 500).
+fn loop_refusal(error: MobileError) -> LoopRefusal {
+    match error {
+        MobileError::Request { status, message, .. } => (status, message),
+        MobileError::Invalid => (400, get("remote.host.error.badRequest")),
+        MobileError::Changed => (409, start_failed()),
+        MobileError::Unavailable => (403, get("remote.mirror.error.unavailable")),
+        MobileError::Failed(_) => (500, start_failed()),
+    }
+}
+
+/// MC-293: the shared workspaces as the phone's handlers take a phone's (`allowed`).
+fn listed(workspace_ids: &HashSet<String>) -> Vec<String> {
+    let mut ids: Vec<String> = workspace_ids.iter().cloned().collect();
+    ids.sort();
+    ids
 }
 
 /// The branch and base of the pane's own worktree (C# `session.PaneWorktree?.Branch`, `?.BaseBranch`; W9-I's `RunSession.paneWorktree`),
@@ -261,6 +281,56 @@ impl MirrorHost for DeskMirrorHost {
 
     fn queue_move(&self, session_id: String, item_id: String, place: QueuePlace) -> BoxFuture<'_, Result<(), Refusal>> {
         Box::pin(async move { self.route(format!("/m1/sessions/{session_id}/queue/{item_id}/move"), place.to_value()).await.map(|_| ()) })
+    }
+
+    // MC-293: the loops and bots go through the phone's handlers too, held to the shared workspaces; reads off the runtime's workers,
+    // as the phone router reads them.
+    fn loops(&self, workspace_ids: HashSet<String>) -> BoxFuture<'_, Option<Value>> {
+        Box::pin(async move {
+            let router = (self.router)()?;
+            tokio::task::spawn_blocking(move || router.mirror_loops(&listed(&workspace_ids))).await.ok().flatten()
+        })
+    }
+
+    fn loops_digest(&self, workspace_ids: HashSet<String>) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async move {
+            let router = (self.router)()?;
+            tokio::task::spawn_blocking(move || router.mirror_loops_digest(&listed(&workspace_ids))).await.ok().flatten()
+        })
+    }
+
+    fn loop_rounds(&self, loop_id: String, workspace_ids: HashSet<String>) -> BoxFuture<'_, Result<Value, LoopRefusal>> {
+        Box::pin(async move {
+            let router = self.router().map_err(|words| (404, words))?;
+            let read = tokio::task::spawn_blocking(move || router.mirror_loop_rounds(&loop_id, &listed(&workspace_ids))).await;
+            match read.ok().flatten() {
+                Some(answer) => answer.map_err(loop_refusal),
+                None => Err((404, get("remote.mirror.error.unavailable"))),
+            }
+        })
+    }
+
+    fn loop_action(
+        &self,
+        loop_id: String,
+        verb: String,
+        body: Map<String, Value>,
+        workspace_ids: HashSet<String>,
+    ) -> BoxFuture<'_, Result<Value, LoopRefusal>> {
+        Box::pin(async move {
+            let router = self.router().map_err(|words| (404, words))?;
+            router.mirror_loop_action(DEVICE, &loop_id, &verb, body, listed(&workspace_ids)).await.map_err(loop_refusal)
+        })
+    }
+
+    fn ask_bot(&self, bot: String, prompt: String, workspace_ids: HashSet<String>) -> BoxFuture<'_, Result<Value, LoopRefusal>> {
+        Box::pin(async move {
+            let router = self.router().map_err(|words| (404, words))?;
+            let mut body = Map::new();
+            body.insert("prompt".into(), Value::String(prompt));
+            let route = vec!["bots".to_string(), bot, "ask".to_string()];
+            router.mirror_bot_action(DEVICE, route, body, listed(&workspace_ids)).await.map_err(loop_refusal)
+        })
     }
 
     fn create_session(&self, workspace_id: String, provider: String) -> BoxFuture<'_, Result<String, Refusal>> {

@@ -140,7 +140,12 @@ ignores (or that ignores itself: its own `.gitignore` has a `*` line, as uv and 
 (MC-273: a real folder of the same name whose entries link to the workspace's, its `.gitignore` and `pyvenv.cfg` copied as real
 files; never copied whole, since a venv's scripts name the folder they were made in; one that is itself a link is left out). **The
 linked environment shares its packages with the person's**: what the bot installs or removes with `pip` changes the workspace's
-environment too, and the bot pane's note says so. It then says so when the
+environment too, and the bot pane's note says so. MC-278: its program folder (`bin`, Windows `Scripts`) is a real folder of copies
+(links made again as written), so a script written there stays in the worktree. The person's files an install rewrites to name the
+folder it ran in (an editable install's `.pth`, `.egg-link` and `__editable__` files, each `*.dist-info/direct_url.json`) are kept
+at the start and, when one names the worktree (`uv sync` or `pip install -e .` there), put back before each check and when the
+loop's drive ends; one the install added that names the worktree is taken away. The pane's note (`loop.host.note.venvRestored`)
+lists them. A change that names something else (the person's own) is left alone. It then says so when the
 workspace has uncommitted changes (the worktree starts from the last commit), and only then reads the guard's baseline and runs the
 criteria. A bot whose worktree is gone is not run (`paneClosed`), checked or resumed in the workspace's folder. When it passes, the
 changes stay on the bot's worktree branch for the person to review and merge with the worktree's own merge; the record then says
@@ -220,6 +225,20 @@ mocha, ava, c8 and nyc keys; `Cargo.toml`'s `[[test]]`, `[lib]`, `[[bin]]` table
 of `pyproject.toml` and `setup.cfg`); and the repository scripts the criteria's commands run (`bash scripts/verify.sh`), found at
 the start. A runner config, `.mighty.yaml`, workflow or manifest with a test part that appears during the loop counts as touched
 too (MC-129); a new test file does not.
+
+What git does not list (MC-276): the guard's baseline also keeps `tools`, the programs the criteria's commands could run from
+ignored folders, read in the loop's folder (local loops only; SSH loops have none): for each virtual environment place
+(`.venv`, `venv` at the top and in each criterion's folder and those above it) whether it was a venv, and for each one that was its
+`pyvenv.cfg`, every entry of `bin` (Windows `Scripts`) and its packages' startup files that run code (`sitecustomize.py`,
+`usercustomize.py`, a `.pth` with an `import` line: only those lines count, so a `.pth` that names a folder never does); and every
+entry of each `node_modules/.bin` the criteria reach. Each is fingerprinted by its link target and the SHA-256 of what it reaches
+(a FIFO or device is never opened); a venv's small text script is read with its venv's folder and the person's it links to as one
+word, so `uv sync` in the worktree writing its scripts anew for the worktree's Python is no change. Before each check, a command criterion (`command`, `verifyConfig` other than the browser) that
+reaches a difference is not run: it fails with `loop.host.check.toolsChanged`, naming the paths. A difference is a program,
+`pyvenv.cfg` or startup file changed or gone; a venv where there was none (MC-273's `PATH` would put its `bin` first); a new
+startup file; or a new program whose name a check could already run (another place had it at the start, or the check's login
+`PATH` finds it). A new program of another name is a dependency the agent installed and is allowed. The guard lists the same paths
+in `touched` with `protectedChanged`. A baseline saved before this has no `tools`, and nothing is compared.
 
 ## Baseline (MC-128)
 
@@ -388,6 +407,33 @@ and serves three routes over the existing end-to-end encrypted `/m1/*` tunnel (n
 | `GET /m1/loops` | `{ "protocol": 1, "enabled": bool, "loops": LoopRecord[] }` filtered to the phone's allowed workspaces, enriched with `progress`, `workspace`, `branch`, `paneOpen` |
 | `GET /m1/loops/{id}/rounds` | `{ "protocol": 1, "rounds": { <run id>: Round }, "live"?: Round }` (404 outside allowed workspaces) |
 | `POST /m1/loops/{id}/{pause\|resume\|stop}` | the updated loop record (`resume` requires a non-legacy paired device, else 403 `legacyClient`) |
+
+`POST /m1/loops/{id}/merge` (MC-293) takes an empty body and answers `{ "id", "merge" }` with `loopMerge`'s answer; it is held to
+the same allowed workspaces as the other verbs and, like `resume`, refused to a legacy paired device (403 `legacyClient`).
+
+## Loops on a connected computer (MC-293)
+
+A loop on a computer this one is connected to (remote mirror) runs there: its bot, checks, judge, worktree and merge. This computer
+only watches and steers it through the mirror's loop routes (`docs/remote-workspaces.md`, "루프와 봇"), which the other computer
+serves only while it allows full access or over its SSH tunnel. The host drives them through the phone's handlers above, as the
+device `remote-mirror`.
+
+| page method | args | answer |
+|---|---|---|
+| `remoteLoopList` | `{}` | `{ "groups": RemoteLoopGroup[] }` |
+| `remoteLoopAction` | `{ "connectionId", "id", "verb": "pause"\|"resume"\|"stop"\|"note"\|"merge"\|"forget", "body"? }` | the other computer's answer (`note`'s body is `{ "text" }`) |
+| `remoteLoopRounds` | `{ "connectionId", "id" }` | the other computer's `rounds` answer |
+| `remoteLoopDraft` / `remoteLoopStart` | `loopDraft` / `loopStart`'s args, `workspaceId` the mirror workspace's | the record that computer drafted or started |
+
+`RemoteLoopGroup` is `{ connectionId, hostName, live, enabled, loops: LoopRecord[], cut?, error? }`; each record carries
+`remote: { connectionId, hostName }` and `remotePaneId` (the mirror pane of its bot, when shown here). The host pushes
+`{ "kind": "remoteLoops", "groups" }` whenever a group moves. `live` is false while the connection is down: the page keeps the last
+list, view only, and the next poll after it reconnects brings it up to date. `error` is the other computer's refusal (full access off).
+The page keys a remote loop `remote:{connectionId}:{id}` so it never takes a local loop's place.
+
+The phone sees these loops too, in `GET /m1/loops`, only while this computer's loops switch is on and the phone may see every
+workspace: each with `id: "remote:{connectionId}:{id}"`, `computer`, `readOnly: true` and `paneOpen: false`. The phone names the
+computer and shows no controls and no rounds for them.
 
 ## Locale keys
 

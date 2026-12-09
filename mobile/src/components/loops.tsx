@@ -107,8 +107,15 @@ export const LoopRow = memo(function LoopRow({
           <View style={styles.spacer} />
           <Text style={[styles.stateWord, { color: toneColors(palette, chip.tone).ink }]}>{chip.label}</Text>
         </View>
-        {loop.bot || loop.workspace || unreadNotes > 0 ? (
+        {loop.bot || loop.workspace || loop.computer || unreadNotes > 0 ? (
           <View style={styles.tagRow}>
+            {loop.computer ? (
+              <View style={styles.tag} testID="loop-row-computer">
+                <Text numberOfLines={1} style={styles.tagText}>
+                  {t('remote.mirror.server', { name: sanitizeDisplayText(loop.computer) })}
+                </Text>
+              </View>
+            ) : null}
             {loop.bot ? (
               <View style={styles.tag}>
                 <Text numberOfLines={1} style={styles.tagText}>

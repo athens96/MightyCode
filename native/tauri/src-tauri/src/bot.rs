@@ -44,6 +44,12 @@ pub async fn tool(host: &Arc<Host>, caller: &str, tool: &str, value: &str) -> Re
     }
     let args: Value = serde_json::from_str(value).map_err(|_| "Unreadable arguments.".to_string())?;
     let bot = args.get("bot").and_then(Value::as_str).unwrap_or_default().to_string();
+    // MC-293: `@name@computer` is a bot of a connected computer, asked there through the remote mirror.
+    if matches!(tool, ASK_BOT | BOT_ANSWER) && mighty_remote::remote::mirror::desk::remote_address(&bot).is_some() {
+        let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or_default();
+        let wait = args.get("wait").and_then(Value::as_bool).unwrap_or(false);
+        return Ok(crate::mirror::remote_bot_tool(host, &bot, tool == ASK_BOT, prompt, wait).await);
+    }
     match tool {
         LIST_BOTS => Ok(json!({ "bots": list(host, caller) })),
         ASK_BOT => {
@@ -550,7 +556,28 @@ pub fn list(host: &Host, caller: &str) -> Vec<Value> {
             }
             row
         })
+        .chain(crate::mirror::remote_bot_rows())
         .collect()
+}
+
+/// MC-293: `ask_bot` from a connected computer (the remote mirror's `bots/ask`, which only answers while this computer allows full
+/// access): asked as another agent here asks it (the bot's budget, sleep and 모두 멈춤 hold; a bot in a loop takes it as a note), the
+/// person's approval (`bot_guard`) aside, since the computer asking already has full access here. The answer `ask_bot` gives.
+pub async fn ask_from_remote(host: &Arc<Host>, handle: &str, prompt: &str) -> Value {
+    match ask(host, mighty_remote::remote::mirror::desktop_host::DEVICE, handle, prompt).await {
+        Ok((pane, receipt)) => {
+            let title = host.view().snapshot.session(&pane).map(|p| p.title().to_string());
+            json!({ "bot": shown(handle), "pane": title, "sent": receipt, "next": "bot_answer" })
+        }
+        Err(refusal) => json!({ "bot": shown(handle), "refused": refusal.words(host) }),
+    }
+}
+
+/// MC-293: what a remote bot said after its last request, from its host pane's entries (the same words [`answer`] hands back).
+pub(crate) fn remote_answer(logs: &[mighty_core::model::LogEntry]) -> (String, bool) {
+    let words = crate::git_workbench::redact_secret_text(&answer_of(logs));
+    let cut = words.chars().count() > ANSWER_LIMIT;
+    (words.chars().take(ANSWER_LIMIT).collect(), cut)
 }
 
 fn first_line(text: &str, limit: usize) -> String {

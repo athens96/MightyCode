@@ -17,6 +17,7 @@ import notifee, {
 } from 'react-native-notify-kit';
 
 import type { MobileClient } from '@/api/client';
+import { toBase64 } from '@/api/relay/crypto';
 import { hasCapability, parseCapabilities } from '@/lib/capabilities';
 import { setSecretItem } from '@/lib/host-secrets';
 import { answerFromNotification } from '@/lib/push/actions';
@@ -27,8 +28,12 @@ import {
   endAllLiveActivities,
   endLiveActivity,
   isLiveActivitySupported,
+  listenForLiveActivityToken,
+  liveActivityRemoteTexts,
   noteLiveActivityTask,
+  setLiveActivityRemote,
   showLiveActivity,
+  type LiveActivityRemoteKey,
 } from '@/lib/push/live-activity';
 import {
   buildLiveProgressSpec,
@@ -50,11 +55,13 @@ import {
 import { liveProgressSettings } from '@/lib/push/live-progress-settings';
 import {
   parseAnyPushMessage,
+  PUSH_LIVE_ACTIVITY_KIND,
   PUSH_PROGRESS_KIND,
   type PushMessage,
   type RegisterKind,
 } from '@/lib/push/message';
 import {
+  actionsFor,
   CHANNEL_ATTENTION,
   CHANNEL_LIVE,
   CHANNEL_WORK,
@@ -68,7 +75,7 @@ import {
   type PushAction,
   type PushNotificationSpec,
 } from '@/lib/push/notification';
-import { findHostByHandle, globalPushFetch, syncHostPush } from '@/lib/push/registry';
+import { findHostByHandle, globalPushFetch, readPushHandle, syncHostPush } from '@/lib/push/registry';
 import { SeenPushIds, isFreshPushTimestamp, openPush, pushKey } from '@/lib/push/seal';
 import { enabledKinds, pushSettings } from '@/lib/push/settings';
 import { createViewingReporter } from '@/lib/push/viewing';
@@ -645,6 +652,17 @@ function currentToken(): Promise<string | null> {
   return tokenRequest;
 }
 
+/**
+ * MC-287: the push token of the iPhone's Live Activity ('' while there is none). The relay keeps it with each pairing's handle, and
+ * the hosts send the activity's updates through the relay, so it stays current while the app is closed.
+ */
+let liveActivityToken = '';
+
+/** The current Live Activity token (the checks). */
+export function currentLiveActivityToken(): string {
+  return liveActivityToken;
+}
+
 function syncHost(host: { id: string; relayUrl: string }, kinds: RegisterKind[]): Promise<'registered' | 'unsupported' | 'failed'> {
   return withHostClient(
     host.id,
@@ -657,7 +675,9 @@ function syncHost(host: { id: string; relayUrl: string }, kinds: RegisterKind[])
         info: async () => info,
         registerPush: (input) => client.registerPush(input, signal),
       };
-      return syncHostPush({ store: SecureStore, fetch: globalPushFetch, client: asked }, host, token, kinds);
+      // An iPhone always tells the relay its activity's token ('' clears it); Android leaves it out.
+      const live = Platform.OS === 'ios' ? liveActivityToken : undefined;
+      return syncHostPush({ store: SecureStore, fetch: globalPushFetch, client: asked }, host, token, kinds, live);
     },
     SYNC_TIMEOUT_MS,
   );
@@ -678,7 +698,24 @@ export async function syncAllHosts(fcmToken?: string): Promise<boolean> {
       .filter((host) => state.tokens[host.id])
       .map((host) => syncHost(host, kinds).catch(() => 'failed' as const)),
   );
+  if (iosLiveActivities()) await shareLiveActivityKeys(state).catch(() => undefined);
   return !results.includes('failed');
+}
+
+/**
+ * MC-287: gives the widget each pairing's push key and handle, so it can open the board a host sends through the relay, and the
+ * words it writes the board with. Only pairings with a handle: a host seals for the handle it was given.
+ */
+export async function shareLiveActivityKeys(state: Awaited<ReturnType<typeof loadedHosts>>): Promise<boolean> {
+  const keys: LiveActivityRemoteKey[] = [];
+  for (const host of state.hosts) {
+    const token = state.tokens[host.id];
+    const clientId = state.clientIds[host.id] ?? state.clientId;
+    const record = await readPushHandle(SecureStore, host.id);
+    if (!token || !clientId || record === null) continue;
+    keys.push({ storageId: host.id, handle: record.handle, key: toBase64(pushKey(token, clientId)) });
+  }
+  return setLiveActivityRemote(keys, liveActivityRemoteTexts((buttons) => actionsFor(buttons as never)));
 }
 
 /**
@@ -688,6 +725,8 @@ export async function syncAllHosts(fcmToken?: string): Promise<boolean> {
 export function registerKinds(): RegisterKind[] {
   const kinds: RegisterKind[] = enabledKinds(pushSettings.get());
   if ((Platform.OS === 'android' || iosLiveActivities()) && liveProgressSettings.get().enabled) kinds.push(PUSH_PROGRESS_KIND);
+  // MC-287: an activity whose token the relay holds takes the hosts' updates while the app is closed.
+  if (Platform.OS === 'ios' && kinds.includes(PUSH_PROGRESS_KIND) && liveActivityToken !== '') kinds.push(PUSH_LIVE_ACTIVITY_KIND);
   return kinds;
 }
 
@@ -737,11 +776,21 @@ export async function startPush(): Promise<() => void> {
   const stopMessages = onMessage(messaging, (remote) =>
     showPush(remote as { data?: Record<string, unknown> }, { nowMs: Date.now() }),
   );
+  // MC-287: a new activity (or one that ended) changes what the relay and the hosts are told.
+  const stopLiveToken =
+    Platform.OS === 'ios'
+      ? listenForLiveActivityToken((token) => {
+          if (token === liveActivityToken) return;
+          liveActivityToken = token;
+          requestSync();
+        })
+      : () => undefined;
   requestSync();
   await askOnce().catch(() => undefined);
   return () => {
     stopToken();
     stopMessages();
+    stopLiveToken();
     if (syncTimer !== undefined) clearTimeout(syncTimer);
     syncTimer = undefined;
   };

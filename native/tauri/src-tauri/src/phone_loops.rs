@@ -68,16 +68,27 @@ pub enum LoopAction {
     Pause(String),
     Resume(String),
     Stop(String),
-    Note { id: String, text: String },
-    Forget { id: String, discard: bool },
-    Draft { workspace_id: String, goal: String },
+    Note {
+        id: String,
+        text: String,
+    },
+    Forget {
+        id: String,
+        discard: bool,
+    },
+    /// MC-293: 병합 of a passed loop's worktree, as the desktop's loop report does it (`loops::merge`).
+    Merge(String),
+    Draft {
+        workspace_id: String,
+        goal: String,
+    },
     Start(Box<StartArgs>),
 }
 
 impl LoopAction {
     fn id(&self) -> &str {
         match self {
-            LoopAction::Pause(id) | LoopAction::Resume(id) | LoopAction::Stop(id) => id,
+            LoopAction::Pause(id) | LoopAction::Resume(id) | LoopAction::Stop(id) | LoopAction::Merge(id) => id,
             LoopAction::Note { id, .. } | LoopAction::Forget { id, .. } => id,
             LoopAction::Draft { workspace_id, .. } => workspace_id,
             LoopAction::Start(args) => &args.workspace_id,
@@ -85,7 +96,10 @@ impl LoopAction {
     }
 
     fn starts_work(&self) -> bool {
-        matches!(self, LoopAction::Resume(_) | LoopAction::Note { .. } | LoopAction::Forget { .. } | LoopAction::Start(_))
+        matches!(
+            self,
+            LoopAction::Resume(_) | LoopAction::Note { .. } | LoopAction::Forget { .. } | LoopAction::Merge(_) | LoopAction::Start(_)
+        )
     }
 }
 
@@ -197,7 +211,7 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
     }
     let id = id.to_string();
     match verb {
-        "pause" | "resume" | "stop" => {
+        "pause" | "resume" | "stop" | "merge" => {
             if !body.is_empty() {
                 return Err(bad_body());
             }
@@ -205,6 +219,7 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
                 "pause" => LoopAction::Pause(id),
                 "resume" => LoopAction::Resume(id),
                 "stop" => LoopAction::Stop(id),
+                "merge" => LoopAction::Merge(id),
                 _ => unreachable!(),
             })
         }
@@ -481,14 +496,36 @@ pub fn read(host: &Host, snapshot: &AppSnapshot, allowed: Option<&[String]>) -> 
         let visible: Vec<LoopRecord> = records.iter().filter(|r| sees(snapshot, allowed, &r.workspace_id)).cloned().collect();
         (true, visible)
     });
-    payload(enabled, &visible, snapshot, allowed, crate::loops::progress_value)
+    let mut value = payload(enabled, &visible, snapshot, allowed, crate::loops::progress_value);
+    with_remote(&mut value, enabled, allowed, crate::mirror::phone_remote_loops);
+    value
+}
+
+/// MC-293: the connected computers' loops after this computer's own, to a phone that sees every workspace here while the Loops
+/// switch is on (a phone held to some workspaces sees none of another computer's).
+fn with_remote(value: &mut Value, enabled: bool, allowed: Option<&[String]>, remote: impl FnOnce() -> Vec<Value>) {
+    if !enabled || allowed.is_some() {
+        return;
+    }
+    if let Some(list) = value.get_mut("loops").and_then(Value::as_array_mut) {
+        list.extend(remote());
+    }
 }
 
 /// [`mighty_remote::phone::desk::PhoneDesk::loops_digest`].
 pub fn read_digest(host: &Host, snapshot: &AppSnapshot, allowed: Option<&[String]>) -> String {
-    crate::loops::with_list_snapshot(host, |enabled, records| {
-        hash_records(enabled, records, snapshot, allowed, crate::loops::hash_progress)
-    })
+    let own = crate::loops::with_list_snapshot(host, |enabled, records| {
+        (enabled, hash_records(enabled, records, snapshot, allowed, crate::loops::hash_progress))
+    });
+    let mut remote = json!({ "loops": [] });
+    with_remote(&mut remote, own.0, allowed, crate::mirror::phone_remote_loops);
+    let shown = remote["loops"].as_array().is_some_and(|l| !l.is_empty());
+    if !shown {
+        return own.1;
+    }
+    let mut hash = DefaultHasher::new();
+    (own.1, remote.to_string()).hash(&mut hash);
+    format!("{:016x}", hash.finish())
 }
 
 /// [`mighty_remote::phone::desk::PhoneDesk::loop_rounds`].
@@ -538,6 +575,11 @@ pub(crate) fn admit(
     Ok(action)
 }
 
+/// Who asked, for the log: a connected computer through the remote mirror (MC-293), else a phone.
+fn who(device: &str) -> &'static str {
+    if device == mighty_remote::remote::mirror::desktop_host::DEVICE { "remote mirror" } else { "phone" }
+}
+
 /// [`mighty_remote::phone::desk::PhoneDesk::loop_action`]: pause, resume, stop, note, forget, draft, or start a loop.
 pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRequest) -> Result<Value, MobileError> {
     let l = host.locale;
@@ -545,15 +587,15 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRe
     let busy = |words: String| refusal(409, words);
     let record = match action {
         LoopAction::Pause(id) => {
-            host.log.line(&format!("phone: loop {id} pause"));
+            host.log.line(&format!("{}: loop {id} pause", who(&request.device)));
             crate::loops::pause(host, &id).await.map_err(busy)?
         }
         LoopAction::Resume(id) => {
-            host.log.line(&format!("phone: loop {id} resume"));
+            host.log.line(&format!("{}: loop {id} resume", who(&request.device)));
             crate::loops::resume(host, &id).await.map_err(busy)?
         }
         LoopAction::Stop(id) => {
-            host.log.line(&format!("phone: loop {id} stop"));
+            host.log.line(&format!("{}: loop {id} stop", who(&request.device)));
             crate::loops::stop(host, &id).await.map_err(busy)?
         }
         LoopAction::Note { id, text } => {
@@ -564,7 +606,7 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRe
             if !allowed_now {
                 return Err(refusal(429, l.get("loop.host.error.noteRateLimit")));
             }
-            host.log.line(&format!("phone: loop {id} note"));
+            host.log.line(&format!("{}: loop {id} note", who(&request.device)));
             let (updated, _) = crate::loops::post_agent_note(host, &id, "user", None, &text).map_err(busy)?;
             updated
         }
@@ -572,6 +614,11 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRe
             host.log.line(&format!("phone: loop {id} forget (discard={discard})"));
             crate::loops::forget_from_phone(host, &id, discard).await.map_err(busy)?;
             return Ok(json!({ "forgotten": true, "id": id }));
+        }
+        LoopAction::Merge(id) => {
+            host.log.line(&format!("{}: loop {id} merge", who(&request.device)));
+            let merged = crate::loops::merge(host, &id).await.map_err(busy)?;
+            return Ok(json!({ "id": id, "merge": merged }));
         }
         LoopAction::Draft { workspace_id, goal } => {
             let draft = crate::loops::draft_in_workspace(host, &workspace_id, &goal).await.map_err(busy)?;
@@ -660,6 +707,33 @@ mod tests {
         assert_eq!(status(parse(" ", "pause", &empty)), 404);
         let non_empty = json!({"force": true}).as_object().cloned().unwrap();
         assert_eq!(status(parse("l1", "stop", &non_empty)), 400);
+    }
+
+    /// MC-293: 병합 is a verb of the shared handler (the remote mirror's, and the phone's), with no body, and it starts work.
+    #[test]
+    fn a_merge_is_a_loop_verb_that_starts_work() {
+        let empty = Map::new();
+        assert_eq!(parse("l1", "merge", &empty).unwrap(), LoopAction::Merge("l1".into()));
+        assert_eq!(status(parse("l1", "merge", &json!({"force": true}).as_object().cloned().unwrap())), 400);
+        let legacy = mighty_platform::pairing::identity_file::LEGACY;
+        assert_eq!(status(check(&LoopAction::Merge("l1".into()), &["l1".to_string()], legacy, &en())), 403);
+        assert_eq!(status(check_with_enabled(&LoopAction::Merge("l1".into()), false, &["l1".to_string()], "phone-1", &en())), 409);
+    }
+
+    /// MC-293: the connected computers' loops come after this computer's own, only to a phone that sees every workspace, with the
+    /// switch on.
+    #[test]
+    fn remote_loops_follow_only_for_a_phone_that_sees_everything() {
+        let remote = || vec![json!({ "id": "far-1", "computer": "studio-pc", "readOnly": true })];
+        let mut all = json!({ "enabled": true, "loops": [{ "id": "l1" }] });
+        with_remote(&mut all, true, None, remote);
+        assert_eq!(all["loops"].as_array().unwrap().iter().map(|l| l["id"].clone()).collect::<Vec<_>>(), [json!("l1"), json!("far-1")]);
+        let mut held = json!({ "enabled": true, "loops": [] });
+        with_remote(&mut held, true, Some(&["ws-1".to_string()]), remote);
+        assert_eq!(held["loops"], json!([]));
+        let mut off = json!({ "enabled": false, "loops": [] });
+        with_remote(&mut off, false, None, remote);
+        assert_eq!(off["loops"], json!([]));
     }
 
     #[test]

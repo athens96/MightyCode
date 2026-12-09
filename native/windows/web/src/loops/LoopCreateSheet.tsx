@@ -1,6 +1,6 @@
 // MC-119: the loop create sheet (mockup 공통 ②), opened by the send button's ↻ 될 때까지 반복… entry,
 // ⌥⌘Enter / Ctrl+Alt+Enter, or the sidebar 루프 tab's + 루프 시작 button.
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices, useStoreSelector } from '../app/context';
 import { DialogLoading, DialogShell } from '../dialogs/DialogShell';
@@ -13,6 +13,7 @@ import {
   defaultAfter, lensWords, loopJudges, loopLenses, MAXIMUM_IMPROVE_ROUNDS, removeDraftCriterion, RUBRIC_CHARS, supportsLoopUsageLimitFallback, toggleDraftCriterion, toggleLens,
   type LoopAfter, type LoopDraftForm,
 } from './model';
+import { remoteLoopKey } from './remote';
 import type { LoopRecord } from './types';
 import './loops.css';
 
@@ -84,6 +85,17 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
   const [draftFailed, setDraftFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // MC-293: a connected computer's shared workspaces (the remote mirror's): a loop started in one runs on that computer.
+  const mirrorLines = useStoreSelector((state) => (state.shell?.workspaces ?? [])
+    .filter((w) => w.mirror && w.server)
+    .map((w) => [w.id, w.name, w.remoteHost ?? '', w.server ?? ''].join('\t'))
+    .join('\n'));
+  const mirrorWorkspaces = useMemo(() => (mirrorLines ? mirrorLines.split('\n') : []).map((line) => {
+    const [id = '', name = '', host = '', connectionId = ''] = line.split('\t');
+    return { id, name, host, connectionId };
+  }), [mirrorLines]);
+  const remoteTarget = mirrorWorkspaces.find((w) => w.id === target?.workspaceId) ?? null;
+
   // The workspaces and agents (the bot wizard's lists), then the first choice: the given workspace, the source pane's, the active one.
   useEffect(() => {
     let live = true;
@@ -91,7 +103,8 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
       (model) => {
         if (!live) return;
         setWizard(model);
-        const known = (id: string | null | undefined) => (id && model.workspaces.some((w) => w.id === id) ? id : null);
+        const known = (id: string | null | undefined) =>
+          (id && (model.workspaces.some((w) => w.id === id) || mirrorWorkspaces.some((w) => w.id === id)) ? id : null);
         const workspaceId = known(initialWorkspaceId) ?? known(source?.workspaceId) ?? known(model.activeWorkspace) ?? model.workspaces[0]?.id ?? '';
         const agent = pickLoopAgent(model.agents, source?.provider);
         setTarget({ workspaceId, agent, model: source && source.provider === agent ? source.model ?? '' : '' });
@@ -106,10 +119,12 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
 
   // The criteria proposed from the chosen workspace's folder; another workspace proposes again, keeping the goal and limits.
   const workspaceId = target?.workspaceId ?? '';
+  const remoteDraft = remoteTarget !== null;
   useEffect(() => {
     if (!workspaceId) return;
     let live = true;
-    void bridge.call<LoopRecord>('loopDraft', { workspaceId, goal: initialGoal }).then(
+    // MC-293: a connected computer's workspace proposes its criteria from its own folder, there.
+    void bridge.call<LoopRecord>(remoteDraft ? 'remoteLoopDraft' : 'loopDraft', { workspaceId, goal: initialGoal }).then(
       (draft) => {
         if (!live) return;
         setDraftFailed(null);
@@ -144,7 +159,7 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
       },
     );
     return () => { live = false; };
-  }, [bridge, workspaceId, initialGoal]);
+  }, [bridge, workspaceId, initialGoal, remoteDraft]);
 
   const addCommand = () => {
     if (!form) return;
@@ -170,11 +185,12 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
     setBusy(true);
     setError(null);
     try {
-      const started = await bridge.call<LoopRecord>('loopStart', built.args);
+      // MC-293: in a connected computer's workspace the loop is started there, and runs there.
+      const started = await bridge.call<LoopRecord>(remoteTarget ? 'remoteLoopStart' : 'loopStart', built.args);
       // The composer's text became the goal: it is cleared. A sheet opened from the loop tab leaves the pane's draft alone.
       if (paneId && fromComposer && initialGoal.trim() !== '') store.dispatch({ kind: 'fill', paneId, text: '', append: false });
       onClose();
-      if (started?.id) openLoopDetail(started.id, true);
+      if (started?.id) openLoopDetail(remoteTarget ? remoteLoopKey(remoteTarget.connectionId, started.id) : started.id, true);
     } catch (failure) {
       // Show the host's error string verbatim as it comes.
       setError(failure instanceof Error ? failure.message : String(failure));
@@ -202,6 +218,9 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
               onChange={(event) => { setTarget({ ...target, workspaceId: event.target.value }); setError(null); }}
             >
               {wizard.workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+              {mirrorWorkspaces.map((w) => (
+                <option key={w.id} value={w.id}>{`${w.name} · ${t('remote.mirror.server', { name: w.host })}`}</option>
+              ))}
             </select>
             <select
               className="dialog-field"
@@ -239,6 +258,9 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
             )}
           </div>
           <p className="loop-create-hint" data-testid="loop-create-bot-note">{t('loop.ui.create.botNote')}</p>
+          {remoteTarget && (
+            <p className="loop-create-hint" data-testid="loop-create-remote-note">{t('loop.ui.remote.runsThere', { host: remoteTarget.host })}</p>
+          )}
         </div>
       )}
       <div className="loop-create-field">

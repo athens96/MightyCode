@@ -71,7 +71,7 @@ A loop may also pause itself: when a check command ran out of time twice, when t
 
 A loop ends without passing when it reaches the iteration limit, the same failure happens twice, the daily budget is reached, a criterion's command cannot run in this folder, or the worktree could not be prepared.
 
-A finished loop's detail shows a {{ui:loop.ui.why.title}} card: which criterion's command failed, in which folder and how, the end of its output, and how to fix it. The {{ui:loop.ui.why.restart}} button opens a new loop with the same goal. When a Python project has a virtual environment (`.venv`, `venv`), the checks use its commands, and the bot's worktree is linked to it. A linked environment shares its packages with your own: what the bot installs or removes with `pip install` changes yours too.
+A finished loop's detail shows a {{ui:loop.ui.why.title}} card: which criterion's command failed, in which folder and how, the end of its output, and how to fix it. The {{ui:loop.ui.why.restart}} button opens a new loop with the same goal. When a Python project has a virtual environment (`.venv`, `venv`), the checks use its commands, and the bot's worktree is linked to it. A linked environment shares its packages with your own: what the bot installs or removes with `pip install` changes yours too. When the bot runs `uv sync` or `pip install -e .` in the worktree and files of your own environment end up pointing at the worktree, they are put back before each check and when the loop ends, and the bot's pane says so. The programs the checks run from a virtual environment and from `node_modules/.bin` are compared with how they were when the loop started. When the agent changes one of them or makes a new virtual environment, a check that would use it is not run and fails.
 
 > [!tip]
 > To tell a running loop something, write it in the {{ui:loop.ui.notes.title}} box in the detail and press {{ui:loop.ui.notes.send}}. It does not interrupt the loop: the note is passed along as background for the next turn. A note carries up to 500 characters.
@@ -97,8 +97,16 @@ If you do not want the result, {{ui:loop.ui.action.discard}} removes the unmerge
 ## When the usage limit is reached {#usage-limit}
 When the bot's agent reaches its usage limit, the loop does not fail: it pauses and shows when the limit resets. If {{ui:settings.labs.usageLimitToggle}} is on in the {{ui:settings.nav.labs}} tab of Settings, you can turn on {{ui:loop.ui.fallback.toggle}} for a loop so that another signed-in agent goes on with it. This part is experimental.
 
+## Loops on another computer {#remote}
+When you [connect to another computer](remote.md#mirror), its loops appear in the {{ui:loop.ui.tab}} tab in a group named "Remote · computer name". The loops run on that computer, with its bots and checks; from this computer you watch and steer them.
+- Click a loop to see its goal, criteria and current state, and to {{ui:loop.ui.action.pause}}, {{ui:loop.ui.action.resume}}, {{ui:loop.ui.action.stop}}, send a note, merge or {{ui:loop.ui.action.complete}}. A merge happens in that computer's repository.
+- When you start a loop and pick "name · Remote · computer" as its workspace, the loop starts on that computer. The agent has to be one signed in on that computer.
+- If the connection drops, the loops stay as last seen and can't be steered. Once reconnected, they catch up.
+- That computer must have {{ui:settings.remote.allowFullAccess}} on for its loops to show and be steered, because a loop runs the commands its criteria name. If it is off, the group says why.
+- Each iteration's detailed record is seen on that computer.
+
 ## On the phone {#phone}
-{{platform:phone}} The phone app's {{ui:loop.ui.tab}} tab, along the bottom, shows the loops of the connected computers with their state, what they are doing now and their iteration records. You can pause, continue and stop a loop. Starting and merging are done on the computer. If loops are off on the computer, they do not appear on the phone either.
+{{platform:phone}} The phone app's {{ui:loop.ui.tab}} tab, along the bottom, shows the loops of the connected computers with their state, what they are doing now and their iteration records. You can pause, continue and stop a loop. Starting and merging are done on the computer. If loops are off on the computer, they do not appear on the phone either. Loops of the other computers that computer is [connected to remotely](remote.md#mirror) appear too, tagged with the computer's name, to view only.
 
 ## Command line and automation {#cli}
 Loops can also be driven with the [mighty command](settings.md#cli). Loops must be on in Settings.

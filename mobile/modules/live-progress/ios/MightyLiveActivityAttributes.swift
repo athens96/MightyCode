@@ -79,7 +79,13 @@ public struct MightyLiveActivityAttributes: ActivityAttributes {
     /// Tasks left out of `tasks`, and the words for them ("+2개 더"; empty when none).
     public var more: Int
     public var moreLine: String
+    /// MC-287: set only in an update a computer sent through the relay (the other fields are empty then): its board, sealed for
+    /// this phone. MightyLiveRemote.resolve opens it and writes the state to draw.
+    public var sealed: String?
   }
+
+  /// Tasks the activity draws; the rest count in `more`.
+  public static let maxTasks = 3
 
   /// The activity's slot: one per phone, found again after a relaunch.
   public var slot: String

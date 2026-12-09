@@ -7,7 +7,8 @@ import WidgetKit
 // its step list; several tasks are a dashboard with a row each (H2), the waiting one with its answer buttons. The
 // Dynamic Island shows the first task, and its step list when long-pressed (H7). plugins/with-ios-live-activity.js
 // builds it as the MightyLiveActivity target; the state comes from MightyLiveActivityAttributes.swift (one file,
-// compiled into the app module and here).
+// compiled into the app module and here). MC-287: an update a computer sent through the relay while the app is closed carries
+// its board sealed; MightyLiveRemote.swift opens it and writes the state drawn here.
 
 @main
 struct MightyLiveActivityBundle: WidgetBundle {
@@ -487,13 +488,14 @@ private let emptyTask = LiveTask(
 struct MightyLiveActivityWidget: Widget {
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: MightyLiveActivityAttributes.self) { context in
-      let first = LiveLook(task: context.state.tasks.first ?? emptyTask, stale: context.isStale)
-      LockScreen(state: context.state, stale: context.isStale)
+      let state = MightyLiveRemote.resolve(context.state)
+      let first = LiveLook(task: state.tasks.first ?? emptyTask, stale: context.isStale)
+      LockScreen(state: state, stale: context.isStale)
         .activityBackgroundTint(Palette.card.opacity(0.92))
         .activitySystemActionForegroundColor(.white)
         .widgetURL(first.url)
     } dynamicIsland: { context in
-      let look = LiveLook(task: context.state.tasks.first ?? emptyTask, stale: context.isStale)
+      let look = LiveLook(task: MightyLiveRemote.resolve(context.state).tasks.first ?? emptyTask, stale: context.isStale)
       let rows = look.settled || look.waiting ? [] : (look.task.rows ?? [])
       return DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {

@@ -15,6 +15,12 @@ pub const AAD_PREFIX: &str = "mighty-push-v1:";
 pub const VERSION: u8 = 1;
 pub const MAXIMUM_PLAINTEXT: usize = 2048;
 pub const MAXIMUM_ENVELOPE: usize = 3072;
+/// MC-287: a Live Activity's state is sealed under the same key with its own AAD, so it can never be opened as a push message (nor a
+/// push message as a state). The widget opens it (mobile/modules/live-progress/ios/MightyLiveRemote.swift).
+pub const LIVE_AAD_PREFIX: &str = "mighty-live-v1:";
+/// The largest Live Activity state sealed: APNs takes a payload of at most 4 KB, and the envelope's base64 and the `aps` around it
+/// must fit in it.
+pub const MAXIMUM_LIVE_PLAINTEXT: usize = 2400;
 
 /// `MobilePushSeal.Key`: the key, or None when the hash is not 64 ASCII hex digits (either case).
 pub fn key(token_hash: &str, client_id: &str) -> Option<Zeroizing<[u8; 32]>> {
@@ -44,13 +50,25 @@ pub fn seal(plaintext: &[u8], key: &[u8; 32], handle: &str, nonce: Option<[u8; 1
     if plaintext.len() > MAXIMUM_PLAINTEXT {
         return Err(SealError::TooLong);
     }
+    seal_with(plaintext, key, &aad(handle), nonce)
+}
+
+/// MC-287: the envelope of a Live Activity state (the same format, AAD `"mighty-live-v1:" + handle`).
+pub fn seal_live(plaintext: &[u8], key: &[u8; 32], handle: &str, nonce: Option<[u8; 12]>) -> Result<String, SealError> {
+    if plaintext.len() > MAXIMUM_LIVE_PLAINTEXT {
+        return Err(SealError::TooLong);
+    }
+    seal_with(plaintext, key, format!("{LIVE_AAD_PREFIX}{handle}").as_bytes(), nonce)
+}
+
+fn seal_with(plaintext: &[u8], key: &[u8; 32], aad: &[u8], nonce: Option<[u8; 12]>) -> Result<String, SealError> {
     let nonce = nonce.unwrap_or_else(|| {
         let mut fresh = [0u8; 12];
         getrandom::fill(&mut fresh).expect("the OS random source");
         fresh
     });
     let sealed = ChaCha20Poly1305::new(Key::from_slice(key))
-        .encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad: &aad(handle) })
+        .encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad })
         .map_err(|_| SealError::TooLong)?;
     let mut envelope = Vec::with_capacity(13 + sealed.len());
     envelope.push(VERSION);
@@ -61,6 +79,15 @@ pub fn seal(plaintext: &[u8], key: &[u8; 32], handle: &str, nonce: Option<[u8; 1
 
 /// `MobilePushSeal.Open`: the plaintext, or None for anything that is not this handle's envelope under this key.
 pub fn open(envelope: &str, key: &[u8; 32], handle: &str) -> Option<Vec<u8>> {
+    open_with(envelope, key, &aad(handle))
+}
+
+/// The plaintext of a Live Activity state's envelope ([`seal_live`]), or None.
+pub fn open_live(envelope: &str, key: &[u8; 32], handle: &str) -> Option<Vec<u8>> {
+    open_with(envelope, key, format!("{LIVE_AAD_PREFIX}{handle}").as_bytes())
+}
+
+fn open_with(envelope: &str, key: &[u8; 32], aad: &[u8]) -> Option<Vec<u8>> {
     if envelope.len() > MAXIMUM_ENVELOPE || !envelope.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
         return None;
     }
@@ -77,7 +104,5 @@ pub fn open(envelope: &str, key: &[u8; 32], handle: &str) -> Option<Vec<u8>> {
     if bytes.len() < 1 + 12 + 16 || bytes[0] != VERSION {
         return None;
     }
-    ChaCha20Poly1305::new(Key::from_slice(key))
-        .decrypt(Nonce::from_slice(&bytes[1..13]), Payload { msg: &bytes[13..], aad: &aad(handle) })
-        .ok()
+    ChaCha20Poly1305::new(Key::from_slice(key)).decrypt(Nonce::from_slice(&bytes[1..13]), Payload { msg: &bytes[13..], aad }).ok()
 }

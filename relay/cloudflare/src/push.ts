@@ -8,7 +8,7 @@ import { DurableObject } from 'cloudflare:workers';
 
 import { HOST_TOKEN_PATTERN, SERVER_ID_PATTERN } from '../../src/protocol.ts';
 import type { RateDecision } from '../../src/rate.ts';
-import type { PushSender } from '../../src/fcm-core.ts';
+import type { LiveActivityPush, PushSender } from '../../src/fcm-core.ts';
 import { workerFcmSender } from './fcm.ts';
 import { HUB_HEADERS } from './hub.ts';
 import { newSecret, ownsServerIdAsync, sameDigest, sha256HexSync } from './identity.ts';
@@ -19,6 +19,13 @@ export const HANDLE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 export const FCM_TOKEN_PATTERN = /^[\x21-\x7e]{20,4096}$/;
 export const PUSH_PAYLOAD_PATTERN = /^[A-Za-z0-9_-]{24,3072}$/;
 export const PUSH_COLLAPSE_KEY_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+/** MC-287: an ActivityKit push token, hex. */
+export const LIVE_ACTIVITY_TOKEN_PATTERN = /^[0-9A-Fa-f]{32,512}$/;
+/** A sealed Live Activity board (the host's `seal_live`): it has to fit APNs' 4 KB with the `aps` around it. */
+export const LIVE_ACTIVITY_PAYLOAD_PATTERN = /^[A-Za-z0-9_-]{24,3400}$/;
+/** The app the relay's Firebase project pushes to; `APNS_BUNDLE_ID` names another. */
+const DEFAULT_APNS_BUNDLE_ID = 'xyz.woorizip.mightycode';
+const BUNDLE_ID_PATTERN = /^[A-Za-z0-9.-]{1,155}$/;
 const LIVE_PROGRESS_TTL_SECS = 300;
 const PUSH_PAYLOAD_MAX = 3072;
 /** The largest push request body read; the Worker refuses a larger one before it reaches the store. */
@@ -40,6 +47,7 @@ interface PushEnv {
   readonly PUSH_MAX_HANDLES_PER_SERVER_ID?: string;
   readonly PUSH_MAX_HANDLES?: string;
   readonly PUSH_HANDLE_IDLE_DAYS?: string;
+  readonly APNS_BUNDLE_ID?: string;
 }
 
 function envInt(raw: string | undefined, fallback: number): number {
@@ -145,7 +153,19 @@ interface HandleRow {
   readonly fcm_token: string;
   readonly server_id: string | null;
   readonly used_at: number;
+  /** MC-287: the phone's Live Activity token, when its activity takes updates through the relay. */
+  readonly live_token: string | null;
   [key: string]: SqlStorageValue;
+}
+
+/**
+ * A handle request's `liveActivityToken`: undefined when absent (an older phone: the stored one stays), null to forget it, the
+ * token, or 'bad' for anything else.
+ */
+function liveTokenOf(value: unknown): string | null | undefined | 'bad' {
+  if (value === undefined) return undefined;
+  if (value === null || value === '') return null;
+  return typeof value === 'string' && LIVE_ACTIVITY_TOKEN_PATTERN.test(value) ? value.toLowerCase() : 'bad';
 }
 
 export class PushStore extends DurableObject<PushEnv> {
@@ -155,6 +175,7 @@ export class PushStore extends DurableObject<PushEnv> {
   readonly #maxPerToken: number;
   readonly #maxPerServerId: number;
   readonly #idleMs: number;
+  readonly #liveTopic: string;
   readonly #handleOpsByIp: SqlWindowLimiter;
   readonly #sendByServerId: SqlWindowLimiter;
   readonly #sendByIp: SqlWindowLimiter;
@@ -177,6 +198,9 @@ export class PushStore extends DurableObject<PushEnv> {
     this.#sql.exec('CREATE INDEX IF NOT EXISTS handles_token ON handles (fcm_token)');
     this.#sql.exec('CREATE INDEX IF NOT EXISTS handles_server ON handles (server_id, used_at)');
     this.#sql.exec('CREATE INDEX IF NOT EXISTS handles_used ON handles (used_at)');
+    // MC-287: a store made before Live Activities gains the column (SQLite has no ADD COLUMN IF NOT EXISTS).
+    const columns = this.#sql.exec<{ name: string }>('PRAGMA table_info(handles)').toArray();
+    if (!columns.some((column) => column.name === 'live_token')) this.#sql.exec('ALTER TABLE handles ADD COLUMN live_token TEXT');
     this.#sql.exec('CREATE TABLE IF NOT EXISTS rate_events (bucket TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL)');
     this.#sql.exec('CREATE INDEX IF NOT EXISTS rate_events_lookup ON rate_events (bucket, key, at)');
     this.#sender = workerFcmSender(env.FCM_SERVICE_ACCOUNT, (line) => console.log(line));
@@ -184,6 +208,8 @@ export class PushStore extends DurableObject<PushEnv> {
     this.#maxPerToken = envInt(env.PUSH_MAX_HANDLES_PER_TOKEN, 16);
     this.#maxPerServerId = envInt(env.PUSH_MAX_HANDLES_PER_SERVER_ID, 32);
     this.#idleMs = envInt(env.PUSH_HANDLE_IDLE_DAYS, 120) * DAY_MS;
+    const bundle = env.APNS_BUNDLE_ID !== undefined && BUNDLE_ID_PATTERN.test(env.APNS_BUNDLE_ID) ? env.APNS_BUNDLE_ID : DEFAULT_APNS_BUNDLE_ID;
+    this.#liveTopic = `${bundle}.push-type.liveactivity`;
     const window = envInt(env.PUSH_RATE_WINDOW_MS, 600_000);
     const sql = this.#sql;
     this.#handleOpsByIp = new SqlWindowLimiter(sql, 'handle-ops-ip', window, envInt(env.PUSH_MAX_HANDLE_OPS_PER_IP, 30));
@@ -201,6 +227,7 @@ export class PushStore extends DurableObject<PushEnv> {
     this.#sweep(now);
     if (request.method === 'POST' && path === '/push/v1/handles') return this.#register(request, ip, now);
     if (request.method === 'POST' && path === '/push/v1/send') return this.#send(request, ip, now);
+    if (request.method === 'POST' && path === '/push/v1/live') return this.#sendLive(request, ip, now);
     const managed = HANDLE_PATH.exec(path);
     if ((request.method === 'PUT' || request.method === 'DELETE') && managed !== null) return this.#manage(request, ip, managed[1] ?? '', now);
     return reply(404, { error: 'not-found' });
@@ -227,6 +254,8 @@ export class PushStore extends DurableObject<PushEnv> {
     if (!body.ok) return failure(body.status, body.status === 413 ? 'too-large' : 'bad-request');
     const token = body.value['fcmToken'];
     if (typeof token !== 'string' || !FCM_TOKEN_PATTERN.test(token)) return failure(400, 'bad-request');
+    const liveToken = liveTokenOf(body.value['liveActivityToken']);
+    if (liveToken === 'bad') return failure(400, 'bad-request');
     // A token the relay already holds (a phone pairing one more host, or registering again) adds no
     // new phone, so only new tokens spend the shared budget a flood would exhaust.
     const known = this.#sql.exec('SELECT 1 FROM handles WHERE fcm_token = ? LIMIT 1', token).toArray().length > 0;
@@ -257,8 +286,8 @@ export class PushStore extends DurableObject<PushEnv> {
     const handle = newSecret();
     const secret = newSecret();
     this.#sql.exec(
-      'INSERT INTO handles (handle, secret_hash, fcm_token, server_id, created_at, used_at) VALUES (?, ?, ?, NULL, ?, ?)',
-      handle, sha256HexSync(secret), token, now, now,
+      'INSERT INTO handles (handle, secret_hash, fcm_token, server_id, created_at, used_at, live_token) VALUES (?, ?, ?, NULL, ?, ?, ?)',
+      handle, sha256HexSync(secret), token, now, now, liveToken ?? null,
     );
     return reply(201, { handle, secret });
   }
@@ -270,11 +299,15 @@ export class PushStore extends DurableObject<PushEnv> {
     if (body !== null && !body.ok) return failure(body.status, body.status === 413 ? 'too-large' : 'bad-request');
     const token = body?.ok === true ? body.value['fcmToken'] : undefined;
     if (isPut && (typeof token !== 'string' || !FCM_TOKEN_PATTERN.test(token))) return failure(400, 'bad-request');
+    const liveToken = body?.ok === true ? liveTokenOf(body.value['liveActivityToken']) : undefined;
+    if (liveToken === 'bad') return failure(400, 'bad-request');
     const rate = this.#take([[this.#handleOpsByIp, ip]], now);
     if (!rate.ok) return failure(429, 'rate-limited', rate.retryAfterSecs);
     const row = this.#row(handle);
     if (row === null || !HANDLE_PATTERN.test(secret) || !sameDigest(row.secret_hash, sha256HexSync(secret))) return failure(404, 'unknown-handle');
-    if (isPut) this.#sql.exec('UPDATE handles SET fcm_token = ?, used_at = ? WHERE handle = ?', token as string, now, handle);
+    if (isPut && liveToken !== undefined) {
+      this.#sql.exec('UPDATE handles SET fcm_token = ?, used_at = ?, live_token = ? WHERE handle = ?', token as string, now, liveToken, handle);
+    } else if (isPut) this.#sql.exec('UPDATE handles SET fcm_token = ?, used_at = ? WHERE handle = ?', token as string, now, handle);
     else this.#sql.exec('DELETE FROM handles WHERE handle = ?', handle);
     return reply(204);
   }
@@ -334,6 +367,66 @@ export class PushStore extends DurableObject<PushEnv> {
   }
 
   /**
+   * MC-287: one Live Activity update. The host sends the board sealed for the phone; the relay wraps it in a `content-state`
+   * with empty neutral fields (the widget opens `sealed`) and sends it to the phone's Live Activity token. 409 when the phone
+   * gave the relay no token, 410 when APNs says the activity ended (the token is forgotten, the handle stays).
+   */
+  async #sendLive(request: Request, ip: string, now: number): Promise<Response> {
+    const body = await readBody(request);
+    if (!body.ok) return failure(body.status, body.status === 413 ? 'too-large' : 'bad-request');
+    const { serverId, handle, payload, event, timestamp, staleDate, dismissalDate, priority } = body.value;
+    const hostToken = bearer(request);
+    if (typeof serverId !== 'string' || !SERVER_ID_PATTERN.test(serverId)) return failure(400, 'bad-request');
+    if (hostToken === null || !HOST_TOKEN_PATTERN.test(hostToken) || !(await ownsServerIdAsync(serverId, hostToken))) return failure(401, 'unauthorized');
+    if (typeof handle !== 'string' || !HANDLE_PATTERN.test(handle)) return failure(400, 'bad-request');
+    if (typeof payload !== 'string' || !LIVE_ACTIVITY_PAYLOAD_PATTERN.test(payload)) return failure(400, 'bad-request');
+    if (event !== 'update' && event !== 'end') return failure(400, 'bad-request');
+    if (priority !== 5 && priority !== 10) return failure(400, 'bad-request');
+    const seconds = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value > 0 && value < 1e11;
+    if (!seconds(timestamp)) return failure(400, 'bad-request');
+    if (staleDate !== undefined && !seconds(staleDate)) return failure(400, 'bad-request');
+    if (dismissalDate !== undefined && !seconds(dismissalDate)) return failure(400, 'bad-request');
+    if (this.#sender === null || this.#sender.sendLiveActivity === undefined) return failure(503, 'push-unavailable');
+    const rate = this.#take([[this.#sendByServerId, serverId], [this.#sendByIp, ip]], now);
+    if (!rate.ok) return failure(429, 'rate-limited', rate.retryAfterSecs);
+    const row = this.#row(handle);
+    if (row === null) return failure(404, 'unknown-handle');
+    if (row.server_id !== null && row.server_id !== serverId) return failure(403, 'foreign-handle');
+    if (row.live_token === null) return failure(409, 'no-live-activity');
+    const global = this.#sendGlobal.check('*', now);
+    if (!global.ok) return failure(429, 'rate-limited', global.retryAfterSecs);
+    const slot = this.#sendGlobal.record('*', now);
+    // The first host to send through a handle owns it, as with `#send`.
+    if (row.server_id === null) this.#makeRoomFor(row, serverId);
+    if (row.server_id === null || now - row.used_at > DAY_MS) this.#sql.exec('UPDATE handles SET server_id = ?, used_at = ? WHERE handle = ?', serverId, now, handle);
+    const short = serverId.slice(0, 8);
+    const push: LiveActivityPush = {
+      contentState: { tasks: [], summary: '', more: 0, moreLine: '', sealed: payload },
+      event,
+      timestamp,
+      ...(staleDate !== undefined ? { staleDate } : {}),
+      ...(dismissalDate !== undefined ? { dismissalDate } : {}),
+      priority,
+      topic: this.#liveTopic,
+    };
+    const result = await this.#sender.sendLiveActivity(row.fcm_token, row.live_token, push);
+    this.#sendGlobal.restamp(slot, Date.now());
+    switch (result.kind) {
+      case 'sent':
+        return reply(202, { ok: true });
+      case 'invalid-token':
+        this.#sql.exec('UPDATE handles SET live_token = NULL WHERE handle = ?', handle);
+        console.log(`[${short}] live activity token gone; forgotten`);
+        return failure(410, 'live-activity-gone');
+      case 'retry':
+        return failure(502, 'fcm-failed', clampRetryAfter(result.retryAfterSecs));
+      case 'failed':
+        console.log(`[${short}] live activity failed: fcm ${result.status}${result.code === undefined ? '' : ` ${result.code}`}`);
+        return reply(502, result.code === undefined ? { error: 'fcm-failed' } : { error: 'fcm-failed', fcmError: result.code }, 30);
+    }
+  }
+
+  /**
    * Before `row` is first bound to `serverId`: an older handle of the same token bound to the
    * same serverId goes (the phone registered again), and the serverId's least recently used
    * handles go until it is under its quota.
@@ -347,7 +440,7 @@ export class PushStore extends DurableObject<PushEnv> {
   }
 
   #row(handle: string): HandleRow | null {
-    return this.#sql.exec<HandleRow>('SELECT handle, secret_hash, fcm_token, server_id, used_at FROM handles WHERE handle = ?', handle).toArray()[0] ?? null;
+    return this.#sql.exec<HandleRow>('SELECT handle, secret_hash, fcm_token, server_id, used_at, live_token FROM handles WHERE handle = ?', handle).toArray()[0] ?? null;
   }
 
   #count(): number {

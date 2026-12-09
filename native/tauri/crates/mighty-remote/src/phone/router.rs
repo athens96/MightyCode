@@ -344,6 +344,60 @@ fn home() -> PathBuf {
 }
 
 impl Router {
+    /// MC-293: the loops of `workspaces` as the remote mirror hands them to a connected computer (the phone's `GET /m1/loops`, held to
+    /// the shared workspaces instead of a phone's). None: this desk has no loops.
+    pub fn mirror_loops(&self, workspaces: &[String]) -> Option<Value> {
+        self.inner.desk.loops(Some(workspaces))
+    }
+
+    /// MC-293: the digest of [`Router::mirror_loops`].
+    pub fn mirror_loops_digest(&self, workspaces: &[String]) -> Option<String> {
+        self.inner.desk.loops_digest(Some(workspaces))
+    }
+
+    /// MC-293: one loop's rounds for the remote mirror (the phone's `GET /m1/loops/{id}/rounds`).
+    pub fn mirror_loop_rounds(&self, id: &str, workspaces: &[String]) -> Option<Result<Value, MobileError>> {
+        self.inner.desk.loop_rounds(id, Some(workspaces))
+    }
+
+    /// MC-293: a loop action of the remote mirror, by the phone's handler and rules (the device is the mirror's, never a phone's).
+    pub async fn mirror_loop_action(
+        &self,
+        device: &str,
+        id: &str,
+        verb: &str,
+        body: Map<String, Value>,
+        workspaces: Vec<String>,
+    ) -> Result<Value, MobileError> {
+        let request = crate::phone::desk::MobileLoopRequest {
+            id: id.to_string(),
+            verb: verb.to_string(),
+            body,
+            device: device.to_string(),
+            allowed: Some(workspaces),
+        };
+        let answer = self.inner.desk.loop_action(request).await;
+        if verb != "draft" {
+            self.inner.changed();
+        }
+        answer
+    }
+
+    /// MC-293: a connected computer's `ask_bot` to a bot of `workspaces` (the bot route `bots/{handle}/ask`, which only the mirror's
+    /// device may take).
+    pub async fn mirror_bot_action(
+        &self,
+        device: &str,
+        route: Vec<String>,
+        body: Map<String, Value>,
+        workspaces: Vec<String>,
+    ) -> Result<Value, MobileError> {
+        let request = MobileBotRequest { route, body, device: device.to_string(), allowed: Some(workspaces) };
+        let answer = self.inner.desk.bot_action(request).await;
+        self.inner.changed();
+        answer
+    }
+
     /// The pane's body read if the load left it on disk (the mirror's detail asks before it reads the pane).
     pub fn ensure_body(&self, id: &str) {
         self.inner.desk.ensure_body(id);

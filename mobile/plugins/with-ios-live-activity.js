@@ -6,9 +6,18 @@
 // app's and the widget's copy by the type's name). This plugin copies them into ios/MightyLiveActivity, writes the
 // extension's Info.plist with the app's version, adds the target and embeds it in the app, and sets
 // NSSupportsLiveActivities. It also names the extension for EAS so a release build signs it.
+//
+// MC-287: the app and the widget share a keychain group (`<team>.<app bundle id>.live`) where the app keeps each pairing's push
+// key for the widget, which opens the updates the paired computers send through the relay while the app is closed
+// (ios/MightyLiveRemote.swift, compiled into both). Both targets get the group in their entitlements and its full name in their
+// Info.plist (`MightyLiveKeychainGroup`). The app's own group stays first in its list, so the keychain items it keeps today
+// (expo-secure-store) stay in its default group.
+//
+// A prebuild over an ios/ folder that already has the widget target leaves the target as it is: run `npx expo prebuild --clean`
+// after this plugin changed.
 const fs = require('node:fs');
 const path = require('node:path');
-const { withDangerousMod, withInfoPlist, withXcodeProject } = require('expo/config-plugins');
+const { withDangerousMod, withEntitlementsPlist, withInfoPlist, withXcodeProject } = require('expo/config-plugins');
 
 const TARGET = 'MightyLiveActivity';
 const DEPLOYMENT_TARGET = '16.4';
@@ -17,6 +26,7 @@ const MODULE_DIR = path.join('modules', 'live-progress');
 const FILES = [
   { from: path.join('widget', 'MightyLiveActivityWidget.swift'), phase: 'sources' },
   { from: path.join('ios', 'MightyLiveActivityAttributes.swift'), phase: 'sources' },
+  { from: path.join('ios', 'MightyLiveRemote.swift'), phase: 'sources' },
   { from: path.join('widget', 'Localizable.xcstrings'), phase: 'resources' },
 ];
 
@@ -24,6 +34,13 @@ function widgetBundleId(config) {
   const app = config.ios && config.ios.bundleIdentifier;
   if (!app) throw new Error('with-ios-live-activity: ios.bundleIdentifier is missing.');
   return `${app}.LiveActivity`;
+}
+
+/** The keychain group the app and the widget share, as Xcode expands it at signing. */
+function sharedKeychainGroup(config) {
+  const app = config.ios && config.ios.bundleIdentifier;
+  if (!app) throw new Error('with-ios-live-activity: ios.bundleIdentifier is missing.');
+  return `$(AppIdentifierPrefix)${app}.live`;
 }
 
 function xmlText(value) {
@@ -56,6 +73,8 @@ function widgetInfoPlist(config) {
   <string>${version}</string>
   <key>CFBundleVersion</key>
   <string>${build}</string>
+  <key>MightyLiveKeychainGroup</key>
+  <string>${xmlText(sharedKeychainGroup(config))}</string>
   <key>NSExtension</key>
   <dict>
     <key>NSExtensionPointIdentifier</key>
@@ -66,9 +85,37 @@ function widgetInfoPlist(config) {
 `;
 }
 
+/** The widget's entitlements: only the shared group. */
+function widgetEntitlements(config) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>keychain-access-groups</key>
+  <array>
+    <string>${xmlText(sharedKeychainGroup(config))}</string>
+  </array>
+</dict>
+</plist>
+`;
+}
+
 function withLiveActivityInfoPlist(config) {
   return withInfoPlist(config, (next) => {
     next.modResults.NSSupportsLiveActivities = true;
+    next.modResults.MightyLiveKeychainGroup = sharedKeychainGroup(next);
+    return next;
+  });
+}
+
+/** The app's keychain groups: its own first (the default for what it keeps), then the one it shares with the widget. */
+function withSharedKeychain(config) {
+  return withEntitlementsPlist(config, (next) => {
+    const own = `$(AppIdentifierPrefix)${next.ios.bundleIdentifier}`;
+    const shared = sharedKeychainGroup(next);
+    const groups = Array.isArray(next.modResults['keychain-access-groups']) ? next.modResults['keychain-access-groups'] : [];
+    const others = groups.filter((group) => group !== own && group !== shared);
+    next.modResults['keychain-access-groups'] = [own, ...others, shared];
     return next;
   });
 }
@@ -84,6 +131,7 @@ function withWidgetFiles(config) {
         fs.copyFileSync(path.join(projectRoot, MODULE_DIR, file.from), path.join(dir, path.basename(file.from)));
       }
       fs.writeFileSync(path.join(dir, 'Info.plist'), widgetInfoPlist(next));
+      fs.writeFileSync(path.join(dir, `${TARGET}.entitlements`), widgetEntitlements(next));
       return next;
     },
   ]);
@@ -152,6 +200,7 @@ function withWidgetTarget(config) {
       Object.assign(configuration.buildSettings, {
         APPLICATION_EXTENSION_API_ONLY: 'YES',
         CLANG_ENABLE_MODULES: 'YES',
+        CODE_SIGN_ENTITLEMENTS: quoted(`${TARGET}/${TARGET}.entitlements`),
         CODE_SIGN_STYLE: 'Automatic',
         CURRENT_PROJECT_VERSION: quoted((next.ios && next.ios.buildNumber) || '1'),
         DEBUG_INFORMATION_FORMAT: debug ? 'dwarf' : quoted('dwarf-with-dsym'),
@@ -202,5 +251,5 @@ function withEasExtension(config) {
 }
 
 module.exports = function withIosLiveActivity(config) {
-  return withWidgetTarget(withWidgetFiles(withLiveActivityInfoPlist(withEasExtension(config))));
+  return withWidgetTarget(withWidgetFiles(withSharedKeychain(withLiveActivityInfoPlist(withEasExtension(config)))));
 };

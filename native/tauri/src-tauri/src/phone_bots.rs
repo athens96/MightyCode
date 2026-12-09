@@ -472,8 +472,27 @@ pub fn read_digest(host: &Arc<Host>, snapshot: &AppSnapshot, allowed: Option<&[S
 /// own calls. Its answer: `ok`, and the desktop's words (`note`) when it has some.
 pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileBotRequest) -> Result<Value, MobileError> {
     let l = host.locale;
-    let action = parse(&request.route, &request.body)?;
     let allowed = request.allowed.as_deref();
+    // MC-293: a connected computer's `ask_bot` (the remote mirror's `bots/ask`, behind its full-access check); no phone takes it.
+    if let [scope, handle, verb] = request.route.as_slice()
+        && scope == "bots"
+        && verb == "ask"
+    {
+        if request.device != mighty_remote::remote::mirror::desktop_host::DEVICE {
+            return Err(unknown());
+        }
+        let prompt = match (request.body.len(), request.body.get("prompt")) {
+            (1, Some(Value::String(prompt))) if !prompt.trim().is_empty() => prompt.clone(),
+            _ => return Err(refusal(400, "Invalid request body.")),
+        };
+        let shown = bots(host, snapshot, allowed, false);
+        if !shown.iter().any(|b| PaneBot::key(&b.bot.handle) == PaneBot::key(handle)) {
+            return Err(refusal(404, l.get_with("remote.error.botNotFound", &[("handle", handle)])));
+        }
+        host.log.line(&format!("remote mirror: asked @{}", PaneBot::handle_of(handle).unwrap_or_default()));
+        return Ok(crate::bot::ask_from_remote(host, handle, &prompt).await);
+    }
+    let action = parse(&request.route, &request.body)?;
     let shown = bots(host, snapshot, allowed, false);
     let seen = Seen {
         bots: shown.iter().map(|b| (b.bot.handle.clone(), b.bot.id.clone(), b.jobs.clone())).collect(),

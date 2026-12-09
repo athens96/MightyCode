@@ -26,9 +26,7 @@ use mighty_remote::remote::mirror::desktop_host::DeskMirrorHost;
 use mighty_remote::remote::mirror::{MirrorQueued, protocol, support};
 use mighty_remote::remote::wire::RemoteConnectionStatus;
 use mighty_run::permissions::ToolPermissionRequest;
-use serde_json::Value;
-#[cfg(feature = "dev-harness")]
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::host::{Host, Registry, lock};
 
@@ -78,6 +76,8 @@ impl MirrorStage for HostStage {
             host.panes_changed();
             host.schedule();
             crate::native::touch(&host, crate::settings::SURFACE);
+            // MC-293: a computer's loops moved, or it was connected or lost.
+            push_remote_loops(&host);
         });
     }
 
@@ -92,8 +92,226 @@ impl MirrorStage for HostStage {
     }
 }
 
+// ── MC-293: the loops and bots of connected computers ───────────────────────────────────────────────────────────────────
+
+/// What the page was last sent of the connected computers' loops (a hash), so a mirror change that moved none sends nothing.
+static REMOTE_LOOPS_SENT: Mutex<Option<u64>> = Mutex::new(None);
+
+/// MC-293: the connected computers' loops for the loops tab: a group per computer (its name, whether it is read now, its Loops switch,
+/// the words of a refusal), each loop the host's record with `remote` (the connection and the computer's name) and `remotePaneId`
+/// (the mirrored pane here, when this PC shows it).
+pub fn remote_loop_groups(desk: Option<&MirrorDesk>) -> Value {
+    let groups: Vec<Value> = desk
+        .map(|d| d.remote_loops())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|group| {
+            let loops: Vec<Value> = group
+                .loops
+                .loops
+                .iter()
+                .map(|record| {
+                    let mut record = record.clone();
+                    if let Some(o) = record.as_object_mut() {
+                        o.insert("remote".into(), json!({ "connectionId": group.connection_id, "hostName": group.host_name }));
+                        if let Some(pane) = o.get("paneId").and_then(Value::as_str).filter(|p| mighty_core::wire::identifier(p)) {
+                            let here = support::client_id(&group.connection_id, pane);
+                            o.insert("remotePaneId".into(), json!(here));
+                        }
+                    }
+                    record
+                })
+                .collect();
+            json!({
+                "connectionId": group.connection_id,
+                "hostName": group.host_name,
+                "live": group.live,
+                "enabled": group.loops.enabled,
+                "error": group.loops.error,
+                "cut": group.loops.cut,
+                "loops": loops,
+            })
+        })
+        .collect();
+    Value::Array(groups)
+}
+
+/// MC-293: the connected computers' loops as the phone lists them after this computer's own: shown only (`readOnly`, no pane here),
+/// each with its computer's name (`computer`). Their computers run and steer them; the phone's actions are this computer's loops only.
+pub fn phone_remote_loops() -> Vec<Value> {
+    let Some(desk) = desk() else { return vec![] };
+    desk.remote_loops()
+        .into_iter()
+        .filter(|group| group.loops.enabled && group.loops.error.is_none())
+        .flat_map(|group| {
+            let host_name = group.host_name.clone();
+            let connection = group.connection_id.clone();
+            group.loops.loops.into_iter().map(move |mut record| {
+                if let Some(o) = record.as_object_mut() {
+                    // Keyed by its computer, so it never takes the place of one of this computer's loops on the phone.
+                    let id = o.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+                    o.insert("id".into(), json!(format!("remote:{connection}:{id}")));
+                    o.insert("computer".into(), json!(host_name));
+                    o.insert("readOnly".into(), json!(true));
+                    o.insert("paneOpen".into(), json!(false));
+                }
+                record
+            })
+        })
+        .collect()
+}
+
+fn hash_value(value: &Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    value.to_string().hash(&mut hasher);
+    hasher.finish()
+}
+
+/// MC-293: the page is sent the computers' loops when they moved (`remoteLoops`), the phone told to read its loops again.
+fn push_remote_loops(host: &Arc<Host>) {
+    let groups = remote_loop_groups(desk().as_ref());
+    let hash = hash_value(&groups);
+    {
+        let mut sent = lock(&REMOTE_LOOPS_SENT);
+        if *sent == Some(hash) {
+            return;
+        }
+        *sent = Some(hash);
+    }
+    host.push(&host.view(), "remoteLoops", json!({ "kind": "remoteLoops", "groups": groups }).to_string());
+    crate::phone::changed(host);
+}
+
+/// MC-293: the mirrored workspace `workspace_id` names: its connection and the host's id for it.
+fn host_workspace(snapshot: &AppSnapshot, workspace_id: &str) -> Option<(String, String)> {
+    let remote = snapshot.workspace(workspace_id)?.remote.as_ref().filter(|r| r.mirror)?;
+    Some((remote.connection_id.clone()?, remote.workspace_id.clone()?))
+}
+
+/// MC-293: the connected computers' bots as `list_bots` lists them, after this computer's own (`@name@computer`).
+pub fn remote_bot_rows() -> Vec<Value> {
+    let Some(desk) = desk() else { return vec![] };
+    desk.remote_bots()
+        .into_iter()
+        .map(|bot| {
+            let connected = desk.client().connection(&bot.connection_id).is_some_and(|c| c.status == RemoteConnectionStatus::Connected);
+            json!({
+                "bot": bot.address(),
+                "title": bot.title,
+                "workspace": bot.workspace,
+                "status": bot.status,
+                "computer": bot.host_name,
+                "connected": connected,
+            })
+        })
+        .collect()
+}
+
+/// How long `bot_answer {wait: true}` waits for a remote bot that works (as for a bot here).
+const REMOTE_ANSWER_WAIT: Duration = Duration::from_secs(20);
+
+/// MC-293: `ask_bot` (`ask`) or `bot_answer` to a connected computer's bot `@name@computer`, through the remote mirror. A refusal
+/// (not connected, no full access there, no such bot) is an answer with its words, as for a bot here.
+pub async fn remote_bot_tool(host: &Arc<Host>, address: &str, ask: bool, prompt: &str, wait: bool) -> Value {
+    let l = host.locale;
+    let refused = |words: String| json!({ "bot": address.trim(), "refused": words });
+    let Some(desk) = desk() else { return refused(l.get("remote.mirror.error.unavailable")) };
+    let Some(bot) = desk.remote_bot(address) else {
+        return refused(l.get_with("bot.ask.noBot", &[("handle", address.trim().trim_start_matches('@'))]));
+    };
+    if ask {
+        return match desk.ask_bot(&bot, prompt).await {
+            Ok(mut answer) => {
+                answer["bot"] = json!(bot.address());
+                answer["computer"] = json!(bot.host_name);
+                answer
+            }
+            Err(words) => refused(words),
+        };
+    }
+    let status_now = |desk: &MirrorDesk| {
+        let snapshot = host.runs().map(|r| r.service.snapshot()).unwrap_or_default();
+        let pending = desk.counts(&bot.pane_id).is_some_and(|c| c.pending > 0);
+        let status = snapshot.session(&bot.pane_id).map(|s| s.status().to_string());
+        (status, pending)
+    };
+    if wait {
+        let until = tokio::time::Instant::now() + REMOTE_ANSWER_WAIT;
+        while status_now(&desk).0.as_deref() == Some("running") && tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+    let (status, pending) = status_now(&desk);
+    let Some(status) = status else { return json!({ "bot": bot.address(), "status": "gone" }) };
+    let Some(mirror) = desk.reference(&bot.pane_id) else { return json!({ "bot": bot.address(), "status": "gone" }) };
+    let detail = desk.client().mirror_detail(&mirror.connection_id, &mirror.host_session_id).await;
+    let (answer, cut) = match detail {
+        Ok(pane) => crate::bot::remote_answer(&pane.session.logs),
+        Err(error) => return refused(error.message()),
+    };
+    // The control API's names, as a bot here is answered with.
+    let status = match status.as_str() {
+        _ if pending => "blocked",
+        "completed" => "done",
+        "error" => "failed",
+        other => other,
+    };
+    json!({ "bot": bot.address(), "computer": bot.host_name, "status": status, "answer": answer, "cut": cut })
+}
+
+/// The loop methods of a connected computer's loops: the page's loops tab and sheet.
+fn register_remote_loops(methods: &mut Registry) {
+    methods.add("remoteLoopList", |_host: Arc<Host>, _args: Value| async move {
+        let groups = remote_loop_groups(desk().as_ref());
+        *lock(&REMOTE_LOOPS_SENT) = Some(hash_value(&groups));
+        Ok(json!({ "groups": groups }))
+    });
+    methods.add("remoteLoopAction", |host: Arc<Host>, args: Value| async move {
+        let desk = desk().ok_or_else(|| host.locale.get("remote.mirror.error.unavailable"))?;
+        let connection = args.get("connectionId").and_then(Value::as_str).unwrap_or_default().to_string();
+        let id = args.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let verb = args.get("verb").and_then(Value::as_str).unwrap_or_default().to_string();
+        let body = args.get("body").and_then(Value::as_object).cloned().unwrap_or_default();
+        let answer = desk.loop_action(&connection, mighty_remote::remote::mirror::client::LoopTarget::Loop(&id), &verb, &body).await?;
+        push_remote_loops(&host);
+        Ok(answer)
+    });
+    methods.add("remoteLoopRounds", |host: Arc<Host>, args: Value| async move {
+        let desk = desk().ok_or_else(|| host.locale.get("remote.mirror.error.unavailable"))?;
+        let connection = args.get("connectionId").and_then(Value::as_str).unwrap_or_default();
+        let id = args.get("id").and_then(Value::as_str).unwrap_or_default();
+        desk.loop_rounds(connection, id).await
+    });
+    // The sheet's draft and start in a mirrored workspace: made on its computer, which runs the loop.
+    for (name, verb) in [("remoteLoopDraft", "draft"), ("remoteLoopStart", "start")] {
+        methods.add(name, move |host: Arc<Host>, args: Value| async move {
+            let desk = desk().ok_or_else(|| host.locale.get("remote.mirror.error.unavailable"))?;
+            let workspace = args.get("workspaceId").and_then(Value::as_str).unwrap_or_default();
+            let snapshot = host.runs().map(|r| r.service.snapshot()).unwrap_or_default();
+            let (connection, host_workspace) =
+                host_workspace(&snapshot, workspace).ok_or_else(|| host.locale.get("remote.workspace.error.notShared"))?;
+            let keys: &[&str] =
+                if verb == "draft" { &["goal"] } else { &["agent", "model", "goal", "criteria", "limits", "improve", "judge"] };
+            let mut body = serde_json::Map::new();
+            for key in keys {
+                if let Some(value) = args.get(*key).filter(|v| !v.is_null()) {
+                    body.insert((*key).to_string(), value.clone());
+                }
+            }
+            let target = mighty_remote::remote::mirror::client::LoopTarget::Workspace(&host_workspace);
+            let answer = desk.loop_action(&connection, target, verb, &body).await?;
+            if verb == "start" {
+                push_remote_loops(&host);
+            }
+            Ok(answer)
+        });
+    }
+}
+
 /// The page methods this part answers: the sidebar server menu's 연결 (Settings' 새로고침, then the mirror) and 연결 끊기.
 pub fn register(methods: &mut Registry) {
+    register_remote_loops(methods);
     methods.add("serverConnect", |host: Arc<Host>, args: Value| async move {
         if let (Some(id), Some(desk)) = (args.get("id").and_then(Value::as_str).map(str::to_string), desk()) {
             crate::remote::action(&host, async move { desk.connect(&id).await });

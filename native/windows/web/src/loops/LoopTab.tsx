@@ -11,7 +11,8 @@ import {
   unreadAgentNotesCount,
   type LoopGroup,
 } from './model';
-import type { LoopRecord } from './types';
+import { filterRemoteGroups, remoteGroupNote, remoteLoopKey, remoteLoopVerbs, type RemoteLoopVerb } from './remote';
+import type { LoopRecord, RemoteLoopGroup } from './types';
 import { useNow } from './useNow';
 import './loops.css';
 
@@ -54,6 +55,10 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
     stopPicking();
   };
 
+  // MC-293: each connected computer's loops, in a group of that computer's own after this computer's.
+  const remoteGroups = useStoreSelector((state) => state.remoteLoops);
+  const remoteShown = useMemo(() => filterRemoteGroups(remoteGroups, (loop) => loopMatches(loop, search)), [remoteGroups, search]);
+
   const now = useNow(loops.some((loop) => loop.state === 'running'), 15_000);
   const shown = useMemo(() => loops.filter((loop) => loopMatches(loop, search)), [loops, search]);
   const groups = useMemo(() => groupLoops(shown), [shown]);
@@ -85,15 +90,30 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
     return items;
   };
 
-  const renderRow = (loop: LoopRecord, pickable = false) => {
-    const chip = rowChip(loop, openPanes.has(loop.paneId), t);
+  // MC-293: a connected computer's loop: its row's menu steers it there, while its computer is connected.
+  const remoteVerbLabels: Record<RemoteLoopVerb, string> = {
+    pause: 'loop.ui.action.pause', resume: 'loop.ui.action.resume', stop: 'loop.ui.action.stop',
+    note: 'loop.ui.notes.title', merge: 'loop.ui.detail.merge', forget: 'loop.ui.action.complete',
+  };
+  const remoteRowMenu = (loop: LoopRecord, group: RemoteLoopGroup): MenuItem[] => {
+    const items: MenuItem[] = remoteLoopVerbs(loop, group.live)
+      .filter((verb) => verb !== 'note')
+      .map((verb) => ({ label: t(remoteVerbLabels[verb]), action: () => call('remoteLoopAction', { connectionId: group.connectionId, id: loop.id, verb }) }));
+    const paneHere = loop.remotePaneId;
+    if (paneHere && openPanes.has(paneHere)) items.push({ label: t('loop.ui.action.viewInPane'), action: () => openPane(paneHere) });
+    return items;
+  };
+
+  const renderRow = (loop: LoopRecord, pickable = false, remote?: RemoteLoopGroup) => {
+    const key = remote ? remoteLoopKey(remote.connectionId, loop.id) : loop.id;
+    const chip = rowChip(loop, remote ? false : openPanes.has(loop.paneId), t);
     const text = loopRowText(loop, t, now);
     const finished = isFinished(loop);
     // MC-132: the meter shows the iterations used (a loop has no cost limit for now); the cost stays as text.
     const progress = iterationProgress(loop);
     const share = meterFraction(progress.current, progress.max);
     const warn = share >= 0.8 && !finished;
-    const selected = loop.id === selectedLoopId;
+    const selected = key === selectedLoopId;
     const safeTitle = sanitizeDisplayText(loop.title);
     const safeDetail = sanitizeDisplayText(text.detail);
     const unreadNotes = unreadAgentNotesCount(loop);
@@ -102,17 +122,17 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
     const isPicked = pickable && picked.includes(loop.id);
     return (
       <button
-        key={loop.id}
+        key={key}
         type="button"
         className={'sidebar-loop-row' + (selected ? ' selected' : '') + (finished ? ' finished' : '') + (isPicked ? ' picked' : '')}
         data-testid="sidebar-loop-row"
-        data-loop-id={loop.id}
+        data-loop-id={key}
         aria-current={selected ? 'true' : undefined}
         aria-pressed={pickable ? isPicked : undefined}
         aria-label={pickable ? t('loop.ui.completed.pick', { title: safeTitle }) : undefined}
         title={`${safeTitle}\n${safeDetail}\n${text.cost}`}
-        onClick={() => (pickable ? togglePicked(loop.id) : openLoopDetail(loop.id))}
-        onContextMenu={(event) => menu.atPointer(event, rowMenu(loop))}
+        onClick={() => (pickable ? togglePicked(loop.id) : openLoopDetail(key))}
+        onContextMenu={(event) => menu.atPointer(event, remote ? remoteRowMenu(loop, remote) : rowMenu(loop))}
       >
         <span className="sidebar-loop-row-head">
           {pickable
@@ -199,7 +219,30 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
           </div>
         );
       })}
-      {shown.length === 0 && (
+      {remoteShown.map((group) => {
+        const foldKey = 'remote:' + group.connectionId;
+        const isFolded = folded.includes(foldKey);
+        const note = remoteGroupNote(group);
+        return (
+          <div key={foldKey} className="sidebar-loop-group" data-testid="sidebar-remote-loops" data-connection-id={group.connectionId}>
+            <div className="sidebar-loop-group-head">
+              <button type="button" className="sidebar-loop-group-header" aria-expanded={!isFolded} onClick={() => toggleGroup(foldKey)}>
+                <Icon name={isFolded ? 'chevron-right' : 'chevron-down'} size={10} weight={2.6} />
+                <span className={'loop-dot tone-' + (group.live ? 'done' : 'stop')} aria-hidden="true" data-testid="sidebar-remote-loops-dot" />
+                <span>{t('remote.mirror.server', { name: group.hostName })}</span>
+                <span className="sidebar-section-count">{group.loops.length}</span>
+              </button>
+            </div>
+            {!isFolded && note && (
+              <div className="sidebar-remote-loop-note" role={note.key === 'error' ? 'alert' : undefined} data-testid="sidebar-remote-loops-note">
+                {note.text ?? t(note.key)}
+              </div>
+            )}
+            {!isFolded && <div className="sidebar-loop-group-rows">{group.loops.map((loop) => renderRow(loop, false, group))}</div>}
+          </div>
+        );
+      })}
+      {shown.length === 0 && remoteShown.length === 0 && (
         <div className="sidebar-bots-empty" data-testid="sidebar-loops-empty">
           <span>{t(search.trim().length > 0 ? 'sidebar.noSearchResults' : 'loop.ui.empty')}</span>
         </div>
