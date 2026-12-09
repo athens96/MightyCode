@@ -1129,7 +1129,8 @@ export function buildLiveProgressFromLoop(
     channelId: CHANNEL_LIVE,
     title: loop.title || loop.goal,
     contentLine,
-    subText: subTextFor(hostName, loop.workspace ?? ''),
+    // MC-293: a loop of a computer the host is connected to runs there, so the card names that computer.
+    subText: subTextFor(loop.computer || hostName, loop.workspace ?? ''),
     phase: mapped.phase,
     percent,
     step,
