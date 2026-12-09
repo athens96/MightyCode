@@ -17,14 +17,17 @@ use mighty_platform::{BoxFuture, HttpsSend};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::identity::{Identity, PushRegistrationResult, RotationSubscription};
+use crate::identity::{Identity, PushDevice, PushRegistrationResult, RotationSubscription};
 use crate::push::changes::{CHANGES_WAIT_MS, RunChanges};
+use crate::push::live_activity::{LIVE_ACTIVITY, LiveActivityBoard, LiveActivityUpdate};
 use crate::push::message::{self, PushMessage, PushPermission};
 use crate::push::planner::{Planner, PushPane};
 use crate::push::progress::{self, LiveProgressMessage, LiveProgressPlanner, LiveProgressSnapshot};
 use crate::push::recipients::{self, VIEWING_WINDOW, Viewing};
 use crate::push::seal;
-use crate::push::transport::{HttpPushTransport, PushOutcome, PushSendRequest, PushStatus, PushTransport, send_uri};
+use crate::push::transport::{
+    HttpPushTransport, LiveActivitySendRequest, PushOutcome, PushSendRequest, PushStatus, PushTransport, live_uri, send_uri,
+};
 
 /// `MobilePushHub.MaximumRetryWait`: the longest single wait a relay's Retry-After can ask for; two retries bound a send to about a
 /// minute.
@@ -122,6 +125,10 @@ pub struct PushHub {
     planning: Mutex<Planning>,
     /// Throttled Uber/KakaoMap live-progress transition planner.
     live_progress: Mutex<LiveProgressPlanner>,
+    /// MC-287: this host's tasks as the iPhones' Live Activity shows them while the app is closed.
+    live_activity: Mutex<LiveActivityBoard>,
+    /// Phones whose relay holds no Live Activity token for them (none yet, or APNs said it ended): skipped until they register again.
+    live_off: Mutex<HashSet<String>>,
     /// Send times in the relay's window: every send, and the live progress ones, for the progress budget.
     sends: Mutex<SendLog>,
     /// When live progress was last looked at (milliseconds since the epoch).
@@ -213,6 +220,8 @@ impl PushHub {
             started: Mutex::new(HashSet::new()),
             planning: Mutex::new(Planning { planner: Planner::new(), last: None, held: vec![] }),
             live_progress: Mutex::new(LiveProgressPlanner::with_epoch(started_ms)),
+            live_activity: Mutex::new(LiveActivityBoard::new()),
+            live_off: Mutex::new(HashSet::new()),
             sends: Mutex::new(SendLog::default()),
             progress_looked: std::sync::atomic::AtomicI64::new(0),
             moved: AtomicBool::new(true),
@@ -260,6 +269,8 @@ impl PushHub {
 
     /// `Register(device, handle, kinds)` (`POST /m1/push/register`).
     pub fn register(&self, device: &str, handle: &str, kinds: &[String]) -> PushRegistrationResult {
+        // A phone registers again when its Live Activity token changed: the relay may hold one for it now.
+        lock(&self.live_off).remove(device);
         self.identity.set_push(device, handle, kinds)
     }
 
@@ -310,6 +321,7 @@ impl PushHub {
             drop(planning);
             lock(&self.started).clear();
             lock(&self.live_progress).reset();
+            lock(&self.live_activity).reset();
             self.changed();
             return vec![];
         }
@@ -386,8 +398,17 @@ impl PushHub {
         if messages.is_empty() {
             return vec![];
         }
+        {
+            let mut board = lock(&self.live_activity);
+            for message in &messages {
+                board.alert(message, now);
+            }
+        }
+        let live = self.send_live_activity(now, &seams);
         let hub = self.clone();
-        vec![tokio::spawn(async move { hub.send(messages, now, seams).await })]
+        let mut handles = vec![tokio::spawn(async move { hub.send(messages, now, seams).await })];
+        handles.extend(live);
+        handles
     }
 
     /// Whether a completed or failed alert waits for its run's changed files: the panes should be read again although nothing was
@@ -399,7 +420,8 @@ impl PushHub {
     /// Whether live progress should be looked at although nothing was reported: a run is live and the last look is
     /// [`PROGRESS_RECHECK_MS`] old (a held-back update or the heartbeat may be due).
     pub fn progress_due(&self) -> bool {
-        if self.stopped() || !lock(&self.live_progress).has_active() {
+        // A Live Activity update held back by its interval goes out at a later look too.
+        if self.stopped() || !(lock(&self.live_progress).has_active() || lock(&self.live_activity).pending()) {
             return false;
         }
         let now = (self.seams().clock)();
@@ -412,25 +434,100 @@ impl PushHub {
         let seams = self.seams();
         if self.stopped() || !(seams.remote_on)() {
             lock(&self.live_progress).reset();
+            lock(&self.live_activity).reset();
             return vec![];
         }
         let now = (seams.clock)();
         self.progress_looked.store(now, Ordering::SeqCst);
-        let phones = self.identity.push_devices().iter().filter(|d| recipients::wants_progress(d)).count();
+        let devices = self.identity.push_devices();
+        let phones = devices.iter().filter(|d| recipients::wants_progress(d)).count();
         if phones == 0 {
             // Nobody asked: start over, so a phone that turns its card on later sees the runs that are live then.
             lock(&self.live_progress).reset();
+            lock(&self.live_activity).reset();
             return vec![];
         }
-        let room = lock(&self.sends).progress_room(now, phones);
+        // A phone with a Live Activity takes its updates too: they come out of the same budget.
+        let room = lock(&self.sends).progress_room(now, phones + self.live_phones(&devices).len());
         let host_id = self.identity.host_id();
         let messages = lock(&self.live_progress).observe_within(snapshots, &host_id, &self.host_name, now, &at_text(now), room);
+        {
+            let mut board = lock(&self.live_activity);
+            for message in &messages {
+                board.progress(message, now);
+            }
+        }
+        let live = self.send_live_activity(now, &seams);
         if messages.is_empty() {
-            return vec![];
+            return live.into_iter().collect();
         }
         lock(&self.sends).record(now, messages.len() * phones, true);
         let hub = self.clone();
-        vec![tokio::spawn(async move { hub.send_progress(messages, now, seams).await })]
+        let mut handles = vec![tokio::spawn(async move { hub.send_progress(messages, now, seams).await })];
+        handles.extend(live);
+        handles
+    }
+
+    /// The phones to send the Live Activity to: those that registered it and whose relay did not say it holds no token for them.
+    fn live_phones(&self, devices: &[PushDevice]) -> Vec<PushDevice> {
+        let off = lock(&self.live_off);
+        devices.iter().filter(|d| d.kinds.iter().any(|k| k == LIVE_ACTIVITY) && !off.contains(&d.device_id)).cloned().collect()
+    }
+
+    /// MC-287: sends the board to every Live Activity phone when it changed and its interval passed, and the progress budget has room
+    /// for one more update per phone; otherwise it waits for a later look ([`PushHub::progress_due`]).
+    fn send_live_activity(self: &Arc<Self>, now: i64, seams: &PushSeams) -> Option<JoinHandle<()>> {
+        let phones = self.live_phones(&self.identity.push_devices());
+        if phones.is_empty() || lock(&self.sends).progress_room(now, phones.len()) == 0 {
+            return None;
+        }
+        let update = lock(&self.live_activity).take(now)?;
+        lock(&self.sends).record(now, phones.len(), true);
+        let hub = self.clone();
+        let seams = seams.clone();
+        Some(tokio::spawn(async move { hub.deliver_live(update, phones, seams).await }))
+    }
+
+    /// One Live Activity update to each phone, sealed for it; never tried again (the next update replaces it). A relay that holds no
+    /// token for the phone (409), says the activity ended (410) or has no such route (404, an older relay) turns it off for that phone
+    /// until it registers again; the phone's push handle stays whatever the relay answers.
+    async fn deliver_live(self: Arc<Self>, update: LiveActivityUpdate, phones: Vec<PushDevice>, seams: PushSeams) {
+        let Some(url) = live_uri(&(seams.relay)()) else { return };
+        let host_token = self.identity.host_token().to_string();
+        let server_id = self.identity.server_id();
+        let mut deliveries = tokio::task::JoinSet::new();
+        for device in phones {
+            let Some(key) = seal::key(&device.token_hash, &device.device_id) else { continue };
+            let Ok(payload) = seal::seal_live(&update.plaintext, &key, &device.handle, None) else { continue };
+            let request = LiveActivitySendRequest {
+                server_id: server_id.clone(),
+                handle: device.handle.clone(),
+                payload,
+                timestamp: update.timestamp,
+                stale_date: update.stale_date,
+                priority: update.priority,
+            };
+            let (hub, url, token, seams) = (self.clone(), url.clone(), host_token.clone(), seams.clone());
+            deliveries.spawn(async move {
+                if hub.stopped() || !(seams.remote_on)() {
+                    return;
+                }
+                let mut stopping = hub.stopping.subscribe();
+                let outcome = tokio::select! {
+                    outcome = seams.transport.send_live(request, url, token) => outcome,
+                    _ = until_true(&mut stopping) => return,
+                };
+                match outcome {
+                    Ok(outcome) if outcome.status == PushStatus::Sent => {}
+                    Ok(outcome) if matches!(outcome.code, 404 | 409 | 410) => {
+                        lock(&hub.live_off).insert(device.device_id.clone());
+                    }
+                    Ok(outcome) => eprintln!("mobile push: a Live Activity update was not taken ({})", outcome.code),
+                    Err(error) => eprintln!("mobile push: a Live Activity update {}", crate::identity::error_kind(&error)),
+                }
+            });
+        }
+        while deliveries.join_next().await.is_some() {}
     }
 
     /// Sends a standalone host-level encrypted push alert (e.g. `kind = "budget"`, `session_id = "budget"`) to subscribed devices.

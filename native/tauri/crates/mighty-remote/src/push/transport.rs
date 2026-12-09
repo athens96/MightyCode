@@ -93,6 +93,48 @@ impl PushSendRequest {
     }
 }
 
+/// MC-287: one Live Activity update for one phone (`POST /push/v1/live`): the board sealed for it, and what APNs needs around it. The
+/// relay looks up the phone's Live Activity token by the handle and builds the `aps` itself. `Debug` shows neither handle nor envelope.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LiveActivitySendRequest {
+    pub server_id: String,
+    pub handle: String,
+    pub payload: String,
+    /// Seconds since the epoch.
+    pub timestamp: i64,
+    pub stale_date: Option<i64>,
+    /// 10 or 5.
+    pub priority: u8,
+}
+
+impl std::fmt::Debug for LiveActivitySendRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LiveActivitySendRequest {{ payload: {} characters, priority: {} }}", self.payload.len(), self.priority)
+    }
+}
+
+impl LiveActivitySendRequest {
+    pub fn body(&self) -> Vec<u8> {
+        let mut body = serde_json::json!({
+            "serverId": self.server_id,
+            "handle": self.handle,
+            "payload": self.payload,
+            "event": "update",
+            "timestamp": self.timestamp,
+            "priority": self.priority,
+        });
+        if let Some(stale) = self.stale_date {
+            body["staleDate"] = serde_json::json!(stale);
+        }
+        serde_json::to_vec(&body).unwrap_or_default()
+    }
+}
+
+/// The relay's Live Activity route (`/push/v1/live`) next to [`send_uri`]'s.
+pub fn live_uri(relay: &str) -> Option<String> {
+    send_uri(relay).map(|uri| uri.replace("/push/v1/send", "/push/v1/live"))
+}
+
 /// `MobilePushRelay.SendUri`: the relay's push route next to the WebSocket the host already dials (`wss`/`https` → `https`, `ws`/`http`
 /// → `http`, the path and query replaced); None for anything else.
 pub fn send_uri(relay: &str) -> Option<String> {
@@ -133,6 +175,17 @@ pub trait PushTransport: Send + Sync {
         let _ = collapse_key;
         self.send(request, url, host_token)
     }
+
+    /// MC-287: sends one Live Activity update. A transport that cannot (a check's) answers Failed, which drops only that update.
+    fn send_live(
+        &self,
+        request: LiveActivitySendRequest,
+        url: String,
+        host_token: String,
+    ) -> BoxFuture<'_, mighty_platform::Result<PushOutcome>> {
+        let _ = (request, url, host_token);
+        Box::pin(async { Ok(PushOutcome::new(PushStatus::Failed)) })
+    }
 }
 
 /// `MobilePushHttpTransport` over mighty-platform's `HttpsSend::post`. A relay that answers 3xx is not followed (the port's contract):
@@ -167,6 +220,28 @@ impl PushTransport for HttpPushTransport {
                 timeout: TIMEOUT,
             };
             Ok(match self.https.post(request_head, request.body_with_collapse(collapse_key.as_deref()), MAXIMUM_BODY).await {
+                Ok(response) => PushOutcome::from_status(response.status, retry_after(response.retry_after.as_deref())),
+                Err(error) => {
+                    eprintln!("mobile push: relay unreachable ({})", crate::identity::error_kind(&error));
+                    PushOutcome::new(PushStatus::Retry)
+                }
+            })
+        })
+    }
+
+    fn send_live(
+        &self,
+        request: LiveActivitySendRequest,
+        url: String,
+        host_token: String,
+    ) -> BoxFuture<'_, mighty_platform::Result<PushOutcome>> {
+        Box::pin(async move {
+            let head = HttpsRequest {
+                url,
+                headers: vec![("Authorization".into(), format!("Bearer {host_token}")), ("Content-Type".into(), "application/json".into())],
+                timeout: TIMEOUT,
+            };
+            Ok(match self.https.post(head, request.body(), MAXIMUM_BODY).await {
                 Ok(response) => PushOutcome::from_status(response.status, retry_after(response.retry_after.as_deref())),
                 Err(error) => {
                     eprintln!("mobile push: relay unreachable ({})", crate::identity::error_kind(&error));
