@@ -661,6 +661,7 @@ mod tests {
     }
 
     /// Makes the person's uv-style environment in `ws` and the worktree `wt`'s venv linked to it as MC-273's `link_venvs` does.
+    #[cfg(unix)]
     fn linked_pair(root: &Path) -> (PathBuf, PathBuf, String) {
         let (ws, wt) = (root.join("ws"), root.join("wt"));
         let packages = if cfg!(windows) { "Lib/site-packages".to_string() } else { "lib/python3.12/site-packages".to_string() };
