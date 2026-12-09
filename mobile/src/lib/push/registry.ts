@@ -27,6 +27,11 @@ export interface PushHandleRecord {
   secret: string;
   relayUrl: string;
   fcmToken: string;
+  /**
+   * MC-287: the iPhone's Live Activity push token the relay holds for this handle ('' none), so the host can update the activity
+   * through the relay while the app is closed.
+   */
+  liveToken: string;
   /** When the relay last confirmed this handle (ms since epoch); 0 (never) for a record saved before this was kept. */
   checkedAt: number;
 }
@@ -75,6 +80,7 @@ function parseRecord(text: string | null): PushHandleRecord | null {
       secret: value.secret,
       relayUrl: value.relayUrl,
       fcmToken: value.fcmToken,
+      liveToken: typeof value.liveToken === 'string' ? value.liveToken : '',
       checkedAt:
         typeof value.checkedAt === 'number' && Number.isFinite(value.checkedAt) ? value.checkedAt : 0,
     };
@@ -134,14 +140,17 @@ async function drop(deps: Deps, record: PushHandleRecord): Promise<void> {
  * (`PUSH_HANDLE_CHECK_MS`). A handle the relay forgot (404) is registered again; a handle
  * from another relay is deleted there first. Never throws: null when the relay cannot be
  * reached in time, refuses, or answers oddly (an unchanged handle is kept instead).
+ * `liveToken` (an iPhone's, '' for none) goes to the relay with the FCM token; undefined
+ * leaves it out (Android), and the relay keeps what it has.
  */
 export function ensurePushHandle(
   deps: Deps,
   storageId: string,
   relayUrl: string,
   fcmToken: string,
+  liveToken?: string,
 ): Promise<PushHandleRecord | null> {
-  return pairingLocks.run(storageId, () => ensureHeld(deps, storageId, relayUrl, fcmToken));
+  return pairingLocks.run(storageId, () => ensureHeld(deps, storageId, relayUrl, fcmToken, liveToken));
 }
 
 /** `ensurePushHandle` for a caller already holding the pairing's lock. */
@@ -150,12 +159,18 @@ async function ensureHeld(
   storageId: string,
   relayUrl: string,
   fcmToken: string,
+  liveToken?: string,
 ): Promise<PushHandleRecord | null> {
   try {
-    return await refreshOrRegister(deps, storageId, relayUrl, fcmToken);
+    return await refreshOrRegister(deps, storageId, relayUrl, fcmToken, liveToken);
   } catch {
     return null;
   }
+}
+
+/** The relay body for an FCM token and, on an iPhone, its Live Activity token (null: the relay forgets it). */
+function handleBody(fcmToken: string, liveToken: string | undefined): string {
+  return JSON.stringify(liveToken === undefined ? { fcmToken } : { fcmToken, liveActivityToken: liveToken === '' ? null : liveToken });
 }
 
 async function refreshOrRegister(
@@ -163,13 +178,14 @@ async function refreshOrRegister(
   storageId: string,
   relayUrl: string,
   fcmToken: string,
+  liveToken?: string,
 ): Promise<PushHandleRecord | null> {
   const base = relayHttpBase(relayUrl);
   if (base === null) return null;
   const now = (deps.now ?? Date.now)();
   const existing = await readPushHandle(deps.store, storageId);
   if (existing !== null && existing.relayUrl === relayUrl) {
-    const unchanged = existing.fcmToken === fcmToken;
+    const unchanged = existing.fcmToken === fcmToken && (liveToken === undefined || existing.liveToken === liveToken);
     const recent =
       existing.checkedAt > 0 &&
       now >= existing.checkedAt &&
@@ -180,14 +196,16 @@ async function refreshOrRegister(
       res = await callRelay(deps, `${base}/push/v1/handles/${existing.handle}`, {
         method: 'PUT',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${existing.secret}` },
-        body: JSON.stringify({ fcmToken }),
+        body: handleBody(fcmToken, liveToken),
       });
     } catch (error) {
       // An unreachable relay says nothing about the handle; the next sync asks again.
       if (unchanged) return existing;
       throw error;
     }
-    if (res.status === 204) return save(deps.store, storageId, { ...existing, fcmToken, checkedAt: now });
+    if (res.status === 204) {
+      return save(deps.store, storageId, { ...existing, fcmToken, liveToken: liveToken ?? existing.liveToken, checkedAt: now });
+    }
     if (res.status !== 404) return unchanged ? existing : null;
   } else if (existing !== null) {
     await drop(deps, existing);
@@ -195,7 +213,7 @@ async function refreshOrRegister(
   const res = await callRelay(deps, `${base}/push/v1/handles`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ fcmToken }),
+    body: liveToken ? handleBody(fcmToken, liveToken) : JSON.stringify({ fcmToken }),
   });
   if (res.status !== 201) return null;
   const made = res.body as { handle?: unknown; secret?: unknown } | null | undefined;
@@ -207,6 +225,7 @@ async function refreshOrRegister(
     secret: made.secret,
     relayUrl,
     fcmToken,
+    liveToken: liveToken ?? '',
     checkedAt: now,
   });
 }
@@ -245,11 +264,12 @@ export async function syncHostPush(
   host: { id: string; relayUrl: string },
   fcmToken: string,
   kinds: RegisterKind[],
+  liveToken?: string,
 ): Promise<'registered' | 'unsupported' | 'failed'> {
   return pairingLocks.run(host.id, async () => {
     try {
       if (!hasCapability(parseCapabilities(await deps.client.info()), 'push')) return 'unsupported';
-      const record = await ensureHeld(deps, host.id, host.relayUrl, fcmToken);
+      const record = await ensureHeld(deps, host.id, host.relayUrl, fcmToken, liveToken);
       if (record === null) return 'failed';
       await deps.client.registerPush({ handle: record.handle, kinds });
       return 'registered';

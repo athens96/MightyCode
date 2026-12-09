@@ -293,6 +293,8 @@ interface MightyLiveActivityNativeModule {
   currentState?(id: string): string | null;
   startActionDelivery?(): void;
   finishAction?(token: string): void;
+  setRemoteConfig?(json: string): boolean;
+  startTokenDelivery?(): void;
   addListener?(event: string, listener: (event: Record<string, unknown>) => void): { remove(): void };
 }
 
@@ -527,4 +529,77 @@ export function listenForLiveActivityActions(handle: (event: Record<string, unkn
     // An older build without the buttons.
   }
   return () => subscription.remove();
+}
+
+/**
+ * MC-287: the activity takes updates from the paired computers through the relay while the app is closed. The module reports
+ * the activity's push token (ActivityKit's, '' once the activity ended); the app gives it to the relay with its push handle and
+ * asks the hosts for `liveActivity` updates.
+ */
+export function listenForLiveActivityToken(handle: (token: string) => void): () => void {
+  const mod = nativeModule();
+  if (!mod || typeof mod.addListener !== 'function' || typeof mod.startTokenDelivery !== 'function') return () => undefined;
+  const subscription = mod.addListener('onLiveToken', (event) => {
+    const token = event['token'];
+    handle(typeof token === 'string' && /^[0-9a-f]*$/i.test(token) ? token.toLowerCase() : '');
+  });
+  try {
+    mod.startTokenDelivery();
+  } catch {
+    // An older build without remote updates.
+  }
+  return () => subscription.remove();
+}
+
+/** One pairing's key for the widget: the push key the host seals its board with, and the handle it seals for. */
+export interface LiveActivityRemoteKey {
+  storageId: string;
+  handle: string;
+  /** The 32-byte push key, base64. */
+  key: string;
+}
+
+/** The words the widget writes a host's board with, in the app's language. */
+export interface LiveActivityRemoteTexts {
+  phases: Record<string, string>;
+  progress: string;
+  /** With `{count}`. */
+  tasks: string;
+  attention: string;
+  more: string;
+  rowsMore: string;
+  /** The answer buttons for each kind of permission (`claude`, `antigravity`, `antigravityOnce`). */
+  buttons: Record<string, Array<{ id: string; title: string }>>;
+}
+
+const PHASES = ['starting', 'analyzing', 'working', 'verifying', 'waiting', 'finishing', 'completed', 'failed', 'stopped'];
+
+/** The widget's words for a remote board, from the app's locale files. */
+export function liveActivityRemoteTexts(
+  actionsFor: (buttons: string) => Array<{ id: string; title: string }>,
+): LiveActivityRemoteTexts {
+  const count = { count: '{count}' };
+  return {
+    phases: Object.fromEntries(PHASES.map((phase) => [phase, t(`phone.push.phase.${phase}`)])),
+    progress: t('phone.push.body.progress'),
+    tasks: t('phone.push.group.tasks', count),
+    attention: t('phone.push.group.attention', count),
+    more: t('phone.push.group.more', count),
+    rowsMore: t('phone.push.progress.more', count),
+    buttons: Object.fromEntries(['claude', 'antigravity', 'antigravityOnce'].map((kind) => [kind, actionsFor(kind)])),
+  };
+}
+
+/**
+ * Hands the widget the pairings' keys and its words, kept where the widget can read them (a keychain group the two share).
+ * False when the module cannot keep them (an older build, or a build without the shared keychain group).
+ */
+export function setLiveActivityRemote(keys: LiveActivityRemoteKey[], texts: LiveActivityRemoteTexts): boolean {
+  const mod = nativeModule();
+  if (!mod || typeof mod.setRemoteConfig !== 'function') return false;
+  try {
+    return mod.setRemoteConfig(JSON.stringify({ keys, texts })) === true;
+  } catch {
+    return false;
+  }
 }

@@ -9,8 +9,14 @@ export type PushButtons = (typeof PUSH_BUTTONS)[number];
 /** Live work-in-progress push kind (not one of the 7 alert switches): registered only while Android's live card is on. */
 export const PUSH_PROGRESS_KIND = 'progress' as const;
 export type PushProgressKind = typeof PUSH_PROGRESS_KIND;
-/** What `/m1/push/register` may ask for: the alert kinds, and `progress` from an Android phone with its live card on. */
-export type RegisterKind = PushKind | PushProgressKind;
+/**
+ * MC-287: an iPhone whose Live Activity has a push token the relay holds: the host then sends it Live Activity updates through
+ * the relay, which keep it current while the app is closed.
+ */
+export const PUSH_LIVE_ACTIVITY_KIND = 'liveActivity' as const;
+export type PushLiveActivityKind = typeof PUSH_LIVE_ACTIVITY_KIND;
+/** What `/m1/push/register` may ask for: the alert kinds, `progress` while the live card is on, and `liveActivity`. */
+export type RegisterKind = PushKind | PushProgressKind | PushLiveActivityKind;
 
 /** The shortest and longest time the host may ask a live card to stay up without hearing from it. */
 export const LIVE_TIMEOUT_MIN_MS = 60_000;

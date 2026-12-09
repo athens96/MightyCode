@@ -90,8 +90,12 @@ function sealed(overrides: Record<string, unknown>, nonceByte = 0x42): string {
 /** The iOS module, as the app sees it on a phone that allows Live Activities. */
 function fakeModule(supported = true) {
   const listeners: Array<(event: Record<string, unknown>) => void> = [];
+  const tokenListeners: Array<(event: Record<string, unknown>) => void> = [];
   return {
     listeners,
+    tokenListeners,
+    startTokenDelivery: jest.fn(),
+    setRemoteConfig: jest.fn((_json: string) => true),
     isLiveActivitySupported: jest.fn(() => supported),
     startOrUpdateActivity: jest.fn(async (_id: string, _state: string, _staleAfterSec: number) => true),
     endActivity: jest.fn(async (_id: string, _state: string | null, _dismissAfterSec: number) => true),
@@ -99,8 +103,8 @@ function fakeModule(supported = true) {
     currentState: jest.fn((_id: string): string | null => null),
     startActionDelivery: jest.fn(),
     finishAction: jest.fn((_token: string) => undefined),
-    addListener: jest.fn((_event: string, listener: (event: Record<string, unknown>) => void) => {
-      listeners.push(listener);
+    addListener: jest.fn((event: string, listener: (event: Record<string, unknown>) => void) => {
+      (event === 'onLiveToken' ? tokenListeners : listeners).push(listener);
       return { remove: jest.fn() };
     }),
   };
@@ -582,5 +586,67 @@ describe('the iPhone runtime', () => {
     runtime.clearAllLiveProgress();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(native!.endAll).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('MC-287: updates through the relay while the app is closed', () => {
+  const LIVE = 'AB'.repeat(32);
+
+  function relayAnswers(): jest.Mock {
+    const fetch = jest.fn(async (_url: string, _init: { method: string; body?: string }) => ({ status: 204, json: async () => ({}) }));
+    (globalThis as { fetch?: unknown }).fetch = fetch;
+    return fetch;
+  }
+
+  it('gives the relay the activity token, asks the host for liveActivity, and hands the widget the keys and words', async () => {
+    const { runtime, native, lease } = load();
+    const fetch = relayAnswers();
+    const registerPush = jest.fn(async () => ({ ok: true }));
+    lease.clients['pair-b'] = { info: async () => ({ capabilities: ['push'] }), registerPush };
+    const stop = await runtime.startPush();
+    expect(native!.startTokenDelivery).toHaveBeenCalledTimes(1);
+    expect(runtime.registerKinds()).not.toContain('liveActivity');
+
+    native!.tokenListeners[0]!({ token: LIVE });
+    expect(runtime.currentLiveActivityToken()).toBe(LIVE.toLowerCase());
+    expect(runtime.registerKinds()).toEqual(expect.arrayContaining(['progress', 'liveActivity']));
+    expect(await runtime.syncAllHosts()).toBe(true);
+    const put = fetch.mock.calls.find(([, init]) => init.method === 'PUT');
+    expect(put?.[0]).toBe(`https://relay.example/push/v1/handles/${seal.handle}`);
+    expect(JSON.parse(put![1].body!)).toEqual({ fcmToken: 'fcm-token-1', liveActivityToken: LIVE.toLowerCase() });
+    expect(registerPush).toHaveBeenCalledWith(
+      expect.objectContaining({ handle: seal.handle, kinds: expect.arrayContaining(['liveActivity']) }),
+      expect.any(AbortSignal),
+    );
+
+    const config = JSON.parse(native!.setRemoteConfig.mock.calls.at(-1)![0]) as {
+      keys: Array<{ storageId: string; handle: string; key: string }>;
+      texts: { tasks: string; rowsMore: string; phases: Record<string, string>; buttons: Record<string, Array<{ id: string }>> };
+    };
+    const { toBase64 } = require('@/api/relay/crypto') as typeof import('@/api/relay/crypto');
+    expect(config.keys).toEqual([{ storageId: 'pair-b', handle: seal.handle, key: toBase64(pushKey(seal.deviceToken, seal.clientId)) }]);
+    expect(config.texts.tasks).toBe('작업 {count}개');
+    expect(config.texts.rowsMore).toBe('+{count}단계 더');
+    expect(config.texts.phases['waiting']).toBe(t('phone.push.phase.waiting'));
+    expect(config.texts.buttons['claude']!.map((b) => b.id)).toEqual(['allow', 'deny']);
+
+    // The activity ended: the relay forgets the token and the host stops sending.
+    native!.tokenListeners[0]!({ token: '' });
+    expect(runtime.registerKinds()).not.toContain('liveActivity');
+    fetch.mockClear();
+    await runtime.syncAllHosts();
+    const cleared = fetch.mock.calls.find(([, init]) => init.method === 'PUT');
+    expect(JSON.parse(cleared![1].body!)).toEqual({ fcmToken: 'fcm-token-1', liveActivityToken: null });
+    stop();
+  });
+
+  it('an Android phone never names a Live Activity token', async () => {
+    const { runtime, lease } = load('android', null);
+    const fetch = relayAnswers();
+    lease.clients['pair-b'] = { info: async () => ({ capabilities: ['push'] }), registerPush: jest.fn(async () => ({ ok: true })) };
+    await runtime.syncAllHosts('fcm-token-2');
+    const put = fetch.mock.calls.find(([, init]) => init.method === 'PUT');
+    expect(JSON.parse(put![1].body!)).toEqual({ fcmToken: 'fcm-token-2' });
+    expect(runtime.registerKinds()).not.toContain('liveActivity');
   });
 });

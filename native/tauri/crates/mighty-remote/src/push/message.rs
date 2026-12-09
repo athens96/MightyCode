@@ -11,8 +11,9 @@ use crate::push::changes::{MAX_CHANGED_COUNT, MAX_CHANGED_FILES, PushChanges};
 use crate::push::seal::MAXIMUM_PLAINTEXT;
 
 /// `MobilePushKinds.All`, in the host's order.
-/// `progress` is the Android live card's (`push::progress`): a phone registers it only while its live card is on.
-pub const KINDS: [&str; 8] = ["completed", "failed", "permission", "question", "plan", "signin", "budget", "progress"];
+/// `progress` is the Android live card's (`push::progress`): a phone registers it only while its live card is on. `liveActivity`
+/// (MC-287): an iPhone whose Live Activity takes updates through the relay while the app is closed (`push::live_activity`).
+pub const KINDS: [&str; 9] = ["completed", "failed", "permission", "question", "plan", "signin", "budget", "progress", "liveActivity"];
 /// `permission.buttons`.
 pub const BUTTONS: [&str; 4] = ["claude", "antigravity", "antigravityOnce", "none"];
 
