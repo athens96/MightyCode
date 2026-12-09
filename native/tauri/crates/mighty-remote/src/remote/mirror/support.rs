@@ -106,12 +106,24 @@ pub fn revision(
 /// `StateRevision(workspaces, sessions)`: the list's revision, its workspaces and every pane's id and revision, in order (the Mac's
 /// materials).
 pub fn state_revision(workspaces: &[RemoteSharedWorkspace], sessions: &[MirrorSummary]) -> String {
-    digest(
-        workspaces
-            .iter()
-            .map(|w| format!("{}:{}", w.id, w.name))
-            .chain(sessions.iter().map(|s| format!("{}:{}:{}:{}:{}:{}", s.id, s.revision, s.title, s.status, s.pending, s.queued))),
-    )
+    digest(workspaces.iter().map(|w| format!("{}:{}", w.id, w.name)).chain(sessions.iter().map(|s| {
+        // MC-293: a bot's name is in the summary only, so it moves the list as well.
+        let bot = s.bot.as_deref().map(|b| format!(":@{b}")).unwrap_or_default();
+        format!("{}:{}:{}:{}:{}:{}{bot}", s.id, s.revision, s.title, s.status, s.pending, s.queued)
+    })))
+}
+
+/// MC-293: the list's revision with the host's loop digest in it, so a client's `since` goes stale when only the loops moved.
+pub fn with_loops(revision: String, loops: Option<&str>) -> String {
+    match loops {
+        Some(loops) => digest([revision, format!("loops:{loops}")]),
+        None => revision,
+    }
+}
+
+/// MC-293: a bot's name as a summary may carry it: a handle as this app takes one (never with an `@`, so `@name@computer` splits).
+pub fn valid_bot_name(name: &str) -> bool {
+    mighty_core::model::PaneBot::valid_handle(name)
 }
 
 /// The status a pane travels with: one of [`protocol::STATUSES`], else `idle`.
@@ -223,6 +235,28 @@ pub fn fitted(value: MirrorSession, budget: usize) -> MirrorSession {
         }
     }
     session
+}
+
+/// MC-293: the host's loops (`{ enabled, loops }`) as one answer carries them: at most `most` loops, in the host's order, and the last
+/// ones left out until the JSON is at most `budget` bytes; `cut: true` says some were.
+pub fn fitted_loops(value: Value, most: usize, budget: usize) -> Value {
+    let Value::Object(mut o) = value else { return Value::Object(Map::new()) };
+    let mut loops = match o.remove("loops") {
+        Some(Value::Array(loops)) => loops,
+        _ => vec![],
+    };
+    let mut cut = loops.len() > most;
+    loops.truncate(most);
+    let size = |loops: &[Value]| serde_json::to_vec(loops).map_or(usize::MAX, |bytes| bytes.len());
+    while !loops.is_empty() && size(&loops) > budget {
+        loops.pop();
+        cut = true;
+    }
+    o.insert("loops".into(), Value::Array(loops));
+    if cut {
+        o.insert("cut".into(), Value::Bool(true));
+    }
+    Value::Object(o)
 }
 
 /// How many of `len` oldest items to drop, keeping at least one: the fewest for which `fits` holds, or `len - 1` when none does.
@@ -572,7 +606,9 @@ pub fn valid_state(state: &WireMirrorState) -> bool {
                 && (0..=10_000).contains(&s.pending)
                 && (0..=10_000).contains(&s.queued)
                 && s.branch.as_deref().is_none_or(|b| characters(b, 200) <= 200)
+                && s.bot.as_deref().is_none_or(valid_bot_name)
         })
+        && state.loops.as_deref().is_none_or(|l| characters(l, 64) <= 64)
 }
 
 /// `Valid(detail, session, sessionId)`: one pane's detail as the client takes it (the Mac's `valid(_:sessionId:)`).

@@ -552,6 +552,7 @@ fn details_are_bounded_and_revisions_move_with_them() {
         pending: 0,
         queued: 0,
         branch: None,
+        bot: None,
     };
     let list = mirror::state_revision(&workspaces, std::slice::from_ref(&summary));
     assert_ne!(list, mirror::state_revision(&workspaces, &[MirrorSummary { revision: "other".into(), ..summary.clone() }]));
@@ -691,6 +692,7 @@ impl FakeMirrorHost {
             pending: 0,
             queued: 0,
             branch: None,
+            bot: None,
         }
     }
 
@@ -776,6 +778,123 @@ impl MirrorHost for FakeMirrorHost {
         let done = self.did(format!("close {session_id}"));
         Box::pin(async move { done })
     }
+    // MC-293: one loop in each workspace; only the shared one's is ever handed over.
+    fn loops(&self, workspace_ids: HashSet<String>) -> BoxFuture<'_, Option<Value>> {
+        let loops: Vec<Value> = [("loop-1", &self.shared), ("loop-hidden", &self.hidden)]
+            .into_iter()
+            .filter(|(_, w)| workspace_ids.contains(*w))
+            .map(|(id, w)| json!({ "id": id, "workspaceId": w, "paneId": "pane-1", "title": "Fix tests", "state": "running" }))
+            .collect();
+        Box::pin(async move { Some(json!({ "enabled": true, "loops": loops })) })
+    }
+    fn loops_digest(&self, workspace_ids: HashSet<String>) -> BoxFuture<'_, Option<String>> {
+        let digest = format!("d{}", workspace_ids.len());
+        Box::pin(async move { Some(digest) })
+    }
+    fn loop_rounds(&self, loop_id: String, _: HashSet<String>) -> BoxFuture<'_, Result<Value, (u16, String)>> {
+        let found = if loop_id == "loop-1" { Ok(json!({ "rounds": [] })) } else { Err((404, "Loop not found.".to_string())) };
+        Box::pin(async move { found })
+    }
+    fn loop_action(
+        &self,
+        loop_id: String,
+        verb: String,
+        body: serde_json::Map<String, Value>,
+        _: HashSet<String>,
+    ) -> BoxFuture<'_, Result<Value, (u16, String)>> {
+        let done = self
+            .did(format!("loop {loop_id} {verb} {}", Value::Object(body)))
+            .map(|()| json!({ "id": loop_id, "state": "paused" }))
+            .map_err(|words| (409, words));
+        Box::pin(async move { done })
+    }
+    fn ask_bot(&self, bot: String, prompt: String, _: HashSet<String>) -> BoxFuture<'_, Result<Value, (u16, String)>> {
+        let done = self.did(format!("ask {bot} {prompt}")).map(|()| json!({ "bot": format!("@{bot}"), "sent": "started" }));
+        Box::pin(async move { done.map_err(|words| (409, words)) })
+    }
+}
+
+/// MC-293: "the host serves its loops and bots only with full access": the list's `loops` digest (a fixed word while the switch is off,
+/// so the switch moves it), every loop route refused 403 with its words until the switch is on (the SSH tunnel's host has it on), then
+/// only the shared workspaces' loops, the verbs and bodies read strictly, a draft or start held to a shared workspace named by the path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_host_serves_its_loops_only_with_full_access() {
+    let fixture = make_host(MakeHost::default()).await;
+    let state = fixture.host.start(&[fixture.shared.id().to_string()], 0).await.unwrap();
+    let (port, key) = (state.port.unwrap(), state.key.clone().unwrap());
+    let host = FakeMirrorHost::new(fixture.shared.id(), fixture.private.id());
+    fixture.host.set_mirror(Some(host.clone()));
+    let off = ask(port, &key, Method::Get, "/v2/mirror", None).await;
+    assert_eq!(off.1["loops"], "off", "no digest of the loops without full access");
+    let off_revision = off.1["revision"].as_str().unwrap().to_string();
+    let shared = fixture.shared.id();
+    let refused_routes = [
+        (Method::Get, "/v2/mirror/loops".to_string(), None),
+        (Method::Get, "/v2/mirror/loops/loop-1/rounds".to_string(), None),
+        (Method::Post, "/v2/mirror/loops/loop-1/pause".to_string(), Some("{}")),
+        (Method::Post, format!("/v2/mirror/workspaces/{shared}/loops/start"), Some(r#"{"goal":"x"}"#)),
+        (Method::Post, "/v2/mirror/bots/ask".to_string(), Some(r#"{"bot":"reviewer","prompt":"hi"}"#)),
+    ];
+    for (method, path, body) in &refused_routes {
+        let refused = ask(port, &key, *method, path, *body).await;
+        assert!(
+            refused.0 == 403 && error_of(&refused) == get("remote.mirror.error.loopsNeedFullAccess"),
+            "{path} waits for full access: {refused:?}"
+        );
+    }
+    assert!(host.actions().is_empty(), "nothing reached the app");
+
+    fixture.host.set_allows_full_access(true);
+    let on = ask(port, &key, Method::Get, "/v2/mirror", None).await;
+    assert_eq!(on.1["loops"], "d1", "the digest of the shared workspaces' loops");
+    assert_ne!(on.1["revision"].as_str().unwrap(), off_revision, "the switch moves the list's revision");
+    let listed = ask(port, &key, Method::Get, "/v2/mirror/loops", None).await;
+    assert_eq!(listed.0, 200);
+    assert_eq!(listed.1["mirror"], json!(protocol::VERSION));
+    assert_eq!(listed.1["loops"].as_array().unwrap().iter().map(|l| l["id"].clone()).collect::<Vec<_>>(), [json!("loop-1")]);
+    assert_eq!(ask(port, &key, Method::Get, "/v2/mirror/loops?x=1", None).await.0, 400, "no query");
+    assert_eq!(ask(port, &key, Method::Get, "/v2/mirror/loops/loop-1/rounds", None).await.1["rounds"], json!([]));
+    assert_eq!(ask(port, &key, Method::Get, "/v2/mirror/loops/loop-x/rounds", None).await.0, 404, "the app's refusal keeps its status");
+    for verb in ["pause", "resume", "stop", "merge", "forget"] {
+        let done = ask(port, &key, Method::Post, &format!("/v2/mirror/loops/loop-1/{verb}"), Some("{}")).await;
+        assert!(done.0 == 200 && done.1["id"] == "loop-1", "{verb}: {done:?}");
+    }
+    let note = ask(port, &key, Method::Post, "/v2/mirror/loops/loop-1/note", Some(r#"{"text":"look at the flaky test"}"#)).await;
+    assert_eq!(note.0, 200);
+    for (path, body, status) in [
+        ("/v2/mirror/loops/loop-1/delete", "{}", 404),
+        ("/v2/mirror/loops/-x/pause", "{}", 404),
+        ("/v2/mirror/loops/loop-1/pause", "[1]", 400),
+        ("/v2/mirror/bots/ask", r#"{"bot":"reviewer"}"#, 400),
+        ("/v2/mirror/bots/ask", r#"{"bot":"not a name","prompt":"hi"}"#, 400),
+        ("/v2/mirror/bots/ask", r#"{"bot":"reviewer","prompt":"  "}"#, 400),
+        ("/v2/mirror/bots/ask", r#"{"bot":"reviewer","prompt":"hi","extra":1}"#, 400),
+    ] {
+        assert_eq!(ask(port, &key, Method::Post, path, Some(body)).await.0, status, "{path} {body}");
+    }
+    let private = fixture.private.id();
+    let hidden = ask(port, &key, Method::Post, &format!("/v2/mirror/workspaces/{private}/loops/start"), Some(r#"{"goal":"x"}"#)).await;
+    assert_eq!(hidden.0, 403, "a workspace not shared takes no loop");
+    let other = format!(r#"{{"workspaceId":"{private}","goal":"x"}}"#);
+    let crossed = ask(port, &key, Method::Post, &format!("/v2/mirror/workspaces/{shared}/loops/start"), Some(&other)).await;
+    assert_eq!(crossed.0, 400, "the body names no other workspace than the path");
+    let drafted = ask(port, &key, Method::Post, &format!("/v2/mirror/workspaces/{shared}/loops/draft"), Some(r#"{"goal":"x"}"#)).await;
+    assert_eq!(drafted.0, 200);
+    let asked = ask(port, &key, Method::Post, "/v2/mirror/bots/ask", Some(r#"{"bot":"리뷰어","prompt":"review it"}"#)).await;
+    assert!(asked.0 == 200 && asked.1["sent"] == "started", "{asked:?}");
+    let actions = host.actions();
+    for expected in [
+        "loop loop-1 pause {}".to_string(),
+        "loop loop-1 merge {}".to_string(),
+        r#"loop loop-1 note {"text":"look at the flaky test"}"#.to_string(),
+        format!(r#"loop  draft {{"goal":"x","workspaceId":"{shared}"}}"#),
+        "ask 리뷰어 review it".to_string(),
+    ] {
+        assert!(actions.contains(&expected), "{expected} in {actions:?}");
+    }
+    *host.refuse.lock().unwrap() = Some("The loop is not paused.".into());
+    let busy = ask(port, &key, Method::Post, "/v2/mirror/loops/loop-1/resume", Some("{}")).await;
+    assert!(busy.0 == 409 && error_of(&busy) == "The loop is not paused.", "the app's refusal is the answer: {busy:?}");
 }
 
 /// C#'s `Ask`: one request to the host; a refusal as its status and `{error}`.
@@ -1572,6 +1691,7 @@ async fn a_list_read_after_its_connection_left_changes_nothing() {
         unchanged: false,
         workspaces: vec![RemoteSharedWorkspace { id: "ws-far".into(), name: "far".into(), path: "/Users/example/far".into() }],
         sessions: vec![],
+        loops: None,
     };
     for serial in [0, 1, u64::MAX] {
         desk.apply_state("conn", serial, &state);
@@ -1610,6 +1730,74 @@ async fn an_older_host_stops_the_mirror_only() {
     desk.dispose();
     fixture.dispose().await;
     let _ = std::fs::remove_dir_all(directory);
+}
+
+/// MC-293: "a client keeps each computer's loops": the group carries the host's refusal while its full access is off, its loops once on
+/// (read again because the list's revision moved with the switch), an action goes to the host and reads them again, and a disconnect
+/// keeps the group as last shown, not live, until a reconnect reads them again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_keeps_each_computers_loops() {
+    use mighty_remote::remote::mirror::client::LoopTarget;
+    let fixture = make_host(MakeHost::default()).await;
+    let host = FakeMirrorHost::new(fixture.shared.id(), fixture.private.id());
+    fixture.host.set_mirror(Some(host.clone()));
+    let sharing = fixture.host.start(&[fixture.shared.id().to_string()], 0).await.unwrap();
+    let (store, directory) = client_store();
+    let client_world = World::over(Temp::new("remote-loops"), AppSnapshot::default(), "c", "c", |_| {});
+    let service = client_world.desk.service.clone();
+    let seen = Arc::new(Collected::default());
+    let client = client_with(&store, &directory, Arc::new(MemoryVault::default()), &seen, loopback_options());
+    let stage = Arc::new(Stage { service: service.clone(), permissions: Mutex::new(vec![]), failures: Mutex::new(vec![]) });
+    let desk = MirrorDesk::new(client.clone(), stage, spawn());
+    desk.set_intervals(Duration::from_millis(100), Duration::from_millis(200));
+    desk.attach();
+    service.set_mirror(Arc::new(desk.clone()));
+    let info = client.connect("", &format!("127.0.0.1:{}", sharing.port.unwrap()), sharing.key.as_deref().unwrap()).await.unwrap();
+    until(|| desk.remote_loops().iter().any(|g| g.loops.error.is_some()), 10_000, "the refusal shows").await;
+    let group = desk.remote_loops().remove(0);
+    assert!(
+        group.connection_id == info.id
+            && group.live
+            && group.loops.loops.is_empty()
+            && group.loops.error == Some(get("remote.mirror.error.loopsNeedFullAccess")),
+        "{group:?}"
+    );
+    let refused = desk.loop_action(&info.id, LoopTarget::Loop("loop-1"), "pause", &serde_json::Map::new()).await;
+    assert_eq!(refused, Err(get("remote.mirror.error.loopsNeedFullAccess")), "an action is refused with the host's words");
+
+    fixture.host.set_allows_full_access(true);
+    until(|| desk.remote_loops().first().is_some_and(|g| g.loops.loops.len() == 1), 10_000, "the loops show").await;
+    let group = desk.remote_loops().remove(0);
+    assert!(group.loops.enabled && group.loops.error.is_none() && group.loops.loops[0]["id"] == "loop-1", "{group:?}");
+    let paused = desk.loop_action(&info.id, LoopTarget::Loop("loop-1"), "pause", &serde_json::Map::new()).await.unwrap();
+    assert_eq!(paused["state"], "paused");
+    assert!(host.actions().contains(&"loop loop-1 pause {}".to_string()));
+    let bad = desk.loop_action(&info.id, LoopTarget::Loop("loop-1"), "delete", &serde_json::Map::new()).await;
+    assert!(bad.is_err() && !host.actions().iter().any(|a| a.contains("delete")), "an unknown verb never leaves this PC");
+    assert_eq!(desk.loop_rounds(&info.id, "loop-1").await.unwrap()["rounds"], json!([]));
+
+    client.disconnect(&info.id).await;
+    until(|| desk.remote_loops().first().is_some_and(|g| !g.live), 10_000, "the group shows not connected").await;
+    let group = desk.remote_loops().remove(0);
+    assert_eq!(group.loops.loops.len(), 1, "the loops stay as last shown");
+    let blocked = desk.loop_action(&info.id, LoopTarget::Loop("loop-1"), "stop", &serde_json::Map::new()).await;
+    assert_eq!(blocked, Err(get_with("remote.mirror.error.disconnected", &[("host", &info.name)])), "nothing goes while disconnected");
+    desk.dispose();
+    fixture.dispose().await;
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// MC-293: a remote bot's address: `@name@computer`, the computer's name in letters and digits (`-` between), read back without case.
+#[test]
+fn a_remote_bot_is_named_with_its_computer() {
+    use mighty_remote::remote::mirror::desk::{computer_tag, remote_address};
+    assert_eq!(computer_tag("Young's MacBook Pro"), "Young-s-MacBook-Pro");
+    assert_eq!(computer_tag("  studio-pc "), "studio-pc");
+    assert_eq!(remote_address("@리뷰어@studio-pc"), Some(("리뷰어".into(), "studio-pc".into())));
+    assert_eq!(remote_address("reviewer@Young-s-MacBook-Pro"), Some(("reviewer".into(), "Young-s-MacBook-Pro".into())));
+    for local in ["@reviewer", "reviewer", "@reviewer@", "@@pc", "@a b@pc", "@r@pc@x"] {
+        assert_eq!(remote_address(local), None, "{local}");
+    }
 }
 
 // ── MC-53: entries as deltas ───────────────────────────────────────────────────────────────────────────────────────────────

@@ -99,6 +99,7 @@ impl Panes {
             pending: 0,
             queued: 0,
             branch: None,
+            bot: None,
         }
     }
 

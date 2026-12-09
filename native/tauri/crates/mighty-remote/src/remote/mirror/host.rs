@@ -5,6 +5,12 @@
 //! `POST /v2/mirror/workspaces/{id}/sessions`: the shared workspaces' own agent panes, read and driven as the
 //! phone does. A pane of a workspace not shared is unknown here (404), whatever its id. Every request has passed the /v2/ checks (key,
 //! version, peer, rate) before it gets here.
+//!
+//! MC-293: the loops of the shared workspaces and their bots, which run here and are only watched and steered from the client:
+//! `GET /v2/mirror/loops`, `GET /v2/mirror/loops/{id}/rounds`, `POST /v2/mirror/workspaces/{id}/loops/draft|start`,
+//! `POST /v2/mirror/loops/{id}/pause|resume|stop|note|merge|forget` and `POST /v2/mirror/bots/ask`. A loop runs any command its
+//! criteria name and a bot's request runs with the bot's own permission, so all of them answer only while this computer lets others
+//! run with full access (the SSH tunnel always does: its person is this computer's own user); otherwise 403 with words that say so.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -17,6 +23,7 @@ use mighty_run::model::StartRunRequest;
 use mighty_run::plan_mode::PlanDecision;
 use mighty_run::questionnaire::UserQuestionAnswer;
 use mighty_run::strings::get;
+use serde_json::{Map, Value};
 
 use super::{
     MirrorPane, MirrorPaneInfo, MirrorSummary, QueuePlace, WireMirrorCreate, WireMirrorCreated, WireMirrorDetail, WireMirrorOutcome,
@@ -33,6 +40,18 @@ pub const RELAY_DETAIL_BYTES: usize = crate::relay::cipher::MAXIMUM_PLAINTEXT - 
 
 /// What an action on a host pane refused with (C#: the exception's message, answered 409).
 pub type Refusal = String;
+
+/// MC-293: what a loop or bot action refused with: the status the phone's handler gave (400, 404, 409, 429…) and its words.
+pub type LoopRefusal = (u16, String);
+
+/// MC-293: the most loops one `GET /v2/mirror/loops` lists (the newest first, as the host keeps them).
+pub const MAXIMUM_LOOPS: usize = 64;
+/// MC-293: a bot ask's prompt, in UTF-8 bytes (a send's bound).
+pub const MAXIMUM_PROMPT: usize = protocol::MAXIMUM_TEXT;
+
+fn loops_unavailable() -> LoopRefusal {
+    (404, get("remote.mirror.error.unavailable"))
+}
 
 /// C# `IRemoteMirrorHost`: this app's panes as a connected client reads and drives them. Only panes of shared workspaces are ever asked
 /// for; the host checks that before every call. A refusal an action answers is the host's 409, its words the reason.
@@ -86,6 +105,67 @@ pub trait MirrorHost: Send + Sync {
         let _ = (session_id, item_id);
         Box::pin(async { Err(get("remote.mirror.error.unavailable")) })
     }
+    /// MC-293: the loops of these workspaces as the phone's `GET /m1/loops` gives them (`{ enabled, loops }`); None when this app has
+    /// no loops (the routes answer 404 and the list carries no `loops` digest).
+    fn loops(&self, workspace_ids: HashSet<String>) -> BoxFuture<'_, Option<Value>> {
+        let _ = workspace_ids;
+        Box::pin(async { None })
+    }
+    /// MC-293: a cheap digest of [`MirrorHost::loops`] that moves whenever they change (the list's `loops`).
+    fn loops_digest(&self, workspace_ids: HashSet<String>) -> BoxFuture<'_, Option<String>> {
+        let _ = workspace_ids;
+        Box::pin(async { None })
+    }
+    /// MC-293: one loop's rounds, as the phone's `GET /m1/loops/{id}/rounds`.
+    fn loop_rounds(&self, loop_id: String, workspace_ids: HashSet<String>) -> BoxFuture<'_, Result<Value, LoopRefusal>> {
+        let _ = (loop_id, workspace_ids);
+        Box::pin(async { Err(loops_unavailable()) })
+    }
+    /// MC-293: a loop action as the phone's `POST /m1/loops/{id}/{verb}` (`loop_id` empty for `draft` and `start`, whose body names
+    /// the workspace), held to these workspaces; its answer.
+    fn loop_action(
+        &self,
+        loop_id: String,
+        verb: String,
+        body: Map<String, Value>,
+        workspace_ids: HashSet<String>,
+    ) -> BoxFuture<'_, Result<Value, LoopRefusal>> {
+        let _ = (loop_id, verb, body, workspace_ids);
+        Box::pin(async { Err(loops_unavailable()) })
+    }
+    /// MC-293: a request to the bot `bot` names in these workspaces, as another agent's `ask_bot` here (a bot in a loop takes it as a
+    /// note); the answer `ask_bot` gives.
+    fn ask_bot(&self, bot: String, prompt: String, workspace_ids: HashSet<String>) -> BoxFuture<'_, Result<Value, LoopRefusal>> {
+        let _ = (bot, prompt, workspace_ids);
+        Box::pin(async { Err(loops_unavailable()) })
+    }
+}
+
+/// MC-293: a loop route's body: one JSON object (the phone's handlers read its members strictly); an empty body is none.
+fn loop_body(body: &[u8]) -> Result<Map<String, Value>, crate::remote::wire::BadBody> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Map::new());
+    }
+    match serde_json::from_slice::<Value>(body) {
+        Ok(Value::Object(o)) => Ok(o),
+        Ok(Value::Null) => Ok(Map::new()),
+        _ => Err(crate::remote::wire::BadBody),
+    }
+}
+
+/// MC-293: a loop route's answer: the handler's object with the protocol's and the mirror's versions in it.
+fn loop_answer(value: Value) -> HttpResponse {
+    let mut o = match value {
+        Value::Object(o) => o,
+        other => {
+            let mut o = Map::new();
+            o.insert("value".into(), other);
+            o
+        }
+    };
+    o.insert("protocol".into(), remote_protocol::VERSION.into());
+    o.insert("mirror".into(), protocol::VERSION.into());
+    reply(200, &Value::Object(o))
 }
 
 fn bad_request() -> HostFailure {
@@ -140,6 +220,72 @@ impl RemoteHost {
         RemoteHost::full_access_refusal(&request, allowed, windows_host)
     }
 
+    /// MC-293: why a connected computer may not drive this computer's loops and bots now: full access off, and not the SSH tunnel
+    /// (whose person is this computer's own user, signed in over SSH). None when it may.
+    fn loop_refusal(&self) -> Option<HostFailure> {
+        let allowed = lock(&self.0.gate).allows_full_access || self.0.tunnel;
+        (!allowed).then(|| HostFailure::new(403, get("remote.mirror.error.loopsNeedFullAccess")))
+    }
+
+    /// MC-293: the loop and bot routes (see the module's notes).
+    async fn serve_loop_route(
+        &self,
+        host: &Arc<dyn MirrorHost>,
+        request: &HttpRequest,
+        route: &[&str],
+        shared: &HashSet<String>,
+        relay: bool,
+    ) -> Result<HttpResponse, HostFailure> {
+        if let Some(refused) = self.loop_refusal() {
+            return Err(refused);
+        }
+        let refused = |(status, words): LoopRefusal| HostFailure::new(status, words);
+        match (request.method.as_str(), route) {
+            ("GET", ["loops"]) => {
+                let value =
+                    host.loops(shared.clone()).await.ok_or_else(|| HostFailure::new(404, get("remote.mirror.error.unavailable")))?;
+                let limit = if relay { RELAY_DETAIL_BYTES } else { protocol::MAXIMUM_DETAIL_BYTES };
+                Ok(loop_answer(support::fitted_loops(value, MAXIMUM_LOOPS, limit)))
+            }
+            ("GET", ["loops", id, "rounds"]) if wire::identifier(id) => {
+                host.loop_rounds(id.to_string(), shared.clone()).await.map(loop_answer).map_err(refused)
+            }
+            ("POST", ["loops", id, verb @ ("pause" | "resume" | "stop" | "note" | "merge" | "forget")]) if wire::identifier(id) => {
+                let body = body(request, loop_body)?;
+                host.loop_action(id.to_string(), verb.to_string(), body, shared.clone()).await.map(loop_answer).map_err(refused)
+            }
+            ("POST", ["workspaces", workspace_id, "loops", verb @ ("draft" | "start")]) => {
+                if !shared.contains(*workspace_id) {
+                    return Err(HostFailure::new(403, get("remote.host.error.notShared")));
+                }
+                let mut body = body(request, loop_body)?;
+                // The workspace is the path's; a body that names another is no request of this route.
+                if body.get("workspaceId").is_some_and(|w| w.as_str() != Some(*workspace_id)) {
+                    return Err(bad_request());
+                }
+                body.insert("workspaceId".into(), workspace_id.to_string().into());
+                host.loop_action(String::new(), verb.to_string(), body, shared.clone()).await.map(loop_answer).map_err(refused)
+            }
+            ("POST", ["bots", "ask"]) => {
+                let body = body(request, loop_body)?;
+                let (Some(bot), Some(prompt)) = (body.get("bot").and_then(Value::as_str), body.get("prompt").and_then(Value::as_str))
+                else {
+                    return Err(bad_request());
+                };
+                if body.len() != 2
+                    || mighty_core::model::PaneBot::handle_of(bot).is_none()
+                    || prompt.trim().is_empty()
+                    || prompt.len() > MAXIMUM_PROMPT
+                    || prompt.contains('\0')
+                {
+                    return Err(bad_request());
+                }
+                host.ask_bot(bot.to_string(), prompt.to_string(), shared.clone()).await.map(loop_answer).map_err(refused)
+            }
+            _ => Err(HostFailure::new(404, get("remote.host.error.badPath"))),
+        }
+    }
+
     /// `StillSharing(revision)`: the sharing this request came in on is still the one on (503 otherwise).
     fn still_sharing(&self, revision: u64) -> Result<(), HostFailure> {
         if lock(&self.0.gate).generation != revision {
@@ -175,7 +321,13 @@ impl RemoteHost {
                 .iter()
                 .map(|w| RemoteSharedWorkspace { id: w.id().into(), name: w.name().into(), path: w.path().into() })
                 .collect();
-            let current = support::state_revision(&listed, &sessions);
+            // MC-293: the loops' digest; to a computer that may not see them a fixed word, so the switch moves the list too.
+            let loops = match host.loops_digest(shared.clone()).await {
+                Some(digest) if self.loop_refusal().is_none() => Some(digest),
+                Some(_) => Some("off".to_string()),
+                None => None,
+            };
+            let current = support::with_loops(support::state_revision(&listed, &sessions), loops.as_deref());
             self.still_sharing(revision)?;
             let name = text::cut(&self.0.options.host_name, 120);
             let host_name = if name.is_empty() { "Windows".to_string() } else { name };
@@ -188,8 +340,18 @@ impl RemoteHost {
                 workspaces: if unchanged { vec![] } else { listed },
                 sessions: if unchanged { vec![] } else { sessions },
                 unchanged: unchanged.then_some(true),
+                loops,
             };
             return Ok(reply(200, &state.to_value()));
+        }
+        if matches!(route, ["loops", ..] | ["bots", "ask"] | ["workspaces", _, "loops", _]) {
+            // No query on these routes (a bare "?" is none, as on every mirror route).
+            if !(query.is_empty() || query == "?") {
+                return Err(HostFailure::new(400, get("remote.host.error.badPath")));
+            }
+            let answer = self.serve_loop_route(&host, request, route, &shared, relay).await;
+            self.still_sharing(revision)?;
+            return answer;
         }
         // No query on any mirror route but the list's (a bare "?" is none, as the Mac reads it) and a detail's `bodySince` (MC-53).
         let detail_get = request.method == "GET" && route.len() == 2;

@@ -25,6 +25,7 @@ use crate::body_delta::BodyMark;
 use crate::remote::client::{ClientError, RemoteClient, lock};
 use crate::remote::transport::{self, Method, Request, TransportError};
 use crate::remote::wire::{RemoteConnectionStatus, RemoteWirePlan, protocol as remote_protocol, to_bytes};
+use serde_json::{Map, Value};
 
 /// Where a mirror request goes: over Tailscale to the host's address with its key, or on the paired connection's relay link.
 enum MirrorTransport {
@@ -77,6 +78,29 @@ fn queue_path(host_session_id: &str, item_id: &str, action: &str) -> Result<Stri
         return Err(ClientError::Message(get("remote.error.queueItemNotFound")));
     }
     session_path(host_session_id, &format!("queue/{item_id}/{action}"))
+}
+
+/// MC-293: the verbs a host loop takes from a connected computer.
+pub const LOOP_VERBS: [&str; 6] = ["pause", "resume", "stop", "note", "merge", "forget"];
+
+/// MC-293: what a loop action is on: one of the host's loops, or one of its shared workspaces (a draft, a start).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopTarget<'a> {
+    Loop(&'a str),
+    Workspace(&'a str),
+}
+
+/// MC-293: a loop route's answer: an object of this mirror's version that `shaped` takes; anything else is no answer of the mirror.
+fn loop_answer(data: &[u8], shaped: impl Fn(&Map<String, Value>) -> bool) -> Result<Value, ClientError> {
+    let Ok(Value::Object(mut o)) = serde_json::from_slice::<Value>(data) else { return Err(bad_answer()) };
+    let ours = o.get("protocol").and_then(Value::as_i64) == Some(i64::from(remote_protocol::VERSION))
+        && o.get("mirror").and_then(Value::as_i64) == Some(i64::from(protocol::VERSION));
+    if !ours || !shaped(&o) {
+        return Err(bad_answer());
+    }
+    o.remove("protocol");
+    o.remove("mirror");
+    Ok(Value::Object(o))
 }
 
 impl RemoteClient {
@@ -161,6 +185,7 @@ impl RemoteClient {
             unchanged: state.unchanged == Some(true),
             workspaces: state.workspaces,
             sessions: state.sessions,
+            loops: state.loops,
         })
     }
 
@@ -339,6 +364,63 @@ impl RemoteClient {
             Ok(created) if wire::identifier(&created.session_id) => Ok(created.session_id),
             _ => Err(bad_answer()),
         }
+    }
+
+    /// MC-293: the host's loops of its shared workspaces (`GET /v2/mirror/loops`): `{ enabled, loops, cut? }`, each loop the phone's
+    /// record (its workspace id the host's). A refusal (403 without full access there, 404 from an older host) is the caller's to read.
+    pub async fn mirror_loops(&self, connection_id: &str) -> Result<Value, ClientError> {
+        let path = format!("{}/loops", routes::PREFIX);
+        let data = self.mirror_request(connection_id, Method::Get, &path, None, None).await?;
+        loop_answer(&data, |o| o.get("loops").is_some_and(Value::is_array))
+    }
+
+    /// MC-293: one host loop's rounds (`GET /v2/mirror/loops/{id}/rounds`).
+    pub async fn mirror_loop_rounds(&self, connection_id: &str, loop_id: &str) -> Result<Value, ClientError> {
+        if !wire::identifier(loop_id) {
+            return Err(bad_answer());
+        }
+        let path = format!("{}/loops/{loop_id}/rounds", routes::PREFIX);
+        let data = self.mirror_request(connection_id, Method::Get, &path, None, None).await?;
+        loop_answer(&data, |_| true)
+    }
+
+    /// MC-293: an action on a host loop (`pause`, `resume`, `stop`, `note`, `merge`, `forget`), or with `loop_id` None a `draft` or
+    /// `start` in the host's shared workspace `workspace_id`; the host's answer (the loop as it is now, a draft, a merge's outcome).
+    pub async fn mirror_loop_action(
+        &self,
+        connection_id: &str,
+        target: LoopTarget<'_>,
+        verb: &str,
+        body: &Map<String, Value>,
+    ) -> Result<Value, ClientError> {
+        let path = match target {
+            LoopTarget::Loop(id) if wire::identifier(id) && LOOP_VERBS.contains(&verb) => format!("{}/loops/{id}/{verb}", routes::PREFIX),
+            LoopTarget::Workspace(id) if wire::identifier(id) && matches!(verb, "draft" | "start") => {
+                format!("{}/workspaces/{id}/loops/{verb}", routes::PREFIX)
+            }
+            _ => return Err(ClientError::Message(get("loop.host.error.notFound"))),
+        };
+        let bytes = to_bytes(&Value::Object(body.clone()));
+        if bytes.len() > remote_protocol::MAXIMUM_REQUEST_BYTES {
+            return Err(ClientError::Message(get("remote.run.error.tooLarge")));
+        }
+        // A merge may run the pre-merge checks there first, and a start makes the loop's bot: they wait as a send does.
+        let data = self.mirror_request(connection_id, Method::Post, &path, Some(bytes), Some(protocol::SEND_TIMEOUT)).await?;
+        loop_answer(&data, |_| true)
+    }
+
+    /// MC-293: `ask_bot` to a bot of the host (`POST /v2/mirror/bots/ask`): the host's answer as its own `ask_bot` gives it.
+    pub async fn mirror_ask_bot(&self, connection_id: &str, bot: &str, prompt: &str) -> Result<Value, ClientError> {
+        let path = format!("{}/bots/ask", routes::PREFIX);
+        let mut body = Map::new();
+        body.insert("bot".into(), bot.into());
+        body.insert("prompt".into(), prompt.into());
+        let bytes = to_bytes(&Value::Object(body));
+        if bytes.len() > remote_protocol::MAXIMUM_REQUEST_BYTES {
+            return Err(ClientError::Message(get("remote.run.error.tooLarge")));
+        }
+        let data = self.mirror_request(connection_id, Method::Post, &path, Some(bytes), Some(protocol::SEND_TIMEOUT)).await?;
+        loop_answer(&data, |_| true)
     }
 
     /// `MirrorLostAsync`: marks the connection lost from the mirror's poll (it failed past its retries); its runs end as a failed poll's.
