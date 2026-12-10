@@ -3,8 +3,8 @@ import {
   eventWatch, isLoopEvent, loopEventNames,
   actionProblem, conditionChips, conditionPresets, conditionsProblem, conditionsWords, extraLine, jobWatch, jobWords, opKeys, opWords, ruleOps, stageWords,
   summaryWords, triggerRules, watchFields, withoutChip, withPreset, withTriggerRule, type RuleCondition,
-  choicesFor, createRequest, daysField, exampleOn, extraWords, filterTemplates, ownWords, withExample, independentHere, independentIn, independentPick, needsOwnRepo, whereChoices, folderWorkspace, newExtra, parseCron, parseDays, stepProblem, steps, timeWords,
-  toCron, validRepo, whenWords, whereProblem, hostRule, ruleOf, ruleProblem, ruleWords, validProject, type HostRule, type WizardModel, type WizardTemplate,
+  choicesFor, choicesFromDraft, createRequest, daysField, exampleOn, extraWords, filterTemplates, ownWords, withExample, independentHere, independentIn, independentPick, needsOwnRepo, whereChoices, folderWorkspace, newExtra, parseCron, parseDays, stepProblem, steps, timeWords,
+  toCron, validRepo, validWebUrl, whenWords, whereProblem, hostRule, ruleOf, ruleProblem, ruleWords, validProject, type HostRule, type WizardModel, type WizardTemplate,
 } from './botWizardRules';
 
 const template = (id: string, extra: Partial<WizardTemplate> = {}): WizardTemplate => ({
@@ -442,5 +442,61 @@ describe('MC-236 loop event presets', () => {
     const { chips, raw } = conditionChips('loop', added);
     expect(chips.map((c) => c.preset.id)).toEqual(['loopBase']);
     expect(raw).toEqual([0]);
+  });
+});
+
+describe('MC-178 local folder & web/RSS triggers in the wizard', () => {
+  it('defaults folder watch to oncePer subject, validates paths and SSRF-safe URLs, and builds extra payloads', () => {
+    const folder = newExtra('folder');
+    if (folder.kind !== 'folder') throw new Error('expected folder');
+    expect(folder).toMatchObject({ kind: 'folder', path: '', debounceSecs: 4, recursive: false });
+    expect(folder.trigger.oncePer).toBe(true);
+    expect(extraWords(folder, t)).toBe('bot.wizard.folder.when{"folder":"inbox/"}');
+
+    const web = newExtra('web');
+    if (web.kind !== 'web') throw new Error('expected web');
+    expect(web).toMatchObject({ kind: 'web', url: '', mode: 'auto', everyMinutes: 60 });
+    expect(extraWords(web, t)).toBe('bot.wizard.web.whenEmpty');
+    expect(validWebUrl('https://example.com/feed.xml')).toBe(true);
+    expect(validWebUrl('http://127.0.0.1:8080/')).toBe(false);
+    expect(validWebUrl('http://localhost/admin')).toBe(false);
+    expect(validWebUrl('http://169.254.169.254/latest/meta-data/')).toBe(false);
+    expect(validWebUrl('file:///etc/passwd')).toBe(false);
+
+    const c = choicesFor(model, briefing);
+    expect(stepProblem('when', briefing, { ...c, extra: [{ ...folder, path: '../secret' }] })).toBe('bot.wizard.folder.invalid');
+    expect(stepProblem('when', briefing, { ...c, extra: [web] })).toBe('bot.wizard.web.invalidUrl');
+
+    const ready = {
+      ...c,
+      extra: [
+        { ...folder, path: 'inbox', patterns: '*.pdf, *.png', debounceSecs: 5, recursive: true },
+        { ...web, url: 'https://example.com/rss.xml', mode: 'feed' as const, everyMinutes: 30, keywords: 'grant, hiring' },
+      ],
+    };
+    expect(stepProblem('when', briefing, ready)).toBeNull();
+    expect(createRequest(ready).extra).toEqual([
+      {
+        kind: 'folder', path: 'inbox', patterns: ['*.pdf', '*.png'], debounceSecs: 5, recursive: true, prompt: '',
+        rule: { where: [], do: 'ask', with: {}, policy: { oncePer: 'subject' } },
+      },
+      {
+        kind: 'web', url: 'https://example.com/rss.xml', mode: 'feed', everyMinutes: 30, selector: '', keywords: ['grant', 'hiring'], prompt: '',
+        rule: { where: [], do: 'ask', with: {}, policy: {} },
+      },
+    ]);
+    expect(watchFields('folder')).toContain('file.name');
+    expect(watchFields('web')).toContain('web.diff');
+
+    const drafted = choicesFromDraft(model, {
+      name: '감시봇',
+      triggers: [
+        { on: { type: 'folder', path: 'inbox', patterns: ['*.pdf'], debounceSecs: 3, recursive: false }, prompt: '정리' },
+        { on: { type: 'web', url: 'https://example.com/news', mode: 'page', everyMinutes: 60, selector: 'main' }, prompt: '요약' },
+      ],
+    });
+    expect(drafted.extra).toHaveLength(2);
+    expect(drafted.extra[0]?.kind).toBe('folder');
+    expect(drafted.extra[1]?.kind).toBe('web');
   });
 });

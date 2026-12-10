@@ -572,7 +572,7 @@ export function withTriggerRule(choices: WizardChoices, at: { index: number } | 
 // ── MC-104: a trigger's conditions as chips ────────────────────────────────────────────────────────────────────────────────
 
 /** The kinds of event a trigger may watch, each with its own condition presets and known fields. */
-export type Watch = 'pr' | 'ci' | 'issue' | 'release' | 'mightywork' | 'bot' | 'event' | 'loop' | 'standing' | 'other';
+export type Watch = 'pr' | 'ci' | 'issue' | 'release' | 'mightywork' | 'bot' | 'event' | 'loop' | 'standing' | 'folder' | 'web' | 'other';
 
 export function githubWatch(event: GithubEventName): Watch {
   switch (event) {
@@ -590,6 +590,8 @@ export function extraWatch(job: ExtraJob): Watch {
     case 'bot': return 'bot';
     case 'event': return eventWatch(job.name);
     case 'mightywork': return 'mightywork';
+    case 'folder': return 'folder';
+    case 'web': return 'web';
   }
 }
 
@@ -642,6 +644,8 @@ export const conditionPresets: Record<Watch, readonly ConditionPreset[]> = {
   event: [],
   loop: [loopBasePreset, loopWorkspacePreset, loopBotPreset],
   standing: [],
+  folder: [],
+  web: [],
   other: [],
 };
 
@@ -668,6 +672,8 @@ const kindFields: Record<Watch, readonly string[]> = {
   event: [],
   loop: ['data.title', 'data.workspace', 'data.bot', 'data.branch', 'data.baseBranch', 'data.mergedCommit', 'data.state', 'data.stopReason'],
   standing: ['check.exit', 'check.output', 'check.command'],
+  folder: ['file.name', 'file.path', 'file.relPath', 'file.ext', 'file.size'],
+  web: ['web.url', 'web.title', 'web.summary', 'web.diff', 'web.feed'],
   other: [],
 };
 export function watchFields(watch: Watch): string[] {
@@ -758,16 +764,44 @@ export type ExtraJob =
   | { kind: 'bot'; bot: string; outcome: 'done' | 'failed'; prompt: string; trigger: WizardRule }
   | { kind: 'event'; name: string; prompt: string; trigger: WizardRule }
   /** MC-104: a MightyWork project's tasks (`project`, its key), the preset's MCP source. */
-  | { kind: 'mightywork'; project: string; prompt: string; trigger: WizardRule };
+  | { kind: 'mightywork'; project: string; prompt: string; trigger: WizardRule }
+  /** MC-178: a local folder watched for added or changed files (drop-zone automation). */
+  | { kind: 'folder'; path: string; patterns: string; debounceSecs: number; recursive: boolean; prompt: string; trigger: WizardRule }
+  /** MC-178: a web page or RSS/Atom feed watched periodically without shell commands. */
+  | { kind: 'web'; url: string; mode: WebWatchMode; everyMinutes: number; selector: string; keywords: string; prompt: string; trigger: WizardRule };
+export type WebWatchMode = 'auto' | 'page' | 'feed';
+export const webWatchModes: readonly WebWatchMode[] = ['auto', 'page', 'feed'];
+export const webIntervalChoices = [15, 30, 60, 180, 360, 720, 1440] as const;
+export const folderDebounceChoices = [1, 3, 4, 5, 10, 30] as const;
 export type ExtraKind = ExtraJob['kind'];
-/** The 추가 row: 예약 and GitHub first, the rest under 더 보기. */
-export const extraKinds: readonly ExtraKind[] = ['schedule', 'github'];
+/** The 추가 row: 예약, 폴더 감시, 웹·RSS and GitHub first, the rest under 더 보기. */
+export const extraKinds: readonly ExtraKind[] = ['schedule', 'folder', 'web', 'github'];
 export const moreExtraKinds: readonly ExtraKind[] = ['bot', 'event', 'mightywork'];
 
-const plainRule = (where: RuleCondition[] = []): WizardRule => ({ ...ruleOf({ do: 'ask' }), conditions: where });
+const plainRule = (where: RuleCondition[] = [], oncePer = false): WizardRule => ({ ...ruleOf({ do: 'ask', ...(oncePer ? { policy: { oncePer: 'subject' } } : {}) }), conditions: where });
+
+/** Validates a web/RSS URL client-side (`http(s)` only, no localhost/private literal hosts; host enforces full DNS/redirect SSRF). */
+export function validWebUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2000) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  if (parsed.username || parsed.password) return false;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return false;
+  if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return false;
+  if (host === '::1' || host === '::' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) return false;
+  return true;
+}
 
 /** A new job of a kind, as the 추가 menu adds it: weekdays at 9, a pull request opened, any bot's request done, no event yet;
- *  MC-104: a MightyWork task moved to 할 일 in the recipe's project (`project`, when one was given). */
+ *  MC-104: a MightyWork task moved to 할 일 in the recipe's project (`project`, when one was given);
+ *  MC-178: folder drop-zone (`inbox`, 4s debounce, `oncePer: subject`) and web/RSS watch (60m, auto mode). */
 export function newExtra(kind: ExtraKind, project = ''): ExtraJob {
   switch (kind) {
     case 'schedule': return { kind, rule: { kind: 'at', hour: 9, minute: 0, days: [1, 2, 3, 4, 5] }, prompt: '' };
@@ -775,6 +809,8 @@ export function newExtra(kind: ExtraKind, project = ''): ExtraJob {
     case 'bot': return { kind, bot: '*', outcome: 'done', prompt: '', trigger: plainRule() };
     case 'event': return { kind, name: '', prompt: '', trigger: plainRule() };
     case 'mightywork': return { kind, project: project.trim(), prompt: '', trigger: plainRule(withPreset([], stagePreset)) };
+    case 'folder': return { kind, path: '', patterns: '', debounceSecs: 4, recursive: false, prompt: '', trigger: plainRule([], true) };
+    case 'web': return { kind, url: '', mode: 'auto', everyMinutes: 60, selector: '', keywords: '', prompt: '', trigger: plainRule() };
   }
 }
 
@@ -790,6 +826,14 @@ export function extraWords(job: ExtraJob, t: Translate): string {
     }
     case 'event': return t('bot.wizard.event.when', { name: job.name.trim() });
     case 'mightywork': return mightyworkWords(job.project, t);
+    case 'folder': {
+      const folder = job.path.trim() || 'inbox/';
+      return t('bot.wizard.folder.when', { folder });
+    }
+    case 'web': {
+      const url = job.url.trim();
+      return url ? t('bot.wizard.web.when', { url }) : t('bot.wizard.web.whenEmpty');
+    }
   }
 }
 
@@ -803,6 +847,14 @@ export function extraProblem(choices: WizardChoices): string | null {
     if (job.kind === 'bot' && job.bot.trim().replace(/^@/, '').trim() === '') return 'bot.wizard.extra.needsBot';
     if (job.kind === 'event' && !/^[a-z0-9._-]+\*?$/.test(job.name.trim())) return 'bot.wizard.extra.needsEvent';
     if (job.kind === 'mightywork' && !validProject(job.project)) return 'bot.wizard.project.needed';
+    if (job.kind === 'folder') {
+      if (job.path.replace(/\\/g, '/').split('/').includes('..')) return 'bot.wizard.folder.invalid';
+      if (!Number.isInteger(job.debounceSecs) || job.debounceSecs < 1 || job.debounceSecs > 60) return 'bot.wizard.folder.invalid';
+    }
+    if (job.kind === 'web') {
+      if (!validWebUrl(job.url)) return 'bot.wizard.web.invalidUrl';
+      if (!Number.isInteger(job.everyMinutes) || job.everyMinutes < 15 || job.everyMinutes > 1440) return 'bot.wizard.web.invalid';
+    }
     if (job.kind !== 'schedule') {
       const problem = conditionsProblem(job.trigger.conditions);
       if (problem) return problem;
@@ -820,6 +872,25 @@ export function extraRequest(job: ExtraJob): Record<string, unknown> {
     case 'bot': return { kind: job.kind, bot: job.bot.trim() || '*', on: job.outcome, prompt: job.prompt.trim(), rule: hostRule(job.trigger) };
     case 'event': return { kind: job.kind, name: job.name.trim(), prompt: job.prompt.trim(), rule: hostRule(job.trigger) };
     case 'mightywork': return { kind: job.kind, project: job.project.trim(), prompt: job.prompt.trim(), rule: hostRule(job.trigger) };
+    case 'folder': return {
+      kind: job.kind,
+      path: job.path.trim(),
+      patterns: job.patterns.split(',').map((p) => p.trim()).filter(Boolean),
+      debounceSecs: job.debounceSecs,
+      recursive: job.recursive,
+      prompt: job.prompt.trim(),
+      rule: hostRule(job.trigger),
+    };
+    case 'web': return {
+      kind: job.kind,
+      url: job.url.trim(),
+      mode: job.mode,
+      everyMinutes: job.everyMinutes,
+      selector: job.selector.trim(),
+      keywords: job.keywords.split(',').map((k) => k.trim()).filter(Boolean),
+      prompt: job.prompt.trim(),
+      rule: hostRule(job.trigger),
+    };
   }
 }
 
@@ -1002,6 +1073,18 @@ export function choicesFromDraft(model: WizardModel, draft: DraftSpec): WizardCh
       extra.push({ kind: 'event', name: tr.on.name, prompt: tr.prompt ?? '', trigger: plainRule() });
     } else if (type === 'bot' && typeof tr.on.bot === 'string') {
       extra.push({ kind: 'bot', bot: tr.on.bot, outcome: 'done', prompt: tr.prompt ?? '', trigger: plainRule() });
+    } else if (type === 'folder') {
+      const path = typeof tr.on.path === 'string' ? tr.on.path : '';
+      const patterns = Array.isArray(tr.on.patterns) ? tr.on.patterns.filter((p): p is string => typeof p === 'string').join(', ') : '';
+      const debounceSecs = typeof tr.on.debounceSecs === 'number' ? tr.on.debounceSecs : 4;
+      const recursive = tr.on.recursive === true;
+      extra.push({ kind: 'folder', path, patterns, debounceSecs, recursive, prompt: tr.prompt ?? '', trigger: plainRule([], true) });
+    } else if (type === 'web' && typeof tr.on.url === 'string') {
+      const mode: WebWatchMode = tr.on.mode === 'page' || tr.on.mode === 'feed' ? tr.on.mode : 'auto';
+      const everyMinutes = typeof tr.on.everyMinutes === 'number' ? tr.on.everyMinutes : 60;
+      const selector = typeof tr.on.selector === 'string' ? tr.on.selector : '';
+      const keywords = Array.isArray(tr.on.keywords) ? tr.on.keywords.filter((k): k is string => typeof k === 'string').join(', ') : '';
+      extra.push({ kind: 'web', url: tr.on.url, mode, everyMinutes, selector, keywords, prompt: tr.prompt ?? '', trigger: plainRule() });
     }
   }
   const firstPrompt = extra.find((j) => j.prompt.trim() !== '')?.prompt ?? '';

@@ -227,3 +227,26 @@ describe('voice input mics in BotWizard (MC-292)', () => {
     expect(offHtml).not.toContain('data-testid="bot-wizard-prompt-mic"');
   });
 });
+
+describe('local folder and web/RSS triggers in WhenStep (MC-178)', () => {
+  it('offers folder and web add chips and renders their editors in WhenStep', () => {
+    const folderJob = newExtra('folder');
+    const webJob = newExtra('web');
+    if (folderJob.kind !== 'folder' || webJob.kind !== 'web') throw new Error('unexpected kind');
+    const c: WizardChoices = {
+      ...choicesFor(model, template),
+      jobs: [false],
+      extra: [
+        { ...folderJob, path: 'receipts', patterns: '*.pdf, *.png' },
+        { ...webJob, url: 'https://example.com/feed.xml', mode: 'feed', everyMinutes: 30 },
+      ],
+    };
+    const html = draw(createElement(WhenStep, { template, choices: c, bots: model.bots, onChange: () => {} }));
+    expect(html).toContain('data-testid="bot-wizard-add-folder"');
+    expect(html).toContain('data-testid="bot-wizard-add-web"');
+    expect(html).toContain('data-testid="bot-wizard-extra-folder"');
+    expect(html).toContain('data-testid="bot-wizard-extra-web"');
+    expect(html).toContain('receipts 폴더에 파일이 들어오면');
+    expect(html).toContain('https://example.com/feed.xml에 변화가 생기면');
+  });
+});

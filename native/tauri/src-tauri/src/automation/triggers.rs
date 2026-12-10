@@ -73,7 +73,20 @@ fn watches() -> &'static Watches {
 /// The tasks follow the runnable triggers; the listener follows its switch.
 pub async fn sync(host: &Arc<Host>) {
     let jobs = super::jobs();
-    let polled: Vec<&Job> = jobs.iter().filter(|j| j.runnable() && matches!(&j.item, Item::Trigger(t) if t.on.polled())).collect();
+    let polled: Vec<&Job> = jobs
+        .iter()
+        .filter(|j| {
+            j.runnable()
+                && matches!(&j.item, Item::Trigger(t) if t.on.polled())
+                && match &j.item {
+                    // MC-178: local folder & web watchers stop immediately when their bot sleeps or is deleted.
+                    Item::Trigger(t) if matches!(t.on, TriggerSource::Folder { .. } | TriggerSource::Web { .. }) => {
+                        super::folder::bot_watch_active(host, j)
+                    }
+                    _ => true,
+                }
+        })
+        .collect();
     {
         let mut tasks = lock(&watches().tasks);
         tasks.retain(|key, (shape, task)| {
@@ -119,6 +132,11 @@ const OVER_LOOK: Duration = Duration::from_secs(60);
 
 async fn watch(weak: Weak<Host>, job: Job) {
     let Item::Trigger(trigger) = &job.item else { return };
+    // MC-178: OS-event folder watching starts immediately and stays idle with zero polling timers.
+    if let TriggerSource::Folder { path, patterns, debounce_secs, recursive } = &trigger.on {
+        super::folder::watch(weak, job.clone(), path.clone(), patterns.clone(), *debounce_secs, *recursive).await;
+        return;
+    }
     tokio::time::sleep(FIRST_LOOK).await;
     let mut backoff = Backoff::default();
     loop {
@@ -135,7 +153,9 @@ async fn watch(weak: Weak<Host>, job: Job) {
         let wait = match &trigger.on {
             // MC-144: 모두 멈춤 runs no check and calls no tool; GitHub and Linear are looked at on, so what came meanwhile is known
             // (and noted as skipped) instead of starting all at once afterwards.
-            TriggerSource::Standing { .. } | TriggerSource::Mcp { .. } if super::paused() => Duration::from_secs(60),
+            TriggerSource::Standing { .. } | TriggerSource::Mcp { .. } | TriggerSource::Web { .. } if super::paused() => {
+                Duration::from_secs(60)
+            }
             TriggerSource::Standing { command, every_minutes, daily_cap } => {
                 standing(&host, &job, command, *daily_cap).await;
                 Duration::from_secs(u64::from(*every_minutes) * 60)
@@ -153,8 +173,17 @@ async fn watch(weak: Weak<Host>, job: Job) {
                     }
                 }
             }
-            // A webhook listens; MC-66: an event and a bot chain are fired where they happen.
-            TriggerSource::Webhook { .. } | TriggerSource::Event { .. } | TriggerSource::Bot { .. } => return,
+            // MC-178: no-code web page & RSS/Atom watcher with ETag/Last-Modified and exponential backoff.
+            TriggerSource::Web { url, mode, every_minutes, selector, keywords } => {
+                if !super::folder::bot_watch_active(&host, &job) {
+                    return;
+                }
+                super::web::poll(&host, &job, url, *mode, *every_minutes, selector.as_deref(), keywords).await
+            }
+            // A webhook listens; MC-66: an event and a bot chain are fired where they happen; folder is handled above.
+            TriggerSource::Webhook { .. } | TriggerSource::Event { .. } | TriggerSource::Bot { .. } | TriggerSource::Folder { .. } => {
+                return;
+            }
         };
         drop(host);
         tokio::time::sleep(wait).await;
@@ -426,6 +455,11 @@ pub fn problem_of(key: &str) -> Option<String> {
 
 /// The trigger's source read again, or not: its problem kept for its row, and noted in the event inbox when it is new or changed.
 fn set_problem(host: &Arc<Host>, job: &Job, source: &str, problem: Option<String>) {
+    set_problem_for(host, job, source, "mcp.poll.failed", problem);
+}
+
+/// Shared problem reporter for MCP, Folder, and Web triggers.
+pub(crate) fn set_problem_for(host: &Arc<Host>, job: &Job, source: &str, event_type: &str, problem: Option<String>) {
     let changed = {
         let mut problems = lock(&watches().problems);
         match &problem {
@@ -438,13 +472,13 @@ fn set_problem(host: &Arc<Host>, job: &Job, source: &str, problem: Option<String
     }
     crate::native::touch(host, crate::settings::SURFACE);
     let Some(words) = problem else { return };
-    host.log.line(&format!("automation: MCP trigger '{}': {words}", job.name()));
+    host.log.line(&format!("automation: trigger '{}' ({event_type}): {words}", job.name()));
     let event = TriggerEvent {
         id: format!("unreachable:{}", mighty_core::automation::watch::output_hash(&words)),
         title: words.clone(),
         ..TriggerEvent::default()
     }
-    .with_envelope(source, "mcp.poll.failed", job.name(), None);
+    .with_envelope(source, event_type, job.name(), None);
     crate::event_inbox::unreachable(host, job, &event, &words);
 }
 

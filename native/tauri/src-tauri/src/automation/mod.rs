@@ -26,6 +26,7 @@
 
 pub mod chain;
 pub mod fire;
+pub mod folder;
 pub mod github;
 pub mod pause;
 pub mod pipeline;
@@ -34,6 +35,7 @@ pub mod precheck;
 pub mod store;
 pub mod triggers;
 pub mod wake;
+pub mod web;
 pub mod webhook;
 
 use std::collections::{HashMap, HashSet};
@@ -880,6 +882,8 @@ pub fn kind_word(locale: &Locale, kind: &str) -> String {
         "event" => locale.get("automation.kind.event"),
         "bot" => locale.get("automation.kind.bot"),
         "mcp" => locale.get("automation.kind.mcp"),
+        "folder" => locale.get("automation.kind.folder"),
+        "web" => locale.get("automation.kind.web"),
         _ => locale.get("automation.kind.standing"),
     }
 }
@@ -1029,6 +1033,26 @@ fn trigger_words(locale: &Locale, source: &TriggerSource) -> String {
                 "automation.standing.summary",
                 &[("command", &short), ("minutes", &every_minutes.to_string()), ("cap", &daily_cap.to_string())],
             )
+        }
+        TriggerSource::Folder { path, patterns, debounce_secs, recursive } => {
+            let folder = path
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .unwrap_or(mighty_core::automation::folder_watch::DEFAULT_SUBFOLDER);
+            let mut parts = vec![folder.to_string()];
+            if !patterns.is_empty() {
+                parts.push(patterns.join(", "));
+            }
+            if *recursive {
+                parts.push(locale.get("automation.folder.recursiveShort"));
+            }
+            parts.push(locale.get_with("automation.folder.debounceShort", &[("secs", &debounce_secs.to_string())]));
+            parts.join(" · ")
+        }
+        TriggerSource::Web { url, every_minutes, .. } => {
+            let short: String = url.chars().take(48).collect();
+            locale.get_with("automation.web.summary", &[("url", &short), ("minutes", &every_minutes.to_string())])
         }
     }
 }

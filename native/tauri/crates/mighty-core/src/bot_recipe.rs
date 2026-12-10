@@ -218,6 +218,31 @@ fn sanitize_trigger_source_export(source: &mut TriggerSource) {
                 *v = sanitize_export_text(v);
             }
         }
+        TriggerSource::Folder { path, patterns, .. } => {
+            // Strip absolute or home-relative local paths when sharing a recipe; keep safe relative subfolders like `inbox`.
+            if let Some(p) = path.as_deref() {
+                let t = p.trim();
+                let is_local =
+                    t.is_empty() || t.starts_with('/') || t.starts_with('\\') || t.starts_with('~') || t.as_bytes().get(1) == Some(&b':');
+                if is_local {
+                    *path = None;
+                } else {
+                    *path = Some(sanitize_export_text(t));
+                }
+            }
+            for pat in patterns.iter_mut() {
+                *pat = sanitize_export_text(pat);
+            }
+        }
+        TriggerSource::Web { url, selector, keywords, .. } => {
+            *url = sanitize_export_text(url);
+            if let Some(sel) = selector.as_mut() {
+                *sel = sanitize_export_text(sel);
+            }
+            for kw in keywords.iter_mut() {
+                *kw = sanitize_export_text(kw);
+            }
+        }
         TriggerSource::Linear { .. } | TriggerSource::Event { .. } | TriggerSource::Bot { .. } => {}
     }
 }
@@ -413,6 +438,29 @@ fn scan_trigger(trigger: &mut BotTrigger, warnings: &mut Vec<ImportWarning>) {
             scan_and_clean_text(&mut serialized, warnings);
             if serialized != before {
                 *args = sanitize_mcp_args(args);
+            }
+        }
+        TriggerSource::Folder { path, patterns, .. } => {
+            if let Some(p) = path.as_mut() {
+                let t = p.trim();
+                let is_local = t.starts_with('/') || t.starts_with('\\') || t.starts_with('~') || t.as_bytes().get(1) == Some(&b':');
+                if is_local {
+                    *path = None;
+                } else {
+                    scan_and_clean_text(p, warnings);
+                }
+            }
+            for pat in patterns.iter_mut() {
+                scan_and_clean_text(pat, warnings);
+            }
+        }
+        TriggerSource::Web { url, selector, keywords, .. } => {
+            scan_and_clean_text(url, warnings);
+            if let Some(sel) = selector.as_mut() {
+                scan_and_clean_text(sel, warnings);
+            }
+            for kw in keywords.iter_mut() {
+                scan_and_clean_text(kw, warnings);
             }
         }
         _ => {}

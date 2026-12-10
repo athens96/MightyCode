@@ -22,7 +22,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use chrono::{DateTime, Local, Utc};
 use mighty_core::automation::outside;
 use mighty_core::automation::policy::{self as rules, Skip, Verdict};
-use mighty_core::automation::spec::{ActionKind, FireMode};
+use mighty_core::automation::spec::{ActionKind, FireMode, TriggerSource};
 use mighty_core::automation::wait::Over;
 use mighty_core::automation::watch::TriggerEvent;
 use mighty_core::locale::Locale;
@@ -271,7 +271,11 @@ pub(crate) fn admit(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: Str
     }
     let state = super::with_state(|s| s.policy.get(&job.key).cloned().unwrap_or_default());
     // MC-144: what someone outside began asks the person first, unless the policy says it need not.
+    // MC-178: a folder trigger applies `oncePer: subject` (path + modification hash) by default to prevent duplicate runs/loops.
     let mut policy = trigger.policy.clone();
+    if matches!(trigger.on, TriggerSource::Folder { .. }) && policy.once_per.is_none() {
+        policy.once_per = Some(rules::OncePer::Subject);
+    }
     if outside::asks_first(&policy, &trigger.action, &event, &permission_of(host, job)) {
         policy.approve = Some(true);
     }
@@ -328,7 +332,7 @@ fn act(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String, verdict:
 /// `oncePer`'s subject kept for `job`.
 fn remember(host: &Host, job: &Job, subject: &str) {
     let Item::Trigger(trigger) = &job.item else { return };
-    if trigger.policy.once_per.is_some() {
+    if trigger.policy.once_per.is_some() || matches!(trigger.on, TriggerSource::Folder { .. }) {
         super::with_state(|s| s.policy.entry(job.key.clone()).or_default().remember(subject));
         super::save_state(host);
     }
@@ -336,7 +340,7 @@ fn remember(host: &Host, job: &Job, subject: &str) {
 
 /// The action started: counted (its last start and today's), its subject kept, fired on a task and noted.
 fn start(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String) {
-    let remember_subject = matches!(&job.item, Item::Trigger(trigger) if trigger.policy.once_per.is_some());
+    let remember_subject = matches!(&job.item, Item::Trigger(trigger) if trigger.policy.once_per.is_some() || matches!(trigger.on, TriggerSource::Folder { .. }));
     super::with_state(|s| {
         let entry = s.policy.entry(job.key.clone()).or_default();
         entry.started(Utc::now(), &today());

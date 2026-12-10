@@ -774,3 +774,62 @@ triggers:
     let writes = refused("triggers:\n  t:\n    mcp: { server: s, tool: update_items }\n    prompt: p\n");
     assert!(writes.contains("does not look read-only") && writes.contains("allowWrite"), "{writes}");
 }
+
+/// MC-178: `folder:` and `web:` triggers in `.mighty.yaml` (scalar and mapping forms, validation & SSRF rejection).
+#[test]
+fn folder_and_web_triggers_are_read_and_validated() {
+    use mighty_core::automation::spec::TriggerSource;
+    use mighty_core::automation::web_watch::WebMode;
+
+    let yaml = r#"
+triggers:
+  drop-default:
+    folder: true
+    prompt: "정리해 줘 {{file.name}}"
+  receipts:
+    folder:
+      path: inbox/receipts
+      patterns: ["*.pdf", "*.png"]
+      debounceSecs: 5
+      recursive: true
+    prompt: "영수증 기록 {{file.path}}"
+  blog-rss:
+    web: https://example.com/feed.xml
+    everyMinutes: 30
+    prompt: "새 글 요약 {{web.title}}"
+  notices:
+    web:
+      url: https://example.com/notices
+      mode: page
+      everyMinutes: 60
+      selector: "main > .list"
+      keywords: "공고, 지원"
+    prompt: "변경 사항 정리 {{web.diff}}"
+"#;
+    let config = parse_config(yaml).unwrap();
+    assert!(matches!(
+        &config.triggers["drop-default"].on,
+        TriggerSource::Folder { path: None, patterns, debounce_secs: 4, recursive: false } if patterns.is_empty()
+    ));
+    let TriggerSource::Folder { path, patterns, debounce_secs, recursive } = &config.triggers["receipts"].on else {
+        panic!("expected folder");
+    };
+    assert_eq!(path.as_deref(), Some("inbox/receipts"));
+    assert_eq!(patterns, &vec!["*.pdf".to_string(), "*.png".to_string()]);
+    assert_eq!((*debounce_secs, *recursive), (5, true));
+
+    let TriggerSource::Web { url, mode, every_minutes, .. } = &config.triggers["blog-rss"].on else {
+        panic!("expected web");
+    };
+    assert_eq!((url.as_str(), *mode, *every_minutes), ("https://example.com/feed.xml", WebMode::Auto, 30));
+
+    let TriggerSource::Web { url, mode, every_minutes, selector, keywords } = &config.triggers["notices"].on else {
+        panic!("expected web");
+    };
+    assert_eq!((url.as_str(), *mode, *every_minutes), ("https://example.com/notices", WebMode::Page, 60));
+    assert_eq!(selector.as_deref(), Some("main > .list"));
+    assert_eq!(keywords, &vec!["공고".to_string(), "지원".to_string()]);
+
+    assert!(parse_config("triggers:\n  bad:\n    web: http://127.0.0.1/admin\n    prompt: p\n").is_err());
+    assert!(parse_config("triggers:\n  bad:\n    folder: ../outside\n    prompt: p\n").is_err());
+}

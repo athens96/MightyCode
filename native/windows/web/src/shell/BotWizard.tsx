@@ -19,11 +19,11 @@ import { usePageOverlay } from './overlay';
 import { BetaBadge } from './parts';
 import {
   actionKinds, actionNoteKeys, approves, approvesByDefault, choicesFor, choicesFromDraft, clock, conditionChips, conditionPresets, createRequest, dayKeys, doKeys,
-  easyPermissionsOf, easyPresetForMode, exampleOn, extraKinds, extraLine, loopEventNames, extraWatch, extraWords, filterTemplates, folderWorkspace, githubEvents,
+  easyPermissionsOf, easyPresetForMode, exampleOn, extraKinds, extraLine, folderDebounceChoices, loopEventNames, extraWatch, extraWords, filterTemplates, folderWorkspace, githubEvents,
   independent, independentHere, independentPick, intervalChoices, needsOwnRepo, quickChoicesFor, whereChoices, jobLine,
   jobWatch, jobWords, mightyworkStages, moreExtraKinds, newExtra, opWords, ownWords, ruleOps, stageKeys, stepProblem, steps, summaryWords, supportsUsageLimitFallback, triggerRules,
-  watchFields, weekOrder, withExample, withoutChip, withPreset, withTriggerRule,
-  type ActionKindName, type DraftPreview, type ExtraJob, type ExtraKind, type GithubEventName, type RuleCondition, type RuleOp, type Step, type TimeRule, type Watch,
+  watchFields, webIntervalChoices, webWatchModes, weekOrder, withExample, withoutChip, withPreset, withTriggerRule,
+  type ActionKindName, type DraftPreview, type ExtraJob, type ExtraKind, type GithubEventName, type RuleCondition, type RuleOp, type Step, type TimeRule, type Watch, type WebWatchMode,
   type WizardAgent, type WizardChoices, type WizardExample, type WizardModel, type WizardRule, type WizardTemplate,
 } from './botWizardRules';
 import { scheduleWords } from './botTime';
@@ -750,6 +750,8 @@ function TimeEditor({ rule, onChange }: { rule: TimeRule; onChange: (rule: TimeR
 
 const addKeys: Record<ExtraKind, string> = {
   schedule: 'bot.wizard.add.schedule',
+  folder: 'bot.wizard.add.folder',
+  web: 'bot.wizard.add.web',
   github: 'bot.wizard.add.github',
   bot: 'bot.wizard.add.bot',
   event: 'bot.wizard.add.event',
@@ -982,6 +984,57 @@ function ExtraEditor({ job, bots, onChange }: { job: ExtraJob; bots: string[]; o
           <input className="dialog-field mono" value={job.project} aria-label={t('bot.wizard.project')} placeholder="MC" data-testid="bot-wizard-extra-project"
             onChange={(e) => onChange({ ...job, project: e.target.value })} />
           <small className="bot-wizard-hint">{t('bot.wizard.project.hint')}</small>
+        </div>
+      );
+    case 'folder':
+      return (
+        <div className="bot-wizard-time" data-testid="bot-wizard-extra-folder">
+          <div className="bot-wizard-time-field">
+            <input className="dialog-field" value={job.path} aria-label={t('automation.form.folderPath')} placeholder={t('bot.wizard.folder.pathHint')}
+              data-testid="bot-wizard-folder-path" onChange={(e) => onChange({ ...job, path: e.target.value })} />
+            <input className="dialog-field mono" value={job.patterns} aria-label={t('automation.form.folderPatterns')} placeholder="*.pdf, *.png, *.md"
+              data-testid="bot-wizard-folder-patterns" onChange={(e) => onChange({ ...job, patterns: e.target.value })} />
+          </div>
+          <div className="bot-wizard-time-field">
+            <span>{t('automation.form.folderDebounce')}</span>
+            <select className="dialog-field" value={job.debounceSecs} aria-label={t('automation.form.folderDebounce')} data-testid="bot-wizard-folder-debounce"
+              onChange={(e) => onChange({ ...job, debounceSecs: Number(e.target.value) })}>
+              {[...new Set([...folderDebounceChoices, job.debounceSecs])].sort((a, b) => a - b).map((secs) => (
+                <option key={secs} value={secs}>{t('bot.wizard.folder.secs', { secs })}</option>
+              ))}
+            </select>
+            <label className="bot-wizard-rule-check">
+              <input type="checkbox" checked={job.recursive} data-testid="bot-wizard-folder-recursive" onChange={(e) => onChange({ ...job, recursive: e.target.checked })} />
+              <span>{t('automation.form.folderRecursive')}</span>
+            </label>
+          </div>
+          <small className="bot-wizard-hint">{t('bot.wizard.folder.hint')}</small>
+        </div>
+      );
+    case 'web':
+      return (
+        <div className="bot-wizard-time" data-testid="bot-wizard-extra-web">
+          <div className="bot-wizard-time-field">
+            <input className="dialog-field" type="url" value={job.url} aria-label={t('automation.form.webUrl')} placeholder="https://example.com/feed.xml"
+              data-testid="bot-wizard-web-url" onChange={(e) => onChange({ ...job, url: e.target.value })} />
+            <select className="dialog-field" value={job.mode} aria-label={t('automation.form.webMode')} data-testid="bot-wizard-web-mode"
+              onChange={(e) => onChange({ ...job, mode: e.target.value as WebWatchMode })}>
+              {webWatchModes.map((m) => <option key={m} value={m}>{t('automation.form.webMode.' + m)}</option>)}
+            </select>
+            <select className="dialog-field" value={job.everyMinutes} aria-label={t('automation.form.webEvery')} data-testid="bot-wizard-web-every"
+              onChange={(e) => onChange({ ...job, everyMinutes: Number(e.target.value) })}>
+              {[...new Set([...webIntervalChoices, job.everyMinutes])].sort((a, b) => a - b).map((minutes) => (
+                <option key={minutes} value={minutes}>{t('bot.wizard.time.minutes', { minutes })}</option>
+              ))}
+            </select>
+          </div>
+          <div className="bot-wizard-time-field">
+            <input className="dialog-field mono" value={job.selector} aria-label={t('automation.form.webSelector')} placeholder={t('bot.wizard.web.selectorHint')}
+              data-testid="bot-wizard-web-selector" onChange={(e) => onChange({ ...job, selector: e.target.value })} />
+            <input className="dialog-field" value={job.keywords} aria-label={t('automation.form.webKeywords')} placeholder={t('bot.wizard.web.keywordsHint')}
+              data-testid="bot-wizard-web-keywords" onChange={(e) => onChange({ ...job, keywords: e.target.value })} />
+          </div>
+          <small className="bot-wizard-hint">{t('bot.wizard.web.hint')}</small>
         </div>
       );
   }
