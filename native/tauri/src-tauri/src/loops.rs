@@ -946,12 +946,12 @@ impl LoopHost for AppLoopHost {
             show_check(&self.host, &self.id, &c.id, |p| {
                 *p = CheckProgress { id: p.id.clone(), state: "running", started_at: Some(at), ..CheckProgress::default() };
             });
-            let moved: Vec<&str> = command_folder(&self.ctx, c)
-                .map(|cwd| tools.iter().filter(|t| loop_tools::reaches(&t.owner, cwd.as_deref())).map(|t| t.path.as_str()).collect())
+            let moved: Vec<String> = command_folder(&self.ctx, c)
+                .map(|cwd| tools.iter().filter(|t| t.reaches(cwd.as_deref())).map(loop_tools::Change::display).collect())
                 .unwrap_or_default();
             let result = match c.check.kind {
                 _ if !moved.is_empty() => {
-                    let files = moved.iter().take(10).copied().collect::<Vec<_>>().join(", ");
+                    let files = moved.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
                     refused(&c.id, &name, l.get_with("loop.host.check.toolsChanged", &[("files", &files)]))
                 }
                 CheckKind::Checklist => {
@@ -1030,12 +1030,14 @@ impl LoopHost for AppLoopHost {
         // A folder git cannot list now reads as every protected file gone, which the guard rightly flags.
         let now = scan(&folder, locked_also, counted_also).await.unwrap_or_default();
         let mut guard = self.baseline.compare(&now);
-        // MC-276: a program the checks run that git cannot see is protected as a test file is.
+        // MC-276 / MC-309: a program (or package code, shim target, plugin entry point, .pth startup, workspace bin)
+        // the checks run that git cannot see is protected as a test file is.
         let tools = self.tools_changed().await;
         if !tools.is_empty() {
             for tool in tools {
-                if !guard.touched.contains(&tool.path) && guard.touched.len() < loops::MAXIMUM_TOUCHED_SHOWN {
-                    guard.touched.push(tool.path);
+                let shown = tool.display();
+                if !guard.touched.contains(&shown) && guard.touched.len() < loops::MAXIMUM_TOUCHED_SHOWN {
+                    guard.touched.push(shown);
                 }
             }
             if !guard.flags.contains(&loops::GuardFlag::ProtectedChanged) {
@@ -3005,9 +3007,12 @@ fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option
                 None => (None, GuardBaseline { unavailable: Some("noGit".into()), ..GuardBaseline::default() }),
             }
         };
-        // MC-276: what git cannot list is read on its own, so it holds without git too.
+        // MC-276 / MC-309: what git cannot list is read on its own, so it holds without git too.
         if !ctx.ssh() {
             baseline.tools = tool_snapshot(&ctx, &record.criteria).await;
+            for p in &baseline.tools.partial {
+                host.log.line(&format!("loop {} guard: {} ({}, {} files)", record.id, p.path, p.note, p.hashed_files));
+            }
         }
         record.base_commit = base_commit;
         record.guard = baseline.initial();

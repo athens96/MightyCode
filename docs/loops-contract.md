@@ -226,19 +226,27 @@ of `pyproject.toml` and `setup.cfg`); and the repository scripts the criteria's 
 the start. A runner config, `.mighty.yaml`, workflow or manifest with a test part that appears during the loop counts as touched
 too (MC-129); a new test file does not.
 
-What git does not list (MC-276): the guard's baseline also keeps `tools`, the programs the criteria's commands could run from
+What git does not list (MC-276, MC-309): the guard's baseline also keeps `tools`, the programs the criteria's commands could run from
 ignored folders, read in the loop's folder (local loops only; SSH loops have none): for each virtual environment place
 (`.venv`, `venv` at the top and in each criterion's folder and those above it) whether it was a venv, and for each one that was its
-`pyvenv.cfg`, every entry of `bin` (Windows `Scripts`) and its packages' startup files that run code (`sitecustomize.py`,
-`usercustomize.py`, a `.pth` with an `import` line: only those lines count, so a `.pth` that names a folder never does); and every
-entry of each `node_modules/.bin` the criteria reach. Each is fingerprinted by its link target and the SHA-256 of what it reaches
-(a FIFO or device is never opened); a venv's small text script is read with its venv's folder and the person's it links to as one
-word, so `uv sync` in the worktree writing its scripts anew for the worktree's Python is no change. Before each check, a command criterion (`command`, `verifyConfig` other than the browser) that
-reaches a difference is not run: it fails with `loop.host.check.toolsChanged`, naming the paths. A difference is a program,
-`pyvenv.cfg` or startup file changed or gone; a venv where there was none (MC-273's `PATH` would put its `bin` first); a new
-startup file; or a new program whose name a check could already run (another place had it at the start, or the check's login
-`PATH` finds it). A new program of another name is a dependency the agent installed and is allowed. The guard lists the same paths
-in `touched` with `protectedChanged`. A baseline saved before this has no `tools`, and nothing is compared.
+`pyvenv.cfg`, every entry of `bin` (Windows `Scripts`), its packages' startup files (`sitecustomize.py`, `usercustomize.py`, a `.pth`
+with an `import` line, and any `sitecustomize.py`/`usercustomize.py` inside a folder added by a `.pth` path line), every
+`*.dist-info/entry_points.txt` (`[pytest11]` and `[console_scripts]`), and the code files listed in `RECORD` for distributions that
+own a console script or pytest plugin; and every entry of each `node_modules/.bin` the criteria reach, including workspace sub-folder
+`node_modules/.bin` below a criterion's folder (up to depth 3, skipping nested `node_modules`), following `.bin` shim scripts (pnpm
+sh, npm/pnpm `.cmd` and `.ps1`) to their target scripts and hashing each owning package's `package.json`, bin targets, and runnable
+files (`dist/`, or `lib/`/`build/`/`bin/` when `dist/` is absent), bounded by per-package and total file/size caps (with a partial-hash
+note when a cap is hit). Each is fingerprinted by its link target and the SHA-256 of what it reaches (a FIFO or device is never
+opened); a venv's small text script is read with its venv's folder and the person's it links to as one word, so `uv sync` in the
+worktree writing its scripts anew for the worktree's Python is no change. Before each check, a command criterion (`command`,
+`verifyConfig` other than the browser) that reaches a difference is not run: it fails with `loop.host.check.toolsChanged`, naming
+each path with its change kind (`program`, `package-code`, `shim-target`, `entry-points`, `pth-startup`, `workspace-bin`, `startup`,
+`venv`, `venv-config`). A difference is any tracked file changed or gone; a venv where there was none (MC-273's `PATH` would put its
+`bin` first); a new startup file, `.pth` startup target, or `[pytest11]` plugin; or a new program (or `[console_scripts]` entry) whose
+name a check could already run (another place had it at the start, or the check's login `PATH` finds it). A new program of another
+name is a dependency the agent installed and is allowed. The guard lists the same labeled paths in `touched` with `protectedChanged`.
+A baseline saved before MC-276 has no `tools` and nothing is compared; one saved before MC-309 (`version: 0`) keeps MC-276 comparison
+only so resumed loops do not false-positive.
 
 ## Baseline (MC-128)
 
