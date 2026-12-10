@@ -1,8 +1,8 @@
 // The detail column's top and bottom (spec sections 1 and 7; MainWindow.Shell.cs, AppUpdate.cs, AccountUsage.cs): the update
 // countdown, the resource band, the error banner, the workspace header, the status bar and the usage popover. Their words
 // are the WinUI frame's own (the host reads them from the same parts it keeps current).
-import { memo, useEffect, useRef } from 'react';
-import { shallowEqual, useServices, useStoreSelector } from '../app/context';
+import { useEffect, useRef } from 'react';
+import { useServices } from '../app/context';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { webUrl } from '../conversation/references';
 import { SidebarToggle } from '../dashboard/Dashboard';
@@ -14,45 +14,33 @@ import { Icon } from '../icons/Icon';
 import { Pending } from '../pending/Pending';
 import { hostCapabilities } from '../slot/host';
 
-export const Banners = memo(function Banners({ shell }: { shell?: ShellModel }) {
+export function Banners({ shell }: { shell: ShellModel }) {
   const { t } = useServices();
   const call = useCall();
-  const selected = useStoreSelector(
-    (state) => ({
-      countdown: state.shell?.countdown,
-      resource: state.shell?.resource,
-      error: state.shell?.error,
-    }),
-    shallowEqual,
-    shell !== undefined,
-  );
-  const countdown = shell ? shell.countdown : selected.countdown;
-  const resource = shell ? shell.resource : selected.resource;
-  const error = shell ? shell.error : selected.error;
   return (
     <>
-      {countdown && (
+      {shell.countdown && (
         <div className="banner banner-update" data-testid="update-countdown">
-          <span className="banner-text">{countdown}</span>
+          <span className="banner-text">{shell.countdown}</span>
           <button type="button" className="plain-button" title={t('tooltip.update.later')} onClick={() => call('postponeUpdate')}>{t('appUpdate.countdown.later')}</button>
           <button type="button" className="accent-button" title={t('tooltip.update.restartNow')} onClick={() => call('restartForUpdate')}>{t('appUpdate.countdown.restartNow')}</button>
         </div>
       )}
-      {resource && (
+      {shell.resource && (
         <div className="banner banner-warning" data-testid="resource-banner">
-          <span className="banner-text selectable">{resource}</span>
+          <span className="banner-text selectable">{shell.resource}</span>
           <button type="button" className="icon-button" aria-label={t('window.warning.dismiss')} title={t('window.warning.dismiss')} onClick={() => call('dismissResource')}>×</button>
         </div>
       )}
-      {error && (
+      {shell.error && (
         <div className="banner banner-error" role="alert" data-testid="error-banner">
-          <span className="banner-text selectable">{error}</span>
+          <span className="banner-text selectable">{shell.error}</span>
           <button type="button" className="icon-button" aria-label={t('window.error.dismiss')} title={t('window.error.dismiss')} onClick={() => call('dismissError')}>×</button>
         </div>
       )}
     </>
   );
-});
+}
 
 const layoutPresets = ['grid', 'columns', 'focus', 'tabs', 'custom'] as const;
 
@@ -60,7 +48,7 @@ const layoutPresets = ['grid', 'columns', 'focus', 'tabs', 'custom'] as const;
  * The workspace header (M/WorkspaceView.swift workspaceHeader): the sidebar toggle, the name over the path and the Git badge,
  * the long status counts, then the layout presets (the Mac's View menu; Windows has no menu bar) and the files pane's folder.
  */
-export const WorkspaceHeader = memo(function WorkspaceHeader({ header, counts, layoutMode }: { header: HeaderModel; counts: ShellModel['workspaces'][number]['counts'] | undefined; layoutMode: string }) {
+export function WorkspaceHeader({ header, counts, layoutMode }: { header: HeaderModel; counts: ShellModel['workspaces'][number]['counts'] | undefined; layoutMode: string }) {
   const { t } = useServices();
   const call = useCall();
   const menu = useMenu();
@@ -118,7 +106,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ header, counts, l
       )}
     </header>
   );
-});
+}
 
 function UsagePopover({ usage, onClose }: { usage: UsageDetails; onClose: () => void }) {
   const { t } = useServices();
@@ -193,30 +181,10 @@ function UsagePopover({ usage, onClose }: { usage: UsageDetails; onClose: () => 
   );
 }
 
-export const StatusBar = memo(function StatusBar({ shell, usageOpen, setUsageOpen }: { shell?: ShellModel; usageOpen: boolean; setUsageOpen: (open: boolean) => void }) {
+export function StatusBar({ shell, usageOpen, setUsageOpen }: { shell: ShellModel; usageOpen: boolean; setUsageOpen: (open: boolean) => void }) {
   const { t } = useServices();
   const call = useCall();
-  const selected = useStoreSelector(
-    (state) => ({
-      status: state.shell?.status,
-      automationPaused: state.shell?.automationPaused,
-      usage: state.shell?.usage,
-      companion: state.shell?.companion,
-      noticesUnread: state.shell?.noticesUnread ?? 0,
-      botReportsUnread: state.shell?.botReportsUnread ?? 0,
-      automationApprovals: state.shell?.automationApprovals ?? 0,
-    }),
-    shallowEqual,
-    shell !== undefined,
-  );
-  const status = shell ? shell.status : selected.status;
-  if (!status) return null;
-  const automationPaused = shell ? shell.automationPaused : selected.automationPaused;
-  const usage = shell ? shell.usage : selected.usage;
-  const companion = shell ? shell.companion : selected.companion;
-  const noticesUnread = shell ? (shell.noticesUnread ?? 0) : selected.noticesUnread;
-  const botReportsUnread = shell ? (shell.botReportsUnread ?? 0) : selected.botReportsUnread;
-  const automationApprovals = shell ? (shell.automationApprovals ?? 0) : selected.automationApprovals;
+  const status = shell.status;
   return (
     <footer className="status-bar" data-testid="status-bar">
       {/* MC-110: a local workspace shows nothing here once its runtime is known; the checks, a remote's connection and a mirror's words stay. */}
@@ -242,7 +210,7 @@ export const StatusBar = memo(function StatusBar({ shell, usageOpen, setUsageOpe
       )}
       {status.setup && <button type="button" className="status-update" title={t('tooltip.status.setup')} onClick={() => call('openSetup')}>{t('setup.finishedBadge')}</button>}
       {/* MC-183: 모두 멈춤 is on: nothing starts on its own; one click resumes. */}
-      {automationPaused && (
+      {shell.automationPaused && (
         <span className="status-paused" role="status" data-testid="status-bots-paused" title={t('automation.paused.banner')}>
           <span className="tone-dot dot-wait" aria-hidden="true" />
           {t('automation.paused.short')}
@@ -262,34 +230,34 @@ export const StatusBar = memo(function StatusBar({ shell, usageOpen, setUsageOpe
                 </span>
               ))}
             </button>
-            <button type="button" className="status-usage-refresh" data-usage-chips disabled={Boolean(usage?.refreshing)}
-              aria-label={usage?.refreshLabel ?? t('windows.accountUsage.refreshAccessibilityLabel')}
-              title={usage?.refreshTooltip ?? t('windows.accountUsage.refreshTooltip')}
+            <button type="button" className="status-usage-refresh" data-usage-chips disabled={Boolean(shell.usage?.refreshing)}
+              aria-label={shell.usage?.refreshLabel ?? t('windows.accountUsage.refreshAccessibilityLabel')}
+              title={shell.usage?.refreshTooltip ?? t('windows.accountUsage.refreshTooltip')}
               data-testid="status-usage-refresh" onClick={() => call('usageRefresh', { force: true })}>
-              {usage?.refreshing ? <Pending busy showsLabel={false} /> : <Icon name="refresh-cw" size={11} weight={2} />}
+              {shell.usage?.refreshing ? <Pending busy showsLabel={false} /> : <Icon name="refresh-cw" size={11} weight={2} />}
             </button>
           </span>
         </>
       )}
-      {companion && (
+      {shell.companion && (
         <span className="status-companion">
           {/* MC-92: a right click on the paw opens the pet's status popover (the capsule that did is gone; the bell has its place). */}
-          <button type="button" className={'status-paw' + (companion.petOn ? ' on' : '')} aria-pressed={companion.petOn} aria-label={companion.petLabel || undefined}
-            title={companion.petHelp ?? companion.petLabel} data-testid="companion-toggle" onClick={() => call('companionToggle')}
+          <button type="button" className={'status-paw' + (shell.companion.petOn ? ' on' : '')} aria-pressed={shell.companion.petOn} aria-label={shell.companion.petLabel || undefined}
+            title={shell.companion.petHelp ?? shell.companion.petLabel} data-testid="companion-toggle" onClick={() => call('companionToggle')}
             onContextMenu={(event) => { event.preventDefault(); call('companionStatus'); }}>
-            <Icon name="paw-print" size={13} weight={1.75} fill={companion.petOn} />
+            <Icon name="paw-print" size={13} weight={1.75} fill={shell.companion.petOn} />
           </button>
         </span>
       )}
       {/* MC-90, MC-92: the 알림 함's bell at the bar's right end, where the pet's status capsule stood; unread notices and reports on it. */}
-      <NoticeBell general={noticesUnread} bots={botReportsUnread} approvals={automationApprovals} />
-      {usageOpen && usage && <UsagePopover usage={usage} onClose={() => setUsageOpen(false)} />}
+      <NoticeBell general={shell.noticesUnread ?? 0} bots={shell.botReportsUnread ?? 0} approvals={shell.automationApprovals ?? 0} />
+      {usageOpen && shell.usage && <UsagePopover usage={shell.usage} onClose={() => setUsageOpen(false)} />}
     </footer>
   );
-});
+}
 
 /** MC-90: the status bar's bell: opens the 알림 함 (the tab with unread notices first); its count is every unread notice and report. */
-const NoticeBell = memo(function NoticeBell({ general, bots, approvals }: { general: number; bots: number; approvals: number }) {
+function NoticeBell({ general, bots, approvals }: { general: number; bots: number; approvals: number }) {
   const { t } = useServices();
   // MC-99: an approval waiting counts as one to read.
   const unread = general + bots + approvals;
@@ -300,4 +268,4 @@ const NoticeBell = memo(function NoticeBell({ general, bots, approvals }: { gene
       {unread > 0 && <span className="status-bell-count">{unread > 99 ? '99+' : unread}</span>}
     </button>
   );
-});
+}

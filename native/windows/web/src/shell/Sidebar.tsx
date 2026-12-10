@@ -3,7 +3,6 @@
 // are the host's (WebShellModel); every click runs a window action.
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
-import { startVisibleInterval } from '../app/visibility';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { activeSessionId } from '../store/store';
 import { chooseKeyboard } from '../panes/terminal/focus';
@@ -18,7 +17,7 @@ import { openBotHome } from './BotHome';
 import { openReportBox } from './ReportBox';
 import { openBotMemory } from './botMemoryRules';
 import { clockOf, statusMarks } from './reportRules';
-import { BetaBadge, StatusCounts, StatusGlyph, useCall, useMenu, usePaneInfo, usePaneInfoById, type MenuItem } from './parts';
+import { BetaBadge, StatusCounts, StatusGlyph, useCall, useMenu, usePaneInfo, useShell, type MenuItem } from './parts';
 import type { CardAction, ChildCard, PaneCompare, PaneInfo, RemoteServer, SidebarBot, SidebarItem, SidebarWorkspace } from './types';
 import { Icon } from '../icons/Icon';
 import appIcon from '../assets/app-icon.png';
@@ -36,7 +35,7 @@ export const sidebarSearchId = 'sidebar-search';
  * 검토: the review queue's entry (review/ReviewPanel.tsx) with what is waiting as its badge. The queue is asked for once as the sidebar
  * mounts (the host reads it the first time); the host's pushes keep the badge up to date.
  */
-export const ReviewEntry = memo(function ReviewEntry() {
+export function ReviewEntry() {
   const { t, bridge } = useServices();
   const queue = useReviewQueue();
   const open = useReviewOpen();
@@ -49,7 +48,7 @@ export const ReviewEntry = memo(function ReviewEntry() {
       {count > 0 && <span className="sidebar-review-count" data-testid="sidebar-review-count" aria-label={t('review.summary', { count })}>{count}</span>}
     </button>
   );
-});
+}
 
 /** Makes a pane the active one: drawn at once, then the host's SelectLayoutSession saves it. */
 export function useChoosePane(): (id: string, method?: 'selectSession' | 'activatePane') => void {
@@ -66,7 +65,7 @@ function childMenu(call: (method: string, args?: unknown) => void, id: string, a
   return (actions ?? []).map((a) => ({ label: a.label, action: () => call('childAction', { id, action: a.action }) }));
 }
 
-const ChildCardLine = memo(function ChildCardLine({ id, card }: { id: string; card: ChildCard }) {
+function ChildCardLine({ id, card }: { id: string; card: ChildCard }) {
   const { t } = useServices();
   const call = useCall();
   return (
@@ -84,7 +83,7 @@ const ChildCardLine = memo(function ChildCardLine({ id, card }: { id: string; ca
       {card.kept && <div className="child-card-note tone-text-wait">{card.kept}</div>}
     </div>
   );
-});
+}
 
 /** MC-29: the words of a compare run's card: how many children, then how many of them run, reported, failed, merged, were discarded. */
 export function compareCardWords(card: PaneCompare, t: (key: string, subs?: Readonly<Record<string, string | number>>) => string): { title: string; counts: string } {
@@ -99,7 +98,7 @@ export function compareCardWords(card: PaneCompare, t: (key: string, subs?: Read
 }
 
 /** MC-29: a compare run's card under the pane that started it; pressed, the compare view opens. */
-const CompareCards = memo(function CompareCards({ paneId, cards }: { paneId: string; cards: readonly PaneCompare[] }) {
+function CompareCards({ paneId, cards }: { paneId: string; cards: readonly PaneCompare[] }) {
   const { t } = useServices();
   return (
     <>
@@ -116,7 +115,7 @@ const CompareCards = memo(function CompareCards({ paneId, cards }: { paneId: str
       })}
     </>
   );
-});
+}
 
 /** A pane's row (SessionIndicator): glyph, title in its weight, beta, meta line, waiting words; a delegated child's state word instead. */
 /** The sidebar width (px) under which a row's ports and pull request show as icons alone (MC-26). */
@@ -124,10 +123,51 @@ const narrowSidebar = 240;
 const sidebarDefaultWidth = 252;
 
 const PaneRow = memo(function PaneRow({ info, active, child }: { info: PaneInfo; active: boolean; child?: Extract<SidebarItem, { type: 'pane' }> }) {
-  const { t } = useServices();
+  const { t, bridge } = useServices();
   const call = useCall();
   const menu = useMenu();
   const choose = useChoosePane();
+  const [recipeDropping, setRecipeDropping] = useState(false);
+  const [recipeNote, setRecipeNote] = useState<string | null>(null);
+  const copyBot = (paneId: string) => {
+    void bridge.call<{ paneId?: string; handle?: string; error?: string }>('botCopy', { paneId }).then((answer) => {
+      if (answer?.error) { setRecipeNote(answer.error); return; }
+      if (answer?.paneId) {
+        choose(answer.paneId);
+        window.dispatchEvent(new CustomEvent<string>('mighty:show-bot', { detail: answer.paneId }));
+      }
+    }, () => setRecipeNote(t('bot.wizard.notMade')));
+  };
+  const exportRecipe = (paneId: string) => {
+    void bridge.call<{ ok?: boolean; note?: string; error?: string; cancelled?: boolean }>('botExportRecipe', { paneId }).then((answer) => {
+      if (answer?.cancelled) return;
+      if (answer?.error || answer?.note) setRecipeNote(answer.error ?? answer.note ?? null);
+    }, () => setRecipeNote(t('bot.recipe.exportFailed')));
+  };
+  const importRecipeFile = () => {
+    void bridge.call<{ ok?: boolean; error?: string; cancelled?: boolean }>('botImportRecipeFile').then((answer) => {
+      if (answer?.cancelled) return;
+      if (answer?.error) setRecipeNote(answer.error);
+    }, () => setRecipeNote(t('bot.recipe.importFailed')));
+  };
+  const importRecipeDrop = async (file: File) => {
+    if (file.size > 64 * 1024) {
+      setRecipeNote(t('bot.recipe.tooLarge', { kb: 64 }));
+      return;
+    }
+    try {
+      const text = await file.text();
+      const answer = await bridge.call<{ ok?: boolean; error?: string }>('botImportRecipeText', { text, filename: file.name });
+      if (answer?.error) setRecipeNote(answer.error);
+    } catch {
+      setRecipeNote(t('bot.recipe.importFailed'));
+    }
+  };
+  useEffect(() => {
+    if (!recipeNote) return;
+    const timer = window.setTimeout(() => setRecipeNote(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [recipeNote]);
   const narrow = useStoreSelector((state) => (state.snapshot?.sidebarWidth ?? sidebarDefaultWidth) < narrowSidebar);
   // MC-141: while the app checks or judges, the pane itself is at rest: its row says the loop goes on.
   const doing = useLoopLine(info.id);
@@ -182,53 +222,12 @@ const PaneRow = memo(function PaneRow({ info, active, child }: { info: PaneInfo;
   );
 });
 
-/** Subscribes to one pane's PaneInfo so unrelated pane status pushes never re-render sibling sidebar rows or WorkspaceGroup. */
-const WorkspacePaneItem = memo(function WorkspacePaneItem({ item, indent, active }: { item: Extract<SidebarItem, { type: 'pane' }>; indent: number; active: boolean }) {
-  const info = usePaneInfoById(item.id);
-  if (!info) return null;
-  return (
-    <div className="sidebar-child" style={{ paddingLeft: 22 + (item.depth + indent) * 16 }}>
-      <PaneRow info={info} active={active} child={item.depth > 0 ? item : undefined} />
-      {item.card && <ChildCardLine id={item.id} card={item.card} />}
-      {info.compares && info.compares.length > 0 && <CompareCards paneId={item.id} cards={info.compares} />}
-    </div>
-  );
-});
-
-const WorkspaceGroup = memo(function WorkspaceGroup({ workspace, selected, activeId, bots, dashboard }: { workspace: SidebarWorkspace; selected: boolean; activeId?: string; bots: readonly SidebarBot[]; dashboard: boolean }) {
+function WorkspaceGroup({ workspace, selected, activeId, panes, bots, dashboard }: { workspace: SidebarWorkspace; selected: boolean; activeId?: string; panes: Map<string, PaneInfo>; bots: readonly SidebarBot[]; dashboard: boolean }) {
   const { t } = useServices();
   const call = useCall();
   const menu = useMenu();
   const addMenu = useAddMenu();
   const worktreeMode = useStoreSelector((state) => state.snapshot?.workspaces.find((w) => w.id === workspace.id)?.paneWorktreeMode ?? 'ask');
-  const visibleItems = useMemo(() => workspaceItems(workspace.items ?? [], bots), [workspace.items, bots]);
-  // Track only fork-parent links for top-level panes in this workspace so unrelated pane updates never re-render WorkspaceGroup.
-  const forkLinksKey = useStoreSelector((state) => {
-    if (!workspace.expanded || visibleItems.length === 0) return '';
-    const panes = state.shell?.panes;
-    if (!panes || panes.length === 0) return '';
-    let key = '';
-    for (const item of visibleItems) {
-      if (item.type !== 'pane' || item.depth !== 0) continue;
-      const source = panes.find((p) => p.id === item.id)?.forkedFrom?.paneId;
-      if (source) key += `${item.id}>${source};`;
-    }
-    return key;
-  });
-  const nestedItems = useMemo(() => {
-    if (!workspace.expanded) return [];
-    if (!forkLinksKey) return visibleItems.map((item) => ({ item, indent: 0 }));
-    const forkMap = new Map<string, PaneInfo>();
-    for (const entry of forkLinksKey.split(';')) {
-      if (!entry) continue;
-      const sep = entry.indexOf('>');
-      if (sep <= 0) continue;
-      const id = entry.slice(0, sep);
-      const paneId = entry.slice(sep + 1);
-      forkMap.set(id, { id, forkedFrom: { paneId, title: '' } } as PaneInfo);
-    }
-    return nestForks(visibleItems, forkMap);
-  }, [workspace.expanded, visibleItems, forkLinksKey]);
   // A mirror workspace is the host's: named and shared there, it leaves when that computer stops sharing it.
   const items: MenuItem[] = workspace.mirror ? [] : [
     { label: t('menu.rename'), action: () => call('renameWorkspace', { id: workspace.id }) },
@@ -303,7 +302,7 @@ const WorkspaceGroup = memo(function WorkspaceGroup({ workspace, selected, activ
       {workspace.expanded && (
         <div className="sidebar-workspace-panes">
           {/* MC-75: its bots at work are the 봇 tab's. */}
-          {nestedItems.map(({ item, indent }) => {
+          {nestForks(workspaceItems(workspace.items ?? [], bots), panes).map(({ item, indent }) => {
             if (item.type === 'parentClosed') return (
               <div key={'closed-' + item.id} className="sidebar-child" style={{ paddingLeft: 22 + item.depth * 16 }}>
                 <div className="sidebar-parent-closed" title={item.help} aria-label={item.name} data-testid={'sidebar-parent-closed-' + item.id}>
@@ -325,8 +324,14 @@ const WorkspaceGroup = memo(function WorkspaceGroup({ workspace, selected, activ
                 {item.card && <ChildCardLine id={item.id} card={item.card} />}
               </div>
             );
+            const info = panes.get(item.id);
+            if (!info) return null;
             return (
-              <WorkspacePaneItem key={item.id} item={item} indent={indent} active={!dashboard && item.id === activeId} />
+              <div key={item.id} className="sidebar-child" style={{ paddingLeft: 22 + (item.depth + indent) * 16 }}>
+                <PaneRow info={info} active={!dashboard && item.id === activeId} child={item.depth > 0 ? item : undefined} />
+                {item.card && <ChildCardLine id={item.id} card={item.card} />}
+                {info.compares && info.compares.length > 0 && <CompareCards paneId={item.id} cards={info.compares} />}
+              </div>
             );
           })}
           <button type="button" className="sidebar-add" title={t('workspace.addPaneHelp')} aria-label={t('workspace.addPaneAccessibility', { workspace: workspace.name })}
@@ -337,10 +342,10 @@ const WorkspaceGroup = memo(function WorkspaceGroup({ workspace, selected, activ
       )}
     </section>
   );
-});
+}
 
 /** A server's header over its workspaces (M/RemoteMirrorViews.swift RemoteServerHeader): "원격 · 이름", "주소 · 상태", its dot, connect button and menu. */
-const ServerHeader = memo(function ServerHeader({ server }: { server: RemoteServer }) {
+function ServerHeader({ server }: { server: RemoteServer }) {
   const { t } = useServices();
   const call = useCall();
   const menu = useMenu();
@@ -374,7 +379,7 @@ const ServerHeader = memo(function ServerHeader({ server }: { server: RemoteServ
       </span>
     </div>
   );
-});
+}
 
 /** MC-61: the event a workspace pane row's `@name` sends so the 봇 tab shows that bot (its id the detail). */
 const showBotEvent = 'mighty:show-bot';
@@ -410,139 +415,17 @@ function stored<T extends string>(key: string, fallback: T, values: readonly T[]
  * each row its name, where it works and one line saying what it is doing; a click selects its pane, a double click its workspace, the
  * row's menu opens its settings or puts it to sleep. `focus` is a bot a pane row's `@name` asked for: brought into view and flashed.
  */
-const EMPTY_BOTS: readonly SidebarBot[] = [];
-const EMPTY_WORKSPACES: readonly SidebarWorkspace[] = [];
-
-function localDayKey(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
-}
-
-const BotRow = memo(function BotRow({
-  bot,
-  info,
-  doing,
-  kind,
-  active,
-  flashed,
-  dayKey: _dayKey,
-  onCopyBot,
-  onExportRecipe,
-  onShowWorkspace,
-}: {
-  bot: SidebarBot;
-  info: PaneInfo | undefined;
-  doing: string | undefined;
-  kind: BotKind;
-  active: boolean;
-  flashed: boolean;
-  /** Calendar date key so naturalWhen ("tomorrow HH:MM") refreshes after midnight. */
-  dayKey: string;
-  onCopyBot: (paneId: string) => void;
-  onExportRecipe: (paneId: string) => void;
-  onShowWorkspace: (id: string | undefined) => void;
-}) {
-  const { t } = useServices();
-  const call = useCall();
-  const menu = useMenu();
-  const choose = useChoosePane();
-  // MC-108: the workspace a double click selects: a workspace bot's, else the first an independent bot watches.
-  const home = bot.workspaceId ?? bot.watches?.find((w) => w.workspaceId)?.workspaceId;
-  const watching = watchWords(bot);
-  const items: MenuItem[] = [
-    // MC-144: what it waits for, what comes next, its last runs.
-    { label: t('botHome.menu'), action: () => openBotHome(bot.id) },
-    { label: t('bot.menu.edit'), action: () => call('paneBot', { paneId: bot.id }) },
-    // MC-184: its notes, the shared USER.md, the tidy and the search.
-    { label: t('bot.memory.menu'), action: () => openBotMemory(bot.id) },
-    // MC-177: duplicate this bot or export as a shareable `.mightybot.json` recipe.
-    { label: t('bot.menu.copy'), action: () => onCopyBot(bot.id) },
-    { label: t('bot.menu.exportRecipe'), action: () => onExportRecipe(bot.id) },
-    // MC-64: 재우기 / 깨우기.
-    { label: t(bot.asleep ? 'bot.menu.wake' : 'bot.menu.sleep'), action: () => call('botSleep', { paneId: bot.id, asleep: !bot.asleep }) },
-    ...(home ? [{ label: t('bot.menu.showWorkspace'), action: () => onShowWorkspace(home) }] : []),
-    // MC-108: a workspace bot made an independent one, working on in its workspace's folder.
-    ...(bot.workspaceId ? [{ label: t('bot.menu.makeIndependent'), action: () => call('botMakeIndependent', { paneId: bot.id }) }] : []),
-    // MC-73: its reports in the report box.
-    { label: t('bot.report.menu'), action: () => openReportBox(bot.handle) },
-    { label: t('menu.closePane'), action: () => call('closeSession', { id: bot.id }) },
-  ];
-  const next = naturalWhen(bot.nextRun, t);
-  const cadence = bot.nextWhen ? scheduleWords(bot.nextWhen, t) : '';
-  const state = botState(bot, info);
-  // MC-73: a bot at rest shows its last report instead (its mark, its time, its summary).
-  const report = bot.report && (state === 'idle' || state === 'asleep') ? bot.report : undefined;
-  const idleNextLine = cadence && next ? `${cadence} · ${t('bot.sidebar.nextRun', { at: next })}` : statusLine(bot, info, next, t);
-  const line = doing && state !== 'needsYou' ? doing : report ? `${statusMarks[report.status]} ${clockOf(report.at)} ${report.summary}` : state === 'idle' ? idleNextLine : statusLine(bot, info, next, t);
-  // MC-183: what it waits for, named in the hover.
-  const waitingFor = state === 'needsYou' ? info?.attention?.help || info?.attention?.text || info?.wait : undefined;
-  const waitingLine = waitingFor && waitingFor !== line ? '\n' + t('bot.sidebar.waitingFor', { what: waitingFor }) : '';
-  const jobsLine = bot.jobs ? '\n' + [t('bot.sidebar.jobs', { count: String(bot.jobs) }), cadence, next ? t('bot.sidebar.nextRun', { at: next }) : ''].filter(Boolean).join(' · ') : '';
-  return (
-    <div className="sidebar-bot-row-wrap" onContextMenu={(event) => menu.atPointer(event, items)}>
-      <button type="button" className={'sidebar-pane sidebar-bot state-' + state + (active ? ' active' : '') + (flashed ? ' flashed' : '') + (bot.asleep ? ' asleep' : '')} data-testid="sidebar-bot" data-session-id={bot.id}
-        title={t('bot.label', { handle: bot.handle }) + '\n' + line + waitingLine + jobsLine + (watching ? '\n' + t('bot.sidebar.watches', { what: watching }) : '') + (bot.folder ? '\n' + bot.folder : '') + (home ? '\n' + t('bot.sidebar.doubleClick') : '')}
-        onClick={() => choose(bot.id)} onDoubleClick={() => onShowWorkspace(home)}>
-        <StatusGlyph tone={doing && info?.tone !== 'wait' ? 'run' : info?.tone ?? 'idle'} kind={info?.kind ?? 'claude'} />
-        <span className="sidebar-pane-text">
-          <span className="sidebar-pane-line">
-            {/* MC-88: what kind of bot it is, at a glance: a folder for a workspace bot, the bot for an independent one, (MC-250) the loop's mark for a 루프봇. */}
-            <span className={'sidebar-bot-kind ' + kind} data-testid="sidebar-bot-kind" title={t(kindLabels[kind])} aria-label={t(kindLabels[kind])}>
-              <Icon name={kindIcons[kind]} size={11} weight={2} />
-            </span>
-            <span className={'sidebar-pane-title' + (info?.settled === false ? ' strong' : '')}>@{bot.handle}</span>
-            {/* MC-61: a workspace bot's workspace after its name. */}
-            {bot.workspaceId && bot.workspace && <span className="sidebar-bot-workspace" data-testid="sidebar-bot-workspace">{bot.workspace}</span>}
-            {/* MC-108: what an independent bot watches (a workspace or a GitHub repository; more in the tooltip). */}
-            {!bot.workspaceId && bot.watches?.[0] && (
-              <span className={'sidebar-bot-workspace sidebar-bot-watch ' + bot.watches[0].kind} data-testid="sidebar-bot-watch" title={t('bot.sidebar.watches', { what: watching })}>
-                <Icon name={bot.watches[0].kind === 'repo' ? 'git-branch' : 'folder'} size={10} weight={2} />
-                <span className="sidebar-bot-watch-label">{bot.watches[0].label}</span>{bot.watches.length > 1 && <span>+{bot.watches.length - 1}</span>}
-              </span>
-            )}
-            {/* MC-64: asleep, or the next scheduled run (when the line says something else). */}
-            {bot.asleep && <span className="sidebar-bot-sleep" aria-label={t('bot.sidebar.asleep')} data-testid="sidebar-bot-asleep">💤</span>}
-            {!bot.asleep && next && state !== 'idle' && <span className="sidebar-bot-next" data-testid="sidebar-bot-next">⏰ {next}</span>}
-            {state === 'needsYou' && <span className="sidebar-attention-dot" title={info?.attention?.help ?? line} aria-label={info?.attention?.help ?? line} />}
-            {bot.report?.unread && state !== 'needsYou' && <span className="sidebar-report-unread" title={t('bot.report.unread')} aria-label={t('bot.report.unread')} />}
-          </span>
-          {/* MC-68: what it is doing, in one line. */}
-          <span className="sidebar-pane-meta">
-            {info?.agent && <ProviderMark provider={info.agent} size={11} />}
-            <span className={'sidebar-pane-detail sidebar-bot-line' + (state === 'needsYou' ? ' tone-text-wait' : '')} data-testid="sidebar-bot-line">{line}</span>
-          </span>
-        </span>
-      </button>
-      {/* MC-176: quick shortcut from the sidebar bot row to the bot home panel. */}
-      <button type="button" className="icon-button sidebar-bot-home-btn" data-testid="sidebar-bot-home"
-        title={t('botHome.menu')} aria-label={t('botHome.menu')} onClick={() => openBotHome(bot.id)}>
-        <Icon name="sliders-horizontal" size={12} />
-      </button>
-    </div>
-  );
-});
-
-const BotTab = memo(function BotTab({ bots, activeId, search, workspaces, focus, onFocused }: {
-  bots: readonly SidebarBot[]; activeId: string | undefined; search: string; workspaces: readonly SidebarWorkspace[];
+function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }: {
+  bots: SidebarBot[]; panes: Map<string, PaneInfo>; activeId: string | undefined; search: string; workspaces: SidebarWorkspace[];
   focus: string | undefined; onFocused: () => void;
 }) {
   const { t, bridge } = useServices();
-  const panes = usePaneInfo();
   const call = useCall();
   const menu = useMenu();
   const choose = useChoosePane();
   const [recipeDropping, setRecipeDropping] = useState(false);
   const [recipeNote, setRecipeNote] = useState<string | null>(null);
-  // Refresh naturalWhen ("tomorrow HH:MM") across midnight without re-rendering during the day.
-  const [dayKey, setDayKey] = useState(localDayKey);
-  useEffect(
-    () => startVisibleInterval(60_000, () => setDayKey((prev) => {
-      const next = localDayKey();
-      return next === prev ? prev : next;
-    }), { immediate: false, runOnResume: true }),
-    [],
-  );
-  const copyBot = useCallback((paneId: string) => {
+  const copyBot = (paneId: string) => {
     void bridge.call<{ paneId?: string; handle?: string; error?: string }>('botCopy', { paneId }).then((answer) => {
       if (answer?.error) { setRecipeNote(answer.error); return; }
       if (answer?.paneId) {
@@ -550,19 +433,19 @@ const BotTab = memo(function BotTab({ bots, activeId, search, workspaces, focus,
         window.dispatchEvent(new CustomEvent<string>('mighty:show-bot', { detail: answer.paneId }));
       }
     }, () => setRecipeNote(t('bot.wizard.notMade')));
-  }, [bridge, choose, t]);
-  const exportRecipe = useCallback((paneId: string) => {
+  };
+  const exportRecipe = (paneId: string) => {
     void bridge.call<{ ok?: boolean; note?: string; error?: string; cancelled?: boolean }>('botExportRecipe', { paneId }).then((answer) => {
       if (answer?.cancelled) return;
       if (answer?.error || answer?.note) setRecipeNote(answer.error ?? answer.note ?? null);
     }, () => setRecipeNote(t('bot.recipe.exportFailed')));
-  }, [bridge, t]);
-  const importRecipeFile = useCallback(() => {
+  };
+  const importRecipeFile = () => {
     void bridge.call<{ ok?: boolean; error?: string; cancelled?: boolean }>('botImportRecipeFile').then((answer) => {
       if (answer?.cancelled) return;
       if (answer?.error) setRecipeNote(answer.error);
     }, () => setRecipeNote(t('bot.recipe.importFailed')));
-  }, [bridge, t]);
+  };
   const importRecipeDrop = async (file: File) => {
     if (file.size > 64 * 1024) {
       setRecipeNote(t('bot.recipe.tooLarge', { kb: 64 }));
@@ -599,19 +482,19 @@ const BotTab = memo(function BotTab({ bots, activeId, search, workspaces, focus,
     setClosed(next);
     try { window.localStorage.setItem(botCategoriesClosedKey, JSON.stringify(next)); } catch { /* storage off: this session only */ }
   };
-  const showWorkspace = useCallback((id: string | undefined) => {
+  const showWorkspace = (id: string | undefined) => {
     if (!id) return;
     switchSidebarTab('workspaces');
     call('selectWorkspace', { id });
     if (workspaces.some((w) => w.id === id && !w.expanded)) call('toggleDisclosure', { id });
     // Once the list has drawn the workspace's open group, its row is brought into view.
     window.requestAnimationFrame(() => document.querySelector(`[data-workspace-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
-  }, [call, workspaces]);
+  };
   // MC-89: every bot is listed; the tab has no "at work only" view.
-  const shown = useMemo(() => bots.filter((bot) => botMatches(bot, panes.get(bot.id), search)), [bots, panes, search]);
-  const groups: { key: string; label: string; bots: SidebarBot[] }[] = useMemo(() => (grouping === 'state'
+  const shown = bots.filter((bot) => botMatches(bot, panes.get(bot.id), search));
+  const groups: { key: string; label: string; bots: SidebarBot[] }[] = grouping === 'state'
     ? groupByState(shown, panes).map((group) => ({ key: 'state:' + group.state, label: stateTitles[group.state], bots: group.bots }))
-    : groupByKind(shown, panes, loopBots).map((group) => ({ key: kindKeys[group.kind], label: kindLabels[group.kind], bots: group.bots }))), [grouping, shown, panes, loopBots]);
+    : groupByKind(shown, panes, loopBots).map((group) => ({ key: kindKeys[group.kind], label: kindLabels[group.kind], bots: group.bots }));
   // MC-61: a pane row's `@name` asks for its bot: shown, its group opened, the row brought into view and flashed.
   const [flashed, setFlashed] = useState<string | undefined>();
   useEffect(() => {
@@ -631,6 +514,85 @@ const BotTab = memo(function BotTab({ bots, activeId, search, workspaces, focus,
     return () => window.clearTimeout(timer);
   }, [flashed]);
   const loopLine = useLoopLines();
+  const row = (bot: SidebarBot) => {
+    const info = panes.get(bot.id);
+    const doing = loopLine(bot.id);
+    const kind = botKind(bot, loopBots);
+    // MC-108: the workspace a double click selects: a workspace bot's, else the first an independent bot watches.
+    const home = bot.workspaceId ?? bot.watches?.find((w) => w.workspaceId)?.workspaceId;
+    const watching = watchWords(bot);
+    const items: MenuItem[] = [
+      // MC-144: what it waits for, what comes next, its last runs.
+      { label: t('botHome.menu'), action: () => openBotHome(bot.id) },
+      { label: t('bot.menu.edit'), action: () => call('paneBot', { paneId: bot.id }) },
+      // MC-184: its notes, the shared USER.md, the tidy and the search.
+      { label: t('bot.memory.menu'), action: () => openBotMemory(bot.id) },
+      // MC-177: duplicate this bot or export as a shareable `.mightybot.json` recipe.
+      { label: t('bot.menu.copy'), action: () => copyBot(bot.id) },
+      { label: t('bot.menu.exportRecipe'), action: () => exportRecipe(bot.id) },
+      // MC-64: 재우기 / 깨우기.
+      { label: t(bot.asleep ? 'bot.menu.wake' : 'bot.menu.sleep'), action: () => call('botSleep', { paneId: bot.id, asleep: !bot.asleep }) },
+      ...(home ? [{ label: t('bot.menu.showWorkspace'), action: () => showWorkspace(home) }] : []),
+      // MC-108: a workspace bot made an independent one, working on in its workspace's folder.
+      ...(bot.workspaceId ? [{ label: t('bot.menu.makeIndependent'), action: () => call('botMakeIndependent', { paneId: bot.id }) }] : []),
+      // MC-73: its reports in the report box.
+      { label: t('bot.report.menu'), action: () => openReportBox(bot.handle) },
+      { label: t('menu.closePane'), action: () => call('closeSession', { id: bot.id }) },
+    ];
+    const next = naturalWhen(bot.nextRun, t);
+    const cadence = bot.nextWhen ? scheduleWords(bot.nextWhen, t) : '';
+    const state = botState(bot, info);
+    // MC-73: a bot at rest shows its last report instead (its mark, its time, its summary).
+    const report = bot.report && (state === 'idle' || state === 'asleep') ? bot.report : undefined;
+    const idleNextLine = cadence && next ? `${cadence} · ${t('bot.sidebar.nextRun', { at: next })}` : statusLine(bot, info, next, t);
+    const line = doing && state !== 'needsYou' ? doing : report ? `${statusMarks[report.status]} ${clockOf(report.at)} ${report.summary}` : state === 'idle' ? idleNextLine : statusLine(bot, info, next, t);
+    // MC-183: what it waits for, named in the hover.
+    const waitingFor = state === 'needsYou' ? info?.attention?.help || info?.attention?.text || info?.wait : undefined;
+    const waitingLine = waitingFor && waitingFor !== line ? '\n' + t('bot.sidebar.waitingFor', { what: waitingFor }) : '';
+    const jobsLine = bot.jobs ? '\n' + [t('bot.sidebar.jobs', { count: String(bot.jobs) }), cadence, next ? t('bot.sidebar.nextRun', { at: next }) : ''].filter(Boolean).join(' · ') : '';
+    return (
+      <div key={bot.id} className="sidebar-bot-row-wrap" onContextMenu={(event) => menu.atPointer(event, items)}>
+        <button type="button" className={'sidebar-pane sidebar-bot state-' + state + (bot.id === activeId ? ' active' : '') + (bot.id === flashed ? ' flashed' : '') + (bot.asleep ? ' asleep' : '')} data-testid="sidebar-bot" data-session-id={bot.id}
+          title={t('bot.label', { handle: bot.handle }) + '\n' + line + waitingLine + jobsLine + (watching ? '\n' + t('bot.sidebar.watches', { what: watching }) : '') + (bot.folder ? '\n' + bot.folder : '') + (home ? '\n' + t('bot.sidebar.doubleClick') : '')}
+          onClick={() => choose(bot.id)} onDoubleClick={() => showWorkspace(home)}>
+          <StatusGlyph tone={doing && info?.tone !== 'wait' ? 'run' : info?.tone ?? 'idle'} kind={info?.kind ?? 'claude'} />
+          <span className="sidebar-pane-text">
+            <span className="sidebar-pane-line">
+              {/* MC-88: what kind of bot it is, at a glance: a folder for a workspace bot, the bot for an independent one, (MC-250) the loop's mark for a 루프봇. */}
+              <span className={'sidebar-bot-kind ' + kind} data-testid="sidebar-bot-kind" title={t(kindLabels[kind])} aria-label={t(kindLabels[kind])}>
+                <Icon name={kindIcons[kind]} size={11} weight={2} />
+              </span>
+              <span className={'sidebar-pane-title' + (info?.settled === false ? ' strong' : '')}>@{bot.handle}</span>
+              {/* MC-61: a workspace bot's workspace after its name. */}
+              {bot.workspaceId && bot.workspace && <span className="sidebar-bot-workspace" data-testid="sidebar-bot-workspace">{bot.workspace}</span>}
+              {/* MC-108: what an independent bot watches (a workspace or a GitHub repository; more in the tooltip). */}
+              {!bot.workspaceId && bot.watches?.[0] && (
+                <span className={'sidebar-bot-workspace sidebar-bot-watch ' + bot.watches[0].kind} data-testid="sidebar-bot-watch" title={t('bot.sidebar.watches', { what: watching })}>
+                  <Icon name={bot.watches[0].kind === 'repo' ? 'git-branch' : 'folder'} size={10} weight={2} />
+                  <span className="sidebar-bot-watch-label">{bot.watches[0].label}</span>{bot.watches.length > 1 && <span>+{bot.watches.length - 1}</span>}
+                </span>
+              )}
+              {/* MC-64: asleep, or the next scheduled run (when the line says something else). */}
+              {bot.asleep && <span className="sidebar-bot-sleep" aria-label={t('bot.sidebar.asleep')} data-testid="sidebar-bot-asleep">💤</span>}
+              {!bot.asleep && next && state !== 'idle' && <span className="sidebar-bot-next" data-testid="sidebar-bot-next">⏰ {next}</span>}
+              {state === 'needsYou' && <span className="sidebar-attention-dot" title={info?.attention?.help ?? line} aria-label={info?.attention?.help ?? line} />}
+              {bot.report?.unread && state !== 'needsYou' && <span className="sidebar-report-unread" title={t('bot.report.unread')} aria-label={t('bot.report.unread')} />}
+            </span>
+            {/* MC-68: what it is doing, in one line. */}
+            <span className="sidebar-pane-meta">
+              {info?.agent && <ProviderMark provider={info.agent} size={11} />}
+              <span className={'sidebar-pane-detail sidebar-bot-line' + (state === 'needsYou' ? ' tone-text-wait' : '')} data-testid="sidebar-bot-line">{line}</span>
+            </span>
+          </span>
+        </button>
+        {/* MC-176: quick shortcut from the sidebar bot row to the bot home panel. */}
+        <button type="button" className="icon-button sidebar-bot-home-btn" data-testid="sidebar-bot-home"
+          title={t('botHome.menu')} aria-label={t('botHome.menu')} onClick={() => openBotHome(bot.id)}>
+          <Icon name="sliders-horizontal" size={12} />
+        </button>
+      </div>
+    );
+  };
   const options: MenuItem[] = [
     { label: (grouping === 'kind' ? '✓ ' : '    ') + t('bot.sidebar.groupByKind'), action: () => setGrouping('kind') },
     { label: (grouping === 'state' ? '✓ ' : '    ') + t('bot.sidebar.groupByState'), action: () => setGrouping('state') },
@@ -706,25 +668,7 @@ const BotTab = memo(function BotTab({ bots, activeId, search, workspaces, focus,
               <span className="sidebar-bot-category-title">{t(group.label)}</span>
               <span className="sidebar-section-count">{group.bots.length}</span>
             </button>
-            {!folded && (
-              <div className="sidebar-bot-category-rows">
-                {group.bots.map((bot) => (
-                  <BotRow
-                    key={bot.id}
-                    bot={bot}
-                    info={panes.get(bot.id)}
-                    doing={loopLine(bot.id)}
-                    kind={botKind(bot, loopBots)}
-                    active={bot.id === activeId}
-                    flashed={bot.id === flashed}
-                    dayKey={dayKey}
-                    onCopyBot={copyBot}
-                    onExportRecipe={exportRecipe}
-                    onShowWorkspace={showWorkspace}
-                  />
-                ))}
-              </div>
-            )}
+            {!folded && <div className="sidebar-bot-category-rows">{group.bots.map(row)}</div>}
           </div>
         );
       })}
@@ -736,10 +680,10 @@ const BotTab = memo(function BotTab({ bots, activeId, search, workspaces, focus,
       )}
     </div>
   );
-});
+}
 
 /** MC-68 / MC-119 / MC-228: the sidebar's tabs, 워크스페이스, (when botsEnabled) 봇, and (when loopsEnabled) 루프. */
-const SidebarTabs = memo(function SidebarTabs({ tab, onTab, workspaceCount, botsEnabled, botCount, needsYou, working, loopsEnabled, loopCount, loopsWaiting, loopsRunning }: {
+function SidebarTabs({ tab, onTab, workspaceCount, botsEnabled, botCount, needsYou, working, loopsEnabled, loopCount, loopsWaiting, loopsRunning }: {
   tab: SidebarTab; onTab: (tab: SidebarTab) => void; workspaceCount: number; botsEnabled: boolean; botCount: number; needsYou: number; working: number;
   loopsEnabled: boolean; loopCount: number; loopsWaiting: number; loopsRunning: number;
 }) {
@@ -788,49 +732,24 @@ const SidebarTabs = memo(function SidebarTabs({ tab, onTab, workspaceCount, bots
       </div>
     </div>
   );
-});
+}
 
-export const Sidebar = memo(function Sidebar({ selectedLoopId = null }: { selectedLoopId?: string | null }) {
+export function Sidebar({ selectedLoopId = null }: { selectedLoopId?: string | null } = {}) {
   const { t } = useServices();
-  const {
-    hasSnapshot, hasShell, activeWorkspaceId, theme, activeId, botsEnabled, loopsEnabled,
-    dashboard, workspaces, servers, entryCounts, bots, version,
-  } = useStoreSelector(
+  const { hasSnapshot, activeWorkspaceId, theme, activeId, botsEnabled, loopsEnabled, loops } = useStoreSelector(
     (state) => ({
       hasSnapshot: state.snapshot !== null,
-      hasShell: state.shell !== null,
       activeWorkspaceId: state.snapshot?.activeWorkspaceId,
       theme: state.snapshot?.theme,
       activeId: activeSessionId(state),
       botsEnabled: state.snapshot?.botsEnabled !== false,
       loopsEnabled: state.loops.enabled,
-      dashboard: state.shell?.dashboard !== undefined,
-      workspaces: state.shell?.workspaces ?? EMPTY_WORKSPACES,
-      servers: state.shell?.servers,
-      entryCounts: state.shell?.entry,
-      bots: state.shell?.bots ?? EMPTY_BOTS,
-      version: state.shell?.version ?? '',
+      loops: state.loops.loops,
     }),
     shallowEqual,
   );
-  // Select only aggregate tab badges so individual pane or loop updates that keep counts unchanged skip Sidebar re-renders.
-  const counts = useStoreSelector(
-    (state) => {
-      const botList = state.shell?.bots;
-      if (!botList || botList.length === 0) return { needsYou: 0, working: 0 };
-      const paneMap = new Map((state.shell?.panes ?? []).map((p) => [p.id, p]));
-      const c = botCounts(botList, paneMap);
-      return { needsYou: c.needsYou, working: c.working };
-    },
-    shallowEqual,
-  );
-  const lCounts = useStoreSelector(
-    (state) => {
-      if (!state.loops.enabled || state.loops.loops.length === 0) return { total: 0, completed: 0, waiting: 0, running: 0 };
-      return loopCounts(state.loops.loops);
-    },
-    shallowEqual,
-  );
+  const shell = useShell();
+  const panes = usePaneInfo();
   const call = useCall();
   const menu = useMenu();
   const addChoices = useWorkspaceAddChoices();
@@ -840,7 +759,6 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null }: { select
   const [tab, setTab] = useState<SidebarTab>('workspaces');
   const [focusBot, setFocusBot] = useState<string | undefined>();
   const chooseTab = useCallback((next: SidebarTab) => setTab(next), []);
-  const clearFocusBot = useCallback(() => setFocusBot(undefined), []);
   useEffect(() => {
     if (!loopsEnabled && tab === 'loops') setTab('workspaces');
     if (!botsEnabled && tab === 'bots') setTab('workspaces');
@@ -861,28 +779,19 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null }: { select
     window.addEventListener(showBotEvent, onShow);
     return () => { window.removeEventListener(sidebarTabEvent, onTab); window.removeEventListener(showBotEvent, onShow); };
   }, [botsEnabled, chooseTab, loopsEnabled]);
-  const searching = search.trim().length > 0;
-  const rawBotMatchCount = useStoreSelector(
-    (state) => {
-      if (!searching || !state.shell?.bots?.length) return 0;
-      const paneMap = new Map((state.shell.panes ?? []).map((p) => [p.id, p]));
-      return state.shell.bots.filter((bot) => botMatches(bot, paneMap.get(bot.id), search)).length;
-    },
-    Object.is,
-    !searching,
-  );
-  const rawLoopMatchCount = useStoreSelector(
-    (state) => (searching && state.loops.enabled ? state.loops.loops.filter((loop) => loopMatches(loop, search)).length : 0),
-    Object.is,
-    !searching,
-  );
-  const botMatchCount = searching ? rawBotMatchCount : 0;
-  const loopMatchCount = searching ? rawLoopMatchCount : 0;
-  const groups = useMemo(() => sidebarGroups(workspaces, servers, search), [workspaces, servers, search]);
-  if (!hasSnapshot || !hasShell || !entryCounts) return <nav className="sidebar" />;
+  if (!hasSnapshot || !shell) return <nav className="sidebar" />;
+  const dashboard = shell.dashboard !== undefined;
+  const groups = sidebarGroups(shell.workspaces, shell.servers, search);
   const listed = groups.local;
+  const entryCounts = shell.entry;
+  const bots = shell.bots ?? [];
+  const counts = botCounts(bots, panes);
+  const lCounts = loopCounts(loops);
+  const searching = search.trim().length > 0;
   // MC-68: what the search finds in the tab not shown.
   const workspaceMatches = listed.length + groups.servers.reduce((n, g) => n + g.workspaces.length, 0);
+  const botMatchCount = searching ? bots.filter((bot) => botMatches(bot, panes.get(bot.id), search)).length : 0;
+  const loopMatchCount = searching && loopsEnabled ? loops.filter((loop) => loopMatches(loop, search)).length : 0;
   return (
     <nav className="sidebar" aria-label={t('sidebar.workspacesHeader')} data-testid="sidebar">
       <div className="sidebar-search">
@@ -933,7 +842,7 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null }: { select
               <div className="sidebar-empty">{t(searching ? 'sidebar.noSearchResults' : 'dashboard.empty')}</div>
             )}
             {listed.map((workspace) => (
-              <WorkspaceGroup key={workspace.id} workspace={workspace} bots={bots} activeId={activeId} dashboard={dashboard}
+              <WorkspaceGroup key={workspace.id} workspace={workspace} panes={panes} bots={bots} activeId={activeId} dashboard={dashboard}
                 selected={!dashboard && activeWorkspaceId === workspace.id} />
             ))}
             {/* Each connected computer's shared workspaces under its own header (the remote mirror). */}
@@ -941,15 +850,15 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null }: { select
               <div key={group.server.id} className="sidebar-server-group" data-testid="sidebar-server-group">
                 <ServerHeader server={group.server} />
                 {group.workspaces.map((workspace) => (
-                  <WorkspaceGroup key={workspace.id} workspace={workspace} bots={bots} activeId={activeId} dashboard={dashboard}
+                  <WorkspaceGroup key={workspace.id} workspace={workspace} panes={panes} bots={bots} activeId={activeId} dashboard={dashboard}
                     selected={!dashboard && activeWorkspaceId === workspace.id} />
                 ))}
               </div>
             ))}
           </div>
         ) : tab === 'bots' ? (
-          <BotTab bots={bots} activeId={dashboard ? undefined : activeId} search={search} workspaces={workspaces}
-            focus={focusBot} onFocused={clearFocusBot} />
+          <BotTab bots={bots} panes={panes} activeId={dashboard ? undefined : activeId} search={search} workspaces={shell.workspaces}
+            focus={focusBot} onFocused={() => setFocusBot(undefined)} />
         ) : (
           <LoopTab search={search} selectedLoopId={selectedLoopId} />
         )}
@@ -968,7 +877,7 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null }: { select
         <img className="sidebar-app-icon" src={appIcon} width={20} height={20} alt="" />
         <span className="sidebar-brand">
           <span className="sidebar-brand-line"><span className="sidebar-brand-name">Mighty Code</span><BetaBadge /></span>
-          <span className="sidebar-version mono" title={t('tooltip.sidebar.version', { version })}>v{version}</span>
+          <span className="sidebar-version mono" title={t('tooltip.sidebar.version', { version: shell.version })}>v{shell.version}</span>
         </span>
         <button type="button" className="icon-button sidebar-footer-button" title={t('tooltip.sidebar.help')} aria-label={t('menu.help')} onClick={() => call('openHelp')}><Icon name="circle-question-mark" size={15} /></button>
         <button type="button" className="icon-button sidebar-footer-button" title={t(theme === 'light' ? 'tooltip.sidebar.themeToDark' : 'tooltip.sidebar.themeToLight')} aria-label={t('sidebar.toggleTheme')} data-testid="theme-toggle"
@@ -979,4 +888,4 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null }: { select
       </footer>
     </nav>
   );
-});
+}
