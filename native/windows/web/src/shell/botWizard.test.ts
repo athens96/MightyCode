@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ServicesContext, type AppServices } from '../app/context';
 import { translator } from '../i18n/locale';
-import { DraftSummaryCard, LimitsStep, TriggerActions, WhenStep } from './BotWizard';
+import { BotWizardWordsBox, DraftSummaryCard, LimitsStep, PromptStep, TriggerActions, WhenStep } from './BotWizard';
 import botWizardCss from './botWizard.css?raw';
 import { choicesFor, choicesFromDraft, newExtra, quickChoicesFor, type HostRule, type WizardChoices, type WizardModel, type WizardTemplate } from './botWizardRules';
 
@@ -185,5 +185,45 @@ describe('easy permission presets, quick create and one-sentence draft summary (
     expect(prefilled.budget).toBe(5);
     expect(prefilled.extra).toHaveLength(1);
     expect(prefilled.extra[0]?.kind).toBe('schedule');
+  });
+});
+
+describe('voice input mics in BotWizard (MC-292)', () => {
+  const drawWithVoice = (voiceEnabled: boolean, element: ReturnType<typeof createElement>) => {
+    const store = {
+      getState: () => ({ snapshot: { voiceEnabled } }),
+      subscribe: () => () => {},
+    };
+    const svc = { t: translator([ko as Record<string, string>]), store } as unknown as AppServices;
+    return renderToStaticMarkup(createElement(ServicesContext.Provider, { value: svc }, element));
+  };
+
+  it('shows VoiceFieldMic on step 1 one-sentence input when voice is on and hides it when off', () => {
+    const props = {
+      words: '',
+      drafting: false,
+      committingDraft: false,
+      draftPreview: null,
+      fallbackName: '콩이',
+      onWordsChange: () => {},
+      onImportRecipe: () => {},
+      onDraft: () => {},
+      onCreateNow: () => {},
+      onCustomize: () => {},
+      onDismissDraft: () => {},
+    };
+    expect(drawWithVoice(true, createElement(BotWizardWordsBox, props))).toContain('data-testid="bot-wizard-words-mic"');
+    expect(drawWithVoice(false, createElement(BotWizardWordsBox, props))).not.toContain('data-testid="bot-wizard-words-mic"');
+  });
+
+  it('shows VoiceFieldMic on instructions and prompt textareas when voice is on and hides both when off', () => {
+    const c = choicesFor(model, template);
+    const onHtml = drawWithVoice(true, createElement(PromptStep, { template, choices: c, onChange: () => {} }));
+    expect(onHtml).toContain('data-testid="bot-wizard-instructions-mic"');
+    expect(onHtml).toContain('data-testid="bot-wizard-prompt-mic"');
+
+    const offHtml = drawWithVoice(false, createElement(PromptStep, { template, choices: c, onChange: () => {} }));
+    expect(offHtml).not.toContain('data-testid="bot-wizard-instructions-mic"');
+    expect(offHtml).not.toContain('data-testid="bot-wizard-prompt-mic"');
   });
 });
