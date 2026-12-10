@@ -826,9 +826,8 @@ async fn start_request(
     if queued {
         request.permission_mode_override = permission_override;
     }
-    // MC-179: capture a non-Git bot folder snapshot synchronously BEFORE sending the request, keyed by run_id.
-    let direct_run_id = request.graph_run_id.get_or_insert_with(mighty_core::wire::new_id).clone();
-    let captured_direct = crate::bot_snapshot::capture_for_direct_run(host, id, &direct_run_id, text).await;
+    // MC-179: capture a non-Git bot folder snapshot synchronously BEFORE sending the request (never mutating `graph_run_id`).
+    let direct_snapshot = crate::bot_snapshot::capture_for_direct_run(host, id, text).await;
     let ids = || {
         let made = lock(&receipt);
         Started::Now(made.entry_id.clone(), made.graph_run_id.clone())
@@ -846,8 +845,10 @@ async fn start_request(
             Err(error) => Started::Failed(error.message().to_string()),
         },
     };
-    if captured_direct && matches!(outcome, Started::NotStarted | Started::Failed(_)) {
-        crate::bot_snapshot::discard_direct_run(host, &direct_run_id).await;
+    if let Some(snapshot_id) = direct_snapshot
+        && matches!(outcome, Started::NotStarted | Started::Failed(_))
+    {
+        crate::bot_snapshot::discard_direct_run(host, id, &snapshot_id).await;
     }
     outcome
 }

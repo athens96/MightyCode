@@ -4,7 +4,7 @@
 //! repository (standalone bot folders `<data>/bots/<handle>` or ordinary document folders). Git repositories continue to use
 //! the existing Git checkpoint machinery untouched.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -21,82 +21,45 @@ use crate::methods::text as arg;
 /// Subdirectory under `<data_dir>` holding non-Git bot folder snapshots.
 pub const STORE_DIR: &str = "bot-snapshots";
 
-/// Maximum finished run ids retained in [`DirectCaptureBook`] to guard against late registrations.
-const MAX_FINISHED_RUN_IDS: usize = 512;
-
-#[derive(Debug, Clone)]
-struct ActiveDirectCapture {
-    pane_id: String,
-    snapshot_id: String,
-}
-
-/// Tracks pre-turn snapshots for direct (non-automation) bot turns, keyed strictly by `run_id`.
+/// Tracks pending pre-turn snapshots for direct (non-automation) bot turns, keyed by `pane_id`.
 ///
-/// Invariants (MC-179 review #2):
-/// - Captures are keyed by `run_id`, never just by `pane_id`.
-/// - If a turn finishes before a capture registers, `register_capture` rejects it so the caller deletes the stale snapshot dir.
-/// - Finishing a second turn can NEVER finalize or reuse a stale capture from an earlier turn.
+/// Invariants (MC-179 r3):
+/// - Works for EVERY provider (including providers outside `GRAPH_PROVIDERS`, where `Service::start` sets `graph_run_id = None`).
+/// - Does not depend on `graph_run_id`, which `mighty-run::Service::start` overwrites after `start_run`.
+/// - Because direct capture runs synchronously before send and a pane executes one turn at a time, registering a new capture for
+///   `pane_id` replaces and returns any older stale pending capture so the caller deletes its directory immediately — keeping the
+///   book strictly bounded to at most one pending capture per pane.
+/// - `discard` removes the pending capture when sending fails or does not start, leaving nothing behind.
 #[derive(Debug, Default)]
 pub(crate) struct DirectCaptureBook {
-    by_run: HashMap<String, ActiveDirectCapture>,
-    latest_run_by_pane: HashMap<String, String>,
-    finished_runs: HashSet<String>,
-    finished_order: VecDeque<String>,
+    by_pane: HashMap<String, String>,
 }
 
 impl DirectCaptureBook {
-    fn mark_finished(&mut self, run_id: &str) {
-        if self.finished_runs.insert(run_id.to_string()) {
-            self.finished_order.push_back(run_id.to_string());
-            while self.finished_order.len() > MAX_FINISHED_RUN_IDS {
-                if let Some(evicted) = self.finished_order.pop_front() {
-                    self.finished_runs.remove(&evicted);
-                }
-            }
+    /// Registers a completed synchronous capture for `pane_id`.
+    /// Returns any displaced older pending `snapshot_id` for that pane so the caller can delete its directory immediately.
+    pub(crate) fn register_capture(&mut self, pane_id: &str, snapshot_id: String) -> Option<String> {
+        self.by_pane.insert(pane_id.to_string(), snapshot_id)
+    }
+
+    /// Takes the pane's pending direct capture when its turn finishes.
+    pub(crate) fn take_for_finish(&mut self, pane_id: &str) -> Option<String> {
+        self.by_pane.remove(pane_id)
+    }
+
+    /// Discards the pane's pending capture when sending failed or did not start (only if it still matches `snapshot_id`).
+    pub(crate) fn discard(&mut self, pane_id: &str, snapshot_id: &str) -> bool {
+        if self.by_pane.get(pane_id).is_some_and(|cur| cur == snapshot_id) {
+            self.by_pane.remove(pane_id);
+            true
+        } else {
+            false
         }
     }
 
-    /// Registers a completed capture for `(pane_id, run_id)`.
-    /// Returns `Err(())` if `run_id` has already finished (caller must discard the snapshot on disk).
-    pub(crate) fn register_capture(&mut self, pane_id: &str, run_id: &str, snapshot_id: String) -> Result<(), ()> {
-        if self.finished_runs.contains(run_id) {
-            return Err(());
-        }
-        self.by_run.insert(run_id.to_string(), ActiveDirectCapture { pane_id: pane_id.to_string(), snapshot_id });
-        self.latest_run_by_pane.insert(pane_id.to_string(), run_id.to_string());
-        Ok(())
-    }
-
-    /// Notes that `run_id` started on `pane_id` (updates the pane's latest run id even if no snapshot was captured).
-    pub(crate) fn note_run_started(&mut self, pane_id: &str, run_id: &str) {
-        if !self.finished_runs.contains(run_id) {
-            self.latest_run_by_pane.insert(pane_id.to_string(), run_id.to_string());
-        }
-    }
-
-    /// Marks the turn finished and pops ONLY the snapshot belonging to that `run_id`.
-    pub(crate) fn finish_run(&mut self, pane_id: &str, run_id: Option<&str>) -> Option<String> {
-        let resolved = match run_id.filter(|r| !r.is_empty()) {
-            Some(id) => {
-                if self.latest_run_by_pane.get(pane_id).is_some_and(|cur| cur == id) {
-                    self.latest_run_by_pane.remove(pane_id);
-                }
-                id.to_string()
-            }
-            None => self.latest_run_by_pane.remove(pane_id)?,
-        };
-        self.mark_finished(&resolved);
-        self.by_run.remove(&resolved).map(|entry| entry.snapshot_id)
-    }
-
-    /// Discards an unused capture (for example when starting the run failed or was rejected).
-    pub(crate) fn discard_run(&mut self, run_id: &str) -> Option<String> {
-        self.mark_finished(run_id);
-        let removed = self.by_run.remove(run_id)?;
-        if self.latest_run_by_pane.get(&removed.pane_id).is_some_and(|cur| cur == run_id) {
-            self.latest_run_by_pane.remove(&removed.pane_id);
-        }
-        Some(removed.snapshot_id)
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.by_pane.len()
     }
 }
 
@@ -243,82 +206,72 @@ pub async fn finalize_for_record(host: &Arc<Host>, pane_id: &str, record_id: &st
 }
 
 /// Captures a pre-turn snapshot synchronously (blocking the request start until complete) for a direct (non-automation) bot turn,
-/// keyed strictly by `run_id`. Returns `true` if a capture was registered and must be discarded if the run fails to start.
-pub async fn capture_for_direct_run(host: &Arc<Host>, pane_id: &str, run_id: &str, input: &str) -> bool {
-    if !host.writes() || host.smoke.is_some() || run_id.is_empty() {
-        return false;
+/// keyed by `pane_id`. Replaces and deletes any older stale pending capture for that pane.
+/// Returns `Some(snapshot_id)` so the caller can call [`discard_direct_run`] if the send fails or does not start.
+pub async fn capture_for_direct_run(host: &Arc<Host>, pane_id: &str, input: &str) -> Option<String> {
+    if !host.writes() || host.smoke.is_some() {
+        return None;
     }
     // Automation runs own their own synchronous capture via `capture_for_record`.
     if lock(&ACTIVE_RECORD_BY_PANE).contains_key(pane_id) {
-        return false;
+        return None;
     }
-    let Some((handle, folder)) = bot_non_git_folder(host, pane_id) else { return false };
+    let (handle, folder) = bot_non_git_folder(host, pane_id)?;
     let root = store_root(&host.data_dir);
     let label = mighty_core::normalize::shortened(input);
-    let meta = SnapshotMeta {
-        bot_handle: Some(handle.clone()),
-        pane_id: Some(pane_id.to_string()),
-        run_id: Some(run_id.to_string()),
-        record_id: None,
-        label,
-    };
+    let meta = SnapshotMeta { bot_handle: Some(handle.clone()), pane_id: Some(pane_id.to_string()), run_id: None, record_id: None, label };
     let capture_root = root.clone();
-    let captured =
+    let outcome =
         tauri::async_runtime::spawn_blocking(move || folder_snapshot::capture(&capture_root, &folder, SnapshotLimits::default(), meta))
             .await
             .ok()
-            .and_then(Result::ok);
-    let Some(outcome) = captured else { return false };
+            .and_then(Result::ok)?;
     let id = outcome.id().to_string();
-    let registered = lock(&DIRECT_BOOK).register_capture(pane_id, run_id, id.clone());
-    if registered.is_err() {
-        // The run already finished before registration — discard the stale snapshot dir immediately.
-        let stale = root.join(&id);
+    let displaced = lock(&DIRECT_BOOK).register_capture(pane_id, id.clone());
+    if let Some(old_id) = displaced {
+        let stale = root.join(old_id);
         let _ = tauri::async_runtime::spawn_blocking(move || std::fs::remove_dir_all(stale)).await;
-        return false;
     }
-    host.log.line(&format!("bot snapshot: captured direct turn snapshot {id} for @{handle} (run {run_id})"));
-    true
+    host.log.line(&format!("bot snapshot: captured direct turn snapshot {id} for @{handle}"));
+    Some(id)
 }
 
 /// Removes and deletes a direct-turn capture when the run never started (e.g. rejected or failed before spawning).
-pub async fn discard_direct_run(host: &Arc<Host>, run_id: &str) {
-    let Some(snapshot_id) = lock(&DIRECT_BOOK).discard_run(run_id) else { return };
-    let cleanup = store_root(&host.data_dir).join(snapshot_id);
-    let _ = tauri::async_runtime::spawn_blocking(move || std::fs::remove_dir_all(cleanup)).await;
-}
-
-/// Minimal hook called from `runs.rs` when a request starts: records the active `run_id` for the pane without spawning
-/// any asynchronous background capture (direct turns already captured synchronously before send).
-pub fn on_request_starting(_host: &Arc<Host>, request: &StartRunRequest) {
-    if let Some(run_id) = request.graph_run_id.as_deref().filter(|id| !id.is_empty()) {
-        lock(&DIRECT_BOOK).note_run_started(&request.session_id, run_id);
+pub async fn discard_direct_run(host: &Arc<Host>, pane_id: &str, snapshot_id: &str) {
+    if lock(&DIRECT_BOOK).discard(pane_id, snapshot_id) {
+        let cleanup = store_root(&host.data_dir).join(snapshot_id);
+        let _ = tauri::async_runtime::spawn_blocking(move || std::fs::remove_dir_all(cleanup)).await;
     }
 }
 
-/// Minimal hook called from `runs.rs` when a turn ends: finalizes ONLY the direct-turn snapshot matching this turn's run id.
+/// Minimal hook called from `runs.rs` when a request starts: direct-turn snapshots are already captured synchronously before
+/// send and keyed by pane (independent of `request.graph_run_id`), so nothing needs to happen here.
+pub fn on_request_starting(_host: &Arc<Host>, _request: &StartRunRequest) {}
+
+/// Finalizes a direct-turn snapshot on disk, deleting no-op snapshots (zero changes and not skipped).
+fn finalize_direct_snapshot(store_root: &Path, snapshot_id: &str) -> Option<FolderSnapshotSummary> {
+    let summary = folder_snapshot::finalize(store_root, snapshot_id).ok()?;
+    if summary.changes.is_empty() && summary.skipped.is_none() {
+        let _ = std::fs::remove_dir_all(store_root.join(snapshot_id));
+        return None;
+    }
+    Some(summary)
+}
+
+/// Minimal hook called from `runs.rs` when a turn ends: takes and finalizes the pane's pending direct-turn snapshot.
 pub fn on_run_finished(host: &Arc<Host>, pane_id: &str, _status: &str) {
     // If an automation record owns this pane's current turn, `finalize_for_record` handles it.
     if lock(&ACTIVE_RECORD_BY_PANE).contains_key(pane_id) {
         return;
     }
-    let current_run_id =
-        host.view().snapshot.session(pane_id).and_then(|s| s.graph_runs.as_deref().and_then(|runs| runs.last()).and_then(|r| r.id.clone()));
-    let Some(snapshot_id) = lock(&DIRECT_BOOK).finish_run(pane_id, current_run_id.as_deref()) else { return };
+    let Some(snapshot_id) = lock(&DIRECT_BOOK).take_for_finish(pane_id) else { return };
     let root = store_root(&host.data_dir);
     let host_clone = host.clone();
     tauri::async_runtime::spawn(async move {
         let id = snapshot_id.clone();
-        let finalize_root = root.clone();
-        let summary =
-            tauri::async_runtime::spawn_blocking(move || folder_snapshot::finalize(&finalize_root, &id)).await.ok().and_then(Result::ok);
-        if let Some(summary) = summary {
-            if summary.changes.is_empty() && summary.skipped.is_none() {
-                let cleanup = root.join(&snapshot_id);
-                let _ = tauri::async_runtime::spawn_blocking(move || std::fs::remove_dir_all(cleanup)).await;
-            } else {
-                host_clone.schedule();
-            }
+        let summary = tauri::async_runtime::spawn_blocking(move || finalize_direct_snapshot(&root, &id)).await.ok().flatten();
+        if summary.is_some() {
+            host_clone.schedule();
         }
     });
 }
@@ -463,29 +416,95 @@ mod tests {
         }
     }
 
-    /// Review #2: when a turn finishes before capture registers, the late capture is rejected and never left stale;
-    /// a second turn never reuses a stale capture from turn 1.
+    /// Review r3 MAJOR: overwriting or clearing `request.graph_run_id` inside `mighty-run::Service::start`
+    /// (both for `GRAPH_PROVIDERS` and non-`GRAPH_PROVIDERS` like `pi` / `opencode` / `hermes`) MUST NOT break
+    /// direct-turn snapshot finalization.
     #[test]
-    fn direct_capture_book_discards_late_capture_and_never_reuses_stale_capture_for_second_turn() {
+    fn direct_turn_finalizes_even_when_service_overwrites_or_clears_graph_run_id() {
+        let root = std::env::temp_dir().join(format!("mighty-direct-r3-{}", uuid::Uuid::new_v4().simple()));
+        let store = root.join("store");
+        let folder = root.join("bot-docs");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("memo.md"), "before\n").unwrap();
+
         let mut book = DirectCaptureBook::default();
 
-        // Scenario A: turn 1 finishes BEFORE its capture registers.
-        book.note_run_started("pane-1", "run-1");
-        assert_eq!(book.finish_run("pane-1", Some("run-1")), None);
-        // Late capture for run-1 must be refused (so caller deletes the snapshot on disk and leaves no stale entry).
-        assert!(book.register_capture("pane-1", "run-1", "snap-1".into()).is_err());
+        for (provider, service_graph_run_id) in
+            [("claude", Some(mighty_core::wire::new_id())), ("pi", None), ("opencode", None), ("hermes", None)]
+        {
+            // 1. Pre-send synchronous capture (like `composer::start_run` / `phone::start_mobile_run`).
+            let meta = SnapshotMeta {
+                bot_handle: Some("tidy".into()),
+                pane_id: Some("pane-1".into()),
+                run_id: None,
+                record_id: None,
+                label: Some(format!("turn for {provider}")),
+            };
+            let captured = folder_snapshot::capture(&store, &folder, SnapshotLimits::default(), meta).unwrap();
+            let snap_id = captured.id().to_string();
+            assert_eq!(book.register_capture("pane-1", snap_id.clone()), None);
+            assert_eq!(book.len(), 1);
 
-        // Turn 2 starts and registers its own fresh capture; finishing turn 2 returns ONLY snap-2.
-        assert!(book.register_capture("pane-1", "run-2", "snap-2".into()).is_ok());
-        assert_eq!(book.finish_run("pane-1", Some("run-2")), Some("snap-2".into()));
+            // 2. Simulate `mighty-run::Service::start` overwriting `request.graph_run_id` (to a new UUID or None).
+            let mut request = StartRunRequest::new("pane-1", "ws-1", "claude", "update memo");
+            request.provider = provider.into();
+            request.graph_run_id = service_graph_run_id;
+            // `on_request_starting` sees the overwritten/cleared `graph_run_id` and must not disturb the pane's capture.
+            assert_eq!(request.session_id, "pane-1");
 
-        // Scenario B: turn 3 has a capture that never received its own finish event (or was superseded by turn 4 without capture).
-        // Finishing turn 4 MUST NOT finalize turn 3's stale snap-3!
-        assert!(book.register_capture("pane-1", "run-3", "snap-3".into()).is_ok());
-        book.note_run_started("pane-1", "run-4");
-        assert_eq!(book.finish_run("pane-1", Some("run-4")), None, "turn 4 must never reuse turn 3's stale capture");
-        // Even with run_id = None, latest_run_by_pane was updated to run-4, so a second finish still cannot grab snap-3.
-        assert_eq!(book.finish_run("pane-1", None), None);
+            // 3. Bot mutates a file during the turn.
+            std::fs::write(folder.join("memo.md"), format!("after {provider}\n")).unwrap();
+
+            // 4. `on_run_finished` takes the pane's pending capture and finalizes it regardless of `graph_run_id`.
+            let taken = book.take_for_finish("pane-1").expect("pending capture must be found");
+            assert_eq!(taken, snap_id);
+            assert_eq!(book.len(), 0, "book must be empty after finish");
+            let summary = finalize_direct_snapshot(&store, &taken).expect("modified file produces finalized summary");
+            assert_eq!(summary.id, snap_id);
+            assert_eq!(summary.changes.len(), 1);
+            assert_eq!(summary.changes[0].path, "memo.md");
+            assert_eq!(summary.changes[0].status, "M");
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Review r3 MAJOR: book stays strictly bounded (<= 1 pending capture per pane), replacing and deleting stale dirs,
+    /// and a failed/not-started send leaves nothing in the book or on disk.
+    #[test]
+    fn direct_capture_book_stays_bounded_and_discards_failed_or_superseded_captures() {
+        let root = std::env::temp_dir().join(format!("mighty-direct-bound-{}", uuid::Uuid::new_v4().simple()));
+        let store = root.join("store");
+        let folder = root.join("bot-docs");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), "hello\n").unwrap();
+
+        let mut book = DirectCaptureBook::default();
+
+        // Two turns on the same pane without a finish in between -> at most 1 pending capture; stale dir deleted.
+        let id1 = folder_snapshot::capture(&store, &folder, SnapshotLimits::default(), SnapshotMeta::default()).unwrap().id().to_string();
+        assert_eq!(book.register_capture("pane-1", id1.clone()), None);
+        assert!(store.join(&id1).is_dir());
+
+        let id2 = folder_snapshot::capture(&store, &folder, SnapshotLimits::default(), SnapshotMeta::default()).unwrap().id().to_string();
+        let displaced = book.register_capture("pane-1", id2.clone());
+        assert_eq!(displaced.as_deref(), Some(id1.as_str()));
+        if let Some(old) = displaced {
+            std::fs::remove_dir_all(store.join(old)).unwrap();
+        }
+        assert_eq!(book.len(), 1, "two turns on one pane leave at most one pending capture");
+        assert!(!store.join(&id1).exists(), "displaced stale snapshot dir must be deleted");
+        assert!(store.join(&id2).is_dir());
+
+        // Discarding an outdated id does NOT remove the active id2; discarding id2 cleans both book and disk.
+        assert!(!book.discard("pane-1", &id1));
+        assert_eq!(book.len(), 1);
+        assert!(book.discard("pane-1", &id2));
+        std::fs::remove_dir_all(store.join(&id2)).unwrap();
+        assert_eq!(book.len(), 0, "failed/not-started send leaves nothing in book");
+        assert!(!store.join(&id2).exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Review #1(d) & #5: active run detection catches the same pane, same folder, child folder, and parent folder.

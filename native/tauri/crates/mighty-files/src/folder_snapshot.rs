@@ -833,32 +833,9 @@ fn read_blob(snapshot_dir: &Path, sha256: &str) -> Result<Vec<u8>, String> {
     fs::read(&real_blob).map_err(|e| format!("failed to read snapshot blob: {e}"))
 }
 
-/// Atomically renames `from` to `to` WITHOUT replacing an existing file at `to`.
-/// Returns `io::ErrorKind::AlreadyExists` if `to` already exists (race-safe conflict detection).
-#[cfg(target_os = "macos")]
-fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt as _;
-    let from_c =
-        CString::new(from.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in source path"))?;
-    let to_c =
-        CString::new(to.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in destination path"))?;
-    // SAFETY: both pointers are valid NUL-terminated C strings live for the duration of the syscall.
-    let rc = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
-    if rc == 0 {
-        return Ok(());
-    }
-    let err = io::Error::last_os_error();
-    if err.raw_os_error() == Some(libc::EEXIST) {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "destination already exists"));
-    }
-    Err(err)
-}
-
-/// Non-replacing rename on non-macOS platforms: atomically hard-link `to` (fails with `AlreadyExists` if present) then remove
+/// Portable non-replacing rename fallback: atomically hard-link `to` (fails with `AlreadyExists` if present) then remove
 /// `from`; falls back to exclusive `create_new` copy + remove if hard links are unsupported across devices/filesystems.
-#[cfg(not(target_os = "macos"))]
-fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+fn rename_no_replace_link_fallback(from: &Path, to: &Path) -> io::Result<()> {
     match fs::hard_link(from, to) {
         Ok(()) => {
             if let Err(e) = fs::remove_file(from) {
@@ -883,24 +860,94 @@ fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Writes `bytes` to `target` without ever overwriting an existing file (`AlreadyExists` if another writer raced into `target`).
-fn write_file_exclusive(target: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
+/// Atomically renames `from` to `to` WITHOUT replacing an existing file at `to`.
+/// Returns `io::ErrorKind::AlreadyExists` if `to` already exists (race-safe conflict detection).
+/// On macOS volumes without `RENAME_EXCL` support (SMB, exFAT, FAT), falls back to [`rename_no_replace_link_fallback`].
+#[cfg(target_os = "macos")]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt as _;
+    let from_c =
+        CString::new(from.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in source path"))?;
+    let to_c =
+        CString::new(to.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in destination path"))?;
+    // SAFETY: both pointers are valid NUL-terminated C strings live for the duration of the syscall.
+    let rc = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::EEXIST) => Err(io::Error::new(io::ErrorKind::AlreadyExists, "destination already exists")),
+        // Volumes without `RENAME_EXCL` (SMB, exFAT, FAT) return ENOTSUP / EINVAL / EOPNOTSUPP.
+        Some(code) if code == libc::ENOTSUP || code == libc::EINVAL || code == libc::EOPNOTSUPP => {
+            rename_no_replace_link_fallback(from, to)
+        }
+        _ => Err(err),
+    }
+}
+
+/// Non-replacing rename on non-macOS platforms.
+#[cfg(not(target_os = "macos"))]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    rename_no_replace_link_fallback(from, to)
+}
+
+/// Stages `bytes` and `mode` into a fresh sibling temp file (synced to disk) before touching `target`.
+fn stage_temp_file(target: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<PathBuf> {
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     let tmp = target.with_file_name(format!(".{name}.{}.mighty-restore.tmp", uuid::Uuid::new_v4().simple()));
-    let write_res = (|| -> io::Result<()> {
+    let res = (|| -> io::Result<()> {
         let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        apply_mode(&tmp, mode)?;
-        rename_no_replace(&tmp, target)?;
-        // Re-apply permissions after rename to preserve exact bits even across umask/FS quirks.
-        apply_mode(target, mode)
+        apply_mode(&tmp, mode)
     })();
-    if write_res.is_err() {
+    if let Err(e) = res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(tmp)
+}
+
+/// Writes `bytes` to `target` without ever overwriting an existing file (`AlreadyExists` if another writer raced into `target`).
+fn write_file_exclusive(target: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
+    let tmp = stage_temp_file(target, bytes, mode)?;
+    let move_res = rename_no_replace(&tmp, target).and_then(|()| apply_mode(target, mode));
+    if move_res.is_err() {
         let _ = fs::remove_file(&tmp);
     }
-    write_res
+    move_res
+}
+
+/// Restores a modified (`"M"`) file without ever leaving `target` missing from the folder:
+/// 1. Stages & syncs the restored bytes into a sibling temp file FIRST (if staging fails, `target` is untouched).
+/// 2. Moves current `target` to the OS Trash only once the restored bytes are ready on the same volume.
+/// 3. Moves the staged temp file into `target` via `rename_no_replace` (conflict if another file raced into place;
+///    if `rename_no_replace` hits a non-conflict error while `target` is absent, falls back to `fs::rename` so the file is
+///    never left missing).
+fn restore_modified_via_trash(target: &Path, bytes: &[u8], mode: Option<u32>, trash: &dyn FileTrash) -> io::Result<()> {
+    let tmp = stage_temp_file(target, bytes, mode)?;
+    if let Err(e) = trash.trash(target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(io::Error::other(e.to_string()));
+    }
+    match rename_no_replace(&tmp, target) {
+        Ok(()) => apply_mode(target, mode),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+        Err(first_err) => {
+            // Only if `target` is still absent, fall back to plain rename so the file is never left missing from disk.
+            if fs::symlink_metadata(target).is_err() && fs::rename(&tmp, target).is_ok() {
+                return apply_mode(target, mode);
+            }
+            let _ = fs::remove_file(&tmp);
+            Err(first_err)
+        }
+    }
 }
 
 fn current_state(path: &Path) -> Result<Option<(String, Option<u32>)>, String> {
@@ -1009,22 +1056,15 @@ pub fn restore(store_root: &Path, id: &str, trash: &dyn FileTrash) -> Result<Res
                         report.conflicts.push(RestoreConflict { path: change.path.clone(), reason: ConflictReason::ModifiedAfterRun });
                     }
                     Ok(Some(_)) => match read_blob(&snapshot_dir, &pre.sha256) {
-                        Ok(bytes) => {
-                            // Never overwrite in place: move the current version to the OS Trash first, then restore exclusively.
-                            if let Err(e) = trash.trash(&target) {
-                                report.errors.push(RestoreIssue { path: change.path.clone(), message: e.to_string() });
-                            } else {
-                                match write_file_exclusive(&target, &bytes, pre.mode) {
-                                    Ok(()) => report.restored.push(change.path.clone()),
-                                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                                        report
-                                            .conflicts
-                                            .push(RestoreConflict { path: change.path.clone(), reason: ConflictReason::CreatedAfterRun });
-                                    }
-                                    Err(e) => report.errors.push(RestoreIssue { path: change.path.clone(), message: e.to_string() }),
-                                }
+                        Ok(bytes) => match restore_modified_via_trash(&target, &bytes, pre.mode, trash) {
+                            Ok(()) => report.restored.push(change.path.clone()),
+                            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                                report
+                                    .conflicts
+                                    .push(RestoreConflict { path: change.path.clone(), reason: ConflictReason::CreatedAfterRun });
                             }
-                        }
+                            Err(e) => report.errors.push(RestoreIssue { path: change.path.clone(), message: e.to_string() }),
+                        },
                         Err(msg) => report.errors.push(RestoreIssue { path: change.path.clone(), message: msg }),
                     },
                 }
@@ -2049,6 +2089,69 @@ mod tests {
         fs::write(small_dir.join("three.txt"), "over limit").unwrap();
         let fin = finalize_with_limits(&store, &grow_id, snap_limits).unwrap();
         assert!(matches!(fin.skipped, Some(SnapshotSkipReason::TooManyFiles { limit: 2, .. })));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Review r3 MINOR: `rename_no_replace_link_fallback` refuses to overwrite existing files and moves cleanly otherwise;
+    /// `restore_modified_via_trash` stages the temp file before calling `trash` and never leaves the target missing on failure.
+    #[test]
+    fn rename_fallback_and_temp_first_modified_restore_never_leave_file_missing() {
+        struct ObservingTrash {
+            inner: FakeTrash,
+            saw_staged_temp: std::sync::atomic::AtomicBool,
+            fail: bool,
+        }
+        impl FileTrash for ObservingTrash {
+            fn trash(&self, path: &Path) -> mighty_platform::Result<()> {
+                let parent = path.parent().unwrap();
+                let found_tmp =
+                    fs::read_dir(parent).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".mighty-restore.tmp"));
+                self.saw_staged_temp.store(found_tmp, std::sync::atomic::Ordering::SeqCst);
+                if self.fail {
+                    return Err(mighty_platform::PlatformError::unsupported("FileTrash", "simulated trash failure"));
+                }
+                self.inner.trash(path)
+            }
+        }
+
+        let root = temp_root("r3-rename-fallback");
+        let src = root.join("src.txt");
+        let dst = root.join("dst.txt");
+        fs::write(&src, "from").unwrap();
+        fs::write(&dst, "occupied").unwrap();
+
+        // Fallback refuses to overwrite existing destination.
+        let err = rename_no_replace_link_fallback(&src, &dst).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "occupied");
+        assert_eq!(fs::read_to_string(&src).unwrap(), "from");
+
+        // Fallback succeeds when destination is absent.
+        let dst2 = root.join("dst2.txt");
+        rename_no_replace_link_fallback(&src, &dst2).unwrap();
+        assert_eq!(fs::read_to_string(&dst2).unwrap(), "from");
+        assert!(!src.exists());
+
+        // Modified restore stages temp file BEFORE trashing; if trash fails, target stays intact and temp is cleaned up.
+        let target = root.join("doc.md");
+        fs::write(&target, "bot modified").unwrap();
+        let failing_trash = ObservingTrash { inner: FakeTrash::new(), saw_staged_temp: false.into(), fail: true };
+        assert!(restore_modified_via_trash(&target, b"original bytes", None, &failing_trash).is_err());
+        assert!(failing_trash.saw_staged_temp.load(std::sync::atomic::Ordering::SeqCst), "temp must be staged before trash");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "bot modified", "target never missing when trash fails");
+        assert!(
+            !fs::read_dir(&root).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".mighty-restore.tmp")),
+            "temp cleaned up on error"
+        );
+
+        // When trash succeeds, temp is staged before trash, target gets original bytes, and modified copy is in trash.
+        let ok_trash = ObservingTrash { inner: FakeTrash::new(), saw_staged_temp: false.into(), fail: false };
+        restore_modified_via_trash(&target, b"original bytes", None, &ok_trash).unwrap();
+        assert!(ok_trash.saw_staged_temp.load(std::sync::atomic::Ordering::SeqCst), "temp must be staged before trash");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original bytes");
+        assert_eq!(ok_trash.inner.trashed_items().len(), 1);
+        assert_eq!(ok_trash.inner.trashed_items()[0].1, b"bot modified");
 
         let _ = fs::remove_dir_all(&root);
     }
