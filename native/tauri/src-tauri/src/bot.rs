@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use mighty_core::bot_risk::EasyPermission;
 use mighty_core::bot_spec::BotSpec;
 use mighty_core::model::{BOT_INSTRUCTIONS_LIMIT, PaneBot, RunSession};
 use mighty_native::surface::{DialogButton, DialogResult, DialogSpec};
@@ -246,6 +247,23 @@ pub fn open(host: &Arc<Host>, id: String) {
     let budget = Local::new(current.as_ref().and_then(|b| b.budget_per_day).map(|b| format!("{b:.2}")).unwrap_or_default());
     let asleep = Local::new(current.as_ref().is_some_and(PaneBot::is_asleep));
     let mode = Local::new(modes.iter().position(|m| *m == mode_now).unwrap_or(0));
+    // MC-176: three easy permission presets, with detailed CLI modes behind an advanced toggle.
+    let initial_preset = EasyPermission::from_mode(&provider, &mode_now);
+    let preset_index =
+        Local::new(initial_preset.and_then(|p| EasyPermission::ALL.iter().position(|e| *e == p)).unwrap_or(EasyPermission::ALL.len()));
+    let show_advanced_perm = Local::new(initial_preset.is_none());
+    let preset_words: Vec<String> = EasyPermission::ALL
+        .iter()
+        .map(|p| format!("{} — {}", locale.get(p.label_key()), locale.get(p.hint_key())))
+        .chain(std::iter::once(locale.get("bot.permission.preset.custom")))
+        .collect();
+    let preset_mode_indices: Vec<usize> = EasyPermission::ALL
+        .iter()
+        .map(|p| {
+            let target = p.mode_for(&provider);
+            modes.iter().position(|m| *m == target).unwrap_or(0)
+        })
+        .collect();
     let show_fallback = is_independent && labs_handoff_on && mighty_core::model::USAGE_LIMIT_PROVIDERS.contains(&primary_provider.as_str());
     let saved_fallback = current.as_ref().and_then(|b| b.usage_limit_fallback.clone());
     let mut fallback_values: Vec<String> = vec![String::new(), "auto".to_string()];
@@ -290,8 +308,15 @@ pub fn open(host: &Arc<Host>, id: String) {
     let jobs_lines = current.as_ref().map(|b| job_lines(host, &b.handle)).unwrap_or_default();
     let (handle_field, instructions_field, note_text) = (handle.clone(), instructions.clone(), note.clone());
     let (budget_field, asleep_field, mode_field, fallback_field) = (budget.clone(), asleep.clone(), mode.clone(), fallback_choice.clone());
+    let (preset_field, advanced_perm_field) = (preset_index.clone(), show_advanced_perm.clone());
     let mode_words: Vec<String> = modes.iter().map(|m| mighty_composer::runtime::permission_label(&provider, m, &locale)).collect();
+    let modes_for_sync = modes.clone();
+    let provider_for_sync = provider.clone();
     let fallback_words = fallback_labels.clone();
+    let edit_by_words_host = host.clone();
+    let edit_by_words_pane = id.clone();
+    let edit_by_words_handle = handle.clone();
+    let edit_by_words_note = note.clone();
     let title = locale.get("bot.dialog.titleEdit");
     let mut spec = DialogSpec::new(title, move |_| {
         let wrapped = |words: String| {
@@ -306,6 +331,13 @@ pub fn open(host: &Arc<Host>, id: String) {
         let into_budget = budget_field.clone();
         let into_asleep = asleep_field.clone();
         let into_mode = mode_field.clone();
+        let into_preset = preset_field.clone();
+        let into_preset_mode = mode_field.clone();
+        let into_advanced_perm = advanced_perm_field.clone();
+        let into_mode_preset = preset_field.clone();
+        let preset_targets = preset_mode_indices.clone();
+        let sync_modes = modes_for_sync.clone();
+        let sync_provider = provider_for_sync.clone();
         let into_fallback = fallback_field.clone();
         let name = El::text_box(handle_field.get())
             .header(locale.get("bot.dialog.handle"))
@@ -322,9 +354,32 @@ pub fn open(host: &Arc<Host>, id: String) {
             .header(locale.get("bot.dialog.memory"))
             .placeholder(locale.get("bot.dialog.memoryHint"))
             .on_text(move |words| into_memory.set(words));
-        let permission = El::combo_box(mode_field.get() as i32, mode_words.iter().map(|w| w.clone().into()).collect())
+        let easy_permission = El::combo_box(preset_field.get() as i32, preset_words.iter().map(|w| w.clone().into()).collect())
             .named(locale.get("bot.dialog.permission"))
-            .on_select(move |i| into_mode.set(usize::try_from(i).unwrap_or(0)));
+            .aid("bot-dialog-permission-preset")
+            .on_select(move |i| {
+                let idx = usize::try_from(i).unwrap_or(0);
+                into_preset.set(idx);
+                if let Some(&target_mode) = preset_targets.get(idx) {
+                    into_preset_mode.set(target_mode);
+                }
+            });
+        let advanced_toggle = El::check_box(advanced_perm_field.get(), locale.get("bot.permission.advancedToggle"))
+            .aid("bot-dialog-permission-advanced-toggle")
+            .on_toggle(move |on| into_advanced_perm.set(on));
+        let permission = El::combo_box(mode_field.get() as i32, mode_words.iter().map(|w| w.clone().into()).collect())
+            .named(locale.get("bot.permission.advancedLabel"))
+            .aid("bot-dialog-permission-mode")
+            .on_select(move |i| {
+                let idx = usize::try_from(i).unwrap_or(0);
+                into_mode.set(idx);
+                let matched = sync_modes
+                    .get(idx)
+                    .and_then(|m| EasyPermission::from_mode(&sync_provider, m))
+                    .and_then(|p| EasyPermission::ALL.iter().position(|e| *e == p))
+                    .unwrap_or(EasyPermission::ALL.len());
+                into_mode_preset.set(matched);
+            });
         let money = El::text_box(budget_field.get())
             .header(locale.get("bot.dialog.budget"))
             .placeholder(locale.get("bot.dialog.budgetHint"))
@@ -337,8 +392,12 @@ pub fn open(host: &Arc<Host>, id: String) {
             kept,
             wrapped(memory_more.clone()),
             wrapped(locale.get("bot.dialog.permission")),
-            permission,
+            easy_permission,
+            advanced_toggle,
         ];
+        if advanced_perm_field.get() {
+            parts.push(permission);
+        }
         if show_fallback {
             let fallback_combo = El::combo_box(fallback_field.get() as i32, fallback_words.iter().map(|w| w.clone().into()).collect())
                 .named(locale.get("bot.dialog.usageLimitFallback"))
@@ -350,7 +409,23 @@ pub fn open(host: &Arc<Host>, id: String) {
                 parts.push(wrapped(status.clone()));
             }
         }
-        parts.extend([money, sleep, wrapped(locale.get("bot.dialog.jobs"))]);
+        let fill_host = edit_by_words_host.clone();
+        let fill_pane = edit_by_words_pane.clone();
+        let fill_handle = edit_by_words_handle.clone();
+        let fill_note = edit_by_words_note.clone();
+        let edit_by_words = El::button(locale.get("bot.editByWords.button")).aid("bot-dialog-edit-by-words").on_click(move || {
+            let current_name = fill_handle.get().trim().trim_start_matches('@').to_string();
+            let shown = if current_name.is_empty() { "bot".to_string() } else { current_name };
+            let prompt = locale.get_with("bot.editByWords.prompt", &[("handle", &shown)]);
+            let payload = json!({ "kind": "fill", "paneId": fill_pane, "text": prompt }).to_string();
+            {
+                let mut view = fill_host.view();
+                let _ = crate::frame::activate_pane(&mut view, &fill_pane);
+                fill_host.push(&view, "fill", payload);
+            }
+            fill_note.set(locale.get("bot.editByWords.filled"));
+        });
+        parts.extend([money, sleep, wrapped(locale.get("bot.dialog.jobs")), edit_by_words]);
         if jobs_lines.is_empty() {
             parts.push(wrapped(locale.get("bot.dialog.noJobs")));
         }
@@ -909,6 +984,12 @@ fn permission_of_spec(host: &Host, spec: &BotSpec, update: bool) -> String {
 /// MC-65: a bot made or changed from a spec someone else gave (another agent's `create_bot` / `update_bot`, `mighty bot new`): the
 /// spec checked, then the approval sheet shown, and made only if the person allows it. Returns once the sheet is up (or why not).
 pub fn propose(host: &Arc<Host>, text: &str, update: bool, origin: String) -> Result<(), String> {
+    propose_with_warnings(host, text, update, origin, &[])
+}
+
+/// MC-177: [`propose`] with extra security warnings (e.g. prompt-injection or static scan warnings from an untrusted recipe)
+/// shown at the top of the approval sheet before anything is created.
+pub fn propose_with_warnings(host: &Arc<Host>, text: &str, update: bool, origin: String, extra_warnings: &[String]) -> Result<(), String> {
     let mut spec = BotSpec::parse(text)?;
     match (update, spec.handle()) {
         (true, None) => return Err(host.locale.get("bot.error.updateNeedsName")),
@@ -954,7 +1035,15 @@ pub fn propose(host: &Arc<Host>, text: &str, update: bool, origin: String) -> Re
         shown.budget_per_day =
             spec.handle().and_then(|handle| host.view().snapshot.bot_pane(&handle)?.bot.as_ref().and_then(|b| b.budget_per_day));
     }
-    let lines = crate::bot_guard::lines(&locale, &shown, &origin, &permission_of_spec(host, &spec, update), &home, &replaced);
+    let lines = crate::bot_guard::lines_with_extra(
+        &locale,
+        &shown,
+        &origin,
+        &permission_of_spec(host, &spec, update),
+        &home,
+        &replaced,
+        extra_warnings,
+    );
     let title = match (update, spec.handle()) {
         (true, Some(handle)) => locale.get_with("bot.approve.updateTitle", &[("handle", &handle)]),
         _ => locale.get("bot.approve.title"),

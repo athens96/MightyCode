@@ -24,6 +24,7 @@ use mighty_core::automation::condition::{Condition, Op};
 use mighty_core::automation::mcp_watch;
 use mighty_core::automation::policy::{OncePer, Policy};
 use mighty_core::automation::spec::{ActionKind, BotOutcome, GitHubEvent, TriggerSource, With};
+use mighty_core::bot_risk::EasyPermission;
 use mighty_core::bot_spec::{BotSchedule, BotSpec, BotTrigger};
 use mighty_core::locale::Locale;
 use serde_json::{Value, json};
@@ -223,11 +224,19 @@ pub struct TemplateDef {
     pub examples: &'static [ExampleDef],
     /// MC-101: the event values its request may use (`{{pr.title}}`), shown under the 요청 box; none for a schedule.
     pub vars: &'static [&'static str],
+    /// MC-176/177: safe default permission preset applied by quick create and suggested for this template.
+    pub default_preset: EasyPermission,
 }
 
-/// The gallery's categories, in order (MC-101: four for the ten templates).
-pub const CATEGORIES: [&str; 4] =
-    ["bot.wizard.category.review", "bot.wizard.category.release", "bot.wizard.category.watch", "bot.wizard.category.other"];
+/// The gallery's categories, in order (MC-176: everyday categories first, then developer categories).
+pub const CATEGORIES: [&str; 6] = [
+    "bot.wizard.category.docs",
+    "bot.wizard.category.research",
+    "bot.wizard.category.review",
+    "bot.wizard.category.release",
+    "bot.wizard.category.watch",
+    "bot.wizard.category.other",
+];
 
 /// MC-101: the values a pull request's event carries, and every trigger's envelope subject.
 const PR_VARS: &[&str] = &["pr.title", "pr.author", "pr.url", "pr.branch", "pr.number", "event.subject"];
@@ -236,8 +245,145 @@ const LOOP_VARS: &[&str] = &["data.title", "data.workspace", "data.baseBranch", 
 /// MC-101: the values a MightyWork task's event carries.
 const TASK_VARS: &[&str] = &["task.key", "task.title", "task.version", "task.url", "event.subject"];
 
-/// The templates, in the gallery's order (빈 봇 last). MC-101: ten, the near-duplicates folded into a kept one's examples.
-pub const TEMPLATES: [TemplateDef; 11] = [
+/// The templates, in the gallery's order (MC-176: everyday templates first, developer templates next, 빈 봇 last).
+pub const TEMPLATES: [TemplateDef; 18] = [
+    // MC-176: everyday templates for both developers and non-developers.
+    TemplateDef {
+        id: "meetingNotes",
+        icon: "📝",
+        category: "bot.wizard.category.docs",
+        label: "bot.template.meetingNotes",
+        what: "bot.template.meetingNotes.what",
+        instructions: "bot.template.meetingNotes.instructions",
+        prompt: "",
+        needs: Needs::Nothing,
+        jobs: &[],
+        examples: &[],
+        vars: &[],
+        default_preset: EasyPermission::ReadOnly,
+    },
+    TemplateDef {
+        id: "folderOrganize",
+        icon: "🗂",
+        category: "bot.wizard.category.docs",
+        label: "bot.template.folderOrganize",
+        what: "bot.template.folderOrganize.what",
+        instructions: "bot.template.folderOrganize.instructions",
+        prompt: "bot.template.folderOrganize.prompt",
+        needs: Needs::Nothing,
+        jobs: &[JobDef::Cron("0 18 * * 5", "bot.wizard.when.friday18")],
+        examples: &[],
+        vars: &[],
+        default_preset: EasyPermission::FolderOnly,
+    },
+    TemplateDef {
+        id: "expenseTable",
+        icon: "🧾",
+        category: "bot.wizard.category.docs",
+        label: "bot.template.expenseTable",
+        what: "bot.template.expenseTable.what",
+        instructions: "bot.template.expenseTable.instructions",
+        prompt: "",
+        needs: Needs::Nothing,
+        jobs: &[],
+        examples: &[],
+        vars: &[],
+        default_preset: EasyPermission::FolderOnly,
+    },
+    TemplateDef {
+        id: "writingHelper",
+        icon: "✍️",
+        category: "bot.wizard.category.docs",
+        label: "bot.template.writingHelper",
+        what: "bot.template.writingHelper.what",
+        instructions: "bot.template.writingHelper.instructions",
+        prompt: "",
+        needs: Needs::Nothing,
+        jobs: &[],
+        examples: &[
+            ExampleDef {
+                id: "writingPolish",
+                label: "bot.template.writingHelper",
+                instructions: "bot.template.writingHelper.instructions",
+                prompt: "",
+            },
+            ExampleDef {
+                id: "writingEmail",
+                label: "bot.example.writingEmail",
+                instructions: "bot.example.writingEmail.instructions",
+                prompt: "",
+            },
+            ExampleDef {
+                id: "writingTranslate",
+                label: "bot.example.writingTranslate",
+                instructions: "bot.example.writingTranslate.instructions",
+                prompt: "",
+            },
+        ],
+        vars: &[],
+        default_preset: EasyPermission::ReadOnly,
+    },
+    TemplateDef {
+        id: "studyNotes",
+        icon: "📚",
+        category: "bot.wizard.category.docs",
+        label: "bot.template.studyNotes",
+        what: "bot.template.studyNotes.what",
+        instructions: "bot.template.studyNotes.instructions",
+        prompt: "",
+        needs: Needs::Nothing,
+        jobs: &[],
+        examples: &[],
+        vars: &[],
+        default_preset: EasyPermission::ReadOnly,
+    },
+    TemplateDef {
+        id: "dailyBriefing",
+        icon: "☀️",
+        category: "bot.wizard.category.research",
+        label: "bot.template.dailyBriefing",
+        what: "bot.template.dailyBriefing.what",
+        instructions: "bot.example.dailyMorning.instructions",
+        prompt: "bot.example.dailyMorning.prompt",
+        needs: Needs::Nothing,
+        jobs: &[JobDef::Cron("0 8 * * 1-5", "bot.wizard.when.weekdays8")],
+        examples: &[
+            ExampleDef {
+                id: "dailyMorning",
+                label: "bot.example.dailyMorning",
+                instructions: "bot.example.dailyMorning.instructions",
+                prompt: "bot.example.dailyMorning.prompt",
+            },
+            ExampleDef {
+                id: "dailyWrapUp",
+                label: "bot.example.dailyWrapUp",
+                instructions: "bot.example.dailyWrapUp.instructions",
+                prompt: "bot.example.dailyWrapUp.prompt",
+            },
+            ExampleDef {
+                id: "dailyWeekly",
+                label: "bot.example.dailyWeekly",
+                instructions: "bot.example.dailyWeekly.instructions",
+                prompt: "bot.example.dailyWeekly.prompt",
+            },
+        ],
+        vars: &[],
+        default_preset: EasyPermission::ReadOnly,
+    },
+    TemplateDef {
+        id: "topicBriefing",
+        icon: "📰",
+        category: "bot.wizard.category.research",
+        label: "bot.template.topicBriefing",
+        what: "bot.template.topicBriefing.what",
+        instructions: "bot.template.topicBriefing.instructions",
+        prompt: "bot.template.topicBriefing.prompt",
+        needs: Needs::Nothing,
+        jobs: &[JobDef::Cron("0 9 * * 1-5", "bot.wizard.when.weekdays9")],
+        examples: &[],
+        vars: &[],
+        default_preset: EasyPermission::ReadOnly,
+    },
     TemplateDef {
         id: "prReviewer",
         icon: "🔍",
@@ -266,6 +412,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
             },
         ],
         vars: PR_VARS,
+        default_preset: EasyPermission::ReadOnly,
     },
     // MC-101: PR merged, a security check by default; docs keeper an example.
     TemplateDef {
@@ -293,6 +440,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
             },
         ],
         vars: PR_VARS,
+        default_preset: EasyPermission::ReadOnly,
     },
     TemplateDef {
         id: "issueTriage",
@@ -306,6 +454,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
         jobs: &[JobDef::Github(GitHubEvent::IssueOpened, "bot.wizard.when.issueOpened")],
         examples: &[],
         vars: &["issue.title", "issue.author", "issue.url", "issue.number", "event.subject"],
+        default_preset: EasyPermission::ReadOnly,
     },
     // MC-99: the recipes.
     TemplateDef {
@@ -320,6 +469,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
         jobs: &[JobDef::Recipe(Recipe::CiDevelop, "bot.wizard.when.ciFailedMain")],
         examples: &[],
         vars: &["ci.name", "ci.branch", "ci.title", "ci.url", "event.subject"],
+        default_preset: EasyPermission::FolderOnly,
     },
     TemplateDef {
         id: "afterRelease",
@@ -346,6 +496,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
             },
         ],
         vars: &["data.version", "event.subject"],
+        default_preset: EasyPermission::ReadOnly,
     },
     // MC-236: a merged loop asks for the main project's release check.
     TemplateDef {
@@ -360,6 +511,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
         jobs: &[JobDef::Recipe(Recipe::LoopRelease, "bot.wizard.when.loopMerged")],
         examples: &[],
         vars: LOOP_VARS,
+        default_preset: EasyPermission::ReadOnly,
     },
     TemplateDef {
         id: "mwRelease",
@@ -373,6 +525,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
         jobs: &[JobDef::Recipe(Recipe::Release, "bot.wizard.when.releaseTodo")],
         examples: &[],
         vars: TASK_VARS,
+        default_preset: EasyPermission::ReadOnly,
     },
     TemplateDef {
         id: "mwDevelop",
@@ -386,6 +539,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
         jobs: &[JobDef::Recipe(Recipe::TaskDevelop, "bot.wizard.when.devTodo")],
         examples: &[],
         vars: TASK_VARS,
+        default_preset: EasyPermission::FolderOnly,
     },
     // MC-101: a schedule, weekdays at 9:00 (its time changed in the 언제 step); the morning briefing by default, the other
     // scheduled jobs its examples.
@@ -456,6 +610,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
             },
         ],
         vars: &[],
+        default_preset: EasyPermission::ReadOnly,
     },
     TemplateDef {
         id: "siteWatch",
@@ -469,6 +624,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
         jobs: &[JobDef::Standing("bot.wizard.when.standing")],
         examples: &[],
         vars: &["check.command", "check.output", "check.exit", "event.subject"],
+        default_preset: EasyPermission::ReadOnly,
     },
     // MC-101: no schedule or trigger; the codebase guide an example.
     TemplateDef {
@@ -483,6 +639,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
         jobs: &[],
         examples: &[ExampleDef { id: "guide", label: "bot.example.guide", instructions: "bot.example.guide.instructions", prompt: "" }],
         vars: &[],
+        default_preset: EasyPermission::ReadOnly,
     },
 ];
 
@@ -626,7 +783,12 @@ impl TemplateDef {
         let command = command.trim();
         // MC-101: the 지침과 요청 step's request, else the template's.
         let main = Some(choices.prompt.trim()).filter(|p| !p.is_empty());
-        let prompt = || main.map_or_else(|| locale.get(self.prompt), str::to_string);
+        let prompt = || {
+            main.map_or_else(
+                || if self.blank() || self.prompt.is_empty() { String::new() } else { locale.get(self.prompt) },
+                str::to_string,
+            )
+        };
         let mut spec = BotSpec { instructions: (!self.blank()).then(|| locale.get(self.instructions)), ..BotSpec::default() };
         for (index, job) in self.jobs.iter().enumerate() {
             if on.is_some_and(|on| !on.get(index).copied().unwrap_or(true)) {
@@ -726,8 +888,10 @@ fn model(host: &Arc<Host>) -> Value {
                     Needs::Project => "project",
                 },
                 "commandHint": match t.needs { Needs::Command(hint) => locale.get(hint), _ => String::new() },
-                // MC-79: the request its jobs send, shown where the person may write another (none for 빈 봇).
-                "prompt": if t.blank() { String::new() } else { locale.get(t.prompt) },
+                // MC-79: the request its jobs send, shown where the person may write another (none for 빈 봇 or on-call templates).
+                "prompt": if t.blank() || t.prompt.is_empty() { String::new() } else { locale.get(t.prompt) },
+                // MC-176/177: recommended safe permission preset for quick create.
+                "defaultPreset": t.default_preset.id(),
                 // MC-101: its examples (each its instructions and request in the app's language) and the values a request may use.
                 "examples": t.examples.iter().map(|e| json!({
                     "id": e.id,
@@ -787,6 +951,15 @@ fn model(host: &Arc<Host>) -> Value {
                 "permissions": mighty_core::normalize::permission_modes(p)
                     .iter()
                     .map(|m| json!({ "value": m, "label": mighty_composer::runtime::permission_label(p, m, &locale) }))
+                    .collect::<Vec<_>>(),
+                "easyPermissions": EasyPermission::ALL
+                    .iter()
+                    .map(|preset| json!({
+                        "id": preset.id(),
+                        "mode": preset.mode_for(p),
+                        "label": locale.get(preset.label_key()),
+                        "hint": locale.get(preset.hint_key()),
+                    }))
                     .collect::<Vec<_>>(),
             })
         })
@@ -864,9 +1037,9 @@ async fn create(host: &Arc<Host>, args: &Value) -> Value {
     if !watches_workspace && repo.is_empty() && extra.iter().any(|e| matches!(e, Extra::Github { repo: None, .. })) {
         return json!({ "error": locale.get("bot.wizard.repo.needed") });
     }
-    // MC-101: the 지침과 요청 step's request, every job's (a blank bot's added jobs need it or their own).
+    // MC-101: the 지침과 요청 step's request, every job's (a blank or on-call bot's added jobs need it or their own).
     let prompt = text("prompt");
-    if template.blank() && prompt.is_empty() && extra.iter().any(|e| e.prompt().is_empty()) {
+    if (template.blank() || template.prompt.is_empty()) && prompt.is_empty() && extra.iter().any(|e| e.prompt().is_empty()) {
         return json!({ "error": locale.get("bot.wizard.job.needsPrompt") });
     }
     let choices = JobChoices {
@@ -948,7 +1121,8 @@ mod tests {
                 }
                 if !t.blank() {
                     assert!(
-                        !locale.get(t.instructions).starts_with("bot.") && !locale.get(t.prompt).starts_with("bot."),
+                        !locale.get(t.instructions).starts_with("bot.")
+                            && (t.prompt.is_empty() || !locale.get(t.prompt).starts_with("bot.")),
                         "{} in {language}",
                         t.id
                     );
@@ -963,14 +1137,21 @@ mod tests {
         assert!(CATEGORIES.iter().all(|c| TEMPLATES.iter().any(|t| t.category == *c)), "no category is empty");
     }
 
-    /// MC-101: the templates (eleven with MC-236's), each a trigger or schedule of its own; every example has its words in every language, the
-    /// template's own first, and its request uses only the values its template's events carry (a schedule's none at all).
+    /// MC-101 / MC-176: everyday + developer templates, each a trigger, schedule or on-call workflow of its own; every example has
+    /// its words in every language, the template's own first, and its request uses only the values its template's events carry.
     #[test]
     fn the_examples_have_their_words_and_use_only_their_events_values() {
         let ids: Vec<_> = TEMPLATES.iter().map(|t| t.id).collect();
         assert_eq!(
             ids,
             [
+                "meetingNotes",
+                "folderOrganize",
+                "expenseTable",
+                "writingHelper",
+                "studyNotes",
+                "dailyBriefing",
+                "topicBriefing",
                 "prReviewer",
                 "afterMerge",
                 "issueTriage",
@@ -1006,9 +1187,15 @@ mod tests {
                         assert!(!locale.get(key).starts_with("bot."), "{key} has its words in {language}");
                     }
                 }
+                for preset in EasyPermission::ALL {
+                    assert!(!locale.get(preset.label_key()).starts_with("bot."), "{} in {language}", preset.label_key());
+                    assert!(!locale.get(preset.hint_key()).starts_with("bot."), "{} in {language}", preset.hint_key());
+                }
             }
         }
         assert_eq!(template("routine").unwrap().examples.len(), 9);
+        assert_eq!(template("dailyBriefing").unwrap().examples.len(), 3);
+        assert_eq!(template("writingHelper").unwrap().examples.len(), 3);
         assert!(["briefing", "taskKeeper", "perfWatch"].iter().all(|id| template(id).is_none()), "folded into routine");
     }
 

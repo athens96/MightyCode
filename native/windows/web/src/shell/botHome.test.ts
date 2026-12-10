@@ -98,7 +98,24 @@ describe('the bot home figures and steps (MC-183, MC-187)', () => {
     }));
     expect(html).toContain('data-testid="bot-home-onboarding"');
     expect(html).toContain('Turn them on?');
+    expect(html).toContain('Every day at 9:00 AM');
+    expect(html).not.toContain('0 9 * * *');
     expect(html).toContain('data-testid="bot-home-metrics"');
     expect(draw(home())).not.toContain('bot-home-onboarding');
+  });
+
+  it('draws plain-language edit-by-words, copy and recipe export actions (MC-176, MC-177)', () => {
+    const html = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: { t } as unknown as AppServices },
+      createElement(BotHomeView, {
+        home: home(),
+        note: null,
+        busy: null,
+        actions: { ...actions, onEditByWords: none, onCopy: none, onExportRecipe: none },
+      })));
+    expect(html).toContain('data-testid="bot-home-edit-by-words"');
+    expect(html).toContain('data-testid="bot-home-copy"');
+    expect(html).toContain('data-testid="bot-home-export"');
+    expect(html).toContain('Every day at 9:00 AM');
+    expect(html).not.toContain('0 9 * * *');
   });
 });

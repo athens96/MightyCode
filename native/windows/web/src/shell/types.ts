@@ -273,6 +273,8 @@ export interface SidebarBot {
   nextRun?: string;
   /** MC-183: the schedule that next run is (named in the row's one sentence). */
   nextJob?: string;
+  /** MC-176: the cron/rrule of the next scheduled job, formatted in plain words in the sidebar. */
+  nextWhen?: string;
   /** MC-68: it carries instructions of its own (a bot at work, listed in the 봇 tab). */
   instructed?: boolean;
   /** MC-73: its last report. */
