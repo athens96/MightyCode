@@ -11,6 +11,7 @@ use mighty_core::automation::plan::SlotState;
 use mighty_core::automation::policy::PolicyState;
 use mighty_core::automation::spec::{ScheduleSpec, TriggerSpec};
 use mighty_core::automation::watch::{Etags, IssueStates, Seen, StandingState};
+use mighty_core::automation::web_watch::WebWatchState;
 use mighty_core::automation::write_atomic;
 use serde::{Deserialize, Serialize};
 
@@ -99,6 +100,9 @@ pub struct State {
     /// MC-98: each MCP trigger's items as last seen.
     #[serde(default)]
     pub mcp: HashMap<String, McpSnapshot>,
+    /// MC-178: each web/RSS trigger's ETags, Last-Modified, page snapshot and seen feed item ids.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub web: HashMap<String, WebWatchState>,
     /// MC-99: each trigger's policy: the subjects it acted on, its last start and its starts today.
     #[serde(default)]
     pub policy: HashMap<String, PolicyState>,
@@ -144,6 +148,7 @@ impl State {
         self.standing.retain(|k, _| listed(k));
         self.linear.retain(|k, _| listed(k));
         self.mcp.retain(|k, _| listed(k));
+        self.web.retain(|k, _| listed(k));
         self.policy.retain(|k, _| listed(k));
     }
 }

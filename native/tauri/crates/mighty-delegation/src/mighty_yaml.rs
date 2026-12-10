@@ -1442,6 +1442,149 @@ fn decode_mcp(item: &YamlValue, field: &str) -> Result<TriggerSource, String> {
     })
 }
 
+/// MC-178: a folder trigger's `folder:`: `true` (default `inbox/`), a path string, or
+/// `{ path?, patterns?, debounceSecs?, recursive? }`.
+fn decode_folder(item: &YamlValue, field: &str) -> Result<TriggerSource, String> {
+    use mighty_core::automation::folder_watch;
+    let mut path: Option<String> = None;
+    let mut patterns: Vec<String> = vec![];
+    let mut debounce_secs = folder_watch::DEFAULT_DEBOUNCE_SECS;
+    let mut recursive = false;
+    match item {
+        YamlValue::Scalar(text) => {
+            let trimmed = text.trim();
+            if !matches!(trimmed.to_ascii_lowercase().as_str(), "true" | "yes" | "on" | "") {
+                if has_invisible_format_chars(trimmed) {
+                    return Err(format!("'{field}' contains invisible formatting characters."));
+                }
+                path = Some(trimmed.to_string());
+            }
+        }
+        YamlValue::Map(keys) => {
+            for (key, value) in keys {
+                match key.as_str() {
+                    "path" => {
+                        let raw = expect_scalar(value, &format!("{field}.path"))?;
+                        if has_invisible_format_chars(&raw) {
+                            return Err(format!("'{field}.path' contains invisible formatting characters."));
+                        }
+                        let trimmed = raw.trim();
+                        path = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                    }
+                    "patterns" => {
+                        patterns = match value {
+                            YamlValue::Null => vec![],
+                            YamlValue::Scalar(list) => {
+                                list.split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect()
+                            }
+                            YamlValue::Seq(items) => items
+                                .iter()
+                                .map(|i| expect_scalar(i, &format!("{field}.patterns")).map(|t| t.trim().to_string()))
+                                .collect::<Result<Vec<_>, _>>()?
+                                .into_iter()
+                                .filter(|p| !p.is_empty())
+                                .collect(),
+                            YamlValue::Map(_) => return Err(format!("'{field}.patterns' must be a list or comma-separated string.")),
+                        };
+                    }
+                    "debounceSecs" => {
+                        debounce_secs = decode_bounded_u32(
+                            value,
+                            &format!("{field}.debounceSecs"),
+                            folder_watch::MIN_DEBOUNCE_SECS,
+                            folder_watch::MAX_DEBOUNCE_SECS,
+                        )?;
+                    }
+                    "recursive" => recursive = decode_bool(value, &format!("{field}.recursive"))?,
+                    other => {
+                        return Err(format!("Unknown key '{field}.{other}' in .mighty.yaml: use path, patterns, debounceSecs, recursive."));
+                    }
+                }
+            }
+        }
+        _ => return Err(format!("'{field}' must be true, a folder path, or {{ path, patterns, debounceSecs, recursive }}.")),
+    }
+    Ok(TriggerSource::Folder { path, patterns, debounce_secs, recursive })
+}
+
+/// MC-178: a web/RSS trigger's `web:`: a URL string or `{ url, mode?, everyMinutes?, selector?, keywords? }`.
+fn decode_web(item: &YamlValue, field: &str) -> Result<(TriggerSource, Option<u32>), String> {
+    use mighty_core::automation::web_watch::{self, WebMode};
+    let mut url = String::new();
+    let mut mode = WebMode::Auto;
+    let mut inner_every: Option<u32> = None;
+    let mut selector: Option<String> = None;
+    let mut keywords: Vec<String> = vec![];
+    match item {
+        YamlValue::Scalar(text) => {
+            if has_invisible_format_chars(text) {
+                return Err(format!("'{field}' contains invisible formatting characters."));
+            }
+            url = text.trim().to_string();
+        }
+        YamlValue::Map(keys) => {
+            for (key, value) in keys {
+                match key.as_str() {
+                    "url" => {
+                        let raw = expect_scalar(value, &format!("{field}.url"))?;
+                        if has_invisible_format_chars(&raw) {
+                            return Err(format!("'{field}.url' contains invisible formatting characters."));
+                        }
+                        url = raw.trim().to_string();
+                    }
+                    "mode" => {
+                        let raw = expect_scalar(value, &format!("{field}.mode"))?;
+                        mode = WebMode::parse(&raw)
+                            .ok_or_else(|| format!("'{field}.mode' names '{}': use auto, page or feed.", raw.trim()))?;
+                    }
+                    "everyMinutes" => {
+                        inner_every = Some(decode_bounded_u32(
+                            value,
+                            &format!("{field}.everyMinutes"),
+                            web_watch::MIN_WEB_MINUTES,
+                            web_watch::MAX_WEB_MINUTES,
+                        )?);
+                    }
+                    "selector" => {
+                        let raw = expect_scalar(value, &format!("{field}.selector"))?;
+                        if has_invisible_format_chars(&raw) {
+                            return Err(format!("'{field}.selector' contains invisible formatting characters."));
+                        }
+                        let trimmed = raw.trim();
+                        selector = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                    }
+                    "keywords" => {
+                        keywords = match value {
+                            YamlValue::Null => vec![],
+                            YamlValue::Scalar(list) => {
+                                list.split(',').map(str::trim).filter(|k| !k.is_empty()).map(str::to_string).collect()
+                            }
+                            YamlValue::Seq(items) => items
+                                .iter()
+                                .map(|i| expect_scalar(i, &format!("{field}.keywords")).map(|t| t.trim().to_string()))
+                                .collect::<Result<Vec<_>, _>>()?
+                                .into_iter()
+                                .filter(|k| !k.is_empty())
+                                .collect(),
+                            YamlValue::Map(_) => return Err(format!("'{field}.keywords' must be a list or comma-separated string.")),
+                        };
+                    }
+                    other => {
+                        return Err(format!(
+                            "Unknown key '{field}.{other}' in .mighty.yaml: use url, mode, everyMinutes, selector, keywords."
+                        ));
+                    }
+                }
+            }
+        }
+        _ => return Err(format!("'{field}' must be a URL or {{ url, mode, everyMinutes, selector, keywords }}.")),
+    }
+    Ok((
+        TriggerSource::Web { url, mode, every_minutes: inner_every.unwrap_or(web_watch::DEFAULT_WEB_MINUTES), selector, keywords },
+        inner_every,
+    ))
+}
+
 /// MC-97: a trigger's `where`: a list of conditions, each the long form (`{ field: labels, op: has, value: bot:dev }`) or the compact
 /// one (`labels: { has: bot:dev }`, `base: main`, `author: [kim, lee]` for `in`; MC-98: `base: { eq: main, if_present: true }`).
 fn decode_where(item: &YamlValue, field: &str) -> Result<Vec<mighty_core::automation::condition::Condition>, String> {
@@ -1482,7 +1625,7 @@ fn decode_triggers(value: &YamlValue) -> Result<IndexMap<String, TriggerSpec>, S
         let mut policy = mighty_core::automation::policy::Policy::default();
         let mut set_source = |next: TriggerSource| -> Result<(), String> {
             if source.replace(next).is_some() {
-                return Err(format!("'{field}' names more than one of github, linear, webhook, standing, event, bot, mcp."));
+                return Err(format!("'{field}' names more than one of github, linear, webhook, standing, event, bot, mcp, folder, web."));
             }
             Ok(())
         };
@@ -1509,6 +1652,14 @@ fn decode_triggers(value: &YamlValue) -> Result<IndexMap<String, TriggerSpec>, S
                     }
                 }
                 "mcp" => set_source(decode_mcp(item, &format!("{field}.mcp"))?)?,
+                "folder" => set_source(decode_folder(item, &format!("{field}.folder"))?)?,
+                "web" => {
+                    let (web, inner_every) = decode_web(item, &format!("{field}.web"))?;
+                    if inner_every.is_some() && every.is_none() {
+                        every = inner_every;
+                    }
+                    set_source(web)?;
+                }
                 "standing" => {
                     let command = decode_command_value(item, &format!("{field}.standing"), false)?
                         .ok_or_else(|| format!("'{field}.standing' cannot be empty."))?;
@@ -1580,8 +1731,11 @@ fn decode_triggers(value: &YamlValue) -> Result<IndexMap<String, TriggerSpec>, S
                 preset,
                 allow_write,
             },
+            Some(TriggerSource::Web { url, mode, every_minutes, selector, keywords }) if cap.is_none() => {
+                TriggerSource::Web { url, mode, every_minutes: every.unwrap_or(every_minutes), selector, keywords }
+            }
             Some(_) if every.is_some() || cap.is_some() => {
-                return Err(format!("'{field}': everyMinutes and dailyCap are for a standing order (everyMinutes for mcp too)."));
+                return Err(format!("'{field}': everyMinutes and dailyCap are for a standing order (everyMinutes for mcp and web too)."));
             }
             Some(TriggerSource::Github { events, .. }) => {
                 conditions.splice(0..0, std::mem::take(&mut filter).conditions());
@@ -1591,7 +1745,7 @@ fn decode_triggers(value: &YamlValue) -> Result<IndexMap<String, TriggerSpec>, S
                 TriggerSource::Bot { bot, on: outcome.take().unwrap_or_else(|| vec![automation::BotOutcome::Done]) }
             }
             Some(other) => other,
-            None => return Err(format!("'{field}' needs one of github, linear, webhook, standing, event, bot, mcp.")),
+            None => return Err(format!("'{field}' needs one of github, linear, webhook, standing, event, bot, mcp, folder, web.")),
         };
         if repo.is_some() || filter != automation::GitHubFilter::default() {
             return Err(format!("'{field}': repo, author, base and label are for a GitHub trigger."));

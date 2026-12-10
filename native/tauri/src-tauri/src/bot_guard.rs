@@ -166,6 +166,14 @@ pub fn lines_with_extra(
         {
             line.push_str(&format!("\n{}", whole(&args.to_string())));
         }
+        if let mighty_core::automation::spec::TriggerSource::Folder { path: Some(folder), .. } = &t.on
+            && !folder.trim().is_empty()
+        {
+            line.push_str(&format!("\n📁 {}", whole(folder)));
+        }
+        if let mighty_core::automation::spec::TriggerSource::Web { url, .. } = &t.on {
+            line.push_str(&format!("\n🌐 {}", whole(url)));
+        }
         // MC-140: what holds it back (its approval, its times in all, its deadline).
         let policy = t.policy.words(&t.action);
         if !policy.is_empty() {

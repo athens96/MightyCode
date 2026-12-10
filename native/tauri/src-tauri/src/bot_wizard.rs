@@ -24,9 +24,11 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use mighty_core::automation::condition::{Condition, Op};
+use mighty_core::automation::folder_watch;
 use mighty_core::automation::mcp_watch;
 use mighty_core::automation::policy::{OncePer, Policy};
 use mighty_core::automation::spec::{ActionKind, BotOutcome, GitHubEvent, TriggerSource, With};
+use mighty_core::automation::web_watch::{self, WebMode};
 use mighty_core::bot_risk::EasyPermission;
 use mighty_core::bot_spec::{BotSchedule, BotSpec, BotTrigger};
 use mighty_core::locale::Locale;
@@ -714,6 +716,18 @@ pub enum Extra {
     Event { name: String, prompt: String, rule: Option<Rule> },
     /// MC-104: a MightyWork project's tasks (`project`, its key), through the MightyWork preset's MCP source.
     Mightywork { project: String, prompt: String, rule: Option<Rule> },
+    /// MC-178: a local folder watched for added or changed files (drop-zone automation).
+    Folder { path: Option<String>, patterns: Vec<String>, debounce_secs: u32, recursive: bool, prompt: String, rule: Option<Rule> },
+    /// MC-178: a web page or RSS/Atom feed watched periodically without shell commands.
+    Web {
+        url: String,
+        mode: WebMode,
+        every_minutes: u32,
+        selector: Option<String>,
+        keywords: Vec<String>,
+        prompt: String,
+        rule: Option<Rule>,
+    },
 }
 
 impl Extra {
@@ -771,6 +785,50 @@ impl Extra {
                 }
                 Ok(Extra::Mightywork { project, prompt, rule })
             }
+            "folder" => {
+                let path = Some(text("path")).filter(|p| !p.is_empty());
+                let patterns: Vec<String> = match value.get("patterns") {
+                    Some(Value::Array(items)) => {
+                        items.iter().filter_map(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect()
+                    }
+                    Some(Value::String(raw)) => raw.split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect(),
+                    _ => vec![],
+                };
+                let debounce_secs = value
+                    .get("debounceSecs")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(folder_watch::DEFAULT_DEBOUNCE_SECS);
+                let recursive = value.get("recursive").and_then(Value::as_bool).unwrap_or(false);
+                if folder_watch::validate(path.as_deref(), &patterns, debounce_secs).is_err() {
+                    return Err("bot.wizard.folder.invalid");
+                }
+                Ok(Extra::Folder { path, patterns, debounce_secs, recursive, prompt, rule })
+            }
+            "web" => {
+                let url = text("url");
+                let mode = WebMode::parse(&text("mode")).unwrap_or(WebMode::Auto);
+                let every_minutes = value
+                    .get("everyMinutes")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(web_watch::DEFAULT_WEB_MINUTES);
+                let selector = Some(text("selector")).filter(|s| !s.is_empty());
+                let keywords: Vec<String> = match value.get("keywords") {
+                    Some(Value::Array(items)) => {
+                        items.iter().filter_map(Value::as_str).map(str::trim).filter(|k| !k.is_empty()).map(str::to_string).collect()
+                    }
+                    Some(Value::String(raw)) => raw.split(',').map(str::trim).filter(|k| !k.is_empty()).map(str::to_string).collect(),
+                    _ => vec![],
+                };
+                if web_watch::validate_url(&url).is_err() {
+                    return Err("bot.wizard.web.invalidUrl");
+                }
+                if web_watch::validate(&url, every_minutes, selector.as_deref(), &keywords).is_err() {
+                    return Err("bot.wizard.web.invalid");
+                }
+                Ok(Extra::Web { url, mode, every_minutes, selector, keywords, prompt, rule })
+            }
             _ => Err("bot.wizard.notMade"),
         }
     }
@@ -781,7 +839,9 @@ impl Extra {
             | Extra::Github { prompt, .. }
             | Extra::Bot { prompt, .. }
             | Extra::Event { prompt, .. }
-            | Extra::Mightywork { prompt, .. } => prompt,
+            | Extra::Mightywork { prompt, .. }
+            | Extra::Folder { prompt, .. }
+            | Extra::Web { prompt, .. } => prompt,
         }
     }
 
@@ -789,9 +849,12 @@ impl Extra {
     fn rule(&self) -> Option<&Rule> {
         match self {
             Extra::Schedule { .. } => None,
-            Extra::Github { rule, .. } | Extra::Bot { rule, .. } | Extra::Event { rule, .. } | Extra::Mightywork { rule, .. } => {
-                rule.as_ref()
-            }
+            Extra::Github { rule, .. }
+            | Extra::Bot { rule, .. }
+            | Extra::Event { rule, .. }
+            | Extra::Mightywork { rule, .. }
+            | Extra::Folder { rule, .. }
+            | Extra::Web { rule, .. } => rule.as_ref(),
         }
     }
 }
@@ -881,10 +944,27 @@ impl TemplateDef {
                 Extra::Bot { bot, on, .. } => TriggerSource::Bot { bot: bot.clone(), on: vec![*on] },
                 Extra::Event { name, .. } => TriggerSource::Event { name: name.clone() },
                 Extra::Mightywork { project, .. } => mightywork_source(project),
+                Extra::Folder { path, patterns, debounce_secs, recursive, .. } => TriggerSource::Folder {
+                    path: path.clone(),
+                    patterns: patterns.clone(),
+                    debounce_secs: *debounce_secs,
+                    recursive: *recursive,
+                },
+                Extra::Web { url, mode, every_minutes, selector, keywords, .. } => TriggerSource::Web {
+                    url: url.clone(),
+                    mode: *mode,
+                    every_minutes: *every_minutes,
+                    selector: selector.clone(),
+                    keywords: keywords.clone(),
+                },
             };
+            let is_folder = matches!(on, TriggerSource::Folder { .. });
             let mut trigger = BotTrigger::ask(on, prompt);
             if let Some(rule) = extra.rule() {
                 rule.apply(&mut trigger);
+            }
+            if is_folder && trigger.policy.once_per.is_none() {
+                trigger.policy.once_per = Some(OncePer::Subject);
             }
             spec.triggers.push(trigger);
         }
@@ -1557,5 +1637,47 @@ mod tests {
         assert!(take_approved_picked_folder(&dir_str).is_none(), "consumed after creation");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// MC-178: folder drop-zone (defaulting `oncePer: subject`) and web/RSS triggers added in the wizard's 언제 step.
+    #[test]
+    fn folder_and_web_extra_triggers_build_valid_specs() {
+        let locale = Locale::new("ko");
+        let folder = Extra::read(&json!({
+            "kind": "folder",
+            "path": "inbox",
+            "patterns": ["*.pdf", "*.png"],
+            "debounceSecs": 5,
+            "recursive": true,
+            "prompt": "영수증 정리 {{file.name}}"
+        }))
+        .unwrap();
+        let web = Extra::read(&json!({
+            "kind": "web",
+            "url": "https://example.com/feed.xml",
+            "mode": "feed",
+            "everyMinutes": 30,
+            "selector": "",
+            "keywords": ["릴리스"],
+            "prompt": "요약 {{web.title}}"
+        }))
+        .unwrap();
+        assert_eq!(Extra::read(&json!({ "kind": "web", "url": "http://127.0.0.1/" })), Err("bot.wizard.web.invalidUrl"));
+        assert_eq!(Extra::read(&json!({ "kind": "folder", "path": "../escape" })), Err("bot.wizard.folder.invalid"));
+
+        let spec = template("blank").unwrap().spec_with(&locale, "", "", &JobChoices { extra: &[folder, web], ..JobChoices::default() });
+        spec.validate(&mighty_core::wire::PROVIDERS, mighty_core::normalize::permission_modes).unwrap();
+        assert_eq!(spec.triggers.len(), 2);
+        assert_eq!(spec.triggers[0].policy.once_per, Some(OncePer::Subject), "folder trigger defaults oncePer: subject");
+        assert!(matches!(
+            &spec.triggers[0].on,
+            TriggerSource::Folder { path: Some(p), patterns, debounce_secs: 5, recursive: true }
+                if p == "inbox" && patterns == &vec!["*.pdf".to_string(), "*.png".to_string()]
+        ));
+        assert!(matches!(
+            &spec.triggers[1].on,
+            TriggerSource::Web { url, mode: WebMode::Feed, every_minutes: 30, keywords, .. }
+                if url == "https://example.com/feed.xml" && keywords == &vec!["릴리스".to_string()]
+        ));
     }
 }

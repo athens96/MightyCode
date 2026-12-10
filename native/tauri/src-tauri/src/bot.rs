@@ -558,6 +558,8 @@ pub async fn set_asleep(host: &Arc<Host>, id: &str, on: bool) {
         })
     })
     .await;
+    // MC-178: stop local folder/web watchers when a bot sleeps, and restart them when it wakes.
+    crate::automation::triggers::sync(host).await;
 }
 
 /// Whether `pane` may be a bot: an agent pane of a workspace on this computer (or reached over SSH), not a delegated child, not a

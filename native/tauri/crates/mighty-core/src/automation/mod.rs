@@ -24,6 +24,7 @@
 pub mod action;
 pub mod condition;
 pub mod engine;
+pub mod folder_watch;
 pub mod mapping;
 pub mod mcp_watch;
 pub mod metrics;
@@ -37,6 +38,7 @@ pub mod steps;
 pub mod wait;
 pub mod wake;
 pub mod watch;
+pub mod web_watch;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -72,7 +72,7 @@ pub fn prompt(words: &str, context: &Context) -> String {
          \n\
          The JSON is a BotSpec: {{\"name\": short name without @ (letters, digits, - _ .), \"agent\": one of the agents, \"instructions\": what the bot always follows, \
          \"budgetPerDay\": dollars (a small number), \"schedules\": [{{\"name\", \"cron\": five-field cron line, \"prompt\": what it is asked, \"precheck\": optional shell check that exits 0 when there is work}}], \
-         \"triggers\": [{{\"name\", \"on\": {{\"type\": \"github\", \"events\": [\"pr_opened\"|\"ci_failed\"|\"review_requested\"], \"repo\": \"owner/name\"}} or {{\"type\": \"event\", \"name\": \"x.y\"}}, \"where\": [], \"prompt\"}}]}}.\n\
+         \"triggers\": [{{\"name\", \"on\": {{\"type\": \"github\", \"events\": [\"pr_opened\"|\"ci_failed\"|\"review_requested\"], \"repo\": \"owner/name\"}} or {{\"type\": \"folder\", \"path\": \"inbox\", \"patterns\": [\"*.pdf\"], \"debounceSecs\": 4, \"recursive\": false}} or {{\"type\": \"web\", \"url\": \"https://...\", \"mode\": \"auto\"|\"page\"|\"feed\", \"everyMinutes\": 60, \"selector\": \"main\", \"keywords\": []}} or {{\"type\": \"event\", \"name\": \"x.y\"}}, \"where\": [], \"prompt\"}}]}}.\n\
          A job may carry \"steps\" (at most 6: {{\"id\", \"do\": shell|decide|ask|develop|loop|emit|report, ...}}) only when the person asked for a check before work.\n\
          Rules: keep it small and cheap; never ask for full access; never put a secret in it; write the prompts in the person's language; \
          leave out what you do not know instead of guessing a repository or a command.",

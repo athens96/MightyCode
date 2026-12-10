@@ -131,9 +131,19 @@ pub fn widens(caller: &str, bot: &str) -> bool {
 /// Whether people the person may not know can write what the source brings (MC-185: the doctor's rule too).
 pub fn from_outside(source: &TriggerSource) -> bool {
     match source {
-        TriggerSource::Github { .. } | TriggerSource::Linear { .. } | TriggerSource::Webhook { .. } | TriggerSource::Mcp { .. } => true,
+        TriggerSource::Github { .. }
+        | TriggerSource::Linear { .. }
+        | TriggerSource::Webhook { .. }
+        | TriggerSource::Mcp { .. }
+        | TriggerSource::Web { .. }
+        | TriggerSource::Folder { .. } => true,
         TriggerSource::Standing { .. } | TriggerSource::Event { .. } | TriggerSource::Bot { .. } => false,
     }
+}
+
+/// Folders that hold a person's whole life or the system, not a project (`home` is the person's own folder).
+pub fn is_wide_folder(folder: &str, home: &str) -> bool {
+    wide_folder(folder, home)
 }
 
 /// Folders that hold a person's whole life or the system, not a project (`home` is the person's own folder).
@@ -194,6 +204,13 @@ pub fn risks(spec: &BotSpec, permission: &str, home: &str) -> Vec<Risk> {
         }
         if let TriggerSource::Standing { command, .. } = &trigger.on {
             out.push(Risk::Shell(command.trim().to_string()));
+        }
+        // MC-178: a folder trigger pointing at the home directory or a sensitive system folder warns the person.
+        if let TriggerSource::Folder { path: Some(folder), .. } = &trigger.on
+            && !folder.trim().is_empty()
+            && wide_folder(folder, home)
+        {
+            out.push(Risk::Folder(folder.trim().to_string()));
         }
     }
     out.extend(spec.schedules.iter().filter_map(|s| s.precheck.as_deref()).map(|c| Risk::Shell(c.trim().to_string())));
@@ -327,5 +344,24 @@ mod tests {
         assert_eq!(EasyPermission::from_mode("codex", "onRequest"), Some(EasyPermission::FreeConfirm));
         assert_eq!(EasyPermission::from_mode("codex", "fullAccess"), None);
         assert_eq!(EasyPermission::FolderOnly.mode_for("pi"), "manual", "pi never escalates folderOnly to fullAccess");
+    }
+
+    /// MC-178: a folder trigger pointing at home or a system folder triggers Risk::Folder, and web/folder triggers are from_outside.
+    #[test]
+    fn folder_and_web_triggers_report_expected_risks() {
+        let wide_watch = spec(serde_json::json!({
+            "name": "drop",
+            "budgetPerDay": 2.0,
+            "triggers": [
+                {"name": "home-watch", "on": {"type": "folder", "path": "~"}, "prompt": "p"},
+                {"name": "rss", "on": {"type": "web", "url": "https://example.com/feed.xml"}, "prompt": "p"}
+            ]
+        }));
+        let found = risks(&wide_watch, "fullAccess", "/Users/kim");
+        assert!(found.contains(&Risk::Folder("~".into())), "{found:?}");
+        assert!(found.contains(&Risk::OutsideInput("home-watch".into())), "{found:?}");
+        assert!(found.contains(&Risk::OutsideInput("rss".into())), "{found:?}");
+        assert!(is_wide_folder("/etc", "/Users/kim"));
+        assert!(!is_wide_folder("inbox", "/Users/kim"));
     }
 }

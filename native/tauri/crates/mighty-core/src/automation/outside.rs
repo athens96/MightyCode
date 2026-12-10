@@ -106,6 +106,34 @@ fn wrapped(text: &str) -> bool {
     text.starts_with("<<<")
 }
 
+/// MC-178: untrusted external text and filename fields that must always be wrapped between `<<<` and `>>>` even when short and spaceless.
+fn always_wrap(name: &str) -> bool {
+    matches!(
+        name,
+        "web.title"
+            | "web.summary"
+            | "web.diff"
+            | "web.feed"
+            | "web.author"
+            | "web.url"
+            | "web.published"
+            | "file.name"
+            | "file.path"
+            | "file.relPath"
+    )
+}
+
+/// [`wrap_within`] forcing `<<<...>>>` even for short plain tokens (used for untrusted web text).
+fn force_wrap_within(value: &str, max: usize) -> String {
+    let value = clean(value);
+    let value = value.trim();
+    if value.is_empty() {
+        return String::new();
+    }
+    let inner: String = fence(value).replace("<<<", "‹‹‹").replace(">>>", "›››").chars().take(max.saturating_sub(6)).collect();
+    format!("<<<{inner}>>>")
+}
+
 /// `prompt` with each `{{name}}` filled for an agent to read, and whether any value was wrapped. Names are read as
 /// [`super::watch::fill_fields`] reads them.
 pub fn fill(prompt: &str, fields: &BTreeMap<String, String>) -> (String, bool) {
@@ -114,7 +142,14 @@ pub fn fill(prompt: &str, fields: &BTreeMap<String, String>) -> (String, bool) {
         .iter()
         .map(|(name, value)| {
             let cut: String = value.chars().take(MAX_FIELD_CHARS - 6).collect();
-            (name.clone(), if own(name, fields) { cut } else { wrap_within(&cut, MAX_FIELD_CHARS) })
+            let rendered = if own(name, fields) {
+                cut
+            } else if always_wrap(name) {
+                force_wrap_within(&cut, MAX_FIELD_CHARS)
+            } else {
+                wrap_within(&cut, MAX_FIELD_CHARS)
+            };
+            (name.clone(), rendered)
         })
         .collect();
     let mut used = prompt;
@@ -368,5 +403,22 @@ mod tests {
         assert_eq!(Policy::default().concurrency(&shell), Some(1));
         assert_eq!(Policy::default().concurrency(&recipe(&[StepKind::Develop])), Some(1), "M6");
         assert_eq!(Policy::default().concurrency(&recipe(&[StepKind::Ask])), None);
+    }
+
+    #[test]
+    fn untrusted_folder_and_web_fields_are_always_wrapped() {
+        let e = event(&[
+            ("file.name", "a.pdf"),
+            ("file.path", "/inbox/a.pdf"),
+            ("file.relPath", "a.pdf"),
+            ("web.url", "https://example.com/feed"),
+            ("web.published", "2026-12-10"),
+        ]);
+        let sent = prompt_with_event("File {{file.name}} ({{file.relPath}} / {{file.path}}) from {{web.url}} on {{web.published}}", &e);
+        assert!(sent.contains("<<<a.pdf>>>"), "{sent}");
+        assert!(sent.contains("<<</inbox/a.pdf>>>"), "{sent}");
+        assert!(sent.contains("<<<https://example.com/feed>>>"), "{sent}");
+        assert!(sent.contains("<<<2026-12-10>>>"), "{sent}");
+        assert!(sent.ends_with(WRAPPED_NOTE), "{sent}");
     }
 }
