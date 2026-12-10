@@ -80,7 +80,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'tauri build failed' }
       - name: Run the perf scenario
         # The scenario itself has no limit once it runs (smoke.rs); the script stops a run after 30 minutes.
-        timeout-minutes: 40
+        # MC-311: a healthy run takes ~2 minutes (~6 minutes for runs=3); 60 minutes leaves headroom for runs=3+ or slow runners.
+        timeout-minutes: 60
         run: |
           $exe = if ($IsWindows) { 'native/tauri/target/release/MightyCode.exe' } else { 'native/tauri/target/release/MightyCode' }
           $runs = if ('${{ inputs.runs }}') { [int]'${{ inputs.runs }}' } else { 1 }
