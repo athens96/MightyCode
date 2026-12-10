@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useServices } from '../app/context';
 import { Icon } from '../icons/Icon';
 import { listenPane } from '../panes/channel';
@@ -514,7 +514,7 @@ export function useComposerVoice({
   };
 }
 
-export function VoiceMicButton({
+export const VoiceMicButton = memo(function VoiceMicButton({
   phase,
   mac,
   disabled,
@@ -575,9 +575,9 @@ export function VoiceMicButton({
       </svg>
     </button>
   );
-}
+});
 
-export function VoiceStatusBar({
+export const VoiceStatusBar = memo(function VoiceStatusBar({
   phase,
   levels,
   partial,
@@ -669,7 +669,7 @@ export function VoiceStatusBar({
       )}
     </div>
   );
-}
+});
 
 export interface VoiceFieldMicProps {
   /** Unique identifier for this text field (used to route native speech events). */
@@ -687,7 +687,7 @@ export interface VoiceFieldMicProps {
  * Reusable compact mic button + inline status strip (`MC-292`) for secondary text fields
  * (loop creation, bot memory, bot wizard). Hides itself when voice input is disabled in Settings.
  */
-export function VoiceFieldMic({
+export const VoiceFieldMic = memo(function VoiceFieldMic({
   fieldId,
   paneId,
   disabled = false,
@@ -696,12 +696,9 @@ export function VoiceFieldMic({
   className,
 }: VoiceFieldMicProps) {
   const { store } = useServices();
-  const readVoiceEnabled = () => (store ? store.getState().snapshot?.voiceEnabled !== false : true);
-  const voiceEnabled = useSyncExternalStore(
-    useCallback((onChange) => (store ? store.subscribe(onChange) : () => {}), [store]),
-    readVoiceEnabled,
-    readVoiceEnabled,
-  );
+  const subscribeVoice = useCallback((onChange: () => void) => (store ? store.subscribe(onChange) : () => {}), [store]);
+  const readVoiceEnabled = useCallback(() => (store ? store.getState().snapshot?.voiceEnabled !== false : true), [store]);
+  const voiceEnabled = useSyncExternalStore(subscribeVoice, readVoiceEnabled, readVoiceEnabled);
   const mac = hostCapabilities()?.platform === 'macos';
   const targetId = paneId ? `${paneId}:field:${fieldId}` : `field:${fieldId}`;
   const voice = useComposerVoice({
@@ -759,4 +756,4 @@ export function VoiceFieldMic({
       )}
     </span>
   );
-}
+});

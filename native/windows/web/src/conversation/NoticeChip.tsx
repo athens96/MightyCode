@@ -1,13 +1,15 @@
-import { useServices, useStoreSelector } from '../app/context';
+import { memo } from 'react';
+import { useServices } from '../app/context';
+import { usePaneStoreSelector } from '../pane/shown';
 import { Icon } from '../icons/Icon';
 import { noticeTitle, noticeWords, type DelegationNotice } from './delegationNotice';
 
 const glyph = { reported: 'clipboard-check', endedWithoutReport: 'circle-stop', failedToStart: 'triangle-alert' } as const;
 
 /** A delegation notice as a chip: the child pane's title and what happened, the notice the agent read as its tooltip. */
-export function NoticeChip({ notice }: { notice: DelegationNotice }) {
+export const NoticeChip = memo(function NoticeChip({ notice }: { notice: DelegationNotice }) {
   const { t } = useServices();
-  const childTitle = useStoreSelector(
+  const childTitle = usePaneStoreSelector(
     (state) => state.snapshot?.sessions.find((session) => session.id === notice.childId)?.title,
   );
   const title = noticeTitle(notice, childTitle !== undefined ? [{ id: notice.childId, title: childTitle }] : [], t);
@@ -19,4 +21,4 @@ export function NoticeChip({ notice }: { notice: DelegationNotice }) {
       <span className="notice-chip-words">{words}</span>
     </span>
   );
-}
+});

@@ -1,8 +1,9 @@
 // The window (spec section 1): the sidebar column with its grip, and the detail column of banners, workspace header, the
 // panes (layout, dashboard, welcome or the empty-panes invitation) and the status bar; the menus, the dialogs and the
 // window's shortcuts (section 8) over them.
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
+import type { ShellModel } from './types';
 import { escapeCssAttr } from '../app/cssEscape';
 import { Dashboard, EmptyPanes, Welcome } from '../dashboard/Dashboard';
 import { Dialogs } from '../dialogs/Dialogs';
@@ -41,7 +42,7 @@ const LazySharedMemoryPanel = lazy(() => import('../memory/SharedMemoryPanel').t
 const LazyComparePicker = lazy(() => import('../compare/ComparePicker').then((m) => ({ default: m.ComparePicker })));
 const LazyComparePanel = lazy(() => import('../compare/ComparePanel').then((m) => ({ default: m.ComparePanel })));
 
-function Grip({ width, setLive }: { width: number; setLive: (width: number | null) => void }) {
+const Grip = memo(function Grip({ width, setLive }: { width: number; setLive: (width: number | null) => void }) {
   const { t, bridge } = useServices();
   const press = useRef<{ start: number; width: number; moved: boolean; now: number } | null>(null);
   const down = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -81,7 +82,7 @@ function Grip({ width, setLive }: { width: number; setLive: (width: number | nul
       onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { press.current = null; setLive(null); }} onKeyDown={key}
       onDoubleClick={() => void bridge.call('setSidebarWidth', { width: layoutMetrics.sidebarDefault }).catch(() => {})} />
   );
-}
+});
 
 /** The window's shortcuts: the host's WinUI accelerators are cleared in web mode, so the page answers them. */
 function useShortcuts(blocked: boolean) {
@@ -137,14 +138,22 @@ export function resolveEventPaneId(detailPaneId: string | null | undefined, acti
 export function Shell() {
   const { t, bridge, store } = useServices();
   const [selectedLoopId, setSelectedLoopId] = useState<string | null>(null);
-  const { hasSnapshot, collapsed, savedWidth, hasWorkspaces, snapshotLayout, shell, selected, hasNatives, hasPicture, blocked } = useStoreSelector(
+  const {
+    hasSnapshot, collapsed, savedWidth, hasWorkspaces, snapshotLayout, hasShell, dashboard,
+    shellHeader, headerCounts, shellLayout, setupNeeded, selected, hasNatives, hasPicture, blocked,
+  } = useStoreSelector(
     (state) => ({
       hasSnapshot: state.snapshot !== null,
       collapsed: state.snapshot?.sidebarCollapsed ?? false,
       savedWidth: state.snapshot?.sidebarWidth ?? layoutMetrics.sidebarDefault,
       hasWorkspaces: (state.snapshot?.workspaces.length ?? 0) > 0,
       snapshotLayout: state.snapshot?.layout ?? 'grid',
-      shell: state.shell,
+      hasShell: state.shell !== null,
+      dashboard: state.shell?.dashboard,
+      shellHeader: state.shell?.header,
+      headerCounts: state.shell?.header ? state.shell.workspaces.find((w) => w.id === state.shell?.header?.id)?.counts : undefined,
+      shellLayout: state.shell?.layout,
+      setupNeeded: state.shell?.setupNeeded ?? false,
       selected: state.selected,
       hasNatives: state.natives.length > 0,
       hasPicture: state.picture !== undefined,
@@ -155,11 +164,14 @@ export function Shell() {
   // Subscribe only to the currently open loop (if any) so background loop progress ticks never re-render Shell.
   const selectedLoop = useStoreSelector(
     (state) => (selectedLoopId ? state.loops.loops.find((l) => l.id === selectedLoopId && (state.loops.enabled || l.state === 'running')) ?? null : null),
+    Object.is,
+    selectedLoopId === null,
   );
   // MC-293: a connected computer's loop, opened from its group in the loops tab.
   const selectedRemote = useStoreSelector(
     (state) => findRemoteLoop(state.remoteLoops, selectedLoopId),
     (a, b) => a === b || (a !== null && b !== null && a.group === b.group && a.loop === b.loop),
+    selectedLoopId === null,
   );
   useEffect(() => {
     const onOpenLoop = (event: Event) => {
@@ -174,11 +186,20 @@ export function Shell() {
       window.removeEventListener(closeLoopDetailEvent, onCloseLoop);
     };
   }, []);
-  useEffect(() => store.subscribe(() => {
-    const sessions = store.getState().snapshot?.sessions;
-    if (!sessions) return;
-    pruneClosedTerminals(new Set(sessions.map((pane) => pane.id)));
-  }), [store]);
+  // Prune closed xterm entries only when the sessions list reference changes and at least one session id disappeared.
+  useEffect(() => {
+    let prevSessions = store.getState().snapshot?.sessions;
+    let prevIds = prevSessions ? prevSessions.map((pane) => pane.id) : null;
+    return store.subscribe(() => {
+      const sessions = store.getState().snapshot?.sessions;
+      if (!sessions || sessions === prevSessions) return;
+      prevSessions = sessions;
+      const alive = new Set(sessions.map((pane) => pane.id));
+      const hadRemoval = prevIds !== null && prevIds.some((id) => !alive.has(id));
+      prevIds = [...alive];
+      if (hadRemoval) pruneClosedTerminals(alive);
+    });
+  }, [store]);
   const reviewOpen = useReviewOpen();
   const [live, setLive] = useState<number | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);
@@ -228,29 +249,47 @@ export function Shell() {
       window.removeEventListener('mighty:open-compare', onView);
     };
   }, []);
-  const activeWorkspaceId = useStoreSelector((state) => state.snapshot?.activeWorkspaceId ?? null);
-  const activePaneId = useStoreSelector((state) => {
-    const id = state.snapshot?.activeSessionId;
-    const pane = id ? state.snapshot?.sessions.find((s) => s.id === id) : undefined;
-    return pane && pane.kind !== 'shell' ? pane.id : null;
-  });
+  const anyPanelNeedsActive = issuePickerState.open || gitWorkbenchState.open || taskRunnerState.open || agentContextState.open || sharedMemoryState.open || sandboxState.open;
+  const activeWorkspaceId = useStoreSelector(
+    (state) => state.snapshot?.activeWorkspaceId ?? null,
+    Object.is,
+    !anyPanelNeedsActive,
+  );
+  const activePaneId = useStoreSelector(
+    (state) => {
+      const id = state.snapshot?.activeSessionId;
+      const pane = id ? state.snapshot?.sessions.find((s) => s.id === id) : undefined;
+      return pane && pane.kind !== 'shell' ? pane.id : null;
+    },
+    Object.is,
+    !anyPanelNeedsActive,
+  );
+  const openUsage = useCallback(() => setUsageOpen(true), []);
   const closeUsage = useCallback((open: boolean) => setUsageOpen(open), []);
   const openUsageReportFromMenu = useCallback((open: boolean) => setUsageReportOpen(open), []);
   useEffect(() => {
+    const currentWorkspaceId = () => store.getState().snapshot?.activeWorkspaceId ?? null;
+    const currentPaneId = () => {
+      const snap = store.getState().snapshot;
+      const id = snap?.activeSessionId;
+      const pane = id ? snap?.sessions.find((s) => s.id === id) : undefined;
+      return pane && pane.kind !== 'shell' ? pane.id : null;
+    };
     const onOpenIssues = (event: Event) => {
       const detail = (event as CustomEvent<{ workspaceId?: string | null; paneId?: string | null; settingsOpen?: boolean }>).detail;
       setIssuePickerState({
         open: true,
-        workspaceId: detail?.workspaceId ?? activeWorkspaceId,
-        paneId: detail?.paneId ?? activePaneId,
+        workspaceId: detail?.workspaceId ?? currentWorkspaceId(),
+        paneId: detail?.paneId ?? currentPaneId(),
         settingsOpen: Boolean(detail?.settingsOpen),
       });
     };
     const onOpenGit = (event: Event) => {
       const detail = (event as CustomEvent<{ workspaceId?: string | null; paneId?: string | null; tab?: 'changes' | 'checks' }>).detail;
+      const activePaneId = currentPaneId();
       setGitWorkbenchState({
         open: true,
-        workspaceId: detail?.workspaceId ?? activeWorkspaceId,
+        workspaceId: detail?.workspaceId ?? currentWorkspaceId(),
         paneId: detail?.paneId !== undefined ? detail.paneId : activePaneId,
         tab: detail?.tab === 'checks' ? 'checks' : 'changes',
       });
@@ -259,27 +298,27 @@ export function Shell() {
       const detail = (event as CustomEvent<{ workspaceId?: string | null; paneId?: string | null }>).detail;
       setTaskRunnerState({
         open: true,
-        workspaceId: detail?.workspaceId ?? activeWorkspaceId,
-        paneId: resolveEventPaneId(detail?.paneId, activePaneId),
+        workspaceId: detail?.workspaceId ?? currentWorkspaceId(),
+        paneId: resolveEventPaneId(detail?.paneId, currentPaneId()),
       });
     };
     const onOpenContext = (event: Event) => {
       const detail = (event as CustomEvent<{ workspaceId?: string | null }>).detail;
       setAgentContextState({
         open: true,
-        workspaceId: detail?.workspaceId ?? activeWorkspaceId,
+        workspaceId: detail?.workspaceId ?? currentWorkspaceId(),
       });
     };
     const onOpenMemory = (event: Event) => {
       const detail = (event as CustomEvent<{ workspaceId?: string | null }>).detail;
       setSharedMemoryState({
         open: true,
-        workspaceId: detail?.workspaceId ?? activeWorkspaceId,
+        workspaceId: detail?.workspaceId ?? currentWorkspaceId(),
       });
     };
     const onOpenSandbox = (event: Event) => {
       const detail = (event as CustomEvent<{ workspaceId?: string | null }>).detail;
-      setSandboxState({ open: true, workspaceId: detail?.workspaceId ?? activeWorkspaceId });
+      setSandboxState({ open: true, workspaceId: detail?.workspaceId ?? currentWorkspaceId() });
     };
     const onOpenReport = () => setUsageReportOpen(true);
     window.addEventListener('mighty:open-issues', onOpenIssues);
@@ -298,10 +337,10 @@ export function Shell() {
       window.removeEventListener('mighty:open-shared-memory', onOpenMemory);
       window.removeEventListener('mighty:open-usage-report', onOpenReport);
     };
-  }, [activeWorkspaceId, activePaneId]);
+  }, [store]);
   const [loopsGapPending, setLoopsGapPending] = useState(false);
   useEffect(() => {
-    void bridge.call('shellState').then((value) => { if (value) store.dispatch({ kind: 'shell', shell: value as NonNullable<typeof shell> }); }, () => {});
+    void bridge.call('shellState').then((value) => { if (value) store.dispatch({ kind: 'shell', shell: value as ShellModel }); }, () => {});
     // Views open before the page loaded (or loaded again) are sent again without eagerly loading Surfaces.
     void bridge.call('nativeState').catch(() => {});
     // MC-119: read whether loops are enabled and the current loop list on start.
@@ -342,15 +381,14 @@ export function Shell() {
   useShortcuts(blocked || modalPanelOpen);
   // The Mac's menu bar (D9): Workspace › Show usage opens the cumulative Usage Report dashboard.
   useMenu(blocked || modalPanelOpen, openUsageReportFromMenu);
-  if (!hasSnapshot || !shell) return <div className="shell-loading" data-testid="loading">{t('launch.preparing')}</div>;
+  if (!hasSnapshot || !hasShell) return <div className="shell-loading" data-testid="loading">{t('launch.preparing')}</div>;
   const width = live ?? savedWidth;
-  const header = selectedLoop || selectedRemote || shell.dashboard ? undefined : shell.header;
-  const counts = header ? shell.workspaces.find((w) => w.id === header.id)?.counts : undefined;
+  const header = selectedLoop || selectedRemote || dashboard ? undefined : shellHeader;
   const main = selectedLoop ? <LoopDetail key={selectedLoop.id} loop={selectedLoop} />
     : selectedRemote ? <RemoteLoopDetail key={selectedLoopId ?? ''} loop={selectedRemote.loop} group={selectedRemote.group} />
-    : shell.dashboard ? <Dashboard model={shell.dashboard} onUsage={() => setUsageOpen(true)} />
-    : !hasWorkspaces ? <Welcome setupNeeded={shell.setupNeeded} />
-    : shell.layout ? <Layout layout={shell.layout} />
+    : dashboard ? <Dashboard model={dashboard} onUsage={openUsage} />
+    : !hasWorkspaces ? <Welcome setupNeeded={setupNeeded} />
+    : shellLayout ? <Layout layout={shellLayout} />
     : <EmptyPanes />;
   return (
     <MenuHost>
@@ -360,10 +398,10 @@ export function Shell() {
           {!collapsed && <Grip width={width} setLive={setLive} />}
         </div>
         <div className="detail">
-          <Banners shell={shell} />
-          {header && <WorkspaceHeader header={header} counts={counts} layoutMode={shell.layout?.mode ?? snapshotLayout} />}
+          <Banners />
+          {header && <WorkspaceHeader header={header} counts={headerCounts} layoutMode={shellLayout?.mode ?? snapshotLayout} />}
           <main className="shell-main">{main}</main>
-          <StatusBar shell={shell} usageOpen={usageOpen} setUsageOpen={closeUsage} />
+          <StatusBar usageOpen={usageOpen} setUsageOpen={closeUsage} />
         </div>
       </div>
       {hasNatives && <Suspense fallback={null}><LazySurfaces skipInitialSync /></Suspense>}

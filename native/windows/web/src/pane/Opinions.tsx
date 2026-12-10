@@ -1,5 +1,6 @@
 import { memo } from 'react';
-import { useServices, useStoreSelector } from '../app/context';
+import { useServices } from '../app/context';
+import { usePaneStoreSelector } from './shown';
 import { Icon } from '../icons/Icon';
 import { Markdown } from '../conversation/MarkdownView';
 import { ProviderMark } from '../conversation/ProviderMark';
@@ -16,7 +17,7 @@ import './opinionCards.css';
 export const ForkStrip = memo(function ForkStrip({ link }: { link: ForkedFrom }) {
   const { t } = useServices();
   const choose = useChoosePane();
-  const source = useStoreSelector((state) => state.shell?.panes.find((p) => p.id === link.paneId)?.title);
+  const source = usePaneStoreSelector((state) => state.shell?.panes.find((p) => p.id === link.paneId)?.title);
   const title = source ?? link.title ?? t('fork.strip.closed');
   const how = link.forkPending ? t('fork.strip.cli') : link.handoff ? t('fork.strip.handoff') : null;
   return (
@@ -46,8 +47,8 @@ export const ContinuationStrip = memo(function ContinuationStrip({
   const { t } = useServices();
   const choose = useChoosePane();
   const latestTo = to && to.length > 0 ? to[to.length - 1] : undefined;
-  const fromTitle = useStoreSelector((state) => (from ? state.shell?.panes.find((p) => p.id === from.paneId)?.title : undefined));
-  const toTitle = useStoreSelector((state) => (latestTo ? state.shell?.panes.find((p) => p.id === latestTo.paneId)?.title : undefined));
+  const fromTitle = usePaneStoreSelector((state) => (from ? state.shell?.panes.find((p) => p.id === from.paneId)?.title : undefined));
+  const toTitle = usePaneStoreSelector((state) => (latestTo ? state.shell?.panes.find((p) => p.id === latestTo.paneId)?.title : undefined));
   if (!from && !latestTo) return null;
   return (
     <>
@@ -83,7 +84,7 @@ export const ContinuationStrip = memo(function ContinuationStrip({
   );
 });
 
-function Card({ paneId, card }: { paneId: string; card: OpinionCard }) {
+const Card = memo(function Card({ paneId, card }: { paneId: string; card: OpinionCard }) {
   const { bridge, store, t } = useServices();
   const agent = providerLabel(card.provider);
   const figures = opinionFigures(card);
@@ -115,7 +116,7 @@ function Card({ paneId, card }: { paneId: string; card: OpinionCard }) {
       )}
     </article>
   );
-}
+});
 
 /** MC-28: the pane's opinion cards under its conversation; the two of one /committee side by side. */
 export const Opinions = memo(function Opinions({ paneId, cards }: { paneId: string; cards: readonly OpinionCard[] }) {

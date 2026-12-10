@@ -1,6 +1,6 @@
 // Small pieces the frame draws in many places: the status glyph (MightyCode.Core/StatusGlyph.cs tones), the beta capsule,
 // the status counts (StatusCountsView), the Git capsule and one context menu at a time.
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import type { Counts, GitInfo, PaneInfo, ShellModel, Tone } from './types';
 import { usePageOverlay } from './overlay';
@@ -17,6 +17,11 @@ export function usePaneInfo(): Map<string, PaneInfo> {
   const ref = useRef<{ list: PaneInfo[] | undefined; map: Map<string, PaneInfo> }>({ list: undefined, map: new Map() });
   if (ref.current.list !== shell?.panes) ref.current = { list: shell?.panes, map: new Map((shell?.panes ?? []).map((p) => [p.id, p])) };
   return ref.current.map;
+}
+
+/** One pane's info by id (narrow subscription so unrelated pane updates skip re-renders). */
+export function usePaneInfoById(id: string): PaneInfo | undefined {
+  return useStoreSelector((state) => state.shell?.panes.find((p) => p.id === id));
 }
 
 /** Calls a host method; its failure is the host's error banner, not the page's. */
@@ -37,7 +42,7 @@ function paneSymbol(kind: string): IconName {
  * "?" disc, a check, a slashed ring, the red "!" disc, a small ring for an idle agent and the pane's own symbol for an idle pane
  * that is not one. Inks are the tokens' derived glyph and disc colours.
  */
-export function StatusGlyph({ tone, size = 14, kind = 'claude' }: { tone: Tone; size?: number; kind?: string }) {
+export const StatusGlyph = memo(function StatusGlyph({ tone, size = 14, kind = 'claude' }: { tone: Tone; size?: number; kind?: string }) {
   const line = (width: number) => ({ stroke: 'currentColor', strokeWidth: width, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, fill: 'none' });
   if (tone === 'idle' && kind !== 'claude') return <span className="status-glyph tone-idle" data-tone={tone} style={{ width: size, height: size }}><Icon name={paneSymbol(kind)} size={size} weight={2} /></span>;
   const body = (() => {
@@ -56,15 +61,15 @@ export function StatusGlyph({ tone, size = 14, kind = 'claude' }: { tone: Tone; 
     }
   })();
   return <svg className={'status-glyph tone-' + tone} width={size} height={size} viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-tone={tone}>{body}</svg>;
-}
+});
 
-export function BetaBadge() {
+export const BetaBadge = memo(function BetaBadge() {
   const { t } = useServices();
   return <span className="beta-badge" title={t('tooltip.betaBadge')} aria-label={t('badge.betaAccessibility')}>{t('badge.beta')}</span>;
-}
+});
 
 /** StatusCountsView: the short form (waiting, running, error) or the long form with the settled states and their words. */
-export function StatusCounts({ counts, long = false }: { counts: Counts; long?: boolean }) {
+export const StatusCounts = memo(function StatusCounts({ counts, long = false }: { counts: Counts; long?: boolean }) {
   const { t } = useServices();
   const entries: [Tone, number, string][] = [
     // What needs the user, then what went wrong, then what is under way (wait > error > run > done).
@@ -86,9 +91,9 @@ export function StatusCounts({ counts, long = false }: { counts: Counts; long?: 
       ))}
     </span>
   );
-}
+});
 
-export function GitCapsule({ git, onClick }: { git: GitInfo; onClick?: () => void }) {
+export const GitCapsule = memo(function GitCapsule({ git, onClick }: { git: GitInfo; onClick?: () => void }) {
   const inner = (
     <>
       <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><circle cx="2.6" cy="1.9" r="1.3" fill="none" stroke="currentColor" /><circle cx="2.6" cy="8.1" r="1.3" fill="none" stroke="currentColor" /><circle cx="7.4" cy="2.9" r="1.3" fill="none" stroke="currentColor" /><path d="M2.6 3.2v3.6M7.4 4.2v.7L5.9 6.1H2.6" fill="none" stroke="currentColor" /></svg>
@@ -110,10 +115,10 @@ export function GitCapsule({ git, onClick }: { git: GitInfo; onClick?: () => voi
       {inner}
     </span>
   );
-}
+});
 
 /** A path cut in its middle when it does not fit, as the Mac's .truncationMode(.middle): the browser can only cut its end, so two halves. */
-export function MiddlePath({ path, className }: { path: string; className?: string }) {
+export const MiddlePath = memo(function MiddlePath({ path, className }: { path: string; className?: string }) {
   const half = Math.ceil(path.length / 2);
   return (
     <span className={'middle-path ' + (className ?? '')} title={path}>
@@ -121,7 +126,7 @@ export function MiddlePath({ path, className }: { path: string; className?: stri
       <span className="middle-path-tail"><bdi dir="ltr">{path.slice(half)}</bdi></span>
     </span>
   );
-}
+});
 
 // ── Menus ──
 

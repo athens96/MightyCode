@@ -77,3 +77,8 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .computer-use-dot { animation: none; transition: none; }
 }
+/* MC-302: pause CSS animations inside hidden background tabs and while the window itself is hidden. */
+.pane-slot.hidden *,
+:root[data-page-hidden="true"] * {
+  animation-play-state: paused !important;
+}

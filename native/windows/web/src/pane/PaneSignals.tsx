@@ -1,12 +1,13 @@
 // MC-26: a pane's ports and pull request, as chips: plain marks in a sidebar row (the row is the button; icons only when narrow),
 // buttons on the worktree bar (a port opens localhost, the PR opens its page).
+import { memo } from 'react';
 import { useServices } from '../app/context';
 import { Icon } from '../icons/Icon';
 import type { PaneInfo } from '../shell/types';
 import { portsText, portUrl, prTone, shownPr } from './portsPr';
 import './worktree.css';
 
-export function PaneSignals({ info, compact, interactive }: { info: PaneInfo; compact: boolean; interactive: boolean }) {
+export const PaneSignals = memo(function PaneSignals({ info, compact, interactive }: { info: Pick<PaneInfo, 'ports' | 'pr'>; compact: boolean; interactive: boolean }) {
   const { t, bridge } = useServices();
   const ports = info.ports ?? [];
   const pr = shownPr(info.pr);
@@ -39,4 +40,4 @@ export function PaneSignals({ info, compact, interactive }: { info: PaneInfo; co
       ))}
     </>
   );
-}
+});

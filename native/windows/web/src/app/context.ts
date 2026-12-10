@@ -44,14 +44,18 @@ export function shallowEqual<T>(a: T, b: T): boolean {
   return true;
 }
 
+const noopSubscribe = () => () => {};
+
 /**
  * Builds a referentially stable `getSnapshot` function for `useSyncExternalStore` that caches the last selected value
- * and returns the previous reference whenever `equals(prev, next)` holds.
+ * and returns the previous reference whenever `equals(prev, next)` holds. When `isPaused()` is true after the initial
+ * read, returns the cached snapshot without re-running `selector` until resumed.
  */
 export function createSelectorSnapshot<T>(
   getState: () => StoreState,
   getSelector: () => (state: StoreState) => T,
   getEquals: () => (a: T, b: T) => boolean,
+  isPaused: () => boolean = () => false,
 ): () => T {
   let hasValue = false;
   let lastState: StoreState | undefined;
@@ -59,6 +63,9 @@ export function createSelectorSnapshot<T>(
   let lastValue = undefined as T;
 
   return () => {
+    if (hasValue && isPaused()) {
+      return lastValue;
+    }
     const state = getState();
     const selector = getSelector();
     if (hasValue && lastState === state && lastSelector === selector) {
@@ -78,14 +85,15 @@ export function createSelectorSnapshot<T>(
   };
 }
 
-/** Selects a slice of the store state and re-renders only when `equals(previous, next)` is false. */
+/** Selects a slice of the store state and re-renders only when `equals(previous, next)` is false. When `paused` is true, unsubscribes and freezes the last value until resumed. */
 export function useStoreSelector<T>(
   selector: (state: StoreState) => T,
   equals: (a: T, b: T) => boolean = Object.is,
+  paused = false,
 ): T {
   const { store } = useServices();
-  const latest = useRef({ selector, equals });
-  latest.current = { selector, equals };
+  const latest = useRef({ selector, equals, paused });
+  latest.current = { selector, equals, paused };
   const snapshotRef = useRef<{ store: Store; get: () => T } | null>(null);
   if (!snapshotRef.current || snapshotRef.current.store !== store) {
     snapshotRef.current = {
@@ -94,11 +102,12 @@ export function useStoreSelector<T>(
         store.getState,
         () => latest.current.selector,
         () => latest.current.equals,
+        () => latest.current.paused,
       ),
     };
   }
   const getSnapshot = snapshotRef.current.get;
-  return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
+  return useSyncExternalStore(paused ? noopSubscribe : store.subscribe, getSnapshot, getSnapshot);
 }
 
 /** The store's whole state; a component re-renders when it is replaced. */

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { atDraft, onFirstLine, onLastLine, requestHistory, walkDown, walkUp, type HistoryWalk } from './history';
-import { shallowEqual, useServices, useStoreSelector } from '../app/context';
+import { shallowEqual, useServices } from '../app/context';
+import { usePaneStoreSelector } from '../pane/shown';
 import { ComposerCard } from '../cards/Cards';
 import type { RunSession, Workspace } from '../store/models';
 import { attachmentRefusal, byteLabel, toBase64 } from './attachments';
@@ -36,14 +37,28 @@ const catalogLifetime = 30_000;
 /** Typing is mirrored to the host once it rests this long (natural submit B4); a send, a pane switch or closing writes at once. */
 const draftRest = 300;
 
+const EMPTY_AGENTS: readonly WorktreeAgent[] = [];
+
+function composerSessionPropsEqual(prev: { session: RunSession }, next: { session: RunSession }): boolean {
+  const a = prev.session;
+  const b = next.session;
+  return a === b
+    || (a.id === b.id
+      && a.kind === b.kind
+      && a.provider === b.provider
+      && a.workspaceId === b.workspaceId
+      && a.parentSessionId === b.parentSessionId);
+}
+
 /**
  * The agent pane's composer (spec §3). The draft lives here and is mirrored to the host once typing rests (`updateDraft`);
  * what may happen to it (send, queue, stop, a block) is the host's composer state, pushed when it changes. Enter empties the
  * editor at once and the views draw the request with 전송 중 before the host answers (natural submit B1, src/pending).
+ * Memoized on the static session identity fields so streaming log/graph deltas on this pane never re-render the composer.
  */
-export function Composer({ session }: { session: RunSession }) {
+export const Composer = memo(function Composer({ session }: { session: RunSession }) {
   const { bridge, store, t } = useServices();
-  const { state, fill, workspaces, crossWorkspaceOn, loopsEnabled, hasLoop, voiceEnabled, voiceHandsFree } = useStoreSelector(
+  const { state, fill, workspaces, crossWorkspaceOn, loopsEnabled, hasLoop, voiceEnabled, voiceHandsFree } = usePaneStoreSelector(
     (stored) => ({
       state: stored.composers[session.id],
       fill: stored.fills[session.id],
@@ -232,7 +247,8 @@ export function Composer({ session }: { session: RunSession }) {
     const words = sent.trim().length > 0 ? sent.trim() : attachments.map((a) => a.name).join(', ');
     const drawn = !second && state?.primary === 'send' && !state.blocked && words.length > 0 && !sent.trimStart().startsWith('/');
     if (drawn) {
-      store.dispatch({ kind: 'pending', action: 'add', paneId, request: newPendingRequest(session, clientId, words, Date.now()) });
+      const latestSession = store.getState().snapshot?.sessions.find((s) => s.id === paneId) ?? session;
+      store.dispatch({ kind: 'pending', action: 'add', paneId, request: newPendingRequest(latestSession, clientId, words, Date.now()) });
     }
     /** Whether the request's block now shows its failure (it may have been replaced by the host's already, or never drawn). */
     const blockShowsFailure = (id: string) => (store.getState().pending[paneId] ?? []).some((request) => request.clientId === id && request.phase === 'failed');
@@ -382,7 +398,8 @@ export function Composer({ session }: { session: RunSession }) {
       const value = element.value;
       const caret = element.selectionStart ?? value.length;
       if (caret === (element.selectionEnd ?? caret)) {
-        const history = requestHistory(session.graphRuns);
+        const latestSession = store.getState().snapshot?.sessions.find((s) => s.id === paneId) ?? session;
+        const history = requestHistory(latestSession.graphRuns);
         const step = event.key === 'ArrowUp'
           ? onFirstLine(value, caret) ? walkUp(walk.current, history, value) : null
           : onLastLine(value, caret) ? walkDown(walk.current, history) : null;
@@ -443,7 +460,7 @@ export function Composer({ session }: { session: RunSession }) {
   const queued = (queue?.held.length ?? 0) + (queue?.items.length ?? 0);
   // 실행 중 보내기: the agent whose new worktree a busy pane's Enter runs the words in (absent: the queue). Its name fills the
   // placeholder the host picks for it (composer.placeholder.busyRunNow) and the primary button's words.
-  const agents = state?.worktreeAgents ?? [];
+  const agents = state?.worktreeAgents ?? EMPTY_AGENTS;
   const runsWith = agents.find((agent) => agent.agent === state?.busySend) ?? null;
   const holdWords = state?.hold ? t('settings.cliUpdate.backgroundUpdateQueued', { provider: state.hold }) : null;
   const placeholder = holdWords ?? t(secondSendWords(state?.placeholderKey ?? (session.kind === 'shell' ? 'composer.placeholder.shell' : 'composer.placeholder.idle'), onMac()), { agent: runsWith?.label ?? '' });
@@ -454,9 +471,19 @@ export function Composer({ session }: { session: RunSession }) {
   const inSplit = !!state?.busy && !!state?.pills && (state?.worktreeAgents?.length ?? 0) > 0 && (state?.primary === 'queue' || state?.primary === 'worktree');
   // MC-29: 비교 실행… — an agent pane that is no delegated child offers it on its send menus; the picker takes the editor's words.
   const comparable = session.kind !== 'shell' && !!state?.pills && !session.parentSessionId;
-  const openCompare = comparable ? () => window.dispatchEvent(new CustomEvent('mighty:open-compare-picker', { detail: { paneId, text } })) : undefined;
+  const textRef = useRef(text);
+  textRef.current = text;
+  const openCompareCb = useCallback(() => {
+    window.dispatchEvent(new CustomEvent('mighty:open-compare-picker', { detail: { paneId, text: textRef.current } }));
+  }, [paneId]);
+  const openCompare = comparable ? openCompareCb : undefined;
   // MC-119: ↻ 될 때까지 반복… — offered on the send menus and via ⌥⌘Enter / Ctrl+Alt+Enter when loops are enabled.
-  const openLoop = loopAllowed ? () => openLoopCreate(paneId, editor.current?.value ?? text, true) : undefined;
+  const openLoopCb = useCallback(() => {
+    openLoopCreate(paneId, editor.current?.value ?? textRef.current, true);
+  }, [paneId]);
+  const openLoop = loopAllowed ? openLoopCb : undefined;
+  const stopVoiceNormal = useCallback(() => voice.stopVoice(false), [voice.stopVoice]);
+  const stopVoiceCancel = useCallback(() => voice.stopVoice(true), [voice.stopVoice]);
   const [sendMenu, setSendMenu] = useState(false);
   const primaryButton = (
     <button
@@ -602,8 +629,8 @@ export function Composer({ session }: { session: RunSession }) {
           permissionDenied={voice.permissionDenied}
           voiceError={voice.voiceError}
           handsFree={voiceHandsFree}
-          onStop={() => voice.stopVoice(false)}
-          onCancel={() => voice.stopVoice(true)}
+          onStop={stopVoiceNormal}
+          onCancel={stopVoiceCancel}
           onOpenSettings={voice.openPermissionSettings}
           onDismissPermission={voice.dismissPermission}
           onDismissError={voice.dismissError}
@@ -711,14 +738,14 @@ export function Composer({ session }: { session: RunSession }) {
       )}
     </div>
   );
-}
+}, composerSessionPropsEqual);
 
 /**
  * One queued row (MC-49): its number and words, 바로 실행, 고치기, ↑/↓ and ×, as `buttons` allows. 고치기 turns the words into an editor
  * in the row (Enter saves, Shift+Enter a new line, Esc cancels; words none are refused and the editor stays). ↑/↓ on the focused row
  * move it; the row keeps the focus at its new place. The rule for each is the host's: the page only asks.
  */
-function QueueRow({ paneId, item, index, count, held, buttons, remote, agents, own, call }: {
+const QueueRow = memo(function QueueRow({ paneId, item, index, count, held, buttons, remote, agents, own, call }: {
   paneId: string; item: QueueItem; index: number; count: number; held: number; buttons: QueueRowButtons; remote: boolean;
   agents: readonly WorktreeAgent[]; own: string; call: (method: string, args?: Record<string, unknown>) => void;
 }) {
@@ -802,7 +829,7 @@ function QueueRow({ paneId, item, index, count, held, buttons, remote, agents, o
       )}
     </div>
   );
-}
+});
 
 /**
  * 바로 실행 beside a queued row's × or the first held row's pin (M/QueuedInputsView.swift runNowButton): what the host decided

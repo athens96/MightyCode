@@ -1,5 +1,6 @@
-import { useSyncExternalStore } from 'react';
-import { useServices } from '../app/context';
+import { memo, useCallback } from 'react';
+import { shallowEqual, useServices } from '../app/context';
+import { usePaneStoreSelector } from '../pane/shown';
 import { Icon } from '../icons/Icon';
 import type { ShellBlockRun } from '../store/models';
 import { EditorCode } from './EditorCode';
@@ -18,26 +19,26 @@ export interface ShellBlockProps {
  * terminal pane (MainWindow.ShellBlockRuns.cs), the pane's `shellRuns` record brings its state, and its output stands
  * under the code in the code style. The block itself is the reply's editor code (EditorCode.tsx), Run on its bar. Reads only the pane's records, so a streamed line elsewhere draws nothing here.
  */
-export function ShellBlock({ text, language, paneId, runKey, command }: ShellBlockProps) {
-  const { store } = useServices();
-  const readRuns = () => store.getState().snapshot?.sessions.find((pane) => pane.id === paneId)?.shellRuns;
-  // A remote workspace's pane runs on its host: nothing here runs in its folder.
-  const readRemote = () => {
-    const snapshot = store.getState().snapshot;
-    const workspace = snapshot?.sessions.find((pane) => pane.id === paneId)?.workspaceId;
-    return snapshot?.workspaces.some((item) => item.id === workspace && item.remote != null) ?? false;
-  };
-  const runs = useSyncExternalStore(store.subscribe, readRuns, readRuns);
-  const remote = useSyncExternalStore(store.subscribe, readRemote, readRemote);
-  // A record of another command (the entry was replaced or edited since) is not this block's run.
-  const record = runs?.find((run) => run.key === runKey && run.command === command);
+export const ShellBlock = memo(function ShellBlock({ text, language, paneId, runKey, command }: ShellBlockProps) {
+  const { record, busy, remote } = usePaneStoreSelector(
+    (state) => {
+      const snapshot = state.snapshot;
+      const pane = snapshot?.sessions.find((item) => item.id === paneId);
+      const runs = pane?.shellRuns;
+      const rec = runs?.find((run) => run.key === runKey && run.command === command);
+      // A remote workspace's pane runs on its host: nothing here runs in its folder.
+      const isRemote = snapshot?.workspaces.some((item) => item.id === pane?.workspaceId && item.remote != null) ?? false;
+      return { record: rec, busy: shellBlockBusy(runs, runKey, command), remote: isRemote };
+    },
+    (a, b) => a.busy === b.busy && a.remote === b.remote && shallowEqual(a.record, b.record),
+  );
   return (
     <>
       <EditorCode
         text={text}
         language={language}
         shellBlock={runKey}
-        action={!remote && <ShellBlockAction paneId={paneId} runKey={runKey} command={command} record={record} busy={shellBlockBusy(runs, runKey, command)} />}
+        action={!remote && <ShellBlockAction paneId={paneId} runKey={runKey} command={command} record={record} busy={busy} />}
       />
       {record && record.output.length > 0 && (
         <div className="code-block shell-block-output" data-code-block="" data-shell-output={runKey}>
@@ -46,13 +47,13 @@ export function ShellBlock({ text, language, paneId, runKey, command }: ShellBlo
       )}
     </>
   );
-}
+});
 
 /** The language line's trailing side: Run, or the state (the tool row's squares) with Stop or Run again. */
-function ShellBlockAction({ paneId, runKey, command, record, busy }: { paneId: string; runKey: string; command: string; record: ShellBlockRun | undefined; busy: boolean }) {
+const ShellBlockAction = memo(function ShellBlockAction({ paneId, runKey, command, record, busy }: { paneId: string; runKey: string; command: string; record: ShellBlockRun | undefined; busy: boolean }) {
   const { bridge, t } = useServices();
-  const run = () => void bridge.call('shellBlockRun', { paneId, key: runKey, command }).catch(() => {});
-  const stop = () => void bridge.call('shellBlockStop', { paneId, key: runKey }).catch(() => {});
+  const run = useCallback(() => void bridge.call('shellBlockRun', { paneId, key: runKey, command }).catch(() => {}), [bridge, paneId, runKey, command]);
+  const stop = useCallback(() => void bridge.call('shellBlockStop', { paneId, key: runKey }).catch(() => {}), [bridge, paneId, runKey]);
   const again = (label: string) => (
     <button type="button" className="shell-block-link" disabled={busy} title={busy ? t('run.shellBlock.busy') : t('run.shellBlock.help')} onClick={run}>{label}</button>
   );
@@ -82,4 +83,4 @@ function ShellBlockAction({ paneId, runKey, command, record, busy }: { paneId: s
         : again(t('run.shellBlock.again'))}
     </span>
   );
-}
+});

@@ -1,5 +1,6 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from 'react';
-import { shallowEqual, useServices, useStoreSelector } from '../app/context';
+import { shallowEqual, useServices } from '../app/context';
+import { usePaneStoreSelector } from '../pane/shown';
 import { findFinalAssistantEntry, isReadingAloud, speakAnswer, stopReadAloud, subscribeReadAloud } from '../composer/readAloud';
 import { resolveVoiceLanguage } from '../composer/voiceModel';
 import type { AgentActivity, LogEntry, RunSession } from '../store/models';
@@ -32,7 +33,7 @@ const PendingBubble = memo(function PendingBubble({ request }: { request: Pendin
 });
 
 /** "실행 중" from the run's start until its first output, with what the agent does when the host said (its latest activity). */
-function RunningRow({ activity }: { activity: AgentActivity | undefined }) {
+const RunningRow = memo(function RunningRow({ activity }: { activity: AgentActivity | undefined }) {
   const { t } = useServices();
   const doing = activity ? [activity.toolName, activity.summary].filter((part) => part && part.trim().length > 0).join(' · ') : '';
   return (
@@ -42,7 +43,7 @@ function RunningRow({ activity }: { activity: AgentActivity | undefined }) {
       {doing && <span className="entry-running-activity" title={doing}>{doing}</span>}
     </div>
   );
-}
+});
 
 /** The pane runs and nothing has come since its request: no reply, no tool call, no line. */
 export function awaitsFirstOutput(session: RunSession): boolean {
@@ -64,12 +65,13 @@ const Row = memo(function Row({ observe, ...props }: EntryProps & { observe: (el
  * once per width (HeightCache) and the rest stood in for by their heights. A settled entry keeps its props, so it never draws
  * again; the one that streams draws alone. The view follows the bottom only while it is within 32 px of it.
  */
-export function Conversation({ session }: { session: RunSession }) {
+export const Conversation = memo(function Conversation({ session }: { session: RunSession }) {
   const { bridge, t } = useServices();
-  const { pending, activity, own, voiceReadAloud, voiceLanguage, languagePreference } = useStoreSelector(
+  const awaitsFirst = awaitsFirstOutput(session);
+  const { pending, activity, own, voiceReadAloud, voiceLanguage, languagePreference } = usePaneStoreSelector(
     (state) => ({
       pending: state.pending[session.id],
-      activity: state.activities[session.id],
+      activity: awaitsFirst ? state.activities[session.id] : undefined,
       own: state.ownSubmits[session.id] ?? 0,
       voiceReadAloud: state.snapshot?.voiceReadAloud === true,
       voiceLanguage: state.snapshot?.voiceLanguage,
@@ -102,10 +104,10 @@ export function Conversation({ session }: { session: RunSession }) {
 
   useEffect(() => () => stopReadAloud(), [session.id]);
   const logs = session.logs;
-  const requests = shownInConversation(pending, session);
+  const requests = useMemo(() => shownInConversation(pending, session), [pending, session]);
   // A request whose 전송 중 has shown keeps its shortest time in place of the host's entry (natural submit A1).
   const held = useMemo(() => heldInConversation(pending), [pending]);
-  const running = awaitsFirstOutput(session) && requests.length === 0 && held.size === 0;
+  const running = awaitsFirst && requests.length === 0 && held.size === 0;
   const scroller = useRef<HTMLDivElement>(null);
   const [heights] = useState(() => new HeightCache());
   const following = useRef(true);
@@ -314,10 +316,10 @@ export function Conversation({ session }: { session: RunSession }) {
       )}
     </div>
   );
-}
+});
 
 /** The empty pane (EmptyStates.cs): the agent's mark, "start working with" its name (with the beta capsule), and what to do. */
-function EmptyPane({ session }: { session: RunSession }) {
+const EmptyPane = memo(function EmptyPane({ session }: { session: RunSession }) {
   const { t } = useServices();
   if (session.kind !== 'claude' && session.kind !== 'shell') return <div className="conversation" data-testid="conversation" data-entry-count={0} />;
   const shell = session.kind === 'shell';
@@ -334,4 +336,4 @@ function EmptyPane({ session }: { session: RunSession }) {
       </div>
     </div>
   );
-}
+});

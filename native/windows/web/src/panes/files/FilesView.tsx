@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import type { RunSession } from '../../store/models';
 import { useServices } from '../../app/context';
+import { startVisibleInterval } from '../../app/visibility';
+import { usePaneShown } from '../../pane/shown';
 import { Markdown } from '../../conversation/MarkdownView';
 import { useReferenceClick, useReferenceKey } from '../../conversation/referenceClick';
 import { MiddlePath, useMenu } from '../../shell/parts';
@@ -215,6 +217,7 @@ interface BufferRecord {
  */
 export function FilesView({ session }: { session: RunSession }) {
   const { bridge, store, t } = useServices();
+  const shown = usePaneShown();
   const onReferenceClick = useReferenceClick();
   const onReferenceKey = useReferenceKey();
   const paneId = session.id;
@@ -254,10 +257,13 @@ export function FilesView({ session }: { session: RunSession }) {
 
   // Track the most recently active conversation pane in this workspace so selection questions route back to it.
   useEffect(() => {
+    let lastActiveId: string | undefined;
     const syncActive = () => {
       const snap = store.getState().snapshot;
-      if (!snap?.activeSessionId) return;
-      const active = snap.sessions.find((s) => s.id === snap.activeSessionId);
+      const activeId = snap?.activeSessionId;
+      if (!activeId || activeId === lastActiveId) return;
+      lastActiveId = activeId;
+      const active = snap.sessions.find((s) => s.id === activeId);
       if (active && active.workspaceId === workspaceId && active.kind !== 'files' && active.kind !== 'workmap' && active.kind !== 'shell') {
         lastAgentPaneRef.current = active.id;
       }
@@ -340,8 +346,9 @@ export function FilesView({ session }: { session: RunSession }) {
   }), [call, apply, show, paneId]);
 
   // Poll disk hash while editing or holding unsaved changes so external agent edits surface a conflict/reload prompt immediately.
+  // Pause polling silently while the pane is hidden behind another tab or the window itself is hidden; check once when returning to visible.
   useEffect(() => {
-    if (!preview || !preview.editable || !expectedHash || preview.failure) return undefined;
+    if (!shown || !preview || !preview.editable || !expectedHash || preview.failure) return undefined;
     const targetPath = preview.path;
     let cancelled = false;
     const check = async () => {
@@ -360,15 +367,15 @@ export function FilesView({ session }: { session: RunSession }) {
         // Ignore transient check errors.
       }
     };
-    const interval = setInterval(() => { void check(); }, 2500);
+    const stopInterval = startVisibleInterval(2500, () => { void check(); }, { immediate: false, runOnResume: true });
     const onFocus = () => { void check(); };
     window.addEventListener('focus', onFocus);
     return () => {
       cancelled = true;
-      clearInterval(interval);
+      stopInterval();
       window.removeEventListener('focus', onFocus);
     };
-  }, [call, preview, expectedHash, isDirty, show]);
+  }, [shown, call, preview, expectedHash, isDirty, show]);
 
   // Fetch Git HEAD diff when entering `diff` mode with no unsaved buffer diff (or to inspect disk conflict).
   useEffect(() => {

@@ -9,7 +9,7 @@ import { ErrorBoundary } from '../app/ErrorBoundary';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { PaneView } from '../pane/PaneView';
 import { PaneShownContext } from '../pane/shown';
-import { BetaBadge, StatusGlyph, useCall, useMenu, usePaneInfo, type MenuItem } from '../shell/parts';
+import { BetaBadge, StatusGlyph, useCall, useMenu, usePaneInfoById, type MenuItem } from '../shell/parts';
 import { useChoosePane } from '../shell/Sidebar';
 import type { LayoutModel, PaneInfo } from '../shell/types';
 import { activeSessionId } from '../store/store';
@@ -142,18 +142,20 @@ function KindIcon({ info }: { info: PaneInfo }) {
 }
 
 interface TabProps {
-  info: PaneInfo;
+  paneId: string;
   selected: boolean;
   workspaceId: string;
   index: number;
 }
 
-const Tab = memo(function Tab({ info, selected, workspaceId, index }: TabProps) {
+const Tab = memo(function Tab({ paneId, selected, workspaceId, index }: TabProps) {
   const { t } = useServices();
+  const info = usePaneInfoById(paneId);
   const call = useCall();
   const menu = useMenu();
   const choose = useChoosePane();
-  const landing = useSyncExternalStore(subscribeDrag, () => { const target = dragging()?.press.target; return target?.tabId === info.id ? target.side ?? null : null; }, () => null);
+  const landing = useSyncExternalStore(subscribeDrag, () => { const target = dragging()?.press.target; return target?.tabId === paneId ? target.side ?? null : null; }, () => null);
+  if (!info) return null;
   const items: MenuItem[] = [
     { label: t('menu.rename'), action: () => call('renameSession', { id: info.id }) },
     { label: t('menu.focusPane'), action: () => call('focusPane', { id: info.id }) },
@@ -229,9 +231,10 @@ const PaneSlot = memo(function PaneSlot({
   onActivate: (id: string) => void;
   onHeaderContextMenu: (event: ReactMouseEvent, id: string) => void;
 }) {
-  const session = useStoreSelector((state) => state.snapshot?.sessions.find((s) => s.id === paneId));
+  // MC-302: pause hidden background-tab store subscriptions while keeping the pane mounted (scroll & draft preserved).
+  const session = useStoreSelector((state) => state.snapshot?.sessions.find((s) => s.id === paneId), Object.is, !shown);
   // MC-26: a pane waiting for the user carries the accent round its border until it is looked at.
-  const attention = useStoreSelector((state) => Boolean(state.shell?.panes.find((p) => p.id === paneId)?.attention));
+  const attention = useStoreSelector((state) => Boolean(state.shell?.panes.find((p) => p.id === paneId)?.attention), Object.is, !shown);
   if (!session) return null;
   return (
     <div className={'pane-slot' + (shown ? '' : ' hidden') + (active ? ' active' : '') + (attention ? ' attention' : '')} data-pane-id={paneId} aria-hidden={!shown}
@@ -246,12 +249,11 @@ const PaneSlot = memo(function PaneSlot({
   );
 });
 
-function TabGroup({ node, workspaceId, activeId }: { node: PaneLayoutNode; workspaceId: string; activeId?: string }) {
+const TabGroup = memo(function TabGroup({ node, workspaceId, activeId }: { node: PaneLayoutNode; workspaceId: string; activeId?: string }) {
   const { t, store } = useServices();
   const call = useCall();
   const menu = useMenu();
   const choose = useChoosePane();
-  const panes = usePaneInfo();
   const strip = useRef<HTMLDivElement>(null);
   // Over a tab the landing mark shows instead of the group's hint.
   const hint = useSyncExternalStore(subscribeDrag, () => { const target = dragging()?.press.target; return target?.groupId === node.id && target.tabId === undefined ? target.edge : null; }, () => null);
@@ -298,10 +300,9 @@ function TabGroup({ node, workspaceId, activeId }: { node: PaneLayoutNode; works
   return (
     <div className={'tab-group' + (holdsActive ? ' holds-active' : '')} data-group-id={node.id} data-workspace-id={workspaceId} data-testid="tab-group">
       <div className="tab-strip" ref={strip} role="tablist" onKeyDown={onStripKeyDown}>
-        {node.sessionIds.map((id, index) => {
-          const info = panes.get(id);
-          return info ? <Tab key={id} info={info} selected={id === selected} workspaceId={workspaceId} index={index} /> : null;
-        })}
+        {node.sessionIds.map((id, index) => (
+          <Tab key={id} paneId={id} selected={id === selected} workspaceId={workspaceId} index={index} />
+        ))}
       </div>
       <div className="tab-body">
         {[...seen.current].map((id) => (
@@ -313,9 +314,9 @@ function TabGroup({ node, workspaceId, activeId }: { node: PaneLayoutNode; works
       )}
     </div>
   );
-}
+});
 
-function Split({ node, workspaceId, activeId }: { node: PaneLayoutNode; workspaceId: string; activeId?: string }) {
+const Split = memo(function Split({ node, workspaceId, activeId }: { node: PaneLayoutNode; workspaceId: string; activeId?: string }) {
   const { t } = useServices();
   const call = useCall();
   const horizontal = node.axis === 'horizontal';
@@ -368,15 +369,15 @@ function Split({ node, workspaceId, activeId }: { node: PaneLayoutNode; workspac
       <LayoutNode node={node.children[1]!} workspaceId={workspaceId} activeId={activeId} />
     </div>
   );
-}
+});
 
-function LayoutNode(props: { node: PaneLayoutNode; workspaceId: string; activeId?: string }) {
+const LayoutNode = memo(function LayoutNode(props: { node: PaneLayoutNode; workspaceId: string; activeId?: string }) {
   if (props.node.kind === 'tabs' || props.node.children.length < 2) return <TabGroup key={props.node.id} {...props} />;
   return <Split key={props.node.id} {...props} />;
-}
+});
 
 /** The dock: the tree in a scroll area at least as large as its panes' minimums (RenderPaneLayout). */
-export function Layout({ layout }: { layout: LayoutModel }) {
+export const Layout = memo(function Layout({ layout }: { layout: LayoutModel }) {
   const activeId = useStoreSelector(activeSessionId);
   const minimum = layoutMinimum(layout.root);
   return (
@@ -387,4 +388,4 @@ export function Layout({ layout }: { layout: LayoutModel }) {
       <TabDragGhost />
     </div>
   );
-}
+});
