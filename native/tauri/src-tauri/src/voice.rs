@@ -657,6 +657,15 @@ pub fn register(methods: &mut Registry) {
         let preferred = host.view().snapshot.voice_whisper_model.clone();
         Ok(crate::whisper_models::statuses_json(preferred.as_deref()))
     });
+
+    methods.add("voiceModelVerify", |host: Arc<Host>, args| async move {
+        let Some(model_id) = text(&args, "modelId").map(str::to_string) else {
+            return Err("Missing modelId.".into());
+        };
+        crate::whisper_models::start_verify(&host, &model_id)?;
+        let preferred = host.view().snapshot.voice_whisper_model.clone();
+        Ok(crate::whisper_models::statuses_json(preferred.as_deref()))
+    });
 }
 
 #[cfg(test)]

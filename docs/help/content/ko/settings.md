@@ -40,7 +40,7 @@ Mac에서는 보기 메뉴의 {{ui:menu.textBigger}}({{kbd:⌘=}}), {{ui:menu.te
 - {{ui:settings.voice.engineLabel}}: 자동(로컬 Whisper가 준비되어 있으면 우선 사용, 아니면 운영체제 기본 엔진), 로컬 Whisper, 운영체제 기본 엔진 중에서 고릅니다. 아래 줄에서 현재 활성 엔진이 온디바이스인지 서버인지 표시합니다. Mac에서는 Apple 음성 인식과 로컬 `whisper-cli`를, Windows에서는 기본 Windows 음성 인식 엔진을 쓰며, 웹 음성 인식이 실패하거나 언어 팩이 없으면 {{kbd:Win+H}} 안내를 보여 줍니다.
 - {{ui:settings.voice.handsFreeToggle}}: 기본으로 꺼져 있습니다. 켜면 받아쓰기 중 말이 약 1.5초 멈췄을 때 자동으로 전송하고, {{kbd:Esc}}로 취소합니다.
 - {{ui:settings.voice.readAloudToggle}}: 기본으로 꺼져 있습니다. 켜면 에이전트의 최종 답변이 끝났을 때 소리 내어 읽으며, 읽는 동안 {{ui:voice.readAloud.stop}} 단추로 멈출 수 있습니다. 휴대폰 앱의 설정에서도 켜고 끌 수 있고, 휴대폰 승인 카드에서는 마이크 단추로 "허용" 또는 "거절"이라고 짧게 말해 답할 수 있습니다.
-- {{ui:settings.voice.whisperTitle}}: 공식 `whisper.cpp` 모델(`base`, `small`, `large-v3-turbo`)을 앱에서 바로 내려받거나 지울 수 있습니다. 한국어는 `small` 이상을 권장합니다. 모든 모델은 내려받은 뒤 SHA-256 검증을 통과해야 `~/.mightycode/models`에 저장되며, `whisper-cli` 설치 여부도 함께 보여 줍니다.
+- {{ui:settings.voice.whisperTitle}}: 공식 `whisper.cpp` 모델(`base`, `small`, `large-v3-turbo`)을 앱에서 바로 내려받거나 지울 수 있습니다. 한국어는 `small` 이상을 권장합니다. 모든 모델은 내려받은 뒤 SHA-256 검증을 한 번 통과해야 `~/.mightycode/models`에 저장되며, 검증 결과(해시·크기·수정 시각)를 옆의 `.verified` 파일에 기록해 앱을 다시 열어도 큰 모델 파일을 다시 해시하지 않습니다. 직접 복사한 모델은 {{ui:settings.voice.modelVerify}} 단추로 백그라운드에서 검증할 수 있고, `whisper-cli` 설치 여부도 함께 보여 줍니다.
 
 ### 백그라운드 작업 {#background}
 같은 탭의 {{ui:daemon.settings.sectionTitle}} 항목에서 {{ui:daemon.settings.toggle}} 스위치가 켜져 있으면, 앱을 종료하거나 자동 업데이트로 다시 시작해도 에이전트 실행과 터미널이 멈추지 않습니다. 기본으로 켜져 있습니다.

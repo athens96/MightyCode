@@ -40,7 +40,7 @@ Mac では表示メニューの {{ui:menu.textBigger}}（{{kbd:⌘=}}）、{{ui:
 - {{ui:settings.voice.engineLabel}}: 自動(ローカル Whisper があれば優先、なければ OS 標準エンジン)、ローカル Whisper、OS 標準エンジンから選びます。下の行に現在のエンジンがオンデバイスかサーバーかを表示します。Mac では Apple 音声認識とローカル `whisper-cli` を、Windows では Windows 音声認識を使い、Web 音声認識が使えない場合や言語パックがない場合は {{kbd:Win+H}} の案内を表示します。
 - {{ui:settings.voice.handsFreeToggle}}: 初期状態でオフです。オンにすると発話が約 1.5 秒止まったときに自動送信し、{{kbd:Esc}} でキャンセルできます。
 - {{ui:settings.voice.readAloudToggle}}: 初期状態でオフです。オンにするとエージェントの最終回答が終わったときに声で読み上げ、再生中は {{ui:voice.readAloud.stop}} ボタンで止められます。スマートフォンアプリの設定にも同じスイッチがあり、承認カードではマイクボタンで「許可」「拒否」と短く話して応答できます。
-- {{ui:settings.voice.whisperTitle}}: 公式の `whisper.cpp` モデル(`base`、`small`、`large-v3-turbo`)を設定から直接ダウンロード・削除できます。韓国語には `small` 以上を推奨します。モデルは SHA-256 検証に合格してから `~/.mightycode/models` に保存され、`whisper-cli` の検出状態も表示されます。
+- {{ui:settings.voice.whisperTitle}}: 公式の `whisper.cpp` モデル(`base`、`small`、`large-v3-turbo`)を設定から直接ダウンロード・削除できます。韓国語には `small` 以上を推奨します。モデルはダウンロード時に一度だけ固定の SHA-256 検証に合格してから `~/.mightycode/models` に保存され、検証済みのハッシュ・サイズ・更新時刻を横の `.verified` サイドカーに記録するため、再起動のたびに大きなモデルファイルを再ハッシュしません。手動でコピーしたモデルは {{ui:settings.voice.modelVerify}} ボタンでバックグラウンド検証でき、`whisper-cli` の検出状態も表示されます。
 
 ### バックグラウンド作業 {#background}
 同じタブの{{ui:daemon.settings.sectionTitle}}で{{ui:daemon.settings.toggle}}がオンのあいだは、アプリを終了したり自動更新で再起動したりしても、エージェントの実行とターミナルが止まりません。初期状態でオンです。

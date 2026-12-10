@@ -5863,9 +5863,10 @@
   "settings.voice.modelFailed": "失败：{error}",
   "settings.voice.modelActive": "使用中（已校验）",
   "settings.voice.modelInstalled": "已安装（已校验）",
-  "settings.voice.modelCorrupt": "校验失败 — 请重新下载",
+  "settings.voice.modelCorrupt": "未校验 — 请校验或重新下载",
   "settings.voice.modelNotInstalled": "未安装",
   "settings.voice.modelDownload": "下载",
+  "settings.voice.modelVerify": "校验",
   "settings.voice.modelUse": "选用",
   "settings.voice.modelRemove": "删除"
 }

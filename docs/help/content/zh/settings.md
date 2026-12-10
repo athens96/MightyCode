@@ -40,7 +40,7 @@ section: settings
 - {{ui:settings.voice.engineLabel}}：可在自动（已就绪时优先本地 Whisper，否则使用系统引擎）、本地 Whisper 和系统内置引擎之间选择，下方会显示当前引擎是在设备端还是服务器运行。Mac 使用 Apple 语音识别或本地 `whisper-cli`；Windows 使用 Windows 语音识别，在网页语音识别不可用或缺少语音语言包时会显示 {{kbd:Win+H}} 提示。
 - {{ui:settings.voice.handsFreeToggle}}：默认关闭。开启后，停止说话约 1.5 秒会自动发送，按 {{kbd:Esc}} 可取消。
 - {{ui:settings.voice.readAloudToggle}}：默认关闭。开启后，代理完成最终回复时会自动朗读，朗读期间可点击 {{ui:voice.readAloud.stop}} 停止。手机应用设置中也提供相同开关，手机审批卡片支持点击麦克风按钮后简短说出“允许”或“拒绝”。
-- {{ui:settings.voice.whisperTitle}}：可在设置中直接下载或删除官方 `whisper.cpp` GGML 模型（`base`、`small`、`large-v3-turbo`）。韩语识别建议使用 `small` 或更大的模型。模型通过固定 SHA-256 校验后才会保存到 `~/.mightycode/models`，上方也会显示是否已安装 `whisper-cli`。
+- {{ui:settings.voice.whisperTitle}}：可在设置中直接下载或删除官方 `whisper.cpp` GGML 模型（`base`、`small`、`large-v3-turbo`）。韩语识别建议使用 `small` 或更大的模型。模型在下载完成时通过一次固定 SHA-256 校验后才会保存到 `~/.mightycode/models`，并在旁边的 `.verified` 辅助文件中记录校验哈希、大小和修改时间，重启后无需重新计算大文件哈希。手动复制的模型可点击 {{ui:settings.voice.modelVerify}} 在后台校验，上方也会显示是否已安装 `whisper-cli`。
 
 ### 后台任务 {#background}
 在同一标签页的{{ui:daemon.settings.sectionTitle}}中开启{{ui:daemon.settings.toggle}}时，退出应用或因自动更新重启时，代理运行和终端都不会停止。默认开启。

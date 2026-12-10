@@ -246,6 +246,37 @@ pub fn section(host: &Arc<Host>, ui: &mut Ui) -> El {
                     ..Grid::default()
                 })
             }
+            _ if st.installed => {
+                let to_verify = host.clone();
+                let verify_id = spec.id.to_string();
+                let verify_label = locale.get("settings.voice.modelVerify");
+                let verify_btn = El::button(Content::Text(verify_label.clone()))
+                    .named(verify_label)
+                    .enabled(may_write)
+                    .aid(format!("settings-whisper-verify-{}", spec.id))
+                    .on_click(move || {
+                        let _ = whisper_models::start_verify(&to_verify, &verify_id);
+                    });
+                let to_dl = host.clone();
+                let dl_id = spec.id.to_string();
+                let dl_label = locale.get("settings.voice.modelDownload");
+                let dl_btn = El::button(Content::Text(dl_label.clone()))
+                    .named(dl_label)
+                    .enabled(may_write)
+                    .aid(format!("settings-whisper-download-{}", spec.id))
+                    .on_click(move || {
+                        let _ = whisper_models::start_download(&to_dl, &dl_id);
+                    });
+                El::grid(Grid {
+                    children: vec![
+                        ui.settings_push(verify_btn, ControlSize::Regular, false, false).cell(0, 0),
+                        ui.settings_push(dl_btn, ControlSize::Regular, false, false).cell(0, 1),
+                    ],
+                    cols: vec![Track::Auto, Track::Auto],
+                    col_spacing: metrics::SPACING_XS,
+                    ..Grid::default()
+                })
+            }
             _ => {
                 let to = host.clone();
                 let id = spec.id.to_string();

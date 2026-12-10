@@ -5863,9 +5863,10 @@
   "settings.voice.modelFailed": "Failed: {error}",
   "settings.voice.modelActive": "Active (verified)",
   "settings.voice.modelInstalled": "Installed (verified)",
-  "settings.voice.modelCorrupt": "Verification failed — download again",
+  "settings.voice.modelCorrupt": "Not verified — verify or download again",
   "settings.voice.modelNotInstalled": "Not installed",
   "settings.voice.modelDownload": "Download",
+  "settings.voice.modelVerify": "Verify",
   "settings.voice.modelUse": "Use",
   "settings.voice.modelRemove": "Remove"
 }

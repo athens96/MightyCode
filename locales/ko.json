@@ -5863,9 +5863,10 @@
   "settings.voice.modelFailed": "실패: {error}",
   "settings.voice.modelActive": "사용 중 (검증됨)",
   "settings.voice.modelInstalled": "설치됨 (검증됨)",
-  "settings.voice.modelCorrupt": "검증 실패 — 다시 내려받으세요",
+  "settings.voice.modelCorrupt": "검증 기록 없음 — 검증하거나 다시 내려받으세요",
   "settings.voice.modelNotInstalled": "설치되지 않음",
   "settings.voice.modelDownload": "내려받기",
+  "settings.voice.modelVerify": "검증",
   "settings.voice.modelUse": "선택",
   "settings.voice.modelRemove": "지우기"
 }

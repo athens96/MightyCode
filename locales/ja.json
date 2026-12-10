@@ -5863,9 +5863,10 @@
   "settings.voice.modelFailed": "失敗: {error}",
   "settings.voice.modelActive": "使用中 (検証済み)",
   "settings.voice.modelInstalled": "インストール済み (検証済み)",
-  "settings.voice.modelCorrupt": "検証失敗 — 再度ダウンロードしてください",
+  "settings.voice.modelCorrupt": "未検証 — 検証するか再度ダウンロードしてください",
   "settings.voice.modelNotInstalled": "未インストール",
   "settings.voice.modelDownload": "ダウンロード",
+  "settings.voice.modelVerify": "検証",
   "settings.voice.modelUse": "選択",
   "settings.voice.modelRemove": "削除"
 }
