@@ -183,6 +183,7 @@ fn model(host: &Arc<Host>, pane: &str) -> Value {
         .map(|a| json!({ "id": a.id, "name": a.name, "what": a.what, "subject": a.event.subject, "title": a.event.title, "at": a.at }))
         .collect();
     let permission = crate::automation::permission_of(host, pane);
+    let permission_preset = mighty_core::bot_risk::EasyPermission::from_mode(&provider, &permission).map(|p| l.get(p.label_key()));
     let spent = crate::automation::bot_spent_today(&bot.handle);
     let records = crate::automation::recent(None, mighty_core::automation::records::MAX_RECORDS);
     let rows: Vec<Value> = in_order(&jobs, &next)
@@ -195,7 +196,7 @@ fn model(host: &Arc<Host>, pane: &str) -> Value {
         "title": title,
         "agent": mighty_run::providers::name(&provider),
         "workspace": workspace,
-        "permission": mighty_composer::runtime::permission_label(&provider, &permission, &l),
+        "permission": permission_preset.unwrap_or_else(|| mighty_composer::runtime::permission_label(&provider, &permission, &l)),
         "wide": mighty_core::bot_risk::reach(&permission) >= 3,
         "asleep": bot.is_asleep(),
         "muted": crate::automation::is_muted(pane),

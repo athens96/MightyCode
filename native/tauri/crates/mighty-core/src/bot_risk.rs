@@ -34,6 +34,93 @@ pub fn reach(permission: &str) -> u8 {
     }
 }
 
+/// MC-176: three plain-language permission presets for everyday users, mapped onto each agent's underlying CLI modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EasyPermission {
+    /// Drafts, summaries and proposals only; no file edits.
+    ReadOnly,
+    /// May create and organize files only inside the bot's own folder.
+    FolderOnly,
+    /// Runs freely inside the workspace while confirming risky or external actions (maps to the agent's advanced mode).
+    FreeConfirm,
+}
+
+impl EasyPermission {
+    pub const ALL: [EasyPermission; 3] = [EasyPermission::ReadOnly, EasyPermission::FolderOnly, EasyPermission::FreeConfirm];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            EasyPermission::ReadOnly => "readOnly",
+            EasyPermission::FolderOnly => "folderOnly",
+            EasyPermission::FreeConfirm => "freeConfirm",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<EasyPermission> {
+        match id.trim() {
+            "readOnly" => Some(EasyPermission::ReadOnly),
+            "folderOnly" => Some(EasyPermission::FolderOnly),
+            "freeConfirm" => Some(EasyPermission::FreeConfirm),
+            _ => None,
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            EasyPermission::ReadOnly => "bot.permission.preset.readOnly",
+            EasyPermission::FolderOnly => "bot.permission.preset.folderOnly",
+            EasyPermission::FreeConfirm => "bot.permission.preset.freeConfirm",
+        }
+    }
+
+    pub fn hint_key(self) -> &'static str {
+        match self {
+            EasyPermission::ReadOnly => "bot.permission.preset.readOnlyHint",
+            EasyPermission::FolderOnly => "bot.permission.preset.folderOnlyHint",
+            EasyPermission::FreeConfirm => "bot.permission.preset.freeConfirmHint",
+        }
+    }
+
+    /// Underlying CLI permission mode for `provider` (always in `normalize::permission_modes(provider)`).
+    pub fn mode_for(self, provider: &str) -> &'static str {
+        let modes = crate::normalize::permission_modes(provider);
+        match self {
+            EasyPermission::ReadOnly => {
+                if modes.contains(&"plan") {
+                    "plan"
+                } else {
+                    "manual"
+                }
+            }
+            EasyPermission::FolderOnly => {
+                if modes.contains(&"acceptEdits") {
+                    "acceptEdits"
+                } else {
+                    "manual"
+                }
+            }
+            EasyPermission::FreeConfirm => {
+                if modes.contains(&"auto") {
+                    "auto"
+                } else if modes.contains(&"onRequest") {
+                    "onRequest"
+                } else {
+                    "fullAccess"
+                }
+            }
+        }
+    }
+
+    /// The easy preset matching `mode` on `provider`, or `None` when `mode` is an advanced/custom CLI mode.
+    pub fn from_mode(provider: &str, mode: &str) -> Option<EasyPermission> {
+        let mode = mode.trim();
+        if mode.is_empty() {
+            return None;
+        }
+        EasyPermission::ALL.into_iter().find(|preset| preset.mode_for(provider) == mode)
+    }
+}
+
 /// Whether an agent working under `caller` asking a bot that works under `bot` would get done what it must ask for itself: the bot
 /// works without asking (`auto`, `fullAccess`), or edits for one that only plans, and may do more than the caller.
 pub fn widens(caller: &str, bot: &str) -> bool {
@@ -213,5 +300,32 @@ mod tests {
             risks(&shell(Some(false)), "manual", "/Users/kim"),
             vec![Risk::Unattended("pr".into()), Risk::OutsideInput("pr".into()), Risk::Shell("npm test".into())]
         );
+    }
+
+    /// MC-176: every easy permission preset maps onto a valid CLI permission mode for every provider and round-trips cleanly.
+    #[test]
+    fn easy_permission_presets_map_to_valid_provider_modes() {
+        for provider in crate::wire::PROVIDERS {
+            let valid = crate::normalize::permission_modes(provider);
+            for preset in EasyPermission::ALL {
+                let mode = preset.mode_for(provider);
+                assert!(valid.contains(&mode), "{provider} {:?} -> {mode} not in {valid:?}", preset);
+                assert_eq!(EasyPermission::parse(preset.id()), Some(preset));
+            }
+        }
+        assert_eq!(EasyPermission::ReadOnly.mode_for("claude"), "plan");
+        assert_eq!(EasyPermission::FolderOnly.mode_for("claude"), "acceptEdits");
+        assert_eq!(EasyPermission::FreeConfirm.mode_for("claude"), "auto");
+        assert_eq!(EasyPermission::from_mode("claude", "plan"), Some(EasyPermission::ReadOnly));
+        assert_eq!(EasyPermission::from_mode("claude", "acceptEdits"), Some(EasyPermission::FolderOnly));
+        assert_eq!(EasyPermission::from_mode("claude", "auto"), Some(EasyPermission::FreeConfirm));
+        assert_eq!(EasyPermission::from_mode("claude", "fullAccess"), None, "fullAccess stays under advanced");
+        assert_eq!(EasyPermission::from_mode("claude", "manual"), None, "explicit manual stays under advanced");
+        assert_eq!(EasyPermission::ReadOnly.mode_for("codex"), "manual");
+        assert_eq!(EasyPermission::FolderOnly.mode_for("codex"), "acceptEdits");
+        assert_eq!(EasyPermission::FreeConfirm.mode_for("codex"), "onRequest");
+        assert_eq!(EasyPermission::from_mode("codex", "onRequest"), Some(EasyPermission::FreeConfirm));
+        assert_eq!(EasyPermission::from_mode("codex", "fullAccess"), None);
+        assert_eq!(EasyPermission::FolderOnly.mode_for("pi"), "manual", "pi never escalates folderOnly to fullAccess");
     }
 }

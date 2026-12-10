@@ -1,6 +1,6 @@
 // MC-144: the bot home's model (bot_home.rs `botHome`) and its rules, apart from its drawing (BotHome.tsx): what its head says, a
 // job's one line, a run's one line.
-import { naturalWhen, nextRunWords } from './botTime';
+import { naturalWhen, nextRunWords, scheduleWords } from './botTime';
 
 export interface BotHomeJob {
   key: string;
@@ -139,11 +139,11 @@ export function spentWords(home: BotHomeModel, t: Translate): string {
   return typeof home.budget === 'number' ? t('botHome.spentOf', { spent, budget: '$' + home.budget.toFixed(2) }) : t('botHome.spent', { spent });
 }
 
-/** A job's line: why it does not run, else its next run, else what starts it. */
+/** A job's line: why it does not run, else its readable schedule and next run, else what starts it. */
 export function jobLine(job: BotHomeJob, t: Translate, now: Date = new Date()): string {
   const next = naturalWhen(job.next, t, now);
-  const when = job.schedule ? job.what : `${job.kind} · ${job.what}`;
-  return [job.why, !job.why && next ? t('bot.sidebar.nextRun', { at: next }) : '', when].filter(Boolean).join(' · ');
+  const when = job.schedule ? scheduleWords(job.what, t) : `${job.kind} · ${job.what}`;
+  return [job.why, when, !job.why && next ? t('bot.sidebar.nextRun', { at: next }) : ''].filter(Boolean).join(' · ');
 }
 
 /** A run's line: when, how it went (how many times alike), what it cost, then why it was or what started it. */

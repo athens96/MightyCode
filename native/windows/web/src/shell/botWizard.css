@@ -147,10 +147,39 @@ section.bot-wizard-limit { padding: 9px 11px; border: 1px solid var(--line); bor
 .bot-wizard-vars { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .bot-wizard-vars code { padding: 0 5px; border: 1px solid var(--line); border-radius: 5px; background: var(--subtle); color: var(--ink2); font-family: var(--font-mono); font-size: var(--type-small); }
 
-/* MC-188: 말로 봇 만들기 above the gallery. */
+/* MC-188 / MC-177: 말로 봇 만들기 above the gallery, one-card draft summary, quick create, and easy permission presets.
+   Every card keeps a uniform 1px border on all four sides (never a colored left-border stripe). */
+.bot-wizard-step1 { display: flex; flex-direction: column; gap: var(--space-sm); }
+.bot-wizard-step1.recipe-dropping { outline: 1.5px dashed var(--accent); outline-offset: 4px; border-radius: 10px; }
 .bot-wizard-words { display: flex; flex-direction: column; gap: var(--space-xs); padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.bot-wizard-words-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
 .bot-wizard-words-title { font-weight: 600; font-size: var(--type-row); }
 .bot-wizard-words textarea { resize: vertical; width: 100%; }
 .bot-wizard-words-row { display: flex; align-items: center; gap: var(--space-sm); justify-content: space-between; }
 .bot-wizard-words-row small { flex: 1; min-width: 0; }
 .bot-wizard-presets { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-left: 6px; }
+.bot-wizard-detail-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--space-xs); padding-top: var(--space-xs); border-top: 1px solid var(--line); }
+
+.bot-draft-card {
+  display: flex; flex-direction: column; gap: 8px; margin-top: 6px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--card-raised);
+}
+.bot-draft-card-head { display: flex; align-items: center; gap: 6px; font-size: var(--type-row); }
+.bot-draft-card-meta { color: var(--ink3); font-size: var(--type-small); }
+.bot-draft-dl { margin: 0; display: flex; flex-direction: column; gap: 4px; font-size: var(--type-small); }
+.bot-draft-dl div { display: flex; gap: 10px; }
+.bot-draft-dl dt { width: 84px; flex: none; color: var(--ink3); }
+.bot-draft-dl dd { margin: 0; min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
+.bot-draft-warnings { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: var(--type-small); color: var(--ink2); }
+.bot-draft-warnings li { display: flex; align-items: center; gap: 6px; }
+.bot-draft-actions { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+
+.bot-wizard-preset-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--space-xs); }
+.bot-wizard-preset-card {
+  display: flex; flex-direction: column; gap: 3px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--card-raised); color: var(--ink); font: inherit; text-align: left; cursor: default;
+}
+.bot-wizard-preset-card:hover { border-color: var(--line-strong); }
+.bot-wizard-preset-card.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.bot-wizard-preset-card b { font-size: var(--type-row); }
+.bot-wizard-preset-card span { color: var(--ink2); font-size: var(--type-small); line-height: 1.4; }

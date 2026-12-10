@@ -13,6 +13,7 @@ pub mod automation;
 pub mod bot_doctor;
 pub mod bot_memory;
 pub mod bot_names;
+pub mod bot_recipe;
 pub mod bot_risk;
 pub mod bot_skills;
 pub mod bot_spec;
