@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SettingRow, SettingSwitch, SettingsSection } from '@/components/settings-rows';
 import { t } from '@/lib/i18n';
 import { isLiveActivitySupported } from '@/lib/push/live-activity';
+import { supportsPromotedLiveUpdates } from '@/lib/push/live-progress-native';
 import { liveProgressSettings } from '@/lib/push/live-progress-settings';
 import { PUSH_KINDS, type PushKind } from '@/lib/push/message';
 import { clearAllLiveProgress } from '@/lib/push/runtime';
@@ -30,6 +31,20 @@ async function notificationsAllowed(): Promise<boolean> {
   return PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
 }
 
+/** Android 16 and later can show the live card in the status bar and on the lock screen (a Live Update), when allowed. */
+function liveUpdatesBlocked(): boolean {
+  return Platform.OS === 'android' && Number(Platform.Version) >= 36 && !supportsPromotedLiveUpdates();
+}
+
+/** Opens Android's Live Update setting for this app (MC-312), else the app's settings page. */
+function openLiveUpdateSettings(): void {
+  const pkg = Constants.expoConfig?.android?.package;
+  const extras = pkg ? [{ key: 'android.provider.extra.APP_PACKAGE', value: pkg }] : [];
+  Linking.sendIntent('android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS', extras).catch(() => {
+    void Linking.openSettings();
+  });
+}
+
 /** Which notifications the paired hosts send, whether the beta 봇 tab shows, whether crash reports go out, and the app's version. */
 export default function SettingsScreen() {
   const styles = useStyles(makeStyles);
@@ -41,6 +56,7 @@ export default function SettingsScreen() {
   const [allowed, setAllowed] = useState(true);
   // An iPhone shows the live card as a Live Activity, when the user allows them for the app (MC-286).
   const [liveActivities, setLiveActivities] = useState(() => isLiveActivitySupported());
+  const [liveUpdatesOff, setLiveUpdatesOff] = useState(() => liveUpdatesBlocked());
   const version = Constants.expoConfig?.version;
 
   // The user may turn notifications on in the phone's settings and come back.
@@ -48,6 +64,7 @@ export default function SettingsScreen() {
     const check = () => {
       notificationsAllowed().then(setAllowed).catch(() => undefined);
       setLiveActivities(isLiveActivitySupported());
+      setLiveUpdatesOff(liveUpdatesBlocked());
     };
     check();
     const subscription = AppState.addEventListener('change', (state) => {
@@ -90,6 +107,14 @@ export default function SettingsScreen() {
             caption={t('phone.settings.liveProgressHint')}
             value={liveProgress.enabled}
             onChange={setLiveProgress}
+          />
+        ) : null}
+        {Platform.OS === 'android' && liveProgress.enabled && liveUpdatesOff ? (
+          <SettingRow
+            label={t('phone.settings.liveUpdatesOff')}
+            caption={t('phone.settings.liveUpdatesOffHint')}
+            warning
+            onPress={openLiveUpdateSettings}
           />
         ) : null}
         {Platform.OS === 'ios' && liveActivities ? (

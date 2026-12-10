@@ -20,15 +20,21 @@ import androidx.core.app.NotificationManagerCompat
 /**
  * Builds and posts a live card (MC-285), and posts it again as its buttons change it.
  *
- * - The one representative card on Android 16 (API 36+), while running or waiting: `Notification.ProgressStyle` (title =
- *   the current step, text = the task, one segment per step, the status-bar chip, the buttons).
- * - Every other card: `DecoratedCustomViewStyle` with the collapsed (B) and expanded (B + the short step list A) `RemoteViews`.
+ * - The one representative card on Android 16 (API 36+), while running or waiting: `Notification.ProgressStyle` (MC-312:
+ *   title = the task, text = "3/7 · step" or the question, one plain segment per step, the time, the status-bar chip, the
+ *   buttons).
+ * - Every other card: `DecoratedCustomViewStyle` with the collapsed (B) and expanded (B + the short step list A) `RemoteViews`,
+ *   the task first and its state under it.
  *
- * MC-306: several tasks at once. Only one card is a Live Update (one chip): a card waiting on the user first, else the one
- * already promoted, else the one the app updated last. Each computer's cards are a group with a summary, and the summary
- * goes away when the group has one card left. Android 7+ draws a collapsed group from its cards' title and text (not from the
- * summary), so a card's title is the task and its text the state ("3/7 · step", the question, the result), sorted
- * waiting → running → settled by the app's sort key.
+ * MC-306: several tasks at once. Each computer's cards are a group with a summary, and the summary goes away when the group
+ * has one card left. Android 7+ draws a collapsed group from its cards' title and text (not from the summary), so a card's
+ * title is the task and its text the state ("3/7 · step", the question, the result), sorted waiting → running → settled by
+ * the app's sort key.
+ *
+ * MC-312: a Live Update cannot sit in a group (it is always expanded, on top of the shade). With one running or waiting card,
+ * that card is the Live Update. With two or more, none of them is: one digest card is ("작업 3개 진행 중 · 확인 필요 1", the
+ * lead task's line and bar, the chip "3개" or "확인 1"), and the cards stay below it in their groups. The lead is a card
+ * waiting on the user first, else the one already leading, else the one the app updated last.
  *
  * The payload the app sent is kept in the card's extras, so a button can draw the card again (the 멈출까요? card, what the
  * answer was) without the app, even after its process ended.
@@ -46,6 +52,14 @@ internal object LiveCardNotifier {
   private const val EXTRA_SUMMARY_AT = "dev.mightycode.liveprogress.summaryAt"
   /** The group summaries' tag, apart from the cards' so `cancelAll` and the card scan tell them apart. */
   const val SUMMARY_TAG = "mighty-live-summary"
+  /** The digest Live Update (MC-312): its tag, id and group (a Live Update is never in a group with the cards). */
+  private const val DIGEST_TAG = "mighty-live-digest"
+  private const val DIGEST_ID = "digest"
+  private const val DIGEST_GROUP = "mightycode:live-digest"
+  /** What the digest says, when it was posted and the card it leads with (it is posted again only when needed). */
+  private const val EXTRA_DIGEST_SIG = "dev.mightycode.liveprogress.digestSig"
+  private const val EXTRA_DIGEST_AT = "dev.mightycode.liveprogress.digestAt"
+  private const val EXTRA_DIGEST_LEAD = "dev.mightycode.liveprogress.digestLead"
   private const val DEFAULT_TAG = "mighty-live"
   /** Lines in a summary (what wearables and Android 6 and lower show). */
   private const val MAX_SUMMARY_LINES = 6
@@ -95,6 +109,7 @@ internal object LiveCardNotifier {
       notifyCard(context, mine, promoted = representative?.key == mine.key, quiet = false)
       follow(context, cards.filter { it.key != mine.key }, representative)
       postSummaries(context, cards)
+      postDigest(context, cards)
       true
     } catch (_: SecurityException) {
       false
@@ -111,6 +126,7 @@ internal object LiveCardNotifier {
       val cards = activeCards(context).filter { it.key != keyOf(tag, id) }
       follow(context, cards, representative(cards))
       postSummaries(context, cards)
+      postDigest(context, cards)
       true
     } catch (_: Throwable) {
       false
@@ -123,6 +139,7 @@ internal object LiveCardNotifier {
       val cards = activeCards(context).filter { it.key != keyOf(tag, id) }
       follow(context, cards, representative(cards))
       postSummaries(context, cards)
+      postDigest(context, cards)
     } catch (_: Throwable) {
     }
   }
@@ -133,7 +150,7 @@ internal object LiveCardNotifier {
     return try {
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
       for (active in manager.activeNotifications) {
-        if (active.tag == DEFAULT_TAG || active.tag == SUMMARY_TAG) manager.cancel(active.tag, active.id)
+        if (active.tag == DEFAULT_TAG || active.tag == SUMMARY_TAG || active.tag == DIGEST_TAG) manager.cancel(active.tag, active.id)
       }
       true
     } catch (_: Throwable) {
@@ -153,7 +170,9 @@ internal object LiveCardNotifier {
     return try {
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return emptyList()
       manager.activeNotifications.mapNotNull { active ->
-        if (active.packageName != context.packageName || active.tag == SUMMARY_TAG) return@mapNotNull null
+        if (active.packageName != context.packageName || active.tag == SUMMARY_TAG || active.tag == DIGEST_TAG) {
+          return@mapNotNull null
+        }
         val extras = active.notification.extras
         val card = LiveCard.fromJson(extras.getString(EXTRA_PAYLOAD)) ?: return@mapNotNull null
         if (active.tag != card.tag || active.id != stableNotificationId(card.id)) return@mapNotNull null
@@ -169,19 +188,30 @@ internal object LiveCardNotifier {
     }
   }
 
+  /** The cards that would be a Live Update (running or waiting); none before Android 16. */
+  private fun liveCandidates(cards: List<Shown>): List<Shown> =
+    if (ProgressStyleCompat.isApiSupported()) cards.filter { it.card.requestPromotedOngoing } else emptyList()
+
   /**
-   * The one card to post as a Live Update, or null (before Android 16, or no card is running or waiting): a card waiting on
-   * the user first; among the first kind, the one already promoted stays (the chip does not jump at every update), else the
-   * one the app updated last.
+   * The one card to post as a Live Update, or null: before Android 16, with no card running or waiting, or with two or more
+   * (the digest stands for them, MC-312).
    */
   private fun representative(cards: List<Shown>): Shown? {
-    if (!ProgressStyleCompat.isApiSupported()) return null
-    val candidates = cards.filter { it.card.requestPromotedOngoing }
+    val candidates = liveCandidates(cards)
+    if (candidates.size != 1) return null
+    return candidates.first()
+  }
+
+  /**
+   * The card a digest leads with: a card waiting on the user first; among the first kind, `keep` stays (the line does not
+   * jump at every update), else the one the app updated last.
+   */
+  private fun lead(candidates: List<Shown>, keep: (Shown) -> Boolean): Shown? {
     if (candidates.isEmpty()) return null
     fun rank(s: Shown) = if (s.card.phase == "waiting") 0 else 1
     val top = candidates.minOf(::rank)
     val first = candidates.filter { rank(it) == top }
-    return first.firstOrNull { it.promoted } ?: first.maxByOrNull { it.updatedAt }
+    return first.firstOrNull(keep) ?: first.maxByOrNull { it.updatedAt }
   }
 
   /** Posts again, quietly, each card whose kind (Live Update or not) the representative changed. */
@@ -288,6 +318,123 @@ internal object LiveCardNotifier {
     return builder.build()
   }
 
+  /** What the digest says (MC-312). */
+  private class Digest(
+    val title: String,
+    val content: String,
+    val chip: String,
+    val subText: String,
+    val timeoutMs: Long,
+    val lead: Shown,
+  ) {
+    val signature: String
+      get() = listOf(
+        title, content, chip, subText, timeoutMs.toString(), lead.key, lead.card.phase, lead.card.bar,
+        lead.card.ringPercent.toString(), lead.card.trackPercent.toString(), lead.card.deepLink,
+      ).joinToString("\u0000")
+  }
+
+  private fun digestFor(live: List<Shown>, previousLead: String?): Digest? {
+    val chosen = lead(live) { it.key == previousLead } ?: return null
+    val texts = chosen.card.texts
+    val count = live.size.toString()
+    val waiting = live.count { it.card.phase == "waiting" }
+    val title = buildString {
+      append(texts.digestTitle.ifBlank { texts.groupTasks }.ifBlank { "{count}" }.replace("{count}", count))
+      if (waiting > 0 && texts.groupAttention.isNotBlank()) {
+        append(" · ").append(texts.groupAttention.replace("{count}", waiting.toString()))
+      }
+    }
+    val leadCard = chosen.card
+    val name = leadCard.title.ifBlank { leadCard.stepTitle }
+    val content = "$name · ${stateLine(leadCard, noteFor(leadCard, chosen.override))}"
+    val chip = if (waiting > 0) {
+      texts.digestChipAttention.ifBlank { "{count}" }.replace("{count}", waiting.toString())
+    } else {
+      texts.digestChip.ifBlank { "{count}" }.replace("{count}", count)
+    }
+    // The computer and workspace when every task shares them; otherwise each card below says its own.
+    val subText = live.map { it.card.subText }.distinct().singleOrNull().orEmpty()
+    // With only cards that time out, the digest times out with the last of them.
+    val timeoutMs = if (live.all { it.card.timeoutAfterMs > 0L }) live.maxOf { it.card.timeoutAfterMs } else 0L
+    return Digest(title, content, chip, subText, timeoutMs, chosen)
+  }
+
+  /**
+   * Posts the digest Live Update while two cards or more run or wait, and takes it away otherwise. It is posted again only when
+   * what it says changed or half its timeout went by.
+   */
+  private fun postDigest(context: Context, cards: List<Shown>) {
+    val compat = NotificationManagerCompat.from(context)
+    val digestId = stableNotificationId(DIGEST_ID)
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+    val shown = manager.activeNotifications.firstOrNull { it.tag == DIGEST_TAG && it.id == digestId }?.notification?.extras
+    val live = liveCandidates(cards)
+    val digest = if (live.size >= 2) digestFor(live, shown?.getString(EXTRA_DIGEST_LEAD)) else null
+    if (digest == null) {
+      if (shown != null) compat.cancel(DIGEST_TAG, digestId)
+      return
+    }
+    val now = System.currentTimeMillis()
+    val stale = digest.timeoutMs > 0L && now - (shown?.getLong(EXTRA_DIGEST_AT) ?: 0L) > digest.timeoutMs / 2
+    if (shown != null && shown.getString(EXTRA_DIGEST_SIG) == digest.signature && !stale) return
+    val notification = buildDigest(context, digest, now)
+    if (notification == null) {
+      if (shown != null) compat.cancel(DIGEST_TAG, digestId)
+      return
+    }
+    compat.notify(DIGEST_TAG, digestId, notification)
+  }
+
+  private fun buildDigest(context: Context, digest: Digest, now: Long): Notification? {
+    val card = digest.lead.card
+    return ProgressStyleCompat.buildIfSupported(
+      context,
+      ProgressStylePayload(
+        channelId = card.channelId,
+        smallIconRes = resolveSmallIcon(context),
+        title = digest.title,
+        content = digest.content,
+        subText = digest.subText,
+        shortCriticalText = digest.chip,
+        percent = trackPercentOf(card),
+        phase = card.phase,
+        accentColor = card.accentColor,
+        segments = segmentsOf(card),
+        startedAtMs = card.startedAtMs,
+        ongoing = true,
+        timeoutAfterMs = digest.timeoutMs,
+        onlyAlertOnce = true,
+        autoCancel = false,
+        requestPromotedOngoing = true,
+        groupId = DIGEST_GROUP,
+        sortKey = "0",
+        // A tap opens the task it leads with (the one waiting on the user, when one is).
+        contentIntent = activityIntent(context, card.deepLink, "digest"),
+        extras = Bundle().apply {
+          putString(EXTRA_DIGEST_SIG, digest.signature)
+          putLong(EXTRA_DIGEST_AT, now)
+          putString(EXTRA_DIGEST_LEAD, digest.lead.key)
+        },
+      ),
+    )
+  }
+
+  /**
+   * One plain segment per plan step (MC-312), from the card's step code; an older payload or a plan too long for it keeps the
+   * segments the app sent.
+   */
+  private fun segmentsOf(card: LiveCard): List<TrackSegment> {
+    val steps = card.bar.length
+    if (steps == 0) return card.segments
+    val base = 100 / steps
+    val extra = 100 % steps
+    return List(steps) { i -> TrackSegment(base + if (i < extra) 1 else 0, card.accentColor) }
+  }
+
+  /** Where the progress ends on that track: the done steps and half the current one, else the app's marker. */
+  private fun trackPercentOf(card: LiveCard): Int = if (card.bar.isEmpty()) card.trackPercent else card.ringPercent
+
   /** The state after the task's name in a collapsed group: the note (the question), the result, else "3/7 · step". */
   private fun stateLine(card: LiveCard, note: Pair<String, Boolean>?): String {
     note?.let { return it.first }
@@ -352,24 +499,19 @@ internal object LiveCardNotifier {
     val note = noteFor(card, override)
 
     if (promoted && ProgressStyleCompat.isApiSupported() && card.requestPromotedOngoing) {
-      val steps = card.steps
       ProgressStyleCompat.buildIfSupported(
         context,
         ProgressStylePayload(
           channelId = card.channelId,
           smallIconRes = smallIcon,
-          title = card.stepTitle,
-          content = note?.first ?: card.title,
+          title = card.title.ifBlank { ringedTitle(card) },
+          content = stateLine(card, note),
           subText = card.subText,
           shortCriticalText = card.shortCriticalText,
-          percent = card.trackPercent,
+          percent = trackPercentOf(card),
           phase = card.phase,
           accentColor = card.accentColor,
-          segments = card.segments,
-          milestones = card.milestones,
-          steps = steps,
-          hiddenBefore = card.hiddenBefore,
-          hiddenAfter = card.hiddenAfter,
+          segments = segmentsOf(card),
           startedAtMs = card.startedAtMs,
           ongoing = card.ongoing,
           timeoutAfterMs = card.timeoutAfterMs,
@@ -387,8 +529,10 @@ internal object LiveCardNotifier {
 
     val collapsed = RemoteViews(context.packageName, R.layout.mighty_live_progress_collapsed)
     val expanded = RemoteViews(context.packageName, R.layout.mighty_live_progress_expanded)
-    fillHeader(context, collapsed, card, expanded = false, small = note?.first ?: card.title)
-    fillHeader(context, expanded, card, expanded = true, small = card.title)
+    // MC-312: the task first, its state under it (the note, the result, else the step; the ring shows the count).
+    val settledResult = card.resultLine.takeIf { card.phase == "completed" || card.phase == "failed" }.orEmpty()
+    fillHeader(context, collapsed, card, expanded = false, small = note?.first ?: settledResult.ifBlank { ringedTitle(card) })
+    fillHeader(context, expanded, card, expanded = true, small = ringedTitle(card))
     fillExpanded(context, expanded, card, note)
 
     // A collapsed group draws each card as its title and text: the task, then its state.
@@ -418,7 +562,6 @@ internal object LiveCardNotifier {
     if (card.startedAtMs > 0L) {
       builder.setWhen(card.startedAtMs)
       builder.setShowWhen(true)
-      builder.setUsesChronometer(card.ongoing && card.phase != "waiting")
     }
     return builder.build()
   }
@@ -450,7 +593,7 @@ internal object LiveCardNotifier {
       context, if (expanded) 40f else 32f, card.ringPercent, card.ringText, card.accentColor, card.phase,
     )
     views.setImageViewBitmap(R.id.mighty_live_ring, ring)
-    views.setTextViewText(R.id.mighty_live_step_title, ringedTitle(card))
+    views.setTextViewText(R.id.mighty_live_step_title, card.title.ifBlank { ringedTitle(card) })
     views.setTextViewText(R.id.mighty_live_small, small)
     views.setViewVisibility(R.id.mighty_live_small, if (small.isBlank()) View.GONE else View.VISIBLE)
     val bar = ProgressTrackRenderer.renderBar(

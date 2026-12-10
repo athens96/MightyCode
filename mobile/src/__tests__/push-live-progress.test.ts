@@ -837,7 +837,11 @@ describe('Android native live-progress module contract', () => {
     expect(compat).toContain('android.app.Notification\\$ProgressStyle');
     expect(compat).toContain('setRequestPromotedOngoing');
     expect(compat).toContain('setShortCriticalText');
-    expect(compat).toContain('setProgressTrackerIcon');
+    expect(compat).toContain('setProgressSegments');
+    // MC-312: plain segments only (no moving tracker icon, "+N" end icons or points), a time and not a running clock.
+    for (const gone of ['setProgressTrackerIcon', 'setProgressStartIcon', 'setProgressEndIcon', 'setProgressPoints', 'setUsesChronometer']) {
+      expect(compat).not.toContain(gone);
+    }
 
     const collapsed = readFileSync(
       resolve(root, 'modules/live-progress/android/src/main/res/layout/mighty_live_progress_collapsed.xml'),

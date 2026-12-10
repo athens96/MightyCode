@@ -467,20 +467,44 @@ describe('the Android module', () => {
   const dir = resolve(__dirname, '../../modules/live-progress/android/src/main/java/dev/mightycode/liveprogress');
   const read = (name: string) => readFileSync(resolve(dir, name), 'utf8');
 
-  it('reads the steps and the hidden counts, and an older payload without them still draws', () => {
+  it('draws one plain segment per step from the step code, and an older payload still draws its segments', () => {
     const card = read('LiveCard.kt');
-    expect(card).toContain('list("steps")');
-    expect(card).toContain('int("hiddenBefore"');
-    expect(card).toContain('int("hiddenAfter"');
     expect(card).toContain('int("trackPercent", 0, 100, percent)');
+    // MC-312: the Live Update no longer reads the shown-step window or its hidden counts.
+    expect(card).not.toContain('list("steps")');
+    expect(card).not.toContain('int("hiddenBefore"');
+    const notifier = read('LiveCardNotifier.kt');
+    expect(notifier).toContain('private fun segmentsOf(card: LiveCard): List<TrackSegment>');
+    expect(notifier).toContain('if (steps == 0) return card.segments');
   });
 
-  it('draws kind glyphs on the Android 16 tracker and marks hidden steps there through optional calls', () => {
-    const renderer = read('ProgressTrackRenderer.kt');
-    expect(renderer).toContain('private fun drawKindGlyph(');
+  it('shows the task as the Live Update title and its state under it (MC-312)', () => {
+    const notifier = read('LiveCardNotifier.kt');
+    expect(notifier).toContain('title = card.title.ifBlank { ringedTitle(card) }');
+    expect(notifier).toContain('content = stateLine(card, note)');
+    // The custom card's header: the task first, its state under it.
+    expect(notifier).toContain('views.setTextViewText(R.id.mighty_live_step_title, card.title.ifBlank { ringedTitle(card) })');
+    expect(notifier).not.toContain('setUsesChronometer');
+  });
+
+  it('posts one digest Live Update while two cards or more run or wait, and promotes a card only when it is alone (MC-312)', () => {
+    const notifier = read('LiveCardNotifier.kt');
+    expect(notifier).toContain('if (candidates.size != 1) return null');
+    expect(notifier).toContain('val digest = if (live.size >= 2) digestFor(live, shown?.getString(EXTRA_DIGEST_LEAD)) else null');
+    // The digest is never in a card's group, and cancelAll and the card scan know its tag.
+    expect(notifier).toContain('groupId = DIGEST_GROUP');
+    expect(notifier).toContain('active.tag == DIGEST_TAG');
+    expect(notifier.match(/postDigest\(context, cards\)/g)?.length).toBe(3);
+    // Its chip counts the tasks, or the ones waiting on the user.
+    expect(notifier).toContain('texts.digestChipAttention');
+    expect(notifier).toContain('texts.digestChip.ifBlank');
+  });
+
+  it('draws no tracker glyph and no "+N" end icons on the Android 16 track', () => {
+    expect(read('ProgressTrackRenderer.kt')).not.toContain('drawKindGlyph');
     const compat = read('ProgressStyleCompat.kt');
-    for (const method of ['setProgressStartIcon', 'setProgressEndIcon']) {
-      expect(compat).toMatch(new RegExp(`runCatching \\{\\s*progressStyleClass\\.getMethod\\("${method}"`));
+    for (const method of ['setProgressTrackerIcon', 'setProgressStartIcon', 'setProgressEndIcon']) {
+      expect(compat).not.toContain(method);
     }
   });
 });
