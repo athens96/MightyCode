@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Bridge, type HostPort } from './bridge';
 import type { CallMessage, PushMessage } from './protocol';
 
@@ -62,5 +62,34 @@ describe('Bridge', () => {
     await expect(pending).resolves.toBe('ok');
     expect(batchCalls).toBe(1);
     expect(order).toEqual(['batch:start', 'push:snapshot', 'push:delta', 'batch:end']);
+  });
+
+  it('survives a throwing listener on one batch item and still delivers remaining pushes and results', async () => {
+    const { port, deliver } = fakePort();
+    const bridge = new Bridge(port);
+    const seen: string[] = [];
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      bridge.onPush((message) => {
+        if (message.kind === 'snapshot') throw new Error('boom in first item');
+        seen.push(message.kind);
+      });
+      const pending = bridge.call<string>('activatePane', { id: 'p1' });
+
+      deliver({
+        kind: 'batch',
+        messages: [
+          { kind: 'snapshot', rev: 1, snapshot: { version: 1, workspaces: [], sessions: [] } },
+          { kind: 'delta', rev: 2, baseRev: 1, sessions: [], removed: [] },
+          { kind: 'result', id: 1, ok: true, value: 'settled' },
+        ],
+      });
+
+      await expect(pending).resolves.toBe('settled');
+      expect(seen).toEqual(['delta']);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

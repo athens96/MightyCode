@@ -52,7 +52,13 @@ export class Bridge {
     if (message.kind === 'batch') {
       if (Array.isArray(message.messages)) {
         this.batcher(() => {
-          for (const item of message.messages) this.receive(item);
+          for (const item of message.messages) {
+            try {
+              this.receive(item);
+            } catch (error) {
+              console.error('Bridge failed to handle batched message:', error);
+            }
+          }
         });
       }
       return;

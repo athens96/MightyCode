@@ -268,7 +268,7 @@ impl PaneEvents for HostEvents {
             serde_json::to_string(message).unwrap_or_default()
         );
         let view = host.view();
-        host.push(&view, "terminal", json);
+        host.push_keyed(&view, "terminal", pane.to_string(), json);
     }
 
     fn status(&self, pane: &str, status: &'static str) {

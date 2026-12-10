@@ -287,23 +287,38 @@ impl View {
     }
 }
 
-/// Payload of a queued host → page message; terminal output chunks stay structured so same-pane chunks
-/// coalesce before serializing once off the main thread.
+/// Payload of a queued host → page message; terminal output chunks stay decoded as raw bytes so same-pane
+/// chunks concatenate cleanly before base64-encoding and serializing once off the main thread.
 enum OutgoingPayload {
     Json(String),
-    TerminalOutput { pane_id: String, data: String },
+    TerminalOutput { pane_id: String, bytes: Vec<u8> },
 }
 
 impl OutgoingPayload {
     fn into_json(self) -> String {
+        use base64::Engine as _;
         match self {
             OutgoingPayload::Json(json) => json,
-            OutgoingPayload::TerminalOutput { pane_id, data } => format!(
-                "{{\"kind\":\"terminal\",\"paneId\":{},\"message\":{{\"type\":\"output\",\"data\":{}}}}}",
-                serde_json::to_string(&pane_id).unwrap_or_default(),
-                serde_json::to_string(&data).unwrap_or_default()
-            ),
+            OutgoingPayload::TerminalOutput { pane_id, bytes } => {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                format!(
+                    "{{\"kind\":\"terminal\",\"paneId\":{},\"message\":{{\"type\":\"output\",\"data\":{}}}}}",
+                    serde_json::to_string(&pane_id).unwrap_or_default(),
+                    serde_json::to_string(&encoded).unwrap_or_default()
+                )
+            }
         }
+    }
+}
+
+/// Coalescing key for a host → page `event` push; only final statuses (`completed`, `error`, `stopped`)
+/// carry the `status-final:` prefix that drops a queued `activity:` event for the same pane.
+fn event_push_key(kind: &str, session_id: &str, status: Option<&str>) -> Option<String> {
+    match kind {
+        "activity" => Some(format!("activity:{session_id}")),
+        "status" if matches!(status, Some("stopped" | "completed" | "error")) => Some(format!("status-final:{session_id}")),
+        "status" => Some(format!("status:{session_id}")),
+        _ => None,
     }
 }
 
@@ -326,12 +341,24 @@ impl Outgoing {
         Outgoing { kind, key, payload: OutgoingPayload::Json(json), urgent }
     }
 
-    pub(crate) fn terminal_output(pane_id: String, data: String) -> Outgoing {
-        Outgoing {
-            kind: "terminal".into(),
-            key: Some(pane_id.clone()),
-            payload: OutgoingPayload::TerminalOutput { pane_id, data },
-            urgent: false,
+    pub(crate) fn terminal_output(pane_id: String, base64_data: String) -> Outgoing {
+        use base64::Engine as _;
+        match base64::engine::general_purpose::STANDARD.decode(&base64_data) {
+            Ok(bytes) => Outgoing {
+                kind: "terminal".into(),
+                key: Some(pane_id.clone()),
+                payload: OutgoingPayload::TerminalOutput { pane_id, bytes },
+                urgent: false,
+            },
+            Err(_) => {
+                // Non-base64 fallback: keep keyed by pane so ordering is preserved without merging.
+                let json = format!(
+                    "{{\"kind\":\"terminal\",\"paneId\":{},\"message\":{{\"type\":\"output\",\"data\":{}}}}}",
+                    serde_json::to_string(&pane_id).unwrap_or_default(),
+                    serde_json::to_string(&base64_data).unwrap_or_default()
+                );
+                Outgoing { kind: "terminal".into(), key: Some(pane_id), payload: OutgoingPayload::Json(json), urgent: false }
+            }
         }
     }
 }
@@ -388,7 +415,7 @@ impl PushCoalescer {
                             *slot = msg;
                             return;
                         }
-                    } else if let Some(session_id) = key.strip_prefix("status:") {
+                    } else if let Some(session_id) = key.strip_prefix("status-final:") {
                         let activity_key = format!("activity:{session_id}");
                         self.pending.retain(|m| !(m.kind == "event" && m.key.as_deref() == Some(activity_key.as_str())));
                     }
@@ -396,12 +423,12 @@ impl PushCoalescer {
                 self.pending.push(msg);
             }
             "terminal" => {
-                if let OutgoingPayload::TerminalOutput { pane_id, data } = &msg.payload
+                if let OutgoingPayload::TerminalOutput { pane_id, bytes } = &msg.payload
                     && let Some(last_same_pane) =
                         self.pending.iter_mut().rev().find(|m| m.kind == "terminal" && m.key.as_deref() == Some(pane_id.as_str()))
-                    && let OutgoingPayload::TerminalOutput { data: existing, .. } = &mut last_same_pane.payload
+                    && let OutgoingPayload::TerminalOutput { bytes: existing, .. } = &mut last_same_pane.payload
                 {
-                    existing.push_str(data);
+                    existing.extend_from_slice(bytes);
                     return;
                 }
                 self.pending.push(msg);
@@ -1095,8 +1122,7 @@ impl Host {
                     view.sync();
                     // MC-301: the page's `applyEvent` only consumes `activity` and `status` events; log/graph_run/checkpoint
                     // travel in the coalesced delta, so skip redundant per-event pushes on the streaming hot path.
-                    if matches!(event.kind.as_str(), "activity" | "status") {
-                        let key = format!("{}:{}", event.kind, event.session_id);
+                    if let Some(key) = event_push_key(event.kind.as_str(), &event.session_id, event.status.as_deref()) {
                         self.push_keyed(&view, "event", key, format!("{{\"kind\":\"event\",\"event\":{}}}", event.to_json()));
                     }
                     // The window drops the pane's waiting requests once its run ended (MainWindow.cs:88 ClearToolPermissions).
@@ -2128,6 +2154,8 @@ mod tests {
     /// preserves cross-kind ordering, and packs multi-message frames into a single `batch` JSON string.
     #[test]
     fn push_coalescer_coalesces_same_kind_and_preserves_order() {
+        use base64::Engine as _;
+        let b64 = |text: &str| base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
         let mut c = PushCoalescer::default();
         c.push(Outgoing::json("delta", None, r#"{"kind":"delta","rev":2,"baseRev":1,"sessions":[],"removed":[]}"#.into()));
         c.push(Outgoing::json("shell", None, r#"{"kind":"shell","shell":{"v":1}}"#.into()));
@@ -2135,10 +2163,18 @@ mod tests {
         c.push(Outgoing::json("composer", Some("p1".into()), r#"{"kind":"composer","state":{"paneId":"p1","n":1}}"#.into()));
         c.push(Outgoing::json("composer", Some("p1".into()), r#"{"kind":"composer","state":{"paneId":"p1","n":2}}"#.into()));
         c.push(Outgoing::json("composer", Some("p2".into()), r#"{"kind":"composer","state":{"paneId":"p2","n":1}}"#.into()));
-        c.push(Outgoing::json("event", Some("activity:p1".into()), r#"{"kind":"event","event":{"type":"activity","n":1}}"#.into()));
-        c.push(Outgoing::json("event", Some("activity:p1".into()), r#"{"kind":"event","event":{"type":"activity","n":2}}"#.into()));
-        c.push(Outgoing::terminal_output("t1".into(), "hello ".into()));
-        c.push(Outgoing::terminal_output("t1".into(), "world".into()));
+        c.push(Outgoing::json(
+            "event",
+            event_push_key("activity", "p1", None),
+            r#"{"kind":"event","event":{"type":"activity","n":1}}"#.into(),
+        ));
+        c.push(Outgoing::json(
+            "event",
+            event_push_key("activity", "p1", None),
+            r#"{"kind":"event","event":{"type":"activity","n":2}}"#.into(),
+        ));
+        c.push(Outgoing::terminal_output("t1".into(), b64("hi")));
+        c.push(Outgoing::terminal_output("t1".into(), b64("there")));
         c.push(Outgoing::json("result", None, r#"{"kind":"result","id":7,"ok":true}"#.into()));
 
         let frame = c.take_frame().expect("non-empty batch");
@@ -2152,17 +2188,18 @@ mod tests {
         assert_eq!(msgs[2]["state"]["n"], 2, "latest composer for p1 wins");
         assert_eq!(msgs[3]["state"]["paneId"], "p2", "other pane composer preserved");
         assert_eq!(msgs[4]["event"]["n"], 2, "latest activity event for p1 wins");
-        assert_eq!(msgs[5]["message"]["data"], "hello world", "consecutive terminal outputs concatenated");
+        let decoded = base64::engine::general_purpose::STANDARD.decode(msgs[5]["message"]["data"].as_str().unwrap()).expect("valid base64");
+        assert_eq!(String::from_utf8(decoded).unwrap(), "hithere", "consecutive padded base64 chunks merge without corrupting padding");
         assert_eq!(msgs[6]["kind"], "result");
         assert_eq!(msgs[6]["id"], 7, "result stays last after pushes");
 
-        // Snapshot supersedes any earlier delta/snapshot in the same frame; status event drops earlier activity for same pane.
+        // Snapshot supersedes any earlier delta/snapshot in the same frame; final status event drops earlier activity for same pane.
         c.push(Outgoing::json("delta", None, r#"{"kind":"delta","sessions":[],"removed":[]}"#.into()));
-        c.push(Outgoing::json("event", Some("activity:p1".into()), r#"{"kind":"event","event":{"type":"activity"}}"#.into()));
+        c.push(Outgoing::json("event", event_push_key("activity", "p1", None), r#"{"kind":"event","event":{"type":"activity"}}"#.into()));
         c.push(Outgoing::json("snapshot", None, r#"{"kind":"snapshot","rev":5,"snapshot":{}}"#.into()));
         c.push(Outgoing::json(
             "event",
-            Some("status:p1".into()),
+            event_push_key("status", "p1", Some("completed")),
             r#"{"kind":"event","event":{"type":"status","status":"completed"}}"#.into(),
         ));
         let frame = c.take_frame().expect("frame");
@@ -2177,6 +2214,105 @@ mod tests {
         let single = c.take_frame().expect("single");
         assert_eq!(single.kind, "shell");
         assert_eq!(single.message_count, 1);
+    }
+
+    /// MC-301 review fixes 1 & 3: padded base64 terminal chunks decode/join/re-encode cleanly, and non-output terminal
+    /// messages (Reset, Font, Theme, Footer) keyed by pane prevent later Output from merging across them.
+    #[test]
+    fn push_coalescer_terminal_base64_and_reset_ordering() {
+        use base64::Engine as _;
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let decode = |data: &str| base64::engine::general_purpose::STANDARD.decode(data).expect("valid standard base64");
+
+        // 1. Padded base64 chunks ("aGk=" + "dGhlcmU=" + UTF-8 bytes) produce valid single-encoded base64.
+        let mut c = PushCoalescer::default();
+        assert_eq!(encode(b"hi"), "aGk=");
+        assert_eq!(encode(b"there"), "dGhlcmU=");
+        let korean = "안녕".as_bytes();
+        c.push(Outgoing::terminal_output("t1".into(), encode(b"hi")));
+        c.push(Outgoing::terminal_output("t1".into(), encode(b"there")));
+        c.push(Outgoing::terminal_output("t1".into(), encode(&korean[..2])));
+        c.push(Outgoing::terminal_output("t1".into(), encode(&korean[2..])));
+        let frame = c.take_frame().expect("single merged output");
+        assert_eq!(frame.kind, "terminal");
+        assert_eq!(frame.message_count, 1);
+        let parsed: Value = serde_json::from_str(&frame.json).unwrap();
+        let data = parsed["message"]["data"].as_str().unwrap();
+        assert_eq!(String::from_utf8(decode(data)).unwrap(), "hithere안녕");
+
+        // 2. Output A -> Reset -> Output B -> Output C for the same pane keeps A before Reset and merges B+C after Reset.
+        c.push(Outgoing::terminal_output("t1".into(), encode(b"before-")));
+        c.push(Outgoing::terminal_output("t1".into(), encode(b"reset")));
+        c.push(Outgoing::json("terminal", Some("t1".into()), r#"{"kind":"terminal","paneId":"t1","message":{"type":"reset"}}"#.into()));
+        // Interleaved output from another pane does not interfere with t1's barrier.
+        c.push(Outgoing::terminal_output("t2".into(), encode(b"other-1")));
+        c.push(Outgoing::terminal_output("t1".into(), encode(b"after-")));
+        c.push(Outgoing::terminal_output("t1".into(), encode(b"reset")));
+        c.push(Outgoing::terminal_output("t2".into(), encode(b"other-2")));
+
+        let frame = c.take_frame().expect("batch");
+        assert_eq!(frame.kind, "batch");
+        let parsed: Value = serde_json::from_str(&frame.json).unwrap();
+        let msgs = parsed["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 4, "t1(before), t1(reset), t2(merged), t1(after)");
+        assert_eq!(msgs[0]["paneId"], "t1");
+        assert_eq!(String::from_utf8(decode(msgs[0]["message"]["data"].as_str().unwrap())).unwrap(), "before-reset");
+        assert_eq!(msgs[1]["paneId"], "t1");
+        assert_eq!(msgs[1]["message"]["type"], "reset");
+        assert_eq!(msgs[2]["paneId"], "t2");
+        assert_eq!(String::from_utf8(decode(msgs[2]["message"]["data"].as_str().unwrap())).unwrap(), "other-1other-2");
+        assert_eq!(msgs[3]["paneId"], "t1");
+        assert_eq!(String::from_utf8(decode(msgs[3]["message"]["data"].as_str().unwrap())).unwrap(), "after-reset");
+    }
+
+    /// MC-301 review fix 4: non-final status events (`running`, `waiting`) keep queued `activity:<sid>` intact;
+    /// only final statuses (`completed`, `error`, `stopped`) drop it, matching `store.ts::applyEvent`.
+    #[test]
+    fn push_coalescer_drops_activity_only_on_final_status() {
+        for non_final in ["running", "waiting", "idle"] {
+            let mut c = PushCoalescer::default();
+            c.push(Outgoing::json(
+                "event",
+                event_push_key("activity", "p1", None),
+                r#"{"kind":"event","event":{"type":"activity","id":"a1"}}"#.into(),
+            ));
+            c.push(Outgoing::json(
+                "event",
+                event_push_key("status", "p1", Some(non_final)),
+                format!(r#"{{"kind":"event","event":{{"type":"status","status":"{non_final}"}}}}"#),
+            ));
+            let frame = c.take_frame().expect("batch");
+            assert_eq!(frame.message_count, 2, "status '{non_final}' must keep queued activity");
+            let parsed: Value = serde_json::from_str(&frame.json).unwrap();
+            let msgs = parsed["messages"].as_array().unwrap();
+            assert_eq!(msgs[0]["event"]["type"], "activity");
+            assert_eq!(msgs[1]["event"]["status"], non_final);
+        }
+
+        for final_status in ["completed", "error", "stopped"] {
+            let mut c = PushCoalescer::default();
+            c.push(Outgoing::json(
+                "event",
+                event_push_key("activity", "p1", None),
+                r#"{"kind":"event","event":{"type":"activity","id":"a1"}}"#.into(),
+            ));
+            c.push(Outgoing::json(
+                "event",
+                event_push_key("activity", "p2", None),
+                r#"{"kind":"event","event":{"type":"activity","id":"a2"}}"#.into(),
+            ));
+            c.push(Outgoing::json(
+                "event",
+                event_push_key("status", "p1", Some(final_status)),
+                format!(r#"{{"kind":"event","event":{{"type":"status","status":"{final_status}"}}}}"#),
+            ));
+            let frame = c.take_frame().expect("batch");
+            assert_eq!(frame.message_count, 2, "final status '{final_status}' drops only p1's activity");
+            let parsed: Value = serde_json::from_str(&frame.json).unwrap();
+            let msgs = parsed["messages"].as_array().unwrap();
+            assert_eq!(msgs[0]["event"]["id"], "a2", "other pane's activity preserved");
+            assert_eq!(msgs[1]["event"]["status"], final_status);
+        }
     }
 
     /// MC-301: outbox loop emits the first push after idle immediately, coalesces rapid bursts within one frame,
