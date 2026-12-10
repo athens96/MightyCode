@@ -1,7 +1,7 @@
 import { createContext, memo, useContext, useMemo, type ReactNode } from 'react';
 import { useServices } from '../app/context';
 import { codeText } from './codeHighlight';
-import { EditorCode } from './EditorCode';
+import { EditorCode, HighlightPaneContext } from './EditorCode';
 import { markdown, type Block, type Inline } from './markdown';
 import type { Question } from './questionnaire';
 import { ShellBlock } from './ShellBlock';
@@ -191,5 +191,6 @@ export const Markdown = memo(function Markdown({ text, paneId, entryId }: { text
   const runnable = useMemo(() => (paneId && entryId ? runnableBlocks(blocks) : null), [blocks, paneId, entryId]);
   const shell = useMemo(() => (paneId && entryId && runnable && runnable.size > 0 ? { paneId, entryId, blocks: runnable } : null), [paneId, entryId, runnable]);
   const content = <div className="markdown"><Blocks blocks={blocks} /></div>;
-  return shell ? <ShellBlocks.Provider value={shell}>{content}</ShellBlocks.Provider> : content;
+  const withShell = shell ? <ShellBlocks.Provider value={shell}>{content}</ShellBlocks.Provider> : content;
+  return paneId ? <HighlightPaneContext.Provider value={paneId}>{withShell}</HighlightPaneContext.Provider> : withShell;
 });

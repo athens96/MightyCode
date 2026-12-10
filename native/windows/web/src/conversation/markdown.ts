@@ -484,8 +484,23 @@ export function parseMarkdown(text: string, pictures = true, budgetMs = markdown
   }
 }
 
-const cache = new Map<string, Block[]>();
-const cacheSize = 512;
+/** Bounded LRU cache for parsed Markdown (MC-303: caps both entry count and source byte volume). */
+export const markdownCacheMaxEntries = 512;
+export const markdownCacheMaxBytes = 4 * 1024 * 1024;
+
+const cache = new Map<string, { blocks: Block[]; bytes: number }>();
+let cacheBytes = 0;
+
+/** Current entry count and tracked UTF-16 byte size of the Markdown parse cache. */
+export function markdownCacheStats(): { entries: number; bytes: number } {
+  return { entries: cache.size, bytes: cacheBytes };
+}
+
+/** Clears the Markdown parse cache. */
+export function clearMarkdownCache(): void {
+  cache.clear();
+  cacheBytes = 0;
+}
 
 /** {@link parseMarkdown} remembered per text: a settled entry is parsed once, also when it scrolls out and back in. */
 export function markdown(text: string): Block[] {
@@ -493,10 +508,21 @@ export function markdown(text: string): Block[] {
   if (known) {
     cache.delete(text);
     cache.set(text, known);
-    return known;
+    return known.blocks;
   }
   const blocks = parseMarkdown(text);
-  cache.set(text, blocks);
-  if (cache.size > cacheSize) cache.delete(cache.keys().next().value as string);
+  // Rough memory footprint: key string (2 bytes/char) + AST overhead (~2x source).
+  const bytes = text.length * 4 + 128;
+  if (bytes <= markdownCacheMaxBytes) {
+    cache.set(text, { blocks, bytes });
+    cacheBytes += bytes;
+    while (cache.size > markdownCacheMaxEntries || cacheBytes > markdownCacheMaxBytes) {
+      const oldest = cache.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      const dropped = cache.get(oldest);
+      cache.delete(oldest);
+      if (dropped) cacheBytes -= dropped.bytes;
+    }
+  }
   return blocks;
 }

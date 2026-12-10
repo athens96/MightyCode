@@ -30,8 +30,9 @@ import { holding, pendingRun, pendingRunId, requestState, runsFor, type PendingR
 import { submitScroll } from '../pending/submitScroll';
 import { Motion, reducesMotion } from '../theme/tokens';
 import type { Translate } from '../i18n/locale';
+import { DefaultCullMargin, cullNodes, usePageHidden, visibleNodeIds } from './cull';
 
-const Overscan = 300;
+const Overscan = DefaultCullMargin;
 const EMPTY_EXTRA: BlockExtra = Object.freeze({});
 const LazyRunChanges = lazy(() => import('./RunChanges').then((m) => ({ default: m.RunChanges })));
 const LazyAuditPanel = lazy(() => import('./AuditPanel').then((m) => ({ default: m.AuditPanel })));
@@ -156,16 +157,22 @@ export function pendingCopies(request: PendingRequest, id: string, standIn: bool
 
 /**
  * The Mighty diagram (UI/MightyGraph.cs): the page's own layout of the pane's runs, its blocks as positioned cards in one
- * transformed layer, and one SVG under them for the dot grid and the edges. Pan, zoom and the follow camera move that layer
- * and the SVG's transforms directly, so moving the view draws no block; blocks draw only when their props change, and a
- * block off screen draws its header alone.
+ * transformed layer, one SVG under them for the dot grid, and one SVG for all connecting edges. Pan, zoom and the follow
+ * camera move those layers' transforms directly, so moving the view draws no block; blocks outside the viewport + margin
+ * are culled (unmounted), and compositor-only marching borders pause when off-screen or while the app is hidden.
  */
-export function Diagram({ session, mighty, memory, aim, onAimed, pending: request, own = 0 }: {
+export function Diagram({ session, mighty, memory, aim, onAimed, pending: request, own = 0, initialViewport, initialCamera, cullOffscreen = true }: {
   session: RunSession; mighty: MightyPane; memory: DiagramMemory; aim?: Aim | null; onAimed?: () => void;
   /** The request the composer sent that the host's run has not replaced yet: drawn as the newest run. */
   pending?: PendingRequest;
   /** Counts the pane's own sends: each moves the camera to the new request over motion.scroll. */
   own?: number;
+  /** Optional initial viewport size (used by tests/benchmarks where ResizeObserver does not run). */
+  initialViewport?: Size;
+  /** Optional initial camera position (used by tests/benchmarks). */
+  initialCamera?: Point;
+  /** Whether to cull off-screen blocks (true in production; toggleable for before/after benchmarks). */
+  cullOffscreen?: boolean;
 }) {
   const { bridge, store, t } = useServices();
   const paneId = session.id;
@@ -182,14 +189,15 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
   const dotsRef = useRef<SVGPatternElement>(null);
   const dotRef = useRef<SVGCircleElement>(null);
   const dotsRect = useRef<SVGRectElement>(null);
-  const camera = useRef<Point>({ x: 0, y: 0 });
+  const camera = useRef<Point>(initialCamera ?? { x: 0, y: 0 });
   /** The camera's move to an own send's request: from where it was to where the follow puts it, over motion.scroll. */
   const tween = useRef<{ from: Point; to: Point; start: number; frame: number } | null>(null);
   const ownSeen = useRef(own);
   const watch = useRef(new FollowWatch());
   const runIds = useRef<string[] | null>(null);
   const shared = useRef<readonly MightyGraphRun[]>([]);
-  const [viewport, setViewport] = useState<Size>({ w: 0, h: 0 });
+  const [viewport, setViewport] = useState<Size>(() => initialViewport ?? { w: 0, h: 0 });
+  const pageHidden = usePageHidden();
   const [zoom, setZoom] = useState(ZoomDefault);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   /** The cards the user opened into their full blocks (macOS MightyGraphView openedCards) and the newest result's measured height, kept by the
@@ -202,7 +210,7 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
   /** MC-54: the run whose 감사 기록 is open, and how a run's audit is made and copied now (set below, where its parts are). */
   const [auditRun, setAuditRun] = useState<string | null>(null);
   const auditMaker = useRef<(runId: string) => TurnAudit | null>(() => null);
-  const [visibleKey, setVisibleKey] = useState('');
+  const [visibleKey, setVisibleKey] = useState<string | null>(null);
   const [live, setLive] = useState<{ id: string; size: GraphBlockSize; target: Drag['target'] } | null>(null);
   const [pending, setPending] = useState<{ sizes: Record<string, GraphBlockSize> | null; base: unknown } | null>(null);
   const drag = useRef<Drag | null>(null);
@@ -317,8 +325,7 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
     if (!vp) return;
     const w = vp.clientWidth, h = vp.clientHeight;
     const z = zoomRef.current;
-    const left = (-cam.x - Overscan) / z, top = (-cam.y - Overscan) / z, right = (w - cam.x + Overscan) / z, bottom = (h - cam.y + Overscan) / z;
-    const ids = l.nodes.filter((n) => n.frame.x < right && n.frame.x + n.frame.w > left && n.frame.y < bottom && n.frame.y + n.frame.h > top).map((n) => n.id).join('\n');
+    const ids = visibleNodeIds(l.nodes, cam, { w, h }, z, Overscan).join('\n');
     setVisibleKey((key) => (key === ids ? key : ids));
     // The request in view; only a change of it is told.
     if (spansRef.current.length > 0) {
@@ -374,7 +381,9 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
   useLayoutEffect(() => {
     const element = viewportRef.current;
     if (!element) return;
-    const observer = new ResizeObserver(() => setViewport((v) => (v.w === element.clientWidth && v.h === element.clientHeight ? v : { w: element.clientWidth, h: element.clientHeight })));
+    const measure = () => setViewport((v) => (v.w === element.clientWidth && v.h === element.clientHeight ? v : { w: element.clientWidth, h: element.clientHeight }));
+    measure();
+    const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
@@ -793,7 +802,24 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
     return next;
   }, [extras, request, pendingState, pendingRunIdOf, mighty.blocks]);
 
-  const visible = useMemo(() => new Set(visibleKey.split('\n')), [visibleKey]);
+  const visible = useMemo(() => {
+    if (visibleKey !== null) return new Set(visibleKey === '' ? [] : visibleKey.split('\n'));
+    if (viewport.w > 0 && viewport.h > 0) return new Set(visibleNodeIds(layout.nodes, camera.current, viewport, zoom, Overscan));
+    return new Set<string>();
+  }, [visibleKey, layout.nodes, viewport, zoom]);
+  const mountedNodes = useMemo(() => {
+    if (!cullOffscreen) return layout.nodes;
+    const keep = new Set<string>();
+    if (selected) keep.add(selected);
+    if (live) keep.add(live.id);
+    if (latest && drawnExtras.get(latest)?.measure && measured[latest] === undefined) keep.add(latest);
+    if (viewport.w > 0 && viewport.h > 0) {
+      if (visibleKey !== null) return layout.nodes.filter((node) => visible.has(node.id) || keep.has(node.id));
+      return cullNodes(layout.nodes, camera.current, viewport, zoom, Overscan, keep);
+    }
+    // Before the browser measures viewportRef synchronously in useLayoutEffect, avoid mounting hundreds of off-screen blocks.
+    return typeof window !== 'undefined' ? layout.nodes.filter((node) => keep.has(node.id)) : layout.nodes;
+  }, [cullOffscreen, layout.nodes, selected, live, latest, drawnExtras, measured, viewport, visibleKey, visible, zoom]);
   // The step list over the diagram for a pane without the progress panel (an older host); the progress panel stands there instead.
   const steps = useMemo(() => (showsProgress ? null : stepsModel(session, runs)), [session, runs, showsProgress]);
   const progressCopy = inputs?.progress;
@@ -810,7 +836,7 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
   );
 
   return (
-    <div className="mighty-diagram" ref={rootRef} data-testid="mighty-diagram" data-node-count={layout.nodes.length} data-edge-count={layout.edges.length}>
+    <div className="mighty-diagram" ref={rootRef} data-testid="mighty-diagram" data-node-count={layout.nodes.length} data-mounted-count={mountedNodes.length} data-edge-count={layout.edges.length} data-page-hidden={pageHidden ? '1' : undefined}>
       <div className="mighty-diagram-zoom">{toolbarZoom}</div>
       <div className="mighty-viewport" ref={viewportRef} tabIndex={0} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerLeave={() => { if (!drag.current) showResizeCursor(''); }}
         onPointerUp={(e) => endDrag(e, false)} onPointerCancel={() => endDrag(null, true)} onLostPointerCapture={() => { if (drag.current || panning.current) endDrag(null, !!drag.current); }}
@@ -832,21 +858,23 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
             <path className="mighty-edges-quiet" d={edges.quiet} />
             <path className="mighty-edges-live" d={edges.live} />
           </svg>
-          {layout.nodes.map((node) => {
+          {mountedNodes.map((node) => {
             const copy = mighty.blocks[node.id] ?? copies?.get(node.id);
             const { x, y, w, h } = node.frame;
+            const isVisible = visible.has(node.id);
             // The role view's own nodes (FlowParts.tsx), each drawn from its copy; a node whose copy has not come yet waits for it.
             if (node.compact) {
               const card = copy?.flow?.card;
               return card ? <FlowCardNode key={node.id} id={node.id} kind={node.kind} x={x} y={y} w={w} h={h} card={card}
                 outline={copy?.outline === 'marching' || copy?.outline === 'solid' || (card.running && node.kind !== 'agent')}
+                visible={isVisible} paused={pageHidden}
                 onActivate={activateCard} onOpen={openFlowCard} /> : null;
             }
             if (node.kind === DelegateKind) return copy?.flow?.line ? <DelegateLineNode key={node.id} id={node.id} x={x} y={y} w={w} h={h} line={copy.flow.line} /> : null;
             return (
               <Block key={node.id} paneId={paneId} provider={session.provider} id={node.id} kind={node.kind}
                 x={x} y={y} w={w} h={h}
-                copy={copy} extra={drawnExtras.get(node.id) ?? EMPTY_EXTRA} visible={visible.has(node.id)}
+                copy={copy} extra={drawnExtras.get(node.id) ?? EMPTY_EXTRA} visible={isVisible} paused={pageHidden}
                 selected={selected === node.id} expanded={expanded.has(node.id)}
                 running={unfinished.has(runOf(node.id) ?? '')}
                 foldable={fanOut && copy?.flow?.card !== undefined}

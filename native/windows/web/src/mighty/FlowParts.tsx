@@ -7,6 +7,7 @@ import { useServices } from '../app/context';
 import { kebab } from '../theme/tokens';
 import { StatusGlyph } from '../shell/parts';
 import { MarchingEdge } from './Marching';
+import { usePageHidden } from './cull';
 import { cardTime, elapsed, LogRows } from './flow';
 import type { FlowCardCopy, FlowLineCopy, FlowLogCopy, FlowMarkCopy, FlowProgressCopy, FlowProgressRowCopy } from './types';
 
@@ -27,22 +28,25 @@ const tone = (card: FlowCardCopy) => {
   return status === 'completed' ? 'done' : status === 'error' ? 'err' : status === 'stopped' ? 'stop' : status === 'waiting' ? 'wait' : 'run';
 };
 
-/** The clock a running card's time reads, once a second while it runs; any other card reads it once. */
+/** The clock a running card's time reads, once a second while it runs and is visible; any other card reads it once. */
 function useNow(running: boolean): number {
+  const hidden = usePageHidden();
+  const active = running && !hidden;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!running) return undefined;
+    if (!active) return undefined;
+    setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [running]);
+  }, [active]);
   return now;
 }
 
 /** The card's second line: who it is (a command: its command line, set as code), then its figures — a command's exit code, the time read against the
  * page's clock, the tools and the tokens; the state is the header's word. Only this line reads the clock. */
-function CardFigures({ card, nodeId }: { card: FlowCardCopy; nodeId: string }) {
+function CardFigures({ card, nodeId, tick = true }: { card: FlowCardCopy; nodeId: string; tick?: boolean }) {
   const { t } = useServices();
-  const now = useNow(card.running && card.startedAt !== undefined && !card.pending);
+  const now = useNow(tick && card.running && card.startedAt !== undefined && !card.pending);
   const time = cardTime(t, card, now);
   const figures = [...card.before.slice(1), ...(time === null ? [] : [time]), ...card.after].join(' · ');
   return (
@@ -63,8 +67,9 @@ function CardFigures({ card, nodeId }: { card: FlowCardCopy; nodeId: string }) {
  * under it: what it is doing (or did) now, and who it is with its figures. A click goes to a finished background block's copy, else opens the block in
  * place; the open button always opens it in place. Never selected or resized: a wheel over it pans.
  */
-export const FlowCardNode = memo(function FlowCardNode({ id, kind = 'agent', x, y, w, h, card, outline, onActivate, onOpen }: {
+export const FlowCardNode = memo(function FlowCardNode({ id, kind = 'agent', x, y, w, h, card, outline, visible = true, paused = false, onActivate, onOpen }: {
   id: string; kind?: string; x: number; y: number; w: number; h: number; card: FlowCardCopy; outline: boolean;
+  visible?: boolean; paused?: boolean;
   onActivate: (id: string, copy: string | undefined) => void; onOpen: (id: string) => void;
 }) {
   const { t } = useServices();
@@ -96,9 +101,9 @@ export const FlowCardNode = memo(function FlowCardNode({ id, kind = 'agent', x, 
           <Icon name="corner-down-right" size={10} weight={2} /><span>{card.step}</span>
         </div>}
         <div className={'flow-card-activity' + (card.prose || card.activity === undefined ? ' prose' : '')} title={card.activity} data-testid={'mighty-card-activity-' + id}>{activity ?? ' '}</div>
-        <CardFigures card={card} nodeId={id} />
+        <CardFigures card={card} nodeId={id} tick={visible && !paused} />
       </div>
-      {outline && !card.pending && <MarchingEdge w={w} h={h} />}
+      {outline && !card.pending && <MarchingEdge w={w} h={h} active={visible} paused={paused} />}
     </div>
   );
 });
@@ -141,6 +146,24 @@ const statusTone = (status: string) => (status === 'running' ? 'run' : status ==
 const progressFolded = new Set<string>();
 const progressOpened = new Set<string>();
 const foldedFor = (paneId: string, narrow: boolean) => progressFolded.has(paneId) || (narrow && !progressOpened.has(paneId));
+
+/** Releases per-pane progress panel fold state when a pane closes (MC-303). */
+export function releasePaneProgressState(paneId: string): void {
+  progressFolded.delete(paneId);
+  progressOpened.delete(paneId);
+}
+
+/** Drops progress panel fold state for any pane no longer in `livePaneIds`. */
+export function prunePaneProgressState(livePaneIds: ReadonlySet<string>): number {
+  let removed = 0;
+  for (const id of [...progressFolded]) {
+    if (!livePaneIds.has(id)) { progressFolded.delete(id); removed += 1; }
+  }
+  for (const id of [...progressOpened]) {
+    if (!livePaneIds.has(id)) { progressOpened.delete(id); removed += 1; }
+  }
+  return removed;
+}
 
 /**
  * Scrolls `list` so that `row` shows in it, a third of the way down when it has to move: only the list's own scroll changes (scrollIntoView would

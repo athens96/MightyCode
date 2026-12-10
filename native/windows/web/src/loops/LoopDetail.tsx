@@ -5,6 +5,7 @@ import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import type { Bridge } from '../bridge/bridge';
 import { ReferenceContext } from '../conversation/referenceClick';
 import type { ReferenceTarget } from '../conversation/references';
+import { useVirtualList } from '../conversation/virtualList';
 import { SidebarToggle } from '../dashboard/Dashboard';
 import { Icon } from '../icons/Icon';
 import { clockOf } from '../shell/reportRules';
@@ -534,17 +535,34 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     });
   };
 
+  const turnsListRef = useRef<HTMLDivElement>(null);
+  const turnKeyOf = useCallback((turn: (typeof filteredNewest)[number]) => turn.key, []);
+  const estimateTurnHeight = useCallback((turn: (typeof filteredNewest)[number]) => (isTurnOpen(turn) ? 260 : 68), [isTurnOpen]);
+  const turnsWindow = useVirtualList({
+    items: filteredNewest,
+    getKey: turnKeyOf,
+    estimateHeight: estimateTurnHeight,
+    rootRef: turnsListRef,
+  });
+  const turnsWindowRef = useRef(turnsWindow);
+  turnsWindowRef.current = turnsWindow;
+
   const jumpTo = useCallback((key: string) => {
     const { activeFilter: curFilter, filteredNewest: curShown } = filterStateRef.current;
     const needsReset = curFilter !== 'all' && !curShown.some((turn) => turn.key === key);
     if (needsReset) setFilter('all');
     setOpenTurns((was) => (was[key] === true ? was : { ...was, [key]: true }));
+    const win = turnsWindowRef.current;
+    if (win.windowed) {
+      const targetIndex = curShown.findIndex((turn) => turn.key === key);
+      if (targetIndex >= 0) win.scrollToIndex(targetIndex, 'nearest');
+    }
     const scroll = () =>
       document.getElementById('loop-turn-' + key)?.scrollIntoView({
         block: 'start',
         behavior: reducesMotion() ? 'auto' : 'smooth',
       });
-    if (needsReset && typeof requestAnimationFrame === 'function') requestAnimationFrame(scroll);
+    if ((needsReset || win.windowed) && typeof requestAnimationFrame === 'function') requestAnimationFrame(scroll);
     else scroll();
   }, []);
 
@@ -859,6 +877,31 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
                 <div className="loop-timeline-empty">{t('loop.ui.timeline.empty')}</div>
               ) : filteredNewest.length === 0 ? (
                 <div className="loop-timeline-empty">{t('loop.ui.report.filterEmpty')}</div>
+              ) : turnsWindow.windowed ? (
+                <div
+                  ref={turnsListRef}
+                  data-windowed="1"
+                  data-total-count={filteredNewest.length}
+                  style={{ paddingTop: turnsWindow.topPad, paddingBottom: turnsWindow.bottomPad, display: 'flex', flexDirection: 'column', gap: 'inherit' }}
+                >
+                  {turnsWindow.visibleItems.map(({ item: turn, key }) => {
+                    const open = isTurnOpen(turn);
+                    return (
+                      <div key={key} data-vkey={key} ref={turnsWindow.observeRow}>
+                        <LoopRoundCard
+                          loop={loop}
+                          turn={turn}
+                          why={open ? whyTurn(loop, turns, turnIndexByKey.get(turn.key) ?? -1, t) : ''}
+                          round={roundOf(rounds, turn)}
+                          open={open}
+                          now={turn.running ? now : 0}
+                          onToggle={handleToggleTurn}
+                          onReveal={viewInPane}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
               ) : (
                 filteredNewest.map((turn) => {
                   const open = isTurnOpen(turn);

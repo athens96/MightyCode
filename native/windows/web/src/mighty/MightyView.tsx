@@ -10,6 +10,7 @@ import { Diagram, type Aim, type DiagramMemory } from './Diagram';
 import { Timeline } from './Timeline';
 import { emptyMighty } from './types';
 import { Icon } from '../icons/Icon';
+import { pruneClosedPaneResources, releasePaneResources } from '../pictures/paneCleanup';
 
 /** The view the pane is saved in (MightyTimeline.Mode): an unknown word (the retired 파이프라인's "structure" too) is the diagram. */
 export const presentationOf = (session: RunSession) => (session.graphViewMode === 'timeline' ? 'timeline' : 'diagram');
@@ -42,7 +43,7 @@ export function useViewSwitch(paneId: string): (choice: ViewChoice) => void {
  * totals) over the chosen view. While it is on the page the host pushes its model (`mightyVisible`).
  */
 export function MightyView({ session }: { session: RunSession }) {
-  const { bridge, t } = useServices();
+  const { bridge, store, t } = useServices();
   const { mightyPane, pendingList, own, steered, noticeAim } = useStoreSelector(
     (state) => ({
       mightyPane: state.mighty[session.id],
@@ -100,6 +101,26 @@ export function MightyView({ session }: { session: RunSession }) {
     void bridge.call('mightyVisible', { paneId: session.id, visible: true });
     return () => void bridge.call('mightyVisible', { paneId: session.id, visible: false });
   }, [bridge, session.id, shown]);
+  // MC-303: when a pane closes (disappears from snapshot.sessions), release its object URLs, highlight cache, and progress state.
+  useEffect(() => {
+    const paneId = session.id;
+    let lastCount = store.getState().snapshot?.sessions.length ?? 0;
+    const unsubscribe = store.subscribe(() => {
+      const sessions = store.getState().snapshot?.sessions;
+      if (!sessions) return;
+      if (sessions.length < lastCount) {
+        pruneClosedPaneResources(new Set(sessions.map((s) => s.id)));
+      }
+      lastCount = sessions.length;
+    });
+    return () => {
+      unsubscribe();
+      const sessions = store.getState().snapshot?.sessions;
+      if (sessions && !sessions.some((s) => s.id === paneId)) {
+        releasePaneResources(paneId);
+      }
+    };
+  }, [store, session.id]);
   return (
     <div className="mighty" data-testid="mighty" data-presentation={presentation}>
       <div className="mighty-bar">
