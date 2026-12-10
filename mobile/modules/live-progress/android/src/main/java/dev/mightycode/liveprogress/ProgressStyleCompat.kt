@@ -19,12 +19,7 @@ internal data class ProgressStylePayload(
   val phase: String,
   val accentColor: Int,
   val segments: List<TrackSegment>,
-  val milestones: List<TrackMilestone>,
-  /** The shown plan steps (MC-275); empty for a run without steps or an older payload. */
-  val steps: List<TrackStep> = emptyList(),
-  /** Plan steps left out before and after `steps`: shown as a chevron start or end icon with "+N". */
-  val hiddenBefore: Int = 0,
-  val hiddenAfter: Int = 0,
+  /** Shown as the time in the header (MC-312: a time, not a running clock). */
   val startedAtMs: Long,
   val ongoing: Boolean,
   /** An ongoing card the host stopped updating goes away after this long (0: never). */
@@ -46,8 +41,8 @@ internal data class ProgressStylePayload(
  *
  * Uses compile-safe reflection so the module builds identically against compileSdk 34, 35,
  * and 36+ while activating genuine Android 16 Live Updates (status bar pill chip, AOD /
- * lockscreen promoted card, segmented ProgressStyle route line + moving tracker icon) on
- * API 36+ devices. Returns `null` on older API levels or if reflection is unavailable so
+ * lockscreen promoted card, one plain segment per step: MC-312 dropped the moving tracker icon,
+ * the "+N" end icons and the points) on API 36+ devices. Returns `null` on older API levels or if reflection is unavailable so
  * the caller seamlessly falls back to the custom high-DPI RemoteViews Uber layout.
  */
 internal object ProgressStyleCompat {
@@ -73,7 +68,6 @@ internal object ProgressStyleCompat {
     return try {
       val progressStyleClass = Class.forName("android.app.Notification\$ProgressStyle")
       val segmentClass = Class.forName("android.app.Notification\$ProgressStyle\$Segment")
-      val pointClass = Class.forName("android.app.Notification\$ProgressStyle\$Point")
 
       val style = progressStyleClass.getDeclaredConstructor().newInstance()
       val setProgress = progressStyleClass.getMethod("setProgress", Int::class.javaPrimitiveType)
@@ -104,51 +98,6 @@ internal object ProgressStyleCompat {
         progressStyleClass.getMethod("setProgressSegments", List::class.java).invoke(style, nativeSegments)
       }
 
-      // Build intermediate milestone points along the progress line (endpoints are native caps)
-      if (payload.milestones.isNotEmpty()) {
-        val pointCtor = pointClass.getDeclaredConstructor(Int::class.javaPrimitiveType)
-        val setPointColor = pointClass.getMethod("setColor", Int::class.javaPrimitiveType)
-        val nativePoints = ArrayList<Any>(payload.milestones.size)
-        for (m in payload.milestones) {
-          if (m.position <= 0 || m.position >= 100) continue
-          val instance = pointCtor.newInstance(m.position)
-          if (m.reached) {
-            setPointColor.invoke(instance, payload.accentColor)
-          }
-          nativePoints.add(instance)
-        }
-        if (nativePoints.isNotEmpty()) {
-          progressStyleClass.getMethod("setProgressPoints", List::class.java).invoke(style, nativePoints)
-        }
-      }
-
-      // Moving tracker icon (navigation puck): the current step's kind glyph, or the phase glyph
-      val currentKind = payload.steps.firstOrNull { it.state == "current" }?.kind
-      val trackerIcon = ProgressTrackRenderer.renderTrackerIcon(context, payload.accentColor, payload.phase, currentKind)
-      if (trackerIcon != null) {
-        runCatching {
-          progressStyleClass.getMethod("setProgressTrackerIcon", Icon::class.java).invoke(style, trackerIcon)
-        }
-      }
-
-      // Steps left out of the shown window: a chevron with "+N" at that end says the track goes on
-      if (payload.steps.isNotEmpty()) {
-        if (payload.hiddenBefore > 0) {
-          ProgressTrackRenderer.renderEdgeIcon(context, payload.hiddenBefore, start = true)?.let { icon ->
-            runCatching {
-              progressStyleClass.getMethod("setProgressStartIcon", Icon::class.java).invoke(style, icon)
-            }
-          }
-        }
-        if (payload.hiddenAfter > 0) {
-          ProgressTrackRenderer.renderEdgeIcon(context, payload.hiddenAfter, start = false)?.let { icon ->
-            runCatching {
-              progressStyleClass.getMethod("setProgressEndIcon", Icon::class.java).invoke(style, icon)
-            }
-          }
-        }
-      }
-
       val builder = Notification.Builder(context, payload.channelId)
         .setSmallIcon(payload.smallIconRes)
         .setContentTitle(payload.title)
@@ -177,7 +126,6 @@ internal object ProgressStyleCompat {
       if (payload.startedAtMs > 0L) {
         builder.setWhen(payload.startedAtMs)
         builder.setShowWhen(true)
-        builder.setUsesChronometer(payload.ongoing && payload.phase != "waiting")
       }
 
       // Promote to Android 16 Live Update chip in status bar & AOD when active

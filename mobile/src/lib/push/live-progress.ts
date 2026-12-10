@@ -671,7 +671,8 @@ function assembleSpec(input: BuildCoreInput): LiveProgressSpec {
   const badgeLabel = phaseLabel(input.phase);
   const progressText = progressReadoutFor(input.phase, percent, input.step, input.total);
   const shortCriticalText = shortCriticalTextFor(input.phase, percent, input.step, input.total);
-  const cleanTitle = compactOneLine(input.title, 64) || 'Mighty Code';
+  // MC-312: the task's name without Markdown (`# MC-292: …` reads `MC-292: …`).
+  const cleanTitle = cleanNotificationPreview(input.title, 64) || 'Mighty Code';
   const cleanContent = cleanNotificationPreview(input.contentLine, 120) || t('phone.push.body.progress');
   const cleanLabel = input.label ? cleanNotificationPreview(input.label, 48) : undefined;
   // Avoid repeating `contentLine` verbatim in the expanded stage caption; fall back to localized phase summary.
@@ -1212,6 +1213,9 @@ export function toNativeLiveProgressPayload(spec: LiveProgressSpec): NativeLiveP
       failed: t('phone.push.outcome.failed'),
       groupTasks: t('phone.push.group.tasks', { count: '{count}' }),
       groupAttention: t('phone.push.group.attention', { count: '{count}' }),
+      digestTitle: t('phone.push.digest.title', { count: '{count}' }),
+      digestChip: t('phone.push.digest.chip', { count: '{count}' }),
+      digestChipAttention: t('phone.push.digest.chipAttention', { count: '{count}' }),
     },
   };
 }
