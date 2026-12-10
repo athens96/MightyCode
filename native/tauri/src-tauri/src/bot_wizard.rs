@@ -1071,10 +1071,15 @@ async fn create(host: &Arc<Host>, args: &Value) -> Value {
             spec.usage_limit_fallback = Some(fallback);
         }
     }
-    if spec.workspace.is_none() && spec.folder.is_none() && args.get("pickFolder").and_then(Value::as_bool) == Some(true) {
-        match crate::frame::pick_folder_path(host).await {
-            Some(folder) => spec.folder = Some(folder.to_string_lossy().to_string()),
-            None => return json!({ "cancelled": true }),
+    let picked_folder = Some(text("pickedFolder")).filter(|p| !p.is_empty());
+    if spec.workspace.is_none() && spec.folder.is_none() {
+        if let Some(folder) = picked_folder {
+            spec.folder = Some(folder);
+        } else if args.get("pickFolder").and_then(Value::as_bool) == Some(true) {
+            match crate::frame::pick_folder_path(host).await {
+                Some(folder) => spec.folder = Some(folder.to_string_lossy().to_string()),
+                None => return json!({ "cancelled": true }),
+            }
         }
     }
     let handle = match crate::bot::create_from_spec(host, &spec).await {
@@ -1083,7 +1088,26 @@ async fn create(host: &Arc<Host>, args: &Value) -> Value {
     };
     let pane = host.view().snapshot.bot_pane(&handle).map(|p| p.id().to_string());
     let Some(pane) = pane else { return json!({ "error": "the bot was made but its pane is gone" }) };
-    if args.get("greet").and_then(Value::as_bool) == Some(true) {
+    // MC-179: "이대로 실제 실행" from the wizard's Dry Run result creates the bot and runs its task once right away.
+    if args.get("runNow").and_then(Value::as_bool) == Some(true) {
+        let first_job = crate::automation::jobs_of_bot(&handle).into_iter().next();
+        if let Some(job) = first_job {
+            if let Err(words) = crate::automation::run_now_once_outcome(host, &job.key).await {
+                host.log.line(&format!("bot wizard: @{handle}'s first run did not start: {words}"));
+            }
+        } else {
+            let direct = spec
+                .schedules
+                .first()
+                .map(|s| s.prompt.clone())
+                .or_else(|| spec.triggers.first().map(|t| t.prompt.clone()))
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or_else(|| if prompt.trim().is_empty() { locale.get("bot.wizard.greetPrompt") } else { prompt.clone() });
+            if let Err((_, words)) = crate::phone::control_send(host, &pane, &direct).await {
+                host.log.line(&format!("bot wizard: @{handle}'s direct run was not sent: {words}"));
+            }
+        }
+    } else if args.get("greet").and_then(Value::as_bool) == Some(true) {
         let greeting = locale.get("bot.wizard.greetPrompt");
         if let Err((_, words)) = crate::phone::control_send(host, &pane, &greeting).await {
             host.log.line(&format!("bot wizard: @{handle}'s greeting was not sent: {words}"));

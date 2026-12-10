@@ -778,6 +778,34 @@ pub async fn run_now_outcome(host: &Arc<Host>, key: &str) -> Result<fire::FireOu
     Ok(fire::fire(host, request).await.outcome)
 }
 
+/// MC-179: one-shot manual execution from a Dry Run result ("이대로 실제 실행"): runs an approved, error-free job once
+/// even if its schedule is currently turned off.
+pub async fn run_now_once_outcome(host: &Arc<Host>, key: &str) -> Result<fire::FireOutcome, String> {
+    let job = job(key).filter(|j| j.approved && j.error.is_none()).ok_or_else(|| host.locale.get("automation.retry.gone"))?;
+    let request = fire::FireRequest {
+        job,
+        reason: host.locale.get("automation.reason.manual"),
+        scheduled_for: None,
+        event: None,
+        retry_of: None,
+        asked: true,
+    };
+    Ok(fire::fire(host, request).await.outcome)
+}
+
+/// MC-179: marks any automation run record carrying `snapshot_id` as reverted at `reverted_at`.
+pub fn mark_snapshot_reverted(host: &Host, snapshot_id: &str, reverted_at: &str) {
+    with_history(host, |history| {
+        for record in &mut history.records {
+            if let Some(snap) = record.snapshot.as_mut()
+                && snap.id == snapshot_id
+            {
+                snap.reverted_at = Some(reverted_at.to_string());
+            }
+        }
+    });
+}
+
 /// 이어서 하기: Settings closes and the record's pane comes forward.
 pub fn open(host: &Arc<Host>, record_id: &str) {
     let pane = lock(&automation().history).get(record_id).and_then(|r| r.pane.clone());

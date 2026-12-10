@@ -58,7 +58,7 @@ pub use console::{TerminalLaunch, TerminalLauncher, TerminalWindow};
 pub use disk::DiskSpace;
 pub use environment::{CliEnvironment, EnvironmentSource, ShellEnvironment};
 pub use error::{PlatformError, Result};
-pub use files::{ClipboardImage, Desktop, FileHandles, FilePorts, PathProbe, PdfPage, PdfRaster, SaveDialog, SaveRequest};
+pub use files::{ClipboardImage, Desktop, FileHandles, FilePorts, FileTrash, PathProbe, PdfPage, PdfRaster, SaveDialog, SaveRequest};
 pub use firewall::{Firewall, FirewallChange, FirewallRule};
 pub use fonts::{FontCatalog, FontFamily};
 pub use http::{HttpsRequest, HttpsResponse, HttpsSend};

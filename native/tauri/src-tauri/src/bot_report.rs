@@ -75,6 +75,9 @@ pub struct Report {
     /// MC-90: the diagram's run of its pane the report is about (이동 aims at its request block).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+    /// MC-179: non-Git folder snapshot for this bot run (changed files and one-click revert).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<mighty_core::bot_snapshot::FolderSnapshotSummary>,
 }
 
 /// The newest run of `pane`'s diagram.
@@ -187,8 +190,14 @@ pub fn from_answer(answer: &str) -> (&'static str, String, Vec<ReportItem>) {
 }
 
 /// Whether `next` says what `last` said (same bot, status and summary): it is counted on `last`.
+/// Reports carrying a non-Git folder snapshot stay separate so each run's revert action stays accessible.
 fn repeats(last: &Report, next: &Report) -> bool {
-    last.handle == next.handle && last.status == next.status && last.summary == next.summary && last.items == next.items
+    last.snapshot.is_none()
+        && next.snapshot.is_none()
+        && last.handle == next.handle
+        && last.status == next.status
+        && last.summary == next.summary
+        && last.items == next.items
 }
 
 /// Keeps `report` (or counts it on the bot's last one when it says the same), writes it to the bot's reports file, and notifies the
@@ -329,6 +338,7 @@ pub fn file(host: &Arc<Host>, caller: &str, value: &str) -> Value {
         thumb_reason: None,
         repeat: 1,
         run: newest_run(host, Some(caller)),
+        snapshot: None,
     };
     let kept = keep(host, report);
     if let Some(rec) = &record {
@@ -368,6 +378,7 @@ pub fn missed(host: &Arc<Host>, handle: &str, job: &str, words: String) {
         thumb_reason: None,
         repeat: 1,
         run: None,
+        snapshot: None,
     };
     keep(host, report);
 }
@@ -387,6 +398,9 @@ pub fn on_record(host: &Arc<Host>, record: &RunRecord) {
                 report.cost_usd = record.cost_usd;
                 report.seconds = seconds;
                 report.record = Some(record.id.clone());
+                if record.snapshot.is_some() {
+                    report.snapshot = record.snapshot.clone();
+                }
                 (Some(report.clone()), true)
             }
             None => (None, false),
@@ -440,6 +454,7 @@ pub fn from_step(host: &Arc<Host>, record_id: &str, job: &str, handle: &str, wor
         thumb_reason: None,
         repeat: 1,
         run: None,
+        snapshot: None,
     };
     keep(host, report)
 }
@@ -473,7 +488,24 @@ fn made(
         thumb_reason: None,
         repeat: 1,
         run: newest_run(host, record.pane.as_deref()),
+        snapshot: record.snapshot.clone(),
     }
+}
+
+/// MC-179: marks any stored report referencing `snapshot_id` as reverted at `reverted_at`.
+pub fn mark_snapshot_reverted(host: &Host, snapshot_id: &str, reverted_at: &str) {
+    with_store(host, |store| {
+        let mut changed = false;
+        for report in &mut store.reports {
+            if let Some(snap) = report.snapshot.as_mut()
+                && snap.id == snapshot_id
+            {
+                snap.reverted_at = Some(reverted_at.to_string());
+                changed = true;
+            }
+        }
+        ((), changed)
+    });
 }
 
 /// The bot a run was for: the bot of its pane, else (a skipped run, which has none) the `@handle` its job sends to.
@@ -662,6 +694,7 @@ mod tests {
             thumb_reason: None,
             repeat: 1,
             run: None,
+            snapshot: None,
         };
         assert!(repeats(&report("nothing"), &report("nothing")));
         assert!(!repeats(&report("nothing"), &report("something")));

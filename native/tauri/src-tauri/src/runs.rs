@@ -391,6 +391,7 @@ impl Runs {
                 if let ServiceEvent::RequestStarting(request) = &event {
                     crate::accounts::on_request_starting(&pump, request);
                     crate::usage_limit::on_request_starting(&pump, request);
+                    crate::bot_snapshot::on_request_starting(&pump, request);
                 }
                 pump.service_event(event);
                 if let Some((pane, text)) = &touched {
@@ -432,6 +433,7 @@ impl Runs {
                             }
                             // MC-184: a bot's silent memory save, after the notices above skipped it.
                             crate::bot_memory::on_run_finished(&pump, session, ended);
+                            crate::bot_snapshot::on_run_finished(&pump, session, ended);
                         }
                     }
                 }

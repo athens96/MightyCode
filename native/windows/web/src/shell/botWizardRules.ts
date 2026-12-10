@@ -1056,3 +1056,14 @@ export function createRequest(choices: WizardChoices): Record<string, unknown> {
   }
   return payload;
 }
+
+/** MC-179: whether the wizard choices have at least one schedule or trigger to turn on. */
+export function hasWizardJobs(template: WizardTemplate, choices: WizardChoices): boolean {
+  return template.jobs.some((_, i) => choices.jobs[i] !== false) || choices.extra.length > 0;
+}
+
+/** MC-179: agents with a read-only CLI mode supported by Dry Run (`advisor::read_only`). */
+const DRY_RUN_AGENTS: readonly string[] = ['claude', 'codex', 'gemini', 'pi'];
+export function supportsDryRun(agent: string | undefined | null): boolean {
+  return typeof agent === 'string' && DRY_RUN_AGENTS.includes(agent);
+}

@@ -12,7 +12,9 @@ use tokio::io::AsyncWrite;
 use tokio::sync::{mpsc, watch};
 
 pub use crate::accounts::FakeClaudeCredentials;
-pub use crate::files::fake::{DesktopCall, FakeFileHandles, FakePdf, FakeSaveDialog, PathProbeCall, RecordingDesktop, RecordingPathProbe};
+pub use crate::files::fake::{
+    DesktopCall, FakeFileHandles, FakePdf, FakeSaveDialog, FakeTrash, PathProbeCall, RecordingDesktop, RecordingPathProbe,
+};
 use crate::notify::ActivationHandler;
 use crate::*;
 

@@ -14,6 +14,7 @@ mighty-graph.workspace = true
 mighty-platform.workspace = true
 # HEAD's copy is read with the work map's settings that start no program (git::no_programs); mighty-graph already depends on it.
 mighty-run.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 sha2.workspace = true

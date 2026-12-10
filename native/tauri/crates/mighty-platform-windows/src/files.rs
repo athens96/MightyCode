@@ -10,7 +10,7 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use mighty_platform::{ClipboardImage, Desktop, FileHandles, FilePorts, PdfPage, PdfRaster, PlatformError, Result};
+use mighty_platform::{ClipboardImage, Desktop, FileHandles, FilePorts, FileTrash, PdfPage, PdfRaster, PlatformError, Result};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, SYSTEMTIME};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, GetDriveTypeW,
@@ -445,6 +445,12 @@ impl Desktop for WindowsDesktop {
     }
 }
 
+impl FileTrash for WindowsDesktop {
+    fn trash(&self, path: &Path) -> Result<()> {
+        <Self as Desktop>::trash(self, path)
+    }
+}
+
 /// A `BITMAPV5HEADER` and the pixels, bottom row first, as BGRA.
 fn dib_v5(image: &ClipboardImage) -> Vec<u8> {
     const HEADER: u32 = 124;
@@ -637,6 +643,11 @@ pub fn file_ports() -> FilePorts {
         pdf: std::sync::Arc::new(WindowsPdf),
         desktop: std::sync::Arc::new(WindowsDesktop),
     }
+}
+
+/// MC-179: moves files to the Windows Recycle Bin through `SHFileOperationW` with `FOF_ALLOWUNDO`.
+pub fn file_trash() -> std::sync::Arc<dyn FileTrash> {
+    std::sync::Arc::new(WindowsDesktop)
 }
 
 /// C# `ToLocalTime().ToString("g", CultureInfo.CurrentCulture)`: the user's short date and short time (their own regional format,

@@ -6,9 +6,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ServicesContext, type AppServices } from '../app/context';
 import { translator } from '../i18n/locale';
-import { BotWizardWordsBox, DraftSummaryCard, LimitsStep, PromptStep, TriggerActions, WhenStep } from './BotWizard';
+import { BotWizardWordsBox, ConfirmStep, DraftSummaryCard, LimitsStep, PromptStep, TriggerActions, WhenStep } from './BotWizard';
 import botWizardCss from './botWizard.css?raw';
-import { choicesFor, choicesFromDraft, newExtra, quickChoicesFor, type HostRule, type WizardChoices, type WizardModel, type WizardTemplate } from './botWizardRules';
+import { choicesFor, choicesFromDraft, hasWizardJobs, newExtra, quickChoicesFor, supportsDryRun, type HostRule, type WizardChoices, type WizardModel, type WizardTemplate } from './botWizardRules';
 
 const services = { t: translator([ko as Record<string, string>]) } as unknown as AppServices;
 const draw = (element: ReturnType<typeof createElement>) => renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, element));
@@ -225,5 +225,78 @@ describe('voice input mics in BotWizard (MC-292)', () => {
     const offHtml = drawWithVoice(false, createElement(PromptStep, { template, choices: c, onChange: () => {} }));
     expect(offHtml).not.toContain('data-testid="bot-wizard-instructions-mic"');
     expect(offHtml).not.toContain('data-testid="bot-wizard-prompt-mic"');
+  });
+});
+
+describe('bot wizard confirm step Dry Run (MC-179)', () => {
+  it('draws Dry Run button, preview result card, and one-click execute & enable-schedule actions', () => {
+    const c = choicesFor(model, template);
+    const html = draw(createElement(ConfirmStep, {
+      model,
+      template,
+      choices: c,
+      agent: { id: 'claude', label: 'Claude Code', available: true, permissions: [], models: [] },
+      whereLabel: () => '독립 봇',
+      permissionLabel: () => '읽기·제안만',
+      budgetLabel: () => '하루 $3',
+      busy: false,
+      dryRunning: false,
+      dryRun: {
+        ok: true,
+        summary: '문서 폴더를 읽고 정리 계획을 세웠습니다.',
+        plan: ['README.md 확인', 'SUMMARY.md 생성'],
+        expectedChanges: [{ action: 'create', path: 'SUMMARY.md', detail: '요약 문서 생성' }],
+        writeBlocked: false,
+      },
+      onPatch: () => {},
+      onDryRun: () => {},
+      onExecute: () => {},
+      onCreateAndEnable: () => {},
+      onDismissDryRun: () => {},
+    }));
+    expect(html).toContain('data-testid="bot-wizard-dry-run"');
+    expect(html).toContain('미리보기 실행');
+    expect(html).toContain('data-testid="bot-wizard-dry-run-result"');
+    expect(html).toContain('SUMMARY.md');
+    expect(html).toContain('data-testid="bot-wizard-dry-run-execute"');
+    expect(html).toContain('이대로 실제 실행');
+    expect(html).toContain('data-testid="bot-wizard-dry-run-enable"');
+    expect(html).toContain('일정 켜고 만들기');
+    expect(hasWizardJobs(template, c)).toBe(true);
+    expect(supportsDryRun('claude')).toBe(true);
+    expect(supportsDryRun('opencode')).toBe(false);
+  });
+
+  it('disables Dry Run button for agents without read-only CLI mode and hides schedule button when there are no jobs', () => {
+    const emptyTemplate: WizardTemplate = { ...template, jobs: [] };
+    const c = { ...choicesFor(model, emptyTemplate), agent: 'opencode' };
+    const html = draw(createElement(ConfirmStep, {
+      model,
+      template: emptyTemplate,
+      choices: c,
+      agent: { id: 'opencode', label: 'opencode', available: true, permissions: [], models: [] },
+      whereLabel: () => '독립 봇',
+      permissionLabel: () => '읽기·제안만',
+      budgetLabel: () => '하루 $3',
+      busy: false,
+      dryRunning: false,
+      dryRun: {
+        ok: true,
+        summary: '계획만 확인',
+        plan: ['파일 읽기'],
+        expectedChanges: [],
+        writeBlocked: true,
+        blockedPaths: ['secret.txt'],
+      },
+      onPatch: () => {},
+      onDryRun: () => {},
+      onExecute: () => {},
+      onCreateAndEnable: () => {},
+      onDismissDryRun: () => {},
+    }));
+    expect(html).toMatch(/data-testid="bot-wizard-dry-run"[^>]*disabled=""|disabled=""[^>]*data-testid="bot-wizard-dry-run"/);
+    expect(html).toContain('data-testid="bot-wizard-dry-run-write-blocked"');
+    expect(html).toContain('data-testid="bot-wizard-dry-run-execute"');
+    expect(html).not.toContain('data-testid="bot-wizard-dry-run-enable"');
   });
 });

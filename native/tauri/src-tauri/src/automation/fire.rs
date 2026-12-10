@@ -358,6 +358,8 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
         }
     };
     with_history(host, |h| engine::attach(h, &id, &pane));
+    // MC-179: capture a non-Git folder snapshot before the bot turn begins.
+    crate::bot_snapshot::capture_for_record(host, &pane, &id, Some(job.name())).await;
     super::chain::sent(&pane, &prompt, event.as_ref().is_some_and(mighty_core::automation::outside::is_outsider));
     let outcome = send(host, &id, &pane, &prompt).await;
     Fired { id, outcome }
@@ -541,8 +543,19 @@ pub fn on_event(host: &Arc<Host>, event: &ControlEvent) {
             super::lock(&super::automation().ending).insert(record_id.clone());
             let (host, pane, status, cost) = (host.clone(), pane.to_string(), status.clone(), *cost_usd);
             tauri::async_runtime::spawn(async move {
+                // MC-179: finalize any non-Git folder snapshot captured before this turn started.
+                let snapshot = crate::bot_snapshot::finalize_for_record(&host, &pane, &record_id).await;
                 let words = last_words(&host, &pane).await;
-                let settled = with_history(&host, |h| engine::finish_record(h, &record_id, &status, cost, &words, Utc::now()));
+                let settled = with_history(&host, |h| {
+                    let mut rec = engine::finish_record(h, &record_id, &status, cost, &words, Utc::now())?;
+                    if let Some(snap) = snapshot {
+                        rec.snapshot = Some(snap.clone());
+                        if let Some(saved) = h.get_mut(&record_id) {
+                            saved.snapshot = Some(snap);
+                        }
+                    }
+                    Some(rec)
+                });
                 super::lock(&super::automation().ending).remove(&record_id);
                 if let Some(record) = settled {
                     publish(&host, "finished", &record);

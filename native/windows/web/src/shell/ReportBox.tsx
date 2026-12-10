@@ -26,6 +26,7 @@ import {
 import {
   blocked, findingKey, proposalTitleKey, proposalWhyKey, proposalsFor, reasonLine, reasonMax, type BotProposal,
 } from './botSkillsRules';
+import { SnapshotChangesBox } from './botSafetyParts';
 import './reportBox.css';
 
 /** The event that opens the box: its detail the tab and, for 봇 알림, a bot's handle to show alone. */
@@ -61,9 +62,12 @@ export interface ReportCardProps {
   onOpenUrl: (url: string) => void;
   /** MC-186: the one-line reason given with the thumb. */
   onReason?: (reason: string) => void;
+  /** MC-179: revert the non-Git folder snapshot recorded for this run. */
+  onRevert?: (snapshotId: string) => void;
+  reverting?: boolean;
 }
 
-export function ReportCard({ report: r, expanded, onToggle, onOpenPane, onGo, onRerun, onThumb, onOpenUrl, onReason }: ReportCardProps) {
+export function ReportCard({ report: r, expanded, onToggle, onOpenPane, onGo, onRerun, onThumb, onOpenUrl, onReason, onRevert, reverting = false }: ReportCardProps) {
   const { t } = useServices();
   const [asking, setAsking] = useState(false);
   const [reason, setReason] = useState(r.thumbReason ?? '');
@@ -93,6 +97,14 @@ export function ReportCard({ report: r, expanded, onToggle, onOpenPane, onGo, on
             </li>
           ))}
         </ul>
+      )}
+      {r.snapshot && (
+        <SnapshotChangesBox
+          snapshot={r.snapshot}
+          busy={reverting}
+          onRevert={onRevert}
+          testIdPrefix="report-card-snapshot"
+        />
       )}
       {expanded && (
         <div className="report-meta">
@@ -417,6 +429,17 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
     void bridge.call('botReportThumb', { id: report.id, up: current, reason }).then(loadProposals, () => {});
   };
   const [decidingProposal, setDecidingProposal] = useState<string | null>(null);
+  const [revertingSnapshot, setRevertingSnapshot] = useState<string | null>(null);
+  const revertSnapshot = (snapshotId: string) => {
+    setRevertingSnapshot(snapshotId);
+    void bridge.call<{ ok?: boolean; note?: string; error?: string }>('botSnapshotRevert', { snapshotId }).then(
+      (answer) => {
+        setNote(answer.error ?? answer.note ?? null);
+        if (answer.ok === true) loadReports();
+      },
+      () => setNote(t('automation.retry.gone')),
+    ).finally(() => setRevertingSnapshot(null));
+  };
   const decideProposal = (proposal: BotProposal, apply: boolean) => {
     setDecidingProposal(proposal.id);
     void bridge.call<{ ok?: boolean; note?: string; error?: string }>('botProposalDecide', { id: proposal.id, apply }).then(
@@ -470,6 +493,8 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
         onThumb={(up) => thumb(r, up)}
         onOpenUrl={openUrl}
         onReason={(reason) => reasonFor(r, reason)}
+        onRevert={revertSnapshot}
+        reverting={r.snapshot?.id != null && revertingSnapshot === r.snapshot.id}
       />
     );
   };

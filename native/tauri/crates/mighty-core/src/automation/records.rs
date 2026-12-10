@@ -97,6 +97,9 @@ pub struct RunRecord {
     /// MC-187: what each step of a recipe came to (none for a job without steps).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<super::steps::StepRun>,
+    /// MC-179: non-Git folder snapshot captured before this bot run (its file changes or why it was skipped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<crate::bot_snapshot::FolderSnapshotSummary>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -271,6 +274,7 @@ pub(crate) mod tests {
             event_url: None,
             steps: vec![],
             times: 0,
+            snapshot: None,
         }
     }
 

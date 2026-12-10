@@ -5,7 +5,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
-import { headLine, isHome, jobLine, lastWords, metricsLine, runDots, runLine, spentWords, stepsLine, type BotHomeModel } from './botHomeRules';
+import { headLine, isHome, jobLine, lastWords, metricsLine, runDots, runLine, spentWords, stepsLine, type BotHomeModel, type DryRunResult } from './botHomeRules';
+import { DryRunResultCard, SnapshotChangesBox } from './botSafetyParts';
 import { scheduleWords } from './botTime';
 import { usePageOverlay } from './overlay';
 import './reportBox.css';
@@ -19,6 +20,12 @@ export function openBotHome(pane: string) {
 
 export interface BotHomeActions {
   onRun: (key: string) => void;
+  /** MC-179: run a read-only Dry Run preview for a job. */
+  onDryRun?: (key: string) => void;
+  /** MC-179: run a job once for real straight from its Dry Run result. */
+  onRunOnce?: (key: string) => void;
+  /** MC-179: revert a non-Git folder snapshot from a run result card. */
+  onRevert?: (snapshotId: string) => void;
   onTurn: (key: string, on: boolean) => void;
   /** MC-188: turn a just-made bot's jobs on. */
   onEnable: (keys: string[]) => void;
@@ -38,7 +45,21 @@ export interface BotHomeActions {
 }
 
 /** The panel's contents. `busy` is the job or approval an answer is awaited for. */
-export function BotHomeView({ home, note, busy, actions }: { home: BotHomeModel; note: string | null; busy: string | null; actions: BotHomeActions }) {
+export function BotHomeView({
+  home,
+  note,
+  busy,
+  actions,
+  dryRun = null,
+  onDismissDryRun,
+}: {
+  home: BotHomeModel;
+  note: string | null;
+  busy: string | null;
+  actions: BotHomeActions;
+  dryRun?: DryRunResult | null;
+  onDismissDryRun?: () => void;
+}) {
   const { t } = useServices();
   return (
     <>
@@ -138,7 +159,36 @@ export function BotHomeView({ home, note, busy, actions }: { home: BotHomeModel;
               <p className="bot-home-line">{jobLine(job, t)}</p>
               <div className="report-actions">
                 <button type="button" className="btn" disabled={!job.runnable || busy === job.key} data-testid="bot-home-run" onClick={() => actions.onRun(job.key)}>{t('automation.jobs.runNow')}</button>
+                {actions.onDryRun && (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={job.canDryRun === false || busy !== null}
+                    data-testid="bot-home-dry-run"
+                    onClick={() => actions.onDryRun!(job.key)}
+                  >
+                    {busy === `dry:${job.key}` ? t('bot.dryRun.running') : t('bot.dryRun.button')}
+                  </button>
+                )}
               </div>
+              {dryRun && dryRun.jobKey === job.key && (
+                <DryRunResultCard
+                  result={dryRun}
+                  busy={busy !== null}
+                  enableLabel={job.own && !job.enabled ? t('bot.dryRun.enableSchedule') : null}
+                  onExecute={() => {
+                    onDismissDryRun?.();
+                    if (actions.onRunOnce) actions.onRunOnce(job.key);
+                    else actions.onRun(job.key);
+                  }}
+                  onEnableSchedule={job.own && !job.enabled ? () => {
+                    onDismissDryRun?.();
+                    actions.onTurn(job.key, true);
+                  } : undefined}
+                  onDismiss={onDismissDryRun}
+                  testIdPrefix="bot-home-dry-run"
+                />
+              )}
             </article>
           ))}
         </section>
@@ -156,6 +206,14 @@ export function BotHomeView({ home, note, busy, actions }: { home: BotHomeModel;
               </div>
               <p className="bot-home-line">{runLine(run)}</p>
               {run.steps && run.steps.length > 0 && <p className="bot-home-line bot-home-steps" data-testid="bot-home-steps">{stepsLine(run.steps)}</p>}
+              {run.snapshot && (
+                <SnapshotChangesBox
+                  snapshot={run.snapshot}
+                  busy={busy === `revert:${run.snapshot.id}`}
+                  onRevert={actions.onRevert}
+                  testIdPrefix="bot-home-snapshot"
+                />
+              )}
             </article>
           ))}
         </section>
@@ -186,6 +244,7 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
   const [home, setHome] = useState<BotHomeModel | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [dryRun, setDryRun] = useState<DryRunResult | null>(null);
   // Read again whenever something it shows may have moved.
   const version = useStoreSelector((state) => state.shell?.eventInboxVersion ?? 0);
   const approvals = useStoreSelector((state) => state.shell?.automationApprovals ?? 0);
@@ -217,11 +276,31 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
     void bridge.call('selectSession', { id }).catch(() => {});
     onClose();
   };
+  const runDryRun = (key: string) => {
+    setBusy(`dry:${key}`);
+    setNote(null);
+    void bridge.call<DryRunResult>('botHomeDryRun', { paneId: pane, key })
+      .then((answer) => {
+        if (answer?.error) { setNote(answer.error); return; }
+        if (answer?.ok) setDryRun(answer);
+        else setNote(t('bot.dryRun.failed'));
+      }, () => setNote(t('bot.dryRun.failed')))
+      .finally(() => setBusy(null));
+  };
   return (
     <aside className="report-box bot-home" role="dialog" data-page-overlay="" aria-label={t('botHome.title', { handle: home.handle })} data-testid="bot-home">
-      <BotHomeView home={home} note={note} busy={busy} actions={{
-        onRun: (key) => ask(key, 'botHomeRun', { paneId: pane, key }, null),
-        onTurn: (key, on) => ask(key, 'botHomeJob', { paneId: pane, key, on }, null),
+      <BotHomeView
+        home={home}
+        note={note}
+        busy={busy}
+        dryRun={dryRun}
+        onDismissDryRun={() => setDryRun(null)}
+        actions={{
+          onRun: (key) => ask(key, 'botHomeRun', { paneId: pane, key }, null),
+          onDryRun: runDryRun,
+          onRunOnce: (key) => ask(key, 'botHomeRun', { paneId: pane, key, once: true }, null),
+          onRevert: (snapshotId) => ask(`revert:${snapshotId}`, 'botSnapshotRevert', { snapshotId }, null),
+          onTurn: (key, on) => ask(key, 'botHomeJob', { paneId: pane, key, on }, null),
         onEnable: (keys) => {
           setBusy('onboarding');
           void Promise.all(keys.map((key) => bridge.call('botHomeJob', { paneId: pane, key, on: true }))).then(() => {}, () => setNote(t('automation.retry.gone'))).finally(() => { setBusy(null); load(); });

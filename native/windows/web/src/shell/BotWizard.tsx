@@ -20,12 +20,14 @@ import { BetaBadge } from './parts';
 import {
   actionKinds, actionNoteKeys, approves, approvesByDefault, choicesFor, choicesFromDraft, clock, conditionChips, conditionPresets, createRequest, dayKeys, doKeys,
   easyPermissionsOf, easyPresetForMode, exampleOn, extraKinds, extraLine, loopEventNames, extraWatch, extraWords, filterTemplates, folderWorkspace, githubEvents,
-  independent, independentHere, independentPick, intervalChoices, needsOwnRepo, quickChoicesFor, whereChoices, jobLine,
-  jobWatch, jobWords, mightyworkStages, moreExtraKinds, newExtra, opWords, ownWords, ruleOps, stageKeys, stepProblem, steps, summaryWords, supportsUsageLimitFallback, triggerRules,
+  hasWizardJobs, independent, independentHere, independentPick, intervalChoices, needsOwnRepo, quickChoicesFor, whereChoices, jobLine,
+  jobWatch, jobWords, mightyworkStages, moreExtraKinds, newExtra, opWords, ownWords, ruleOps, stageKeys, stepProblem, steps, summaryWords, supportsDryRun, supportsUsageLimitFallback, triggerRules,
   watchFields, weekOrder, withExample, withoutChip, withPreset, withTriggerRule,
   type ActionKindName, type DraftPreview, type ExtraJob, type ExtraKind, type GithubEventName, type RuleCondition, type RuleOp, type Step, type TimeRule, type Watch,
   type WizardAgent, type WizardChoices, type WizardExample, type WizardModel, type WizardRule, type WizardTemplate,
 } from './botWizardRules';
+import type { DryRunResult } from './botHomeRules';
+import { DryRunResultCard } from './botSafetyParts';
 import { scheduleWords } from './botTime';
 import './botWizard.css';
 
@@ -83,6 +85,10 @@ function BotWizard({ onClose }: { onClose: () => void }) {
   const [draftPreview, setDraftPreview] = useState<DraftPreview | null>(null);
   const [committingDraft, setCommittingDraft] = useState(false);
   const [recipeDropping, setRecipeDropping] = useState(false);
+  // MC-179: Dry Run preview state on the confirm step.
+  const [dryRunning, setDryRunning] = useState(false);
+  const [dryRun, setDryRun] = useState<DryRunResult | null>(null);
+  const [pickedFolder, setPickedFolder] = useState<string | null>(null);
 
   useEffect(() => {
     void bridge.call<WizardModel>('botWizard').then((value) => {
@@ -94,19 +100,29 @@ function BotWizard({ onClose }: { onClose: () => void }) {
 
   const template = useMemo(() => model?.templates.find((tp) => tp.id === choices?.template), [model, choices?.template]);
   const shown = useMemo(() => (model ? filterTemplates(model, category, query) : []), [model, category, query]);
-  const set = useCallback((patch: Partial<WizardChoices>) => setChoices((c) => (c ? { ...c, ...patch } : c)), []);
-  const pick = (tp: WizardTemplate) => { if (model) setChoices((c) => choicesFor(model, tp, c ?? undefined)); setError(null); };
+  const set = useCallback((patch: Partial<WizardChoices>) => {
+    setChoices((c) => (c ? { ...c, ...patch } : c));
+    setDryRun(null);
+    if ('where' in patch) setPickedFolder(null);
+  }, []);
+  const pick = (tp: WizardTemplate) => { if (model) setChoices((c) => choicesFor(model, tp, c ?? undefined)); setDryRun(null); setPickedFolder(null); setError(null); };
 
   const index = steps.indexOf(step);
   const problem = template && choices ? stepProblem(step, template, choices) : null;
   const go = (next: Step) => { setError(null); setStep(next); };
 
-  const create = async () => {
+  const create = async (opts?: { runNow?: boolean; startPaused?: boolean }) => {
     if (!choices) return;
     setBusy(true);
     setError(null);
     try {
-      const answer = await bridge.call<{ paneId?: string; handle?: string; error?: string; cancelled?: boolean }>('botWizardCreate', createRequest(choices));
+      const payload: Record<string, unknown> = {
+        ...createRequest(choices),
+        ...(pickedFolder ? { pickedFolder } : {}),
+        ...(opts?.runNow ? { runNow: true } : {}),
+        ...(opts?.startPaused !== undefined ? { startPaused: opts.startPaused } : {}),
+      };
+      const answer = await bridge.call<{ paneId?: string; handle?: string; error?: string; cancelled?: boolean }>('botWizardCreate', payload);
       if (answer.cancelled) return;
       if (answer.error || !answer.paneId) { setError(answer.error ?? t('bot.wizard.notMade')); return; }
       onClose();
@@ -118,6 +134,28 @@ function BotWizard({ onClose }: { onClose: () => void }) {
       setError(String(reason));
     } finally {
       setBusy(false);
+    }
+  };
+
+  /** MC-179: read-only Dry Run preview from the confirm step before creating the bot. */
+  const runWizardDryRun = async () => {
+    if (!choices) return;
+    setDryRunning(true);
+    setError(null);
+    try {
+      const payload: Record<string, unknown> = {
+        ...createRequest(choices),
+        ...(pickedFolder ? { pickedFolder } : {}),
+      };
+      const answer = await bridge.call<DryRunResult>('botWizardDryRun', payload);
+      if (answer.cancelled) return;
+      if (answer.error || !answer.ok) { setError(answer.error ?? t('bot.dryRun.failed')); return; }
+      if (answer.pickedFolder) setPickedFolder(answer.pickedFolder);
+      setDryRun(answer);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setDryRunning(false);
     }
   };
 
@@ -413,34 +451,23 @@ function BotWizard({ onClose }: { onClose: () => void }) {
         );
       case 'confirm':
         return (
-          <>
-            <dl className="bot-wizard-summary" data-testid="bot-wizard-summary">
-              <div><dt>{t('bot.wizard.summary.bot')}</dt><dd>@{c.name.replace(/^@/, '') || m.name} · {agent?.label ?? c.agent}{c.model ? ' · ' + c.model : ''}</dd></div>
-              <div><dt>{t('bot.wizard.summary.task')}</dt><dd>{tp.icon} {tp.label}</dd></div>
-              <div><dt>{t('bot.wizard.summary.where')}</dt><dd>{whereLabel(c.where)}{c.repo.trim() ? ' · ' + c.repo.trim() : ''}</dd></div>
-              {/* MC-104: the 언제 step's sentence. */}
-              <div><dt>{t('bot.wizard.summary.when')}</dt><dd>{summaryWords(tp, c, t) || t('bot.wizard.detail.onCall')}</dd></div>
-              <div><dt>{t('bot.wizard.summary.limits')}</dt><dd>{permissionLabel(c.permission)} · {budgetLabel(c.budget)}</dd></div>
-              {m.usageLimitHandoff && independent(c.where) && supportsUsageLimitFallback(c.agent) && c.usageLimitFallback && c.usageLimitFallback !== 'off' && (
-                <div>
-                  <dt>{t('bot.dialog.usageLimitFallback')}</dt>
-                  <dd>
-                    {c.usageLimitFallback === 'auto'
-                      ? t('bot.dialog.fallbackAuto')
-                      : (m.agents.find((a) => a.id === c.usageLimitFallback)?.label ?? c.usageLimitFallback)}
-                  </dd>
-                </div>
-              )}
-            </dl>
-            <label className="bot-wizard-job">
-              <input type="checkbox" checked={c.startOn} data-testid="bot-wizard-start-on" onChange={(e) => set({ startOn: e.target.checked })} />
-              <span>{t('bot.wizard.startOn')}</span>
-            </label>
-            <label className="bot-wizard-job">
-              <input type="checkbox" checked={c.greet} onChange={(e) => set({ greet: e.target.checked })} />
-              <span>{t('bot.wizard.greet')}</span>
-            </label>
-          </>
+          <ConfirmStep
+            model={m}
+            template={tp}
+            choices={c}
+            agent={agent}
+            whereLabel={whereLabel}
+            permissionLabel={permissionLabel}
+            budgetLabel={budgetLabel}
+            busy={busy}
+            dryRunning={dryRunning}
+            dryRun={dryRun}
+            onPatch={set}
+            onDryRun={() => void runWizardDryRun()}
+            onExecute={() => void create({ runNow: true })}
+            onCreateAndEnable={() => void create({ startPaused: false })}
+            onDismissDryRun={() => setDryRun(null)}
+          />
         );
     }
   };
@@ -472,10 +499,10 @@ function BotWizard({ onClose }: { onClose: () => void }) {
   const last = index === steps.length - 1;
   const buttons = (
     <>
-      <button type="button" className="btn" disabled={busy} onClick={onClose}>{t('bot.dialog.cancel')}</button>
-      <button type="button" className="btn" disabled={busy || index === 0} data-testid="bot-wizard-back" onClick={() => go(steps[index - 1] ?? 'template')}>← {t('bot.wizard.back')}</button>
+      <button type="button" className="btn" disabled={busy || dryRunning} onClick={onClose}>{t('bot.dialog.cancel')}</button>
+      <button type="button" className="btn" disabled={busy || dryRunning || index === 0} data-testid="bot-wizard-back" onClick={() => go(steps[index - 1] ?? 'template')}>← {t('bot.wizard.back')}</button>
       {last
-        ? <button type="button" className="btn primary" disabled={busy || !choices} data-testid="bot-wizard-create" onClick={() => void create()}>{busy ? t('bot.wizard.creating') : t('bot.new.create')}</button>
+        ? <button type="button" className="btn primary" disabled={busy || dryRunning || !choices} data-testid="bot-wizard-create" onClick={() => void create()}>{busy ? t('bot.wizard.creating') : t('bot.new.create')}</button>
         : <button type="button" className="btn primary" disabled={!choices || problem !== null} data-testid="bot-wizard-next" onClick={() => go(steps[index + 1] ?? 'confirm')}>{index === 0 ? t('bot.wizard.customize') : t('bot.wizard.next')} →</button>}
     </>
   );
@@ -502,6 +529,98 @@ function BotWizard({ onClose }: { onClose: () => void }) {
       {body}
     </DialogShell>,
     document.body,
+  );
+}
+
+/** MC-179: the confirm step with a read-only Dry Run preview button and one-click execution / schedule enablement. */
+export function ConfirmStep({
+  model: m,
+  template: tp,
+  choices: c,
+  agent,
+  whereLabel,
+  permissionLabel,
+  budgetLabel,
+  busy,
+  dryRunning,
+  dryRun,
+  onPatch,
+  onDryRun,
+  onExecute,
+  onCreateAndEnable,
+  onDismissDryRun,
+}: {
+  model: WizardModel;
+  template: WizardTemplate;
+  choices: WizardChoices;
+  agent: WizardAgent | undefined;
+  whereLabel: (where: string) => string;
+  permissionLabel: (value: string) => string;
+  budgetLabel: (budget: number) => string;
+  busy: boolean;
+  dryRunning: boolean;
+  dryRun: DryRunResult | null;
+  onPatch: (patch: Partial<WizardChoices>) => void;
+  onDryRun: () => void;
+  onExecute: () => void;
+  onCreateAndEnable: () => void;
+  onDismissDryRun: () => void;
+}) {
+  const { t } = useServices();
+  const canDryRun = supportsDryRun(c.agent);
+  const hasJobs = hasWizardJobs(tp, c);
+  return (
+    <>
+      <dl className="bot-wizard-summary" data-testid="bot-wizard-summary">
+        <div><dt>{t('bot.wizard.summary.bot')}</dt><dd>@{c.name.replace(/^@/, '') || m.name} · {agent?.label ?? c.agent}{c.model ? ' · ' + c.model : ''}</dd></div>
+        <div><dt>{t('bot.wizard.summary.task')}</dt><dd>{tp.icon} {tp.label}</dd></div>
+        <div><dt>{t('bot.wizard.summary.where')}</dt><dd>{whereLabel(c.where)}{c.repo.trim() ? ' · ' + c.repo.trim() : ''}</dd></div>
+        {/* MC-104: the 언제 step's sentence. */}
+        <div><dt>{t('bot.wizard.summary.when')}</dt><dd>{summaryWords(tp, c, t) || t('bot.wizard.detail.onCall')}</dd></div>
+        <div><dt>{t('bot.wizard.summary.limits')}</dt><dd>{permissionLabel(c.permission)} · {budgetLabel(c.budget)}</dd></div>
+        {m.usageLimitHandoff && independent(c.where) && supportsUsageLimitFallback(c.agent) && c.usageLimitFallback && c.usageLimitFallback !== 'off' && (
+          <div>
+            <dt>{t('bot.dialog.usageLimitFallback')}</dt>
+            <dd>
+              {c.usageLimitFallback === 'auto'
+                ? t('bot.dialog.fallbackAuto')
+                : (m.agents.find((a) => a.id === c.usageLimitFallback)?.label ?? c.usageLimitFallback)}
+            </dd>
+          </div>
+        )}
+      </dl>
+      <div className="bot-wizard-dry-run-bar">
+        <button
+          type="button"
+          className="btn"
+          disabled={busy || dryRunning || !canDryRun}
+          data-testid="bot-wizard-dry-run"
+          onClick={onDryRun}
+        >
+          {dryRunning ? t('bot.dryRun.running') : t('bot.dryRun.button')}
+        </button>
+        <small>{t('bot.dryRun.wizardHint')}</small>
+      </div>
+      {dryRun && (
+        <DryRunResultCard
+          result={dryRun}
+          busy={busy || dryRunning}
+          enableLabel={hasJobs ? t('bot.dryRun.createAndEnable') : null}
+          onExecute={onExecute}
+          onEnableSchedule={hasJobs ? onCreateAndEnable : undefined}
+          onDismiss={onDismissDryRun}
+          testIdPrefix="bot-wizard-dry-run"
+        />
+      )}
+      <label className="bot-wizard-job">
+        <input type="checkbox" checked={c.startOn} data-testid="bot-wizard-start-on" onChange={(e) => onPatch({ startOn: e.target.checked })} />
+        <span>{t('bot.wizard.startOn')}</span>
+      </label>
+      <label className="bot-wizard-job">
+        <input type="checkbox" checked={c.greet} onChange={(e) => onPatch({ greet: e.target.checked })} />
+        <span>{t('bot.wizard.greet')}</span>
+      </label>
+    </>
   );
 }
 

@@ -23,7 +23,7 @@ use std::sync::Arc;
 use core_foundation::base::TCFType as _;
 use core_foundation::data::CFData;
 use core_foundation::string::CFString;
-use mighty_platform::{ClipboardImage, Desktop, FileHandles, FilePorts, PdfPage, PdfRaster, PlatformError, Result};
+use mighty_platform::{ClipboardImage, Desktop, FileHandles, FilePorts, FileTrash, PdfPage, PdfRaster, PlatformError, Result};
 use objc2::AllocAnyThread as _;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
@@ -39,6 +39,11 @@ use objc2_foundation::{
 /// The files pane's ports on the Mac.
 pub fn file_ports() -> FilePorts {
     FilePorts { handles: Arc::new(MacFileHandles), pdf: Arc::new(MacPdf), desktop: Arc::new(MacDesktop) }
+}
+
+/// MC-179: moves files to the macOS Trash through `NSFileManager::trashItemAtURL_resultingItemURL_error`.
+pub fn file_trash() -> Arc<dyn FileTrash> {
+    Arc::new(MacDesktop)
 }
 
 /// What `fcntl(F_GETPATH)` says the descriptor is: the path the file system has for it (links resolved, `/var` → `/private/var`).
@@ -663,6 +668,12 @@ impl Desktop for MacDesktop {
                 .trashItemAtURL_resultingItemURL_error(&file_url(path), None)
                 .map_err(|error| PlatformError::Refused(error.localizedDescription().to_string()))
         })
+    }
+}
+
+impl FileTrash for MacDesktop {
+    fn trash(&self, path: &Path) -> Result<()> {
+        <Self as Desktop>::trash(self, path)
     }
 }
 

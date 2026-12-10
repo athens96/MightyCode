@@ -617,6 +617,11 @@ pub fn file_ports() -> mighty_platform::FilePorts {
     os::file_ports()
 }
 
+/// MC-179: OS Trash / Recycle Bin port for non-Git bot snapshot restore and Dry Run guard cleanup.
+pub fn file_trash() -> Arc<dyn mighty_platform::FileTrash> {
+    os::file_trash()
+}
+
 /// What the Antigravity rule safety asks the disk about a path agy named (a link, what the file system calls it, a fixed drive).
 pub fn path_probe() -> Arc<dyn mighty_platform::PathProbe> {
     os::path_probe()

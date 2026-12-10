@@ -230,8 +230,10 @@ pub fn registry() -> Registry {
     // MC-144: the bot home panel and 모두 멈춤.
     crate::bot_home::register(&mut methods);
     crate::bot_draft::register(&mut methods);
+    crate::bot_dry_run::register(&mut methods);
     crate::bot_recipe::register(&mut methods);
     crate::bot_report::register(&mut methods);
+    crate::bot_snapshot::register(&mut methods);
     // MC-184: the bot memory panel (USER.md, the tidy, the search).
     crate::bot_memory::register(&mut methods);
     // MC-186: the bots' skills (SKILL.md) and the proposals made from the person's feedback.

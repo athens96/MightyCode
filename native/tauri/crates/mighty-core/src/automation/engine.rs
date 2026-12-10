@@ -59,6 +59,7 @@ pub fn begin(history: &mut History, job: &JobRef, start: Begin, id: String, now:
         event_url: start.event_url,
         steps: vec![],
         times: 0,
+        snapshot: None,
     };
     history.push(record.clone());
     record

@@ -16,6 +16,7 @@ pub mod changes;
 pub mod classify;
 pub mod diff;
 pub mod edit;
+pub mod folder_snapshot;
 pub mod frames;
 pub mod hunks;
 pub mod listing;

@@ -115,6 +115,19 @@ pub trait Desktop: Send + Sync {
     }
 }
 
+/// MC-179: moves a file the app or a bot created to the OS Trash / Recycle Bin, never permanently deleting it.
+/// macOS implements this through `NSFileManager::trashItemAtURL_resultingItemURL_error`, Windows through `SHFileOperationW`
+/// with `FOF_ALLOWUNDO`, and tests through [`fake::FakeTrash`].
+pub trait FileTrash: Send + Sync {
+    fn trash(&self, path: &Path) -> Result<()>;
+}
+
+impl FileTrash for crate::unsupported::Unsupported {
+    fn trash(&self, _path: &Path) -> Result<()> {
+        Err(PlatformError::unsupported("FileTrash", "trash"))
+    }
+}
+
 /// What a save dialog offers (C# `FileSavePicker`: `SuggestedFileName`, one `FileTypeChoices` entry).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveRequest {
@@ -311,6 +324,7 @@ pub mod fake {
         Reveal(PathBuf),
         Open(PathBuf),
         Copy { width: u32, height: u32, png: usize },
+        Trash(PathBuf),
     }
 
     /// Records every call; `open` answers `opens` (a refused program is the real port's to decide).
@@ -337,6 +351,73 @@ pub mod fake {
         }
         fn copy_image(&self, image: &ClipboardImage) -> Result<()> {
             lock(&self.calls).push(DesktopCall::Copy { width: image.width, height: image.height, png: image.png.len() });
+            Ok(())
+        }
+        fn trash(&self, path: &Path) -> Result<()> {
+            lock(&self.calls).push(DesktopCall::Trash(path.to_path_buf()));
+            if self.refuses {
+                return Err(PlatformError::Refused("fake desktop refused trash".into()));
+            }
+            Ok(())
+        }
+    }
+
+    /// MC-179: fake OS trash for tests. Records every trashed path (and its bytes before removal) and either moves the file into
+    /// `bin_dir` (when configured) or removes it from the working folder so callers can verify both disk state and trash contents
+    /// without touching the host OS Trash.
+    #[derive(Debug, Default)]
+    pub struct FakeTrash {
+        pub bin_dir: Option<PathBuf>,
+        pub refuses: bool,
+        trashed: Mutex<Vec<(PathBuf, Vec<u8>)>>,
+    }
+
+    impl FakeTrash {
+        pub fn new() -> FakeTrash {
+            FakeTrash::default()
+        }
+
+        pub fn with_bin(bin_dir: PathBuf) -> FakeTrash {
+            FakeTrash { bin_dir: Some(bin_dir), refuses: false, trashed: Mutex::new(Vec::new()) }
+        }
+
+        /// Paths moved to trash, in order.
+        pub fn trashed_paths(&self) -> Vec<PathBuf> {
+            lock(&self.trashed).iter().map(|(p, _)| p.clone()).collect()
+        }
+
+        /// Paths and original bytes moved to trash, in order.
+        pub fn trashed_items(&self) -> Vec<(PathBuf, Vec<u8>)> {
+            lock(&self.trashed).clone()
+        }
+    }
+
+    impl FileTrash for FakeTrash {
+        fn trash(&self, path: &Path) -> Result<()> {
+            let meta = std::fs::symlink_metadata(path)?;
+            if self.refuses {
+                return Err(PlatformError::Refused("fake trash refused".into()));
+            }
+            let bytes = if meta.file_type().is_file() { std::fs::read(path)? } else { Vec::new() };
+            if let Some(bin) = &self.bin_dir {
+                std::fs::create_dir_all(bin)?;
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "item".into());
+                let count = lock(&self.trashed).len();
+                let dest = bin.join(format!("{count}-{name}"));
+                if std::fs::rename(path, &dest).is_err() {
+                    if meta.file_type().is_file() {
+                        std::fs::write(&dest, &bytes)?;
+                        std::fs::remove_file(path)?;
+                    } else {
+                        return Err(PlatformError::Refused("fake trash could not move non-file".into()));
+                    }
+                }
+            } else if meta.file_type().is_dir() {
+                std::fs::remove_dir_all(path)?;
+            } else {
+                std::fs::remove_file(path)?;
+            }
+            lock(&self.trashed).push((path.to_path_buf(), bytes));
             Ok(())
         }
     }

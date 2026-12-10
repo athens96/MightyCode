@@ -609,6 +609,7 @@ mod tests {
             thumb_reason: None,
             repeat: 1,
             run: Some("run-9".into()),
+            snapshot: None,
         }
     }
 

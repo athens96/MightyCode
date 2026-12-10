@@ -101,6 +101,11 @@ pub fn run_gc_pass(host: &Arc<Host>, policy: &RetentionPolicy) -> GcReport {
     report.snapshot_stores_swept = swept_stores;
     report.bytes_reclaimed += snap_bytes;
 
+    // MC-179: prune expired non-Git bot folder snapshots under the same 14-day retention policy.
+    let (bot_snaps_swept, bot_snap_bytes) = crate::bot_snapshot::prune(&host.data_dir, policy);
+    report.snapshot_stores_swept += bot_snaps_swept;
+    report.bytes_reclaimed += bot_snap_bytes;
+
     // Prune closed-session deduplication baselines inside the usage ledger's owner (its copy in memory is the one saved).
     report.usage_sessions_pruned = crate::usage_report::prune_closed_panes(host, &live_session_ids);
 

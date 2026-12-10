@@ -1,6 +1,8 @@
 // MC-73: the report box's rules, apart from its drawing (ReportBox.tsx): the reports filtered by status and bot, grouped by day
 // (today, yesterday, then the date), the ones that need the person first within a day, and a day's ✅ ones folded into one line.
 
+import type { FolderSnapshotSummary } from './botHomeRules';
+
 export type ReportStatus = 'ok' | 'report' | 'needs' | 'failed';
 
 export interface BotReportItem {
@@ -30,6 +32,8 @@ export interface BotReport {
   repeat: number;
   /** MC-90: the diagram's run of its pane the report is about (이동 aims at its request block). */
   run?: string | null;
+  /** MC-179: non-Git folder snapshot changes & revert metadata. */
+  snapshot?: FolderSnapshotSummary | null;
 }
 
 export type ReportFilter = 'all' | ReportStatus;

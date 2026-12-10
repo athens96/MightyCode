@@ -14,12 +14,65 @@ export interface BotHomeJob {
   /** The app's own: turned here. A `.mighty.yaml` one is turned in its file. */
   own: boolean;
   runnable: boolean;
+  /** MC-179: whether this job can run a read-only Dry Run preview. */
+  canDryRun?: boolean;
   /** Why it does not run. */
   why?: string | null;
   last?: { state: RunState; at: string } | null;
 }
 
 export type RunState = 'running' | 'blocked' | 'done' | 'failed' | 'stopped' | 'skipped';
+
+/** MC-179: one file change recorded by a non-Git folder snapshot. */
+export interface SnapshotFileChange {
+  status: 'A' | 'M' | 'D' | 'R' | string;
+  path: string;
+  oldPath?: string | null;
+}
+
+/** MC-179: why a non-Git folder snapshot was skipped instead of capturing a partial copy. */
+export type SnapshotSkipReason =
+  | { kind: 'tooManyFiles'; count: number; limit: number }
+  | { kind: 'tooLarge'; bytes: number; limit: number };
+
+/** MC-179: non-Git folder snapshot summary attached to a bot run or report card. */
+export interface FolderSnapshotSummary {
+  id: string;
+  changes: SnapshotFileChange[];
+  more?: number;
+  skipped?: SnapshotSkipReason | null;
+  skippedWords?: string | null;
+  revertedAt?: string | null;
+}
+
+/** MC-179: one expected file change reported by a Dry Run preview. */
+export interface DryRunExpectedChange {
+  action: 'create' | 'modify' | 'move' | 'delete' | string;
+  path: string;
+  fromPath?: string | null;
+  detail: string;
+}
+
+/** MC-179: structured result of a read-only Dry Run preview. */
+export interface DryRunResult {
+  ok?: boolean;
+  cancelled?: boolean;
+  error?: string;
+  jobKey?: string;
+  jobName?: string;
+  jobEnabled?: boolean;
+  jobOwn?: boolean;
+  schedule?: boolean;
+  summary: string;
+  plan: string[];
+  expectedChanges: DryRunExpectedChange[];
+  rawPlan?: string;
+  model?: string | null;
+  costUsd?: number | null;
+  writeBlocked?: boolean;
+  blockedPaths?: string[];
+  pickedFolder?: string | null;
+}
 
 export interface BotHomeRun {
   id: string;
@@ -36,6 +89,8 @@ export interface BotHomeRun {
   times: number;
   /** MC-187: what each step of its recipe came to. */
   steps?: StepRun[];
+  /** MC-179: non-Git folder snapshot changes & revert metadata. */
+  snapshot?: FolderSnapshotSummary | null;
 }
 
 /** MC-187: one step's line of a run. */
@@ -180,4 +235,36 @@ export function stepsLine(steps: readonly StepRun[]): string {
       return `${s.id} ${mark[s.state]}${s.route ? ` → ${s.route}` : ''}${exit}${s.state === 'skipped' ? '' : took}`;
     })
     .join(' · ');
+}
+
+/** MC-179: locale key for a snapshot change status (`A` / `M` / `R` / `D`). */
+export function snapshotStatusKey(status: string): string {
+  switch (status.toUpperCase()) {
+    case 'A': case 'CREATE': return 'bot.snapshot.status.A';
+    case 'R': case 'MOVE': return 'bot.snapshot.status.R';
+    case 'D': case 'DELETE': return 'bot.snapshot.status.D';
+    default: return 'bot.snapshot.status.M';
+  }
+}
+
+/** MC-179: CSS tone class for a snapshot/dry-run change status chip. */
+export function snapshotStatusTone(status: string): 'add' | 'mod' | 'move' | 'del' {
+  switch (status.toUpperCase()) {
+    case 'A': case 'CREATE': return 'add';
+    case 'R': case 'MOVE': return 'move';
+    case 'D': case 'DELETE': return 'del';
+    default: return 'mod';
+  }
+}
+
+/** MC-179: human-readable explanation when a folder snapshot was skipped. */
+export function snapshotSkipText(snapshot: FolderSnapshotSummary, t: Translate): string | null {
+  if (snapshot.skippedWords) return snapshot.skippedWords;
+  const reason = snapshot.skipped;
+  if (!reason) return null;
+  if (reason.kind === 'tooManyFiles') {
+    return t('bot.snapshot.skippedFiles', { count: reason.count, limit: reason.limit });
+  }
+  const mb = (n: number) => `${Math.max(1, Math.round(n / (1024 * 1024)))}MB`;
+  return t('bot.snapshot.skippedSize', { size: mb(reason.bytes), limit: mb(reason.limit) });
 }
