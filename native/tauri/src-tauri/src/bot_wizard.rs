@@ -18,7 +18,10 @@
 //! template's. Another bot's request failing may wake one (`extra[].on`), and a MightyWork project's tasks may be added
 //! (`kind: mightywork`, the preset's MCP source).
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use mighty_core::automation::condition::{Condition, Op};
 use mighty_core::automation::mcp_watch;
@@ -31,6 +34,56 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, Registry};
 use crate::methods::text as arg;
+
+/// MC-179 review #7: host-side registry of folders explicitly approved via the native OS folder picker (or wizard Dry Run),
+/// so `botWizardCreate` never trusts arbitrary `pickedFolder` paths sent by the web page.
+const APPROVED_PICKED_TTL: Duration = Duration::from_secs(30 * 60);
+const APPROVED_PICKED_MAX: usize = 32;
+static APPROVED_PICKED_FOLDERS: LazyLock<Mutex<VecDeque<(PathBuf, Instant)>>> = LazyLock::new(Default::default);
+
+fn canonical_existing_dir(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return None;
+    }
+    let canon = std::fs::canonicalize(path).ok()?;
+    canon.is_dir().then_some(canon)
+}
+
+/// Records a folder returned by the native OS folder picker so a subsequent wizard Dry Run or `botWizardCreate` may reuse it.
+pub fn remember_picked_folder(path: &Path) {
+    let Some(canon) = canonical_existing_dir(path) else { return };
+    let now = Instant::now();
+    let mut list = APPROVED_PICKED_FOLDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    list.retain(|(p, at)| now.duration_since(*at) <= APPROVED_PICKED_TTL && p != &canon);
+    list.push_back((canon, now));
+    while list.len() > APPROVED_PICKED_MAX {
+        list.pop_front();
+    }
+}
+
+/// Validates a `pickedFolder` string from the page against the host-recorded picker registry (never trusting unapproved paths).
+pub fn is_approved_picked_folder(raw: &str) -> Option<PathBuf> {
+    let canon = canonical_existing_dir(Path::new(raw))?;
+    let now = Instant::now();
+    let mut list = APPROVED_PICKED_FOLDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    list.retain(|(_, at)| now.duration_since(*at) <= APPROVED_PICKED_TTL);
+    list.iter().any(|(p, _)| p == &canon).then_some(canon)
+}
+
+/// Consumes a host-approved `pickedFolder` for `botWizardCreate`.
+pub fn take_approved_picked_folder(raw: &str) -> Option<PathBuf> {
+    let canon = canonical_existing_dir(Path::new(raw))?;
+    let now = Instant::now();
+    let mut list = APPROVED_PICKED_FOLDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    list.retain(|(_, at)| now.duration_since(*at) <= APPROVED_PICKED_TTL);
+    let pos = list.iter().position(|(p, _)| p == &canon)?;
+    list.remove(pos);
+    Some(canon)
+}
 
 /// What a template needs from the person beyond a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1073,11 +1126,15 @@ async fn create(host: &Arc<Host>, args: &Value) -> Value {
     }
     let picked_folder = Some(text("pickedFolder")).filter(|p| !p.is_empty());
     if spec.workspace.is_none() && spec.folder.is_none() {
-        if let Some(folder) = picked_folder {
-            spec.folder = Some(folder);
+        // MC-179 review #7: accept `pickedFolder` ONLY if the host previously recorded it from the native picker / wizard Dry Run.
+        if let Some(approved) = picked_folder.as_deref().and_then(take_approved_picked_folder) {
+            spec.folder = Some(approved.to_string_lossy().to_string());
         } else if args.get("pickFolder").and_then(Value::as_bool) == Some(true) {
             match crate::frame::pick_folder_path(host).await {
-                Some(folder) => spec.folder = Some(folder.to_string_lossy().to_string()),
+                Some(folder) => {
+                    remember_picked_folder(&folder);
+                    spec.folder = Some(folder.to_string_lossy().to_string());
+                }
                 None => return json!({ "cancelled": true }),
             }
         }
@@ -1479,5 +1536,26 @@ mod tests {
             assert!(LOOP_VARS.contains(&token), "{token} is not a value a loop event carries");
         }
         assert_eq!(template.jobs[0].source(), json!({ "kind": "event", "name": "loop.merged" }));
+    }
+
+    /// Review #7: `botWizardCreate` never trusts arbitrary `pickedFolder` paths from the page.
+    #[test]
+    fn picked_folder_registry_rejects_unapproved_paths_and_accepts_host_recorded_dirs() {
+        let dir = std::env::temp_dir().join(format!("mighty-picked-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_str = dir.to_string_lossy().to_string();
+
+        assert!(is_approved_picked_folder(&dir_str).is_none());
+        assert!(take_approved_picked_folder(&dir_str).is_none());
+        assert!(take_approved_picked_folder("relative/path").is_none());
+        assert!(take_approved_picked_folder("/nonexistent-mighty-dir-xyz").is_none());
+
+        remember_picked_folder(&dir);
+        assert!(is_approved_picked_folder(&dir_str).is_some());
+        let approved = take_approved_picked_folder(&dir_str).expect("host-recorded dir accepted");
+        assert_eq!(approved, std::fs::canonicalize(&dir).unwrap());
+        assert!(take_approved_picked_folder(&dir_str).is_none(), "consumed after creation");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -5995,5 +5995,13 @@
   "bot.dryRun.noFolder": "미리보기할 폴더가 아직 없습니다.",
   "bot.dryRun.unsupportedAgent": "{agent} 에이전트는 읽기 전용 미리보기를 지원하지 않습니다.",
   "bot.dryRun.writeBlocked": "미리보기 중 쓰기 시도를 막고 원래 상태로 유지했습니다.",
-  "bot.dryRun.writeBlockedNote": "미리보기 중 쓰기 시도({count}건)를 막아 원래 상태로 복원했습니다."
+  "bot.dryRun.writeBlockedNote": "미리보기 중 쓰기 시도({count}건)를 막아 원래 상태로 복원했습니다.",
+  "bot.snapshot.skippedStoreFull": "스냅샷 저장 공간({size})이 한도({limit})에 달해 스냅샷을 건너뛰었습니다.",
+  "bot.snapshot.activeRun": "이 봇이나 폴더에서 실행이 진행 중이라 되돌릴 수 없습니다. 끝난 뒤 다시 시도하세요.",
+  "bot.dryRun.activeRun": "이 봇이나 폴더에서 다른 실행이 진행 중이라 미리보기를 시작할 수 없습니다.",
+  "bot.dryRun.sandboxRefused": "이 폴더에는 OS 읽기 전용 샌드박스를 적용할 수 없어 미리보기를 실행하지 않았습니다.",
+  "bot.dryRun.folderTooLarge": "미리보기 안전 검사를 진행할 수 없습니다: {reason}",
+  "bot.dryRun.noOsSandboxChip": "OS 샌드박스 없음",
+  "bot.dryRun.noOsSandboxNote": "이 환경에서는 OS 수준 쓰기 차단 샌드박스를 쓸 수 없어 에이전트 읽기 전용 모드와 실행 후 검사만 적용했습니다.",
+  "bot.dryRun.externalChangesNote": "미리보기 중 폴더에서 외부 변경({count}건)이 감지되었습니다. OS 샌드박스가 에이전트 쓰기를 막았으므로 변경 내용은 되돌리지 않고 그대로 두었습니다."
 }

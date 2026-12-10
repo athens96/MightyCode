@@ -105,8 +105,13 @@ export function DryRunResultCard({
   return (
     <article className="bot-dry-run-card" data-testid={`${testIdPrefix}-result`}>
       <div className="bot-dry-run-head">
-        <span className={'tone-dot ' + (result.writeBlocked ? 'dot-wait' : 'dot-done')} aria-hidden="true" />
+        <span className={'tone-dot ' + (result.writeBlocked || result.sandboxed === false ? 'dot-wait' : 'dot-done')} aria-hidden="true" />
         <span className="bot-snapshot-chip tone-preview">{t('bot.dryRun.badge')}</span>
+        {result.sandboxed === false && (
+          <span className="bot-snapshot-chip tone-mod" data-testid={`${testIdPrefix}-no-sandbox`}>
+            {t('bot.dryRun.noOsSandboxChip')}
+          </span>
+        )}
         {result.jobName && <b>{result.jobName}</b>}
         {meta && <span className="bot-dry-run-meta">{meta}</span>}
         <span className="spacer" />
@@ -123,10 +128,20 @@ export function DryRunResultCard({
           </button>
         )}
       </div>
+      {result.sandboxed === false && (
+        <p className="bot-dry-run-warn" data-testid={`${testIdPrefix}-no-sandbox-note`}>
+          <span className="tone-dot dot-wait" aria-hidden="true" />
+          <span>{t('bot.dryRun.noOsSandboxNote')}</span>
+        </p>
+      )}
       {result.writeBlocked ? (
         <p className="bot-dry-run-warn" role="alert" data-testid={`${testIdPrefix}-write-blocked`}>
           <span className="tone-dot dot-wait" aria-hidden="true" />
-          <span>{t('bot.dryRun.writeBlockedNote', { count: result.blockedPaths?.length ?? 0 })}</span>
+          <span>
+            {result.sandboxed && !result.reverted
+              ? t('bot.dryRun.externalChangesNote', { count: result.blockedPaths?.length ?? 0 })
+              : t('bot.dryRun.writeBlockedNote', { count: result.blockedPaths?.length ?? 0 })}
+          </span>
         </p>
       ) : (
         <p className="bot-dry-run-note">{t('bot.dryRun.readOnlyNote')}</p>

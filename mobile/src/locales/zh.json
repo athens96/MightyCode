@@ -5995,5 +5995,13 @@
   "bot.dryRun.noFolder": "尚未设置试运行的目标文件夹。",
   "bot.dryRun.unsupportedAgent": "{agent} 代理不支持只读试运行。",
   "bot.dryRun.writeBlocked": "已拦截试运行期间的写入操作并保持文件不变。",
-  "bot.dryRun.writeBlockedNote": "已拦截试运行期间的 {count} 次写入尝试并恢复原状。"
+  "bot.dryRun.writeBlockedNote": "已拦截试运行期间的 {count} 次写入尝试并恢复原状。",
+  "bot.snapshot.skippedStoreFull": "快照存储空间（{size}）已达上限（{limit}），已跳过快照。",
+  "bot.snapshot.activeRun": "此机器人或文件夹正在运行中，暂时无法还原。请等待运行结束后重试。",
+  "bot.dryRun.activeRun": "此机器人或文件夹中已有运行正在进行，无法开始试运行。",
+  "bot.dryRun.sandboxRefused": "无法对此文件夹应用系统只读沙箱，已拒绝试运行。",
+  "bot.dryRun.folderTooLarge": "超出试运行安全检查上限，无法执行：{reason}",
+  "bot.dryRun.noOsSandboxChip": "无系统沙箱",
+  "bot.dryRun.noOsSandboxNote": "当前环境不支持系统级写入拦截沙箱，仅启用了代理只读模式与运行后校验。",
+  "bot.dryRun.externalChangesNote": "试运行期间检测到 {count} 处外部文件更改。系统沙箱已阻止代理写入，因此未还原外部更改。"
 }

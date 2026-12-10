@@ -254,4 +254,35 @@ describe('bot safety: non-Git folder snapshots, revert, and Dry Run (MC-179)', (
   it('botSafety.css uses uniform 4-sided borders and never a colored left edge', () => {
     expect(botSafetyCss).not.toMatch(/border-left|border-inline-start|inset \d+px 0 0/);
   });
+
+  it('shows no-OS-sandbox chip/note when sandboxed is false (Windows) and reports external changes without claiming revert when sandboxed', () => {
+    const winHtml = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: { t: tKo } as unknown as AppServices },
+      createElement(BotHomeView, {
+        home: home({ jobs: [job({ canDryRun: true })] }),
+        note: null,
+        busy: null,
+        dryRun: { ok: true, jobKey: 'k', jobName: 'standup', summary: '계획', plan: [], expectedChanges: [], sandboxed: false },
+        onDismissDryRun: none,
+        actions: { ...actions, onDryRun: none },
+      })));
+    expect(winHtml).toContain('data-testid="bot-home-dry-run-no-sandbox"');
+    expect(winHtml).toContain('data-testid="bot-home-dry-run-no-sandbox-note"');
+    expect(winHtml).toContain('OS 샌드박스 없음');
+
+    const macExternalHtml = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: { t: tKo } as unknown as AppServices },
+      createElement(BotHomeView, {
+        home: home({ jobs: [job({ canDryRun: true })] }),
+        note: null,
+        busy: null,
+        dryRun: {
+          ok: true, jobKey: 'k', jobName: 'standup', summary: '계획', plan: [], expectedChanges: [],
+          sandboxed: true, writeBlocked: true, reverted: false, blockedPaths: ['notes.md'],
+        },
+        onDismissDryRun: none,
+        actions: { ...actions, onDryRun: none },
+      })));
+    expect(macExternalHtml).not.toContain('data-testid="bot-home-dry-run-no-sandbox"');
+    expect(macExternalHtml).toContain('외부 변경(1건)');
+    expect(snapshotSkipText({ id: 's', changes: [], skipped: { kind: 'storeFull', used: 512 * 1024 * 1024, limit: 512 * 1024 * 1024 } }, tKo)).toContain('512MB');
+  });
 });

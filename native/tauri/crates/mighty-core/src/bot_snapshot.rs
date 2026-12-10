@@ -22,6 +22,7 @@ pub struct SnapshotFileChange {
 pub enum SnapshotSkipReason {
     TooManyFiles { count: usize, limit: usize },
     TooLarge { bytes: u64, limit: u64 },
+    StoreFull { used: u64, limit: u64 },
 }
 
 /// Compact summary of a non-Git folder snapshot for result cards and one-click revert.

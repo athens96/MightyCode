@@ -33,7 +33,8 @@ export interface SnapshotFileChange {
 /** MC-179: why a non-Git folder snapshot was skipped instead of capturing a partial copy. */
 export type SnapshotSkipReason =
   | { kind: 'tooManyFiles'; count: number; limit: number }
-  | { kind: 'tooLarge'; bytes: number; limit: number };
+  | { kind: 'tooLarge'; bytes: number; limit: number }
+  | { kind: 'storeFull'; used: number; limit: number };
 
 /** MC-179: non-Git folder snapshot summary attached to a bot run or report card. */
 export interface FolderSnapshotSummary {
@@ -70,6 +71,8 @@ export interface DryRunResult {
   model?: string | null;
   costUsd?: number | null;
   writeBlocked?: boolean;
+  sandboxed?: boolean;
+  reverted?: boolean;
   blockedPaths?: string[];
   pickedFolder?: string | null;
 }
@@ -266,5 +269,8 @@ export function snapshotSkipText(snapshot: FolderSnapshotSummary, t: Translate):
     return t('bot.snapshot.skippedFiles', { count: reason.count, limit: reason.limit });
   }
   const mb = (n: number) => `${Math.max(1, Math.round(n / (1024 * 1024)))}MB`;
+  if (reason.kind === 'storeFull') {
+    return t('bot.snapshot.skippedStoreFull', { size: mb(reason.used), limit: mb(reason.limit) });
+  }
   return t('bot.snapshot.skippedSize', { size: mb(reason.bytes), limit: mb(reason.limit) });
 }

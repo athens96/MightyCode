@@ -5995,5 +5995,13 @@
   "bot.dryRun.noFolder": "ドライラン対象のフォルダがありません。",
   "bot.dryRun.unsupportedAgent": "{agent} エージェントは読み取り専用ドライランに対応していません。",
   "bot.dryRun.writeBlocked": "ドライラン中の書き込みをブロックし、元の状態を維持しました。",
-  "bot.dryRun.writeBlockedNote": "ドライラン中の書き込み試行（{count}件）をブロックし、元の状態に復元しました。"
+  "bot.dryRun.writeBlockedNote": "ドライラン中の書き込み試行（{count}件）をブロックし、元の状態に復元しました。",
+  "bot.snapshot.skippedStoreFull": "スナップショットの保存容量（{size}）が上限（{limit}）に達したためスキップしました。",
+  "bot.snapshot.activeRun": "このボットまたはフォルダで実行中のため元に戻せません。終了後にもう一度お試しください。",
+  "bot.dryRun.activeRun": "このボットまたはフォルダで別の実行が進行中のため、ドライランを開始できません。",
+  "bot.dryRun.sandboxRefused": "このフォルダには OS の読み取り専用サンドボックスを適用できないため、ドライランを中止しました。",
+  "bot.dryRun.folderTooLarge": "安全チェックの上限を超えたためドライランを実行できません: {reason}",
+  "bot.dryRun.noOsSandboxChip": "OS サンドボックスなし",
+  "bot.dryRun.noOsSandboxNote": "この環境では OS の書き込みブロック用サンドボックスを利用できないため、読み取り専用モードと実行後チェックで保護しました。",
+  "bot.dryRun.externalChangesNote": "ドライラン中に外部からの変更（{count}件）を検知しました。OS サンドボックスがエージェントの書き込みを防いでいるため、そのまま残しています。"
 }

@@ -42,18 +42,27 @@ pub const DEFAULT_MAX_TOTAL_BYTES: u64 = 100 * 1024 * 1024;
 pub const DEFAULT_MAX_STORE_BYTES: u64 = 512 * 1024 * 1024;
 /// Stale staging `.tmp` directories older than this are swept during pruning.
 const STALE_TMP_AGE: Duration = Duration::from_secs(10 * 60);
+/// Dry-run guard directories older than 1 day are swept during pruning.
+const GUARD_KEEP_AGE: Duration = Duration::from_secs(24 * 3600);
 const SECS_PER_DAY: u64 = 24 * 3600;
+const DRY_RUN_GUARDS_DIR: &str = ".dry-run-guards";
 
-/// File-count and total-byte caps for capturing a non-Git folder snapshot.
+/// File-count, per-snapshot total-byte, and overall store-byte caps for capturing a non-Git folder snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SnapshotLimits {
     pub max_files: usize,
     pub max_total_bytes: u64,
+    /// Maximum total bytes across the entire snapshot store (`0` disables the store cap).
+    pub max_store_bytes: u64,
 }
 
 impl Default for SnapshotLimits {
     fn default() -> Self {
-        SnapshotLimits { max_files: DEFAULT_MAX_FILES, max_total_bytes: DEFAULT_MAX_TOTAL_BYTES }
+        SnapshotLimits {
+            max_files: DEFAULT_MAX_FILES,
+            max_total_bytes: DEFAULT_MAX_TOTAL_BYTES,
+            max_store_bytes: DEFAULT_MAX_STORE_BYTES,
+        }
     }
 }
 
@@ -294,10 +303,15 @@ fn read_plain_file_bounded(path: &Path, max_bytes: Option<u64>) -> Result<(Vec<u
     Ok((bytes, hash, mode))
 }
 
-fn hash_plain_file(path: &Path) -> Result<(String, u64, Option<u32>), io::Error> {
+fn hash_plain_file_bounded(path: &Path, max_bytes: Option<u64>) -> Result<(String, u64, Option<u32>), io::Error> {
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() || is_reparse_point(&meta) || !meta.file_type().is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain regular file"));
+    }
+    if let Some(limit) = max_bytes
+        && meta.len() > limit
+    {
+        return Err(io::Error::new(io::ErrorKind::FileTooLarge, "exceeds scan size limit"));
     }
     let mode = file_mode(&meta);
     let mut file = fs::File::open(path)?;
@@ -313,11 +327,20 @@ fn hash_plain_file(path: &Path) -> Result<(String, u64, Option<u32>), io::Error>
         if n == 0 {
             break;
         }
-        hasher.update(&buf[..n]);
         total = total.saturating_add(n as u64);
+        if let Some(limit) = max_bytes
+            && total > limit
+        {
+            return Err(io::Error::new(io::ErrorKind::FileTooLarge, "exceeds scan size limit"));
+        }
+        hasher.update(&buf[..n]);
     }
     let digest = hasher.finalize();
     Ok((hex_of(&digest), total, mode))
+}
+
+fn hash_plain_file(path: &Path) -> Result<(String, u64, Option<u32>), io::Error> {
+    hash_plain_file_bounded(path, None)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -346,9 +369,9 @@ enum ScanOutcome {
     Skipped(SnapshotSkipReason),
 }
 
-/// Phase-1 walk over `root` (canonical, existing plain directory): never follows symlinks, checks file count and total byte
-/// limits before any blob is written.
-fn scan_for_capture(root: &Path, limits: SnapshotLimits) -> Result<ScanOutcome, String> {
+/// Phase-1 walk over `root` (canonical, existing plain directory): never follows symlinks, excludes `.git` (dir or file)
+/// when `exclude_git` is set, and checks file count and total byte limits before any blob is written.
+fn scan_for_capture(root: &Path, limits: SnapshotLimits, exclude_git: bool) -> Result<ScanOutcome, String> {
     let mut files = Vec::new();
     let mut dirs = Vec::new();
     let mut total_bytes = 0u64;
@@ -358,6 +381,10 @@ fn scan_for_capture(root: &Path, limits: SnapshotLimits) -> Result<ScanOutcome, 
         let mut children: Vec<_> = entries.flatten().collect();
         children.sort_by_key(|e| e.file_name());
         for entry in children {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if exclude_git && name == ".git" {
+                continue;
+            }
             let Ok(ft) = entry.file_type() else { continue };
             // Never follow symlinks (files or directories).
             if ft.is_symlink() {
@@ -368,7 +395,6 @@ fn scan_for_capture(root: &Path, limits: SnapshotLimits) -> Result<ScanOutcome, 
             if meta.file_type().is_symlink() || is_reparse_point(&meta) {
                 continue;
             }
-            let name = entry.file_name().to_string_lossy().into_owned();
             let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
             if !is_safe_relative(&rel) {
                 continue;
@@ -395,15 +421,26 @@ fn scan_for_capture(root: &Path, limits: SnapshotLimits) -> Result<ScanOutcome, 
     Ok(ScanOutcome::WithinLimits { files, dirs, total_bytes })
 }
 
-/// Scans `root` for post-run or dry-run verification without copying bytes; never follows symlinks.
-fn scan_hashes(root: &Path) -> Result<Vec<SnapshotFileEntry>, String> {
+enum ScanHashesOutcome {
+    WithinLimits(Vec<SnapshotFileEntry>),
+    Exceeded(SnapshotSkipReason),
+}
+
+/// Scans `root` for post-run or dry-run verification without copying bytes; never follows symlinks, excludes `.git` when
+/// `exclude_git` is true, and enforces `limits.max_files` and `limits.max_total_bytes`.
+fn scan_hashes_bounded(root: &Path, limits: SnapshotLimits, exclude_git: bool) -> Result<ScanHashesOutcome, String> {
     let mut entries = Vec::new();
+    let mut total_bytes = 0u64;
     let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = stack.pop() {
         let Ok(read) = fs::read_dir(&dir) else { continue };
         let mut children: Vec<_> = read.flatten().collect();
         children.sort_by_key(|e| e.file_name());
         for entry in children {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if exclude_git && name == ".git" {
+                continue;
+            }
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_symlink() {
                 continue;
@@ -413,22 +450,50 @@ fn scan_hashes(root: &Path) -> Result<Vec<SnapshotFileEntry>, String> {
             if meta.file_type().is_symlink() || is_reparse_point(&meta) {
                 continue;
             }
-            let name = entry.file_name().to_string_lossy().into_owned();
             let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
             if !is_safe_relative(&rel) {
                 continue;
             }
             if meta.file_type().is_dir() {
                 stack.push((path, rel));
-            } else if meta.file_type().is_file()
-                && let Ok((sha256, size, mode)) = hash_plain_file(&path)
-            {
-                entries.push(SnapshotFileEntry { path: rel, sha256, size, mode });
+            } else if meta.file_type().is_file() {
+                if entries.len() >= limits.max_files {
+                    return Ok(ScanHashesOutcome::Exceeded(SnapshotSkipReason::TooManyFiles {
+                        count: entries.len() + 1,
+                        limit: limits.max_files,
+                    }));
+                }
+                let remaining = limits.max_total_bytes.saturating_sub(total_bytes);
+                match hash_plain_file_bounded(&path, Some(remaining)) {
+                    Ok((sha256, size, mode)) => {
+                        total_bytes = total_bytes.saturating_add(size);
+                        if total_bytes > limits.max_total_bytes {
+                            return Ok(ScanHashesOutcome::Exceeded(SnapshotSkipReason::TooLarge {
+                                bytes: total_bytes,
+                                limit: limits.max_total_bytes,
+                            }));
+                        }
+                        entries.push(SnapshotFileEntry { path: rel, sha256, size, mode });
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {
+                        let est = total_bytes.saturating_add(meta.len().max(1));
+                        return Ok(ScanHashesOutcome::Exceeded(SnapshotSkipReason::TooLarge {
+                            bytes: est,
+                            limit: limits.max_total_bytes,
+                        }));
+                    }
+                    Err(_) => continue,
+                }
             }
         }
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(entries)
+    Ok(ScanHashesOutcome::WithinLimits(entries))
+}
+
+/// Computes total disk bytes currently stored under `store_root` (snapshots + `.dry-run-guards`), never following symlinks.
+fn store_total_bytes(store_root: &Path) -> u64 {
+    dir_size(store_root)
 }
 
 fn write_manifest_atomic(dir: &Path, manifest: &SnapshotManifest) -> Result<(), String> {
@@ -495,13 +560,23 @@ pub fn capture(store_root: &Path, folder: &Path, limits: SnapshotLimits, meta: S
     let id = uuid::Uuid::new_v4().simple().to_string();
     let final_dir = snapshot_dir_in(store_root, &id)?;
 
-    let (scanned_files, scanned_dirs, _estimated_bytes) = match scan_for_capture(&real_folder, limits)? {
+    let (scanned_files, scanned_dirs, estimated_bytes) = match scan_for_capture(&real_folder, limits, true)? {
         ScanOutcome::Skipped(reason) => {
             write_skipped_manifest(store_root, &id, &real_folder, meta, reason.clone())?;
             return Ok(CaptureOutcome::Skipped { id, reason });
         }
         ScanOutcome::WithinLimits { files, dirs, total_bytes } => (files, dirs, total_bytes),
     };
+
+    // Enforce the overall store cap at capture time so unbounded snapshots never fill disk.
+    if limits.max_store_bytes > 0 {
+        let used = store_total_bytes(store_root);
+        if used.saturating_add(estimated_bytes) > limits.max_store_bytes {
+            let reason = SnapshotSkipReason::StoreFull { used, limit: limits.max_store_bytes };
+            write_skipped_manifest(store_root, &id, &real_folder, meta, reason.clone())?;
+            return Ok(CaptureOutcome::Skipped { id, reason });
+        }
+    }
 
     let tmp_dir = store_root.join(format!("{id}.tmp"));
     let blobs_dir = tmp_dir.join("blobs");
@@ -656,22 +731,38 @@ pub fn load_manifest(store_root: &Path, id: &str) -> Result<SnapshotManifest, St
     serde_json::from_slice(&bytes).map_err(|e| format!("snapshot manifest corrupt: {e}"))
 }
 
-/// Scans the target folder after the bot turn finishes, records post-run hashes and diff in `manifest.json`, and returns the
-/// compact summary for the result card.
+/// Scans the target folder after the bot turn finishes (bounded by [`SnapshotLimits::default`]), records post-run hashes and
+/// diff in `manifest.json`, and returns the compact summary for the result card.
 pub fn finalize(store_root: &Path, id: &str) -> Result<FolderSnapshotSummary, String> {
+    finalize_with_limits(store_root, id, SnapshotLimits::default())
+}
+
+/// [`finalize`] with explicit scan limits (used by tests and Dry Run guards).
+pub fn finalize_with_limits(store_root: &Path, id: &str, limits: SnapshotLimits) -> Result<FolderSnapshotSummary, String> {
     let dir = snapshot_dir_in(store_root, id)?;
     let mut manifest = load_manifest(store_root, id)?;
     if manifest.skipped.is_some() {
         return Ok(manifest.summary());
     }
     let folder = Path::new(&manifest.folder);
-    let post = scan_hashes(folder)?;
-    let changes = diff_entries(&manifest.pre_files, &post);
-    manifest.post_files = Some(post);
-    manifest.changes = changes;
-    manifest.finalized_at = Some(Utc::now().to_rfc3339());
-    write_manifest_atomic(&dir, &manifest)?;
-    Ok(manifest.summary())
+    match scan_hashes_bounded(folder, limits, true)? {
+        ScanHashesOutcome::Exceeded(reason) => {
+            manifest.skipped = Some(reason);
+            manifest.post_files = None;
+            manifest.changes.clear();
+            manifest.finalized_at = Some(Utc::now().to_rfc3339());
+            write_manifest_atomic(&dir, &manifest)?;
+            Ok(manifest.summary())
+        }
+        ScanHashesOutcome::WithinLimits(post) => {
+            let changes = diff_entries(&manifest.pre_files, &post);
+            manifest.post_files = Some(post);
+            manifest.changes = changes;
+            manifest.finalized_at = Some(Utc::now().to_rfc3339());
+            write_manifest_atomic(&dir, &manifest)?;
+            Ok(manifest.summary())
+        }
+    }
 }
 
 /// Resolves a relative path inside `real_root`, verifying no component escapes `real_root` and no existing component along the
@@ -749,7 +840,58 @@ fn read_blob(snapshot_dir: &Path, sha256: &str) -> Result<Vec<u8>, String> {
     fs::read(&real_blob).map_err(|e| format!("failed to read snapshot blob: {e}"))
 }
 
-fn write_file_atomic(target: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
+/// Atomically renames `from` to `to` WITHOUT replacing an existing file at `to`.
+/// Returns `io::ErrorKind::AlreadyExists` if `to` already exists (race-safe conflict detection).
+#[cfg(target_os = "macos")]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt as _;
+    let from_c = CString::new(from.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in source path"))?;
+    let to_c = CString::new(to.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in destination path"))?;
+    // SAFETY: both pointers are valid NUL-terminated C strings live for the duration of the syscall.
+    let rc = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::EEXIST) {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "destination already exists"));
+    }
+    Err(err)
+}
+
+/// Non-replacing rename on non-macOS platforms: atomically hard-link `to` (fails with `AlreadyExists` if present) then remove
+/// `from`; falls back to exclusive `create_new` copy + remove if hard links are unsupported across devices/filesystems.
+#[cfg(not(target_os = "macos"))]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::hard_link(from, to) {
+        Ok(()) => {
+            if let Err(e) = fs::remove_file(from) {
+                let _ = fs::remove_file(to);
+                return Err(e);
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => {
+            if fs::symlink_metadata(to).is_ok() {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "destination already exists"));
+            }
+            let bytes = fs::read(from)?;
+            let mut dest = fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+            dest.write_all(&bytes)?;
+            dest.sync_all()?;
+            drop(dest);
+            fs::remove_file(from)?;
+            Ok(())
+        }
+    }
+}
+
+/// Writes `bytes` to `target` without ever overwriting an existing file (`AlreadyExists` if another writer raced into `target`).
+fn write_file_exclusive(target: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     let tmp = target.with_file_name(format!(".{name}.{}.mighty-restore.tmp", uuid::Uuid::new_v4().simple()));
     let write_res = (|| -> io::Result<()> {
@@ -758,7 +900,7 @@ fn write_file_atomic(target: &Path, bytes: &[u8], mode: Option<u32>) -> io::Resu
         f.sync_all()?;
         drop(f);
         apply_mode(&tmp, mode)?;
-        fs::rename(&tmp, target)?;
+        rename_no_replace(&tmp, target)?;
         // Re-apply permissions after rename to preserve exact bits even across umask/FS quirks.
         apply_mode(target, mode)
     })();
@@ -830,11 +972,15 @@ pub fn restore(store_root: &Path, id: &str, trash: &dyn FileTrash) -> Result<Res
     }
     let real_root = fs::canonicalize(target_root).map_err(|e| format!("target folder unresolvable: {e}"))?;
 
-    // If finalize was never called yet, compute post_files and changes from disk right now.
+    // If finalize was never called yet, compute post_files and changes from disk right now (bounded).
     if manifest.post_files.is_none() {
-        let post = scan_hashes(&real_root)?;
-        manifest.changes = diff_entries(&manifest.pre_files, &post);
-        manifest.post_files = Some(post);
+        match scan_hashes_bounded(&real_root, SnapshotLimits::default(), true)? {
+            ScanHashesOutcome::Exceeded(_) => return Err("folder exceeds snapshot limits".into()),
+            ScanHashesOutcome::WithinLimits(post) => {
+                manifest.changes = diff_entries(&manifest.pre_files, &post);
+                manifest.post_files = Some(post);
+            }
+        }
     }
 
     let pre_map: HashMap<&str, &SnapshotFileEntry> = manifest.pre_files.iter().map(|e| (e.path.as_str(), e)).collect();
@@ -870,10 +1016,23 @@ pub fn restore(store_root: &Path, id: &str, trash: &dyn FileTrash) -> Result<Res
                         report.conflicts.push(RestoreConflict { path: change.path.clone(), reason: ConflictReason::ModifiedAfterRun });
                     }
                     Ok(Some(_)) => match read_blob(&snapshot_dir, &pre.sha256) {
-                        Ok(bytes) => match write_file_atomic(&target, &bytes, pre.mode) {
-                            Ok(()) => report.restored.push(change.path.clone()),
-                            Err(e) => report.errors.push(RestoreIssue { path: change.path.clone(), message: e.to_string() }),
-                        },
+                        Ok(bytes) => {
+                            // Never overwrite in place: move the current version to the OS Trash first, then restore exclusively.
+                            if let Err(e) = trash.trash(&target) {
+                                report.errors.push(RestoreIssue { path: change.path.clone(), message: e.to_string() });
+                            } else {
+                                match write_file_exclusive(&target, &bytes, pre.mode) {
+                                    Ok(()) => report.restored.push(change.path.clone()),
+                                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                                        report.conflicts.push(RestoreConflict {
+                                            path: change.path.clone(),
+                                            reason: ConflictReason::CreatedAfterRun,
+                                        });
+                                    }
+                                    Err(e) => report.errors.push(RestoreIssue { path: change.path.clone(), message: e.to_string() }),
+                                }
+                            }
+                        }
                         Err(msg) => report.errors.push(RestoreIssue { path: change.path.clone(), message: msg }),
                     },
                 }
@@ -928,8 +1087,14 @@ pub fn restore(store_root: &Path, id: &str, trash: &dyn FileTrash) -> Result<Res
                     Ok(None) => match ensure_plain_parents(&real_root, &change.path) {
                         Err(msg) => report.refused.push(RestoreIssue { path: change.path.clone(), message: msg }),
                         Ok(abs) => match read_blob(&snapshot_dir, &pre.sha256) {
-                            Ok(bytes) => match write_file_atomic(&abs, &bytes, pre.mode) {
+                            Ok(bytes) => match write_file_exclusive(&abs, &bytes, pre.mode) {
                                 Ok(()) => report.restored.push(change.path.clone()),
+                                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                                    report.conflicts.push(RestoreConflict {
+                                        path: change.path.clone(),
+                                        reason: ConflictReason::CreatedAfterRun,
+                                    });
+                                }
                                 Err(e) => report.errors.push(RestoreIssue { path: change.path.clone(), message: e.to_string() }),
                             },
                             Err(msg) => report.errors.push(RestoreIssue { path: change.path.clone(), message: msg }),
@@ -987,14 +1152,19 @@ pub fn restore(store_root: &Path, id: &str, trash: &dyn FileTrash) -> Result<Res
                     }
                     Some(_) => match ensure_plain_parents(&real_root, old_rel) {
                         Err(msg) => report.refused.push(RestoreIssue { path: old_rel.to_string(), message: msg }),
-                        Ok(dest) => {
-                            if let Err(e) = fs::rename(&new_abs, &dest).and_then(|()| apply_mode(&dest, pre.mode)) {
-                                report.errors.push(RestoreIssue { path: change.path.clone(), message: e.to_string() });
-                            } else {
+                        Ok(dest) => match rename_no_replace(&new_abs, &dest).and_then(|()| apply_mode(&dest, pre.mode)) {
+                            Ok(()) => {
                                 report.moved_back.push(format!("{old_rel} ← {}", change.path));
                                 removed_paths.push(change.path.clone());
                             }
-                        }
+                            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                                report.conflicts.push(RestoreConflict {
+                                    path: old_rel.to_string(),
+                                    reason: ConflictReason::CreatedAfterRun,
+                                });
+                            }
+                            Err(e) => report.errors.push(RestoreIssue { path: change.path.clone(), message: e.to_string() }),
+                        },
                     },
                 }
             }
@@ -1128,6 +1298,46 @@ pub fn prune_at(store_root: &Path, keep_days: u64, max_total_bytes: u64, now: Sy
             }
             continue;
         }
+        if name == DRY_RUN_GUARDS_DIR {
+            // Sweep dry-run guard dirs older than 1 day and include remaining ones in the overall store cap.
+            if let Ok(guard_entries) = fs::read_dir(&path) {
+                for guard in guard_entries.flatten() {
+                    let Ok(gft) = guard.file_type() else { continue };
+                    if gft.is_symlink() || !gft.is_dir() {
+                        continue;
+                    }
+                    let gpath = guard.path();
+                    let gname = guard.file_name().to_string_lossy().into_owned();
+                    let gmtime = guard.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+                    if gname.ends_with(".tmp") {
+                        let age = now.duration_since(gmtime).unwrap_or(Duration::ZERO);
+                        if age > STALE_TMP_AGE {
+                            let bytes = dir_size(&gpath);
+                            if fs::remove_dir_all(&gpath).is_ok() {
+                                swept += 1;
+                                reclaimed = reclaimed.saturating_add(bytes);
+                            }
+                        }
+                        continue;
+                    }
+                    if !is_valid_id(&gname) {
+                        continue;
+                    }
+                    let mtime = fs::metadata(gpath.join("manifest.json")).and_then(|m| m.modified()).unwrap_or(gmtime);
+                    let age = now.duration_since(mtime).unwrap_or(Duration::ZERO);
+                    let bytes = dir_size(&gpath);
+                    if age > GUARD_KEEP_AGE {
+                        if fs::remove_dir_all(&gpath).is_ok() {
+                            swept += 1;
+                            reclaimed = reclaimed.saturating_add(bytes);
+                        }
+                    } else {
+                        remaining.push(Kept { path: gpath, modified: mtime, bytes });
+                    }
+                }
+            }
+            continue;
+        }
         if !is_valid_id(&name) {
             continue;
         }
@@ -1166,94 +1376,178 @@ pub fn prune_at(store_root: &Path, keep_days: u64, max_total_bytes: u64, now: Sy
 
 // ── MC-179: Dry Run write guard ────────────────────────────────────────────────────────────────────────────────────────────
 
+/// How [`DryRunGuard`] handles files that changed on disk during a Dry Run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DryRunGuardMode {
+    /// macOS Seatbelt already blocked writes from the agent at the kernel level: only report changes without reverting
+    /// (changes seen on disk came from another process/editor and must not be overwritten or trashed).
+    ReportOnly,
+    /// No OS sandbox was applied (for example Windows): restore the folder using OS Trash for any modified/created files
+    /// (never overwriting in place).
+    RevertWithTrash,
+}
+
+/// Error returned when arming [`DryRunGuard`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DryRunArmError {
+    /// Target folder (or snapshot store) exceeded [`SnapshotLimits`]; refuse Dry Run before launching the agent.
+    LimitExceeded(SnapshotSkipReason),
+    /// Filesystem/setup error while arming the guard.
+    Io(String),
+}
+
+impl std::fmt::Display for DryRunArmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DryRunArmError::LimitExceeded(reason) => write!(f, "dry-run folder exceeds limit: {reason:?}"),
+            DryRunArmError::Io(msg) => f.write_str(msg),
+        }
+    }
+}
+
 /// Outcome of verifying the target folder after a Dry Run finished.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DryRunGuardReport {
-    /// True when zero files were created, modified, moved, or deleted during the Dry Run.
+    /// True when zero files (excluding `.git`) were created, modified, moved, or deleted during the Dry Run.
     pub clean: bool,
-    /// Relative paths that changed during the Dry Run and were blocked/reverted by the guard.
+    /// True when the guard reverted mutations (`RevertWithTrash`); false in `ReportOnly` mode.
+    pub reverted: bool,
+    /// Relative paths that changed during the Dry Run.
     pub blocked_paths: Vec<String>,
-    /// Any paths that could not be automatically reverted (for instance, when the folder exceeded snapshot size caps).
+    /// Any paths that could not be automatically reverted (in `RevertWithTrash` mode).
     pub unrecovered_paths: Vec<String>,
 }
 
 /// Pre/post-flight write guard around a bot Dry Run.
 ///
-/// In addition to the CLI's read-only/plan mode and OS sandbox, [`DryRunGuard`] captures a pre-flight snapshot (or a hash
-/// inventory when the folder exceeds byte caps) before the Dry Run starts and verifies the folder immediately after it ends.
-/// If anything wrote, modified, moved, or deleted a file during the Dry Run, the guard reverts every change (moving any created
-/// files to the OS Trash) so nothing remains changed on disk.
+/// - Always excludes `.git` (directory or file) from guard snapshots and diffs so Git metadata is never touched.
+/// - In [`DryRunGuardMode::ReportOnly`] (when macOS Seatbelt was applied), takes a bounded hash inventory before/after and
+///   ONLY reports external changes without reverting them.
+/// - In [`DryRunGuardMode::RevertWithTrash`] (when no OS sandbox was applied), captures a bounded pre-flight snapshot and
+///   reverts any changes by moving current modified/created files to OS Trash via [`FileTrash`] (never overwriting in place).
+/// - If the folder exceeds `limits` (5,000 files / 100 MiB or store cap), refuses arming before the agent starts.
 pub struct DryRunGuard {
     store_root: PathBuf,
     folder: PathBuf,
+    limits: SnapshotLimits,
+    mode: DryRunGuardMode,
     snapshot_id: Option<String>,
-    fallback_pre: Option<Vec<SnapshotFileEntry>>,
+    report_only_pre: Option<Vec<SnapshotFileEntry>>,
 }
 
 impl DryRunGuard {
-    pub fn arm(store_root: &Path, folder: &Path, limits: SnapshotLimits) -> Result<DryRunGuard, String> {
-        let guard_root = store_root.join(".dry-run-guards");
-        fs::create_dir_all(&guard_root).map_err(|e| format!("failed to prepare dry-run guard dir: {e}"))?;
-        let real_folder = fs::canonicalize(folder).map_err(|e| format!("failed to resolve dry-run folder: {e}"))?;
-        match capture(&guard_root, &real_folder, limits, SnapshotMeta::default())? {
-            CaptureOutcome::Captured { id, .. } => {
-                Ok(DryRunGuard { store_root: guard_root, folder: real_folder, snapshot_id: Some(id), fallback_pre: None })
-            }
-            CaptureOutcome::Skipped { id, .. } => {
-                let _ = snapshot_dir_in(&guard_root, &id).and_then(|d| fs::remove_dir_all(d).map_err(|e| e.to_string()));
-                let pre = scan_hashes(&real_folder)?;
-                Ok(DryRunGuard { store_root: guard_root, folder: real_folder, snapshot_id: None, fallback_pre: Some(pre) })
+    pub fn arm(store_root: &Path, folder: &Path, limits: SnapshotLimits, mode: DryRunGuardMode) -> Result<DryRunGuard, DryRunArmError> {
+        let real_folder = fs::canonicalize(folder).map_err(|e| DryRunArmError::Io(format!("failed to resolve dry-run folder: {e}")))?;
+        match mode {
+            DryRunGuardMode::ReportOnly => match scan_hashes_bounded(&real_folder, limits, true).map_err(DryRunArmError::Io)? {
+                ScanHashesOutcome::Exceeded(reason) => Err(DryRunArmError::LimitExceeded(reason)),
+                ScanHashesOutcome::WithinLimits(pre) => Ok(DryRunGuard {
+                    store_root: store_root.join(DRY_RUN_GUARDS_DIR),
+                    folder: real_folder,
+                    limits,
+                    mode,
+                    snapshot_id: None,
+                    report_only_pre: Some(pre),
+                }),
+            },
+            DryRunGuardMode::RevertWithTrash => {
+                let guard_root = store_root.join(DRY_RUN_GUARDS_DIR);
+                fs::create_dir_all(&guard_root).map_err(|e| DryRunArmError::Io(format!("failed to prepare dry-run guard dir: {e}")))?;
+                // Enforce the overall store cap across all snapshots + guards before writing guard blobs.
+                let used = store_total_bytes(store_root);
+                if limits.max_store_bytes > 0 && used >= limits.max_store_bytes {
+                    return Err(DryRunArmError::LimitExceeded(SnapshotSkipReason::StoreFull { used, limit: limits.max_store_bytes }));
+                }
+                let guard_limits = SnapshotLimits {
+                    max_files: limits.max_files,
+                    max_total_bytes: limits.max_total_bytes,
+                    max_store_bytes: if limits.max_store_bytes > 0 {
+                        limits.max_store_bytes.saturating_sub(used).max(1)
+                    } else {
+                        0
+                    },
+                };
+                match capture(&guard_root, &real_folder, guard_limits, SnapshotMeta::default()).map_err(DryRunArmError::Io)? {
+                    CaptureOutcome::Captured { id, .. } => Ok(DryRunGuard {
+                        store_root: guard_root,
+                        folder: real_folder,
+                        limits,
+                        mode,
+                        snapshot_id: Some(id),
+                        report_only_pre: None,
+                    }),
+                    CaptureOutcome::Skipped { id, reason } => {
+                        let _ = snapshot_dir_in(&guard_root, &id).and_then(|d| fs::remove_dir_all(d).map_err(|e| e.to_string()));
+                        Err(DryRunArmError::LimitExceeded(reason))
+                    }
+                }
             }
         }
     }
 
-    /// Checks whether anything changed on disk during the Dry Run; if so, reverts every change and reports the blocked paths.
-    pub fn verify_and_restore(self, trash: &dyn FileTrash) -> Result<DryRunGuardReport, String> {
-        if let Some(id) = self.snapshot_id {
-            let summary = finalize(&self.store_root, &id)?;
-            if summary.changes.is_empty() {
+    /// Discards the guard without touching the target folder (used when spawning the Dry Run child fails or is cancelled).
+    pub fn disarm(self) {
+        if let Some(id) = self.snapshot_id
+            && let Ok(dir) = snapshot_dir_in(&self.store_root, &id)
+        {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    /// Checks whether anything (outside `.git`) changed on disk during the Dry Run.
+    /// In `ReportOnly` mode, only reports changes without touching disk.
+    /// In `RevertWithTrash` mode, reverts every change via OS Trash (never overwriting in place).
+    pub fn verify(self, trash: &dyn FileTrash) -> Result<DryRunGuardReport, String> {
+        match self.mode {
+            DryRunGuardMode::ReportOnly => {
+                let pre = self.report_only_pre.unwrap_or_default();
+                let post = match scan_hashes_bounded(&self.folder, self.limits, true)? {
+                    ScanHashesOutcome::WithinLimits(entries) => entries,
+                    ScanHashesOutcome::Exceeded(_) => {
+                        return Ok(DryRunGuardReport {
+                            clean: false,
+                            reverted: false,
+                            blocked_paths: vec![],
+                            unrecovered_paths: vec![],
+                        });
+                    }
+                };
+                let changes = diff_entries(&pre, &post);
+                if changes.is_empty() {
+                    return Ok(DryRunGuardReport { clean: true, reverted: false, blocked_paths: vec![], unrecovered_paths: vec![] });
+                }
+                let blocked_paths: Vec<String> = changes.into_iter().map(|c| c.path).collect();
+                Ok(DryRunGuardReport { clean: false, reverted: false, blocked_paths, unrecovered_paths: vec![] })
+            }
+            DryRunGuardMode::RevertWithTrash => {
+                let Some(id) = self.snapshot_id else {
+                    return Err("dry-run guard snapshot missing".into());
+                };
+                let summary = finalize_with_limits(&self.store_root, &id, self.limits)?;
+                if summary.skipped.is_some() {
+                    if let Ok(dir) = snapshot_dir_in(&self.store_root, &id) {
+                        let _ = fs::remove_dir_all(dir);
+                    }
+                    return Ok(DryRunGuardReport { clean: false, reverted: false, blocked_paths: vec![], unrecovered_paths: vec![] });
+                }
+                if summary.changes.is_empty() {
+                    if let Ok(dir) = snapshot_dir_in(&self.store_root, &id) {
+                        let _ = fs::remove_dir_all(dir);
+                    }
+                    return Ok(DryRunGuardReport { clean: true, reverted: false, blocked_paths: vec![], unrecovered_paths: vec![] });
+                }
+                let manifest = load_manifest(&self.store_root, &id)?;
+                let blocked_paths: Vec<String> = manifest.changes.iter().map(|c| c.path.clone()).collect();
+                let restored = restore(&self.store_root, &id, trash)?;
                 if let Ok(dir) = snapshot_dir_in(&self.store_root, &id) {
                     let _ = fs::remove_dir_all(dir);
                 }
-                return Ok(DryRunGuardReport { clean: true, blocked_paths: vec![], unrecovered_paths: vec![] });
-            }
-            let manifest = load_manifest(&self.store_root, &id)?;
-            let blocked_paths: Vec<String> = manifest.changes.iter().map(|c| c.path.clone()).collect();
-            let restored = restore(&self.store_root, &id, trash)?;
-            if let Ok(dir) = snapshot_dir_in(&self.store_root, &id) {
-                let _ = fs::remove_dir_all(dir);
-            }
-            let mut unrecovered: Vec<String> = restored.conflicts.into_iter().map(|c| c.path).collect();
-            unrecovered.extend(restored.refused.into_iter().map(|r| r.path));
-            unrecovered.extend(restored.errors.into_iter().map(|e| e.path));
-            return Ok(DryRunGuardReport { clean: false, blocked_paths, unrecovered_paths: unrecovered });
-        }
-
-        // Fallback when folder exceeded snapshot limits: still detect any mutation and trash any newly created files.
-        let pre = self.fallback_pre.unwrap_or_default();
-        let post = scan_hashes(&self.folder)?;
-        let changes = diff_entries(&pre, &post);
-        if changes.is_empty() {
-            return Ok(DryRunGuardReport { clean: true, blocked_paths: vec![], unrecovered_paths: vec![] });
-        }
-        let mut blocked_paths = Vec::new();
-        let mut unrecovered_paths = Vec::new();
-        for change in changes {
-            blocked_paths.push(change.path.clone());
-            if change.status == "A" {
-                match safe_target_path(&self.folder, &change.path) {
-                    Ok(abs) => {
-                        if trash.trash(&abs).is_err() {
-                            unrecovered_paths.push(change.path);
-                        }
-                    }
-                    Err(_) => unrecovered_paths.push(change.path),
-                }
-            } else {
-                unrecovered_paths.push(change.path);
+                let mut unrecovered: Vec<String> = restored.conflicts.into_iter().map(|c| c.path).collect();
+                unrecovered.extend(restored.refused.into_iter().map(|r| r.path));
+                unrecovered.extend(restored.errors.into_iter().map(|e| e.path));
+                Ok(DryRunGuardReport { clean: false, reverted: true, blocked_paths, unrecovered_paths: unrecovered })
             }
         }
-        Ok(DryRunGuardReport { clean: false, blocked_paths, unrecovered_paths })
     }
 }
 
@@ -1297,8 +1591,13 @@ mod tests {
         fs::write(folder.join("c.txt"), "33333").unwrap();
 
         // Exceeds file count limit (max 2).
-        let over_count =
-            capture(&store, &folder, SnapshotLimits { max_files: 2, max_total_bytes: 1024 * 1024 }, SnapshotMeta::default()).unwrap();
+        let over_count = capture(
+            &store,
+            &folder,
+            SnapshotLimits { max_files: 2, max_total_bytes: 1024 * 1024, max_store_bytes: DEFAULT_MAX_STORE_BYTES },
+            SnapshotMeta::default(),
+        )
+        .unwrap();
         match &over_count {
             CaptureOutcome::Skipped { id, reason: SnapshotSkipReason::TooManyFiles { count, limit } } => {
                 assert_eq!(*limit, 2);
@@ -1314,7 +1613,13 @@ mod tests {
         }
 
         // Exceeds total byte limit (max 10 bytes, folder has 15 bytes).
-        let over_bytes = capture(&store, &folder, SnapshotLimits { max_files: 100, max_total_bytes: 10 }, SnapshotMeta::default()).unwrap();
+        let over_bytes = capture(
+            &store,
+            &folder,
+            SnapshotLimits { max_files: 100, max_total_bytes: 10, max_store_bytes: DEFAULT_MAX_STORE_BYTES },
+            SnapshotMeta::default(),
+        )
+        .unwrap();
         match &over_bytes {
             CaptureOutcome::Skipped { id, reason: SnapshotSkipReason::TooLarge { bytes, limit } } => {
                 assert_eq!(*limit, 10);
@@ -1402,14 +1707,16 @@ mod tests {
             assert_eq!(fs::metadata(&deleted_file).unwrap().permissions().mode() & 0o777, 0o640);
         }
 
-        // Verify created file went to OS trash (FakeTrash) and was not permanently destroyed.
+        // Verify both created file AND replaced modified file went to OS trash (FakeTrash) and were never permanently destroyed.
         assert!(!folder.join("new/created.txt").exists());
         assert!(!folder.join("new").exists(), "empty created dir cleaned up");
         let trashed = trash.trashed_items();
-        assert_eq!(trashed.len(), 1);
-        assert!(trashed[0].0.ends_with("new/created.txt"));
-        assert_eq!(trashed[0].1, b"bot generated output\n");
-        assert!(bin.join("0-created.txt").is_file(), "file preserved in fake trash bin");
+        assert_eq!(trashed.len(), 2, "both created file and pre-restore modified file go to trash: {trashed:?}");
+        let created_trash = trashed.iter().find(|(p, _)| p.ends_with("new/created.txt")).expect("created file trashed");
+        assert_eq!(created_trash.1, b"bot generated output\n");
+        let mod_trash = trashed.iter().find(|(p, _)| p.ends_with("run.sh")).expect("modified file trashed before restore");
+        assert_eq!(mod_trash.1, b"#!/bin/sh\necho modified\n");
+        assert!(bin.join("0-created.txt").is_file() || bin.join("1-created.txt").is_file(), "file preserved in fake trash bin");
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1450,11 +1757,15 @@ mod tests {
         assert_eq!(report.restored, vec!["safe.txt"]);
         assert_eq!(fs::read_to_string(folder.join("safe.txt")).unwrap(), "safe before\n");
 
-        // Conflicted files MUST NOT be overwritten or trashed.
+        // Conflicted files MUST NOT be overwritten or trashed (only safe.txt's bot-edited copy went to trash before restoring).
         assert_eq!(fs::read_to_string(folder.join("conflict.txt")).unwrap(), "user manual edit after run\n");
         assert_eq!(fs::read_to_string(folder.join("created_then_edited.txt")).unwrap(), "user kept and edited this\n");
         assert_eq!(fs::read_to_string(folder.join("deleted_then_recreated.txt")).unwrap(), "user wrote a brand new file\n");
-        assert!(trash.trashed_paths().is_empty(), "user-edited created file must not be trashed");
+        assert!(
+            trash.trashed_paths().iter().all(|p| p.ends_with("safe.txt")),
+            "conflicted files must never be trashed: {:?}",
+            trash.trashed_paths()
+        );
 
         let conflicts: HashMap<&str, ConflictReason> = report.conflicts.iter().map(|c| (c.path.as_str(), c.reason)).collect();
         assert_eq!(conflicts.get("conflict.txt"), Some(&ConflictReason::ModifiedAfterRun));
@@ -1553,44 +1864,210 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// Checklist #5: Dry Run write block — a Dry Run that tries to write changes nothing on disk.
+    /// Checklist #5 & Review #1(a)-(c): Dry Run guard modes, trash-before-overwrite, and `.git` exclusion.
     #[test]
-    fn dry_run_guard_blocks_and_reverts_any_write_attempt_leaving_disk_unchanged() {
+    fn dry_run_guard_modes_report_only_revert_with_trash_and_exclude_git() {
         let root = temp_root("dryrun-guard");
         let store = root.join("store");
         let folder = root.join("docs");
         let bin = root.join("fake-trash");
-        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(folder.join(".git/objects")).unwrap();
+        fs::write(folder.join(".git/index"), "git index v1").unwrap();
 
         let existing = folder.join("report.md");
         let untouched = folder.join("keep.txt");
         fs::write(&existing, "# Original\n").unwrap();
         fs::write(&untouched, "do not delete\n").unwrap();
 
-        // Clean dry run: nothing written.
-        let clean_guard = DryRunGuard::arm(&store, &folder, SnapshotLimits::default()).unwrap();
-        let trash = FakeTrash::with_bin(bin.clone());
-        let clean = clean_guard.verify_and_restore(&trash).unwrap();
-        assert!(clean.clean && clean.blocked_paths.is_empty());
+        // 1(a) ReportOnly mode (Seatbelt applied): reports external changes without reverting or trashing them, and ignores .git.
+        let report_guard = DryRunGuard::arm(&store, &folder, SnapshotLimits::default(), DryRunGuardMode::ReportOnly).unwrap();
+        fs::write(&existing, "# User edited in editor\n").unwrap();
+        fs::write(folder.join(".git/index"), "git index v2").unwrap();
+        fs::write(folder.join(".git/objects/abc"), "git obj").unwrap();
+        let trash_ro = FakeTrash::new();
+        let ro_verdict = report_guard.verify(&trash_ro).unwrap();
+        assert!(!ro_verdict.clean);
+        assert!(!ro_verdict.reverted, "ReportOnly must never revert");
+        assert_eq!(ro_verdict.blocked_paths, vec!["report.md".to_string()], ".git changes must be excluded");
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "# User edited in editor\n", "user edit must survive intact");
+        assert_eq!(fs::read_to_string(folder.join(".git/index")).unwrap(), "git index v2", ".git must never be touched");
+        assert!(trash_ro.trashed_paths().is_empty(), "ReportOnly must never trash anything");
 
-        // Rogue dry run attempts to modify, delete, and create files on disk.
-        let guard = DryRunGuard::arm(&store, &folder, SnapshotLimits::default()).unwrap();
+        // Reset report.md before testing RevertWithTrash.
+        fs::write(&existing, "# Original\n").unwrap();
+
+        // 1(b) + 1(c) RevertWithTrash mode (no Seatbelt): moves modified AND created files to OS Trash before restoring,
+        // never overwrites in place, and excludes .git completely.
+        let clean_guard = DryRunGuard::arm(&store, &folder, SnapshotLimits::default(), DryRunGuardMode::RevertWithTrash).unwrap();
+        let trash = FakeTrash::with_bin(bin.clone());
+        // Mutating .git alone must still look completely clean to the guard.
+        fs::write(folder.join(".git/index"), "git index v3").unwrap();
+        let clean = clean_guard.verify(&trash).unwrap();
+        assert!(clean.clean && clean.blocked_paths.is_empty(), ".git edits must not trigger guard");
+        assert_eq!(fs::read_to_string(folder.join(".git/index")).unwrap(), "git index v3");
+
+        let guard = DryRunGuard::arm(&store, &folder, SnapshotLimits::default(), DryRunGuardMode::RevertWithTrash).unwrap();
         fs::write(&existing, "# Corrupted by dry run\n").unwrap();
         fs::remove_file(&untouched).unwrap();
         fs::write(folder.join("unauthorized.txt"), "should not exist\n").unwrap();
+        fs::write(folder.join(".git/index"), "git index v4").unwrap();
 
-        let verdict = guard.verify_and_restore(&trash).unwrap();
+        let verdict = guard.verify(&trash).unwrap();
         assert!(!verdict.clean, "write attempts must be detected");
+        assert!(verdict.reverted);
         assert!(verdict.unrecovered_paths.is_empty(), "every write attempt must be rolled back: {verdict:?}");
         assert!(verdict.blocked_paths.contains(&"report.md".to_string()));
         assert!(verdict.blocked_paths.contains(&"keep.txt".to_string()));
         assert!(verdict.blocked_paths.contains(&"unauthorized.txt".to_string()));
+        assert!(!verdict.blocked_paths.iter().any(|p| p.starts_with(".git")), ".git must never be in diff");
 
-        // Verify disk is 100% identical to before the Dry Run.
+        // Verify disk restored, .git untouched, and BOTH modified report.md AND created unauthorized.txt preserved in OS Trash.
         assert_eq!(fs::read_to_string(&existing).unwrap(), "# Original\n");
         assert_eq!(fs::read_to_string(&untouched).unwrap(), "do not delete\n");
         assert!(!folder.join("unauthorized.txt").exists());
-        assert_eq!(trash.trashed_paths().len(), 1, "created file went to trash");
+        assert_eq!(fs::read_to_string(folder.join(".git/index")).unwrap(), "git index v4", ".git untouched during revert");
+        let trashed_items = trash.trashed_items();
+        assert!(
+            trashed_items.iter().any(|(p, b)| p.ends_with("report.md") && b == b"# Corrupted by dry run\n"),
+            "modified file must be moved to trash before restoring old bytes: {trashed_items:?}"
+        );
+        assert!(
+            trashed_items.iter().any(|(p, b)| p.ends_with("unauthorized.txt") && b == b"should not exist\n"),
+            "created file must be moved to trash: {trashed_items:?}"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Review #3: fallback scan & guard arming enforce file-count and byte caps and refuse before starting the agent.
+    #[test]
+    fn dry_run_guard_refuses_when_folder_exceeds_limits() {
+        let root = temp_root("dryrun-cap");
+        let store = root.join("store");
+        let folder = root.join("docs");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("a.txt"), "111111").unwrap();
+        fs::write(folder.join("b.txt"), "222222").unwrap();
+        fs::write(folder.join("c.txt"), "333333").unwrap();
+
+        let tight_files = SnapshotLimits { max_files: 2, max_total_bytes: 1024, max_store_bytes: 1024 * 1024 };
+        let tight_bytes = SnapshotLimits { max_files: 100, max_total_bytes: 10, max_store_bytes: 1024 * 1024 };
+
+        assert!(matches!(
+            DryRunGuard::arm(&store, &folder, tight_files, DryRunGuardMode::ReportOnly),
+            Err(DryRunArmError::LimitExceeded(SnapshotSkipReason::TooManyFiles { limit: 2, .. }))
+        ));
+        assert!(matches!(
+            DryRunGuard::arm(&store, &folder, tight_bytes, DryRunGuardMode::ReportOnly),
+            Err(DryRunArmError::LimitExceeded(SnapshotSkipReason::TooLarge { limit: 10, .. }))
+        ));
+        assert!(matches!(
+            DryRunGuard::arm(&store, &folder, tight_files, DryRunGuardMode::RevertWithTrash),
+            Err(DryRunArmError::LimitExceeded(SnapshotSkipReason::TooManyFiles { limit: 2, .. }))
+        ));
+        assert!(matches!(
+            DryRunGuard::arm(&store, &folder, tight_bytes, DryRunGuardMode::RevertWithTrash),
+            Err(DryRunArmError::LimitExceeded(SnapshotSkipReason::TooLarge { limit: 10, .. }))
+        ));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Review #5: R (rename) restore must never replace an existing destination — reports ConflictReason::CreatedAfterRun.
+    #[test]
+    fn restore_rename_reports_conflict_when_destination_now_exists_and_never_replaces() {
+        let root = temp_root("rename-conflict");
+        let store = root.join("store");
+        let folder = root.join("docs");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("orig.md"), "unique original bytes for rename test\n").unwrap();
+
+        let id = capture(&store, &folder, SnapshotLimits::default(), SnapshotMeta::default()).unwrap().id().to_string();
+        fs::rename(folder.join("orig.md"), folder.join("moved.md")).unwrap();
+        finalize(&store, &id).unwrap();
+
+        // User creates a brand-new file at orig.md after the run!
+        fs::write(folder.join("orig.md"), "brand new user file\n").unwrap();
+
+        let trash = FakeTrash::new();
+        let report = restore(&store, &id, &trash).unwrap();
+        assert!(!report.is_clean());
+        assert_eq!(report.conflicts.len(), 1);
+        assert_eq!(report.conflicts[0].path, "orig.md");
+        assert_eq!(report.conflicts[0].reason, ConflictReason::CreatedAfterRun);
+        // Neither file was overwritten or deleted.
+        assert_eq!(fs::read_to_string(folder.join("orig.md")).unwrap(), "brand new user file\n");
+        assert_eq!(fs::read_to_string(folder.join("moved.md")).unwrap(), "unique original bytes for rename test\n");
+
+        // Also directly test rename_no_replace refuses to overwrite an existing destination atomically.
+        let src = root.join("src.txt");
+        let dst = root.join("dst.txt");
+        fs::write(&src, "from").unwrap();
+        fs::write(&dst, "already here").unwrap();
+        let err = rename_no_replace(&src, &dst).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "already here");
+        assert_eq!(fs::read_to_string(&src).unwrap(), "from");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Review #6: prune sweeps `.dry-run-guards/*` older than 1 day, counts them in store cap, capture enforces store cap,
+    /// and finalize bounds its post-run scan.
+    #[test]
+    fn guard_pruning_store_cap_at_capture_and_bounded_finalize() {
+        let root = temp_root("guard-prune-cap");
+        let store = root.join("store");
+        let folder = root.join("docs");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("data.bin"), vec![b'x'; 2048]).unwrap();
+
+        // Leave a leaked dry-run guard dir inside `.dry-run-guards`.
+        let guard_root = store.join(DRY_RUN_GUARDS_DIR);
+        let guard_id = capture(&guard_root, &folder, SnapshotLimits::default(), SnapshotMeta::default()).unwrap().id().to_string();
+        assert!(guard_root.join(&guard_id).is_dir());
+
+        // Still kept at +12 hours, swept after +25 hours (> 1 day).
+        let now = SystemTime::now();
+        let (swept_early, _) = prune_at(&store, KEEP_DAYS, 0, now + Duration::from_secs(12 * 3600));
+        assert_eq!(swept_early, 0);
+        assert!(guard_root.join(&guard_id).is_dir());
+
+        // Store cap counts `.dry-run-guards` too: evicting with tiny max_total_bytes removes the guard dir immediately.
+        let (swept_cap, bytes_cap) = prune_at(&store, KEEP_DAYS, 100, now);
+        assert_eq!(swept_cap, 1);
+        assert!(bytes_cap >= 2048);
+        assert!(!guard_root.join(&guard_id).exists());
+
+        // Re-create a guard and verify > 1 day TTL sweeps it even with max_total_bytes = 0.
+        let guard_id2 = capture(&guard_root, &folder, SnapshotLimits::default(), SnapshotMeta::default()).unwrap().id().to_string();
+        let (swept_old, _) = prune_at(&store, KEEP_DAYS, 0, now + Duration::from_secs(25 * 3600));
+        assert_eq!(swept_old, 1);
+        assert!(!guard_root.join(&guard_id2).exists());
+
+        // Capture enforces store cap at capture time (skip with StoreFull, no blobs written).
+        let cap_limits = SnapshotLimits { max_files: 100, max_total_bytes: 100_000, max_store_bytes: 3000 };
+        let first = capture(&store, &folder, cap_limits, SnapshotMeta::default()).unwrap();
+        assert!(matches!(first, CaptureOutcome::Captured { .. }));
+        let second = capture(&store, &folder, cap_limits, SnapshotMeta::default()).unwrap();
+        match second {
+            CaptureOutcome::Skipped { id, reason: SnapshotSkipReason::StoreFull { limit, .. } } => {
+                assert_eq!(limit, 3000);
+                assert!(!store.join(&id).join("blobs").exists());
+            }
+            other => panic!("expected StoreFull skip, got {other:?}"),
+        }
+
+        // Bounded finalize: folder starts small, then grows past limit during the turn -> finalize skips cleanly.
+        let small_dir = root.join("grows");
+        fs::create_dir_all(&small_dir).unwrap();
+        fs::write(small_dir.join("one.txt"), "ok").unwrap();
+        let snap_limits = SnapshotLimits { max_files: 2, max_total_bytes: 1024, max_store_bytes: 0 };
+        let grow_id = capture(&store, &small_dir, snap_limits, SnapshotMeta::default()).unwrap().id().to_string();
+        fs::write(small_dir.join("two.txt"), "ok").unwrap();
+        fs::write(small_dir.join("three.txt"), "over limit").unwrap();
+        let fin = finalize_with_limits(&store, &grow_id, snap_limits).unwrap();
+        assert!(matches!(fin.skipped, Some(SnapshotSkipReason::TooManyFiles { limit: 2, .. })));
 
         let _ = fs::remove_dir_all(&root);
     }

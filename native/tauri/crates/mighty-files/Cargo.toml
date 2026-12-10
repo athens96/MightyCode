@@ -32,6 +32,10 @@ imagesize = "0.15"
 # Pictures the page cannot draw as they are, or too large to send whole, decoded and fitted to a PNG (C# BitmapDecoder/BitmapEncoder).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Atomic non-replacing rename (`renamex_np` with `RENAME_EXCL`) for conflict-safe snapshot restore.
+libc = "0.2"
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "time", "macros", "rt", "rt-multi-thread"] }
 # The checks write CP949 text (C# Encoding.GetEncoding(949)) and drive the run engine's parser with the originals' hook.

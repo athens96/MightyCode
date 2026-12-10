@@ -2475,6 +2475,7 @@ dependencies = [
  "encoding_rs",
  "image",
  "imagesize",
+ "libc",
  "mighty-composer",
  "mighty-core",
  "mighty-graph",

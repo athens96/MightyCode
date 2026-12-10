@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use mighty_core::automation::outside;
 use mighty_core::model::PaneBot;
-use mighty_files::folder_snapshot::{DryRunGuard, SnapshotLimits};
+use mighty_files::folder_snapshot::{DryRunArmError, DryRunGuard, DryRunGuardMode, SnapshotLimits};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -73,6 +73,10 @@ pub struct DryRunOutcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
     pub write_blocked: bool,
+    /// True when the Dry Run ran inside an OS kernel sandbox (macOS Seatbelt); false on Windows / without Seatbelt.
+    pub sandboxed: bool,
+    /// True when the guard reverted changes (no-sandbox mode); false when Seatbelt was active (report-only).
+    pub reverted: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_paths: Vec<String>,
 }
@@ -214,8 +218,50 @@ pub fn parse_plan(raw_output: &str) -> DryRunPlan {
     DryRunPlan { summary, plan, expected_changes: Vec::new(), raw_plan: cut(&redacted, MAX_RAW_CHARS) }
 }
 
-/// Builds a macOS Seatbelt profile that lets the Dry Run CLI read `folder` (even inside `data_dir/bots/<handle>`) while
-/// denying all `file-write*` inside `folder`.
+/// Checks whether `canon_folder` is equal to, an ancestor of, or inside any denied secret path or `data_dir` (except a
+/// standalone bot folder strictly under `<data_dir>/bots/<name>`).
+#[cfg(target_os = "macos")]
+fn folder_safe_for_dry_run_sandbox(canon_folder: &Path, home: &Path, data_dir: Option<&Path>) -> Result<bool, String> {
+    use mighty_run::sandbox::profile::{KEYCHAINS, SECRET_PLACES, canonical, credentials, state_folders};
+    let canon_home = canonical(home).ok_or_else(|| "home folder could not be resolved".to_string())?;
+    if canon_folder == Path::new("/") || canon_folder == canon_home || canon_home.starts_with(canon_folder) {
+        return Err("dry-run folder cannot be home, root, or an ancestor of home".into());
+    }
+    let mut protected: Vec<PathBuf> = SECRET_PLACES.iter().map(|p| canon_home.join(p)).collect();
+    protected.push(canon_home.join(KEYCHAINS));
+    for p in ["claude", "codex", "gemini", "opencode", "pi", "hermes"] {
+        for rel in credentials(p).iter().chain(state_folders(p).iter()) {
+            protected.push(canon_home.join(rel));
+        }
+    }
+    for secret in protected {
+        let canon_secret = canonical(&secret).unwrap_or(secret);
+        if canon_secret.starts_with(canon_folder) || canon_folder.starts_with(&canon_secret) {
+            return Err("dry-run folder overlaps a protected secret path".into());
+        }
+    }
+
+    let mut inside_standalone_bot_dir = false;
+    if let Some(dd) = data_dir {
+        let canon_data = canonical(dd).ok_or_else(|| "data folder could not be resolved".to_string())?;
+        if canon_data.starts_with(canon_folder) {
+            return Err("dry-run folder cannot equal or contain the app data folder".into());
+        }
+        if canon_folder.starts_with(&canon_data) {
+            let bots_root = canon_data.join("bots");
+            if canon_folder.starts_with(&bots_root) && canon_folder != bots_root {
+                inside_standalone_bot_dir = true;
+            } else {
+                return Err("dry-run folder inside app data must be a standalone bot folder".into());
+            }
+        }
+    }
+    Ok(inside_standalone_bot_dir)
+}
+
+/// Builds a macOS Seatbelt profile that denies all `file-write*` inside `folder` and NEVER re-opens any secret path or
+/// `data_dir`. Only emits `(allow file-read* (subpath folder))` when `folder` is a standalone bot folder strictly under
+/// `<data_dir>/bots/<name>` (and verified not to be an ancestor of any secret path or `data_dir`).
 #[cfg(target_os = "macos")]
 pub fn dry_run_sandbox_profile(provider: &str, home: &Path, folder: &Path, temp: &Path, data_dir: Option<&Path>) -> Result<String, String> {
     use mighty_run::sandbox::profile::{ProfileInput, canonical, generate};
@@ -224,6 +270,7 @@ pub fn dry_run_sandbox_profile(provider: &str, home: &Path, folder: &Path, temp:
     if folder_text.is_empty() || !folder_text.starts_with('/') || folder_text.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
         return Err("unsupported path for dry-run sandbox".into());
     }
+    let needs_bot_read_allow = folder_safe_for_dry_run_sandbox(&canon_folder, home, data_dir)?;
     let input = ProfileInput {
         provider: provider.to_string(),
         home: home.to_path_buf(),
@@ -238,10 +285,10 @@ pub fn dry_run_sandbox_profile(provider: &str, home: &Path, folder: &Path, temp:
         read_only: Vec::new(),
     };
     let mut text = generate(&input).map_err(|e| e.to_string())?;
-    // Seatbelt evaluates rules last-match-wins: explicitly allow reads inside `folder` (needed for `<data>/bots/<handle>`)
-    // and explicitly deny EVERY write inside `folder`.
     text.push_str("\n;; MC-179: Dry Run read-only guard on target folder\n");
-    text.push_str(&format!("(allow file-read* (subpath \"{folder_text}\"))\n"));
+    if needs_bot_read_allow {
+        text.push_str(&format!("(allow file-read* (subpath \"{folder_text}\"))\n"));
+    }
     text.push_str(&format!("(deny file-write* (subpath \"{folder_text}\"))\n"));
     Ok(text)
 }
@@ -272,9 +319,10 @@ impl Drop for DryRunCleanup {
     }
 }
 
-/// Executes a single read-only Dry Run with CLI read-only enforcement, OS sandbox (on macOS), and `DryRunGuard`.
+/// Executes a single read-only Dry Run with CLI read-only enforcement, fail-closed macOS OS sandbox, and `DryRunGuard`.
 pub async fn run_dry_run(
     host: &Arc<Host>,
+    pane_id: Option<&str>,
     provider: &str,
     model: Option<&str>,
     prompt: &str,
@@ -286,6 +334,10 @@ pub async fn run_dry_run(
     if !advisor::ADVISORS.contains(&provider) {
         return Err(locale.get_with("bot.dryRun.unsupportedAgent", &[("agent", name)]));
     }
+    // Review #1(d): refuse Dry Run while a run is active in this bot's pane or target folder.
+    if crate::bot_snapshot::active_run_in_pane_or_folder(host, pane_id, Some(folder)) {
+        return Err(locale.get("bot.dryRun.activeRun"));
+    }
     let runs = host.runs().cloned().ok_or_else(|| failed("no run engine"))?;
     let command = runs.catalog.find(provider).await.ok_or_else(|| locale.get_with("advisor.note.unavailable", &[("agent", name)]))?;
     let Some(launch) = advisor::launch(provider, model, prompt) else {
@@ -295,13 +347,6 @@ pub async fn run_dry_run(
     if !advisor::read_only(provider, &launch.args) {
         return Err(locale.get("bot.dryRun.writeBlocked"));
     }
-
-    // Arm the pre/post-flight filesystem write guard BEFORE launching the child process.
-    let guard_store = crate::bot_snapshot::store_root(&host.data_dir);
-    let guard_folder = folder.to_path_buf();
-    let guard = tauri::async_runtime::spawn_blocking(move || DryRunGuard::arm(&guard_store, &guard_folder, SnapshotLimits::default()))
-        .await
-        .map_err(|e| failed(&e.to_string()))??;
 
     let environment = if provider == "claude" {
         mighty_run::providers::claude_headless_environment(runs.catalog.environment().as_ref())
@@ -313,20 +358,49 @@ pub async fn run_dry_run(
     let mut request =
         host.processes.cli_request(Path::new(&command.binary), &args, folder, &environment).map_err(|e| failed(&e.to_string()))?;
 
+    // Review #3 & #4: fail CLOSED on macOS when `sandbox-exec` is present — if the profile cannot be built or written,
+    // refuse the Dry Run rather than launching unsandboxed.
     let mut profile_path: Option<PathBuf> = None;
+    let mut sandbox_applied = false;
     #[cfg(target_os = "macos")]
     {
         if Path::new(mighty_run::sandbox::SANDBOX_EXEC).is_file() {
             let home = mighty_history::history::user_home();
             let temp = std::env::temp_dir();
-            if let Ok(sb) = dry_run_sandbox_profile(provider, &home, folder, &temp, Some(&host.data_dir))
-                && let Ok(path) = write_temp_profile(&host.data_dir.join("sandbox"), &sb)
-            {
-                mighty_run::sandbox::wrap(&mut request, &path);
-                profile_path = Some(path);
-            }
+            let sb = dry_run_sandbox_profile(provider, &home, folder, &temp, Some(&host.data_dir))
+                .map_err(|_| locale.get("bot.dryRun.sandboxRefused"))?;
+            let path = write_temp_profile(&host.data_dir.join("sandbox"), &sb).map_err(|_| locale.get("bot.dryRun.sandboxRefused"))?;
+            mighty_run::sandbox::wrap(&mut request, &path);
+            profile_path = Some(path);
+            sandbox_applied = true;
         }
     }
+
+    // Review #1(a)-(c) & #3: arm the bounded pre/post-flight guard AFTER determining whether Seatbelt was applied.
+    let guard_mode = if sandbox_applied { DryRunGuardMode::ReportOnly } else { DryRunGuardMode::RevertWithTrash };
+    let guard_store = crate::bot_snapshot::store_root(&host.data_dir);
+    let guard_folder = folder.to_path_buf();
+    let guard = match tauri::async_runtime::spawn_blocking(move || {
+        DryRunGuard::arm(&guard_store, &guard_folder, SnapshotLimits::default(), guard_mode)
+    })
+    .await
+    .map_err(|e| failed(&e.to_string()))?
+    {
+        Ok(g) => g,
+        Err(DryRunArmError::LimitExceeded(reason)) => {
+            if let Some(p) = &profile_path {
+                let _ = std::fs::remove_file(p);
+            }
+            let detail = crate::bot_snapshot::skipped_words(&locale, &reason);
+            return Err(locale.get_with("bot.dryRun.folderTooLarge", &[("reason", &detail)]));
+        }
+        Err(DryRunArmError::Io(e)) => {
+            if let Some(p) = &profile_path {
+                let _ = std::fs::remove_file(p);
+            }
+            return Err(failed(&e));
+        }
+    };
 
     let mut child = match host.processes.spawn(request).await {
         Ok(child) => child,
@@ -334,8 +408,7 @@ pub async fn run_dry_run(
             if let Some(p) = &profile_path {
                 let _ = std::fs::remove_file(p);
             }
-            let trash = crate::platform::file_trash();
-            let _ = tauri::async_runtime::spawn_blocking(move || guard.verify_and_restore(trash.as_ref())).await;
+            let _ = tauri::async_runtime::spawn_blocking(move || guard.disarm()).await;
             return Err(failed(&e.to_string()));
         }
     };
@@ -383,11 +456,9 @@ pub async fn run_dry_run(
     control.kill();
     let _ = control.close().await;
 
-    // Always verify and restore via the filesystem guard before returning.
     let trash = crate::platform::file_trash();
-    let guard_report = tauri::async_runtime::spawn_blocking(move || guard.verify_and_restore(trash.as_ref()))
-        .await
-        .map_err(|e| failed(&e.to_string()))??;
+    let guard_report =
+        tauri::async_runtime::spawn_blocking(move || guard.verify(trash.as_ref())).await.map_err(|e| failed(&e.to_string()))??;
 
     let error_text = match errors {
         Some(task) => tokio::time::timeout(Duration::from_secs(1), task).await.ok().and_then(Result::ok).unwrap_or_default(),
@@ -416,8 +487,9 @@ pub async fn run_dry_run(
     let write_blocked = !guard_report.clean;
     if write_blocked {
         host.log.line(&format!(
-            "bot dry-run: write attempt blocked and reverted for {} ({:?})",
+            "bot dry-run: folder changes detected for {} (sandboxed={sandbox_applied}, reverted={}, paths={:?})",
             folder.display(),
+            guard_report.reverted,
             guard_report.blocked_paths
         ));
     }
@@ -427,6 +499,8 @@ pub async fn run_dry_run(
         model: answer.model.or_else(|| model.map(str::to_string)),
         cost_usd: answer.cost_usd,
         write_blocked,
+        sandboxed: sandbox_applied,
+        reverted: guard_report.reverted,
         blocked_paths: guard_report.blocked_paths,
     })
 }
@@ -464,7 +538,7 @@ async fn home_dry_run(host: &Arc<Host>, args: &Value) -> Value {
         return json!({ "error": host.locale.get("bot.dryRun.noFolder") });
     }
     let prompt = build_prompt(&handle, instructions.as_deref(), &job.action().prompt, false);
-    match run_dry_run(host, &provider, model.as_deref(), &prompt, Path::new(&folder)).await {
+    match run_dry_run(host, Some(&pane), &provider, model.as_deref(), &prompt, Path::new(&folder)).await {
         Ok(outcome) => json!({
             "ok": true,
             "jobKey": job.key,
@@ -479,6 +553,8 @@ async fn home_dry_run(host: &Arc<Host>, args: &Value) -> Value {
             "model": outcome.model,
             "costUsd": outcome.cost_usd,
             "writeBlocked": outcome.write_blocked,
+            "sandboxed": outcome.sandboxed,
+            "reverted": outcome.reverted,
             "blockedPaths": outcome.blocked_paths,
         }),
         Err(error) => json!({ "error": error }),
@@ -550,7 +626,9 @@ async fn wizard_dry_run(host: &Arc<Host>, args: &Value) -> Value {
     let model = Some(text("model")).filter(|m| !m.is_empty() && m != "default");
 
     // Resolve the target folder (without creating the bot yet).
-    let mut picked_folder_out: Option<String> = picked_existing.clone();
+    // Review #7: accept `pickedFolder` from the page ONLY if previously recorded by the host native picker.
+    let approved_picked = picked_existing.as_deref().and_then(bot_wizard::is_approved_picked_folder);
+    let mut picked_folder_out: Option<String> = approved_picked.as_ref().map(|p| p.to_string_lossy().to_string());
     let mut scratch: Option<PathBuf> = None;
     let folder: PathBuf = if let Some(ws_id) = workspace.as_deref().or(folder_of.as_deref()) {
         let found = {
@@ -565,15 +643,12 @@ async fn wizard_dry_run(host: &Arc<Host>, args: &Value) -> Value {
             return json!({ "error": locale.get_with("bot.error.noWorkspace", &[("name", ws_id)]) });
         };
         dir
-    } else if let Some(picked) = picked_existing {
-        let dir = PathBuf::from(picked);
-        if !dir.is_dir() {
-            return json!({ "error": locale.get("bot.dryRun.noFolder") });
-        }
+    } else if let Some(dir) = approved_picked {
         dir
     } else if args.get("pickFolder").and_then(Value::as_bool) == Some(true) {
         match crate::frame::pick_folder_path(host).await {
             Some(dir) => {
+                bot_wizard::remember_picked_folder(&dir);
                 picked_folder_out = Some(dir.to_string_lossy().to_string());
                 dir
             }
@@ -590,7 +665,7 @@ async fn wizard_dry_run(host: &Arc<Host>, args: &Value) -> Value {
     };
 
     let dry_prompt = build_prompt(&handle, instructions.as_deref(), &task_prompt, scratch.is_some());
-    let result = run_dry_run(host, &provider, model.as_deref(), &dry_prompt, &folder).await;
+    let result = run_dry_run(host, None, &provider, model.as_deref(), &dry_prompt, &folder).await;
     if let Some(dir) = scratch {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -604,6 +679,8 @@ async fn wizard_dry_run(host: &Arc<Host>, args: &Value) -> Value {
             "model": outcome.model,
             "costUsd": outcome.cost_usd,
             "writeBlocked": outcome.write_blocked,
+            "sandboxed": outcome.sandboxed,
+            "reverted": outcome.reverted,
             "blockedPaths": outcome.blocked_paths,
             "pickedFolder": picked_folder_out,
         }),
@@ -669,7 +746,7 @@ mod tests {
             return;
         }
         let root = std::env::temp_dir().join(format!("mighty-dryrun-sb-{}", uuid::Uuid::new_v4().simple()));
-        let folder = root.join("bot-docs");
+        let folder = root.join("bots").join("bot-docs");
         let sb_dir = root.join("profiles");
         std::fs::create_dir_all(&folder).unwrap();
         let original = folder.join("existing.txt");
@@ -701,6 +778,51 @@ mod tests {
         // Every write/create/delete was denied by the OS sandbox: disk is 100% unchanged!
         assert_eq!(std::fs::read_to_string(&original).unwrap(), "original content\n");
         assert!(!folder.join("evil.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Review #3 & #4: sandbox profile refuses home, root, ancestors of secrets/data_dir, arbitrary data_dir subdirs,
+    /// and paths with quotes/backslashes; ordinary folders do NOT emit a re-opening `allow file-read*`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_dry_run_sandbox_refuses_unsafe_folders_and_does_not_reopen_secrets() {
+        let root = std::env::temp_dir().join(format!("mighty-dryrun-sec-{}", uuid::Uuid::new_v4().simple()));
+        let fake_home = root.join("home");
+        let ssh_dir = fake_home.join(".ssh");
+        let data_dir = fake_home.join("Library/Application Support/MightyCode");
+        let bot_dir = data_dir.join("bots/tidy");
+        let snapshots_dir = data_dir.join("bot-snapshots");
+        let docs_dir = fake_home.join("Documents/Notes");
+        let bad_quote_dir = root.join("bad\"quote");
+        let temp = std::env::temp_dir();
+
+        for d in [&ssh_dir, &bot_dir, &snapshots_dir, &docs_dir, &bad_quote_dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+
+        // Refused: root, home, ancestor of data_dir, data_dir itself, inside data_dir outside bots/, secret path, quote path.
+        assert!(dry_run_sandbox_profile("claude", &fake_home, Path::new("/"), &temp, Some(&data_dir)).is_err());
+        assert!(dry_run_sandbox_profile("claude", &fake_home, &fake_home, &temp, Some(&data_dir)).is_err());
+        assert!(dry_run_sandbox_profile("claude", &fake_home, &fake_home.join("Library"), &temp, Some(&data_dir)).is_err());
+        assert!(dry_run_sandbox_profile("claude", &fake_home, &data_dir, &temp, Some(&data_dir)).is_err());
+        assert!(dry_run_sandbox_profile("claude", &fake_home, &snapshots_dir, &temp, Some(&data_dir)).is_err());
+        assert!(dry_run_sandbox_profile("claude", &fake_home, &ssh_dir, &temp, Some(&data_dir)).is_err());
+        assert!(dry_run_sandbox_profile("claude", &fake_home, &bad_quote_dir, &temp, Some(&data_dir)).is_err());
+
+        // Allowed: ordinary docs folder outside data_dir -> denies writes, does NOT emit a trailing allow file-read*.
+        let docs_profile = dry_run_sandbox_profile("claude", &fake_home, &docs_dir, &temp, Some(&data_dir)).unwrap();
+        let docs_canon = std::fs::canonicalize(&docs_dir).unwrap();
+        let tail = docs_profile.split(";; MC-179:").nth(1).unwrap();
+        assert!(!tail.contains("allow file-read*"), "ordinary folder must not emit trailing allow file-read*: {tail}");
+        assert!(tail.contains(&format!("(deny file-write* (subpath \"{}\"))", docs_canon.display())));
+
+        // Allowed: standalone bot folder `<data_dir>/bots/tidy` -> emits allow file-read* AND deny file-write*.
+        let bot_profile = dry_run_sandbox_profile("claude", &fake_home, &bot_dir, &temp, Some(&data_dir)).unwrap();
+        let bot_canon = std::fs::canonicalize(&bot_dir).unwrap();
+        let bot_tail = bot_profile.split(";; MC-179:").nth(1).unwrap();
+        assert!(bot_tail.contains(&format!("(allow file-read* (subpath \"{}\"))", bot_canon.display())));
+        assert!(bot_tail.contains(&format!("(deny file-write* (subpath \"{}\"))", bot_canon.display())));
 
         let _ = std::fs::remove_dir_all(&root);
     }
