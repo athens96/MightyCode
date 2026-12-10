@@ -71,7 +71,7 @@ pub fn env(host: &Host) -> Env {
 }
 
 /// A push to the page, written to the dump as sent; false (and dropped) while the page is not ready.
-fn post(host: &Host, kind: &str, json: String) -> bool {
+fn post_keyed(host: &Host, kind: &str, key: Option<String>, json: String) -> bool {
     let view = host.view();
     if !view.ready {
         return false;
@@ -79,15 +79,22 @@ fn post(host: &Host, kind: &str, json: String) -> bool {
     if let Some(file) = lock(&of(host).dump).as_mut() {
         let _ = writeln!(file, "{json}");
     }
-    host.push(&view, kind, json);
+    match key {
+        Some(key) => host.push_keyed(&view, kind, key, json),
+        None => host.push(&view, kind, json),
+    }
     true
+}
+
+fn post(host: &Host, kind: &str, json: String) -> bool {
+    post_keyed(host, kind, None, json)
 }
 
 /// `PushNative`: the surface read again and pushed when its text changed, posted under the surface's own lock (review M1: a close
 /// never overtakes it).
 pub fn render(host: &Host, id: &str) {
     let env = env(host);
-    of(host).surfaces.render_to(id, &env, |push| post(host, "native", push));
+    of(host).surfaces.render_to(id, &env, |push| post_keyed(host, "native", Some(id.to_string()), push));
 }
 
 /// `native::touch`: a surface whose model changed outside an input (a read finished, a timer) is read again now instead of on the
@@ -106,7 +113,7 @@ pub fn open(host: &Host, id: &str, place: Place, model: Box<dyn SurfaceModel>) {
 /// `CloseNativeSurface`: its `native{id}` push when it was open.
 pub fn close(host: &Host, id: &str) {
     of(host).surfaces.close(id, |push| {
-        post(host, "native", push);
+        post_keyed(host, "native", Some(id.to_string()), push);
     });
 }
 

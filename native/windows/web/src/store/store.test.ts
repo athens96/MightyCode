@@ -367,3 +367,61 @@ describe('aim (MC-90)', () => {
     expect(reduce(again, { kind: 'aim', paneId: 'p2' }).aimed).toEqual({ paneId: 'p2', seq: 3 });
   });
 });
+
+describe('MC-301 delta revisions, resync, and frame batching', () => {
+  it('tracks contiguous revisions, ignores stale deltas, flags resync on gaps or missing targets, and clears on snapshot', () => {
+    const base = reduce(emptyState, { kind: 'snapshot', rev: 1, snapshot: devSnapshot() });
+    expect(base.snapshotRev).toBe(1);
+    expect(base.needsResync).toBeUndefined();
+    const id = base.snapshot!.sessions[0]!.id;
+
+    // Contiguous delta advances rev cleanly.
+    const rev2 = reduce(base, { kind: 'delta', rev: 2, baseRev: 1, sessions: [{ id, set: { title: 'Updated' } }], removed: [] });
+    expect(rev2.snapshotRev).toBe(2);
+    expect(rev2.needsResync).toBeUndefined();
+    expect(rev2.snapshot!.sessions[0]!.title).toBe('Updated');
+
+    // Stale delta (rev <= snapshotRev) is ignored.
+    const stale = reduce(rev2, { kind: 'delta', rev: 2, baseRev: 1, sessions: [{ id, set: { title: 'Old' } }], removed: [] });
+    expect(stale).toBe(rev2);
+
+    // Revision gap (baseRev !== snapshotRev) flags needsResync without mutating snapshot.
+    const gap = reduce(rev2, { kind: 'delta', rev: 4, baseRev: 3, sessions: [{ id, set: { title: 'Skipped' } }], removed: [] });
+    expect(gap.needsResync).toBe(true);
+    expect(gap.snapshot).toBe(rev2.snapshot);
+    expect(gap.snapshotRev).toBe(2);
+
+    // Target id missing for an append patch also flags needsResync.
+    const missingTarget = reduce(rev2, {
+      kind: 'delta',
+      rev: 3,
+      baseRev: 2,
+      sessions: [{ id, logs: { appended: [{ id: 'does-not-exist', append: 'x' }] } }],
+      removed: [],
+    });
+    expect(missingTarget.needsResync).toBe(true);
+    expect(missingTarget.snapshot).toBe(rev2.snapshot);
+
+    // Full snapshot clears needsResync and updates snapshotRev.
+    const recovered = reduce(gap, { kind: 'snapshot', rev: 5, snapshot: devSnapshot() });
+    expect(recovered.needsResync).toBeUndefined();
+    expect(recovered.snapshotRev).toBe(5);
+  });
+
+  it('coalesces subscriber notifications inside Store.batch()', () => {
+    const store = new Store();
+    let notifications = 0;
+    store.subscribe(() => { notifications += 1; });
+
+    store.batch(() => {
+      store.dispatch({ kind: 'snapshot', rev: 1, snapshot: devSnapshot() });
+      const id = store.getState().snapshot!.sessions[0]!.id;
+      store.dispatch({ kind: 'delta', rev: 2, baseRev: 1, sessions: [{ id, set: { title: 'Batched' } }], removed: [] });
+      store.dispatch({ kind: 'event', event: { sessionId: id, type: 'activity', activity: { id: 'a1', provider: 'claude', kind: 'tool', state: 'running', summary: 'read' } } });
+    });
+
+    expect(notifications).toBe(1);
+    expect(store.getState().snapshot!.sessions[0]!.title).toBe('Batched');
+    expect(store.getState().activities[store.getState().snapshot!.sessions[0]!.id]?.id).toBe('a1');
+  });
+});

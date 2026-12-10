@@ -331,6 +331,7 @@ pub fn flush(host: &Host) {
         return;
     }
     let ids: Vec<String> = view.panes.keys().cloned().collect();
+    let visible = crate::host::visible_panes(&mut view);
     for id in ids {
         let Some(session) = view.snapshot.session(&id).cloned() else {
             view.panes.remove(&id);
@@ -351,6 +352,14 @@ pub fn flush(host: &Host) {
         if !ui.dirty && !ticked && ui.seen.as_ref().is_some_and(|seen| Arc::ptr_eq(seen, &session)) {
             continue;
         }
+        // MC-301: skip rebuilding composer/cards for hidden panes when only streaming logs/graphRuns changed.
+        if !ui.dirty
+            && !ticked
+            && visible.as_ref().is_some_and(|vis| !vis.contains(&id))
+            && ui.seen.as_ref().is_some_and(|seen| seen.same_non_list_fields(&session))
+        {
+            continue;
+        }
         ui.dirty = false;
         ui.seen = Some(session);
         if let Some(state) = composer_state(host, &mut view, &id) {
@@ -359,7 +368,7 @@ pub fn flush(host: &Host) {
                 && ui.composer_sent.as_deref() != Some(text.as_str())
             {
                 ui.composer_sent = Some(text.clone());
-                host.push(&view, "composer", format!("{{\"kind\":\"composer\",\"state\":{text}}}"));
+                host.push_keyed(&view, "composer", id.clone(), format!("{{\"kind\":\"composer\",\"state\":{text}}}"));
             }
         }
         if let Some((cards, ticks)) = cards_of(host, &mut view, &id) {
@@ -369,7 +378,7 @@ pub fn flush(host: &Host) {
             if ui.cards_sent.as_deref() != Some(text.as_str()) {
                 ui.cards_sent = Some(text.clone());
                 let pane = serde_json::to_string(&id).unwrap_or_default();
-                host.push(&view, "cards", format!("{{\"kind\":\"cards\",\"paneId\":{pane},\"cards\":{text}}}"));
+                host.push_keyed(&view, "cards", id.clone(), format!("{{\"kind\":\"cards\",\"paneId\":{pane},\"cards\":{text}}}"));
             }
         }
     }

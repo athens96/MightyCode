@@ -35,4 +35,32 @@ describe('Bridge', () => {
     deliver({ kind: 'delta', sessions: [], removed: [] });
     expect(pushed).toEqual([{ kind: 'delta', sessions: [], removed: [] }]);
   });
+
+  it('unpacks frame batches in exact order (pushes and results) and invokes onBatch once', async () => {
+    const { port, deliver } = fakePort();
+    const bridge = new Bridge(port);
+    const order: string[] = [];
+    let batchCalls = 0;
+    bridge.onBatch((run) => {
+      batchCalls += 1;
+      order.push('batch:start');
+      run();
+      order.push('batch:end');
+    });
+    bridge.onPush((message) => order.push(`push:${message.kind}`));
+    const pending = bridge.call<string>('ready');
+
+    deliver({
+      kind: 'batch',
+      messages: [
+        { kind: 'snapshot', rev: 1, snapshot: { version: 1, workspaces: [], sessions: [] } },
+        { kind: 'delta', rev: 2, baseRev: 1, sessions: [], removed: [] },
+        { kind: 'result', id: 1, ok: true, value: 'ok' },
+      ],
+    });
+
+    await expect(pending).resolves.toBe('ok');
+    expect(batchCalls).toBe(1);
+    expect(order).toEqual(['batch:start', 'push:snapshot', 'push:delta', 'batch:end']);
+  });
 });
