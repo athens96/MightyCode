@@ -129,9 +129,19 @@ export interface VirtualListResult<T> extends ListWindow {
   scrollToIndex: (index: number, align?: 'nearest' | 'center') => void;
 }
 
+/** Measures an element's outer vertical footprint including vertical margins when present. */
+function measureOuterBlockSize(el: HTMLElement, record: ResizeObserverEntry): number {
+  const borderBox = Math.ceil(record.borderBoxSize?.[0]?.blockSize ?? el.offsetHeight);
+  if (typeof getComputedStyle !== 'function') return borderBox;
+  const style = getComputedStyle(el);
+  const mt = Number.parseFloat(style.marginTop) || 0;
+  const mb = Number.parseFloat(style.marginBottom) || 0;
+  return Math.ceil(borderBox + mt + mb);
+}
+
 /**
  * Windowing hook for long lists (> `threshold` rows). Measures rendered rows via `ResizeObserver`
- * into a `HeightCache` and keeps keyboard navigation & scroll-to-item responsive.
+ * into a `HeightCache` and provides a referentially stable `scrollToIndex` callback.
  */
 export function useVirtualList<T>({
   items,
@@ -162,7 +172,7 @@ export function useVirtualList<T>({
         const el = record.target as HTMLElement;
         const key = el.dataset.vkey;
         if (!key || !el.isConnected) continue;
-        const measured = Math.ceil(record.borderBoxSize?.[0]?.blockSize ?? el.offsetHeight);
+        const measured = measureOuterBlockSize(el, record);
         if (measured > 0 && heights.set(key, widthRef.current, measured)) changed = true;
       }
       if (!changed) return;
@@ -246,18 +256,40 @@ export function useVirtualList<T>({
     return out;
   }, [items, win.start, win.end, getKey]);
 
+  // Keep latest render values in a ref so `scrollToIndex` has a permanently stable identity
+  // and never re-triggers caller effects when scrolling updates `view` or `win.offsets`.
+  const latestRef = useRef({
+    items,
+    getKey,
+    estimateHeight,
+    offsets: win.offsets,
+    viewHeight: view.height,
+    rootRef,
+    scrollRef,
+  });
+  latestRef.current = {
+    items,
+    getKey,
+    estimateHeight,
+    offsets: win.offsets,
+    viewHeight: view.height,
+    rootRef,
+    scrollRef,
+  };
+
   const scrollToIndex = useCallback((index: number, align: 'nearest' | 'center' = 'nearest') => {
-    const root = rootRef?.current ?? scrollRef?.current ?? null;
-    const scroller = scrollRef?.current ?? scrollerRef.current ?? findScrollContainer(root);
+    const latest = latestRef.current;
+    const root = latest.rootRef?.current ?? latest.scrollRef?.current ?? null;
+    const scroller = latest.scrollRef?.current ?? scrollerRef.current ?? findScrollContainer(root);
     if (!scroller) return;
-    const offsets = win.offsets ?? listOffsets(items, (item, i) => heights.get(getKey(item, i), widthRef.current) ?? estimateHeight(item, i));
+    const offsets = latest.offsets ?? listOffsets(latest.items, (item, i) => heights.get(latest.getKey(item, i), widthRef.current) ?? latest.estimateHeight(item, i));
     const origin = root && root !== scroller ? offsetTopInScroller(root, scroller) : 0;
     const localScrollTop = Math.max(0, scroller.scrollTop - origin);
-    const viewportHeight = scroller.clientHeight > 0 ? scroller.clientHeight : view.height;
+    const viewportHeight = scroller.clientHeight > 0 ? scroller.clientHeight : latest.viewHeight;
     const nextLocal = scrollTopForIndex(offsets, index, localScrollTop, viewportHeight, align);
     scroller.scrollTop = origin + nextLocal;
     setView((prev) => (prev.top === nextLocal ? prev : { ...prev, top: nextLocal }));
-  }, [rootRef, scrollRef, win.offsets, items, heights, getKey, estimateHeight, view.height]);
+  }, [heights]);
 
   return { ...win, visibleItems, observeRow, scrollToIndex };
 }

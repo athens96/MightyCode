@@ -17,6 +17,7 @@ import {
   highlightCache,
   highlightCacheKey,
   highlightable,
+  mergeStreamedLines,
   plainLines,
   requestHighlight,
   resetHighlightWorkerForTests,
@@ -141,7 +142,7 @@ describe('Shiki worker, bounded LRU cache, and streaming debounce (MC-303)', () 
     expect(cache.bytes).toBe(0);
   });
 
-  it('debounces rapid streamed chunks so re-colouring runs at most once per interval', () => {
+  it('throttles rapid streamed chunks with max-wait so colouring runs at least every interval during continuous streaming', () => {
     vi.useFakeTimers();
     const calls: string[] = [];
     const debouncer = createHighlightDebouncer<string>((text) => calls.push(text), 120);
@@ -150,20 +151,61 @@ describe('Shiki worker, bounded LRU cache, and streaming debounce (MC-303)', () 
     debouncer.schedule('const a = 1;', true);
     expect(calls).toEqual(['const a = 1;']);
 
-    // Streaming 10 rapid chunks within 90ms coalesces into one call after 120ms.
+    // Streaming 10 rapid chunks every 25ms (250ms total): max-wait fires during the stream, never starved!
     for (let i = 1; i <= 10; i++) {
       debouncer.schedule(`const a = ${i};`, false);
-      vi.advanceTimersByTime(10);
+      vi.advanceTimersByTime(25);
     }
-    expect(calls).toHaveLength(1);
+    expect(calls.length).toBeGreaterThanOrEqual(2);
     vi.advanceTimersByTime(120);
-    expect(calls).toEqual(['const a = 1;', 'const a = 10;']);
+    expect(calls[calls.length - 1]).toBe('const a = 10;');
 
     // Cancel drops queued work cleanly.
+    const countBeforeCancel = calls.length;
     debouncer.schedule('const cancelled = true;', false);
     debouncer.cancel();
     vi.advanceTimersByTime(200);
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(countBeforeCancel);
+  });
+
+  it('merges previous highlighted prefix lines with newly streamed plain tail without losing colour', () => {
+    const prev = [[{ text: 'const', color: '#c678dd' }, { text: ' a = 1;' }]];
+    const sameLine = mergeStreamedLines('const a = 1;', prev, 'const a = 1; // ok');
+    expect(sameLine).toEqual([
+      [{ text: 'const', color: '#c678dd' }, { text: ' a = 1;' }, { text: ' // ok' }],
+    ]);
+
+    const multiLine = mergeStreamedLines('const a = 1;', prev, 'const a = 1;\nconst b = 2;');
+    expect(multiLine).toEqual([
+      [{ text: 'const', color: '#c678dd' }, { text: ' a = 1;' }],
+      [{ text: 'const b = 2;' }],
+    ]);
+
+    // Non-prefix edit falls back cleanly to plain lines.
+    expect(mergeStreamedLines('const a = 1;', prev, 'let z = 9;')).toEqual([[{ text: 'let z = 9;' }]]);
+  });
+
+  it('falls back to main-thread Shiki highlighter for pending requests when the Worker errors', async () => {
+    const errorListeners: (() => void)[] = [];
+    let terminated = false;
+    const failingWorker: HighlightWorkerLike = {
+      postMessage() {
+        queueMicrotask(() => {
+          for (const listener of errorListeners) listener();
+        });
+      },
+      addEventListener(type, listener) {
+        if (type === 'error') errorListeners.push(listener as () => void);
+      },
+      terminate() { terminated = true; },
+    };
+
+    setHighlightWorkerFactoryForTests(() => failingWorker);
+    const lines = await requestHighlight('const recovered: boolean = true;', 'typescript', CODE_THEME, 'pane-err');
+    expect(terminated).toBe(true);
+    expect(lines).not.toBeNull();
+    expect(lines![0]!.some((run) => Boolean(run.color))).toBe(true);
+    expect(lines![0]!.map((run) => run.text).join('')).toBe('const recovered: boolean = true;');
   });
 
   it('offloads highlighting to the Web Worker when available, deduplicates in-flight calls, and caches results', async () => {

@@ -1,7 +1,7 @@
 // Git Workbench panel (MC-5): branch switching/creation, file & hunk staging/unstaging,
 // interactive unified diff viewer, pre-commit secret guard, one-shot AI Conventional Commit
 // drafting, multi-file or staged commit, push, PR/MR lifecycle, and 1-click CI failure fix loop.
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices, useStoreSelector } from '../app/context';
 import { useVirtualList } from '../conversation/virtualList';
@@ -83,37 +83,19 @@ export function GitFilesList({
     enabled: virtualize,
   });
 
-  useEffect(() => {
-    if (!list.windowed || !activeFilePath) return;
-    const index = files.findIndex((file) => file.path === activeFilePath);
-    if (index >= 0) list.scrollToIndex(index, 'nearest');
-  }, [list.windowed, list.scrollToIndex, activeFilePath, files]);
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  const windowedRef = useRef(list.windowed);
+  windowedRef.current = list.windowed;
+  const lastActiveRef = useRef<string | null>(null);
 
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (files.length === 0) return;
-    const target = event.target as HTMLElement | null;
-    if (target && (target.tagName === 'INPUT' || target.tagName === 'BUTTON')) return;
-    if (event.key === ' ' && activeFilePath) {
-      const current = files.find((f) => f.path === activeFilePath);
-      if (current && !current.conflicted && !busy) {
-        event.preventDefault();
-        onToggleChecked(current.path, !selectedPaths.has(current.path));
-      }
-      return;
-    }
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
-    event.preventDefault();
-    const currentIndex = activeFilePath ? files.findIndex((f) => f.path === activeFilePath) : -1;
-    let nextIndex = currentIndex;
-    if (event.key === 'ArrowDown') nextIndex = currentIndex < 0 ? 0 : Math.min(files.length - 1, currentIndex + 1);
-    else if (event.key === 'ArrowUp') nextIndex = currentIndex < 0 ? files.length - 1 : Math.max(0, currentIndex - 1);
-    else if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = files.length - 1;
-    if (nextIndex < 0 || nextIndex >= files.length) return;
-    const nextFile = files[nextIndex]!;
-    if (list.windowed) list.scrollToIndex(nextIndex, 'nearest');
-    onSelectFile(nextFile.path);
-  };
+  useEffect(() => {
+    if (activeFilePath === lastActiveRef.current) return;
+    lastActiveRef.current = activeFilePath;
+    if (!windowedRef.current || !activeFilePath) return;
+    const index = filesRef.current.findIndex((file) => file.path === activeFilePath);
+    if (index >= 0) list.scrollToIndex(index, 'nearest');
+  }, [activeFilePath, list.scrollToIndex]);
 
   const renderRow = (file: GitWorkbenchFile) => {
     const isCurrent = activeFilePath === file.path;
@@ -181,11 +163,9 @@ export function GitFilesList({
       className="git-wb-files-list"
       ref={scrollRef}
       role="listbox"
-      tabIndex={0}
       aria-label={label}
       data-windowed={list.windowed ? '1' : undefined}
       data-total-count={files.length}
-      onKeyDown={onKeyDown}
     >
       {loading ? (
         <DialogLoading rows={4} />
@@ -208,16 +188,82 @@ export function GitFilesList({
 
 type DiffHunk = GitWorkbenchDiff['hunks'][number];
 type DiffLine = DiffHunk['lines'][number];
-type DiffRow =
-  | { kind: 'hunk'; key: string; hunk: DiffHunk }
-  | { kind: 'line'; key: string; line: DiffLine };
 
-function estimateDiffRowHeight(row: DiffRow): number {
-  return row.kind === 'hunk' ? 32 : 20;
+const ESTIMATED_DIFF_LINE_HEIGHT = 20;
+
+/** Single `.git-wb-hunk` card; windows its lines against the parent `.git-wb-diff-scroll` scroller when > 50 lines. */
+function GitDiffHunkCard({
+  hunk,
+  activeFile,
+  viewingStagedDiff,
+  busy,
+  stageHunkLabel,
+  unstageHunkLabel,
+  onStageOrUnstageHunk,
+  diffScrollRef,
+}: {
+  hunk: DiffHunk;
+  activeFile: GitWorkbenchFile;
+  viewingStagedDiff: boolean;
+  busy: boolean;
+  stageHunkLabel: string;
+  unstageHunkLabel: string;
+  onStageOrUnstageHunk: (rawPatch: string, unstage: boolean) => void;
+  diffScrollRef: RefObject<HTMLDivElement | null>;
+}) {
+  const linesRef = useRef<HTMLDivElement>(null);
+  const getLineKey = useCallback((_line: DiffLine, index: number) => `${hunk.index}:${index}`, [hunk.index]);
+  const estimateLine = useCallback(() => ESTIMATED_DIFF_LINE_HEIGHT, []);
+  const linesList = useVirtualList({
+    items: hunk.lines,
+    getKey: getLineKey,
+    estimateHeight: estimateLine,
+    scrollRef: diffScrollRef,
+    rootRef: linesRef,
+  });
+
+  const renderLine = (line: DiffLine, lineIdx: number, observe?: (el: HTMLElement | null) => (() => void) | undefined, vkey?: string) => (
+    <div key={vkey ?? lineIdx} className={`git-wb-diff-line kind-${line.kind}`} data-vkey={vkey} ref={observe}>
+      <span className="git-wb-gutter">{line.oldLine ?? ''}</span>
+      <span className="git-wb-gutter">{line.newLine ?? ''}</span>
+      <span className="git-wb-op">{line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}</span>
+      <span className="git-wb-code selectable">{line.text}</span>
+    </div>
+  );
+
+  return (
+    <div className="git-wb-hunk" data-testid={`git-hunk-${hunk.index}`} style={{ flex: 'none' }}>
+      <div className="git-wb-hunk-bar">
+        <span className="git-wb-hunk-header mono">{hunk.header}</span>
+        {!activeFile.conflicted && hunk.rawPatch.length > 0 && (
+          <button
+            type="button"
+            className="btn git-wb-hunk-btn"
+            data-testid={`git-hunk-action-${hunk.index}`}
+            disabled={busy}
+            onClick={() => onStageOrUnstageHunk(hunk.rawPatch, viewingStagedDiff)}
+          >
+            <Icon name={viewingStagedDiff ? 'minus' : 'plus'} size={11} weight={2.2} />
+            <span>{viewingStagedDiff ? unstageHunkLabel : stageHunkLabel}</span>
+          </button>
+        )}
+      </div>
+      <div
+        className="git-wb-hunk-lines mono"
+        ref={linesRef}
+        data-windowed={linesList.windowed ? '1' : undefined}
+        style={linesList.windowed ? { flex: 'none', paddingTop: linesList.topPad, paddingBottom: linesList.bottomPad } : { flex: 'none' }}
+      >
+        {linesList.windowed
+          ? linesList.visibleItems.map(({ item, index, key }) => renderLine(item, index, linesList.observeRow, key))
+          : hunk.lines.map((line, lineIdx) => renderLine(line, lineIdx))}
+      </div>
+    </div>
+  );
 }
 
-/** Windowed unified diff viewer for large file diffs (> 50 lines across hunks). */
-function GitDiffBody({
+/** Windowed unified diff viewer keeping per-hunk `.git-wb-hunk` cards and `.git-wb-diff-scroll` as the sole vertical scroller. */
+export function GitDiffBody({
   diff,
   activeFile,
   diffLoading,
@@ -239,97 +285,57 @@ function GitDiffBody({
   onStageOrUnstageHunk: (rawPatch: string, unstage: boolean) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
-  const rows = useMemo<DiffRow[]>(() => {
-    if (!diff || diff.binary || diff.hunks.length === 0) return [];
-    const out: DiffRow[] = [];
-    for (const hunk of diff.hunks) {
-      out.push({ kind: 'hunk', key: 'h:' + hunk.index, hunk });
-      for (let lineIdx = 0; lineIdx < hunk.lines.length; lineIdx++) {
-        out.push({ kind: 'line', key: `l:${hunk.index}:${lineIdx}`, line: hunk.lines[lineIdx]! });
-      }
-    }
-    return out;
-  }, [diff]);
-  const getKey = useCallback((row: DiffRow) => row.key, []);
-  const list = useVirtualList({
-    items: rows,
-    getKey,
-    estimateHeight: estimateDiffRowHeight,
+  const hunks = useMemo<readonly DiffHunk[]>(
+    () => (!diff || diff.binary ? [] : diff.hunks),
+    [diff],
+  );
+  const getHunkKey = useCallback((hunk: DiffHunk) => 'h:' + hunk.index, []);
+  const estimateHunkHeight = useCallback(
+    (hunk: DiffHunk) => 34 + hunk.lines.length * ESTIMATED_DIFF_LINE_HEIGHT + 8,
+    [],
+  );
+  const hunkList = useVirtualList({
+    items: hunks,
+    getKey: getHunkKey,
+    estimateHeight: estimateHunkHeight,
     scrollRef,
   });
+
+  const renderHunk = (hunk: DiffHunk) => (
+    <GitDiffHunkCard
+      key={hunk.index}
+      hunk={hunk}
+      activeFile={activeFile}
+      viewingStagedDiff={viewingStagedDiff}
+      busy={busy}
+      stageHunkLabel={stageHunkLabel}
+      unstageHunkLabel={unstageHunkLabel}
+      onStageOrUnstageHunk={onStageOrUnstageHunk}
+      diffScrollRef={scrollRef}
+    />
+  );
 
   return (
     <div
       className="git-wb-diff-scroll"
       ref={scrollRef}
       data-testid="git-diff-viewer"
-      data-windowed={list.windowed ? '1' : undefined}
+      data-windowed={hunkList.windowed ? '1' : undefined}
     >
       {diffLoading ? (
         <DialogLoading rows={3} />
-      ) : !diff || diff.binary || diff.hunks.length === 0 ? (
+      ) : !diff || diff.binary || hunks.length === 0 ? (
         <div className="git-wb-empty">{emptyLabel}</div>
-      ) : list.windowed ? (
-        <div className="git-wb-hunk-lines mono" style={{ paddingTop: list.topPad, paddingBottom: list.bottomPad }}>
-          {list.visibleItems.map(({ item, key }) => (
-            <div key={key} data-vkey={key} ref={list.observeRow}>
-              {item.kind === 'hunk' ? (
-                <div className="git-wb-hunk-bar" data-testid={`git-hunk-${item.hunk.index}`}>
-                  <span className="git-wb-hunk-header mono">{item.hunk.header}</span>
-                  {!activeFile.conflicted && item.hunk.rawPatch.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn git-wb-hunk-btn"
-                      data-testid={`git-hunk-action-${item.hunk.index}`}
-                      disabled={busy}
-                      onClick={() => onStageOrUnstageHunk(item.hunk.rawPatch, viewingStagedDiff)}
-                    >
-                      <Icon name={viewingStagedDiff ? 'minus' : 'plus'} size={11} weight={2.2} />
-                      <span>{viewingStagedDiff ? unstageHunkLabel : stageHunkLabel}</span>
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className={`git-wb-diff-line kind-${item.line.kind}`}>
-                  <span className="git-wb-gutter">{item.line.oldLine ?? ''}</span>
-                  <span className="git-wb-gutter">{item.line.newLine ?? ''}</span>
-                  <span className="git-wb-op">{item.line.kind === 'add' ? '+' : item.line.kind === 'del' ? '-' : ' '}</span>
-                  <span className="git-wb-code selectable">{item.line.text}</span>
-                </div>
-              )}
+      ) : hunkList.windowed ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)', flex: 'none', paddingTop: hunkList.topPad, paddingBottom: hunkList.bottomPad }}>
+          {hunkList.visibleItems.map(({ item: hunk, key }) => (
+            <div key={key} data-vkey={key} ref={hunkList.observeRow} style={{ flex: 'none' }}>
+              {renderHunk(hunk)}
             </div>
           ))}
         </div>
       ) : (
-        diff.hunks.map((hunk) => (
-          <div key={hunk.index} className="git-wb-hunk" data-testid={`git-hunk-${hunk.index}`}>
-            <div className="git-wb-hunk-bar">
-              <span className="git-wb-hunk-header mono">{hunk.header}</span>
-              {!activeFile.conflicted && hunk.rawPatch.length > 0 && (
-                <button
-                  type="button"
-                  className="btn git-wb-hunk-btn"
-                  data-testid={`git-hunk-action-${hunk.index}`}
-                  disabled={busy}
-                  onClick={() => onStageOrUnstageHunk(hunk.rawPatch, viewingStagedDiff)}
-                >
-                  <Icon name={viewingStagedDiff ? 'minus' : 'plus'} size={11} weight={2.2} />
-                  <span>{viewingStagedDiff ? unstageHunkLabel : stageHunkLabel}</span>
-                </button>
-              )}
-            </div>
-            <div className="git-wb-hunk-lines mono">
-              {hunk.lines.map((line, lineIdx) => (
-                <div key={lineIdx} className={`git-wb-diff-line kind-${line.kind}`}>
-                  <span className="git-wb-gutter">{line.oldLine ?? ''}</span>
-                  <span className="git-wb-gutter">{line.newLine ?? ''}</span>
-                  <span className="git-wb-op">{line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}</span>
-                  <span className="git-wb-code selectable">{line.text}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        ))
+        hunks.map(renderHunk)
       )}
     </div>
   );

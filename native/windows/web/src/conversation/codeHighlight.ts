@@ -73,6 +73,31 @@ export function plainLines(text: string): CodeRun[][] {
   return text.split(/\r?\n/).map((line) => (line.length > 0 ? [{ text: line }] : []));
 }
 
+/**
+ * Keeps previously highlighted lines for the already-coloured prefix of a growing streamed code block
+ * and appends plain runs for the newly arrived tail, preventing colour flicker until the next highlight arrives.
+ */
+export function mergeStreamedLines(
+  prevCode: string,
+  prevLines: readonly (readonly CodeRun[])[],
+  nextCode: string,
+): CodeRun[][] {
+  if (nextCode === prevCode) return prevLines.map((line) => [...line]);
+  if (prevCode.length === 0 || prevLines.length === 0 || !nextCode.startsWith(prevCode)) {
+    return plainLines(nextCode);
+  }
+  const tail = nextCode.slice(prevCode.length);
+  const tailLines = plainLines(tail);
+  const out: CodeRun[][] = prevLines.slice(0, -1).map((line) => [...line]);
+  const lastPrev = prevLines[prevLines.length - 1] ?? [];
+  const firstTail = tailLines[0] ?? [];
+  out.push([...lastPrev, ...firstTail]);
+  for (let i = 1; i < tailLines.length; i++) {
+    out.push(tailLines[i]!);
+  }
+  return out;
+}
+
 // ── hashing & bounded LRU cache (keyed by language, theme, text hash) ──
 
 /** Fast deterministic dual-32-bit FNV-1a hash + length for cache keys. */
@@ -236,8 +261,9 @@ export interface HighlightDebouncer<T> {
 }
 
 /**
- * Coalesces rapid re-highlight requests from a growing streamed code block so colouring runs
- * at most once per `delayMs` instead of on every streamed chunk.
+ * Throttles rapid re-highlight requests from a growing streamed code block with a `delayMs` max-wait:
+ * runs immediately when `immediate=true`, otherwise guarantees at least one run every `delayMs` during
+ * a continuous stream plus a trailing run for the final chunk.
  */
 export function createHighlightDebouncer<T>(
   run: (value: T) => void,
@@ -245,6 +271,7 @@ export function createHighlightDebouncer<T>(
 ): HighlightDebouncer<T> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let queued: { value: T } | null = null;
+  let burstStart: number | null = null;
 
   const clear = () => {
     if (timer !== null) {
@@ -253,34 +280,45 @@ export function createHighlightDebouncer<T>(
     }
   };
 
+  const fire = () => {
+    clear();
+    burstStart = null;
+    const latest = queued;
+    queued = null;
+    if (latest) run(latest.value);
+  };
+
   return {
     get pending(): boolean {
       return timer !== null;
     },
     schedule(value: T, immediate = false): void {
-      clear();
       if (immediate || delayMs <= 0) {
+        clear();
+        burstStart = null;
         queued = null;
         run(value);
         return;
       }
       queued = { value };
-      timer = setTimeout(() => {
-        timer = null;
-        const latest = queued;
-        queued = null;
-        if (latest) run(latest.value);
-      }, delayMs);
+      const now = Date.now();
+      if (burstStart === null) burstStart = now;
+      const elapsed = now - burstStart;
+      if (elapsed >= delayMs) {
+        fire();
+        return;
+      }
+      if (timer === null) {
+        timer = setTimeout(fire, Math.max(0, delayMs - elapsed));
+      }
     },
     cancel(): void {
       clear();
+      burstStart = null;
       queued = null;
     },
     flush(): void {
-      clear();
-      const latest = queued;
-      queued = null;
-      if (latest) run(latest.value);
+      fire();
     },
   };
 }
@@ -306,11 +344,18 @@ export interface HighlightWorkerLike {
   terminate(): void;
 }
 
+interface PendingWorkerJob {
+  code: string;
+  grammar: string;
+  theme: string;
+  resolve: (lines: CodeRun[][] | null) => void;
+}
+
 let workerInstance: HighlightWorkerLike | null = null;
 let workerFailed = false;
 let workerFactory: (() => HighlightWorkerLike | null) | null = null;
 let nextRequestId = 1;
-const workerPending = new Map<number, (lines: CodeRun[][] | null) => void>();
+const workerPending = new Map<number, PendingWorkerJob>();
 const inFlight = new Map<string, Promise<CodeRun[][] | null>>();
 
 function defaultWorkerFactory(): HighlightWorkerLike | null {
@@ -333,10 +378,10 @@ function getWorker(): HighlightWorkerLike | null {
   created.addEventListener('message', (event) => {
     const response = event.data;
     if (!response || typeof response.id !== 'number') return;
-    const resolve = workerPending.get(response.id);
-    if (!resolve) return;
+    const job = workerPending.get(response.id);
+    if (!job) return;
     workerPending.delete(response.id);
-    resolve(response.lines);
+    job.resolve(response.lines);
   });
   created.addEventListener('error', () => {
     const pending = [...workerPending.values()];
@@ -344,7 +389,9 @@ function getWorker(): HighlightWorkerLike | null {
     workerInstance = null;
     workerFailed = true;
     try { created.terminate(); } catch { /* ignore */ }
-    for (const resolve of pending) resolve(null);
+    for (const job of pending) {
+      void runFallback(job.code, job.grammar, job.theme).then(job.resolve);
+    }
   });
   workerInstance = created;
   return created;
@@ -353,12 +400,15 @@ function getWorker(): HighlightWorkerLike | null {
 function runInWorker(worker: HighlightWorkerLike, code: string, grammar: string, theme: string): Promise<CodeRun[][] | null> {
   const id = nextRequestId++;
   return new Promise<CodeRun[][] | null>((resolve) => {
-    workerPending.set(id, resolve);
+    workerPending.set(id, { code, grammar, theme, resolve });
     try {
       worker.postMessage({ id, code, grammar, theme });
     } catch {
       workerPending.delete(id);
-      resolve(null);
+      workerInstance = null;
+      workerFailed = true;
+      try { worker.terminate(); } catch { /* ignore */ }
+      void runFallback(code, grammar, theme).then(resolve);
     }
   });
 }

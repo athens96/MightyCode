@@ -49,6 +49,8 @@ export interface BlockActions {
   /** MC-54: 감사 기록 of the result's request (AuditPanel.tsx), and the same audit copied as Markdown. */
   openAudit?(runId: string): void;
   copyAudit?(runId: string): void;
+  /** MC-303: tells the diagram when this block's PlanDocument modal opens/closes so the block is pinned against culling. */
+  onPlanOpenChange?(id: string, open: boolean): void;
 }
 
 /** What only some kinds draw; each part keeps its object while it does not change. */
@@ -411,13 +413,22 @@ export const Block = memo(function Block(props: BlockProps) {
   const { t } = useServices();
   const menu = useMenu();
   const [planOpen, setPlanOpen] = useState(false);
+  const { id, kind, x, y, w, h, copy, extra, selected, expanded, actions } = props;
+  const openPlanDialog = () => {
+    setPlanOpen(true);
+    actions.onPlanOpenChange?.(id, true);
+  };
+  const closePlanDialog = () => {
+    setPlanOpen(false);
+    actions.onPlanOpenChange?.(id, false);
+  };
+  useEffect(() => () => { actions.onPlanOpenChange?.(id, false); }, [actions, id]);
   const renders = useRef(0);
   renders.current += 1;
   // Which props differed from the last draw (by identity): the smoke reads it to tell why a block drew again.
   const previous = useRef<BlockProps | null>(null);
   const changed = previous.current ? (Object.keys(props) as (keyof BlockProps)[]).filter((key) => previous.current![key] !== props[key]).join(',') : '';
   previous.current = props;
-  const { id, kind, x, y, w, h, copy, extra, selected, expanded, actions } = props;
   if (kind === 'history') {
     const history = extra.history;
     return (
@@ -512,7 +523,7 @@ export const Block = memo(function Block(props: BlockProps) {
               aria-pressed={expanded} onClick={() => actions.toggleExpand(id, !expanded)}>☰</button>
           )}
           {documentPlan !== undefined && <button type="button" className="mighty-icon" data-testid="mighty-plan-expand" aria-label={t('plan.card.expand')} title={t('plan.card.expand')}
-            onClick={() => setPlanOpen(true)}><Icon name="maximize-2" size={13} weight={1.75} /></button>}
+            onClick={openPlanDialog}><Icon name="maximize-2" size={13} weight={1.75} /></button>}
           {resizable && !extra.fitted && (
             <button className="mighty-icon" data-expand="" title={t(expanded ? 'graph.block.collapse' : 'graph.block.expand')} aria-label={t(expanded ? 'graph.block.collapse' : 'graph.block.expand')}
               onClick={() => actions.toggleExpand(id, !expanded)}><Icon name={expanded ? 'fold-vertical' : 'unfold-vertical'} size={14} weight={1.75} /></button>
@@ -533,7 +544,7 @@ export const Block = memo(function Block(props: BlockProps) {
         </>
       )}
       {planOpen && documentPlan !== undefined && <PlanDocument title={t('plan.card.title') + (recorded ? ' · ' + recorded.outcomeTitle : '')}
-        subtitle={recorded?.received} plan={documentPlan} onClose={() => setPlanOpen(false)} />}
+        subtitle={recorded?.received} plan={documentPlan} onClose={closePlanDialog} />}
     </div>
   );
 });

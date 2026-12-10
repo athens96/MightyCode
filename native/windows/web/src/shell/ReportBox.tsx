@@ -9,10 +9,10 @@
 // counted on the tab and the bell. MC-186: 👍/👎 take a one-line reason; above the bots' reports, the proposals made from them
 // (lines for a bot's instructions, a SKILL.md) wait for 적용 / 버리기, with the static checks' findings and a warning when their
 // source came from outside (bot_skills.rs).
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices, useStoreSelector } from '../app/context';
-import { useVirtualList } from '../conversation/virtualList';
+import { VIRTUAL_LIST_THRESHOLD, useVirtualList } from '../conversation/virtualList';
 import { safeExternalHttpUrl } from '../git/gitWorkbenchModel';
 import { Icon } from '../icons/Icon';
 import { usePageOverlay } from './overlay';
@@ -326,40 +326,11 @@ export function ReportFeedList({
     enabled: virtualize,
   });
 
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (items.length === 0) return;
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
-    const target = event.target as HTMLElement | null;
-    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
-    const row = target?.closest<HTMLElement>('[data-feed-index]');
-    const currentIndex = row ? Number(row.dataset.feedIndex) : -1;
-    let nextIndex = currentIndex;
-    const step = (from: number, dir: 1 | -1) => {
-      for (let i = from + dir; i >= 0 && i < items.length; i += dir) {
-        if (items[i]!.kind !== 'day') return i;
-      }
-      return from;
-    };
-    if (event.key === 'ArrowDown') nextIndex = step(currentIndex, 1);
-    else if (event.key === 'ArrowUp') nextIndex = currentIndex < 0 ? step(items.length, -1) : step(currentIndex, -1);
-    else if (event.key === 'Home') nextIndex = step(-1, 1);
-    else if (event.key === 'End') nextIndex = step(items.length, -1);
-    if (nextIndex === currentIndex || nextIndex < 0) return;
-    event.preventDefault();
-    if (list.windowed) list.scrollToIndex(nextIndex, 'nearest');
-    const focusRow = () => {
-      const el = rootRef.current?.querySelector<HTMLElement>(`[data-feed-index="${nextIndex}"] button`);
-      el?.focus();
-    };
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusRow);
-    else focusRow();
-  };
-
   if (!list.windowed) {
     return (
-      <div ref={rootRef} onKeyDown={onKeyDown}>
-        {items.map((item, index) => (
-          <div key={item.key} data-feed-index={index}>
+      <div ref={rootRef}>
+        {items.map((item) => (
+          <div key={item.key} style={{ display: 'flow-root' }}>
             {renderItem(item)}
           </div>
         ))}
@@ -373,10 +344,10 @@ export function ReportFeedList({
       data-windowed="1"
       data-total-count={items.length}
       style={{ paddingTop: list.topPad, paddingBottom: list.bottomPad }}
-      onKeyDown={onKeyDown}
     >
-      {list.visibleItems.map(({ item, index, key }) => (
-        <div key={key} data-vkey={key} data-feed-index={index} ref={list.observeRow}>
+      {list.visibleItems.map(({ item, key }) => (
+        // `display: flow-root` contains the card's 8px bottom margin inside the observed border box so row offsets never drift.
+        <div key={key} data-vkey={key} ref={list.observeRow} style={{ display: 'flow-root' }}>
           {renderItem(item)}
         </div>
       ))}
@@ -721,16 +692,39 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
           </section>
         )}
         {tab === 'events'
-          ? (events === null ? <p className="bot-wizard-muted">…</p> : eventsByDay.length === 0 ? (approvals.length === 0 && <p className="bot-wizard-muted">{t('automation.events.empty')}</p>) : (
+          ? (events === null ? <p className="bot-wizard-muted">…</p> : eventsByDay.length === 0 ? (approvals.length === 0 && <p className="bot-wizard-muted">{t('automation.events.empty')}</p>) : feedItems.length > VIRTUAL_LIST_THRESHOLD ? (
             <ReportFeedList items={feedItems} scrollRef={bodyRef} renderItem={renderFeedItem} />
-          ))
+          ) : eventsByDay.map((day) => (
+            <section key={day.key}>
+              <h4 className="report-day">{dayTitle(day.key)}</h4>
+              {day.events.map((r) => (
+                <EventCard key={r.id} record={r} expanded={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)}
+                  onReplay={(trigger) => replay(r, trigger)} onOpenUrl={openUrl} />
+              ))}
+            </section>
+          )))
           : tab === 'general'
-          ? (notices === null ? <p className="bot-wizard-muted">…</p> : noticeByDay.length === 0 ? <p className="bot-wizard-muted">{t('notice.empty')}</p> : (
+          ? (notices === null ? <p className="bot-wizard-muted">…</p> : noticeByDay.length === 0 ? <p className="bot-wizard-muted">{t('notice.empty')}</p> : feedItems.length > VIRTUAL_LIST_THRESHOLD ? (
             <ReportFeedList items={feedItems} scrollRef={bodyRef} renderItem={renderFeedItem} />
-          ))
-          : (reports === null ? <p className="bot-wizard-muted">…</p> : days.length === 0 ? <p className="bot-wizard-muted">{t('bot.report.empty')}</p> : (
+          ) : noticeByDay.map((day) => (
+            <section key={day.key}>
+              <h4 className="report-day">{dayTitle(day.key)}</h4>
+              {day.notices.map(noticeCard)}
+            </section>
+          )))
+          : (reports === null ? <p className="bot-wizard-muted">…</p> : days.length === 0 ? <p className="bot-wizard-muted">{t('bot.report.empty')}</p> : feedItems.length > VIRTUAL_LIST_THRESHOLD ? (
             <ReportFeedList items={feedItems} scrollRef={bodyRef} renderItem={renderFeedItem} />
-          ))}
+          ) : days.map((day) => (
+            <section key={day.key}>
+              <h4 className="report-day">{dayTitle(day.key)}</h4>
+              {day.shown.map(card)}
+              {day.quiet.length > 0 && (unfolded.includes(day.key) ? day.quiet.map(card) : (
+                <button type="button" className="report-fold" onClick={() => setUnfolded([...unfolded, day.key])}>
+                  ✅ {t('bot.report.quiet', { count: day.quiet.length, bots: [...new Set(day.quiet.map((r) => '@' + r.handle))].join(' ') })}
+                </button>
+              ))}
+            </section>
+          )))}
       </div>
     </aside>,
     document.body,

@@ -490,6 +490,8 @@ export const markdownCacheMaxBytes = 4 * 1024 * 1024;
 
 const cache = new Map<string, { blocks: Block[]; bytes: number }>();
 let cacheBytes = 0;
+/** Single-entry fallback slot so a document exceeding `markdownCacheMaxBytes` is still not re-parsed on every mount. */
+let lastOversized: { text: string; blocks: Block[] } | null = null;
 
 /** Current entry count and tracked UTF-16 byte size of the Markdown parse cache. */
 export function markdownCacheStats(): { entries: number; bytes: number } {
@@ -500,10 +502,14 @@ export function markdownCacheStats(): { entries: number; bytes: number } {
 export function clearMarkdownCache(): void {
   cache.clear();
   cacheBytes = 0;
+  lastOversized = null;
 }
 
 /** {@link parseMarkdown} remembered per text: a settled entry is parsed once, also when it scrolls out and back in. */
 export function markdown(text: string): Block[] {
+  if (lastOversized !== null && lastOversized.text === text) {
+    return lastOversized.blocks;
+  }
   const known = cache.get(text);
   if (known) {
     cache.delete(text);
@@ -513,16 +519,18 @@ export function markdown(text: string): Block[] {
   const blocks = parseMarkdown(text);
   // Rough memory footprint: key string (2 bytes/char) + AST overhead (~2x source).
   const bytes = text.length * 4 + 128;
-  if (bytes <= markdownCacheMaxBytes) {
-    cache.set(text, { blocks, bytes });
-    cacheBytes += bytes;
-    while (cache.size > markdownCacheMaxEntries || cacheBytes > markdownCacheMaxBytes) {
-      const oldest = cache.keys().next().value as string | undefined;
-      if (oldest === undefined) break;
-      const dropped = cache.get(oldest);
-      cache.delete(oldest);
-      if (dropped) cacheBytes -= dropped.bytes;
-    }
+  if (bytes > markdownCacheMaxBytes) {
+    lastOversized = { text, blocks };
+    return blocks;
+  }
+  cache.set(text, { blocks, bytes });
+  cacheBytes += bytes;
+  while (cache.size > markdownCacheMaxEntries || cacheBytes > markdownCacheMaxBytes) {
+    const oldest = cache.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    const dropped = cache.get(oldest);
+    cache.delete(oldest);
+    if (dropped) cacheBytes -= dropped.bytes;
   }
   return blocks;
 }

@@ -1,4 +1,7 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { GitDiffBody } from '../git/GitWorkbenchPanel';
 import { HeightCache } from './virtual';
 import { VIRTUAL_LIST_THRESHOLD, computeListWindow, listOffsets, scrollTopForIndex } from './virtualList';
 
@@ -67,5 +70,50 @@ describe('virtualList windowing (MC-303)', () => {
     expect(scrollTopForIndex(offsets, 30, 0, 400, 'nearest')).toBe(31 * 40 - 400);
     // Center alignment
     expect(scrollTopForIndex(offsets, 50, 0, 400, 'center')).toBe(50 * 40 - (400 - 40) / 2);
+  });
+
+  it('keeps per-hunk .git-wb-hunk card structure and flex:none when windowing a large Git diff (r1 finding #5)', () => {
+    const lines = Array.from({ length: 120 }, (_, i) => ({
+      kind: (i % 3 === 0 ? 'add' : 'context') as 'add' | 'del' | 'context',
+      oldLine: i + 1,
+      newLine: i + 1,
+      text: `line ${i}`,
+    }));
+    const html = renderToStaticMarkup(
+      createElement(GitDiffBody, {
+        diff: {
+          path: 'src/big.ts',
+          staged: false,
+          binary: false,
+          truncated: false,
+          added: 40,
+          removed: 0,
+          hunks: [{ index: 0, header: '@@ -1,120 +1,120 @@', oldStart: 1, oldLines: 120, newStart: 1, newLines: 120, rawPatch: 'patch', lines }],
+        },
+        activeFile: {
+          path: 'src/big.ts',
+          indexStatus: ' ',
+          worktreeStatus: 'M',
+          mark: 'M',
+          staged: false,
+          unstaged: true,
+          untracked: false,
+          conflicted: false,
+        },
+        diffLoading: false,
+        viewingStagedDiff: false,
+        busy: false,
+        emptyLabel: 'Empty',
+        stageHunkLabel: 'Stage',
+        unstageHunkLabel: 'Unstage',
+        onStageOrUnstageHunk: () => {},
+      }),
+    );
+    expect(html).toContain('class="git-wb-hunk" data-testid="git-hunk-0" style="flex:none"');
+    expect(html).toContain('class="git-wb-hunk-lines mono" data-windowed="1"');
+    // Only visible slice of the 120 lines is mounted.
+    const mountedLines = (html.match(/class="git-wb-diff-line /g) ?? []).length;
+    expect(mountedLines).toBeGreaterThan(0);
+    expect(mountedLines).toBeLessThan(80);
   });
 });

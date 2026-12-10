@@ -10,7 +10,7 @@ import { Diagram, type Aim, type DiagramMemory } from './Diagram';
 import { Timeline } from './Timeline';
 import { emptyMighty } from './types';
 import { Icon } from '../icons/Icon';
-import { pruneClosedPaneResources, releasePaneResources } from '../pictures/paneCleanup';
+import { releasePaneResources, watchStorePaneCleanup } from '../pictures/paneCleanup';
 
 /** The view the pane is saved in (MightyTimeline.Mode): an unknown word (the retired 파이프라인's "structure" too) is the diagram. */
 export const presentationOf = (session: RunSession) => (session.graphViewMode === 'timeline' ? 'timeline' : 'diagram');
@@ -101,20 +101,12 @@ export function MightyView({ session }: { session: RunSession }) {
     void bridge.call('mightyVisible', { paneId: session.id, visible: true });
     return () => void bridge.call('mightyVisible', { paneId: session.id, visible: false });
   }, [bridge, session.id, shown]);
-  // MC-303: when a pane closes (disappears from snapshot.sessions), release its object URLs, highlight cache, and progress state.
+  // MC-303: watch session ID removals once per Store (shared across MightyViews) and release resources if this pane closed.
   useEffect(() => {
     const paneId = session.id;
-    let lastCount = store.getState().snapshot?.sessions.length ?? 0;
-    const unsubscribe = store.subscribe(() => {
-      const sessions = store.getState().snapshot?.sessions;
-      if (!sessions) return;
-      if (sessions.length < lastCount) {
-        pruneClosedPaneResources(new Set(sessions.map((s) => s.id)));
-      }
-      lastCount = sessions.length;
-    });
+    const unwatch = watchStorePaneCleanup(store);
     return () => {
-      unsubscribe();
+      unwatch();
       const sessions = store.getState().snapshot?.sessions;
       if (sessions && !sessions.some((s) => s.id === paneId)) {
         releasePaneResources(paneId);

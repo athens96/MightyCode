@@ -546,25 +546,49 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   });
   const turnsWindowRef = useRef(turnsWindow);
   turnsWindowRef.current = turnsWindow;
+  const pendingJumpRef = useRef<string | null>(null);
+
+  const scrollTurnIntoView = useCallback((key: string) => {
+    const el = document.getElementById('loop-turn-' + key);
+    el?.scrollIntoView({
+      block: 'start',
+      behavior: reducesMotion() ? 'auto' : 'smooth',
+    });
+  }, []);
+
+  // When jumpTo had to clear the filter, run scrollToIndex after the unfiltered list renders.
+  useEffect(() => {
+    const key = pendingJumpRef.current;
+    if (!key) return;
+    const targetIndex = filteredNewest.findIndex((turn) => turn.key === key);
+    if (targetIndex < 0) return;
+    pendingJumpRef.current = null;
+    if (turnsWindowRef.current.windowed) {
+      turnsWindowRef.current.scrollToIndex(targetIndex, 'nearest');
+    }
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => scrollTurnIntoView(key));
+    else scrollTurnIntoView(key);
+  }, [filteredNewest, activeFilter, scrollTurnIntoView]);
 
   const jumpTo = useCallback((key: string) => {
     const { activeFilter: curFilter, filteredNewest: curShown } = filterStateRef.current;
     const needsReset = curFilter !== 'all' && !curShown.some((turn) => turn.key === key);
-    if (needsReset) setFilter('all');
     setOpenTurns((was) => (was[key] === true ? was : { ...was, [key]: true }));
+    if (needsReset) {
+      pendingJumpRef.current = key;
+      setFilter('all');
+      return;
+    }
     const win = turnsWindowRef.current;
     if (win.windowed) {
       const targetIndex = curShown.findIndex((turn) => turn.key === key);
       if (targetIndex >= 0) win.scrollToIndex(targetIndex, 'nearest');
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => scrollTurnIntoView(key));
+      else scrollTurnIntoView(key);
+      return;
     }
-    const scroll = () =>
-      document.getElementById('loop-turn-' + key)?.scrollIntoView({
-        block: 'start',
-        behavior: reducesMotion() ? 'auto' : 'smooth',
-      });
-    if ((needsReset || win.windowed) && typeof requestAnimationFrame === 'function') requestAnimationFrame(scroll);
-    else scroll();
-  }, []);
+    scrollTurnIntoView(key);
+  }, [scrollTurnIntoView]);
 
   const safeTitle = sanitizeDisplayText(loop.title);
 

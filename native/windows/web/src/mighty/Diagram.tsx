@@ -204,6 +204,8 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
    * Mighty view while another view shows. */
   const { opened, setOpened, measured, setMeasured } = memory;
   const [selected, setSelected] = useState<string | null>(null);
+  const [focusedBlock, setFocusedBlock] = useState<string | null>(null);
+  const [planOpenIds, setPlanOpenIds] = useState<ReadonlySet<string>>(() => new Set());
   /** 요청 변경 검토: the runs whose request's changes it can show, and the run it is open for. */
   const [changedRuns, setChangedRuns] = useState<ReadonlySet<string>>(() => new Set());
   const [changesRun, setChangesRun] = useState<string | null>(null);
@@ -339,7 +341,7 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
   // of their own and only their CSS transform changes, which WebKit applies without painting. The dots' pattern is redrawn
   // only when the zoom changes its step; each value is written only when it differs, since WebKit repaints a pattern's whole
   // area on any write to it and this runs on every layout pass while a request grows its block.
-  const applyCamera = useCallback(() => {
+  const applyCamera = useCallback((sync = false) => {
     const cam = camera.current, z = zoomRef.current;
     const world = worldRef.current, transform = `translate(${cam.x}px, ${cam.y}px) scale(${z})`;
     if (world && world.style.transform !== transform) world.style.transform = transform;
@@ -352,7 +354,12 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
       const shift = `translate(${dotsShift(cam.x, step)}px, ${dotsShift(cam.y, step)}px)`;
       if (layer.style.transform !== shift) layer.style.transform = shift;
     }
-    if (!frame.current) frame.current = requestAnimationFrame(updateVisible);
+    if (sync) {
+      if (frame.current) { cancelAnimationFrame(frame.current); frame.current = 0; }
+      updateVisible();
+    } else if (!frame.current) {
+      frame.current = requestAnimationFrame(updateVisible);
+    }
   }, [updateVisible]);
   useEffect(() => () => { if (frame.current) cancelAnimationFrame(frame.current); }, []);
 
@@ -493,7 +500,8 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
       camera.current = cameraTween(moving.from, moving.to, (performance.now() - moving.start) / Motion.scroll);
     }
     else if (moving) stopTween();
-    applyCamera();
+    // Synchronous visible-set update inside useLayoutEffect so discrete camera jumps (aim, zoom, result reveal, follow) never paint blank for a frame.
+    applyCamera(true);
   }, [layout, viewport, zoom, aim, own]);
 
   /**
@@ -532,7 +540,7 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
     const targetID = followTargetID(l, shared.current);
     watch.current.moved(targetID, frameOf(targetID), camera.current, vp, zoomRef.current);
     if (!isFixed(node)) setSelected(id);
-    applyCamera();
+    applyCamera(true);
   }, [applyCamera, stopTween]);
   /** A card opened into its block in place, or folded back (macOS openedCards). */
   const openCard = useCallback((id: string, open: boolean) => {
@@ -732,6 +740,14 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
     forkHere(runId) { void bridge.call('paneFork', { paneId, requestId: runId }).catch(() => {}); },
     openAudit(runId) { setAuditRun(runId); },
     copyAudit(runId) { const audit = auditMaker.current(runId); if (audit) void copyAudit(bridge, t, audit); },
+    onPlanOpenChange(id, open) {
+      setPlanOpenIds((prev) => {
+        if (prev.has(id) === open) return prev;
+        const next = new Set(prev);
+        if (open) next.add(id); else next.delete(id);
+        return next;
+      });
+    },
   }), [bridge, paneId, openCard, setMeasured, t]);
 
   const onKeyDown = (event: React.KeyboardEvent) => {
@@ -811,6 +827,12 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
     if (!cullOffscreen) return layout.nodes;
     const keep = new Set<string>();
     if (selected) keep.add(selected);
+    if (focusedBlock) keep.add(focusedBlock);
+    if (typeof document !== 'undefined' && document.activeElement && viewportRef.current?.contains(document.activeElement)) {
+      const activeId = (document.activeElement as Element).closest<HTMLElement>('[data-block-id]')?.dataset.blockId;
+      if (activeId) keep.add(activeId);
+    }
+    for (const id of planOpenIds) keep.add(id);
     if (live) keep.add(live.id);
     if (latest && drawnExtras.get(latest)?.measure && measured[latest] === undefined) keep.add(latest);
     if (viewport.w > 0 && viewport.h > 0) {
@@ -819,7 +841,7 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
     }
     // Before the browser measures viewportRef synchronously in useLayoutEffect, avoid mounting hundreds of off-screen blocks.
     return typeof window !== 'undefined' ? layout.nodes.filter((node) => keep.has(node.id)) : layout.nodes;
-  }, [cullOffscreen, layout.nodes, selected, live, latest, drawnExtras, measured, viewport, visibleKey, visible, zoom]);
+  }, [cullOffscreen, layout.nodes, selected, focusedBlock, planOpenIds, live, latest, drawnExtras, measured, viewport, visibleKey, visible, zoom]);
   // The step list over the diagram for a pane without the progress panel (an older host); the progress panel stands there instead.
   const steps = useMemo(() => (showsProgress ? null : stepsModel(session, runs)), [session, runs, showsProgress]);
   const progressCopy = inputs?.progress;
@@ -851,7 +873,21 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
         </svg>
         {steps && <StepsPanel key={paneId} paneId={paneId} model={steps} t={t} />}
         {progress && <ProgressPanel key={paneId} paneId={paneId} progress={progress} onReveal={revealFlow} narrow={viewport.w > 0 && viewport.w < ProgressFoldWidth} />}
-        <div className="mighty-world" ref={worldRef} onClick={onReferenceClick} onKeyDown={onReferenceKey}>
+        <div
+          className="mighty-world"
+          ref={worldRef}
+          onClick={onReferenceClick}
+          onKeyDown={onReferenceKey}
+          onFocusCapture={(event) => {
+            const id = (event.target as Element).closest<HTMLElement>('[data-block-id]')?.dataset.blockId ?? null;
+            setFocusedBlock((prev) => (prev === id ? prev : id));
+          }}
+          onBlurCapture={(event) => {
+            const next = event.relatedTarget as Element | null;
+            const id = next && worldRef.current?.contains(next) ? next.closest<HTMLElement>('[data-block-id]')?.dataset.blockId ?? null : null;
+            setFocusedBlock((prev) => (prev === id ? prev : id));
+          }}
+        >
           {/* The edges, under the blocks and in their coordinates (the layout's extent from its origin): the world's transform moves them. */}
           <svg className="mighty-edges" style={{ left: edgesBox.x, top: edgesBox.y }} width={edgesBox.w} height={edgesBox.h} viewBox={`${edgesBox.x} ${edgesBox.y} ${edgesBox.w} ${edgesBox.h}`}
             aria-hidden="true" data-testid="mighty-edges">

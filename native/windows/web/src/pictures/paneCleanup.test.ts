@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { CODE_THEME, highlightCache, highlightCacheKey } from '../conversation/codeHighlight';
 import { clearMarkdownCache, markdown, markdownCacheMaxBytes, markdownCacheStats } from '../conversation/markdown';
 import { ObjectUrlRegistry, isObjectUrl, paneObjectUrls, revokeObjectUrl, trackPaneObjectUrl } from './viewer';
-import { pruneClosedPaneResources, releasePaneResources } from './paneCleanup';
+import { pruneClosedPaneResources, releasePaneResources, watchStorePaneCleanup, type PaneStoreLike } from './paneCleanup';
 
 describe('pane-close cleanup & memory caps (MC-303)', () => {
   afterEach(() => {
@@ -68,5 +68,50 @@ describe('pane-close cleanup & memory caps (MC-303)', () => {
     expect(stats.bytes).toBeLessThanOrEqual(markdownCacheMaxBytes);
     expect(stats.entries).toBeLessThan(40);
     expect(stats.entries).toBeGreaterThan(0);
+  });
+
+  it('caches a single most-recent oversized Markdown document without re-parsing on repeat calls (r1 finding #10)', () => {
+    clearMarkdownCache();
+    // > 1.1M chars -> > 4.4 MiB tracked footprint (exceeds 4 MiB LRU cap).
+    const huge = '# Huge\n\n' + 'a'.repeat(1_100_000);
+    const first = markdown(huge);
+    const second = markdown(huge);
+    expect(second).toBe(first);
+    expect(markdownCacheStats().bytes).toBeLessThanOrEqual(markdownCacheMaxBytes);
+
+    clearMarkdownCache();
+    const third = markdown(huge);
+    expect(third).not.toBe(first);
+  });
+
+  it('watchStorePaneCleanup deduplicates across mounted views and prunes on ID set replacement even when length stays equal (r1 finding #9)', () => {
+    const listeners = new Set<() => void>();
+    let sessions: { id: string }[] = [{ id: 'pane-a' }, { id: 'pane-b' }];
+    const store: PaneStoreLike = {
+      getState: () => ({ snapshot: { sessions } }),
+      subscribe(fn) {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+    };
+    const prunedCalls: string[][] = [];
+    const unwatch1 = watchStorePaneCleanup(store, (live) => prunedCalls.push([...live].sort()));
+    const unwatch2 = watchStorePaneCleanup(store, (live) => prunedCalls.push([...live].sort()));
+    expect(listeners.size).toBe(1);
+
+    // Replace pane-a with pane-c in the same update (sessions.length stays 2!).
+    sessions = [{ id: 'pane-b' }, { id: 'pane-c' }];
+    for (const fn of listeners) fn();
+    expect(prunedCalls).toEqual([['pane-b', 'pane-c']]);
+
+    // No-op push with same IDs triggers nothing.
+    for (const fn of listeners) fn();
+    expect(prunedCalls).toHaveLength(1);
+
+    // Unwatching one keeps the shared listener alive until the last watcher unmounts.
+    unwatch1();
+    expect(listeners.size).toBe(1);
+    unwatch2();
+    expect(listeners.size).toBe(0);
   });
 });
