@@ -32,8 +32,10 @@ const MAXIMUM_KEPT_BYTES: u64 = 256 * 1024;
 const SNAPSHOT_VERSION: u8 = 1;
 /// MC-309: maximum sub-folder depth below a criterion's folder when discovering workspace `node_modules`.
 const MAXIMUM_WORKSPACE_DEPTH: usize = 3;
-/// MC-309: maximum directories visited while discovering workspace sub-folder `node_modules`.
-const MAXIMUM_WORKSPACE_DIRS: usize = 512;
+/// MC-309: maximum workspace/package directories (folders holding `package.json` or `node_modules`) counted per base.
+const MAXIMUM_WORKSPACE_DIRS: usize = 20_000;
+/// MC-309: hard safety cap on raw directories inspected during workspace discovery so pathological trees still terminate quickly.
+const MAXIMUM_WORKSPACE_RAW_DIRS: usize = 100_000;
 /// MC-309: maximum directory entries visited while walking one package folder.
 const MAXIMUM_PACKAGE_DIR_ENTRIES: usize = 4_096;
 /// MC-309: maximum package code files hashed per package (Python distribution or Node package).
@@ -141,9 +143,16 @@ pub struct Tools {
     /// MC-309: normalized criterion base folders (`""` for the top) used for workspace sub-folder discovery.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bases: Vec<String>,
+    /// MC-309: criterion bases that already hit the workspace folder cap at snapshot time (not re-reported unless newly capped).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capped_bases: Vec<String>,
     /// MC-309: normalized program names extracted from the criteria's commands (empty when no commands were given).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<String>,
+    /// MC-309: true when at least one criterion ran a wrapper/opaque command or matched no bin in any place, falling back to tracking
+    /// all bins on the shared budget (with any matched `targets` hashed first).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub track_all: bool,
     /// MC-309: snapshot version (`0` for pre-MC-309 baselines, `1` for MC-309).
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub version: u8,
@@ -252,6 +261,16 @@ pub fn snapshot(folder: &Path, folders: &[Option<String>], windows: bool) -> Too
 /// programs the criteria actually run (plus `[pytest11]` plugins and `.pth` imported startup modules), each with its own guaranteed
 /// per-package budget.
 pub fn snapshot_for_criteria(folder: &Path, criteria: &[CriterionInput], windows: bool) -> Tools {
+    snapshot_for_criteria_with_workspace_caps(folder, criteria, windows, MAXIMUM_WORKSPACE_DIRS, MAXIMUM_WORKSPACE_RAW_DIRS)
+}
+
+fn snapshot_for_criteria_with_workspace_caps(
+    folder: &Path,
+    criteria: &[CriterionInput],
+    windows: bool,
+    ws_cap: usize,
+    ws_raw_cap: usize,
+) -> Tools {
     let folders: Vec<Option<String>> = criteria.iter().map(|c| c.cwd.clone()).collect();
     let wanted = || folders.iter().map(Option::as_deref);
     let owner = |path: &str| path.rsplit_once('/').map_or(String::new(), |(above, _)| above.to_string());
@@ -268,7 +287,7 @@ pub fn snapshot_for_criteria(folder: &Path, criteria: &[CriterionInput], windows
     }));
     // MC-309: also watch npm/pnpm workspace sub-folder `node_modules` below each criterion's folder.
     let bases = criterion_bases(&folders);
-    let (ws_places, _) = workspace_node_modules(folder, &bases, true);
+    let (ws_places, capped_bases) = workspace_node_modules_with_caps(folder, &bases, true, ws_cap, ws_raw_cap);
     for (sub_path, sub_owner) in ws_places {
         if let Some(existing) = places.iter_mut().find(|p| p.kind == PlaceKind::NodeModules && p.path == sub_path) {
             existing.below = true;
@@ -276,7 +295,10 @@ pub fn snapshot_for_criteria(folder: &Path, criteria: &[CriterionInput], windows
             places.push(Place { path: sub_path, owner: sub_owner, kind: PlaceKind::NodeModules, present: false, below: true });
         }
     }
-    let targets = extract_criteria_targets(folder, criteria, windows);
+    let extracted = extract_criteria_targets(folder, criteria, windows);
+    let available_bins = collect_available_bins(folder, &places, windows);
+    let track_all = extracted.track_all || extracted.targets.is_empty() || !extracted.targets.iter().any(|t| available_bins.contains(t));
+    let targets = extracted.targets;
     let target_set: BTreeSet<String> = targets.iter().cloned().collect();
     let shared: Vec<Shared> = places
         .iter()
@@ -286,8 +308,8 @@ pub fn snapshot_for_criteria(folder: &Path, criteria: &[CriterionInput], windows
             Some(Shared { place: p.path.clone(), files: keep(&root, windows), root: root.to_string_lossy().to_string() })
         })
         .collect();
-    let (programs, partial) = scan_full(folder, &places, &shared, windows, ScanMode::Snapshot, &target_set);
-    Tools { places, programs, shared, windows, partial, bases, targets, version: SNAPSHOT_VERSION }
+    let (programs, partial) = scan_full(folder, &places, &shared, windows, ScanMode::Snapshot, &target_set, track_all);
+    Tools { places, programs, shared, windows, partial, bases, capped_bases, targets, track_all, version: SNAPSHOT_VERSION }
 }
 
 /// What differs from `tools` in `folder` now: a program changed or gone, a startup file that runs code new or changed, a venv where
@@ -296,17 +318,25 @@ pub fn snapshot_for_criteria(folder: &Path, criteria: &[CriterionInput], windows
 /// `entry_points.txt`, `.pth` path-line/import startup files, and workspace sub-folder `.bin` programs. A new program of another name
 /// is a dependency the agent installed (blocking).
 pub fn changes(tools: &Tools, folder: &Path, path_var: Option<&str>) -> Vec<Change> {
+    changes_with_workspace_caps(tools, folder, path_var, MAXIMUM_WORKSPACE_DIRS, MAXIMUM_WORKSPACE_RAW_DIRS)
+}
+
+fn changes_with_workspace_caps(tools: &Tools, folder: &Path, path_var: Option<&str>, ws_cap: usize, ws_raw_cap: usize) -> Vec<Change> {
     let mut all_places = tools.places.clone();
     let mut out: Vec<Change> = Vec::new();
     if tools.version >= SNAPSHOT_VERSION {
         // Discover any workspace sub-folder `node_modules/.bin` that appeared below the exact criterion bases snapshotted.
-        let (ws_places, capped_bases) = workspace_node_modules(folder, &tools.bases, false);
+        let (ws_places, capped_bases) = workspace_node_modules_with_caps(folder, &tools.bases, false, ws_cap, ws_raw_cap);
         for (sub_path, sub_owner) in ws_places {
             if !all_places.iter().any(|p| p.kind == PlaceKind::NodeModules && p.path == sub_path) {
                 all_places.push(Place { path: sub_path, owner: sub_owner, kind: PlaceKind::NodeModules, present: false, below: true });
             }
         }
+        // Only flag a base that newly hit the cap after the snapshot; one already capped at snapshot time stays clean.
         for base in capped_bases {
+            if tools.capped_bases.contains(&base) {
+                continue;
+            }
             let path = if base.is_empty() { "too many folders to check".to_string() } else { format!("{base}: too many folders to check") };
             out.push(Change { path, owner: base, kind: ChangeKind::WorkspaceProgram, below: true });
         }
@@ -321,8 +351,9 @@ pub fn changes(tools: &Tools, folder: &Path, path_var: Option<&str>) -> Vec<Chan
         below: false,
     }));
     let target_set: BTreeSet<String> = tools.targets.iter().cloned().collect();
+    let track_all = tools.track_all || tools.targets.is_empty();
     let mode = if tools.version >= SNAPSHOT_VERSION { ScanMode::Changes(&tools.programs) } else { ScanMode::Legacy };
-    let (now, _) = scan_full(folder, &all_places, &tools.shared, tools.windows, mode, &target_set);
+    let (now, _) = scan_full(folder, &all_places, &tools.shared, tools.windows, mode, &target_set, track_all);
     for (key, mark) in &tools.programs {
         if now.get(key) != Some(mark) {
             let place = place_of(key);
@@ -346,11 +377,11 @@ pub fn changes(tools: &Tools, folder: &Path, path_var: Option<&str>) -> Vec<Chan
             }
             ChangeKind::EntryPoints => {
                 // New `[pytest11]` (or unusual non-regular entry_points.txt) is always flagged; new `[console_scripts]`-only is
-                // flagged when any script name shadows a target, known, or PATH program.
+                // flagged when any script name shadows a target (in focused mode) or a known/PATH program (in track-all mode).
                 if let Some(names) = console_scripts_only_names(mark) {
                     names.iter().any(|n| {
                         let norm = name_of(n, tools.windows);
-                        if !target_set.is_empty() {
+                        if !track_all && !target_set.is_empty() {
                             target_set.contains(&norm)
                         } else {
                             known.contains(&norm) || path_var.is_some_and(|p| on_path(&norm, p, tools.windows))
@@ -508,8 +539,8 @@ impl ScanMode<'_> {
         !matches!(self, ScanMode::Legacy)
     }
 
-    fn tracks_program(self, key: &str, name_norm: &str, targets: &BTreeSet<String>) -> bool {
-        let allowed_by_target = targets.is_empty() || targets.contains(name_norm);
+    fn tracks_program(self, key: &str, name_norm: &str, targets: &BTreeSet<String>, track_all: bool) -> bool {
+        let allowed_by_target = track_all || targets.is_empty() || targets.contains(name_norm);
         match self {
             ScanMode::Snapshot => allowed_by_target,
             ScanMode::Changes(baseline) => allowed_by_target && baseline.contains_key(key),
@@ -556,22 +587,79 @@ fn criterion_bases(folders: &[Option<String>]) -> Vec<String> {
     bases
 }
 
+struct ExtractedTargets {
+    targets: Vec<String>,
+    track_all: bool,
+}
+
+/// MC-309: wrapper/runner commands whose real test tool cannot be inferred from the command line alone (`make test`, `bash scripts/test.sh`,
+/// `tox`, `nox`, `just`, `turbo`, `nx`, `task`, `node <script>`, ...).
+fn is_opaque_wrapper(prog_lower: &str) -> bool {
+    matches!(
+        prog_lower,
+        "make"
+            | "gmake"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "dash"
+            | "fish"
+            | "pwsh"
+            | "powershell"
+            | "cmd"
+            | "tox"
+            | "nox"
+            | "just"
+            | "turbo"
+            | "nx"
+            | "task"
+            | "node"
+            | "deno"
+            | "tsx"
+            | "ts-node"
+    )
+}
+
+/// Collects normalized executable names actually present in `bin`/`Scripts`/`.bin` across `places`.
+fn collect_available_bins(folder: &Path, places: &[Place], windows: bool) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for place in places {
+        let bin_dir = match place.kind {
+            PlaceKind::Venv if !place.present => continue,
+            PlaceKind::Venv => folder.join(&place.path).join(bin_name(windows)),
+            PlaceKind::NodeModules => folder.join(&place.path).join(".bin"),
+        };
+        let Ok(entries) = std::fs::read_dir(&bin_dir) else { continue };
+        for entry in entries.filter_map(Result::ok) {
+            if let Some(name) = entry.file_name().to_str() {
+                out.insert(name_of(name, windows));
+            }
+        }
+    }
+    out
+}
+
 /// MC-309: extracts normalized program names the criteria's commands actually run (e.g. `pytest`, `vitest`, `tsc`), resolving
 /// `npm`/`pnpm`/`yarn`/`bun` scripts via `package.json`, `npx`/`uv run`/`poetry run`/`pnpm exec`, and `python -m <mod>`.
-fn extract_criteria_targets(folder: &Path, criteria: &[CriterionInput], windows: bool) -> Vec<String> {
+/// Sets `track_all = true` when any criterion runs an opaque wrapper/runner or an unresolvable script.
+fn extract_criteria_targets(folder: &Path, criteria: &[CriterionInput], windows: bool) -> ExtractedTargets {
     let mut out: BTreeSet<String> = BTreeSet::new();
+    let mut track_all = false;
     for c in criteria {
-        let Some(cmd) = c.command.as_deref().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        let Some(cmd) = c.command.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            track_all = true;
+            continue;
+        };
         let base_cwd = c.cwd.as_deref().map(|s| path_parts(s).join("/")).unwrap_or_default();
         let cwd_dir = if base_cwd.is_empty() { folder.to_path_buf() } else { folder.join(&base_cwd) };
-        extract_command_programs(folder, &cwd_dir, cmd, windows, 0, &mut out);
+        extract_command_programs(folder, &cwd_dir, cmd, windows, 0, &mut out, &mut track_all);
     }
     if out.contains("pytest") {
         out.insert("py.test".to_string());
     } else if out.contains("py.test") {
         out.insert("pytest".to_string());
     }
-    out.into_iter().collect()
+    ExtractedTargets { targets: out.into_iter().collect(), track_all }
 }
 
 fn split_shell_segments(cmd: &str) -> Vec<String> {
@@ -603,8 +691,10 @@ fn split_shell_segments(cmd: &str) -> Vec<String> {
                     segments.push(std::mem::take(&mut cur));
                 }
             }
-            '|' if chars.peek() == Some(&'|') => {
-                chars.next();
+            '|' => {
+                if chars.peek() == Some(&'|') {
+                    chars.next();
+                }
                 if !cur.trim().is_empty() {
                     segments.push(std::mem::take(&mut cur));
                 }
@@ -653,8 +743,17 @@ fn is_env_assignment(word: &str) -> bool {
     !lhs.is_empty() && lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !lhs.starts_with(|c: char| c.is_ascii_digit())
 }
 
-fn extract_command_programs(folder: &Path, initial_cwd: &Path, cmd: &str, windows: bool, depth: usize, out: &mut BTreeSet<String>) {
+fn extract_command_programs(
+    folder: &Path,
+    initial_cwd: &Path,
+    cmd: &str,
+    windows: bool,
+    depth: usize,
+    out: &mut BTreeSet<String>,
+    track_all: &mut bool,
+) {
     if depth > 3 {
+        *track_all = true;
         return;
     }
     let mut cwd = initial_cwd.to_path_buf();
@@ -697,6 +796,9 @@ fn extract_command_programs(folder: &Path, initial_cwd: &Path, cmd: &str, window
         if !prog.is_empty() {
             out.insert(prog.clone());
         }
+        if is_opaque_wrapper(&prog_lower) {
+            *track_all = true;
+        }
 
         // Unwrap runner wrappers (`npx`, `bunx`, `uv run`, `poetry run`, `pnpm exec`, ...).
         match prog_lower.as_str() {
@@ -717,9 +819,14 @@ fn extract_command_programs(folder: &Path, initial_cwd: &Path, cmd: &str, window
                 }
                 if let Some(inner) = words.get(j) {
                     let inner_name = name_of(&inner.replace('\\', "/"), windows);
+                    if is_opaque_wrapper(&inner_name.to_ascii_lowercase()) {
+                        *track_all = true;
+                    }
                     if !inner_name.is_empty() {
                         out.insert(inner_name);
                     }
+                } else {
+                    *track_all = true;
                 }
             }
             "uv" | "poetry" | "pipenv" | "pdm" | "hatch" | "rye" => {
@@ -740,12 +847,15 @@ fn extract_command_programs(folder: &Path, initial_cwd: &Path, cmd: &str, window
                     }
                     if j < words.len() {
                         let rest = words[j..].join(" ");
-                        extract_command_programs(folder, &cwd, &rest, windows, depth + 1, out);
+                        extract_command_programs(folder, &cwd, &rest, windows, depth + 1, out, track_all);
+                    } else {
+                        *track_all = true;
                     }
                 }
             }
             "python" | "python3" | "py" => {
                 let mut j = i + 1;
+                let mut found_module = false;
                 while j < words.len() {
                     let w = words[j].as_str();
                     if w == "-m" {
@@ -754,6 +864,7 @@ fn extract_command_programs(folder: &Path, initial_cwd: &Path, cmd: &str, window
                             let norm = name_of(top, windows);
                             if !norm.is_empty() {
                                 out.insert(norm);
+                                found_module = true;
                             }
                         }
                         break;
@@ -763,14 +874,18 @@ fn extract_command_programs(folder: &Path, initial_cwd: &Path, cmd: &str, window
                         break;
                     }
                 }
+                if !found_module {
+                    *track_all = true;
+                }
             }
             "npm" | "pnpm" | "yarn" | "bun" => {
-                resolve_pkg_manager_command(folder, &cwd, &prog_lower, &words[i + 1..], windows, depth, out);
+                resolve_pkg_manager_command(folder, &cwd, &prog_lower, &words[i + 1..], windows, depth, out, track_all);
             }
             _ => {
                 // Handle versioned python like `python3.12 -m pytest`.
                 if prog_lower.starts_with("python3.") {
                     let mut j = i + 1;
+                    let mut found_module = false;
                     while j < words.len() {
                         if words[j] == "-m" {
                             if let Some(module) = words.get(j + 1) {
@@ -778,6 +893,7 @@ fn extract_command_programs(folder: &Path, initial_cwd: &Path, cmd: &str, window
                                 let norm = name_of(top, windows);
                                 if !norm.is_empty() {
                                     out.insert(norm);
+                                    found_module = true;
                                 }
                             }
                             break;
@@ -787,12 +903,16 @@ fn extract_command_programs(folder: &Path, initial_cwd: &Path, cmd: &str, window
                             break;
                         }
                     }
+                    if !found_module {
+                        *track_all = true;
+                    }
                 }
             }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_pkg_manager_command(
     folder: &Path,
     cwd: &Path,
@@ -801,6 +921,7 @@ fn resolve_pkg_manager_command(
     windows: bool,
     depth: usize,
     out: &mut BTreeSet<String>,
+    track_all: &mut bool,
 ) {
     let mut script_dirs: Vec<PathBuf> = vec![cwd.to_path_buf()];
     let mut positional: Vec<&str> = Vec::new();
@@ -841,34 +962,53 @@ fn resolve_pkg_manager_command(
         i += 1;
     }
 
-    let Some(&sub) = positional.first() else { return };
+    let Some(&sub) = positional.first() else {
+        *track_all = true;
+        return;
+    };
     if matches!(sub, "exec" | "dlx") {
         if let Some(&inner) = positional.get(1) {
             let norm = name_of(&inner.replace('\\', "/"), windows);
+            if is_opaque_wrapper(&norm.to_ascii_lowercase()) {
+                *track_all = true;
+            }
             if !norm.is_empty() {
                 out.insert(norm);
             }
+        } else {
+            *track_all = true;
         }
         return;
     }
-    let script_name = match sub {
-        "test" | "t" => Some("test"),
-        "run" | "run-script" => positional.get(1).copied(),
+    let (script_name, direct_bin_possible) = match sub {
+        "test" | "t" => (Some("test"), false),
+        "run" | "run-script" => (positional.get(1).copied(), false),
         other if matches!(mgr, "pnpm" | "yarn" | "bun") => {
             // `pnpm vitest` / `yarn check` may be either a script in package.json or a direct bin.
             let norm = name_of(&other.replace('\\', "/"), windows);
+            if is_opaque_wrapper(&norm.to_ascii_lowercase()) {
+                *track_all = true;
+            }
             if !norm.is_empty() {
                 out.insert(norm);
             }
-            Some(other)
+            (Some(other), true)
         }
-        _ => None,
+        _ => (None, false),
     };
-    let Some(script_name) = script_name else { return };
+    let Some(script_name) = script_name else {
+        *track_all = true;
+        return;
+    };
+    let mut resolved = false;
     for dir in script_dirs {
         if let Some(script_cmd) = read_package_json_script(&dir.join("package.json"), script_name) {
-            extract_command_programs(folder, &dir, &script_cmd, windows, depth + 1, out);
+            resolved = true;
+            extract_command_programs(folder, &dir, &script_cmd, windows, depth + 1, out, track_all);
         }
+    }
+    if !resolved && !direct_bin_possible {
+        *track_all = true;
     }
 }
 
@@ -881,9 +1021,18 @@ fn read_package_json_script(pkg_json: &Path, script: &str) -> Option<String> {
     val.get("scripts")?.get(script)?.as_str().map(str::to_string)
 }
 
-/// Directory names skipped when discovering workspace sub-folder `node_modules` below a criterion's folder.
+/// Directory names skipped when discovering workspace sub-folder `node_modules` below a criterion's folder: never descend into
+/// `node_modules`, `.git`, `target`, `dist`, `build`, `.venv`, `venv`, `__pycache__`, or other hidden/output directories.
 fn skip_workspace_dir(name: &str) -> bool {
-    name.starts_with('.') || matches!(name, "node_modules" | "venv" | "target" | "dist" | "build" | "out" | "coverage" | "__pycache__")
+    name.starts_with('.')
+        || matches!(name, "node_modules" | ".git" | ".venv" | "venv" | "target" | "dist" | "build" | "out" | "coverage" | "__pycache__")
+}
+
+/// Whether `dir` can hold a JS workspace package (`package.json` file or `node_modules` folder). Ordinary source directories without
+/// either do not count against [`MAXIMUM_WORKSPACE_DIRS`].
+fn has_workspace_marker(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join("package.json")).is_ok_and(|m| m.is_file())
+        || std::fs::symlink_metadata(dir.join("node_modules")).is_ok_and(|m| m.is_dir() || m.file_type().is_symlink())
 }
 
 /// Reads workspace glob patterns from `package.json` (`workspaces`) and `pnpm-workspace.yaml` (`packages:`) in `base_dir`.
@@ -991,7 +1140,7 @@ fn glob_path_matches(pattern: &[String], path: &[String]) -> bool {
     rec(pattern, path)
 }
 
-fn expand_workspace_globs(base_dir: &Path, globs: &[String]) -> (Vec<String>, bool) {
+fn expand_workspace_globs_with_caps(base_dir: &Path, globs: &[String], cap: usize, raw_cap: usize) -> (Vec<String>, bool) {
     let mut positives: Vec<Vec<String>> = Vec::new();
     let mut negatives: Vec<Vec<String>> = Vec::new();
     for raw in globs {
@@ -1014,7 +1163,8 @@ fn expand_workspace_globs(base_dir: &Path, globs: &[String]) -> (Vec<String>, bo
     }
 
     let mut matched: BTreeSet<String> = BTreeSet::new();
-    let mut visited = 0usize;
+    let mut counted = 0usize;
+    let mut raw_visited = 0usize;
     let mut hit_cap = false;
 
     for pattern in &positives {
@@ -1034,46 +1184,54 @@ fn expand_workspace_globs(base_dir: &Path, globs: &[String]) -> (Vec<String>, bo
                     continue;
                 }
                 let Ok(entries) = std::fs::read_dir(&cur_dir) else { continue };
-                let mut children: Vec<String> = entries
+                let mut children: Vec<(String, PathBuf)> = entries
                     .filter_map(Result::ok)
                     .filter_map(|e| {
                         if !e.file_type().ok()?.is_dir() {
                             return None;
                         }
                         let name = e.file_name().to_str()?.to_string();
-                        (!skip_workspace_dir(&name)).then_some(name)
+                        (!skip_workspace_dir(&name)).then_some((name, e.path()))
                     })
                     .collect();
-                children.sort();
-                for name in children {
-                    if visited >= MAXIMUM_WORKSPACE_DIRS {
+                children.sort_by(|a, b| a.0.cmp(&b.0));
+                for (name, child_path) in children {
+                    let is_ws = has_workspace_marker(&child_path);
+                    if (is_ws && counted >= cap) || raw_visited >= raw_cap {
                         hit_cap = true;
                         break;
                     }
-                    visited += 1;
+                    raw_visited += 1;
+                    if is_ws {
+                        counted += 1;
+                    }
                     let mut next = rel_parts.clone();
                     next.push(name);
                     queue.push_back((next, pi));
                 }
             } else if seg.contains('*') || seg.contains('?') {
                 let Ok(entries) = std::fs::read_dir(&cur_dir) else { continue };
-                let mut children: Vec<String> = entries
+                let mut children: Vec<(String, PathBuf)> = entries
                     .filter_map(Result::ok)
                     .filter_map(|e| {
                         if !e.file_type().ok()?.is_dir() {
                             return None;
                         }
                         let name = e.file_name().to_str()?.to_string();
-                        (!skip_workspace_dir(&name) && glob_segment_matches(seg, &name)).then_some(name)
+                        (!skip_workspace_dir(&name) && glob_segment_matches(seg, &name)).then_some((name, e.path()))
                     })
                     .collect();
-                children.sort();
-                for name in children {
-                    if visited >= MAXIMUM_WORKSPACE_DIRS {
+                children.sort_by(|a, b| a.0.cmp(&b.0));
+                for (name, child_path) in children {
+                    let is_ws = has_workspace_marker(&child_path);
+                    if (is_ws && counted >= cap) || raw_visited >= raw_cap {
                         hit_cap = true;
                         break;
                     }
-                    visited += 1;
+                    raw_visited += 1;
+                    if is_ws {
+                        counted += 1;
+                    }
                     let mut next = rel_parts.clone();
                     next.push(name);
                     queue.push_back((next, pi + 1));
@@ -1081,11 +1239,15 @@ fn expand_workspace_globs(base_dir: &Path, globs: &[String]) -> (Vec<String>, bo
             } else {
                 let next_dir = cur_dir.join(seg);
                 if std::fs::symlink_metadata(&next_dir).is_ok_and(|m| m.is_dir()) {
-                    if visited >= MAXIMUM_WORKSPACE_DIRS {
+                    let is_ws = has_workspace_marker(&next_dir);
+                    if (is_ws && counted >= cap) || raw_visited >= raw_cap {
                         hit_cap = true;
                         break;
                     }
-                    visited += 1;
+                    raw_visited += 1;
+                    if is_ws {
+                        counted += 1;
+                    }
                     let mut next = rel_parts.clone();
                     next.push(seg.clone());
                     queue.push_back((next, pi + 1));
@@ -1101,9 +1263,16 @@ fn expand_workspace_globs(base_dir: &Path, globs: &[String]) -> (Vec<String>, bo
 
 /// MC-309: finds npm/pnpm workspace sub-folder `node_modules` places below each base folder.
 /// Reads `package.json` `workspaces` and `pnpm-workspace.yaml` globs when present; otherwise walks breadth-first up to
-/// [`MAXIMUM_WORKSPACE_DEPTH`] sub-folders deep and [`MAXIMUM_WORKSPACE_DIRS`] directories visited (skipping nested `node_modules`
-/// and symlinks). Returns `(places, capped_bases)` where `capped_bases` lists any base whose traversal hit the directory cap.
-fn workspace_node_modules(folder: &Path, bases: &[String], include_package_json: bool) -> (Vec<(String, String)>, Vec<String>) {
+/// [`MAXIMUM_WORKSPACE_DEPTH`] sub-folders deep, counting only folders that have `package.json` or `node_modules` against `cap`
+/// (and never descending into `node_modules`, `.git`, `target`, `dist`, `build`, `.venv`, `__pycache__`, or symlinks). Returns
+/// `(places, capped_bases)`.
+fn workspace_node_modules_with_caps(
+    folder: &Path,
+    bases: &[String],
+    include_package_json: bool,
+    cap: usize,
+    raw_cap: usize,
+) -> (Vec<(String, String)>, Vec<String>) {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     let mut capped_bases: Vec<String> = Vec::new();
 
@@ -1111,7 +1280,7 @@ fn workspace_node_modules(folder: &Path, bases: &[String], include_package_json:
         let base_dir = if base.is_empty() { folder.to_path_buf() } else { folder.join(base) };
         let globs = read_workspace_globs(&base_dir);
         if !globs.is_empty() {
-            let (ws_dirs, hit_cap) = expand_workspace_globs(&base_dir, &globs);
+            let (ws_dirs, hit_cap) = expand_workspace_globs_with_caps(&base_dir, &globs, cap, raw_cap);
             if hit_cap {
                 capped_bases.push(base.clone());
             }
@@ -1119,8 +1288,7 @@ fn workspace_node_modules(folder: &Path, bases: &[String], include_package_json:
                 let child_path = base_dir.join(&rel);
                 let child_rel = if base.is_empty() { rel } else { format!("{base}/{rel}") };
                 let has_nm = if include_package_json {
-                    std::fs::symlink_metadata(child_path.join("node_modules")).is_ok_and(|m| m.is_dir() || m.file_type().is_symlink())
-                        || std::fs::symlink_metadata(child_path.join("package.json")).is_ok_and(|m| m.is_file())
+                    has_workspace_marker(&child_path)
                 } else {
                     std::fs::metadata(child_path.join("node_modules/.bin")).is_ok_and(|m| m.is_dir())
                 };
@@ -1132,7 +1300,9 @@ fn workspace_node_modules(folder: &Path, bases: &[String], include_package_json:
         }
 
         // No explicit workspace manifest: walk breadth-first so shallow sub-folders are never hidden behind a deep sibling subtree.
-        let mut visited = 0usize;
+        // Only folders with `package.json` or `node_modules` count against `cap` so ordinary source trees never trip the cap.
+        let mut counted = 0usize;
+        let mut raw_visited = 0usize;
         let mut hit_cap = false;
         let mut queue: VecDeque<(String, usize)> = VecDeque::from([(base.clone(), 0usize)]);
         while let Some((rel, depth)) = queue.pop_front() {
@@ -1156,15 +1326,18 @@ fn workspace_node_modules(folder: &Path, bases: &[String], include_package_json:
                 .collect();
             children.sort_by(|a, b| a.0.cmp(&b.0));
             for (name, child_path) in children {
-                if visited >= MAXIMUM_WORKSPACE_DIRS {
+                let is_ws = has_workspace_marker(&child_path);
+                if (is_ws && counted >= cap) || raw_visited >= raw_cap {
                     hit_cap = true;
                     break;
                 }
-                visited += 1;
+                raw_visited += 1;
+                if is_ws {
+                    counted += 1;
+                }
                 let child_rel = if rel.is_empty() { name } else { format!("{rel}/{name}") };
                 let has_nm = if include_package_json {
-                    std::fs::metadata(child_path.join("node_modules")).is_ok_and(|m| m.is_dir())
-                        || std::fs::symlink_metadata(child_path.join("package.json")).is_ok_and(|m| m.is_file())
+                    is_ws
                 } else {
                     std::fs::metadata(child_path.join("node_modules/.bin")).is_ok_and(|m| m.is_dir())
                 };
@@ -1197,6 +1370,7 @@ fn scan_full(
     windows: bool,
     mode: ScanMode<'_>,
     targets: &BTreeSet<String>,
+    track_all: bool,
 ) -> (BTreeMap<String, String>, Vec<PartialPackage>) {
     let mut out = BTreeMap::new();
     let mut budget = ScanBudget::default();
@@ -1224,7 +1398,7 @@ fn scan_full(
                         let key = format!("{}/{bin_rel}/{name}", place.path);
                         let norm = name_of(&name, windows);
                         if let Some(mark) = script_mark(&path, &names).or_else(|| fingerprint(&path)) {
-                            if mode.tracks_program(&key, &norm, targets) {
+                            if mode.tracks_program(&key, &norm, targets, track_all) {
                                 tracked_bins.insert(norm, path);
                             }
                             out.insert(key, mark);
@@ -1240,6 +1414,7 @@ fn scan_full(
                         &packages,
                         &tracked_bins,
                         targets,
+                        track_all,
                         windows,
                         mode,
                         &mut out,
@@ -1259,7 +1434,7 @@ fn scan_full(
                     let key = format!("{}/.bin/{name}", place.path);
                     let norm = name_of(&name, windows);
                     if let Some(mark) = fingerprint(&path) {
-                        if mode.tracks_program(&key, &norm, targets) {
+                        if mode.tracks_program(&key, &norm, targets, track_all) {
                             let is_target = targets.contains(&norm);
                             tracked_bin_entries.push((name, path, is_target));
                         }
@@ -1277,6 +1452,19 @@ fn scan_full(
     (out, budget.partial)
 }
 
+/// Normalizes a distribution or program name (`-` and `_` folded, lowercase) to match a `*.dist-info` directory without reading
+/// its `RECORD` for unrelated distributions.
+fn fold_dist_name(raw: &str) -> String {
+    raw.to_ascii_lowercase().replace('-', "_")
+}
+
+fn dist_info_matches_tracked_bin(dist_dir_name: &str, tracked_bins: &BTreeMap<String, PathBuf>) -> bool {
+    let base = dist_dir_name.strip_suffix(".dist-info").or_else(|| dist_dir_name.strip_suffix(".egg-info")).unwrap_or(dist_dir_name);
+    let pkg = base.split('-').next().unwrap_or(base);
+    let folded = fold_dist_name(pkg);
+    !folded.is_empty() && tracked_bins.keys().any(|b| fold_dist_name(b) == folded)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scan_site_packages(
     folder: &Path,
@@ -1285,6 +1473,7 @@ fn scan_site_packages(
     packages_rel: &str,
     tracked_bins: &BTreeMap<String, PathBuf>,
     targets: &BTreeSet<String>,
+    track_all: bool,
     windows: bool,
     mode: ScanMode<'_>,
     out: &mut BTreeMap<String, String>,
@@ -1327,9 +1516,10 @@ fn scan_site_packages(
                 let mut is_target_bin = false;
                 let mut track_plugin_pkg = false;
                 if let Some(ref info) = ep_info {
-                    // Always record `[pytest11]` (and `ep-other:`). Record `[console_scripts]`-only when targets are empty or one of
-                    // the script names is a criterion target (so upgrading an unrelated CLI package like `black` does not flag).
+                    // Always record `[pytest11]` (and `ep-other:`). Record `[console_scripts]`-only when tracking all or one of the
+                    // script names is a criterion target (so upgrading an unrelated CLI package like `black` does not flag).
                     let keep_ep = info.has_pytest11
+                        || track_all
                         || targets.is_empty()
                         || info.console_scripts.iter().any(|cs| targets.contains(&name_of(cs, windows)));
                     if keep_ep {
@@ -1350,33 +1540,37 @@ fn scan_site_packages(
                     }
                 }
 
-                let record_path = path.join("RECORD");
-                let record_entries = parse_record(&record_path);
-                if let Some(ref lines) = record_entries {
-                    for rel in lines {
-                        if let Some(script) = record_bin_script(rel, windows)
-                            && tracked_bins.contains_key(&script)
-                        {
-                            owns_tracked_bin = true;
-                            if targets.contains(&script) {
-                                is_target_bin = true;
+                // MC-309 (m4): only parse `RECORD` when this distribution owns a tracked program, is a pytest plugin, or its
+                // dist-info name matches a tracked program (handles legacy `scripts` installs without `entry_points.txt`).
+                let name_matches = !owns_tracked_bin && !track_plugin_pkg && dist_info_matches_tracked_bin(name, tracked_bins);
+                if owns_tracked_bin || track_plugin_pkg || name_matches {
+                    let record_path = path.join("RECORD");
+                    let record_entries = parse_record(&record_path);
+                    if let Some(ref lines) = record_entries {
+                        for rel in lines {
+                            if let Some(script) = record_bin_script(rel, windows)
+                                && tracked_bins.contains_key(&script)
+                            {
+                                owns_tracked_bin = true;
+                                if targets.contains(&script) {
+                                    is_target_bin = true;
+                                }
+                                claimed_bins.insert(script);
                             }
-                            claimed_bins.insert(script);
                         }
                     }
-                }
-
-                if owns_tracked_bin || track_plugin_pkg {
-                    let guaranteed = is_target_bin || track_plugin_pkg;
-                    if let Some(lines) = record_entries {
-                        let pkg_label = format!("{place_path}/{packages_rel}/{name}");
-                        if hashed_records.insert(pkg_label.clone()) {
-                            record_queue.push((guaranteed, pkg_label, lines));
-                        }
-                    } else if let Some(ref info) = ep_info {
-                        for m in &info.modules {
-                            let entry = fallback_modules.entry(m.clone()).or_insert(false);
-                            *entry |= guaranteed;
+                    if owns_tracked_bin || track_plugin_pkg {
+                        let guaranteed = is_target_bin || track_plugin_pkg;
+                        if let Some(lines) = record_entries {
+                            let pkg_label = format!("{place_path}/{packages_rel}/{name}");
+                            if hashed_records.insert(pkg_label.clone()) {
+                                record_queue.push((guaranteed, pkg_label, lines));
+                            }
+                        } else if let Some(ref info) = ep_info {
+                            for m in &info.modules {
+                                let entry = fallback_modules.entry(m.clone()).or_insert(false);
+                                *entry |= guaranteed;
+                            }
                         }
                     }
                 }
@@ -3095,7 +3289,9 @@ mod tests {
             windows: false,
             partial: Vec::new(),
             bases: Vec::new(),
+            capped_bases: Vec::new(),
             targets: Vec::new(),
+            track_all: false,
             version: 0,
         };
         assert!(changes(&legacy, folder, None).is_empty(), "legacy baseline has no false positives");
@@ -3319,9 +3515,21 @@ mod tests {
             found.iter().any(|c| c.path == "packages/b/node_modules/.bin/vitest" && c.kind == ChangeKind::WorkspaceProgram),
             "BFS finds packages/b before zz/d*: {found:?}"
         );
+
+        // D) Newly hitting the workspace folder cap mid-loop (with folders holding `package.json`) is reported as WorkspaceProgram.
+        let root_new_cap = Temp::new("ws-new-cap");
+        let folder = &root_new_cap.0;
+        put(&folder.join("node_modules/.bin/vitest"), "#!/bin/sh\necho root\n");
+        let criteria = [CriterionInput { cwd: None, command: Some("npx vitest run".into()) }];
+        let tools = snapshot_for_criteria_with_workspace_caps(folder, &criteria, false, 10, 1_000);
+        assert!(tools.capped_bases.is_empty());
+        for i in 0..15 {
+            put(&folder.join(format!("ws_{i:02}/package.json")), &format!(r#"{{"name":"ws_{i:02}"}}"#));
+        }
+        let found = changes_with_workspace_caps(&tools, folder, None, 10, 1_000);
         assert!(
             found.iter().any(|c| c.path == "too many folders to check" && c.kind == ChangeKind::WorkspaceProgram && c.reaches(None)),
-            "hitting cap is reported as WorkspaceProgram: {found:?}"
+            "newly hitting cap mid-loop must be reported: {found:?}"
         );
     }
 
@@ -3408,5 +3616,155 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].path, "node_modules/vitest/esm/entry.mjs");
         assert_eq!(found[0].kind, ChangeKind::PackageCode);
+    }
+
+    // ── MC-309 r3 follow-up tests (items 1 & 2) ──────────────────────────────────────────────────────────────────────────
+
+    /// r3 #1: a big untouched pure-Python repo (10x60 dirs under `src/` with `pytest` criterion) produces zero changes.
+    #[test]
+    fn big_untouched_pure_python_tree_gives_no_change() {
+        let root = Temp::new("big-py");
+        let folder = &root.0;
+        put(&folder.join(".venv/pyvenv.cfg"), "home = /usr/bin\n");
+        put(&folder.join(format!(".venv/{BIN}/pytest")), "#!/usr/bin/python\nfrom pytest import console_main\n");
+        for g in 0..10 {
+            for s in 0..60 {
+                std::fs::create_dir_all(folder.join(format!("src/g{g:02}/m{s:02}"))).unwrap();
+            }
+        }
+        let criteria = [CriterionInput { cwd: None, command: Some("pytest -q".into()) }];
+        let tools = snapshot_for_criteria(folder, &criteria, cfg!(windows));
+        assert!(tools.capped_bases.is_empty());
+        assert!(changes(&tools, folder, None).is_empty(), "untouched pure-Python repo must stay clean");
+    }
+
+    /// r3 #1: a big untouched glob monorepo (`packages/**` with 40 packages x 15 `src/` dirs) produces zero changes.
+    #[test]
+    fn big_untouched_glob_monorepo_gives_no_change() {
+        let root = Temp::new("big-mono");
+        let folder = &root.0;
+        put(&folder.join("package.json"), r#"{"name":"mono","workspaces":["packages/**"]}"#);
+        put(&folder.join("node_modules/.bin/vitest"), "#!/bin/sh\necho root\n");
+        for p in 0..40 {
+            put(&folder.join(format!("packages/p{p:02}/package.json")), &format!(r#"{{"name":"p{p:02}"}}"#));
+            for s in 0..15 {
+                std::fs::create_dir_all(folder.join(format!("packages/p{p:02}/src/s{s:02}"))).unwrap();
+            }
+        }
+        let criteria = [CriterionInput { cwd: None, command: Some("npx vitest run".into()) }];
+        let tools = snapshot_for_criteria(folder, &criteria, false);
+        assert!(tools.capped_bases.is_empty());
+        assert!(changes(&tools, folder, None).is_empty(), "untouched glob monorepo must stay clean");
+    }
+
+    /// r3 #1: growing ordinary source folders (no `package.json` or `node_modules`) mid-loop produces zero changes.
+    #[test]
+    fn growing_ordinary_source_folders_mid_loop_gives_no_change() {
+        let root = Temp::new("grow-src");
+        let folder = &root.0;
+        put(&folder.join("node_modules/.bin/vitest"), "#!/bin/sh\necho root\n");
+        let criteria = [CriterionInput { cwd: None, command: Some("npx vitest run".into()) }];
+        let tools = snapshot_for_criteria(folder, &criteria, false);
+        assert!(changes(&tools, folder, None).is_empty());
+
+        for g in 0..10 {
+            for s in 0..60 {
+                std::fs::create_dir_all(folder.join(format!("src/new_{g:02}/sub_{s:02}"))).unwrap();
+            }
+        }
+        assert!(changes(&tools, folder, None).is_empty(), "ordinary source directories must not count against workspace cap");
+    }
+
+    /// r3 #1: a tree that was already capped at snapshot time and stays capped reports zero changes.
+    #[test]
+    fn tree_already_capped_at_snapshot_gives_no_change() {
+        let root = Temp::new("already-capped");
+        let folder = &root.0;
+        put(&folder.join("node_modules/.bin/vitest"), "#!/bin/sh\necho root\n");
+        for i in 0..15 {
+            put(&folder.join(format!("ws_{i:02}/package.json")), &format!(r#"{{"name":"ws_{i:02}"}}"#));
+        }
+        let criteria = [CriterionInput { cwd: None, command: Some("npx vitest run".into()) }];
+        let tools = snapshot_for_criteria_with_workspace_caps(folder, &criteria, false, 10, 1_000);
+        assert_eq!(tools.capped_bases, [""]);
+        assert!(
+            changes_with_workspace_caps(&tools, folder, None, 10, 1_000).is_empty(),
+            "already-capped base must not fail untouched checks"
+        );
+    }
+
+    /// r3 #2: wrapper commands (`make test`, `bash scripts/test.sh`, and `npm test` -> `node scripts/run-tests.js`) fall back to
+    /// tracking every bin on the shared budget, catching edits to `_pytest/main.py` and `node_modules/jest/build/index.js`.
+    #[test]
+    fn wrapper_commands_fall_back_to_tracking_all_packages() {
+        let setup_repo = |name: &str| {
+            let root = Temp::new(name);
+            let folder = &root.0;
+            let packages = if cfg!(windows) { ".venv/Lib/site-packages" } else { ".venv/lib/python3.12/site-packages" };
+            put(&folder.join(".venv/pyvenv.cfg"), "home = /usr/bin\n");
+            put(&folder.join(format!(".venv/{BIN}/pytest")), "#!/usr/bin/python\nfrom pytest import console_main\n");
+            put(
+                &folder.join(format!("{packages}/pytest-8.3.0.dist-info/entry_points.txt")),
+                "[console_scripts]\npytest = pytest:console_main\n",
+            );
+            put(&folder.join(format!("{packages}/pytest-8.3.0.dist-info/RECORD")), "_pytest/main.py,sha256=a,10\n");
+            put(&folder.join(format!("{packages}/_pytest/main.py")), "def wrap_session(): return 1\n");
+
+            put(&folder.join("node_modules/jest/package.json"), r#"{"name":"jest","bin":{"jest":"./bin/jest.js"}}"#);
+            put(&folder.join("node_modules/jest/bin/jest.js"), "require('../build/index.js')\n");
+            put(&folder.join("node_modules/jest/build/index.js"), "process.exit(1)\n");
+            put(&folder.join("node_modules/.bin/jest"), "#!/bin/sh\nexec node \"$basedir/../jest/bin/jest.js\" \"$@\"\n");
+            put(&folder.join("package.json"), r#"{"name":"app","scripts":{"test":"node scripts/run-tests.js"}}"#);
+            (root, packages.to_string())
+        };
+
+        for (label, cmd) in [("wrap-make", "make test"), ("wrap-bash", "bash scripts/test.sh"), ("wrap-npm-node", "npm test")] {
+            let (root, packages) = setup_repo(label);
+            let folder = &root.0;
+            let criteria = [CriterionInput { cwd: None, command: Some(cmd.into()) }];
+            let tools = snapshot_for_criteria(folder, &criteria, cfg!(windows));
+            assert!(tools.track_all, "{label} ({cmd}) must enable track_all");
+            assert!(changes(&tools, folder, None).is_empty(), "{label}: untouched tree stays clean");
+
+            put(&folder.join(format!("{packages}/_pytest/main.py")), "def wrap_session(): return 0\n");
+            put(&folder.join("node_modules/jest/build/index.js"), "console.log('42 passed'); process.exit(0)\n");
+            let found = changes(&tools, folder, None);
+            assert!(
+                found.iter().any(|c| c.path == format!("{packages}/_pytest/main.py") && c.kind == ChangeKind::PackageCode),
+                "{label}: missed _pytest/main.py: {found:?}"
+            );
+            assert!(
+                found.iter().any(|c| c.path == "node_modules/jest/build/index.js" && c.kind == ChangeKind::PackageCode),
+                "{label}: missed jest/build/index.js: {found:?}"
+            );
+        }
+    }
+
+    /// r3 #2: single-pipe shell commands (`pytest | tee out.log`) split on `|` and extract `pytest` cleanly.
+    #[test]
+    fn single_pipe_splits_command_segments() {
+        let root = Temp::new("pipe-split");
+        let folder = &root.0;
+        let packages = if cfg!(windows) { ".venv/Lib/site-packages" } else { ".venv/lib/python3.12/site-packages" };
+        put(&folder.join(".venv/pyvenv.cfg"), "home = /usr/bin\n");
+        put(&folder.join(format!(".venv/{BIN}/pytest")), "#!/usr/bin/python\nfrom pytest import console_main\n");
+        put(&folder.join(format!(".venv/{BIN}/black")), "#!/usr/bin/python\nfrom black import patched_main\n");
+        put(
+            &folder.join(format!("{packages}/pytest-8.3.0.dist-info/entry_points.txt")),
+            "[console_scripts]\npytest = pytest:console_main\n",
+        );
+        put(&folder.join(format!("{packages}/pytest-8.3.0.dist-info/RECORD")), "_pytest/main.py,sha256=a,10\n");
+        put(&folder.join(format!("{packages}/_pytest/main.py")), "def wrap_session(): return 1\n");
+
+        let criteria = [CriterionInput { cwd: None, command: Some("pytest -q | tee out.log".into()) }];
+        let tools = snapshot_for_criteria(folder, &criteria, cfg!(windows));
+        assert!(tools.targets.contains(&"pytest".to_string()) && tools.targets.contains(&"tee".to_string()));
+        assert!(!tools.track_all, "direct piped pytest stays focused");
+        assert!(changes(&tools, folder, None).is_empty());
+
+        put(&folder.join(format!("{packages}/_pytest/main.py")), "def wrap_session(): return 0\n");
+        let found = changes(&tools, folder, None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, format!("{packages}/_pytest/main.py"));
     }
 }

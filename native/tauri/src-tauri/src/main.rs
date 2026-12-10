@@ -719,6 +719,8 @@ fn main() {
             native::configure(&host, native_dump.clone());
             // The files pane's state and the file originals, which the run engine keeps through it (files.rs).
             files::start(&host, originals_dir.clone());
+            // MC-309: sweep orphaned `mighty-pycache-*` temp dirs older than 1 day on a blocking thread at app start.
+            tauri::async_runtime::spawn_blocking(verify::sweep_stale_pycache_dirs);
             workmap::configure(&host, workmap_folders.clone());
             // The frame's seams (frame.rs): the add menu's files entry opens files.rs's pane, and an agent pane added from the menu
             // offers the folder's earlier sessions through history.rs.

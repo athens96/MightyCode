@@ -1410,7 +1410,7 @@ impl AppLoopHost {
                 tokio::time::sleep(STOP_EVERY).await;
             }
         };
-        let run = crate::verify::run_command_into(&self.host, &self.ctx, name, spec, secrets, kept.clone(), stop);
+        let run = crate::verify::run_loop_command_into(&self.host, &self.ctx, name, spec, secrets, kept.clone(), stop);
         tokio::pin!(run);
         loop {
             tokio::select! {
