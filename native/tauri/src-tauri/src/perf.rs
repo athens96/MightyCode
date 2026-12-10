@@ -594,10 +594,24 @@ Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call
     )
 }
 
-/// The add menu's Claude entry, until the new pane shows (C#'s `Add`).
-const ADD_PANE: &str = "const known = new Set([...document.querySelectorAll('[data-testid=tab]')].map(e => e.dataset.tabId)); const entry = () => document.querySelector('[data-testid=\"add-entry-agent:claude\"]'); \
-const plus = document.querySelector('[data-testid=sidebar-add]'); if (!plus) throw new Error('no add button'); plus.click(); await __perf.until(() => !!entry(), t0); entry().click(); \
-await __perf.until(() => { const s = __perf.slot(); return !!s && !known.has(s.dataset.paneId) && !!s.querySelector('.pane'); }, t0);";
+/// The add menu's Claude entry, answering `resumeChoice` or `paneWorktreeChoice` (same folder) when shown, until the new pane shows
+/// (C#'s `Add`, updated for MC-311's worktree choice sheet).
+fn add_pane_script(workspace: &str) -> String {
+    format!(
+        "const workspace = {}; \
+const known = new Set([...document.querySelectorAll('[data-testid=tab]')].map(e => e.dataset.tabId)); \
+const entry = () => document.querySelector('[data-testid=\"add-entry-agent:claude\"]:not(:disabled)'); \
+const plus = document.querySelector('[data-testid=sidebar-workspace][data-workspace-id=\"' + workspace + '\"] [data-testid=sidebar-add]') ?? document.querySelector('[data-testid=sidebar-add]'); \
+if (!plus) throw new Error('no add button'); plus.click(); await __perf.until(() => !!entry(), t0); entry().click(); \
+let clickedResume = false, clickedSame = false; \
+await __perf.until(() => {{ \
+const s = __perf.slot(); if (!!s && !known.has(s.dataset.paneId) && !!s.querySelector('.pane') && !!document.querySelector('[data-tab-id=\"' + s.dataset.paneId + '\"]')) return true; \
+const r = !clickedResume && document.querySelector('[data-testid=resume-choice-new]:not(:disabled)'); if (r) {{ clickedResume = true; r.click(); return false; }} \
+const w = !clickedSame && document.querySelector('[data-testid=pane-worktree-same]:not(:disabled)'); if (w) {{ clickedSame = true; w.click(); return false; }} \
+return false; }}, t0);",
+        literal(workspace)
+    )
+}
 
 /// A tab's close, until the tab is gone (C#'s `Close`).
 fn close_tab(id: &str) -> String {
@@ -608,11 +622,22 @@ await __perf.until(() => !document.querySelector('[data-tab-id=\"' + id + '\"]')
     )
 }
 
-/// Natural submit B1 (C#'s `SendAndSee`): Enter in the composer until the page draws the sent request, before the host has answered.
+/// Natural submit B1 (C#'s `SendAndSee`): Enter in the composer until the page draws the sent request — either the optimistic
+/// `[data-pending-request]` stand-in or the host's own request block/group/user entry if the host answered before the next animation
+/// frame and reconciled the stand-in away under `Motion.pendingShowAfter` (MC-311).
 const SEND_AND_SEE: &str = "const e = __perf.slot()?.querySelector('[data-testid=composer-input]'); if (!e) throw new Error('no composer'); \
-const drawn = () => [...(__perf.slot() ?? document).querySelectorAll('[data-pending-request]')].map(x => x.dataset.pendingRequest); const before = new Set(drawn()); \
+const drawn = () => { const root = __perf.slot() ?? document; const ids = []; \
+for (const x of root.querySelectorAll('[data-pending-request]')) ids.push('p:' + x.dataset.pendingRequest); \
+for (const x of root.querySelectorAll('.mighty-block[data-kind=\"request\"][data-block-id]')) ids.push('b:' + x.dataset.blockId); \
+for (const x of root.querySelectorAll('[data-testid=timeline-group][data-run-id]')) ids.push('t:' + x.dataset.runId); \
+for (const x of root.querySelectorAll('[data-entry-id]')) if (x.querySelector('.entry-user')) ids.push('u:' + x.dataset.entryId); \
+return ids; }; \
+const before = new Set(drawn()); e.focus(); \
 e.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true })); \
 await __perf.until(() => drawn().some(id => !before.has(id)), t0);";
+
+/// Waits until the active pane's composer is back in idle `send` mode before the next turn of `sendBlockMighty` (MC-311).
+const COMPOSER_READY: &str = "await __perf.until(() => !!__perf.slot()?.querySelector('[data-testid=composer-primary].mode-send'), t0);";
 
 /// C# `RunPerfScenario`.
 async fn run(host: Arc<Host>) {
@@ -734,13 +759,13 @@ async fn scenario_steps(scenario: &Scenario, result: &mut Map<String, Value>, re
     add_page_facts(result, &facts);
     write_now(scenario, result, result_path);
 
-    phases(scenario, result, result_path, &active, &tabs, Round::First).await?;
+    phases(scenario, result, result_path, &workspace, &active, &tabs, Round::First).await?;
 
     // MC-299: the big state, then every phase again.
     let seeded = big_state(host, &workspace).await?;
     result.insert("bigState".into(), json!({"seeded": seeded, "phases": {}}));
     write_now(scenario, result, result_path);
-    phases(scenario, result, result_path, &active, &tabs, Round::BigState).await?;
+    phases(scenario, result, result_path, &workspace, &active, &tabs, Round::BigState).await?;
 
     let log_path = host.data_dir.join("perf.log");
     // The everyday line (perf_meter.rs), as the app writes it every 5 minutes outside a smoke: over the whole scenario here.
@@ -756,6 +781,7 @@ async fn phases(
     scenario: &Scenario,
     result: &mut Map<String, Value>,
     result_path: &Path,
+    workspace: &str,
     active: &str,
     tabs: &[String],
     round: Round,
@@ -783,11 +809,12 @@ async fn phases(
     set_phase(result, round, "switchTabsMighty", phase);
     write_now(scenario, result, result_path);
 
+    let add_script = add_pane_script(workspace);
     let phase = scenario
         .phase(&round.label("addPane"), async |s: &Scenario, ops: &mut Vec<f64>, extra: &mut Map<String, Value>| {
             let before: Vec<String> = s.host.current().sessions().iter().map(|p| p.id().to_string()).collect();
             for _ in 0..ADDED_PANES {
-                s.page_op(ops, ADD_PANE).await?;
+                s.page_op(ops, &add_script).await?;
             }
             let added: Vec<String> =
                 s.host.current().sessions().iter().map(|p| p.id().to_string()).filter(|id| !before.contains(id)).collect();
@@ -823,38 +850,66 @@ async fn phases(
     let executable = std::env::current_exe().map_err(|e| format!("the app's own binary is not known: {e}"))?;
     let canned = CliCommand::new(
         executable.to_string_lossy().into_owned(),
-        vec![mighty_delegation::help_demo_cli::ARGUMENT.into(), script.to_string_lossy().into_owned()],
+        vec![mighty_delegation::help_demo_cli::ARGUMENT.into(), script.path.to_string_lossy().into_owned()],
         Some(mighty_delegation::help_demo_cli::VERSION),
     );
     engine.catalog.set_override("claude", Some(canned));
     let phase = scenario
         .phase(&name, async |s: &Scenario, ops: &mut Vec<f64>, extra: &mut Map<String, Value>| {
+            s.page_op(&mut vec![], COMPOSER_READY).await?;
             for turn in 1..=SENDS {
                 s.page_op(&mut vec![], &type_draft(&format!("perf send {name} {turn}"))).await?;
-                s.page_op(ops, SEND_AND_SEE).await?;
-                // The run ends before the next send, so the next Enter starts a request rather than queuing one.
-                let id = active.to_string();
-                let host = s.host.clone();
-                crate::help_capture::wait(30.0, move || host.current().session(&id).is_some_and(|p| p.status() != "running")).await;
-                settled(&s.host).await;
+                let send_ms = s.page_op(ops, SEND_AND_SEE).await?;
+                // Wait for this turn's canned CLI run to both start (marker written once frames finish) and settle completely before
+                // typing the next send, so the next Enter starts a request rather than queuing one (MC-311).
+                let marker = script.markers[turn - 1].clone();
+                if send_ms < SETTLE_CAP_MS || marker.exists() || engine.service.is_session_running(active) {
+                    let id = active.to_string();
+                    let host = s.host.clone();
+                    let service = engine.service.clone();
+                    crate::help_capture::wait(30.0, move || {
+                        marker.exists()
+                            && !service.is_session_running(&id)
+                            && host.current().session(&id).is_some_and(|p| p.status() != "running")
+                            && !host.view().panes.get(&id).is_some_and(|u| u.view.starting)
+                    })
+                    .await;
+                    settled(&s.host).await;
+                    s.page_op(&mut vec![], COMPOSER_READY).await?;
+                }
             }
             extra.extend(send_extra());
             Ok(())
         })
         .await;
     engine.catalog.set_override("claude", None);
+    for marker in &script.markers {
+        let _ = std::fs::remove_file(marker);
+    }
     set_phase(result, round, "sendBlockMighty", phase?);
     write_now(scenario, result, result_path);
     Ok(())
 }
 
-/// The canned CLI's script for the send phase: each send's request answered at once (a system line, the answer, the result).
-fn send_script(directory: &Path, name: &str) -> Result<PathBuf, String> {
+/// The canned CLI's script file and per-turn marker files for `sendBlockMighty`.
+struct SendScript {
+    path: PathBuf,
+    markers: Vec<PathBuf>,
+}
+
+/// The canned CLI's script for the send phase: each send's request answered at once (a system line, the answer, the result) with its
+/// own marker file so the scenario can tell when that exact turn finished playing.
+fn send_script(directory: &Path, name: &str) -> Result<SendScript, String> {
+    let mut markers = Vec::with_capacity(SENDS);
     let runs: Vec<Value> = (1..=SENDS)
         .map(|turn| {
             let session = format!("5a0e0b0b-0000-4000-8000-{turn:012}");
             let answer = format!("Sent {turn}.");
-            json!({"provider": "claude", "input": format!("perf send {name} {turn}"), "frames": [
+            let marker = directory.join(format!("perf-send-{name}-{turn}.done"));
+            let _ = std::fs::remove_file(&marker);
+            let marker_text = marker.to_string_lossy().into_owned();
+            markers.push(marker);
+            json!({"provider": "claude", "input": format!("perf send {name} {turn}"), "marker": marker_text, "frames": [
                 {"type": "system", "subtype": "init", "session_id": session, "model": "claude-sonnet-5-5", "permissionMode": "default"},
                 {"type": "assistant", "uuid": format!("msg_perf_{turn}"), "session_id": session, "message": {"id": format!("msg_perf_{turn}"), "role": "assistant", "model": "claude-sonnet-5-5", "content": [{"type": "text", "text": answer}]}},
                 {"type": "result", "subtype": "success", "is_error": false, "session_id": session, "result": answer}
@@ -863,7 +918,7 @@ fn send_script(directory: &Path, name: &str) -> Result<PathBuf, String> {
         .collect();
     let path = directory.join("perf-send-script.json");
     std::fs::write(&path, json!({"runs": runs}).to_string()).map_err(|e| e.to_string())?;
-    Ok(path)
+    Ok(SendScript { path, markers })
 }
 
 /// The window's content as C#'s `windowSize` gives it: `<width>x<height> @ <scale>`, in points.
@@ -1122,6 +1177,9 @@ async fn seed(host: &Arc<Host>) -> Result<(String, Map<String, Value>), String> 
         view.update(|state| {
             state.active_workspace_id = Some(chosen.clone());
             state.active_session_id = Some(active.clone());
+            if let Some(expanded) = mighty_core::shell::open_disclosure(state, &chosen) {
+                state.expanded_workspace_ids = Some(expanded);
+            }
         })
     })?;
     Ok((workspace, facts))
@@ -1531,18 +1589,51 @@ mod tests {
         assert!(steps.is_empty(), "{steps:?}");
     }
 
-    /// The send script answers each send.
+    /// The send script answers each send with a distinct per-turn marker file.
     #[test]
     fn the_send_script_answers_each_send() {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("mighty-perf-send-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let script: Value = serde_json::from_slice(&std::fs::read(send_script(&dir, "sendBlockMighty").unwrap()).unwrap()).unwrap();
+        let made = send_script(&dir, "sendBlockMighty").unwrap();
+        let script: Value = serde_json::from_slice(&std::fs::read(&made.path).unwrap()).unwrap();
         let runs = script["runs"].as_array().unwrap();
         assert_eq!(runs.len(), SENDS);
+        assert_eq!(made.markers.len(), SENDS);
         assert_eq!(runs[9]["input"], "perf send sendBlockMighty 10");
+        assert_eq!(runs[0]["marker"].as_str(), made.markers[0].to_str());
+        assert_eq!(runs[9]["marker"].as_str(), made.markers[9].to_str());
+        assert_ne!(made.markers[0], made.markers[9]);
         assert_eq!(runs[0]["frames"].as_array().unwrap().last().unwrap()["type"], "result");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// MC-311: `add_pane_script`, `SEND_AND_SEE`, and `COMPOSER_READY` carry the exact selectors and dialog handlers the page renders.
+    #[test]
+    fn page_scripts_cover_worktree_choice_and_settled_request_blocks() {
+        let add = add_pane_script("ws-1");
+        for selector in [
+            "[data-testid=sidebar-workspace][data-workspace-id=\"",
+            "[data-testid=sidebar-add]",
+            "[data-testid=\"add-entry-agent:claude\"]:not(:disabled)",
+            "[data-testid=resume-choice-new]:not(:disabled)",
+            "[data-testid=pane-worktree-same]:not(:disabled)",
+            "[data-testid=tab]",
+            ".pane",
+        ] {
+            assert!(add.contains(selector), "add_pane_script missing {selector}: {add}");
+        }
+        for selector in [
+            "[data-testid=composer-input]",
+            "[data-pending-request]",
+            ".mighty-block[data-kind=\"request\"][data-block-id]",
+            "[data-testid=timeline-group][data-run-id]",
+            "[data-entry-id]",
+            ".entry-user",
+        ] {
+            assert!(SEND_AND_SEE.contains(selector), "SEND_AND_SEE missing {selector}: {SEND_AND_SEE}");
+        }
+        assert!(COMPOSER_READY.contains("[data-testid=composer-primary].mode-send"));
     }
 
     /// `DateTimeOffset.Now.ToString("O")`'s shape: seven fraction digits and the offset.
