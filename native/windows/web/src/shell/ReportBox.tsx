@@ -9,9 +9,10 @@
 // counted on the tab and the bell. MC-186: 👍/👎 take a one-line reason; above the bots' reports, the proposals made from them
 // (lines for a bot's instructions, a SKILL.md) wait for 적용 / 버리기, with the static checks' findings and a warning when their
 // source came from outside (bot_skills.rs).
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices, useStoreSelector } from '../app/context';
+import { VIRTUAL_LIST_THRESHOLD, useVirtualList } from '../conversation/virtualList';
 import { safeExternalHttpUrl } from '../git/gitWorkbenchModel';
 import { Icon } from '../icons/Icon';
 import { usePageOverlay } from './overlay';
@@ -284,6 +285,76 @@ export function ApprovalCard({ approval: a, busy, paused = false, onDecide }: { 
   );
 }
 
+/** One flattened row in the report/notice box body so long day-grouped feeds can be windowed past 50 items (MC-303). */
+export type ReportFeedItem =
+  | { kind: 'day'; key: string; title: string }
+  | { kind: 'notice'; key: string; notice: Notice }
+  | { kind: 'report'; key: string; report: BotReport }
+  | { kind: 'fold'; key: string; dayKey: string; count: number; bots: string }
+  | { kind: 'event'; key: string; record: EventRecord };
+
+function estimateFeedItemHeight(item: ReportFeedItem): number {
+  switch (item.kind) {
+    case 'day': return 34;
+    case 'fold': return 38;
+    case 'event': return 92;
+    case 'notice': return item.notice.request ? 124 : 102;
+    case 'report': return 126 + Math.min(6, item.report.items.length) * 20;
+  }
+}
+
+/** Windowed feed list inside `.report-box-body` (or standalone in tests/benchmarks). */
+export function ReportFeedList({
+  items,
+  scrollRef,
+  renderItem,
+  virtualize = true,
+}: {
+  items: readonly ReportFeedItem[];
+  scrollRef?: RefObject<HTMLElement | null>;
+  renderItem: (item: ReportFeedItem) => ReactNode;
+  virtualize?: boolean;
+}) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const getKey = useCallback((item: ReportFeedItem) => item.key, []);
+  const list = useVirtualList({
+    items,
+    getKey,
+    estimateHeight: estimateFeedItemHeight,
+    scrollRef,
+    rootRef,
+    enabled: virtualize,
+  });
+
+  if (!list.windowed) {
+    return (
+      <div ref={rootRef}>
+        {items.map((item) => (
+          <div key={item.key} style={{ display: 'flow-root' }}>
+            {renderItem(item)}
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={rootRef}
+      data-windowed="1"
+      data-total-count={items.length}
+      style={{ paddingTop: list.topPad, paddingBottom: list.bottomPad }}
+    >
+      {list.visibleItems.map(({ item, key }) => (
+        // `display: flow-root` contains the card's 8px bottom margin inside the observed border box so row offsets never drift.
+        <div key={key} data-vkey={key} ref={list.observeRow} style={{ display: 'flow-root' }}>
+          {renderItem(item)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** Mounted once in the shell: shows the box while it is open. */
 export function ReportBoxHost() {
   const [open, setOpen] = useState<OpenDetail | null>(null);
@@ -475,6 +546,7 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
   };
   const dayTitle = (key: string) => (key === 'today' ? t('bot.report.today') : key === 'yesterday' ? t('bot.report.yesterday') : key);
 
+  const bodyRef = useRef<HTMLDivElement>(null);
   const openUrl = (url: string) => {
     const safe = safeExternalHttpUrl(url);
     if (safe) void bridge.call('openUrl', { url: safe }).catch(() => {});
@@ -501,6 +573,67 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
   const noticeCard = (n: Notice) => (
     <NoticeCard key={n.id} notice={shownRead(n)} onRead={() => { if (!n.read) readNotice(n.id); }} onGo={() => { readNotice(n.id); go(n.pane, n.run); }} onClear={() => clearNotice(n.id)} />
   );
+  const feedItems = useMemo<ReportFeedItem[]>(() => {
+    const out: ReportFeedItem[] = [];
+    if (tab === 'events') {
+      for (const day of eventsByDay) {
+        out.push({ kind: 'day', key: 'day:events:' + day.key, title: dayTitle(day.key) });
+        for (const record of day.events) out.push({ kind: 'event', key: 'event:' + record.id, record });
+      }
+      return out;
+    }
+    if (tab === 'general') {
+      for (const day of noticeByDay) {
+        out.push({ kind: 'day', key: 'day:general:' + day.key, title: dayTitle(day.key) });
+        for (const notice of day.notices) out.push({ kind: 'notice', key: 'notice:' + notice.id, notice });
+      }
+      return out;
+    }
+    for (const day of days) {
+      out.push({ kind: 'day', key: 'day:bots:' + day.key, title: dayTitle(day.key) });
+      for (const report of day.shown) out.push({ kind: 'report', key: 'report:' + report.id, report });
+      if (day.quiet.length > 0) {
+        if (unfolded.includes(day.key)) {
+          for (const report of day.quiet) out.push({ kind: 'report', key: 'report:' + report.id, report });
+        } else {
+          out.push({
+            kind: 'fold',
+            key: 'fold:' + day.key,
+            dayKey: day.key,
+            count: day.quiet.length,
+            bots: [...new Set(day.quiet.map((r) => '@' + r.handle))].join(' '),
+          });
+        }
+      }
+    }
+    return out;
+  }, [tab, eventsByDay, noticeByDay, days, unfolded, t]);
+  const renderFeedItem = (item: ReportFeedItem) => {
+    switch (item.kind) {
+      case 'day':
+        return <h4 className="report-day">{item.title}</h4>;
+      case 'notice':
+        return noticeCard(item.notice);
+      case 'report':
+        return card(item.report);
+      case 'fold':
+        return (
+          <button type="button" className="report-fold" onClick={() => setUnfolded((prev) => [...prev, item.dayKey])}>
+            ✅ {t('bot.report.quiet', { count: item.count, bots: item.bots })}
+          </button>
+        );
+      case 'event':
+        return (
+          <EventCard
+            record={item.record}
+            expanded={open === item.record.id}
+            onToggle={() => setOpen(open === item.record.id ? null : item.record.id)}
+            onReplay={(trigger) => replay(item.record, trigger)}
+            onOpenUrl={openUrl}
+          />
+        );
+    }
+  };
 
   return createPortal(
     <aside className="report-box" data-page-overlay="" data-testid="report-box" role="dialog" aria-label={t('notice.title')}>
@@ -545,7 +678,7 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
         </div>
       )}
       {note && <div className="report-box-note" role="status">{note}</div>}
-      <div className="report-box-body">
+      <div className="report-box-body" ref={bodyRef}>
         {tab === 'bots' && shownProposals.length > 0 && (
           <section data-testid="proposals">
             <h4 className="report-day">{t('bot.proposal.section')}</h4>
@@ -559,7 +692,9 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
           </section>
         )}
         {tab === 'events'
-          ? (events === null ? <p className="bot-wizard-muted">…</p> : eventsByDay.length === 0 ? (approvals.length === 0 && <p className="bot-wizard-muted">{t('automation.events.empty')}</p>) : eventsByDay.map((day) => (
+          ? (events === null ? <p className="bot-wizard-muted">…</p> : eventsByDay.length === 0 ? (approvals.length === 0 && <p className="bot-wizard-muted">{t('automation.events.empty')}</p>) : feedItems.length > VIRTUAL_LIST_THRESHOLD ? (
+            <ReportFeedList items={feedItems} scrollRef={bodyRef} renderItem={renderFeedItem} />
+          ) : eventsByDay.map((day) => (
             <section key={day.key}>
               <h4 className="report-day">{dayTitle(day.key)}</h4>
               {day.events.map((r) => (
@@ -569,13 +704,17 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
             </section>
           )))
           : tab === 'general'
-          ? (notices === null ? <p className="bot-wizard-muted">…</p> : noticeByDay.length === 0 ? <p className="bot-wizard-muted">{t('notice.empty')}</p> : noticeByDay.map((day) => (
+          ? (notices === null ? <p className="bot-wizard-muted">…</p> : noticeByDay.length === 0 ? <p className="bot-wizard-muted">{t('notice.empty')}</p> : feedItems.length > VIRTUAL_LIST_THRESHOLD ? (
+            <ReportFeedList items={feedItems} scrollRef={bodyRef} renderItem={renderFeedItem} />
+          ) : noticeByDay.map((day) => (
             <section key={day.key}>
               <h4 className="report-day">{dayTitle(day.key)}</h4>
               {day.notices.map(noticeCard)}
             </section>
           )))
-          : (reports === null ? <p className="bot-wizard-muted">…</p> : days.length === 0 ? <p className="bot-wizard-muted">{t('bot.report.empty')}</p> : days.map((day) => (
+          : (reports === null ? <p className="bot-wizard-muted">…</p> : days.length === 0 ? <p className="bot-wizard-muted">{t('bot.report.empty')}</p> : feedItems.length > VIRTUAL_LIST_THRESHOLD ? (
+            <ReportFeedList items={feedItems} scrollRef={bodyRef} renderItem={renderFeedItem} />
+          ) : days.map((day) => (
             <section key={day.key}>
               <h4 className="report-day">{dayTitle(day.key)}</h4>
               {day.shown.map(card)}

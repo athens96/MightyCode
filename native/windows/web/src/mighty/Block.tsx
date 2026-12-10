@@ -24,6 +24,7 @@ import { Pending } from '../pending/Pending';
 import type { PendingState } from '../pending/display';
 import type { VerifyReceipt } from './verify';
 import { VerifyReceiptCard, VerifyRunButton } from './VerifyReceipt';
+import { trackPaneObjectUrl, untrackPaneObjectUrl } from '../pictures/viewer';
 
 /** What a block's buttons and grips ask of the diagram; one stable object for every block. */
 export interface BlockActions {
@@ -48,6 +49,8 @@ export interface BlockActions {
   /** MC-54: 감사 기록 of the result's request (AuditPanel.tsx), and the same audit copied as Markdown. */
   openAudit?(runId: string): void;
   copyAudit?(runId: string): void;
+  /** MC-303: tells the diagram when this block's PlanDocument modal opens/closes so the block is pinned against culling. */
+  onPlanOpenChange?(id: string, open: boolean): void;
 }
 
 /** What only some kinds draw; each part keeps its object while it does not change. */
@@ -99,6 +102,8 @@ export interface BlockProps {
   extra: BlockExtra;
   /** In or near the viewport: its body is drawn; off screen only the header is. */
   visible: boolean;
+  /** True when the app/window is hidden: compositor animations stop. */
+  paused?: boolean;
   selected: boolean;
   expanded: boolean;
   running: boolean;
@@ -129,7 +134,7 @@ const Transcript = memo(function Transcript({ entries, paneId, provider, running
     const body = scroller();
     if (body && following.current) body.scrollTop = body.scrollHeight;
   }, [scroller]);
-  const [rows] = useState(() => new ResizeObserver((records) => {
+  const [rows] = useState(() => (typeof ResizeObserver === 'undefined' ? null : new ResizeObserver((records) => {
     let changed = false;
     for (const record of records) {
       const element = record.target as HTMLElement;
@@ -140,10 +145,10 @@ const Transcript = memo(function Transcript({ entries, paneId, provider, running
     if (!changed) return;
     cancelAnimationFrame(frame.current);
     frame.current = requestAnimationFrame(() => setVersion((v) => v + 1));
-  }));
-  useEffect(() => () => { cancelAnimationFrame(frame.current); rows.disconnect(); }, [rows]);
+  })));
+  useEffect(() => () => { cancelAnimationFrame(frame.current); rows?.disconnect(); }, [rows]);
   const observe = useCallback((element: HTMLDivElement | null) => {
-    if (!element) return undefined;
+    if (!element || !rows) return undefined;
     rows.observe(element);
     return () => rows.unobserve(element);
   }, [rows]);
@@ -211,9 +216,9 @@ export function dotTone(kind: string, tone: string, soFar: boolean): string {
 }
 
 /** The running or waiting edge over a card (MightyGraphActivity): a running one marches (Marching.tsx), a waiting or still one is a plain line. */
-function Outline({ outline, w, h }: { outline: string; w: number; h: number }) {
+function Outline({ outline, w, h, visible, paused }: { outline: string; w: number; h: number; visible: boolean; paused: boolean }) {
   if (outline === 'none' || w <= 2 || h <= 2) return null;
-  if (outline === 'marching') return <MarchingEdge w={w} h={h} />;
+  if (outline === 'marching') return <MarchingEdge w={w} h={h} active={visible} paused={paused} />;
   return (
     <svg className={'mighty-outline outline-' + outline} width={w} height={h} aria-hidden="true" data-outline={outline}>
       <rect x={1} y={1} width={w - 2} height={h - 2} rx={11} ry={11} />
@@ -230,11 +235,28 @@ function Images({ paneId, images }: { paneId: string; images: { runId: string; s
   const menu = useMenu();
   const [open, setOpen] = useState(false);
   const [tiles, setTiles] = useState<{ id: string; alt: string; url?: string | null }[] | null>(null);
+  const trackedUrls = useRef<string[]>([]);
   useEffect(() => {
     let live = true;
+    const replaceTiles = (next: { id: string; alt: string; url?: string | null }[]) => {
+      const nextUrls = new Set(next.map((tile) => tile.url).filter((url): url is string => typeof url === 'string' && url.length > 0));
+      for (const prev of trackedUrls.current) {
+        if (!nextUrls.has(prev)) untrackPaneObjectUrl(paneId, prev);
+      }
+      const kept: string[] = [];
+      for (const url of nextUrls) {
+        if (trackPaneObjectUrl(paneId, url)) kept.push(url);
+      }
+      trackedUrls.current = kept;
+      setTiles(next);
+    };
     bridge.call<{ count: number; tiles: { id: string; alt: string; url?: string | null }[] } | null>('mightyImages', { paneId, runId: images.runId, step: images.step, expanded: open })
-      .then((value) => { if (live) setTiles(value?.tiles ?? []); }).catch(() => { if (live) setTiles([]); });
-    return () => { live = false; };
+      .then((value) => { if (live) replaceTiles(value?.tiles ?? []); }).catch(() => { if (live) replaceTiles([]); });
+    return () => {
+      live = false;
+      for (const prev of trackedUrls.current) untrackPaneObjectUrl(paneId, prev);
+      trackedUrls.current = [];
+    };
   }, [bridge, paneId, images.runId, images.step, images.count, open]);
   const visible = visibleImages(images.count, open);
   const rest = images.count - visible;
@@ -320,7 +342,7 @@ function Body({ recorded, ...props }: BlockProps & { recorded?: PresentedPlanRec
     case 'request':
       return <div className="mighty-body"><div className="mighty-band">{extra.input}</div></div>;
     case 'plan':
-      return <div className="mighty-body"><div className="mighty-pad">{extra.markdown ? <Markdown text={extra.markdown} /> : null}</div></div>;
+      return <div className="mighty-body"><div className="mighty-pad">{extra.markdown ? <Markdown text={extra.markdown} paneId={paneId} /> : null}</div></div>;
     case 'planRecord':
       return <div className="mighty-body"><div className="mighty-pad mighty-plan-record" data-testid="mighty-plan-record">
         {recorded && <PlanRecordDetails record={recorded} expanded={props.expanded} />}
@@ -352,7 +374,7 @@ function Body({ recorded, ...props }: BlockProps & { recorded?: PresentedPlanRec
               </div>
             ) : extra.input && kind !== 'result' && kind !== 'work' && <div className="mighty-band" style={copy?.flow?.role ? { background: `color-mix(in srgb, ${inkVar(copy.flow.role.ink)} 6%, transparent)` } : undefined}>{extra.input}</div>}
             {any ? <Transcript entries={entries} paneId={paneId} provider={provider} running={running} />
-              : kind === 'result' && extra.finalOutput ? <div className="mighty-pad"><Markdown text={extra.finalOutput} /></div>
+              : kind === 'result' && extra.finalOutput ? <div className="mighty-pad"><Markdown text={extra.finalOutput} paneId={paneId} /></div>
                 : run && tail.length > 0 && !terminal(status) ? null
                   : <div className="mighty-muted mighty-pad">{t(copy && copy.status !== '' && !['completed', 'error', 'stopped'].includes(copy.status) ? 'graph.block.waitingResponse' : 'graph.block.noResponse')}</div>}
             {kind === 'result' && extra.verify && <VerifyReceiptCard paneId={paneId} receipt={extra.verify} />}
@@ -391,13 +413,22 @@ export const Block = memo(function Block(props: BlockProps) {
   const { t } = useServices();
   const menu = useMenu();
   const [planOpen, setPlanOpen] = useState(false);
+  const { id, kind, x, y, w, h, copy, extra, selected, expanded, actions } = props;
+  const openPlanDialog = () => {
+    setPlanOpen(true);
+    actions.onPlanOpenChange?.(id, true);
+  };
+  const closePlanDialog = () => {
+    setPlanOpen(false);
+    actions.onPlanOpenChange?.(id, false);
+  };
+  useEffect(() => () => { actions.onPlanOpenChange?.(id, false); }, [actions, id]);
   const renders = useRef(0);
   renders.current += 1;
   // Which props differed from the last draw (by identity): the smoke reads it to tell why a block drew again.
   const previous = useRef<BlockProps | null>(null);
   const changed = previous.current ? (Object.keys(props) as (keyof BlockProps)[]).filter((key) => previous.current![key] !== props[key]).join(',') : '';
   previous.current = props;
-  const { id, kind, x, y, w, h, copy, extra, selected, expanded, actions } = props;
   if (kind === 'history') {
     const history = extra.history;
     return (
@@ -492,7 +523,7 @@ export const Block = memo(function Block(props: BlockProps) {
               aria-pressed={expanded} onClick={() => actions.toggleExpand(id, !expanded)}>☰</button>
           )}
           {documentPlan !== undefined && <button type="button" className="mighty-icon" data-testid="mighty-plan-expand" aria-label={t('plan.card.expand')} title={t('plan.card.expand')}
-            onClick={() => setPlanOpen(true)}><Icon name="maximize-2" size={13} weight={1.75} /></button>}
+            onClick={openPlanDialog}><Icon name="maximize-2" size={13} weight={1.75} /></button>}
           {resizable && !extra.fitted && (
             <button className="mighty-icon" data-expand="" title={t(expanded ? 'graph.block.collapse' : 'graph.block.expand')} aria-label={t(expanded ? 'graph.block.collapse' : 'graph.block.expand')}
               onClick={() => actions.toggleExpand(id, !expanded)}><Icon name={expanded ? 'fold-vertical' : 'unfold-vertical'} size={14} weight={1.75} /></button>
@@ -505,7 +536,7 @@ export const Block = memo(function Block(props: BlockProps) {
       </div>
       {props.visible && !extra.empty && <Body {...props} recorded={recorded} />}
       {kind === 'draft' && <svg className="mighty-draft-outline" width={w} height={h} aria-hidden="true"><rect x={0.75} y={0.75} width={w - 1.5} height={h - 1.5} rx={12} /></svg>}
-      <Outline outline={copy?.outline ?? 'none'} w={w} h={h} />
+      <Outline outline={copy?.outline ?? 'none'} w={w} h={h} visible={props.visible} paused={props.paused === true} />
       {resizable && (
         <>
           <div className="mighty-grip" title={t('graph.block.resize')} onPointerDown={(e) => actions.startResize(id, BottomRight, e)}
@@ -513,7 +544,7 @@ export const Block = memo(function Block(props: BlockProps) {
         </>
       )}
       {planOpen && documentPlan !== undefined && <PlanDocument title={t('plan.card.title') + (recorded ? ' · ' + recorded.outcomeTitle : '')}
-        subtitle={recorded?.received} plan={documentPlan} onClose={() => setPlanOpen(false)} />}
+        subtitle={recorded?.received} plan={documentPlan} onClose={closePlanDialog} />}
     </div>
   );
 });

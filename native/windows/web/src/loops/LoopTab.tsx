@@ -1,8 +1,9 @@
 // MC-119: the sidebar's third tab (루프, ⌘3 / Ctrl+3), shown only when loopsEnabled.
 // Groups loops by state (나를 기다림, 도는 중, 끝남, 완료); each row shows title, iteration n/max, cost meter, and state chip. MC-249: the
 // 완료 group (loops the person completed) has a 선택 mode that deletes the chosen ones together.
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
+import { useVirtualList } from '../conversation/virtualList';
 import { Icon } from '../icons/Icon';
 import { StatusGlyph, useCall, useMenu, type MenuItem } from '../shell/parts';
 import { closeLoopDetail, openLoopCreateIn, openLoopDetail } from './events';
@@ -23,7 +24,75 @@ const groupDotTone: Record<LoopGroup, string> = {
   completed: 'stop',
 };
 
-export function LoopTab({ search, selectedLoopId }: { search: string; selectedLoopId: string | null }) {
+const ESTIMATED_LOOP_ROW_HEIGHT = 74;
+
+/** Windowed rows container for a single loop group (virtualizes past 50 rows, scrolls to selected only when selectedLoopId changes). */
+function LoopGroupRows({
+  items,
+  selectedLoopId,
+  keyOf,
+  renderRow,
+  virtualize,
+}: {
+  items: readonly LoopRecord[];
+  selectedLoopId: string | null;
+  keyOf: (loop: LoopRecord) => string;
+  renderRow: (loop: LoopRecord) => ReactNode;
+  virtualize: boolean;
+}) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const keyOfRef = useRef(keyOf);
+  keyOfRef.current = keyOf;
+  const getKey = useCallback((loop: LoopRecord) => keyOfRef.current(loop), []);
+  const estimate = useCallback(() => ESTIMATED_LOOP_ROW_HEIGHT, []);
+  const list = useVirtualList({
+    items,
+    getKey,
+    estimateHeight: estimate,
+    rootRef,
+    enabled: virtualize,
+  });
+
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const windowedRef = useRef(list.windowed);
+  windowedRef.current = list.windowed;
+  const lastSelectedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (selectedLoopId === lastSelectedRef.current) return;
+    lastSelectedRef.current = selectedLoopId;
+    if (!windowedRef.current || !selectedLoopId) return;
+    const index = itemsRef.current.findIndex((loop) => keyOfRef.current(loop) === selectedLoopId);
+    if (index >= 0) list.scrollToIndex(index, 'nearest');
+  }, [selectedLoopId, list.scrollToIndex]);
+
+  if (!list.windowed) {
+    return (
+      <div className="sidebar-loop-group-rows" ref={rootRef}>
+        {items.map((loop) => renderRow(loop))}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="sidebar-loop-group-rows"
+      ref={rootRef}
+      data-windowed="1"
+      data-total-count={items.length}
+      style={{ paddingTop: list.topPad, paddingBottom: list.bottomPad }}
+    >
+      {list.visibleItems.map(({ item, key }) => (
+        <div key={key} data-vkey={key} ref={list.observeRow}>
+          {renderRow(item)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function LoopTab({ search, selectedLoopId, virtualize = true }: { search: string; selectedLoopId: string | null; virtualize?: boolean }) {
   const { t, store } = useServices();
   const call = useCall();
   const menu = useMenu();
@@ -215,7 +284,15 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
                 </button>
               </div>
             )}
-            {!isFolded && <div className="sidebar-loop-group-rows">{items.map((loop) => renderRow(loop, pickable))}</div>}
+            {!isFolded && (
+              <LoopGroupRows
+                items={items}
+                selectedLoopId={selectedLoopId}
+                keyOf={(loop) => loop.id}
+                renderRow={(loop) => renderRow(loop, pickable)}
+                virtualize={virtualize}
+              />
+            )}
           </div>
         );
       })}
@@ -238,7 +315,15 @@ export function LoopTab({ search, selectedLoopId }: { search: string; selectedLo
                 {note.text ?? t(note.key)}
               </div>
             )}
-            {!isFolded && <div className="sidebar-loop-group-rows">{group.loops.map((loop) => renderRow(loop, false, group))}</div>}
+            {!isFolded && (
+              <LoopGroupRows
+                items={group.loops}
+                selectedLoopId={selectedLoopId}
+                keyOf={(loop) => remoteLoopKey(group.connectionId, loop.id)}
+                renderRow={(loop) => renderRow(loop, false, group)}
+                virtualize={virtualize}
+              />
+            )}
           </div>
         );
       })}

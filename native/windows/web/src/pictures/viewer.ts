@@ -57,3 +57,130 @@ export function clampPan(offset: Offset, drawn: Size, room: Size): Offset {
 export function zoomPercent(zoom: number): string {
   return Math.round(zoom * 100) + '%';
 }
+
+// ── object URL lifecycle & per-pane cleanup (MC-303) ──
+
+/** True when `url` is a browser `blob:` object URL that requires `URL.revokeObjectURL`. */
+export function isObjectUrl(url: string | null | undefined): url is string {
+  return typeof url === 'string' && url.startsWith('blob:');
+}
+
+/** Revokes a `blob:` object URL safely (no-op for `data:` URLs, empty values, or environments without `URL.revokeObjectURL`). */
+export function revokeObjectUrl(
+  url: string | null | undefined,
+  revokeFn: ((value: string) => void) | undefined = typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function' ? (u) => URL.revokeObjectURL(u) : undefined,
+): boolean {
+  if (!isObjectUrl(url) || !revokeFn) return false;
+  try {
+    revokeFn(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Tracks `blob:` object URLs held per pane so they are revoked when a pane closes or its image tiles unmount.
+ * Reference-counted across panes so a URL shared by two panes is only revoked once the last holder releases it.
+ */
+export class ObjectUrlRegistry {
+  private readonly byPane = new Map<string, Set<string>>();
+  private readonly holders = new Map<string, Set<string>>();
+
+  constructor(private readonly revokeFn?: (url: string) => void) {}
+
+  get size(): number {
+    return this.holders.size;
+  }
+
+  has(url: string): boolean {
+    return this.holders.has(url);
+  }
+
+  track(paneId: string, url: string | null | undefined): boolean {
+    if (!isObjectUrl(url)) return false;
+    let paneSet = this.byPane.get(paneId);
+    if (!paneSet) {
+      paneSet = new Set();
+      this.byPane.set(paneId, paneSet);
+    }
+    paneSet.add(url);
+    let urlHolders = this.holders.get(url);
+    if (!urlHolders) {
+      urlHolders = new Set();
+      this.holders.set(url, urlHolders);
+    }
+    urlHolders.add(paneId);
+    return true;
+  }
+
+  untrackAndRevoke(paneId: string, url: string | null | undefined): boolean {
+    if (!isObjectUrl(url)) return false;
+    const paneSet = this.byPane.get(paneId);
+    if (paneSet) {
+      paneSet.delete(url);
+      if (paneSet.size === 0) this.byPane.delete(paneId);
+    }
+    const urlHolders = this.holders.get(url);
+    if (urlHolders) {
+      urlHolders.delete(paneId);
+      if (urlHolders.size > 0) return false;
+      this.holders.delete(url);
+    }
+    return revokeObjectUrl(url, this.revokeFn);
+  }
+
+  releasePane(paneId: string): number {
+    const urls = this.byPane.get(paneId);
+    if (!urls) return 0;
+    this.byPane.delete(paneId);
+    let revoked = 0;
+    for (const url of urls) {
+      const urlHolders = this.holders.get(url);
+      if (urlHolders) {
+        urlHolders.delete(paneId);
+        if (urlHolders.size > 0) continue;
+        this.holders.delete(url);
+      }
+      if (revokeObjectUrl(url, this.revokeFn)) revoked += 1;
+    }
+    return revoked;
+  }
+
+  prunePanes(livePaneIds: ReadonlySet<string>): number {
+    let revoked = 0;
+    for (const paneId of [...this.byPane.keys()]) {
+      if (!livePaneIds.has(paneId)) revoked += this.releasePane(paneId);
+    }
+    return revoked;
+  }
+
+  clear(): number {
+    const all = [...this.holders.keys()];
+    this.byPane.clear();
+    this.holders.clear();
+    let revoked = 0;
+    for (const url of all) {
+      if (revokeObjectUrl(url, this.revokeFn)) revoked += 1;
+    }
+    return revoked;
+  }
+}
+
+export const paneObjectUrls = new ObjectUrlRegistry();
+
+export function trackPaneObjectUrl(paneId: string, url: string | null | undefined): boolean {
+  return paneObjectUrls.track(paneId, url);
+}
+
+export function untrackPaneObjectUrl(paneId: string, url: string | null | undefined): boolean {
+  return paneObjectUrls.untrackAndRevoke(paneId, url);
+}
+
+export function releasePaneObjectUrls(paneId: string): number {
+  return paneObjectUrls.releasePane(paneId);
+}
+
+export function prunePaneObjectUrls(livePaneIds: ReadonlySet<string>): number {
+  return paneObjectUrls.prunePanes(livePaneIds);
+}
