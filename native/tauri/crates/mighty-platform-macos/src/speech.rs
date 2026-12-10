@@ -50,9 +50,9 @@ fn has_bundle_usage_descriptions() -> (bool, bool) {
     })
 }
 
-/// Discovers a local Whisper CLI binary + `.bin` GGML model when installed on this Mac.
-pub fn local_whisper() -> Option<(PathBuf, PathBuf)> {
-    let bin = std::env::var_os("MIGHTY_WHISPER_BIN").map(PathBuf::from).filter(|p| p.is_file()).or_else(|| {
+/// Discovers the local `whisper-cli` (or `whisper-cpp`) executable if installed.
+pub fn whisper_cli_binary() -> Option<PathBuf> {
+    std::env::var_os("MIGHTY_WHISPER_BIN").map(PathBuf::from).filter(|p| p.is_file()).or_else(|| {
         for candidate in
             ["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli", "/opt/homebrew/bin/whisper-cpp", "/usr/local/bin/whisper-cpp"]
         {
@@ -61,15 +61,31 @@ pub fn local_whisper() -> Option<(PathBuf, PathBuf)> {
                 return Some(path);
             }
         }
+        let path_var = std::env::var_os("PATH")?;
+        for dir in std::env::split_paths(&path_var) {
+            for name in ["whisper-cli", "whisper-cpp"] {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
         None
-    })?;
+    })
+}
+
+/// Discovers a local Whisper CLI binary + `.bin` GGML model when installed on this Mac.
+pub fn local_whisper() -> Option<(PathBuf, PathBuf)> {
+    let bin = whisper_cli_binary()?;
     let model = std::env::var_os("MIGHTY_WHISPER_MODEL").map(PathBuf::from).filter(|p| p.is_file()).or_else(|| {
         let home = dirs::home_dir()?;
         for rel in [
-            ".mightycode/models/ggml-base.bin",
+            ".mightycode/models/ggml-large-v3-turbo.bin",
             ".mightycode/models/ggml-small.bin",
-            ".cache/whisper/ggml-base.bin",
+            ".mightycode/models/ggml-base.bin",
+            ".cache/whisper/ggml-large-v3-turbo.bin",
             ".cache/whisper/ggml-small.bin",
+            ".cache/whisper/ggml-base.bin",
         ] {
             let candidate = home.join(rel);
             if candidate.is_file() {
@@ -549,6 +565,26 @@ impl SpeechRecognizer for MacSpeech {
         }
     }
 
+    fn on_device(&self) -> bool {
+        if local_whisper().is_some() {
+            return true;
+        }
+        let (has_mic, has_speech) = has_bundle_usage_descriptions();
+        if !has_mic || !has_speech {
+            return false;
+        }
+        objc2::rc::autoreleasepool(|_| {
+            let Some(rec_cls) = AnyClass::get(c"SFSpeechRecognizer") else { return false };
+            unsafe {
+                let alloc: *mut AnyObject = msg_send![rec_cls, alloc];
+                let raw: *mut AnyObject = msg_send![alloc, init];
+                let Some(rec) = Retained::from_raw(raw) else { return false };
+                let supported: Bool = msg_send![&*rec, supportsOnDeviceRecognition];
+                supported.as_bool()
+            }
+        })
+    }
+
     fn permission(&self) -> SpeechPermission {
         let (has_mic, has_speech) = has_bundle_usage_descriptions();
         if !has_mic {
@@ -573,7 +609,24 @@ impl SpeechRecognizer for MacSpeech {
 
     fn start(&self, request: SpeechRequest, on_event: Arc<dyn Fn(SpeechEvent) + Send + Sync>) -> Result<Box<dyn SpeechSession>> {
         let (has_mic, has_speech) = has_bundle_usage_descriptions();
-        let use_whisper = local_whisper();
+        let use_whisper = match request.engine.as_deref() {
+            Some("native") => None,
+            Some("whisper") => request
+                .whisper_model
+                .as_ref()
+                .filter(|p| p.is_file())
+                .and_then(|model| whisper_cli_binary().map(|bin| (bin, model.clone())))
+                .or_else(local_whisper),
+            _ => request
+                .whisper_model
+                .as_ref()
+                .filter(|p| p.is_file())
+                .and_then(|model| whisper_cli_binary().map(|bin| (bin, model.clone())))
+                .or_else(local_whisper),
+        };
+        if request.engine.as_deref() == Some("whisper") && use_whisper.is_none() {
+            return Err(PlatformError::Refused("whisper-cli or model is not installed".into()));
+        }
         if !has_mic || (!has_speech && use_whisper.is_none()) {
             return Err(PlatformError::unsupported("SpeechRecognizer", "start"));
         }

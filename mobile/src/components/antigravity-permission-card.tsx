@@ -1,6 +1,7 @@
 import { StyleSheet, Text, View } from 'react-native';
 import type { MobileAntigravityAction, MobilePermission } from '@/api/types';
 import { Button, Card } from '@/components/ui';
+import { VoiceDictationBar, VoiceMicButton, useVoiceDictation } from '@/components/voice-dictation';
 import {
   antigravityKindLabel,
   antigravityOffersAlways,
@@ -9,6 +10,8 @@ import {
   type AntigravityDecision,
 } from '@/lib/antigravity-permission';
 import { t } from '@/lib/i18n';
+import { parseVoiceApprovalCommand } from '@/lib/voice-approval';
+import { showToast } from '@/store/toast';
 import { monoText, radius, spacing, typeScale, useStyles, type Palette } from '@/theme';
 
 /**
@@ -35,6 +38,25 @@ export function AntigravityPermissionCard({
 }) {
   const styles = useStyles(makeStyles);
   const offersAlways = antigravityOffersAlways(actions);
+  const voice = useVoiceDictation({
+    disabled: busy,
+    onDictated: (spoken) => {
+      const decision = parseVoiceApprovalCommand(spoken);
+      if (decision === 'allow') {
+        if (!permission.canAllow) {
+          showToast(t('permission.voice.cannotAllow'), 'error');
+          return;
+        }
+        showToast(t('permission.voice.approved'), 'success');
+        onAnswer('once');
+      } else if (decision === 'deny') {
+        showToast(t('permission.voice.denied'), 'info');
+        onAnswer('deny');
+      } else {
+        showToast(t('permission.voice.unrecognized'), 'error');
+      }
+    },
+  });
 
   return (
     <Card style={styles.card}>
@@ -72,7 +94,29 @@ export function AntigravityPermissionCard({
 
         {permission.canAllow ? <Text style={styles.note}>{t('antigravity.permission.scopeNote')}</Text> : null}
 
+        <VoiceDictationBar
+          phase={voice.phase}
+          levels={voice.levels}
+          partial={voice.partial}
+          seconds={voice.seconds}
+          permissionDenied={voice.permissionDenied}
+          error={voice.error}
+          onStop={voice.stop}
+          onCancel={voice.cancel}
+          onOpenSettings={voice.openSettings}
+          onDismissPermission={voice.dismissPermission}
+          onDismissError={voice.dismissError}
+        />
+
         <View style={styles.actions}>
+          <VoiceMicButton
+            phase={voice.phase}
+            disabled={busy}
+            compact
+            testID="antigravity-permission-voice-mic"
+            onPressIn={voice.onPressIn}
+            onPressOut={voice.onPressOut}
+          />
           <Button
             label={t('antigravity.permission.deny')}
             tone="neutral"
@@ -133,6 +177,6 @@ const makeStyles = (palette: Palette) =>
     noRule: { ...typeScale.caption, color: palette.warning },
     error: { ...typeScale.caption, color: palette.danger },
     note: { ...typeScale.caption, color: palette.textMuted },
-    actions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs },
+    actions: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs },
     button: { flex: 1 },
   });

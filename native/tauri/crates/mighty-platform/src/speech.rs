@@ -2,6 +2,7 @@
 //! or local Whisper CLI transcription, with real-time audio level metering, contextual code hints, partial/final transcripts,
 //! cancellation while recording or transcribing, and privacy-settings deep links.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::Result;
@@ -52,6 +53,10 @@ pub struct SpeechRequest {
     pub language: String,
     /// Workspace file names and symbol identifiers passed as contextual vocabulary hints.
     pub hints: Vec<String>,
+    /// Optional preferred backend (`"auto"`, `"whisper"`, `"native"`).
+    pub engine: Option<String>,
+    /// Optional verified local GGML Whisper model path to use when running Whisper.
+    pub whisper_model: Option<PathBuf>,
 }
 
 /// Handle to an active recording / transcription session.
@@ -64,10 +69,14 @@ pub trait SpeechSession: Send + Sync {
 
 /// OS speech-recognition port.
 pub trait SpeechRecognizer: Send + Sync {
-    /// True when native capture + recognition can run in this process (app bundle or local Whisper CLI).
+    /// True when native capture + recognition can run in this process (app bundle, Windows WinRT, or local Whisper CLI).
     fn available(&self) -> bool;
-    /// Short identifier of the active backend (`"apple-speech"`, `"whisper-cli"`, `"unavailable"`).
+    /// Short identifier of the active backend (`"apple-speech"`, `"windows-speech"`, `"whisper-cli"`, `"unavailable"`).
     fn engine_name(&self) -> &'static str;
+    /// True when the active native backend runs on-device without sending audio to a remote server.
+    fn on_device(&self) -> bool {
+        false
+    }
     /// Current OS permission state.
     fn permission(&self) -> SpeechPermission;
     /// Starts recording and streaming [`SpeechEvent`]s to `on_event`.

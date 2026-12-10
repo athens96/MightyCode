@@ -33,6 +33,15 @@ section: settings
 - 下方是按键说明：按 {{kbd:Enter}} 发送，按 {{kbd:Shift+Enter}} 换行。拖动标签页可与其他标签页合并，拖到边缘可拆分。命令运行窗格是交互式终端，在 Mac 上打开登录 shell，在 Windows 上打开 PowerShell（没有时为 cmd）。
 - Issue 跟踪器(GitHub、Linear、Jira、GitLab)不在设置窗口中连接，而是按工作区在侧边栏工作区菜单的 {{ui:integrations.menu.settings}} 中连接。参见[从 Issue 开始](delegation.md#issues)。
 
+### 语音输入 {#voice}
+同一标签页的{{ui:settings.voice.sectionTitle}}用于配置语音听写和语音朗读。代理输入框（Mac 为 {{kbd:⇧⌘M}}，Windows 为 {{kbd:Ctrl+Shift+M}}）、循环创建面板和机器人记忆输入框中都提供麦克风按钮。
+- {{ui:settings.voice.enabledToggle}}：默认开启。关闭后会隐藏输入框和面板中的麦克风按钮。
+- {{ui:settings.voice.languageLabel}}：语音识别语言。默认跟随应用语言，也可手动选择韩语、英语、日语或中文。
+- {{ui:settings.voice.engineLabel}}：可在自动（已就绪时优先本地 Whisper，否则使用系统引擎）、本地 Whisper 和系统内置引擎之间选择，下方会显示当前引擎是在设备端还是服务器运行。Mac 使用 Apple 语音识别或本地 `whisper-cli`；Windows 使用 Windows 语音识别，在网页语音识别不可用或缺少语音语言包时会显示 {{kbd:Win+H}} 提示。
+- {{ui:settings.voice.handsFreeToggle}}：默认关闭。开启后，停止说话约 1.5 秒会自动发送，按 {{kbd:Esc}} 可取消。
+- {{ui:settings.voice.readAloudToggle}}：默认关闭。开启后，代理完成最终回复时会自动朗读，朗读期间可点击 {{ui:voice.readAloud.stop}} 停止。手机应用设置中也提供相同开关，手机审批卡片支持点击麦克风按钮后简短说出“允许”或“拒绝”。
+- {{ui:settings.voice.whisperTitle}}：可在设置中直接下载或删除官方 `whisper.cpp` GGML 模型（`base`、`small`、`large-v3-turbo`）。韩语识别建议使用 `small` 或更大的模型。模型在下载完成时通过一次固定 SHA-256 校验后才会保存到 `~/.mightycode/models`，并在旁边的 `.verified` 辅助文件中记录校验哈希、大小和修改时间，重启后无需重新计算大文件哈希。手动复制的模型可点击 {{ui:settings.voice.modelVerify}} 在后台校验，上方也会显示是否已安装 `whisper-cli`。
+
 ### 后台任务 {#background}
 在同一标签页的{{ui:daemon.settings.sectionTitle}}中开启{{ui:daemon.settings.toggle}}时，退出应用或因自动更新重启时，代理运行和终端都不会停止。默认开启。
 - 开启后，应用会把自己的可执行文件作为没有窗口的后台机器人启动（`MightyCode --daemon`）。每个数据文件夹只运行一个，之后启动的代理运行（Claude、Codex、Antigravity、pi、opencode、Hermes）和终端窗格的 shell 由它负责。窗格、记录和批准卡片仍由应用绘制。

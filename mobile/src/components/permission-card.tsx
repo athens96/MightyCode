@@ -1,8 +1,11 @@
 import { StyleSheet, Text, View } from 'react-native';
 import type { MobilePermission } from '@/api/types';
 import { Button, Card } from '@/components/ui';
+import { VoiceDictationBar, VoiceMicButton, useVoiceDictation } from '@/components/voice-dictation';
 import { detectMobileComputerUse, shouldShowMobileSafetyNote } from '@/lib/computer-use';
 import { t } from '@/lib/i18n';
+import { parseVoiceApprovalCommand } from '@/lib/voice-approval';
+import { showToast } from '@/store/toast';
 import { monoText, radius, spacing, typeScale, useStyles, type Palette } from '@/theme';
 
 /**
@@ -23,6 +26,25 @@ export function PermissionCard({
   const computerUse = detectMobileComputerUse(permission);
   const safetyNote = computerUse ? t(computerUse.safetyNoteKey) : '';
   const showSafetyNote = Boolean(computerUse && shouldShowMobileSafetyNote(permission.summary, safetyNote));
+  const voice = useVoiceDictation({
+    disabled: busy,
+    onDictated: (spoken) => {
+      const decision = parseVoiceApprovalCommand(spoken);
+      if (decision === 'allow') {
+        if (!permission.canAllow) {
+          showToast(t('permission.voice.cannotAllow'), 'error');
+          return;
+        }
+        showToast(t('permission.voice.approved'), 'success');
+        onDecide(true);
+      } else if (decision === 'deny') {
+        showToast(t('permission.voice.denied'), 'info');
+        onDecide(false);
+      } else {
+        showToast(t('permission.voice.unrecognized'), 'error');
+      }
+    },
+  });
 
   return (
     <Card style={styles.card}>
@@ -48,7 +70,29 @@ export function PermissionCard({
       {permission.summary ? <Text style={styles.summary}>{permission.summary}</Text> : null}
       {showSafetyNote ? <Text style={styles.safetyNote}>{safetyNote}</Text> : null}
 
+      <VoiceDictationBar
+        phase={voice.phase}
+        levels={voice.levels}
+        partial={voice.partial}
+        seconds={voice.seconds}
+        permissionDenied={voice.permissionDenied}
+        error={voice.error}
+        onStop={voice.stop}
+        onCancel={voice.cancel}
+        onOpenSettings={voice.openSettings}
+        onDismissPermission={voice.dismissPermission}
+        onDismissError={voice.dismissError}
+      />
+
       <View style={styles.actions}>
+        <VoiceMicButton
+          phase={voice.phase}
+          disabled={busy}
+          compact
+          testID="permission-voice-mic"
+          onPressIn={voice.onPressIn}
+          onPressOut={voice.onPressOut}
+        />
         <Button
           label={t('permission.deny')}
           tone="neutral"
@@ -137,6 +181,6 @@ const makeStyles = (palette: Palette) =>
       paddingVertical: spacing.xs,
     },
     summary: { color: palette.textMuted, fontSize: 14, lineHeight: 20 },
-    actions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs },
+    actions: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs },
     action: { flex: 1 },
   });

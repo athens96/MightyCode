@@ -1,5 +1,7 @@
-import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
+import { findFinalAssistantEntry, isReadingAloud, speakAnswer, stopReadAloud, subscribeReadAloud } from '../composer/readAloud';
+import { resolveVoiceLanguage } from '../composer/voiceModel';
 import type { AgentActivity, LogEntry, RunSession } from '../store/models';
 import { Entry, type EntryProps } from './Entry';
 import { providerIsBeta, providerLabel } from './format';
@@ -64,14 +66,41 @@ const Row = memo(function Row({ observe, ...props }: EntryProps & { observe: (el
  */
 export function Conversation({ session }: { session: RunSession }) {
   const { bridge, t } = useServices();
-  const { pending, activity, own } = useStoreSelector(
+  const { pending, activity, own, voiceReadAloud, voiceLanguage, languagePreference } = useStoreSelector(
     (state) => ({
       pending: state.pending[session.id],
       activity: state.activities[session.id],
       own: state.ownSubmits[session.id] ?? 0,
+      voiceReadAloud: state.snapshot?.voiceReadAloud === true,
+      voiceLanguage: state.snapshot?.voiceLanguage,
+      languagePreference: state.snapshot?.languagePreference,
     }),
     shallowEqual,
   );
+  const readingAloud = useSyncExternalStore(subscribeReadAloud, isReadingAloud, isReadingAloud);
+  const prevStatusRef = useRef(session.status);
+  const lastSpokenEntryRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const prev = prevStatusRef.current;
+    prevStatusRef.current = session.status;
+    if (!voiceReadAloud || session.kind === 'shell') return;
+    const finished = prev === 'running' && (session.status === 'completed' || session.status === 'idle');
+    if (!finished) return;
+    const finalEntry = findFinalAssistantEntry(session.logs);
+    if (!finalEntry || finalEntry.id === lastSpokenEntryRef.current) return;
+    lastSpokenEntryRef.current = finalEntry.id;
+    const appLang = languagePreference && languagePreference !== 'system'
+      ? languagePreference
+      : (typeof document !== 'undefined' && document.documentElement.lang) || 'ko';
+    speakAnswer(finalEntry.text, resolveVoiceLanguage(voiceLanguage, appLang));
+  }, [session.status, session.logs, session.kind, voiceReadAloud, voiceLanguage, languagePreference]);
+
+  useEffect(() => {
+    if (!voiceReadAloud) stopReadAloud();
+  }, [voiceReadAloud]);
+
+  useEffect(() => () => stopReadAloud(), [session.id]);
   const logs = session.logs;
   const requests = shownInConversation(pending, session);
   // A request whose 전송 중 has shown keeps its shortest time in place of the host's entry (natural submit A1).
@@ -238,6 +267,15 @@ export function Conversation({ session }: { session: RunSession }) {
       onContextMenu={onContextMenu}
     >
       <div className="conversation-body" style={{ paddingTop: offsets[start], paddingBottom: total - (offsets[end] ?? total) }}>
+        {readingAloud && (
+          <div className="read-aloud-bar" data-testid="read-aloud-bar" role="status" aria-live="polite">
+            <span className="read-aloud-dot" aria-hidden="true" />
+            <span>{t('voice.readAloud.speaking')}</span>
+            <button type="button" className="read-aloud-stop" data-testid="read-aloud-stop" onClick={stopReadAloud}>
+              {t('voice.readAloud.stop')}
+            </button>
+          </div>
+        )}
         {logs.slice(start, end).map((entry) => held.has(entry.id) ? (
           <div key={entry.id} className="entry-row" data-entry-id={entry.id} ref={observe}>
             <PendingBubble request={held.get(entry.id)!} />

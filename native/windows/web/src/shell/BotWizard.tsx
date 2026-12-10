@@ -10,6 +10,8 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices } from '../app/context';
+import { VoiceFieldMic } from '../composer/VoiceInput';
+import { insertDictatedText } from '../composer/voiceModel';
 import { DialogLoading, DialogShell } from '../dialogs/DialogShell';
 import { Icon } from '../icons/Icon';
 import { ProviderMark } from '../conversation/ProviderMark';
@@ -246,30 +248,19 @@ function BotWizard({ onClose }: { onClose: () => void }) {
             }}
           >
             {/* MC-177 / MC-188: one-sentence bot creation at the top of step 1 -> summary card with 바로 만들기 / 마법사에서 세부 조정. */}
-            <div className="bot-wizard-words" data-testid="bot-wizard-words">
-              <div className="bot-wizard-words-head">
-                <label htmlFor="bot-wizard-words-input" className="bot-wizard-words-title">{t('bot.wizard.words.title')}</label>
-                <button type="button" className="bot-wizard-link" data-testid="bot-wizard-import-recipe" onClick={() => void importRecipeFile()}>
-                  {t('bot.recipe.importShort')}
-                </button>
-              </div>
-              <textarea id="bot-wizard-words-input" className="dialog-field" rows={2} maxLength={2000} value={words} disabled={drafting || committingDraft}
-                placeholder={t('bot.wizard.words.placeholder')} data-testid="bot-wizard-words-input" onChange={(e) => setWords(e.target.value)} />
-              <div className="bot-wizard-words-row">
-                <small className="bot-wizard-hint">{drafting ? t('bot.wizard.words.working') : t('bot.wizard.words.hint')}</small>
-                <button type="button" className="btn" disabled={drafting || committingDraft || !words.trim()} data-testid="bot-wizard-words-make" onClick={() => void draft()}>{t('bot.wizard.words.make')}</button>
-              </div>
-              {draftPreview && (
-                <DraftSummaryCard
-                  preview={draftPreview}
-                  fallbackName={m.name}
-                  busy={committingDraft}
-                  onCreateNow={() => void commitDraft()}
-                  onCustomize={customizeDraft}
-                  onDismiss={() => setDraftPreview(null)}
-                />
-              )}
-            </div>
+            <BotWizardWordsBox
+              words={words}
+              drafting={drafting}
+              committingDraft={committingDraft}
+              draftPreview={draftPreview}
+              fallbackName={m.name}
+              onWordsChange={setWords}
+              onImportRecipe={() => void importRecipeFile()}
+              onDraft={() => void draft()}
+              onCreateNow={() => void commitDraft()}
+              onCustomize={customizeDraft}
+              onDismissDraft={() => setDraftPreview(null)}
+            />
             <div className="bot-wizard-filter">
               <input className="dialog-field bot-wizard-search" type="search" value={query} placeholder={t('bot.wizard.search')} aria-label={t('bot.wizard.search')}
                 onChange={(e) => setQuery(e.target.value)} />
@@ -511,6 +502,67 @@ function BotWizard({ onClose }: { onClose: () => void }) {
       {body}
     </DialogShell>,
     document.body,
+  );
+}
+
+/** MC-177 / MC-188 / MC-292: one-sentence bot creation input at the top of step 1, with reusable voice mic button. */
+export function BotWizardWordsBox({
+  words,
+  drafting,
+  committingDraft,
+  draftPreview,
+  fallbackName,
+  onWordsChange,
+  onImportRecipe,
+  onDraft,
+  onCreateNow,
+  onCustomize,
+  onDismissDraft,
+}: {
+  words: string;
+  drafting: boolean;
+  committingDraft: boolean;
+  draftPreview: DraftPreview | null;
+  fallbackName: string;
+  onWordsChange: (value: string) => void;
+  onImportRecipe: () => void;
+  onDraft: () => void;
+  onCreateNow: () => void;
+  onCustomize: () => void;
+  onDismissDraft: () => void;
+}) {
+  const { t } = useServices();
+  return (
+    <div className="bot-wizard-words" data-testid="bot-wizard-words">
+      <div className="bot-wizard-words-head">
+        <label htmlFor="bot-wizard-words-input" className="bot-wizard-words-title">{t('bot.wizard.words.title')}</label>
+        <button type="button" className="bot-wizard-link" data-testid="bot-wizard-import-recipe" onClick={onImportRecipe}>
+          {t('bot.recipe.importShort')}
+        </button>
+      </div>
+      <textarea id="bot-wizard-words-input" className="dialog-field" rows={2} maxLength={2000} value={words} disabled={drafting || committingDraft}
+        placeholder={t('bot.wizard.words.placeholder')} data-testid="bot-wizard-words-input" onChange={(e) => onWordsChange(e.target.value)} />
+      <div className="bot-wizard-words-row">
+        <small className="bot-wizard-hint">{drafting ? t('bot.wizard.words.working') : t('bot.wizard.words.hint')}</small>
+        <VoiceFieldMic
+          fieldId="bot-wizard-words"
+          disabled={drafting || committingDraft}
+          testId="bot-wizard-words-mic"
+          onDictated={(spoken) => onWordsChange(insertDictatedText(words, spoken, null, null, 2000).text)}
+        />
+        <button type="button" className="btn" disabled={drafting || committingDraft || !words.trim()} data-testid="bot-wizard-words-make" onClick={onDraft}>{t('bot.wizard.words.make')}</button>
+      </div>
+      {draftPreview && (
+        <DraftSummaryCard
+          preview={draftPreview}
+          fallbackName={fallbackName}
+          busy={committingDraft}
+          onCreateNow={onCreateNow}
+          onCustomize={onCustomize}
+          onDismiss={onDismissDraft}
+        />
+      )}
+    </div>
   );
 }
 
@@ -1038,7 +1090,7 @@ function PromptField({ value, main, onChange }: { value: string; main: string; o
 
 /** MC-101: the 지침과 요청 step: the template's examples as chips (one asks before it replaces words the person wrote), then the
  *  instructions and the request every job sends, both filled in and editable, and the event values the request may use. */
-function PromptStep({ template, choices, onChange }: { template: WizardTemplate; choices: WizardChoices; onChange: (patch: Partial<WizardChoices>) => void }) {
+export function PromptStep({ template, choices, onChange }: { template: WizardTemplate; choices: WizardChoices; onChange: (patch: Partial<WizardChoices>) => void }) {
   const { t } = useServices();
   const [asking, setAsking] = useState<WizardExample | null>(null);
   const on = exampleOn(template, choices);
@@ -1071,11 +1123,25 @@ function PromptStep({ template, choices, onChange }: { template: WizardTemplate;
           )}
         </>
       )}
-      <label className="bot-wizard-label" htmlFor="bot-wizard-instructions">{t('bot.wizard.instructions')}</label>
+      <div className="loop-create-label-row">
+        <label className="bot-wizard-label" htmlFor="bot-wizard-instructions">{t('bot.wizard.instructions')}</label>
+        <VoiceFieldMic
+          fieldId="bot-wizard-instructions"
+          testId="bot-wizard-instructions-mic"
+          onDictated={(spoken) => onChange({ instructions: insertDictatedText(choices.instructions, spoken).text })}
+        />
+      </div>
       <textarea id="bot-wizard-instructions" className="dialog-field bot-wizard-textarea" value={choices.instructions} placeholder={t('bot.dialog.instructionsHint')}
         data-testid="bot-wizard-instructions" onChange={(e) => onChange({ instructions: e.target.value })} data-autofocus />
       <small className="bot-wizard-hint">{t('bot.dialog.instructionsHint')}</small>
-      <label className="bot-wizard-label" htmlFor="bot-wizard-main-prompt">{t('bot.wizard.prompt')}</label>
+      <div className="loop-create-label-row">
+        <label className="bot-wizard-label" htmlFor="bot-wizard-main-prompt">{t('bot.wizard.prompt')}</label>
+        <VoiceFieldMic
+          fieldId="bot-wizard-prompt"
+          testId="bot-wizard-prompt-mic"
+          onDictated={(spoken) => onChange({ prompt: insertDictatedText(choices.prompt, spoken).text })}
+        />
+      </div>
       <textarea id="bot-wizard-main-prompt" className="dialog-field bot-wizard-textarea" value={choices.prompt} placeholder={t('bot.wizard.job.promptNeeded')}
         data-testid="bot-wizard-prompt" onChange={(e) => onChange({ prompt: e.target.value })} />
       <small className="bot-wizard-hint">{t(template.jobs.length > 0 ? 'bot.wizard.prompt.hint' : 'bot.wizard.prompt.hintNone')}</small>

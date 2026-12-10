@@ -33,6 +33,15 @@ Mac에서는 보기 메뉴의 {{ui:menu.textBigger}}({{kbd:⌘=}}), {{ui:menu.te
 - 아래에 키 안내가 있습니다. {{kbd:Enter}}로 보내고 {{kbd:Shift+Enter}}로 줄을 바꿉니다. 탭을 끌어 다른 탭과 합치거나 가장자리로 옮겨 나눕니다. 명령 실행 창은 Mac에서는 로그인 셸, Windows에서는 PowerShell(없으면 cmd)을 여는 대화형 터미널입니다.
 - 이슈 트래커(GitHub, Linear, Jira, GitLab) 연결은 설정 창이 아니라 워크스페이스마다 사이드바 워크스페이스 메뉴의 {{ui:integrations.menu.settings}}에서 합니다. [이슈에서 시작하기](delegation.md#issues)를 보세요.
 
+### 음성 입력 {#voice}
+같은 탭의 {{ui:settings.voice.sectionTitle}} 항목에서 마이크 받아쓰기와 음성 응답을 정합니다. 에이전트 입력창({{kbd:⇧⌘M}} / Windows는 {{kbd:Ctrl+Shift+M}}), 루프 만들기 시트, 봇 기억 관리 입력창에서 마이크 단추를 쓸 수 있습니다.
+- {{ui:settings.voice.enabledToggle}}: 기본으로 켜져 있습니다. 끄면 입력창과 시트에서 마이크 단추를 숨깁니다.
+- {{ui:settings.voice.languageLabel}}: 음성 인식에 쓸 언어입니다. 기본은 앱 언어를 따르며, 한국어·영어·일본어·중국어 중에서 직접 고를 수 있습니다.
+- {{ui:settings.voice.engineLabel}}: 자동(로컬 Whisper가 준비되어 있으면 우선 사용, 아니면 운영체제 기본 엔진), 로컬 Whisper, 운영체제 기본 엔진 중에서 고릅니다. 아래 줄에서 현재 활성 엔진이 온디바이스인지 서버인지 표시합니다. Mac에서는 Apple 음성 인식과 로컬 `whisper-cli`를, Windows에서는 기본 Windows 음성 인식 엔진을 쓰며, 웹 음성 인식이 실패하거나 언어 팩이 없으면 {{kbd:Win+H}} 안내를 보여 줍니다.
+- {{ui:settings.voice.handsFreeToggle}}: 기본으로 꺼져 있습니다. 켜면 받아쓰기 중 말이 약 1.5초 멈췄을 때 자동으로 전송하고, {{kbd:Esc}}로 취소합니다.
+- {{ui:settings.voice.readAloudToggle}}: 기본으로 꺼져 있습니다. 켜면 에이전트의 최종 답변이 끝났을 때 소리 내어 읽으며, 읽는 동안 {{ui:voice.readAloud.stop}} 단추로 멈출 수 있습니다. 휴대폰 앱의 설정에서도 켜고 끌 수 있고, 휴대폰 승인 카드에서는 마이크 단추로 "허용" 또는 "거절"이라고 짧게 말해 답할 수 있습니다.
+- {{ui:settings.voice.whisperTitle}}: 공식 `whisper.cpp` 모델(`base`, `small`, `large-v3-turbo`)을 앱에서 바로 내려받거나 지울 수 있습니다. 한국어는 `small` 이상을 권장합니다. 모든 모델은 내려받은 뒤 SHA-256 검증을 한 번 통과해야 `~/.mightycode/models`에 저장되며, 검증 결과(해시·크기·수정 시각)를 옆의 `.verified` 파일에 기록해 앱을 다시 열어도 큰 모델 파일을 다시 해시하지 않습니다. 직접 복사한 모델은 {{ui:settings.voice.modelVerify}} 단추로 백그라운드에서 검증할 수 있고, `whisper-cli` 설치 여부도 함께 보여 줍니다.
+
 ### 백그라운드 작업 {#background}
 같은 탭의 {{ui:daemon.settings.sectionTitle}} 항목에서 {{ui:daemon.settings.toggle}} 스위치가 켜져 있으면, 앱을 종료하거나 자동 업데이트로 다시 시작해도 에이전트 실행과 터미널이 멈추지 않습니다. 기본으로 켜져 있습니다.
 - 켜져 있으면 앱이 같은 실행 파일을 창 없는 백그라운드 봇으로 띄웁니다(`MightyCode --daemon`). 데이터 폴더마다 하나만 실행되고, 그 뒤에 시작하는 에이전트 실행(Claude, Codex, Antigravity, pi, opencode, Hermes)과 터미널 창의 셸은 백그라운드 봇이 맡습니다. 화면, 기록, 승인 카드는 그대로 앱이 그립니다.

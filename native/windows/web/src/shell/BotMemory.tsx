@@ -8,6 +8,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices } from '../app/context';
+import { VoiceFieldMic } from '../composer/VoiceInput';
+import { insertDictatedText } from '../composer/voiceModel';
 import { Icon } from '../icons/Icon';
 import { usePageOverlay } from './overlay';
 import {
@@ -170,6 +172,12 @@ export function BotMemoryView({ state, tab, draft, userText, query, thisBot, hit
             <div className="bot-memory-row">
               <span className={'bot-memory-count' + (tooLong ? ' over' : '')}>{t('bot.memory.user.bytes', { count: utf8Bytes(userText), max: state.userMax })}</span>
               <span className="spacer" />
+              <VoiceFieldMic
+                fieldId="bot-memory-user"
+                disabled={busy}
+                testId="bot-memory-user-mic"
+                onDictated={(spoken) => actions.onUserText(insertDictatedText(userText, spoken).text)}
+              />
               <button type="button" className="btn primary" disabled={busy || tooLong || userText === state.user} data-testid="bot-memory-save-user" onClick={actions.onSaveUser}>{t('bot.memory.user.save')}</button>
             </div>
             <label className="bot-memory-switch">
@@ -185,6 +193,12 @@ export function BotMemoryView({ state, tab, draft, userText, query, thisBot, hit
             <form className="bot-memory-row" onSubmit={(e) => { e.preventDefault(); actions.onSearch(); }}>
               <input className="dialog-field bot-memory-query" value={query} placeholder={t('bot.memory.search.placeholder')} aria-label={t('bot.memory.tab.search')}
                 onChange={(e) => actions.onQuery(e.target.value)} />
+              <VoiceFieldMic
+                fieldId="bot-memory-search"
+                disabled={busy}
+                testId="bot-memory-search-mic"
+                onDictated={(spoken) => actions.onQuery(insertDictatedText(query, spoken).text)}
+              />
               <button type="submit" className="btn" disabled={busy || query.trim() === ''}>{t('bot.memory.tab.search')}</button>
             </form>
             {handle && (
