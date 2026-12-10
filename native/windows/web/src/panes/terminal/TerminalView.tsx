@@ -28,7 +28,7 @@ function useNativeFooter(paneId: string, setFooter: (footer: TerminalFooter) => 
  */
 function useTerminalKeyboard(paneId: string, shown: boolean, take: () => boolean): () => void {
   const { store } = useServices();
-  const live = useStoreSelector((state) => shown && activeSessionId(state) === paneId, Object.is, !shown);
+  const live = useStoreSelector((state) => shown && activeSessionId(state) === paneId);
   const covered = useStoreSelector(pageCovered, Object.is, !shown);
   const taking = useRef(take);
   taking.current = take;

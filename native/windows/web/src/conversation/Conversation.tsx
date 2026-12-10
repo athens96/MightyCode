@@ -66,43 +66,56 @@ const Row = memo(function Row({ observe, ...props }: EntryProps & { observe: (el
  * again; the one that streams draws alone. The view follows the bottom only while it is within 32 px of it.
  */
 export const Conversation = memo(function Conversation({ session }: { session: RunSession }) {
-  const { bridge, t } = useServices();
+  const { bridge, store, t } = useServices();
   const awaitsFirst = awaitsFirstOutput(session);
-  const { pending, activity, own, voiceReadAloud, voiceLanguage, languagePreference } = usePaneStoreSelector(
+  const { pending, activity, own } = usePaneStoreSelector(
     (state) => ({
       pending: state.pending[session.id],
       activity: awaitsFirst ? state.activities[session.id] : undefined,
       own: state.ownSubmits[session.id] ?? 0,
-      voiceReadAloud: state.snapshot?.voiceReadAloud === true,
-      voiceLanguage: state.snapshot?.voiceLanguage,
-      languagePreference: state.snapshot?.languagePreference,
     }),
     shallowEqual,
   );
   const readingAloud = useSyncExternalStore(subscribeReadAloud, isReadingAloud, isReadingAloud);
-  const prevStatusRef = useRef(session.status);
-  const lastSpokenEntryRef = useRef<string | null>(null);
 
+  // Drive read-aloud from a store-level listener so finished runs speak immediately even in a hidden background tab
+  // (including running -> completed -> running while hidden) without waking React renders on the hidden pane.
   useEffect(() => {
-    const prev = prevStatusRef.current;
-    prevStatusRef.current = session.status;
-    if (!voiceReadAloud || session.kind === 'shell') return;
-    const finished = prev === 'running' && (session.status === 'completed' || session.status === 'idle');
-    if (!finished) return;
-    const finalEntry = findFinalAssistantEntry(session.logs);
-    if (!finalEntry || finalEntry.id === lastSpokenEntryRef.current) return;
-    lastSpokenEntryRef.current = finalEntry.id;
-    const appLang = languagePreference && languagePreference !== 'system'
-      ? languagePreference
-      : (typeof document !== 'undefined' && document.documentElement.lang) || 'ko';
-    speakAnswer(finalEntry.text, resolveVoiceLanguage(voiceLanguage, appLang));
-  }, [session.status, session.logs, session.kind, voiceReadAloud, voiceLanguage, languagePreference]);
-
-  useEffect(() => {
-    if (!voiceReadAloud) stopReadAloud();
-  }, [voiceReadAloud]);
-
-  useEffect(() => () => stopReadAloud(), [session.id]);
+    if (!store || typeof store.subscribe !== 'function') return undefined;
+    const readInitial = () => store.getState().snapshot?.sessions.find((s) => s.id === session.id)?.status ?? session.status;
+    let prevStatus = readInitial();
+    let prevReadAloud = store.getState().snapshot?.voiceReadAloud === true;
+    let lastSpokenEntryId: string | null = null;
+    const onStore = () => {
+      const snap = store.getState().snapshot;
+      const readAloud = snap?.voiceReadAloud === true;
+      const live = snap?.sessions.find((s) => s.id === session.id);
+      if (!readAloud) {
+        if (prevReadAloud) stopReadAloud();
+        prevReadAloud = false;
+        if (live) prevStatus = live.status;
+        return;
+      }
+      prevReadAloud = true;
+      if (!live || live.kind === 'shell') return;
+      const prev = prevStatus;
+      prevStatus = live.status;
+      const finished = prev === 'running' && (live.status === 'completed' || live.status === 'idle');
+      if (!finished) return;
+      const finalEntry = findFinalAssistantEntry(live.logs);
+      if (!finalEntry || finalEntry.id === lastSpokenEntryId) return;
+      lastSpokenEntryId = finalEntry.id;
+      const appLang = snap.languagePreference && snap.languagePreference !== 'system'
+        ? snap.languagePreference
+        : (typeof document !== 'undefined' && document.documentElement.lang) || 'ko';
+      speakAnswer(finalEntry.text, resolveVoiceLanguage(snap.voiceLanguage, appLang));
+    };
+    const unsubscribe = store.subscribe(onStore);
+    return () => {
+      unsubscribe();
+      stopReadAloud();
+    };
+  }, [store, session.id]);
   const logs = session.logs;
   const requests = useMemo(() => shownInConversation(pending, session), [pending, session]);
   // A request whose 전송 중 has shown keeps its shortest time in place of the host's entry (natural submit A1).

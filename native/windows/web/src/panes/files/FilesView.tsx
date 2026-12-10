@@ -262,9 +262,10 @@ export function FilesView({ session }: { session: RunSession }) {
       const snap = store.getState().snapshot;
       const activeId = snap?.activeSessionId;
       if (!activeId || activeId === lastActiveId) return;
-      lastActiveId = activeId;
       const active = snap.sessions.find((s) => s.id === activeId);
-      if (active && active.workspaceId === workspaceId && active.kind !== 'files' && active.kind !== 'workmap' && active.kind !== 'shell') {
+      if (!active) return;
+      lastActiveId = activeId;
+      if (active.workspaceId === workspaceId && active.kind !== 'files' && active.kind !== 'workmap' && active.kind !== 'shell') {
         lastAgentPaneRef.current = active.id;
       }
     };
@@ -346,9 +347,16 @@ export function FilesView({ session }: { session: RunSession }) {
   }), [call, apply, show, paneId]);
 
   // Poll disk hash while editing or holding unsaved changes so external agent edits surface a conflict/reload prompt immediately.
-  // Pause polling silently while the pane is hidden behind another tab or the window itself is hidden; check once when returning to visible.
+  // Pause polling silently while the pane is hidden behind another tab or the window itself is hidden; check immediately on show.
+  const wasHiddenRef = useRef(!shown);
   useEffect(() => {
-    if (!shown || !preview || !preview.editable || !expectedHash || preview.failure) return undefined;
+    if (!shown) {
+      wasHiddenRef.current = true;
+      return undefined;
+    }
+    const resumedFromHidden = wasHiddenRef.current;
+    wasHiddenRef.current = false;
+    if (!preview || !preview.editable || !expectedHash || preview.failure) return undefined;
     const targetPath = preview.path;
     let cancelled = false;
     const check = async () => {
@@ -367,7 +375,7 @@ export function FilesView({ session }: { session: RunSession }) {
         // Ignore transient check errors.
       }
     };
-    const stopInterval = startVisibleInterval(2500, () => { void check(); }, { immediate: false, runOnResume: true });
+    const stopInterval = startVisibleInterval(2500, () => { void check(); }, { immediate: resumedFromHidden, runOnResume: true });
     const onFocus = () => { void check(); };
     window.addEventListener('focus', onFocus);
     return () => {

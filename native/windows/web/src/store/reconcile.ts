@@ -8,6 +8,11 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
+/** Writes an own data property without triggering prototype setters (e.g., an own `__proto__` key from JSON). */
+function defineOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 /**
  * Reconciles `next` against `prev`, returning `prev` (or reusing unchanged sub-objects/arrays)
  * whenever values are deeply equal by `Object.is`.
@@ -37,7 +42,7 @@ export function reconcileValue<T>(prev: T, next: T): T {
   for (const key of nextKeys) {
     const hasPrev = Object.prototype.hasOwnProperty.call(prev, key);
     const value = hasPrev ? reconcileValue(prev[key], next[key]) : next[key];
-    out[key] = value;
+    defineOwn(out, key, value);
     if (same && (!hasPrev || !Object.is(value, prev[key]))) same = false;
   }
   return (same ? prev : out) as T;
@@ -90,7 +95,7 @@ export function reconcileShell(prev: ShellModel | null, next: ShellModel): Shell
       const hasPrev = Object.prototype.hasOwnProperty.call(prev, key);
       value = hasPrev ? reconcileValue(prev[key], next[key]) : next[key];
     }
-    out[key] = value;
+    defineOwn(out, key, value);
     if (same && (!Object.prototype.hasOwnProperty.call(prev, key) || !Object.is(value, prev[key]))) {
       same = false;
     }

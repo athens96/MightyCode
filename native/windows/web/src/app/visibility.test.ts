@@ -91,6 +91,14 @@ describe('startVisibleInterval (MC-302)', () => {
 
       stop();
       expect(listeners.size).toBe(0);
+
+      // Detaching while hidden must clear data-page-hidden so animations never stay stuck paused.
+      hidden = true;
+      const stopWhileHidden = startVisibleInterval(1000, tick);
+      expect(fakeDocument.documentElement.dataset.pageHidden).toBe('true');
+      stopWhileHidden();
+      expect(fakeDocument.documentElement.dataset.pageHidden).toBeUndefined();
+      expect(listeners.size).toBe(0);
     } finally {
       (globalThis as { document?: unknown }).document = prevDoc;
     }

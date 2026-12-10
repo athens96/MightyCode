@@ -3,6 +3,7 @@
 // are the host's (WebShellModel); every click runs a window action.
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
+import { startVisibleInterval } from '../app/visibility';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { activeSessionId } from '../store/store';
 import { chooseKeyboard } from '../panes/terminal/focus';
@@ -412,6 +413,11 @@ function stored<T extends string>(key: string, fallback: T, values: readonly T[]
 const EMPTY_BOTS: readonly SidebarBot[] = [];
 const EMPTY_WORKSPACES: readonly SidebarWorkspace[] = [];
 
+function localDayKey(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+}
+
 const BotRow = memo(function BotRow({
   bot,
   info,
@@ -419,6 +425,7 @@ const BotRow = memo(function BotRow({
   kind,
   active,
   flashed,
+  dayKey: _dayKey,
   onCopyBot,
   onExportRecipe,
   onShowWorkspace,
@@ -429,6 +436,8 @@ const BotRow = memo(function BotRow({
   kind: BotKind;
   active: boolean;
   flashed: boolean;
+  /** Calendar date key so naturalWhen ("tomorrow HH:MM") refreshes after midnight. */
+  dayKey: string;
   onCopyBot: (paneId: string) => void;
   onExportRecipe: (paneId: string) => void;
   onShowWorkspace: (id: string | undefined) => void;
@@ -524,6 +533,15 @@ const BotTab = memo(function BotTab({ bots, activeId, search, workspaces, focus,
   const choose = useChoosePane();
   const [recipeDropping, setRecipeDropping] = useState(false);
   const [recipeNote, setRecipeNote] = useState<string | null>(null);
+  // Refresh naturalWhen ("tomorrow HH:MM") across midnight without re-rendering during the day.
+  const [dayKey, setDayKey] = useState(localDayKey);
+  useEffect(
+    () => startVisibleInterval(60_000, () => setDayKey((prev) => {
+      const next = localDayKey();
+      return next === prev ? prev : next;
+    }), { immediate: false, runOnResume: true }),
+    [],
+  );
   const copyBot = useCallback((paneId: string) => {
     void bridge.call<{ paneId?: string; handle?: string; error?: string }>('botCopy', { paneId }).then((answer) => {
       if (answer?.error) { setRecipeNote(answer.error); return; }
@@ -699,6 +717,7 @@ const BotTab = memo(function BotTab({ bots, activeId, search, workspaces, focus,
                     kind={botKind(bot, loopBots)}
                     active={bot.id === activeId}
                     flashed={bot.id === flashed}
+                    dayKey={dayKey}
                     onCopyBot={copyBot}
                     onExportRecipe={exportRecipe}
                     onShowWorkspace={showWorkspace}
@@ -843,7 +862,7 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null }: { select
     return () => { window.removeEventListener(sidebarTabEvent, onTab); window.removeEventListener(showBotEvent, onShow); };
   }, [botsEnabled, chooseTab, loopsEnabled]);
   const searching = search.trim().length > 0;
-  const botMatchCount = useStoreSelector(
+  const rawBotMatchCount = useStoreSelector(
     (state) => {
       if (!searching || !state.shell?.bots?.length) return 0;
       const paneMap = new Map((state.shell.panes ?? []).map((p) => [p.id, p]));
@@ -852,11 +871,13 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null }: { select
     Object.is,
     !searching,
   );
-  const loopMatchCount = useStoreSelector(
+  const rawLoopMatchCount = useStoreSelector(
     (state) => (searching && state.loops.enabled ? state.loops.loops.filter((loop) => loopMatches(loop, search)).length : 0),
     Object.is,
     !searching,
   );
+  const botMatchCount = searching ? rawBotMatchCount : 0;
+  const loopMatchCount = searching ? rawLoopMatchCount : 0;
   const groups = useMemo(() => sidebarGroups(workspaces, servers, search), [workspaces, servers, search]);
   if (!hasSnapshot || !hasShell || !entryCounts) return <nav className="sidebar" />;
   const listed = groups.local;

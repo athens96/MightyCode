@@ -58,13 +58,13 @@ export function useNativeSlot(element: RefObject<HTMLElement | null>, paneId: st
     const observer = new ResizeObserver(schedule);
     observer.observe(target);
     observer.observe(document.documentElement);
-    // Only layout/dialog/overlay changes can move or cover the slot; unrelated pane/shell updates do not.
+    // Only the frame's model (including banners that shift the slot vertically), dialogs, native views and overlays move or cover the slot.
+    // Structural sharing in store/reconcile.ts already skips identical shell pushes.
     let seen = store.getState();
     const unsubscribe = store.subscribe(() => {
       const current = store.getState();
       if (
-        current.shell?.layout !== seen.shell?.layout
-        || current.shell?.dialogOpen !== seen.shell?.dialogOpen
+        current.shell !== seen.shell
         || current.dialogs !== seen.dialogs
         || current.natives !== seen.natives
         || current.chosen !== seen.chosen

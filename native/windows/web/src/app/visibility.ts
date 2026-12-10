@@ -1,6 +1,5 @@
 // MC-301 / MC-302: tracks document visibility (`document.hidden` / `visibilitychange`) both to
 // tell the host to slow hidden pushes and to pause page timers/animations while the window is hidden.
-import { useSyncExternalStore } from 'react';
 
 export interface VisibilityEnv {
   hidden(): boolean;
@@ -43,7 +42,11 @@ export function startVisibilitySync(
     applyHiddenAttr(next);
     report(next);
   };
-  return env.addListener(onChange);
+  const stop = env.addListener(onChange);
+  return () => {
+    stop();
+    applyHiddenAttr(false);
+  };
 }
 
 const pageListeners = new Set<() => void>();
@@ -63,6 +66,7 @@ export function subscribePageVisibility(listener: () => void): () => void {
     detachDocument = () => {
       document.removeEventListener('visibilitychange', notifyVisibility);
       detachDocument = null;
+      applyHiddenAttr(false);
     };
   }
   return () => {
@@ -71,14 +75,6 @@ export function subscribePageVisibility(listener: () => void): () => void {
       detachDocument();
     }
   };
-}
-
-const readVisible = (): boolean => !isPageHidden();
-const serverVisible = (): boolean => true;
-
-/** True while the page is visible (`document.visibilityState !== 'hidden'`). */
-export function usePageVisible(): boolean {
-  return useSyncExternalStore(subscribePageVisibility, readVisible, serverVisible);
 }
 
 /**

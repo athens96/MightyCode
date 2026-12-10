@@ -114,4 +114,13 @@ describe('store structural sharing (MC-302)', () => {
     store.dispatch({ kind: 'shell', shell: makeShell('busy') });
     expect(listener).toHaveBeenCalledTimes(1);
   });
+
+  it('reconcileValue defines own __proto__ keys safely without mutating the object prototype', () => {
+    const prev = JSON.parse('{"a":1}') as Record<string, unknown>;
+    const next = JSON.parse('{"a":2,"__proto__":{"polluted":true}}') as Record<string, unknown>;
+    const merged = reconcileValue(prev, next);
+    expect(Object.getPrototypeOf(merged)).toBe(Object.prototype);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(Object.prototype.hasOwnProperty.call(merged, '__proto__')).toBe(true);
+  });
 });

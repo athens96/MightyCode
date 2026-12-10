@@ -6,18 +6,23 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { ServicesContext, useStoreSelector, type AppServices } from './context';
 import { Cards } from '../cards/Cards';
 import { Composer } from '../composer/Composer';
+import { setTestSpeechSynthesisDriver } from '../composer/readAloud';
 import type { ComposerState } from '../composer/types';
 import { Conversation } from '../conversation/Conversation';
 import { ShellBlock } from '../conversation/ShellBlock';
 import { translator } from '../i18n/locale';
 import { Layout } from '../layout/Layout';
+import { closeLoopDetail, openLoopDetail } from '../loops/events';
+import type { LoopRecord } from '../loops/types';
 import { useNow } from '../loops/useNow';
 import { PaneShownContext } from '../pane/shown';
 import { PaneView } from '../pane/PaneView';
 import { WorktreeBar } from '../pane/WorktreeBar';
+import { entries as terminalEntries, type TerminalEntry } from '../panes/terminal/entries';
+import { TerminalView } from '../panes/terminal/TerminalView';
 import { Banners, StatusBar, WorkspaceHeader } from '../shell/Chrome';
 import { Shell } from '../shell/Shell';
-import { Sidebar } from '../shell/Sidebar';
+import { Sidebar, sidebarSearchId } from '../shell/Sidebar';
 import type { LayoutModel, PaneInfo, ShellModel, SidebarWorkspace } from '../shell/types';
 import type { AppSnapshot, LogEntry, RunSession } from '../store/models';
 import { Store } from '../store/store';
@@ -766,5 +771,229 @@ describe('MC-302 render-count profiling & regressions', () => {
     const afterLoadListeners = (store as unknown as { listeners: Set<() => void> }).listeners.size;
     // Exactly 1 listener remains (usePaneStoreSelector), not 2.
     expect(afterLoadListeners - beforeListeners).toBe(1);
+  });
+
+function makeLoopRecord(overrides: Partial<LoopRecord> = {}): LoopRecord {
+  return {
+    id: 'loop-1',
+    paneId: 'p-1',
+    workspaceId: 'ws-1',
+    title: 'Ship release',
+    goal: 'Ship release cleanly',
+    state: 'running',
+    phase: 'verify',
+    criteria: [],
+    limits: { maxIterations: 5, maxMinutes: 30, maxCostUsd: 5 },
+    iterations: [],
+    guard: { protectedFiles: 0, touched: [], testsAtStart: 0, testsNow: 0, skipsAdded: 0, flags: [] },
+    costUsd: 0,
+    startedAt: '2026-12-10T00:00:00Z',
+    ...overrides,
+  };
+}
+
+  it('closes LoopDetail cleanly after opening a loop (review #1a)', () => {
+    const store = makeFixtureStore();
+    const loop = makeLoopRecord({ id: 'loop-1', paneId: 'p-1' });
+    store.dispatch({ kind: 'loops', enabled: true, loops: [loop] });
+    const services = makeServices(store);
+
+    const host = mount(
+      createElement(ServicesContext.Provider, { value: services }, createElement(Shell)),
+    );
+    expect(host.querySelector('[data-testid="loop-detail"]')).toBeNull();
+
+    act(() => {
+      openLoopDetail('loop-1');
+    });
+    expect(host.querySelector('[data-testid="loop-detail"]')).not.toBeNull();
+
+    act(() => {
+      closeLoopDetail();
+    });
+    expect(host.querySelector('[data-testid="loop-detail"]')).toBeNull();
+    expect(host.querySelector('[data-testid="layout"]')).not.toBeNull();
+  });
+
+  it('hides sidebar "in bots" / "in loops" search buttons immediately when search box is cleared (review #1b)', () => {
+    const store = makeFixtureStore();
+    const shell = makeShell();
+    shell.bots = [{ id: 'p-1', handle: 'alpha-bot', workspaceId: 'ws-1', workspace: 'Project A' }];
+    store.dispatch({ kind: 'shell', shell });
+    store.dispatch({
+      kind: 'loops',
+      enabled: true,
+      loops: [makeLoopRecord({ id: 'loop-alpha', paneId: 'p-2', title: 'alpha loop', goal: 'alpha loop task' })],
+    });
+    const services = makeServices(store);
+
+    const host = mount(
+      createElement(ServicesContext.Provider, { value: services }, createElement(Sidebar)),
+    );
+    const input = host.querySelector<HTMLInputElement>('#' + sidebarSearchId)!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+
+    act(() => {
+      setValue.call(input, 'alpha');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="sidebar-search-in-bots"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="sidebar-search-in-loops"]')).not.toBeNull();
+
+    act(() => {
+      setValue.call(input, '');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="sidebar-search-in-bots"]')).toBeNull();
+    expect(host.querySelector('[data-testid="sidebar-search-in-loops"]')).toBeNull();
+  });
+
+  it('re-focuses TerminalView when its tab becomes shown again after being hidden (review #1c)', () => {
+    const store = makeFixtureStore();
+    const termSession = makeSession('term-1', 'ws-1', { kind: 'shell' });
+    store.dispatch({
+      kind: 'delta',
+      sessions: [{ id: 'term-1', session: termSession }],
+      removed: [],
+    });
+    store.dispatch({ kind: 'choose', paneId: 'term-1' });
+    const services = makeServices(store);
+
+    const focusSpy = vi.fn();
+    const termRoot = document.createElement('div');
+    const fakeEntry: TerminalEntry = {
+      terminal: { focus: focusSpy } as unknown as TerminalEntry['terminal'],
+      fit: { fit: () => {} } as unknown as TerminalEntry['fit'],
+      root: termRoot,
+      opened: true,
+      footer: { available: true, shell: true, restart: false, restartEnabled: false, engine: 'xterm', title: 'sh', directory: '/tmp', grid: '80x24' },
+      footerListeners: new Set(),
+      send: () => {},
+      dispose: () => {},
+    };
+    terminalEntries.set('term-1', fakeEntry);
+
+    const prevHasFocus = document.hasFocus;
+    document.hasFocus = () => true;
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    roots.push({ root, host });
+
+    const renderView = (shown: boolean) =>
+      createElement(
+        ServicesContext.Provider,
+        { value: services },
+        createElement(PaneShownContext.Provider, { value: shown }, createElement(TerminalView, { session: termSession })),
+      );
+
+    try {
+      act(() => root.render(renderView(true)));
+      // Attach the terminal's root inside .terminal-host as mountTerminal does.
+      const terminalHost = host.querySelector('.terminal-host')!;
+      terminalHost.appendChild(termRoot);
+
+      // Hide tab, then show it again: TerminalKeyboard must observe live: true -> false -> true and call focus().
+      focusSpy.mockClear();
+      act(() => root.render(renderView(false)));
+      expect(focusSpy).not.toHaveBeenCalled();
+
+      act(() => root.render(renderView(true)));
+      expect(focusSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      document.hasFocus = prevHasFocus;
+      terminalEntries.delete('term-1');
+    }
+  });
+
+  it('speaks finished answers even when the pane is hidden in a background tab (review #2)', () => {
+    const store = makeFixtureStore();
+    const snap = store.getState().snapshot!;
+    const p3Running = makeSession('p-3', 'ws-1', {
+      provider: 'antigravity',
+      status: 'running',
+      logs: [makeEntry('p-3-u1', 'user', 'tell me the answer')],
+    });
+    store.dispatch({
+      kind: 'snapshot',
+      snapshot: {
+        ...snap,
+        voiceReadAloud: true,
+        voiceLanguage: 'en-US',
+        sessions: snap.sessions.map((s) => (s.id === 'p-3' ? p3Running : s)),
+      } as AppSnapshot,
+    });
+    store.dispatch({ kind: 'shell', shell: makeShell({ selectedInLeft: 'p-3' }) });
+    store.dispatch({ kind: 'choose', paneId: 'p-3' });
+
+    const spoken: string[] = [];
+    setTestSpeechSynthesisDriver({
+      speak(text) {
+        spoken.push(text);
+        return true;
+      },
+      cancel() {},
+    });
+
+    const services = makeServices(store);
+    try {
+      const host = mount(
+        createElement(
+          ServicesContext.Provider,
+          { value: services },
+          createElement(Layout, { layout: store.getState().shell!.layout! }),
+        ),
+      );
+      const p3Slot = host.querySelector('[data-pane-id="p-3"]')!;
+      expect(p3Slot.classList.contains('hidden')).toBe(false);
+
+      // Switch to p-1 so p-3 is hidden behind it in the tab group.
+      act(() => {
+        store.dispatch({ kind: 'choose', paneId: 'p-1' });
+      });
+      expect(p3Slot.classList.contains('hidden')).toBe(true);
+
+      // Complete p-3 while hidden, then start another run while still hidden (running -> completed -> running).
+      act(() => {
+        store.dispatch({
+          kind: 'delta',
+          sessions: [{
+            id: 'p-3',
+            set: { status: 'completed' },
+            logs: { added: [makeEntry('p-3-a1', 'assistant', 'The answer is forty two.')] },
+          }],
+          removed: [],
+        });
+      });
+      expect(spoken).toEqual(['The answer is forty two.']);
+
+      // Transition back to running while hidden, then complete a second turn while hidden.
+      act(() => {
+        store.dispatch({
+          kind: 'delta',
+          sessions: [{
+            id: 'p-3',
+            set: { status: 'running' },
+            logs: { added: [makeEntry('p-3-u2', 'user', 'next question')] },
+          }],
+          removed: [],
+        });
+      });
+      act(() => {
+        store.dispatch({
+          kind: 'delta',
+          sessions: [{
+            id: 'p-3',
+            set: { status: 'completed' },
+            logs: { added: [makeEntry('p-3-a2', 'assistant', 'Second answer ready.')] },
+          }],
+          removed: [],
+        });
+      });
+      expect(spoken).toEqual(['The answer is forty two.', 'Second answer ready.']);
+    } finally {
+      act(() => setTestSpeechSynthesisDriver(undefined));
+    }
   });
 });
