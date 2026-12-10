@@ -1,8 +1,6 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RunSession } from '../store/models';
-import { shallowEqual, useServices } from '../app/context';
-import { startVisibleInterval } from '../app/visibility';
-import { usePaneShown, usePaneStoreSelector } from './shown';
+import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import { Conversation } from '../conversation/Conversation';
 import { Composer } from '../composer/Composer';
 import { Cards } from '../cards/Cards';
@@ -34,32 +32,31 @@ const EMPTY_CARDS: readonly Card[] = [];
 
 const LazyReferenceBubble = lazy(() => import('./ReferenceBubble').then((m) => ({ default: m.ReferenceBubble })));
 
-/** The header's clock, redrawn each second while the run is not finished and the pane/window is visible (MW.Composer.cs RefreshElapsed). */
-const Clock = memo(function Clock({ session }: { session: RunSession }) {
+/** The header's clock, redrawn each second while the run is not finished (MW.Composer.cs RefreshElapsed). */
+function Clock({ session }: { session: RunSession }) {
   const { t } = useServices();
-  const shown = usePaneShown();
   const [now, setNow] = useState(() => Date.now());
   const timing = session.runTiming;
   const running = timing !== undefined && !timing.finishedAt;
-  const active = running && shown;
   useEffect(() => {
-    if (!active) return;
-    return startVisibleInterval(1000, () => setNow(Date.now()), { immediate: true, runOnResume: true });
-  }, [active]);
+    if (!running) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
   if (!timing) return null;
   const elapsed = clockLabel(timing, now, t('dashboard.card.approximate'));
   return <span className="pane-clock" title={t(running ? 'pane.elapsed.runningAccessibility' : 'pane.elapsed.finishedAccessibility', { time: elapsed })} data-testid="pane-clock">{elapsed}</span>;
-});
+}
 
 /**
  * The pane's ··· menu (M/SessionPaneView.swift paneMenu): rename, focus or back to the layout, a shell's earlier command history, an
  * agent's log copied, a new conversation, close.
  */
-const PaneMenu = memo(function PaneMenu({ session }: { session: RunSession }) {
+function PaneMenu({ session }: { session: RunSession }) {
   const { bridge, t } = useServices();
   const menu = useMenu();
   const call = useCall();
-  const { focused, mirrored } = usePaneStoreSelector(
+  const { focused, mirrored } = useStoreSelector(
     (state) => ({
       focused: state.shell?.layout?.mode === 'focus',
       // A mirrored pane carries its host's name: no rename here (M/WorkspaceView.swift).
@@ -86,7 +83,7 @@ const PaneMenu = memo(function PaneMenu({ session }: { session: RunSession }) {
     <button type="button" className="icon-button pane-menu-button" title={t('tooltip.pane.menu')} aria-label={t('pane.menu.accessibility')} data-testid="pane-menu"
       onClick={(event) => menu.under(event.currentTarget, items)}><Icon name="ellipsis" size={15} weight={2.6} /></button>
   );
-});
+}
 
 /**
  * The selected pane: its header (title, state word and figures, spec section 1) over its conversation and, for an agent or a
@@ -97,7 +94,7 @@ export const PaneView = memo(function PaneView({ session: saved }: { session: Ru
   // A view switch clicked a moment ago shows at once (natural submit B4); the same object while none waits for the host.
   const session = useShownSession(saved);
   // Another computer's pane (the remote mirror): its strip under the header; a remote pane's files are on its host: no bubble opens there.
-  const { header, mirror, agentTerminal, remote, ssh, boxed } = usePaneStoreSelector(
+  const { header, mirror, agentTerminal, remote, ssh, boxed, cards } = useStoreSelector(
     (state) => {
       const info = state.shell?.panes.find((p) => p.id === session.id);
       const workspace = state.snapshot?.workspaces.find((w) => w.id === session.workspaceId);
@@ -110,14 +107,14 @@ export const PaneView = memo(function PaneView({ session: saved }: { session: Ru
         ssh: info?.ssh,
         // MC-34: the workspace's agent runs are sandboxed (its badge in the header).
         boxed: sandboxed(workspace),
+        cards: state.cards[session.id],
       };
     },
     shallowEqual,
   );
-  // Compute computer-use state inside a narrow selector so unrelated card pushes (statusLine, nextActions, etc.) do not re-render PaneView.
-  const computerUse = usePaneStoreSelector(
-    (state) => (session.kind === 'claude' ? detectComputerUseActivity(session, state.cards[session.id] ?? EMPTY_CARDS) : null),
-    shallowEqual,
+  const computerUse = useMemo(
+    () => (session.kind === 'claude' ? detectComputerUseActivity(session, cards ?? EMPTY_CARDS) : null),
+    [session.kind, session.status, session.logs, cards],
   );
   const agent = session.kind === 'claude' || session.kind === 'shell';
   // An agent pane with a Mighty view always shows it; the conversation stays for the panes that have none.

@@ -46,32 +46,14 @@ export function useNativeSlot(element: RefObject<HTMLElement | null>, paneId: st
       reported.current?.(shows(report));
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
-    // Hidden pane: report hidden once and skip store/resize/scroll listeners until shown again.
-    if (!shown) {
-      schedule();
-      return () => {
-        if (frame) cancelAnimationFrame(frame);
-        reporter.release();
-        reported.current?.(false);
-      };
-    }
     const observer = new ResizeObserver(schedule);
     observer.observe(target);
     observer.observe(document.documentElement);
-    // Only the frame's model (including banners that shift the slot vertically), dialogs, native views and overlays move or cover the slot.
-    // Structural sharing in store/reconcile.ts already skips identical shell pushes.
+    // Only the frame's model, the dialogs, the host's views and the page's overlays move or cover the slot; a streamed reply does not.
     let seen = store.getState();
     const unsubscribe = store.subscribe(() => {
       const current = store.getState();
-      if (
-        current.shell !== seen.shell
-        || current.dialogs !== seen.dialogs
-        || current.natives !== seen.natives
-        || current.chosen !== seen.chosen
-        || current.overlays !== seen.overlays
-      ) {
-        schedule();
-      }
+      if (current.shell !== seen.shell || current.dialogs !== seen.dialogs || current.natives !== seen.natives || current.chosen !== seen.chosen || current.overlays !== seen.overlays) schedule();
       seen = current;
     });
     window.addEventListener('resize', schedule);

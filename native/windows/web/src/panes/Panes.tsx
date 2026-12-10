@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense } from 'react';
+import { lazy, Suspense } from 'react';
 import type { RunSession } from '../store/models';
 import { useServices } from '../app/context';
 import type { Translate } from '../i18n/locale';
@@ -33,7 +33,7 @@ export function paneKindWords(kind: string, t: Translate): string {
  * the idle fill, no status and no menu (the pane's name is on its tab), over the pane's own view. A press anywhere in the pane
  * activates it (the layout's pane slot).
  */
-export const SlimPane = memo(function SlimPane({ session }: { session: RunSession }) {
+export function SlimPane({ session }: { session: RunSession }) {
   const { t } = useServices();
   return (
     <section className="pane pane-slim" data-session-id={session.id} data-pane-kind={session.kind}>
@@ -49,4 +49,4 @@ export const SlimPane = memo(function SlimPane({ session }: { session: RunSessio
       </div>
     </section>
   );
-});
+}
