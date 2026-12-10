@@ -5239,6 +5239,7 @@
   "loop.host.prompt.guardNoNewTest": "이 목표를 확인하는 새 테스트가 아직 없습니다 (테스트 {start}개 → {now}개). 목표를 확인하는 테스트를 추가해 주세요.",
   "loop.host.check.noTests": "테스트가 하나도 실행되지 않았습니다",
   "loop.host.note.guardNoGit": "이 폴더는 git으로 파일 목록을 읽을 수 없어 꼼수 막기(테스트·검증 파일 잠그기)가 꺼집니다. 기준 확인은 그대로 합니다.",
+  "loop.host.note.guardPartial": "검사 도구 패키지 중 일부가 상한을 넘어 일부만 해시했습니다: {files}.",
   "loop.ui.guard.noNewTest": "새 테스트 없음",
   "loop.ui.guard.unavailableNoGit": "꺼짐 (git 없음)",
   "loop.ui.criteria.needsNewTest": "새 테스트 필요",

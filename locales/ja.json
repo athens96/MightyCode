@@ -5239,6 +5239,7 @@
   "loop.host.prompt.guardNoNewTest": "この目標を確かめる新しいテストがまだありません (テスト {start} 件 → {now} 件)。目標を確かめるテストを追加してください。",
   "loop.host.check.noTests": "テストが一つも実行されませんでした",
   "loop.host.note.guardNoGit": "このフォルダーは git でファイル一覧を読めないため、ガード（テスト・検証ファイルのロック）がオフになります。基準の確認はそのまま行います。",
+  "loop.host.note.guardPartial": "検査ツールパッケージの一部が上限を超えたため、一部のみハッシュしました: {files}。",
   "loop.ui.guard.noNewTest": "新しいテストなし",
   "loop.ui.guard.unavailableNoGit": "オフ (git なし)",
   "loop.ui.criteria.needsNewTest": "新しいテストが必要",

@@ -5239,6 +5239,7 @@
   "loop.host.prompt.guardNoNewTest": "There is still no new test for this goal (tests {start} → {now}). Add a test that checks the goal.",
   "loop.host.check.noTests": "No test ran",
   "loop.host.note.guardNoGit": "git cannot list this folder, so the guard (locking test and verify files) is off. The criteria are still checked.",
+  "loop.host.note.guardPartial": "Some check tool packages exceeded the guard cap and were hashed partially: {files}.",
   "loop.ui.guard.noNewTest": "No new test",
   "loop.ui.guard.unavailableNoGit": "Off (no git)",
   "loop.ui.criteria.needsNewTest": "New test needed",

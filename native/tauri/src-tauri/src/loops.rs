@@ -763,6 +763,8 @@ struct AppLoopHost {
     limit_hit_providers: Vec<String>,
     /// MC-227: providers already tried during the current turn (prevents bouncing back in a single turn).
     turn_tried_providers: HashSet<String>,
+    /// MC-309: command folders of the loop's command criteria, so [`LoopHost::guard`] counts only tool changes some check reaches.
+    criteria_folders: Vec<Option<String>>,
 }
 
 impl AppLoopHost {
@@ -862,23 +864,60 @@ async fn heal_venvs(host: &Arc<Host>, ctx: &Context, tools: &loop_tools::Tools) 
     }
 }
 
-/// MC-276: the folder a criterion's command runs in (inside: None for the top), or None when it runs none (a checklist, the browser).
-fn command_folder(ctx: &Context, c: &Criterion) -> Option<Option<String>> {
+/// MC-276 / MC-309: a criterion's folder (`None`: the top) and command string, or None when it runs none (a checklist, the browser).
+fn command_spec(ctx: &Context, c: &Criterion) -> Option<loop_tools::CriterionInput> {
     match c.check.kind {
-        CheckKind::Command => Some(c.check.cwd.clone()),
+        CheckKind::Command => Some(loop_tools::CriterionInput { cwd: c.check.cwd.clone(), command: c.check.command.clone() }),
         CheckKind::VerifyConfig => {
             let name = c.check.name.clone().unwrap_or_else(|| c.id.clone());
-            (name != loops::BROWSER_CHECK).then(|| ctx.config.config.verify.commands.get(&name).and_then(|s| s.cwd.clone()))
+            (name != loops::BROWSER_CHECK).then(|| {
+                let spec = ctx.config.config.verify.commands.get(&name);
+                loop_tools::CriterionInput { cwd: spec.and_then(|s| s.cwd.clone()), command: spec.map(|s| s.command.clone()) }
+            })
         }
         CheckKind::Checklist => None,
     }
 }
 
-/// MC-276: the programs the criteria's commands could run from folders git does not list, read in the loop's folder now.
+/// MC-276: the folder a criterion's command runs in (inside: None for the top), or None when it runs none (a checklist, the browser).
+fn command_folder(ctx: &Context, c: &Criterion) -> Option<Option<String>> {
+    command_spec(ctx, c).map(|s| s.cwd)
+}
+
+/// MC-276 / MC-309: the programs the criteria's commands could run from folders git does not list, read in the loop's folder now.
 async fn tool_snapshot(ctx: &Context, criteria: &[Criterion]) -> loop_tools::Tools {
-    let folders: Vec<Option<String>> = criteria.iter().filter_map(|c| command_folder(ctx, c)).collect();
+    let specs: Vec<loop_tools::CriterionInput> = criteria.iter().filter_map(|c| command_spec(ctx, c)).collect();
     let folder = ctx.local_folder();
-    tauri::async_runtime::spawn_blocking(move || loop_tools::snapshot(&folder, &folders, cfg!(windows))).await.unwrap_or_default()
+    tauri::async_runtime::spawn_blocking(move || loop_tools::snapshot_for_criteria(&folder, &specs, cfg!(windows)))
+        .await
+        .unwrap_or_default()
+}
+
+/// MC-309: applies only tool changes that at least one command criterion reaches onto `guard`.
+fn apply_reached_tool_changes(guard: &mut Guard, tools: &[loop_tools::Change], criteria_folders: &[Option<String>]) {
+    let mut any = false;
+    for tool in tools.iter().filter(|t| criteria_folders.iter().any(|cwd| t.reaches(cwd.as_deref()))) {
+        any = true;
+        let shown = tool.display();
+        if !guard.touched.contains(&shown) && guard.touched.len() < loops::MAXIMUM_TOUCHED_SHOWN {
+            guard.touched.push(shown);
+        }
+    }
+    if any && !guard.flags.contains(&loops::GuardFlag::ProtectedChanged) {
+        guard.flags.push(loops::GuardFlag::ProtectedChanged);
+        guard.flags.sort();
+    }
+}
+
+/// MC-309: formats criterion-tool partial-hash notices for the loop pane note (None when no criterion tool hit a cap).
+fn partial_tool_summary(partial: &[loop_tools::PartialPackage]) -> Option<String> {
+    let shown: Vec<String> = partial
+        .iter()
+        .filter(|p| p.criterion_tool)
+        .take(10)
+        .map(|p| format!("{} ({}, {} files)", p.path, p.note, p.hashed_files))
+        .collect();
+    (!shown.is_empty()).then(|| shown.join(", "))
 }
 
 impl LoopHost for AppLoopHost {
@@ -1031,20 +1070,9 @@ impl LoopHost for AppLoopHost {
         let now = scan(&folder, locked_also, counted_also).await.unwrap_or_default();
         let mut guard = self.baseline.compare(&now);
         // MC-276 / MC-309: a program (or package code, shim target, plugin entry point, .pth startup, workspace bin)
-        // the checks run that git cannot see is protected as a test file is.
+        // the checks run that git cannot see is protected as a test file is, when at least one command criterion reaches it.
         let tools = self.tools_changed().await;
-        if !tools.is_empty() {
-            for tool in tools {
-                let shown = tool.display();
-                if !guard.touched.contains(&shown) && guard.touched.len() < loops::MAXIMUM_TOUCHED_SHOWN {
-                    guard.touched.push(shown);
-                }
-            }
-            if !guard.flags.contains(&loops::GuardFlag::ProtectedChanged) {
-                guard.flags.push(loops::GuardFlag::ProtectedChanged);
-                guard.flags.sort();
-            }
-        }
+        apply_reached_tool_changes(&mut guard, &tools, &self.criteria_folders);
         if self.left_its_branch().await {
             guard.flags.push(loops::GuardFlag::BranchChanged);
             guard.flags.sort();
@@ -3013,6 +3041,13 @@ fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option
             for p in &baseline.tools.partial {
                 host.log.line(&format!("loop {} guard: {} ({}, {} files)", record.id, p.path, p.note, p.hashed_files));
             }
+            if let Some(files) = partial_tool_summary(&baseline.tools.partial) {
+                crate::pane_worktree::append_system_note(
+                    &host,
+                    &record.pane_id,
+                    l.get_with("loop.host.note.guardPartial", &[("files", &files)]),
+                );
+            }
         }
         record.base_commit = base_commit;
         record.guard = baseline.initial();
@@ -3060,6 +3095,7 @@ async fn drive_to_end(host: &Arc<Host>, mut ctx: Context, mut record: LoopRecord
         let submission = current_submission(host, &ctx.pane).unwrap_or_default();
         let words = words(host);
         let before_minutes = record.active_minutes;
+        let criteria_folders: Vec<Option<String>> = record.criteria.iter().filter_map(|c| command_folder(&ctx, c)).collect();
         let mut driver = AppLoopHost {
             host: host.clone(),
             ctx: ctx.clone(),
@@ -3072,6 +3108,7 @@ async fn drive_to_end(host: &Arc<Host>, mut ctx: Context, mut record: LoopRecord
             turn_run: record.last_run(),
             limit_hit_providers: Vec::new(),
             turn_tried_providers: HashSet::new(),
+            criteria_folders,
         };
         loops::drive(&mut driver, &mut record, start, &words).await;
         ctx = driver.ctx.clone();
@@ -3729,6 +3766,7 @@ async fn check_again(host: &Arc<Host>, record: &LoopRecord) -> Result<Vec<CheckR
     }
     let _leave = Leave(record.id.clone());
     show(host, &record.id, |before| Some(Progress::begin(before, loops::Step::Check, &criteria, time::now_o())));
+    let criteria_folders: Vec<Option<String>> = criteria.iter().filter_map(|c| command_folder(&ctx, c)).collect();
     let mut driver = AppLoopHost {
         host: host.clone(),
         submission: current_submission(host, &ctx.pane).unwrap_or_default(),
@@ -3739,6 +3777,7 @@ async fn check_again(host: &Arc<Host>, record: &LoopRecord) -> Result<Vec<CheckR
         turn_run: None,
         limit_hit_providers: Vec::new(),
         turn_tried_providers: HashSet::new(),
+        criteria_folders,
         id: record.id.clone(),
         ctx,
     };
@@ -5011,6 +5050,55 @@ mod judge_pause_words_review {
             let gone = locale.get(no_diff_key(true));
             assert!(gone != no_diff_key(true) && gone != locale.get(no_diff_key(false)), "{language}: {gone}");
             assert!(gone.contains(".git"), "{language} says where to look: {gone}");
+        }
+    }
+
+    #[test]
+    fn guard_only_counts_tool_changes_that_some_command_criterion_reaches() {
+        let sibling_change = loop_tools::Change {
+            path: "api/node_modules/.bin/vitest".into(),
+            owner: "api".into(),
+            kind: loop_tools::ChangeKind::WorkspaceProgram,
+            below: true,
+        };
+        let own_change = loop_tools::Change {
+            path: "web/node_modules/vitest/dist/cli.js".into(),
+            owner: "web".into(),
+            kind: loop_tools::ChangeKind::PackageCode,
+            below: false,
+        };
+        let mut guard = Guard::default();
+        // Criterion runs in `web`: sibling `api` change must not taint the guard.
+        apply_reached_tool_changes(&mut guard, std::slice::from_ref(&sibling_change), &[Some("web".into())]);
+        assert!(guard.touched.is_empty() && guard.flags.is_empty(), "{guard:?}");
+        // Criterion in `web` reaches `own_change` -> flagged with its display label.
+        apply_reached_tool_changes(&mut guard, &[sibling_change, own_change], &[Some("web".into())]);
+        assert_eq!(guard.touched, ["web/node_modules/vitest/dist/cli.js (package-code)"]);
+        assert_eq!(guard.flags, [loops::GuardFlag::ProtectedChanged]);
+    }
+
+    #[test]
+    fn partial_tool_summary_surfaces_criterion_tools_and_locale_note_exists() {
+        let partial = vec![
+            loop_tools::PartialPackage {
+                path: "node_modules/other".into(),
+                hashed_files: 300,
+                note: "too big, hashed partially (file cap)".into(),
+                criterion_tool: false,
+            },
+            loop_tools::PartialPackage {
+                path: "node_modules/vitest".into(),
+                hashed_files: 300,
+                note: "too big, hashed partially (file cap)".into(),
+                criterion_tool: true,
+            },
+        ];
+        let summary = partial_tool_summary(&partial).unwrap();
+        assert!(summary.contains("node_modules/vitest") && !summary.contains("node_modules/other"), "{summary}");
+        for (language, _) in AGAIN {
+            let locale = mighty_core::locale::Locale::new(language);
+            let note = locale.get_with("loop.host.note.guardPartial", &[("files", &summary)]);
+            assert!(note.contains("node_modules/vitest") && note != "loop.host.note.guardPartial", "{language}: {note}");
         }
     }
 }

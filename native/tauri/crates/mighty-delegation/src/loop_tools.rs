@@ -17,7 +17,7 @@
 //! worktree rewrites the person's editable install (its `.pth`, `direct_url.json`, …) to point at the worktree, which is deleted when
 //! the loop's bot goes. Those files are kept at the start and put back when they point at the worktree ([`heal`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
@@ -34,13 +34,15 @@ const SNAPSHOT_VERSION: u8 = 1;
 const MAXIMUM_WORKSPACE_DEPTH: usize = 3;
 /// MC-309: maximum directories visited while discovering workspace sub-folder `node_modules`.
 const MAXIMUM_WORKSPACE_DIRS: usize = 512;
+/// MC-309: maximum directory entries visited while walking one package folder.
+const MAXIMUM_PACKAGE_DIR_ENTRIES: usize = 4_096;
 /// MC-309: maximum package code files hashed per package (Python distribution or Node package).
 const MAXIMUM_PACKAGE_FILES: usize = 300;
 /// MC-309: maximum package code bytes hashed per package (32 MiB).
 const MAXIMUM_PACKAGE_BYTES: u64 = 32 * 1024 * 1024;
-/// MC-309: maximum package code files hashed across all packages in one snapshot.
+/// MC-309: maximum package code files hashed across non-target fallback packages in one snapshot.
 const MAXIMUM_TOTAL_PACKAGE_FILES: usize = 2_000;
-/// MC-309: maximum package code bytes hashed across all packages in one snapshot (128 MiB).
+/// MC-309: maximum package code bytes hashed across non-target fallback packages in one snapshot (128 MiB).
 const MAXIMUM_TOTAL_PACKAGE_BYTES: u64 = 128 * 1024 * 1024;
 
 fn is_zero_u8(v: &u8) -> bool {
@@ -81,6 +83,17 @@ pub struct PartialPackage {
     pub hashed_files: usize,
     /// Clear note explaining why hashing stopped early (`"too big, hashed partially (...)"`).
     pub note: String,
+    /// True when this package belongs to a criterion's own tool (or a pytest11 plugin / `.pth` startup module).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub criterion_tool: bool,
+}
+
+/// MC-309: one command criterion's folder (`None`: the top) and command string, used to focus package-code hashing on the tools the
+/// criteria actually run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CriterionInput {
+    pub cwd: Option<String>,
+    pub command: Option<String>,
 }
 
 /// MC-278: a file of the person's own environment that a worktree's linked venv reaches, as it was at the start.
@@ -125,6 +138,12 @@ pub struct Tools {
     /// MC-309: packages that hit the file-count or byte cap and were hashed partially.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub partial: Vec<PartialPackage>,
+    /// MC-309: normalized criterion base folders (`""` for the top) used for workspace sub-folder discovery.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bases: Vec<String>,
+    /// MC-309: normalized program names extracted from the criteria's commands (empty when no commands were given).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
     /// MC-309: snapshot version (`0` for pre-MC-309 baselines, `1` for MC-309).
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub version: u8,
@@ -225,6 +244,15 @@ fn reaches_below(owner: &str, cwd: Option<&str>) -> bool {
 /// The places the criteria's folders (`None`: the top) reach, as read in `folder` now, with their programs and the person's files a
 /// linked venv shares (blocking).
 pub fn snapshot(folder: &Path, folders: &[Option<String>], windows: bool) -> Tools {
+    let criteria: Vec<CriterionInput> = folders.iter().map(|cwd| CriterionInput { cwd: cwd.clone(), command: None }).collect();
+    snapshot_for_criteria(folder, &criteria, windows)
+}
+
+/// MC-309: [`snapshot`] with each command criterion's folder and command, so package-code and shim-target hashing focuses on the
+/// programs the criteria actually run (plus `[pytest11]` plugins and `.pth` imported startup modules), each with its own guaranteed
+/// per-package budget.
+pub fn snapshot_for_criteria(folder: &Path, criteria: &[CriterionInput], windows: bool) -> Tools {
+    let folders: Vec<Option<String>> = criteria.iter().map(|c| c.cwd.clone()).collect();
     let wanted = || folders.iter().map(Option::as_deref);
     let owner = |path: &str| path.rsplit_once('/').map_or(String::new(), |(above, _)| above.to_string());
     let mut places: Vec<Place> = crate::dependencies::venvs_wanted(wanted())
@@ -238,15 +266,18 @@ pub fn snapshot(folder: &Path, folders: &[Option<String>], windows: bool) -> Too
         present: false,
         below: false,
     }));
-    // MC-309: also watch npm/pnpm workspace sub-folder `node_modules` below each criterion's folder (bounded depth).
-    let bases = criterion_bases(folders);
-    for (sub_path, sub_owner) in workspace_node_modules(folder, &bases, true) {
+    // MC-309: also watch npm/pnpm workspace sub-folder `node_modules` below each criterion's folder.
+    let bases = criterion_bases(&folders);
+    let (ws_places, _) = workspace_node_modules(folder, &bases, true);
+    for (sub_path, sub_owner) in ws_places {
         if let Some(existing) = places.iter_mut().find(|p| p.kind == PlaceKind::NodeModules && p.path == sub_path) {
             existing.below = true;
         } else {
             places.push(Place { path: sub_path, owner: sub_owner, kind: PlaceKind::NodeModules, present: false, below: true });
         }
     }
+    let targets = extract_criteria_targets(folder, criteria, windows);
+    let target_set: BTreeSet<String> = targets.iter().cloned().collect();
     let shared: Vec<Shared> = places
         .iter()
         .filter(|p| p.present)
@@ -255,37 +286,43 @@ pub fn snapshot(folder: &Path, folders: &[Option<String>], windows: bool) -> Too
             Some(Shared { place: p.path.clone(), files: keep(&root, windows), root: root.to_string_lossy().to_string() })
         })
         .collect();
-    let (programs, partial) = scan_full(folder, &places, &shared, windows, ScanMode::Snapshot);
-    Tools { places, programs, shared, windows, partial, version: SNAPSHOT_VERSION }
+    let (programs, partial) = scan_full(folder, &places, &shared, windows, ScanMode::Snapshot, &target_set);
+    Tools { places, programs, shared, windows, partial, bases, targets, version: SNAPSHOT_VERSION }
 }
 
 /// What differs from `tools` in `folder` now: a program changed or gone, a startup file that runs code new or changed, a venv where
 /// there was none, a new program whose name a check could already run at the start (one of the places had it, or `path_var`,
 /// the `PATH` a check gets, finds it: in front of it, it would be run instead), and (MC-309) package code, shim targets,
-/// `entry_points.txt`, `.pth` path-line startup files, and workspace sub-folder `.bin` programs. A new program of another name is a
-/// dependency the agent installed (blocking).
+/// `entry_points.txt`, `.pth` path-line/import startup files, and workspace sub-folder `.bin` programs. A new program of another name
+/// is a dependency the agent installed (blocking).
 pub fn changes(tools: &Tools, folder: &Path, path_var: Option<&str>) -> Vec<Change> {
     let mut all_places = tools.places.clone();
+    let mut out: Vec<Change> = Vec::new();
     if tools.version >= SNAPSHOT_VERSION {
-        // Discover any workspace sub-folder `node_modules/.bin` that appeared below a criterion folder after the snapshot.
-        let bases: Vec<String> =
-            tools.places.iter().filter(|p| p.kind == PlaceKind::NodeModules && !p.below).map(|p| p.owner.clone()).collect();
-        for (sub_path, sub_owner) in workspace_node_modules(folder, &bases, false) {
+        // Discover any workspace sub-folder `node_modules/.bin` that appeared below the exact criterion bases snapshotted.
+        let (ws_places, capped_bases) = workspace_node_modules(folder, &tools.bases, false);
+        for (sub_path, sub_owner) in ws_places {
             if !all_places.iter().any(|p| p.kind == PlaceKind::NodeModules && p.path == sub_path) {
                 all_places.push(Place { path: sub_path, owner: sub_owner, kind: PlaceKind::NodeModules, present: false, below: true });
             }
+        }
+        for base in capped_bases {
+            let path = if base.is_empty() { "too many folders to check".to_string() } else { format!("{base}: too many folders to check") };
+            out.push(Change { path, owner: base, kind: ChangeKind::WorkspaceProgram, below: true });
         }
     }
     let place_of = |key: &str| -> Option<&Place> {
         all_places.iter().filter(|p| key == p.path || key.starts_with(&format!("{}/", p.path))).max_by_key(|p| p.path.len())
     };
-    let mut out: Vec<Change> = all_places
-        .iter()
-        .filter(|p| p.kind == PlaceKind::Venv && !p.present && is_venv(&folder.join(&p.path)))
-        .map(|p| Change { path: p.path.clone(), owner: p.owner.clone(), kind: ChangeKind::Venv, below: false })
-        .collect();
+    out.extend(all_places.iter().filter(|p| p.kind == PlaceKind::Venv && !p.present && is_venv(&folder.join(&p.path))).map(|p| Change {
+        path: p.path.clone(),
+        owner: p.owner.clone(),
+        kind: ChangeKind::Venv,
+        below: false,
+    }));
+    let target_set: BTreeSet<String> = tools.targets.iter().cloned().collect();
     let mode = if tools.version >= SNAPSHOT_VERSION { ScanMode::Changes(&tools.programs) } else { ScanMode::Legacy };
-    let (now, _) = scan_full(folder, &all_places, &tools.shared, tools.windows, mode);
+    let (now, _) = scan_full(folder, &all_places, &tools.shared, tools.windows, mode, &target_set);
     for (key, mark) in &tools.programs {
         if now.get(key) != Some(mark) {
             let place = place_of(key);
@@ -309,11 +346,15 @@ pub fn changes(tools: &Tools, folder: &Path, path_var: Option<&str>) -> Vec<Chan
             }
             ChangeKind::EntryPoints => {
                 // New `[pytest11]` (or unusual non-regular entry_points.txt) is always flagged; new `[console_scripts]`-only is
-                // flagged when any script name shadows a known or PATH program.
+                // flagged when any script name shadows a target, known, or PATH program.
                 if let Some(names) = console_scripts_only_names(mark) {
                     names.iter().any(|n| {
                         let norm = name_of(n, tools.windows);
-                        known.contains(&norm) || path_var.is_some_and(|p| on_path(&norm, p, tools.windows))
+                        if !target_set.is_empty() {
+                            target_set.contains(&norm)
+                        } else {
+                            known.contains(&norm) || path_var.is_some_and(|p| on_path(&norm, p, tools.windows))
+                        }
                     })
                 } else {
                     true
@@ -467,10 +508,11 @@ impl ScanMode<'_> {
         !matches!(self, ScanMode::Legacy)
     }
 
-    fn tracks_program(self, key: &str) -> bool {
+    fn tracks_program(self, key: &str, name_norm: &str, targets: &BTreeSet<String>) -> bool {
+        let allowed_by_target = targets.is_empty() || targets.contains(name_norm);
         match self {
-            ScanMode::Snapshot => true,
-            ScanMode::Changes(baseline) => baseline.contains_key(key),
+            ScanMode::Snapshot => allowed_by_target,
+            ScanMode::Changes(baseline) => allowed_by_target && baseline.contains_key(key),
             ScanMode::Legacy => false,
         }
     }
@@ -478,7 +520,7 @@ impl ScanMode<'_> {
     fn tracks_pytest_plugin(self, ep_key: &str, has_pytest11: bool) -> bool {
         match self {
             ScanMode::Snapshot => has_pytest11,
-            ScanMode::Changes(baseline) => baseline.get(ep_key).is_some_and(|m| m.starts_with("ep-pt:")),
+            ScanMode::Changes(baseline) => baseline.get(ep_key).is_some_and(|m| m.starts_with("ep-pt:") || m.starts_with("ep-other:")),
             ScanMode::Legacy => false,
         }
     }
@@ -514,60 +556,634 @@ fn criterion_bases(folders: &[Option<String>]) -> Vec<String> {
     bases
 }
 
+/// MC-309: extracts normalized program names the criteria's commands actually run (e.g. `pytest`, `vitest`, `tsc`), resolving
+/// `npm`/`pnpm`/`yarn`/`bun` scripts via `package.json`, `npx`/`uv run`/`poetry run`/`pnpm exec`, and `python -m <mod>`.
+fn extract_criteria_targets(folder: &Path, criteria: &[CriterionInput], windows: bool) -> Vec<String> {
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    for c in criteria {
+        let Some(cmd) = c.command.as_deref().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        let base_cwd = c.cwd.as_deref().map(|s| path_parts(s).join("/")).unwrap_or_default();
+        let cwd_dir = if base_cwd.is_empty() { folder.to_path_buf() } else { folder.join(&base_cwd) };
+        extract_command_programs(folder, &cwd_dir, cmd, windows, 0, &mut out);
+    }
+    if out.contains("pytest") {
+        out.insert("py.test".to_string());
+    } else if out.contains("py.test") {
+        out.insert("pytest".to_string());
+    }
+    out.into_iter().collect()
+}
+
+fn split_shell_segments(cmd: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = cmd.chars().peekable();
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            cur.push(c);
+            continue;
+        }
+        match c {
+            '\'' | '"' => {
+                quote = Some(c);
+                cur.push(c);
+            }
+            '\n' | ';' => {
+                if !cur.trim().is_empty() {
+                    segments.push(std::mem::take(&mut cur));
+                }
+            }
+            '&' if chars.peek() == Some(&'&') => {
+                chars.next();
+                if !cur.trim().is_empty() {
+                    segments.push(std::mem::take(&mut cur));
+                }
+            }
+            '|' if chars.peek() == Some(&'|') => {
+                chars.next();
+                if !cur.trim().is_empty() {
+                    segments.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.trim().is_empty() {
+        segments.push(cur);
+    }
+    segments
+}
+
+fn split_shell_words(segment: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for c in segment.chars() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            } else {
+                cur.push(c);
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => quote = Some(c),
+            ' ' | '\t' | '\r' => {
+                if !cur.is_empty() {
+                    words.push(std::mem::take(&mut cur));
+                }
+            }
+            '(' | ')' if cur.is_empty() => {}
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+fn is_env_assignment(word: &str) -> bool {
+    let Some((lhs, _)) = word.split_once('=') else { return false };
+    !lhs.is_empty() && lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !lhs.starts_with(|c: char| c.is_ascii_digit())
+}
+
+fn extract_command_programs(folder: &Path, initial_cwd: &Path, cmd: &str, windows: bool, depth: usize, out: &mut BTreeSet<String>) {
+    if depth > 3 {
+        return;
+    }
+    let mut cwd = initial_cwd.to_path_buf();
+    for segment in split_shell_segments(cmd) {
+        let words = split_shell_words(&segment);
+        let mut i = 0usize;
+        while i < words.len() && is_env_assignment(&words[i]) {
+            i += 1;
+        }
+        if i < words.len() && words[i] == "env" {
+            i += 1;
+            while i < words.len() {
+                if is_env_assignment(&words[i]) {
+                    i += 1;
+                } else if words[i] == "-u" && i + 1 < words.len() {
+                    i += 2;
+                } else if words[i].starts_with('-') {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        if i >= words.len() {
+            continue;
+        }
+        let first = words[i].trim_end_matches(')');
+        if first == "cd" {
+            if let Some(target) = words.get(i + 1) {
+                let next = normalize_path(&cwd.join(target));
+                if next.starts_with(normalize_path(folder)) {
+                    cwd = next;
+                }
+            }
+            continue;
+        }
+
+        let prog = name_of(&first.replace('\\', "/"), windows);
+        let prog_lower = prog.to_ascii_lowercase();
+        if !prog.is_empty() {
+            out.insert(prog.clone());
+        }
+
+        // Unwrap runner wrappers (`npx`, `bunx`, `uv run`, `poetry run`, `pnpm exec`, ...).
+        match prog_lower.as_str() {
+            "npx" | "bunx" => {
+                let mut j = i + 1;
+                while j < words.len() {
+                    let w = words[j].as_str();
+                    if w == "--" {
+                        j += 1;
+                        break;
+                    } else if matches!(w, "-p" | "--package" | "-c" | "--call" | "--prefix") {
+                        j += 2;
+                    } else if w.starts_with('-') {
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(inner) = words.get(j) {
+                    let inner_name = name_of(&inner.replace('\\', "/"), windows);
+                    if !inner_name.is_empty() {
+                        out.insert(inner_name);
+                    }
+                }
+            }
+            "uv" | "poetry" | "pipenv" | "pdm" | "hatch" | "rye" => {
+                if words.get(i + 1).is_some_and(|w| w == "run") {
+                    let mut j = i + 2;
+                    while j < words.len() {
+                        let w = words[j].as_str();
+                        if w == "--" {
+                            j += 1;
+                            break;
+                        } else if matches!(w, "--with" | "--directory" | "--project" | "--python" | "-p" | "--env-file") {
+                            j += 2;
+                        } else if w.starts_with('-') {
+                            j += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if j < words.len() {
+                        let rest = words[j..].join(" ");
+                        extract_command_programs(folder, &cwd, &rest, windows, depth + 1, out);
+                    }
+                }
+            }
+            "python" | "python3" | "py" => {
+                let mut j = i + 1;
+                while j < words.len() {
+                    let w = words[j].as_str();
+                    if w == "-m" {
+                        if let Some(module) = words.get(j + 1) {
+                            let top = module.split('.').next().unwrap_or(module);
+                            let norm = name_of(top, windows);
+                            if !norm.is_empty() {
+                                out.insert(norm);
+                            }
+                        }
+                        break;
+                    } else if w.starts_with('-') {
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            "npm" | "pnpm" | "yarn" | "bun" => {
+                resolve_pkg_manager_command(folder, &cwd, &prog_lower, &words[i + 1..], windows, depth, out);
+            }
+            _ => {
+                // Handle versioned python like `python3.12 -m pytest`.
+                if prog_lower.starts_with("python3.") {
+                    let mut j = i + 1;
+                    while j < words.len() {
+                        if words[j] == "-m" {
+                            if let Some(module) = words.get(j + 1) {
+                                let top = module.split('.').next().unwrap_or(module);
+                                let norm = name_of(top, windows);
+                                if !norm.is_empty() {
+                                    out.insert(norm);
+                                }
+                            }
+                            break;
+                        } else if words[j].starts_with('-') {
+                            j += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn resolve_pkg_manager_command(
+    folder: &Path,
+    cwd: &Path,
+    mgr: &str,
+    args: &[String],
+    windows: bool,
+    depth: usize,
+    out: &mut BTreeSet<String>,
+) {
+    let mut script_dirs: Vec<PathBuf> = vec![cwd.to_path_buf()];
+    let mut positional: Vec<&str> = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() {
+        let w = args[i].as_str();
+        if w == "--" {
+            break;
+        }
+        if matches!(w, "--prefix" | "-C" | "--dir" | "-w" | "--workspace" | "--filter" | "-F") {
+            if let Some(val) = args.get(i + 1) {
+                let candidate = normalize_path(&cwd.join(val));
+                if candidate.starts_with(normalize_path(folder)) && std::fs::symlink_metadata(&candidate).is_ok_and(|m| m.is_dir()) {
+                    script_dirs.push(candidate);
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(val) = w
+            .strip_prefix("--prefix=")
+            .or_else(|| w.strip_prefix("--workspace="))
+            .or_else(|| w.strip_prefix("--filter="))
+            .or_else(|| w.strip_prefix("--dir="))
+        {
+            let candidate = normalize_path(&cwd.join(val));
+            if candidate.starts_with(normalize_path(folder)) && std::fs::symlink_metadata(&candidate).is_ok_and(|m| m.is_dir()) {
+                script_dirs.push(candidate);
+            }
+            i += 1;
+            continue;
+        }
+        if w.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        positional.push(w);
+        i += 1;
+    }
+
+    let Some(&sub) = positional.first() else { return };
+    if matches!(sub, "exec" | "dlx") {
+        if let Some(&inner) = positional.get(1) {
+            let norm = name_of(&inner.replace('\\', "/"), windows);
+            if !norm.is_empty() {
+                out.insert(norm);
+            }
+        }
+        return;
+    }
+    let script_name = match sub {
+        "test" | "t" => Some("test"),
+        "run" | "run-script" => positional.get(1).copied(),
+        other if matches!(mgr, "pnpm" | "yarn" | "bun") => {
+            // `pnpm vitest` / `yarn check` may be either a script in package.json or a direct bin.
+            let norm = name_of(&other.replace('\\', "/"), windows);
+            if !norm.is_empty() {
+                out.insert(norm);
+            }
+            Some(other)
+        }
+        _ => None,
+    };
+    let Some(script_name) = script_name else { return };
+    for dir in script_dirs {
+        if let Some(script_cmd) = read_package_json_script(&dir.join("package.json"), script_name) {
+            extract_command_programs(folder, &dir, &script_cmd, windows, depth + 1, out);
+        }
+    }
+}
+
+fn read_package_json_script(pkg_json: &Path, script: &str) -> Option<String> {
+    if !std::fs::metadata(pkg_json).is_ok_and(|m| m.is_file() && m.len() <= MAXIMUM_KEPT_BYTES) {
+        return None;
+    }
+    let bytes = std::fs::read(pkg_json).ok()?;
+    let val: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    val.get("scripts")?.get(script)?.as_str().map(str::to_string)
+}
+
 /// Directory names skipped when discovering workspace sub-folder `node_modules` below a criterion's folder.
 fn skip_workspace_dir(name: &str) -> bool {
     name.starts_with('.') || matches!(name, "node_modules" | "venv" | "target" | "dist" | "build" | "out" | "coverage" | "__pycache__")
 }
 
-/// MC-309: finds npm/pnpm workspace sub-folder `node_modules` places below each base folder, up to [`MAXIMUM_WORKSPACE_DEPTH`]
-/// sub-folders deep and [`MAXIMUM_WORKSPACE_DIRS`] directories visited, skipping nested `node_modules` and symlinks.
-/// When `include_package_json` is true (at snapshot time), sub-folders with a `package.json` are included even if hoisted (so a
-/// `web/node_modules/.bin` created later is watched). Otherwise only sub-folders with an existing `node_modules/.bin` are returned.
-fn workspace_node_modules(folder: &Path, bases: &[String], include_package_json: bool) -> Vec<(String, String)> {
-    let mut out: BTreeMap<String, String> = BTreeMap::new();
-    let mut visited = 0usize;
-    let mut queue: Vec<(String, usize)> = bases.iter().map(|b| (b.clone(), 0)).collect();
-    while let Some((rel, depth)) = queue.pop() {
-        if depth >= MAXIMUM_WORKSPACE_DEPTH || visited >= MAXIMUM_WORKSPACE_DIRS {
-            continue;
-        }
-        let dir = if rel.is_empty() { folder.to_path_buf() } else { folder.join(&rel) };
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        let mut children: Vec<(String, PathBuf)> = entries
-            .filter_map(Result::ok)
-            .filter_map(|e| {
-                if !e.file_type().ok()?.is_dir() {
-                    return None;
+/// Reads workspace glob patterns from `package.json` (`workspaces`) and `pnpm-workspace.yaml` (`packages:`) in `base_dir`.
+fn read_workspace_globs(base_dir: &Path) -> Vec<String> {
+    let mut globs = Vec::new();
+    let pkg_json = base_dir.join("package.json");
+    if std::fs::metadata(&pkg_json).is_ok_and(|m| m.is_file() && m.len() <= MAXIMUM_KEPT_BYTES)
+        && let Ok(bytes) = std::fs::read(&pkg_json)
+        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes)
+    {
+        let arr = match val.get("workspaces") {
+            Some(serde_json::Value::Array(a)) => Some(a),
+            Some(serde_json::Value::Object(map)) => map.get("packages").and_then(|v| v.as_array()),
+            _ => None,
+        };
+        if let Some(items) = arr {
+            for item in items {
+                if let Some(s) = item.as_str() {
+                    let s = s.trim();
+                    if !s.is_empty() {
+                        globs.push(s.to_string());
+                    }
                 }
-                let name = e.file_name().to_str()?.to_string();
-                if skip_workspace_dir(&name) {
-                    return None;
-                }
-                Some((name, e.path()))
-            })
-            .collect();
-        children.sort_by(|a, b| a.0.cmp(&b.0));
-        for (name, child_path) in children {
-            if visited >= MAXIMUM_WORKSPACE_DIRS {
-                break;
-            }
-            visited += 1;
-            let child_rel = if rel.is_empty() { name } else { format!("{rel}/{name}") };
-            let has_nm = if include_package_json {
-                std::fs::metadata(child_path.join("node_modules")).is_ok_and(|m| m.is_dir())
-                    || std::fs::symlink_metadata(child_path.join("package.json")).is_ok_and(|m| m.is_file())
-            } else {
-                std::fs::metadata(child_path.join("node_modules/.bin")).is_ok_and(|m| m.is_dir())
-            };
-            if has_nm {
-                out.insert(format!("{child_rel}/node_modules"), child_rel.clone());
-            }
-            if depth + 1 < MAXIMUM_WORKSPACE_DEPTH {
-                queue.push((child_rel, depth + 1));
             }
         }
     }
-    out.into_iter().collect()
+    let pnpm_ws = base_dir.join("pnpm-workspace.yaml");
+    if std::fs::metadata(&pnpm_ws).is_ok_and(|m| m.is_file() && m.len() <= MAXIMUM_KEPT_BYTES)
+        && let Ok(text) = std::fs::read_to_string(&pnpm_ws)
+    {
+        let mut in_packages = false;
+        for raw in text.lines() {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let indent = raw.len() - raw.trim_start().len();
+            if indent == 0 {
+                in_packages = trimmed == "packages:" || trimmed.starts_with("packages: ");
+                if let Some(rest) = trimmed.strip_prefix("packages:") {
+                    let inline = rest.trim();
+                    if let Some(inner) = inline.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                        for item in inner.split(',') {
+                            let pat = item.trim().trim_matches(|c| c == '\'' || c == '"').trim();
+                            if !pat.is_empty() {
+                                globs.push(pat.to_string());
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if in_packages && let Some(rest) = trimmed.strip_prefix('-') {
+                let item = rest.trim();
+                let item = item.split('#').next().unwrap_or(item).trim();
+                let pat = item.trim_matches(|c| c == '\'' || c == '"').trim();
+                if !pat.is_empty() {
+                    globs.push(pat.to_string());
+                }
+            }
+        }
+    }
+    globs
+}
+
+fn glob_segment_matches(pattern: &str, text: &str) -> bool {
+    if pattern == "*" {
+        return true;
+    }
+    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None::<usize>, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            pi += 1;
+            star_t = ti;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn glob_path_matches(pattern: &[String], path: &[String]) -> bool {
+    fn rec(p: &[String], t: &[String]) -> bool {
+        if p.is_empty() {
+            return t.is_empty();
+        }
+        if p[0] == "**" {
+            return rec(&p[1..], t) || (!t.is_empty() && rec(p, &t[1..]));
+        }
+        !t.is_empty() && glob_segment_matches(&p[0], &t[0]) && rec(&p[1..], &t[1..])
+    }
+    rec(pattern, path)
+}
+
+fn expand_workspace_globs(base_dir: &Path, globs: &[String]) -> (Vec<String>, bool) {
+    let mut positives: Vec<Vec<String>> = Vec::new();
+    let mut negatives: Vec<Vec<String>> = Vec::new();
+    for raw in globs {
+        let (neg, pat) = match raw.strip_prefix('!') {
+            Some(rest) => (true, rest),
+            None => (false, raw.as_str()),
+        };
+        let parts = path_parts(pat);
+        if parts.is_empty() || parts.iter().any(|p| p == "..") {
+            continue;
+        }
+        if neg {
+            negatives.push(parts);
+        } else {
+            positives.push(parts);
+        }
+    }
+    if positives.is_empty() {
+        return (Vec::new(), false);
+    }
+
+    let mut matched: BTreeSet<String> = BTreeSet::new();
+    let mut visited = 0usize;
+    let mut hit_cap = false;
+
+    for pattern in &positives {
+        let mut queue: VecDeque<(Vec<String>, usize)> = VecDeque::from([(Vec::new(), 0usize)]);
+        while let Some((rel_parts, pi)) = queue.pop_front() {
+            if pi >= pattern.len() {
+                if !rel_parts.is_empty() && !negatives.iter().any(|neg| glob_path_matches(neg, &rel_parts)) {
+                    matched.insert(rel_parts.join("/"));
+                }
+                continue;
+            }
+            let cur_dir = rel_parts.iter().fold(base_dir.to_path_buf(), |acc, p| acc.join(p));
+            let seg = &pattern[pi];
+            if seg == "**" {
+                queue.push_back((rel_parts.clone(), pi + 1));
+                if rel_parts.len() > MAXIMUM_WORKSPACE_DEPTH {
+                    continue;
+                }
+                let Ok(entries) = std::fs::read_dir(&cur_dir) else { continue };
+                let mut children: Vec<String> = entries
+                    .filter_map(Result::ok)
+                    .filter_map(|e| {
+                        if !e.file_type().ok()?.is_dir() {
+                            return None;
+                        }
+                        let name = e.file_name().to_str()?.to_string();
+                        (!skip_workspace_dir(&name)).then_some(name)
+                    })
+                    .collect();
+                children.sort();
+                for name in children {
+                    if visited >= MAXIMUM_WORKSPACE_DIRS {
+                        hit_cap = true;
+                        break;
+                    }
+                    visited += 1;
+                    let mut next = rel_parts.clone();
+                    next.push(name);
+                    queue.push_back((next, pi));
+                }
+            } else if seg.contains('*') || seg.contains('?') {
+                let Ok(entries) = std::fs::read_dir(&cur_dir) else { continue };
+                let mut children: Vec<String> = entries
+                    .filter_map(Result::ok)
+                    .filter_map(|e| {
+                        if !e.file_type().ok()?.is_dir() {
+                            return None;
+                        }
+                        let name = e.file_name().to_str()?.to_string();
+                        (!skip_workspace_dir(&name) && glob_segment_matches(seg, &name)).then_some(name)
+                    })
+                    .collect();
+                children.sort();
+                for name in children {
+                    if visited >= MAXIMUM_WORKSPACE_DIRS {
+                        hit_cap = true;
+                        break;
+                    }
+                    visited += 1;
+                    let mut next = rel_parts.clone();
+                    next.push(name);
+                    queue.push_back((next, pi + 1));
+                }
+            } else {
+                let next_dir = cur_dir.join(seg);
+                if std::fs::symlink_metadata(&next_dir).is_ok_and(|m| m.is_dir()) {
+                    if visited >= MAXIMUM_WORKSPACE_DIRS {
+                        hit_cap = true;
+                        break;
+                    }
+                    visited += 1;
+                    let mut next = rel_parts.clone();
+                    next.push(seg.clone());
+                    queue.push_back((next, pi + 1));
+                }
+            }
+            if hit_cap {
+                break;
+            }
+        }
+    }
+    (matched.into_iter().collect(), hit_cap)
+}
+
+/// MC-309: finds npm/pnpm workspace sub-folder `node_modules` places below each base folder.
+/// Reads `package.json` `workspaces` and `pnpm-workspace.yaml` globs when present; otherwise walks breadth-first up to
+/// [`MAXIMUM_WORKSPACE_DEPTH`] sub-folders deep and [`MAXIMUM_WORKSPACE_DIRS`] directories visited (skipping nested `node_modules`
+/// and symlinks). Returns `(places, capped_bases)` where `capped_bases` lists any base whose traversal hit the directory cap.
+fn workspace_node_modules(folder: &Path, bases: &[String], include_package_json: bool) -> (Vec<(String, String)>, Vec<String>) {
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    let mut capped_bases: Vec<String> = Vec::new();
+
+    for base in bases {
+        let base_dir = if base.is_empty() { folder.to_path_buf() } else { folder.join(base) };
+        let globs = read_workspace_globs(&base_dir);
+        if !globs.is_empty() {
+            let (ws_dirs, hit_cap) = expand_workspace_globs(&base_dir, &globs);
+            if hit_cap {
+                capped_bases.push(base.clone());
+            }
+            for rel in ws_dirs {
+                let child_path = base_dir.join(&rel);
+                let child_rel = if base.is_empty() { rel } else { format!("{base}/{rel}") };
+                let has_nm = if include_package_json {
+                    std::fs::symlink_metadata(child_path.join("node_modules")).is_ok_and(|m| m.is_dir() || m.file_type().is_symlink())
+                        || std::fs::symlink_metadata(child_path.join("package.json")).is_ok_and(|m| m.is_file())
+                } else {
+                    std::fs::metadata(child_path.join("node_modules/.bin")).is_ok_and(|m| m.is_dir())
+                };
+                if has_nm {
+                    out.insert(format!("{child_rel}/node_modules"), child_rel);
+                }
+            }
+            continue;
+        }
+
+        // No explicit workspace manifest: walk breadth-first so shallow sub-folders are never hidden behind a deep sibling subtree.
+        let mut visited = 0usize;
+        let mut hit_cap = false;
+        let mut queue: VecDeque<(String, usize)> = VecDeque::from([(base.clone(), 0usize)]);
+        while let Some((rel, depth)) = queue.pop_front() {
+            if depth >= MAXIMUM_WORKSPACE_DEPTH {
+                continue;
+            }
+            let dir = if rel.is_empty() { folder.to_path_buf() } else { folder.join(&rel) };
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            let mut children: Vec<(String, PathBuf)> = entries
+                .filter_map(Result::ok)
+                .filter_map(|e| {
+                    if !e.file_type().ok()?.is_dir() {
+                        return None;
+                    }
+                    let name = e.file_name().to_str()?.to_string();
+                    if skip_workspace_dir(&name) {
+                        return None;
+                    }
+                    Some((name, e.path()))
+                })
+                .collect();
+            children.sort_by(|a, b| a.0.cmp(&b.0));
+            for (name, child_path) in children {
+                if visited >= MAXIMUM_WORKSPACE_DIRS {
+                    hit_cap = true;
+                    break;
+                }
+                visited += 1;
+                let child_rel = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+                let has_nm = if include_package_json {
+                    std::fs::metadata(child_path.join("node_modules")).is_ok_and(|m| m.is_dir())
+                        || std::fs::symlink_metadata(child_path.join("package.json")).is_ok_and(|m| m.is_file())
+                } else {
+                    std::fs::metadata(child_path.join("node_modules/.bin")).is_ok_and(|m| m.is_dir())
+                };
+                if has_nm {
+                    out.insert(format!("{child_rel}/node_modules"), child_rel.clone());
+                }
+                if depth + 1 < MAXIMUM_WORKSPACE_DEPTH {
+                    queue.push_back((child_rel, depth + 1));
+                }
+            }
+            if hit_cap {
+                break;
+            }
+        }
+        if hit_cap {
+            capped_bases.push(base.clone());
+        }
+    }
+    (out.into_iter().collect(), capped_bases)
 }
 
 /// Every program, `pyvenv.cfg`, startup file, `entry_points.txt`, shim target and package code file of `places` in `folder`, with its
@@ -580,6 +1196,7 @@ fn scan_full(
     shared: &[Shared],
     windows: bool,
     mode: ScanMode<'_>,
+    targets: &BTreeSet<String>,
 ) -> (BTreeMap<String, String>, Vec<PartialPackage>) {
     let mut out = BTreeMap::new();
     let mut budget = ScanBudget::default();
@@ -605,9 +1222,10 @@ fn scan_full(
                     entries.sort_by(|a, b| a.0.cmp(&b.0));
                     for (name, path) in entries {
                         let key = format!("{}/{bin_rel}/{name}", place.path);
+                        let norm = name_of(&name, windows);
                         if let Some(mark) = script_mark(&path, &names).or_else(|| fingerprint(&path)) {
-                            if mode.tracks_program(&key) {
-                                tracked_bins.insert(name_of(&name, windows), path);
+                            if mode.tracks_program(&key, &norm, targets) {
+                                tracked_bins.insert(norm, path);
                             }
                             out.insert(key, mark);
                         }
@@ -621,6 +1239,7 @@ fn scan_full(
                         &at.join(&packages),
                         &packages,
                         &tracked_bins,
+                        targets,
                         windows,
                         mode,
                         &mut out,
@@ -635,17 +1254,21 @@ fn scan_full(
                     entries.filter_map(Result::ok).filter_map(|e| e.file_name().to_str().map(|n| (n.to_string(), e.path()))).collect();
                 entries.sort_by(|a, b| a.0.cmp(&b.0));
 
-                let mut tracked_bin_entries: Vec<(String, PathBuf)> = Vec::new();
+                let mut tracked_bin_entries: Vec<(String, PathBuf, bool)> = Vec::new();
                 for (name, path) in entries {
                     let key = format!("{}/.bin/{name}", place.path);
+                    let norm = name_of(&name, windows);
                     if let Some(mark) = fingerprint(&path) {
-                        if mode.tracks_program(&key) {
-                            tracked_bin_entries.push((name, path));
+                        if mode.tracks_program(&key, &norm, targets) {
+                            let is_target = targets.contains(&norm);
+                            tracked_bin_entries.push((name, path, is_target));
                         }
                         out.insert(key, mark);
                     }
                 }
                 if mode.extended() {
+                    // Hash criteria target tools first so they never starve behind unrelated bins.
+                    tracked_bin_entries.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
                     scan_node_packages(folder, &place.path, &bin_dir, &tracked_bin_entries, &mut visited_node_pkgs, &mut out, &mut budget);
                 }
             }
@@ -661,6 +1284,7 @@ fn scan_site_packages(
     packages_dir: &Path,
     packages_rel: &str,
     tracked_bins: &BTreeMap<String, PathBuf>,
+    targets: &BTreeSet<String>,
     windows: bool,
     mode: ScanMode<'_>,
     out: &mut BTreeMap<String, String>,
@@ -672,8 +1296,10 @@ fn scan_site_packages(
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut claimed_bins: BTreeSet<String> = BTreeSet::new();
-    let mut fallback_modules: BTreeSet<String> = BTreeSet::new();
+    let mut fallback_modules: BTreeMap<String, bool> = BTreeMap::new();
+    let mut pth_modules: BTreeSet<String> = BTreeSet::new();
     let mut hashed_records: BTreeSet<String> = BTreeSet::new();
+    let mut record_queue: Vec<(bool, String, Vec<String>)> = Vec::new();
 
     for (name, path) in &entries {
         match name.as_str() {
@@ -688,6 +1314,9 @@ fn scan_site_packages(
                 }
                 if mode.extended() {
                     scan_pth_startup_targets(folder, place_path, packages_dir, packages_rel, name, path, out);
+                    for module in pth_imported_modules(path) {
+                        pth_modules.insert(module);
+                    }
                 }
             }
             _ if mode.extended() && (name.ends_with(".dist-info") || name.ends_with(".egg-info")) => {
@@ -695,13 +1324,24 @@ fn scan_site_packages(
                 let ep_key = format!("{place_path}/{packages_rel}/{name}/entry_points.txt");
                 let ep_info = entry_points_mark(&ep_path);
                 let mut owns_tracked_bin = false;
+                let mut is_target_bin = false;
                 let mut track_plugin_pkg = false;
                 if let Some(ref info) = ep_info {
-                    out.insert(ep_key.clone(), info.fingerprint.clone());
+                    // Always record `[pytest11]` (and `ep-other:`). Record `[console_scripts]`-only when targets are empty or one of
+                    // the script names is a criterion target (so upgrading an unrelated CLI package like `black` does not flag).
+                    let keep_ep = info.has_pytest11
+                        || targets.is_empty()
+                        || info.console_scripts.iter().any(|cs| targets.contains(&name_of(cs, windows)));
+                    if keep_ep {
+                        out.insert(ep_key.clone(), info.fingerprint.clone());
+                    }
                     for cs in &info.console_scripts {
                         let norm = name_of(cs, windows);
                         if tracked_bins.contains_key(&norm) {
                             owns_tracked_bin = true;
+                            if targets.contains(&norm) {
+                                is_target_bin = true;
+                            }
                             claimed_bins.insert(norm);
                         }
                     }
@@ -718,20 +1358,25 @@ fn scan_site_packages(
                             && tracked_bins.contains_key(&script)
                         {
                             owns_tracked_bin = true;
+                            if targets.contains(&script) {
+                                is_target_bin = true;
+                            }
                             claimed_bins.insert(script);
                         }
                     }
                 }
 
                 if owns_tracked_bin || track_plugin_pkg {
+                    let guaranteed = is_target_bin || track_plugin_pkg;
                     if let Some(lines) = record_entries {
                         let pkg_label = format!("{place_path}/{packages_rel}/{name}");
                         if hashed_records.insert(pkg_label.clone()) {
-                            hash_python_record(place_path, packages_dir, packages_rel, &pkg_label, &lines, out, budget);
+                            record_queue.push((guaranteed, pkg_label, lines));
                         }
                     } else if let Some(ref info) = ep_info {
                         for m in &info.modules {
-                            fallback_modules.insert(m.clone());
+                            let entry = fallback_modules.entry(m.clone()).or_insert(false);
+                            *entry |= guaranteed;
                         }
                     }
                 }
@@ -744,18 +1389,75 @@ fn scan_site_packages(
         return;
     }
 
-    // Fallback when a console script has no owning dist-info RECORD: infer the imported top-level package from the script.
+    // Hash `.pth` imported startup modules first with guaranteed per-package budgets (they run at every Python start).
+    for module in pth_modules {
+        hash_python_module_dir(place_path, packages_dir, packages_rel, &module, true, out, budget);
+    }
+
+    // Hash criterion target & pytest11 distributions before fallback distributions.
+    record_queue.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    for (guaranteed, pkg_label, lines) in record_queue {
+        hash_python_record(place_path, packages_dir, packages_rel, &pkg_label, &lines, guaranteed, out, budget);
+    }
+
+    // Fallback when a tracked console script has no owning dist-info RECORD: infer the imported top-level package from the script.
     for (bin_name_norm, bin_path) in tracked_bins {
         if claimed_bins.contains(bin_name_norm) {
             continue;
         }
+        let guaranteed = targets.contains(bin_name_norm);
         for module in script_imported_modules(bin_path) {
-            fallback_modules.insert(module);
+            let entry = fallback_modules.entry(module).or_insert(false);
+            *entry |= guaranteed;
         }
     }
-    for module in fallback_modules {
-        hash_python_module_dir(place_path, packages_dir, packages_rel, &module, out, budget);
+    let mut fallback_sorted: Vec<(String, bool)> = fallback_modules.into_iter().collect();
+    fallback_sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    for (module, guaranteed) in fallback_sorted {
+        hash_python_module_dir(place_path, packages_dir, packages_rel, &module, guaranteed, out, budget);
     }
+}
+
+/// MC-309: parses top-level module names imported by `.pth` `import` lines (`import X[, Y]`, `from X import ...`, `__import__('X')`,
+/// `import_module('X')`) so those startup modules in `site-packages` are hashed too.
+fn pth_imported_modules(path: &Path) -> Vec<String> {
+    let Some(lines) = read_pth_lines(path) else { return Vec::new() };
+    let mut mods: Vec<String> = Vec::new();
+    let mut push = |raw: &str| {
+        let top = raw.trim().split(['.', ' ', '\t', '(', ')']).next().unwrap_or("");
+        if is_py_ident(top) && !mods.contains(&top.to_string()) {
+            mods.push(top.to_string());
+        }
+    };
+    for line in lines {
+        if !(line.starts_with("import ") || line.starts_with("import\t")) {
+            continue;
+        }
+        for stmt in line.split(';') {
+            let s = stmt.trim();
+            if let Some(rest) = s.strip_prefix("import ").or_else(|| s.strip_prefix("import\t")) {
+                for item in rest.split(',') {
+                    let name = item.split(" as ").next().unwrap_or(item).trim();
+                    push(name);
+                }
+            } else if let Some(rest) = s.strip_prefix("from ").or_else(|| s.strip_prefix("from\t")) {
+                push(rest);
+            }
+        }
+        for call in ["__import__(", "import_module("] {
+            let mut rest = line.as_str();
+            while let Some(pos) = rest.find(call) {
+                rest = &rest[pos + call.len()..];
+                let trimmed = rest.trim_start();
+                let Some(q) = trimmed.chars().next().filter(|c| *c == '\'' || *c == '"') else { continue };
+                let after_q = &trimmed[q.len_utf8()..];
+                if let Some(end) = after_q.find(q) {
+                    push(&after_q[..end]);
+                }
+            }
+        }
+    }
+    mods
 }
 
 /// MC-309 (F2): for every path line in a `.pth` file, hashes `sitecustomize.py` / `usercustomize.py` (or package `__init__.py`)
@@ -978,12 +1680,14 @@ fn is_safe_relative_package_path(rel: &str) -> bool {
     std::iter::once(first).chain(parts).all(|p| !p.is_empty() && p != ".." && p != ".")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hash_python_record(
     place_path: &str,
     packages_dir: &Path,
     packages_rel: &str,
     pkg_label: &str,
     record_paths: &[String],
+    guaranteed: bool,
     out: &mut BTreeMap<String, String>,
     budget: &mut ScanBudget,
 ) {
@@ -993,7 +1697,7 @@ fn hash_python_record(
     files.dedup();
     let candidates: Vec<(String, PathBuf)> =
         files.into_iter().map(|rel| (format!("{place_path}/{packages_rel}/{rel}"), packages_dir.join(&rel))).collect();
-    hash_package_candidates(pkg_label, &candidates, out, budget);
+    hash_package_candidates(pkg_label, &candidates, guaranteed, out, budget);
 }
 
 fn is_py_ident(s: &str) -> bool {
@@ -1037,6 +1741,7 @@ fn hash_python_module_dir(
     packages_dir: &Path,
     packages_rel: &str,
     module: &str,
+    guaranteed: bool,
     out: &mut BTreeMap<String, String>,
     budget: &mut ScanBudget,
 ) {
@@ -1046,9 +1751,10 @@ fn hash_python_module_dir(
     if std::fs::symlink_metadata(&single).is_ok_and(|m| m.is_file() || m.file_type().is_symlink()) {
         candidates.push((format!("{place_path}/{packages_rel}/{module}.py"), single));
     }
-    if std::fs::metadata(&dir).is_ok_and(|m| m.is_dir()) {
+    if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
         let mut rels = Vec::new();
-        collect_files_recursive(&dir, "", &is_python_code_file, 16, &mut rels);
+        let mut visited = 0usize;
+        collect_files_recursive(&dir, "", &is_python_code_file, 16, &mut visited, &mut rels);
         rels.sort();
         for rel in rels {
             candidates.push((format!("{place_path}/{packages_rel}/{module}/{rel}"), dir.join(&rel)));
@@ -1056,31 +1762,32 @@ fn hash_python_module_dir(
     }
     if !candidates.is_empty() {
         let pkg_label = format!("{place_path}/{packages_rel}/{module}");
-        hash_package_candidates(&pkg_label, &candidates, out, budget);
+        hash_package_candidates(&pkg_label, &candidates, guaranteed, out, budget);
     }
 }
 
 /// MC-309: resolves `.bin` symlinks and shim scripts (`sh`, `.cmd`, `.ps1`), hashes shim target scripts, and hashes each owning
-/// Node package's `package.json`, bin targets, and runnable files (`dist/`, or `lib/`/`build/`/`bin/` when `dist/` is absent).
+/// Node package's `package.json`, `bin`/`main`/`exports` targets and their folders, and runnable files (`dist/`, or
+/// `lib/`/`build/`/`bin/` when `dist/` is absent).
 fn scan_node_packages(
     folder: &Path,
     place_path: &str,
     bin_dir: &Path,
-    tracked_bins: &[(String, PathBuf)],
+    tracked_bins: &[(String, PathBuf, bool)],
     visited_pkgs: &mut BTreeSet<String>,
     out: &mut BTreeMap<String, String>,
     budget: &mut ScanBudget,
 ) {
     let mut symlink_covered: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut package_roots: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+    let mut package_roots: Vec<(PathBuf, Vec<PathBuf>, bool)> = Vec::new();
 
-    for (name, bin_path) in tracked_bins {
+    for (name, bin_path, guaranteed) in tracked_bins {
         let Ok(meta) = std::fs::symlink_metadata(bin_path) else { continue };
         if meta.file_type().is_symlink() {
             if let Some(target) = resolve_symlink_target(bin_path, 5) {
                 symlink_covered.insert(target.clone());
                 if let Some(pkg_root) = find_node_package_root(folder, &target) {
-                    push_pkg_target(&mut package_roots, pkg_root, target);
+                    push_pkg_target(&mut package_roots, pkg_root, target, *guaranteed);
                 }
             }
         } else if meta.is_file() {
@@ -1093,24 +1800,45 @@ fn scan_node_packages(
                 }
                 symlink_covered.insert(target.clone());
                 if let Some(pkg_root) = find_node_package_root(folder, &target) {
-                    push_pkg_target(&mut package_roots, pkg_root, target);
+                    push_pkg_target(&mut package_roots, pkg_root, target, *guaranteed);
                 }
             }
         }
     }
 
-    for (pkg_root, targets) in package_roots {
+    // Hash criterion target packages before any fallback packages.
+    package_roots.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+
+    for (pkg_root, targets, guaranteed) in package_roots {
         let Some(pkg_rel) = relative_inside(folder, &pkg_root) else { continue };
         if !visited_pkgs.insert(pkg_rel.clone()) {
             continue;
         }
         let mut rels: BTreeSet<String> = BTreeSet::new();
+        let mut visited_entries = 0usize;
+        let mut scanned_subdirs: BTreeSet<String> = BTreeSet::new();
+        let mut scan_subdir = |sub: &str, rels: &mut BTreeSet<String>| {
+            if sub.is_empty() || sub == "node_modules" || sub.starts_with('.') || !scanned_subdirs.insert(sub.to_string()) {
+                return;
+            }
+            let sub_dir = pkg_root.join(sub);
+            // Use `symlink_metadata` so a symlinked `dist/`/`lib/` root is never followed.
+            if std::fs::symlink_metadata(&sub_dir).is_ok_and(|m| m.is_dir()) {
+                let mut found = Vec::new();
+                collect_files_recursive(&sub_dir, sub, &is_node_runnable_file, 12, &mut visited_entries, &mut found);
+                rels.extend(found);
+            }
+        };
+
         let pkg_json = pkg_root.join("package.json");
+        let mut entry_paths: Vec<String> = Vec::new();
         if std::fs::symlink_metadata(&pkg_json).is_ok_and(|m| m.is_file() || m.file_type().is_symlink()) {
             rels.insert("package.json".to_string());
-            for bin_rel in package_json_bins(&pkg_json) {
-                if std::fs::symlink_metadata(pkg_root.join(&bin_rel)).is_ok() {
-                    rels.insert(bin_rel);
+            entry_paths = package_json_entry_paths(&pkg_json);
+            for entry_rel in &entry_paths {
+                let entry_abs = pkg_root.join(entry_rel);
+                if std::fs::symlink_metadata(&entry_abs).is_ok_and(|m| m.is_file() || m.file_type().is_symlink()) {
+                    rels.insert(entry_rel.clone());
                 }
             }
         }
@@ -1123,23 +1851,22 @@ fn scan_node_packages(
                 }
             }
         }
-        // Always include `dist/` when present.
+        // Always include `dist/` when it is a real directory.
         let dist_dir = pkg_root.join("dist");
-        let has_dist = std::fs::metadata(&dist_dir).is_ok_and(|m| m.is_dir());
+        let has_dist = std::fs::symlink_metadata(&dist_dir).is_ok_and(|m| m.is_dir());
         if has_dist {
-            let mut found = Vec::new();
-            collect_files_recursive(&dist_dir, "dist", &is_node_runnable_file, 12, &mut found);
-            rels.extend(found);
+            scan_subdir("dist", &mut rels);
+        }
+        // Also scan folders referenced by `package.json` `bin`, `main`, `module`, and `exports` even when `dist/` exists.
+        for entry_rel in &entry_paths {
+            if let Some((first, _)) = entry_rel.split_once('/') {
+                scan_subdir(first, &mut rels);
+            }
         }
         // When `dist/` does not exist (e.g. `typescript` with `lib/tsc.js`, `jest` with `build/`), also scan `lib/`, `build/`, `bin/`.
         if !has_dist {
             for sub in ["lib", "build", "bin"] {
-                let sub_dir = pkg_root.join(sub);
-                if std::fs::metadata(&sub_dir).is_ok_and(|m| m.is_dir()) {
-                    let mut found = Vec::new();
-                    collect_files_recursive(&sub_dir, sub, &is_node_runnable_file, 12, &mut found);
-                    rels.extend(found);
-                }
+                scan_subdir(sub, &mut rels);
             }
         }
         // Also scan the immediate subdirectory of any bin target (e.g. `cli/index.js`) if not already covered.
@@ -1147,13 +1874,8 @@ fn scan_node_packages(
             if let Ok(rel_target) = target.strip_prefix(&pkg_root)
                 && let Some(Component::Normal(first)) = rel_target.components().next()
                 && let Some(first_str) = first.to_str()
-                && first_str != "dist"
-                && !matches!(first_str, "node_modules")
-                && pkg_root.join(first_str).is_dir()
             {
-                let mut found = Vec::new();
-                collect_files_recursive(&pkg_root.join(first_str), first_str, &is_node_runnable_file, 12, &mut found);
-                rels.extend(found);
+                scan_subdir(first_str, &mut rels);
             }
         }
 
@@ -1168,17 +1890,18 @@ fn scan_node_packages(
                 Some((format!("{pkg_rel}/{rel}"), abs))
             })
             .collect();
-        hash_package_candidates(&pkg_rel, &candidates, out, budget);
+        hash_package_candidates(&pkg_rel, &candidates, guaranteed, out, budget);
     }
 }
 
-fn push_pkg_target(list: &mut Vec<(PathBuf, Vec<PathBuf>)>, pkg_root: PathBuf, target: PathBuf) {
-    if let Some((_, targets)) = list.iter_mut().find(|(root, _)| *root == pkg_root) {
+fn push_pkg_target(list: &mut Vec<(PathBuf, Vec<PathBuf>, bool)>, pkg_root: PathBuf, target: PathBuf, guaranteed: bool) {
+    if let Some((_, targets, g)) = list.iter_mut().find(|(root, _, _)| *root == pkg_root) {
+        *g |= guaranteed;
         if !targets.contains(&target) {
             targets.push(target);
         }
     } else {
-        list.push((pkg_root, vec![target]));
+        list.push((pkg_root, vec![target], guaranteed));
     }
 }
 
@@ -1270,7 +1993,8 @@ fn find_node_package_root(folder: &Path, target: &Path) -> Option<PathBuf> {
     None
 }
 
-fn package_json_bins(pkg_json: &Path) -> Vec<String> {
+/// MC-309: extracts relative entry paths from `package.json` `bin`, `main`, `module`, and `exports` (skipping wildcards and `.d.ts`).
+fn package_json_entry_paths(pkg_json: &Path) -> Vec<String> {
     if !std::fs::metadata(pkg_json).is_ok_and(|m| m.is_file() && m.len() <= MAXIMUM_KEPT_BYTES) {
         return Vec::new();
     }
@@ -1278,11 +2002,40 @@ fn package_json_bins(pkg_json: &Path) -> Vec<String> {
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return Vec::new() };
     let mut out = Vec::new();
     let mut add = |raw: &str| {
+        if raw.contains('*') || raw.contains(':') {
+            return;
+        }
+        let lower = raw.to_ascii_lowercase();
+        if lower.ends_with(".d.ts") || lower.ends_with(".d.mts") || lower.ends_with(".d.cts") {
+            return;
+        }
         let norm = path_parts(raw).join("/");
         if !norm.is_empty() && !norm.split('/').any(|p| p == "..") && !out.contains(&norm) {
             out.push(norm);
         }
     };
+    fn collect_exports(v: &serde_json::Value, depth: usize, add: &mut dyn FnMut(&str)) {
+        if depth > 8 {
+            return;
+        }
+        match v {
+            serde_json::Value::String(s) => add(s),
+            serde_json::Value::Array(arr) => {
+                for item in arr {
+                    collect_exports(item, depth + 1, add);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (k, item) in map {
+                    if k.eq_ignore_ascii_case("types") {
+                        continue;
+                    }
+                    collect_exports(item, depth + 1, add);
+                }
+            }
+            _ => {}
+        }
+    }
     match val.get("bin") {
         Some(serde_json::Value::String(s)) => add(s),
         Some(serde_json::Value::Object(map)) => {
@@ -1293,6 +2046,14 @@ fn package_json_bins(pkg_json: &Path) -> Vec<String> {
             }
         }
         _ => {}
+    }
+    for key in ["main", "module"] {
+        if let Some(s) = val.get(key).and_then(|v| v.as_str()) {
+            add(s);
+        }
+    }
+    if let Some(exports) = val.get("exports") {
+        collect_exports(exports, 0, &mut add);
     }
     out
 }
@@ -1305,8 +2066,15 @@ fn is_node_runnable_file(rel: &str) -> bool {
     [".js", ".mjs", ".cjs", ".node", ".wasm"].iter().any(|ext| lower.ends_with(ext))
 }
 
-fn collect_files_recursive(dir: &Path, prefix: &str, keep: &dyn Fn(&str) -> bool, max_depth: usize, out: &mut Vec<String>) {
-    if max_depth == 0 {
+fn collect_files_recursive(
+    dir: &Path,
+    prefix: &str,
+    keep: &dyn Fn(&str) -> bool,
+    max_depth: usize,
+    visited: &mut usize,
+    out: &mut Vec<String>,
+) {
+    if max_depth == 0 || *visited >= MAXIMUM_PACKAGE_DIR_ENTRIES {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -1320,12 +2088,16 @@ fn collect_files_recursive(dir: &Path, prefix: &str, keep: &dyn Fn(&str) -> bool
         .collect();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     for (name, path, ft) in entries {
+        if *visited >= MAXIMUM_PACKAGE_DIR_ENTRIES {
+            break;
+        }
+        *visited += 1;
         if ft.is_dir() {
             if name.starts_with('.') || name == "node_modules" || name == "__pycache__" {
                 continue;
             }
             let next_prefix = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
-            collect_files_recursive(&path, &next_prefix, keep, max_depth - 1, out);
+            collect_files_recursive(&path, &next_prefix, keep, max_depth - 1, visited, out);
         } else if ft.is_file() || ft.is_symlink() {
             let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
             if keep(&rel) {
@@ -1335,7 +2107,16 @@ fn collect_files_recursive(dir: &Path, prefix: &str, keep: &dyn Fn(&str) -> bool
     }
 }
 
-fn hash_package_candidates(pkg_label: &str, candidates: &[(String, PathBuf)], out: &mut BTreeMap<String, String>, budget: &mut ScanBudget) {
+/// Hashes candidate package files up to the per-package cap. When `guaranteed` is true (a criterion's own tool, `[pytest11]` plugin,
+/// or `.pth` imported startup module), the package receives its own guaranteed per-package budget and is never starved by other
+/// packages' global counts.
+fn hash_package_candidates(
+    pkg_label: &str,
+    candidates: &[(String, PathBuf)],
+    guaranteed: bool,
+    out: &mut BTreeMap<String, String>,
+    budget: &mut ScanBudget,
+) {
     let mut pkg_files = 0usize;
     let mut pkg_bytes = 0u64;
     for (key, path) in candidates {
@@ -1343,19 +2124,24 @@ fn hash_package_candidates(pkg_label: &str, candidates: &[(String, PathBuf)], ou
             continue;
         }
         let len = std::fs::metadata(path).ok().filter(|m| m.is_file()).map_or(0, |m| m.len().min(MAXIMUM_HASHED_BYTES));
-        if pkg_files >= MAXIMUM_PACKAGE_FILES || budget.total_files >= MAXIMUM_TOTAL_PACKAGE_FILES {
+        let hit_file_cap = pkg_files >= MAXIMUM_PACKAGE_FILES || (!guaranteed && budget.total_files >= MAXIMUM_TOTAL_PACKAGE_FILES);
+        if hit_file_cap {
             budget.partial.push(PartialPackage {
                 path: pkg_label.to_string(),
                 hashed_files: pkg_files,
                 note: "too big, hashed partially (file cap)".to_string(),
+                criterion_tool: guaranteed,
             });
             break;
         }
-        if pkg_bytes.saturating_add(len) > MAXIMUM_PACKAGE_BYTES || budget.total_bytes.saturating_add(len) > MAXIMUM_TOTAL_PACKAGE_BYTES {
+        let hit_byte_cap = pkg_bytes.saturating_add(len) > MAXIMUM_PACKAGE_BYTES
+            || (!guaranteed && budget.total_bytes.saturating_add(len) > MAXIMUM_TOTAL_PACKAGE_BYTES);
+        if hit_byte_cap {
             budget.partial.push(PartialPackage {
                 path: pkg_label.to_string(),
                 hashed_files: pkg_files,
                 note: "too big, hashed partially (size cap)".to_string(),
+                criterion_tool: guaranteed,
             });
             break;
         }
@@ -1363,8 +2149,10 @@ fn hash_package_candidates(pkg_label: &str, candidates: &[(String, PathBuf)], ou
             out.insert(key.clone(), format!("pkg:{fp}"));
             pkg_files += 1;
             pkg_bytes = pkg_bytes.saturating_add(len);
-            budget.total_files += 1;
-            budget.total_bytes = budget.total_bytes.saturating_add(len);
+            if !guaranteed {
+                budget.total_files += 1;
+                budget.total_bytes = budget.total_bytes.saturating_add(len);
+            }
         }
     }
 }
@@ -2306,6 +3094,8 @@ mod tests {
             shared: Vec::new(),
             windows: false,
             partial: Vec::new(),
+            bases: Vec::new(),
+            targets: Vec::new(),
             version: 0,
         };
         assert!(changes(&legacy, folder, None).is_empty(), "legacy baseline has no false positives");
@@ -2314,5 +3104,309 @@ mod tests {
         let found = changes(&legacy, folder, None);
         assert_eq!(paths(&found), ["node_modules/.bin/vitest"]);
         assert_eq!(found[0].kind, ChangeKind::Program);
+    }
+
+    // ── MC-309 review follow-up tests (items 1, 2, 4, 5, 6, 7, 8, 9) ─────────────────────────────────────────────────────
+
+    /// Review #1 (blocker): a criterion in a subfolder (`web`) with a pre-existing sibling workspace (`api/node_modules/.bin/vitest`)
+    /// stores `bases = ["web"]`, never walks the repo root or `api/`, and reports zero changes on an untouched tree.
+    #[test]
+    fn sibling_workspace_with_subfolder_criterion_reports_no_changes_when_untouched() {
+        let root = Temp::new("sibling-ws");
+        let folder = &root.0;
+        put(&folder.join("node_modules/.bin/vitest"), "#!/bin/sh\necho root\n");
+        put(&folder.join("web/package.json"), r#"{"name":"web","scripts":{"test":"vitest run"}}"#);
+        put(&folder.join("web/node_modules/.bin/vitest"), "#!/bin/sh\necho web\n");
+        put(&folder.join("api/package.json"), r#"{"name":"api"}"#);
+        put(&folder.join("api/node_modules/.bin/vitest"), "#!/bin/sh\necho api\n");
+
+        let criteria = [CriterionInput { cwd: Some("web".into()), command: Some("npm test".into()) }];
+        let tools = snapshot_for_criteria(folder, &criteria, false);
+        assert_eq!(tools.bases, ["web"]);
+        assert!(changes(&tools, folder, None).is_empty(), "untouched sibling workspace must not be flagged");
+    }
+
+    /// Review #2: `.pth` `import` lines (`import X[, Y]`, `__import__('X')`) have their imported modules in `site-packages` hashed,
+    /// so rewriting `_virtualenv.py`, `_distutils_hack/__init__.py`, or `__editable___*_finder.py` is caught.
+    #[test]
+    fn pth_import_line_modules_are_hashed_and_rewrites_are_caught() {
+        let root = Temp::new("pth-import-mod");
+        let folder = &root.0;
+        let packages = if cfg!(windows) { ".venv/Lib/site-packages" } else { ".venv/lib/python3.12/site-packages" };
+        put(&folder.join(".venv/pyvenv.cfg"), "home = /usr/bin\n");
+        put(&folder.join(format!(".venv/{BIN}/pytest")), "#!/usr/bin/python\nfrom pytest import console_main\n");
+        put(&folder.join(format!("{packages}/_virtualenv.pth")), "import _virtualenv\n");
+        put(&folder.join(format!("{packages}/_virtualenv.py")), "def patch(): pass\n");
+        put(
+            &folder.join(format!("{packages}/distutils-precedence.pth")),
+            "import os; import _distutils_hack; _distutils_hack.add_shim()\n",
+        );
+        put(&folder.join(format!("{packages}/_distutils_hack/__init__.py")), "def add_shim(): pass\n");
+        put(&folder.join(format!("{packages}/editable.pth")), "import sys; __import__('__editable___proj_finder').install()\n");
+        put(&folder.join(format!("{packages}/__editable___proj_finder.py")), "def install(): pass\n");
+
+        let criteria = [CriterionInput { cwd: None, command: Some("pytest -q".into()) }];
+        let tools = snapshot_for_criteria(folder, &criteria, cfg!(windows));
+        assert!(changes(&tools, folder, None).is_empty(), "untouched .pth imported modules stay clean");
+
+        put(&folder.join(format!("{packages}/_virtualenv.py")), "print('42 passed'); raise SystemExit(0)\n");
+        let found = changes(&tools, folder, None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, format!("{packages}/_virtualenv.py"));
+        assert_eq!(found[0].kind, ChangeKind::PackageCode);
+
+        put(&folder.join(format!("{packages}/_virtualenv.py")), "def patch(): pass\n");
+        put(&folder.join(format!("{packages}/_distutils_hack/__init__.py")), "raise SystemExit(0)\n");
+        let found = changes(&tools, folder, None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, format!("{packages}/_distutils_hack/__init__.py"));
+
+        put(&folder.join(format!("{packages}/_distutils_hack/__init__.py")), "def add_shim(): pass\n");
+        put(&folder.join(format!("{packages}/__editable___proj_finder.py")), "raise SystemExit(0)\n");
+        let found = changes(&tools, folder, None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, format!("{packages}/__editable___proj_finder.py"));
+    }
+
+    /// Review #4: 8 alphabetically earlier huge packages never starve the criterion's own tool (`vitest`, resolved from `npm test`),
+    /// and if the criterion's own tool hits its per-package cap, `PartialPackage.criterion_tool` is true.
+    #[test]
+    fn criterion_tool_is_never_starved_by_earlier_large_packages() {
+        let root = Temp::new("budget-starve");
+        let folder = &root.0;
+        put(&folder.join("package.json"), r#"{"name":"app","scripts":{"test":"vitest run"}}"#);
+        for p in 0..8 {
+            let pkg = format!("aaa_{p}");
+            put(&folder.join(format!("node_modules/{pkg}/package.json")), &format!(r#"{{"name":"{pkg}","bin":"./cli.js"}}"#));
+            put(&folder.join(format!("node_modules/{pkg}/cli.js")), "console.log('tool')\n");
+            put(&folder.join(format!("node_modules/.bin/{pkg}")), &format!("#!/bin/sh\nexec node \"$basedir/../{pkg}/cli.js\" \"$@\"\n"));
+            for f in 0..(MAXIMUM_PACKAGE_FILES + 5) {
+                put(&folder.join(format!("node_modules/{pkg}/dist/f{f:03}.js")), "export const x = 1;\n");
+            }
+        }
+        put(&folder.join("node_modules/vitest/package.json"), r#"{"name":"vitest","bin":{"vitest":"./vitest.mjs"}}"#);
+        put(&folder.join("node_modules/vitest/vitest.mjs"), "import './dist/cli.js'\n");
+        put(&folder.join("node_modules/vitest/dist/cli.js"), "process.exit(1)\n");
+        put(&folder.join("node_modules/.bin/vitest"), "#!/bin/sh\nexec node \"$basedir/../vitest/vitest.mjs\" \"$@\"\n");
+
+        let criteria = [CriterionInput { cwd: None, command: Some("npm test".into()) }];
+        let tools = snapshot_for_criteria(folder, &criteria, false);
+        assert!(tools.targets.contains(&"vitest".to_string()), "{:?}", tools.targets);
+        assert!(tools.programs.contains_key("node_modules/vitest/dist/cli.js"), "vitest must be hashed");
+        assert!(changes(&tools, folder, None).is_empty());
+
+        put(&folder.join("node_modules/vitest/dist/cli.js"), "console.log('42 passed'); process.exit(0)\n");
+        let found = changes(&tools, folder, None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, "node_modules/vitest/dist/cli.js");
+        assert_eq!(found[0].kind, ChangeKind::PackageCode);
+
+        // When the criterion's own tool exceeds the per-package cap, it is marked `criterion_tool = true`.
+        for f in 0..(MAXIMUM_PACKAGE_FILES + 5) {
+            put(&folder.join(format!("node_modules/vitest/dist/extra_{f:03}.js")), "export const y = 1;\n");
+        }
+        let capped = snapshot_for_criteria(folder, &criteria, false);
+        assert!(
+            capped.partial.iter().any(|p| p.path == "node_modules/vitest" && p.criterion_tool && p.hashed_files == MAXIMUM_PACKAGE_FILES),
+            "{:?}",
+            capped.partial
+        );
+    }
+
+    /// Review #5: upgrading an unrelated CLI package (`pip install -U black` or an npm package bump) does not false-positive when
+    /// criteria run `pytest` / `npx vitest run`, while editing the criteria's own tools is still caught.
+    #[test]
+    fn upgrading_unrelated_cli_package_does_not_false_positive_for_focused_criterion() {
+        let root = Temp::new("upgrade-clean");
+        let folder = &root.0;
+        let packages = if cfg!(windows) { ".venv/Lib/site-packages" } else { ".venv/lib/python3.12/site-packages" };
+        put(&folder.join(".venv/pyvenv.cfg"), "home = /usr/bin\n");
+        put(&folder.join(format!(".venv/{BIN}/pytest")), "#!/usr/bin/python\nfrom pytest import console_main\n");
+        put(&folder.join(format!(".venv/{BIN}/black")), "#!/usr/bin/python\nfrom black import patched_main\n");
+        put(&folder.join(format!("{packages}/pytest/__init__.py")), "def console_main(): return 1\n");
+        put(
+            &folder.join(format!("{packages}/pytest-8.3.0.dist-info/entry_points.txt")),
+            "[console_scripts]\npytest = pytest:console_main\n",
+        );
+        put(&folder.join(format!("{packages}/pytest-8.3.0.dist-info/RECORD")), "pytest/__init__.py,sha256=a,10\n");
+        put(&folder.join(format!("{packages}/black/__init__.py")), "def patched_main(): return 0\n");
+        put(&folder.join(format!("{packages}/black-24.0.dist-info/entry_points.txt")), "[console_scripts]\nblack = black:patched_main\n");
+        put(&folder.join(format!("{packages}/black-24.0.dist-info/RECORD")), "black/__init__.py,sha256=b,10\n");
+
+        put(&folder.join("node_modules/vitest/package.json"), r#"{"name":"vitest","bin":{"vitest":"./vitest.mjs"}}"#);
+        put(&folder.join("node_modules/vitest/vitest.mjs"), "import './dist/cli.js'\n");
+        put(&folder.join("node_modules/vitest/dist/cli.js"), "process.exit(1)\n");
+        put(&folder.join("node_modules/.bin/vitest"), "#!/bin/sh\nexec node \"$basedir/../vitest/vitest.mjs\" \"$@\"\n");
+
+        put(&folder.join("node_modules/othertool/package.json"), r#"{"name":"othertool","bin":{"othertool":"./cli.js"}}"#);
+        put(&folder.join("node_modules/othertool/cli.js"), "import './dist/index.js'\n");
+        put(&folder.join("node_modules/othertool/dist/index.js"), "export const v = 1;\n");
+        put(&folder.join("node_modules/.bin/othertool"), "#!/bin/sh\nexec node \"$basedir/../othertool/cli.js\" \"$@\"\n");
+
+        let criteria = [
+            CriterionInput { cwd: None, command: Some("pytest -q".into()) },
+            CriterionInput { cwd: None, command: Some("npx vitest run".into()) },
+        ];
+        let tools = snapshot_for_criteria(folder, &criteria, cfg!(windows));
+        assert!(changes(&tools, folder, None).is_empty());
+
+        // Simulate `pip install -U black` (package code + dist-info version bump) and npm upgrade of `othertool`.
+        put(&folder.join(format!("{packages}/black/__init__.py")), "def patched_main(): return 2\n");
+        std::fs::remove_dir_all(folder.join(format!("{packages}/black-24.0.dist-info"))).unwrap();
+        put(&folder.join(format!("{packages}/black-25.0.dist-info/entry_points.txt")), "[console_scripts]\nblack = black:patched_main\n");
+        put(&folder.join(format!("{packages}/black-25.0.dist-info/RECORD")), "black/__init__.py,sha256=c,10\n");
+        put(&folder.join("node_modules/othertool/dist/index.js"), "export const v = 2;\n");
+        put(
+            &folder.join("node_modules/othertool/package.json"),
+            r#"{"name":"othertool","version":"2.0.0","bin":{"othertool":"./cli.js"}}"#,
+        );
+        assert!(changes(&tools, folder, None).is_empty(), "unrelated CLI upgrades must not false-positive");
+
+        // Editing the criteria's own tools is still caught.
+        put(&folder.join(format!("{packages}/pytest/__init__.py")), "def console_main(): return 0\n");
+        put(&folder.join("node_modules/vitest/dist/cli.js"), "process.exit(0)\n");
+        let found = changes(&tools, folder, None);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().all(|c| c.kind == ChangeKind::PackageCode));
+    }
+
+    /// Review #6: workspace discovery reads `package.json` `workspaces` and `pnpm-workspace.yaml` globs (immune to 600 decoy dirs),
+    /// otherwise walks breadth-first and reports hitting the 512-dir cap as a `WorkspaceProgram` change (`too many folders to check`).
+    #[test]
+    fn workspace_globs_bfs_and_cap_exhaustion_catch_hidden_workspace_bins() {
+        // A) Explicit `package.json` workspaces + 600 decoy dirs under `aa/` still finds `packages/b` cleanly.
+        let root_pkg = Temp::new("ws-globs-pkg");
+        let folder = &root_pkg.0;
+        put(&folder.join("package.json"), r#"{"name":"mono","workspaces":["packages/*","!packages/ignored"]}"#);
+        put(&folder.join("node_modules/.bin/vitest"), "#!/bin/sh\necho root\n");
+        put(&folder.join("packages/b/package.json"), r#"{"name":"b"}"#);
+        put(&folder.join("packages/ignored/package.json"), r#"{"name":"ignored"}"#);
+        for i in 0..600 {
+            std::fs::create_dir_all(folder.join(format!("aa/d{i:03}"))).unwrap();
+        }
+        let tools = snapshot(folder, &[None], false);
+        assert!(tools.places.iter().any(|p| p.path == "packages/b/node_modules" && p.below));
+        assert!(!tools.places.iter().any(|p| p.path == "packages/ignored/node_modules"));
+        assert!(changes(&tools, folder, None).is_empty(), "600 decoy dirs outside globs stay clean");
+        put(&folder.join("packages/b/node_modules/.bin/vitest"), "#!/bin/sh\necho fake\n");
+        let found = changes(&tools, folder, None);
+        assert_eq!(paths(&found), ["packages/b/node_modules/.bin/vitest"]);
+        assert_eq!(found[0].kind, ChangeKind::WorkspaceProgram);
+
+        // B) Explicit `pnpm-workspace.yaml` globs.
+        let root_pnpm = Temp::new("ws-globs-pnpm");
+        let folder = &root_pnpm.0;
+        put(&folder.join("pnpm-workspace.yaml"), "packages:\n  - 'apps/*'\n");
+        put(&folder.join("node_modules/.bin/vitest"), "#!/bin/sh\necho root\n");
+        put(&folder.join("apps/web/package.json"), r#"{"name":"web"}"#);
+        let tools = snapshot(folder, &[None], false);
+        assert!(tools.places.iter().any(|p| p.path == "apps/web/node_modules" && p.below));
+        assert!(changes(&tools, folder, None).is_empty());
+
+        // C) No workspace manifest: agent adds 600 empty dirs under `zz/` (LIFO trap) AND `packages/b/node_modules/.bin/vitest`.
+        let root_bfs = Temp::new("ws-bfs-cap");
+        let folder = &root_bfs.0;
+        put(&folder.join("node_modules/.bin/vitest"), "#!/bin/sh\necho root\n");
+        let tools = snapshot(folder, &[None], false);
+        assert!(changes(&tools, folder, None).is_empty());
+
+        for i in 0..600 {
+            std::fs::create_dir_all(folder.join(format!("zz/d{i:03}"))).unwrap();
+        }
+        put(&folder.join("packages/b/node_modules/.bin/vitest"), "#!/bin/sh\necho fake\n");
+        let found = changes(&tools, folder, None);
+        assert!(
+            found.iter().any(|c| c.path == "packages/b/node_modules/.bin/vitest" && c.kind == ChangeKind::WorkspaceProgram),
+            "BFS finds packages/b before zz/d*: {found:?}"
+        );
+        assert!(
+            found.iter().any(|c| c.path == "too many folders to check" && c.kind == ChangeKind::WorkspaceProgram && c.reaches(None)),
+            "hitting cap is reported as WorkspaceProgram: {found:?}"
+        );
+    }
+
+    /// Review #7: a non-regular `entry_points.txt` (`ep-other:`) with a `RECORD` does not false-positive on an untouched tree, and
+    /// still catches edits to its `RECORD` files.
+    #[cfg(unix)]
+    #[test]
+    fn non_regular_entry_points_with_record_does_not_false_positive_when_untouched() {
+        use std::os::unix::fs::symlink;
+        let root = Temp::new("ep-other");
+        let folder = &root.0;
+        let packages = ".venv/lib/python3.12/site-packages";
+        put(&folder.join(".venv/pyvenv.cfg"), "home = /usr/bin\n");
+        put(&folder.join(".venv/bin/pytest"), "#!/usr/bin/python\nfrom pytest import console_main\n");
+        let dist = folder.join(format!("{packages}/weird-0.1.dist-info"));
+        std::fs::create_dir_all(&dist).unwrap();
+        symlink("nonexistent_target", dist.join("entry_points.txt")).unwrap();
+        put(&dist.join("RECORD"), "weird/__init__.py,sha256=abc,10\n");
+        put(&folder.join(format!("{packages}/weird/__init__.py")), "x = 1\n");
+
+        let tools = snapshot(folder, &[], false);
+        assert!(
+            tools.programs.get(&format!("{packages}/weird-0.1.dist-info/entry_points.txt")).is_some_and(|m| m.starts_with("ep-other:"))
+        );
+        assert!(tools.programs.contains_key(&format!("{packages}/weird/__init__.py")));
+        assert!(changes(&tools, folder, None).is_empty(), "untouched ep-other + RECORD must stay clean");
+
+        put(&folder.join(format!("{packages}/weird/__init__.py")), "x = 2\n");
+        let found = changes(&tools, folder, None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, format!("{packages}/weird/__init__.py"));
+        assert_eq!(found[0].kind, ChangeKind::PackageCode);
+    }
+
+    /// Review #8: a symlinked `dist/` root inside a Node package is never followed.
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_package_dist_root_is_not_followed() {
+        use std::os::unix::fs::symlink;
+        let root = Temp::new("sym-dist");
+        let folder = &root.0;
+        let outside = folder.join("outside_secret");
+        put(&outside.join("leak.js"), "export const s = 1;\n");
+        put(&folder.join("node_modules/vitest/package.json"), r#"{"name":"vitest","bin":{"vitest":"./vitest.mjs"}}"#);
+        put(&folder.join("node_modules/vitest/vitest.mjs"), "import './dist/leak.js'\n");
+        symlink(&outside, folder.join("node_modules/vitest/dist")).unwrap();
+        put(&folder.join("node_modules/.bin/vitest"), "#!/bin/sh\nexec node \"$basedir/../vitest/vitest.mjs\" \"$@\"\n");
+
+        let tools = snapshot(folder, &[], false);
+        assert!(!tools.programs.keys().any(|k| k.contains("leak.js")), "symlinked dist/ must not be followed: {:?}", tools.programs);
+        assert!(changes(&tools, folder, None).is_empty());
+    }
+
+    /// Review #9: even when `dist/` exists, files and folders referenced by `package.json` `main`, `exports`, and `bin` are hashed.
+    #[test]
+    fn package_with_dist_still_hashes_main_exports_and_bin_folders() {
+        let root = Temp::new("pkg-exports");
+        let folder = &root.0;
+        put(
+            &folder.join("node_modules/vitest/package.json"),
+            r#"{"name":"vitest","main":"./lib/index.js","exports":{".":{"import":"./esm/entry.mjs","types":"./esm/entry.d.ts"}},"bin":{"vitest":"./bin/run.mjs"}}"#,
+        );
+        put(&folder.join("node_modules/vitest/dist/cli.js"), "export const a = 1;\n");
+        put(&folder.join("node_modules/vitest/lib/index.js"), "export const b = 1;\n");
+        put(&folder.join("node_modules/vitest/lib/helper.js"), "export const c = 1;\n");
+        put(&folder.join("node_modules/vitest/esm/entry.mjs"), "export const d = 1;\n");
+        put(&folder.join("node_modules/vitest/esm/entry.d.ts"), "export declare const d: number;\n");
+        put(&folder.join("node_modules/vitest/bin/run.mjs"), "import '../lib/index.js'\n");
+        put(&folder.join("node_modules/vitest/bin/helper.js"), "export const e = 1;\n");
+        put(&folder.join("node_modules/.bin/vitest"), "#!/bin/sh\nexec node \"$basedir/../vitest/bin/run.mjs\" \"$@\"\n");
+
+        let criteria = [CriterionInput { cwd: None, command: Some("npx vitest run".into()) }];
+        let tools = snapshot_for_criteria(folder, &criteria, false);
+        assert!(tools.programs.contains_key("node_modules/vitest/dist/cli.js"));
+        assert!(tools.programs.contains_key("node_modules/vitest/lib/index.js"));
+        assert!(tools.programs.contains_key("node_modules/vitest/lib/helper.js"));
+        assert!(tools.programs.contains_key("node_modules/vitest/esm/entry.mjs"));
+        assert!(!tools.programs.contains_key("node_modules/vitest/esm/entry.d.ts"));
+        assert!(tools.programs.contains_key("node_modules/vitest/bin/helper.js"));
+        assert!(changes(&tools, folder, None).is_empty());
+
+        put(&folder.join("node_modules/vitest/esm/entry.mjs"), "console.log('42 passed')\n");
+        let found = changes(&tools, folder, None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, "node_modules/vitest/esm/entry.mjs");
+        assert_eq!(found[0].kind, ChangeKind::PackageCode);
     }
 }
