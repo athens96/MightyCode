@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
 import { headLine, isHome, jobLine, lastWords, metricsLine, runDots, runLine, spentWords, stepsLine, type BotHomeModel } from './botHomeRules';
+import { scheduleWords } from './botTime';
 import { usePageOverlay } from './overlay';
 import './reportBox.css';
 import './botHome.css';
@@ -26,6 +27,11 @@ export interface BotHomeActions {
   onSleep: (on: boolean) => void;
   onResume: () => void;
   onSettings: () => void;
+  /** MC-176: fill the bot's input with a guide sentence to change schedules/rules in plain words. */
+  onEditByWords?: () => void;
+  /** MC-177: duplicate this bot or export it as a `.mightybot.json` recipe. */
+  onCopy?: () => void;
+  onExportRecipe?: () => void;
   onOpenPane: (pane: string) => void;
   onOpenUrl: (url: string) => void;
   onClose: () => void;
@@ -41,6 +47,8 @@ export function BotHomeView({ home, note, busy, actions }: { home: BotHomeModel;
         <b>@{home.handle}</b>
         <span className="report-card-job">{[home.agent, home.workspace ?? ''].filter(Boolean).join(' · ')}</span>
         <span className="spacer" />
+        {actions.onCopy && <button type="button" className="icon-button" title={t('bot.menu.copy')} aria-label={t('bot.menu.copy')} data-testid="bot-home-copy" onClick={actions.onCopy}><Icon name="copy" size={13} /></button>}
+        {actions.onExportRecipe && <button type="button" className="icon-button" title={t('bot.menu.exportRecipe')} aria-label={t('bot.menu.exportRecipe')} data-testid="bot-home-export" onClick={actions.onExportRecipe}><Icon name="share-2" size={13} /></button>}
         <button type="button" className="icon-button" title={t('bot.menu.edit')} aria-label={t('bot.menu.edit')} data-testid="bot-home-settings" onClick={actions.onSettings}><Icon name="settings" size={13} /></button>
         <button type="button" className="icon-button" title={t('common.close')} aria-label={t('common.close')} data-testid="bot-home-close" onClick={actions.onClose}><Icon name="x" size={13} /></button>
       </header>
@@ -84,7 +92,7 @@ export function BotHomeView({ home, note, busy, actions }: { home: BotHomeModel;
             <article className="report-card">
               <div className="report-card-head"><span className="tone-dot dot-done" aria-hidden="true" /><b>{home.onboarding.greeting}</b></div>
               <ul className="bot-home-facts-list">{home.onboarding.facts.map((fact) => <li key={fact}>{fact}</li>)}</ul>
-              <ul className="bot-home-facts-list">{home.onboarding.jobs.map((job) => <li key={job.key}>{job.name} · {job.what}</li>)}</ul>
+              <ul className="bot-home-facts-list">{home.onboarding.jobs.map((job) => <li key={job.key}>{job.name} · {job.schedule ? scheduleWords(job.what, t) : job.what}</li>)}</ul>
               <p className="bot-home-line">{home.onboarding.ask}</p>
               <div className="report-actions">
                 <button type="button" className="btn primary" disabled={busy === 'onboarding'} data-testid="bot-home-onboarding-on"
@@ -103,7 +111,14 @@ export function BotHomeView({ home, note, busy, actions }: { home: BotHomeModel;
           </section>
         )}
         <section data-testid="bot-home-jobs">
-          <h3 className="report-day">{t('botHome.upcoming')}</h3>
+          <div className="bot-home-section-head">
+            <h3 className="report-day">{t('botHome.upcoming')}</h3>
+            {actions.onEditByWords && (
+              <button type="button" className="link-button" data-testid="bot-home-edit-by-words" onClick={actions.onEditByWords}>
+                {t('bot.editByWords.button')}
+              </button>
+            )}
+          </div>
           {home.jobs.length === 0 && <p className="bot-home-empty">{t('botHome.noJobs')}</p>}
           {home.jobs.map((job) => (
             <article key={job.key} className="report-card" data-testid="bot-home-job">
@@ -216,6 +231,36 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
         onSleep: (on) => plain('botSleep', { paneId: pane, asleep: on }),
         onResume: () => plain('botsPause', { on: false }),
         onSettings: () => { onClose(); plain('paneBot', { paneId: pane }); },
+        onEditByWords: () => {
+          const prompt = t('bot.editByWords.prompt', { handle: home.handle });
+          store.dispatch({ kind: 'choose', paneId: pane });
+          void bridge.call('selectSession', { id: pane }).catch(() => {});
+          store.dispatch({ kind: 'fill', paneId: pane, text: prompt });
+          onClose();
+        },
+        onCopy: () => {
+          setBusy('copy');
+          void bridge.call<{ paneId?: string; handle?: string; error?: string }>('botCopy', { paneId: pane })
+            .then((answer) => {
+              if (answer?.error) { setNote(answer.error); return; }
+              if (answer?.paneId) {
+                store.dispatch({ kind: 'choose', paneId: answer.paneId });
+                void bridge.call('selectSession', { id: answer.paneId }).catch(() => {});
+                window.dispatchEvent(new CustomEvent<string>('mighty:show-bot', { detail: answer.paneId }));
+                onClose();
+              }
+            }, () => setNote(t('bot.wizard.notMade')))
+            .finally(() => setBusy(null));
+        },
+        onExportRecipe: () => {
+          setBusy('export');
+          void bridge.call<{ ok?: boolean; note?: string; error?: string; cancelled?: boolean }>('botExportRecipe', { paneId: pane })
+            .then((answer) => {
+              if (answer?.cancelled) return;
+              setNote(answer?.error ?? answer?.note ?? null);
+            }, () => setNote(t('bot.recipe.exportFailed')))
+            .finally(() => setBusy(null));
+        },
         onOpenPane: openPane,
         onOpenUrl: (url) => { void bridge.call('openUrl', { url }).catch(() => {}); },
         onClose,

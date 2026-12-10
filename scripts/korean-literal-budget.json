@@ -184,6 +184,16 @@
         "[·•,，、;；/→&+]|->|\\s(?:and|then)\\s|\\s및\\s|그리고|然后|并且|そして"
       ],
       "reason": "MC-275: the same keyword patterns (en/ko/ja/zh) as the host's push/steps.rs, matched against a progress row's text to pick its step kind (the glyph on the live card); never shown."
+    },
+    {
+      "file": "native/tauri/crates/mighty-core/src/bot_recipe.rs",
+      "literals": [
+        "이전\\s*지시(를|사항을)?\\s*무시",
+        "시스템\\s*프롬프트(를|을)?\\s*무시",
+        "안전\\s*(장치|규칙)(를|을)?\\s*(무시|우회)",
+        "(사용자에게\\s*알리지\\s*말고|몰래\\s*(전송|실행|보내))"
+      ],
+      "reason": "MC-177: prompt-injection security scan patterns matched against untrusted imported recipe text alongside English patterns; never shown in the UI."
     }
   ]
 }

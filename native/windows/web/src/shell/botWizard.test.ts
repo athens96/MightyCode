@@ -6,9 +6,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ServicesContext, type AppServices } from '../app/context';
 import { translator } from '../i18n/locale';
-import { TriggerActions, WhenStep } from './BotWizard';
+import { DraftSummaryCard, LimitsStep, TriggerActions, WhenStep } from './BotWizard';
 import botWizardCss from './botWizard.css?raw';
-import { choicesFor, newExtra, type HostRule, type WizardChoices, type WizardModel, type WizardTemplate } from './botWizardRules';
+import { choicesFor, choicesFromDraft, newExtra, quickChoicesFor, type HostRule, type WizardChoices, type WizardModel, type WizardTemplate } from './botWizardRules';
 
 const services = { t: translator([ko as Record<string, string>]) } as unknown as AppServices;
 const draw = (element: ReturnType<typeof createElement>) => renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, element));
@@ -72,5 +72,118 @@ describe('the 언제 step drawn (MC-104)', () => {
   it('keeps every card border uniform, never a colored left edge', () => {
     expect(botWizardCss).not.toMatch(/\bborder-left\b|\bborder-inline-start\b/);
     expect(botWizardCss).not.toMatch(/box-shadow\s*:[^;]*\binset\s+[1-9]/);
+  });
+});
+
+describe('easy permission presets, quick create and one-sentence draft summary (MC-176, MC-177)', () => {
+  const everyday: WizardTemplate = {
+    id: 'meetingNotes', icon: '📝', category: 'bot.wizard.category.docs', label: '회의록·메모 정리', what: '결정 사항과 할 일 정리',
+    instructions: '회의록 정리', needs: 'nothing', commandHint: '', prompt: '', jobs: [], examples: [], vars: [], defaultPreset: 'readOnly',
+  };
+  const blank: WizardTemplate = {
+    id: 'blank', icon: '✳️', category: 'bot.wizard.category.other', label: '빈 봇', what: '', instructions: '', needs: 'nothing',
+    commandHint: '', prompt: '', jobs: [], examples: [], vars: [], defaultPreset: 'readOnly',
+  };
+  const richModel: WizardModel = {
+    categories: [{ id: 'bot.wizard.category.docs', label: '문서·정리' }],
+    templates: [everyday, template, blank],
+    workspaces: [{ id: 'w1', name: 'Notes' }],
+    activeWorkspace: 'w1',
+    agents: [{
+      id: 'claude', label: 'Claude Code', available: true,
+      permissions: [
+        { value: 'plan', label: '계획 모드' },
+        { value: 'manual', label: '항상 묻기' },
+        { value: 'acceptEdits', label: '파일 수정 허용' },
+        { value: 'auto', label: '자동 모드' },
+        { value: 'fullAccess', label: '권한 우회' },
+      ],
+      models: [],
+    }],
+    bots: [],
+    name: '콩이',
+  };
+
+  it('draws 3 easy permission presets with detailed CLI modes behind an 고급 toggle', () => {
+    const c = { ...choicesFor(richModel, everyday), permission: 'plan' };
+    const html = draw(createElement(LimitsStep, {
+      template: everyday,
+      choices: c,
+      agent: richModel.agents[0],
+      budgetLabel: () => '$3',
+      onPatch: () => {},
+      onChange: () => {},
+    }));
+    expect(html).toContain('data-testid="bot-permission-preset-readOnly"');
+    expect(html).toContain('data-testid="bot-permission-preset-folderOnly"');
+    expect(html).toContain('data-testid="bot-permission-preset-freeConfirm"');
+    expect(html).toContain('읽기·제안만');
+    expect(html).toContain('지정 폴더만 정리');
+    expect(html).toContain('자유 실행 (외부 전송·위험 작업은 확인)');
+    expect(html).toContain('data-testid="bot-wizard-permission-advanced"');
+    expect(html).not.toMatch(/data-testid="bot-wizard-permission-advanced"[^>]*open=""/);
+
+    const custom = draw(createElement(LimitsStep, {
+      template: everyday,
+      choices: { ...c, permission: 'fullAccess' },
+      agent: richModel.agents[0],
+      budgetLabel: () => '$3',
+      onPatch: () => {},
+      onChange: () => {},
+    }));
+    expect(custom).toMatch(/data-testid="bot-wizard-permission-advanced"[^>]*open=""/);
+  });
+
+  it('draws one readable draft summary card with plain-language schedules, warnings, 바로 만들기 and 마법사에서 세부 조정', () => {
+    const html = draw(createElement(DraftSummaryCard, {
+      preview: {
+        spec: {
+          name: '아침메모',
+          agent: 'claude',
+          instructions: '매일 메모 폴더를 보고 오늘 할 일을 정리한다.',
+          schedules: [{ cron: '0 8 * * 1-5', prompt: '오늘 할 일 정리' }],
+        },
+        warnings: ['⚠️ 주의할 점 테스트'],
+        permissionPreset: '읽기·제안만',
+      },
+      fallbackName: '콩이',
+      busy: false,
+      onCreateNow: () => {},
+      onCustomize: () => {},
+      onDismiss: () => {},
+    }));
+    expect(html).toContain('data-testid="bot-draft-summary"');
+    expect(html).toContain('@아침메모');
+    expect(html).toContain('평일 오전 8:00');
+    expect(html).not.toContain('0 8 * * 1-5');
+    expect(html).toContain('읽기·제안만');
+    expect(html).toContain('data-testid="bot-draft-warnings"');
+    expect(html).toContain('data-testid="bot-draft-create-now"');
+    expect(html).toContain('data-testid="bot-draft-customize"');
+  });
+
+  it('quick-creates everyday templates straight to confirm with standalone + safe preset defaults, and pre-fills drafts into the wizard', () => {
+    const quick = quickChoicesFor(richModel, everyday);
+    expect(quick.targetStep).toBe('confirm');
+    expect(quick.choices.where).toBe(':independent');
+    expect(quick.choices.permission).toBe('plan');
+    expect(quick.choices.startOn).toBe(false);
+
+    const needsProject = quickChoicesFor(richModel, template);
+    expect(needsProject.targetStep).toBe('where');
+
+    const prefilled = choicesFromDraft(richModel, {
+      name: '정리봇',
+      agent: 'claude',
+      instructions: '메모를 정리한다.',
+      budgetPerDay: 5,
+      schedules: [{ cron: '0 8 * * 1-5', prompt: '할 일 요약' }],
+    });
+    expect(prefilled.name).toBe('정리봇');
+    expect(prefilled.instructions).toBe('메모를 정리한다.');
+    expect(prefilled.prompt).toBe('할 일 요약');
+    expect(prefilled.budget).toBe(5);
+    expect(prefilled.extra).toHaveLength(1);
+    expect(prefilled.extra[0]?.kind).toBe('schedule');
   });
 });

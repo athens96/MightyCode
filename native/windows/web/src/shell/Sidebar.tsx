@@ -9,7 +9,7 @@ import { chooseKeyboard } from '../panes/terminal/focus';
 import { useAddMenu, useWorkspaceAddChoices } from './addMenu';
 import { sidebarGroups } from './servers';
 import { nestForks } from './forks';
-import { naturalWhen } from './botTime';
+import { naturalWhen, scheduleWords } from './botTime';
 import { botCounts, workspaceItems, botMatches, botKind, botState, groupByKind, groupByState, sidebarTabEvent, statusLine, switchSidebarTab, watchWords, type BotKind, type BotState, type SidebarTab } from './botTab';
 import { macHost } from './menu';
 import { openBotWizard } from './BotWizard';
@@ -123,10 +123,51 @@ const narrowSidebar = 240;
 const sidebarDefaultWidth = 252;
 
 const PaneRow = memo(function PaneRow({ info, active, child }: { info: PaneInfo; active: boolean; child?: Extract<SidebarItem, { type: 'pane' }> }) {
-  const { t } = useServices();
+  const { t, bridge } = useServices();
   const call = useCall();
   const menu = useMenu();
   const choose = useChoosePane();
+  const [recipeDropping, setRecipeDropping] = useState(false);
+  const [recipeNote, setRecipeNote] = useState<string | null>(null);
+  const copyBot = (paneId: string) => {
+    void bridge.call<{ paneId?: string; handle?: string; error?: string }>('botCopy', { paneId }).then((answer) => {
+      if (answer?.error) { setRecipeNote(answer.error); return; }
+      if (answer?.paneId) {
+        choose(answer.paneId);
+        window.dispatchEvent(new CustomEvent<string>('mighty:show-bot', { detail: answer.paneId }));
+      }
+    }, () => setRecipeNote(t('bot.wizard.notMade')));
+  };
+  const exportRecipe = (paneId: string) => {
+    void bridge.call<{ ok?: boolean; note?: string; error?: string; cancelled?: boolean }>('botExportRecipe', { paneId }).then((answer) => {
+      if (answer?.cancelled) return;
+      if (answer?.error || answer?.note) setRecipeNote(answer.error ?? answer.note ?? null);
+    }, () => setRecipeNote(t('bot.recipe.exportFailed')));
+  };
+  const importRecipeFile = () => {
+    void bridge.call<{ ok?: boolean; error?: string; cancelled?: boolean }>('botImportRecipeFile').then((answer) => {
+      if (answer?.cancelled) return;
+      if (answer?.error) setRecipeNote(answer.error);
+    }, () => setRecipeNote(t('bot.recipe.importFailed')));
+  };
+  const importRecipeDrop = async (file: File) => {
+    if (file.size > 64 * 1024) {
+      setRecipeNote(t('bot.recipe.tooLarge', { kb: 64 }));
+      return;
+    }
+    try {
+      const text = await file.text();
+      const answer = await bridge.call<{ ok?: boolean; error?: string }>('botImportRecipeText', { text, filename: file.name });
+      if (answer?.error) setRecipeNote(answer.error);
+    } catch {
+      setRecipeNote(t('bot.recipe.importFailed'));
+    }
+  };
+  useEffect(() => {
+    if (!recipeNote) return;
+    const timer = window.setTimeout(() => setRecipeNote(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [recipeNote]);
   const narrow = useStoreSelector((state) => (state.snapshot?.sidebarWidth ?? sidebarDefaultWidth) < narrowSidebar);
   // MC-141: while the app checks or judges, the pane itself is at rest: its row says the loop goes on.
   const doing = useLoopLine(info.id);
@@ -378,10 +419,51 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
   bots: SidebarBot[]; panes: Map<string, PaneInfo>; activeId: string | undefined; search: string; workspaces: SidebarWorkspace[];
   focus: string | undefined; onFocused: () => void;
 }) {
-  const { t } = useServices();
+  const { t, bridge } = useServices();
   const call = useCall();
   const menu = useMenu();
   const choose = useChoosePane();
+  const [recipeDropping, setRecipeDropping] = useState(false);
+  const [recipeNote, setRecipeNote] = useState<string | null>(null);
+  const copyBot = (paneId: string) => {
+    void bridge.call<{ paneId?: string; handle?: string; error?: string }>('botCopy', { paneId }).then((answer) => {
+      if (answer?.error) { setRecipeNote(answer.error); return; }
+      if (answer?.paneId) {
+        choose(answer.paneId);
+        window.dispatchEvent(new CustomEvent<string>('mighty:show-bot', { detail: answer.paneId }));
+      }
+    }, () => setRecipeNote(t('bot.wizard.notMade')));
+  };
+  const exportRecipe = (paneId: string) => {
+    void bridge.call<{ ok?: boolean; note?: string; error?: string; cancelled?: boolean }>('botExportRecipe', { paneId }).then((answer) => {
+      if (answer?.cancelled) return;
+      if (answer?.error || answer?.note) setRecipeNote(answer.error ?? answer.note ?? null);
+    }, () => setRecipeNote(t('bot.recipe.exportFailed')));
+  };
+  const importRecipeFile = () => {
+    void bridge.call<{ ok?: boolean; error?: string; cancelled?: boolean }>('botImportRecipeFile').then((answer) => {
+      if (answer?.cancelled) return;
+      if (answer?.error) setRecipeNote(answer.error);
+    }, () => setRecipeNote(t('bot.recipe.importFailed')));
+  };
+  const importRecipeDrop = async (file: File) => {
+    if (file.size > 64 * 1024) {
+      setRecipeNote(t('bot.recipe.tooLarge', { kb: 64 }));
+      return;
+    }
+    try {
+      const text = await file.text();
+      const answer = await bridge.call<{ ok?: boolean; error?: string }>('botImportRecipeText', { text, filename: file.name });
+      if (answer?.error) setRecipeNote(answer.error);
+    } catch {
+      setRecipeNote(t('bot.recipe.importFailed'));
+    }
+  };
+  useEffect(() => {
+    if (!recipeNote) return;
+    const timer = window.setTimeout(() => setRecipeNote(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [recipeNote]);
   const reportsUnread = useStoreSelector((state) => state.shell?.botReportsUnread ?? 0);
   const paused = useStoreSelector((state) => state.shell?.automationPaused ?? false);
   // MC-250: the panes of the bots loops made for themselves, the 루프봇 group (joined, so an unrelated loop change draws nothing).
@@ -445,6 +527,9 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
       { label: t('bot.menu.edit'), action: () => call('paneBot', { paneId: bot.id }) },
       // MC-184: its notes, the shared USER.md, the tidy and the search.
       { label: t('bot.memory.menu'), action: () => openBotMemory(bot.id) },
+      // MC-177: duplicate this bot or export as a shareable `.mightybot.json` recipe.
+      { label: t('bot.menu.copy'), action: () => copyBot(bot.id) },
+      { label: t('bot.menu.exportRecipe'), action: () => exportRecipe(bot.id) },
       // MC-64: 재우기 / 깨우기.
       { label: t(bot.asleep ? 'bot.menu.wake' : 'bot.menu.sleep'), action: () => call('botSleep', { paneId: bot.id, asleep: !bot.asleep }) },
       ...(home ? [{ label: t('bot.menu.showWorkspace'), action: () => showWorkspace(home) }] : []),
@@ -455,53 +540,66 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
       { label: t('menu.closePane'), action: () => call('closeSession', { id: bot.id }) },
     ];
     const next = naturalWhen(bot.nextRun, t);
+    const cadence = bot.nextWhen ? scheduleWords(bot.nextWhen, t) : '';
     const state = botState(bot, info);
     // MC-73: a bot at rest shows its last report instead (its mark, its time, its summary).
     const report = bot.report && (state === 'idle' || state === 'asleep') ? bot.report : undefined;
-    const line = doing && state !== 'needsYou' ? doing : report ? `${statusMarks[report.status]} ${clockOf(report.at)} ${report.summary}` : statusLine(bot, info, next, t);
+    const idleNextLine = cadence && next ? `${cadence} · ${t('bot.sidebar.nextRun', { at: next })}` : statusLine(bot, info, next, t);
+    const line = doing && state !== 'needsYou' ? doing : report ? `${statusMarks[report.status]} ${clockOf(report.at)} ${report.summary}` : state === 'idle' ? idleNextLine : statusLine(bot, info, next, t);
     // MC-183: what it waits for, named in the hover.
     const waitingFor = state === 'needsYou' ? info?.attention?.help || info?.attention?.text || info?.wait : undefined;
     const waitingLine = waitingFor && waitingFor !== line ? '\n' + t('bot.sidebar.waitingFor', { what: waitingFor }) : '';
-    const jobsLine = bot.jobs ? '\n' + t('bot.sidebar.jobs', { count: String(bot.jobs) }) + (next ? ' · ' + t('bot.sidebar.nextRun', { at: next }) : '') : '';
+    const jobsLine = bot.jobs ? '\n' + [t('bot.sidebar.jobs', { count: String(bot.jobs) }), cadence, next ? t('bot.sidebar.nextRun', { at: next }) : ''].filter(Boolean).join(' · ') : '';
     return (
-      <button key={bot.id} type="button" className={'sidebar-pane sidebar-bot state-' + state + (bot.id === activeId ? ' active' : '') + (bot.id === flashed ? ' flashed' : '') + (bot.asleep ? ' asleep' : '')} data-testid="sidebar-bot" data-session-id={bot.id}
-        title={t('bot.label', { handle: bot.handle }) + '\n' + line + waitingLine + jobsLine + (watching ? '\n' + t('bot.sidebar.watches', { what: watching }) : '') + (bot.folder ? '\n' + bot.folder : '') + (home ? '\n' + t('bot.sidebar.doubleClick') : '')}
-        onClick={() => choose(bot.id)} onDoubleClick={() => showWorkspace(home)} onContextMenu={(event) => menu.atPointer(event, items)}>
-        <StatusGlyph tone={doing && info?.tone !== 'wait' ? 'run' : info?.tone ?? 'idle'} kind={info?.kind ?? 'claude'} />
-        <span className="sidebar-pane-text">
-          <span className="sidebar-pane-line">
-            {/* MC-88: what kind of bot it is, at a glance: a folder for a workspace bot, the bot for an independent one, (MC-250) the loop's mark for a 루프봇. */}
-            <span className={'sidebar-bot-kind ' + kind} data-testid="sidebar-bot-kind" title={t(kindLabels[kind])} aria-label={t(kindLabels[kind])}>
-              <Icon name={kindIcons[kind]} size={11} weight={2} />
-            </span>
-            <span className={'sidebar-pane-title' + (info?.settled === false ? ' strong' : '')}>@{bot.handle}</span>
-            {/* MC-61: a workspace bot's workspace after its name. */}
-            {bot.workspaceId && bot.workspace && <span className="sidebar-bot-workspace" data-testid="sidebar-bot-workspace">{bot.workspace}</span>}
-            {/* MC-108: what an independent bot watches (a workspace or a GitHub repository; more in the tooltip). */}
-            {!bot.workspaceId && bot.watches?.[0] && (
-              <span className={'sidebar-bot-workspace sidebar-bot-watch ' + bot.watches[0].kind} data-testid="sidebar-bot-watch" title={t('bot.sidebar.watches', { what: watching })}>
-                <Icon name={bot.watches[0].kind === 'repo' ? 'git-branch' : 'folder'} size={10} weight={2} />
-                <span className="sidebar-bot-watch-label">{bot.watches[0].label}</span>{bot.watches.length > 1 && <span>+{bot.watches.length - 1}</span>}
+      <div key={bot.id} className="sidebar-bot-row-wrap" onContextMenu={(event) => menu.atPointer(event, items)}>
+        <button type="button" className={'sidebar-pane sidebar-bot state-' + state + (bot.id === activeId ? ' active' : '') + (bot.id === flashed ? ' flashed' : '') + (bot.asleep ? ' asleep' : '')} data-testid="sidebar-bot" data-session-id={bot.id}
+          title={t('bot.label', { handle: bot.handle }) + '\n' + line + waitingLine + jobsLine + (watching ? '\n' + t('bot.sidebar.watches', { what: watching }) : '') + (bot.folder ? '\n' + bot.folder : '') + (home ? '\n' + t('bot.sidebar.doubleClick') : '')}
+          onClick={() => choose(bot.id)} onDoubleClick={() => showWorkspace(home)}>
+          <StatusGlyph tone={doing && info?.tone !== 'wait' ? 'run' : info?.tone ?? 'idle'} kind={info?.kind ?? 'claude'} />
+          <span className="sidebar-pane-text">
+            <span className="sidebar-pane-line">
+              {/* MC-88: what kind of bot it is, at a glance: a folder for a workspace bot, the bot for an independent one, (MC-250) the loop's mark for a 루프봇. */}
+              <span className={'sidebar-bot-kind ' + kind} data-testid="sidebar-bot-kind" title={t(kindLabels[kind])} aria-label={t(kindLabels[kind])}>
+                <Icon name={kindIcons[kind]} size={11} weight={2} />
               </span>
-            )}
-            {/* MC-64: asleep, or the next scheduled run (when the line says something else). */}
-            {bot.asleep && <span className="sidebar-bot-sleep" aria-label={t('bot.sidebar.asleep')} data-testid="sidebar-bot-asleep">💤</span>}
-            {!bot.asleep && next && state !== 'idle' && <span className="sidebar-bot-next" data-testid="sidebar-bot-next">⏰ {next}</span>}
-            {state === 'needsYou' && <span className="sidebar-attention-dot" title={info?.attention?.help ?? line} aria-label={info?.attention?.help ?? line} />}
-            {bot.report?.unread && state !== 'needsYou' && <span className="sidebar-report-unread" title={t('bot.report.unread')} aria-label={t('bot.report.unread')} />}
+              <span className={'sidebar-pane-title' + (info?.settled === false ? ' strong' : '')}>@{bot.handle}</span>
+              {/* MC-61: a workspace bot's workspace after its name. */}
+              {bot.workspaceId && bot.workspace && <span className="sidebar-bot-workspace" data-testid="sidebar-bot-workspace">{bot.workspace}</span>}
+              {/* MC-108: what an independent bot watches (a workspace or a GitHub repository; more in the tooltip). */}
+              {!bot.workspaceId && bot.watches?.[0] && (
+                <span className={'sidebar-bot-workspace sidebar-bot-watch ' + bot.watches[0].kind} data-testid="sidebar-bot-watch" title={t('bot.sidebar.watches', { what: watching })}>
+                  <Icon name={bot.watches[0].kind === 'repo' ? 'git-branch' : 'folder'} size={10} weight={2} />
+                  <span className="sidebar-bot-watch-label">{bot.watches[0].label}</span>{bot.watches.length > 1 && <span>+{bot.watches.length - 1}</span>}
+                </span>
+              )}
+              {/* MC-64: asleep, or the next scheduled run (when the line says something else). */}
+              {bot.asleep && <span className="sidebar-bot-sleep" aria-label={t('bot.sidebar.asleep')} data-testid="sidebar-bot-asleep">💤</span>}
+              {!bot.asleep && next && state !== 'idle' && <span className="sidebar-bot-next" data-testid="sidebar-bot-next">⏰ {next}</span>}
+              {state === 'needsYou' && <span className="sidebar-attention-dot" title={info?.attention?.help ?? line} aria-label={info?.attention?.help ?? line} />}
+              {bot.report?.unread && state !== 'needsYou' && <span className="sidebar-report-unread" title={t('bot.report.unread')} aria-label={t('bot.report.unread')} />}
+            </span>
+            {/* MC-68: what it is doing, in one line. */}
+            <span className="sidebar-pane-meta">
+              {info?.agent && <ProviderMark provider={info.agent} size={11} />}
+              <span className={'sidebar-pane-detail sidebar-bot-line' + (state === 'needsYou' ? ' tone-text-wait' : '')} data-testid="sidebar-bot-line">{line}</span>
+            </span>
           </span>
-          {/* MC-68: what it is doing, in one line. */}
-          <span className="sidebar-pane-meta">
-            {info?.agent && <ProviderMark provider={info.agent} size={11} />}
-            <span className={'sidebar-pane-detail sidebar-bot-line' + (state === 'needsYou' ? ' tone-text-wait' : '')} data-testid="sidebar-bot-line">{line}</span>
-          </span>
-        </span>
-      </button>
+        </button>
+        {/* MC-176: quick shortcut from the sidebar bot row to the bot home panel. */}
+        <button type="button" className="icon-button sidebar-bot-home-btn" data-testid="sidebar-bot-home"
+          title={t('botHome.menu')} aria-label={t('botHome.menu')} onClick={() => openBotHome(bot.id)}>
+          <Icon name="sliders-horizontal" size={12} />
+        </button>
+      </div>
     );
   };
   const options: MenuItem[] = [
     { label: (grouping === 'kind' ? '✓ ' : '    ') + t('bot.sidebar.groupByKind'), action: () => setGrouping('kind') },
     { label: (grouping === 'state' ? '✓ ' : '    ') + t('bot.sidebar.groupByState'), action: () => setGrouping('state') },
+    { separator: true },
+    // MC-177: import a `.mightybot.json` recipe (always goes through the approval sheet).
+    { label: t('bot.recipe.import'), action: importRecipeFile },
+    { separator: true },
     // MC-144: 모두 멈춤.
     ...(paused
       ? [{ label: t('automation.paused.resume'), action: () => call('botsPause', { on: false }) }]
@@ -511,11 +609,34 @@ function BotTab({ bots, panes, activeId, search, workspaces, focus, onFocused }:
       ]),
   ];
   return (
-    <div className="sidebar-bots" role="tabpanel" data-testid="sidebar-bots">
+    <div
+      className={'sidebar-bots' + (recipeDropping ? ' recipe-dropping' : '')}
+      role="tabpanel"
+      data-testid="sidebar-bots"
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes('Files')) {
+          event.preventDefault();
+          setRecipeDropping(true);
+        }
+      }}
+      onDragLeave={() => setRecipeDropping(false)}
+      onDrop={(event) => {
+        setRecipeDropping(false);
+        const file = event.dataTransfer.files?.[0];
+        if (!file) return;
+        event.preventDefault();
+        void importRecipeDrop(file);
+      }}
+    >
       {/* MC-71: 봇 추가 opens the new-bot wizard, the list's first row. */}
       <button type="button" className="sidebar-list-add" title={t('bot.sidebar.add')} data-testid="sidebar-add-bot" onClick={openBotWizard}>
         <Icon name="plus" size={13} />{t('bot.sidebar.add')}
       </button>
+      {recipeNote && (
+        <div className="sidebar-paused" role="status" data-testid="sidebar-recipe-note">
+          <span>{recipeNote}</span>
+        </div>
+      )}
       {paused && (
         <div className="sidebar-paused" role="status" data-testid="sidebar-bots-paused">
           <span className="tone-dot dot-wait" aria-hidden="true" />

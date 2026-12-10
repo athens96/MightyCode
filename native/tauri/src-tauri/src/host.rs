@@ -944,6 +944,12 @@ impl Host {
             bot.jobs = jobs.len();
             let next = crate::automation::next_fire_job_of_bot(&bot.handle);
             bot.next_run = next.as_ref().map(|(at, _)| at.to_rfc3339());
+            bot.next_when = next.as_ref().and_then(|(_, name)| {
+                jobs.iter().find(|j| j.name() == name).and_then(|j| match &j.item {
+                    crate::automation::Item::Schedule(s) => Some(s.when().to_string()).filter(|w| !w.is_empty()),
+                    crate::automation::Item::Trigger(_) => None,
+                })
+            });
             bot.next_job = next.map(|(_, name)| name);
             // MC-108: what an independent bot watches through its jobs.
             if bot.workspace_id.is_none() {

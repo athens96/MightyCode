@@ -15,3 +15,5 @@
 /* MC-183, MC-188: the figures and the first-run card. */
 .bot-home-facts-list { margin: 0 0 var(--space-xs); padding-left: 18px; color: var(--ink2); font-size: var(--type-small); }
 .bot-home-steps { font-family: var(--font-mono, monospace); }
+/* MC-176: section header with "edit by words" shortcut. */
+.bot-home-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
