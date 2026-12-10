@@ -6,7 +6,7 @@ import type { Card } from '../cards/types';
 import type { ComposerState } from '../composer/types';
 import { applyMighty, type MightyPane } from '../mighty/types';
 import { applySessionDelta, type SessionDelta } from './delta';
-import { reconcileById, reconcileShell, reconcileValue } from './reconcile';
+import { reconcileShell } from './reconcile';
 import type { AgentActivity, AppSnapshot, RunEvent, RunSession, ToolPermissionRequest } from './models';
 import type { OpenDialog, ShellModel } from '../shell/types';
 import { applyNative, type NativeOpen, type TextSetting } from '../native/types';
@@ -374,12 +374,7 @@ function withoutKey<T>(record: Readonly<Record<string, T>>, key: string): Record
 
 /** A run event: what it says about the pane that the snapshot will not (its activity). The pane's record comes with the next delta. */
 export function applyEvent(state: StoreState, event: RunEvent): StoreState {
-  if (event.type === 'activity' && event.activity) {
-    const prev = state.activities[event.sessionId];
-    const next = prev ? reconcileValue(prev, event.activity) : event.activity;
-    if (next === prev) return state;
-    return { ...state, activities: { ...state.activities, [event.sessionId]: next } };
-  }
+  if (event.type === 'activity' && event.activity) return { ...state, activities: { ...state.activities, [event.sessionId]: event.activity } };
   if (event.type === 'status' && event.status && terminal.has(event.status)) {
     const activities = withoutKey(state.activities, event.sessionId);
     const permissions = withoutKey(state.permissions, event.sessionId);
@@ -477,22 +472,11 @@ export function reduce(state: StoreState, message: StoreMessage): StoreState {
     case 'permission':
       return applyPermission(state, message.request);
     case 'composer': {
-      const prev = state.composers[message.state.paneId];
-      const nextComposer = prev ? reconcileValue(prev, message.state) : message.state;
-      const dequeued = rememberDequeued(state, nextComposer, Date.now());
-      if (nextComposer === prev && dequeued === state.dequeued) return state;
-      return {
-        ...state,
-        composers: nextComposer === prev ? state.composers : { ...state.composers, [nextComposer.paneId]: nextComposer },
-        ...(dequeued !== state.dequeued ? { dequeued } : {}),
-      };
+      const dequeued = rememberDequeued(state, message.state, Date.now());
+      return { ...state, composers: { ...state.composers, [message.state.paneId]: message.state }, ...(dequeued !== state.dequeued ? { dequeued } : {}) };
     }
-    case 'cards': {
-      const prev = state.cards[message.paneId];
-      const nextCards = prev ? reconcileValue(prev, message.cards) : message.cards;
-      if (nextCards === prev) return state;
-      return { ...state, cards: { ...state.cards, [message.paneId]: nextCards } };
-    }
+    case 'cards':
+      return { ...state, cards: { ...state.cards, [message.paneId]: message.cards } };
     case 'mighty':
       // The Mighty view's own data came: a request's stand-in it now holds goes.
       return settlePending({ ...state, mighty: { ...state.mighty, [message.paneId]: applyMighty(state.mighty[message.paneId], message) } });
@@ -523,18 +507,13 @@ export function reduce(state: StoreState, message: StoreMessage): StoreState {
         for (const loop of message.loops) byId.set(loop.id, loop);
         loops = message.order.flatMap((id) => { const loop = byId.get(id); return loop ? [loop] : []; });
       }
-      loops = reconcileById(state.loops.loops, loops);
       const next = rev ?? last;
       const ahead = state.loops.aheadRev;
-      const enabled = message.enabled ?? state.loops.enabled;
       // A whole list older than a delta already dropped (it crossed that push): taken, but read again.
       if (ahead !== undefined && (next === undefined || next < ahead)) {
-        return { ...state, loops: { enabled, loops, rev: next, needsResync: true, aheadRev: ahead } };
+        return { ...state, loops: { enabled: message.enabled ?? state.loops.enabled, loops, rev: next, needsResync: true, aheadRev: ahead } };
       }
-      if (enabled === state.loops.enabled && loops === state.loops.loops && next === state.loops.rev && !state.loops.needsResync && state.loops.aheadRev === undefined) {
-        return state;
-      }
-      return { ...state, loops: { enabled, loops, rev: next } };
+      return { ...state, loops: { enabled: message.enabled ?? state.loops.enabled, loops, rev: next } };
     }
     case 'remoteLoops':
       return { ...state, remoteLoops: message.groups };
@@ -562,11 +541,8 @@ export function reduce(state: StoreState, message: StoreMessage): StoreState {
       };
     case 'native':
       return { ...state, natives: applyNative(state.natives, message) };
-    case 'text': {
-      const nextText = { scale: message.scale, family: message.family, transcriptFamily: message.transcriptFamily, codeFamily: message.codeFamily };
-      const text = state.text ? reconcileValue(state.text, nextText) : nextText;
-      return text === state.text ? state : { ...state, text };
-    }
+    case 'text':
+      return { ...state, text: { scale: message.scale, family: message.family, transcriptFamily: message.transcriptFamily, codeFamily: message.codeFamily } };
     case 'select':
       return { ...state, selected: { paneId: message.paneId, seq: (state.selected?.seq ?? 0) + 1 } };
     case 'choose':
