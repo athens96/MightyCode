@@ -190,7 +190,7 @@ The sidebar shows each child's state.
 | {{ui:delegation.child.state.ended}} | Its run ended without a new report. |
 | {{ui:delegation.child.state.interrupted}} | Its run stopped because the app quit. |
 | {{ui:delegation.child.state.failed}} | The child pane could not start. |
-| {{ui:delegation.child.state.closed}} | Its pane is closed. It stays listed until it is discarded. |
+| {{ui:delegation.child.state.closed}} | Its pane is closed. If it was closed unmerged, or its close kept the worktree, it stays listed until it is discarded; if it was closed after a merge, it leaves the list. |
 
 When a child starts a new run, its {{ui:delegation.child.state.reported}} state clears; its next report gets the next report number. If a child ended without a report, ask it in its pane again to commit and write REPORT.md.
 
@@ -206,7 +206,7 @@ There are two ways to bring a child's result into the parent's branch.
 > [!tip]
 > Merging one child moves the parent's branch forward, so the `merge` tool usually refuses the other children as diverged. Merge those with the card's {{ui:delegation.card.merge}} button.
 
-Until the child starts a new run, the card keeps an {{ui:delegation.card.undo}} button after a merge, even when the pane is closed. It works only while the parent's branch is still at that merge, the parent pane is idle and there are no uncommitted changes. Undoing puts the files back as they were before the merge, and a child whose pane is open becomes {{ui:delegation.child.state.reported}} again.
+Until the child starts a new run, the card keeps an {{ui:delegation.card.undo}} button after a merge while the pane is open. Closing a merged child's pane also takes its card off the list, so undo before you close the pane if you may want to. It works only while the parent's branch is still at that merge, the parent pane is idle and there are no uncommitted changes. Undoing puts the files back as they were before the merge, and a child whose pane is open becomes {{ui:delegation.child.state.reported}} again.
 
 > [!note]
 > If a merge goes through but the delegation record cannot be saved, the card says so. The merge stays, and the record is written again with the next save.
@@ -221,7 +221,7 @@ The card's {{ui:delegation.card.discard}} button removes the child's worktree an
 > The app never removes unmerged work by itself. A discard you confirm is the only way unmerged work goes away.
 
 ## Closing panes and cleanup {#close}
-- **When you close a merged child's pane**, the app removes its worktree and branch if all of its work is merged and nothing is left uncommitted (`git branch -d`, never forced). Otherwise only the pane closes and the worktree stays.
+- **When you close a merged child's pane**, the app removes its worktree and branch if all of its work is merged and nothing is left uncommitted (`git branch -d`, never forced), and the child leaves the sidebar. Otherwise only the pane closes, the worktree stays, and the card stays to say what was kept.
 - **When you close a child's pane before merging**, the app can no longer merge it. Its card only offers discard, and its branch and worktree stay until you discard it.
 - **When you close a parent pane that has open children**, the desktop app asks first ({{ui:delegation.parentClose.title}}). Only the parent pane closes; its children keep working.
 - Children of a closed parent stay as cards under the {{ui:delegation.tree.parentClosed}} item in the sidebar. Their notices are held on their cards, which show how many, and they take no more follow-ups.

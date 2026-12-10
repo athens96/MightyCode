@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Bridge, type HostPort } from './bridge';
 import type { CallMessage, PushMessage } from './protocol';
 
@@ -34,5 +34,62 @@ describe('Bridge', () => {
     deliver({ kind: 'result', id: 99, ok: true });
     deliver({ kind: 'delta', sessions: [], removed: [] });
     expect(pushed).toEqual([{ kind: 'delta', sessions: [], removed: [] }]);
+  });
+
+  it('unpacks frame batches in exact order (pushes and results) and invokes onBatch once', async () => {
+    const { port, deliver } = fakePort();
+    const bridge = new Bridge(port);
+    const order: string[] = [];
+    let batchCalls = 0;
+    bridge.onBatch((run) => {
+      batchCalls += 1;
+      order.push('batch:start');
+      run();
+      order.push('batch:end');
+    });
+    bridge.onPush((message) => order.push(`push:${message.kind}`));
+    const pending = bridge.call<string>('ready');
+
+    deliver({
+      kind: 'batch',
+      messages: [
+        { kind: 'snapshot', rev: 1, snapshot: { version: 1, workspaces: [], sessions: [] } },
+        { kind: 'delta', rev: 2, baseRev: 1, sessions: [], removed: [] },
+        { kind: 'result', id: 1, ok: true, value: 'ok' },
+      ],
+    });
+
+    await expect(pending).resolves.toBe('ok');
+    expect(batchCalls).toBe(1);
+    expect(order).toEqual(['batch:start', 'push:snapshot', 'push:delta', 'batch:end']);
+  });
+
+  it('survives a throwing listener on one batch item and still delivers remaining pushes and results', async () => {
+    const { port, deliver } = fakePort();
+    const bridge = new Bridge(port);
+    const seen: string[] = [];
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      bridge.onPush((message) => {
+        if (message.kind === 'snapshot') throw new Error('boom in first item');
+        seen.push(message.kind);
+      });
+      const pending = bridge.call<string>('activatePane', { id: 'p1' });
+
+      deliver({
+        kind: 'batch',
+        messages: [
+          { kind: 'snapshot', rev: 1, snapshot: { version: 1, workspaces: [], sessions: [] } },
+          { kind: 'delta', rev: 2, baseRev: 1, sessions: [], removed: [] },
+          { kind: 'result', id: 1, ok: true, value: 'settled' },
+        ],
+      });
+
+      await expect(pending).resolves.toBe('settled');
+      expect(seen).toEqual(['delta']);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

@@ -17,7 +17,7 @@
 //!   for saving (`store::Saver`). The store writes only when the app was started with `--allow-state-write`.
 
 use std::any::Any;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -35,7 +35,7 @@ use mighty_core::shell::{AppUpdateFrame, Attention, RemoteConnection, Runtime, S
 use mighty_core::store::{Saver, Store};
 use mighty_graph::view::MightyPushes;
 use mighty_platform::{ProcessHost, SpawnRequest};
-use mighty_run::{RunEvent, RunService, ServiceEvent};
+use mighty_run::{RunService, ServiceEvent};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use tauri::{AppHandle, Emitter};
@@ -97,6 +97,12 @@ impl Registry {
 
 /// Sentinel value for `sent_revision_atomic` before any snapshot/delta has been sent.
 const NO_REVISION: u64 = u64::MAX;
+
+/// MC-301: 16 ms frame pacing for active pushes; slowed windows when the window is hidden (`document.hidden`) or panes are off-screen.
+const FRAME_WINDOW: Duration = Duration::from_millis(16);
+const HIDDEN_FLUSH_WINDOW: Duration = Duration::from_millis(1000);
+const HIDDEN_COALESCE_WINDOW: Duration = Duration::from_millis(500);
+const HIDDEN_PANE_SYNC_INTERVAL: Duration = Duration::from_millis(1000);
 
 /// Fingerprint of the inputs `shell-clock` reads so idle ticks skip rebuilding & serializing `ShellModel` JSON.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,6 +177,8 @@ pub struct View {
     pub panes: HashMap<String, PaneUi>,
     /// The panes whose Mighty view the page shows, and what was last pushed for each (C# `webMighty`).
     pub mighty: MightyPushes,
+    /// MC-301: when hidden panes were last synced by a periodic catch-up flush.
+    last_hidden_pane_sync: Instant,
 }
 
 impl View {
@@ -203,6 +211,7 @@ impl View {
             body_wake: None,
             panes: HashMap::new(),
             mighty: MightyPushes::default(),
+            last_hidden_pane_sync: Instant::now(),
         }
     }
 
@@ -278,10 +287,275 @@ impl View {
     }
 }
 
-/// One message for the page: its text, and its kind for the smoke's record.
-struct Outgoing {
+/// Payload of a queued host → page message; terminal output chunks stay decoded as raw bytes so same-pane
+/// chunks concatenate cleanly before base64-encoding and serializing once off the main thread.
+enum OutgoingPayload {
+    Json(String),
+    TerminalOutput { pane_id: String, bytes: Vec<u8> },
+}
+
+impl OutgoingPayload {
+    fn into_json(self) -> String {
+        use base64::Engine as _;
+        match self {
+            OutgoingPayload::Json(json) => json,
+            OutgoingPayload::TerminalOutput { pane_id, bytes } => {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                format!(
+                    "{{\"kind\":\"terminal\",\"paneId\":{},\"message\":{{\"type\":\"output\",\"data\":{}}}}}",
+                    serde_json::to_string(&pane_id).unwrap_or_default(),
+                    serde_json::to_string(&encoded).unwrap_or_default()
+                )
+            }
+        }
+    }
+}
+
+/// Coalescing key for a host → page `event` push; only final statuses (`completed`, `error`, `stopped`)
+/// carry the `status-final:` prefix that drops a queued `activity:` event for the same pane.
+fn event_push_key(kind: &str, session_id: &str, status: Option<&str>) -> Option<String> {
+    match kind {
+        "activity" => Some(format!("activity:{session_id}")),
+        "status" if matches!(status, Some("stopped" | "completed" | "error")) => Some(format!("status-final:{session_id}")),
+        "status" => Some(format!("status:{session_id}")),
+        _ => None,
+    }
+}
+
+/// One message for the page: its kind, optional coalescing key, payload, and urgency.
+pub(crate) struct Outgoing {
     kind: String,
-    json: String,
+    key: Option<String>,
+    payload: OutgoingPayload,
+    urgent: bool,
+}
+
+impl Outgoing {
+    fn is_urgent(kind: &str) -> bool {
+        matches!(kind, "result" | "snapshot" | "dialog" | "dialogClose" | "dialogUpdate" | "permission" | "select" | "menu" | "fill")
+    }
+
+    pub(crate) fn json(kind: impl Into<String>, key: Option<String>, json: String) -> Outgoing {
+        let kind = kind.into();
+        let urgent = Self::is_urgent(&kind);
+        Outgoing { kind, key, payload: OutgoingPayload::Json(json), urgent }
+    }
+
+    pub(crate) fn terminal_output(pane_id: String, base64_data: String) -> Outgoing {
+        use base64::Engine as _;
+        match base64::engine::general_purpose::STANDARD.decode(&base64_data) {
+            Ok(bytes) => Outgoing {
+                kind: "terminal".into(),
+                key: Some(pane_id.clone()),
+                payload: OutgoingPayload::TerminalOutput { pane_id, bytes },
+                urgent: false,
+            },
+            Err(_) => {
+                // Non-base64 fallback: keep keyed by pane so ordering is preserved without merging.
+                let json = format!(
+                    "{{\"kind\":\"terminal\",\"paneId\":{},\"message\":{{\"type\":\"output\",\"data\":{}}}}}",
+                    serde_json::to_string(&pane_id).unwrap_or_default(),
+                    serde_json::to_string(&base64_data).unwrap_or_default()
+                );
+                Outgoing { kind: "terminal".into(), key: Some(pane_id), payload: OutgoingPayload::Json(json), urgent: false }
+            }
+        }
+    }
+}
+
+enum OutboxCmd {
+    Message(Outgoing),
+    FlushNow,
+}
+
+/// One finished frame ready to hand to Tauri's `emit_to` (JSON built off the main thread).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EmittedFrame {
+    pub(crate) kind: String,
+    pub(crate) json: String,
+    pub(crate) message_count: usize,
+}
+
+/// MC-301: coalesces same-kind pushes within a ~16 ms frame without reordering across incompatible kinds,
+/// and packs multi-message frames into a single `{"kind":"batch","messages":[...]}` payload off the main thread.
+#[derive(Default)]
+pub(crate) struct PushCoalescer {
+    pending: Vec<Outgoing>,
+}
+
+impl PushCoalescer {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    pub(crate) fn push(&mut self, msg: Outgoing) {
+        match msg.kind.as_str() {
+            "snapshot" => {
+                self.pending.retain(|m| !matches!(m.kind.as_str(), "snapshot" | "delta"));
+                self.pending.push(msg);
+            }
+            "shell" | "text" | "review" | "remoteLoops" => {
+                if let Some(slot) = self.pending.iter_mut().rev().find(|m| m.kind == msg.kind) {
+                    *slot = msg;
+                } else {
+                    self.pending.push(msg);
+                }
+            }
+            "composer" | "cards" | "native" | "gitProgress" if msg.key.is_some() => {
+                if let Some(slot) = self.pending.iter_mut().rev().find(|m| m.kind == msg.kind && m.key == msg.key) {
+                    *slot = msg;
+                } else {
+                    self.pending.push(msg);
+                }
+            }
+            "event" => {
+                if let Some(key) = &msg.key {
+                    if key.starts_with("activity:") {
+                        if let Some(slot) = self.pending.iter_mut().rev().find(|m| m.kind == "event" && m.key.as_deref() == Some(key)) {
+                            *slot = msg;
+                            return;
+                        }
+                    } else if let Some(session_id) = key.strip_prefix("status-final:") {
+                        let activity_key = format!("activity:{session_id}");
+                        self.pending.retain(|m| !(m.kind == "event" && m.key.as_deref() == Some(activity_key.as_str())));
+                    }
+                }
+                self.pending.push(msg);
+            }
+            "terminal" => {
+                if let OutgoingPayload::TerminalOutput { pane_id, bytes } = &msg.payload
+                    && let Some(last_same_pane) =
+                        self.pending.iter_mut().rev().find(|m| m.kind == "terminal" && m.key.as_deref() == Some(pane_id.as_str()))
+                    && let OutgoingPayload::TerminalOutput { bytes: existing, .. } = &mut last_same_pane.payload
+                {
+                    existing.extend_from_slice(bytes);
+                    return;
+                }
+                self.pending.push(msg);
+            }
+            _ => self.pending.push(msg),
+        }
+    }
+
+    /// Consumes the coalesced frame: emits a single message directly when 1 message is queued,
+    /// or wraps ≥2 ordered messages into a single `{"kind":"batch","messages":[...]}` payload.
+    pub(crate) fn take_frame(&mut self) -> Option<EmittedFrame> {
+        let count = self.pending.len();
+        if count == 0 {
+            return None;
+        }
+        if count == 1 {
+            let msg = self.pending.pop()?;
+            return Some(EmittedFrame { kind: msg.kind, json: msg.payload.into_json(), message_count: 1 });
+        }
+        let items: Vec<String> = self.pending.drain(..).map(|m| m.payload.into_json()).collect();
+        let total: usize = items.iter().map(String::len).sum::<usize>() + items.len() + 32;
+        let mut json = String::with_capacity(total);
+        json.push_str(r#"{"kind":"batch","messages":["#);
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                json.push(',');
+            }
+            json.push_str(item);
+        }
+        json.push_str("]}");
+        Some(EmittedFrame { kind: "batch".into(), json, message_count: count })
+    }
+}
+
+/// Runs the frame-coalescing outbox worker loop off the main thread.
+///
+/// Leading-edge + frame-window pacing:
+/// - First message after idle (`>= frame_window` since last emit) drains any already-queued messages and emits immediately (0 ms added latency).
+/// - Messages arriving within `frame_window` coalesce in [`PushCoalescer`] until the frame boundary.
+/// - Urgent messages (`result`, `snapshot`, dialogs, permissions, etc.) and `FlushNow` bypass the wait and emit immediately, preserving exact order.
+fn run_outbox_loop(
+    outgoing: mpsc::Receiver<OutboxCmd>,
+    hidden: Arc<AtomicBool>,
+    visible_window: Duration,
+    hidden_window: Duration,
+    mut emit: impl FnMut(EmittedFrame),
+) {
+    let mut coalescer = PushCoalescer::default();
+    let mut last_emit: Option<Instant> = None;
+
+    let mut flush = |coalescer: &mut PushCoalescer, last_emit: &mut Option<Instant>| {
+        if let Some(frame) = coalescer.take_frame() {
+            emit(frame);
+            *last_emit = Some(Instant::now());
+        }
+    };
+
+    loop {
+        if coalescer.is_empty() {
+            let Ok(cmd) = outgoing.recv() else { break };
+            let mut urgent = matches!(cmd, OutboxCmd::FlushNow);
+            if let OutboxCmd::Message(msg) = cmd {
+                urgent |= msg.urgent;
+                coalescer.push(msg);
+            }
+            // Drain anything already waiting in the channel so paired pushes (e.g. delta + shell, snapshot + result) batch together.
+            while let Ok(next) = outgoing.try_recv() {
+                match next {
+                    OutboxCmd::FlushNow => urgent = true,
+                    OutboxCmd::Message(msg) => {
+                        urgent |= msg.urgent;
+                        coalescer.push(msg);
+                    }
+                }
+            }
+            let is_hidden = hidden.load(Ordering::Acquire);
+            let window = if is_hidden { hidden_window } else { visible_window };
+            let idle_ready = last_emit.is_none_or(|at| at.elapsed() >= window);
+            if urgent || (idle_ready && !is_hidden) || window.is_zero() {
+                flush(&mut coalescer, &mut last_emit);
+            }
+        } else {
+            let window = if hidden.load(Ordering::Acquire) { hidden_window } else { visible_window };
+            let remaining = match last_emit {
+                Some(at) => (at + window).checked_duration_since(Instant::now()),
+                None => Some(window),
+            };
+            let Some(wait) = remaining.filter(|d| !d.is_zero()) else {
+                flush(&mut coalescer, &mut last_emit);
+                continue;
+            };
+            match outgoing.recv_timeout(wait) {
+                Ok(OutboxCmd::FlushNow) => {
+                    while let Ok(next) = outgoing.try_recv() {
+                        if let OutboxCmd::Message(msg) = next {
+                            coalescer.push(msg);
+                        }
+                    }
+                    flush(&mut coalescer, &mut last_emit);
+                }
+                Ok(OutboxCmd::Message(msg)) => {
+                    let mut urgent = msg.urgent;
+                    coalescer.push(msg);
+                    while let Ok(next) = outgoing.try_recv() {
+                        match next {
+                            OutboxCmd::FlushNow => urgent = true,
+                            OutboxCmd::Message(m) => {
+                                urgent |= m.urgent;
+                                coalescer.push(m);
+                            }
+                        }
+                    }
+                    if urgent {
+                        flush(&mut coalescer, &mut last_emit);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    flush(&mut coalescer, &mut last_emit);
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    flush(&mut coalescer, &mut last_emit);
+                    break;
+                }
+            }
+        }
+    }
+    flush(&mut coalescer, &mut last_emit);
 }
 
 /// What a panic said, when it said it in words.
@@ -336,6 +610,9 @@ fn guarded_pass(log: &LogFile, logged: &Mutex<BTreeSet<String>>, clock: &str, wo
 #[derive(Default)]
 struct FlushState {
     pending: bool,
+    immediate: bool,
+    catchup: bool,
+    hidden: bool,
     closed: bool,
 }
 
@@ -359,40 +636,76 @@ impl FlushWake {
         self.signal.notify_one();
     }
 
+    /// Requests an immediate catch-up flush (0 ms wait), e.g. when returning from hidden to visible.
+    pub(crate) fn request_catchup(&self) {
+        let mut state = lock(&self.state);
+        if state.closed {
+            return;
+        }
+        state.pending = true;
+        state.immediate = true;
+        state.catchup = true;
+        self.signal.notify_one();
+    }
+
+    pub(crate) fn set_hidden(&self, hidden: bool) {
+        let mut state = lock(&self.state);
+        if state.hidden == hidden {
+            return;
+        }
+        state.hidden = hidden;
+        if !hidden {
+            // Wake early from any long hidden wait so catch-up runs immediately.
+            self.signal.notify_all();
+        }
+    }
+
     fn close(&self) {
         let mut state = lock(&self.state);
         state.closed = true;
         self.signal.notify_all();
     }
 
-    /// Waits for a flush request, coalesces over `window` (waking immediately on close), and returns `true` to flush or `false` to exit.
-    fn wait_next(&self, window: Duration) -> bool {
+    /// Waits for a flush request, coalesces over `visible_window` (or `hidden_window` while hidden), and returns
+    /// `Some(catchup)` (`true` when a full visibility catch-up was requested) or `None` to exit.
+    fn wait_next_paced(&self, visible_window: Duration, hidden_window: Duration) -> Option<bool> {
         let mut state = lock(&self.state);
         while !state.pending && !state.closed {
             state = self.signal.wait(state).unwrap_or_else(|p| p.into_inner());
         }
         if state.closed {
-            return false;
+            return None;
         }
-        if !window.is_zero() {
-            let deadline = Instant::now() + window;
-            while !state.closed {
-                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                    break;
-                };
-                let (next, timeout) = self.signal.wait_timeout(state, remaining).unwrap_or_else(|p| p.into_inner());
-                state = next;
-                if timeout.timed_out() {
-                    break;
-                }
+        let started = Instant::now();
+        while !state.closed && !state.immediate {
+            let window = if state.hidden { hidden_window } else { visible_window };
+            if window.is_zero() {
+                break;
             }
-            if state.closed {
-                return false;
+            let Some(remaining) = (started + window).checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let (next, timeout) = self.signal.wait_timeout(state, remaining).unwrap_or_else(|p| p.into_inner());
+            state = next;
+            if timeout.timed_out() {
+                break;
             }
+        }
+        if state.closed {
+            return None;
         }
         // Clear pending before flushing so changes arriving while flushing schedule another pass.
+        let catchup = state.catchup;
         state.pending = false;
-        true
+        state.immediate = false;
+        state.catchup = false;
+        Some(catchup)
+    }
+
+    /// Compatibility wrapper used by existing unit tests.
+    #[cfg(test)]
+    fn wait_next(&self, window: Duration) -> bool {
+        self.wait_next_paced(window, window).is_some()
     }
 }
 
@@ -440,6 +753,8 @@ pub struct Host {
     ready_atomic: AtomicBool,
     /// Lock-free mirror of `View::bridge.sent_revision()` (`NO_REVISION` when `None`).
     sent_revision_atomic: AtomicU64,
+    /// MC-301: true while the page reported `document.hidden === true` via `pageVisibility`.
+    page_hidden: Arc<AtomicBool>,
     /// Bumped whenever an external subsystem feeding `ShellModel` changes (`remote`, `setup`, `companion`, `terminal`, `git`, etc.).
     shell_epoch: AtomicU64,
     /// In-flight lazy workspace body loads (`bodies.rs`).
@@ -448,7 +763,7 @@ pub struct Host {
     /// The profile's store: what it approved is what a save may write (`approve_local`).
     store: Arc<Mutex<Store>>,
     registry: Registry,
-    outbox: Mutex<mpsc::Sender<Outgoing>>,
+    outbox: Mutex<mpsc::Sender<OutboxCmd>>,
     unimplemented: Mutex<BTreeSet<String>>,
     /// The clocks' panics already logged.
     panics: Mutex<BTreeSet<String>>,
@@ -487,22 +802,25 @@ impl Host {
         smoke: Option<Smoke>,
         registry: Registry,
     ) -> Arc<Host> {
-        let (outbox, outgoing) = mpsc::channel::<Outgoing>();
+        let (outbox, outgoing) = mpsc::channel::<OutboxCmd>();
+        let page_hidden = Arc::new(AtomicBool::new(false));
+        let outbox_hidden = page_hidden.clone();
         let emitter = app.clone();
-        // One thread posts every message, in order.
+        // One worker thread coalesces same-kind pushes within a ~16 ms frame, builds batch JSON off the main thread,
+        // and emits finished RawValue strings in order.
         std::thread::Builder::new()
             .name("host-message".into())
             .spawn(move || {
-                for message in outgoing {
+                run_outbox_loop(outgoing, outbox_hidden, FRAME_WINDOW, HIDDEN_COALESCE_WINDOW, |frame| {
                     // MC-299: what the page is sent, by kind (perf_meter.rs).
-                    crate::perf_meter::pushed(&message.kind, message.json.len());
-                    match RawValue::from_string(message.json) {
+                    crate::perf_meter::pushed(&frame.kind, frame.json.len());
+                    match RawValue::from_string(frame.json) {
                         Ok(raw) => {
                             let _ = emitter.emit_to(WINDOW, EVENT, &raw);
                         }
-                        Err(error) => eprintln!("a {} message is no JSON: {error}", message.kind),
+                        Err(error) => eprintln!("a {} message is no JSON: {error}", frame.kind),
                     }
-                }
+                });
             })
             .expect("the host-message thread");
         let snapshot = store.snapshot.clone();
@@ -526,6 +844,7 @@ impl Host {
             body_wake: None,
             panes: HashMap::new(),
             mighty: MightyPushes::default(),
+            last_hidden_pane_sync: Instant::now(),
         }));
         // Saves: the state as it is now when a scheduled one fires; written by the store (which writes nothing unless allowed).
         let (current, writer, failed_view, failed_log) = (view.clone(), store.clone(), view.clone(), LogFile::new(log.dir().to_path_buf()));
@@ -564,6 +883,7 @@ impl Host {
             revision_atomic,
             ready_atomic: AtomicBool::new(false),
             sent_revision_atomic: AtomicU64::new(NO_REVISION),
+            page_hidden,
             shell_epoch: AtomicU64::new(0),
             body_loads: Arc::new(crate::bodies::BodyLoads::default()),
             saver,
@@ -577,17 +897,26 @@ impl Host {
             closed: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
         });
-        // Single reusable 16 ms coalescing flush worker (no per-flush OS thread spawning).
+        // Single reusable 16 ms coalescing flush worker (slowed to HIDDEN_FLUSH_WINDOW while the page is hidden).
         let weak = Arc::downgrade(&host);
         std::thread::Builder::new()
             .name("host-flush".into())
             .spawn(move || {
-                while flush_wake.wait_next(Duration::from_millis(16)) {
+                while let Some(catchup) = flush_wake.wait_next_paced(FRAME_WINDOW, HIDDEN_FLUSH_WINDOW) {
                     let Some(host) = weak.upgrade() else { return };
                     if host.closing() {
                         return;
                     }
-                    host.pass("flush", || host.flush());
+                    if catchup {
+                        host.pass("flush-catchup", || {
+                            host.flush();
+                            crate::panes::flush(&host);
+                            crate::mighty::flush(&host);
+                            host.flush_outbox_now();
+                        });
+                    } else {
+                        host.pass("flush", || host.flush_paced());
+                    }
                 }
             })
             .expect("the host-flush thread");
@@ -606,6 +935,25 @@ impl Host {
     /// Lock-free readiness flag (`View::ready`).
     pub fn is_ready(&self) -> bool {
         self.ready_atomic.load(Ordering::Acquire)
+    }
+
+    /// MC-301: true while the page reported `document.hidden === true`.
+    pub fn is_page_hidden(&self) -> bool {
+        self.page_hidden.load(Ordering::Acquire)
+    }
+
+    /// MC-301: updates visibility from the page's `visibilitychange` listener; returning to visible triggers one immediate catch-up flush.
+    pub fn set_page_hidden(&self, hidden: bool) {
+        let was_hidden = self.page_hidden.swap(hidden, Ordering::AcqRel);
+        self.flush_wake.set_hidden(hidden);
+        if was_hidden && !hidden {
+            self.flush_wake.request_catchup();
+            self.flush_outbox_now();
+        }
+    }
+
+    fn flush_outbox_now(&self) {
+        let _ = lock(&self.outbox).send(OutboxCmd::FlushNow);
     }
 
     /// Marks external frame-model inputs (`remote`, `setup`, `companion`, `terminal`, `git`, etc.) dirty so the next shell tick rebuilds.
@@ -772,13 +1120,11 @@ impl Host {
                 let drain = {
                     let mut view = self.view();
                     view.sync();
-                    // WebBridge.ReceiveRunEvent: a log line and a graph run go without their record, which the delta carries a frame later.
-                    let light = if matches!(event.kind.as_str(), "log" | "graph_run" | "checkpoint") {
-                        RunEvent { entry: None, graph_run: None, ..(*event).clone() }
-                    } else {
-                        (*event).clone()
-                    };
-                    self.push(&view, "event", format!("{{\"kind\":\"event\",\"event\":{}}}", light.to_json()));
+                    // MC-301: the page's `applyEvent` only consumes `activity` and `status` events; log/graph_run/checkpoint
+                    // travel in the coalesced delta, so skip redundant per-event pushes on the streaming hot path.
+                    if let Some(key) = event_push_key(event.kind.as_str(), &event.session_id, event.status.as_deref()) {
+                        self.push_keyed(&view, "event", key, format!("{{\"kind\":\"event\",\"event\":{}}}", event.to_json()));
+                    }
                     // The window drops the pane's waiting requests once its run ended (MainWindow.cs:88 ClearToolPermissions).
                     if event.kind == "status"
                         && matches!(event.status.as_deref(), Some("stopped" | "completed" | "error"))
@@ -843,7 +1189,11 @@ impl Host {
 
     /// Posts a message whatever the page's state (a call's result).
     fn post(&self, kind: &str, json: String) {
-        let _ = lock(&self.outbox).send(Outgoing { kind: kind.to_string(), json });
+        self.post_outgoing(Outgoing::json(kind, None, json));
+    }
+
+    fn post_outgoing(&self, message: Outgoing) {
+        let _ = lock(&self.outbox).send(OutboxCmd::Message(message));
     }
 
     /// Posts a push, or drops it when the page has not called `ready` since it loaded.
@@ -854,7 +1204,30 @@ impl Host {
         if let Some(smoke) = &self.smoke {
             smoke.pushed(kind);
         }
-        self.post(kind, json);
+        self.post_outgoing(Outgoing::json(kind, None, json));
+    }
+
+    /// Posts a keyed push so same-(kind, key) pushes within one ~16 ms frame coalesce (latest wins).
+    pub fn push_keyed(&self, view: &View, kind: &str, key: String, json: String) {
+        if !view.ready {
+            return;
+        }
+        if let Some(smoke) = &self.smoke {
+            smoke.pushed(kind);
+        }
+        self.post_outgoing(Outgoing::json(kind, Some(key), json));
+    }
+
+    /// Posts a terminal output chunk; consecutive chunks for the same pane within one ~16 ms frame concatenate
+    /// and serialize once off the main thread.
+    pub fn push_terminal_output(&self, view: &View, pane_id: String, data: String) {
+        if !view.ready {
+            return;
+        }
+        if let Some(smoke) = &self.smoke {
+            smoke.pushed("terminal");
+        }
+        self.post_outgoing(Outgoing::terminal_output(pane_id, data));
     }
 
     /// The page is loading (again): it gets nothing until it calls `ready`.
@@ -862,6 +1235,8 @@ impl Host {
         let mut view = self.view();
         view.ready = false;
         self.ready_atomic.store(false, Ordering::Release);
+        self.page_hidden.store(false, Ordering::Release);
+        self.flush_wake.set_hidden(false);
         view.bridge.reset();
         self.sent_revision_atomic.store(NO_REVISION, Ordering::Release);
         view.sent_shell = None;
@@ -881,6 +1256,19 @@ impl Host {
         let revision = view.revision;
         let View { snapshot, bridge, .. } = &mut *view;
         let text = bridge.snapshot(snapshot, revision);
+        self.sent_revision_atomic.store(revision, Ordering::Release);
+        self.push(&view, "snapshot", text);
+    }
+
+    /// MC-301: pushes a fresh full snapshot when the page detects a delta revision or target-id mismatch.
+    pub fn resync(&self) {
+        let mut view = self.view();
+        if !view.ready {
+            return;
+        }
+        let revision = view.revision;
+        let View { snapshot, bridge, .. } = &mut *view;
+        let text = bridge.resync_snapshot(snapshot, revision);
         self.sent_revision_atomic.store(revision, Ordering::Release);
         self.push(&view, "snapshot", text);
     }
@@ -1011,22 +1399,59 @@ impl Host {
         self.push(view, "shell", format!("{{\"kind\":\"shell\",\"shell\":{text}}}"));
     }
 
-    /// Sends what changed now: the delta (`Flush`), then the frame model when it changed, then the native views an input changed
-    /// (after the state's lock is let go: a view's builder takes it).
+    /// Sends what changed now (every pane, including any deferred hidden panes): the delta (`Flush`),
+    /// then the frame model when it changed, then the native views an input changed.
     pub fn flush(&self) {
+        self.flush_inner(true);
+    }
+
+    /// Paced flush used by the `"host-flush"` worker: defers list-only streaming deltas on hidden panes
+    /// until they become visible or `HIDDEN_PANE_SYNC_INTERVAL` elapses, and skips rebuilding `ShellModel`
+    /// on pure running-pane log streaming ticks whose card summary cannot have changed.
+    fn flush_paced(&self) {
+        self.flush_inner(false);
+    }
+
+    fn flush_inner(&self, force_all_panes: bool) {
         {
             let mut view = self.view();
             if !view.ready {
                 return;
             }
+            let sync_hidden = force_all_panes || view.last_hidden_pane_sync.elapsed() >= HIDDEN_PANE_SYNC_INTERVAL;
+            let visible = if sync_hidden { None } else { visible_panes(&mut view) };
             let revision = view.revision;
-            let View { snapshot, bridge, .. } = &mut *view;
-            let delta = bridge.flush(snapshot, revision);
-            self.sent_revision_atomic.store(bridge.sent_revision().unwrap_or(NO_REVISION), Ordering::Release);
-            if let Some(delta) = delta {
+            let report = {
+                let View { snapshot, bridge, .. } = &mut *view;
+                bridge.flush_with_visibility(snapshot, revision, visible.as_ref())
+            };
+            if sync_hidden || !report.deferred_hidden {
+                view.last_hidden_pane_sync = Instant::now();
+            }
+            self.sent_revision_atomic.store(view.bridge.sent_revision().unwrap_or(NO_REVISION), Ordering::Release);
+            if let Some(delta) = report.delta {
                 self.push(&view, "delta", delta);
             }
-            self.push_shell(&mut view);
+            // Skip rebuilding & serializing ShellModel when only running-pane streaming logs changed and no shell input moved.
+            let skip_shell = report.only_running_list_changes && !view.shows_dashboard && {
+                let now = chrono::Utc::now();
+                let epoch = self.shell_epoch();
+                let time_bucket = shell_time_bucket(&view.snapshot, now);
+                let app_update = crate::app_update::frame(self);
+                view.sent_shell.is_some()
+                    && view.last_shell_key.as_ref().is_some_and(|key| {
+                        key.shell_epoch == epoch
+                            && key.time_bucket == time_bucket
+                            && !key.shows_dashboard
+                            && key.dialog_open == view.dialog_open
+                            && key.error == view.error
+                            && key.git == view.git
+                            && key.app_update == app_update
+                    })
+            };
+            if !skip_shell {
+                self.push_shell(&mut view);
+            }
         }
         crate::native::flush(self);
     }
@@ -1053,7 +1478,10 @@ impl Host {
                     ticks += 1;
                     host.pass("bridge-poll", || {
                         let rev = host.revision();
-                        if host.is_ready() && host.sent_revision_atomic.load(Ordering::Acquire) != rev {
+                        if host.is_ready()
+                            && (host.sent_revision_atomic.load(Ordering::Acquire) != rev
+                                || (ticks.is_multiple_of(10) && host.view().bridge.has_deferred_hidden()))
+                        {
                             host.schedule();
                         }
                         if ticks.is_multiple_of(5) {
@@ -1074,11 +1502,15 @@ impl Host {
             .name("pane-clock".into())
             .spawn(move || {
                 // The composer and cards pushes (30 ms coalesce, C# FlushWebComposers / FlushWebCards) and the Mighty views' (120 ms).
+                // MC-301: while the page is hidden (`document.hidden`), slow both to ~1 s (every 33 ticks).
                 let mut ticks = 0u64;
                 while host.wait_or_close(Duration::from_millis(30)) {
                     ticks += 1;
-                    host.pass("pane-clock", || crate::panes::flush(&host));
-                    if ticks.is_multiple_of(4) {
+                    let hidden = host.is_page_hidden();
+                    if !hidden || ticks.is_multiple_of(33) {
+                        host.pass("pane-clock", || crate::panes::flush(&host));
+                    }
+                    if (!hidden && ticks.is_multiple_of(4)) || (hidden && ticks.is_multiple_of(33)) {
                         host.pass("mighty-clock", || crate::mighty::flush(&host));
                     }
                 }
@@ -1088,7 +1520,13 @@ impl Host {
         std::thread::Builder::new()
             .name("shell-clock".into())
             .spawn(move || {
+                let mut ticks = 0u64;
                 while host.wait_or_close(Duration::from_millis(250)) {
+                    ticks += 1;
+                    // MC-301: while the page is hidden, slow the 250 ms shell/native clock to 1 s.
+                    if host.is_page_hidden() && !ticks.is_multiple_of(4) {
+                        continue;
+                    }
                     host.pass("shell-clock", || {
                         if host.is_ready() {
                             let app_update = crate::app_update::frame(&host);
@@ -1241,6 +1679,44 @@ impl Host {
             smoke.check(&self);
         }
     }
+}
+
+/// MC-301: pane ids currently visible on screen (active workspace's visible layout slots, active pane, and shown Mighty views).
+/// Returns `None` when there is no active workspace so callers fall back to flushing all panes.
+pub fn visible_panes(view: &mut View) -> Option<HashSet<String>> {
+    let ws_id = view.snapshot.active_workspace_id.clone()?;
+    let mut visible = HashSet::new();
+    if let Some(active) = view.snapshot.active_session_id.as_deref()
+        && view.snapshot.session(active).is_some_and(|s| s.workspace_id() == ws_id)
+    {
+        visible.insert(active.to_string());
+    }
+    for id in view.mighty.shown() {
+        visible.insert(id.to_string());
+    }
+    if let Some(tree) = mighty_core::shell::effective_layout(&view.snapshot, &ws_id, &mut view.layout_defaults) {
+        let mode = mighty_core::shell::layout_mode(&view.snapshot, &ws_id);
+        let groups = mighty_core::layout::groups(&tree);
+        if mode == "focus" {
+            let active = view.snapshot.active_session_id.as_deref().unwrap_or("");
+            if let Some(group) = groups.iter().find(|g| g.session_ids().any(|s| s == active)).or(groups.first()) {
+                if let Some(sel) = group.selected_session_id.as_deref().filter(|id| group.session_ids().any(|s| s == *id)) {
+                    visible.insert(sel.to_string());
+                } else if let Some(first) = group.session_ids().next() {
+                    visible.insert(first.to_string());
+                }
+            }
+        } else {
+            for group in groups {
+                if let Some(sel) = group.selected_session_id.as_deref().filter(|id| group.session_ids().any(|s| s == *id)) {
+                    visible.insert(sel.to_string());
+                } else if let Some(first) = group.session_ids().next() {
+                    visible.insert(first.to_string());
+                }
+            }
+        }
+    }
+    Some(visible)
 }
 
 /// The active workspace's git key (`id|folder`), for a local one.
@@ -1538,6 +2014,7 @@ mod tests {
             body_wake: None,
             panes: HashMap::new(),
             mighty: MightyPushes::default(),
+            last_hidden_pane_sync: Instant::now(),
         };
         assert_eq!(view.current().theme(), AppSnapshot::default().theme(), "without the service, the page's copy");
         view.service = Some(service.clone());
@@ -1671,5 +2148,519 @@ mod tests {
             ..mighty_core::model::RunSession::default()
         }));
         assert_ne!(shell_time_bucket(&running, t0), shell_time_bucket(&running, t1), "running timer ticks every second");
+    }
+
+    /// MC-301: `PushCoalescer` merges same-kind pushes within a frame, concatenates consecutive terminal outputs,
+    /// preserves cross-kind ordering, and packs multi-message frames into a single `batch` JSON string.
+    #[test]
+    fn push_coalescer_coalesces_same_kind_and_preserves_order() {
+        use base64::Engine as _;
+        let b64 = |text: &str| base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+        let mut c = PushCoalescer::default();
+        c.push(Outgoing::json("delta", None, r#"{"kind":"delta","rev":2,"baseRev":1,"sessions":[],"removed":[]}"#.into()));
+        c.push(Outgoing::json("shell", None, r#"{"kind":"shell","shell":{"v":1}}"#.into()));
+        c.push(Outgoing::json("shell", None, r#"{"kind":"shell","shell":{"v":2}}"#.into()));
+        c.push(Outgoing::json("composer", Some("p1".into()), r#"{"kind":"composer","state":{"paneId":"p1","n":1}}"#.into()));
+        c.push(Outgoing::json("composer", Some("p1".into()), r#"{"kind":"composer","state":{"paneId":"p1","n":2}}"#.into()));
+        c.push(Outgoing::json("composer", Some("p2".into()), r#"{"kind":"composer","state":{"paneId":"p2","n":1}}"#.into()));
+        c.push(Outgoing::json(
+            "event",
+            event_push_key("activity", "p1", None),
+            r#"{"kind":"event","event":{"type":"activity","n":1}}"#.into(),
+        ));
+        c.push(Outgoing::json(
+            "event",
+            event_push_key("activity", "p1", None),
+            r#"{"kind":"event","event":{"type":"activity","n":2}}"#.into(),
+        ));
+        c.push(Outgoing::terminal_output("t1".into(), b64("hi")));
+        c.push(Outgoing::terminal_output("t1".into(), b64("there")));
+        c.push(Outgoing::json("result", None, r#"{"kind":"result","id":7,"ok":true}"#.into()));
+
+        let frame = c.take_frame().expect("non-empty batch");
+        assert_eq!(frame.kind, "batch");
+        assert_eq!(frame.message_count, 7);
+        let parsed: Value = serde_json::from_str(&frame.json).expect("valid batch json");
+        assert_eq!(parsed["kind"], "batch");
+        let msgs = parsed["messages"].as_array().unwrap();
+        assert_eq!(msgs[0]["kind"], "delta");
+        assert_eq!(msgs[1]["shell"]["v"], 2, "latest shell wins");
+        assert_eq!(msgs[2]["state"]["n"], 2, "latest composer for p1 wins");
+        assert_eq!(msgs[3]["state"]["paneId"], "p2", "other pane composer preserved");
+        assert_eq!(msgs[4]["event"]["n"], 2, "latest activity event for p1 wins");
+        let decoded = base64::engine::general_purpose::STANDARD.decode(msgs[5]["message"]["data"].as_str().unwrap()).expect("valid base64");
+        assert_eq!(String::from_utf8(decoded).unwrap(), "hithere", "consecutive padded base64 chunks merge without corrupting padding");
+        assert_eq!(msgs[6]["kind"], "result");
+        assert_eq!(msgs[6]["id"], 7, "result stays last after pushes");
+
+        // Snapshot supersedes any earlier delta/snapshot in the same frame; final status event drops earlier activity for same pane.
+        c.push(Outgoing::json("delta", None, r#"{"kind":"delta","sessions":[],"removed":[]}"#.into()));
+        c.push(Outgoing::json("event", event_push_key("activity", "p1", None), r#"{"kind":"event","event":{"type":"activity"}}"#.into()));
+        c.push(Outgoing::json("snapshot", None, r#"{"kind":"snapshot","rev":5,"snapshot":{}}"#.into()));
+        c.push(Outgoing::json(
+            "event",
+            event_push_key("status", "p1", Some("completed")),
+            r#"{"kind":"event","event":{"type":"status","status":"completed"}}"#.into(),
+        ));
+        let frame = c.take_frame().expect("frame");
+        let parsed: Value = serde_json::from_str(&frame.json).unwrap();
+        let msgs = parsed["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0]["kind"], "snapshot");
+        assert_eq!(msgs[1]["event"]["status"], "completed");
+
+        // Single message emits directly without batch wrapper.
+        c.push(Outgoing::json("shell", None, r#"{"kind":"shell","shell":{"v":3}}"#.into()));
+        let single = c.take_frame().expect("single");
+        assert_eq!(single.kind, "shell");
+        assert_eq!(single.message_count, 1);
+    }
+
+    /// MC-301 review fixes 1 & 3: padded base64 terminal chunks decode/join/re-encode cleanly, and non-output terminal
+    /// messages (Reset, Font, Theme, Footer) keyed by pane prevent later Output from merging across them.
+    #[test]
+    fn push_coalescer_terminal_base64_and_reset_ordering() {
+        use base64::Engine as _;
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let decode = |data: &str| base64::engine::general_purpose::STANDARD.decode(data).expect("valid standard base64");
+
+        // 1. Padded base64 chunks ("aGk=" + "dGhlcmU=" + UTF-8 bytes) produce valid single-encoded base64.
+        let mut c = PushCoalescer::default();
+        assert_eq!(encode(b"hi"), "aGk=");
+        assert_eq!(encode(b"there"), "dGhlcmU=");
+        let korean = "안녕".as_bytes();
+        c.push(Outgoing::terminal_output("t1".into(), encode(b"hi")));
+        c.push(Outgoing::terminal_output("t1".into(), encode(b"there")));
+        c.push(Outgoing::terminal_output("t1".into(), encode(&korean[..2])));
+        c.push(Outgoing::terminal_output("t1".into(), encode(&korean[2..])));
+        let frame = c.take_frame().expect("single merged output");
+        assert_eq!(frame.kind, "terminal");
+        assert_eq!(frame.message_count, 1);
+        let parsed: Value = serde_json::from_str(&frame.json).unwrap();
+        let data = parsed["message"]["data"].as_str().unwrap();
+        assert_eq!(String::from_utf8(decode(data)).unwrap(), "hithere안녕");
+
+        // 2. Output A -> Reset -> Output B -> Output C for the same pane keeps A before Reset and merges B+C after Reset.
+        c.push(Outgoing::terminal_output("t1".into(), encode(b"before-")));
+        c.push(Outgoing::terminal_output("t1".into(), encode(b"reset")));
+        c.push(Outgoing::json("terminal", Some("t1".into()), r#"{"kind":"terminal","paneId":"t1","message":{"type":"reset"}}"#.into()));
+        // Interleaved output from another pane does not interfere with t1's barrier.
+        c.push(Outgoing::terminal_output("t2".into(), encode(b"other-1")));
+        c.push(Outgoing::terminal_output("t1".into(), encode(b"after-")));
+        c.push(Outgoing::terminal_output("t1".into(), encode(b"reset")));
+        c.push(Outgoing::terminal_output("t2".into(), encode(b"other-2")));
+
+        let frame = c.take_frame().expect("batch");
+        assert_eq!(frame.kind, "batch");
+        let parsed: Value = serde_json::from_str(&frame.json).unwrap();
+        let msgs = parsed["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 4, "t1(before), t1(reset), t2(merged), t1(after)");
+        assert_eq!(msgs[0]["paneId"], "t1");
+        assert_eq!(String::from_utf8(decode(msgs[0]["message"]["data"].as_str().unwrap())).unwrap(), "before-reset");
+        assert_eq!(msgs[1]["paneId"], "t1");
+        assert_eq!(msgs[1]["message"]["type"], "reset");
+        assert_eq!(msgs[2]["paneId"], "t2");
+        assert_eq!(String::from_utf8(decode(msgs[2]["message"]["data"].as_str().unwrap())).unwrap(), "other-1other-2");
+        assert_eq!(msgs[3]["paneId"], "t1");
+        assert_eq!(String::from_utf8(decode(msgs[3]["message"]["data"].as_str().unwrap())).unwrap(), "after-reset");
+    }
+
+    /// MC-301 review fix 4: non-final status events (`running`, `waiting`) keep queued `activity:<sid>` intact;
+    /// only final statuses (`completed`, `error`, `stopped`) drop it, matching `store.ts::applyEvent`.
+    #[test]
+    fn push_coalescer_drops_activity_only_on_final_status() {
+        for non_final in ["running", "waiting", "idle"] {
+            let mut c = PushCoalescer::default();
+            c.push(Outgoing::json(
+                "event",
+                event_push_key("activity", "p1", None),
+                r#"{"kind":"event","event":{"type":"activity","id":"a1"}}"#.into(),
+            ));
+            c.push(Outgoing::json(
+                "event",
+                event_push_key("status", "p1", Some(non_final)),
+                format!(r#"{{"kind":"event","event":{{"type":"status","status":"{non_final}"}}}}"#),
+            ));
+            let frame = c.take_frame().expect("batch");
+            assert_eq!(frame.message_count, 2, "status '{non_final}' must keep queued activity");
+            let parsed: Value = serde_json::from_str(&frame.json).unwrap();
+            let msgs = parsed["messages"].as_array().unwrap();
+            assert_eq!(msgs[0]["event"]["type"], "activity");
+            assert_eq!(msgs[1]["event"]["status"], non_final);
+        }
+
+        for final_status in ["completed", "error", "stopped"] {
+            let mut c = PushCoalescer::default();
+            c.push(Outgoing::json(
+                "event",
+                event_push_key("activity", "p1", None),
+                r#"{"kind":"event","event":{"type":"activity","id":"a1"}}"#.into(),
+            ));
+            c.push(Outgoing::json(
+                "event",
+                event_push_key("activity", "p2", None),
+                r#"{"kind":"event","event":{"type":"activity","id":"a2"}}"#.into(),
+            ));
+            c.push(Outgoing::json(
+                "event",
+                event_push_key("status", "p1", Some(final_status)),
+                format!(r#"{{"kind":"event","event":{{"type":"status","status":"{final_status}"}}}}"#),
+            ));
+            let frame = c.take_frame().expect("batch");
+            assert_eq!(frame.message_count, 2, "final status '{final_status}' drops only p1's activity");
+            let parsed: Value = serde_json::from_str(&frame.json).unwrap();
+            let msgs = parsed["messages"].as_array().unwrap();
+            assert_eq!(msgs[0]["event"]["id"], "a2", "other pane's activity preserved");
+            assert_eq!(msgs[1]["event"]["status"], final_status);
+        }
+    }
+
+    /// MC-301: outbox loop emits the first push after idle immediately, coalesces rapid bursts within one frame,
+    /// never delays urgent results, and slows when hidden with immediate catch-up on visible.
+    #[test]
+    fn outbox_loop_frame_pacing_and_visibility_throttling() {
+        let (tx, rx) = mpsc::channel::<OutboxCmd>();
+        let hidden = Arc::new(AtomicBool::new(false));
+        let emitted: Arc<Mutex<Vec<(Instant, EmittedFrame)>>> = Arc::default();
+        let sink = emitted.clone();
+        let loop_hidden = hidden.clone();
+        let worker = std::thread::spawn(move || {
+            run_outbox_loop(rx, loop_hidden, Duration::from_millis(20), Duration::from_millis(400), move |frame| {
+                lock(&sink).push((Instant::now(), frame));
+            });
+        });
+
+        // 1. First push after idle emits promptly (< 16 ms), then a burst of 20 shell pushes coalesces into 1 trailing frame.
+        let t0 = Instant::now();
+        tx.send(OutboxCmd::Message(Outgoing::json("shell", None, r#"{"kind":"shell","shell":{"n":0}}"#.into()))).unwrap();
+        for _ in 0..40 {
+            if !lock(&emitted).is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(lock(&emitted).len(), 1);
+        assert!(lock(&emitted)[0].0.duration_since(t0) < Duration::from_millis(16), "first push after idle is immediate");
+
+        for n in 1..=20 {
+            tx.send(OutboxCmd::Message(Outgoing::json("shell", None, format!(r#"{{"kind":"shell","shell":{{"n":{n}}}}}"#)))).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(40));
+        {
+            let frames = lock(&emitted);
+            assert_eq!(frames.len(), 2, "20 rapid shell pushes coalesced into 1 trailing frame");
+            let v: Value = serde_json::from_str(&frames[1].1.json).unwrap();
+            assert_eq!(v["shell"]["n"], 20, "latest shell value kept");
+        }
+
+        // 2. Urgent result bypasses the frame wait immediately.
+        let t_urgent = Instant::now();
+        tx.send(OutboxCmd::Message(Outgoing::json("result", None, r#"{"kind":"result","id":1,"ok":true}"#.into()))).unwrap();
+        for _ in 0..40 {
+            if lock(&emitted).len() >= 3 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(lock(&emitted).len(), 3);
+        assert!(lock(&emitted)[2].0.duration_since(t_urgent) < Duration::from_millis(20), "result is never delayed");
+
+        // 3. While hidden, non-urgent pushes wait for the hidden window (400 ms) instead of 20 ms,
+        // and becoming visible + FlushNow flushes one catch-up frame immediately.
+        hidden.store(true, Ordering::Release);
+        for n in 1..=10 {
+            tx.send(OutboxCmd::Message(Outgoing::json("shell", None, format!(r#"{{"kind":"shell","shell":{{"h":{n}}}}}"#)))).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(lock(&emitted).len(), 3, "hidden pushes held back well past normal 20 ms frame");
+
+        let t_visible = Instant::now();
+        hidden.store(false, Ordering::Release);
+        tx.send(OutboxCmd::FlushNow).unwrap();
+        for _ in 0..40 {
+            if lock(&emitted).len() >= 4 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        {
+            let frames = lock(&emitted);
+            assert_eq!(frames.len(), 4, "visibility return emits one catch-up frame");
+            assert!(frames[3].0.duration_since(t_visible) < Duration::from_millis(40), "catch-up is immediate");
+            let v: Value = serde_json::from_str(&frames[3].1.json).unwrap();
+            assert_eq!(v["shell"]["h"], 10, "catch-up carries latest hidden state");
+        }
+
+        drop(tx);
+        worker.join().unwrap();
+    }
+
+    /// MC-301: `FlushWake` slows coalescing when hidden and wakes immediately on `set_hidden(false)` + `request_catchup()`.
+    #[test]
+    fn flush_wake_slows_when_hidden_and_wakes_on_visible_catchup() {
+        let wake = FlushWake::new();
+        let worker_wake = wake.clone();
+        let catchups = Arc::new(AtomicU64::new(0));
+        let worker_catchups = catchups.clone();
+        let worker = std::thread::spawn(move || {
+            while let Some(catchup) = worker_wake.wait_next_paced(Duration::from_millis(16), Duration::from_secs(5)) {
+                if catchup {
+                    worker_catchups.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+
+        wake.set_hidden(true);
+        wake.request();
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(catchups.load(Ordering::SeqCst), 0, "hidden flush sleeps on hidden window");
+
+        let started = Instant::now();
+        wake.set_hidden(false);
+        wake.request_catchup();
+        for _ in 0..100 {
+            if catchups.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(catchups.load(Ordering::SeqCst), 1);
+        assert!(started.elapsed() < Duration::from_millis(100), "woke immediately instead of waiting 5s");
+
+        wake.close();
+        worker.join().unwrap();
+    }
+
+    /// MC-301 hypothesis check: simulates the `streamMighty` 25 events/s x 8 s (200 events) streaming workload
+    /// through `mighty_run::apply::apply` and compares `perf_meter::Pushes` counts & bytes BEFORE vs AFTER MC-301.
+    #[test]
+    fn mc301_streaming_push_volume_before_vs_after() {
+        use mighty_core::Wire as _;
+        use mighty_core::graph::MightyGraphRun;
+        use mighty_core::model::{LogEntry, RunSession, Workspace};
+        use mighty_core::time::DateTimeOffset;
+        use mighty_run::RunEvent;
+
+        const EVENTS: usize = 200; // 25 events/s * 8 s
+        const SECONDS: f64 = 8.0;
+
+        let make_initial = || {
+            let running_run = MightyGraphRun {
+                id: Some("perf-run-1".into()),
+                input: Some("Perf stream".into()),
+                status: Some("running".into()),
+                provider: Some("claude".into()),
+                root_entries: Some(vec![]),
+                agents: Some(vec![]),
+                result_entries: Some(vec![]),
+                ..MightyGraphRun::default()
+            };
+            let s1 = Arc::new(RunSession {
+                id: Some("s1".into()),
+                workspace_id: Some("w1".into()),
+                kind: Some("claude".into()),
+                provider: Some("claude".into()),
+                status: Some("running".into()),
+                title: Some("Active".into()),
+                created_at: Some("2026-12-10T00:00:00Z".into()),
+                logs: Some(vec![LogEntry::new(
+                    "u0".into(),
+                    "user",
+                    "Perf stream".into(),
+                    "2026-12-10T00:00:00Z".into(),
+                    Some("claude".into()),
+                )]),
+                graph_runs: Some(vec![running_run.clone()]),
+                ..RunSession::default()
+            });
+            let s2 = Arc::new(RunSession {
+                id: Some("s2".into()),
+                workspace_id: Some("w1".into()),
+                kind: Some("claude".into()),
+                provider: Some("claude".into()),
+                status: Some("running".into()),
+                title: Some("Background".into()),
+                created_at: Some("2026-12-10T00:00:00Z".into()),
+                logs: Some(vec![LogEntry::new(
+                    "u1".into(),
+                    "user",
+                    "Bg stream".into(),
+                    "2026-12-10T00:00:00Z".into(),
+                    Some("claude".into()),
+                )]),
+                graph_runs: Some(vec![running_run]),
+                ..RunSession::default()
+            });
+            AppSnapshot {
+                active_workspace_id: Some("w1".into()),
+                active_session_id: Some("s1".into()),
+                workspaces: Some(vec![Workspace {
+                    id: Some("w1".into()),
+                    name: Some("Perf".into()),
+                    path: Some("/tmp/perf".into()),
+                    created_at: Some("2026-12-10T00:00:00Z".into()),
+                    ..Workspace::default()
+                }]),
+                sessions: Some(vec![s1, s2]),
+                ..AppSnapshot::default()
+            }
+        };
+
+        let chunk_for = |i: usize| -> String {
+            if i.is_multiple_of(25) {
+                format!("\n### Section {}\n", i / 25 + 1)
+            } else if i.is_multiple_of(7) {
+                format!("- item {i} with `code` and **bold** words\n")
+            } else {
+                format!("Line {i}: the answer goes on with a sentence long enough to wrap in a narrow pane.\n")
+            }
+        };
+
+        // --- BEFORE MC-301 baseline simulation (per-event light `event` push + full `logs.replaced` + full `graphRuns.replaced`) ---
+        let mut before_pushes = 0u64;
+        let mut before_bytes = 0u64;
+        {
+            let mut snap = make_initial();
+            let mut text = String::new();
+            for i in 0..EVENTS {
+                text.push_str(&chunk_for(i));
+                let entry = LogEntry::new(
+                    "a1".into(),
+                    "assistant",
+                    text.clone(),
+                    format!("2026-12-10T00:00:{:02}Z", i % 60),
+                    Some("claude".into()),
+                );
+                let ev = RunEvent::entry("s1", entry);
+                snap = mighty_run::apply::apply(&snap, &ev, DateTimeOffset::now());
+
+                // 1. Old host.rs pushed a light `event` on every log event.
+                let light = RunEvent { entry: None, graph_run: None, ..ev.clone() };
+                let ev_json = format!("{{\"kind\":\"event\",\"event\":{}}}", light.to_json());
+                before_pushes += 1;
+                before_bytes += ev_json.len() as u64;
+
+                // 2. Old delta.rs sent full `LogEntry` in `logs.replaced` AND full `MightyGraphRun` in `graphRuns.replaced`.
+                let s1 = snap.session("s1").unwrap();
+                let mut out = mighty_core::json::JsonOut::new();
+                out.begin_object();
+                out.prop_str("kind", Some("delta"));
+                out.name("sessions");
+                out.begin_array();
+                out.begin_object();
+                out.prop_str("id", Some("s1"));
+                out.name("logs");
+                out.begin_object();
+                out.name("replaced");
+                out.begin_array();
+                s1.logs().last().unwrap().write(&mut out);
+                out.end_array();
+                out.end_object();
+                out.name("graphRuns");
+                out.begin_object();
+                out.name("replaced");
+                out.begin_array();
+                s1.graph_runs().last().unwrap().write_with(&mut out, false);
+                out.end_array();
+                out.end_object();
+                out.end_object();
+                out.end_array();
+                out.prop_strings("removed", Some(&Vec::<String>::new()));
+                out.end_object();
+                let old_delta = out.finish();
+                before_pushes += 1;
+                before_bytes += old_delta.len() as u64;
+            }
+        }
+
+        // --- AFTER MC-301 (no `log` event push + `appended` text suffix + nested `graphRuns.patched` + PushCoalescer) ---
+        let meter_before = crate::perf_meter::pushes();
+        let mut after_pushes = 0u64;
+        let mut after_bytes = 0u64;
+        let mut skipped_shell_rebuilds = 0usize;
+        {
+            let mut snap = make_initial();
+            let mut bridge = Bridge::default();
+            let _ = bridge.snapshot(&snap, 0);
+            let visible = HashSet::from(["s1".to_string()]);
+            let mut coalescer = PushCoalescer::default();
+            let mut text = String::new();
+            for i in 0..EVENTS {
+                text.push_str(&chunk_for(i));
+                let entry = LogEntry::new(
+                    "a1".into(),
+                    "assistant",
+                    text.clone(),
+                    format!("2026-12-10T00:00:{:02}Z", i % 60),
+                    Some("claude".into()),
+                );
+                let ev = RunEvent::entry("s1", entry);
+                snap = mighty_run::apply::apply(&snap, &ev, DateTimeOffset::now());
+                let report = bridge.flush_with_visibility(&snap, (i + 1) as u64, Some(&visible));
+                if report.only_running_list_changes {
+                    skipped_shell_rebuilds += 1;
+                }
+                if let Some(delta) = report.delta {
+                    coalescer.push(Outgoing::json("delta", None, delta));
+                }
+                if let Some(frame) = coalescer.take_frame() {
+                    crate::perf_meter::pushed(&frame.kind, frame.json.len());
+                    after_pushes += 1;
+                    after_bytes += frame.json.len() as u64;
+                }
+            }
+        }
+        let meter_after = crate::perf_meter::pushes().since(&meter_before);
+        let (meter_count, meter_bytes) = meter_after.totals();
+        assert!(meter_count >= after_pushes && meter_bytes >= after_bytes, "perf_meter records every emitted push");
+
+        // --- AFTER MC-301 on a HIDDEN background pane (200 events while s1 is active, then 1 catch-up when s2 becomes visible) ---
+        let mut hidden_pushes = 0u64;
+        let mut hidden_bytes = 0u64;
+        {
+            let mut snap = make_initial();
+            let mut bridge = Bridge::default();
+            let _ = bridge.snapshot(&snap, 0);
+            let visible_s1 = HashSet::from(["s1".to_string()]);
+            let mut text = String::new();
+            for i in 0..EVENTS {
+                text.push_str(&chunk_for(i));
+                let entry = LogEntry::new(
+                    "a2".into(),
+                    "assistant",
+                    text.clone(),
+                    format!("2026-12-10T00:00:{:02}Z", i % 60),
+                    Some("claude".into()),
+                );
+                let ev = RunEvent::entry("s2", entry);
+                snap = mighty_run::apply::apply(&snap, &ev, DateTimeOffset::now());
+                let report = bridge.flush_with_visibility(&snap, (i + 1) as u64, Some(&visible_s1));
+                if let Some(delta) = report.delta {
+                    hidden_pushes += 1;
+                    hidden_bytes += delta.len() as u64;
+                }
+            }
+            // One catch-up delta when s2 becomes visible.
+            let visible_s2 = HashSet::from(["s2".to_string()]);
+            let catchup = bridge.flush_with_visibility(&snap, EVENTS as u64, Some(&visible_s2));
+            let delta = catchup.delta.expect("catch-up delta on visibility");
+            hidden_pushes += 1;
+            hidden_bytes += delta.len() as u64;
+        }
+
+        eprintln!(
+            "MC-301 25 events/s x 8s ({EVENTS} events):\n  BEFORE (active):  {before_pushes} pushes ({:.1}/s), {before_bytes} B ({:.1} KB/s)\n  AFTER  (active):  {after_pushes} pushes ({:.1}/s), {after_bytes} B ({:.1} KB/s), shell skips: {skipped_shell_rebuilds}/{EVENTS}\n  AFTER  (hidden+1 catchup): {hidden_pushes} pushes, {hidden_bytes} B",
+            before_pushes as f64 / SECONDS,
+            before_bytes as f64 / 1024.0 / SECONDS,
+            after_pushes as f64 / SECONDS,
+            after_bytes as f64 / 1024.0 / SECONDS,
+        );
+
+        assert_eq!(before_pushes, 400, "before sent 2 pushes per streaming event (event + delta)");
+        assert_eq!(after_pushes, 200, "after sends 1 delta push per streaming event (0 redundant event pushes)");
+        assert!(after_pushes <= before_pushes / 2, "at least 50% fewer pushes");
+        assert!(after_bytes * 20 < before_bytes, "at least 20x smaller byte volume ({after_bytes} vs {before_bytes})");
+        assert!(skipped_shell_rebuilds >= EVENTS - 5, "almost all streaming ticks skip ShellModel rebuild ({skipped_shell_rebuilds})");
+        assert_eq!(hidden_pushes, 1, "hidden background pane emits 0 streaming pushes and 1 catch-up when visible");
     }
 }

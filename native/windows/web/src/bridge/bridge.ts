@@ -17,6 +17,7 @@ export class Bridge {
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
   private push: (message: PushMessage) => void = () => {};
+  private batcher: (run: () => void) => void = (run) => run();
 
   constructor(private readonly port: HostPort) {
     port.addEventListener('message', (event) => this.receive(event.data));
@@ -24,6 +25,11 @@ export class Bridge {
 
   onPush(listener: (message: PushMessage) => void): void {
     this.push = listener;
+  }
+
+  /** Wraps delivery of a host frame batch (`kind: 'batch'`) so listeners (e.g. Store) notify subscribers once per frame. */
+  onBatch(batcher: (run: () => void) => void): void {
+    this.batcher = batcher;
   }
 
   call<T = unknown>(method: string, args?: unknown): Promise<T> {
@@ -43,6 +49,20 @@ export class Bridge {
   private receive(data: unknown): void {
     if (typeof data !== 'object' || data === null || !('kind' in data)) return;
     const message = data as HostMessage;
+    if (message.kind === 'batch') {
+      if (Array.isArray(message.messages)) {
+        this.batcher(() => {
+          for (const item of message.messages) {
+            try {
+              this.receive(item);
+            } catch (error) {
+              console.error('Bridge failed to handle batched message:', error);
+            }
+          }
+        });
+      }
+      return;
+    }
     if (message.kind === 'result') {
       const waiting = this.pending.get(message.id);
       if (!waiting) return;

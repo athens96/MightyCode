@@ -16,6 +16,7 @@ import { installTokens, savedTheme } from './theme/tokens';
 import { installAutoTooltips } from './shell/autoTooltip';
 import { installReversedTapFix } from './shell/reversedTap';
 import { startLongTaskReport } from './app/longTasks';
+import { startVisibilitySync } from './app/visibility';
 import './styles.css';
 import './conversation/conversation.css';
 import './composer/composer.css';
@@ -39,6 +40,17 @@ async function start(bridge: Bridge): Promise<void> {
   // MC-193: a Mac tap-to-click that WebKit hands over reversed (with a non-Latin input source) loses its click; it is pressed anyway.
   installReversedTapFix(document);
   const store = new Store();
+  // MC-301: frame batches from the host apply all messages in order and notify store subscribers once per frame.
+  bridge.onBatch((run) => store.batch(run));
+  let resyncing = false;
+  store.subscribe(() => {
+    if (store.getState().needsResync && !resyncing) {
+      resyncing = true;
+      void bridge.call('resyncSnapshot').catch(() => {}).finally(() => {
+        resyncing = false;
+      });
+    }
+  });
   // A terminal's output and the work map's state go to the pane that listens, not through the store (panes/channel.ts). The Rust
   // host's `host` push (what it draws natively) goes to its own slice (slot/host.ts); the C# build has no such branch.
   // The Mac's menu bar pushes the items that are page UI (shell/menu.ts), in the Rust host's build only. The review queue's model
@@ -70,6 +82,8 @@ async function start(bridge: Bridge): Promise<void> {
   if (import.meta.env.MODE === 'tauri') startLongTaskReport((report) => void bridge.call('perfLongTasks', report).catch(() => {}));
   // The host sends the whole state only after this, so nothing pushed before the store listens is lost.
   await bridge.call('ready');
+  // MC-301: tell the host when the window hides or becomes visible so hidden pushes slow down and catch up on return.
+  if (import.meta.env.MODE === 'tauri') startVisibilitySync((hidden) => void bridge.call('pageVisibility', { hidden }).catch(() => {}));
 }
 
 const bridge = new Bridge(hostPort() ?? devHost());

@@ -3,14 +3,32 @@
 // `diffList` / `diffSession` are the host's rules in TypeScript: the dev host uses them, and the tests pin them.
 import type { LogEntry, MightyGraphRun, RunSession } from './models';
 
+/** MC-301: a streamed log entry whose text grew by appending `append` (and optional updated `timestamp`). */
+export interface EntryTextAppend {
+  id: string;
+  append: string;
+  timestamp?: string;
+}
+
+/** MC-301: a graph run whose only changes are list deltas on `rootEntries` and/or `resultEntries`. */
+export interface GraphRunPatch {
+  id: string;
+  rootEntries?: ListDelta<LogEntry>;
+  resultEntries?: ListDelta<LogEntry>;
+}
+
 /**
  * What happened to a list of records with ids. Without `order`: the first `drop` records went (retention trims the front),
- * the records in `replaced` took the place of the ones with their id, and `added` came after the rest. With `order` (any
- * other change: a removal inside, a reordering): the list is `order`'s ids, read from `replaced`, `added` and the old records.
+ * the records in `replaced` took the place of the ones with their id, `appended` appended text suffixes to existing entries,
+ * `patched` applied nested entry list deltas to existing graph runs, and `added` came after the rest. With `order` (any
+ * other change: a removal inside, a reordering): the list is `order`'s ids, read from `replaced`, `appended`, `patched`,
+ * `added` and the old records.
  */
 export interface ListDelta<T> {
   drop?: number;
   replaced?: T[];
+  appended?: EntryTextAppend[];
+  patched?: GraphRunPatch[];
   added?: T[];
   order?: string[];
 }
@@ -34,7 +52,7 @@ interface Identified {
 
 /** Whether a list delta says nothing. */
 export function emptyListDelta<T>(delta: ListDelta<T>): boolean {
-  return !delta.drop && !delta.replaced?.length && !delta.added?.length && !delta.order;
+  return !delta.drop && !delta.replaced?.length && !delta.appended?.length && !delta.patched?.length && !delta.added?.length && !delta.order;
 }
 
 /**
@@ -75,12 +93,47 @@ export function diffList<T extends Identified>(previous: readonly T[], next: rea
   return delta;
 }
 
-/** The list after a delta; every record it did not name keeps its object, so a view memoized on one does not draw again. */
-export function applyListDelta<T extends Identified>(previous: readonly T[], delta: ListDelta<T>): T[] {
+function applyEntryAppend<T extends Identified>(record: T, patch: EntryTextAppend): T {
+  const entry = record as unknown as LogEntry;
+  const next: LogEntry = {
+    ...entry,
+    text: (entry.text ?? '') + patch.append,
+    ...(patch.timestamp !== undefined ? { timestamp: patch.timestamp } : {}),
+  };
+  return next as unknown as T;
+}
+
+function applyRunPatch<T extends Identified>(record: T, patch: GraphRunPatch, onMismatch?: () => void): T {
+  const run = record as unknown as MightyGraphRun;
+  let next: MightyGraphRun = run;
+  if (patch.rootEntries) {
+    next = { ...next, rootEntries: applyListDelta(run.rootEntries ?? [], patch.rootEntries, onMismatch) };
+  }
+  if (patch.resultEntries) {
+    next = { ...next, resultEntries: applyListDelta(run.resultEntries ?? [], patch.resultEntries, onMismatch) };
+  }
+  return next as unknown as T;
+}
+
+/**
+ * The list after a delta; every record it did not name keeps its object, so a view memoized on one does not draw again.
+ * Calls `onMismatch` if an `appended` or `patched` target id is missing from `previous` (caller should request a full resync).
+ */
+export function applyListDelta<T extends Identified>(previous: readonly T[], delta: ListDelta<T>, onMismatch?: () => void): T[] {
   if (emptyListDelta(delta)) return previous as T[];
   if (delta.order) {
     const byId = new Map(previous.map((record) => [record.id, record]));
     for (const record of delta.replaced ?? []) byId.set(record.id, record);
+    for (const patch of delta.appended ?? []) {
+      const before = byId.get(patch.id);
+      if (before === undefined) onMismatch?.();
+      else byId.set(patch.id, applyEntryAppend(before, patch));
+    }
+    for (const patch of delta.patched ?? []) {
+      const before = byId.get(patch.id);
+      if (before === undefined) onMismatch?.();
+      else byId.set(patch.id, applyRunPatch(before, patch, onMismatch));
+    }
     for (const record of delta.added ?? []) byId.set(record.id, record);
     return delta.order.map((id) => byId.get(id)).filter((record): record is T => record !== undefined);
   }
@@ -93,6 +146,28 @@ export function applyListDelta<T extends Identified>(previous: readonly T[], del
         break;
       }
     }
+  }
+  for (const patch of delta.appended ?? []) {
+    let found = false;
+    for (let index = next.length - 1; index >= 0; index--) {
+      if (next[index]!.id === patch.id) {
+        next[index] = applyEntryAppend(next[index]!, patch);
+        found = true;
+        break;
+      }
+    }
+    if (!found) onMismatch?.();
+  }
+  for (const patch of delta.patched ?? []) {
+    let found = false;
+    for (let index = next.length - 1; index >= 0; index--) {
+      if (next[index]!.id === patch.id) {
+        next[index] = applyRunPatch(next[index]!, patch, onMismatch);
+        found = true;
+        break;
+      }
+    }
+    if (!found) onMismatch?.();
   }
   if (delta.added) for (const record of delta.added) next.push(record);
   return next;
@@ -124,17 +199,20 @@ export function diffSession(previous: RunSession | undefined, next: RunSession, 
 }
 
 /** A pane after its delta (`previous` undefined: the page did not have it, so only a whole record can make it). */
-export function applySessionDelta(previous: RunSession | undefined, delta: SessionDelta): RunSession | undefined {
+export function applySessionDelta(previous: RunSession | undefined, delta: SessionDelta, onMismatch?: () => void): RunSession | undefined {
   if (delta.session) return delta.session;
-  if (!previous) return undefined;
+  if (!previous) {
+    onMismatch?.();
+    return undefined;
+  }
   let next: RunSession = delta.set ? { ...previous, ...delta.set } : { ...previous };
   if (delta.unset) {
     const record = next as unknown as Record<string, unknown>;
     for (const key of delta.unset) if (!listFields.has(key) && key !== 'id') delete record[key];
   }
-  if (delta.logs) next = { ...next, logs: applyListDelta(previous.logs, delta.logs) };
+  if (delta.logs) next = { ...next, logs: applyListDelta(previous.logs, delta.logs, onMismatch) };
   if (delta.graphRuns) {
-    const runs = applyListDelta(previous.graphRuns ?? [], delta.graphRuns);
+    const runs = applyListDelta(previous.graphRuns ?? [], delta.graphRuns, onMismatch);
     next = { ...next, graphRuns: runs };
     if (runs.length === 0) delete next.graphRuns;
   }

@@ -190,7 +190,7 @@ Mighty 编排也适用于 Codex 和 Antigravity 窗格。默认情况下，子�
 | {{ui:delegation.child.state.ended}} | 运行结束，但没有新的报告。 |
 | {{ui:delegation.child.state.interrupted}} | 因为退出应用，运行被中断。 |
 | {{ui:delegation.child.state.failed}} | 子窗格未能启动。 |
-| {{ui:delegation.child.state.closed}} | 窗格已关闭。在丢弃之前会一直留在列表中。 |
+| {{ui:delegation.child.state.closed}} | 窗格已关闭。如果是未合并就关闭，或关闭时 worktree 被保留，它会一直留在列表中直到被丢弃；如果是合并后关闭，它会从列表中消失。 |
 
 子窗格开始新的运行时，{{ui:delegation.child.state.reported}}状态会被清除；再次报告时会使用下一个报告编号。如果子窗格没有报告就结束了，请在子窗格中再次要求它提交并写入 REPORT.md。
 
@@ -206,7 +206,7 @@ Mighty 编排也适用于 Codex 和 Antigravity 窗格。默认情况下，子�
 > [!tip]
 > 合并一个子窗格后，父窗格的分支会向前移动，所以其余子窗格通常会被 `merge` 工具以分叉为由拒绝。这时请用卡片上的{{ui:delegation.card.merge}}按钮合并。
 
-合并之后，在子窗格开始新的运行之前，即使关闭了窗格，卡片上也会保留{{ui:delegation.card.undo}}按钮。只有当父窗格的分支仍停在这次合并、父窗格空闲且没有未提交的更改时才能使用。撤销后，文件会回到合并之前的样子，窗格还开着的子窗格会重新变为{{ui:delegation.child.state.reported}}。
+合并之后，在子窗格开始新的运行之前，只要窗格还开着，卡片上就会保留{{ui:delegation.card.undo}}按钮。关闭已合并子窗格的窗格时，卡片也会从列表中消失，所以如果可能要撤销，请在关闭窗格之前撤销。只有当父窗格的分支仍停在这次合并、父窗格空闲且没有未提交的更改时才能使用。撤销后，文件会回到合并之前的样子，窗格还开着的子窗格会重新变为{{ui:delegation.child.state.reported}}。
 
 > [!note]
 > 如果合并已完成，但委派记录没能保存，卡片会告诉你。合并保持不变，记录会在下次保存时重新写入。
@@ -221,7 +221,7 @@ Mighty 编排也适用于 Codex 和 Antigravity 窗格。默认情况下，子�
 > 应用绝不会自行删除尚未合并的工作。只有你点击的丢弃才会让未合并的工作消失。
 
 ## 关闭窗格和清理 {#close}
-- **关闭已合并的子窗格时**，如果它的工作已全部合并且没有留下更改，应用会清理它的 worktree 和分支（`git branch -d`，从不强制删除）。否则只会关闭窗格，worktree 保留。
+- **关闭已合并的子窗格时**，如果它的工作已全部合并且没有留下更改，应用会清理它的 worktree 和分支（`git branch -d`，从不强制删除），该子窗格也会从侧边栏消失。否则只会关闭窗格，worktree 保留，卡片也会留下并说明保留了什么。
 - **在合并之前关闭子窗格时**，应用就不能再合并它了。卡片上只剩丢弃，分支和 worktree 会一直保留到你丢弃为止。
 - **关闭还有打开子窗格的父窗格时**，桌面应用会先询问（{{ui:delegation.parentClose.title}}）。只关闭父窗格，子窗格继续工作。
 - 父窗格已关闭的子窗格会作为卡片留在侧边栏的{{ui:delegation.tree.parentClosed}}项目下面。它们的通知保留在卡片上并显示数量，也不再接收后续指示。

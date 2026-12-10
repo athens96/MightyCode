@@ -83,6 +83,14 @@ pub fn registry() -> Registry {
         host.ready();
         Ok(Value::Null)
     });
+    methods.add("pageVisibility", |host: Arc<Host>, args| async move {
+        host.set_page_hidden(flag(&args, "hidden"));
+        Ok(Value::Null)
+    });
+    methods.add("resyncSnapshot", |host: Arc<Host>, _| async move {
+        host.resync();
+        Ok(Value::Null)
+    });
     methods.add("shellState", |host: Arc<Host>, _| async move {
         let mut view = host.view();
         Ok(serde_json::to_value(host.shell_model(&mut view)).unwrap_or(Value::Null))
