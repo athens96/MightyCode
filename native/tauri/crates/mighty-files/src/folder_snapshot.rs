@@ -58,11 +58,7 @@ pub struct SnapshotLimits {
 
 impl Default for SnapshotLimits {
     fn default() -> Self {
-        SnapshotLimits {
-            max_files: DEFAULT_MAX_FILES,
-            max_total_bytes: DEFAULT_MAX_TOTAL_BYTES,
-            max_store_bytes: DEFAULT_MAX_STORE_BYTES,
-        }
+        SnapshotLimits { max_files: DEFAULT_MAX_FILES, max_total_bytes: DEFAULT_MAX_TOTAL_BYTES, max_store_bytes: DEFAULT_MAX_STORE_BYTES }
     }
 }
 
@@ -477,10 +473,7 @@ fn scan_hashes_bounded(root: &Path, limits: SnapshotLimits, exclude_git: bool) -
                     }
                     Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {
                         let est = total_bytes.saturating_add(meta.len().max(1));
-                        return Ok(ScanHashesOutcome::Exceeded(SnapshotSkipReason::TooLarge {
-                            bytes: est,
-                            limit: limits.max_total_bytes,
-                        }));
+                        return Ok(ScanHashesOutcome::Exceeded(SnapshotSkipReason::TooLarge { bytes: est, limit: limits.max_total_bytes }));
                     }
                     Err(_) => continue,
                 }
@@ -846,10 +839,10 @@ fn read_blob(snapshot_dir: &Path, sha256: &str) -> Result<Vec<u8>, String> {
 fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt as _;
-    let from_c = CString::new(from.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in source path"))?;
-    let to_c = CString::new(to.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in destination path"))?;
+    let from_c =
+        CString::new(from.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in source path"))?;
+    let to_c =
+        CString::new(to.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in destination path"))?;
     // SAFETY: both pointers are valid NUL-terminated C strings live for the duration of the syscall.
     let rc = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
     if rc == 0 {
@@ -1024,10 +1017,9 @@ pub fn restore(store_root: &Path, id: &str, trash: &dyn FileTrash) -> Result<Res
                                 match write_file_exclusive(&target, &bytes, pre.mode) {
                                     Ok(()) => report.restored.push(change.path.clone()),
                                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                                        report.conflicts.push(RestoreConflict {
-                                            path: change.path.clone(),
-                                            reason: ConflictReason::CreatedAfterRun,
-                                        });
+                                        report
+                                            .conflicts
+                                            .push(RestoreConflict { path: change.path.clone(), reason: ConflictReason::CreatedAfterRun });
                                     }
                                     Err(e) => report.errors.push(RestoreIssue { path: change.path.clone(), message: e.to_string() }),
                                 }
@@ -1090,10 +1082,9 @@ pub fn restore(store_root: &Path, id: &str, trash: &dyn FileTrash) -> Result<Res
                             Ok(bytes) => match write_file_exclusive(&abs, &bytes, pre.mode) {
                                 Ok(()) => report.restored.push(change.path.clone()),
                                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                                    report.conflicts.push(RestoreConflict {
-                                        path: change.path.clone(),
-                                        reason: ConflictReason::CreatedAfterRun,
-                                    });
+                                    report
+                                        .conflicts
+                                        .push(RestoreConflict { path: change.path.clone(), reason: ConflictReason::CreatedAfterRun });
                                 }
                                 Err(e) => report.errors.push(RestoreIssue { path: change.path.clone(), message: e.to_string() }),
                             },
@@ -1158,10 +1149,9 @@ pub fn restore(store_root: &Path, id: &str, trash: &dyn FileTrash) -> Result<Res
                                 removed_paths.push(change.path.clone());
                             }
                             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                                report.conflicts.push(RestoreConflict {
-                                    path: old_rel.to_string(),
-                                    reason: ConflictReason::CreatedAfterRun,
-                                });
+                                report
+                                    .conflicts
+                                    .push(RestoreConflict { path: old_rel.to_string(), reason: ConflictReason::CreatedAfterRun });
                             }
                             Err(e) => report.errors.push(RestoreIssue { path: change.path.clone(), message: e.to_string() }),
                         },
@@ -1461,11 +1451,7 @@ impl DryRunGuard {
                 let guard_limits = SnapshotLimits {
                     max_files: limits.max_files,
                     max_total_bytes: limits.max_total_bytes,
-                    max_store_bytes: if limits.max_store_bytes > 0 {
-                        limits.max_store_bytes.saturating_sub(used).max(1)
-                    } else {
-                        0
-                    },
+                    max_store_bytes: if limits.max_store_bytes > 0 { limits.max_store_bytes.saturating_sub(used).max(1) } else { 0 },
                 };
                 match capture(&guard_root, &real_folder, guard_limits, SnapshotMeta::default()).map_err(DryRunArmError::Io)? {
                     CaptureOutcome::Captured { id, .. } => Ok(DryRunGuard {
@@ -1504,12 +1490,7 @@ impl DryRunGuard {
                 let post = match scan_hashes_bounded(&self.folder, self.limits, true)? {
                     ScanHashesOutcome::WithinLimits(entries) => entries,
                     ScanHashesOutcome::Exceeded(_) => {
-                        return Ok(DryRunGuardReport {
-                            clean: false,
-                            reverted: false,
-                            blocked_paths: vec![],
-                            unrecovered_paths: vec![],
-                        });
+                        return Ok(DryRunGuardReport { clean: false, reverted: false, blocked_paths: vec![], unrecovered_paths: vec![] });
                     }
                 };
                 let changes = diff_entries(&pre, &post);
