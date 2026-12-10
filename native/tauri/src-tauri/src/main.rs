@@ -183,6 +183,7 @@ mod verify;
 #[cfg(feature = "dev-harness")]
 mod verify_resources;
 mod voice;
+mod whisper_models;
 mod workmap;
 mod workspace_create;
 mod workspace_mcp;
@@ -804,6 +805,8 @@ fn main() {
             app.manage(platform.ptys.clone());
             // The app's folders, for the toolkit's store (settings/tools.rs, W6-B).
             app.manage(platform.paths.clone());
+            // MC-292: HTTPS download transport shared by app-managed Whisper model downloads.
+            app.manage(platform.update_transport.clone());
             // Completion notifications and the toast activator: registered with the OS only where the app may change the machine,
             // never in a smoke (notifications.rs).
             if host.smoke.is_none() {

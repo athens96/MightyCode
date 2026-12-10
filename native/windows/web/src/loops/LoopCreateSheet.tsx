@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices, useStoreSelector } from '../app/context';
+import { VoiceFieldMic } from '../composer/VoiceInput';
+import { insertDictatedText } from '../composer/voiceModel';
 import { DialogLoading, DialogShell } from '../dialogs/DialogShell';
 import { Icon } from '../icons/Icon';
 import { usePageOverlay } from '../shell/overlay';
@@ -264,7 +266,19 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
         </div>
       )}
       <div className="loop-create-field">
-        <label className="loop-create-label" htmlFor="loop-create-goal">{t('loop.ui.create.goal')}</label>
+        <div className="loop-create-label-row">
+          <label className="loop-create-label" htmlFor="loop-create-goal">{t('loop.ui.create.goal')}</label>
+          <VoiceFieldMic
+            fieldId="loop-goal"
+            paneId={paneId}
+            disabled={busy}
+            testId="loop-goal-mic"
+            onDictated={(spoken) => {
+              setForm((prev) => (prev ? { ...prev, goal: insertDictatedText(prev.goal, spoken).text } : prev));
+              setError(null);
+            }}
+          />
+        </div>
         <textarea
           id="loop-create-goal"
           className="loop-create-textarea"
@@ -525,7 +539,15 @@ export function LoopAfterFields({ after, busy, onChange }: { after: LoopAfter; b
       {after.judge !== 'off' && <p className="loop-create-hint" data-testid="loop-create-judge-note">{t('loop.ui.create.judgeNote')}</p>}
       {after.judge !== 'off' && (
         <>
-          <label className="loop-create-after-title" htmlFor="loop-create-rubric">{t('loop.ui.create.rubric')}</label>
+          <div className="loop-create-label-row">
+            <label className="loop-create-after-title" htmlFor="loop-create-rubric">{t('loop.ui.create.rubric')}</label>
+            <VoiceFieldMic
+              fieldId="loop-rubric"
+              disabled={busy}
+              testId="loop-rubric-mic"
+              onDictated={(spoken) => onChange({ ...after, rubric: insertDictatedText(after.rubric ?? '', spoken, null, null, RUBRIC_CHARS).text })}
+            />
+          </div>
           <textarea
             id="loop-create-rubric"
             className="loop-create-textarea"

@@ -4,6 +4,7 @@ import * as Haptics from 'expo-haptics';
 import { Icon } from '@/components/icons';
 import { Button } from '@/components/ui';
 import { language, t } from '@/lib/i18n';
+import { stopMobileReadAloud } from '@/lib/read-aloud';
 import {
   MOBILE_WAVE_BARS,
   applyMobileCodeHints,
@@ -102,6 +103,7 @@ export function useVoiceDictation({
 
   const start = useCallback(async () => {
     if (disabled || phaseRef.current !== 'idle') return;
+    stopMobileReadAloud();
     setPermissionDenied(false);
     setError(null);
     resetVisuals();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -58,6 +58,14 @@ import { PaneMarks } from '@/components/pane-marks';
 import { CompareRunsCards } from '@/components/compare-runs';
 import { compareRunsOf } from '@/lib/compare';
 import {
+  findFinalMobileAssistantEntry,
+  isMobileReadingAloud,
+  speakMobileAnswer,
+  stopMobileReadAloud,
+  subscribeMobileReadAloud,
+} from '@/lib/read-aloud';
+import { mobileVoiceSettings } from '@/lib/voice-settings';
+import {
   SessionHeader,
   SessionTitle,
   optionsFor,
@@ -91,7 +99,7 @@ import {
   prependOlderPage,
   retainDropped,
 } from '@/lib/history';
-import { t } from '@/lib/i18n';
+import { language, t } from '@/lib/i18n';
 import { runNowOf } from '@/lib/queue';
 import { pushViewing } from '@/lib/push/runtime';
 import { answeredToast, isPlanRequest, pendingPlan, planAnswerBody } from '@/lib/plan';
@@ -137,7 +145,7 @@ import {
 } from '@/store/live';
 import { showToast } from '@/store/toast';
 import { CLAUDE_ASK, filesTravel, parseAskTargets, shownAskTarget } from '@/lib/ask-targets';
-import { spacing, useStyles, usePalette, type Palette } from '@/theme';
+import { radius, spacing, useStyles, usePalette, type Palette } from '@/theme';
 
 /**
  * The host reports what actually happened, not what was asked for: "next request" on a
@@ -1414,6 +1422,24 @@ export default function SessionScreen() {
 
   // The top of the transcript holds only the history note. It is a button too, so a
   // transcript too short to scroll can still page in what came before it.
+  const voicePrefs = useSyncExternalStore(mobileVoiceSettings.subscribe, mobileVoiceSettings.get);
+  const readingAloud = useSyncExternalStore(subscribeMobileReadAloud, isMobileReadingAloud);
+  const prevRunningRef = useRef(running);
+  const lastSpokenRef = useRef<string | null>(null);
+  useEffect(() => {
+    const wasRunning = prevRunningRef.current;
+    prevRunningRef.current = running;
+    if (!voicePrefs.readAloud || !wasRunning || running) return;
+    const finalEntry = findFinalMobileAssistantEntry(entries);
+    if (!finalEntry || finalEntry.id === lastSpokenRef.current) return;
+    lastSpokenRef.current = finalEntry.id;
+    speakMobileAnswer(finalEntry.text, language());
+  }, [entries, running, voicePrefs.readAloud]);
+  useEffect(() => {
+    if (!voicePrefs.readAloud) stopMobileReadAloud();
+  }, [voicePrefs.readAloud]);
+  useEffect(() => () => stopMobileReadAloud(), [sessionId]);
+
   const headerNode = detail ? (
     <View>
       {view === 'log' && loadingOlder ? (
@@ -1604,6 +1630,22 @@ export default function SessionScreen() {
       ) : null}
 
       <View style={{ paddingBottom: (keyboardShown ? 0 : insets.bottom) + spacing.xs }}>
+        {readingAloud ? (
+          <View style={styles.readAloudBar} testID="mobile-read-aloud-bar">
+            <View style={styles.readAloudDot} />
+            <Text numberOfLines={1} style={styles.readAloudText}>
+              {t('voice.readAloud.speaking')}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={stopMobileReadAloud}
+              style={styles.readAloudStop}
+              testID="mobile-read-aloud-stop"
+            >
+              <Text style={styles.readAloudStopText}>{t('voice.readAloud.stop')}</Text>
+            </Pressable>
+          </View>
+        ) : null}
         {questionRequest?.questionnaire ? (
           <QuestionnaireCard
             key={requestKey(questionRequest)}
@@ -1839,4 +1881,33 @@ const makeStyles = (palette: Palette) =>
     olderRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm },
     olderText: { color: palette.textFaint, fontSize: 12, paddingVertical: spacing.xs },
     pullRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm, justifyContent: 'center' },
+    readAloudBar: {
+      alignItems: 'center',
+      backgroundColor: palette.surface,
+      borderColor: palette.border,
+      borderRadius: radius.md,
+      borderWidth: 1,
+      flexDirection: 'row',
+      gap: spacing.sm,
+      marginHorizontal: spacing.lg,
+      marginBottom: spacing.xs,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+    },
+    readAloudDot: {
+      backgroundColor: palette.accent,
+      borderRadius: radius.round,
+      height: 8,
+      width: 8,
+    },
+    readAloudText: { color: palette.text, flex: 1, fontSize: 12.5, fontWeight: '600' },
+    readAloudStop: {
+      backgroundColor: palette.surfaceRaised,
+      borderColor: palette.border,
+      borderRadius: radius.sm,
+      borderWidth: 1,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
+    },
+    readAloudStopText: { color: palette.text, fontSize: 12, fontWeight: '600' },
   });

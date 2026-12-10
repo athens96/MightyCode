@@ -169,10 +169,33 @@ plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$APP/Contents/Info.plis
 plutil -replace MightyUpdateManifestURL -string "$UPDATE_URL" "$APP/Contents/Info.plist"
 plutil -replace MightyUpdatePublicKey -string "$UPDATE_KEY" "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
-# The languages the app speaks, so AppKit draws its own menus in the user's language.
+# The languages the app speaks, so AppKit draws its own menus and TCC prompts in the user's language (MC-292).
 for language in ko en zh-Hans ja; do
     mkdir -p "$RESOURCES/$language.lproj"
-    printf '"CFBundleDisplayName" = "Mighty Code";\n' > "$RESOURCES/$language.lproj/InfoPlist.strings"
+    case "$language" in
+        ko)
+            MIC_DESC="음성 지시 받아쓰기 및 터미널 명령에서 마이크를 사용합니다."
+            SPEECH_DESC="음성 지시 및 받아쓰기를 텍스트로 변환하기 위해 온디바이스 음성 인식을 사용합니다."
+            ;;
+        en)
+            MIC_DESC="Mighty Code uses the microphone for voice dictation and terminal commands."
+            SPEECH_DESC="Mighty Code uses on-device speech recognition to convert voice dictation into text."
+            ;;
+        ja)
+            MIC_DESC="音声入力の書き起こしやターミナルコマンドのためにマイクを使用します。"
+            SPEECH_DESC="音声入力をテキストに変換するためにオンデバイス音声認識を使用します。"
+            ;;
+        zh-Hans)
+            MIC_DESC="Mighty Code 使用麦克风进行语音听写和终端命令。"
+            SPEECH_DESC="Mighty Code 使用设备端语音识别将语音听写转换为文本。"
+            ;;
+    esac
+    cat > "$RESOURCES/$language.lproj/InfoPlist.strings" <<EOF
+"CFBundleDisplayName" = "Mighty Code";
+"NSMicrophoneUsageDescription" = "$MIC_DESC";
+"NSSpeechRecognitionUsageDescription" = "$SPEECH_DESC";
+EOF
+    plutil -lint "$RESOURCES/$language.lproj/InfoPlist.strings" >/dev/null
 done
 ditto "$ROOT/native/licenses" "$RESOURCES/ThirdPartyLicenses"
 cp "$ROOT/assets/icons/MightyCode.icns" "$RESOURCES/MightyCode.icns"

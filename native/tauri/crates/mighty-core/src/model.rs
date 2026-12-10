@@ -81,6 +81,18 @@ pub struct AppSnapshot {
     /// MC-224: preferred fallback agent order for usage-limit handoff (subset of [`USAGE_LIMIT_PROVIDERS`]).
     /// `None` means the default order `["claude", "codex", "gemini"]`; `Some(vec![])` means none selected.
     pub usage_limit_agents: Option<Vec<String>>,
+    /// MC-292: voice input toggle (on unless false; [`AppSnapshot::voice_enabled_on`]). Saved as `voiceEnabled`.
+    pub voice_enabled: Option<bool>,
+    /// MC-292: voice recognition language (`"auto"`, `"ko-KR"`, `"en-US"`, `"ja-JP"`, `"zh-CN"`). Saved as `voiceLanguage`.
+    pub voice_language: Option<String>,
+    /// MC-292: voice engine preference (`"auto"`, `"whisper"`, `"native"`). Saved as `voiceEngine`.
+    pub voice_engine: Option<String>,
+    /// MC-292: preferred managed Whisper model id (`"base"`, `"small"`, `"large-v3-turbo"`). Saved as `voiceWhisperModel`.
+    pub voice_whisper_model: Option<String>,
+    /// MC-292: hands-free mode — auto-send after ~1.5 s of silence (off unless true; [`AppSnapshot::voice_hands_free_on`]).
+    pub voice_hands_free: Option<bool>,
+    /// MC-292: read final assistant answers aloud via speechSynthesis (off unless true; [`AppSnapshot::voice_read_aloud_on`]).
+    pub voice_read_aloud: Option<bool>,
     pub reference_bubble_width: Option<f64>,
     pub reference_bubble_height: Option<f64>,
     pub claude_direct_usage_lookup_enabled: bool,
@@ -127,6 +139,12 @@ impl Default for AppSnapshot {
             bots_enabled: None,
             usage_limit_handoff: None,
             usage_limit_agents: None,
+            voice_enabled: None,
+            voice_language: None,
+            voice_engine: None,
+            voice_whisper_model: None,
+            voice_hands_free: None,
+            voice_read_aloud: None,
             reference_bubble_width: None,
             reference_bubble_height: None,
             claude_direct_usage_lookup_enabled: false,
@@ -221,6 +239,12 @@ impl Wire for AppSnapshot {
             bots_enabled: lenient_bool(o.get("botsEnabled")),
             usage_limit_handoff: lenient_bool(o.get("usageLimitHandoff")),
             usage_limit_agents: lenient_strings(o.get("usageLimitAgents")),
+            voice_enabled: lenient_bool(o.get("voiceEnabled")),
+            voice_language: lenient_string(o.get("voiceLanguage")),
+            voice_engine: lenient_string(o.get("voiceEngine")),
+            voice_whisper_model: lenient_string(o.get("voiceWhisperModel")),
+            voice_hands_free: lenient_bool(o.get("voiceHandsFree")),
+            voice_read_aloud: lenient_bool(o.get("voiceReadAloud")),
             reference_bubble_width: lenient_double(o.get("referenceBubbleWidth")),
             reference_bubble_height: lenient_double(o.get("referenceBubbleHeight")),
             claude_direct_usage_lookup_enabled: json::boolean(o.get("claudeDirectUsageLookupEnabled"), false)?,
@@ -284,6 +308,21 @@ impl AppSnapshot {
             Some(list) => list.clone(),
             None => USAGE_LIMIT_PROVIDERS.iter().map(|p| (*p).to_string()).collect(),
         }
+    }
+
+    /// MC-292: whether voice input controls are shown (on unless explicitly switched off).
+    pub fn voice_enabled_on(&self) -> bool {
+        self.voice_enabled != Some(false)
+    }
+
+    /// MC-292: whether hands-free auto-send mode is enabled (off by default).
+    pub fn voice_hands_free_on(&self) -> bool {
+        self.voice_hands_free == Some(true)
+    }
+
+    /// MC-292: whether reading final answers aloud is enabled (off by default).
+    pub fn voice_read_aloud_on(&self) -> bool {
+        self.voice_read_aloud == Some(true)
     }
 
     /// Written with or without its `sessions` (the bridge's state text leaves them out), and with or without the graph agents'
@@ -363,6 +402,12 @@ impl AppSnapshot {
         out.prop_opt_bool("botsEnabled", self.bots_enabled);
         out.prop_opt_bool("usageLimitHandoff", self.usage_limit_handoff);
         out.prop_strings("usageLimitAgents", self.usage_limit_agents.as_ref());
+        out.prop_opt_bool("voiceEnabled", self.voice_enabled);
+        out.prop_str("voiceLanguage", self.voice_language.as_deref());
+        out.prop_str("voiceEngine", self.voice_engine.as_deref());
+        out.prop_str("voiceWhisperModel", self.voice_whisper_model.as_deref());
+        out.prop_opt_bool("voiceHandsFree", self.voice_hands_free);
+        out.prop_opt_bool("voiceReadAloud", self.voice_read_aloud);
         write_lenient_double(out, "referenceBubbleWidth", self.reference_bubble_width);
         write_lenient_double(out, "referenceBubbleHeight", self.reference_bubble_height);
         out.prop_bool("claudeDirectUsageLookupEnabled", self.claude_direct_usage_lookup_enabled);
@@ -455,6 +500,12 @@ impl AppSnapshot {
             bots_enabled,
             usage_limit_handoff,
             usage_limit_agents,
+            voice_enabled,
+            voice_language,
+            voice_engine,
+            voice_whisper_model,
+            voice_hands_free,
+            voice_read_aloud,
             reference_bubble_width,
             reference_bubble_height,
             claude_direct_usage_lookup_enabled,
@@ -489,6 +540,12 @@ impl AppSnapshot {
             && bots_enabled == &other.bots_enabled
             && usage_limit_handoff == &other.usage_limit_handoff
             && usage_limit_agents == &other.usage_limit_agents
+            && voice_enabled == &other.voice_enabled
+            && voice_language == &other.voice_language
+            && voice_engine == &other.voice_engine
+            && voice_whisper_model == &other.voice_whisper_model
+            && voice_hands_free == &other.voice_hands_free
+            && voice_read_aloud == &other.voice_read_aloud
             && same_opt_f64(*reference_bubble_width, other.reference_bubble_width)
             && same_opt_f64(*reference_bubble_height, other.reference_bubble_height)
             && *claude_direct_usage_lookup_enabled == other.claude_direct_usage_lookup_enabled

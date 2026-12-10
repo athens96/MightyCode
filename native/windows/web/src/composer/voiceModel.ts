@@ -2,6 +2,50 @@
 
 export const WAVEFORM_BAR_COUNT = 16;
 export const PTT_HOLD_THRESHOLD_MS = 260;
+/** Hands-free auto-send silence threshold (`MC-292`): stop & send after ~1.5 s of silence. */
+export const HANDS_FREE_SILENCE_MS = 1500;
+/** Minimum normalized mic level considered active speech for hands-free silence detection. */
+export const HANDS_FREE_SPEECH_LEVEL = 0.22;
+
+const WEB_SPEECH_SESSION_FATAL_ERRORS = new Set(['network', 'not-allowed', 'service-not-allowed']);
+let webSpeechFailedThisSession = false;
+
+/** Returns true for WebView2 / browser Web Speech errors indicating no usable speech service this session. */
+export function isWebSpeechSessionFatalError(errorCode: string): boolean {
+  return WEB_SPEECH_SESSION_FATAL_ERRORS.has(errorCode);
+}
+
+export function markWebSpeechFailedForSession(): void {
+  webSpeechFailedThisSession = true;
+}
+
+export function hasWebSpeechFailedForSession(): boolean {
+  return webSpeechFailedThisSession;
+}
+
+/** Test helper to clear session-scoped Web Speech failure memory. */
+export function resetWebSpeechSessionFailure(): void {
+  webSpeechFailedThisSession = false;
+}
+
+/** Extracts the missing language tag from a native Windows `language-pack-missing:<lang>` error message. */
+export function parseLanguagePackMissingError(message: string | undefined): string | null {
+  if (!message) return null;
+  const prefix = 'language-pack-missing:';
+  if (!message.startsWith(prefix)) return null;
+  const lang = message.slice(prefix.length).trim();
+  return lang.length > 0 ? lang : null;
+}
+
+/** Resolves effective BCP-47 voice language from voice settings (`auto` follows the app language). */
+export function resolveVoiceLanguage(voiceLanguage: string | undefined, appLanguage: string): string {
+  const explicit = voiceLanguage?.trim();
+  if (explicit && explicit !== 'auto') return explicit;
+  if (appLanguage.startsWith('en')) return 'en-US';
+  if (appLanguage.startsWith('ja')) return 'ja-JP';
+  if (appLanguage.startsWith('zh')) return 'zh-CN';
+  return 'ko-KR';
+}
 
 export interface ShortcutsKeyLike {
   key: string;

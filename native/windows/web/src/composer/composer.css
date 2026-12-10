@@ -239,3 +239,12 @@
   background: color-mix(in srgb, var(--err) 12%, transparent); color: var(--err-text); font-size: var(--type-small);
 }
 .composer-voice-error > span { flex: 1; }
+.composer-voice-handsfree {
+  flex: none; padding: 1px var(--space-xs); border-radius: var(--radius-segment);
+  border: var(--stroke-line) solid var(--line); background: var(--card); color: var(--accent);
+  font-size: var(--type-badge); font-weight: 600;
+}
+.composer-mic.compact { width: 24px; height: 24px; }
+.voice-field-mic { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); vertical-align: middle; }
+.voice-field-status { flex: 1 1 220px; min-width: 0; }
+.loop-create-label-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs); }

@@ -33,6 +33,15 @@ Mac では表示メニューの {{ui:menu.textBigger}}（{{kbd:⌘=}}）、{{ui:
 - その下にキーの案内があります。{{kbd:Enter}}で送信し、{{kbd:Shift+Enter}}で改行します。タブをドラッグしてほかのタブとまとめたり、端へ移して分割したりします。コマンド実行ペインは、Macではログインシェル、WindowsではPowerShell(ない場合はcmd)を開く対話型ターミナルです。
 - Issue トラッカー(GitHub、Linear、Jira、GitLab)の接続は設定ウィンドウではなく、ワークスペースごとにサイドバーのワークスペースメニューの {{ui:integrations.menu.settings}} で行います。[Issue から始める](delegation.md#issues)を参照してください。
 
+### 音声入力 {#voice}
+同じタブの{{ui:settings.voice.sectionTitle}}で音声入力と音声読み上げを設定します。エージェント入力欄({{kbd:⇧⌘M}} / Windows は {{kbd:Ctrl+Shift+M}})、ループ作成シート、ボット記憶管理の入力欄でマイクボタンを使えます。
+- {{ui:settings.voice.enabledToggle}}: 初期状態でオンです。オフにすると入力欄やシートのマイクボタンを隠します。
+- {{ui:settings.voice.languageLabel}}: 音声認識に使う言語です。初期設定ではアプリの言語に合わせ、韓国語・英語・日本語・中国語から直接選べます。
+- {{ui:settings.voice.engineLabel}}: 自動(ローカル Whisper があれば優先、なければ OS 標準エンジン)、ローカル Whisper、OS 標準エンジンから選びます。下の行に現在のエンジンがオンデバイスかサーバーかを表示します。Mac では Apple 音声認識とローカル `whisper-cli` を、Windows では Windows 音声認識を使い、Web 音声認識が使えない場合や言語パックがない場合は {{kbd:Win+H}} の案内を表示します。
+- {{ui:settings.voice.handsFreeToggle}}: 初期状態でオフです。オンにすると発話が約 1.5 秒止まったときに自動送信し、{{kbd:Esc}} でキャンセルできます。
+- {{ui:settings.voice.readAloudToggle}}: 初期状態でオフです。オンにするとエージェントの最終回答が終わったときに声で読み上げ、再生中は {{ui:voice.readAloud.stop}} ボタンで止められます。スマートフォンアプリの設定にも同じスイッチがあり、承認カードではマイクボタンで「許可」「拒否」と短く話して応答できます。
+- {{ui:settings.voice.whisperTitle}}: 公式の `whisper.cpp` モデル(`base`、`small`、`large-v3-turbo`)を設定から直接ダウンロード・削除できます。韓国語には `small` 以上を推奨します。モデルは SHA-256 検証に合格してから `~/.mightycode/models` に保存され、`whisper-cli` の検出状態も表示されます。
+
 ### バックグラウンド作業 {#background}
 同じタブの{{ui:daemon.settings.sectionTitle}}で{{ui:daemon.settings.toggle}}がオンのあいだは、アプリを終了したり自動更新で再起動したりしても、エージェントの実行とターミナルが止まりません。初期状態でオンです。
 - オンのあいだ、アプリは同じ実行ファイルをウィンドウのないバックグラウンドボットとして起動します(`MightyCode --daemon`)。データフォルダーごとに 1 つだけ実行され、その後に始めたエージェントの実行(Claude、Codex、Antigravity、pi、opencode、Hermes)とターミナルペインのシェルはバックグラウンドボットが受け持ちます。画面、履歴、承認カードはこれまでどおりアプリが描きます。

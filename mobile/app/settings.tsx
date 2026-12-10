@@ -9,7 +9,9 @@ import { liveProgressSettings } from '@/lib/push/live-progress-settings';
 import { PUSH_KINDS, type PushKind } from '@/lib/push/message';
 import { clearAllLiveProgress } from '@/lib/push/runtime';
 import { pushSettings } from '@/lib/push/settings';
+import { stopMobileReadAloud } from '@/lib/read-aloud';
 import { tabSettings } from '@/lib/tab-settings';
+import { mobileVoiceSettings } from '@/lib/voice-settings';
 import { layout, spacing, useStyles, type Palette } from '@/theme';
 
 const KIND_LABEL: Record<PushKind, string> = {
@@ -35,6 +37,7 @@ export default function SettingsScreen() {
   const settings = useSyncExternalStore(pushSettings.subscribe, pushSettings.get);
   const liveProgress = useSyncExternalStore(liveProgressSettings.subscribe, liveProgressSettings.get);
   const tabs = useSyncExternalStore(tabSettings.subscribe, tabSettings.get);
+  const voice = useSyncExternalStore(mobileVoiceSettings.subscribe, mobileVoiceSettings.get);
   const [allowed, setAllowed] = useState(true);
   // An iPhone shows the live card as a Live Activity, when the user allows them for the app (MC-286).
   const [liveActivities, setLiveActivities] = useState(() => isLiveActivitySupported());
@@ -112,6 +115,17 @@ export default function SettingsScreen() {
           caption={t('phone.settings.showBotsHint')}
           value={tabs.showBots}
           onChange={(value) => void tabSettings.setShowBots(value)}
+        />
+      </SettingsSection>
+      <SettingsSection title={t('settings.voice.sectionTitle')}>
+        <SettingSwitch
+          label={t('settings.voice.readAloudToggle')}
+          caption={t('settings.voice.readAloudDescription')}
+          value={voice.readAloud}
+          onChange={(value) => {
+            if (!value) stopMobileReadAloud();
+            void mobileVoiceSettings.setReadAloud(value);
+          }}
         />
       </SettingsSection>
       <SettingsSection title={t('settings.appInfo.sectionTitle')}>

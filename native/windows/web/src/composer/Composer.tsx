@@ -43,7 +43,7 @@ const draftRest = 300;
  */
 export function Composer({ session }: { session: RunSession }) {
   const { bridge, store, t } = useServices();
-  const { state, fill, workspaces, crossWorkspaceOn, loopsEnabled, hasLoop } = useStoreSelector(
+  const { state, fill, workspaces, crossWorkspaceOn, loopsEnabled, hasLoop, voiceEnabled, voiceHandsFree } = useStoreSelector(
     (stored) => ({
       state: stored.composers[session.id],
       fill: stored.fills[session.id],
@@ -51,6 +51,8 @@ export function Composer({ session }: { session: RunSession }) {
       crossWorkspaceOn: stored.snapshot?.crossWorkspaceLookup !== false,
       loopsEnabled: stored.loops.enabled,
       hasLoop: activeLoopForPane(stored.loops.loops, session.id) !== undefined,
+      voiceEnabled: stored.snapshot?.voiceEnabled !== false,
+      voiceHandsFree: stored.snapshot?.voiceHandsFree === true,
     }),
     shallowEqual,
   );
@@ -172,11 +174,29 @@ export function Composer({ session }: { session: RunSession }) {
     }
   }, [text, change]);
 
+  const sendRef = useRef<(second: boolean, overrideText?: string) => Promise<void>>(async () => {});
+
+  const onAutoSendDictated = useCallback((dictated: string) => {
+    const element = editor.current;
+    const currentVal = element?.value ?? text;
+    const inserted = insertDictatedText(
+      currentVal,
+      dictated,
+      element?.selectionStart,
+      element?.selectionEnd,
+      maximumDraft,
+    );
+    if (inserted.text.trim().length === 0) return;
+    void sendRef.current(false, inserted.text);
+  }, [text]);
+
   const voice = useComposerVoice({
     paneId,
     mac: onMac(),
-    disabled: !!state?.blocked,
+    disabled: !!state?.blocked || !voiceEnabled,
+    handsFree: voiceHandsFree,
     onDictated,
+    onAutoSend: onAutoSendDictated,
   });
 
   const flashQueue = useCallback(() => {
@@ -244,6 +264,7 @@ export function Composer({ session }: { session: RunSession }) {
       sending.current = false;
     }
   }, [bridge, store, t, paneId, text, state, session, cancelDraft, writeDraft, flashQueue]);
+  sendRef.current = send;
 
   const call = useCallback((method: string, args: Record<string, unknown> = {}) => {
     setError(null);
@@ -580,6 +601,7 @@ export function Composer({ session }: { session: RunSession }) {
           seconds={voice.seconds}
           permissionDenied={voice.permissionDenied}
           voiceError={voice.voiceError}
+          handsFree={voiceHandsFree}
           onStop={() => voice.stopVoice(false)}
           onCancel={() => voice.stopVoice(true)}
           onOpenSettings={voice.openPermissionSettings}
@@ -627,13 +649,15 @@ export function Composer({ session }: { session: RunSession }) {
           {(state?.primary === 'queue' || state?.primary === 'worktree') && (
             <button type="button" className="composer-stop-small" aria-label={t('composer.stop.name')} title={t('composer.stop.tooltip')} disabled={state.stopping} onClick={() => call('stop')}><Icon name="square" size={9} weight={0} fill /></button>
           )}
-          <VoiceMicButton
-            phase={voice.phase}
-            mac={onMac()}
-            disabled={!!state?.blocked}
-            onPointerDown={voice.onMicPointerDown}
-            onPointerUp={voice.onMicPointerUp}
-          />
+          {voiceEnabled && (
+            <VoiceMicButton
+              phase={voice.phase}
+              mac={onMac()}
+              disabled={!!state?.blocked}
+              onPointerDown={voice.onMicPointerDown}
+              onPointerUp={voice.onMicPointerUp}
+            />
+          )}
           {/* 실행 중 보내기: while the pane runs and words wait to go, Enter's target (대기열, or an agent's worktree) is chosen on the
               send button itself, one split control [target ▾ | ↑]; the separate worktree disc is there only while Enter queues, since in
               worktree mode the send button already does what it would. */}
