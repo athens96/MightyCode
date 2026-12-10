@@ -13,7 +13,7 @@
 //! - Uses `If-None-Match` (`ETag`) and `If-Modified-Since` (`Last-Modified`) when available and backs off exponentially
 //!   on errors up to 24 hours.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +25,7 @@ use hyper_util::rt::TokioIo;
 use mighty_core::automation::web_watch::{self, MAX_BODY_BYTES, MAX_REDIRECTS, WebMode};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use url::Url;
+use url::{Host as UrlHost, Url};
 
 use super::Job;
 use crate::host::Host;
@@ -66,10 +66,33 @@ fn validate_hop_url(raw: &str, policy: IpPolicy) -> Result<Url, String> {
     }
 }
 
+fn format_host_header(url: &Url) -> Result<String, String> {
+    let base = match url.host().ok_or_else(|| "url has no host".to_string())? {
+        UrlHost::Domain(domain) => domain.to_string(),
+        UrlHost::Ipv4(v4) => v4.to_string(),
+        UrlHost::Ipv6(v6) => format!("[{v6}]"),
+    };
+    Ok(match url.port() {
+        Some(port) => format!("{base}:{port}"),
+        None => base,
+    })
+}
+
+fn tls_server_name(url: &Url) -> Result<String, String> {
+    match url.host().ok_or_else(|| "missing TLS host".to_string())? {
+        UrlHost::Domain(domain) => Ok(domain.to_string()),
+        UrlHost::Ipv4(v4) => Ok(v4.to_string()),
+        UrlHost::Ipv6(v6) => Ok(v6.to_string()),
+    }
+}
+
 async fn resolve_and_validate(url: &Url, policy: IpPolicy) -> Result<Vec<SocketAddr>, String> {
-    let host = url.host_str().ok_or_else(|| "url has no host".to_string())?;
     let port = url.port_or_known_default().ok_or_else(|| "url has no port".to_string())?;
-    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await.map_err(|_| "DNS lookup failed".to_string())?.collect();
+    let resolved: Vec<SocketAddr> = match url.host().ok_or_else(|| "url has no host".to_string())? {
+        UrlHost::Ipv4(v4) => vec![SocketAddr::new(IpAddr::V4(v4), port)],
+        UrlHost::Ipv6(v6) => vec![SocketAddr::new(IpAddr::V6(v6), port)],
+        UrlHost::Domain(domain) => tokio::net::lookup_host((domain, port)).await.map_err(|_| "DNS lookup failed".to_string())?.collect(),
+    };
     if resolved.is_empty() {
         return Err("host did not resolve to any address".into());
     }
@@ -100,13 +123,13 @@ async fn connect_validated(url: &Url, addrs: &[SocketAddr]) -> Result<Box<dyn Io
     }
     let tcp = tcp.ok_or_else(|| "could not connect to host".to_string())?;
     if url.scheme() == "https" {
-        let host = url.host_str().ok_or_else(|| "missing TLS host".to_string())?;
+        let host = tls_server_name(url)?;
         let connector = native_tls::TlsConnector::builder()
             .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
             .build()
             .map_err(|_| "TLS initialization failed".to_string())?;
         let tls =
-            tokio_native_tls::TlsConnector::from(connector).connect(host, tcp).await.map_err(|_| "TLS handshake failed".to_string())?;
+            tokio_native_tls::TlsConnector::from(connector).connect(&host, tcp).await.map_err(|_| "TLS handshake failed".to_string())?;
         Ok(Box::new(tls))
     } else {
         Ok(Box::new(tcp))
@@ -141,23 +164,7 @@ async fn fetch_inner(raw_url: &str, etag: Option<&str>, last_modified: Option<&s
             let _ = conn.await;
         });
 
-        let host = current.host_str().unwrap_or("");
-        let host_header = match current.port() {
-            Some(port) => {
-                if host.contains(':') {
-                    format!("[{host}]:{port}")
-                } else {
-                    format!("{host}:{port}")
-                }
-            }
-            None => {
-                if host.contains(':') {
-                    format!("[{host}]")
-                } else {
-                    host.to_string()
-                }
-            }
-        };
+        let host_header = format_host_header(&current)?;
         let path_and_query = match current.query() {
             Some(q) => format!("{}?{q}", current.path()),
             None => current.path().to_string(),
@@ -272,10 +279,23 @@ pub(crate) async fn poll(
         }
         Ok(FetchAnswer::Ok { content_type, etag, last_modified, body }) => {
             super::triggers::set_problem_for(host, job, &source, "web.poll.failed", None);
+            // Parse HTML/CSS/XML on a blocking worker thread outside the global state lock.
+            let sel = selector.map(str::to_string);
+            let ct = content_type.clone();
+            let parsed =
+                tauri::async_runtime::spawn_blocking(move || web_watch::parse_response(mode, sel.as_deref(), ct.as_deref(), &body))
+                    .await
+                    .map_err(|_| "web response parsing task failed".to_string());
+            let Ok(parsed) = parsed else {
+                let wait_minutes =
+                    super::with_state(|state| state.web.entry(job.key.clone()).or_default().next_wait_minutes(every_minutes, true));
+                super::save_state(host);
+                return Duration::from_secs(u64::from(wait_minutes) * 60);
+            };
             let (events, wait_minutes) = super::with_state(|state| {
                 let entry = state.web.entry(job.key.clone()).or_default();
                 entry.update_validators(etag.as_deref(), last_modified.as_deref());
-                let events = entry.observe(url, mode, selector, keywords, content_type.as_deref(), &body);
+                let events = entry.apply_parsed(url, keywords, parsed);
                 let wait = entry.next_wait_minutes(every_minutes, false);
                 (events, wait)
             });
@@ -425,5 +445,53 @@ mod tests {
         assert!(loop_err.contains("too many redirects"), "{loop_err}");
 
         task.abort();
+    }
+
+    #[test]
+    fn ipv6_literal_url_formats_host_header_and_tls_name_without_double_brackets() {
+        let v6_default = Url::parse("https://[2606:2800:220:1:248:1893:25c8:1946]/feed.xml").unwrap();
+        assert_eq!(format_host_header(&v6_default).unwrap(), "[2606:2800:220:1:248:1893:25c8:1946]");
+        assert_eq!(tls_server_name(&v6_default).unwrap(), "2606:2800:220:1:248:1893:25c8:1946");
+
+        let v6_port = Url::parse("http://[2001:4860:4860::8888]:8080/page").unwrap();
+        assert_eq!(format_host_header(&v6_port).unwrap(), "[2001:4860:4860::8888]:8080");
+        assert_eq!(tls_server_name(&v6_port).unwrap(), "2001:4860:4860::8888");
+
+        let domain = Url::parse("https://example.com:8443/rss").unwrap();
+        assert_eq!(format_host_header(&domain).unwrap(), "example.com:8443");
+        assert_eq!(tls_server_name(&domain).unwrap(), "example.com");
+
+        let v4 = Url::parse("http://93.184.216.34/").unwrap();
+        assert_eq!(format_host_header(&v4).unwrap(), "93.184.216.34");
+        assert_eq!(tls_server_name(&v4).unwrap(), "93.184.216.34");
+    }
+
+    #[tokio::test]
+    async fn ipv6_loopback_fetch_sends_single_bracket_host_header() {
+        let Ok(listener) = TcpListener::bind("[::1]:0").await else {
+            return;
+        };
+        let port = listener.local_addr().unwrap().port();
+        let expected_host = format!("[::1]:{port}");
+        let expected_for_task = expected_host.clone();
+        let task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let read = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..read]);
+                assert!(
+                    req.contains(&format!("host: {expected_for_task}\r\n")) || req.contains(&format!("Host: {expected_for_task}\r\n")),
+                    "expected single-bracket Host header {expected_for_task}, got:\n{req}"
+                );
+                assert!(!req.contains("[["), "Host header must not double-bracket IPv6: {req}");
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let url = format!("http://[::1]:{port}/test");
+        let answer = fetch_with_policy(&url, None, None, IpPolicy::AllowLoopbackForTest).await.unwrap();
+        assert!(matches!(answer, FetchAnswer::Ok { body, .. } if body == b"ok"));
+        let _ = task.await;
     }
 }

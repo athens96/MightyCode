@@ -106,9 +106,21 @@ fn wrapped(text: &str) -> bool {
     text.starts_with("<<<")
 }
 
-/// MC-178: untrusted external text fields that must always be wrapped between `<<<` and `>>>` even when short and spaceless.
+/// MC-178: untrusted external text and filename fields that must always be wrapped between `<<<` and `>>>` even when short and spaceless.
 fn always_wrap(name: &str) -> bool {
-    matches!(name, "web.title" | "web.summary" | "web.diff" | "web.feed" | "web.author")
+    matches!(
+        name,
+        "web.title"
+            | "web.summary"
+            | "web.diff"
+            | "web.feed"
+            | "web.author"
+            | "web.url"
+            | "web.published"
+            | "file.name"
+            | "file.path"
+            | "file.relPath"
+    )
 }
 
 /// [`wrap_within`] forcing `<<<...>>>` even for short plain tokens (used for untrusted web text).
@@ -391,5 +403,22 @@ mod tests {
         assert_eq!(Policy::default().concurrency(&shell), Some(1));
         assert_eq!(Policy::default().concurrency(&recipe(&[StepKind::Develop])), Some(1), "M6");
         assert_eq!(Policy::default().concurrency(&recipe(&[StepKind::Ask])), None);
+    }
+
+    #[test]
+    fn untrusted_folder_and_web_fields_are_always_wrapped() {
+        let e = event(&[
+            ("file.name", "a.pdf"),
+            ("file.path", "/inbox/a.pdf"),
+            ("file.relPath", "a.pdf"),
+            ("web.url", "https://example.com/feed"),
+            ("web.published", "2026-12-10"),
+        ]);
+        let sent = prompt_with_event("File {{file.name}} ({{file.relPath}} / {{file.path}}) from {{web.url}} on {{web.published}}", &e);
+        assert!(sent.contains("<<<a.pdf>>>"), "{sent}");
+        assert!(sent.contains("<<</inbox/a.pdf>>>"), "{sent}");
+        assert!(sent.contains("<<<https://example.com/feed>>>"), "{sent}");
+        assert!(sent.contains("<<<2026-12-10>>>"), "{sent}");
+        assert!(sent.ends_with(WRAPPED_NOTE), "{sent}");
     }
 }

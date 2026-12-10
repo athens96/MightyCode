@@ -88,14 +88,9 @@ pub async fn sync(host: &Arc<Host>) {
         })
         .collect();
     {
+        let desired: Vec<(&str, String)> = polled.iter().map(|j| (j.key.as_str(), watch_shape(j))).collect();
         let mut tasks = lock(&watches().tasks);
-        tasks.retain(|key, (shape, task)| {
-            let keep = polled.iter().any(|j| &j.key == key && &watch_shape(j) == shape);
-            if !keep {
-                task.abort();
-            }
-            keep
-        });
+        retain_active_tasks(&mut tasks, &desired);
         for job in polled {
             if tasks.contains_key(&job.key) {
                 continue;
@@ -118,6 +113,16 @@ pub fn stop_all() {
     if let Some((_, task)) = serving {
         task.abort();
     }
+}
+
+fn retain_active_tasks(tasks: &mut HashMap<String, (String, tauri::async_runtime::JoinHandle<()>)>, desired: &[(&str, String)]) {
+    tasks.retain(|key, (shape, task)| {
+        let keep = !task.inner().is_finished() && desired.iter().any(|(k, s)| *k == key && s == shape);
+        if !keep {
+            task.abort();
+        }
+        keep
+    });
 }
 
 fn watch_shape(job: &Job) -> String {
@@ -815,5 +820,37 @@ mod tests {
         assert_eq!(old_secret_of(&kept, now).map(|(s, _)| s).as_deref(), Some("old"));
         assert!(old_secret_of(&kept, now + chrono::Duration::hours(2)).is_none());
         assert!(old_secret_of("damaged", now).is_none() && old_secret_of(&kept.replace("old", ""), now).is_none());
+    }
+
+    /// MC-178: a folder watcher that exited early (e.g. missing folder at start) is dropped by sync so it restarts.
+    #[tokio::test]
+    async fn finished_watcher_handle_is_dropped_so_sync_restarts_it() {
+        let mut tasks: HashMap<String, (String, tauri::async_runtime::JoinHandle<()>)> = HashMap::new();
+        let early_exit = tauri::async_runtime::spawn(async {});
+        let still_running = tauri::async_runtime::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        // Wait until the early-exit task finishes.
+        for _ in 0..50 {
+            if early_exit.inner().is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(early_exit.inner().is_finished(), "early-exit watcher should have completed");
+        assert!(!still_running.inner().is_finished(), "healthy watcher should still be running");
+
+        tasks.insert("folder-missing".into(), ("shape-a".into(), early_exit));
+        tasks.insert("folder-healthy".into(), ("shape-b".into(), still_running));
+
+        let desired = vec![("folder-missing", "shape-a".to_string()), ("folder-healthy", "shape-b".to_string())];
+        retain_active_tasks(&mut tasks, &desired);
+
+        assert!(!tasks.contains_key("folder-missing"), "finished watcher must be dropped so sync respawns it");
+        assert!(tasks.contains_key("folder-healthy"), "running watcher with matching shape must stay");
+
+        for (_, (_, handle)) in tasks.drain() {
+            handle.abort();
+        }
     }
 }

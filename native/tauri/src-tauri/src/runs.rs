@@ -391,6 +391,7 @@ impl Runs {
                 if let ServiceEvent::RequestStarting(request) = &event {
                     crate::accounts::on_request_starting(&pump, request);
                     crate::usage_limit::on_request_starting(&pump, request);
+                    crate::automation::folder::on_bot_run_started(&pump, &request.session_id);
                 }
                 pump.service_event(event);
                 if let Some((pane, text)) = &touched {
@@ -400,6 +401,7 @@ impl Runs {
                     let session = &notice.session;
                     crate::notifications::on_status(&pump, session, notice.status.as_deref());
                     if let Some(ended @ ("completed" | "stopped" | "error")) = notice.status.as_deref() {
+                        crate::automation::folder::on_bot_run_finished(&pump, session);
                         let handed_off_in_place = crate::usage_limit::on_run_finished(
                             &pump,
                             session,
