@@ -80,11 +80,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'tauri build failed' }
       - name: Run the perf scenario
         # The scenario itself has no limit once it runs (smoke.rs); the script stops a run after 30 minutes.
-        # MC-311: a healthy run takes ~2 minutes (~6 minutes for runs=3); 60 minutes leaves headroom for runs=3+ or slow runners.
+        # MC-314: one run takes ~14 minutes on Windows and ~19 on the Mac (both rounds of phases plus the usage stretch), so runs=3
+        # (42-57 minutes) is the most that fits in 60; runs=5 times out and keeps nothing.
         timeout-minutes: 60
         run: |
           $exe = if ($IsWindows) { 'native/tauri/target/release/MightyCode.exe' } else { 'native/tauri/target/release/MightyCode' }
           $runs = if ('${{ inputs.runs }}') { [int]'${{ inputs.runs }}' } else { 1 }
+          # MC-314: the hosted image moves under the same label (macos-26-arm64 20261130 vs 20261207 changed the Mac's add-pane
+          # time by ~90 ms), so each result keeps the image it ran on; compare runs only across the same image.
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/perf" | Out-Null
+          "$env:ImageOS $env:ImageVersion $env:RUNNER_ARCH" | Set-Content "$env:RUNNER_TEMP/perf/runner-image.txt"
           ./scripts/perf-scenario.ps1 -Executable $exe -Runs $runs -Out "$env:RUNNER_TEMP/perf"
       - name: Keep perf-result.json, perf.log and the logs
         if: always()

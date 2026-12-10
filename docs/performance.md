@@ -65,8 +65,12 @@ Mac에서는 `.app` 번들로 띄울 때와 달리 셸·CI 러너(`pwsh`, GitHub
 - `sendBlockMighty`: 호스트가 다음 애니메이션 프레임 전에 응답하고 `Motion.pendingShowAfter` 안에서 임시 블록(`[data-pending-request]`)을
   정리하더라도, 시나리오가 실제 요청 블록(`.mighty-block[data-kind="request"]`, `[data-testid=timeline-group]`, 사용자 항목)까지 함께
   감지한다. 또한 각 턴마다 `--help-demo-cli`의 마커 파일과 실행 상태·컴포저 idle 상태(`mode-send`)를 모두 확인한 뒤 다음 턴을 보낸다.
-- `.github/workflows/perf.yml`: `addPane`·`sendBlockMighty` 30초 상한이 해소되어 한 번에 약 2분(3회 약 6분)이면 끝나며,
-  실행 단계 타임아웃도 60분으로 여유를 둔다.
+- `.github/workflows/perf.yml`: `addPane`·`sendBlockMighty` 30초 상한은 해소됐다. 한 번 실행에 Windows 약 14분, Mac 약 19분이
+  걸리므로(두 차례 단계와 사용 구간 포함) 실행 단계 타임아웃 60분 안에 `runs=3`(42–57분)까지만 들어간다. `runs=5`는 시간 초과로
+  아무 결과도 남지 않는다(MC-314).
+- **러너 이미지**: 같은 `macos-26-arm64` 라벨에서도 이미지(`ImageVersion`)가 바뀌면 수치가 흔들린다(MC-314: `20261207` 이미지의
+  Mac 창 추가가 `20261130` 이미지보다 약 90 ms 빨랐다). 결과 폴더의 `runner-image.txt`를 보고 **같은 이미지끼리만** 비교한다. 전후 비교는
+  두 브랜치를 같은 시각에 함께 돌리는 것이 가장 낫다.
 
 **null이 되는 값**: Windows에는 프로세스별 깨어남 횟수를 싸게 읽을 길이 없어(문맥 전환은 스레드별, `NtQuerySystemInformation`) `wakeups`,
 `wakeupsPerSecond`, `idleWakeups`가 `null`이다. Mac의 `wakeups`는 `ri_interrupt_wkups`, `idleWakeups`는 `ri_pkg_idle_wkups`
