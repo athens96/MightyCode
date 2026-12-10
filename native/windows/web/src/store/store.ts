@@ -6,7 +6,7 @@ import type { Card } from '../cards/types';
 import type { ComposerState } from '../composer/types';
 import { applyMighty, type MightyPane } from '../mighty/types';
 import { applySessionDelta, type SessionDelta } from './delta';
-import { reconcileById, reconcileShell, reconcileValue } from './reconcile';
+import { reconcileById, reconcileValue } from './reconcile';
 import type { AgentActivity, AppSnapshot, RunEvent, RunSession, ToolPermissionRequest } from './models';
 import type { OpenDialog, ShellModel } from '../shell/types';
 import { applyNative, type NativeOpen, type TextSetting } from '../native/types';
@@ -538,10 +538,8 @@ export function reduce(state: StoreState, message: StoreMessage): StoreState {
     }
     case 'remoteLoops':
       return { ...state, remoteLoops: message.groups };
-    case 'shell': {
-      const shell = reconcileShell(state.shell, message.shell);
-      return shell === state.shell ? state : { ...state, shell };
-    }
+    case 'shell':
+      return { ...state, shell: message.shell };
     case 'dialog':
       return { ...state, dialogs: [...state.dialogs.filter((open) => open.id !== message.id), { id: message.id, dialog: message.dialog }] };
     case 'dialogClose': {
