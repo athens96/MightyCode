@@ -6,10 +6,11 @@ briefs use this file. Run each check from the repository root, or from the workt
 ```bash
 (cd native/tauri && cargo fmt --all --check \
   && cargo clippy --workspace --all-targets -- -D warnings \
-  && cargo test --workspace --no-fail-fast -- \
+  && cargo nextest run --workspace --no-fail-fast -- \
        --skip install_on_quit_waits_for_the_app_but_not_for_its_headless_children \
        --skip a_wake_calls_back_until_the_subscription_ends \
-       --skip a_windows_host_refuses_codex_and_antigravity_until_the_switch_is_on)
+       --skip a_windows_host_refuses_codex_and_antigravity_until_the_switch_is_on \
+  && cargo test --workspace --doc)
 (cd native/windows/web && npx tsc --noEmit && npx vitest run)
 (cd mobile && npx tsc --noEmit)          # only when mobile/ changed
 node scripts/check-locales.js --check
@@ -17,6 +18,9 @@ node scripts/help/build.mjs --check
 ```
 
 - The three skipped tests depend on the machine, not on the change.
+- `cargo nextest` runs the test binaries side by side, as CI does (MC-317; about a minute on the Mac where `cargo test` took 20).
+  Install it once with `brew install cargo-nextest` or `cargo install cargo-nextest --locked`. It runs no doctests, so
+  `cargo test --workspace --doc` follows it. `cargo test --workspace` with the same skips still runs every test, one binary at a time.
 - CI runs `cargo fmt --check`. A format failure blocks the release.
 - In `mobile`, errors from a stale `.expo/types` about `/loops` routes are not real. Delete `.expo/types` and run the check again.
 

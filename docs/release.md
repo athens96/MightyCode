@@ -40,7 +40,7 @@ check → version → push → ci → download → manifest → page → upload 
    | 폰 앱 | `mobile`에서 `npm run typecheck`, `npm test` — `mobile/`, `native/contracts/`, `native/tauri/crates/mighty-remote/src/push/`, `assets/icons/`가 바뀌었을 때만 | `mobile-relay-scripts.yml` mobile |
    | 릴레이·폰 업데이트 Worker | `relay`·`relay/cloudflare`·`phone-updates`의 빌드나 타입 검사와 테스트 — 그 폴더가 바뀌었을 때만 | `mobile-relay-scripts.yml` relay, relay-cloudflare, phone-updates |
    | Tauri 소스 가드 | `native-tauri.yml` guards 잡의 스크립트를 그대로 `pwsh`로 (pwsh가 없으면 건너뜀) | `native-tauri.yml` guards |
-   | Rust | `cargo fmt --all --check`(Windows에서는 패키지마다), `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --no-fail-fast -- --skip …`(`.claude/rules/checks.md`의 세 개), 테스트 뒤 고정 스타일 파일이 그대로인지 | `native-tauri.yml` tauri, `native-macos.yml` macos-rust, `native-windows.yml` rust |
+   | Rust | `cargo fmt --all --check`(Windows에서는 패키지마다), `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace --no-fail-fast -- --skip …`(`.claude/rules/checks.md`의 세 개)와 nextest가 돌리지 않는 문서 테스트 `cargo test --workspace --doc`(MC-317), 테스트 뒤 고정 스타일 파일이 그대로인지 | `native-tauri.yml` tauri, `native-macos.yml` macos-rust, `native-windows.yml` rust |
 
    "바뀌었을 때"는 `origin/main`과의 merge-base에서 작업 트리까지(커밋하지 않은 것과 새 파일 포함)다. `origin/main`이 없으면 모두 돌린다. `node_modules`가 없거나 `package-lock.json`보다 오래된 폴더(`node_modules/.package-lock.json`의 시각으로 본다)는 먼저 `npm ci`를 한다. 병합으로 새 패키지가 들어왔는데 설치하지 않으면 CI에는 없는 실패가 난다. 맥에서는 Rust 검사를 CI의 맥 잡처럼 libghostty와 함께(`MIGHTY_MAC_NATIVE=1`, `scripts/fetch-ghosttykit.sh`) 돌린다. 받지 못하면 경고하고 그것 없이 돌린다.
 

@@ -1687,8 +1687,11 @@ def preflight_checks(a, changed, log_dir):
     else:
         skips = [arg for name in RUST_TEST_SKIPS for arg in ("--skip", name)]
         checks += [
+            # MC-317: as CI runs them, nextest side by side and then the doctests nextest does not run.
             {"name": "Rust 테스트", "ci": rust_ci, "env": env,
-             "cmds": [(["cargo", "test", "--workspace", "--no-fail-fast", "--"] + skips, rust)]},
+             "cmds": [(["cargo", "nextest", "run", "--workspace", "--no-fail-fast", "--"] + skips, rust),
+                      (["cargo", "test", "--workspace", "--doc"], rust)],
+             "hint": "cargo-nextest가 없으면 `brew install cargo-nextest` 또는 `cargo install cargo-nextest --locked`로 설치하세요"},
             {"name": "고정 스타일 파일이 그대로", "ci": "native-tauri.yml tauri", "fn": frozen_styles_unchanged},
         ]
     return checks

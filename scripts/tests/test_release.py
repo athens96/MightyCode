@@ -1581,8 +1581,9 @@ class PreflightTests(unittest.TestCase):
                          "bash scripts/tests/test-ci-changes.sh", "npm run typecheck", "npm test", "npm run check",
                          "cargo fmt --all --check", "cargo clippy --workspace --all-targets -- -D warnings"]:
             self.assertIn(expected, commands)
-        test = next(c for c in commands if c.startswith("cargo test"))
-        self.assertEqual(test, "cargo test --workspace --no-fail-fast -- " + " ".join(f"--skip {n}" for n in release.RUST_TEST_SKIPS))
+        test = next(c for c in commands if c.startswith("cargo nextest"))
+        self.assertEqual(test, "cargo nextest run --workspace --no-fail-fast -- " + " ".join(f"--skip {n}" for n in release.RUST_TEST_SKIPS))
+        self.assertIn("cargo test --workspace --doc", commands)  # MC-317: nextest runs no doctests
         self.assertIn("unittest scripts/tests/test_release.py scripts/test_delegation_record.py", " ".join(commands))
         self.assertFalse(any(c.startswith("npm ci") for c in commands))  # node_modules are there
         self.assertIn("모든 검사가 통과했습니다", "\n".join(self.said))
@@ -1593,7 +1594,7 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(self.run_preflight(), 1)
         commands = self.commands()
         self.assertTrue(any(c.startswith("cargo clippy") for c in commands))
-        self.assertTrue(any(c.startswith("cargo test") for c in commands))
+        self.assertTrue(any(c.startswith("cargo nextest") for c in commands))
         said = "\n".join(self.said)
         self.assertIn("스타일 엔진 고정 — 실패", said)
         self.assertIn("Rust 형식 (cargo fmt) — 실패", said)
@@ -1608,7 +1609,7 @@ class PreflightTests(unittest.TestCase):
     def test_skip_tests_leaves_out_cargo_test_only(self):
         self.assertEqual(self.run_preflight(("preflight", "--skip-tests")), 0)
         commands = self.commands()
-        self.assertFalse(any(c.startswith("cargo test") for c in commands))
+        self.assertFalse(any(c.startswith(("cargo test", "cargo nextest")) for c in commands))
         self.assertTrue(any(c.startswith("cargo clippy") for c in commands))
         said = "\n".join(self.said)
         self.assertIn("Rust 테스트 — 건너뜀 (--skip-tests)", said)
