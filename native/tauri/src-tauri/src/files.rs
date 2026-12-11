@@ -361,15 +361,21 @@ async fn file_preview(files: Arc<Files>, locale: Locale, root: String, path: Str
 /// C# `WebImageUrl`: a picture's bytes as a data URL the page's policy allows: PNG, JPEG, GIF and WebP as they are, an SVG drawn to
 /// PNG no longer than 2,048 (NativeSvgRaster); None for any other kind, more than 8 MB, or an SVG that does not draw.
 pub fn web_image_url(data: Option<Vec<u8>>, media_type: &str) -> Option<String> {
+    use base64::Engine as _;
+    let (data, kind) = web_image_bytes(data, media_type)?;
+    Some(format!("data:{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(&data)))
+}
+
+/// [`web_image_url`]'s picture as bytes and their kind (MC-330's `mightyimage` protocol serves them as they are).
+pub fn web_image_bytes(data: Option<Vec<u8>>, media_type: &str) -> Option<(Vec<u8>, String)> {
     let mut data = data.filter(|d| d.len() <= WEB_PICTURE_BYTES)?;
     let mut kind = media_type.to_string();
     if kind == "image/svg+xml" || svg::svg_document(&data) {
         data = raster::svg_png(&data, WEB_SVG_EDGE, false).ok()?.png;
         kind = "image/png".into();
     }
-    use base64::Engine as _;
     (data.len() <= WEB_PICTURE_BYTES && matches!(kind.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp"))
-        .then(|| format!("data:{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(&data)))
+        .then_some((data, kind))
 }
 
 /// C# `WebReferenceRoot`: the folder the pane's runs work in (a delegated child's worktree folder, `DelegationPanes.RunWorkspace`);
@@ -721,7 +727,7 @@ async fn picture_action(
 
 /// The scheme the custom protocol answers on Windows: the page's own (`http`, or `https` when the window uses
 /// `use_https_scheme`, which moves every custom protocol with it).
-fn frame_scheme(app: &AppHandle) -> &'static str {
+pub(crate) fn frame_scheme(app: &AppHandle) -> &'static str {
     let page = app.get_webview_window(crate::host::WINDOW).and_then(|window| window.url().ok());
     if page.is_some_and(|url| url.scheme() == "https") { "https" } else { "http" }
 }

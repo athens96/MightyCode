@@ -89,9 +89,9 @@ pub fn state_json(state: &AppSnapshot) -> String {
     out.finish()
 }
 
-/// `WebDelta.PageSnapshot` written: the state as the page is sent it whole.
+/// `WebDelta.PageSnapshot` written: the state as the page is sent it whole (tool outputs as previews, MC-330).
 pub fn page_snapshot(state: &AppSnapshot) -> String {
-    let mut out = JsonOut::new();
+    let mut out = JsonOut::page();
     state.write_with(&mut out, true, false);
     out.finish()
 }
@@ -892,7 +892,7 @@ impl Bridge {
 
         let base_rev = self.wire_rev;
         let next_rev = base_rev + 1;
-        let mut out = JsonOut::new();
+        let mut out = JsonOut::page();
         let mut panes = 0;
         out.begin_object();
         out.prop_str("kind", Some("delta"));
@@ -1191,6 +1191,10 @@ mod tests {
         let mut e = json!({"id": format!("e{n}"), "kind": (kinds[r.below(4) as usize]), "text": format!("text {} {}", n, r.below(1000)), "timestamp": "2026-11-13T10:00:00Z"});
         if r.chance(20) {
             e["activity"] = json!({"id": format!("a{n}"), "provider": "claude", "kind": "command", "state": "completed", "summary": format!("s{}", r.below(9)), "durationMs": r.below(5000) as f64 / 4.0});
+            // MC-330: every third one with an output longer than the page's preview.
+            if n.is_multiple_of(3) {
+                e["activity"]["output"] = json!(format!("line 1\nline 2\n{}", "o".repeat(n as usize % 400)));
+            }
         }
         e
     }
@@ -1338,6 +1342,33 @@ mod tests {
             delta,
             r#"{"kind":"delta","rev":2,"baseRev":1,"sessions":[{"id":"s1","logs":{"replaced":[{"id":"e2","kind":"assistant","text":"hello","timestamp":"t"}]}}],"removed":[]}"#
         );
+    }
+
+    /// MC-330: a tool output longer than the preview reaches the page cut, with its size, in the snapshot and in a delta's added or
+    /// replaced entry; the host's state keeps it whole.
+    #[test]
+    fn tool_outputs_reach_the_page_as_previews() {
+        let long = format!("first\nsecond\n{}", "x".repeat(8000));
+        let tool = |id: &str, output: &str| {
+            json!({"id": id, "kind": "assistant", "text": "", "timestamp": "t",
+            "activity": {"id": format!("a-{id}"), "provider": "claude", "kind": "command", "state": "completed", "summary": "ls", "output": output}})
+        };
+        let state = json!({"version": 1, "workspaces": [{"id": "w1", "path": "C:\\w", "createdAt": "t"}], "sessions": [{"id": "s1", "workspaceId": "w1", "createdAt": "t",
+            "logs": [tool("e1", &long), tool("e2", "ok")]}]});
+        let mut bridge = Bridge::default();
+        let snapshot: Value = serde_json::from_str(&bridge.snapshot(&read(&state), 0)).unwrap();
+        let logs = &snapshot["snapshot"]["sessions"][0]["logs"];
+        assert_eq!(logs[0]["activity"]["output"], "first\nsecond");
+        assert_eq!(logs[0]["activity"]["outputBytes"], long.len());
+        assert_eq!(logs[0]["activity"]["outputCut"], true);
+        assert_eq!(logs[1]["activity"]["output"], "ok");
+        assert!(logs[1]["activity"].get("outputCut").is_none());
+        let mut next = state.clone();
+        next["sessions"][0]["logs"].as_array_mut().unwrap().push(tool("e3", &long));
+        next["sessions"][0]["logs"][1] = tool("e2", &long);
+        let delta = bridge.flush(&read(&next), 1).unwrap();
+        assert!(!delta.contains(&"x".repeat(100)) && delta.contains("\"outputCut\":true"), "{delta}");
+        assert!(read(&next).sessions()[0].logs()[2].activity.as_ref().and_then(|a| a.output.as_deref()) == Some(long.as_str()));
     }
 
     #[test]

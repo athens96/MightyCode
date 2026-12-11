@@ -66,7 +66,7 @@ The app's one window shows this page; there is no other front end. How to build 
   dependency), file references and questionnaires (ported from the C# Core), the windowed list (`virtual.ts`, `Conversation.tsx`). A file
   named in a conversation, a diagram block or a timeline row (`referenceClick.ts`) opens in the pane's reference bubble
   (`src/pane/ReferenceBubble.tsx`, sizing rules ported in `src/pane/reference.ts`), drawn with the files pane's preview. Host
-  methods it calls: `openUrl` (`methods.rs`), `imageData` (`mighty.rs`), `referencePreview`, `referenceOpen`, `referenceReveal`,
+  methods it calls: `openUrl` (`methods.rs`), `imageBase` and `activityOutput` (`page_logs.rs`, MC-330), `referencePreview`, `referenceOpen`, `referenceReveal`,
   `referenceSize` (`files.rs`), and `openInEditor` (⌘-click, Ctrl+click on Windows, or the bubble's button: the external editor at the
   line; `editor.rs`); the host files named here and below are under `native/tauri/src-tauri/src/`. A reply's closed `sh`/`bash`/`zsh`/`shell`/`console`/`ps1`/`powershell`/`pwsh` block gets a Run
   link (`shellBlocks.ts`, `ShellBlock.tsx`): `shellBlockRun` / `shellBlockStop` (`terminal.rs`) run it in the

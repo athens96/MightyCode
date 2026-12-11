@@ -187,8 +187,8 @@ push 수는 `host.rs`의 메시지 스레드와 `surface.rs`의 push에서 센�
 - 닫힌 창: 델타의 `removed`와 이제 통째 스냅숏(재동기화)에서 사라진 창의 페이지 기록을 모두 지운다(`store.ts` `forgetPanes`: 활동, 요청,
   컴포저, 카드, 초안 채움, Mighty 모델, 영수증, 미리보기, 자기 보내기 수, 놓은 대기열 항목). 코드 색칠 캐시·객체 URL·접힘 상태
   (`pictures/paneCleanup.ts`)는 이제 셸에서도 정리해 Mighty 보기가 없을 때도 지운다.
-- 캐시 상한: Markdown 파싱 512개·4 MB, 코드 색칠 200개·2 MB(MC-303), 대화의 그림 썸네일(data URL) 64개·24 MiB(`conversation/thumbnails.ts`,
-  전에는 개수만 64개라 바이트는 무한), 펫 프레임 8개·12 MiB.
+- 캐시 상한: Markdown 파싱 512개·4 MB, 코드 색칠 200개·2 MB(MC-303), 대화의 그림 썸네일은 MC-330부터 data URL을 들지 않고
+  주소만 든다(아래 '큰 문자열 빼기'), 펫 프레임 8개·12 MiB.
 - 창마다 대화 기록 상한은 하지 않았다. 페이지는 스냅숏의 `logs`를 그대로 들고 있고, 호스트에는 오래된 블록을 쪽으로 달라는 RPC가
   없다(배경 워크스페이스의 본문은 이미 디스크로 내린다, `body_on_disk`). 쪽 RPC와 페이지의 블록 상한은 델타·재동기화·Mighty 투영이
   모두 전체 `logs`를 가정하므로 따로 일감으로 한다. MC-329에서 했다(아래 "페이지 대화 기록 창").
@@ -208,6 +208,26 @@ Mac에서 앱이 응답하지 않을 때 다음 멈춤의 원인을 증거로 �
   핑의 시간을 다시 센다.
 - 스모크와 앱 종료 중에는 돌지 않는다. Windows에는 없다.
 - 보고서에서 `com.apple.main-thread` 스레드의 가장 깊은 공통 프레임이 메인 스레드가 기다리던 곳이다.
+
+## 큰 문자열 빼기 (MC-330)
+
+페이지의 JS 힙에 큰 문자열을 들고 있지 않는다. 휴대폰·원격 미러·CLI는 호스트 상태에서 따로 만들므로 지금처럼 전체를 받는다.
+
+- **도구 출력**: 페이지로 가는 스냅샷과 델타만 페이지용 `JsonOut::page()`로 쓴다(`delta.rs`). 이 writer는 `activity.output`이
+  미리보기보다 길면 앞 2줄(최대 240자, `mighty-core` `output_preview`)만 쓰고 `outputBytes`(전체 바이트 수)와 `outputCut: true`를 붙인다.
+  뒤에 공백만 남으면 자르지 않는다. 블록을 펼치면 페이지가 `activityOutput {paneId, entryId}`로 전체를 받는다(`page_logs.rs`, 창의 로그와
+  실행 기록의 항목에서 찾는다. 창이나 항목이 없으면 null이고, 디스크에 있는 본문은 읽지 않는다). 받는 동안은 미리보기와 "불러오는 중"
+  줄을, 실패하면 "불러오지 못했습니다"와 다시 시도 버튼을 보인다(`conversation/Entry.tsx` `WholeOutput`). 받은 출력은 창·항목·크기를
+  키로 2 MiB(UTF-16 기준) LRU에 두고 창을 닫으면 버린다(`conversation/activityOutput.ts`, `pictures/paneCleanup.ts`). 접힌 블록은
+  예전과 같다.
+- **썸네일**: 호스트의 비동기 커스텀 스킴 `mightyimage`가 그림 바이트를 바로 내보낸다(`page_logs.rs` `image_protocol`). 주소는
+  `<imageBase>/<paneId>/<hash>`이고 맥은 `mightyimage://localhost/…`, Windows는 페이지의 스킴을 따라 `http(s)://mightyimage.localhost/…`다.
+  페이지는 `imageBase` RPC로 앞부분을 한 번 받고 주소만 든다(`pictures/logImages.ts`). 처리기는 `main` 웹뷰에만 답하고, 해시(16진 64자)와
+  창 id(영문·숫자·`-`·`_`, 128자 이하)를 검사한 뒤 그 창의 로그가 그 해시로 가리키는 그림만 그림 캐시에서 읽는다. 주소의 경로는 파일
+  시스템에 닿지 않는다. 그 밖은 404다. SVG는 PNG로 그리고 8 MB를 넘으면 404, 동시에 8개까지 읽고 `nosniff`,
+  `Cache-Control: private, max-age=86400`(해시가 내용을 가리킴)을 붙인다. `<img>`는 `loading="lazy"`, `decoding="async"`이고 실패하면
+  "그림을 더 이상 찾을 수 없음"을 보인다. 그림 보기도 같은 주소를 쓴다. 예전의 `imageData` RPC와 페이지의 data URL 캐시(64개·24 MiB, `conversation/thumbnails.ts`)는 없앴다.
+  페이지 CSP의 `img-src`에 `mightyimage: http://mightyimage.localhost https://mightyimage.localhost`를 더했다.
 
 ## 페이지 대화 기록 창 (MC-329)
 

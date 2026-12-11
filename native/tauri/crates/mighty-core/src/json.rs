@@ -55,11 +55,23 @@ pub struct JsonOut {
     buf: String,
     /// The next value or name in the open container needs a comma first.
     comma: bool,
+    /// MC-330: written for the desktop page, whose tool outputs go as a preview and their size (`AgentActivity::write`).
+    page: bool,
 }
 
 impl JsonOut {
     pub fn new() -> Self {
         JsonOut::default()
+    }
+
+    /// MC-330: a writer for the desktop page's snapshot and deltas: tool outputs longer than a preview are cut to it.
+    pub fn page() -> Self {
+        JsonOut { page: true, ..JsonOut::default() }
+    }
+
+    /// Whether this writer is the desktop page's ([`JsonOut::page`]).
+    pub fn for_page(&self) -> bool {
+        self.page
     }
 
     pub fn finish(self) -> String {

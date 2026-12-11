@@ -92,6 +92,7 @@ mod native;
 mod notices;
 mod notifications;
 mod ouroboros;
+mod page_logs;
 mod pane_worktree;
 mod panes;
 #[cfg(feature = "dev-harness")]
@@ -708,6 +709,8 @@ fn main() {
     let app = builder
         // HTML previews' folders, each under a host of its own, for the page's sandboxed frame (files.rs).
         .register_asynchronous_uri_scheme_protocol(files::PROTOCOL, files::protocol)
+        // MC-330: a pane's log pictures as bytes, for the page's thumbnails and picture viewer (page_logs.rs).
+        .register_asynchronous_uri_scheme_protocol(page_logs::IMAGE_PROTOCOL, page_logs::image_protocol)
         .setup(move |app| {
             let (state, banner, log, smoke) = parts.take().expect("setup runs once");
             let version = app.package_info().version.to_string();
@@ -1020,6 +1023,7 @@ mod tests {
         let csp = security["csp"].as_str().expect("app.security.csp must be a policy string");
         assert!(csp.contains("default-src 'self'"));
         assert!(csp.contains("frame-src http://*.html.mighty.invalid mightyhtml:"));
+        assert!(csp.contains("img-src 'self' data: mightyimage: http://mightyimage.localhost https://mightyimage.localhost;"), "MC-330");
         assert!(csp.contains("object-src 'none'"));
         assert!(csp.contains("connect-src 'self' ipc: http://ipc.localhost"));
         assert!(security["devCsp"].is_null());

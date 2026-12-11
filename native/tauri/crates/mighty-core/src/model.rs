@@ -3123,10 +3123,41 @@ impl Wire for AgentActivity {
         out.prop_str("state", Some(&self.state));
         out.prop_str("summary", Some(&self.summary));
         out.prop_str("toolName", self.tool_name.as_deref());
-        out.prop_str("output", self.output.as_deref());
+        // MC-330: the desktop page gets a preview and the full size; it asks for the rest when the block is unfolded. A failed call's
+        // output goes whole: the page reads it for a denied approval (mighty/audit.ts).
+        match self
+            .output
+            .as_deref()
+            .filter(|_| out.for_page() && self.state != "error")
+            .and_then(|o| output_preview(o).map(|p| (p, o.len())))
+        {
+            Some((preview, bytes)) => {
+                out.prop_str("output", Some(preview));
+                out.prop_int("outputBytes", bytes as i64);
+                out.prop_bool("outputCut", true);
+            }
+            None => out.prop_str("output", self.output.as_deref()),
+        }
         out.prop_opt_float("durationMs", self.duration_ms);
         out.end_object();
     }
+}
+
+/// MC-330: the most lines and characters of a tool output the desktop page is sent before the block is unfolded.
+pub const OUTPUT_PREVIEW_LINES: usize = 2;
+pub const OUTPUT_PREVIEW_CHARS: usize = 240;
+
+/// MC-330: the start of `output` the page is sent (its first [`OUTPUT_PREVIEW_LINES`] lines, at most [`OUTPUT_PREVIEW_CHARS`]
+/// characters), or None when the whole output fits.
+pub fn output_preview(output: &str) -> Option<&str> {
+    let mut end = output.len();
+    if let Some((index, _)) = output.match_indices('\n').nth(OUTPUT_PREVIEW_LINES - 1) {
+        end = index;
+    }
+    if let Some((index, _)) = output.char_indices().nth(OUTPUT_PREVIEW_CHARS) {
+        end = end.min(index);
+    }
+    (!output[end..].trim().is_empty()).then(|| &output[..end])
 }
 
 /// C# `AgentImageRef(Hash, MediaType, Width, Height, Bytes, Source, Path?)`.
@@ -3661,6 +3692,44 @@ impl PaneLayoutNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MC-330: the page's writer cuts a long tool output to its first two lines (240 characters at most) and names its size; every
+    /// other writer (the state file, the phone, the CLI) keeps it whole.
+    #[test]
+    fn the_page_gets_a_tool_output_preview_and_its_size() {
+        assert_eq!(output_preview("one\ntwo\nthree"), Some("one\ntwo"));
+        assert_eq!(output_preview("one\ntwo\n"), None, "a trailing line break alone is not cut");
+        assert_eq!(output_preview("short"), None);
+        let long = "가".repeat(300);
+        assert_eq!(output_preview(&long).map(|p| p.chars().count()), Some(OUTPUT_PREVIEW_CHARS), "cut on a character");
+        let activity = AgentActivity {
+            id: "a".into(),
+            provider: "claude".into(),
+            kind: "command".into(),
+            state: "completed".into(),
+            summary: "ls".into(),
+            tool_name: None,
+            output: Some(format!("first\nsecond\n{}", "x".repeat(5000))),
+            duration_ms: None,
+        };
+        let mut page = JsonOut::page();
+        activity.write(&mut page);
+        let page: Value = serde_json::from_str(&page.finish()).unwrap();
+        assert_eq!(page["output"], "first\nsecond");
+        assert_eq!(page["outputBytes"], 5013);
+        assert_eq!(page["outputCut"], true);
+        let whole: Value = serde_json::from_str(&activity.to_json()).unwrap();
+        assert_eq!(whole["output"].as_str().map(str::len), Some(5013));
+        assert!(whole.get("outputCut").is_none() && whole.get("outputBytes").is_none());
+        let failed = AgentActivity { state: "error".into(), ..activity.clone() };
+        let mut page = JsonOut::page();
+        failed.write(&mut page);
+        assert_eq!(page.finish(), failed.to_json(), "a failed call's output goes whole (the page looks for a denial in it)");
+        let short = AgentActivity { output: Some("ok".into()), ..activity };
+        let mut page = JsonOut::page();
+        short.write(&mut page);
+        assert_eq!(page.finish(), short.to_json(), "an output that fits goes as it is");
+    }
 
     fn said(id: &str, text: &str, phase: Option<MessagePhase>) -> LogEntry {
         LogEntry { phase, ..LogEntry::new(id.into(), "assistant", text.into(), "2026-12-11T00:00:00Z".into(), Some("codex".into())) }

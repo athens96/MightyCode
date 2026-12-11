@@ -2,8 +2,8 @@
 //! [`flush`] projects each shown pane at most once per 120 ms tick (a pane whose record changed, one a page method marked, and every
 //! one each eighth tick) with mighty-graph's `view::project` and sends only what changed (`MightyPushes`); the page's methods change
 //! the pane's record or its view's state (`MightyPane`) and mark it. The result files a projection names are looked through off the
-//! page's thread and handed back (`LookThroughResultFiles`); a step's pictures and a log picture are read from the picture cache, the
-//! workspace or the inline data (`mightyImages`, `imageData`).
+//! page's thread and handed back (`LookThroughResultFiles`); a step's pictures are read from the picture cache, the workspace or the
+//! inline data (`mightyImages`). A log picture is served on page_logs.rs's protocol (MC-330).
 //!
 //! The session record's older requests and the history block's words come from history.rs (`mightyLoadOlder` reads the next chunk); the
 //! background runs' last output lines from tails.rs (`BackgroundOutputFor`); the background Ouroboros executions' blocks from
@@ -29,7 +29,7 @@ use crate::host::{Host, Registry, View, lock};
 use crate::methods::{flag, number, text};
 use crate::panes::{self, ensure};
 
-/// The largest picture the page is sent (`imageData`, C#'s 8 MB).
+/// The largest picture the page is sent (`mightyImages`, C#'s 8 MB).
 const IMAGE_LIMIT: usize = 8 * 1024 * 1024;
 
 /// The image path rule (`AgentImagePaths.Locate`) as mighty-graph reads it: mighty-composer's reading of the file system.
@@ -401,20 +401,5 @@ pub fn register(methods: &mut Registry) {
             crate::ouroboros::open(&host, &id, &key).await;
         }
         Ok(Value::Null)
-    });
-    // A pane's log picture by its hash, as a data URL (C# `imageData`); an SVG drawn to PNG as C# draws it.
-    methods.add("imageData", |host: Arc<Host>, args| async move {
-        let Some(hash) = text(&args, "hash").map(str::to_string) else { return Ok(Value::Null) };
-        let image = {
-            let view = host.view();
-            let Some(pane) = text(&args, "paneId").and_then(|id| view.snapshot.session(id)).cloned() else { return Ok(Value::Null) };
-            pane.logs().iter().flat_map(|e| e.images.iter().flatten().flatten()).find(|i| i.hash.as_deref() == Some(hash.as_str())).cloned()
-        };
-        let Some(image) = image else { return Ok(Value::Null) };
-        let cache = host.engine()?.images.clone();
-        let kind = image.media_type.clone().unwrap_or_else(|| "image/png".into());
-        // Read and (an SVG) drawn off the page's thread, the drawing bounded as any untrusted one.
-        let url = crate::files::bounded(move || image_url(cache.data(&image), &kind)).await.flatten();
-        Ok(url.map_or(Value::Null, Value::from))
     });
 }

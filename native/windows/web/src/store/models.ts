@@ -111,7 +111,12 @@ export interface AgentActivity {
   state: string;
   summary: string;
   toolName?: string;
+  /** The output, or on the desktop page only its first lines when {@link outputCut} (MC-330). */
   output?: string;
+  /** MC-330: the whole output's size in bytes, when the page got a preview. */
+  outputBytes?: number;
+  /** MC-330: `output` is a preview; `activityOutput` sends the whole one. */
+  outputCut?: boolean;
   durationMs?: number;
 }
 

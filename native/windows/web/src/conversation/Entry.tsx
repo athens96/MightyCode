@@ -8,7 +8,8 @@ import { Icon } from '../icons/Icon';
 import { parseQuestionnaire } from './questionnaire';
 import { leadingNotices } from './delegationNotice';
 import { NoticeChip } from './NoticeChip';
-import { keepThumbnail, keptThumbnail } from './thumbnails';
+import { cachedOutput, outputKey, rememberOutput } from './activityOutput';
+import { imageBase, logImageUrl } from '../pictures/logImages';
 
 export interface EntryProps {
   entry: LogEntry;
@@ -85,7 +86,7 @@ function Reply({ entry, paneId, provider }: { entry: LogEntry; paneId: string; p
  * A tool call (AgentTranscript.ToolChip): its state square, name, summary in mono, duration, the state word while live or
  * failed, and the link that folds its output in and out.
  */
-function ToolChip({ entry, activity, live, expanded, onToggle }: EntryProps & { activity: AgentActivity }) {
+function ToolChip({ entry, paneId, activity, live, expanded, onToggle }: EntryProps & { activity: AgentActivity }) {
   const { t } = useServices();
   const name = activity.toolName?.trim() ?? '';
   const detail = activity.summary.length === 0 ? (name.length === 0 ? t('transcript.tool.fallback') : '') : activity.summary;
@@ -93,7 +94,9 @@ function ToolChip({ entry, activity, live, expanded, onToggle }: EntryProps & { 
   const failed = activity.state === 'error';
   const state = live || failed ? t(toolStateKey(activity.state)) : null;
   const square = activity.state === 'completed' ? 'done' : failed ? 'err' : live && activity.state === 'waiting' ? 'wait' : live && activity.state === 'running' ? 'run' : 'stop';
-  const output = activity.output?.trim() ? activity.output : null;
+  // MC-330: a cut output is a preview of a longer one the host sends when the block is unfolded.
+  const cut = activity.outputCut === true;
+  const output = cut || activity.output?.trim() ? activity.output ?? '' : null;
   return (
     <div className="entry entry-tool" data-entry-kind="tool" data-tool-state={activity.state}>
       <div className={'tool-chip' + (failed ? ' failed' : '')}>
@@ -111,8 +114,62 @@ function ToolChip({ entry, activity, live, expanded, onToggle }: EntryProps & { 
           </button>
         )}
       </div>
-      {output && expanded && <CodeBlock text={output} />}
+      {output !== null && expanded && (cut ? <WholeOutput paneId={paneId} entryId={entry.id} preview={output} bytes={activity.outputBytes} /> : <CodeBlock text={output} />)}
     </div>
+  );
+}
+
+/**
+ * MC-330: an unfolded output the host sent as a preview: the whole one asked for (`activityOutput`) and drawn once it came; till
+ * then the preview with a line saying it comes, or that it did not with a retry.
+ */
+function WholeOutput({ paneId, entryId, preview, bytes }: { paneId: string; entryId: string; preview: string; bytes?: number }) {
+  const { bridge, t } = useServices();
+  const key = outputKey(paneId, entryId, bytes);
+  const [whole, setWhole] = useState<{ key: string; text: string } | null>(() => {
+    const text = cachedOutput(key);
+    return text === undefined ? null : { key, text };
+  });
+  const [failed, setFailed] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (whole?.key === key) return;
+    const text = cachedOutput(key);
+    if (text !== undefined) {
+      setWhole({ key, text });
+      return;
+    }
+    let live = true;
+    setFailed(null);
+    bridge.call<string | null>('activityOutput', { paneId, entryId })
+      .then((value) => {
+        if (!live) return;
+        if (typeof value !== 'string') { setFailed(key); return; }
+        rememberOutput(key, value);
+        setWhole({ key, text: value });
+      }, () => { if (live) setFailed(key); });
+    return () => {
+      live = false;
+    };
+  }, [attempt, bridge, entryId, key, paneId, whole?.key]);
+  // An output that grew keeps the one already drawn until the longer one came.
+  if (whole) return <CodeBlock text={whole.text} />;
+  return (
+    <>
+      {preview.trim() && <CodeBlock text={preview} />}
+      {failed === key ? (
+        <div className="tool-output-note failed" role="status">
+          <span className="tool-output-dot" aria-hidden="true" />
+          <span>{t('transcript.tool.outputFailed')}</span>
+          <button type="button" className="tool-disclosure" onClick={() => setAttempt((n) => n + 1)}>{t('transcript.tool.outputRetry')}</button>
+        </div>
+      ) : (
+        <div className="tool-output-note" role="status">
+          <span className="tool-output-dot" aria-hidden="true" />
+          <span>{t('transcript.tool.outputLoading')}</span>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -139,35 +196,33 @@ function Pictures({ entry, paneId }: { entry: LogEntry; paneId: string }) {
   );
 }
 
-
 /**
- * A thumbnail at most 480 × 640, never larger than the picture; `images.loading` until it came, `images.missing` if it did not.
+ * A thumbnail at most 480 × 640, never larger than the picture, drawn from the host's `mightyimage` address (MC-330: the page holds
+ * the address, not the picture); `images.loading` until the address is known, `images.missing` if the picture does not load.
  * A click, Enter or Space opens it in the picture viewer (MainWindow.TranscriptImages.cs OpenTranscriptImage).
  */
 function Thumbnail({ image, paneId }: { image: AgentImageRef; paneId: string }) {
   const { bridge, store, t } = useServices();
-  const [data, setData] = useState<string | null | undefined>(() => keptThumbnail(image.hash));
+  const [root, setRoot] = useState<string | null | undefined>(undefined);
+  const [broken, setBroken] = useState(false);
   useEffect(() => {
-    if (data !== undefined) return;
     let live = true;
-    bridge.call<string | null>('imageData', { paneId, hash: image.hash })
-      .catch(() => null)
-      .then((value) => {
-        keepThumbnail(image.hash, value ?? null);
-        if (live) setData(value ?? null);
-      });
+    void imageBase(bridge).then((value) => {
+      if (live) setRoot(value);
+    });
     return () => {
       live = false;
     };
-  }, [bridge, data, image.hash, paneId]);
-  if (data === undefined) return <div className="image-note">{t('images.loading')}</div>;
-  if (data === null) return <div className="image-note">{t('images.missing')}</div>;
+  }, [bridge]);
+  if (root === undefined) return <div className="image-note">{t('images.loading')}</div>;
+  if (root === null || broken || !image.hash) return <div className="image-note">{t('images.missing')}</div>;
+  const url = logImageUrl(root, paneId, image.hash);
   const scale = Math.min(1, 480 / Math.max(1, image.width), 640 / Math.max(1, image.height));
   const size = image.width > 0 && image.height > 0 ? { width: Math.round(image.width * scale), height: Math.round(image.height * scale) } : undefined;
-  const open = () => store.dispatch({ kind: 'picture', picture: { url: data, alt: image.source, source: { paneId, hash: image.hash } } });
+  const open = () => store.dispatch({ kind: 'picture', picture: { url, alt: image.source, source: { paneId, hash: image.hash } } });
   return (
     <button type="button" className="thumbnail-button" data-testid="thumbnail" title={t('tooltip.entry.openImage', { source: image.source })} aria-label={t('images.entry.one', { source: image.source })} onClick={open}>
-      <img className="thumbnail" src={data} alt={image.source} style={size} draggable={false} />
+      <img className="thumbnail" src={url} alt={image.source} style={size} draggable={false} loading="lazy" decoding="async" onError={() => setBroken(true)} />
     </button>
   );
 }
