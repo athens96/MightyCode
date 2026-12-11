@@ -334,7 +334,9 @@ jobs:
     # The release candidate in the 0.4.x shape (W9 plan §1.6, D10, D13, D15): the layout the C# app used, here from
     # the Rust one, under the same artifact names. Built and kept as Actions artifacts only; nothing is uploaded anywhere else.
     name: Package ${{ matrix.architecture }}
-    needs: tauri
+    # No `needs: tauri`: the package builds, checks and smokes on its own and reads nothing the tests leave, and waiting for the
+    # whole matrix held the Windows packages behind the Mac's tests (0.7.7's PR: Tauri windows done 18:35, packaging started
+    # 18:51 after Tauri macos). It runs beside them from the start, as package-macos does (MC-318).
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
