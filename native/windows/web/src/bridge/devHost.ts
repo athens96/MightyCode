@@ -8,6 +8,7 @@ import type { ShellModel } from '../shell/types';
 import type { Criterion, LoopImprove, LoopLimits, LoopRecord } from '../loops/types';
 import type { LoopRoundsAnswer } from '../loops/rounds';
 import { devWorkMap } from './devWorkMap';
+import { logText } from '../pane/log';
 
 const noCounts = { questions: 0, permissions: 0, errors: 0, running: 0, done: 0, stopped: 0, idle: 0 };
 
@@ -420,6 +421,14 @@ export function devHost(): HostPort {
         loops = loops.filter((l) => !(ids.includes(l.id) && l.completedAt));
         send({ kind: 'result', id: call.id, ok: true, value: { deleted: before - loops.length } });
         pushLoops();
+        return;
+      }
+      // MC-329: the dev host sends every entry (no log window), and copies the log from its own state.
+      if (call.method === 'paneLogText') {
+        const pane = snapshot.sessions.find((session) => session.id === args.paneId);
+        const text = pane ? logText(pane.logs, pane.provider, (key) => key) : '';
+        if ((call.args as { copy?: boolean } | undefined)?.copy) void navigator.clipboard?.writeText(text).catch(() => {});
+        send({ kind: 'result', id: call.id, ok: true, ...((call.args as { copy?: boolean } | undefined)?.copy ? {} : { value: text }) });
         return;
       }
       const value = call.method === 'getLocale' ? { preference: 'system', language: navigator.language.split('-')[0] ?? 'en' } : call.method === 'shellState' ? devShell(snapshot) : call.method === 'workMapState' ? devWorkMap() : null;
