@@ -117,4 +117,29 @@ describe('MC-292 desktop voice helpers', () => {
     unsub();
     expect(changes).toEqual([true, false, true, false]);
   });
+
+  it('stops a pane\'s own answer only, and ignores the late end of a cancelled answer (MC-292)', () => {
+    const ends: Array<() => void> = [];
+    const cancel = vi.fn();
+    setTestSpeechSynthesisDriver({ speak: (_text, _lang, onEnd) => { ends.push(onEnd); return true; }, cancel });
+
+    expect(speakAnswer('first answer', 'en-US', 'pane-a')).toBe(true);
+    cancel.mockClear();
+    stopReadAloud('pane-b');
+    expect(cancel).not.toHaveBeenCalled();
+    expect(isReadingAloud()).toBe(true);
+
+    // pane-b's answer replaces pane-a's; pane-a's cancelled utterance ends late and leaves pane-b's reading.
+    expect(speakAnswer('second answer', 'en-US', 'pane-b')).toBe(true);
+    ends[0]?.();
+    expect(isReadingAloud()).toBe(true);
+    stopReadAloud('pane-a');
+    expect(isReadingAloud()).toBe(true);
+    stopReadAloud('pane-b');
+    expect(isReadingAloud()).toBe(false);
+
+    expect(speakAnswer('third answer', 'en-US', 'pane-a')).toBe(true);
+    stopReadAloud();
+    expect(isReadingAloud()).toBe(false);
+  });
 });

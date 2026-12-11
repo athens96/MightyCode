@@ -7,6 +7,8 @@
 // catalogue below, the rest kept as raw rows), the ops in words, a sentence saying what the bot will do; what a trigger does and
 // its policy belong to the 얼마나 맡길까요 step.
 
+import { scheduleWords } from './botTime';
+
 export type EasyPermissionId = 'readOnly' | 'folderOnly' | 'freeConfirm';
 
 export interface WizardEasyPermission {
@@ -464,7 +466,7 @@ export function stepProblem(step: Step, template: WizardTemplate, choices: Wizar
   if (step === 'prompt' && template.jobs.length > 0 && choices.prompt.trim() === '') return 'bot.wizard.prompt.needed';
   if (step === 'where') return whereProblem(template, choices);
   if (step === 'who' && choices.agent.trim().length === 0) return 'bot.wizard.needsAgent';
-  if (step === 'when' && choices.times.some((rule, index) => rule !== null && choices.jobs[index] !== false && rule.days.length === 0)) return 'bot.wizard.time.noDays';
+  if (step === 'when' && choices.times.some((rule, index) => rule !== null && rule.kind !== 'cron' && choices.jobs[index] !== false && rule.days.length === 0)) return 'bot.wizard.time.noDays';
   if (step === 'when') {
     // MC-99: a rule of a job left on that cannot be made; MC-104: only its conditions here, what it does in 얼마나 맡길까요.
     const rule = choices.rules.find((r, index) => r !== null && choices.jobs[index] !== false && conditionsProblem(r.conditions) !== null);
@@ -792,10 +794,13 @@ export function validWebUrl(raw: string): boolean {
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
   if (parsed.username || parsed.password) return false;
+  const bracketed = /^\[.*\]$/.test(parsed.hostname);
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return false;
   if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return false;
-  if (host === '::1' || host === '::' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) return false;
+  // Loopback, unique-local (fc00::/7) and link-local IPv6 literals only: fdroid.org or fcc.gov are names, not addresses.
+  const ipv6 = bracketed || host.includes(':');
+  if (ipv6 && (host === '::1' || host === '::' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd'))) return false;
   return true;
 }
 
@@ -841,7 +846,7 @@ export function extraWords(job: ExtraJob, t: Translate): string {
  *  MC-104: a trigger's conditions checked here, what it does in 얼마나 맡길까요). */
 export function extraProblem(choices: WizardChoices): string | null {
   for (const job of choices.extra) {
-    if (job.kind === 'schedule' && job.rule.days.length === 0) return 'bot.wizard.time.noDays';
+    if (job.kind === 'schedule' && job.rule.kind !== 'cron' && job.rule.days.length === 0) return 'bot.wizard.time.noDays';
     if (job.kind === 'github' && job.repo.trim() && !validRepo(job.repo)) return 'bot.new.needsRepo';
     if (job.kind === 'github' && !job.repo.trim() && needsOwnRepo(choices.where) && !validRepo(choices.repo)) return 'bot.wizard.repo.needed';
     if (job.kind === 'bot' && job.bot.trim().replace(/^@/, '').trim() === '') return 'bot.wizard.extra.needsBot';
@@ -898,10 +903,12 @@ export function extraRequest(job: ExtraJob): Record<string, unknown> {
 
 type Translate = (key: string, subs?: Readonly<Record<string, string | number>>) => string;
 
-/** At a time on some days (`M H * * D`), or every N minutes between two hours on some days (`*\/N H1-H2 * * D`); days 0 (Sunday)–6. */
+/** At a time on some days (`M H * * D`), or every N minutes between two hours on some days (`*\/N H1-H2 * * D`); days 0 (Sunday)–6.
+ *  MC-177: or a drafted cron line the wizard cannot edit (`0 *\/2 * * *`, `0 9 1 * *`), kept as it is until the person picks a time. */
 export type TimeRule =
   | { kind: 'at'; hour: number; minute: number; days: number[] }
-  | { kind: 'every'; minutes: number; from: number; to: number; days: number[] };
+  | { kind: 'every'; minutes: number; from: number; to: number; days: number[] }
+  | { kind: 'cron'; cron: string };
 
 /** The week as the wizard lists it, Monday first. */
 export const weekOrder = [1, 2, 3, 4, 5, 6, 0] as const;
@@ -964,6 +971,7 @@ export function parseCron(cron: string): TimeRule | null {
 }
 
 export function toCron(rule: TimeRule): string {
+  if (rule.kind === 'cron') return rule.cron;
   const days = daysField(rule.days);
   return rule.kind === 'at' ? `${rule.minute} ${rule.hour} * * ${days}` : `*/${rule.minutes} ${rule.from}-${rule.to} * * ${days}`;
 }
@@ -981,6 +989,7 @@ export function daysWords(days: readonly number[], t: Translate): string {
 }
 
 export function timeWords(rule: TimeRule, t: Translate): string {
+  if (rule.kind === 'cron') return scheduleWords(rule.cron, t);
   const days = daysWords(rule.days, t);
   return rule.kind === 'at'
     ? t('bot.wizard.time.at', { days, time: clock(rule.hour, rule.minute) })
@@ -1059,7 +1068,9 @@ export function choicesFromDraft(model: WizardModel, draft: DraftSpec): WizardCh
   const where: WizardWhere = matchedWs ? matchedWs.id : independentHere;
   const extra: ExtraJob[] = [];
   for (const s of draft.schedules ?? []) {
-    const rule = (s.cron ? parseCron(s.cron) : null) ?? { kind: 'at' as const, hour: 9, minute: 0, days: [1, 2, 3, 4, 5] };
+    // A cron line the wizard cannot edit goes on as the draft card said it (MC-177), never as weekdays at 9.
+    const cron = s.cron?.trim() ?? '';
+    const rule: TimeRule = cron ? parseCron(cron) ?? { kind: 'cron', cron } : { kind: 'at', hour: 9, minute: 0, days: [1, 2, 3, 4, 5] };
     extra.push({ kind: 'schedule', rule, prompt: s.prompt ?? '' });
   }
   for (const tr of draft.triggers ?? []) {

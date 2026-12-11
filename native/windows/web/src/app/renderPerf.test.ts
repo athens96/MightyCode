@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { ServicesContext, useStoreSelector, type AppServices } from './context';
 import { Cards } from '../cards/Cards';
 import { Composer } from '../composer/Composer';
-import { setTestSpeechSynthesisDriver } from '../composer/readAloud';
+import { isReadingAloud, setTestSpeechSynthesisDriver } from '../composer/readAloud';
 import type { ComposerState } from '../composer/types';
 import { Conversation } from '../conversation/Conversation';
 import { ShellBlock } from '../conversation/ShellBlock';
@@ -907,11 +907,12 @@ function makeLoopRecord(overrides: Partial<LoopRecord> = {}): LoopRecord {
     }
   });
 
-  it('speaks finished answers even when the pane is hidden in a background tab (review #2)', () => {
+  // MC-292: every agent pane speaks, the ones that show the Mighty view (Claude, Codex, …) as well as the conversation's.
+  for (const provider of ['antigravity', 'claude', 'codex'] as const) it(`speaks finished ${provider} answers even when the pane is hidden in a background tab (review #2)`, () => {
     const store = makeFixtureStore();
     const snap = store.getState().snapshot!;
     const p3Running = makeSession('p-3', 'ws-1', {
-      provider: 'antigravity',
+      provider,
       status: 'running',
       logs: [makeEntry('p-3-u1', 'user', 'tell me the answer')],
     });
@@ -992,6 +993,54 @@ function makeLoopRecord(overrides: Partial<LoopRecord> = {}): LoopRecord {
         });
       });
       expect(spoken).toEqual(['The answer is forty two.', 'Second answer ready.']);
+    } finally {
+      act(() => setTestSpeechSynthesisDriver(undefined));
+    }
+  });
+
+  // MC-292: a pane that closes stops only the answer it is reading, never another pane's.
+  it('closing another pane keeps reading the answer; closing the reading pane stops it', () => {
+    const store = makeFixtureStore();
+    const snap = store.getState().snapshot!;
+    const reading = makeSession('p-1', 'ws-1', { provider: 'antigravity', status: 'running', logs: [makeEntry('p-1-u1', 'user', 'q')] });
+    const other = makeSession('p-2', 'ws-1', { provider: 'antigravity' });
+    store.dispatch({
+      kind: 'snapshot',
+      snapshot: { ...snap, voiceReadAloud: true, voiceLanguage: 'en-US', sessions: [reading, other, ...snap.sessions.slice(2)] } as AppSnapshot,
+    });
+    let cancels = 0;
+    setTestSpeechSynthesisDriver({
+      speak() {
+        return true;
+      },
+      cancel() {
+        cancels += 1;
+      },
+    });
+    try {
+      const host = mount(createElement(ServicesContext.Provider, { value: makeServices(store) }, createElement(Layout, { layout: store.getState().shell!.layout! })));
+      expect(host.querySelector('[data-pane-id="p-2"] [data-testid="conversation"]')).not.toBeNull();
+      act(() => {
+        store.dispatch({
+          kind: 'delta',
+          sessions: [{ id: 'p-1', set: { status: 'completed' }, logs: { added: [makeEntry('p-1-a1', 'assistant', 'The answer is forty two.')] } }],
+          removed: [],
+        });
+      });
+      expect(isReadingAloud()).toBe(true);
+      const cancelsBefore = cancels;
+
+      act(() => {
+        store.dispatch({ kind: 'delta', sessions: [], removed: ['p-2'] });
+      });
+      expect(host.querySelector('[data-pane-id="p-2"]')).toBeNull();
+      expect(isReadingAloud()).toBe(true);
+      expect(cancels).toBe(cancelsBefore);
+
+      act(() => {
+        store.dispatch({ kind: 'delta', sessions: [], removed: ['p-1'] });
+      });
+      expect(isReadingAloud()).toBe(false);
     } finally {
       act(() => setTestSpeechSynthesisDriver(undefined));
     }

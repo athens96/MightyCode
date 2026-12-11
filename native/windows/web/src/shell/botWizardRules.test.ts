@@ -462,6 +462,9 @@ describe('MC-178 local folder & web/RSS triggers in the wizard', () => {
     expect(validWebUrl('http://localhost/admin')).toBe(false);
     expect(validWebUrl('http://169.254.169.254/latest/meta-data/')).toBe(false);
     expect(validWebUrl('file:///etc/passwd')).toBe(false);
+    // Private and loopback IPv6 literals stay out; public names that merely begin with fc/fd are sites (fdroid.org, fcc.gov, fd.io).
+    for (const url of ['http://[fd00::1]/', 'http://[fc00::1]/', 'http://[fe80::1]/', 'http://[::1]/', 'http://[::]/']) expect(validWebUrl(url), url).toBe(false);
+    for (const url of ['https://fdroid.org/feed.xml', 'https://fcc.gov/news-events/rss', 'https://fd.io/feed.xml']) expect(validWebUrl(url), url).toBe(true);
 
     const c = choicesFor(model, briefing);
     expect(stepProblem('when', briefing, { ...c, extra: [{ ...folder, path: '../secret' }] })).toBe('bot.wizard.folder.invalid');
@@ -498,5 +501,20 @@ describe('MC-178 local folder & web/RSS triggers in the wizard', () => {
     expect(drafted.extra).toHaveLength(2);
     expect(drafted.extra[0]?.kind).toBe('folder');
     expect(drafted.extra[1]?.kind).toBe('web');
+  });
+});
+
+describe('customizing a drafted bot keeps its schedule (MC-177)', () => {
+  it('carries a cron line the wizard cannot edit through unchanged, in the draft card\'s words', () => {
+    const crons = ['0 */2 * * *', '0 9 1 * *', '15 10 * * 1-5', '*/30 9-18 * * *'];
+    const drafted = choicesFromDraft(model, { name: 'b', agent: 'claude', schedules: crons.map((cron) => ({ cron, prompt: 'go' })) });
+    const rules = drafted.extra.map((job) => (job.kind === 'schedule' ? job.rule : null));
+    expect(rules.map((rule) => (rule ? toCron(rule) : null))).toEqual(crons);
+    expect(rules[0]).toEqual({ kind: 'cron', cron: '0 */2 * * *' });
+    expect(rules[2]).toEqual({ kind: 'at', hour: 10, minute: 15, days: [1, 2, 3, 4, 5] });
+    expect(extraWords(drafted.extra[0]!, t)).toBe('bot.schedule.everyHours{"hours":2}');
+    expect(extraWords(drafted.extra[1]!, t)).toBe('bot.schedule.monthly{"day":1,"time":"bot.time.clock12{\\"period\\":\\"bot.time.am\\",\\"hour\\":9,\\"minute\\":\\"00\\"}"}');
+    expect(stepProblem('when', template('blank'), drafted)).toBeNull();
+    expect((createRequest(drafted).extra as Array<{ cron?: string }>).map((job) => job.cron)).toEqual(crons);
   });
 });

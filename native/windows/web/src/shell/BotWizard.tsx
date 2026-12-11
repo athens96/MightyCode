@@ -21,7 +21,7 @@ import {
   actionKinds, actionNoteKeys, approves, approvesByDefault, choicesFor, choicesFromDraft, clock, conditionChips, conditionPresets, createRequest, dayKeys, doKeys,
   easyPermissionsOf, easyPresetForMode, exampleOn, extraKinds, extraLine, folderDebounceChoices, loopEventNames, extraWatch, extraWords, filterTemplates, folderWorkspace, githubEvents,
   hasWizardJobs, independent, independentHere, independentPick, intervalChoices, needsOwnRepo, quickChoicesFor, whereChoices, jobLine,
-  jobWatch, jobWords, mightyworkStages, moreExtraKinds, newExtra, opWords, ownWords, ruleOps, stageKeys, stepProblem, steps, summaryWords, supportsDryRun, supportsUsageLimitFallback, triggerRules,
+  jobWatch, jobWords, mightyworkStages, moreExtraKinds, newExtra, opWords, ownWords, ruleOps, stageKeys, stepProblem, steps, summaryWords, supportsDryRun, supportsUsageLimitFallback, timeWords, triggerRules,
   watchFields, webIntervalChoices, webWatchModes, weekOrder, withExample, withoutChip, withPreset, withTriggerRule,
   type ActionKindName, type DraftPreview, type ExtraJob, type ExtraKind, type GithubEventName, type RuleCondition, type RuleOp, type Step, type TimeRule, type Watch, type WebWatchMode,
   type WizardAgent, type WizardChoices, type WizardExample, type WizardModel, type WizardRule, type WizardTemplate,
@@ -813,16 +813,21 @@ export function LimitsStep({ template, choices: c, agent, budgetLabel, onPatch, 
   );
 }
 
-/** MC-71: a schedule's time: the clock time (or every N minutes between two hours) and the days, Monday first. */
+/** MC-71: a schedule's time: the clock time (or every N minutes between two hours) and the days, Monday first. MC-177: a drafted
+ *  cron line the wizard cannot edit shows in words and as it is; it goes on unchanged until the person picks a time instead. */
 function TimeEditor({ rule, onChange }: { rule: TimeRule; onChange: (rule: TimeRule) => void }) {
   const { t } = useServices();
   const hours = Array.from({ length: 24 }, (_, h) => h);
-  const toggle = (day: number) => onChange({ ...rule, days: rule.days.includes(day) ? rule.days.filter((d) => d !== day) : [...rule.days, day].sort((a, b) => a - b) });
-  // MC-79: a time of day, or every N minutes between two hours.
-  const switchTo = (kind: TimeRule['kind']) => {
-    if (kind === rule.kind) return;
-    onChange(kind === 'at' ? { kind, hour: 9, minute: 0, days: rule.days } : { kind, minutes: 30, from: 9, to: 18, days: rule.days });
+  const days = rule.kind === 'cron' ? [1, 2, 3, 4, 5] : rule.days;
+  const toggle = (day: number) => {
+    if (rule.kind !== 'cron') onChange({ ...rule, days: days.includes(day) ? days.filter((d) => d !== day) : [...days, day].sort((a, b) => a - b) });
   };
+  // MC-79: a time of day, or every N minutes between two hours.
+  const switchTo = (kind: 'at' | 'every') => {
+    if (kind === rule.kind) return;
+    onChange(kind === 'at' ? { kind, hour: 9, minute: 0, days } : { kind, minutes: 30, from: 9, to: 18, days });
+  };
+  const cronWords = rule.kind === 'cron' ? timeWords(rule, t) : '';
   return (
     <div className="bot-wizard-time" data-testid="bot-wizard-time">
       <div className="bot-wizard-chips" role="radiogroup" aria-label={t('bot.wizard.time.kind')}>
@@ -832,7 +837,12 @@ function TimeEditor({ rule, onChange }: { rule: TimeRule; onChange: (rule: TimeR
           </button>
         ))}
       </div>
-      {rule.kind === 'at' ? (
+      {rule.kind === 'cron' ? (
+        <div className="bot-wizard-time-field" data-testid="bot-wizard-time-cron">
+          <span>{cronWords}</span>
+          {cronWords !== rule.cron && <code>{rule.cron}</code>}
+        </div>
+      ) : rule.kind === 'at' ? (
         <label className="bot-wizard-time-field">
           <span>{t('bot.wizard.time.time')}</span>
           <input type="time" className="dialog-field" value={clock(rule.hour, rule.minute)} step={300}
@@ -856,13 +866,15 @@ function TimeEditor({ rule, onChange }: { rule: TimeRule; onChange: (rule: TimeR
           </select>
         </div>
       )}
-      <div className="bot-wizard-days" role="group" aria-label={t('bot.wizard.time.days')}>
-        {weekOrder.map((day) => (
-          <button key={day} type="button" aria-pressed={rule.days.includes(day)} className={'bot-wizard-day' + (rule.days.includes(day) ? ' on' : '')} onClick={() => toggle(day)}>
-            {t(dayKeys[day])}
-          </button>
-        ))}
-      </div>
+      {rule.kind !== 'cron' && (
+        <div className="bot-wizard-days" role="group" aria-label={t('bot.wizard.time.days')}>
+          {weekOrder.map((day) => (
+            <button key={day} type="button" aria-pressed={days.includes(day)} className={'bot-wizard-day' + (days.includes(day) ? ' on' : '')} onClick={() => toggle(day)}>
+              {t(dayKeys[day])}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

@@ -29,6 +29,7 @@ import { detectComputerUseActivity } from './computerUse';
 import { ComputerUseHeaderBadge, ComputerUsePermissionBar } from './ComputerUseBar';
 import type { Card } from '../cards/types';
 import { openBotMemory } from '../shell/botMemoryRules';
+import { useReadAloud } from '../composer/useReadAloud';
 
 const EMPTY_CARDS: readonly Card[] = [];
 
@@ -131,6 +132,8 @@ export const PaneView = memo(function PaneView({ session: saved }: { session: Ru
     else setReference({ ...target, seq: ++clicks.current });
   }, [bridge, session.id]);
   const closeReference = useCallback(() => setReference(null), []);
+  // MC-292: an agent pane reads its finished answers aloud whether it shows the conversation or the Mighty view.
+  useReadAloud(session.id, session.kind === 'claude');
   if (slimKind(session.kind)) return <SlimPane session={session} />;
   // Under the Mighty bar while the Mighty view shows.
   const bubbleTop = mighty ? room.current?.querySelector<HTMLElement>('.mighty-bar')?.offsetHeight ?? 0 : 0;
