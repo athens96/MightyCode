@@ -9,6 +9,16 @@
 //! `clipboard-write = ask` answered no); the close stops the writer and frees the surface.
 
 fn main() {
+    // MC-317: cargo-nextest asks a test binary for its tests (`--list --format terse`, `--ignored` for the ignored ones) before it
+    // runs each one in a process of its own (`--exact <name>`). With no harness to answer, this binary names its one check, so
+    // nextest runs it as cargo test does, on this process's main thread; any other arguments (cargo test's `--skip`s) change nothing.
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.iter().any(|argument| argument == "--list") {
+        if !arguments.iter().any(|argument| argument == "--ignored") {
+            println!("headless_round_trip: test");
+        }
+        return;
+    }
     #[cfg(all(target_os = "macos", mighty_ghostty))]
     {
         let written = "headless-\x1b[1mmarker\x1b[0m-42\r\n한글 ok\r\n";
