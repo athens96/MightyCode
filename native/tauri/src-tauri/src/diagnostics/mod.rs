@@ -46,7 +46,7 @@ fn set(host: &Host, change: impl FnOnce(&mut Status)) {
 }
 
 /// The logs a bundle carries, by their names in it: the host's (and its previous file), the daemon's, the start-up and performance
-/// logs.
+/// logs, and the hang samples (`logs/hangs/hang-*.txt`).
 fn log_sources(host: &Host) -> Vec<bundle::LogSource> {
     let source = |name: &str, path: PathBuf| bundle::LogSource { name: format!("logs/{name}"), path };
     let logs = host.log.dir();
@@ -57,6 +57,13 @@ fn log_sources(host: &Host) -> Vec<bundle::LogSource> {
         source("startup.log", host.data_dir.join("startup.log")),
         source("perf.log", host.data_dir.join("perf.log")),
     ]
+    .into_iter()
+    // MC-324: the main thread's hang samples, the newest last.
+    .chain(crate::hang_watch::reports(&logs.join(crate::hang_watch::FOLDER)).into_iter().filter_map(|path| {
+        let name = path.file_name()?.to_str()?.to_string();
+        Some(source(&format!("{}/{name}", crate::hang_watch::FOLDER), path))
+    }))
+    .collect()
 }
 
 fn inputs(host: &Host) -> bundle::Inputs {
