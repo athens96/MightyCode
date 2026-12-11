@@ -560,8 +560,10 @@ impl Terminals {
                         if ticks.is_multiple_of(8) {
                             terminals.reconcile();
                         }
+                        // MC-328: while the page is hidden or the window cannot be seen, an eighth as often (nobody reads it).
+                        let hidden = terminals.host.upgrade().is_some_and(|host| host.is_page_hidden());
                         drop(terminals);
-                        if !clock_wake.sleep_or_close(FLUSH_INTERVAL, false) {
+                        if !clock_wake.sleep_or_close(if hidden { FLUSH_INTERVAL * 8 } else { FLUSH_INTERVAL }, false) {
                             return;
                         }
                     } else {
