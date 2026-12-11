@@ -121,13 +121,16 @@ export function nearTop(scrollTop: number, clientHeight: number): boolean {
 
 /**
  * MC-329: keeps the entry on screen in place when entries come or go before it (older ones loaded, a full window sliding), for
- * `holdMs` after such a change, as the new rows are measured too. It writes the scroll top only on a draw whose layout changed
- * since the last one it saw (other offsets, first entry or row over the entries); any other draw, and every scroll, takes the
- * anchor from where the view stands, so a scroll of the reader's own (momentum included) is never pulled back.
+ * `holdMs` after such a change, as the new rows are measured too. It writes the scroll top only on a draw that moved the anchor's
+ * entry (MC-333: what changed before it, not a new offsets table, so a delta that grows a later entry leaves the view alone); any
+ * other draw, and every scroll, takes the anchor from where the view stands, so a scroll of the reader's own (momentum included,
+ * its scroll event not yet dispatched) is never pulled back.
  */
 export class AnchorKeeper {
   private anchor: ScrollAnchor | null = null;
-  private seen: { offsets: Float64Array; first: string | undefined; bodyTop: number } | null = null;
+  /** Where the anchor's entry started (from the content's top) when the anchor was taken. */
+  private anchorTop = 0;
+  private seen: { first: string | undefined; bodyTop: number } | null = null;
   private holdUntil = 0;
 
   constructor(private readonly holdMs: number) {}
@@ -136,19 +139,29 @@ export class AnchorKeeper {
   settle(entries: readonly LogEntry[], offsets: Float64Array, bodyTop: number, scrollTop: number, following: boolean, now: number): number | null {
     const first = entries[0]?.id;
     const seen = this.seen;
-    const changed = seen === null || seen.offsets !== offsets || seen.first !== first || seen.bodyTop !== bodyTop;
     if (seen && (seen.first !== first || seen.bodyTop !== bodyTop)) this.holdUntil = now + this.holdMs;
-    this.seen = { offsets, first, bodyTop };
-    if (changed && seen && !following && this.anchor && now < this.holdUntil) {
-      const top = anchoredTop(this.anchor, entries, offsets, bodyTop);
-      if (top !== null) return Math.abs(scrollTop - top) >= 1 ? top : null;
+    this.seen = { first, bodyTop };
+    const anchor = this.anchor;
+    if (seen && !following && anchor && now < this.holdUntil) {
+      const index = entries.findIndex((entry) => entry.id === anchor.id);
+      const at = index >= 0 && index < offsets.length ? bodyTop + offsets[index]! : null;
+      if (at !== null && Math.abs(at - this.anchorTop) >= 1) {
+        this.anchorTop = at;
+        const top = Math.max(0, at - anchor.offset);
+        return Math.abs(scrollTop - top) >= 1 ? top : null;
+      }
     }
-    this.anchor = anchorAt(entries, offsets, bodyTop, scrollTop);
+    this.take(entries, offsets, bodyTop, scrollTop);
     return null;
   }
 
   /** A scroll: the anchor is where the view now stands. */
   scrolled(entries: readonly LogEntry[], offsets: Float64Array, bodyTop: number, scrollTop: number): void {
+    this.take(entries, offsets, bodyTop, scrollTop);
+  }
+
+  private take(entries: readonly LogEntry[], offsets: Float64Array, bodyTop: number, scrollTop: number): void {
     this.anchor = anchorAt(entries, offsets, bodyTop, scrollTop);
+    if (this.anchor) this.anchorTop = scrollTop + this.anchor.offset;
   }
 }
