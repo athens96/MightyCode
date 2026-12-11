@@ -49,6 +49,11 @@
 .tool-disclosure:hover { text-decoration: underline; }
 .tool-disclosure:focus-visible { outline: var(--stroke-focus) solid var(--accent); }
 .entry-tool > .code-block { margin-top: var(--space-xs); }
+/* MC-330: an unfolded output that is still coming, or did not come: a small dot and the words (a retry after a failure). */
+.tool-output-note { display: flex; align-items: center; gap: var(--space-sm); margin-top: var(--space-xs); font-size: var(--type-small); color: var(--ink2); }
+.tool-output-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .6; }
+.tool-output-note.failed { color: var(--err-text); }
+.tool-output-note.failed .tool-output-dot { opacity: 1; }
 
 .entry-status { display: flex; align-items: flex-start; gap: var(--space-sm); font-size: 12px; color: var(--ink2); }
 .entry-status.error { color: var(--err-text); }

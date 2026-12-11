@@ -10,7 +10,7 @@ import { Entry } from './Entry';
 const services = {
   bridge: { call: () => Promise.resolve(null) },
   store: {},
-  t: translator([{ 'transcript.tool.showDetail': 'Show details', 'transcript.tool.hideDetail': 'Hide details', 'transcript.tool.failed': 'Failed', 'transcript.tool.fallback': 'Task', 'run.activity.durationSeconds': '{seconds}s' }]),
+  t: translator([{ 'transcript.tool.showDetail': 'Show details', 'transcript.tool.hideDetail': 'Hide details', 'transcript.tool.failed': 'Failed', 'transcript.tool.fallback': 'Task', 'run.activity.durationSeconds': '{seconds}s', 'transcript.tool.outputLoading': 'Loading the full output', 'images.loading': 'Loading picture' }]),
 } as unknown as AppServices;
 
 function render(entry: LogEntry, over: { live?: boolean; expanded?: boolean; shell?: boolean } = {}): string {
@@ -49,6 +49,23 @@ describe('Entry', () => {
     const failed = render(byId('t2'));
     expect(failed).toContain('tool-chip failed');
     expect(failed).toContain('· Failed');
+  });
+
+  it('draws a cut output\'s preview while the whole one comes, only when unfolded (MC-330)', () => {
+    const entry: LogEntry = { id: 'cut', kind: 'assistant', text: '', timestamp: '', activity: { id: 'a', provider: 'claude', kind: 'command', state: 'completed', summary: 'ls', output: 'first\nsecond', outputBytes: 9000, outputCut: true } };
+    const folded = render(entry);
+    expect(folded).toContain('Show details');
+    expect(folded).not.toContain('data-code-block');
+    const open = render(entry, { expanded: true });
+    expect(open).toContain('first');
+    expect(open).toContain('Loading the full output');
+    // A preview of blank lines still offers the fold.
+    expect(render({ ...entry, activity: { ...entry.activity!, output: '\n' } })).toContain('Show details');
+  });
+
+  it('draws a log picture from the host\'s address once it is known', () => {
+    const entry: LogEntry = { id: 'img', kind: 'image', text: 'shot.png', timestamp: '', images: [{ hash: 'a'.repeat(64), mediaType: 'image/png', width: 10, height: 10, bytes: 1, source: 'shot.png' }] };
+    expect(render(entry)).toContain('Loading picture');
   });
 
   it('names a tool with neither name nor summary by the fallback word', () => {

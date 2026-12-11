@@ -3,11 +3,12 @@
 
 /**
  * How the host finds a picture again (MainWindow.WebShell.cs `imageAction`), the same way its thumbnail or tile was fetched:
- * a pane's log picture by its hash (`imageData`), a diagram step's by run, step and item id (`mightyImages`). Never a path.
+ * a pane's log picture by its hash (its `mightyimage` address, MC-330), a diagram step's by run, step and item id (`mightyImages`).
+ * Never a path.
  */
 export type PictureSource = { paneId: string; hash: string } | { paneId: string; runId: string; step: string; id: string };
 
-/** The picture the viewer shows: the data URL the page already holds, its name, and where the host finds it. */
+/** The picture the viewer shows: the address the page already holds (a log picture's `mightyimage` one, a step's data URL), its name, and where the host finds it. */
 export interface OpenPicture {
   url: string;
   alt: string;

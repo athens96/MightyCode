@@ -1,6 +1,7 @@
 // Central per-pane memory cleanup (MC-303): releases object URLs, Shiki highlight cache entries,
 // and Mighty diagram per-pane module state when a pane closes.
 import { prunePaneHighlights, releasePaneHighlights } from '../conversation/codeHighlight';
+import { prunePaneOutputs, releasePaneOutputs } from '../conversation/activityOutput';
 import { prunePaneProgressState, releasePaneProgressState } from '../mighty/FlowParts';
 import { prunePaneObjectUrls, releasePaneObjectUrls } from './viewer';
 
@@ -21,6 +22,7 @@ export function releasePaneResources(paneId: string): PaneCleanupCounts {
   const objectUrls = releasePaneObjectUrls(paneId);
   const highlights = releasePaneHighlights(paneId);
   releasePaneProgressState(paneId);
+  releasePaneOutputs(paneId);
   return { objectUrls, highlights };
 }
 
@@ -29,6 +31,7 @@ export function pruneClosedPaneResources(livePaneIds: ReadonlySet<string>): Pane
   const objectUrls = prunePaneObjectUrls(livePaneIds);
   const highlights = prunePaneHighlights(livePaneIds);
   const progressStates = prunePaneProgressState(livePaneIds);
+  prunePaneOutputs(livePaneIds);
   return { objectUrls, highlights, progressStates };
 }
 
