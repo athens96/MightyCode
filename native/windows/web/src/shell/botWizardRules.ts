@@ -1003,8 +1003,10 @@ export function supportsUsageLimitFallback(agent: string | undefined | null): bo
   return typeof agent === 'string' && USAGE_LIMIT_PROVIDER_IDS.includes(agent);
 }
 
-/** MC-176: maps an easy permission preset id onto the agent's underlying CLI mode (mirrors Rust `EasyPermission::mode_for`). */
-export function modeForEasyPreset(agentId: string, preset: EasyPermissionId): string {
+/** MC-176: maps an easy permission preset id onto the agent's underlying CLI mode (mirrors Rust `EasyPermission::mode_for`), or
+ *  null when the agent has no such mode: "run freely, confirm risky actions" needs one that still asks (claude's `auto`, codex's
+ *  `onRequest`), never `fullAccess`, which asks nothing. */
+export function modeForEasyPreset(agentId: string, preset: EasyPermissionId): string | null {
   switch (preset) {
     case 'readOnly':
       return agentId === 'codex' || agentId === 'hermes' || agentId === 'pi' ? 'manual' : 'plan';
@@ -1013,11 +1015,11 @@ export function modeForEasyPreset(agentId: string, preset: EasyPermissionId): st
     case 'freeConfirm':
       if (agentId === 'claude') return 'auto';
       if (agentId === 'codex') return 'onRequest';
-      return 'fullAccess';
+      return null;
   }
 }
 
-/** MC-176: returns the three easy permission presets for `agent` (host-provided when present, else computed locally). */
+/** MC-176: returns the easy permission presets `agent` offers (host-provided when present, else computed locally). */
 export function easyPermissionsOf(agent: WizardAgent | undefined, agentId: string, t: Translate): WizardEasyPermission[] {
   if (agent?.easyPermissions && agent.easyPermissions.length > 0) return agent.easyPermissions;
   const presets: { id: EasyPermissionId; label: string; hint: string }[] = [
@@ -1025,7 +1027,10 @@ export function easyPermissionsOf(agent: WizardAgent | undefined, agentId: strin
     { id: 'folderOnly', label: 'bot.permission.preset.folderOnly', hint: 'bot.permission.preset.folderOnlyHint' },
     { id: 'freeConfirm', label: 'bot.permission.preset.freeConfirm', hint: 'bot.permission.preset.freeConfirmHint' },
   ];
-  return presets.map((p) => ({ id: p.id, mode: modeForEasyPreset(agentId, p.id), label: t(p.label), hint: t(p.hint) }));
+  return presets.flatMap((p) => {
+    const mode = modeForEasyPreset(agentId, p.id);
+    return mode === null ? [] : [{ id: p.id, mode, label: t(p.label), hint: t(p.hint) }];
+  });
 }
 
 /** MC-176: finds the easy permission preset matching `permission` for `agent`, or null for custom/advanced modes. */
@@ -1045,7 +1050,7 @@ export function quickChoicesFor(model: WizardModel, template: WizardTemplate, ea
   const safePreset: EasyPermissionId = preset === 'freeConfirm' ? 'readOnly' : preset;
   const agent = model.agents.find((a) => a.id === base.agent);
   const hostMode = agent?.easyPermissions?.find((p) => p.id === safePreset)?.mode;
-  const permission = hostMode ?? modeForEasyPreset(base.agent, safePreset);
+  const permission = hostMode ?? modeForEasyPreset(base.agent, safePreset) ?? 'manual';
   const choices: WizardChoices = {
     ...base,
     where,
@@ -1099,7 +1104,7 @@ export function choicesFromDraft(model: WizardModel, draft: DraftSpec): WizardCh
     }
   }
   const firstPrompt = extra.find((j) => j.prompt.trim() !== '')?.prompt ?? '';
-  const permission = draft.permission?.trim() || modeForEasyPreset(agent, 'readOnly');
+  const permission = draft.permission?.trim() || (modeForEasyPreset(agent, 'readOnly') ?? 'manual');
   return {
     ...base,
     template: blank.id,

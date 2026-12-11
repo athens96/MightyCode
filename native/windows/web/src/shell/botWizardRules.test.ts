@@ -4,7 +4,7 @@ import {
   actionProblem, conditionChips, conditionPresets, conditionsProblem, conditionsWords, extraLine, jobWatch, jobWords, opKeys, opWords, ruleOps, stageWords,
   summaryWords, triggerRules, watchFields, withoutChip, withPreset, withTriggerRule, type RuleCondition,
   choicesFor, choicesFromDraft, createRequest, daysField, exampleOn, extraWords, filterTemplates, ownWords, withExample, independentHere, independentIn, independentPick, needsOwnRepo, whereChoices, folderWorkspace, newExtra, parseCron, parseDays, stepProblem, steps, timeWords,
-  toCron, validRepo, validWebUrl, whenWords, whereProblem, hostRule, ruleOf, ruleProblem, ruleWords, validProject, type HostRule, type WizardModel, type WizardTemplate,
+  easyPermissionsOf, modeForEasyPreset, toCron, validRepo, validWebUrl, whenWords, whereProblem, hostRule, ruleOf, ruleProblem, ruleWords, validProject, type HostRule, type WizardModel, type WizardTemplate,
 } from './botWizardRules';
 
 const template = (id: string, extra: Partial<WizardTemplate> = {}): WizardTemplate => ({
@@ -516,5 +516,20 @@ describe('customizing a drafted bot keeps its schedule (MC-177)', () => {
     expect(extraWords(drafted.extra[1]!, t)).toBe('bot.schedule.monthly{"day":1,"time":"bot.time.clock12{\\"period\\":\\"bot.time.am\\",\\"hour\\":9,\\"minute\\":\\"00\\"}"}');
     expect(stepProblem('when', template('blank'), drafted)).toBeNull();
     expect((createRequest(drafted).extra as Array<{ cron?: string }>).map((job) => job.cron)).toEqual(crons);
+  });
+});
+
+describe('easy permission presets without the host list (MC-176)', () => {
+  const t = (key: string) => key;
+  it('never maps "run freely, confirm risky actions" to fullAccess, and leaves it out where no mode still asks', () => {
+    expect(modeForEasyPreset('claude', 'freeConfirm')).toBe('auto');
+    expect(modeForEasyPreset('codex', 'freeConfirm')).toBe('onRequest');
+    for (const agent of ['gemini', 'pi', 'opencode', 'hermes']) {
+      expect(modeForEasyPreset(agent, 'freeConfirm')).toBeNull();
+      expect(easyPermissionsOf(undefined, agent, t).map((p) => p.id)).toEqual(['readOnly', 'folderOnly']);
+    }
+    for (const agent of ['claude', 'codex', 'gemini', 'pi', 'opencode', 'hermes']) {
+      expect(easyPermissionsOf(undefined, agent, t).some((p) => p.mode === 'fullAccess')).toBe(false);
+    }
   });
 });
