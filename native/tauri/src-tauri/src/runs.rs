@@ -382,6 +382,9 @@ impl Runs {
                     if let Some(activity) = run.activity.as_ref().filter(|_| run.kind == "activity") {
                         crate::automation::folder::on_run_activity(&run.session_id, activity);
                     }
+                    if let Some(work) = run.background.as_ref().filter(|_| run.kind == "background") {
+                        crate::automation::folder::on_run_background(&run.session_id, work);
+                    }
                     if run.kind == "status" {
                         status = Some(RunStatusNotice {
                             session: run.session_id.clone(),

@@ -23,7 +23,7 @@ use mighty_core::automation::folder_watch::{
     self, DebounceQueue, FolderEventKind, HeldEvidence, HeldFile, LoopGuard, fingerprint_file, is_ignored_path, is_within_root,
     matches_patterns, resolve_folder,
 };
-use mighty_core::model::{AgentActivity, PaneBot};
+use mighty_core::model::{AgentActivity, BackgroundWork, PaneBot};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 
@@ -60,6 +60,9 @@ struct BotRunTracker {
     tool_subjects: VecDeque<(Instant, String)>,
     /// The earliest a tool call reported only once ended can have started: the run's start or the activity before it.
     last_activity: Option<Instant>,
+    /// MC-333: when the run first left a command running in the background (`nohup … &`, a background task). Its files come after
+    /// its tool call ended, so from then until the run ends counts as a tool call's time.
+    background_since: Option<Instant>,
 }
 
 fn bot_runs() -> &'static Mutex<HashMap<String, BotRunTracker>> {
@@ -98,14 +101,16 @@ fn record_bot_run_started(bot_key: &str, at: Instant) {
 fn record_tool_activity(bot_key: &str, id: &str, running: bool, subject: &str, at: Instant) {
     let mut map = super::lock(bot_runs());
     let Some(entry) = map.get_mut(bot_key) else { return };
-    if running {
-        entry.tools.entry(id.to_string()).or_insert(at);
+    let start = if running {
+        *entry.tools.entry(id.to_string()).or_insert(at)
     } else {
         let start = entry.tools.remove(id).or(entry.last_activity).unwrap_or(at);
         entry.tool_windows.push_back((start, at));
-        while entry.tool_windows.len() > MAX_TOOL_WINDOWS {
-            entry.tool_windows.pop_front();
-        }
+        keep_tool_windows(&mut entry.tool_windows);
+        start
+    };
+    if starts_background(subject) {
+        entry.background_since = Some(entry.background_since.map_or(start, |since| since.min(start)));
     }
     entry.last_activity = Some(at);
     let subject = subject.trim();
@@ -118,6 +123,41 @@ fn record_tool_activity(bot_key: &str, id: &str, running: bool, subject: &str, a
     }
 }
 
+/// MC-333: the bot's run left work running in the background at `at` (a background task the agent reported).
+fn record_background_work(bot_key: &str, at: Instant) {
+    let mut map = super::lock(bot_runs());
+    let Some(entry) = map.get_mut(bot_key) else { return };
+    if entry.active_runs > 0 {
+        entry.background_since = Some(entry.background_since.map_or(at, |since| since.min(at)));
+    }
+}
+
+/// MC-333: keeps at most [`MAX_TOOL_WINDOWS`] by merging the oldest two into one that spans both, so a file of an early tool call
+/// stays the run's however many calls follow (the merged window also covers the gap between them: the run's side, as before MC-323).
+fn keep_tool_windows(windows: &mut VecDeque<(Instant, Instant)>) {
+    while windows.len() > MAX_TOOL_WINDOWS {
+        let Some((start, end)) = windows.pop_front() else { return };
+        if let Some(next) = windows.front_mut() {
+            *next = (start.min(next.0), end.max(next.1));
+        }
+    }
+}
+
+/// MC-333: whether the shell command `subject` leaves a process running after it returns: `nohup`, `setsid`, `disown`, or a `&`
+/// that ends a command (not `&&`, a redirection such as `2>&1` or `&>file`, or a `&` inside a path).
+fn starts_background(subject: &str) -> bool {
+    let words = subject.split(|c: char| c.is_whitespace() || matches!(c, ';' | '(' | ')' | '|'));
+    if words.into_iter().any(|word| matches!(word, "nohup" | "setsid" | "disown")) {
+        return true;
+    }
+    let bytes = subject.as_bytes();
+    bytes.iter().enumerate().any(|(at, &b)| {
+        let before = at.checked_sub(1).map(|i| bytes[i]);
+        let after = bytes.get(at + 1).copied();
+        b == b'&' && !matches!(before, Some(b'&' | b'>' | b'<')) && after.is_none_or(|c| c.is_ascii_whitespace() || c == b')')
+    })
+}
+
 /// MC-323: whether one of the bot's tool calls ran (with [`TOOL_LEAD`] and [`TOOL_SETTLE`] of slack) between `from` and `to`.
 fn tool_ran_between(bot_key: &str, from: Instant, to: Instant) -> bool {
     let map = super::lock(bot_runs());
@@ -125,6 +165,7 @@ fn tool_ran_between(bot_key: &str, from: Instant, to: Instant) -> bool {
     let lead = |start: Instant| start.checked_sub(TOOL_LEAD).unwrap_or(start);
     entry.tool_windows.iter().any(|&(start, end)| lead(start) <= to && end + TOOL_SETTLE >= from)
         || entry.tools.values().any(|&start| lead(start) <= to)
+        || entry.background_since.is_some_and(|start| lead(start) <= to)
 }
 
 /// MC-323: whether a tool call of the bot's seen since `since` names the file `file_name`.
@@ -166,11 +207,9 @@ fn record_bot_run_finished(bot_key: &str, end: Instant, grace: Duration) {
     }
     // The bot is done: a tool call it never reported ended ran until now.
     if entry.active_runs == 0 {
-        let open: Vec<Instant> = entry.tools.drain().map(|(_, start)| start).collect();
+        let open: Vec<Instant> = entry.tools.drain().map(|(_, start)| start).chain(entry.background_since.take()).collect();
         entry.tool_windows.extend(open.into_iter().map(|start| (start, end)));
-        while entry.tool_windows.len() > MAX_TOOL_WINDOWS {
-            entry.tool_windows.pop_front();
-        }
+        keep_tool_windows(&mut entry.tool_windows);
     }
 }
 
@@ -253,6 +292,16 @@ pub(crate) fn on_run_activity(session_id: &str, activity: &AgentActivity) {
     let Some(key) = super::lock(run_sessions()).get(session_id).cloned() else { return };
     let running = matches!(activity.state.as_str(), "running" | "waiting");
     record_tool_activity(&key, &activity.id, running, &activity.summary, Instant::now());
+}
+
+/// MC-333: called from `runs.rs` for a run's background work: while a task of it runs, the run's files come from it.
+pub(crate) fn on_run_background(session_id: &str, work: &BackgroundWork) {
+    let running = work.tasks.iter().flatten().any(|task| task.status.as_deref() == Some("running"));
+    if !running {
+        return;
+    }
+    let Some(key) = super::lock(run_sessions()).get(session_id).cloned() else { return };
+    record_background_work(&key, Instant::now());
 }
 
 /// Resolves the watched root directory for `job`.
@@ -652,6 +701,109 @@ mod tests {
         // What appeared during the patch nobody saw start is taken for the run's.
         assert!(tool_ran_between(&key, at(15), at(15)));
         let _ = std::fs::remove_dir_all(&base);
+        super::super::lock(bot_runs()).remove(&key);
+    }
+
+    /// MC-333: the run starts a command in the background (the tool call returns at once) and that command writes a file into the
+    /// watched folder later in the same run. The run made it, so it is not delivered.
+    #[test]
+    fn a_file_written_by_the_runs_background_command_is_not_delivered() {
+        let base = std::env::temp_dir().join(format!("mc-folder-bg-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&base).unwrap();
+        let key = format!("mc-333-bg-{}", uuid::Uuid::new_v4().simple());
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let run_started = SystemTime::now() - Duration::from_secs(60);
+        let inside_run = SystemTime::now() - Duration::from_secs(20);
+        record_bot_run_started(&key, t0);
+        // Claude's Bash with run_in_background, or `nohup python3 make_report.py &`: the tool call ends in a second.
+        record_tool_activity(&key, "bg", true, "nohup python3 make_report.py &", at(5));
+        record_tool_activity(&key, "bg", false, "nohup python3 make_report.py &", at(6));
+        record_bot_run_finished(&key, at(40), Duration::from_millis(SELF_WRITE_GRACE_MS));
+        // The script finishes 14 s after the tool call returned and writes its output.
+        let name = "report.csv";
+        let path = base.join(name);
+        write_at(&path, b"made by the run's own script", inside_run);
+        let (first, last) = (at(20), at(20));
+        let started_at = bot_run_start_at(&key, first).expect("inside the run's window");
+        let facts =
+            RunFacts { run_started, named_by_run: tool_named(&key, started_at, name), during_tool: tool_ran_between(&key, first, last) };
+        let delivered = dropped_by_person(&path, &held(&path), facts);
+        let _ = std::fs::remove_dir_all(&base);
+        super::super::lock(bot_runs()).remove(&key);
+        assert_eq!(delivered, None, "the run's own file is delivered to the bot as the person's: {facts:?}");
+    }
+
+    /// MC-333: a long run. Its first tool writes a file (not named in the command); `later` more tool calls follow. Whether the file
+    /// is delivered to the bot as the person's.
+    fn delivered_after_later_calls(later: u64) -> Option<u64> {
+        let base = std::env::temp_dir().join(format!("mc-folder-later-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&base).unwrap();
+        let key = format!("mc-333-later-{}", uuid::Uuid::new_v4().simple());
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let run_started = SystemTime::now() - Duration::from_secs(4_000);
+        let inside_run = SystemTime::now() - Duration::from_secs(3_900);
+        record_bot_run_started(&key, t0);
+        record_tool_activity(&key, "script", true, "python3 make_table.py", at(10));
+        record_tool_activity(&key, "script", false, "python3 make_table.py", at(13));
+        for n in 0..later {
+            let id = format!("read-{n}");
+            record_tool_activity(&key, &id, true, &format!("src/file{n}.rs"), at(20 + n * 5));
+            record_tool_activity(&key, &id, false, &format!("src/file{n}.rs"), at(21 + n * 5));
+        }
+        record_bot_run_finished(&key, at(3_100), Duration::from_millis(SELF_WRITE_GRACE_MS));
+        let name = "table.csv";
+        let path = base.join(name);
+        write_at(&path, b"made by the run's script", inside_run);
+        let (first, last) = (at(12), at(12));
+        let started_at = bot_run_start_at(&key, first).expect("inside the run's window");
+        let facts =
+            RunFacts { run_started, named_by_run: tool_named(&key, started_at, name), during_tool: tool_ran_between(&key, first, last) };
+        let delivered = dropped_by_person(&path, &held(&path), facts);
+        let _ = std::fs::remove_dir_all(&base);
+        super::super::lock(bot_runs()).remove(&key);
+        delivered
+    }
+
+    /// MC-333: the run made the file, so it is not delivered, however many tool calls came after it.
+    #[test]
+    fn a_file_written_early_in_a_long_run_is_not_delivered() {
+        assert_eq!(delivered_after_later_calls(400), None, "400 later tool calls");
+        assert_eq!(
+            delivered_after_later_calls(600),
+            None,
+            "600 later tool calls: the run's own file is delivered to the bot as the person's"
+        );
+    }
+
+    /// MC-333: a command that leaves a process running after it returns, and the `&` that do not.
+    #[test]
+    fn background_commands_are_told_from_the_rest() {
+        for command in ["nohup python3 make_report.py &", "python3 serve.py & sleep 1", "setsid ./watch.sh", "./job.sh; disown", "a &"] {
+            assert!(starts_background(command), "{command}");
+        }
+        for command in ["cargo test && echo ok", "make 2>&1 | tee log", "ls &>/dev/null", "cat a >&2", "src/notes&co.md", ""] {
+            assert!(!starts_background(command), "{command}");
+        }
+    }
+
+    /// MC-333: a background task the agent reported (Claude's `run_in_background`) makes the rest of the run a tool call's time; the
+    /// run's end closes it.
+    #[test]
+    fn a_background_task_counts_until_the_run_ends() {
+        let key = format!("mc-333-task-{}", uuid::Uuid::new_v4().simple());
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        record_bot_run_started(&key, t0);
+        record_tool_activity(&key, "bash", true, "python3 make_report.py", at(5));
+        record_tool_activity(&key, "bash", false, "python3 make_report.py", at(6));
+        assert!(!tool_ran_between(&key, at(20), at(20)), "no background work yet");
+        record_background_work(&key, at(6));
+        assert!(tool_ran_between(&key, at(20), at(20)));
+        record_bot_run_finished(&key, at(40), Duration::from_millis(SELF_WRITE_GRACE_MS));
+        assert!(tool_ran_between(&key, at(30), at(30)));
+        assert!(!tool_ran_between(&key, at(60), at(60)), "the window closes at the run's end");
         super::super::lock(bot_runs()).remove(&key);
     }
 
