@@ -265,3 +265,72 @@ async fn a_restored_pane_reopens_its_chat_only_with_the_same_program() {
 fn token_for(text: &str) -> ResumeToken {
     ResumeToken::parse(text).expect("a valid token")
 }
+
+/// The fake terminals as the background daemon gives back a shell an earlier app left running.
+struct GivenBack(Arc<FakePtyHost>);
+
+struct GivenBackControl(Arc<dyn mighty_platform::PtyControl>);
+
+impl mighty_platform::PtyControl for GivenBackControl {
+    fn write(&self, bytes: &[u8]) -> bool {
+        self.0.write(bytes)
+    }
+    fn resize(&self, size: mighty_platform::PtySize) -> mighty_platform::Result<()> {
+        self.0.resize(size)
+    }
+    fn process_ids(&self) -> Option<Vec<u32>> {
+        self.0.process_ids()
+    }
+    fn reattached(&self) -> bool {
+        true
+    }
+    fn wait(&self) -> BoxFuture<'_, mighty_platform::Result<i32>> {
+        self.0.wait()
+    }
+    fn close(&self) -> BoxFuture<'_, mighty_platform::Result<()>> {
+        self.0.close()
+    }
+}
+
+impl PtyHost for GivenBack {
+    fn default_shell(&self) -> PathBuf {
+        PathBuf::from("/bin/zsh")
+    }
+    fn shell_arguments(&self, shell: &Path, command: Option<&str>, no_profile: bool) -> Vec<String> {
+        self.0.shell_arguments(shell, command, no_profile)
+    }
+    fn open(&self, request: PtyRequest) -> BoxFuture<'_, mighty_platform::Result<PtySession>> {
+        Box::pin(async move {
+            let session = self.0.open(request).await?;
+            Ok(PtySession { id: session.id, output: session.output, control: Arc::new(GivenBackControl(session.control)) })
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_the_daemon_gives_back_keeps_its_registration_and_types_nothing() {
+    let fixture = Fixture::new("resume-given-back");
+    let registration = Registration {
+        command: ResumeCommand { program: "/opt/codex".into(), thread_id: "abc".into(), no_daemon: false, cwd: None },
+        sha256: "0".repeat(64),
+    };
+    *fixture.window.saved_resume.lock().unwrap() = Some(registration.clone());
+    let options = PaneOptions {
+        id: "pane".into(),
+        kind: PaneKind::Shell,
+        folder: Some(fixture.folder.clone()),
+        enabled: true,
+        no_profile: true,
+        remote: None,
+    };
+    let ports = Ports { ptys: Arc::new(GivenBack(fixture.ptys.clone())), ..ports(&fixture, fixture.environment.clone()) };
+    let pane = TerminalPane::new(options, ports, fixture.window.clone());
+    pane.handle_message(&json!({"type": "ready", "columns": 80, "rows": 24})).await;
+    send(&pane, "$ ").await;
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    pane.tick();
+    assert!(!fixture.window.output().contains("resume"), "{}", fixture.window.output());
+    assert!(resumes(&fixture).is_empty() && fixture.window.notes.lock().unwrap().is_empty(), "nothing used up, nothing noted");
+    assert_eq!(fixture.window.saved_resume.lock().unwrap().clone(), Some(registration));
+    pane.dispose().await;
+}

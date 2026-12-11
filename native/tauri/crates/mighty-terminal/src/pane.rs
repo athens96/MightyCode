@@ -767,15 +767,16 @@ impl TerminalPane {
             generation
         };
         lock(&self.title_watch).forget();
-        // MC-325: the shell's reports read against its token; a shell started now (not given back) reopens the Codex chat kept.
+        // MC-325: a shell started now reads its reports against its token and reopens the Codex chat kept. A shell the daemon gave
+        // back was started with an earlier app's token, which no one knows any more: its reports (and the replayed old ones) are
+        // not read, and its kept registration stays for the day it starts fresh.
         let (first_sender, first_output) = oneshot::channel();
-        let resume = token.map(|token| {
+        let resume = token.filter(|_| !control.reattached()).map(|token| {
             let (reports, receiver) = mpsc::unbounded_channel();
             tokio::spawn(TerminalPane::watch_resume(self.weak.clone(), generation, token, receiver));
             (OscScanner::new(Kinds::RESUME), reports)
         });
         if resume.is_some()
-            && !control.reattached()
             && let Some(saved) = self.events.saved_resume(&self.options.id)
         {
             tokio::spawn(TerminalPane::restore(self.weak.clone(), generation, control.clone(), saved, shell_program, first_output));
