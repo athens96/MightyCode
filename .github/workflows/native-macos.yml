@@ -28,8 +28,9 @@ env:
 jobs:
   changes:
     # Whether this run builds and tests the Mac app, whether it runs the Rust checks (rust: main's pushes that change what the
-    # Rust workspace builds or reads, but not a release commit that only bumps the version, and dispatches) and whether it
-    # captures the help screenshots (release commits and full dispatches only): scripts/ci-changes.sh. The whole history is
+    # Rust workspace builds or reads, but not a release commit that only bumps the version, and dispatches), whether it
+    # captures the help screenshots (release commits and full dispatches only) and whether it runs macos-tests and the smoke
+    # (tests: all but a release commit that only bumps the version, MC-320): scripts/ci-changes.sh. The whole history is
     # fetched so it can read the push's range and a release commit's parent.
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -37,6 +38,7 @@ jobs:
       run: ${{ steps.decide.outputs.run }}
       rust: ${{ steps.decide.outputs.rust }}
       help: ${{ steps.decide.outputs.help }}
+      tests: ${{ steps.decide.outputs.tests }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,9 +55,11 @@ jobs:
   macos-tests:
     # The design-token gate and the mod's checks, on their own runner beside the build job.
     # The self-hosted Mac (runner label mighty-mac) for main pushes and dispatches, GitHub's runner for pull requests
-    # and dispatches on other branches: a pull request's code never runs on that Mac.
+    # and dispatches on other branches: a pull request's code never runs on that Mac. Not on a release commit that only bumps the
+    # version (tests=false, MC-320): its release PR ran these on the same tree, and on the one self-hosted Mac this job could go
+    # before the release build (0.7.6: 3.5 minutes ahead of it).
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.tests == 'true'
     runs-on: ${{ fromJSON((github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.hosted != true) && '["self-hosted", "mighty-mac"]' || '"macos-latest"') }}
     timeout-minutes: 30
     steps:
@@ -203,8 +207,10 @@ jobs:
     # launch the app (a second instance on a developer's Mac breaks its Korean input) and the help capture puts
     # demo folders in the home folder, so they never run on the self-hosted Mac: the Tauri smoke
     # (native/tauri/src-tauri/src/smoke.rs: the page, the terminal, setup, files, updates, …) and the Rust app's help capture.
+    # On a release commit that only bumps the version (tests=false, MC-320) the release PR passed the smoke on the same tree, so
+    # only the help capture runs: the help site's pictures come from it, and it launches the very app the release ships four times.
     needs: [changes, macos]
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.run == 'true' && (needs.changes.outputs.tests == 'true' || needs.changes.outputs.help == 'true')
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -221,15 +227,17 @@ jobs:
           mkdir -p release/tauri-macos
           ditto -x -k "$RUNNER_TEMP/built/MightyCode-macos.zip" release/tauri-macos
           test -x release/tauri-macos/MightyCode.app/Contents/MacOS/MightyCode
-      # The smoke seeds its demo profile with cargo (mighty-core's seed_demo).
+      # The smoke seeds its demo profile with cargo (mighty-core's seed_demo); the help capture needs no cargo.
       - uses: dtolnay/rust-toolchain@stable
+        if: needs.changes.outputs.tests == 'true'
       - uses: Swatinem/rust-cache@v2
+        if: needs.changes.outputs.tests == 'true'
         with:
           workspaces: native/tauri -> target
           key: macos-smoke
       - name: Delegation, workspace and terminal MCP servers list their tools headlessly
         # The app binary as the three stdio MCP servers a run can launch.
-        if: (success() || failure()) && steps.unpack.outcome == 'success'
+        if: (success() || failure()) && steps.unpack.outcome == 'success' && needs.changes.outputs.tests == 'true'
         timeout-minutes: 2
         run: |
           python3 - <<'PY'
@@ -264,12 +272,12 @@ jobs:
           sys.exit(1 if problems else 0)
           PY
       - name: Smoke on the built app against the seeded demo profile
-        if: (success() || failure()) && steps.unpack.outcome == 'success'
+        if: (success() || failure()) && steps.unpack.outcome == 'success' && needs.changes.outputs.tests == 'true'
         timeout-minutes: 15
         shell: pwsh
         run: ./native/tauri/scripts/smoke.ps1 -Exe release/tauri-macos/MightyCode.app/Contents/MacOS/MightyCode -NoRuns -Out "$env:RUNNER_TEMP/mighty-native-smoke"
       - name: Upload the smoke's result and logs
-        if: always()
+        if: always() && needs.changes.outputs.tests == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: MightyCode-macos-smoke
@@ -277,7 +285,7 @@ jobs:
           if-no-files-found: warn
       - name: Capture help screenshots in four languages
         # The help site's pictures (docs/help/shots.json) from the bundled demo profile, one launch per language in a fresh profile,
-        # light and dark. Only release commits and full dispatches take them.
+        # light and dark, from the app as built. Only release commits and full dispatches take them, whatever tests says (MC-320).
         if: (success() || failure()) && needs.changes.outputs.help == 'true' && steps.unpack.outcome == 'success'
         timeout-minutes: 30
         run: |

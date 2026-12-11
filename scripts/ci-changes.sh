@@ -2,7 +2,8 @@
 # Usage (a workflow's `changes` job): bash scripts/ci-changes.sh macos|windows
 #
 # Writes to $GITHUB_OUTPUT whether this run builds and tests that platform (`run`), whether it runs the shared Rust crates'
-# fmt, clippy and tests on it (`rust`), and whether it captures the help screenshots (`help`, macOS only):
+# fmt, clippy and tests on it (`rust`), whether it captures the help screenshots (`help`, macOS only), and whether it runs the
+# app's tests and smoke again (`tests`: false only where `rust` is false for a release commit that only bumps the version, below):
 #   - workflow_dispatch: everything; help unless the `full` input is false (release.py dispatches a full run
 #     when the build commit's push run skipped the build).
 #   - pull_request: run, no help, no rust (native-tauri.yml runs the Rust checks on pull requests).
@@ -12,7 +13,9 @@
 #     checks all passed), so the PR's merged commits arriving in the same push do not count. The release commit only bumps
 #     VERSION, the app's version line in native/tauri/src-tauri/Cargo.toml and native/tauri/Cargo.lock (CHANGELOG.md and
 #     release/ may come with it). Any other file, a Cargo line other than a `version = "..."` one, or a parent that cannot be
-#     read keeps rust.
+#     read keeps rust. The same release commit sets tests=false too (MC-320): its release PR passed native-macos.yml's
+#     macos-tests and the smoke on the same tree, and nothing they check reads the version (the smoke's update steps use a
+#     fixture's 9.9.9 against 0.1.0). The build, the help screenshots and notarization still run, as before.
 #   - any other push: no help, and the platform is skipped when every changed file belongs to the other one only
 #     (macOS: native/windows/ except native/windows/web/, the page both OSes ship, and relay/; Windows: relay/).
 #     rust runs with the platform when a changed file is one the Rust workspace builds, tests or reads (native/tauri, the page,
@@ -38,6 +41,7 @@ version_only='^(VERSION|CHANGELOG\.md|native/tauri/Cargo\.lock|native/tauri/src-
 run=true
 rust=true
 help=false
+tests=true
 
 # Whether the pushed release commit itself only bumps the version (against its parent, the release PR's tested tip).
 only_version_bump() {
@@ -67,6 +71,7 @@ case "${EVENT:-push}" in
       help=true
       if only_version_bump; then
         rust=false
+        tests=false
       fi
     elif [[ -n "${BEFORE:-}" && ! "${BEFORE}" =~ ^0+$ ]] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
       files="$(git diff --name-only "$BEFORE" "$GITHUB_SHA")"
@@ -85,9 +90,10 @@ esac
 
 [[ "$run" == true ]] || rust=false
 [[ "$platform" == macos ]] || help=false
-echo "$platform: run=$run rust=$rust help=$help (event ${EVENT:-push})"
+echo "$platform: run=$run rust=$rust help=$help tests=$tests (event ${EVENT:-push})"
 {
   echo "run=$run"
   echo "rust=$rust"
   echo "help=$help"
+  echo "tests=$tests"
 } >> "${GITHUB_OUTPUT:-/dev/stdout}"
