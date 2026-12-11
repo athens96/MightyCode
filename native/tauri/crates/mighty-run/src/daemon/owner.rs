@@ -336,7 +336,7 @@ impl PtyHost for RoutedPtys {
                 Box::pin(async move {
                     // A shell this pane left running when the app last closed is given back, its scrollback replayed.
                     if let Some(info) = route.take_offered(&key)
-                        && let Ok(session) = attach_pty(client.clone(), route.clone(), &info.proc, info.pid, request.size).await
+                        && let Ok(session) = attach_pty(client.clone(), route.clone(), &info.proc, info.pid, request.size, true).await
                     {
                         return Ok(session);
                     }
@@ -593,12 +593,19 @@ async fn open_remote(client: Arc<DaemonClient>, route: Arc<Route>, request: PtyR
     let opened = client.request(Command::PtyOpen { key: Some(key.to_string()), meta: json!({}), spec }).await.map_err(platform)?;
     let proc = opened.get("proc").and_then(Value::as_str).unwrap_or_default().to_string();
     let pid = opened.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32;
-    attach_pty(client, route, &proc, pid, size).await
+    attach_pty(client, route, &proc, pid, size, false).await
 }
 
 /// A terminal in the daemon as the app's terminal pane reads it, from its first kept byte (its scrollback, for a terminal an earlier
-/// app left running), at `size`.
-async fn attach_pty(client: Arc<DaemonClient>, route: Arc<Route>, proc: &str, pid: u32, size: PtySize) -> Result<PtySession> {
+/// app left running, `reattached`), at `size`.
+async fn attach_pty(
+    client: Arc<DaemonClient>,
+    route: Arc<Route>,
+    proc: &str,
+    pid: u32,
+    size: PtySize,
+    reattached: bool,
+) -> Result<PtySession> {
     let (mut events, attached) = client.attach(proc, 0).await.map_err(platform)?;
     if !attached.get("running").and_then(Value::as_bool).unwrap_or(false) {
         client.detach(proc);
@@ -637,6 +644,7 @@ async fn attach_pty(client: Arc<DaemonClient>, route: Arc<Route>, proc: &str, pi
         exit: exit_rx,
         busy: Arc::new(AtomicU8::new(0)),
         runtime: tokio::runtime::Handle::try_current().ok(),
+        reattached,
     });
     Ok(PtySession { id: pid, output: output_rx, control })
 }
@@ -650,6 +658,8 @@ struct RemotePty {
     /// The last reading of whether a command runs: 0 not known, 1 idle, 2 busy.
     busy: Arc<AtomicU8>,
     runtime: Option<tokio::runtime::Handle>,
+    /// MC-325: given back from an earlier app, not started for this one.
+    reattached: bool,
 }
 
 impl RemotePty {
@@ -677,6 +687,10 @@ impl PtyControl for RemotePty {
 
     fn process_ids(&self) -> Option<Vec<u32>> {
         (!self.ended()).then(|| vec![self.pid])
+    }
+
+    fn reattached(&self) -> bool {
+        self.reattached
     }
 
     /// The last reading, a fresh one asked for on the way (the window reads every half second, so it trails by one reading).

@@ -18,6 +18,9 @@
   padding: var(--inset-reply-card-t) var(--inset-reply-card-h) var(--inset-reply-card-b);
 }
 .reply-head { display: flex; align-items: center; gap: var(--space-xs); color: var(--ink2); font-size: 12px; font-weight: 600; margin-bottom: var(--space-sm); white-space: pre; }
+/* MC-326: Codex's commentary on the way: smaller, quieter, no card fill; its border stays uniform. */
+.reply-card.commentary { background: transparent; padding: var(--space-xs) var(--inset-reply-card-h); color: var(--ink2); font-size: 12.5px; }
+.reply-card.commentary .reply-head { font-weight: 500; margin-bottom: var(--space-xs); }
 .provider-mark { flex: none; color: var(--ink2); }
 .provider-mark.brand[data-provider="claude"] { color: var(--provider-claude); }
 .provider-mark.brand[data-provider="codex"] { color: var(--provider-codex); }
@@ -182,16 +185,3 @@ ol.md-list > .md-item::before { content: attr(data-marker); left: 0; }
 .notice-chip-words { flex: none; color: var(--ink2); white-space: nowrap; }
 .user-notices { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
 .user-notices + .user-text { margin-top: var(--space-xs); }
-/* MC-292: Read answers aloud bar — uniform 1px border, round dot + text + stop button (no left-border stripe). */
-.read-aloud-bar {
-  position: sticky; bottom: var(--space-sm); z-index: 4; margin: var(--space-xs) 0;
-  display: inline-flex; align-items: center; gap: var(--space-sm);
-  padding: var(--space-xs) var(--space-md); border-radius: var(--radius-row);
-  background: var(--card); border: var(--stroke-line) solid var(--line); font-size: var(--type-small); color: var(--ink);
-}
-.read-aloud-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
-.read-aloud-stop {
-  border: var(--stroke-line) solid var(--line); background: var(--subtle); color: var(--ink);
-  border-radius: var(--radius-segment); padding: 2px var(--space-sm); font: inherit; font-weight: 500; cursor: default;
-}
-.read-aloud-stop:hover { background: var(--track); }

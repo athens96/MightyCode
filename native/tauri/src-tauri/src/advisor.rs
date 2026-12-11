@@ -307,7 +307,7 @@ fn refusal(provider: &str, stdout: &str) -> Option<String> {
 }
 
 /// What `provider` printed, read: Claude's JSON result (its text, cost, tokens and the model that answered), Codex's JSONL events (its
-/// last message and the turn's tokens); Antigravity and pi print the answer as text.
+/// final answer, else its last message, and the turn's tokens); Antigravity and pi print the answer as text.
 pub fn parse_output(provider: &str, stdout: &str) -> Answer {
     match provider {
         "claude" => {
@@ -332,12 +332,19 @@ pub fn parse_output(provider: &str, stdout: &str) -> Answer {
         }
         "codex" => {
             let mut answer = Answer::default();
+            // MC-326: a message Codex marked as its final answer is the answer; without phases, the last message is.
+            let mut final_seen = false;
             for line in stdout.lines() {
                 let Ok(event) = serde_json::from_str::<Value>(line.trim()) else { continue };
                 match event.get("type").and_then(Value::as_str) {
                     Some("item.completed") => {
                         if let Some(item) = event.get("item").filter(|i| i.get("type").and_then(Value::as_str) == Some("agent_message")) {
-                            answer.body = item.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                            let phase = item.get("phase").and_then(Value::as_str).and_then(mighty_core::model::MessagePhase::parse);
+                            let final_answer = phase == Some(mighty_core::model::MessagePhase::FinalAnswer);
+                            if final_answer || !final_seen {
+                                final_seen |= final_answer;
+                                answer.body = item.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                            }
                         }
                     }
                     Some("turn.completed") => {
@@ -786,6 +793,26 @@ mod tests {
         let answer = parse_output("codex", codex);
         assert_eq!((answer.body.as_str(), answer.tokens), ("Use a lock.", Some(65)));
         assert_eq!(parse_output("pi", "  plain text\n").body, "plain text");
+    }
+
+    /// MC-326: Codex's final answer is the answer, before and after its commentary; without phases the last message still is.
+    #[test]
+    fn a_codex_final_answer_wins_over_its_commentary() {
+        let message = |text: &str, phase: Option<&str>| {
+            let mut item = serde_json::json!({"id": text, "type": "agent_message", "text": text});
+            if let Some(phase) = phase {
+                item["phase"] = phase.into();
+            }
+            serde_json::json!({"type": "item.completed", "item": item}).to_string()
+        };
+        let run = |lines: &[String]| parse_output("codex", &lines.join("\n")).body;
+        let looking = message("Looking around.", Some("commentary"));
+        let verdict = message("VERDICT: MET", Some("final_answer"));
+        let after = message("One more note.", Some("commentary"));
+        assert_eq!(run(&[looking.clone(), verdict.clone()]), "VERDICT: MET");
+        assert_eq!(run(&[verdict, after.clone()]), "VERDICT: MET");
+        assert_eq!(run(&[looking, after]), "One more note.");
+        assert_eq!(run(&[message("first", None), message("second", None)]), "second");
     }
 
     #[test]

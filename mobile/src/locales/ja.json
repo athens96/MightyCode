@@ -6033,6 +6033,8 @@
   "bot.dryRun.writeBlockedNote": "ドライラン中の書き込み試行（{count}件）をブロックし、元の状態に復元しました。",
   "bot.snapshot.skippedStoreFull": "スナップショットの保存容量（{size}）が上限（{limit}）に達したためスキップしました。",
   "bot.snapshot.activeRun": "このボットまたはフォルダで実行中のため元に戻せません。終了後にもう一度お試しください。",
+  "bot.snapshot.notCovered": "復元の対象外",
+  "bot.snapshot.notCoveredHelp": "読み取れないファイルやシンボリックリンクなど、スナップショットに含められなかった項目です。元に戻しても復元されません。",
   "bot.dryRun.activeRun": "このボットまたはフォルダで別の実行が進行中のため、ドライランを開始できません。",
   "bot.dryRun.sandboxRefused": "このフォルダには OS の読み取り専用サンドボックスを適用できないため、ドライランを中止しました。",
   "bot.dryRun.folderTooLarge": "安全チェックの上限を超えたためドライランを実行できません: {reason}",

@@ -225,7 +225,7 @@ impl AgentTerminal {
             args: self.ptys.shell_arguments(&shell, Some(text), true),
             program: shell,
             cwd: self.directory.clone(),
-            env: self.environment.current().values,
+            env: crate::resume::without_tokens(self.environment.current().values),
             size: PtySize::default(),
         };
         tokio::spawn(self.clone().complete(handle.clone(), request, output, started_sender, completed_sender));

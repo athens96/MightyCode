@@ -194,6 +194,8 @@ pub struct ExecutionGraphTracker {
     // Codex
     codex_agents: HashMap<String, String>,
     codex_root_thread: Option<String>,
+    /// MC-326: the main block's output is a message Codex marked as its final answer; later messages without that mark leave it.
+    codex_final_answer: bool,
     codex_settled_calls: HashSet<String>,
     codex_call_order: Vec<String>,
     codex_call_generations: HashMap<String, HashMap<String, i32>>,
@@ -290,6 +292,7 @@ impl ExecutionGraphTracker {
             emit,
             codex_agents: HashMap::new(),
             codex_root_thread: None,
+            codex_final_answer: false,
             codex_settled_calls: HashSet::new(),
             codex_call_order: vec![],
             codex_call_generations: HashMap::new(),

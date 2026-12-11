@@ -174,6 +174,7 @@ mod surface;
 mod surface_terminal;
 mod tails;
 mod terminal;
+mod terminal_resume;
 mod trackers;
 mod update_helper;
 mod updates;
