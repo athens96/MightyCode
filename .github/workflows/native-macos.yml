@@ -207,12 +207,16 @@ jobs:
     # launch the app (a second instance on a developer's Mac breaks its Korean input) and the help capture puts
     # demo folders in the home folder, so they never run on the self-hosted Mac: the Tauri smoke
     # (native/tauri/src-tauri/src/smoke.rs: the page, the terminal, setup, files, updates, …) and the Rust app's help capture.
+    # The smoke runs on a copy signed under the hardened runtime with a throwaway identity, what notarization needs: until MC-321
+    # native-tauri.yml's package-macos built the same bundle a second time on each pull request for that check and this smoke.
     # On a release commit that only bumps the version (tests=false, MC-320) the release PR passed the smoke on the same tree, so
     # only the help capture runs: the help site's pictures come from it, and it launches the very app the release ships four times.
     needs: [changes, macos]
     if: needs.changes.outputs.run == 'true' && (needs.changes.outputs.tests == 'true' || needs.changes.outputs.help == 'true')
     runs-on: macos-latest
     timeout-minutes: 60
+    env:
+      CODESIGN_NAME: Mighty Code CI throwaway
     steps:
       - uses: actions/checkout@v4
         with:
@@ -235,14 +239,55 @@ jobs:
         with:
           workspaces: native/tauri -> target
           key: macos-smoke
+      - name: What the bundle holds, and the same app under the hardened runtime, signed by a throwaway self-signed identity
+        # What notarization needs (plan R2), with no real credentials, as native-tauri.yml's package-macos checked it until MC-321: the
+        # built app's ad hoc signature, then a copy with every nested binary signed inside out with its entitlements
+        # (scripts/sign-macos.sh --hardened-runtime), no get-task-allow and no JIT (no browser engine runs in the app's process), and
+        # the strict check. The MCP servers and the smoke below run on that copy.
+        id: hardened
+        if: needs.changes.outputs.tests == 'true'
+        run: |
+          set -euo pipefail
+          built="$PWD/release/tauri-macos/MightyCode.app"
+          codesign --verify --deep --strict --verbose=2 "$built"
+          plutil -p "$built/Contents/Info.plist"
+          work="$RUNNER_TEMP/hardened"
+          mkdir -p "$work"
+          printf '%s\n' '[req]' 'prompt = no' 'distinguished_name = dn' 'x509_extensions = v3' '[dn]' "CN = $CODESIGN_NAME" '[v3]' \
+            'basicConstraints = critical,CA:false' 'keyUsage = critical,digitalSignature' 'extendedKeyUsage = codeSigning' > "$work/cert.conf"
+          /usr/bin/openssl req -new -x509 -newkey rsa:2048 -nodes -keyout "$work/key.pem" -out "$work/cert.pem" -days 2 -config "$work/cert.conf"
+          /usr/bin/openssl pkcs12 -export -out "$work/identity.p12" -inkey "$work/key.pem" -in "$work/cert.pem" -name "$CODESIGN_NAME" -passout pass:throwaway
+          password="$(openssl rand -hex 16)"
+          keychain="$work/throwaway.keychain-db"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$work/identity.p12" -k "$keychain" -P throwaway -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$work/cert.pem"
+          rm -f "$work/key.pem" "$work/identity.p12"
+          echo "CODESIGN_SHA1=$(/usr/bin/openssl x509 -in "$work/cert.pem" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')" >> "$GITHUB_ENV"
+          security find-identity -v -p codesigning "$keychain"
+          app="$work/MightyCode.app"
+          ditto "$built" "$app"
+          bash scripts/sign-macos.sh "$app" "$CODESIGN_NAME" --hardened-runtime
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dvv "$app" 2>&1 | grep -q 'flags=0x10000(runtime)' || { echo "::error::not under the hardened runtime: $app"; exit 1; }
+          entitlements="$(codesign -d --entitlements :- "$app" 2>/dev/null)"
+          if grep -q get-task-allow <<<"$entitlements"; then echo "::error::get-task-allow set: $app"; exit 1; fi
+          if grep -q com.apple.security.cs.allow-jit <<<"$entitlements"; then echo "::error::allow-jit set: $app"; exit 1; fi
+          echo "the app runs under the hardened runtime with its entitlements"
+          (cd /tmp && "$app/Contents/MacOS/MightyCode" --verify-resources)
+          echo "HARDENED_APP=$app" >> "$GITHUB_ENV"
       - name: Delegation, workspace and terminal MCP servers list their tools headlessly
-        # The app binary as the three stdio MCP servers a run can launch.
-        if: (success() || failure()) && steps.unpack.outcome == 'success' && needs.changes.outputs.tests == 'true'
+        # The hardened app's binary as the three stdio MCP servers a run can launch.
+        if: (success() || failure()) && steps.hardened.outcome == 'success'
         timeout-minutes: 2
         run: |
           python3 - <<'PY'
           import json, os, subprocess, sys
-          app = "release/tauri-macos/MightyCode.app/Contents/MacOS/MightyCode"
+          app = os.environ["HARDENED_APP"] + "/Contents/MacOS/MightyCode"
           env = {k: v for k, v in os.environ.items() if not k.startswith("MIGHTY_")}
           requests = [
               {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
@@ -271,11 +316,21 @@ jobs:
               print(f"::error title=macOS MCP servers::{problem}", flush=True)
           sys.exit(1 if problems else 0)
           PY
-      - name: Smoke on the built app against the seeded demo profile
-        if: (success() || failure()) && steps.unpack.outcome == 'success' && needs.changes.outputs.tests == 'true'
+      - name: Smoke on the hardened app against the seeded demo profile
+        if: (success() || failure()) && steps.hardened.outcome == 'success'
         timeout-minutes: 15
         shell: pwsh
-        run: ./native/tauri/scripts/smoke.ps1 -Exe release/tauri-macos/MightyCode.app/Contents/MacOS/MightyCode -NoRuns -Out "$env:RUNNER_TEMP/mighty-native-smoke"
+        run: ./native/tauri/scripts/smoke.ps1 -Exe "$env:HARDENED_APP/Contents/MacOS/MightyCode" -NoRuns -Out "$env:RUNNER_TEMP/mighty-native-smoke"
+      - name: Remove the throwaway identity
+        # Never interactive and never failing the job: each call is bounded (perl's alarm) and runs with sudo -n, and stdin is closed
+        # (`security remove-trusted-cert` once waited for an authorization no runner can give, 44112802032).
+        if: always() && steps.hardened.outcome != 'skipped'
+        timeout-minutes: 3
+        continue-on-error: true
+        run: |
+          bounded() { perl -e 'alarm shift; exec @ARGV' 30 "$@" < /dev/null > /dev/null 2>&1 || true; }
+          [ -z "${CODESIGN_SHA1:-}" ] || bounded sudo -n security delete-certificate -Z "$CODESIGN_SHA1" /Library/Keychains/System.keychain
+          bounded security delete-keychain "$RUNNER_TEMP/hardened/throwaway.keychain-db"
       - name: Upload the smoke's result and logs
         if: always() && needs.changes.outputs.tests == 'true'
         uses: actions/upload-artifact@v7

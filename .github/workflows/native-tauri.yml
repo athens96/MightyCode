@@ -337,6 +337,11 @@ jobs:
     # No `needs: tauri`: the package builds, checks and smokes on its own and reads nothing the tests leave, and waiting for the
     # whole matrix held the Windows packages behind the Mac's tests (0.7.7's PR: Tauri windows done 18:35, packaging started
     # 18:51 after Tauri macos). It runs beside them from the start, as package-macos does (MC-318).
+    # Not on pull requests (MC-321): native-windows.yml's `windows` job runs on every pull request and does the same on the same
+    # runners (the release build with -Installer, check-imports, helper-e2e, the smoke on the packaged app with the stand-in CLI,
+    # the installer's install and uninstall), on the version-less path the release ships, so this was the same 40 runner minutes
+    # twice. It still runs on feat/tauri and mac-base pushes and on dispatches (the -rc candidate).
+    if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -439,7 +444,14 @@ jobs:
     # no browser engine, signed ad hoc, --verify-resources and the size gate), then the same app under the
     # hardened runtime with a throwaway self-signed identity: codesign's strict check, --verify-resources, the MCP servers and the smoke
     # on it. Stamped with a throwaway update key and a loopback address, never the real ones; Actions artifacts only.
+    # Not on pull requests (MC-321): native-macos.yml runs on every pull request and builds the same bundle with the same script
+    # (its `macos` job: --verify-resources and the size gate), and its macos-smoke checks the ad hoc signature, signs a copy under the
+    # hardened runtime with a throwaway identity as below and runs the MCP servers and the smoke on that copy. This was a second
+    # 20-minute Mac release build on each pull request, holding one of the few hosted Mac runners the release commit's
+    # notarize-macos and macos-smoke then waited for (0.7.6: 21 and 34 minutes). It still runs on feat/tauri and mac-base pushes
+    # and on dispatches (the -rc candidate).
     name: Package macOS
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     timeout-minutes: 100
     defaults:
