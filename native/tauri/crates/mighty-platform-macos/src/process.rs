@@ -291,9 +291,19 @@ pub(crate) fn group_alive(group: libc::pid_t) -> bool {
     unsafe { libc::kill(-group, 0) == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
 }
 
-/// Swift `terminateGroup`: what is left in `group` gets SIGTERM, then SIGKILL 150 ms later. Nothing when the group is empty.
+/// Whether `group` has a process the app may signal (signal 0 succeeds). MC-317: unlike [`group_alive`], this is false for a
+/// group whose only member is its leader, exited and not yet reaped: macOS answers EPERM for a zombie, as for another user's
+/// process, and neither gets the app's signals.
+fn group_signalable(group: libc::pid_t) -> bool {
+    // SAFETY: signal 0 only checks.
+    unsafe { libc::kill(-group, 0) == 0 }
+}
+
+/// Swift `terminateGroup`: what is left in `group` gets SIGTERM, then SIGKILL 150 ms later. Nothing when no process in the group
+/// can get them. MC-317: the reaper calls this while the leader it watched is still a zombie, so [`group_alive`] was always true
+/// there and every child's exit waited out the 150 ms (most of a delegation check's time, at hundreds of git runs a check).
 pub(crate) fn terminate_group(group: libc::pid_t) {
-    if group <= 0 || !group_alive(group) {
+    if group <= 0 || !group_signalable(group) {
         return;
     }
     // SAFETY: signals to a process group the app made.
@@ -892,6 +902,28 @@ mod tests {
         assert_eq!(decode(3 << 8), 3);
         assert_eq!(decode(libc::SIGKILL), 128 + 9);
         assert_eq!(decode(0), 0);
+    }
+
+    /// MC-317: a group whose leader exited but is not reaped still counts as alive for a close, yet no signal reaches it, so the
+    /// reaper's [`terminate_group`] does not wait out its 150 ms there; a group with a running process gets the signals.
+    #[test]
+    fn a_group_left_with_its_zombie_leader_gets_no_signal() {
+        use std::os::unix::process::CommandExt;
+        let exited = std::process::Command::new("/usr/bin/true").process_group(0).spawn().unwrap();
+        let pid = exited.id() as libc::pid_t;
+        assert!(wait_exited(pid).zombie(), "the leader exited and was not reaped");
+        assert!(group_alive(pid) && !group_signalable(pid), "a zombie leader keeps its group alive but takes no signal");
+        let started = Instant::now();
+        terminate_group(pid);
+        assert!(started.elapsed() < GROUP_GRACE, "nothing to end: no grace waited");
+        assert_eq!(reap(pid), 0);
+        assert!(!group_alive(pid) && !group_signalable(pid), "the reaped group is empty");
+
+        let running = std::process::Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
+        let pid = running.id() as libc::pid_t;
+        assert!(group_signalable(pid), "a running process takes the signals");
+        terminate_group(pid);
+        assert_eq!(reap(pid), 128 + libc::SIGTERM, "the running process was ended");
     }
 
     #[test]
