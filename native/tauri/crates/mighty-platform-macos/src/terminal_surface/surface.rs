@@ -12,6 +12,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use mighty_platform::{BoxFuture, DeviceRect, NativeSurface, PlatformError, Result, SurfaceState, TerminalOptions, TerminalSurface};
 use objc2::rc::Retained;
@@ -22,7 +23,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use super::config::normalized_family;
 use super::ghostty::*;
 use super::keys::{self, Typed};
-use super::runtime::{self, Shared};
+use super::runtime::{self, CloseStep, Shared};
 use super::view::TerminalView;
 
 fn closed() -> PlatformError {
@@ -232,10 +233,9 @@ fn create(content: OnMain<NSView>, page: Option<OnMain<NSView>>, options: Termin
     Ok(Inner { shared, view: OnMain::new(view), content, page, userdata: userdata as usize, closed: AtomicBool::new(false) })
 }
 
-/// Ends the surface (main thread, once): the keyboard back to the page, the view off the window, the writer stopped and the surface
-/// freed while the app keeps ticking, then the userdata. If the writer stalls and `Shared::close` returns `false`, `TerminalView` is
-/// kept alive (retained and leaked) alongside the unfreed `ghostty_surface_t` and `userdata`.
-fn free(inner: &Inner, main: MainThreadMarker) {
+/// Ends the surface (main thread, once): the keyboard back to the page, the view off the window, the writer told to stop, then
+/// [`finish_free`] steps the close from the main queue. The main thread never waits for the writer here (MC-324).
+fn free(inner: Arc<Inner>, main: MainThreadMarker) {
     runtime::unregister(&inner.shared);
     if let Some(view) = inner.view.get(main) {
         if view.has_keyboard() {
@@ -243,13 +243,28 @@ fn free(inner: &Inner, main: MainThreadMarker) {
         }
         view.removeFromSuperview();
     }
-    if inner.shared.close(runtime::current_app()) {
-        // SAFETY: the userdata kept at the making, released once, after the surface that used it.
-        drop(unsafe { Arc::from_raw(inner.userdata as *const Shared) });
-    } else if let Some(view) = inner.view.get(main) {
-        // Writer stalled: keep `TerminalView` alive alongside the leaked `ghostty_surface_t` so libghostty's stored view pointer
-        // cannot dangle.
-        std::mem::forget(view.retain());
+    inner.shared.begin_close();
+    finish_free(inner, Instant::now() + runtime::CLOSE_WAIT);
+}
+
+/// One step of the close (main thread), queued again after [`runtime::CLOSE_POLL`] while the writer runs; once the surface is freed,
+/// the userdata. If the writer stalls past `deadline`, `TerminalView` is kept alive (retained and leaked) alongside the unfreed
+/// `ghostty_surface_t` and `userdata`.
+fn finish_free(inner: Arc<Inner>, deadline: Instant) {
+    let Some(main) = MainThreadMarker::new() else { return };
+    match inner.shared.close_step(runtime::current_app(), deadline) {
+        CloseStep::Freed => {
+            // SAFETY: the userdata kept at the making, released once, after the surface that used it.
+            drop(unsafe { Arc::from_raw(inner.userdata as *const Shared) });
+        }
+        CloseStep::Waiting => runtime::on_main_after(runtime::CLOSE_POLL, move || finish_free(inner, deadline)),
+        CloseStep::Stalled => {
+            if let Some(view) = inner.view.get(main) {
+                // Writer stalled: keep `TerminalView` alive alongside the leaked `ghostty_surface_t` so libghostty's stored view pointer
+                // cannot dangle.
+                std::mem::forget(view.retain());
+            }
+        }
     }
 }
 
@@ -338,7 +353,7 @@ impl NativeSurface for MacTerminalSurface {
         let inner = self.inner.clone();
         runtime::on_main(move || {
             if let Some(main) = MainThreadMarker::new() {
-                free(&inner, main);
+                free(inner, main);
             }
         });
         Ok(())
@@ -405,6 +420,8 @@ pub struct Headless {
     pub clipboard_writes: u64,
     /// Whether the surface was freed (its writer ended in time).
     pub freed: bool,
+    /// The longest one close step held the main thread (MC-324: a step never waits for the writer).
+    pub longest_close_step: std::time::Duration,
 }
 
 /// The bridge's ABI without a window (the Mac's `cargo test`, on the main thread, with no Tauri app): the app made from Mighty's
@@ -414,7 +431,7 @@ pub struct Headless {
 /// through `receive_resize`, and the surface closed (writer stopped, surface freed).
 pub fn headless_round_trip(written: &str, flood: &str, typed: &str) -> std::result::Result<Headless, String> {
     use std::sync::Mutex;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     let main = MainThreadMarker::new().ok_or("not on the main thread")?;
     let app = runtime::app(&runtime::Look::default())?;
     let seen: Arc<Mutex<Headless>> = Arc::default();
@@ -453,7 +470,20 @@ pub fn headless_round_trip(written: &str, flood: &str, typed: &str) -> std::resu
     tick_until(1, &|| false);
     view.surface_text(typed);
     tick_until(5, &|| String::from_utf8_lossy(&seen.lock().unwrap_or_else(|p| p.into_inner()).input).contains(typed));
-    let freed = shared.close(app);
+    // The close as a window's goes: steps that never wait, the main thread free between them (MC-324).
+    shared.begin_close();
+    let deadline = Instant::now() + runtime::CLOSE_WAIT;
+    let mut longest_close_step = Duration::ZERO;
+    let freed = loop {
+        let step_began = Instant::now();
+        let step = shared.close_step(app, deadline);
+        longest_close_step = longest_close_step.max(step_began.elapsed());
+        match step {
+            CloseStep::Freed => break true,
+            CloseStep::Stalled => break false,
+            CloseStep::Waiting => std::thread::sleep(runtime::CLOSE_POLL),
+        }
+    };
     if freed {
         // SAFETY: the surface is freed: the userdata it held goes.
         drop(unsafe { Arc::from_raw(userdata as *const Shared) });
@@ -465,5 +495,6 @@ pub fn headless_round_trip(written: &str, flood: &str, typed: &str) -> std::resu
     report.text = text;
     report.clipboard_writes = runtime::CLIPBOARD_WRITES.load(Ordering::SeqCst) - writes_before;
     report.freed = freed;
+    report.longest_close_step = longest_close_step;
     Ok(report)
 }

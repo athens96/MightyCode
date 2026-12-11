@@ -125,3 +125,19 @@ Mac에서는 `.app` 번들로 띄울 때와 달리 셸·CI 러너(`pwsh`, GitHub
 
 push 수는 `host.rs`의 메시지 스레드와 `surface.rs`의 push에서 센다: 메시지마다 잠금 한 번과 맵 조회 한 번이고, 처음 본 종류가 아니면
 할당이 없다.
+
+## 메인 스레드 멈춤 기록 (MC-324, `src-tauri/src/hang_watch.rs`)
+
+Mac에서 앱이 응답하지 않을 때 다음 멈춤의 원인을 증거로 찾기 위한 장치다. `main-watchdog` 스레드가 1초마다 메인 디스패치 큐에 빈 작업(핑)을
+넣고, 핑이 5초 넘게 처리되지 않으면 멈춤으로 본다. 그때 한 번:
+
+1. `/usr/bin/sample <자기 pid> 3 -mayDie -file <로그>/hangs/hang-<현지 시각>.txt`로 3초 동안 모든 스레드의 스택을 샘플링한다
+   (`<로그>`는 `host.log`가 있는 `tauri-logs`, 보통 `~/Library/Application Support/MightyCode/tauri-logs/`).
+2. `host.log`에 `main thread: no answer for 5.0 s; sampling it to hangs/hang-20261211-153759.txt` 한 줄을 남긴다.
+3. 메인 스레드가 다시 답하면 `main thread: answered again after 35.2 s` 한 줄을 남긴다. 그 뒤에야 다음 멈춤을 다시 기록한다.
+
+- `hangs/`에는 가장 최근 보고서 10개만 남긴다. 진단 묶음이 `logs/hangs/hang-*.txt`로 넣는다(각각 마지막 2MB).
+- 메인 스레드가 첫 핑에 답하기 전(앱 시작 중)은 멈춤으로 보지 않는다. 감시 스레드 자신이 3초 넘게 늦게 깨면(잠자기, App Nap) 그
+  핑의 시간을 다시 센다.
+- 스모크와 앱 종료 중에는 돌지 않는다. Windows에는 없다.
+- 보고서에서 `com.apple.main-thread` 스레드의 가장 깊은 공통 프레임이 메인 스레드가 기다리던 곳이다.

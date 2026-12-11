@@ -72,6 +72,32 @@ pub fn process_usage() -> mighty_platform::usage::ProcessUsage {
     os::usage::sample()
 }
 
+/// MC-324: `ping` queued on the main thread's dispatch queue (the hang watch's ping); false where the main thread is not watched
+/// (Windows: its UI thread has no such queue here).
+pub fn post_to_main_queue(ping: impl FnOnce() + Send + 'static) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        os::main_queue::post(ping);
+        true
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = ping;
+        false
+    }
+}
+
+/// MC-324: this process sampled for `seconds` into `file` (the Mac's `/usr/bin/sample`), started; Windows has no sampler.
+pub fn sample_self(seconds: u32, file: &std::path::Path) -> std::io::Result<std::process::Child> {
+    #[cfg(target_os = "macos")]
+    return os::main_queue::sample_self(seconds, file);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (seconds, file);
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no sampler on this OS"))
+    }
+}
+
 /// The agents' MCP listener (one per app, W7-C's agent_io.rs): Windows' named pipe (a random name); the Mac's Unix socket, under the
 /// profile's data folder `data_dir` (M-C: `<data>/agent-io/io.sock`, as the Swift app's).
 pub fn agent_io_listener(data_dir: &std::path::Path) -> Arc<dyn mighty_platform::AgentIoListener> {

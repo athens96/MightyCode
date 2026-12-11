@@ -6,8 +6,8 @@
 //!   made is not tried again: the error is kept.
 //! - the PTY's output goes into a surface from a writer thread of its own, through a bounded queue (Swift's serial write queue), never
 //!   from the main thread: a write can wait for libghostty's mailbox, which only the main thread's `ghostty_app_tick` drains. A full
-//!   queue makes the feeder wait (backpressure). Closing a surface stops its writer and waits for it while the main thread keeps
-//!   ticking, then frees the surface.
+//!   queue makes the feeder wait (backpressure). Closing a surface stops its writer and looks at it again every few milliseconds
+//!   from the main queue, ticking each time, until it has ended, then frees the surface (MC-324: the main thread never waits for it).
 //! - frames: libghostty's wakeups (any thread) owe a frame; while any surface lives, a pacer thread queues one tick and one draw of
 //!   every shown surface on the main thread at most every 16 ms while frames are owed (the Swift view's display link), and a tick
 //!   every 100 ms after 30 idle frames, so a hidden terminal's titles, folder and bell still drain (Swift's 100 ms
@@ -49,29 +49,33 @@ pub static CLIPBOARD_WRITES: AtomicU64 = AtomicU64::new(0);
 /// The most PTY output waiting for a surface's writer before the feeder waits (bytes).
 pub const WRITE_QUEUE_LIMIT: usize = 4 << 20;
 /// How long a close waits for its writer, ticking meanwhile, before it leaves the surface unfreed rather than free it under a write.
-const CLOSE_WAIT: Duration = Duration::from_secs(5);
+pub const CLOSE_WAIT: Duration = Duration::from_secs(5);
+/// MC-324: how often a close looks at its writer again, the main thread serving everything else between two looks.
+pub const CLOSE_POLL: Duration = Duration::from_millis(2);
+
+/// What one step of a surface's close found ([`Shared::close_step`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseStep {
+    /// The surface is freed (or there was none): its userdata may go.
+    Freed,
+    /// The writer has not ended yet: step again soon.
+    Waiting,
+    /// The writer did not end by the deadline: the surface is left unfreed (never freed under a write).
+    Stalled,
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-#[link(name = "System", kind = "dylib")]
-unsafe extern "C" {
-    static _dispatch_main_q: u8;
-    fn dispatch_async_f(queue: *const c_void, context: *mut c_void, work: unsafe extern "C" fn(*mut c_void));
-}
-
-unsafe extern "C" fn run_boxed(context: *mut c_void) {
-    // SAFETY: the box `on_main` leaked for this one call.
-    let work = unsafe { Box::from_raw(context as *mut Box<dyn FnOnce() + Send>) };
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
-}
-
 /// Queues `f` on the main thread, after everything queued there before it, even when called from the main thread (never inline).
 pub fn on_main(f: impl FnOnce() + Send + 'static) {
-    let work: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(f));
-    // SAFETY: the main dispatch queue (serviced by the main run loop) and a context `run_boxed` takes back once.
-    unsafe { dispatch_async_f((&raw const _dispatch_main_q).cast(), Box::into_raw(work).cast(), run_boxed) };
+    crate::main_queue::post(f);
+}
+
+/// Queues `f` on the main thread once `delay` has passed; the main thread serves everything else meanwhile.
+pub fn on_main_after(delay: Duration, f: impl FnOnce() + Send + 'static) {
+    crate::main_queue::post_after(delay, f);
 }
 
 /// A frame is owed (output, a resize, a focus change, libghostty's wakeup).
@@ -207,33 +211,54 @@ impl Shared {
         self.changed.notify_all();
     }
 
-    /// Ends the surface (main thread): no more writes, the writer waited for while `app` keeps ticking (its write may wait for the
-    /// mailbox), then the surface freed. False when the writer did not end in time: the surface is then left unfreed (never freed
-    /// under a write), and the caller must keep `TerminalView` and `userdata` alive alongside it so libghostty pointers never dangle.
+    /// Ends the surface (main thread) in one call: [`Shared::begin_close`], then [`Shared::close_step`] until it settles. False when
+    /// the writer did not end in [`CLOSE_WAIT`]: the surface is then left unfreed (never freed under a write), and the caller must keep
+    /// `TerminalView` and `userdata` alive alongside it so libghostty pointers never dangle. A window's close steps through the main
+    /// queue instead (surface.rs), so the main thread never waits here.
     pub fn close(&self, app: ghostty_app_t) -> bool {
-        let Some(surface) = self.raw() else { return true };
-        self.surface.store(std::ptr::null_mut(), Ordering::SeqCst);
-        {
-            let mut queue = lock(&self.queue);
-            queue.closing = true;
-            queue.chunks.clear();
-            queue.bytes = 0;
-            self.changed.notify_all();
+        if self.raw().is_none() {
+            return true;
         }
-        let writer = lock(&self.writer).take();
-        if let Some(writer) = writer {
-            let deadline = Instant::now() + CLOSE_WAIT;
-            while !writer.is_finished() {
+        self.begin_close();
+        let deadline = Instant::now() + CLOSE_WAIT;
+        loop {
+            match self.close_step(app, deadline) {
+                CloseStep::Freed => return true,
+                CloseStep::Stalled => return false,
+                CloseStep::Waiting => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+    }
+
+    /// The close begins (main thread): no more writes or draws, the waiting output dropped, the writer told to end.
+    pub fn begin_close(&self) {
+        self.surface.store(std::ptr::null_mut(), Ordering::SeqCst);
+        let mut queue = lock(&self.queue);
+        queue.closing = true;
+        queue.chunks.clear();
+        queue.bytes = 0;
+        self.changed.notify_all();
+    }
+
+    /// One step of the close (main thread), which never waits: while the writer runs, one tick of `app` (its write may wait for the
+    /// mailbox) and [`CloseStep::Waiting`], or [`CloseStep::Stalled`] past `deadline`; once it has ended, the surface freed.
+    pub fn close_step(&self, app: ghostty_app_t, deadline: Instant) -> CloseStep {
+        let Some(surface) = self.raw() else { return CloseStep::Freed };
+        {
+            let mut writer = lock(&self.writer);
+            if writer.as_ref().is_some_and(|writer| !writer.is_finished()) {
                 if Instant::now() > deadline {
-                    return false;
+                    return CloseStep::Stalled;
                 }
                 if !app.is_null() {
                     // SAFETY: the live app on the main thread.
                     unsafe { ghostty_app_tick(app) };
                 }
-                std::thread::sleep(Duration::from_millis(1));
+                return CloseStep::Waiting;
             }
-            let _ = writer.join();
+            if let Some(writer) = writer.take() {
+                let _ = writer.join();
+            }
         }
         // SAFETY: the live surface and app on the main thread: the mailbox drained, then the surface freed once.
         unsafe {
@@ -244,7 +269,7 @@ impl Shared {
             ghostty_surface_free(surface);
         }
         self.raw.store(std::ptr::null_mut(), Ordering::SeqCst);
-        true
+        CloseStep::Freed
     }
 }
 
