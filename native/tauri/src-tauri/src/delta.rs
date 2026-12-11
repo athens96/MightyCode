@@ -132,7 +132,7 @@ fn projected(session: &Arc<RunSession>, start: usize) -> Arc<RunSession> {
     if start == 0 {
         return session.clone();
     }
-    Arc::new(RunSession { logs: Some(window(session, start).to_vec()), logs_before: start, ..(**session).clone() })
+    Arc::new(session.with_log_window(start))
 }
 
 /// `WebDelta.SameEntry`: every field an entry writes.
@@ -1715,6 +1715,20 @@ mod tests {
         // A resync sends the same.
         let resync: Value = serde_json::from_str(&bridge.resync_snapshot(&state, 0)).unwrap();
         assert_eq!(resync["snapshot"], pushed["snapshot"]);
+    }
+
+    /// The page's copy of a pane is the pane with its log cut, every other field the same.
+    #[test]
+    fn a_projected_pane_is_the_pane_with_its_log_cut() {
+        let mut state = long_state(&[("s1", 10)]);
+        state["sessions"][0]["title"] = json!("kept");
+        state["sessions"][0]["draft"] = json!("draft");
+        let state = read(&state);
+        let pane = &state.sessions()[0];
+        let cut = projected(pane, 7);
+        assert_eq!(*cut, RunSession { logs: Some(pane.logs()[7..].to_vec()), logs_before: 7, ..(**pane).clone() });
+        assert!(Arc::ptr_eq(&projected(pane, 0), pane));
+        assert_eq!(pane.with_log_window(99).logs().len(), 0);
     }
 
     /// An off-screen pane holds at most `HIDDEN_WINDOW_BYTES` of text, its last entry whatever its size.
