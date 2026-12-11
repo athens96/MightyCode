@@ -9,6 +9,10 @@ export interface SpeechSynthesisDriver {
 
 let testDriver: SpeechSynthesisDriver | null | undefined;
 let speaking = false;
+/** The pane whose answer the current utterance reads (`speakAnswer`'s owner), so closing another pane leaves it be. */
+let owner: string | null = null;
+/** Counts utterances, so a cancelled one's late end does not end the one that replaced it. */
+let utterance = 0;
 const listeners = new Set<() => void>();
 
 function notify(): void {
@@ -25,6 +29,7 @@ function notify(): void {
 export function setTestSpeechSynthesisDriver(driver: SpeechSynthesisDriver | null | undefined): void {
   testDriver = driver;
   speaking = false;
+  owner = null;
   notify();
 }
 
@@ -99,7 +104,14 @@ export function subscribeReadAloud(listener: () => void): () => void {
   };
 }
 
-export function stopReadAloud(): void {
+/**
+ * Stops the answer being read. With `paneId`, only when that pane's answer is the one being read (a closing pane stops its own
+ * answer, never another pane's); without it, whatever is being read (the stop button, the setting turned off, the microphone).
+ */
+export function stopReadAloud(paneId?: string): void {
+  if (paneId !== undefined && (!speaking || owner !== paneId)) return;
+  owner = null;
+  utterance += 1;
   if (testDriver !== undefined) {
     testDriver?.cancel();
   } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -115,22 +127,28 @@ export function stopReadAloud(): void {
   }
 }
 
-export function speakAnswer(markdown: string, lang: string): boolean {
+/** Reads `markdown`'s prose aloud in `lang`, in place of whatever was being read; `paneId` is the pane whose answer it is. */
+export function speakAnswer(markdown: string, lang: string, paneId?: string): boolean {
   const prose = extractSpeakableText(markdown);
   if (!prose) return false;
   stopReadAloud();
+  const mine = utterance;
   const finish = () => {
+    if (mine !== utterance) return;
+    owner = null;
     if (speaking) {
       speaking = false;
       notify();
     }
   };
+  owner = paneId ?? null;
   speaking = true;
   notify();
   const started = testDriver !== undefined
     ? (testDriver?.speak(prose, lang, finish) ?? false)
     : browserSpeak(prose, lang, finish);
   if (!started) {
+    owner = null;
     speaking = false;
     notify();
   }
