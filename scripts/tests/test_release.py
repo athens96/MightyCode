@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -1524,6 +1525,208 @@ class PushTests(unittest.TestCase):
         self.assertEqual(pushes, [["git", "push", "origin", "main"]])
         self.assertIn("커밋 4개: 병합한 릴리스 PR 커밋과 릴리스 커밋", "\n".join(said))
         self.assertIn("push", state["done"])
+
+
+class PreflightTests(unittest.TestCase):
+    """preflight: every local check in one go before the release PR, each one run even after another fails (MC-319)."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        os.makedirs(os.path.join(self.root, "scripts"))
+        Path(self.root, "scripts", "locale-touched-baseline").write_text("db8d661f\n", encoding="utf-8")
+        for folder in ("native/windows/web", "mods/mighty-bridge/tests", "mobile", "relay", "relay/cloudflare", "phone-updates"):
+            os.makedirs(os.path.join(self.root, folder, "node_modules"))
+            Path(self.root, folder, "package-lock.json").write_text("{}", encoding="utf-8")
+            Path(self.root, folder, "node_modules", ".package-lock.json").write_text("{}", encoding="utf-8")
+            os.utime(os.path.join(self.root, folder, "package-lock.json"), (1000, 1000))
+        self.ran, self.said = [], []
+        self.failing = set()
+
+    def run_preflight(self, argv=("preflight",), changed=(), platform="linux", pwsh=True, guards=None, fetch=None):
+        def run(args, cwd, env, log):
+            self.ran.append((list(args), os.path.relpath(cwd, self.root), dict(env or {})))
+            with open(log, "a", encoding="utf-8") as out:
+                out.write("some output\n")
+            return 1 if any(word in arg for arg in args for word in self.failing) else 0
+
+        def sh(args, check=True, cwd=None, **_):
+            if args[:2] == ["bash", "scripts/fetch-ghosttykit.sh"]:
+                if fetch is None:
+                    raise release.ReleaseError("curl failed")
+                return fetch
+            if args[:2] == ["git", "status"]:
+                return ""
+            raise AssertionError(args)
+        guards = guards if guards is not None else [("guard one", "'ok'\n"), ("guard two", "'ok'\n")]
+        which = lambda name: None if name == "pwsh" and not pwsh else f"/bin/{name}"
+        with patch.object(release, "ROOT", self.root), patch.object(release, "RELEASE_ROOT", os.path.join(self.root, "release")), \
+                patch.object(release, "preflight_run", side_effect=run), patch.object(release, "sh", side_effect=sh), \
+                patch.object(release, "preflight_changed", return_value=None if changed is None else list(changed)), \
+                patch.object(release, "workflow_job_scripts", side_effect=guards if callable(guards) else lambda *_: guards), \
+                patch.object(release, "frozen_styles_unchanged", return_value=None), \
+                patch.object(release.shutil, "which", side_effect=which), patch.object(release.sys, "platform", platform), \
+                patch.dict(os.environ, {}, clear=False), patch.object(release, "say", side_effect=self.said.append):
+            os.environ.pop("MIGHTY_MAC_NATIVE", None)
+            return release.main(list(argv))
+
+    def commands(self):
+        return [" ".join(args) for args, _, _ in self.ran]
+
+    def test_all_checks_pass_and_it_needs_no_release_in_progress(self):
+        self.assertEqual(self.run_preflight(), 0)
+        commands = self.commands()
+        for expected in ["bash scripts/check-style-freeze.sh", "node scripts/check-locales.js --check --touched-since db8d661f",
+                         "node scripts/check-design-tokens.js --check", "node scripts/help/build.mjs --check",
+                         "bash scripts/tests/test-ci-changes.sh", "npm run typecheck", "npm test", "npm run check",
+                         "cargo fmt --all --check", "cargo clippy --workspace --all-targets -- -D warnings"]:
+            self.assertIn(expected, commands)
+        test = next(c for c in commands if c.startswith("cargo test"))
+        self.assertEqual(test, "cargo test --workspace --no-fail-fast -- " + " ".join(f"--skip {n}" for n in release.RUST_TEST_SKIPS))
+        self.assertIn("unittest scripts/tests/test_release.py scripts/test_delegation_record.py", " ".join(commands))
+        self.assertFalse(any(c.startswith("npm ci") for c in commands))  # node_modules are there
+        self.assertIn("모든 검사가 통과했습니다", "\n".join(self.said))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "release", "state.json")))
+
+    def test_a_failure_does_not_stop_the_others_and_fails_with_a_summary(self):
+        self.failing = {"fmt", "check-style-freeze.sh"}
+        self.assertEqual(self.run_preflight(), 1)
+        commands = self.commands()
+        self.assertTrue(any(c.startswith("cargo clippy") for c in commands))
+        self.assertTrue(any(c.startswith("cargo test") for c in commands))
+        said = "\n".join(self.said)
+        self.assertIn("스타일 엔진 고정 — 실패", said)
+        self.assertIn("Rust 형식 (cargo fmt) — 실패", said)
+        self.assertIn("    some output", said)  # the log's tail
+        self.assertIn("실패 2", said)
+        stop = self.said[-1]
+        self.assertTrue(stop.startswith("멈춤: PR을 열기 전에 고칠 검사가 있습니다"))
+        self.assertIn("스타일 엔진 고정  [CI: style-freeze.yml]", stop)
+        self.assertIn("Rust 형식 (cargo fmt)  [CI: native-tauri.yml tauri", stop)
+        self.assertNotIn("Rust clippy", stop)
+
+    def test_skip_tests_leaves_out_cargo_test_only(self):
+        self.assertEqual(self.run_preflight(("preflight", "--skip-tests")), 0)
+        commands = self.commands()
+        self.assertFalse(any(c.startswith("cargo test") for c in commands))
+        self.assertTrue(any(c.startswith("cargo clippy") for c in commands))
+        said = "\n".join(self.said)
+        self.assertIn("Rust 테스트 — 건너뜀 (--skip-tests)", said)
+        self.assertIn("(Rust 테스트는 건너뛰었습니다)", said)
+
+    def test_the_phone_and_relay_checks_run_only_when_their_folders_changed(self):
+        self.run_preflight(("preflight", "--skip-tests"), changed=["docs/release.md", "native/tauri/src-tauri/src/lib.rs"])
+        folders = {cwd for _, cwd, _ in self.ran}
+        for folder in ("mobile", "relay", "relay/cloudflare", "phone-updates"):
+            self.assertNotIn(folder, folders)
+        self.assertIn("폰 앱 타입 검사·테스트 — 건너뜀 (mobile/", "\n".join(self.said))
+
+        self.ran.clear()
+        self.run_preflight(("preflight", "--skip-tests"), changed=["native/contracts/fixtures/push.json", "relay/src/protocol.ts"])
+        folders = {cwd for _, cwd, _ in self.ran}
+        self.assertTrue({"mobile", "relay", "relay/cloudflare"} <= folders)
+        self.assertNotIn("phone-updates", folders)
+
+        self.ran.clear()
+        self.run_preflight(("preflight", "--skip-tests"), changed=None)  # no origin/main: everything
+        self.assertTrue({"mobile", "relay", "relay/cloudflare", "phone-updates"} <= {cwd for _, cwd, _ in self.ran})
+
+    def test_a_missing_or_stale_node_modules_is_installed_first(self):
+        shutil.rmtree(os.path.join(self.root, "mods/mighty-bridge/tests/node_modules"))
+        os.utime(os.path.join(self.root, "native/windows/web/package-lock.json"))  # a merge brought a newer lockfile
+        self.run_preflight(("preflight", "--skip-tests"))
+        def ran_in(folder):
+            return [" ".join(args) for args, cwd, _ in self.ran if cwd == os.path.join(*folder.split("/"))]
+        self.assertEqual(ran_in("mods/mighty-bridge/tests"), ["npm ci --no-audit --no-fund", "npm run check"])
+        self.assertEqual(ran_in("native/windows/web"), ["npm ci --no-audit --no-fund", "npm run typecheck", "npm test"])
+
+    def test_the_guards_run_the_workflow_steps_in_pwsh(self):
+        self.run_preflight(("preflight", "--skip-tests"))
+        guards = [(args, cwd) for args, cwd, _ in self.ran if args[0] == "pwsh"]
+        self.assertEqual(len(guards), 2)
+        self.assertEqual({cwd for _, cwd in guards}, {os.path.join("native", "tauri")})
+        script = Path(guards[0][0][-1]).read_text(encoding="utf-8")
+        self.assertIn("$ErrorActionPreference = 'stop'", script)
+        self.assertIn("'ok'", script)
+
+    def test_without_pwsh_the_guards_are_skipped_and_a_moved_job_is_a_failure(self):
+        self.assertEqual(self.run_preflight(("preflight", "--skip-tests"), pwsh=False), 0)
+        self.assertIn("Tauri 소스 가드 — 건너뜀 (pwsh 없음", "\n".join(self.said))
+
+        def missing(*_):
+            raise release.ReleaseError("native-tauri.yml에 잡 'guards'이(가) 없습니다")
+        self.said.clear()
+        self.assertEqual(self.run_preflight(("preflight", "--skip-tests"), guards=missing), 1)
+        self.assertIn("Tauri 소스 가드  [CI: native-tauri.yml guards]", self.said[-1])
+
+    def test_on_a_mac_the_rust_checks_link_libghostty_as_ci_does(self):
+        self.run_preflight(("preflight", "--skip-tests"), platform="darwin", fetch="/cache/GhosttyKit.xcframework")
+        env = next(env for args, _, env in self.ran if args[:2] == ["cargo", "clippy"])
+        self.assertEqual(env, {"MIGHTY_MAC_NATIVE": "1", "MIGHTY_GHOSTTY_XCFRAMEWORK": "/cache/GhosttyKit.xcframework"})
+
+        self.ran.clear()
+        self.assertEqual(self.run_preflight(("preflight", "--skip-tests"), platform="darwin", fetch=None), 0)
+        env = next(env for args, _, env in self.ran if args[:2] == ["cargo", "clippy"])
+        self.assertEqual(env, {})
+        self.assertIn("libghostty를 받지 못해", "\n".join(self.said))
+
+    def test_it_runs_every_script_test_the_scripts_job_runs(self):
+        # A test added to mobile-relay-scripts.yml's scripts job without preflight would restart the PR's CI again.
+        workflow = Path(release.ROOT, ".github", "workflows", "mobile-relay-scripts.yml").read_text(encoding="utf-8")
+        job = workflow.split("\n  scripts:\n", 1)[1].split("\n  rust-audit:\n", 1)[0]
+        wanted = set(re.findall(r"scripts/[\w/.-]+\.(?:mjs|py|sh|js)\b", job))
+        self.assertIn("scripts/help/build.mjs", wanted)
+        self.run_preflight(("preflight", "--skip-tests"))
+        ran = set(arg for args, _, _ in self.ran for arg in args)
+        self.assertEqual(sorted(wanted - ran), [])
+
+    def test_preflight_takes_no_pr_number(self):
+        with self.assertRaises(SystemExit), patch("sys.stderr"):
+            release.main(["preflight", "83"])
+
+
+class WorkflowJobScriptsTests(unittest.TestCase):
+    def test_the_real_guards_job(self):
+        scripts = release.workflow_job_scripts(str(Path(release.ROOT, ".github", "workflows", "native-tauri.yml")), "guards")
+        self.assertGreaterEqual(len(scripts), 3)
+        self.assertTrue(scripts[0][0].startswith("Detached starts only"))
+        self.assertIn("$rules = @(", scripts[0][1])
+        self.assertFalse(scripts[0][1].startswith(" "))
+        for _, script in scripts:
+            self.assertNotIn("- name:", script)
+
+    def test_block_ends_at_the_next_step_and_job(self):
+        temp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, temp, True)
+        path = os.path.join(temp, "w.yml")
+        Path(path).write_text("jobs:\n  a:\n    steps:\n      - run: |\n          echo a\n  guards:\n    steps:\n"
+                              "      - name: One\n        # a comment\n        run: |\n          if (1) {\n            'x'\n          }\n\n"
+                              "          'y'\n      - name: Two\n        run: echo inline\n      - name: Three\n        run: |\n"
+                              "          'z'\n  after:\n    steps:\n      - run: |\n          echo after\n", encoding="utf-8")
+        self.assertEqual(release.workflow_job_scripts(path, "guards"),
+                         [("One", "if (1) {\n  'x'\n}\n\n'y'\n"), ("Three", "'z'\n")])
+        with self.assertRaises(release.ReleaseError):
+            release.workflow_job_scripts(path, "missing")
+
+
+class PreflightHelperTests(unittest.TestCase):
+    def test_changed_files_are_the_branch_against_origin_main_with_new_files(self):
+        def sh(args, **_):
+            return {"merge-base": "base", "diff": "mobile/app.json\nlocales/en.json\n", "ls-files": "relay/new.ts"}[args[1]]
+        with patch.object(release, "sh", side_effect=sh):
+            self.assertEqual(release.preflight_changed(), ["mobile/app.json", "locales/en.json", "relay/new.ts"])
+        with patch.object(release, "sh", side_effect=release.ReleaseError("no origin/main")):
+            self.assertIsNone(release.preflight_changed())
+
+    def test_a_command_writes_its_output_to_the_log_and_returns_its_code(self):
+        temp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, temp, True)
+        log = os.path.join(temp, "01.log")
+        code = release.preflight_run([sys.executable, "-c", "import os, sys; print(os.environ['PREFLIGHT_X']); sys.exit(3)"],
+                                     temp, {"PREFLIGHT_X": "hello"}, log)
+        self.assertEqual(code, 3)
+        self.assertIn("hello", Path(log).read_text(encoding="utf-8"))
+        self.assertEqual(release.preflight_run(["no-such-program-mc319"], temp, None, log), 127)
 
 
 if __name__ == "__main__":

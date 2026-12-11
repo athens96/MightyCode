@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Release Mighty Code one step at a time (docs/release.md).
 
+    release.py preflight [--skip-tests]   (PR을 열기 전 로컬 전체 검사 — 하나라도 실패하면 PR을 열지 않음, 릴리스 PR 단계)
     release.py check --version 0.4.48
     release.py version --summary "<한 줄 요약>"
     release.py push --yes
@@ -21,7 +22,7 @@ before it (unless --force). Steps that publish (push, upload, github) do nothing
 latest.json is signed by the release-manifest.yml workflow with the repository secret MIGHTY_UPDATE_SIGNING_KEY
 (the only copy of the key). With --sign-key the key is only a path handed to make-update-manifest.py; this script never reads it.
 """
-import argparse, base64, datetime, difflib, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request, zipfile
+import argparse, base64, datetime, difflib, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, textwrap, time, urllib.error, urllib.request, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RELEASE_ROOT = os.path.join(ROOT, "release")
@@ -1515,6 +1516,265 @@ def step_pr_watch(a):
         time.sleep(a.poll_sec)
 
 
+# ---------------------------------------------------------------- preflight (MC-319)
+# Every check a release PR's CI fails on that this machine can run, in one go before the PR is opened: each fix commit pushed to
+# an open PR restarts its CI (~90 minutes; 0.7.6 restarted four times for a style freeze, cargo fmt, the Mac build and Tauri).
+# The commands are .claude/rules/checks.md's and the workflows' own; what cannot run here (app builds, smokes, Windows-only
+# code, the perf scenario, npm/cargo audits) is listed in docs/release.md.
+
+# The tests that hold a wall-clock bound, skipped in CI and in .claude/rules/checks.md.
+RUST_TEST_SKIPS = ["install_on_quit_waits_for_the_app_but_not_for_its_headless_children",
+                   "a_wake_calls_back_until_the_subscription_ends",
+                   "a_windows_host_refuses_codex_and_antigravity_until_the_switch_is_on"]
+# native-tauri.yml's last step: the tests leave the frozen style files as checked out.
+FROZEN_STYLE_PATHS = ["styles", "native/tauri/crates/mighty-styles/bundled", "mobile/src/lib/styles.ts", "docs/mighty-styles.md"]
+# What each path-gated package's checks read beside its own folder (mobile's tests read the contracts' fixtures, the push steps
+# in Rust and the app icon; the Cloudflare relay imports relay/src).
+MOBILE_PATHS = ("mobile/", "native/contracts/", "native/tauri/crates/mighty-remote/src/push/", "assets/icons/")
+PREFLIGHT_LOG_LINES = 30
+
+
+def preflight_changed():
+    """Files this branch changes against origin/main (committed, uncommitted or new), or None when there is no origin/main."""
+    try:
+        base = sh(["git", "merge-base", "origin/main", "HEAD"])
+        names = sh(["git", "diff", "--name-only", base]) + "\n" + sh(["git", "ls-files", "--others", "--exclude-standard"])
+    except ReleaseError:
+        return None
+    return [name.strip() for name in names.splitlines() if name.strip()]
+
+
+def touches(changed, prefixes):
+    return changed is None or any(name.startswith(prefixes) for name in changed)
+
+
+def workflow_job_scripts(path, job):
+    """The `run: |` scripts of one job's steps, as (step name, script). Only as much YAML as the workflows here use for them."""
+    lines = read_text(path).splitlines()
+    try:
+        start = lines.index(f"  {job}:")
+    except ValueError:
+        raise ReleaseError(f"{rel(path)}에 잡 '{job}'이(가) 없습니다")
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^  \S", lines[i])), len(lines))
+    scripts, name, i = [], None, start + 1
+    while i < end:
+        step = re.match(r"^\s*- name:\s*(.*)$", lines[i])
+        if step:
+            name = step.group(1).strip()
+        run = re.match(r"^(\s*)(- )?run:\s*\|\s*$", lines[i])
+        if not run:
+            i += 1
+            continue
+        indent, block = len(run.group(1)) + len(run.group(2) or ""), []
+        i += 1
+        while i < end and (not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) > indent):
+            block.append(lines[i])
+            i += 1
+        scripts.append((name, textwrap.dedent("\n".join(block)).strip() + "\n"))
+    if not scripts:
+        raise ReleaseError(f"{rel(path)}의 잡 '{job}'에 run 단계가 없습니다")
+    return scripts
+
+
+def preflight_run(args, cwd, env, log):
+    """Run one command with its output in the log file; its exit code (127 when the program is missing)."""
+    exe = shutil.which(args[0]) or args[0]  # npm is npm.cmd on Windows
+    with open(log, "a", encoding="utf-8") as out:
+        out.write(f"$ {' '.join(args)}   ({rel(cwd)})\n")
+        out.flush()
+        try:
+            return subprocess.run([exe] + list(args[1:]), cwd=cwd, env={**os.environ, **(env or {})}, stdout=out,
+                                  stderr=subprocess.STDOUT).returncode
+        except OSError as error:
+            out.write(f"{args[0]}을(를) 실행하지 못했습니다: {error}\n")
+            return 127
+
+
+def frozen_styles_unchanged():
+    changed = sh(["git", "status", "--porcelain", "--untracked-files=all", "--"] + FROZEN_STYLE_PATHS)
+    return f"검사가 고정 스타일 파일을 바꿨습니다:\n{changed}" if changed else None
+
+
+def rust_env():
+    """On a Mac, the Rust checks link libghostty as CI's Mac legs do (MIGHTY_MAC_NATIVE=1), so its code is linted and tested too."""
+    if sys.platform != "darwin" or os.environ.get("MIGHTY_MAC_NATIVE"):
+        return {}
+    try:
+        return {"MIGHTY_MAC_NATIVE": "1", "MIGHTY_GHOSTTY_XCFRAMEWORK": sh(["bash", "scripts/fetch-ghosttykit.sh"])}
+    except ReleaseError as error:
+        say(f"  ※ libghostty를 받지 못해 Rust 검사가 맥 터미널 코드 없이 돕니다: {str(error).splitlines()[0]}")
+        return {}
+
+
+def npm_stale(cwd):
+    """Whether node_modules is missing or older than package-lock.json (npm writes node_modules/.package-lock.json at each
+    install; a merge that adds a package leaves an older one, and the checks then fail on a missing package CI would have)."""
+    try:
+        return os.path.getmtime(os.path.join(cwd, "node_modules", ".package-lock.json")) < \
+            os.path.getmtime(os.path.join(cwd, "package-lock.json"))
+    except OSError:
+        return True
+
+
+def npm_check(folder, scripts):
+    """npm scripts in one package's folder, after `npm ci` when its node_modules is missing or stale (CI always installs)."""
+    cwd = os.path.join(ROOT, folder)
+    install = [(["npm", "ci", "--no-audit", "--no-fund"], cwd)] if npm_stale(cwd) else []
+    return install + [(["npm", "test"] if script == "test" else ["npm", "run", script], cwd) for script in scripts]
+
+
+def preflight_checks(a, changed, log_dir):
+    """The checks, cheap ones first. Each: name, the CI job it mirrors, and cmds [(args, cwd)] or fn, or skip (why it does not run)."""
+    with open(os.path.join(ROOT, "scripts", "locale-touched-baseline"), encoding="utf-8") as f:
+        baseline = f.read().strip()
+    checks = [
+        {"name": "스타일 엔진 고정", "ci": "style-freeze.yml", "cmds": [(["bash", "scripts/check-style-freeze.sh"], ROOT)]},
+        {"name": "로케일", "ci": "native-windows.yml windows, mobile-relay-scripts.yml scripts",
+         "cmds": [(["node", "scripts/check-locales.js", "--check", "--touched-since", baseline], ROOT)]},
+        {"name": "디자인 토큰", "ci": "native-macos.yml macos-tests, native-windows.yml windows, mobile-relay-scripts.yml scripts",
+         "cmds": [(["node", "scripts/check-design-tokens.js", "--check"], ROOT)]},
+        {"name": "도움말 빌드", "ci": "mobile-relay-scripts.yml scripts", "cmds": [(["node", "scripts/help/build.mjs", "--check"], ROOT)]},
+        {"name": "스크립트 Node 테스트", "ci": "mobile-relay-scripts.yml scripts",
+         "cmds": [(["node", "--test", "scripts/tests/check-locales.test.mjs", "scripts/tests/check-design-tokens.test.mjs",
+                    "scripts/tests/help-build.test.mjs", "scripts/tests/perf-budget.test.mjs"], ROOT)]},
+        {"name": "스크립트 Python 테스트", "ci": "mobile-relay-scripts.yml scripts", "env": {"MIGHTY_SIGNER": "cryptography"},
+         "cmds": [([sys.executable, "-m", "unittest", "scripts/tests/test_release.py", "scripts/test_delegation_record.py"], ROOT)]},
+        {"name": "릴리스·CI·라이선스 셸 검사", "ci": "mobile-relay-scripts.yml scripts",
+         "cmds": [(["bash", f"scripts/tests/{name}"], ROOT) for name in
+                  ("test-release-size-gate.sh", "test-ci-changes.sh", "test-help-upload.sh", "test-license-notices.sh")]},
+        {"name": "페이지 타입 검사·단위 테스트", "ci": "native-tauri.yml tauri, native-windows.yml windows",
+         "cmds": npm_check("native/windows/web", ["typecheck", "test"])},
+        {"name": "Claude 모드 검사", "ci": "native-macos.yml macos-tests", "cmds": npm_check("mods/mighty-bridge/tests", ["check"])},
+        {"name": "폰 앱 타입 검사·테스트", "ci": "mobile-relay-scripts.yml mobile", "paths": MOBILE_PATHS,
+         "hint": "`.expo/types`의 /loops 경로 오류는 가짜입니다: mobile/.expo/types를 지우고 다시 돌리세요",
+         "cmds": lambda: npm_check("mobile", ["typecheck", "test"])},
+        {"name": "릴레이 (Node)", "ci": "mobile-relay-scripts.yml relay", "paths": ("relay/",),
+         "cmds": lambda: npm_check("relay", ["build", "test"])},
+        {"name": "릴레이 (Cloudflare Worker)", "ci": "mobile-relay-scripts.yml relay-cloudflare", "paths": ("relay/",),
+         "cmds": lambda: npm_check("relay/cloudflare", ["typecheck", "test"])},
+        {"name": "폰 업데이트 Worker", "ci": "mobile-relay-scripts.yml phone-updates", "paths": ("phone-updates/",),
+         "cmds": lambda: npm_check("phone-updates", ["typecheck", "test"])},
+        {"name": "Tauri 소스 가드", "ci": "native-tauri.yml guards", "cmds": lambda: guard_cmds(log_dir)},
+    ]
+    if not shutil.which("pwsh"):
+        checks[-1]["skip"] = "pwsh 없음 — CI에서만 봅니다"
+    for check in checks:
+        if "paths" in check and not touches(changed, check["paths"]):
+            check["skip"] = f"{', '.join(check['paths'])} 바뀌지 않음"
+        if callable(check["cmds"]):
+            try:
+                check["cmds"] = [] if check.get("skip") else check["cmds"]()
+            except ReleaseError as error:  # e.g. the guards job moved: a failed check, not a stopped preflight
+                check["cmds"], check["error"] = [], str(error)
+    env = rust_env()
+    rust = os.path.join(ROOT, "native", "tauri")
+    rust_ci = "native-tauri.yml tauri, native-macos.yml macos-rust, native-windows.yml rust"
+    fmt = {"name": "Rust 형식 (cargo fmt)", "ci": rust_ci, "env": env, "cmds": [(["cargo", "fmt", "--all", "--check"], rust)]}
+    if os.name == "nt":  # `cargo fmt --all` passes Windows' command-line limit (MC-288): one package at a time, as CI does
+        try:
+            packages = [package["name"] for package in
+                        json.loads(sh(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=rust))["packages"]]
+            fmt["cmds"] = [(["cargo", "fmt", "-p", package, "--check"], rust) for package in packages]
+        except (ReleaseError, ValueError, KeyError) as error:
+            fmt["cmds"], fmt["error"] = [], f"cargo metadata: {str(error).splitlines()[0]}"
+    checks += [
+        fmt,
+        {"name": "Rust clippy", "ci": rust_ci, "env": env,
+         "cmds": [(["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], rust)]},
+    ]
+    if a.skip_tests:
+        checks.append({"name": "Rust 테스트", "ci": rust_ci, "skip": "--skip-tests"})
+    else:
+        skips = [arg for name in RUST_TEST_SKIPS for arg in ("--skip", name)]
+        checks += [
+            {"name": "Rust 테스트", "ci": rust_ci, "env": env,
+             "cmds": [(["cargo", "test", "--workspace", "--no-fail-fast", "--"] + skips, rust)]},
+            {"name": "고정 스타일 파일이 그대로", "ci": "native-tauri.yml tauri", "fn": frozen_styles_unchanged},
+        ]
+    return checks
+
+
+def guard_cmds(log_dir):
+    """native-tauri.yml's guards job, each step as GitHub runs a pwsh step: stop on the first error, the last exit code out."""
+    cmds = []
+    for number, (name, script) in enumerate(workflow_job_scripts(os.path.join(ROOT, ".github", "workflows", "native-tauri.yml"),
+                                                                 "guards"), 1):
+        path = os.path.join(log_dir, f"guard-{number}.ps1")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"# {name}\n$ErrorActionPreference = 'stop'\n{script}"
+                    "if ((Test-Path -LiteralPath variable:\\LASTEXITCODE)) { exit $LASTEXITCODE }\n")
+        cmds.append((["pwsh", "-NoProfile", "-NonInteractive", "-File", path], os.path.join(ROOT, "native", "tauri")))
+    return cmds
+
+
+def run_preflight_check(check, log):
+    """None when the check passed, else why it failed."""
+    if check.get("error"):
+        return check["error"]
+    if "fn" in check:
+        error = check["fn"]()
+        if error:
+            with open(log, "a", encoding="utf-8") as out:
+                out.write(error + "\n")
+        return error and error.splitlines()[0]
+    for args, cwd in check["cmds"]:
+        code = preflight_run(args, cwd, check.get("env"), log)
+        if code != 0:
+            shown = [os.path.basename(args[0])] + list(args[1:4]) + (["…"] if len(args) > 4 else [])
+            return f"{' '.join(shown)} 종료 코드 {code}"
+    return None
+
+
+def log_tail(log, lines=PREFLIGHT_LOG_LINES):
+    try:
+        return read_text(log).splitlines()[-lines:]
+    except OSError:
+        return []
+
+
+def step_preflight(a):
+    """Run every check in .claude/rules/checks.md and the workflows that can run here, all of them, and fail with a summary."""
+    log_dir = os.path.join(RELEASE_ROOT, "preflight")
+    shutil.rmtree(log_dir, ignore_errors=True)
+    os.makedirs(log_dir, exist_ok=True)
+    if sh(["git", "status", "--porcelain"], check=False):
+        say("※ 커밋하지 않은 변경이 있습니다 — 검사는 작업 트리를 봅니다. push하기 전에 커밋하세요")
+    changed = preflight_changed()
+    if changed is None:
+        say("※ origin/main을 찾지 못해 경로로 가르는 검사도 모두 돌립니다")
+    checks = preflight_checks(a, changed, log_dir)
+    say(f"PR을 열기 전 로컬 검사 {len(checks)}개 (로그: {rel(log_dir)}/)")
+    failed, skipped = [], []
+    for number, check in enumerate(checks, 1):
+        label = f"[{number}/{len(checks)}] {check['name']}"
+        if check.get("skip"):
+            say(f"{label} — 건너뜀 ({check['skip']})")
+            skipped.append(check)
+            continue
+        log = os.path.join(log_dir, f"{number:02d}.log")
+        started = time.time()
+        error = run_preflight_check(check, log)
+        took = f"{time.time() - started:.0f}초"
+        if error is None:
+            say(f"{label} — 통과 ({took})")
+            continue
+        say(f"{label} — 실패 ({took}): {error}   [CI: {check['ci']}]")
+        for line in log_tail(log):
+            say(f"    {line}")
+        if check.get("hint"):
+            say(f"    ※ {check['hint']}")
+        check["log"] = log
+        failed.append(check)
+    passed = len(checks) - len(failed) - len(skipped)
+    say(f"preflight: 통과 {passed}, 실패 {len(failed)}, 건너뜀 {len(skipped)}")
+    for check in skipped:
+        say(f"  건너뜀: {check['name']} ({check['skip']})")
+    if failed:
+        raise ReleaseError("PR을 열기 전에 고칠 검사가 있습니다 — 고쳐 커밋하고 preflight를 다시 돌리세요:\n"
+                           + "\n".join(f"  {check['name']}  [CI: {check['ci']}]  로그: {rel(check['log'])}" for check in failed))
+    say("모든 검사가 통과했습니다 — 이제 push하고 PR을 여세요" + (" (Rust 테스트는 건너뛰었습니다)" if a.skip_tests else ""))
+
+
 def step_status(state, a):
     say(f"릴리스 {state['version']}")
     for step in STEPS:
@@ -1537,8 +1797,8 @@ def run_step(step, state, a):
 
 def parser():
     p = argparse.ArgumentParser(description="Mighty Code 릴리스를 한 단계씩 (docs/release.md)")
-    p.add_argument("step", choices=STEPS + ["status", "next", "phone", "pr-watch"],
-                   help="릴리스 단계, 또는 status·next·phone·pr-watch (PR 검사를 보다 첫 실패에서 멈추기)")
+    p.add_argument("step", choices=STEPS + ["status", "next", "phone", "pr-watch", "preflight"],
+                   help="릴리스 단계, 또는 status·next·phone·pr-watch (PR 검사를 보다 첫 실패에서 멈추기)·preflight (PR을 열기 전 로컬 전체 검사)")
     p.add_argument("target", nargs="?", help="pr-watch: PR 번호 (기본: release/<버전>이나 지금 브랜치의 열린 PR)")
     p.add_argument("--version", help="릴리스 버전 x.y.z (check에서 정하면 이후 단계는 기억합니다)")
     p.add_argument("--summary", help="version: 릴리스 커밋 제목의 한 줄 요약")
@@ -1555,6 +1815,7 @@ def parser():
     p.add_argument("--withdraw", action="store_true", help="phone: 지금 번들을 내려 폰이 더 받지 않게 하기")
     p.add_argument("--force", action="store_true", help="앞 단계가 끝나지 않았어도 실행 (push/upload/github 제외)")
     p.add_argument("--redownload", action="store_true", help="download: 이미 받은 파일도 다시 받기")
+    p.add_argument("--skip-tests", action="store_true", help="preflight: 가장 오래 걸리는 Rust 테스트(cargo test)를 빼기")
     p.add_argument("--allow-unreadable-live", action="store_true", help="upload: 공개 latest.json을 읽지 못해도 올리기")
     p.add_argument("--force-overwrite-live", action="store_true", help="upload: 같은 버전의 다른 공개 latest.json을 덮어쓰기")
     return p
@@ -1576,6 +1837,9 @@ def main(argv=None):
             return 0
         if a.step == "pr-watch":  # watches the release PR before `check`, so it needs no release in progress either
             step_pr_watch(a)
+            return 0
+        if a.step == "preflight":  # runs on the release branch before its PR, so it needs no release in progress either
+            step_preflight(a)
             return 0
         if a.step == "check" and a.version:
             version_tuple(a.version)

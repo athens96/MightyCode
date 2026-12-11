@@ -36,19 +36,27 @@ this step only when there is nothing on `main` past `origin/main` and no unrelea
    - **else**: a read-only review agent (`oh-my-claudecode:code-reviewer` or general-purpose) on the diff.
 
    Fix real findings on the branch and commit them.
-3. Then `git push -u origin release/<version>` and `gh pr create --base main` by hand. Do not use gstack's `/ship`: it bumps VERSION and
+3. Then run every local check in one go: `python scripts/release.py preflight` as a background command. Each fix commit on an
+   open PR restarts its CI (~90 minutes; 0.7.6 restarted four times for the style freeze, cargo fmt, the Mac build and Tauri).
+   It runs the style freeze, locales, design tokens, help build, the scripts' tests, the page's typecheck and tests, the Claude
+   mod, the source guards, cargo fmt, clippy and cargo test, and the phone and relay checks when their folders changed. It runs
+   them all and prints what failed, with the CI job each mirrors and its log in `release/preflight/`. Fix, commit and run it
+   again until it passes. Run it in full before the PR: `--skip-tests` (no cargo test) is only for a quick rerun after a fix
+   that cannot touch Rust tests. While it fails, do not push and do not open the PR.
+4. Then `git push -u origin release/<version>` and `gh pr create --base main` by hand. Do not use gstack's `/ship`: it bumps VERSION and
    writes CHANGELOG, which `release.py` and the `release-notes` agent own. Body: why, what changed, scope, blast radius, the review
-   and local checks already run. Never touch VERSION, CHANGELOG or TODOS.md here.
-4. Watch the PR's CI with `python scripts/release.py pr-watch <n>` as a background command (not `gh pr checks --watch`, which returns
+   and local checks already run (preflight's result). Never touch VERSION, CHANGELOG or TODOS.md here.
+5. Watch the PR's CI with `python scripts/release.py pr-watch <n>` as a background command (not `gh pr checks --watch`, which returns
    only when every check is done, so an early failure waits for the slowest job). It stops at the first failed check with its name and
    link: hand that run to the `ci-failure` agent right away. Drive the PR with the same toolkit: pstack's `poteto-mode` Babysit
    playbook in `drive` mode (conflicts → threads → CI; one fresh build for a flake; never rebase, force-push or merge; read the
    playbook from the plugin and follow it; Cursor-only steps such as Bugbot, Cursor cloud verifiers and `/deslop` are skipped with a
    note), else `oh-my-claudecode:babysit`, else the `ci-failure` agent for each failed run.
-5. Fix the PR's own CI failures on the branch, push, and run `pr-watch` again. Read the `Perf budget` comment the PR gets (MC-304;
-   it only warns): a metric worse on the same runner image as the baseline is recorded as an MC task before the merge. A Mac-only warning counts only if it comes back when `perf.yml` runs again on the branch (Mac jobs vary between VMs). A failure that also fails on runs without the PR's
-   commits is not the PR's: record it as an MC task and say so.
-6. Merge by fast-forwarding, and do not push main: `git switch main && git merge --ff-only release/<version>`. `release.py check`
+6. Fix the PR's own CI failures on the branch, run `preflight` again, push, and run `pr-watch` again. Read the `Perf budget` comment
+   the PR gets (MC-304; it only warns): a metric worse on the same runner image as the baseline is recorded as an MC task before the
+   merge. A Mac-only warning counts only if it comes back when `perf.yml` runs again on the branch (Mac jobs vary between VMs). A
+   failure that also fails on runs without the PR's commits is not the PR's: record it as an MC task and say so.
+7. Merge by fast-forwarding, and do not push main: `git switch main && git merge --ff-only release/<version>`. `release.py check`
    accepts the unpushed merge when main's tip is the passing PR's tip, and `release.py push --yes` sends the merge and the release
    commit in one push, so main's CI runs once, on the release commit (GitHub runs a push's workflows only for the pushed head; a
    separate main push would run the PR's tree again, and the self-hosted Mac runner takes one job at a time, so the release
