@@ -91,6 +91,8 @@ pub fn registry() -> Registry {
         host.resync();
         Ok(Value::Null)
     });
+    // MC-329: older entries of a pane's log window and the whole log's text (log_window.rs).
+    crate::log_window::register(&mut methods);
     methods.add("shellState", |host: Arc<Host>, _| async move {
         let mut view = host.view();
         Ok(serde_json::to_value(host.shell_model(&mut view)).unwrap_or(Value::Null))

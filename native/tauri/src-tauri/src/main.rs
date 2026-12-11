@@ -69,6 +69,7 @@ mod help_capture;
 mod history;
 mod host;
 mod integrations;
+mod log_window;
 mod logfile;
 mod loop_rounds;
 mod loops;
