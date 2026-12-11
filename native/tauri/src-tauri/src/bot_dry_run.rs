@@ -355,12 +355,15 @@ pub async fn run_dry_run(
     };
     let mut args = command.prefix.clone();
     args.extend(launch.args.iter().cloned());
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut request =
         host.processes.cli_request(Path::new(&command.binary), &args, folder, &environment).map_err(|e| failed(&e.to_string()))?;
 
     // Review #3 & #4: fail CLOSED on macOS when `sandbox-exec` is present — if the profile cannot be built or written,
     // refuse the Dry Run rather than launching unsandboxed.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut profile_path: Option<PathBuf> = None;
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut sandbox_applied = false;
     #[cfg(target_os = "macos")]
     {

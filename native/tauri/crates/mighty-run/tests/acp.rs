@@ -782,6 +782,8 @@ fn a_hermes_resume_ignores_the_replayed_conversation() {
 
 #[test]
 fn without_a_provider_hermes_stops_at_initialize_as_a_missing_sign_in() {
+    // The refusal is read before `channel` sets Korean: set it first, or a machine in another language reads the refusal in its own.
+    common::korean();
     let admit = |refusal: String| -> acp::AdmitHook {
         Arc::new(move |result: &Value| agents::hermes_provider(result).is_none().then(|| refusal.clone()))
     };
