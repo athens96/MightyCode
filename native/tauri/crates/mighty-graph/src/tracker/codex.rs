@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use mighty_core::locale::Locale;
+use mighty_core::model::MessagePhase;
 use serde_json::Value;
 
 use super::{CodexSessionAgent, ExecutionGraphTracker, Owner, key, prop, text};
@@ -201,6 +202,9 @@ impl ExecutionGraphTracker {
             self.alias(root, &main);
             return;
         }
+        if kind == "turn.started" {
+            self.codex_final_answer = false;
+        }
         if kind == "turn.completed" {
             let Some(usage) = codex_usage(prop(frame, "usage")) else { return };
             // Each turn reports its own usage once; sum turns for the main block.
@@ -218,9 +222,14 @@ impl ExecutionGraphTracker {
         let Some(item) = item else { return };
         let Some(item_type) = text(Some(item), "type") else { return };
         if item_type == "agent_message" {
+            // MC-326: the final answer is the run's output; without phases, the last message is.
+            let phase = text(Some(item), "phase").and_then(MessagePhase::parse);
+            let final_answer = phase == Some(MessagePhase::FinalAnswer);
             if kind == "item.completed"
+                && (final_answer || !self.codex_final_answer)
                 && let Some(answer) = text(Some(item), "text").filter(|t| !t.is_empty())
             {
+                self.codex_final_answer |= final_answer;
                 let answer = answer.to_string();
                 let main = self.main_id.clone();
                 self.update(&main, |n| ExecutionGraphNode { output: Some(answer), ..n });
