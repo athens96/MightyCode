@@ -50,6 +50,7 @@ fn log_entry(id: &str, kind: &str, text: &str, minute: u32) -> LogEntry {
         provider: Some("claude".into()),
         activity: None,
         images: None,
+        phase: None,
     }
 }
 

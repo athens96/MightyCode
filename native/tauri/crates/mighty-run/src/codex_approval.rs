@@ -891,4 +891,32 @@ mod tests {
         );
         assert_eq!(indented(&json!({"x": "\u{202E}<"})), format!("{{{nl}  \"x\": \"\\u202E\\u003C\"{nl}}}"));
     }
+
+    /// MC-326: the app-server's `agentMessage.phase` (snake_case, as in `exec --json`, or null) reaches the parser as it is.
+    #[test]
+    fn an_agent_message_keeps_its_phase() {
+        use mighty_core::model::MessagePhase;
+        type Heard = Arc<Mutex<Vec<(String, Option<MessagePhase>)>>>;
+        let heard: Heard = Arc::default();
+        let sink = heard.clone();
+        let hooks = crate::parser::ParserHooks {
+            assistant: Some(Arc::new(move |text, phase| sink.lock().unwrap().push((text.to_string(), phase)))),
+            ..crate::parser::ParserHooks::default()
+        };
+        let parser = crate::parser::OutputParser::new("codex", "run", hooks);
+        for (id, phase) in [("a", json!("commentary")), ("b", json!("final_answer")), ("c", Value::Null)] {
+            let raw = json!({"id": id, "type": "agentMessage", "text": format!("text {id}"), "phase": phase});
+            let item = legacy_item(&raw).unwrap();
+            assert_eq!((item["type"].as_str(), &item["phase"]), (Some("agent_message"), &phase));
+            parser.parse(&json!({"type": "item.completed", "item": item}).to_string());
+        }
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [
+                ("text a".to_string(), Some(MessagePhase::Commentary)),
+                ("text b".to_string(), Some(MessagePhase::FinalAnswer)),
+                ("text c".to_string(), None),
+            ]
+        );
+    }
 }

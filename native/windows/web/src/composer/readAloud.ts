@@ -63,17 +63,20 @@ export function extractSpeakableText(markdown: string): string {
 
 /** Finds the final non-activity assistant reply from the latest turn in `logs`. */
 export function findFinalAssistantEntry(logs: readonly LogEntry[]): LogEntry | null {
+  // MC-326: a turn's Codex final answer is its answer; commentary is read only when nothing else was said.
+  let latest: LogEntry | null = null;
+  let answer: LogEntry | null = null;
   for (let i = logs.length - 1; i >= 0; i--) {
     const entry = logs[i];
     if (!entry) continue;
-    if (entry.kind === 'user') return null;
-    if (entry.kind === 'assistant' && !entry.activity) {
-      if (extractSpeakableText(entry.text).length > 0) {
-        return entry;
-      }
+    if (entry.kind === 'user') break;
+    if (entry.kind === 'assistant' && !entry.activity && extractSpeakableText(entry.text).length > 0) {
+      if (entry.phase === 'finalAnswer') return entry;
+      latest ??= entry;
+      if (entry.phase !== 'commentary') answer ??= entry;
     }
   }
-  return null;
+  return answer ?? latest;
 }
 
 function browserSpeak(text: string, lang: string, onEnd: () => void): boolean {

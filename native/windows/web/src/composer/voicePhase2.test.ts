@@ -90,6 +90,21 @@ describe('MC-292 desktop voice helpers', () => {
     expect(findFinalAssistantEntry(onlyUserTurn)).toBeNull();
   });
 
+  it('reads a Codex final answer, not the commentary before or after it (MC-326)', () => {
+    const at = '2026-01-01T00:00:00Z';
+    const logs: LogEntry[] = [
+      { id: 'u', kind: 'user', text: 'fix it', timestamp: at },
+      { id: 'c1', kind: 'assistant', text: 'Looking at the tests.', timestamp: at, phase: 'commentary' },
+      { id: 'f', kind: 'assistant', text: 'Fixed both tests.', timestamp: at, phase: 'finalAnswer' },
+      { id: 'c2', kind: 'assistant', text: 'Cleaning up.', timestamp: at, phase: 'commentary' },
+    ];
+    expect(findFinalAssistantEntry(logs)?.id).toBe('f');
+    const withoutFinal = logs.filter((entry) => entry.id !== 'f');
+    expect(findFinalAssistantEntry(withoutFinal)?.id).toBe('c2');
+    const partial: LogEntry[] = [...withoutFinal.slice(0, 2), { id: 'p', kind: 'assistant', text: 'Half done.', timestamp: at, phase: 'partialAnswer' }, logs[3]!];
+    expect(findFinalAssistantEntry(partial)?.id).toBe('p');
+  });
+
   it('tracks speaking state and stops cleanly through speechSynthesis driver', () => {
     let finish: (() => void) | null = null;
     const cancel = vi.fn();

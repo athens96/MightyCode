@@ -777,11 +777,13 @@ async fn last_answer(host: &Arc<Host>, pane: &str) -> String {
     answer_of(session.logs())
 }
 
+/// MC-326: when the agent marked a final answer (Codex), that one is its answer, with the app's error lines; else all it said.
 fn answer_of(logs: &[mighty_core::model::LogEntry]) -> String {
     let from = logs.iter().rposition(|e| e.kind() == "user").map_or(0, |at| at + 1);
-    logs[from..]
-        .iter()
-        .filter(|e| matches!(e.kind(), "assistant" | "error"))
+    let turn = &logs[from..];
+    let final_answer = mighty_core::model::final_answer(turn).map(mighty_core::model::LogEntry::id);
+    turn.iter()
+        .filter(|e| e.kind() == "error" || e.kind() == "assistant" && final_answer.is_none_or(|kept| e.id() == kept))
         .map(|e| e.text().trim())
         .filter(|t| !t.is_empty())
         .collect::<Vec<_>>()
@@ -1143,6 +1145,23 @@ mod tests {
         ];
         assert_eq!(answer_of(&logs), "part one\n\nit stopped");
         assert_eq!(answer_of(&[]), "");
+    }
+
+    /// MC-326: a Codex final answer is the bot's answer; its commentary before and after is left out, its errors are not.
+    #[test]
+    fn a_final_answer_is_the_answer_without_the_commentary() {
+        use mighty_core::model::MessagePhase;
+        let phased = |text: &str, phase: MessagePhase| LogEntry { phase: Some(phase), ..entry("assistant", text) };
+        let logs = vec![
+            entry("user", "check"),
+            phased("Looking at the build.", MessagePhase::Commentary),
+            entry("error", "a warning"),
+            phased("All green.", MessagePhase::FinalAnswer),
+            phased("Cleaning up.", MessagePhase::Commentary),
+        ];
+        assert_eq!(answer_of(&logs), "a warning\n\nAll green.");
+        let commentary_only = vec![entry("user", "check"), phased("Looking.", MessagePhase::Commentary), entry("assistant", "Done.")];
+        assert_eq!(answer_of(&commentary_only), "Looking.\n\nDone.", "without a final answer, everything it said, as before");
     }
 
     /// MC-61: a pane may ask a bot unless it is working on what a bot asked it (its latest request is the one sent to it).

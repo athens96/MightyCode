@@ -1061,7 +1061,9 @@ pub fn legacy_runs(session: &RunSession) -> Vec<MightyGraphRun> {
     fn finish(run: &mut MightyGraphRun, status: &str) {
         run.status = Some(status.into());
         if status == "completed" {
-            run.final_output = run.root_entries().iter().rev().find(|e| e.kind() == "assistant").map(|e| e.text().to_string());
+            run.final_output = mighty_core::model::answer_entry(run.root_entries())
+                .or_else(|| run.root_entries().iter().rev().find(|e| e.kind() == "assistant"))
+                .map(|e| e.text().to_string());
         }
     }
     let mut runs: Vec<MightyGraphRun> = Vec::new();

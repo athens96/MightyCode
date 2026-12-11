@@ -110,11 +110,10 @@ fn words(text: &str, most: usize) -> String {
     cap_chars(crate::verify::redact(text).trim(), most)
 }
 
-/// The words of a run as its result shows them: its final answer, else the last of its result, else the last it said.
+/// The words of a run as its result shows them: its final answer, else the last of its result, else the last it said (MC-326: a
+/// message the agent marked as its final answer before its commentary).
 fn answer_of(run: &MightyGraphRun) -> String {
-    let said = |entries: &[mighty_core::model::LogEntry]| {
-        entries.iter().rev().find(|e| e.kind() == "assistant" && !e.text().trim().is_empty()).map(|e| e.text().to_string())
-    };
+    let said = |entries: &[mighty_core::model::LogEntry]| mighty_core::model::answer_entry(entries).map(|e| e.text().to_string());
     run.final_output
         .clone()
         .filter(|f| !f.trim().is_empty())
