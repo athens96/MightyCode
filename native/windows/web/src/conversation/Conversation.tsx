@@ -7,7 +7,7 @@ import { Entry, type EntryProps } from './Entry';
 import { providerIsBeta, providerLabel } from './format';
 import { ProviderMark } from './ProviderMark';
 import { ReferenceContext, clickedAt, editorClick, linkKeyTarget, type Clicked } from './referenceClick';
-import { HeightCache, anchorAt, anchoredTop, estimateHeight, followsAfterScroll, layout, nearTop, visibleRange, type ScrollAnchor, type ScrollPlace } from './virtual';
+import { AnchorKeeper, HeightCache, estimateHeight, followsAfterScroll, layout, nearTop, visibleRange, type ScrollPlace } from './virtual';
 import { usePageOverlay } from '../shell/overlay';
 import { Pending, PendingBars } from '../pending/Pending';
 import { heldInConversation, requestState, shownInConversation, type PendingRequest } from '../pending/requests';
@@ -117,9 +117,7 @@ export const Conversation = memo(function Conversation({ session }: { session: R
   const [menu, setMenu] = useState<MenuState | null>(null);
   usePageOverlay(menu !== null);
   // MC-329: the first entry on screen and how far below the top it stood, kept in place when entries come or go before it.
-  const anchor = useRef<ScrollAnchor | null>(null);
-  const front = useRef<{ first: string | undefined; bodyTop: number } | null>(null);
-  const holdUntil = useRef(0);
+  const [anchor] = useState(() => new AnchorKeeper(AnchorHoldMs));
   const [olderLoading, setOlderLoading] = useState(false);
   const olderAsked = useRef<number | null>(null);
   const olderTimers = useRef<{ debounce?: ReturnType<typeof setTimeout>; timeout?: ReturnType<typeof setTimeout> }>({});
@@ -239,20 +237,10 @@ export const Conversation = memo(function Conversation({ session }: { session: R
   useLayoutEffect(() => {
     const element = scroller.current;
     if (!element) return;
-    const first = logs[0]?.id;
-    const now = performance.now();
-    if (front.current && (front.current.first !== first || front.current.bodyTop !== bodyTop)) holdUntil.current = now + AnchorHoldMs;
-    front.current = { first, bodyTop };
-    const mark = anchor.current;
-    if (!following.current && mark && now < holdUntil.current) {
-      const top = anchoredTop(mark, logs, offsets, bodyTop);
-      if (top !== null && Math.abs(element.scrollTop - top) >= 1) {
-        element.scrollTop = top;
-        setView((current) => (current.top === element.scrollTop ? current : { ...current, top: element.scrollTop }));
-      }
-      return;
-    }
-    anchor.current = anchorAt(logs, offsets, bodyTop, element.scrollTop);
+    const top = anchor.settle(logs, offsets, bodyTop, element.scrollTop, following.current, performance.now());
+    if (top === null) return;
+    element.scrollTop = top;
+    setView((current) => (current.top === element.scrollTop ? current : { ...current, top: element.scrollTop }));
   });
 
   const onScroll = useCallback(() => {
@@ -262,11 +250,11 @@ export const Conversation = memo(function Conversation({ session }: { session: R
     following.current = followsAfterScroll(place.current, element.scrollHeight, element.scrollTop, element.clientHeight);
     place.current = { top: element.scrollTop, height: element.scrollHeight };
     const now = latest.current;
-    anchor.current = anchorAt(now.logs, now.offsets, now.bodyTop, element.scrollTop);
+    anchor.scrolled(now.logs, now.offsets, now.bodyTop, element.scrollTop);
     if (now.logsBefore > 0 && nearTop(element.scrollTop, element.clientHeight)) askNearTop();
     setView((current) => (current.top === element.scrollTop ? current : { ...current, top: element.scrollTop }));
     setMenu(null);
-  }, [askNearTop]);
+  }, [askNearTop, anchor]);
 
   const onToggle = useCallback((id: string) => {
     setExpanded((current) => {

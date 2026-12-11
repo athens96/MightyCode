@@ -118,3 +118,37 @@ export function anchoredTop(anchor: ScrollAnchor, entries: readonly LogEntry[], 
 export function nearTop(scrollTop: number, clientHeight: number): boolean {
   return clientHeight > 0 && scrollTop < clientHeight;
 }
+
+/**
+ * MC-329: keeps the entry on screen in place when entries come or go before it (older ones loaded, a full window sliding), for
+ * `holdMs` after such a change, as the new rows are measured too. It writes the scroll top only on a draw whose layout changed
+ * since the last one it saw (other offsets, first entry or row over the entries); any other draw, and every scroll, takes the
+ * anchor from where the view stands, so a scroll of the reader's own (momentum included) is never pulled back.
+ */
+export class AnchorKeeper {
+  private anchor: ScrollAnchor | null = null;
+  private seen: { offsets: Float64Array; first: string | undefined; bodyTop: number } | null = null;
+  private holdUntil = 0;
+
+  constructor(private readonly holdMs: number) {}
+
+  /** After a draw: the scroll top to write, or null to leave it. */
+  settle(entries: readonly LogEntry[], offsets: Float64Array, bodyTop: number, scrollTop: number, following: boolean, now: number): number | null {
+    const first = entries[0]?.id;
+    const seen = this.seen;
+    const changed = seen === null || seen.offsets !== offsets || seen.first !== first || seen.bodyTop !== bodyTop;
+    if (seen && (seen.first !== first || seen.bodyTop !== bodyTop)) this.holdUntil = now + this.holdMs;
+    this.seen = { offsets, first, bodyTop };
+    if (changed && seen && !following && this.anchor && now < this.holdUntil) {
+      const top = anchoredTop(this.anchor, entries, offsets, bodyTop);
+      if (top !== null) return Math.abs(scrollTop - top) >= 1 ? top : null;
+    }
+    this.anchor = anchorAt(entries, offsets, bodyTop, scrollTop);
+    return null;
+  }
+
+  /** A scroll: the anchor is where the view now stands. */
+  scrolled(entries: readonly LogEntry[], offsets: Float64Array, bodyTop: number, scrollTop: number): void {
+    this.anchor = anchorAt(entries, offsets, bodyTop, scrollTop);
+  }
+}

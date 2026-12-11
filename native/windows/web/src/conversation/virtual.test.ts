@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LogEntry } from '../store/models';
-import { HeightCache, anchorAt, anchoredTop, estimateHeight, followsAfterScroll, layout, nearBottom, nearTop, visibleRange } from './virtual';
+import { AnchorKeeper, HeightCache, anchorAt, anchoredTop, estimateHeight, followsAfterScroll, layout, nearBottom, nearTop, visibleRange } from './virtual';
 
 const entry = (id: string, text = 'x'): LogEntry => ({ id, kind: 'assistant', text, timestamp: '' });
 const entries = (count: number) => Array.from({ length: count }, (_, index) => entry('e' + index));
@@ -109,5 +109,48 @@ describe('the scroll anchor of a log window (MC-329)', () => {
     expect(nearTop(599, 600)).toBe(true);
     expect(nearTop(600, 600)).toBe(false);
     expect(nearTop(0, 0)).toBe(false);
+  });
+});
+
+describe('the anchor keeper (MC-329)', () => {
+  const window = (from: number, to: number) => Array.from({ length: to - from }, (_, index) => entry('e' + String(from + index).padStart(3, '0')));
+
+  it('keeps the reading place when a full window drops its front entry while scrolled up', () => {
+    const keeper = new AnchorKeeper(1500);
+    let entries = window(0, 120);
+    let offsets = layout(entries, () => 50);
+    expect(keeper.settle(entries, offsets, 36, 1036, false, 0)).toBeNull();
+    keeper.scrolled(entries, offsets, 36, 1036);
+    // One entry came and the oldest left: the same content stands 50 px higher.
+    entries = window(1, 121);
+    offsets = layout(entries, () => 50);
+    expect(keeper.settle(entries, offsets, 36, 1036, false, 100)).toBe(986);
+    // The new rows measured during the hold: corrected again.
+    offsets = layout(entries, (e) => (e.id === 'e001' ? 70 : 50));
+    expect(keeper.settle(entries, offsets, 36, 986, false, 200)).toBe(1006);
+    // Following the bottom: never moved.
+    entries = window(2, 122);
+    expect(keeper.settle(entries, layout(entries, () => 50), 36, 1006, true, 300)).toBeNull();
+  });
+
+  it('never writes the scroll top on a draw without a layout change, during the hold too', () => {
+    const keeper = new AnchorKeeper(1500);
+    let entries = window(0, 120);
+    const offsets0 = layout(entries, () => 50);
+    keeper.settle(entries, offsets0, 36, 1036, false, 0);
+    entries = window(1, 121);
+    const offsets = layout(entries, () => 50);
+    expect(keeper.settle(entries, offsets, 36, 1036, false, 100)).toBe(986);
+    // The reader's momentum scroll goes on: each scroll draws again with the same layout, and nothing pulls it back.
+    for (const [at, top] of [[150, 900], [180, 820], [210, 700]] as const) {
+      keeper.scrolled(entries, offsets, 36, top);
+      expect(keeper.settle(entries, offsets, 36, top, false, at)).toBeNull();
+    }
+    // A later layout change in the hold keeps where the reader went, not where they were.
+    const measured = layout(entries, (e) => (e.id === 'e001' ? 80 : 50));
+    expect(keeper.settle(entries, measured, 36, 700, false, 400)).toBe(730);
+    // After the hold, a layout change leaves the view alone.
+    const later = layout(entries, () => 60);
+    expect(keeper.settle(entries, later, 36, 730, false, 5000)).toBeNull();
   });
 });
