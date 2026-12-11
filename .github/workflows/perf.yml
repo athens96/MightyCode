@@ -80,10 +80,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'tauri build failed' }
       - name: Run the perf scenario
         # The scenario itself has no limit once it runs (smoke.rs); the script stops a run after 30 minutes.
-        timeout-minutes: 40
+        # MC-315: with claude-mods in place one run takes ~2 minutes on both OSes (both rounds of phases plus the usage stretch); before
+        # it, each failed canned send waited out its 30 s and a run took 14-19 minutes.
+        timeout-minutes: 60
         run: |
           $exe = if ($IsWindows) { 'native/tauri/target/release/MightyCode.exe' } else { 'native/tauri/target/release/MightyCode' }
-          $runs = if ('${{ inputs.runs }}') { [int]'${{ inputs.runs }}' } else { 1 }
+          # MC-304: a release PR runs three times, so the perf budget compares medians: one run alone warned on 1-4 metrics of the
+          # same code against its own baseline.
+          $runs = if ('${{ inputs.runs }}') { [int]'${{ inputs.runs }}' } elseif ('${{ github.event_name }}' -eq 'pull_request') { 3 } else { 1 }
+          # MC-315: the mighty-bridge plugin beside the exe as claude-mods, as the packaged builds put it (build-tauri-windows.ps1;
+          # the Mac bundle's Resources/mods). Without it runs::plugin_directory() is empty in this unbundled release build, every
+          # sendBlockMighty run fails before its canned CLI starts, and each turn waits out its 30 s settle.
+          $mods = Join-Path (Split-Path $exe) 'claude-mods'
+          New-Item -ItemType Directory -Force $mods | Out-Null
+          Get-ChildItem -LiteralPath 'mods/mighty-bridge' -Force | Where-Object { $_.Name -ne 'tests' } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $mods -Recurse -Force }
+          if (-not (Test-Path (Join-Path $mods '.claude-plugin/plugin.json'))) { throw 'claude-mods has no plugin.json' }
+          # MC-314: the hosted image moves under the same label (macos-26-arm64 20261130 vs 20261207 changed the Mac's add-pane
+          # time by ~90 ms), so each result keeps the image it ran on; compare runs only across the same image.
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/perf" | Out-Null
+          "$env:ImageOS $env:ImageVersion $env:RUNNER_ARCH" | Set-Content "$env:RUNNER_TEMP/perf/runner-image.txt"
           ./scripts/perf-scenario.ps1 -Executable $exe -Runs $runs -Out "$env:RUNNER_TEMP/perf"
       - name: Keep perf-result.json, perf.log and the logs
         if: always()
@@ -92,3 +107,44 @@ jobs:
           name: perf-result-${{ matrix.os }}
           path: ${{ runner.temp }}/perf
           if-no-files-found: warn
+  # MC-304: the perf budget. Compares both OSes' results with perf/baseline-<os>.json and reports what got worse by more than its
+  # budget (scripts/perf-budget.mjs) in the run's summary and, on a release PR, in one PR comment it keeps up to date. It only warns.
+  budget:
+    name: Perf budget
+    needs: perf
+    if: ${{ !cancelled() && needs.perf.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: perf-result-*
+          path: perf-results
+      - name: Compare with the baseline
+        run: |
+          mkdir -p perf-results
+          node scripts/perf-budget.mjs compare perf-results --baseline perf --out perf-budget.md
+          cat perf-budget.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Comment on the release PR
+        # Only a PR from this repository: a fork's token cannot write, and its results are not ours to post.
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          id="$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- perf-budget -->"))) | .id' | tail -n 1)"
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@perf-budget.md > /dev/null
+          else
+            gh pr comment "$PR" --repo "$REPO" --body-file perf-budget.md
+          fi

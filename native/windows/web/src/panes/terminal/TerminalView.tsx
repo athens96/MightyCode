@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { RunSession } from '../../store/models';
 import { useServices, useStoreSelector } from '../../app/context';
 import { activeSessionId } from '../../store/store';
@@ -29,7 +29,7 @@ function useNativeFooter(paneId: string, setFooter: (footer: TerminalFooter) => 
 function useTerminalKeyboard(paneId: string, shown: boolean, take: () => boolean): () => void {
   const { store } = useServices();
   const live = useStoreSelector((state) => shown && activeSessionId(state) === paneId);
-  const covered = useStoreSelector(pageCovered);
+  const covered = useStoreSelector(pageCovered, Object.is, !shown);
   const taking = useRef(take);
   taking.current = take;
   const keyboard = useRef<TerminalKeyboard | null>(null);
@@ -66,7 +66,7 @@ function useTerminalKeyboard(paneId: string, shown: boolean, take: () => boolean
  * and title, working directory cut in its middle, the grid size). The shell's lifecycle stays the host's (PseudoTerminal);
  * a pane with no terminal here (a remote workspace's shell) shows `fallback` instead.
  */
-export function TerminalView({ session, fallback }: { session: RunSession; fallback?: ReactNode }) {
+export const TerminalView = memo(function TerminalView({ session, fallback }: { session: RunSession; fallback?: ReactNode }) {
   const { bridge, store, t } = useServices();
   const shown = useContext(PaneShownContext);
   const host = useRef<HTMLDivElement>(null);
@@ -173,4 +173,4 @@ export function TerminalView({ session, fallback }: { session: RunSession; fallb
       </div>
     </div>
   );
-}
+});

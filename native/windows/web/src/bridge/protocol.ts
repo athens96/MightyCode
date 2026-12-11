@@ -28,9 +28,11 @@ export interface ResultMessage {
   error?: string;
 }
 
-/** host → web: the whole state, once after `ready` (and again whenever the page loads again). */
+/** host → web: the whole state, once after `ready` (and again whenever the page loads again or resyncs). */
 export interface SnapshotMessage {
   kind: 'snapshot';
+  /** MC-301: monotonic host delta revision for gap detection and full resync (optional for older/dev hosts). */
+  rev?: number;
   snapshot: AppSnapshot;
 }
 
@@ -42,6 +44,9 @@ export interface SnapshotMessage {
  */
 export interface DeltaMessage {
   kind: 'delta';
+  /** MC-301: revision this delta advances to, and the revision it was built on (optional for older/dev hosts). */
+  rev?: number;
+  baseRev?: number;
   sessions: SessionDelta[];
   removed: string[];
   order?: string[];
@@ -76,8 +81,14 @@ export interface CardsMessage {
   cards: Card[];
 }
 
+/** host → web: MC-301 frame batch carrying multiple ordered host messages in one IPC delivery. */
+export interface BatchMessage {
+  kind: 'batch';
+  messages: HostMessage[];
+}
+
 export type PushMessage = SnapshotMessage | DeltaMessage | EventMessage | PermissionMessage | ComposerMessage | CardsMessage | MightyMessage | ShellPush | PanePush | NativePush | VerifyMessage | PreviewMessage | LoopsMessage | RemoteLoopsMessage;
-export type HostMessage = ResultMessage | PushMessage;
+export type HostMessage = ResultMessage | PushMessage | BatchMessage;
 
 /** What `getLocale` answers: the saved preference and the language it resolves to on this computer. */
 export interface LocaleInfo {

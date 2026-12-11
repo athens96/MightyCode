@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Local, Utc};
 use mighty_core::automation::condition::{Condition, Op};
+use mighty_core::automation::folder_watch;
 use mighty_core::automation::mapping::{WebhookMap, WebhookPreset};
 use mighty_core::automation::mcp_watch::{self, McpItem};
 use mighty_core::automation::policy::{OncePer, Policy};
@@ -19,6 +20,7 @@ use mighty_core::automation::spec::{
     Action, ActionKind, BotOutcome, CatchUp, DEFAULT_DAILY_CAP, DEFAULT_EVERY_MINUTES, FireMode, GitHubEvent, ScheduleSpec, TriggerSource,
     TriggerSpec, With,
 };
+use mighty_core::automation::web_watch::{self, WebMode};
 use mighty_core::design_tokens::{Token, metrics};
 use mighty_core::wire::PROVIDERS;
 use mighty_native::kit::{ControlSize, TextStyle};
@@ -32,7 +34,7 @@ const FIELD_WIDTH: f64 = 300.0;
 /// The history rows shown.
 const HISTORY_ROWS: usize = 12;
 /// The kinds the form makes, in its picker's order.
-const KINDS: [&str; 8] = ["schedule", "github", "linear", "webhook", "standing", "event", "bot", "mcp"];
+const KINDS: [&str; 10] = ["schedule", "folder", "web", "github", "linear", "webhook", "standing", "event", "bot", "mcp"];
 
 /// What a form field's typing changes.
 type Setter = Box<dyn Fn(&mut Form, String) + Send + Sync>;
@@ -145,6 +147,17 @@ struct Form {
     /// MC-140: its starts in all and its deadline as typed (empty: unset).
     max_runs: String,
     until: String,
+    /// MC-178: a folder drop-zone trigger's path, glob/extension patterns, debounce seconds and recursive switch.
+    folder_path: String,
+    folder_patterns: String,
+    folder_debounce: String,
+    folder_recursive: bool,
+    /// MC-178: a web/RSS trigger's URL, mode (`auto`/`page`/`feed`), interval minutes, CSS selector and keywords.
+    web_url: String,
+    web_mode: usize,
+    web_every: String,
+    web_selector: String,
+    web_keywords: String,
 }
 
 /// MC-99: a number field of the policy: empty for none, else what it says (0 when it says no number, refused by the policy's check).
@@ -235,6 +248,19 @@ impl Form {
                         form.when = command.clone();
                         form.every = every_minutes.to_string();
                         form.cap = daily_cap.to_string();
+                    }
+                    TriggerSource::Folder { path, patterns, debounce_secs, recursive } => {
+                        form.folder_path = path.clone().unwrap_or_default();
+                        form.folder_patterns = patterns.join(", ");
+                        form.folder_debounce = debounce_secs.to_string();
+                        form.folder_recursive = *recursive;
+                    }
+                    TriggerSource::Web { url, mode, every_minutes, selector, keywords } => {
+                        form.web_url = url.clone();
+                        form.web_mode = WebMode::ALL.iter().position(|m| m == mode).unwrap_or(0);
+                        form.web_every = every_minutes.to_string();
+                        form.web_selector = selector.clone().unwrap_or_default();
+                        form.web_keywords = keywords.join(", ");
                     }
                 }
             }
@@ -421,6 +447,27 @@ impl Form {
                 map: Box::new(self.webhook_map(&host.locale)?),
             },
             "mcp" => self.mcp_source(&host.locale)?,
+            "folder" => TriggerSource::Folder {
+                path: Some(self.folder_path.trim().to_string()).filter(|p| !p.is_empty()),
+                patterns: list(&self.folder_patterns),
+                debounce_secs: if self.folder_debounce.trim().is_empty() {
+                    folder_watch::DEFAULT_DEBOUNCE_SECS
+                } else {
+                    self.folder_debounce.trim().parse().unwrap_or(0)
+                },
+                recursive: self.folder_recursive,
+            },
+            "web" => TriggerSource::Web {
+                url: self.web_url.trim().to_string(),
+                mode: WebMode::ALL.get(self.web_mode).copied().unwrap_or_default(),
+                every_minutes: if self.web_every.trim().is_empty() {
+                    web_watch::DEFAULT_WEB_MINUTES
+                } else {
+                    self.web_every.trim().parse().unwrap_or(0)
+                },
+                selector: Some(self.web_selector.trim().to_string()).filter(|s| !s.is_empty()),
+                keywords: list(&self.web_keywords),
+            },
             _ => TriggerSource::Standing {
                 command: self.when.trim().to_string(),
                 every_minutes: if self.every.trim().is_empty() { DEFAULT_EVERY_MINUTES } else { self.every.trim().parse().unwrap_or(0) },
@@ -1008,7 +1055,7 @@ fn form_body(host: &Arc<Host>, ui: &mut Ui, form: &mighty_native::ui::Local<Opti
         "bot" => (locale.get("automation.form.bot"), "@*"),
         _ => (String::new(), ""),
     };
-    if kind != "webhook" && kind != "mcp" {
+    if kind != "webhook" && kind != "mcp" && kind != "folder" && kind != "web" {
         parts.push(field(ui, when_label, current.when.clone(), placeholder, "settings-jobs-form-when", Box::new(|f, t| f.when = t)));
     }
     // MC-98: a webhook's preset and its own map; an MCP source's preset, call and items.
@@ -1017,6 +1064,13 @@ fn form_body(host: &Arc<Host>, ui: &mut Ui, form: &mighty_native::ui::Local<Opti
     }
     if kind == "mcp" {
         parts.extend(mcp_fields(host, ui, form, &current, &field));
+    }
+    // MC-178: a local folder drop-zone trigger and a no-code web/RSS watch trigger.
+    if kind == "folder" {
+        parts.extend(folder_fields(ui, form, &current, &field));
+    }
+    if kind == "web" {
+        parts.extend(web_fields(ui, form, &current, &field));
     }
     if kind == "github" {
         parts.push(field(
@@ -1280,6 +1334,100 @@ fn mcp_fields(host: &Arc<Host>, ui: &mut Ui, form: &mighty_native::ui::Local<Opt
     );
     parts.push(ui.settings_labeled(ui.settings_text(locale.get("automation.form.allowWrite"), TextStyle::size(12.0)), allow, false));
     parts.push(caption(ui, locale.get("automation.form.mcpNote")));
+    parts
+}
+
+/// MC-178: a local folder drop-zone trigger's path, glob/extension patterns, debounce seconds and recursive switch.
+fn folder_fields(ui: &mut Ui, form: &mighty_native::ui::Local<Option<Form>>, current: &Form, field: &FieldOf) -> Vec<El> {
+    let locale = ui.locale();
+    let mut parts = vec![];
+    parts.push(field(
+        ui,
+        locale.get("automation.form.folderPath"),
+        current.folder_path.clone(),
+        "inbox",
+        "settings-jobs-form-folder-path",
+        Box::new(|f, t| f.folder_path = t),
+    ));
+    parts.push(field(
+        ui,
+        locale.get("automation.form.folderPatterns"),
+        current.folder_patterns.clone(),
+        "*.pdf, *.png, *.md",
+        "settings-jobs-form-folder-patterns",
+        Box::new(|f, t| f.folder_patterns = t),
+    ));
+    parts.push(field(
+        ui,
+        locale.get("automation.form.folderDebounce"),
+        current.folder_debounce.clone(),
+        "4",
+        "settings-jobs-form-folder-debounce",
+        Box::new(|f, t| f.folder_debounce = t),
+    ));
+    let to = form.clone();
+    let rec = ui.settings_switch(
+        locale.get("automation.form.folderRecursive"),
+        current.folder_recursive,
+        Some("settings-jobs-form-folder-recursive"),
+        move |on| {
+            to.update(|f| f.get_or_insert_with(Form::default).folder_recursive = on);
+        },
+    );
+    parts.push(ui.settings_labeled(ui.settings_text(locale.get("automation.form.folderRecursive"), TextStyle::size(12.0)), rec, false));
+    parts.push(caption(ui, locale.get("automation.form.folderNote")));
+    parts
+}
+
+/// MC-178: a web/RSS trigger's URL, mode (`auto`/`page`/`feed`), interval minutes, CSS selector and keyword filters.
+fn web_fields(ui: &mut Ui, form: &mighty_native::ui::Local<Option<Form>>, current: &Form, field: &FieldOf) -> Vec<El> {
+    let locale = ui.locale();
+    let mut parts = vec![];
+    parts.push(field(
+        ui,
+        locale.get("automation.form.webUrl"),
+        current.web_url.clone(),
+        "https://example.com/feed.xml",
+        "settings-jobs-form-web-url",
+        Box::new(|f, t| f.web_url = t),
+    ));
+    let mode_labels: Vec<String> = WebMode::ALL.iter().map(|m| locale.get(&format!("automation.form.webMode.{}", m.name()))).collect();
+    let picked = form.clone();
+    let picker = ui
+        .settings_popup(
+            El::combo_box(current.web_mode as i32, mode_labels.into_iter().map(Into::into).collect()).on_select(move |i| {
+                picked.update(|f| f.get_or_insert_with(Form::default).web_mode = usize::try_from(i).unwrap_or(0));
+            }),
+            false,
+        )
+        .named(locale.get("automation.form.webMode"))
+        .aid("settings-jobs-form-web-mode");
+    parts.push(ui.settings_labeled(ui.settings_text(locale.get("automation.form.webMode"), TextStyle::size(12.0)), picker, false));
+    parts.push(field(
+        ui,
+        locale.get("automation.form.webEvery"),
+        current.web_every.clone(),
+        "60",
+        "settings-jobs-form-web-every",
+        Box::new(|f, t| f.web_every = t),
+    ));
+    parts.push(field(
+        ui,
+        locale.get("automation.form.webSelector"),
+        current.web_selector.clone(),
+        "main, #notices",
+        "settings-jobs-form-web-selector",
+        Box::new(|f, t| f.web_selector = t),
+    ));
+    parts.push(field(
+        ui,
+        locale.get("automation.form.webKeywords"),
+        current.web_keywords.clone(),
+        &locale.get("bot.wizard.web.keywordsHint"),
+        "settings-jobs-form-web-keywords",
+        Box::new(|f, t| f.web_keywords = t),
+    ));
+    parts.push(caption(ui, locale.get("automation.form.webNote")));
     parts
 }
 
@@ -1610,5 +1758,68 @@ mod tests {
         let back = Form::of(&job);
         assert_eq!(back.action(&locale).unwrap(), action, "it reads back what it made");
         assert_eq!(back.policy(), Policy { daily_cap: Some(3), ..policy });
+    }
+
+    /// MC-178: folder and web triggers round-trip through the settings form.
+    #[test]
+    fn the_form_reads_folder_and_web_triggers() {
+        let folder_job = Job {
+            key: "w:app:t:drop".into(),
+            workspace: "w".into(),
+            workspace_name: "W".into(),
+            workspace_path: String::new(),
+            origin: Origin::App,
+            approved: true,
+            item: Item::Trigger(TriggerSpec {
+                name: "drop".into(),
+                on: TriggerSource::Folder {
+                    path: Some("inbox".into()),
+                    patterns: vec!["*.pdf".into(), "*.md".into()],
+                    debounce_secs: 5,
+                    recursive: true,
+                },
+                enabled: true,
+                conditions: vec![],
+                action: Action { prompt: "Process {{file.name}}".into(), ..Action::default() },
+                policy: Policy { once_per: Some(OncePer::Subject), ..Policy::default() },
+            }),
+            error: None,
+        };
+        let f = Form::of(&folder_job);
+        assert_eq!(f.kind, KINDS.iter().position(|k| *k == "folder").unwrap());
+        assert_eq!(
+            (f.folder_path.as_str(), f.folder_patterns.as_str(), f.folder_debounce.as_str(), f.folder_recursive),
+            ("inbox", "*.pdf, *.md", "5", true)
+        );
+
+        let web_job = Job {
+            key: "w:app:t:news".into(),
+            workspace: "w".into(),
+            workspace_name: "W".into(),
+            workspace_path: String::new(),
+            origin: Origin::App,
+            approved: true,
+            item: Item::Trigger(TriggerSpec {
+                name: "news".into(),
+                on: TriggerSource::Web {
+                    url: "https://example.com/feed.xml".into(),
+                    mode: WebMode::Feed,
+                    every_minutes: 30,
+                    selector: Some("main".into()),
+                    keywords: vec!["grant".into()],
+                },
+                enabled: true,
+                conditions: vec![],
+                action: Action { prompt: "Summarize {{web.title}}".into(), ..Action::default() },
+                policy: Policy::default(),
+            }),
+            error: None,
+        };
+        let w = Form::of(&web_job);
+        assert_eq!(w.kind, KINDS.iter().position(|k| *k == "web").unwrap());
+        assert_eq!(
+            (w.web_url.as_str(), w.web_mode, w.web_every.as_str(), w.web_selector.as_str(), w.web_keywords.as_str()),
+            ("https://example.com/feed.xml", 2, "30", "main", "grant")
+        );
     }
 }

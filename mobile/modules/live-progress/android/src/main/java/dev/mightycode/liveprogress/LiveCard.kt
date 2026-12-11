@@ -27,6 +27,10 @@ internal data class CardTexts(
   /** A group summary's title (MC-306): "작업 {count}개", and " · 확인 필요 {count}" while cards wait. */
   val groupTasks: String,
   val groupAttention: String,
+  /** The digest Live Update (MC-312): "작업 {count}개 진행 중", and its chip "{count}개" or "확인 {count}". */
+  val digestTitle: String = "",
+  val digestChip: String = "",
+  val digestChipAttention: String = "",
 )
 
 /**
@@ -72,12 +76,8 @@ internal class LiveCard(val raw: Map<String, Any?>) {
     private const val DEFAULT_TAG = "mighty-live"
     private const val DEFAULT_CHANNEL = "live"
     private const val DEFAULT_ACCENT = "#2A5FEE"
-    private val STEP_KINDS = setOf("analyze", "work", "verify", "finish")
-    private val STEP_STATES = setOf("done", "current", "pending")
     private val ROW_STATES = setOf("done", "current", "pending", "failed")
     private val ACTION_IDS = setOf("stop", "stopConfirm", "stopCancel", "allow", "deny", "once", "always", "retry", "open", "result")
-    /** The phone shows at most five steps on the Android 16 track (`MAX_VISIBLE_STEPS`); anything past them is not drawn. */
-    private const val MAX_SHOWN_STEPS = 5
     private const val MAX_ROWS = 4
     private const val MAX_BAR = 24
     private const val MAX_FILES = 3
@@ -172,6 +172,7 @@ internal class LiveCard(val raw: Map<String, Any?>) {
       fun s(key: String) = t[key] as? String ?: ""
       return CardTexts(
         s("stopPrompt"), s("stopConfirm"), s("stopCancel"), s("sending"), s("failed"), s("groupTasks"), s("groupAttention"),
+        s("digestTitle"), s("digestChip"), s("digestChipAttention"),
       )
     }
 
@@ -182,24 +183,4 @@ internal class LiveCard(val raw: Map<String, Any?>) {
       val color = ProgressTrackRenderer.parseColorOr(m["color"] as? String, Color.parseColor(DEFAULT_ACCENT))
       if (weight > 0) TrackSegment(weight, color) else null
     }
-
-  val milestones: List<TrackMilestone>
-    get() = list("milestones").mapNotNull { item ->
-      val m = item as? Map<*, *> ?: return@mapNotNull null
-      val pos = (m["position"] as? Number)?.toInt() ?: return@mapNotNull null
-      TrackMilestone(pos.coerceIn(0, 100), m["reached"] as? Boolean ?: false, m["current"] as? Boolean ?: false)
-    }
-
-  /** The shown plan steps (MC-275); unknown values fall back to a pending work step. */
-  val steps: List<TrackStep>
-    get() = list("steps").mapNotNull { item ->
-      val m = item as? Map<*, *> ?: return@mapNotNull null
-      TrackStep(
-        (m["kind"] as? String)?.takeIf { it in STEP_KINDS } ?: "work",
-        (m["state"] as? String)?.takeIf { it in STEP_STATES } ?: "pending",
-      )
-    }.take(MAX_SHOWN_STEPS)
-
-  val hiddenBefore: Int get() = if (steps.isEmpty()) 0 else int("hiddenBefore", 0, 9_999)
-  val hiddenAfter: Int get() = if (steps.isEmpty()) 0 else int("hiddenAfter", 0, 9_999)
 }

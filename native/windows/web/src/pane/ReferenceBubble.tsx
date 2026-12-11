@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { shallowEqual, useServices, useStoreSelector } from '../app/context';
+import { shallowEqual, useServices } from '../app/context';
+import { usePaneStoreSelector } from './shown';
 import { Markdown } from '../conversation/MarkdownView';
 import { useReferenceClick, useReferenceKey } from '../conversation/referenceClick';
 import type { ReferenceTarget } from '../conversation/references';
@@ -63,7 +64,7 @@ export function ReferenceBubble({ paneId, request, top, onClose }: { paneId: str
   const { bridge, t } = useServices();
   const onReferenceClick = useReferenceClick();
   const onReferenceKey = useReferenceKey();
-  const bubbleSize = useStoreSelector(
+  const bubbleSize = usePaneStoreSelector(
     (state) => ({ width: state.snapshot?.referenceBubbleWidth, height: state.snapshot?.referenceBubbleHeight }),
     shallowEqual,
   );

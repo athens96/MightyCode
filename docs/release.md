@@ -34,7 +34,7 @@ check → version → push → ci → download → manifest → page → upload 
    | 로케일 | `node scripts/check-locales.js --check --touched-since <scripts/locale-touched-baseline>` | `native-windows.yml` windows, `mobile-relay-scripts.yml` scripts |
    | 디자인 토큰 | `node scripts/check-design-tokens.js --check` | `native-macos.yml` macos-tests, `native-windows.yml` windows, `mobile-relay-scripts.yml` scripts |
    | 도움말 빌드 | `node scripts/help/build.mjs --check` | `mobile-relay-scripts.yml` scripts |
-   | 스크립트 테스트 | `node --test scripts/tests/*.test.mjs`(세 개), `python -m unittest scripts/tests/test_release.py scripts/test_delegation_record.py`, `scripts/tests/`의 셸 검사 네 개 | `mobile-relay-scripts.yml` scripts |
+   | 스크립트 테스트 | `node --test scripts/tests/*.test.mjs`(네 개), `python -m unittest scripts/tests/test_release.py scripts/test_delegation_record.py`, `scripts/tests/`의 셸 검사 네 개 | `mobile-relay-scripts.yml` scripts |
    | 페이지 | `native/windows/web`에서 `npm run typecheck`, `npm test` | `native-tauri.yml` tauri, `native-windows.yml` windows |
    | Claude 모드 | `mods/mighty-bridge/tests`에서 `npm run check` | `native-macos.yml` macos-tests |
    | 폰 앱 | `mobile`에서 `npm run typecheck`, `npm test` — `mobile/`, `native/contracts/`, `native/tauri/crates/mighty-remote/src/push/`, `assets/icons/`가 바뀌었을 때만 | `mobile-relay-scripts.yml` mobile |
@@ -47,6 +47,7 @@ check → version → push → ci → download → manifest → page → upload 
    로컬에서 잡지 못하는 것: 앱 빌드(`npm run tauri build`, `build-tauri-macos.sh`, `build-tauri-windows.ps1`), 앱을 띄우는 스모크와 도움말 촬영, 설치 프로그램 시험, 성능 시나리오(`perf.yml`), npm·cargo audit. 맥에서는 Windows에서만 컴파일되는 코드(`cfg(windows)`)를 clippy와 테스트가 보지 못한다. 그 반대도 같다. 이것들은 PR CI가 본다.
 3. **PR CI는 `pr-watch`로 본다.** `gh pr checks <n> --watch`는 모든 검사가 끝나야 돌아오므로 0.7.5의 Windows 실패를 30분 늦게 알았다. `python scripts/release.py pr-watch [<PR 번호>]`는 `gh pr checks <n> --json name,bucket,link,workflow,event`를 `--interval`초(기본 60)마다 읽어 끝난 검사를 한 줄씩 보여 주고, 검사 하나가 실패하는 순간 그 이름·링크와 `gh run view <id> --log-failed`를 보여 주고 1로 끝난다. 모두 통과하면(건너뛴 검사 포함) 0으로 끝난다. PR 번호를 빼면 `release/<릴리스 중인 버전>`, 그다음 지금 브랜치의 열린 PR을 본다. `gh`가 실패하면 다음 차례에 다시 읽고 다섯 번 잇달아 실패하면 멈춘다. 아직 검사가 하나도 없으면 기다린다. 취소된 검사는 경고 줄만 보여 주고 계속 본다. gh는 검사(워크플로·이름·이벤트)마다 가장 새 실행만 보여 주므로, 다른 검사가 다 끝났는데 취소된 것이 남으면 더 올 실행이 없는 것이라 실패로 보고 `gh run rerun <id> --failed`를 알려 준다. `--timeout-min`(기본 180분) 안에 끝나지 않아도 멈춘다. 릴리스 단계가 아니라 진행 중인 릴리스가 없어도 돈다.
 4. **병합한 main을 따로 push하지 않는다.** PR이 통과하면 `git switch main && git merge --ff-only release/<버전>`만 하고 push하지 않는다. `check`가 이 push 안 된 병합을 받아들이고(아래), `push`가 병합 커밋과 릴리스 커밋을 한 번에 올린다. GitHub는 한 push의 워크플로를 push한 끝 커밋에서만 돌리므로 main CI는 릴리스 커밋에서 한 번만 돈다. 0.7.5에서는 병합을 먼저 push해 PR이 이미 시험한 트리를 main CI가 한 번 더 돌렸고, 자체 호스팅 맥 러너가 잡을 하나씩만 받아 릴리스 커밋의 macOS 잡이 그 뒤에서 32분쯤 기다렸다. PR은 그 push 뒤에 merged로 바뀐다.
+5. **성능 예산을 읽는다(MC-304).** 릴리스 PR에서는 `perf.yml`이 OS마다 3회 돌고, 잡 `Perf budget`이 결과를 `perf/baseline-{macos,windows}.json`과 비교해 PR 덧글 하나로 남긴다. 경고만 하므로 PR 검사는 통과한다. 나빠진 지표가 있으면 병합 전에 그 덧글과 표 위의 러너 이미지 안내를 읽고, 이미지가 같고 원인이 이번 커밋에 있으면 MC 일감으로 남긴다. 맥에서만 난 경고는 `perf.yml`을 PR 브랜치에서 다시 돌려 또 나올 때만 남긴다(맥은 잡 사이 흔들림이 크다). 판정과 기준선 갱신은 [docs/performance.md](performance.md#성능-예산-mc-304)를 본다.
 
 ## 단계
 

@@ -29,12 +29,15 @@ mod bodies;
 mod bot;
 mod bot_doctor;
 mod bot_draft;
+mod bot_dry_run;
 mod bot_guard;
 mod bot_home;
 mod bot_memory;
 mod bot_memory_index;
+mod bot_recipe;
 mod bot_report;
 mod bot_skills;
+mod bot_snapshot;
 mod bot_wizard;
 mod build_info;
 mod cards;
@@ -183,6 +186,7 @@ mod verify;
 #[cfg(feature = "dev-harness")]
 mod verify_resources;
 mod voice;
+mod whisper_models;
 mod workmap;
 mod workspace_create;
 mod workspace_mcp;
@@ -718,6 +722,8 @@ fn main() {
             native::configure(&host, native_dump.clone());
             // The files pane's state and the file originals, which the run engine keeps through it (files.rs).
             files::start(&host, originals_dir.clone());
+            // MC-309: sweep orphaned `mighty-pycache-*` temp dirs older than 1 day on a blocking thread at app start.
+            tauri::async_runtime::spawn_blocking(verify::sweep_stale_pycache_dirs);
             workmap::configure(&host, workmap_folders.clone());
             // The frame's seams (frame.rs): the add menu's files entry opens files.rs's pane, and an agent pane added from the menu
             // offers the folder's earlier sessions through history.rs.
@@ -804,6 +810,8 @@ fn main() {
             app.manage(platform.ptys.clone());
             // The app's folders, for the toolkit's store (settings/tools.rs, W6-B).
             app.manage(platform.paths.clone());
+            // MC-292: HTTPS download transport shared by app-managed Whisper model downloads.
+            app.manage(platform.update_transport.clone());
             // Completion notifications and the toast activator: registered with the OS only where the app may change the machine,
             // never in a smoke (notifications.rs).
             if host.smoke.is_none() {

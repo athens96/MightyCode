@@ -575,6 +575,7 @@ mod tests {
             jobs: 0,
             next_run: None,
             next_job: None,
+            next_when: None,
             instructed: true,
             report: None,
             watches: Vec::new(),
@@ -608,6 +609,7 @@ mod tests {
             thumb_reason: None,
             repeat: 1,
             run: Some("run-9".into()),
+            snapshot: None,
         }
     }
 

@@ -1,14 +1,23 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useServices } from '../app/context';
 import { Icon } from '../icons/Icon';
 import { listenPane } from '../panes/channel';
+import { hostCapabilities } from '../slot/host';
+import { stopReadAloud } from './readAloud';
 import {
+  HANDS_FREE_SILENCE_MS,
+  HANDS_FREE_SPEECH_LEVEL,
   WAVEFORM_BAR_COUNT,
   applyWorkspaceCodeHints,
   createVoiceController,
   formatVoiceDuration,
+  hasWebSpeechFailedForSession,
   isPushToTalkShortcut,
+  isWebSpeechSessionFatalError,
+  markWebSpeechFailedForSession,
   normalizeWaveformBars,
+  parseLanguagePackMissingError,
+  resolveVoiceLanguage,
   type VoiceController,
   type VoicePhase,
   type VoiceStartResult,
@@ -20,6 +29,7 @@ interface VoiceStatusResponse {
   nativeAvailable: boolean;
   engine: string;
   permission: string;
+  onDevice?: boolean;
 }
 
 interface BrowserSpeechRecognitionInstance {
@@ -45,13 +55,6 @@ function webSpeechConstructor(): BrowserSpeechRecognitionCtor | null {
   return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
 }
 
-function bcp47ForAppLanguage(lang: string): string {
-  if (lang.startsWith('en')) return 'en-US';
-  if (lang.startsWith('ja')) return 'ja-JP';
-  if (lang.startsWith('zh')) return 'zh-CN';
-  return 'ko-KR';
-}
-
 function activeAppLanguage(preference: string | undefined): string {
   if (preference && preference !== 'system') return preference;
   if (typeof document !== 'undefined' && document.documentElement.lang) return document.documentElement.lang;
@@ -63,12 +66,17 @@ export function useComposerVoice({
   paneId,
   mac,
   disabled,
+  handsFree = false,
   onDictated,
+  onAutoSend,
 }: {
   paneId: string;
   mac: boolean;
   disabled: boolean;
+  /** MC-292: auto-stop & send after ~1.5 s of silence; Esc cancels. */
+  handsFree?: boolean;
   onDictated: (text: string) => void;
+  onAutoSend?: (text: string) => void;
 }) {
   const { bridge, store, t } = useServices();
   const [phase, setPhase] = useState<VoicePhase>('idle');
@@ -77,6 +85,7 @@ export function useComposerVoice({
   const [seconds, setSeconds] = useState(0);
   const [permissionDenied, setPermissionDenied] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [winHHint, setWinHHint] = useState(false);
 
   const phaseRef = useRef<VoicePhase>('idle');
   phaseRef.current = phase;
@@ -89,13 +98,29 @@ export function useComposerVoice({
   const activePaneIdRef = useRef<string | null>(null);
   const onDictatedRef = useRef(onDictated);
   onDictatedRef.current = onDictated;
+  const onAutoSendRef = useRef(onAutoSend);
+  onAutoSendRef.current = onAutoSend;
+  const handsFreeRef = useRef(handsFree);
+  handsFreeRef.current = handsFree;
+  const handsFreeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handsFreeHasSpeechRef = useRef(false);
+  const autoSendPendingRef = useRef(false);
   const controllerRef = useRef<VoiceController | null>(null);
 
+  const clearHandsFreeTimer = useCallback(() => {
+    if (handsFreeTimerRef.current !== null) {
+      clearTimeout(handsFreeTimerRef.current);
+      handsFreeTimerRef.current = null;
+    }
+  }, []);
+
   const resetVisuals = useCallback(() => {
+    clearHandsFreeTimer();
+    handsFreeHasSpeechRef.current = false;
     setLevels(normalizeWaveformBars([], WAVEFORM_BAR_COUNT));
     setPartial('');
     setSeconds(0);
-  }, []);
+  }, [clearHandsFreeTimer]);
 
   const stopWebAudioMeter = useCallback(() => {
     if (webAudioCleanupRef.current) {
@@ -104,14 +129,54 @@ export function useComposerVoice({
     }
   }, []);
 
+  const scheduleHandsFreeSilence = useCallback(() => {
+    if (!handsFreeRef.current || phaseRef.current !== 'recording') return;
+    handsFreeHasSpeechRef.current = true;
+    clearHandsFreeTimer();
+    handsFreeTimerRef.current = setTimeout(() => {
+      handsFreeTimerRef.current = null;
+      if (phaseRef.current !== 'recording' || !handsFreeRef.current || !handsFreeHasSpeechRef.current) return;
+      autoSendPendingRef.current = true;
+      controllerRef.current?.stopVoice(false);
+    }, HANDS_FREE_SILENCE_MS);
+  }, [clearHandsFreeTimer]);
+
   const pushLevel = useCallback((level: number) => {
     setLevels((prev) => normalizeWaveformBars([...prev.slice(-(WAVEFORM_BAR_COUNT - 1)), level], WAVEFORM_BAR_COUNT));
+    if (handsFreeRef.current && phaseRef.current === 'recording' && level >= HANDS_FREE_SPEECH_LEVEL) {
+      scheduleHandsFreeSilence();
+    }
+  }, [scheduleHandsFreeSilence]);
+
+  const deliverTranscript = useCallback((text: string) => {
+    const shouldAutoSend = autoSendPendingRef.current;
+    autoSendPendingRef.current = false;
+    if (shouldAutoSend && onAutoSendRef.current) {
+      onAutoSendRef.current(text);
+    } else {
+      onDictatedRef.current(text);
+    }
   }, []);
+
+  const formatNativeError = useCallback((rawMessage?: string): string => {
+    const missingLang = parseLanguagePackMissingError(rawMessage);
+    if (missingLang) {
+      if (!mac) setWinHHint(true);
+      return t('composer.voice.windowsLanguagePackMissing', { lang: missingLang });
+    }
+    return rawMessage ?? t('composer.voice.errorFailed');
+  }, [mac, t]);
 
   const startWebSpeech = useCallback(async (bcp47: string, hints: string[]) => {
     const Ctor = webSpeechConstructor();
-    if (!Ctor) {
-      setVoiceError(t('composer.voice.unavailable'));
+    if (!Ctor || (!mac && hasWebSpeechFailedForSession())) {
+      if (!mac) {
+        markWebSpeechFailedForSession();
+        setWinHHint(true);
+        setVoiceError(t('composer.voice.windowsWinHHint'));
+      } else {
+        setVoiceError(t('composer.voice.unavailable'));
+      }
       return false;
     }
     webCancelledRef.current = false;
@@ -131,12 +196,24 @@ export function useComposerVoice({
       }
       const preview = applyWorkspaceCodeHints((webFinalRef.current + ' ' + interim).trim(), hints, t('composer.voice.spokenDot'));
       setPartial(preview);
+      if (preview.length > 0 && handsFreeRef.current) {
+        scheduleHandsFreeSilence();
+      }
     };
     rec.onerror = (event) => {
       stopWebAudioMeter();
+      clearHandsFreeTimer();
+      autoSendPendingRef.current = false;
       webRecRef.current = null;
       controllerRef.current?.onWebEnded();
-      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+      if (!mac && isWebSpeechSessionFatalError(event.error)) {
+        markWebSpeechFailedForSession();
+        setWinHHint(true);
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          setPermissionDenied(true);
+        }
+        setVoiceError(t('composer.voice.windowsWinHHint'));
+      } else if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
         setPermissionDenied(true);
       } else if (event.error !== 'aborted' && event.error !== 'no-speech') {
         setVoiceError(t('composer.voice.errorFailed'));
@@ -144,20 +221,29 @@ export function useComposerVoice({
     };
     rec.onend = () => {
       stopWebAudioMeter();
+      clearHandsFreeTimer();
       webRecRef.current = null;
       if (webCancelledRef.current) {
+        autoSendPendingRef.current = false;
         controllerRef.current?.onWebEnded();
         return;
       }
       const corrected = applyWorkspaceCodeHints(webFinalRef.current, hints, t('composer.voice.spokenDot'));
       controllerRef.current?.onWebEnded();
-      if (corrected.length > 0) onDictatedRef.current(corrected);
+      if (corrected.length > 0) deliverTranscript(corrected);
+      else autoSendPendingRef.current = false;
     };
 
     try {
       rec.start();
     } catch {
-      setVoiceError(t('composer.voice.errorFailed'));
+      if (!mac) {
+        markWebSpeechFailedForSession();
+        setWinHHint(true);
+        setVoiceError(t('composer.voice.windowsWinHHint'));
+      } else {
+        setVoiceError(t('composer.voice.errorFailed'));
+      }
       return false;
     }
     webRecRef.current = rec;
@@ -200,10 +286,12 @@ export function useComposerVoice({
       });
     }
     return true;
-  }, [pushLevel, stopWebAudioMeter, t]);
+  }, [clearHandsFreeTimer, deliverTranscript, mac, pushLevel, scheduleHandsFreeSilence, stopWebAudioMeter, t]);
 
   const stopWebSpeech = useCallback((cancel: boolean) => {
     stopWebAudioMeter();
+    clearHandsFreeTimer();
+    if (cancel) autoSendPendingRef.current = false;
     const rec = webRecRef.current;
     if (!rec) return;
     if (cancel) {
@@ -215,7 +303,7 @@ export function useComposerVoice({
         controllerRef.current?.onWebEnded();
       }
     }
-  }, [stopWebAudioMeter]);
+  }, [clearHandsFreeTimer, stopWebAudioMeter]);
 
   const envRef = useRef({
     paneId,
@@ -227,7 +315,9 @@ export function useComposerVoice({
     stopWebSpeech,
     resetVisuals,
     pushLevel,
-    onDictated,
+    deliverTranscript,
+    formatNativeError,
+    scheduleHandsFreeSilence,
   });
   envRef.current = {
     paneId,
@@ -239,13 +329,18 @@ export function useComposerVoice({
     stopWebSpeech,
     resetVisuals,
     pushLevel,
-    onDictated,
+    deliverTranscript,
+    formatNativeError,
+    scheduleHandsFreeSilence,
   };
 
   if (!controllerRef.current) {
     controllerRef.current = createVoiceController({
       getDisabled: () => envRef.current.disabled,
-      getLanguage: () => bcp47ForAppLanguage(activeAppLanguage(envRef.current.store.getState().snapshot?.languagePreference)),
+      getLanguage: () => {
+        const snap = envRef.current.store?.getState().snapshot;
+        return resolveVoiceLanguage(snap?.voiceLanguage, activeAppLanguage(snap?.languagePreference));
+      },
       fetchHints: async () => {
         const reply = await envRef.current.bridge.call<{ hints?: string[] }>('voiceHints', { paneId: envRef.current.paneId });
         return reply?.hints;
@@ -261,6 +356,7 @@ export function useComposerVoice({
         return res ?? { started: false };
       },
       stopNative: async (cancel) => {
+        if (cancel) autoSendPendingRef.current = false;
         const targetPaneId = activePaneIdRef.current ?? envRef.current.paneId;
         await envRef.current.bridge.call('voiceStop', { paneId: targetPaneId, cancel });
       },
@@ -275,11 +371,22 @@ export function useComposerVoice({
         setPermissionDenied(false);
         setVoiceError(null);
       },
-      onPermissionDenied: () => setPermissionDenied(true),
-      onError: (msg) => setVoiceError(msg ?? envRef.current.t('composer.voice.errorFailed')),
+      onPermissionDenied: () => {
+        autoSendPendingRef.current = false;
+        setPermissionDenied(true);
+      },
+      onError: (msg) => {
+        autoSendPendingRef.current = false;
+        setVoiceError(envRef.current.formatNativeError(msg));
+      },
       onLevel: (level) => envRef.current.pushLevel(level),
-      onPartial: setPartial,
-      onDictated: (text) => envRef.current.onDictated(text),
+      onPartial: (next) => {
+        setPartial(next);
+        if (next.length > 0 && handsFreeRef.current) {
+          envRef.current.scheduleHandsFreeSilence();
+        }
+      },
+      onDictated: (text) => envRef.current.deliverTranscript(text),
     });
   }
 
@@ -298,13 +405,22 @@ export function useComposerVoice({
 
   // Cleanup any live session if the pane changes or unmounts.
   useEffect(() => () => {
+    clearHandsFreeTimer();
+    autoSendPendingRef.current = false;
     controllerRef.current?.dispose();
-  }, [paneId]);
+  }, [clearHandsFreeTimer, paneId]);
 
-  const startVoice = useCallback(() => controllerRef.current?.startVoice() ?? Promise.resolve(), []);
-  const stopVoice = useCallback((cancel = false) => {
-    controllerRef.current?.stopVoice(cancel);
+  const startVoice = useCallback(() => {
+    // Stop read-aloud TTS before listening so the mic does not pick up spoken output.
+    stopReadAloud();
+    autoSendPendingRef.current = false;
+    return controllerRef.current?.startVoice() ?? Promise.resolve();
   }, []);
+  const stopVoice = useCallback((cancel = false) => {
+    clearHandsFreeTimer();
+    if (cancel) autoSendPendingRef.current = false;
+    controllerRef.current?.stopVoice(cancel);
+  }, [clearHandsFreeTimer]);
 
   const openPermissionSettings = useCallback(() => {
     void bridge.call('voiceOpenSettings').catch(() => {});
@@ -348,7 +464,7 @@ export function useComposerVoice({
       keyHoldActiveRef.current = false;
       const heldMs = Date.now() - (holdStartRef.current ?? Date.now());
       holdStartRef.current = null;
-      // Hold >= threshold acts as Push-to-Talk (release to transcribe); a quick tap toggles hands-free dictation!
+      // Hold >= threshold acts as Push-to-Talk (release to transcribe); a quick tap toggles dictation.
       controllerRef.current?.releasePushToTalk(heldMs);
     };
     window.addEventListener('keyup', onWindowKeyUp);
@@ -384,8 +500,12 @@ export function useComposerVoice({
     seconds,
     permissionDenied,
     voiceError,
+    winHHint,
     dismissPermission: () => setPermissionDenied(false),
-    dismissError: () => setVoiceError(null),
+    dismissError: () => {
+      setVoiceError(null);
+      setWinHHint(false);
+    },
     openPermissionSettings,
     stopVoice,
     handleKeyDown,
@@ -394,16 +514,22 @@ export function useComposerVoice({
   };
 }
 
-export function VoiceMicButton({
+export const VoiceMicButton = memo(function VoiceMicButton({
   phase,
   mac,
   disabled,
+  compact = false,
+  testId = 'composer-mic',
+  className,
   onPointerDown,
   onPointerUp,
 }: {
   phase: VoicePhase;
   mac: boolean;
   disabled?: boolean;
+  compact?: boolean;
+  testId?: string;
+  className?: string;
   onPointerDown: () => void;
   onPointerUp: () => void;
 }) {
@@ -420,8 +546,13 @@ export function VoiceMicButton({
   return (
     <button
       type="button"
-      className={'composer-mic' + (phase === 'recording' ? ' recording' : phase === 'transcribing' ? ' transcribing' : '')}
-      data-testid="composer-mic"
+      className={
+        'composer-mic'
+        + (compact ? ' compact' : '')
+        + (phase === 'recording' ? ' recording' : phase === 'transcribing' ? ' transcribing' : '')
+        + (className ? ' ' + className : '')
+      }
+      data-testid={testId}
       aria-label={label}
       aria-pressed={phase === 'recording'}
       title={tip}
@@ -438,21 +569,22 @@ export function VoiceMicButton({
         }
       }}
     >
-      <svg className="composer-mic-svg" viewBox="0 0 24 24" width={14} height={14} aria-hidden="true">
+      <svg className="composer-mic-svg" viewBox="0 0 24 24" width={compact ? 13 : 14} height={compact ? 13 : 14} aria-hidden="true">
         <rect x="9" y="2" width="6" height="12" rx="3" />
         <path d="M5 10a7 7 0 0 0 14 0M12 17v4M8 21h8" />
       </svg>
     </button>
   );
-}
+});
 
-export function VoiceStatusBar({
+export const VoiceStatusBar = memo(function VoiceStatusBar({
   phase,
   levels,
   partial,
   seconds,
   permissionDenied,
   voiceError,
+  handsFree = false,
   onStop,
   onCancel,
   onOpenSettings,
@@ -465,6 +597,7 @@ export function VoiceStatusBar({
   seconds: number;
   permissionDenied: boolean;
   voiceError: string | null;
+  handsFree?: boolean;
   onStop: () => void;
   onCancel: () => void;
   onOpenSettings: () => void;
@@ -512,6 +645,11 @@ export function VoiceStatusBar({
             ))}
           </div>
           <span className="composer-voice-timer">{formatVoiceDuration(seconds)}</span>
+          {handsFree && (
+            <span className="composer-voice-handsfree" data-testid="voice-handsfree-badge">
+              {t('composer.voice.handsFreeBadge')}
+            </span>
+          )}
           <span className="composer-voice-partial">{partial || t('composer.voice.listening')}</span>
           <button type="button" className="composer-icon-button" data-testid="voice-cancel" onClick={onCancel}>
             {t('composer.voice.cancel')}
@@ -531,4 +669,91 @@ export function VoiceStatusBar({
       )}
     </div>
   );
+});
+
+export interface VoiceFieldMicProps {
+  /** Unique identifier for this text field (used to route native speech events). */
+  fieldId: string;
+  /** Optional pane id for workspace vocabulary hints. */
+  paneId?: string;
+  disabled?: boolean;
+  /** Called with recognized text for the caller to insert into its field. */
+  onDictated: (text: string) => void;
+  testId?: string;
+  className?: string;
 }
+
+/**
+ * Reusable compact mic button + inline status strip (`MC-292`) for secondary text fields
+ * (loop creation, bot memory, bot wizard). Hides itself when voice input is disabled in Settings.
+ */
+export const VoiceFieldMic = memo(function VoiceFieldMic({
+  fieldId,
+  paneId,
+  disabled = false,
+  onDictated,
+  testId = 'voice-field-mic',
+  className,
+}: VoiceFieldMicProps) {
+  const { store } = useServices();
+  const subscribeVoice = useCallback((onChange: () => void) => (store ? store.subscribe(onChange) : () => {}), [store]);
+  const readVoiceEnabled = useCallback(() => (store ? store.getState().snapshot?.voiceEnabled !== false : true), [store]);
+  const voiceEnabled = useSyncExternalStore(subscribeVoice, readVoiceEnabled, readVoiceEnabled);
+  const mac = hostCapabilities()?.platform === 'macos';
+  const targetId = paneId ? `${paneId}:field:${fieldId}` : `field:${fieldId}`;
+  const voice = useComposerVoice({
+    paneId: targetId,
+    mac,
+    disabled: disabled || !voiceEnabled,
+    onDictated,
+  });
+
+  // Allow Escape to cancel active field dictation cleanly.
+  useEffect(() => {
+    if (voice.phase === 'idle') return undefined;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        voice.stopVoice(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [voice]);
+
+  if (!voiceEnabled) return null;
+
+  const hasStatus = voice.phase !== 'idle' || voice.permissionDenied || Boolean(voice.voiceError);
+
+  return (
+    <span className={'voice-field-mic' + (className ? ' ' + className : '')} data-testid={testId + '-wrap'}>
+      <VoiceMicButton
+        phase={voice.phase}
+        mac={mac}
+        disabled={disabled}
+        compact
+        testId={testId}
+        onPointerDown={voice.onMicPointerDown}
+        onPointerUp={voice.onMicPointerUp}
+      />
+      {hasStatus && (
+        <span className="voice-field-status">
+          <VoiceStatusBar
+            phase={voice.phase}
+            levels={voice.levels}
+            partial={voice.partial}
+            seconds={voice.seconds}
+            permissionDenied={voice.permissionDenied}
+            voiceError={voice.voiceError}
+            onStop={() => voice.stopVoice(false)}
+            onCancel={() => voice.stopVoice(true)}
+            onOpenSettings={voice.openPermissionSettings}
+            onDismissPermission={voice.dismissPermission}
+            onDismissError={voice.dismissError}
+          />
+        </span>
+      )}
+    </span>
+  );
+});

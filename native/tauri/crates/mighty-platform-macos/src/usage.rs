@@ -1,11 +1,19 @@
-//! MC-299: the host's and its WebKit helpers' memory, CPU time and wakeups ([`mighty_platform::usage`]), from `proc_pid_rusage`.
+//! MC-299, MC-311: the host's and its WebKit helpers' memory, CPU time and wakeups ([`mighty_platform::usage`]), from `proc_pid_rusage`.
 //!
 //! WKWebView's WebContent, Networking and GPU processes are XPC services launchd starts (their parent is 1), so they are found by the
 //! process the system holds responsible for them (`responsibility_get_pid_responsible_for_pid`, libSystem's, what Activity Monitor
 //! groups by), among the processes named `com.apple.WebKit.*`. The CLIs the app starts are its responsibility too, which is why the name
-//! is checked. That call is not in the SDK, so it is looked up when first needed (`dlsym`) rather than linked: a macOS without it still
-//! starts the app, and the sample then says the web processes are unknown (`web_known: false`) instead of guessing. Their parent is
-//! launchd, so the process tree cannot stand in. Blocking but quick (one pass over the process table): call it off the UI thread.
+//! (and executable path basename, in case `proc_name` is empty or truncated) is checked.
+//!
+//! When the app runs as a LaunchServices `.app` bundle, `responsible(own) == own`, and its WebKit helpers report `responsible(pid) == own`.
+//! When the bare binary is spawned from a shell or CI runner (e.g. `pwsh` on GitHub Actions `macos-latest`), macOS does not disclaim
+//! responsibility for the child, so both the app and its WebKit XPC helpers report the same ancestor responsible pid `responsible(own)`
+//! (`> 1`). Matching `own` or `responsible_root(own)` (when `> 1`) finds the helpers in both launch modes without picking up other apps'
+//! WebKit processes or launchd-owned (`pid <= 1`) ones.
+//!
+//! That call is not in the SDK, so it is looked up when first needed (`dlsym`) rather than linked: a macOS without it still starts the
+//! app, and the sample then says the web processes are unknown (`web_known: false`) instead of guessing. Their parent is launchd, so the
+//! process tree cannot stand in. Blocking but quick (one pass over the process table): call it off the UI thread.
 
 use mighty_platform::usage::{ProcessUsage, Usage};
 
@@ -37,6 +45,8 @@ fn responsible_lookup() -> Option<Responsible> {
 
 /// The page engine's helpers' names start so (`com.apple.WebKit.WebContent`, `.Networking`, `.GPU`).
 const WEBKIT: &str = "com.apple.WebKit.";
+/// Maximum hops when walking a responsibility chain to its root (guards against cycles or broken answers).
+const MAX_RESPONSIBLE_HOPS: usize = 8;
 
 /// The app's processes now.
 pub fn sample() -> ProcessUsage {
@@ -51,21 +61,106 @@ fn sample_with(responsible: Option<Responsible>) -> ProcessUsage {
     let Some(responsible) = responsible else {
         return ProcessUsage { host, web: Usage::default(), web_processes: 0, web_known: false };
     };
-    let (mut web, mut count) = (Usage::default(), 0u32);
-    for pid in all_pids() {
-        if pid == own || pid <= 0 || !name(pid).starts_with(WEBKIT) {
-            continue;
-        }
+    let pids = all_pids();
+    let matched = webkit_pids(
+        own,
+        &pids,
+        name,
+        path,
         // SAFETY: plain call on a pid; a gone process answers -1.
-        if unsafe { responsible(pid) } != own {
+        |pid| unsafe { responsible(pid) },
+    );
+    let (web, count) = sum_usage(&matched, usage);
+    ProcessUsage { host, web, web_processes: count, web_known: true }
+}
+
+/// Whether a process's short name or executable path names one of WKWebView's `com.apple.WebKit.*` XPC helpers.
+fn is_webkit_process(proc_name: &str, proc_path: &str) -> bool {
+    if proc_name.starts_with(WEBKIT) {
+        return true;
+    }
+    proc_path.rsplit('/').next().is_some_and(|base| base.starts_with(WEBKIT))
+}
+
+/// Follows `responsible` from `pid` up to its root responsible pid (> 1), stopping on a fixed point, cycle, or `<= 1`.
+/// Returns `None` when the lookup fails (`<= 1`).
+fn responsible_root(pid: libc::pid_t, responsible: &mut impl FnMut(libc::pid_t) -> libc::pid_t) -> Option<libc::pid_t> {
+    let mut cur = responsible(pid);
+    if cur <= 1 {
+        return None;
+    }
+    for _ in 0..MAX_RESPONSIBLE_HOPS {
+        let next = responsible(cur);
+        if next <= 1 || next == cur {
+            break;
+        }
+        cur = next;
+    }
+    Some(cur)
+}
+
+/// Whether `pid`'s responsibility chain belongs to `own` or shares `own_owner` (the root responsible pid of `own` when `> 1`,
+/// e.g. a CI runner or shell that spawned the bare binary without disclaiming responsibility).
+fn attributed_to_app(
+    pid: libc::pid_t,
+    own: libc::pid_t,
+    own_owner: Option<libc::pid_t>,
+    responsible: &mut impl FnMut(libc::pid_t) -> libc::pid_t,
+) -> bool {
+    let mut cur = responsible(pid);
+    if cur <= 1 {
+        return false;
+    }
+    for _ in 0..=MAX_RESPONSIBLE_HOPS {
+        if cur == own || own_owner == Some(cur) {
+            return true;
+        }
+        let next = responsible(cur);
+        if next <= 1 || next == cur {
+            break;
+        }
+        cur = next;
+    }
+    false
+}
+
+/// Pure selection of `own`'s WebKit helper pids from a process list.
+fn webkit_pids(
+    own: libc::pid_t,
+    pids: &[libc::pid_t],
+    mut name_of: impl FnMut(libc::pid_t) -> String,
+    mut path_of: impl FnMut(libc::pid_t) -> String,
+    mut responsible: impl FnMut(libc::pid_t) -> libc::pid_t,
+) -> Vec<libc::pid_t> {
+    let own_owner = responsible_root(own, &mut responsible);
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for &pid in pids {
+        if pid == own || pid <= 0 || !seen.insert(pid) {
             continue;
         }
-        if let Some(one) = usage(pid) {
+        let proc_name = name_of(pid);
+        let is_webkit = proc_name.starts_with(WEBKIT) || is_webkit_process(&proc_name, &path_of(pid));
+        if !is_webkit {
+            continue;
+        }
+        if attributed_to_app(pid, own, own_owner, &mut responsible) {
+            out.push(pid);
+        }
+    }
+    out
+}
+
+/// Adds up `usage_of` across `pids`, skipping any process that exited before its usage could be read.
+fn sum_usage(pids: &[libc::pid_t], mut usage_of: impl FnMut(libc::pid_t) -> Option<Usage>) -> (Usage, u32) {
+    let (mut web, mut count) = (Usage::default(), 0u32);
+    for &pid in pids {
+        if let Some(one) = usage_of(pid) {
             web = web.plus(one);
             count += 1;
         }
     }
-    ProcessUsage { host, web, web_processes: count, web_known: true }
+    (web, count)
 }
 
 /// Every pid now (`proc_listallpids`, with room for the processes that start while it is read).
@@ -88,6 +183,17 @@ fn name(pid: libc::pid_t) -> String {
     let mut buffer = [0u8; 256];
     // SAFETY: a buffer of its length.
     let length = unsafe { libc::proc_name(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    if length <= 0 {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buffer[..length as usize]).into_owned()
+}
+
+/// The process's executable path (`proc_pidpath`), empty when it is gone or unreadable.
+fn path(pid: libc::pid_t) -> String {
+    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: a buffer of `PROC_PIDPATHINFO_MAXSIZE` bytes.
+    let length = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
     if length <= 0 {
         return String::new();
     }
@@ -163,5 +269,99 @@ mod tests {
         };
         let ticks = 1_000_000_000u64 * u64::from(denom) / u64::from(numer);
         assert!(ticks_to_ns(ticks).abs_diff(1_000_000_000) < 100);
+    }
+
+    #[test]
+    fn app_bundle_launch_finds_only_its_own_webkit_helpers() {
+        use std::collections::HashMap;
+        // LaunchServices .app: responsible(own) == own; own's WebKit helpers report responsible == own.
+        let own = 100;
+        let names = HashMap::from([
+            (100, "MightyCode"),
+            (101, "com.apple.WebKit.WebContent"),
+            (102, "com.apple.WebKit.GPU"),
+            (103, "com.apple.WebKit.Networking"),
+            (104, "claude"),
+            (201, "com.apple.WebKit.WebContent"),
+        ]);
+        let resp = HashMap::from([(100, 100), (101, 100), (102, 100), (103, 100), (104, 100), (201, 200), (200, 200)]);
+        let pids = [0, -1, 100, 101, 102, 103, 103, 104, 201];
+        let found = webkit_pids(
+            own,
+            &pids,
+            |p| names.get(&p).copied().unwrap_or("").into(),
+            |_| String::new(),
+            |p| resp.get(&p).copied().unwrap_or(-1),
+        );
+        assert_eq!(found, [101, 102, 103]);
+    }
+
+    #[test]
+    fn runner_or_shell_launch_matches_shared_responsible_ancestor() {
+        use std::collections::HashMap;
+        // Bare binary under GitHub Actions Runner.Listener (50) -> pwsh (60) -> MightyCode (100):
+        // responsible(100) == 50 and MightyCode's WKWebView XPC helpers also report responsible == 50.
+        let own = 100;
+        let names = HashMap::from([
+            (100, "MightyCode"),
+            (101, "com.apple.WebKit.WebContent"),
+            (102, "com.apple.WebKit.GPU"),
+            (103, "com.apple.WebKit.Networking"),
+            (104, "pwsh"),
+            (201, "com.apple.WebKit.WebContent"),
+            (301, "com.apple.WebKit.WebContent"),
+        ]);
+        let resp = HashMap::from([(50, 50), (100, 50), (101, 50), (102, 50), (103, 50), (104, 50), (200, 200), (201, 200), (301, 1)]);
+        let pids = [50, 100, 101, 102, 103, 104, 201, 301];
+        let found = webkit_pids(
+            own,
+            &pids,
+            |p| names.get(&p).copied().unwrap_or("").into(),
+            |_| String::new(),
+            |p| resp.get(&p).copied().unwrap_or(-1),
+        );
+        assert_eq!(found, [101, 102, 103]);
+    }
+
+    #[test]
+    fn multi_hop_chain_and_path_fallback_work_while_launchd_and_cycles_do_not_match() {
+        use std::collections::HashMap;
+        let own = 100;
+        // pid 101 has a truncated proc_name ("com.apple.WebKit") but full executable path basename;
+        // pid 102 has a two-hop responsibility chain (102 -> 150 -> 100);
+        // pid 103 has a cycle (103 -> 104 -> 103); pid 105 has responsible == 1 (launchd).
+        let names = HashMap::from([
+            (101, "com.apple.WebKit"),
+            (102, "com.apple.WebKit.GPU"),
+            (103, "com.apple.WebKit.Networking"),
+            (105, "com.apple.WebKit.WebContent"),
+        ]);
+        let paths = HashMap::from([(
+            101,
+            "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent",
+        )]);
+        let resp = HashMap::from([(100, 1), (101, 100), (102, 150), (150, 100), (103, 104), (104, 103), (105, 1)]);
+        let found = webkit_pids(
+            own,
+            &[101, 102, 103, 105],
+            |p| names.get(&p).copied().unwrap_or("").into(),
+            |p| paths.get(&p).copied().unwrap_or("").into(),
+            |p| resp.get(&p).copied().unwrap_or(-1),
+        );
+        // Even though responsible(own) == 1 (launchd), pid 105 (responsible == 1) must not match.
+        assert_eq!(found, [101, 102]);
+    }
+
+    #[test]
+    fn sum_usage_adds_readable_processes_and_skips_gone_ones() {
+        let a = Usage { rss_bytes: 100, cpu_ns: 50, wakeups: Some(3), idle_wakeups: Some(1) };
+        let b = Usage { rss_bytes: 250, cpu_ns: 70, wakeups: Some(4), idle_wakeups: Some(2) };
+        let (sum, count) = sum_usage(&[1, 2, 3], |pid| match pid {
+            1 => Some(a),
+            3 => Some(b),
+            _ => None,
+        });
+        assert_eq!(count, 2);
+        assert_eq!(sum, Usage { rss_bytes: 350, cpu_ns: 120, wakeups: Some(7), idle_wakeups: Some(3) });
     }
 }

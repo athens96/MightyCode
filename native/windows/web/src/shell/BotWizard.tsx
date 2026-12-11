@@ -10,19 +10,25 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices } from '../app/context';
+import { VoiceFieldMic } from '../composer/VoiceInput';
+import { insertDictatedText } from '../composer/voiceModel';
 import { DialogLoading, DialogShell } from '../dialogs/DialogShell';
 import { Icon } from '../icons/Icon';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { usePageOverlay } from './overlay';
 import { BetaBadge } from './parts';
 import {
-  actionKinds, actionNoteKeys, approves, approvesByDefault, choicesFor, clock, conditionChips, conditionPresets, createRequest, dayKeys, doKeys, exampleOn,
-  extraKinds, extraLine, loopEventNames, extraWatch, extraWords, filterTemplates, folderWorkspace, githubEvents, independent, independentHere, independentPick, intervalChoices, needsOwnRepo, whereChoices, jobLine,
-  jobWatch, jobWords, mightyworkStages, moreExtraKinds, newExtra, opWords, ownWords, ruleOps, stageKeys, stepProblem, steps, summaryWords, supportsUsageLimitFallback, triggerRules,
-  watchFields, weekOrder, withExample, withoutChip, withPreset, withTriggerRule,
-  type ActionKindName, type ExtraJob, type ExtraKind, type GithubEventName, type RuleCondition, type RuleOp, type Step, type TimeRule, type Watch,
-  type WizardChoices, type WizardExample, type WizardModel, type WizardRule, type WizardTemplate,
+  actionKinds, actionNoteKeys, approves, approvesByDefault, choicesFor, choicesFromDraft, clock, conditionChips, conditionPresets, createRequest, dayKeys, doKeys,
+  easyPermissionsOf, easyPresetForMode, exampleOn, extraKinds, extraLine, folderDebounceChoices, loopEventNames, extraWatch, extraWords, filterTemplates, folderWorkspace, githubEvents,
+  hasWizardJobs, independent, independentHere, independentPick, intervalChoices, needsOwnRepo, quickChoicesFor, whereChoices, jobLine,
+  jobWatch, jobWords, mightyworkStages, moreExtraKinds, newExtra, opWords, ownWords, ruleOps, stageKeys, stepProblem, steps, summaryWords, supportsDryRun, supportsUsageLimitFallback, triggerRules,
+  watchFields, webIntervalChoices, webWatchModes, weekOrder, withExample, withoutChip, withPreset, withTriggerRule,
+  type ActionKindName, type DraftPreview, type ExtraJob, type ExtraKind, type GithubEventName, type RuleCondition, type RuleOp, type Step, type TimeRule, type Watch, type WebWatchMode,
+  type WizardAgent, type WizardChoices, type WizardExample, type WizardModel, type WizardRule, type WizardTemplate,
 } from './botWizardRules';
+import type { DryRunResult } from './botHomeRules';
+import { DryRunResultCard } from './botSafetyParts';
+import { scheduleWords } from './botTime';
 import './botWizard.css';
 
 /** The event that opens the wizard (the 봇 tab's 봇 추가, its empty list's button). */
@@ -76,6 +82,13 @@ function BotWizard({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [words, setWords] = useState('');
   const [drafting, setDrafting] = useState(false);
+  const [draftPreview, setDraftPreview] = useState<DraftPreview | null>(null);
+  const [committingDraft, setCommittingDraft] = useState(false);
+  const [recipeDropping, setRecipeDropping] = useState(false);
+  // MC-179: Dry Run preview state on the confirm step.
+  const [dryRunning, setDryRunning] = useState(false);
+  const [dryRun, setDryRun] = useState<DryRunResult | null>(null);
+  const [pickedFolder, setPickedFolder] = useState<string | null>(null);
 
   useEffect(() => {
     void bridge.call<WizardModel>('botWizard').then((value) => {
@@ -87,19 +100,29 @@ function BotWizard({ onClose }: { onClose: () => void }) {
 
   const template = useMemo(() => model?.templates.find((tp) => tp.id === choices?.template), [model, choices?.template]);
   const shown = useMemo(() => (model ? filterTemplates(model, category, query) : []), [model, category, query]);
-  const set = useCallback((patch: Partial<WizardChoices>) => setChoices((c) => (c ? { ...c, ...patch } : c)), []);
-  const pick = (tp: WizardTemplate) => { if (model) setChoices((c) => choicesFor(model, tp, c ?? undefined)); setError(null); };
+  const set = useCallback((patch: Partial<WizardChoices>) => {
+    setChoices((c) => (c ? { ...c, ...patch } : c));
+    setDryRun(null);
+    if ('where' in patch) setPickedFolder(null);
+  }, []);
+  const pick = (tp: WizardTemplate) => { if (model) setChoices((c) => choicesFor(model, tp, c ?? undefined)); setDryRun(null); setPickedFolder(null); setError(null); };
 
   const index = steps.indexOf(step);
   const problem = template && choices ? stepProblem(step, template, choices) : null;
   const go = (next: Step) => { setError(null); setStep(next); };
 
-  const create = async () => {
+  const create = async (opts?: { runNow?: boolean; startPaused?: boolean }) => {
     if (!choices) return;
     setBusy(true);
     setError(null);
     try {
-      const answer = await bridge.call<{ paneId?: string; handle?: string; error?: string; cancelled?: boolean }>('botWizardCreate', createRequest(choices));
+      const payload: Record<string, unknown> = {
+        ...createRequest(choices),
+        ...(pickedFolder ? { pickedFolder } : {}),
+        ...(opts?.runNow ? { runNow: true } : {}),
+        ...(opts?.startPaused !== undefined ? { startPaused: opts.startPaused } : {}),
+      };
+      const answer = await bridge.call<{ paneId?: string; handle?: string; error?: string; cancelled?: boolean }>('botWizardCreate', payload);
       if (answer.cancelled) return;
       if (answer.error || !answer.paneId) { setError(answer.error ?? t('bot.wizard.notMade')); return; }
       onClose();
@@ -114,20 +137,113 @@ function BotWizard({ onClose }: { onClose: () => void }) {
     }
   };
 
-  /** MC-188: the words become a draft the host puts on the approval sheet; the wizard is done once the sheet is up. */
+  /** MC-179: read-only Dry Run preview from the confirm step before creating the bot. */
+  const runWizardDryRun = async () => {
+    if (!choices) return;
+    setDryRunning(true);
+    setError(null);
+    try {
+      const payload: Record<string, unknown> = {
+        ...createRequest(choices),
+        ...(pickedFolder ? { pickedFolder } : {}),
+      };
+      const answer = await bridge.call<DryRunResult>('botWizardDryRun', payload);
+      if (answer.cancelled) return;
+      if (answer.error || !answer.ok) { setError(answer.error ?? t('bot.dryRun.failed')); return; }
+      if (answer.pickedFolder) setPickedFolder(answer.pickedFolder);
+      setDryRun(answer);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setDryRunning(false);
+    }
+  };
+
+  /** MC-177: one-sentence drafting -> readable summary card with "바로 만들기" or "마법사에서 세부 조정". */
   const draft = async () => {
     setDrafting(true);
     setError(null);
+    setDraftPreview(null);
     try {
       const where = choices?.where ?? '';
       const workspace = where === independentHere || where === independentPick ? '' : (folderWorkspace(where) ?? where);
-      const answer = await bridge.call<{ ok?: boolean; error?: string }>('botDraft', { words: words.trim(), workspace });
-      if (answer.error) { setError(answer.error); return; }
-      onClose();
+      const answer = await bridge.call<{ ok?: boolean; spec?: DraftPreview['spec']; warnings?: string[]; permissionPreset?: string; error?: string }>('botDraftPreview', { words: words.trim(), workspace });
+      if (answer.error || !answer.spec) { setError(answer.error ?? t('bot.wizard.notMade')); return; }
+      setDraftPreview({
+        spec: answer.spec,
+        warnings: answer.warnings ?? [],
+        permissionPreset: answer.permissionPreset ?? t('bot.permission.preset.readOnly'),
+      });
     } catch (reason) {
       setError(String(reason));
     } finally {
       setDrafting(false);
+    }
+  };
+
+  const commitDraft = async () => {
+    if (!draftPreview) return;
+    setCommittingDraft(true);
+    setError(null);
+    try {
+      const where = choices?.where ?? '';
+      const workspace = where === independentHere || where === independentPick ? '' : (folderWorkspace(where) ?? where);
+      const answer = await bridge.call<{ paneId?: string; handle?: string; proposed?: boolean; error?: string }>('botDraftCommit', { spec: draftPreview.spec, workspace });
+      if (answer.error) { setError(answer.error); return; }
+      onClose();
+      if (answer.paneId) {
+        store.dispatch({ kind: 'choose', paneId: answer.paneId });
+        void bridge.call('selectSession', { id: answer.paneId }).catch(() => {});
+        window.dispatchEvent(new CustomEvent<string>('mighty:show-bot', { detail: answer.paneId }));
+      }
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setCommittingDraft(false);
+    }
+  };
+
+  const customizeDraft = () => {
+    if (!model || !draftPreview) return;
+    setChoices(choicesFromDraft(model, draftPreview.spec));
+    setDraftPreview(null);
+    go('prompt');
+  };
+
+  /** MC-177: quick create from template gallery -> safe defaults and jump straight to confirm (or where if required). */
+  const quickPick = (tp: WizardTemplate) => {
+    if (!model) return;
+    const { choices: next, targetStep } = quickChoicesFor(model, tp, choices ?? undefined);
+    setChoices(next);
+    go(targetStep);
+  };
+
+  /** MC-177: recipe import from file picker or drag & drop -> always opens the bot_guard approval sheet. */
+  const importRecipeFile = async () => {
+    setError(null);
+    try {
+      const answer = await bridge.call<{ ok?: boolean; cancelled?: boolean; error?: string }>('botImportRecipeFile');
+      if (answer.cancelled) return;
+      if (answer.error) { setError(answer.error); return; }
+      onClose();
+    } catch (reason) {
+      setError(String(reason));
+    }
+  };
+
+  const importRecipeDrop = async (file: File) => {
+    setError(null);
+    if (file.size > 64 * 1024) {
+      setError(t('bot.recipe.tooLarge', { kb: 64 }));
+      return;
+    }
+    try {
+      const text = await file.text();
+      const answer = await bridge.call<{ ok?: boolean; error?: string }>('botImportRecipeText', { text, filename: file.name });
+      if (answer.error) { setError(answer.error); return; }
+      onClose();
+    } catch (reason) {
+      setError(String(reason));
     }
   };
 
@@ -141,24 +257,48 @@ function BotWizard({ onClose }: { onClose: () => void }) {
     return where === independentHere ? t('bot.wizard.where.independent') : where === independentPick ? t('bot.wizard.where.pick')
       : t('bot.wizard.where.workspace', { name: workspaceName(where) });
   };
-  const permissionLabel = (value: string) => agent?.permissions.find((p) => p.value === value)?.label ?? t('bot.wizard.permission.default');
+  const permissionLabel = (value: string) => {
+    const preset = easyPresetForMode(agent, choices?.agent ?? 'claude', value, t);
+    if (preset) return preset.label;
+    return agent?.permissions.find((p) => p.value === value)?.label ?? t('bot.wizard.permission.default');
+  };
   const budgetLabel = (budget: number) => (budget > 0 ? t('bot.wizard.budget.amount', { amount: budget }) : t('bot.wizard.budget.none'));
 
   const page = (s: Step, c: WizardChoices, tp: WizardTemplate, m: WizardModel) => {
     switch (s) {
       case 'template':
         return (
-          <>
-            {/* MC-188: a bot said in words: drafted from them, then shown on the approval sheet. */}
-            <div className="bot-wizard-words" data-testid="bot-wizard-words">
-              <label htmlFor="bot-wizard-words-input" className="bot-wizard-words-title">{t('bot.wizard.words.title')}</label>
-              <textarea id="bot-wizard-words-input" className="dialog-field" rows={2} maxLength={2000} value={words} disabled={drafting}
-                placeholder={t('bot.wizard.words.placeholder')} data-testid="bot-wizard-words-input" onChange={(e) => setWords(e.target.value)} />
-              <div className="bot-wizard-words-row">
-                <small className="bot-wizard-hint">{drafting ? t('bot.wizard.words.working') : t('bot.wizard.words.hint')}</small>
-                <button type="button" className="btn" disabled={drafting || !words.trim()} data-testid="bot-wizard-words-make" onClick={() => void draft()}>{t('bot.wizard.words.make')}</button>
-              </div>
-            </div>
+          <div
+            className={'bot-wizard-step1' + (recipeDropping ? ' recipe-dropping' : '')}
+            onDragOver={(event) => {
+              if (event.dataTransfer.types.includes('Files')) {
+                event.preventDefault();
+                setRecipeDropping(true);
+              }
+            }}
+            onDragLeave={() => setRecipeDropping(false)}
+            onDrop={(event) => {
+              setRecipeDropping(false);
+              const file = event.dataTransfer.files?.[0];
+              if (!file) return;
+              event.preventDefault();
+              void importRecipeDrop(file);
+            }}
+          >
+            {/* MC-177 / MC-188: one-sentence bot creation at the top of step 1 -> summary card with 바로 만들기 / 마법사에서 세부 조정. */}
+            <BotWizardWordsBox
+              words={words}
+              drafting={drafting}
+              committingDraft={committingDraft}
+              draftPreview={draftPreview}
+              fallbackName={m.name}
+              onWordsChange={setWords}
+              onImportRecipe={() => void importRecipeFile()}
+              onDraft={() => void draft()}
+              onCreateNow={() => void commitDraft()}
+              onCustomize={customizeDraft}
+              onDismissDraft={() => setDraftPreview(null)}
+            />
             <div className="bot-wizard-filter">
               <input className="dialog-field bot-wizard-search" type="search" value={query} placeholder={t('bot.wizard.search')} aria-label={t('bot.wizard.search')}
                 onChange={(e) => setQuery(e.target.value)} />
@@ -184,11 +324,20 @@ function BotWizard({ onClose }: { onClose: () => void }) {
             )}
             <div className="bot-wizard-detail">
               <div><b>{t('bot.wizard.detail.what')}</b>{tp.what}</div>
-              <div><b>{t('bot.wizard.detail.when')}</b>{tp.jobs.length > 0 ? tp.jobs.map((j) => j.when).join(' · ') : t('bot.wizard.detail.onCall')}</div>
+              <div><b>{t('bot.wizard.detail.when')}</b>{tp.jobs.length > 0 ? tp.jobs.map((j) => (j.cron ? scheduleWords(j.cron, t) : j.when)).join(' · ') : t('bot.wizard.detail.onCall')}</div>
               {/* MC-101: the examples the next step offers. */}
               {tp.examples.length > 0 && <div className="bot-wizard-detail-wide"><b>{t('bot.wizard.examples')}</b>{tp.examples.map((e) => e.label).join(' · ')}</div>}
+              {/* MC-177: quick create path to confirm step; 7-step flow remains as 세부 설정. */}
+              <div className="bot-wizard-detail-actions">
+                <button type="button" className="btn primary" data-testid="bot-wizard-quick" onClick={() => quickPick(tp)}>
+                  {t('bot.wizard.quickCreate')}
+                </button>
+                <button type="button" className="btn" data-testid="bot-wizard-customize" onClick={() => go('prompt')}>
+                  {t('bot.wizard.customize')} →
+                </button>
+              </div>
             </div>
-          </>
+          </div>
         );
       case 'prompt':
         return <PromptStep template={tp} choices={c} onChange={set} />;
@@ -291,50 +440,34 @@ function BotWizard({ onClose }: { onClose: () => void }) {
         return <WhenStep template={tp} choices={c} bots={m.bots} onChange={set} />;
       case 'limits':
         return (
-          <>
-            <span className="bot-wizard-label">{t('bot.wizard.permission')}</span>
-            <div className="bot-wizard-chips" role="radiogroup" aria-label={t('bot.wizard.permission')}>
-              {[{ value: '', label: t('bot.wizard.permission.default') }, ...(agent?.permissions ?? [])].map((p) => (
-                <button key={p.value || 'default'} type="button" role="radio" aria-checked={c.permission === p.value} className={'bot-wizard-chip' + (c.permission === p.value ? ' on' : '')}
-                  onClick={() => set({ permission: p.value })}>{p.label}</button>
-              ))}
-            </div>
-            <label className="bot-wizard-label" htmlFor="bot-wizard-budget">{t('bot.wizard.budget')}</label>
-            <input id="bot-wizard-budget" type="range" min={0} max={20} step={1} value={c.budget} onChange={(e) => set({ budget: Number(e.target.value) })} className="bot-wizard-range" />
-            <p className="bot-wizard-hint">{budgetLabel(c.budget)}</p>
-            <TriggerActions template={tp} choices={c} onChange={(next) => setChoices(next)} />
-          </>
+          <LimitsStep
+            template={tp}
+            choices={c}
+            agent={agent}
+            budgetLabel={budgetLabel}
+            onPatch={set}
+            onChange={(next) => setChoices(next)}
+          />
         );
       case 'confirm':
         return (
-          <>
-            <dl className="bot-wizard-summary" data-testid="bot-wizard-summary">
-              <div><dt>{t('bot.wizard.summary.bot')}</dt><dd>@{c.name.replace(/^@/, '') || m.name} · {agent?.label ?? c.agent}{c.model ? ' · ' + c.model : ''}</dd></div>
-              <div><dt>{t('bot.wizard.summary.task')}</dt><dd>{tp.icon} {tp.label}</dd></div>
-              <div><dt>{t('bot.wizard.summary.where')}</dt><dd>{whereLabel(c.where)}{c.repo.trim() ? ' · ' + c.repo.trim() : ''}</dd></div>
-              {/* MC-104: the 언제 step's sentence. */}
-              <div><dt>{t('bot.wizard.summary.when')}</dt><dd>{summaryWords(tp, c, t) || t('bot.wizard.detail.onCall')}</dd></div>
-              <div><dt>{t('bot.wizard.summary.limits')}</dt><dd>{permissionLabel(c.permission)} · {budgetLabel(c.budget)}</dd></div>
-              {m.usageLimitHandoff && independent(c.where) && supportsUsageLimitFallback(c.agent) && c.usageLimitFallback && c.usageLimitFallback !== 'off' && (
-                <div>
-                  <dt>{t('bot.dialog.usageLimitFallback')}</dt>
-                  <dd>
-                    {c.usageLimitFallback === 'auto'
-                      ? t('bot.dialog.fallbackAuto')
-                      : (m.agents.find((a) => a.id === c.usageLimitFallback)?.label ?? c.usageLimitFallback)}
-                  </dd>
-                </div>
-              )}
-            </dl>
-            <label className="bot-wizard-job">
-              <input type="checkbox" checked={c.startOn} data-testid="bot-wizard-start-on" onChange={(e) => set({ startOn: e.target.checked })} />
-              <span>{t('bot.wizard.startOn')}</span>
-            </label>
-            <label className="bot-wizard-job">
-              <input type="checkbox" checked={c.greet} onChange={(e) => set({ greet: e.target.checked })} />
-              <span>{t('bot.wizard.greet')}</span>
-            </label>
-          </>
+          <ConfirmStep
+            model={m}
+            template={tp}
+            choices={c}
+            agent={agent}
+            whereLabel={whereLabel}
+            permissionLabel={permissionLabel}
+            budgetLabel={budgetLabel}
+            busy={busy}
+            dryRunning={dryRunning}
+            dryRun={dryRun}
+            onPatch={set}
+            onDryRun={() => void runWizardDryRun()}
+            onExecute={() => void create({ runNow: true })}
+            onCreateAndEnable={() => void create({ startPaused: false })}
+            onDismissDryRun={() => setDryRun(null)}
+          />
         );
     }
   };
@@ -366,11 +499,11 @@ function BotWizard({ onClose }: { onClose: () => void }) {
   const last = index === steps.length - 1;
   const buttons = (
     <>
-      <button type="button" className="btn" disabled={busy} onClick={onClose}>{t('bot.dialog.cancel')}</button>
-      <button type="button" className="btn" disabled={busy || index === 0} data-testid="bot-wizard-back" onClick={() => go(steps[index - 1] ?? 'template')}>← {t('bot.wizard.back')}</button>
+      <button type="button" className="btn" disabled={busy || dryRunning} onClick={onClose}>{t('bot.dialog.cancel')}</button>
+      <button type="button" className="btn" disabled={busy || dryRunning || index === 0} data-testid="bot-wizard-back" onClick={() => go(steps[index - 1] ?? 'template')}>← {t('bot.wizard.back')}</button>
       {last
-        ? <button type="button" className="btn primary" disabled={busy || !choices} data-testid="bot-wizard-create" onClick={() => void create()}>{busy ? t('bot.wizard.creating') : t('bot.new.create')}</button>
-        : <button type="button" className="btn primary" disabled={!choices || problem !== null} data-testid="bot-wizard-next" onClick={() => go(steps[index + 1] ?? 'confirm')}>{t('bot.wizard.next')} →</button>}
+        ? <button type="button" className="btn primary" disabled={busy || dryRunning || !choices} data-testid="bot-wizard-create" onClick={() => void create()}>{busy ? t('bot.wizard.creating') : t('bot.new.create')}</button>
+        : <button type="button" className="btn primary" disabled={!choices || problem !== null} data-testid="bot-wizard-next" onClick={() => go(steps[index + 1] ?? 'confirm')}>{index === 0 ? t('bot.wizard.customize') : t('bot.wizard.next')} →</button>}
     </>
   );
 
@@ -396,6 +529,287 @@ function BotWizard({ onClose }: { onClose: () => void }) {
       {body}
     </DialogShell>,
     document.body,
+  );
+}
+
+/** MC-179: the confirm step with a read-only Dry Run preview button and one-click execution / schedule enablement. */
+export function ConfirmStep({
+  model: m,
+  template: tp,
+  choices: c,
+  agent,
+  whereLabel,
+  permissionLabel,
+  budgetLabel,
+  busy,
+  dryRunning,
+  dryRun,
+  onPatch,
+  onDryRun,
+  onExecute,
+  onCreateAndEnable,
+  onDismissDryRun,
+}: {
+  model: WizardModel;
+  template: WizardTemplate;
+  choices: WizardChoices;
+  agent: WizardAgent | undefined;
+  whereLabel: (where: string) => string;
+  permissionLabel: (value: string) => string;
+  budgetLabel: (budget: number) => string;
+  busy: boolean;
+  dryRunning: boolean;
+  dryRun: DryRunResult | null;
+  onPatch: (patch: Partial<WizardChoices>) => void;
+  onDryRun: () => void;
+  onExecute: () => void;
+  onCreateAndEnable: () => void;
+  onDismissDryRun: () => void;
+}) {
+  const { t } = useServices();
+  const canDryRun = supportsDryRun(c.agent);
+  const hasJobs = hasWizardJobs(tp, c);
+  return (
+    <>
+      <dl className="bot-wizard-summary" data-testid="bot-wizard-summary">
+        <div><dt>{t('bot.wizard.summary.bot')}</dt><dd>@{c.name.replace(/^@/, '') || m.name} · {agent?.label ?? c.agent}{c.model ? ' · ' + c.model : ''}</dd></div>
+        <div><dt>{t('bot.wizard.summary.task')}</dt><dd>{tp.icon} {tp.label}</dd></div>
+        <div><dt>{t('bot.wizard.summary.where')}</dt><dd>{whereLabel(c.where)}{c.repo.trim() ? ' · ' + c.repo.trim() : ''}</dd></div>
+        {/* MC-104: the 언제 step's sentence. */}
+        <div><dt>{t('bot.wizard.summary.when')}</dt><dd>{summaryWords(tp, c, t) || t('bot.wizard.detail.onCall')}</dd></div>
+        <div><dt>{t('bot.wizard.summary.limits')}</dt><dd>{permissionLabel(c.permission)} · {budgetLabel(c.budget)}</dd></div>
+        {m.usageLimitHandoff && independent(c.where) && supportsUsageLimitFallback(c.agent) && c.usageLimitFallback && c.usageLimitFallback !== 'off' && (
+          <div>
+            <dt>{t('bot.dialog.usageLimitFallback')}</dt>
+            <dd>
+              {c.usageLimitFallback === 'auto'
+                ? t('bot.dialog.fallbackAuto')
+                : (m.agents.find((a) => a.id === c.usageLimitFallback)?.label ?? c.usageLimitFallback)}
+            </dd>
+          </div>
+        )}
+      </dl>
+      <div className="bot-wizard-dry-run-bar">
+        <button
+          type="button"
+          className="btn"
+          disabled={busy || dryRunning || !canDryRun}
+          data-testid="bot-wizard-dry-run"
+          onClick={onDryRun}
+        >
+          {dryRunning ? t('bot.dryRun.running') : t('bot.dryRun.button')}
+        </button>
+        <small>{t('bot.dryRun.wizardHint')}</small>
+      </div>
+      {dryRun && (
+        <DryRunResultCard
+          result={dryRun}
+          busy={busy || dryRunning}
+          enableLabel={hasJobs ? t('bot.dryRun.createAndEnable') : null}
+          onExecute={onExecute}
+          onEnableSchedule={hasJobs ? onCreateAndEnable : undefined}
+          onDismiss={onDismissDryRun}
+          testIdPrefix="bot-wizard-dry-run"
+        />
+      )}
+      <label className="bot-wizard-job">
+        <input type="checkbox" checked={c.startOn} data-testid="bot-wizard-start-on" onChange={(e) => onPatch({ startOn: e.target.checked })} />
+        <span>{t('bot.wizard.startOn')}</span>
+      </label>
+      <label className="bot-wizard-job">
+        <input type="checkbox" checked={c.greet} onChange={(e) => onPatch({ greet: e.target.checked })} />
+        <span>{t('bot.wizard.greet')}</span>
+      </label>
+    </>
+  );
+}
+
+/** MC-177 / MC-188 / MC-292: one-sentence bot creation input at the top of step 1, with reusable voice mic button. */
+export function BotWizardWordsBox({
+  words,
+  drafting,
+  committingDraft,
+  draftPreview,
+  fallbackName,
+  onWordsChange,
+  onImportRecipe,
+  onDraft,
+  onCreateNow,
+  onCustomize,
+  onDismissDraft,
+}: {
+  words: string;
+  drafting: boolean;
+  committingDraft: boolean;
+  draftPreview: DraftPreview | null;
+  fallbackName: string;
+  onWordsChange: (value: string) => void;
+  onImportRecipe: () => void;
+  onDraft: () => void;
+  onCreateNow: () => void;
+  onCustomize: () => void;
+  onDismissDraft: () => void;
+}) {
+  const { t } = useServices();
+  return (
+    <div className="bot-wizard-words" data-testid="bot-wizard-words">
+      <div className="bot-wizard-words-head">
+        <label htmlFor="bot-wizard-words-input" className="bot-wizard-words-title">{t('bot.wizard.words.title')}</label>
+        <button type="button" className="bot-wizard-link" data-testid="bot-wizard-import-recipe" onClick={onImportRecipe}>
+          {t('bot.recipe.importShort')}
+        </button>
+      </div>
+      <textarea id="bot-wizard-words-input" className="dialog-field" rows={2} maxLength={2000} value={words} disabled={drafting || committingDraft}
+        placeholder={t('bot.wizard.words.placeholder')} data-testid="bot-wizard-words-input" onChange={(e) => onWordsChange(e.target.value)} />
+      <div className="bot-wizard-words-row">
+        <small className="bot-wizard-hint">{drafting ? t('bot.wizard.words.working') : t('bot.wizard.words.hint')}</small>
+        <VoiceFieldMic
+          fieldId="bot-wizard-words"
+          disabled={drafting || committingDraft}
+          testId="bot-wizard-words-mic"
+          onDictated={(spoken) => onWordsChange(insertDictatedText(words, spoken, null, null, 2000).text)}
+        />
+        <button type="button" className="btn" disabled={drafting || committingDraft || !words.trim()} data-testid="bot-wizard-words-make" onClick={onDraft}>{t('bot.wizard.words.make')}</button>
+      </div>
+      {draftPreview && (
+        <DraftSummaryCard
+          preview={draftPreview}
+          fallbackName={fallbackName}
+          busy={committingDraft}
+          onCreateNow={onCreateNow}
+          onCustomize={onCustomize}
+          onDismiss={onDismissDraft}
+        />
+      )}
+    </div>
+  );
+}
+
+/** MC-177: one readable summary card for a one-sentence drafted bot (name, what it does, where, schedules in plain words,
+ *  permission preset, warnings) with 바로 만들기 and 마법사에서 세부 조정. */
+export function DraftSummaryCard({ preview, fallbackName, busy, onCreateNow, onCustomize, onDismiss }: {
+  preview: DraftPreview;
+  fallbackName: string;
+  busy: boolean;
+  onCreateNow: () => void;
+  onCustomize: () => void;
+  onDismiss: () => void;
+}) {
+  const { t } = useServices();
+  const { spec, warnings, permissionPreset } = preview;
+  const name = (spec.name?.trim().replace(/^@/, '') || fallbackName);
+  const where = spec.workspace || spec.folder || t('bot.wizard.where.independent');
+  const scheduleParts = (spec.schedules ?? []).map((s) => (s.cron ? scheduleWords(s.cron, t) : s.rrule ?? ''));
+  const triggerParts = (spec.triggers ?? []).map((tr) => {
+    const kind = typeof tr.on?.type === 'string' ? tr.on.type : 'trigger';
+    return tr.name ? `${tr.name} (${kind})` : kind;
+  });
+  const when = [...scheduleParts, ...triggerParts].filter(Boolean).join(' · ') || t('bot.wizard.detail.onCall');
+  return (
+    <article className="bot-draft-card" data-testid="bot-draft-summary">
+      <div className="bot-draft-card-head">
+        <span className={'tone-dot ' + (warnings.length > 0 ? 'dot-wait' : 'dot-done')} aria-hidden="true" />
+        <b>@{name}</b>
+        {spec.agent && <span className="bot-draft-card-meta">{spec.agent}</span>}
+        <span className="spacer" />
+        <button type="button" className="icon-button" title={t('common.close')} aria-label={t('common.close')} data-testid="bot-draft-dismiss" onClick={onDismiss}>
+          <Icon name="x" size={12} />
+        </button>
+      </div>
+      <dl className="bot-draft-dl">
+        {spec.instructions && <div><dt>{t('bot.wizard.detail.what')}</dt><dd>{spec.instructions}</dd></div>}
+        <div><dt>{t('bot.wizard.summary.where')}</dt><dd>{where}</dd></div>
+        <div><dt>{t('bot.wizard.summary.when')}</dt><dd>{when}</dd></div>
+        <div><dt>{t('bot.wizard.permission')}</dt><dd>{permissionPreset}</dd></div>
+      </dl>
+      {warnings.length > 0 && (
+        <ul className="bot-draft-warnings" data-testid="bot-draft-warnings">
+          {warnings.map((warning) => (
+            <li key={warning}>
+              <span className="tone-dot dot-wait" aria-hidden="true" />
+              <span>{warning}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="bot-draft-actions">
+        <button type="button" className="btn primary" disabled={busy} data-testid="bot-draft-create-now" onClick={onCreateNow}>
+          {busy ? t('bot.wizard.creating') : t('bot.draft.createNow')}
+        </button>
+        <button type="button" className="btn" disabled={busy} data-testid="bot-draft-customize" onClick={onCustomize}>
+          {t('bot.draft.customize')}
+        </button>
+      </div>
+    </article>
+  );
+}
+
+/** MC-176: the 얼마나 맡길까요 step with 3 plain-language permission presets and detailed CLI modes behind an 고급 toggle. */
+export function LimitsStep({ template, choices: c, agent, budgetLabel, onPatch, onChange }: {
+  template: WizardTemplate;
+  choices: WizardChoices;
+  agent: WizardAgent | undefined;
+  budgetLabel: (budget: number) => string;
+  onPatch: (patch: Partial<WizardChoices>) => void;
+  onChange: (choices: WizardChoices) => void;
+}) {
+  const { t } = useServices();
+  const presets = easyPermissionsOf(agent, c.agent, t);
+  const activePreset = easyPresetForMode(agent, c.agent, c.permission, t);
+  const customMode = c.permission.trim() !== '' && activePreset === null;
+  const [advancedOpen, setAdvancedOpen] = useState(customMode);
+  return (
+    <>
+      <span className="bot-wizard-label">{t('bot.wizard.permission')}</span>
+      <div className="bot-wizard-preset-list" role="radiogroup" aria-label={t('bot.wizard.permission')}>
+        {presets.map((preset) => {
+          const on = activePreset?.id === preset.id;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              className={'bot-wizard-preset-card' + (on ? ' on' : '')}
+              data-testid={'bot-permission-preset-' + preset.id}
+              onClick={() => onPatch({ permission: preset.mode })}
+            >
+              <b>{preset.label}</b>
+              <span>{preset.hint}</span>
+            </button>
+          );
+        })}
+      </div>
+      <details
+        className="bot-wizard-advanced"
+        data-testid="bot-wizard-permission-advanced"
+        open={advancedOpen}
+        onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
+      >
+        <summary>{t('bot.wizard.permission.advanced')}</summary>
+        <div className="bot-wizard-advanced-body">
+          <div className="bot-wizard-chips" role="radiogroup" aria-label={t('bot.permission.advancedLabel')}>
+            {[{ value: '', label: t('bot.wizard.permission.default') }, ...(agent?.permissions ?? [])].map((p) => (
+              <button
+                key={p.value || 'default'}
+                type="button"
+                role="radio"
+                aria-checked={c.permission === p.value}
+                className={'bot-wizard-chip' + (c.permission === p.value ? ' on' : '')}
+                data-testid={'bot-permission-cli-' + (p.value || 'default')}
+                onClick={() => onPatch({ permission: p.value })}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </details>
+      <label className="bot-wizard-label" htmlFor="bot-wizard-budget">{t('bot.wizard.budget')}</label>
+      <input id="bot-wizard-budget" type="range" min={0} max={20} step={1} value={c.budget} onChange={(e) => onPatch({ budget: Number(e.target.value) })} className="bot-wizard-range" />
+      <p className="bot-wizard-hint">{budgetLabel(c.budget)}</p>
+      <TriggerActions template={template} choices={c} onChange={onChange} />
+    </>
   );
 }
 
@@ -455,6 +869,8 @@ function TimeEditor({ rule, onChange }: { rule: TimeRule; onChange: (rule: TimeR
 
 const addKeys: Record<ExtraKind, string> = {
   schedule: 'bot.wizard.add.schedule',
+  folder: 'bot.wizard.add.folder',
+  web: 'bot.wizard.add.web',
   github: 'bot.wizard.add.github',
   bot: 'bot.wizard.add.bot',
   event: 'bot.wizard.add.event',
@@ -689,6 +1105,57 @@ function ExtraEditor({ job, bots, onChange }: { job: ExtraJob; bots: string[]; o
           <small className="bot-wizard-hint">{t('bot.wizard.project.hint')}</small>
         </div>
       );
+    case 'folder':
+      return (
+        <div className="bot-wizard-time" data-testid="bot-wizard-extra-folder">
+          <div className="bot-wizard-time-field">
+            <input className="dialog-field" value={job.path} aria-label={t('automation.form.folderPath')} placeholder={t('bot.wizard.folder.pathHint')}
+              data-testid="bot-wizard-folder-path" onChange={(e) => onChange({ ...job, path: e.target.value })} />
+            <input className="dialog-field mono" value={job.patterns} aria-label={t('automation.form.folderPatterns')} placeholder="*.pdf, *.png, *.md"
+              data-testid="bot-wizard-folder-patterns" onChange={(e) => onChange({ ...job, patterns: e.target.value })} />
+          </div>
+          <div className="bot-wizard-time-field">
+            <span>{t('automation.form.folderDebounce')}</span>
+            <select className="dialog-field" value={job.debounceSecs} aria-label={t('automation.form.folderDebounce')} data-testid="bot-wizard-folder-debounce"
+              onChange={(e) => onChange({ ...job, debounceSecs: Number(e.target.value) })}>
+              {[...new Set([...folderDebounceChoices, job.debounceSecs])].sort((a, b) => a - b).map((secs) => (
+                <option key={secs} value={secs}>{t('bot.wizard.folder.secs', { secs })}</option>
+              ))}
+            </select>
+            <label className="bot-wizard-rule-check">
+              <input type="checkbox" checked={job.recursive} data-testid="bot-wizard-folder-recursive" onChange={(e) => onChange({ ...job, recursive: e.target.checked })} />
+              <span>{t('automation.form.folderRecursive')}</span>
+            </label>
+          </div>
+          <small className="bot-wizard-hint">{t('bot.wizard.folder.hint')}</small>
+        </div>
+      );
+    case 'web':
+      return (
+        <div className="bot-wizard-time" data-testid="bot-wizard-extra-web">
+          <div className="bot-wizard-time-field">
+            <input className="dialog-field" type="url" value={job.url} aria-label={t('automation.form.webUrl')} placeholder="https://example.com/feed.xml"
+              data-testid="bot-wizard-web-url" onChange={(e) => onChange({ ...job, url: e.target.value })} />
+            <select className="dialog-field" value={job.mode} aria-label={t('automation.form.webMode')} data-testid="bot-wizard-web-mode"
+              onChange={(e) => onChange({ ...job, mode: e.target.value as WebWatchMode })}>
+              {webWatchModes.map((m) => <option key={m} value={m}>{t('automation.form.webMode.' + m)}</option>)}
+            </select>
+            <select className="dialog-field" value={job.everyMinutes} aria-label={t('automation.form.webEvery')} data-testid="bot-wizard-web-every"
+              onChange={(e) => onChange({ ...job, everyMinutes: Number(e.target.value) })}>
+              {[...new Set([...webIntervalChoices, job.everyMinutes])].sort((a, b) => a - b).map((minutes) => (
+                <option key={minutes} value={minutes}>{t('bot.wizard.time.minutes', { minutes })}</option>
+              ))}
+            </select>
+          </div>
+          <div className="bot-wizard-time-field">
+            <input className="dialog-field mono" value={job.selector} aria-label={t('automation.form.webSelector')} placeholder={t('bot.wizard.web.selectorHint')}
+              data-testid="bot-wizard-web-selector" onChange={(e) => onChange({ ...job, selector: e.target.value })} />
+            <input className="dialog-field" value={job.keywords} aria-label={t('automation.form.webKeywords')} placeholder={t('bot.wizard.web.keywordsHint')}
+              data-testid="bot-wizard-web-keywords" onChange={(e) => onChange({ ...job, keywords: e.target.value })} />
+          </div>
+          <small className="bot-wizard-hint">{t('bot.wizard.web.hint')}</small>
+        </div>
+      );
   }
 }
 
@@ -795,7 +1262,7 @@ function PromptField({ value, main, onChange }: { value: string; main: string; o
 
 /** MC-101: the 지침과 요청 step: the template's examples as chips (one asks before it replaces words the person wrote), then the
  *  instructions and the request every job sends, both filled in and editable, and the event values the request may use. */
-function PromptStep({ template, choices, onChange }: { template: WizardTemplate; choices: WizardChoices; onChange: (patch: Partial<WizardChoices>) => void }) {
+export function PromptStep({ template, choices, onChange }: { template: WizardTemplate; choices: WizardChoices; onChange: (patch: Partial<WizardChoices>) => void }) {
   const { t } = useServices();
   const [asking, setAsking] = useState<WizardExample | null>(null);
   const on = exampleOn(template, choices);
@@ -828,11 +1295,25 @@ function PromptStep({ template, choices, onChange }: { template: WizardTemplate;
           )}
         </>
       )}
-      <label className="bot-wizard-label" htmlFor="bot-wizard-instructions">{t('bot.wizard.instructions')}</label>
+      <div className="loop-create-label-row">
+        <label className="bot-wizard-label" htmlFor="bot-wizard-instructions">{t('bot.wizard.instructions')}</label>
+        <VoiceFieldMic
+          fieldId="bot-wizard-instructions"
+          testId="bot-wizard-instructions-mic"
+          onDictated={(spoken) => onChange({ instructions: insertDictatedText(choices.instructions, spoken).text })}
+        />
+      </div>
       <textarea id="bot-wizard-instructions" className="dialog-field bot-wizard-textarea" value={choices.instructions} placeholder={t('bot.dialog.instructionsHint')}
         data-testid="bot-wizard-instructions" onChange={(e) => onChange({ instructions: e.target.value })} data-autofocus />
       <small className="bot-wizard-hint">{t('bot.dialog.instructionsHint')}</small>
-      <label className="bot-wizard-label" htmlFor="bot-wizard-main-prompt">{t('bot.wizard.prompt')}</label>
+      <div className="loop-create-label-row">
+        <label className="bot-wizard-label" htmlFor="bot-wizard-main-prompt">{t('bot.wizard.prompt')}</label>
+        <VoiceFieldMic
+          fieldId="bot-wizard-prompt"
+          testId="bot-wizard-prompt-mic"
+          onDictated={(spoken) => onChange({ prompt: insertDictatedText(choices.prompt, spoken).text })}
+        />
+      </div>
       <textarea id="bot-wizard-main-prompt" className="dialog-field bot-wizard-textarea" value={choices.prompt} placeholder={t('bot.wizard.job.promptNeeded')}
         data-testid="bot-wizard-prompt" onChange={(e) => onChange({ prompt: e.target.value })} />
       <small className="bot-wizard-hint">{t(template.jobs.length > 0 ? 'bot.wizard.prompt.hint' : 'bot.wizard.prompt.hintNone')}</small>

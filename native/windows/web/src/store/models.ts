@@ -518,6 +518,12 @@ export interface AppSnapshot {
   botsEnabled?: boolean;
   usageLimitHandoff?: boolean;
   usageLimitAgents?: string[];
+  voiceEnabled?: boolean;
+  voiceLanguage?: string;
+  voiceEngine?: string;
+  voiceWhisperModel?: string;
+  voiceHandsFree?: boolean;
+  voiceReadAloud?: boolean;
   referenceBubbleWidth?: number;
   referenceBubbleHeight?: number;
   claudeDirectUsageLookupEnabled: boolean;

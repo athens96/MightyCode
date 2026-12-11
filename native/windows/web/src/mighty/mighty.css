@@ -161,6 +161,16 @@
   .mighty-bars { display: none; }
   .mighty-bolt-still { display: inline-grid; }
 }
+/* Stop all compositor animations while the app/window is hidden or a marching border is explicitly paused (MC-303). */
+.mighty-diagram[data-page-hidden="1"] .mighty-outline.outline-marching rect,
+.mighty-diagram[data-page-hidden="1"] .mighty-march-move,
+.mighty-diagram[data-page-hidden="1"] .mighty-bars span,
+.mighty-diagram[data-page-hidden="1"] .mighty-step-mark.live,
+.mighty-march[data-paused="1"] .mighty-march-move,
+.mighty-outline.outline-marching[data-paused="1"] rect {
+  animation-play-state: paused;
+  animation: none;
+}
 
 /* Over a border's band (6 out, 2 in: src/mighty/resize.ts) the viewport's resize cursor wins over the blocks' own. */
 .mighty-viewport[data-resize-cursor] * { cursor: inherit !important; }

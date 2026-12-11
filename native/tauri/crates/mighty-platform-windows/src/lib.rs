@@ -117,7 +117,8 @@ mod imp {
     pub use crate::dpapi::{DpapiVault, FOLDER as REMOTE_KEYS_FOLDER, file_name as remote_key_file_name};
     pub use crate::environment::{CliEnvironmentSnapshot, WindowsShellEnvironment};
     pub use crate::files::{
-        WindowsDesktop, WindowsFileHandles, WindowsPathProbe, WindowsPdf, decimal_separator, file_ports, path_probe, short_date_time,
+        WindowsDesktop, WindowsFileHandles, WindowsPathProbe, WindowsPdf, decimal_separator, file_ports, file_trash, path_probe,
+        short_date_time,
     };
     pub use crate::firewall::WindowsFirewall;
     pub use crate::fonts::{DirectWriteFonts, font_catalog};

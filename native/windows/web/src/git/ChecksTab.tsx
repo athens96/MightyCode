@@ -1,8 +1,9 @@
 // The Checks tab of the Git workbench (MC-27; checksModel.ts, src-tauri merge_checks.rs): the uncommitted changes and distance from the base,
 // the pull request, each CI check, the unresolved review threads and the remaining checklist items of the pane's last request, each
 // on its own (a part that cannot be read says so). Read when the tab opens and every 30 s while it stays open; never otherwise.
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useServices } from '../app/context';
+import { useVirtualList } from '../conversation/virtualList';
 import { DialogLoading } from '../dialogs/DialogShell';
 import { Icon, type IconName } from '../icons/Icon';
 import {
@@ -49,6 +50,47 @@ function Part({ id, icon, title, part, warn, line, actions, children }: {
 function unknownLine(part: ChecksPart<unknown>, t: Translate): ReactNode {
   if (part.ok) return null;
   return <><span className="tone-text-wait">{t('git.checks.unknown')}</span> · {unknownReason(part, t)}</>;
+}
+
+function WindowedCheckRows<T>({
+  items,
+  getKey,
+  rowHeight,
+  renderItem,
+}: {
+  items: readonly T[];
+  getKey: (item: T, index: number) => string;
+  rowHeight: number;
+  renderItem: (item: T, index: number, observe?: (el: HTMLElement | null) => (() => void) | undefined, key?: string) => ReactNode;
+}) {
+  const rootRef = useRef<HTMLUListElement>(null);
+  const estimate = useCallback(() => rowHeight, [rowHeight]);
+  const list = useVirtualList({
+    items,
+    getKey,
+    estimateHeight: estimate,
+    rootRef,
+  });
+
+  if (!list.windowed) {
+    return (
+      <ul className="git-ck-rows" ref={rootRef}>
+        {items.map((item, index) => renderItem(item, index))}
+      </ul>
+    );
+  }
+
+  return (
+    <ul
+      className="git-ck-rows"
+      ref={rootRef}
+      data-windowed="1"
+      data-total-count={items.length}
+      style={{ paddingTop: list.topPad, paddingBottom: list.bottomPad }}
+    >
+      {list.visibleItems.map(({ item, index, key }) => renderItem(item, index, list.observeRow, key))}
+    </ul>
+  );
 }
 
 /** The tab's contents for one model (drawn on its own for the tests). */
@@ -107,14 +149,17 @@ export function ChecksView({ model, t, busy, selected, setSelected, open, onFixC
           </button>
         )}>
         {checks.ok && checks.value.length > 0 && (
-          <ul className="git-ck-rows">
-            {checks.value.map((item, index) => {
+          <WindowedCheckRows
+            items={checks.value}
+            getKey={(item, index) => `${item.name}:${index}`}
+            rowHeight={28}
+            renderItem={(item, index, observe, vkey) => {
               const glyph = ciGlyph(item.state);
               const url = safeExternalHttpUrl(item.url);
               const word = item.state === 'passed' ? t('git.pr.checks.passed') : item.state === 'failed' ? t('git.pr.checks.failed')
                 : item.state === 'pending' ? t('git.pr.checks.pending') : t('git.checks.ci.skipped');
               return (
-                <li key={index} className="git-ck-row" data-state={item.state}>
+                <li key={vkey ?? index} className="git-ck-row" data-state={item.state} data-vkey={vkey} ref={observe}>
                   <span className={'tone-text-' + glyph.tone} aria-hidden="true"><Icon name={glyph.icon} size={12} weight={2} /></span>
                   <span className="git-ck-row-main" title={item.name}>{item.name}</span>
                   <span className={'git-ck-row-side tone-text-' + glyph.tone}>{word}</span>
@@ -125,8 +170,8 @@ export function ChecksView({ model, t, busy, selected, setSelected, open, onFixC
                   )}
                 </li>
               );
-            })}
-          </ul>
+            }}
+          />
         )}
       </Part>
 
@@ -147,13 +192,16 @@ export function ChecksView({ model, t, busy, selected, setSelected, open, onFixC
           </>
         )}>
         {threadList.length > 0 && (
-          <ul className="git-ck-rows">
-            {threadList.map((thread) => {
+          <WindowedCheckRows
+            items={threadList}
+            getKey={(thread) => thread.id}
+            rowHeight={48}
+            renderItem={(thread, _index, observe, vkey) => {
               const url = safeExternalHttpUrl(thread.url);
               const place = threadPlace(thread);
               const first = thread.body.split('\n').find((line) => line.trim() !== '') ?? '';
               return (
-                <li key={thread.id} className="git-ck-row git-ck-thread" data-testid={'git-checks-thread-' + thread.id}>
+                <li key={thread.id} className="git-ck-row git-ck-thread" data-testid={'git-checks-thread-' + thread.id} data-vkey={vkey} ref={observe}>
                   <input type="checkbox" aria-label={place || thread.author} checked={selected.has(thread.id)}
                     onChange={(event) => {
                       const next = new Set(selected);
@@ -176,8 +224,8 @@ export function ChecksView({ model, t, busy, selected, setSelected, open, onFixC
                   )}
                 </li>
               );
-            })}
-          </ul>
+            }}
+          />
         )}
       </Part>
 
@@ -186,14 +234,17 @@ export function ChecksView({ model, t, busy, selected, setSelected, open, onFixC
           : checklist.value.remaining.length === 0 ? t('git.checks.checklist.none')
             : t('git.checks.warn.checklist', { count: checklist.value.remaining.length })) : unknownLine(checklist, t)}>
         {checklist.ok && checklist.value.remaining.length > 0 && (
-          <ul className="git-ck-rows">
-            {checklist.value.remaining.map((item, index) => (
-              <li key={index} className="git-ck-row">
+          <WindowedCheckRows
+            items={checklist.value.remaining}
+            getKey={(item, index) => `${index}:${item}`}
+            rowHeight={26}
+            renderItem={(item, index, observe, vkey) => (
+              <li key={vkey ?? index} className="git-ck-row" data-vkey={vkey} ref={observe}>
                 <Icon name="circle" size={11} weight={2} />
                 <span className="git-ck-row-main" title={item}>{item}</span>
               </li>
-            ))}
-          </ul>
+            )}
+          />
         )}
       </Part>
     </div>

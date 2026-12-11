@@ -6,7 +6,10 @@ import { ServicesContext, type AppServices } from '../app/context';
 import { translator } from '../i18n/locale';
 import { BotHomeView, type BotHomeActions } from './BotHome';
 import botHomeCss from './botHome.css?raw';
-import { headLine, isHome, jobLine, metricsLine, runLine, spentWords, stepsLine, type BotHomeJob, type BotHomeModel, type BotHomeRun } from './botHomeRules';
+import botSafetyCss from './botSafety.css?raw';
+import ko from '@locales/ko.json';
+import { headLine, isHome, jobLine, metricsLine, runLine, snapshotSkipText, snapshotStatusKey, spentWords, stepsLine, type BotHomeJob, type BotHomeModel, type BotHomeRun, type DryRunResult } from './botHomeRules';
+import { ReportCard } from './ReportBox';
 
 const t = translator([en]);
 const now = new Date(2026, 10, 29, 8, 0);
@@ -98,7 +101,188 @@ describe('the bot home figures and steps (MC-183, MC-187)', () => {
     }));
     expect(html).toContain('data-testid="bot-home-onboarding"');
     expect(html).toContain('Turn them on?');
+    expect(html).toContain('Every day at 9:00 AM');
+    expect(html).not.toContain('0 9 * * *');
     expect(html).toContain('data-testid="bot-home-metrics"');
     expect(draw(home())).not.toContain('bot-home-onboarding');
+  });
+
+  it('draws plain-language edit-by-words, copy and recipe export actions (MC-176, MC-177)', () => {
+    const html = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: { t } as unknown as AppServices },
+      createElement(BotHomeView, {
+        home: home(),
+        note: null,
+        busy: null,
+        actions: { ...actions, onEditByWords: none, onCopy: none, onExportRecipe: none },
+      })));
+    expect(html).toContain('data-testid="bot-home-edit-by-words"');
+    expect(html).toContain('data-testid="bot-home-copy"');
+    expect(html).toContain('data-testid="bot-home-export"');
+    expect(html).toContain('Every day at 9:00 AM');
+    expect(html).not.toContain('0 9 * * *');
+  });
+});
+
+describe('bot safety: non-Git folder snapshots, revert, and Dry Run (MC-179)', () => {
+  const tKo = translator([ko as Record<string, string>]);
+
+  it('shows Dry Run button, preview plan/expected changes, and one-click execute & enable schedule', () => {
+    const preview: DryRunResult = {
+      ok: true,
+      jobKey: 'k',
+      jobName: 'standup',
+      jobEnabled: false,
+      jobOwn: true,
+      schedule: true,
+      summary: '메모 폴더를 정리하고 오늘 할 일을 요약합니다.',
+      plan: ['notes.md 읽기', 'todo.md 생성'],
+      expectedChanges: [
+        { action: 'create', path: 'todo.md', detail: '오늘 할 일 목록 작성' },
+        { action: 'move', path: 'archive/old.md', fromPath: 'old.md', detail: '지난 메모 보관' },
+        { action: 'delete', path: 'tmp.txt', detail: '임시 파일 정리' },
+      ],
+      model: 'claude-sonnet',
+      costUsd: 0.03,
+    };
+    const html = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: { t: tKo } as unknown as AppServices },
+      createElement(BotHomeView, {
+        home: home({ jobs: [job({ enabled: false, own: true, canDryRun: true })] }),
+        note: null,
+        busy: null,
+        dryRun: preview,
+        onDismissDryRun: none,
+        actions: { ...actions, onDryRun: none, onRunOnce: none, onRevert: none },
+      })));
+    expect(html).toContain('data-testid="bot-home-dry-run"');
+    expect(html).toContain('미리보기 실행');
+    expect(html).toContain('data-testid="bot-home-dry-run-result"');
+    expect(html).toContain('읽기 전용으로 실행해 어떤 파일도 바뀌지 않았습니다.');
+    expect(html).toContain('notes.md 읽기');
+    expect(html).toContain('old.md → archive/old.md');
+    expect(html).toContain('data-testid="bot-home-dry-run-execute"');
+    expect(html).toContain('이대로 실제 실행');
+    expect(html).toContain('data-testid="bot-home-dry-run-enable"');
+    expect(html).toContain('일정 켜기');
+    expect(html).not.toMatch(/bot\.dryRun\.|bot\.snapshot\./);
+  });
+
+  it('shows non-Git snapshot file changes (create/modify/move/delete), revert action, reverted badge, and skipped notice', () => {
+    const html = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: { t: tKo } as unknown as AppServices },
+      createElement(BotHomeView, {
+        home: home({
+          runs: [
+            run({
+              id: 'r1',
+              snapshot: {
+                id: 'snap-1',
+                changes: [
+                  { status: 'M', path: 'notes.md' },
+                  { status: 'R', path: 'done/memo.md', oldPath: 'memo.md' },
+                  { status: 'D', path: 'obsolete.txt' },
+                  { status: 'A', path: 'summary.md' },
+                ],
+                more: 2,
+              },
+            }),
+            run({
+              id: 'r2',
+              snapshot: {
+                id: 'snap-2',
+                changes: [{ status: 'M', path: 'a.txt' }],
+                revertedAt: '2026-11-29T08:10:00Z',
+              },
+            }),
+            run({
+              id: 'r3',
+              snapshot: {
+                id: 'snap-3',
+                changes: [],
+                skipped: { kind: 'tooManyFiles', count: 6001, limit: 5000 },
+              },
+            }),
+          ],
+        }),
+        note: null,
+        busy: null,
+        actions: { ...actions, onRevert: none },
+      })));
+    expect(html).toContain('data-testid="bot-home-snapshot-changes"');
+    expect(html).toContain('memo.md → done/memo.md');
+    expect(html).toContain('외 2개 더');
+    expect(html).toContain('data-testid="bot-home-snapshot-revert"');
+    expect(html).toContain('변경 전으로 되돌리기');
+    expect(html).toContain('data-testid="bot-home-snapshot-reverted"');
+    expect(html).toContain('되돌림 완료');
+    expect(html).toContain('data-testid="bot-home-snapshot-skipped"');
+    expect(html).toContain('6001');
+    expect(snapshotStatusKey('R')).toBe('bot.snapshot.status.R');
+    expect(snapshotSkipText({ id: 's', changes: [], skipped: { kind: 'tooLarge', bytes: 150 * 1024 * 1024, limit: 100 * 1024 * 1024 } }, tKo)).toContain('150MB');
+  });
+
+  it('draws snapshot changes and revert action on bot report cards too', () => {
+    const html = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: { t: tKo } as unknown as AppServices },
+      createElement(ReportCard, {
+        report: {
+          id: 'rep-1',
+          handle: '정리봇',
+          pane: 'p1',
+          status: 'report',
+          summary: '문서 정리를 마쳤습니다.',
+          items: [],
+          at: at(7),
+          read: true,
+          repeat: 1,
+          snapshot: {
+            id: 'snap-rep',
+            changes: [{ status: 'M', path: 'draft.md' }, { status: 'D', path: 'old.md' }],
+          },
+        },
+        expanded: false,
+        onToggle: none,
+        onOpenPane: none,
+        onGo: none,
+        onRerun: none,
+        onThumb: none,
+        onOpenUrl: none,
+        onRevert: none,
+      })));
+    expect(html).toContain('data-testid="report-card-snapshot-changes"');
+    expect(html).toContain('data-testid="report-card-snapshot-revert"');
+    expect(html).toContain('변경 전으로 되돌리기');
+  });
+
+  it('botSafety.css uses uniform 4-sided borders and never a colored left edge', () => {
+    expect(botSafetyCss).not.toMatch(/border-left|border-inline-start|inset \d+px 0 0/);
+  });
+
+  it('shows no-OS-sandbox chip/note when sandboxed is false (Windows) and reports external changes without claiming revert when sandboxed', () => {
+    const winHtml = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: { t: tKo } as unknown as AppServices },
+      createElement(BotHomeView, {
+        home: home({ jobs: [job({ canDryRun: true })] }),
+        note: null,
+        busy: null,
+        dryRun: { ok: true, jobKey: 'k', jobName: 'standup', summary: '계획', plan: [], expectedChanges: [], sandboxed: false },
+        onDismissDryRun: none,
+        actions: { ...actions, onDryRun: none },
+      })));
+    expect(winHtml).toContain('data-testid="bot-home-dry-run-no-sandbox"');
+    expect(winHtml).toContain('data-testid="bot-home-dry-run-no-sandbox-note"');
+    expect(winHtml).toContain('OS 샌드박스 없음');
+
+    const macExternalHtml = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: { t: tKo } as unknown as AppServices },
+      createElement(BotHomeView, {
+        home: home({ jobs: [job({ canDryRun: true })] }),
+        note: null,
+        busy: null,
+        dryRun: {
+          ok: true, jobKey: 'k', jobName: 'standup', summary: '계획', plan: [], expectedChanges: [],
+          sandboxed: true, writeBlocked: true, reverted: false, blockedPaths: ['notes.md'],
+        },
+        onDismissDryRun: none,
+        actions: { ...actions, onDryRun: none },
+      })));
+    expect(macExternalHtml).not.toContain('data-testid="bot-home-dry-run-no-sandbox"');
+    expect(macExternalHtml).toContain('외부 변경(1건)');
+    expect(snapshotSkipText({ id: 's', changes: [], skipped: { kind: 'storeFull', used: 512 * 1024 * 1024, limit: 512 * 1024 * 1024 } }, tKo)).toContain('512MB');
   });
 });

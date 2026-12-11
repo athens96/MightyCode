@@ -1626,7 +1626,7 @@ def preflight_checks(a, changed, log_dir):
         {"name": "도움말 빌드", "ci": "mobile-relay-scripts.yml scripts", "cmds": [(["node", "scripts/help/build.mjs", "--check"], ROOT)]},
         {"name": "스크립트 Node 테스트", "ci": "mobile-relay-scripts.yml scripts",
          "cmds": [(["node", "--test", "scripts/tests/check-locales.test.mjs", "scripts/tests/check-design-tokens.test.mjs",
-                    "scripts/tests/help-build.test.mjs"], ROOT)]},
+                    "scripts/tests/help-build.test.mjs", "scripts/tests/perf-budget.test.mjs"], ROOT)]},
         {"name": "스크립트 Python 테스트", "ci": "mobile-relay-scripts.yml scripts", "env": {"MIGHTY_SIGNER": "cryptography"},
          "cmds": [([sys.executable, "-m", "unittest", "scripts/tests/test_release.py", "scripts/test_delegation_record.py"], ROOT)]},
         {"name": "릴리스·CI·라이선스 셸 검사", "ci": "mobile-relay-scripts.yml scripts",

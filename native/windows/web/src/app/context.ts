@@ -44,6 +44,8 @@ export function shallowEqual<T>(a: T, b: T): boolean {
   return true;
 }
 
+const noopSubscribe = () => () => {};
+
 /**
  * Builds a referentially stable `getSnapshot` function for `useSyncExternalStore` that caches the last selected value
  * and returns the previous reference whenever `equals(prev, next)` holds.
@@ -78,10 +80,11 @@ export function createSelectorSnapshot<T>(
   };
 }
 
-/** Selects a slice of the store state and re-renders only when `equals(previous, next)` is false. */
+/** Selects a slice of the store state and re-renders only when `equals(previous, next)` is false. When `paused` is true, skips store subscription so background pushes do not wake this component, while still computing accurately on prop/state renders. */
 export function useStoreSelector<T>(
   selector: (state: StoreState) => T,
   equals: (a: T, b: T) => boolean = Object.is,
+  paused = false,
 ): T {
   const { store } = useServices();
   const latest = useRef({ selector, equals });
@@ -98,7 +101,7 @@ export function useStoreSelector<T>(
     };
   }
   const getSnapshot = snapshotRef.current.get;
-  return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
+  return useSyncExternalStore(paused ? noopSubscribe : store.subscribe, getSnapshot, getSnapshot);
 }
 
 /** The store's whole state; a component re-renders when it is replaced. */

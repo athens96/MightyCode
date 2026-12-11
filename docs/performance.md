@@ -53,12 +53,56 @@ C# 0.4.59와 같은 키를 같은 순서로 쓰고(`native/contracts/fixtures/pe
 
 **페이지 엔진 프로세스**: Mac은 WKWebView의 `com.apple.WebKit.*`(WebContent, Networking, GPU) 중 시스템이 앱에 책임을 묻는 것
 (`responsibility_get_pid_responsible_for_pid`. launchd가 띄우므로 앱의 자식이 아니다), Windows는 앱 아래의 `msedgewebview2.exe` 전부.
+Mac에서는 `.app` 번들로 띄울 때와 달리 셸·CI 러너(`pwsh`, GitHub Actions)에서 바이너리를 직접 띄우면 책임 프로세스가 앱 자신이 아니라
+상위 러너·셸(`responsible(own)`)로 상속되므로, WebKit 프로세스의 책임 체인이 앱 자신 또는 `responsible(own)`(단, `pid > 1`)과 같으면
+같은 앱의 프로세스로 집계하고 `proc_name`이 비거나 잘릴 때는 `proc_pidpath`의 실행 파일 이름까지 확인한다(MC-311).
 이 Mac 함수는 SDK에 없으므로 링크하지 않고 처음 쓸 때 `dlsym`으로 찾는다. 없는 macOS에서도 앱은 뜨고, 그때 웹 쪽 값은 알 수 없음으로
 남는다: `memory.webRssMB`·`webProcesses`와 `idle.web`이 `null`, perf.log 줄은 `web unknown`.
+
+**시나리오 안정화 (MC-311)**:
+- `addPane`: 이미 에이전트 창이 열린 워크스페이스에 새 Claude 창을 추가하면 워크트리 선택 시트(`paneWorktreeChoice`)가 열리므로,
+  시나리오가 `[data-testid=pane-worktree-same]`(또는 필요 시 `[data-testid=resume-choice-new]`)를 눌러 같은 폴더에서 새 창을 연다.
+- `sendBlockMighty`: 호스트가 다음 애니메이션 프레임 전에 응답하고 `Motion.pendingShowAfter` 안에서 임시 블록(`[data-pending-request]`)을
+  정리하더라도, 시나리오가 실제 요청 블록(`.mighty-block[data-kind="request"]`, `[data-testid=timeline-group]`, 사용자 항목)까지 함께
+  감지한다. 또한 각 턴마다 `--help-demo-cli`의 마커 파일과 실행 상태·컴포저 idle 상태(`mode-send`)를 모두 확인한 뒤 다음 턴을 보낸다.
+- `.github/workflows/perf.yml`: `addPane`·`sendBlockMighty` 30초 상한은 해소됐다. 묶지 않은(`--no-bundle`) 빌드 옆에는
+  `claude-mods`가 없어 보내기 20번이 모두 `Mighty bridge Mod` 오류로 실패하고 턴마다 30초를 기다렸다. 그래서 한 번 실행에
+  Windows 약 14분, Mac 약 19분이 걸렸다(MC-314). 이제 실행 단계가 `mods/mighty-bridge`를 exe 옆 `claude-mods`로 복사하므로
+  보내기 단계는 Windows 약 2초, Mac 약 8초이고, 한 번 실행은 두 OS 모두 약 2분이다(MC-315). 이 수정 전의 `sendBlockMighty`
+  수치는 실패한 보내기를 잰 것이라 그 뒤 수치와 비교하지 않는다.
+- **러너 이미지**: 같은 `macos-26-arm64` 라벨에서도 이미지(`ImageVersion`)가 바뀌면 수치가 흔들린다(MC-314: `20261207` 이미지의
+  Mac 창 추가가 `20261130` 이미지보다 약 90 ms 빨랐다). 결과 폴더의 `runner-image.txt`를 보고 **같은 이미지끼리만** 비교한다. 전후 비교는
+  두 브랜치를 같은 시각에 함께 돌리는 것이 가장 낫다.
 
 **null이 되는 값**: Windows에는 프로세스별 깨어남 횟수를 싸게 읽을 길이 없어(문맥 전환은 스레드별, `NtQuerySystemInformation`) `wakeups`,
 `wakeupsPerSecond`, `idleWakeups`가 `null`이다. Mac의 `wakeups`는 `ri_interrupt_wkups`, `idleWakeups`는 `ri_pkg_idle_wkups`
 (활성 상태 보기의 "유휴 깨우기")다. 메모리는 Mac은 `ri_resident_size`, Windows는 작업 집합(working set)이다.
+
+## 성능 예산 (MC-304)
+
+릴리스 PR에서 `perf.yml`이 돈 뒤, 잡 `Perf budget`이 두 OS의 결과를 저장소의 기준선 `perf/baseline-{macos,windows}.json`과 비교한다
+(`scripts/perf-budget.mjs`). **경고만 하고 막지 않는다.** 결과는 실행 요약과 PR 덧글 하나(`<!-- perf-budget -->`로 찾아 매번 고쳐 쓴다)에 표로 남고,
+예산을 넘은 지표마다 `::warning`이 붙는다.
+
+- **지표**(두 바퀴 모두): 탭 전환·창 추가·스트리밍·보내기의 `opMedian`·`opP95`, 유휴 호스트·웹 CPU와 RSS, 스트리밍의 UI 스레드 지연 합과 push 양,
+  그리고 100 ms 넘는 페이지 long task 수. 모두 클수록 나쁘다.
+- **판정**: 이번 중앙값이 기준선 중앙값보다 **20% 넘게, 그리고 지표별 최소 폭보다 크게** 나빠지면 '나빠짐'이다. 최소 폭은 시간 10 ms(p95 15 ms),
+  CPU 1%p, RSS 15 MB, 지연 합 500 ms, push 10 KB/s다. 보내기 p95는 예산이 35%다. long task는 하나라도 늘면 알린다.
+- **흔들림 폭**(MC-304에서 잰 값): 같은 코드·같은 이미지의 3회 대 3회(대조군 48648729228 대 48648735706)에서 56개 지표 중 맥 보내기 p95 하나만
+  +24%로 넘었다(예산을 35%로 둔 까닭). 1회만 비교하면 같은 코드에서도 경고가 1~4개 났다(맥 보내기, Windows 시작 직후 유휴 CPU 등).
+  그래서 릴리스 PR도 OS마다 3회 돈다. 맥은 잡마다 다른 VM에서 돌아 **잡 사이** 흔들림이 더 크다. MC-315 수정 뒤 같은 코드·같은
+  이미지의 1회(48698826449)를 3회 기준선(48699378107)과 비교하자 맥은 탭 전환 +51%, 보내기 p95 +293% 등 7개가 넘었고 Windows는 0개였다.
+  그래서 **맥에서만 난 경고는 `perf.yml`을 다시 돌려 또 나올 때만** 나빠진 것으로 본다.
+- **러너 이미지**: 기준선과 이번의 `runner-image.txt`가 다르면 표 위에 알린다. 그때의 차이는 이미지 탓일 수 있다(MC-314).
+- **기준선 갱신**: 수치를 옮기려고 만든 변경이 병합됐을 때만, 그 커밋에서 `runs=3`으로 돈 결과로 갱신한다.
+
+  ```bash
+  gh run download <run id> --dir /tmp/perf-run
+  node scripts/perf-budget.mjs baseline /tmp/perf-run/perf-result-macos --os macos --commit <sha> --run <run id>
+  node scripts/perf-budget.mjs baseline /tmp/perf-run/perf-result-windows --os windows --commit <sha> --run <run id>
+  ```
+
+  손으로 비교: `node scripts/perf-budget.mjs compare /tmp/perf-run`. 테스트: `node --test scripts/tests/perf-budget.test.mjs`.
 
 ## 평소 사용 기록 (`src-tauri/src/perf_meter.rs`)
 

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { Icon } from '../icons/Icon';
 import { backgroundRowOpens } from '../mighty/background';
-import { useServices, useStoreSelector } from '../app/context';
+import { useServices } from '../app/context';
+import { usePaneStoreSelector } from '../pane/shown';
 import { Markdown } from '../conversation/MarkdownView';
 import { cardKey, forwardIndex, restoreIndex } from './keys';
 import * as draftOf from './questionnaire';
@@ -24,7 +25,7 @@ type Reply = (method: string, args?: Record<string, unknown>) => Promise<{ ok: t
 /** A pane's cards and the way to answer them: every answer is a host method (MainWindow.WebShell.Cards.cs). */
 function usePaneCards(paneId: string, load = false): { cards: readonly Card[]; call: Call; reply: Reply; error: string | null; setError(value: string | null): void } {
   const { bridge, store } = useServices();
-  const cards = useStoreSelector((state) => state.cards[paneId] ?? none);
+  const cards = usePaneStoreSelector((state) => state.cards[paneId] ?? none);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     setError(null);
@@ -55,16 +56,26 @@ function usePaneCards(paneId: string, load = false): { cards: readonly Card[]; c
     if (!load) return undefined;
     let cancelled = false;
     let pushed = false;
+    let unsubscribed = false;
     const before = store.getState().cards[paneId];
-    const unsubscribe = store.subscribe(() => {
-      if (store.getState().cards[paneId] !== before) pushed = true;
+    let unsubscribe: (() => void) | null = null;
+    const stopListening = () => {
+      if (unsubscribed) return;
+      unsubscribed = true;
+      unsubscribe?.();
+    };
+    unsubscribe = store.subscribe(() => {
+      if (store.getState().cards[paneId] !== before) {
+        pushed = true;
+        stopListening();
+      }
     });
     bridge.call<Card[]>('cards', { paneId }).then((value) => {
       if (!cancelled && !pushed && value) store.dispatch({ kind: 'cards', paneId, cards: value });
-    }, () => {});
+    }, () => {}).finally(stopListening);
     return () => {
       cancelled = true;
-      unsubscribe();
+      stopListening();
     };
   }, [bridge, store, paneId, load]);
   return { cards, call, reply, error, setError };
@@ -76,7 +87,7 @@ const none: readonly Card[] = [];
  * The cards over the composer, in the WinUI order (MainWindow.Composer.cs): next actions, the plan history, background work,
  * the permission host (a plan, a question, a tool permission or the Antigravity card) and the web-open prompts.
  */
-export function Cards({ paneId, hideBackground = false }: { paneId: string; hideBackground?: boolean }) {
+export const Cards = memo(function Cards({ paneId, hideBackground = false }: { paneId: string; hideBackground?: boolean }) {
   const { cards, call, reply, error } = usePaneCards(paneId, true);
   const request = cards.find((card) => card.kind === 'permission' || card.kind === 'questionnaire' || card.kind === 'plan' || card.kind === 'antigravity');
   // `hideBackground`: the Mighty view shows the background work in its progress panel, so the strip over the composer would repeat it.
@@ -104,7 +115,7 @@ export function Cards({ paneId, hideBackground = false }: { paneId: string; hide
       {error && <div className="card-error" role="alert">{error}</div>}
     </div>
   );
-}
+});
 
 /**
  * The permission host's keyboard (WaitCard, RestoreCardFocus): a press on the card's words or background puts the keyboard on
@@ -192,7 +203,7 @@ function Badge({ children }: { children: ReactNode }) {
   return <span className="card-badge" aria-hidden="true">{children}</span>;
 }
 
-function NextActions({ paneId, card, call }: { paneId: string; card: NextActionsCard; call: Call }) {
+const NextActions = memo(function NextActions({ paneId, card, call }: { paneId: string; card: NextActionsCard; call: Call }) {
   const { store, t } = useServices();
   const fill = async (index: number) => {
     const text = await call('nextActionFill', { entryId: card.entryId, index });
@@ -208,7 +219,7 @@ function NextActions({ paneId, card, call }: { paneId: string; card: NextActions
       ))}
     </div>
   );
-}
+});
 
 function Fold({ open, label, onClick, children }: { open: boolean; label: string; onClick(): void; children: ReactNode }) {
   return (
@@ -218,7 +229,7 @@ function Fold({ open, label, onClick, children }: { open: boolean; label: string
   );
 }
 
-function PlanHistory({ card }: { card: PlanHistoryCard }) {
+const PlanHistory = memo(function PlanHistory({ card }: { card: PlanHistoryCard }) {
   const { t } = useServices();
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
@@ -258,9 +269,9 @@ function PlanHistory({ card }: { card: PlanHistoryCard }) {
         onClose={() => setDocumentId(null)} />}
     </div>
   );
-}
+});
 
-function Background({ card, call }: { card: BackgroundCard; call: Call }) {
+const Background = memo(function Background({ card, call }: { card: BackgroundCard; call: Call }) {
   const { t } = useServices();
   // The rows opened to their command and output lines, by task id: this card's own state, so opening one redraws only the strip.
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
@@ -312,7 +323,7 @@ function Background({ card, call }: { card: BackgroundCard; call: Call }) {
       )}
     </div>
   );
-}
+});
 
 /** A refusal the host answers with in words (a questionnaire or an Antigravity answer it did not take) is a failure too. */
 function refused(result: Awaited<ReturnType<Reply>>, refusal: (words: string) => void): ActionResult {
@@ -321,7 +332,7 @@ function refused(result: Awaited<ReturnType<Reply>>, refusal: (words: string) =>
   return { ok: true };
 }
 
-function Permission({ card, reply }: { card: PermissionCard; reply: Reply }) {
+const Permission = memo(function Permission({ card, reply }: { card: PermissionCard; reply: Reply }) {
   const { t } = useServices();
   const [json, setJson] = useState(false);
   // The answer locks the card while its call runs (natural submit A3); the card goes when the host has it.
@@ -361,14 +372,14 @@ function Permission({ card, reply }: { card: PermissionCard; reply: Reply }) {
       </div>
     </div>
   );
-}
+});
 
 /**
  * The question card (MainWindow.Questionnaire.cs, M/UserQuestionnaireCard.swift), one question at a time: a dot per question (up to
  * eight), the question's tiles (up to twelve, two a row where there is room) and its own-answer tile, or only the typed answer;
  * Cancel, Back and Next or Send answers. The host checks the answers.
  */
-export function Questionnaire({ card, reply }: { card: QuestionnaireCard; reply: Reply }) {
+export const Questionnaire = memo(function Questionnaire({ card, reply }: { card: QuestionnaireCard; reply: Reply }) {
   const { t } = useServices();
   const [draft, setDraft] = useState<draftOf.QuestionDraft>(draftOf.emptyDraft);
   const { state, running: sending, run } = usePendingAction();
@@ -485,9 +496,9 @@ export function Questionnaire({ card, reply }: { card: QuestionnaireCard; reply:
       </div>
     </div>
   );
-}
+});
 
-function Plan({ card, reply }: { card: PlanCard; reply: Reply }) {
+const Plan = memo(function Plan({ card, reply }: { card: PlanCard; reply: Reply }) {
   const { t } = useServices();
   const { running, run } = usePendingAction();
   // The host's own flag (the decision on its way) and this card's call, one wait.
@@ -566,9 +577,9 @@ function Plan({ card, reply }: { card: PlanCard; reply: Reply }) {
       {full && <PlanDocument title={t('plan.card.title')} subtitle={card.received} plan={card.plan} onClose={() => setFull(false)} />}
     </div>
   );
-}
+});
 
-function Antigravity({ card, reply }: { card: AntigravityCard; reply: Reply }) {
+const Antigravity = memo(function Antigravity({ card, reply }: { card: AntigravityCard; reply: Reply }) {
   const { t } = useServices();
   const [reason, setReason] = useState<string | null>(null);
   const { running, run } = usePendingAction();
@@ -602,10 +613,10 @@ function Antigravity({ card, reply }: { card: AntigravityCard; reply: Reply }) {
       </div>
     </div>
   );
-}
+});
 
 /** The card of a command waiting for input: its question as the terminal shows it, and the answers its kind takes; the answer is typed into the terminal. */
-function TerminalPrompt({ card, reply }: { card: TerminalPromptCard; reply: Reply }) {
+const TerminalPrompt = memo(function TerminalPrompt({ card, reply }: { card: TerminalPromptCard; reply: Reply }) {
   const { t } = useServices();
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -671,11 +682,11 @@ function TerminalPrompt({ card, reply }: { card: TerminalPromptCard; reply: Repl
       <span className="card-hint">{t('terminalPrompt.help')}</span>
     </div>
   );
-}
+});
 
 const loginLabels: Record<string, string> = { login: 'loginRecovery.loginButton', cancel: 'loginRecovery.cancel', terminal: 'loginRecovery.terminalButton', resend: 'loginRecovery.resendButton' };
 
-function Login({ card, call }: { card: LoginCard; call: Call }) {
+const Login = memo(function Login({ card, call }: { card: LoginCard; call: Call }) {
   const { t } = useServices();
   const [code, setCode] = useState('');
   const submit = () => { void call('loginAction', { action: 'code', code }); setCode(''); };
@@ -708,10 +719,10 @@ function Login({ card, call }: { card: LoginCard; call: Call }) {
       </div>
     </div>
   );
-}
+});
 
 /** The status line (StatusLine.cs): the trust question a workspace's command asks first, then at most six coloured rows. */
-function StatusLine({ card, call }: { card: StatusLineCard; call: Call }) {
+const StatusLine = memo(function StatusLine({ card, call }: { card: StatusLineCard; call: Call }) {
   const { t } = useServices();
   return (
     <div className="status-line" data-card="statusLine" aria-label={card.label} title={card.tip}>
@@ -745,13 +756,20 @@ function StatusLine({ card, call }: { card: StatusLineCard; call: Call }) {
       {card.error && <div className="status-row status-error"><span aria-hidden="true">⚠ </span>{card.error}</div>}
     </div>
   );
-}
+});
 
 /** The cards inside the composer card: the sign-in card over the toolbar, or the status line under it. */
-export function ComposerCard({ paneId, kind }: { paneId: string; kind: 'login' | 'statusLine' }) {
-  const { cards, call } = usePaneCards(paneId);
-  const card = cards.find((item) => item.kind === kind);
+export const ComposerCard = memo(function ComposerCard({ paneId, kind }: { paneId: string; kind: 'login' | 'statusLine' }) {
+  const { bridge } = useServices();
+  const card = usePaneStoreSelector((state) => state.cards[paneId]?.find((item) => item.kind === kind));
+  const call = useCallback<Call>(async (method, args = {}) => {
+    try {
+      return await bridge.call(method, { paneId, ...args });
+    } catch {
+      return undefined;
+    }
+  }, [bridge, paneId]);
   if (card?.kind === 'login') return <Login card={card} call={call} />;
   if (card?.kind === 'statusLine') return <StatusLine card={card} call={call} />;
   return null;
-}
+});

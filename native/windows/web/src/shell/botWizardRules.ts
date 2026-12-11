@@ -7,6 +7,50 @@
 // catalogue below, the rest kept as raw rows), the ops in words, a sentence saying what the bot will do; what a trigger does and
 // its policy belong to the 얼마나 맡길까요 step.
 
+export type EasyPermissionId = 'readOnly' | 'folderOnly' | 'freeConfirm';
+
+export interface WizardEasyPermission {
+  id: EasyPermissionId;
+  mode: string;
+  label: string;
+  hint: string;
+}
+
+export interface DraftSchedule {
+  name?: string;
+  cron?: string;
+  rrule?: string;
+  prompt: string;
+}
+
+export interface DraftTrigger {
+  name?: string;
+  on: Record<string, unknown>;
+  prompt: string;
+}
+
+/** MC-177: a BotSpec draft returned by `botDraftPreview`. */
+export interface DraftSpec {
+  name?: string;
+  agent?: string;
+  model?: string;
+  permission?: string;
+  workspace?: string;
+  folder?: string;
+  instructions?: string;
+  budgetPerDay?: number;
+  schedules?: DraftSchedule[];
+  triggers?: DraftTrigger[];
+  startPaused?: boolean;
+}
+
+/** MC-177: preview payload for the one-card draft summary in step 1 of the wizard. */
+export interface DraftPreview {
+  spec: DraftSpec;
+  warnings: string[];
+  permissionPreset: string;
+}
+
 export interface WizardTemplate {
   id: string;
   icon: string;
@@ -24,6 +68,8 @@ export interface WizardTemplate {
   examples: WizardExample[];
   /** MC-101: the event values its request may use (`pr.title`), none for a schedule. */
   vars: string[];
+  /** MC-176/177: safe default easy permission preset for this template. */
+  defaultPreset?: EasyPermissionId;
 }
 
 /** MC-101: an example: other instructions and another request (empty: the request stays as it is) for the template's jobs. */
@@ -247,6 +293,8 @@ export interface WizardAgent {
   /** MC-226: whether this CLI is installed and verified signed-in (used for usage-limit fallback selection). */
   signedIn?: boolean;
   permissions: { value: string; label: string }[];
+  /** MC-176: three plain-language permission presets mapped onto this agent's underlying CLI modes. */
+  easyPermissions?: WizardEasyPermission[];
   /** The models its picker lists (empty: the name is typed). */
   models: { value: string; label: string }[];
 }
@@ -524,7 +572,7 @@ export function withTriggerRule(choices: WizardChoices, at: { index: number } | 
 // ── MC-104: a trigger's conditions as chips ────────────────────────────────────────────────────────────────────────────────
 
 /** The kinds of event a trigger may watch, each with its own condition presets and known fields. */
-export type Watch = 'pr' | 'ci' | 'issue' | 'release' | 'mightywork' | 'bot' | 'event' | 'loop' | 'standing' | 'other';
+export type Watch = 'pr' | 'ci' | 'issue' | 'release' | 'mightywork' | 'bot' | 'event' | 'loop' | 'standing' | 'folder' | 'web' | 'other';
 
 export function githubWatch(event: GithubEventName): Watch {
   switch (event) {
@@ -542,6 +590,8 @@ export function extraWatch(job: ExtraJob): Watch {
     case 'bot': return 'bot';
     case 'event': return eventWatch(job.name);
     case 'mightywork': return 'mightywork';
+    case 'folder': return 'folder';
+    case 'web': return 'web';
   }
 }
 
@@ -594,6 +644,8 @@ export const conditionPresets: Record<Watch, readonly ConditionPreset[]> = {
   event: [],
   loop: [loopBasePreset, loopWorkspacePreset, loopBotPreset],
   standing: [],
+  folder: [],
+  web: [],
   other: [],
 };
 
@@ -620,6 +672,8 @@ const kindFields: Record<Watch, readonly string[]> = {
   event: [],
   loop: ['data.title', 'data.workspace', 'data.bot', 'data.branch', 'data.baseBranch', 'data.mergedCommit', 'data.state', 'data.stopReason'],
   standing: ['check.exit', 'check.output', 'check.command'],
+  folder: ['file.name', 'file.path', 'file.relPath', 'file.ext', 'file.size'],
+  web: ['web.url', 'web.title', 'web.summary', 'web.diff', 'web.feed'],
   other: [],
 };
 export function watchFields(watch: Watch): string[] {
@@ -710,16 +764,44 @@ export type ExtraJob =
   | { kind: 'bot'; bot: string; outcome: 'done' | 'failed'; prompt: string; trigger: WizardRule }
   | { kind: 'event'; name: string; prompt: string; trigger: WizardRule }
   /** MC-104: a MightyWork project's tasks (`project`, its key), the preset's MCP source. */
-  | { kind: 'mightywork'; project: string; prompt: string; trigger: WizardRule };
+  | { kind: 'mightywork'; project: string; prompt: string; trigger: WizardRule }
+  /** MC-178: a local folder watched for added or changed files (drop-zone automation). */
+  | { kind: 'folder'; path: string; patterns: string; debounceSecs: number; recursive: boolean; prompt: string; trigger: WizardRule }
+  /** MC-178: a web page or RSS/Atom feed watched periodically without shell commands. */
+  | { kind: 'web'; url: string; mode: WebWatchMode; everyMinutes: number; selector: string; keywords: string; prompt: string; trigger: WizardRule };
+export type WebWatchMode = 'auto' | 'page' | 'feed';
+export const webWatchModes: readonly WebWatchMode[] = ['auto', 'page', 'feed'];
+export const webIntervalChoices = [15, 30, 60, 180, 360, 720, 1440] as const;
+export const folderDebounceChoices = [1, 3, 4, 5, 10, 30] as const;
 export type ExtraKind = ExtraJob['kind'];
-/** The 추가 row: 예약 and GitHub first, the rest under 더 보기. */
-export const extraKinds: readonly ExtraKind[] = ['schedule', 'github'];
+/** The 추가 row: 예약, 폴더 감시, 웹·RSS and GitHub first, the rest under 더 보기. */
+export const extraKinds: readonly ExtraKind[] = ['schedule', 'folder', 'web', 'github'];
 export const moreExtraKinds: readonly ExtraKind[] = ['bot', 'event', 'mightywork'];
 
-const plainRule = (where: RuleCondition[] = []): WizardRule => ({ ...ruleOf({ do: 'ask' }), conditions: where });
+const plainRule = (where: RuleCondition[] = [], oncePer = false): WizardRule => ({ ...ruleOf({ do: 'ask', ...(oncePer ? { policy: { oncePer: 'subject' } } : {}) }), conditions: where });
+
+/** Validates a web/RSS URL client-side (`http(s)` only, no localhost/private literal hosts; host enforces full DNS/redirect SSRF). */
+export function validWebUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2000) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  if (parsed.username || parsed.password) return false;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return false;
+  if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return false;
+  if (host === '::1' || host === '::' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) return false;
+  return true;
+}
 
 /** A new job of a kind, as the 추가 menu adds it: weekdays at 9, a pull request opened, any bot's request done, no event yet;
- *  MC-104: a MightyWork task moved to 할 일 in the recipe's project (`project`, when one was given). */
+ *  MC-104: a MightyWork task moved to 할 일 in the recipe's project (`project`, when one was given);
+ *  MC-178: folder drop-zone (`inbox`, 4s debounce, `oncePer: subject`) and web/RSS watch (60m, auto mode). */
 export function newExtra(kind: ExtraKind, project = ''): ExtraJob {
   switch (kind) {
     case 'schedule': return { kind, rule: { kind: 'at', hour: 9, minute: 0, days: [1, 2, 3, 4, 5] }, prompt: '' };
@@ -727,6 +809,8 @@ export function newExtra(kind: ExtraKind, project = ''): ExtraJob {
     case 'bot': return { kind, bot: '*', outcome: 'done', prompt: '', trigger: plainRule() };
     case 'event': return { kind, name: '', prompt: '', trigger: plainRule() };
     case 'mightywork': return { kind, project: project.trim(), prompt: '', trigger: plainRule(withPreset([], stagePreset)) };
+    case 'folder': return { kind, path: '', patterns: '', debounceSecs: 4, recursive: false, prompt: '', trigger: plainRule([], true) };
+    case 'web': return { kind, url: '', mode: 'auto', everyMinutes: 60, selector: '', keywords: '', prompt: '', trigger: plainRule() };
   }
 }
 
@@ -742,6 +826,14 @@ export function extraWords(job: ExtraJob, t: Translate): string {
     }
     case 'event': return t('bot.wizard.event.when', { name: job.name.trim() });
     case 'mightywork': return mightyworkWords(job.project, t);
+    case 'folder': {
+      const folder = job.path.trim() || 'inbox/';
+      return t('bot.wizard.folder.when', { folder });
+    }
+    case 'web': {
+      const url = job.url.trim();
+      return url ? t('bot.wizard.web.when', { url }) : t('bot.wizard.web.whenEmpty');
+    }
   }
 }
 
@@ -755,6 +847,14 @@ export function extraProblem(choices: WizardChoices): string | null {
     if (job.kind === 'bot' && job.bot.trim().replace(/^@/, '').trim() === '') return 'bot.wizard.extra.needsBot';
     if (job.kind === 'event' && !/^[a-z0-9._-]+\*?$/.test(job.name.trim())) return 'bot.wizard.extra.needsEvent';
     if (job.kind === 'mightywork' && !validProject(job.project)) return 'bot.wizard.project.needed';
+    if (job.kind === 'folder') {
+      if (job.path.replace(/\\/g, '/').split('/').includes('..')) return 'bot.wizard.folder.invalid';
+      if (!Number.isInteger(job.debounceSecs) || job.debounceSecs < 1 || job.debounceSecs > 60) return 'bot.wizard.folder.invalid';
+    }
+    if (job.kind === 'web') {
+      if (!validWebUrl(job.url)) return 'bot.wizard.web.invalidUrl';
+      if (!Number.isInteger(job.everyMinutes) || job.everyMinutes < 15 || job.everyMinutes > 1440) return 'bot.wizard.web.invalid';
+    }
     if (job.kind !== 'schedule') {
       const problem = conditionsProblem(job.trigger.conditions);
       if (problem) return problem;
@@ -772,6 +872,25 @@ export function extraRequest(job: ExtraJob): Record<string, unknown> {
     case 'bot': return { kind: job.kind, bot: job.bot.trim() || '*', on: job.outcome, prompt: job.prompt.trim(), rule: hostRule(job.trigger) };
     case 'event': return { kind: job.kind, name: job.name.trim(), prompt: job.prompt.trim(), rule: hostRule(job.trigger) };
     case 'mightywork': return { kind: job.kind, project: job.project.trim(), prompt: job.prompt.trim(), rule: hostRule(job.trigger) };
+    case 'folder': return {
+      kind: job.kind,
+      path: job.path.trim(),
+      patterns: job.patterns.split(',').map((p) => p.trim()).filter(Boolean),
+      debounceSecs: job.debounceSecs,
+      recursive: job.recursive,
+      prompt: job.prompt.trim(),
+      rule: hostRule(job.trigger),
+    };
+    case 'web': return {
+      kind: job.kind,
+      url: job.url.trim(),
+      mode: job.mode,
+      everyMinutes: job.everyMinutes,
+      selector: job.selector.trim(),
+      keywords: job.keywords.split(',').map((k) => k.trim()).filter(Boolean),
+      prompt: job.prompt.trim(),
+      rule: hostRule(job.trigger),
+    };
   }
 }
 
@@ -875,6 +994,117 @@ export function supportsUsageLimitFallback(agent: string | undefined | null): bo
   return typeof agent === 'string' && USAGE_LIMIT_PROVIDER_IDS.includes(agent);
 }
 
+/** MC-176: maps an easy permission preset id onto the agent's underlying CLI mode (mirrors Rust `EasyPermission::mode_for`). */
+export function modeForEasyPreset(agentId: string, preset: EasyPermissionId): string {
+  switch (preset) {
+    case 'readOnly':
+      return agentId === 'codex' || agentId === 'hermes' || agentId === 'pi' ? 'manual' : 'plan';
+    case 'folderOnly':
+      return agentId === 'pi' ? 'manual' : 'acceptEdits';
+    case 'freeConfirm':
+      if (agentId === 'claude') return 'auto';
+      if (agentId === 'codex') return 'onRequest';
+      return 'fullAccess';
+  }
+}
+
+/** MC-176: returns the three easy permission presets for `agent` (host-provided when present, else computed locally). */
+export function easyPermissionsOf(agent: WizardAgent | undefined, agentId: string, t: Translate): WizardEasyPermission[] {
+  if (agent?.easyPermissions && agent.easyPermissions.length > 0) return agent.easyPermissions;
+  const presets: { id: EasyPermissionId; label: string; hint: string }[] = [
+    { id: 'readOnly', label: 'bot.permission.preset.readOnly', hint: 'bot.permission.preset.readOnlyHint' },
+    { id: 'folderOnly', label: 'bot.permission.preset.folderOnly', hint: 'bot.permission.preset.folderOnlyHint' },
+    { id: 'freeConfirm', label: 'bot.permission.preset.freeConfirm', hint: 'bot.permission.preset.freeConfirmHint' },
+  ];
+  return presets.map((p) => ({ id: p.id, mode: modeForEasyPreset(agentId, p.id), label: t(p.label), hint: t(p.hint) }));
+}
+
+/** MC-176: finds the easy permission preset matching `permission` for `agent`, or null for custom/advanced modes. */
+export function easyPresetForMode(agent: WizardAgent | undefined, agentId: string, permission: string, t: Translate): WizardEasyPermission | null {
+  const mode = permission.trim();
+  if (!mode) return null;
+  return easyPermissionsOf(agent, agentId, t).find((p) => p.mode === mode) ?? null;
+}
+
+/** MC-177: quick-create defaults for a template (standalone bot, safe permission preset, default schedule) and the target step
+ *  (`confirm` when ready, or `where` when the template strictly requires a repository, project key, or command). */
+export function quickChoicesFor(model: WizardModel, template: WizardTemplate, earlier?: WizardChoices): { choices: WizardChoices; targetStep: Step } {
+  const base = choicesFor(model, template, earlier);
+  const hasActiveWs = Boolean(model.activeWorkspace && model.workspaces.some((w) => w.id === model.activeWorkspace));
+  const where: WizardWhere = template.needs === 'repo' && hasActiveWs ? independentIn(model.activeWorkspace!) : independentHere;
+  const preset: EasyPermissionId = template.defaultPreset ?? 'readOnly';
+  const safePreset: EasyPermissionId = preset === 'freeConfirm' ? 'readOnly' : preset;
+  const agent = model.agents.find((a) => a.id === base.agent);
+  const hostMode = agent?.easyPermissions?.find((p) => p.id === safePreset)?.mode;
+  const permission = hostMode ?? modeForEasyPreset(base.agent, safePreset);
+  const choices: WizardChoices = {
+    ...base,
+    where,
+    permission,
+    budget: earlier?.budget && earlier.budget > 0 ? earlier.budget : 3,
+    startOn: false,
+  };
+  const targetStep: Step = whereProblem(template, choices) === null ? 'confirm' : 'where';
+  return { choices, targetStep };
+}
+
+/** MC-177: converts a drafted `BotSpec` into pre-filled `WizardChoices` so the user can fine-tune every detail in the wizard. */
+export function choicesFromDraft(model: WizardModel, draft: DraftSpec): WizardChoices {
+  const blank = model.templates.find((tp) => tp.id === 'blank') ?? model.templates[0]!;
+  const base = choicesFor(model, blank);
+  const agent = draft.agent && model.agents.some((a) => a.id === draft.agent) ? draft.agent : base.agent;
+  const matchedWs = draft.workspace
+    ? model.workspaces.find((w) => w.id === draft.workspace || w.name.toLowerCase() === draft.workspace!.toLowerCase())
+    : undefined;
+  const where: WizardWhere = matchedWs ? matchedWs.id : independentHere;
+  const extra: ExtraJob[] = [];
+  for (const s of draft.schedules ?? []) {
+    const rule = (s.cron ? parseCron(s.cron) : null) ?? { kind: 'at' as const, hour: 9, minute: 0, days: [1, 2, 3, 4, 5] };
+    extra.push({ kind: 'schedule', rule, prompt: s.prompt ?? '' });
+  }
+  for (const tr of draft.triggers ?? []) {
+    const type = typeof tr.on?.type === 'string' ? tr.on.type : '';
+    if (type === 'github') {
+      const events = Array.isArray(tr.on.events) ? tr.on.events : [];
+      const first = typeof events[0] === 'string' && githubEvents.some((e) => e.value === events[0]) ? (events[0] as GithubEventName) : 'pr_opened';
+      const repo = typeof tr.on.repo === 'string' ? tr.on.repo : '';
+      extra.push({ kind: 'github', event: first, repo, prompt: tr.prompt ?? '', trigger: plainRule() });
+    } else if (type === 'event' && typeof tr.on.name === 'string') {
+      extra.push({ kind: 'event', name: tr.on.name, prompt: tr.prompt ?? '', trigger: plainRule() });
+    } else if (type === 'bot' && typeof tr.on.bot === 'string') {
+      extra.push({ kind: 'bot', bot: tr.on.bot, outcome: 'done', prompt: tr.prompt ?? '', trigger: plainRule() });
+    } else if (type === 'folder') {
+      const path = typeof tr.on.path === 'string' ? tr.on.path : '';
+      const patterns = Array.isArray(tr.on.patterns) ? tr.on.patterns.filter((p): p is string => typeof p === 'string').join(', ') : '';
+      const debounceSecs = typeof tr.on.debounceSecs === 'number' ? tr.on.debounceSecs : 4;
+      const recursive = tr.on.recursive === true;
+      extra.push({ kind: 'folder', path, patterns, debounceSecs, recursive, prompt: tr.prompt ?? '', trigger: plainRule([], true) });
+    } else if (type === 'web' && typeof tr.on.url === 'string') {
+      const mode: WebWatchMode = tr.on.mode === 'page' || tr.on.mode === 'feed' ? tr.on.mode : 'auto';
+      const everyMinutes = typeof tr.on.everyMinutes === 'number' ? tr.on.everyMinutes : 60;
+      const selector = typeof tr.on.selector === 'string' ? tr.on.selector : '';
+      const keywords = Array.isArray(tr.on.keywords) ? tr.on.keywords.filter((k): k is string => typeof k === 'string').join(', ') : '';
+      extra.push({ kind: 'web', url: tr.on.url, mode, everyMinutes, selector, keywords, prompt: tr.prompt ?? '', trigger: plainRule() });
+    }
+  }
+  const firstPrompt = extra.find((j) => j.prompt.trim() !== '')?.prompt ?? '';
+  const permission = draft.permission?.trim() || modeForEasyPreset(agent, 'readOnly');
+  return {
+    ...base,
+    template: blank.id,
+    where,
+    agent,
+    model: draft.model?.trim() ?? '',
+    name: draft.name?.trim().replace(/^@/, '') || base.name,
+    instructions: draft.instructions?.trim() ?? '',
+    prompt: firstPrompt,
+    extra,
+    permission,
+    budget: typeof draft.budgetPerDay === 'number' && draft.budgetPerDay > 0 ? Math.min(20, Math.round(draft.budgetPerDay)) : 3,
+    startOn: false,
+  };
+}
+
 /** The wizard's request to the host (`botWizardCreate`). */
 export function createRequest(choices: WizardChoices): Record<string, unknown> {
   const workspace = independent(choices.where) ? null : choices.where;
@@ -908,4 +1138,15 @@ export function createRequest(choices: WizardChoices): Record<string, unknown> {
     payload.usageLimitFallback = fallback;
   }
   return payload;
+}
+
+/** MC-179: whether the wizard choices have at least one schedule or trigger to turn on. */
+export function hasWizardJobs(template: WizardTemplate, choices: WizardChoices): boolean {
+  return template.jobs.some((_, i) => choices.jobs[i] !== false) || choices.extra.length > 0;
+}
+
+/** MC-179: agents with a read-only CLI mode supported by Dry Run (`advisor::read_only`). */
+const DRY_RUN_AGENTS: readonly string[] = ['claude', 'codex', 'gemini', 'pi'];
+export function supportsDryRun(agent: string | undefined | null): boolean {
+  return typeof agent === 'string' && DRY_RUN_AGENTS.includes(agent);
 }

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use mighty_core::automation::outside::clean;
+use mighty_core::bot_recipe::ImportWarning;
 use mighty_core::bot_risk::{Risk, risks, widens};
 use mighty_core::bot_spec::BotSpec;
 use mighty_core::locale::Locale;
@@ -60,11 +61,43 @@ fn whole(text: &str) -> String {
     clean(text).trim().to_string()
 }
 
+/// MC-177: an untrusted recipe import warning in the app's language.
+pub fn import_warning_words(l: &Locale, warning: &ImportWarning) -> String {
+    let words = match warning {
+        ImportWarning::HiddenUnicode => l.get("bot.recipe.warn.hiddenUnicode"),
+        ImportWarning::PromptInjection(snippet) => l.get_with("bot.recipe.warn.promptInjection", &[("snippet", snippet)]),
+        ImportWarning::DangerousShell(detail) => l.get_with("bot.recipe.warn.shell", &[("detail", detail)]),
+        ImportWarning::OutboundSend(detail) => l.get_with("bot.recipe.warn.outbound", &[("detail", detail)]),
+        ImportWarning::SecretStripped => l.get("bot.recipe.warn.secret"),
+        ImportWarning::PermissionDowngraded(mode) => l.get_with("bot.recipe.warn.permission", &[("mode", mode)]),
+        ImportWarning::FolderStripped => l.get("bot.recipe.warn.folder"),
+    };
+    format!("⚠️ {}", clean(&words))
+}
+
 /// The sheet's lines: who asks, the warnings, the bot, its agent, permission, place, budget and instructions, then each job with its
 /// request and command, and the jobs an update takes away. `permission` is the mode its runs will take.
+#[cfg(test)]
 pub fn lines(l: &Locale, spec: &BotSpec, origin: &str, permission: &str, home: &str, replaced: &[String]) -> Vec<String> {
+    lines_with_extra(l, spec, origin, permission, home, replaced, &[])
+}
+
+/// [`lines`] with additional warnings (e.g. MC-177 recipe import prompt-injection/static scan warnings) placed right at the top.
+pub fn lines_with_extra(
+    l: &Locale,
+    spec: &BotSpec,
+    origin: &str,
+    permission: &str,
+    home: &str,
+    replaced: &[String],
+    extra_warnings: &[String],
+) -> Vec<String> {
     let agent = spec.agent();
     let mut lines = vec![l.get_with("bot.approve.origin", &[("origin", &whole(origin))])];
+    lines.extend(extra_warnings.iter().map(|w| {
+        let body = w.trim_start_matches("⚠️").trim_start_matches('⚠').trim();
+        format!("⚠️ {}", clean(body))
+    }));
     lines.extend(risks(spec, permission, home).iter().map(|risk| risk_words(l, agent, risk)));
     let name = spec.handle().map(|h| format!("@{h}")).unwrap_or_else(|| l.get("bot.approve.friendlyName"));
     let model = spec.model.as_deref().map(|m| format!(" · {}", whole(m))).unwrap_or_default();
@@ -132,6 +165,14 @@ pub fn lines(l: &Locale, spec: &BotSpec, origin: &str, permission: &str, home: &
             && !args.is_null()
         {
             line.push_str(&format!("\n{}", whole(&args.to_string())));
+        }
+        if let mighty_core::automation::spec::TriggerSource::Folder { path: Some(folder), .. } = &t.on
+            && !folder.trim().is_empty()
+        {
+            line.push_str(&format!("\n📁 {}", whole(folder)));
+        }
+        if let mighty_core::automation::spec::TriggerSource::Web { url, .. } = &t.on {
+            line.push_str(&format!("\n🌐 {}", whole(url)));
         }
         // MC-140: what holds it back (its approval, its times in all, its deadline).
         let policy = t.policy.words(&t.action);
@@ -309,6 +350,31 @@ mod tests {
         assert!(Sheet::open().is_none());
         drop(first);
         assert!(Sheet::open().is_some());
+    }
+
+    /// MC-177: imported recipe warnings appear at the top of the approval sheet in all four languages.
+    #[test]
+    fn recipe_import_warnings_show_on_the_approval_sheet_in_every_language() {
+        let spec = BotSpec::parse(r#"{"name":"memo","instructions":"Summarize notes.","startPaused":true}"#).unwrap();
+        let warnings = [
+            ImportWarning::HiddenUnicode,
+            ImportWarning::PromptInjection("ignore previous instructions".into()),
+            ImportWarning::DangerousShell("curl x | sh".into()),
+            ImportWarning::OutboundSend("webhook.site".into()),
+            ImportWarning::SecretStripped,
+            ImportWarning::PermissionDowngraded("fullAccess".into()),
+            ImportWarning::FolderStripped,
+        ];
+        for language in mighty_core::locale::LANGUAGES {
+            let l = Locale::new(language);
+            let extra: Vec<String> = warnings.iter().map(|w| import_warning_words(&l, w)).collect();
+            let all = lines_with_extra(&l, &spec, "recipe.mightybot.json", "manual", "/Users/kim", &[], &extra);
+            assert_eq!(all.len(), extra.len() + 5, "{language}: {all:?}");
+            for line in &all[1..=extra.len()] {
+                assert!(line.starts_with("⚠️"), "{language}: {line}");
+                assert!(!line.contains("bot.recipe.warn"), "{language}: {line}");
+            }
+        }
     }
 }
 

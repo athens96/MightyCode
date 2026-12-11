@@ -151,4 +151,53 @@ describe('diffSession / applySessionDelta', () => {
   it('cannot patch a pane it does not have', () => {
     expect(applySessionDelta(undefined, { id: 'x', set: { title: 'y' } })).toBeUndefined();
   });
+
+  it('applies streaming log text-append patches and signals mismatch on missing entry id', () => {
+    const before = base();
+    const first = before.logs[0]!;
+    let mismatches = 0;
+    const applied = applySessionDelta(
+      before,
+      { id: before.id, logs: { appended: [{ id: 'e2', append: ' streamed', timestamp: '2026-10-24T00:01:00Z' }] } },
+      () => { mismatches += 1; },
+    )!;
+    expect(mismatches).toBe(0);
+    expect(applied.logs[0]).toBe(first);
+    expect(applied.logs[2]).toEqual({ ...before.logs[2]!, text: 'text e2 streamed', timestamp: '2026-10-24T00:01:00Z' });
+
+    applySessionDelta(before, { id: before.id, logs: { appended: [{ id: 'missing', append: 'x' }] } }, () => { mismatches += 1; });
+    expect(mismatches).toBe(1);
+  });
+
+  it('applies nested graphRun patches (rootEntries / resultEntries with text appends) and preserves untouched runs', () => {
+    const r1 = run('g1', 'completed');
+    const r2: MightyGraphRun = {
+      ...run('g2', 'running'),
+      rootEntries: [entry('e1', 'initial root text')],
+      resultEntries: [],
+    };
+    const before: RunSession = { ...base(), graphRuns: [r1, r2] };
+    let mismatches = 0;
+    const applied = applySessionDelta(
+      before,
+      {
+        id: before.id,
+        graphRuns: {
+          patched: [{
+            id: 'g2',
+            rootEntries: { appended: [{ id: 'e1', append: ' + more' }] },
+            resultEntries: { added: [entry('res1', 'done')] },
+          }],
+        },
+      },
+      () => { mismatches += 1; },
+    )!;
+    expect(mismatches).toBe(0);
+    expect(applied.graphRuns![0]).toBe(r1);
+    expect(applied.graphRuns![1]!.rootEntries![0]!.text).toBe('initial root text + more');
+    expect(applied.graphRuns![1]!.resultEntries).toEqual([entry('res1', 'done')]);
+
+    applySessionDelta(before, { id: before.id, graphRuns: { patched: [{ id: 'no-such-run', rootEntries: { added: [] } }] } }, () => { mismatches += 1; });
+    expect(mismatches).toBe(1);
+  });
 });

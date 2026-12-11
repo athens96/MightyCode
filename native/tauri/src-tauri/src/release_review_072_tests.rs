@@ -173,6 +173,7 @@ fn bot_home_run_rows_preserves_collapsed_skip_times_and_completed_recipe_outcome
         event_url: None,
         times: 40,
         steps: vec![],
+        snapshot: None,
     };
     let rows = bot_home::run_rows(&l, &[job], &[rec]);
     assert_eq!(rows.len(), 1);

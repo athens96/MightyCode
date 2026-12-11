@@ -814,6 +814,7 @@ mod tests {
             thumb_reason: None,
             repeat: 1,
             run: None,
+            snapshot: None,
         }
     }
 

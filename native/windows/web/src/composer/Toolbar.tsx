@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePopover } from '../shell/popover';
 import { useServices } from '../app/context';
 import { ProviderMark } from '../conversation/ProviderMark';
@@ -208,7 +208,7 @@ function SessionInfoPopover({ info, close }: { info: SessionInfo; close: () => v
  * name in 10 medium, a source badge, a 7pt chevron on the subtle wash at radius 6 — and what the style is for in the tertiary ink.
  * The menu is the WinUI chip's own, read and chosen through the host.
  */
-export function StyleRow({ paneId, style }: { paneId: string; style: { label: string; badge: string | null; hint: string; enabled: boolean } }) {
+export const StyleRow = memo(function StyleRow({ paneId, style }: { paneId: string; style: { label: string; badge: string | null; hint: string; enabled: boolean } }) {
   const { bridge, t } = useServices();
   const [rows, setRows] = useState<MenuRow[] | null>(null);
   const close = useCallback(() => setRows(null), []);
@@ -230,7 +230,7 @@ export function StyleRow({ paneId, style }: { paneId: string; style: { label: st
       )}
     </div>
   );
-}
+});
 
 /** The 실행 중 보내기 menu: 대기열 first, a separator, then 워크트리 · <agent> for each agent of the worktree menu (one that cannot run now
  * is off, its reason as the help); the one in effect is checked. */
@@ -285,7 +285,7 @@ export function busySendChoice(agents: readonly WorktreeAgent[], index: number):
  * The 실행 중 보내기 pill: what Enter does while the pane runs — queue the words (대기열) or run them now in a new worktree of the
  * chosen agent. Drawn only while the pane runs and offers a worktree; the choice is the pane's, kept by the host until changed.
  */
-export function BusySendPill({ paneId, agents, current, compact = false, split = false, onCompare, onLoop, mac = false }: {
+export const BusySendPill = memo(function BusySendPill({ paneId, agents, current, compact = false, split = false, onCompare, onLoop, mac = false }: {
   paneId: string; agents: readonly WorktreeAgent[]; current: string | null; compact?: boolean; split?: boolean; onCompare?: () => void; onLoop?: () => void; mac?: boolean;
 }) {
   const { bridge, t } = useServices();
@@ -322,7 +322,7 @@ export function BusySendPill({ paneId, agents, current, compact = false, split =
       )}
     </>
   );
-}
+});
 
 /**
  * MC-29 / MC-119: the idle send button's menu (its right click): 비교 실행… and (when loops are enabled) ↻ 될 때까지 반복….
@@ -357,7 +357,9 @@ export function SendMenu({ onCompare, onLoop, mac = false, onClose }: { onCompar
  * the pane's actions) and the context ring (session info). Every list and every change is the host's; while the pane is busy
  * the pills are off, as in WinUI.
  */
-export function Toolbar({ paneId, pills, busy, showUsage, onUsageShown, resumed = false, worktreeAgents = [], busySend = null }: { paneId: string; pills: Pills; busy: boolean; showUsage: boolean; onUsageShown: () => void; resumed?: boolean; worktreeAgents?: readonly WorktreeAgent[]; busySend?: string | null }) {
+const EMPTY_WORKTREE_AGENTS: readonly WorktreeAgent[] = [];
+
+export const Toolbar = memo(function Toolbar({ paneId, pills, busy, showUsage, onUsageShown, resumed = false, worktreeAgents = EMPTY_WORKTREE_AGENTS, busySend = null }: { paneId: string; pills: Pills; busy: boolean; showUsage: boolean; onUsageShown: () => void; resumed?: boolean; worktreeAgents?: readonly WorktreeAgent[]; busySend?: string | null }) {
   const { bridge, t } = useServices();
   const [open, setOpen] = useState<Open>(null);
   const [narrow, setNarrow] = useState(false);
@@ -438,4 +440,4 @@ export function Toolbar({ paneId, pills, busy, showUsage, onUsageShown, resumed 
       {open?.kind === 'sessionInfo' && <SessionInfoPopover info={open.info} close={close} />}
     </div>
   );
-}
+});

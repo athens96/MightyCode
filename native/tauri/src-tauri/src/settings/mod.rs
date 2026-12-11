@@ -25,6 +25,7 @@ pub mod remote;
 pub mod ssh;
 pub mod styles;
 pub mod tools;
+pub mod voice;
 
 use std::sync::Arc;
 
@@ -65,6 +66,7 @@ pub fn groups(locale: &Locale, category: &str) -> Vec<Group> {
             slot(sections::DISPLAY, general::display),
             titled("settings.text.sectionTitle", general::text),
             titled("settings.agents.sectionTitle", general::agents),
+            titled("settings.voice.sectionTitle", voice::section),
             titled("daemon.settings.sectionTitle", background::background),
         ],
         "models" => vec![slot(sections::PHASE_MODELS, models::phase_models)],
@@ -321,6 +323,7 @@ mod tests {
                 "화면".to_string(),
                 locale.get("settings.text.sectionTitle"),
                 locale.get("settings.agents.sectionTitle"),
+                locale.get("settings.voice.sectionTitle"),
                 locale.get("daemon.settings.sectionTitle")
             ]
         );

@@ -153,8 +153,9 @@ fn bcp47_for_language(code: &str) -> String {
 }
 
 fn pane_workspace_root(host: &Host, pane_id: &str) -> Option<String> {
+    let base_pane_id = pane_id.split(":field:").next().unwrap_or(pane_id);
     let view = host.view();
-    let pane = view.snapshot.session(pane_id)?;
+    let pane = view.snapshot.session(base_pane_id)?;
     let workspace = view.snapshot.workspace(pane.workspace_id()).filter(|w| w.remote.is_none())?;
     Some(pane.working_folder.clone().unwrap_or_else(|| workspace.path().to_string()))
 }
@@ -406,12 +407,41 @@ pub fn apply_code_term_hints(transcript: &str, hints: &[String], spoken_dot: &st
 }
 
 pub fn register(methods: &mut Registry) {
-    methods.add("voiceStatus", |_host: Arc<Host>, _| async move {
+    methods.add("voiceStatus", |host: Arc<Host>, _| async move {
         let port = crate::platform::speech_recognizer();
+        let (enabled, lang_pref, engine_pref, model_pref, hands_free, read_aloud) = {
+            let view = host.view();
+            let s = &view.snapshot;
+            (
+                s.voice_enabled_on(),
+                s.voice_language.clone().unwrap_or_else(|| "auto".into()),
+                s.voice_engine.clone().unwrap_or_else(|| "auto".into()),
+                s.voice_whisper_model.clone(),
+                s.voice_hands_free_on(),
+                s.voice_read_aloud_on(),
+            )
+        };
+        let cli = crate::whisper_models::find_whisper_cli();
+        let verified_model = crate::whisper_models::resolve_verified_model(model_pref.as_deref());
+        let whisper_ready = cli.is_some() && verified_model.is_some();
+        let effective_engine = if engine_pref == "whisper" || (engine_pref == "auto" && whisper_ready) {
+            if whisper_ready { "whisper-cli" } else { port.engine_name() }
+        } else {
+            port.engine_name()
+        };
+        let effective_on_device = effective_engine == "whisper-cli" || port.on_device();
         Ok(json!({
             "nativeAvailable": port.available(),
-            "engine": port.engine_name(),
+            "engine": effective_engine,
+            "onDevice": effective_on_device,
             "permission": port.permission().word(),
+            "whisperCliInstalled": cli.is_some(),
+            "activeWhisperModel": verified_model.map(|(id, _)| id),
+            "voiceEnabled": enabled,
+            "voiceLanguage": lang_pref,
+            "voiceEngine": engine_pref,
+            "voiceHandsFree": hands_free,
+            "voiceReadAloud": read_aloud,
         }))
     });
 
@@ -435,7 +465,23 @@ pub fn register(methods: &mut Registry) {
             return Ok(json!({"started": false, "reason": "unavailable"}));
         }
 
-        let language = bcp47_for_language(text(&args, "language").unwrap_or_else(|| host.locale.language()));
+        let (saved_lang, saved_engine, saved_model) = {
+            let view = host.view();
+            let s = &view.snapshot;
+            (s.voice_language.clone(), s.voice_engine.clone(), s.voice_whisper_model.clone())
+        };
+        let requested_lang = saved_lang
+            .as_deref()
+            .filter(|l| !l.is_empty() && *l != "auto")
+            .or_else(|| text(&args, "language"))
+            .unwrap_or_else(|| host.locale.language());
+        let language = bcp47_for_language(requested_lang);
+        let engine_pref = saved_engine.filter(|e| !e.is_empty());
+        let whisper_model = if engine_pref.as_deref() == Some("native") {
+            None
+        } else {
+            crate::whisper_models::resolve_verified_model(saved_model.as_deref()).map(|(_, path)| path)
+        };
         let mut caller_hints: Vec<String> = args
             .get("hints")
             .and_then(Value::as_array)
@@ -533,7 +579,7 @@ pub fn register(methods: &mut Registry) {
             host.push(&view, "voice", message.to_string());
         });
 
-        let started = port.start(SpeechRequest { language, hints: caller_hints }, callback);
+        let started = port.start(SpeechRequest { language, hints: caller_hints, engine: engine_pref, whisper_model }, callback);
         match started {
             Ok(session) => {
                 let outcome = lock(&ACTIVE).finish_start(session_id, pane_id.clone(), session);
@@ -578,6 +624,47 @@ pub fn register(methods: &mut Registry) {
         let port = crate::platform::speech_recognizer();
         let opened = tauri::async_runtime::spawn_blocking(move || port.open_permission_settings().is_ok()).await.unwrap_or(false);
         Ok(json!(opened))
+    });
+
+    methods.add("voiceModelsStatus", |host: Arc<Host>, _| async move {
+        let preferred = host.view().snapshot.voice_whisper_model.clone();
+        Ok(crate::whisper_models::statuses_json(preferred.as_deref()))
+    });
+
+    methods.add("voiceModelDownload", |host: Arc<Host>, args| async move {
+        let Some(model_id) = text(&args, "modelId").map(str::to_string) else {
+            return Err("Missing modelId.".into());
+        };
+        crate::whisper_models::start_download(&host, &model_id)?;
+        let preferred = host.view().snapshot.voice_whisper_model.clone();
+        Ok(crate::whisper_models::statuses_json(preferred.as_deref()))
+    });
+
+    methods.add("voiceModelCancel", |host: Arc<Host>, args| async move {
+        let Some(model_id) = text(&args, "modelId").map(str::to_string) else {
+            return Err("Missing modelId.".into());
+        };
+        crate::whisper_models::cancel_download(&host, &model_id);
+        let preferred = host.view().snapshot.voice_whisper_model.clone();
+        Ok(crate::whisper_models::statuses_json(preferred.as_deref()))
+    });
+
+    methods.add("voiceModelDelete", |host: Arc<Host>, args| async move {
+        let Some(model_id) = text(&args, "modelId").map(str::to_string) else {
+            return Err("Missing modelId.".into());
+        };
+        crate::whisper_models::remove_model(&host, &model_id)?;
+        let preferred = host.view().snapshot.voice_whisper_model.clone();
+        Ok(crate::whisper_models::statuses_json(preferred.as_deref()))
+    });
+
+    methods.add("voiceModelVerify", |host: Arc<Host>, args| async move {
+        let Some(model_id) = text(&args, "modelId").map(str::to_string) else {
+            return Err("Missing modelId.".into());
+        };
+        crate::whisper_models::start_verify(&host, &model_id)?;
+        let preferred = host.view().snapshot.voice_whisper_model.clone();
+        Ok(crate::whisper_models::statuses_json(preferred.as_deref()))
     });
 }
 

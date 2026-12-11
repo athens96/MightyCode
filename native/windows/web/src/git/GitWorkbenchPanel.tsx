@@ -1,9 +1,10 @@
 // Git Workbench panel (MC-5): branch switching/creation, file & hunk staging/unstaging,
 // interactive unified diff viewer, pre-commit secret guard, one-shot AI Conventional Commit
 // drafting, multi-file or staged commit, push, PR/MR lifecycle, and 1-click CI failure fix loop.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices, useStoreSelector } from '../app/context';
+import { useVirtualList } from '../conversation/virtualList';
 import { DialogLoading, DialogShell } from '../dialogs/DialogShell';
 import { Icon } from '../icons/Icon';
 import { appendingBlock } from '../mighty/runChangesModel';
@@ -34,6 +35,311 @@ import {
   type SecretFinding,
 } from './gitWorkbenchModel';
 import './GitWorkbenchPanel.css';
+
+const ESTIMATED_GIT_FILE_ROW_HEIGHT = 30;
+
+/** Windowed changed-files listbox (virtualizes past 50 files, preserves checkbox selection, keyboard nav, and scroll-to-active). */
+export function GitFilesList({
+  files,
+  activeFilePath,
+  selectedPaths,
+  busy,
+  loading,
+  label,
+  emptyLabel,
+  stagedBadge,
+  stageFileLabel,
+  unstageFileLabel,
+  onSelectFile,
+  onToggleChecked,
+  onStageFile,
+  onUnstageFile,
+  virtualize = true,
+}: {
+  files: readonly GitWorkbenchFile[];
+  activeFilePath: string | null;
+  selectedPaths: ReadonlySet<string>;
+  busy: boolean;
+  loading: boolean;
+  label: string;
+  emptyLabel: string;
+  stagedBadge: string;
+  stageFileLabel: string;
+  unstageFileLabel: string;
+  onSelectFile: (path: string) => void;
+  onToggleChecked: (path: string, checked: boolean) => void;
+  onStageFile: (file: GitWorkbenchFile) => void;
+  onUnstageFile: (file: GitWorkbenchFile) => void;
+  virtualize?: boolean;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const getKey = useCallback((file: GitWorkbenchFile) => file.path, []);
+  const estimate = useCallback(() => ESTIMATED_GIT_FILE_ROW_HEIGHT, []);
+  const list = useVirtualList({
+    items: files,
+    getKey,
+    estimateHeight: estimate,
+    scrollRef,
+    enabled: virtualize,
+  });
+
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  const windowedRef = useRef(list.windowed);
+  windowedRef.current = list.windowed;
+  const lastActiveRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (activeFilePath === lastActiveRef.current) return;
+    lastActiveRef.current = activeFilePath;
+    if (!windowedRef.current || !activeFilePath) return;
+    const index = filesRef.current.findIndex((file) => file.path === activeFilePath);
+    if (index >= 0) list.scrollToIndex(index, 'nearest');
+  }, [activeFilePath, list.scrollToIndex]);
+
+  const renderRow = (file: GitWorkbenchFile) => {
+    const isCurrent = activeFilePath === file.path;
+    const isChecked = selectedPaths.has(file.path);
+    const markTone = fileMarkTone(file.mark);
+    return (
+      <div
+        key={file.path}
+        role="option"
+        aria-selected={isCurrent}
+        className={'git-wb-file-row' + (isCurrent ? ' active' : '')}
+        data-testid={'git-file-row-' + file.path}
+        onClick={() => onSelectFile(file.path)}
+      >
+        <input
+          type="checkbox"
+          className="git-wb-file-check"
+          aria-label={file.path}
+          checked={isChecked}
+          disabled={busy || file.conflicted}
+          onClick={(event) => event.stopPropagation()}
+          onChange={(event) => onToggleChecked(file.path, event.target.checked)}
+        />
+        <span className={`git-wb-file-mark mono tone-${markTone}`}>{file.mark}</span>
+        <span className="git-wb-file-path mono" title={file.path}>
+          {file.originalPath ? `${file.originalPath} → ${file.path}` : file.path}
+        </span>
+        {file.staged && (
+          <span className="git-wb-staged-tag">{stagedBadge}</span>
+        )}
+        <span className="git-wb-file-actions" onClick={(event) => event.stopPropagation()}>
+          {file.unstaged && !file.conflicted && (
+            <button
+              type="button"
+              className="icon-button git-wb-row-icon"
+              data-testid={'git-stage-file-' + file.path}
+              title={stageFileLabel}
+              aria-label={stageFileLabel}
+              disabled={busy}
+              onClick={() => onStageFile(file)}
+            >
+              <Icon name="plus" size={12} weight={2.2} />
+            </button>
+          )}
+          {file.staged && (
+            <button
+              type="button"
+              className="icon-button git-wb-row-icon"
+              data-testid={'git-unstage-file-' + file.path}
+              title={unstageFileLabel}
+              aria-label={unstageFileLabel}
+              disabled={busy}
+              onClick={() => onUnstageFile(file)}
+            >
+              <Icon name="minus" size={12} weight={2.2} />
+            </button>
+          )}
+        </span>
+      </div>
+    );
+  };
+
+  return (
+    <div
+      className="git-wb-files-list"
+      ref={scrollRef}
+      role="listbox"
+      aria-label={label}
+      data-windowed={list.windowed ? '1' : undefined}
+      data-total-count={files.length}
+    >
+      {loading ? (
+        <DialogLoading rows={4} />
+      ) : files.length === 0 ? (
+        <div className="git-wb-empty">{emptyLabel}</div>
+      ) : list.windowed ? (
+        <div style={{ paddingTop: list.topPad, paddingBottom: list.bottomPad }}>
+          {list.visibleItems.map(({ item, key }) => (
+            <div key={key} data-vkey={key} ref={list.observeRow}>
+              {renderRow(item)}
+            </div>
+          ))}
+        </div>
+      ) : (
+        files.map(renderRow)
+      )}
+    </div>
+  );
+}
+
+type DiffHunk = GitWorkbenchDiff['hunks'][number];
+type DiffLine = DiffHunk['lines'][number];
+
+const ESTIMATED_DIFF_LINE_HEIGHT = 20;
+
+/** Single `.git-wb-hunk` card; windows its lines against the parent `.git-wb-diff-scroll` scroller when > 50 lines. */
+function GitDiffHunkCard({
+  hunk,
+  activeFile,
+  viewingStagedDiff,
+  busy,
+  stageHunkLabel,
+  unstageHunkLabel,
+  onStageOrUnstageHunk,
+  diffScrollRef,
+}: {
+  hunk: DiffHunk;
+  activeFile: GitWorkbenchFile;
+  viewingStagedDiff: boolean;
+  busy: boolean;
+  stageHunkLabel: string;
+  unstageHunkLabel: string;
+  onStageOrUnstageHunk: (rawPatch: string, unstage: boolean) => void;
+  diffScrollRef: RefObject<HTMLDivElement | null>;
+}) {
+  const linesRef = useRef<HTMLDivElement>(null);
+  const getLineKey = useCallback((_line: DiffLine, index: number) => `${hunk.index}:${index}`, [hunk.index]);
+  const estimateLine = useCallback(() => ESTIMATED_DIFF_LINE_HEIGHT, []);
+  const linesList = useVirtualList({
+    items: hunk.lines,
+    getKey: getLineKey,
+    estimateHeight: estimateLine,
+    scrollRef: diffScrollRef,
+    rootRef: linesRef,
+  });
+
+  const renderLine = (line: DiffLine, lineIdx: number, observe?: (el: HTMLElement | null) => (() => void) | undefined, vkey?: string) => (
+    <div key={vkey ?? lineIdx} className={`git-wb-diff-line kind-${line.kind}`} data-vkey={vkey} ref={observe}>
+      <span className="git-wb-gutter">{line.oldLine ?? ''}</span>
+      <span className="git-wb-gutter">{line.newLine ?? ''}</span>
+      <span className="git-wb-op">{line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}</span>
+      <span className="git-wb-code selectable">{line.text}</span>
+    </div>
+  );
+
+  return (
+    <div className="git-wb-hunk" data-testid={`git-hunk-${hunk.index}`} style={{ flex: 'none' }}>
+      <div className="git-wb-hunk-bar">
+        <span className="git-wb-hunk-header mono">{hunk.header}</span>
+        {!activeFile.conflicted && hunk.rawPatch.length > 0 && (
+          <button
+            type="button"
+            className="btn git-wb-hunk-btn"
+            data-testid={`git-hunk-action-${hunk.index}`}
+            disabled={busy}
+            onClick={() => onStageOrUnstageHunk(hunk.rawPatch, viewingStagedDiff)}
+          >
+            <Icon name={viewingStagedDiff ? 'minus' : 'plus'} size={11} weight={2.2} />
+            <span>{viewingStagedDiff ? unstageHunkLabel : stageHunkLabel}</span>
+          </button>
+        )}
+      </div>
+      <div
+        className="git-wb-hunk-lines mono"
+        ref={linesRef}
+        data-windowed={linesList.windowed ? '1' : undefined}
+        style={linesList.windowed ? { flex: 'none', paddingTop: linesList.topPad, paddingBottom: linesList.bottomPad } : { flex: 'none' }}
+      >
+        {linesList.windowed
+          ? linesList.visibleItems.map(({ item, index, key }) => renderLine(item, index, linesList.observeRow, key))
+          : hunk.lines.map((line, lineIdx) => renderLine(line, lineIdx))}
+      </div>
+    </div>
+  );
+}
+
+/** Windowed unified diff viewer keeping per-hunk `.git-wb-hunk` cards and `.git-wb-diff-scroll` as the sole vertical scroller. */
+export function GitDiffBody({
+  diff,
+  activeFile,
+  diffLoading,
+  viewingStagedDiff,
+  busy,
+  emptyLabel,
+  stageHunkLabel,
+  unstageHunkLabel,
+  onStageOrUnstageHunk,
+}: {
+  diff: GitWorkbenchDiff | null;
+  activeFile: GitWorkbenchFile;
+  diffLoading: boolean;
+  viewingStagedDiff: boolean;
+  busy: boolean;
+  emptyLabel: string;
+  stageHunkLabel: string;
+  unstageHunkLabel: string;
+  onStageOrUnstageHunk: (rawPatch: string, unstage: boolean) => void;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const hunks = useMemo<readonly DiffHunk[]>(
+    () => (!diff || diff.binary ? [] : diff.hunks),
+    [diff],
+  );
+  const getHunkKey = useCallback((hunk: DiffHunk) => 'h:' + hunk.index, []);
+  const estimateHunkHeight = useCallback(
+    (hunk: DiffHunk) => 34 + hunk.lines.length * ESTIMATED_DIFF_LINE_HEIGHT + 8,
+    [],
+  );
+  const hunkList = useVirtualList({
+    items: hunks,
+    getKey: getHunkKey,
+    estimateHeight: estimateHunkHeight,
+    scrollRef,
+  });
+
+  const renderHunk = (hunk: DiffHunk) => (
+    <GitDiffHunkCard
+      key={hunk.index}
+      hunk={hunk}
+      activeFile={activeFile}
+      viewingStagedDiff={viewingStagedDiff}
+      busy={busy}
+      stageHunkLabel={stageHunkLabel}
+      unstageHunkLabel={unstageHunkLabel}
+      onStageOrUnstageHunk={onStageOrUnstageHunk}
+      diffScrollRef={scrollRef}
+    />
+  );
+
+  return (
+    <div
+      className="git-wb-diff-scroll"
+      ref={scrollRef}
+      data-testid="git-diff-viewer"
+      data-windowed={hunkList.windowed ? '1' : undefined}
+    >
+      {diffLoading ? (
+        <DialogLoading rows={3} />
+      ) : !diff || diff.binary || hunks.length === 0 ? (
+        <div className="git-wb-empty">{emptyLabel}</div>
+      ) : hunkList.windowed ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)', flex: 'none', paddingTop: hunkList.topPad, paddingBottom: hunkList.bottomPad }}>
+          {hunkList.visibleItems.map(({ item: hunk, key }) => (
+            <div key={key} data-vkey={key} ref={hunkList.observeRow} style={{ flex: 'none' }}>
+              {renderHunk(hunk)}
+            </div>
+          ))}
+        </div>
+      ) : (
+        hunks.map(renderHunk)
+      )}
+    </div>
+  );
+}
 
 export type GitWorkbenchTab = 'changes' | 'checks';
 
@@ -790,82 +1096,29 @@ export function GitWorkbenchPanel(props: GitWorkbenchPanelProps) {
             )}
           </div>
 
-          <div className="git-wb-files-list" role="listbox" aria-label={t('git.workbench.title')}>
-            {statusLoading && !status ? (
-              <DialogLoading rows={4} />
-            ) : files.length === 0 ? (
-              <div className="git-wb-empty">{t('git.commit.clean')}</div>
-            ) : (
-              files.map((file) => {
-                const isCurrent = activeFile?.path === file.path;
-                const isChecked = selectedPaths.has(file.path);
-                const markTone = fileMarkTone(file.mark);
-                return (
-                  <div
-                    key={file.path}
-                    role="option"
-                    aria-selected={isCurrent}
-                    className={'git-wb-file-row' + (isCurrent ? ' active' : '')}
-                    data-testid={'git-file-row-' + file.path}
-                    onClick={() => setActiveFilePath(file.path)}
-                  >
-                    <input
-                      type="checkbox"
-                      className="git-wb-file-check"
-                      aria-label={file.path}
-                      checked={isChecked}
-                      disabled={busy || file.conflicted}
-                      onClick={(event) => event.stopPropagation()}
-                      onChange={(event) => {
-                        const checked = event.target.checked;
-                        setSelectedPaths((prev) => {
-                          const next = new Set(prev);
-                          if (checked) next.add(file.path);
-                          else next.delete(file.path);
-                          return next;
-                        });
-                      }}
-                    />
-                    <span className={`git-wb-file-mark mono tone-${markTone}`}>{file.mark}</span>
-                    <span className="git-wb-file-path mono" title={file.path}>
-                      {file.originalPath ? `${file.originalPath} → ${file.path}` : file.path}
-                    </span>
-                    {file.staged && (
-                      <span className="git-wb-staged-tag">{t('git.workbench.stagedBadge')}</span>
-                    )}
-                    <span className="git-wb-file-actions" onClick={(event) => event.stopPropagation()}>
-                      {file.unstaged && !file.conflicted && (
-                        <button
-                          type="button"
-                          className="icon-button git-wb-row-icon"
-                          data-testid={'git-stage-file-' + file.path}
-                          title={t('git.workbench.stageFile')}
-                          aria-label={t('git.workbench.stageFile')}
-                          disabled={busy}
-                          onClick={() => handleStageFile(file)}
-                        >
-                          <Icon name="plus" size={12} weight={2.2} />
-                        </button>
-                      )}
-                      {file.staged && (
-                        <button
-                          type="button"
-                          className="icon-button git-wb-row-icon"
-                          data-testid={'git-unstage-file-' + file.path}
-                          title={t('git.workbench.unstageFile')}
-                          aria-label={t('git.workbench.unstageFile')}
-                          disabled={busy}
-                          onClick={() => handleUnstageFile(file)}
-                        >
-                          <Icon name="minus" size={12} weight={2.2} />
-                        </button>
-                      )}
-                    </span>
-                  </div>
-                );
-              })
-            )}
-          </div>
+          <GitFilesList
+            files={files}
+            activeFilePath={activeFile?.path ?? null}
+            selectedPaths={selectedPaths}
+            busy={busy}
+            loading={statusLoading && !status}
+            label={t('git.workbench.title')}
+            emptyLabel={t('git.commit.clean')}
+            stagedBadge={t('git.workbench.stagedBadge')}
+            stageFileLabel={t('git.workbench.stageFile')}
+            unstageFileLabel={t('git.workbench.unstageFile')}
+            onSelectFile={setActiveFilePath}
+            onToggleChecked={(path, checked) => {
+              setSelectedPaths((prev) => {
+                const next = new Set(prev);
+                if (checked) next.add(path);
+                else next.delete(path);
+                return next;
+              });
+            }}
+            onStageFile={handleStageFile}
+            onUnstageFile={handleUnstageFile}
+          />
         </aside>
 
         <section className="git-wb-right-pane">
@@ -910,64 +1163,17 @@ export function GitWorkbenchPanel(props: GitWorkbenchPanelProps) {
                   )}
                 </header>
 
-                <div className="git-wb-diff-scroll" data-testid="git-diff-viewer">
-                  {diffLoading ? (
-                    <DialogLoading rows={3} />
-                  ) : !diff || diff.binary || diff.hunks.length === 0 ? (
-                    <div className="git-wb-empty">{t('git.workbench.diffEmpty')}</div>
-                  ) : (
-                    diff.hunks.map((hunk) => (
-                      <div key={hunk.index} className="git-wb-hunk" data-testid={`git-hunk-${hunk.index}`}>
-                        <div className="git-wb-hunk-bar">
-                          <span className="git-wb-hunk-header mono">{hunk.header}</span>
-                          {!activeFile.conflicted && hunk.rawPatch.length > 0 && (
-                            <button
-                              type="button"
-                              className="btn git-wb-hunk-btn"
-                              data-testid={`git-hunk-action-${hunk.index}`}
-                              disabled={busy}
-                              onClick={() =>
-                                handleStageOrUnstageHunk(hunk.rawPatch, viewingStagedDiff)
-                              }
-                            >
-                              <Icon
-                                name={viewingStagedDiff ? 'minus' : 'plus'}
-                                size={11}
-                                weight={2.2}
-                              />
-                              <span>
-                                {t(
-                                  viewingStagedDiff
-                                    ? 'git.workbench.unstageHunk'
-                                    : 'git.workbench.stageHunk',
-                                )}
-                              </span>
-                            </button>
-                          )}
-                        </div>
-                        <div className="git-wb-hunk-lines mono">
-                          {hunk.lines.map((line, lineIdx) => (
-                            <div
-                              key={lineIdx}
-                              className={`git-wb-diff-line kind-${line.kind}`}
-                            >
-                              <span className="git-wb-gutter">
-                                {line.oldLine ?? ''}
-                              </span>
-                              <span className="git-wb-gutter">
-                                {line.newLine ?? ''}
-                              </span>
-                              <span className="git-wb-op">
-                                {line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}
-                              </span>
-                              <span className="git-wb-code selectable">{line.text}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
+                <GitDiffBody
+                  diff={diff}
+                  activeFile={activeFile}
+                  diffLoading={diffLoading}
+                  viewingStagedDiff={viewingStagedDiff}
+                  busy={busy}
+                  emptyLabel={t('git.workbench.diffEmpty')}
+                  stageHunkLabel={t('git.workbench.stageHunk')}
+                  unstageHunkLabel={t('git.workbench.unstageHunk')}
+                  onStageOrUnstageHunk={handleStageOrUnstageHunk}
+                />
               </>
             ) : (
               <div className="git-wb-empty">{t('git.workbench.diffEmpty')}</div>

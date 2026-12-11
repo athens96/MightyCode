@@ -72,6 +72,14 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 # MC-184: the bot memory search index (`<data>/bot-memory/index.sqlite`, FTS5): the same crate, version and bundled SQLite as
 # mighty-history's, so nothing new is built.
 rusqlite = { version = "0.37", features = ["bundled"] }
+# MC-178: OS-event folder watching (FSEvents / ReadDirectoryChangesW / inotify, no busy polling) and SSRF-checked HTTP(S) web/RSS
+# fetching (reusing the hyper + native-tls stack already in Cargo.lock through mighty-remote / mighty-platform-macos).
+notify = "8"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+native-tls = "0.2"
+tokio-native-tls = "0.3"
 
 # The OS's implementation of the ports: chosen here and in src/platform.rs, nowhere else.
 [target.'cfg(windows)'.dependencies]

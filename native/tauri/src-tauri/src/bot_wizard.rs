@@ -18,18 +18,74 @@
 //! template's. Another bot's request failing may wake one (`extra[].on`), and a MightyWork project's tasks may be added
 //! (`kind: mightywork`, the preset's MCP source).
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use mighty_core::automation::condition::{Condition, Op};
+use mighty_core::automation::folder_watch;
 use mighty_core::automation::mcp_watch;
 use mighty_core::automation::policy::{OncePer, Policy};
 use mighty_core::automation::spec::{ActionKind, BotOutcome, GitHubEvent, TriggerSource, With};
+use mighty_core::automation::web_watch::{self, WebMode};
+use mighty_core::bot_risk::EasyPermission;
 use mighty_core::bot_spec::{BotSchedule, BotSpec, BotTrigger};
 use mighty_core::locale::Locale;
 use serde_json::{Value, json};
 
 use crate::host::{Host, Registry};
 use crate::methods::text as arg;
+
+/// MC-179 review #7: host-side registry of folders explicitly approved via the native OS folder picker (or wizard Dry Run),
+/// so `botWizardCreate` never trusts arbitrary `pickedFolder` paths sent by the web page.
+const APPROVED_PICKED_TTL: Duration = Duration::from_secs(30 * 60);
+const APPROVED_PICKED_MAX: usize = 32;
+static APPROVED_PICKED_FOLDERS: LazyLock<Mutex<VecDeque<(PathBuf, Instant)>>> = LazyLock::new(Default::default);
+
+fn canonical_existing_dir(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return None;
+    }
+    let canon = std::fs::canonicalize(path).ok()?;
+    canon.is_dir().then_some(canon)
+}
+
+/// Records a folder returned by the native OS folder picker so a subsequent wizard Dry Run or `botWizardCreate` may reuse it.
+pub fn remember_picked_folder(path: &Path) {
+    let Some(canon) = canonical_existing_dir(path) else { return };
+    let now = Instant::now();
+    let mut list = APPROVED_PICKED_FOLDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    list.retain(|(p, at)| now.duration_since(*at) <= APPROVED_PICKED_TTL && p != &canon);
+    list.push_back((canon, now));
+    while list.len() > APPROVED_PICKED_MAX {
+        list.pop_front();
+    }
+}
+
+/// Validates a `pickedFolder` string from the page against the host-recorded picker registry (never trusting unapproved paths).
+pub fn is_approved_picked_folder(raw: &str) -> Option<PathBuf> {
+    let canon = canonical_existing_dir(Path::new(raw))?;
+    let now = Instant::now();
+    let mut list = APPROVED_PICKED_FOLDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    list.retain(|(_, at)| now.duration_since(*at) <= APPROVED_PICKED_TTL);
+    list.iter().any(|(p, _)| p == &canon).then_some(canon)
+}
+
+/// Consumes a host-approved `pickedFolder` for `botWizardCreate`.
+pub fn take_approved_picked_folder(raw: &str) -> Option<PathBuf> {
+    let canon = canonical_existing_dir(Path::new(raw))?;
+    let now = Instant::now();
+    let mut list = APPROVED_PICKED_FOLDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    list.retain(|(_, at)| now.duration_since(*at) <= APPROVED_PICKED_TTL);
+    let pos = list.iter().position(|(p, _)| p == &canon)?;
+    list.remove(pos);
+    Some(canon)
+}
 
 /// What a template needs from the person beyond a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,11 +279,19 @@ pub struct TemplateDef {
     pub examples: &'static [ExampleDef],
     /// MC-101: the event values its request may use (`{{pr.title}}`), shown under the 요청 box; none for a schedule.
     pub vars: &'static [&'static str],
+    /// MC-176/177: safe default permission preset applied by quick create and suggested for this template.
+    pub default_preset: EasyPermission,
 }
 
-/// The gallery's categories, in order (MC-101: four for the ten templates).
-pub const CATEGORIES: [&str; 4] =
-    ["bot.wizard.category.review", "bot.wizard.category.release", "bot.wizard.category.watch", "bot.wizard.category.other"];
+/// The gallery's categories, in order (MC-176: everyday categories first, then developer categories).
+pub const CATEGORIES: [&str; 6] = [
+    "bot.wizard.category.docs",
+    "bot.wizard.category.research",
+    "bot.wizard.category.review",
+    "bot.wizard.category.release",
+    "bot.wizard.category.watch",
+    "bot.wizard.category.other",
+];
 
 /// MC-101: the values a pull request's event carries, and every trigger's envelope subject.
 const PR_VARS: &[&str] = &["pr.title", "pr.author", "pr.url", "pr.branch", "pr.number", "event.subject"];
@@ -236,8 +300,145 @@ const LOOP_VARS: &[&str] = &["data.title", "data.workspace", "data.baseBranch", 
 /// MC-101: the values a MightyWork task's event carries.
 const TASK_VARS: &[&str] = &["task.key", "task.title", "task.version", "task.url", "event.subject"];
 
-/// The templates, in the gallery's order (빈 봇 last). MC-101: ten, the near-duplicates folded into a kept one's examples.
-pub const TEMPLATES: [TemplateDef; 11] = [
+/// The templates, in the gallery's order (MC-176: everyday templates first, developer templates next, 빈 봇 last).
+pub const TEMPLATES: [TemplateDef; 18] = [
+    // MC-176: everyday templates for both developers and non-developers.
+    TemplateDef {
+        id: "meetingNotes",
+        icon: "📝",
+        category: "bot.wizard.category.docs",
+        label: "bot.template.meetingNotes",
+        what: "bot.template.meetingNotes.what",
+        instructions: "bot.template.meetingNotes.instructions",
+        prompt: "",
+        needs: Needs::Nothing,
+        jobs: &[],
+        examples: &[],
+        vars: &[],
+        default_preset: EasyPermission::ReadOnly,
+    },
+    TemplateDef {
+        id: "folderOrganize",
+        icon: "🗂",
+        category: "bot.wizard.category.docs",
+        label: "bot.template.folderOrganize",
+        what: "bot.template.folderOrganize.what",
+        instructions: "bot.template.folderOrganize.instructions",
+        prompt: "bot.template.folderOrganize.prompt",
+        needs: Needs::Nothing,
+        jobs: &[JobDef::Cron("0 18 * * 5", "bot.wizard.when.friday18")],
+        examples: &[],
+        vars: &[],
+        default_preset: EasyPermission::FolderOnly,
+    },
+    TemplateDef {
+        id: "expenseTable",
+        icon: "🧾",
+        category: "bot.wizard.category.docs",
+        label: "bot.template.expenseTable",
+        what: "bot.template.expenseTable.what",
+        instructions: "bot.template.expenseTable.instructions",
+        prompt: "",
+        needs: Needs::Nothing,
+        jobs: &[],
+        examples: &[],
+        vars: &[],
+        default_preset: EasyPermission::FolderOnly,
+    },
+    TemplateDef {
+        id: "writingHelper",
+        icon: "✍️",
+        category: "bot.wizard.category.docs",
+        label: "bot.template.writingHelper",
+        what: "bot.template.writingHelper.what",
+        instructions: "bot.template.writingHelper.instructions",
+        prompt: "",
+        needs: Needs::Nothing,
+        jobs: &[],
+        examples: &[
+            ExampleDef {
+                id: "writingPolish",
+                label: "bot.template.writingHelper",
+                instructions: "bot.template.writingHelper.instructions",
+                prompt: "",
+            },
+            ExampleDef {
+                id: "writingEmail",
+                label: "bot.example.writingEmail",
+                instructions: "bot.example.writingEmail.instructions",
+                prompt: "",
+            },
+            ExampleDef {
+                id: "writingTranslate",
+                label: "bot.example.writingTranslate",
+                instructions: "bot.example.writingTranslate.instructions",
+                prompt: "",
+            },
+        ],
+        vars: &[],
+        default_preset: EasyPermission::ReadOnly,
+    },
+    TemplateDef {
+        id: "studyNotes",
+        icon: "📚",
+        category: "bot.wizard.category.docs",
+        label: "bot.template.studyNotes",
+        what: "bot.template.studyNotes.what",
+        instructions: "bot.template.studyNotes.instructions",
+        prompt: "",
+        needs: Needs::Nothing,
+        jobs: &[],
+        examples: &[],
+        vars: &[],
+        default_preset: EasyPermission::ReadOnly,
+    },
+    TemplateDef {
+        id: "dailyBriefing",
+        icon: "☀️",
+        category: "bot.wizard.category.research",
+        label: "bot.template.dailyBriefing",
+        what: "bot.template.dailyBriefing.what",
+        instructions: "bot.example.dailyMorning.instructions",
+        prompt: "bot.example.dailyMorning.prompt",
+        needs: Needs::Nothing,
+        jobs: &[JobDef::Cron("0 8 * * 1-5", "bot.wizard.when.weekdays8")],
+        examples: &[
+            ExampleDef {
+                id: "dailyMorning",
+                label: "bot.example.dailyMorning",
+                instructions: "bot.example.dailyMorning.instructions",
+                prompt: "bot.example.dailyMorning.prompt",
+            },
+            ExampleDef {
+                id: "dailyWrapUp",
+                label: "bot.example.dailyWrapUp",
+                instructions: "bot.example.dailyWrapUp.instructions",
+                prompt: "bot.example.dailyWrapUp.prompt",
+            },
+            ExampleDef {
+                id: "dailyWeekly",
+                label: "bot.example.dailyWeekly",
+                instructions: "bot.example.dailyWeekly.instructions",
+                prompt: "bot.example.dailyWeekly.prompt",
+            },
+        ],
+        vars: &[],
+        default_preset: EasyPermission::ReadOnly,
+    },
+    TemplateDef {
+        id: "topicBriefing",
+        icon: "📰",
+        category: "bot.wizard.category.research",
+        label: "bot.template.topicBriefing",
+        what: "bot.template.topicBriefing.what",
+        instructions: "bot.template.topicBriefing.instructions",
+        prompt: "bot.template.topicBriefing.prompt",
+        needs: Needs::Nothing,
+        jobs: &[JobDef::Cron("0 9 * * 1-5", "bot.wizard.when.weekdays9")],
+        examples: &[],
+        vars: &[],
+        default_preset: EasyPermission::ReadOnly,
+    },
     TemplateDef {
         id: "prReviewer",
         icon: "🔍",
@@ -266,6 +467,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
             },
         ],
         vars: PR_VARS,
+        default_preset: EasyPermission::ReadOnly,
     },
     // MC-101: PR merged, a security check by default; docs keeper an example.
     TemplateDef {
@@ -293,6 +495,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
             },
         ],
         vars: PR_VARS,
+        default_preset: EasyPermission::ReadOnly,
     },
     TemplateDef {
         id: "issueTriage",
@@ -306,6 +509,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
         jobs: &[JobDef::Github(GitHubEvent::IssueOpened, "bot.wizard.when.issueOpened")],
         examples: &[],
         vars: &["issue.title", "issue.author", "issue.url", "issue.number", "event.subject"],
+        default_preset: EasyPermission::ReadOnly,
     },
     // MC-99: the recipes.
     TemplateDef {
@@ -320,6 +524,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
         jobs: &[JobDef::Recipe(Recipe::CiDevelop, "bot.wizard.when.ciFailedMain")],
         examples: &[],
         vars: &["ci.name", "ci.branch", "ci.title", "ci.url", "event.subject"],
+        default_preset: EasyPermission::FolderOnly,
     },
     TemplateDef {
         id: "afterRelease",
@@ -346,6 +551,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
             },
         ],
         vars: &["data.version", "event.subject"],
+        default_preset: EasyPermission::ReadOnly,
     },
     // MC-236: a merged loop asks for the main project's release check.
     TemplateDef {
@@ -360,6 +566,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
         jobs: &[JobDef::Recipe(Recipe::LoopRelease, "bot.wizard.when.loopMerged")],
         examples: &[],
         vars: LOOP_VARS,
+        default_preset: EasyPermission::ReadOnly,
     },
     TemplateDef {
         id: "mwRelease",
@@ -373,6 +580,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
         jobs: &[JobDef::Recipe(Recipe::Release, "bot.wizard.when.releaseTodo")],
         examples: &[],
         vars: TASK_VARS,
+        default_preset: EasyPermission::ReadOnly,
     },
     TemplateDef {
         id: "mwDevelop",
@@ -386,6 +594,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
         jobs: &[JobDef::Recipe(Recipe::TaskDevelop, "bot.wizard.when.devTodo")],
         examples: &[],
         vars: TASK_VARS,
+        default_preset: EasyPermission::FolderOnly,
     },
     // MC-101: a schedule, weekdays at 9:00 (its time changed in the 언제 step); the morning briefing by default, the other
     // scheduled jobs its examples.
@@ -456,6 +665,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
             },
         ],
         vars: &[],
+        default_preset: EasyPermission::ReadOnly,
     },
     TemplateDef {
         id: "siteWatch",
@@ -469,6 +679,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
         jobs: &[JobDef::Standing("bot.wizard.when.standing")],
         examples: &[],
         vars: &["check.command", "check.output", "check.exit", "event.subject"],
+        default_preset: EasyPermission::ReadOnly,
     },
     // MC-101: no schedule or trigger; the codebase guide an example.
     TemplateDef {
@@ -483,6 +694,7 @@ pub const TEMPLATES: [TemplateDef; 11] = [
         jobs: &[],
         examples: &[ExampleDef { id: "guide", label: "bot.example.guide", instructions: "bot.example.guide.instructions", prompt: "" }],
         vars: &[],
+        default_preset: EasyPermission::ReadOnly,
     },
 ];
 
@@ -504,6 +716,18 @@ pub enum Extra {
     Event { name: String, prompt: String, rule: Option<Rule> },
     /// MC-104: a MightyWork project's tasks (`project`, its key), through the MightyWork preset's MCP source.
     Mightywork { project: String, prompt: String, rule: Option<Rule> },
+    /// MC-178: a local folder watched for added or changed files (drop-zone automation).
+    Folder { path: Option<String>, patterns: Vec<String>, debounce_secs: u32, recursive: bool, prompt: String, rule: Option<Rule> },
+    /// MC-178: a web page or RSS/Atom feed watched periodically without shell commands.
+    Web {
+        url: String,
+        mode: WebMode,
+        every_minutes: u32,
+        selector: Option<String>,
+        keywords: Vec<String>,
+        prompt: String,
+        rule: Option<Rule>,
+    },
 }
 
 impl Extra {
@@ -561,6 +785,50 @@ impl Extra {
                 }
                 Ok(Extra::Mightywork { project, prompt, rule })
             }
+            "folder" => {
+                let path = Some(text("path")).filter(|p| !p.is_empty());
+                let patterns: Vec<String> = match value.get("patterns") {
+                    Some(Value::Array(items)) => {
+                        items.iter().filter_map(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect()
+                    }
+                    Some(Value::String(raw)) => raw.split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect(),
+                    _ => vec![],
+                };
+                let debounce_secs = value
+                    .get("debounceSecs")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(folder_watch::DEFAULT_DEBOUNCE_SECS);
+                let recursive = value.get("recursive").and_then(Value::as_bool).unwrap_or(false);
+                if folder_watch::validate(path.as_deref(), &patterns, debounce_secs).is_err() {
+                    return Err("bot.wizard.folder.invalid");
+                }
+                Ok(Extra::Folder { path, patterns, debounce_secs, recursive, prompt, rule })
+            }
+            "web" => {
+                let url = text("url");
+                let mode = WebMode::parse(&text("mode")).unwrap_or(WebMode::Auto);
+                let every_minutes = value
+                    .get("everyMinutes")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(web_watch::DEFAULT_WEB_MINUTES);
+                let selector = Some(text("selector")).filter(|s| !s.is_empty());
+                let keywords: Vec<String> = match value.get("keywords") {
+                    Some(Value::Array(items)) => {
+                        items.iter().filter_map(Value::as_str).map(str::trim).filter(|k| !k.is_empty()).map(str::to_string).collect()
+                    }
+                    Some(Value::String(raw)) => raw.split(',').map(str::trim).filter(|k| !k.is_empty()).map(str::to_string).collect(),
+                    _ => vec![],
+                };
+                if web_watch::validate_url(&url).is_err() {
+                    return Err("bot.wizard.web.invalidUrl");
+                }
+                if web_watch::validate(&url, every_minutes, selector.as_deref(), &keywords).is_err() {
+                    return Err("bot.wizard.web.invalid");
+                }
+                Ok(Extra::Web { url, mode, every_minutes, selector, keywords, prompt, rule })
+            }
             _ => Err("bot.wizard.notMade"),
         }
     }
@@ -571,7 +839,9 @@ impl Extra {
             | Extra::Github { prompt, .. }
             | Extra::Bot { prompt, .. }
             | Extra::Event { prompt, .. }
-            | Extra::Mightywork { prompt, .. } => prompt,
+            | Extra::Mightywork { prompt, .. }
+            | Extra::Folder { prompt, .. }
+            | Extra::Web { prompt, .. } => prompt,
         }
     }
 
@@ -579,9 +849,12 @@ impl Extra {
     fn rule(&self) -> Option<&Rule> {
         match self {
             Extra::Schedule { .. } => None,
-            Extra::Github { rule, .. } | Extra::Bot { rule, .. } | Extra::Event { rule, .. } | Extra::Mightywork { rule, .. } => {
-                rule.as_ref()
-            }
+            Extra::Github { rule, .. }
+            | Extra::Bot { rule, .. }
+            | Extra::Event { rule, .. }
+            | Extra::Mightywork { rule, .. }
+            | Extra::Folder { rule, .. }
+            | Extra::Web { rule, .. } => rule.as_ref(),
         }
     }
 }
@@ -626,7 +899,12 @@ impl TemplateDef {
         let command = command.trim();
         // MC-101: the 지침과 요청 step's request, else the template's.
         let main = Some(choices.prompt.trim()).filter(|p| !p.is_empty());
-        let prompt = || main.map_or_else(|| locale.get(self.prompt), str::to_string);
+        let prompt = || {
+            main.map_or_else(
+                || if self.blank() || self.prompt.is_empty() { String::new() } else { locale.get(self.prompt) },
+                str::to_string,
+            )
+        };
         let mut spec = BotSpec { instructions: (!self.blank()).then(|| locale.get(self.instructions)), ..BotSpec::default() };
         for (index, job) in self.jobs.iter().enumerate() {
             if on.is_some_and(|on| !on.get(index).copied().unwrap_or(true)) {
@@ -666,10 +944,27 @@ impl TemplateDef {
                 Extra::Bot { bot, on, .. } => TriggerSource::Bot { bot: bot.clone(), on: vec![*on] },
                 Extra::Event { name, .. } => TriggerSource::Event { name: name.clone() },
                 Extra::Mightywork { project, .. } => mightywork_source(project),
+                Extra::Folder { path, patterns, debounce_secs, recursive, .. } => TriggerSource::Folder {
+                    path: path.clone(),
+                    patterns: patterns.clone(),
+                    debounce_secs: *debounce_secs,
+                    recursive: *recursive,
+                },
+                Extra::Web { url, mode, every_minutes, selector, keywords, .. } => TriggerSource::Web {
+                    url: url.clone(),
+                    mode: *mode,
+                    every_minutes: *every_minutes,
+                    selector: selector.clone(),
+                    keywords: keywords.clone(),
+                },
             };
+            let is_folder = matches!(on, TriggerSource::Folder { .. });
             let mut trigger = BotTrigger::ask(on, prompt);
             if let Some(rule) = extra.rule() {
                 rule.apply(&mut trigger);
+            }
+            if is_folder && trigger.policy.once_per.is_none() {
+                trigger.policy.once_per = Some(OncePer::Subject);
             }
             spec.triggers.push(trigger);
         }
@@ -726,8 +1021,10 @@ fn model(host: &Arc<Host>) -> Value {
                     Needs::Project => "project",
                 },
                 "commandHint": match t.needs { Needs::Command(hint) => locale.get(hint), _ => String::new() },
-                // MC-79: the request its jobs send, shown where the person may write another (none for 빈 봇).
-                "prompt": if t.blank() { String::new() } else { locale.get(t.prompt) },
+                // MC-79: the request its jobs send, shown where the person may write another (none for 빈 봇 or on-call templates).
+                "prompt": if t.blank() || t.prompt.is_empty() { String::new() } else { locale.get(t.prompt) },
+                // MC-176/177: recommended safe permission preset for quick create.
+                "defaultPreset": t.default_preset.id(),
                 // MC-101: its examples (each its instructions and request in the app's language) and the values a request may use.
                 "examples": t.examples.iter().map(|e| json!({
                     "id": e.id,
@@ -787,6 +1084,15 @@ fn model(host: &Arc<Host>) -> Value {
                 "permissions": mighty_core::normalize::permission_modes(p)
                     .iter()
                     .map(|m| json!({ "value": m, "label": mighty_composer::runtime::permission_label(p, m, &locale) }))
+                    .collect::<Vec<_>>(),
+                "easyPermissions": EasyPermission::ALL
+                    .iter()
+                    .map(|preset| json!({
+                        "id": preset.id(),
+                        "mode": preset.mode_for(p),
+                        "label": locale.get(preset.label_key()),
+                        "hint": locale.get(preset.hint_key()),
+                    }))
                     .collect::<Vec<_>>(),
             })
         })
@@ -864,9 +1170,9 @@ async fn create(host: &Arc<Host>, args: &Value) -> Value {
     if !watches_workspace && repo.is_empty() && extra.iter().any(|e| matches!(e, Extra::Github { repo: None, .. })) {
         return json!({ "error": locale.get("bot.wizard.repo.needed") });
     }
-    // MC-101: the 지침과 요청 step's request, every job's (a blank bot's added jobs need it or their own).
+    // MC-101: the 지침과 요청 step's request, every job's (a blank or on-call bot's added jobs need it or their own).
     let prompt = text("prompt");
-    if template.blank() && prompt.is_empty() && extra.iter().any(|e| e.prompt().is_empty()) {
+    if (template.blank() || template.prompt.is_empty()) && prompt.is_empty() && extra.iter().any(|e| e.prompt().is_empty()) {
         return json!({ "error": locale.get("bot.wizard.job.needsPrompt") });
     }
     let choices = JobChoices {
@@ -898,10 +1204,19 @@ async fn create(host: &Arc<Host>, args: &Value) -> Value {
             spec.usage_limit_fallback = Some(fallback);
         }
     }
-    if spec.workspace.is_none() && spec.folder.is_none() && args.get("pickFolder").and_then(Value::as_bool) == Some(true) {
-        match crate::frame::pick_folder_path(host).await {
-            Some(folder) => spec.folder = Some(folder.to_string_lossy().to_string()),
-            None => return json!({ "cancelled": true }),
+    let picked_folder = Some(text("pickedFolder")).filter(|p| !p.is_empty());
+    if spec.workspace.is_none() && spec.folder.is_none() {
+        // MC-179 review #7: accept `pickedFolder` ONLY if the host previously recorded it from the native picker / wizard Dry Run.
+        if let Some(approved) = picked_folder.as_deref().and_then(take_approved_picked_folder) {
+            spec.folder = Some(approved.to_string_lossy().to_string());
+        } else if args.get("pickFolder").and_then(Value::as_bool) == Some(true) {
+            match crate::frame::pick_folder_path(host).await {
+                Some(folder) => {
+                    remember_picked_folder(&folder);
+                    spec.folder = Some(folder.to_string_lossy().to_string());
+                }
+                None => return json!({ "cancelled": true }),
+            }
         }
     }
     let handle = match crate::bot::create_from_spec(host, &spec).await {
@@ -910,7 +1225,26 @@ async fn create(host: &Arc<Host>, args: &Value) -> Value {
     };
     let pane = host.view().snapshot.bot_pane(&handle).map(|p| p.id().to_string());
     let Some(pane) = pane else { return json!({ "error": "the bot was made but its pane is gone" }) };
-    if args.get("greet").and_then(Value::as_bool) == Some(true) {
+    // MC-179: "이대로 실제 실행" from the wizard's Dry Run result creates the bot and runs its task once right away.
+    if args.get("runNow").and_then(Value::as_bool) == Some(true) {
+        let first_job = crate::automation::jobs_of_bot(&handle).into_iter().next();
+        if let Some(job) = first_job {
+            if let Err(words) = crate::automation::run_now_once_outcome(host, &job.key).await {
+                host.log.line(&format!("bot wizard: @{handle}'s first run did not start: {words}"));
+            }
+        } else {
+            let direct = spec
+                .schedules
+                .first()
+                .map(|s| s.prompt.clone())
+                .or_else(|| spec.triggers.first().map(|t| t.prompt.clone()))
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or_else(|| if prompt.trim().is_empty() { locale.get("bot.wizard.greetPrompt") } else { prompt.clone() });
+            if let Err((_, words)) = crate::phone::control_send(host, &pane, &direct).await {
+                host.log.line(&format!("bot wizard: @{handle}'s direct run was not sent: {words}"));
+            }
+        }
+    } else if args.get("greet").and_then(Value::as_bool) == Some(true) {
         let greeting = locale.get("bot.wizard.greetPrompt");
         if let Err((_, words)) = crate::phone::control_send(host, &pane, &greeting).await {
             host.log.line(&format!("bot wizard: @{handle}'s greeting was not sent: {words}"));
@@ -948,7 +1282,8 @@ mod tests {
                 }
                 if !t.blank() {
                     assert!(
-                        !locale.get(t.instructions).starts_with("bot.") && !locale.get(t.prompt).starts_with("bot."),
+                        !locale.get(t.instructions).starts_with("bot.")
+                            && (t.prompt.is_empty() || !locale.get(t.prompt).starts_with("bot.")),
                         "{} in {language}",
                         t.id
                     );
@@ -963,14 +1298,21 @@ mod tests {
         assert!(CATEGORIES.iter().all(|c| TEMPLATES.iter().any(|t| t.category == *c)), "no category is empty");
     }
 
-    /// MC-101: the templates (eleven with MC-236's), each a trigger or schedule of its own; every example has its words in every language, the
-    /// template's own first, and its request uses only the values its template's events carry (a schedule's none at all).
+    /// MC-101 / MC-176: everyday + developer templates, each a trigger, schedule or on-call workflow of its own; every example has
+    /// its words in every language, the template's own first, and its request uses only the values its template's events carry.
     #[test]
     fn the_examples_have_their_words_and_use_only_their_events_values() {
         let ids: Vec<_> = TEMPLATES.iter().map(|t| t.id).collect();
         assert_eq!(
             ids,
             [
+                "meetingNotes",
+                "folderOrganize",
+                "expenseTable",
+                "writingHelper",
+                "studyNotes",
+                "dailyBriefing",
+                "topicBriefing",
                 "prReviewer",
                 "afterMerge",
                 "issueTriage",
@@ -1006,9 +1348,15 @@ mod tests {
                         assert!(!locale.get(key).starts_with("bot."), "{key} has its words in {language}");
                     }
                 }
+                for preset in EasyPermission::ALL {
+                    assert!(!locale.get(preset.label_key()).starts_with("bot."), "{} in {language}", preset.label_key());
+                    assert!(!locale.get(preset.hint_key()).starts_with("bot."), "{} in {language}", preset.hint_key());
+                }
             }
         }
         assert_eq!(template("routine").unwrap().examples.len(), 9);
+        assert_eq!(template("dailyBriefing").unwrap().examples.len(), 3);
+        assert_eq!(template("writingHelper").unwrap().examples.len(), 3);
         assert!(["briefing", "taskKeeper", "perfWatch"].iter().all(|id| template(id).is_none()), "folded into routine");
     }
 
@@ -1268,5 +1616,68 @@ mod tests {
             assert!(LOOP_VARS.contains(&token), "{token} is not a value a loop event carries");
         }
         assert_eq!(template.jobs[0].source(), json!({ "kind": "event", "name": "loop.merged" }));
+    }
+
+    /// Review #7: `botWizardCreate` never trusts arbitrary `pickedFolder` paths from the page.
+    #[test]
+    fn picked_folder_registry_rejects_unapproved_paths_and_accepts_host_recorded_dirs() {
+        let dir = std::env::temp_dir().join(format!("mighty-picked-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_str = dir.to_string_lossy().to_string();
+
+        assert!(is_approved_picked_folder(&dir_str).is_none());
+        assert!(take_approved_picked_folder(&dir_str).is_none());
+        assert!(take_approved_picked_folder("relative/path").is_none());
+        assert!(take_approved_picked_folder("/nonexistent-mighty-dir-xyz").is_none());
+
+        remember_picked_folder(&dir);
+        assert!(is_approved_picked_folder(&dir_str).is_some());
+        let approved = take_approved_picked_folder(&dir_str).expect("host-recorded dir accepted");
+        assert_eq!(approved, std::fs::canonicalize(&dir).unwrap());
+        assert!(take_approved_picked_folder(&dir_str).is_none(), "consumed after creation");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// MC-178: folder drop-zone (defaulting `oncePer: subject`) and web/RSS triggers added in the wizard's 언제 step.
+    #[test]
+    fn folder_and_web_extra_triggers_build_valid_specs() {
+        let locale = Locale::new("ko");
+        let folder = Extra::read(&json!({
+            "kind": "folder",
+            "path": "inbox",
+            "patterns": ["*.pdf", "*.png"],
+            "debounceSecs": 5,
+            "recursive": true,
+            "prompt": "영수증 정리 {{file.name}}"
+        }))
+        .unwrap();
+        let web = Extra::read(&json!({
+            "kind": "web",
+            "url": "https://example.com/feed.xml",
+            "mode": "feed",
+            "everyMinutes": 30,
+            "selector": "",
+            "keywords": ["릴리스"],
+            "prompt": "요약 {{web.title}}"
+        }))
+        .unwrap();
+        assert_eq!(Extra::read(&json!({ "kind": "web", "url": "http://127.0.0.1/" })), Err("bot.wizard.web.invalidUrl"));
+        assert_eq!(Extra::read(&json!({ "kind": "folder", "path": "../escape" })), Err("bot.wizard.folder.invalid"));
+
+        let spec = template("blank").unwrap().spec_with(&locale, "", "", &JobChoices { extra: &[folder, web], ..JobChoices::default() });
+        spec.validate(&mighty_core::wire::PROVIDERS, mighty_core::normalize::permission_modes).unwrap();
+        assert_eq!(spec.triggers.len(), 2);
+        assert_eq!(spec.triggers[0].policy.once_per, Some(OncePer::Subject), "folder trigger defaults oncePer: subject");
+        assert!(matches!(
+            &spec.triggers[0].on,
+            TriggerSource::Folder { path: Some(p), patterns, debounce_secs: 5, recursive: true }
+                if p == "inbox" && patterns == &vec!["*.pdf".to_string(), "*.png".to_string()]
+        ));
+        assert!(matches!(
+            &spec.triggers[1].on,
+            TriggerSource::Web { url, mode: WebMode::Feed, every_minutes: 30, keywords, .. }
+                if url == "https://example.com/feed.xml" && keywords == &vec!["릴리스".to_string()]
+        ));
     }
 }

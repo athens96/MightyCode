@@ -248,9 +248,18 @@ describe('the running card (B + A)', () => {
       // MC-306: the group summary's words, `{count}` left for the module.
       groupTasks: '작업 {count}개',
       groupAttention: '확인 필요 {count}',
+      // MC-312: the digest Live Update's words.
+      digestTitle: '작업 {count}개 진행 중',
+      digestChip: '{count}개',
+      digestChipAttention: '확인 {count}',
     });
     // The payload carries ids, never a pairing's secrets.
     expect(JSON.stringify(payload)).not.toMatch(/token|pairingKey|secret/i);
+  });
+
+  it('shows the task name without Markdown heading marks (MC-312)', () => {
+    const message = { ...running(), title: '# MC-292: **음성** 입력 2차' };
+    expect(buildLiveProgressSpec(message, 'host-a').title).toBe('MC-292: 음성 입력 2차');
   });
 
   it('draws again when the step list or the buttons change', () => {

@@ -257,13 +257,18 @@ impl PaneEvents for HostEvents {
             return;
         }
         let Some(host) = self.host.upgrade() else { return };
+        if let TerminalMessage::Output { data } = message {
+            let view = host.view();
+            host.push_terminal_output(&view, pane.to_string(), data.clone());
+            return;
+        }
         let json = format!(
             "{{\"kind\":\"terminal\",\"paneId\":{},\"message\":{}}}",
             serde_json::to_string(pane).unwrap_or_default(),
             serde_json::to_string(message).unwrap_or_default()
         );
         let view = host.view();
-        host.push(&view, "terminal", json);
+        host.push_keyed(&view, "terminal", pane.to_string(), json);
     }
 
     fn status(&self, pane: &str, status: &'static str) {

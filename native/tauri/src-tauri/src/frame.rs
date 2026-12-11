@@ -381,11 +381,16 @@ pub(crate) async fn close_session(host: &Arc<Host>, id: &str) -> Result<(), Stri
         return Err(error.to_string());
     }
     let closed = host.view().snapshot.session(id).cloned();
+    let was_bot = closed.as_ref().is_some_and(|p| p.bot.is_some());
     host.view().update(|state| state.sessions_mut().retain(|pane| pane.id() != id))?;
     // A worktree pane's worktree goes with it, or is kept on the workspace when work or children are left (W9-I, C# `ClosePane`).
     crate::pane_worktree::after_close(host, id, closed).await;
     // MC-33: the pane's port forwards go with it.
     crate::ssh::forward::close(host, id, None).await;
+    // MC-178: stop watchers belonging to a deleted bot immediately.
+    if was_bot {
+        crate::automation::triggers::sync(host).await;
+    }
     Ok(())
 }
 

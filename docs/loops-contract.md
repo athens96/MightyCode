@@ -226,19 +226,44 @@ of `pyproject.toml` and `setup.cfg`); and the repository scripts the criteria's 
 the start. A runner config, `.mighty.yaml`, workflow or manifest with a test part that appears during the loop counts as touched
 too (MC-129); a new test file does not.
 
-What git does not list (MC-276): the guard's baseline also keeps `tools`, the programs the criteria's commands could run from
+What git does not list (MC-276, MC-309): the guard's baseline also keeps `tools`, the programs the criteria's commands could run from
 ignored folders, read in the loop's folder (local loops only; SSH loops have none): for each virtual environment place
 (`.venv`, `venv` at the top and in each criterion's folder and those above it) whether it was a venv, and for each one that was its
-`pyvenv.cfg`, every entry of `bin` (Windows `Scripts`) and its packages' startup files that run code (`sitecustomize.py`,
-`usercustomize.py`, a `.pth` with an `import` line: only those lines count, so a `.pth` that names a folder never does); and every
-entry of each `node_modules/.bin` the criteria reach. Each is fingerprinted by its link target and the SHA-256 of what it reaches
-(a FIFO or device is never opened); a venv's small text script is read with its venv's folder and the person's it links to as one
-word, so `uv sync` in the worktree writing its scripts anew for the worktree's Python is no change. Before each check, a command criterion (`command`, `verifyConfig` other than the browser) that
-reaches a difference is not run: it fails with `loop.host.check.toolsChanged`, naming the paths. A difference is a program,
-`pyvenv.cfg` or startup file changed or gone; a venv where there was none (MC-273's `PATH` would put its `bin` first); a new
-startup file; or a new program whose name a check could already run (another place had it at the start, or the check's login
-`PATH` finds it). A new program of another name is a dependency the agent installed and is allowed. The guard lists the same paths
-in `touched` with `protectedChanged`. A baseline saved before this has no `tools`, and nothing is compared.
+`pyvenv.cfg`, every entry of `bin` (Windows `Scripts`), its packages' startup files (`sitecustomize.py`, `usercustomize.py`, a `.pth`
+with an `import` line plus the modules those `import`/`__import__` lines load in `site-packages`, and any `sitecustomize.py`/`usercustomize.py`
+inside a folder added by a `.pth` path line), every `*.dist-info`/`*.egg-info` `entry_points.txt` (`[pytest11]`, plus `[console_scripts]`
+for criteria programs), and the code files listed in `RECORD` for distributions that own a criterion's console script or a `[pytest11]`
+plugin (parsing `RECORD` lazily only for those distributions); and every entry of each `node_modules/.bin` the criteria reach, including
+workspace sub-folder `node_modules/.bin` below each criterion's folder (discovered from `package.json` `workspaces` and
+`pnpm-workspace.yaml` globs when present, otherwise breadth-first up to depth 3, counting only folders with `package.json` or
+`node_modules` up to 20,000 and never descending into `node_modules`, `.git`, `target`, `dist`, `build`, `.venv`, `__pycache__`, or
+symlinks; newly hitting the folder cap during checks is reported as a `workspace-bin` change). For the programs the criteria's commands
+actually run (parsed from command words, wrappers like `npx`/`uv run`, `python -m`, and `npm`/`pnpm`/`yarn` scripts in `package.json`),
+`.bin` shim scripts (pnpm sh, npm/pnpm `.cmd` and `.ps1`) are followed to their target scripts and each owning package's `package.json`,
+`bin`/`main`/`module`/`exports` targets and their folders, and runnable files (`dist/`, or `lib/`/`build/`/`bin/` when `dist/` is absent)
+are hashed, each criterion tool getting its own guaranteed per-package cap (`300` files / `32 MiB`, with a visible pane note
+`loop.host.note.guardPartial` when a criterion tool is hashed partially). When a criterion runs an opaque wrapper (`make`, `sh`/`bash`,
+`tox`, `nox`, `just`, `turbo`, `nx`, `task`, `node <script>`, or an unresolvable `npm`/`pnpm`/`yarn` script) or matches no installed
+program, the guard falls back to hashing all bins on the shared budget (targets first). Other bins in direct-criterion runs keep MC-276
+`.bin`/`bin` fingerprinting so upgrading unrelated dependencies (such as `pip install -U black`) does not false-positive. Each local loop
+criterion check (not plain non-loop verify runs) also runs with a fresh empty temporary `PYTHONPYCACHEPREFIX` directory—removed on a
+blocking thread afterward, with orphaned directories older than one day swept at app start—so forged in-tree `__pycache__/*.pyc` files
+are never read (this adds a small Python stdlib/site-packages recompile cost per loop check because a reusable cache folder could be
+pre-seeded by the agent). Each file is fingerprinted by its link target and the SHA-256 of what it reaches (a FIFO or
+device is never opened); a venv's small text script is read with its venv's folder and the person's it links to as one word, so `uv sync`
+in the worktree writing its scripts anew for the worktree's Python is no change. Before each check, a command criterion (`command`,
+`verifyConfig` other than the browser) that reaches a difference is not run: it fails with `loop.host.check.toolsChanged`, naming each
+path with its change kind (`program`, `package-code`, `shim-target`, `entry-points`, `pth-startup`, `workspace-bin`, `startup`, `venv`,
+`venv-config`). A difference is any tracked file changed or gone; a venv where there was none (MC-273's `PATH` would put its `bin`
+first); a new startup file, `.pth` startup target, or `[pytest11]` plugin; newly hitting the workspace folder cap; or a new program (or
+`[console_scripts]` entry) whose name a check could already run (another place had it at the start, or the check's login `PATH` finds it).
+A new program of another name is a dependency the agent installed and is allowed. The guard counts only tool changes that at least one
+command criterion reaches, listing those labeled paths in `touched` with `protectedChanged`. A baseline saved before MC-276 has no
+`tools` and nothing is compared; one saved before MC-309 (`version: 0`) keeps MC-276 comparison only so resumed loops do not false-positive.
+
+What stays uncovered by `tools` (MC-309): transitive dependencies outside the owning distribution/package of the criteria's own programs
+(for example `pluggy` under Python, or `@vitest/runner` / `@jest/*` under Node), a base interpreter's `sitecustomize.py` outside the
+workspace's virtual environment, and sourceless `.pyc` files or old pytest assertion-rewrite caches.
 
 ## Baseline (MC-128)
 

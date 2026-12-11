@@ -83,6 +83,14 @@ pub fn registry() -> Registry {
         host.ready();
         Ok(Value::Null)
     });
+    methods.add("pageVisibility", |host: Arc<Host>, args| async move {
+        host.set_page_hidden(flag(&args, "hidden"));
+        Ok(Value::Null)
+    });
+    methods.add("resyncSnapshot", |host: Arc<Host>, _| async move {
+        host.resync();
+        Ok(Value::Null)
+    });
     methods.add("shellState", |host: Arc<Host>, _| async move {
         let mut view = host.view();
         Ok(serde_json::to_value(host.shell_model(&mut view)).unwrap_or(Value::Null))
@@ -222,7 +230,10 @@ pub fn registry() -> Registry {
     // MC-144: the bot home panel and 모두 멈춤.
     crate::bot_home::register(&mut methods);
     crate::bot_draft::register(&mut methods);
+    crate::bot_dry_run::register(&mut methods);
+    crate::bot_recipe::register(&mut methods);
     crate::bot_report::register(&mut methods);
+    crate::bot_snapshot::register(&mut methods);
     // MC-184: the bot memory panel (USER.md, the tidy, the search).
     crate::bot_memory::register(&mut methods);
     // MC-186: the bots' skills (SKILL.md) and the proposals made from the person's feedback.

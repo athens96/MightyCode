@@ -146,14 +146,26 @@ pub(crate) async fn start_run(
     if queued {
         request.permission_mode_override = permission_override;
     }
+    // MC-179: capture a non-Git bot folder snapshot synchronously BEFORE sending the request (never mutating `graph_run_id`).
+    let direct_snapshot = crate::bot_snapshot::capture_for_direct_run(host, id, text).await;
     // C# `SendAsync`: the items delegation holds for the pane go with it, ahead of its words, in one run (delegation.rs).
     match crate::delegation::send(&engine, request).await {
         Ok(Some(())) => {
             let made = lock(&receipt);
             Ok(Some((made.entry_id.clone(), made.graph_run_id.clone())))
         }
-        Ok(None) => Ok(None),
-        Err(error) => Err(error.message().to_string()),
+        Ok(None) => {
+            if let Some(snapshot_id) = direct_snapshot {
+                crate::bot_snapshot::discard_direct_run(host, id, &snapshot_id).await;
+            }
+            Ok(None)
+        }
+        Err(error) => {
+            if let Some(snapshot_id) = direct_snapshot {
+                crate::bot_snapshot::discard_direct_run(host, id, &snapshot_id).await;
+            }
+            Err(error.message().to_string())
+        }
     }
 }
 

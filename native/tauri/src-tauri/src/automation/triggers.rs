@@ -73,16 +73,24 @@ fn watches() -> &'static Watches {
 /// The tasks follow the runnable triggers; the listener follows its switch.
 pub async fn sync(host: &Arc<Host>) {
     let jobs = super::jobs();
-    let polled: Vec<&Job> = jobs.iter().filter(|j| j.runnable() && matches!(&j.item, Item::Trigger(t) if t.on.polled())).collect();
+    let polled: Vec<&Job> = jobs
+        .iter()
+        .filter(|j| {
+            j.runnable()
+                && matches!(&j.item, Item::Trigger(t) if t.on.polled())
+                && match &j.item {
+                    // MC-178: local folder & web watchers stop immediately when their bot sleeps or is deleted.
+                    Item::Trigger(t) if matches!(t.on, TriggerSource::Folder { .. } | TriggerSource::Web { .. }) => {
+                        super::folder::bot_watch_active(host, j)
+                    }
+                    _ => true,
+                }
+        })
+        .collect();
     {
+        let desired: Vec<(&str, String)> = polled.iter().map(|j| (j.key.as_str(), watch_shape(j))).collect();
         let mut tasks = lock(&watches().tasks);
-        tasks.retain(|key, (shape, task)| {
-            let keep = polled.iter().any(|j| &j.key == key && &watch_shape(j) == shape);
-            if !keep {
-                task.abort();
-            }
-            keep
-        });
+        retain_active_tasks(&mut tasks, &desired);
         for job in polled {
             if tasks.contains_key(&job.key) {
                 continue;
@@ -107,6 +115,16 @@ pub fn stop_all() {
     }
 }
 
+fn retain_active_tasks(tasks: &mut HashMap<String, (String, tauri::async_runtime::JoinHandle<()>)>, desired: &[(&str, String)]) {
+    tasks.retain(|key, (shape, task)| {
+        let keep = !task.inner().is_finished() && desired.iter().any(|(k, s)| *k == key && s == shape);
+        if !keep {
+            task.abort();
+        }
+        keep
+    });
+}
+
 fn watch_shape(job: &Job) -> String {
     match &job.item {
         Item::Trigger(t) => format!("{}|{}", serde_json::to_string(t).unwrap_or_default(), job.workspace_path),
@@ -119,6 +137,11 @@ const OVER_LOOK: Duration = Duration::from_secs(60);
 
 async fn watch(weak: Weak<Host>, job: Job) {
     let Item::Trigger(trigger) = &job.item else { return };
+    // MC-178: OS-event folder watching starts immediately and stays idle with zero polling timers.
+    if let TriggerSource::Folder { path, patterns, debounce_secs, recursive } = &trigger.on {
+        super::folder::watch(weak, job.clone(), path.clone(), patterns.clone(), *debounce_secs, *recursive).await;
+        return;
+    }
     tokio::time::sleep(FIRST_LOOK).await;
     let mut backoff = Backoff::default();
     loop {
@@ -135,7 +158,9 @@ async fn watch(weak: Weak<Host>, job: Job) {
         let wait = match &trigger.on {
             // MC-144: 모두 멈춤 runs no check and calls no tool; GitHub and Linear are looked at on, so what came meanwhile is known
             // (and noted as skipped) instead of starting all at once afterwards.
-            TriggerSource::Standing { .. } | TriggerSource::Mcp { .. } if super::paused() => Duration::from_secs(60),
+            TriggerSource::Standing { .. } | TriggerSource::Mcp { .. } | TriggerSource::Web { .. } if super::paused() => {
+                Duration::from_secs(60)
+            }
             TriggerSource::Standing { command, every_minutes, daily_cap } => {
                 standing(&host, &job, command, *daily_cap).await;
                 Duration::from_secs(u64::from(*every_minutes) * 60)
@@ -153,8 +178,17 @@ async fn watch(weak: Weak<Host>, job: Job) {
                     }
                 }
             }
-            // A webhook listens; MC-66: an event and a bot chain are fired where they happen.
-            TriggerSource::Webhook { .. } | TriggerSource::Event { .. } | TriggerSource::Bot { .. } => return,
+            // MC-178: no-code web page & RSS/Atom watcher with ETag/Last-Modified and exponential backoff.
+            TriggerSource::Web { url, mode, every_minutes, selector, keywords } => {
+                if !super::folder::bot_watch_active(&host, &job) {
+                    return;
+                }
+                super::web::poll(&host, &job, url, *mode, *every_minutes, selector.as_deref(), keywords).await
+            }
+            // A webhook listens; MC-66: an event and a bot chain are fired where they happen; folder is handled above.
+            TriggerSource::Webhook { .. } | TriggerSource::Event { .. } | TriggerSource::Bot { .. } | TriggerSource::Folder { .. } => {
+                return;
+            }
         };
         drop(host);
         tokio::time::sleep(wait).await;
@@ -426,6 +460,11 @@ pub fn problem_of(key: &str) -> Option<String> {
 
 /// The trigger's source read again, or not: its problem kept for its row, and noted in the event inbox when it is new or changed.
 fn set_problem(host: &Arc<Host>, job: &Job, source: &str, problem: Option<String>) {
+    set_problem_for(host, job, source, "mcp.poll.failed", problem);
+}
+
+/// Shared problem reporter for MCP, Folder, and Web triggers.
+pub(crate) fn set_problem_for(host: &Arc<Host>, job: &Job, source: &str, event_type: &str, problem: Option<String>) {
     let changed = {
         let mut problems = lock(&watches().problems);
         match &problem {
@@ -438,13 +477,13 @@ fn set_problem(host: &Arc<Host>, job: &Job, source: &str, problem: Option<String
     }
     crate::native::touch(host, crate::settings::SURFACE);
     let Some(words) = problem else { return };
-    host.log.line(&format!("automation: MCP trigger '{}': {words}", job.name()));
+    host.log.line(&format!("automation: trigger '{}' ({event_type}): {words}", job.name()));
     let event = TriggerEvent {
         id: format!("unreachable:{}", mighty_core::automation::watch::output_hash(&words)),
         title: words.clone(),
         ..TriggerEvent::default()
     }
-    .with_envelope(source, "mcp.poll.failed", job.name(), None);
+    .with_envelope(source, event_type, job.name(), None);
     crate::event_inbox::unreachable(host, job, &event, &words);
 }
 
@@ -781,5 +820,37 @@ mod tests {
         assert_eq!(old_secret_of(&kept, now).map(|(s, _)| s).as_deref(), Some("old"));
         assert!(old_secret_of(&kept, now + chrono::Duration::hours(2)).is_none());
         assert!(old_secret_of("damaged", now).is_none() && old_secret_of(&kept.replace("old", ""), now).is_none());
+    }
+
+    /// MC-178: a folder watcher that exited early (e.g. missing folder at start) is dropped by sync so it restarts.
+    #[tokio::test]
+    async fn finished_watcher_handle_is_dropped_so_sync_restarts_it() {
+        let mut tasks: HashMap<String, (String, tauri::async_runtime::JoinHandle<()>)> = HashMap::new();
+        let early_exit = tauri::async_runtime::spawn(async {});
+        let still_running = tauri::async_runtime::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        // Wait until the early-exit task finishes.
+        for _ in 0..50 {
+            if early_exit.inner().is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(early_exit.inner().is_finished(), "early-exit watcher should have completed");
+        assert!(!still_running.inner().is_finished(), "healthy watcher should still be running");
+
+        tasks.insert("folder-missing".into(), ("shape-a".into(), early_exit));
+        tasks.insert("folder-healthy".into(), ("shape-b".into(), still_running));
+
+        let desired = vec![("folder-missing", "shape-a".to_string()), ("folder-healthy", "shape-b".to_string())];
+        retain_active_tasks(&mut tasks, &desired);
+
+        assert!(!tasks.contains_key("folder-missing"), "finished watcher must be dropped so sync respawns it");
+        assert!(tasks.contains_key("folder-healthy"), "running watcher with matching shape must stay");
+
+        for (_, (_, handle)) in tasks.drain() {
+            handle.abort();
+        }
     }
 }

@@ -1,0 +1,51 @@
+/* MC-179: non-Git folder snapshot diff/revert box and Dry Run preview card.
+   Uniform 1px borders on all four sides — never a colored left-border stripe. Status uses a small dot (.tone-dot) and text chip. */
+.bot-snapshot-box {
+  display: flex; flex-direction: column; gap: 6px; margin-top: 8px; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--subtle);
+}
+.bot-snapshot-head { display: flex; align-items: center; gap: 6px; font-size: var(--type-small); color: var(--ink2); }
+.bot-snapshot-title { font-weight: 600; color: var(--ink); }
+.bot-snapshot-skip-text { color: var(--ink2); line-height: 1.4; }
+.bot-snapshot-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: var(--type-small); }
+.bot-snapshot-item { display: flex; align-items: flex-start; gap: 6px; line-height: 1.4; }
+.bot-snapshot-path { font-family: var(--font-mono, monospace); font-size: 11.5px; color: var(--ink); overflow-wrap: anywhere; }
+.bot-snapshot-more { color: var(--ink3); font-size: 11.5px; }
+.bot-snapshot-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.bot-snapshot-actions .btn { height: 24px; padding: 0 9px; font-size: var(--type-small); }
+
+.bot-snapshot-chip {
+  flex: none; padding: 1px 6px; border: 1px solid var(--line); border-radius: 9px;
+  font-size: 10.5px; font-weight: 600; line-height: 1.45; white-space: nowrap;
+}
+.bot-snapshot-chip.tone-add { background: var(--done-soft); color: var(--done-text); border-color: transparent; }
+.bot-snapshot-chip.tone-mod { background: var(--wait-soft); color: var(--wait-text); border-color: transparent; }
+.bot-snapshot-chip.tone-move { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); border-color: transparent; }
+.bot-snapshot-chip.tone-del { background: var(--err-soft); color: var(--err-text); border-color: transparent; }
+.bot-snapshot-chip.tone-reverted { background: var(--done-soft); color: var(--done-text); border-color: transparent; }
+.bot-snapshot-chip.tone-preview { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); border-color: transparent; }
+
+.bot-dry-run-card {
+  display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding: 10px 12px;
+  border: 1px solid var(--line-strong); border-radius: 10px; background: var(--card-raised);
+}
+.bot-dry-run-head { display: flex; align-items: center; gap: 6px; font-size: var(--type-small); }
+.bot-dry-run-head b { color: var(--ink); font-size: var(--type-row); }
+.bot-dry-run-meta { color: var(--ink3); font-size: 11px; }
+.bot-dry-run-note { margin: 0; color: var(--ink2); font-size: var(--type-small); line-height: 1.4; }
+.bot-dry-run-warn {
+  display: flex; align-items: center; gap: 6px; margin: 0; padding: 6px 9px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--wait-soft); color: var(--wait-text); font-size: var(--type-small);
+}
+.bot-dry-run-summary { margin: 0; color: var(--ink); font-size: var(--type-row); line-height: 1.45; overflow-wrap: anywhere; }
+.bot-dry-run-section { display: flex; flex-direction: column; gap: 4px; }
+.bot-dry-run-label { color: var(--ink3); font-size: 11px; font-weight: 600; }
+.bot-dry-run-plan { margin: 0; padding-left: 18px; color: var(--ink2); font-size: var(--type-small); line-height: 1.45; }
+.bot-dry-run-plan li { margin: 2px 0; overflow-wrap: anywhere; }
+.bot-dry-run-empty { margin: 0; color: var(--ink3); font-size: var(--type-small); }
+.bot-dry-run-change-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.bot-dry-run-detail { color: var(--ink2); font-size: 11.5px; overflow-wrap: anywhere; }
+.bot-dry-run-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; border-top: 1px solid var(--line); }
+.bot-dry-run-actions .btn { height: 26px; padding: 0 10px; font-size: var(--type-small); }
+.bot-wizard-dry-run-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 2px; }
+.bot-wizard-dry-run-bar small { color: var(--ink3); font-size: var(--type-small); }

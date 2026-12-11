@@ -23,16 +23,34 @@ use serde_json::{Map, Value};
 
 type CachedFields = (Arc<RunSession>, Arc<Map<String, Value>>);
 
+/// Minimum existing `LogEntry::text` byte length before emitting an `appended` suffix delta instead of `replaced`.
+const APPEND_MIN_PREV_LEN: usize = 64;
+
+/// Result of [`Bridge::flush_with_visibility`].
+#[derive(Debug, Default)]
+pub struct FlushReport {
+    pub delta: Option<String>,
+    /// True when at least one hidden pane still has deferred list-only changes waiting for a catch-up flush.
+    pub deferred_hidden: bool,
+    /// True when no top-level state/order/removal changed and every changed pane was an already-running pane with
+    /// list-only changes that cannot alter `ShellModel` (same first activity line).
+    pub only_running_list_changes: bool,
+}
+
 /// What the bridge last sent: the state's revision, the panes by id, their fields, the order, the state's text.
 #[derive(Default)]
 pub struct Bridge {
     sent_revision: Option<u64>,
+    /// MC-301: monotonic wire revision attached to every `snapshot` (`rev`) and `delta` (`rev`, `baseRev`).
+    wire_rev: u64,
     sent_sessions: HashMap<String, Arc<RunSession>>,
     sent_fields: HashMap<String, CachedFields>,
     sent_order: Vec<String>,
     sent_state: Option<String>,
     /// Copy of the non-session fields last sent (`sessions: None`), so pane-only ticks skip `state_json`.
     sent_state_snapshot: Option<AppSnapshot>,
+    /// Hidden panes whose list-only streaming changes were deferred until visible or periodic catch-up.
+    deferred_panes: HashSet<String>,
     #[cfg(test)]
     state_json_calls: usize,
     #[cfg(test)]
@@ -102,8 +120,8 @@ fn same_agent(a: &MightyGraphAgent, b: &MightyGraphAgent) -> bool {
             && same_list(a.response_records.as_deref(), b.response_records.as_deref(), |x, y| x == y)
 }
 
-/// `WebDelta.SameRun`: every field `MightyGraphRun` writes that C# compares.
-pub fn same_run(a: &MightyGraphRun, b: &MightyGraphRun) -> bool {
+/// `WebDelta.SameRun` excluding `root_entries` and `result_entries`, used to emit nested `graphRuns.patched` deltas.
+fn same_run_non_entry_fields(a: &MightyGraphRun, b: &MightyGraphRun) -> bool {
     std::ptr::eq(a, b)
         || a.id == b.id
             && a.input == b.input
@@ -118,11 +136,72 @@ pub fn same_run(a: &MightyGraphRun, b: &MightyGraphRun) -> bool {
             && a.usage == b.usage
             && a.configured_effort == b.configured_effort
             && same_list(a.steps.as_deref(), b.steps.as_deref(), |x, y| x == y)
-            && same_list(a.root_entries.as_deref(), b.root_entries.as_deref(), same_entry)
-            && same_list(a.result_entries.as_deref(), b.result_entries.as_deref(), same_entry)
             && same_list(a.agents.as_deref(), b.agents.as_deref(), same_agent)
             && same_list(a.response_records.as_deref(), b.response_records.as_deref(), |x, y| x == y)
             && a.checkpoints == b.checkpoints
+}
+
+/// `WebDelta.SameRun`: every field `MightyGraphRun` writes that C# compares.
+pub fn same_run(a: &MightyGraphRun, b: &MightyGraphRun) -> bool {
+    std::ptr::eq(a, b)
+        || same_run_non_entry_fields(a, b)
+            && same_list(a.root_entries.as_deref(), b.root_entries.as_deref(), same_entry)
+            && same_list(a.result_entries.as_deref(), b.result_entries.as_deref(), same_entry)
+}
+
+/// MC-301: suffix-only append patch for a streaming `LogEntry` whose text grew while its other fields stayed the same.
+struct EntryAppend<'a> {
+    id: &'a str,
+    suffix: &'a str,
+    timestamp: Option<&'a str>,
+}
+
+fn entry_text_append<'a>(prev: &LogEntry, next: &'a LogEntry) -> Option<EntryAppend<'a>> {
+    let id = next.id();
+    if id.is_empty() || prev.id != next.id {
+        return None;
+    }
+    if prev.kind != next.kind || prev.provider != next.provider || prev.activity != next.activity || prev.images != next.images {
+        return None;
+    }
+    let (Some(old_text), Some(new_text)) = (&prev.text, &next.text) else {
+        return None;
+    };
+    if old_text.len() < APPEND_MIN_PREV_LEN {
+        return None;
+    }
+    let suffix = new_text.strip_prefix(old_text.as_str())?;
+    if suffix.is_empty() {
+        return None;
+    }
+    let timestamp = if prev.timestamp == next.timestamp { None } else { Some(next.timestamp.as_deref()?) };
+    Some(EntryAppend { id, suffix, timestamp })
+}
+
+/// True when `next` is a running pane whose last log entry simply appended text after an already-complete first line,
+/// so `ShellModel`'s `make_card` (`last_activity` / `tool` / `activity_is_error`) cannot have changed.
+fn streaming_keeps_shell_card(prev: &RunSession, next: &RunSession) -> bool {
+    if prev.status() != "running" || next.status() != "running" {
+        return false;
+    }
+    let (Some(p_last), Some(n_last)) = (prev.logs().last(), next.logs().last()) else {
+        return false;
+    };
+    if prev.logs().len() != next.logs().len() || p_last.id != n_last.id || p_last.kind != n_last.kind || p_last.activity != n_last.activity
+    {
+        return false;
+    }
+    let (Some(p_text), Some(n_text)) = (&p_last.text, &n_last.text) else {
+        return false;
+    };
+    if !n_text.starts_with(p_text.as_str()) {
+        return false;
+    }
+    let trimmed = p_text.trim_start_matches(['\r', '\n']);
+    let Some(nl) = trimmed.find('\n') else {
+        return false;
+    };
+    !trimmed[..nl].trim().is_empty()
 }
 
 /// `WebDelta.ListChange`.
@@ -227,6 +306,7 @@ pub fn diff<'a, T>(previous: &'a [T], next: &'a [T], id: impl Fn(&T) -> &str, sa
     change
 }
 
+#[cfg(test)]
 fn write_list<T>(out: &mut JsonOut, name: &str, change: &ListChange<T>, each: impl Fn(&mut JsonOut, &T)) {
     out.name(name);
     out.begin_object();
@@ -242,6 +322,134 @@ fn write_list<T>(out: &mut JsonOut, name: &str, change: &ListChange<T>, each: im
             }
             out.end_array();
         }
+    }
+    if let Some(order) = &change.order {
+        out.prop_strings("order", Some(order));
+    }
+    out.end_object();
+}
+
+/// Writes a `LogEntry` list delta, upgrading streaming text-suffix extensions in `replaced` into compact `appended` patches.
+fn write_log_list(out: &mut JsonOut, name: &str, previous: &[LogEntry], change: &ListChange<LogEntry>) {
+    let mut replaced: Vec<&LogEntry> = Vec::new();
+    let mut appended: Vec<EntryAppend<'_>> = Vec::new();
+    if !change.replaced.is_empty() {
+        // Common case: 1 streaming entry at the tail; avoid HashMap allocation unless there are multiple replacements.
+        let prev_by_id: Option<HashMap<&str, &LogEntry>> =
+            (change.replaced.len() > 2).then(|| previous.iter().map(|e| (e.id(), e)).collect());
+        for &entry in &change.replaced {
+            let prev = match &prev_by_id {
+                Some(map) => map.get(entry.id()).copied(),
+                None => previous.iter().rev().find(|e| e.id() == entry.id()),
+            };
+            if let Some(patch) = prev.and_then(|p| entry_text_append(p, entry)) {
+                appended.push(patch);
+            } else {
+                replaced.push(entry);
+            }
+        }
+    }
+    out.name(name);
+    out.begin_object();
+    if change.drop > 0 {
+        out.prop_int("drop", change.drop as i64);
+    }
+    if !replaced.is_empty() {
+        out.name("replaced");
+        out.begin_array();
+        for item in replaced {
+            mighty_core::Wire::write(item, out);
+        }
+        out.end_array();
+    }
+    if !appended.is_empty() {
+        out.name("appended");
+        out.begin_array();
+        for patch in appended {
+            out.begin_object();
+            out.prop_str("id", Some(patch.id));
+            out.prop_str("append", Some(patch.suffix));
+            if let Some(ts) = patch.timestamp {
+                out.prop_str("timestamp", Some(ts));
+            }
+            out.end_object();
+        }
+        out.end_array();
+    }
+    if !change.added.is_empty() {
+        out.name("added");
+        out.begin_array();
+        for item in &change.added {
+            mighty_core::Wire::write(*item, out);
+        }
+        out.end_array();
+    }
+    if let Some(order) = &change.order {
+        out.prop_strings("order", Some(order));
+    }
+    out.end_object();
+}
+
+/// Writes a `MightyGraphRun` list delta, upgrading entry-only run updates into compact `patched` nested list deltas.
+fn write_graph_runs_list(out: &mut JsonOut, name: &str, previous: &[MightyGraphRun], change: &ListChange<MightyGraphRun>) {
+    let mut replaced: Vec<&MightyGraphRun> = Vec::new();
+    let mut patched: Vec<(&MightyGraphRun, &MightyGraphRun)> = Vec::new();
+    if !change.replaced.is_empty() {
+        let prev_by_id: Option<HashMap<&str, &MightyGraphRun>> =
+            (change.replaced.len() > 2).then(|| previous.iter().map(|r| (r.id(), r)).collect());
+        for &run in &change.replaced {
+            let prev = match &prev_by_id {
+                Some(map) => map.get(run.id()).copied(),
+                None => previous.iter().rev().find(|r| r.id() == run.id()),
+            };
+            if let Some(prev) = prev
+                && !run.id().is_empty()
+                && same_run_non_entry_fields(prev, run)
+            {
+                patched.push((prev, run));
+            } else {
+                replaced.push(run);
+            }
+        }
+    }
+    out.name(name);
+    out.begin_object();
+    if change.drop > 0 {
+        out.prop_int("drop", change.drop as i64);
+    }
+    if !replaced.is_empty() {
+        out.name("replaced");
+        out.begin_array();
+        for item in replaced {
+            item.write_with(out, false);
+        }
+        out.end_array();
+    }
+    if !patched.is_empty() {
+        out.name("patched");
+        out.begin_array();
+        for (prev, next) in patched {
+            let root = diff(prev.root_entries(), next.root_entries(), LogEntry::id, same_entry);
+            let result = diff(prev.result_entries(), next.result_entries(), LogEntry::id, same_entry);
+            out.begin_object();
+            out.prop_str("id", Some(next.id()));
+            if !root.empty() {
+                write_log_list(out, "rootEntries", prev.root_entries(), &root);
+            }
+            if !result.empty() {
+                write_log_list(out, "resultEntries", prev.result_entries(), &result);
+            }
+            out.end_object();
+        }
+        out.end_array();
+    }
+    if !change.added.is_empty() {
+        out.name("added");
+        out.begin_array();
+        for item in &change.added {
+            item.write_with(out, false);
+        }
+        out.end_array();
     }
     if let Some(order) = &change.order {
         out.prop_strings("order", Some(order));
@@ -273,10 +481,10 @@ pub fn write(out: &mut JsonOut, previous: &RunSession, before: &Map<String, Valu
         out.prop_strings("unset", Some(&unset));
     }
     if !logs.empty() {
-        write_list(out, "logs", &logs, |out, entry| mighty_core::Wire::write(entry, out));
+        write_log_list(out, "logs", previous.logs(), &logs);
     }
     if !runs.empty() {
-        write_list(out, "graphRuns", &runs, |out, run| run.write_with(out, false));
+        write_graph_runs_list(out, "graphRuns", previous.graph_runs(), &runs);
     }
     out.end_object();
     true
@@ -292,10 +500,10 @@ fn write_lists_only(out: &mut JsonOut, previous: &RunSession, next: &RunSession)
     out.begin_object();
     out.prop_str("id", Some(next.id()));
     if !logs.empty() {
-        write_list(out, "logs", &logs, |out, entry| mighty_core::Wire::write(entry, out));
+        write_log_list(out, "logs", previous.logs(), &logs);
     }
     if !runs.empty() {
-        write_list(out, "graphRuns", &runs, |out, run| run.write_with(out, false));
+        write_graph_runs_list(out, "graphRuns", previous.graph_runs(), &runs);
     }
     out.end_object();
     true
@@ -308,6 +516,15 @@ impl Bridge {
 
     pub fn sent_revision(&self) -> Option<u64> {
         self.sent_revision
+    }
+
+    pub fn has_deferred_hidden(&self) -> bool {
+        !self.deferred_panes.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn wire_rev(&self) -> u64 {
+        self.wire_rev
     }
 
     fn compute_state_json(&mut self, state: &AppSnapshot) -> String {
@@ -326,53 +543,93 @@ impl Bridge {
         Arc::new(fields(session))
     }
 
-    fn remember(&mut self, state: &AppSnapshot, revision: u64, order: Vec<String>, text: Option<String>) {
+    fn remember(&mut self, state: &AppSnapshot, revision: u64, order: Vec<String>, text: Option<String>, deferred: &HashSet<String>) {
         self.sent_revision = Some(revision);
         self.sent_order = order;
         if let Some(text) = text {
             self.sent_state = Some(text);
             self.sent_state_snapshot = Some(without_sessions(state));
         }
-        self.sent_sessions.clear();
+        let mut next_sessions = HashMap::with_capacity(state.sessions().len());
         for session in state.sessions() {
-            self.sent_sessions.insert(session.id().to_string(), session.clone());
+            let id = session.id();
+            if deferred.contains(id)
+                && let Some(prev) = self.sent_sessions.get(id)
+            {
+                next_sessions.insert(id.to_string(), prev.clone());
+                continue;
+            }
+            next_sessions.insert(id.to_string(), session.clone());
         }
+        self.sent_sessions = next_sessions;
         let present = &self.sent_sessions;
         self.sent_fields.retain(|id, _| present.contains_key(id));
+        self.deferred_panes = deferred.iter().filter(|id| present.contains_key(id.as_str())).cloned().collect();
     }
 
-    fn remember_same_order(&mut self, state: &AppSnapshot, revision: u64, changed: &[&Arc<RunSession>], text: Option<String>) {
+    fn remember_same_order(
+        &mut self,
+        state: &AppSnapshot,
+        revision: u64,
+        emitted: &[&Arc<RunSession>],
+        text: Option<String>,
+        deferred: &HashSet<String>,
+    ) {
         self.sent_revision = Some(revision);
         if let Some(text) = text {
             self.sent_state = Some(text);
             self.sent_state_snapshot = Some(without_sessions(state));
         }
-        for session in changed {
+        for session in emitted {
             if let Some(slot) = self.sent_sessions.get_mut(session.id()) {
                 *slot = (*session).clone();
             } else {
                 self.sent_sessions.insert(session.id().to_string(), (*session).clone());
             }
         }
+        self.deferred_panes = deferred.iter().filter(|id| self.sent_sessions.contains_key(id.as_str())).cloned().collect();
     }
 
     /// `SendSnapshot`: the snapshot push, and the state remembered as sent.
     pub fn snapshot(&mut self, state: &AppSnapshot, revision: u64) -> String {
+        self.wire_rev += 1;
         let mut out = JsonOut::new();
         out.begin_object();
         out.prop_str("kind", Some("snapshot"));
+        out.prop_int("rev", self.wire_rev as i64);
         out.name("snapshot");
         out.raw(&page_snapshot(state));
         out.end_object();
         let text = self.compute_state_json(state);
-        self.remember(state, revision, state.sessions().iter().map(|s| s.id().to_string()).collect(), Some(text));
+        self.sent_fields.clear();
+        let empty = HashSet::new();
+        self.remember(state, revision, state.sessions().iter().map(|s| s.id().to_string()).collect(), Some(text), &empty);
         out.finish()
     }
 
+    /// MC-301: full resync snapshot after a revision/delta mismatch, keeping `wire_rev` monotonically increasing.
+    pub fn resync_snapshot(&mut self, state: &AppSnapshot, revision: u64) -> String {
+        self.snapshot(state, revision)
+    }
+
     /// `Flush`: the delta push for what changed since the last snapshot or delta, or None when the page holds it all already.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn flush(&mut self, state: &AppSnapshot, revision: u64) -> Option<String> {
+        self.flush_with_visibility(state, revision, None).delta
+    }
+
+    /// MC-301: flushes changes since the last snapshot or delta. When `visible` is `Some`, list-only streaming changes on
+    /// hidden panes (panes not in `visible`) are deferred until they become visible or a catch-up flush runs (`visible == None`).
+    pub fn flush_with_visibility(&mut self, state: &AppSnapshot, revision: u64, visible: Option<&HashSet<String>>) -> FlushReport {
         if self.sent_revision == Some(revision) {
-            return None;
+            if self.deferred_panes.is_empty() {
+                return FlushReport::default();
+            }
+            if let Some(vis) = visible
+                && !self.deferred_panes.iter().any(|id| vis.contains(id))
+            {
+                return FlushReport { delta: None, deferred_hidden: true, only_running_list_changes: true };
+            }
         }
         let sessions = state.sessions();
         let order_same =
@@ -408,29 +665,60 @@ impl Bridge {
             }
         };
         if changed.is_empty() && removed.is_empty() && !state_changed && !order_changed {
+            let empty = HashSet::new();
             match order {
-                Some(order) => self.remember(state, revision, order, next_state_text),
-                None => self.remember_same_order(state, revision, &changed, next_state_text),
+                Some(order) => self.remember(state, revision, order, next_state_text, &empty),
+                None => self.remember_same_order(state, revision, &[], next_state_text, &empty),
             }
-            return None;
+            return FlushReport::default();
         }
+        let mut emitted_sessions: Vec<&Arc<RunSession>> = Vec::with_capacity(changed.len());
+        let mut next_deferred: HashSet<String> = HashSet::new();
+        let mut only_running_list_changes = removed.is_empty() && !state_changed && !order_changed;
+
+        let base_rev = self.wire_rev;
+        let next_rev = base_rev + 1;
         let mut out = JsonOut::new();
         let mut panes = 0;
         out.begin_object();
         out.prop_str("kind", Some("delta"));
+        out.prop_int("rev", next_rev as i64);
+        out.prop_int("baseRev", base_rev as i64);
         out.name("sessions");
         out.begin_array();
         for &session in &changed {
             let Some(previous) = self.sent_sessions.get(session.id()).cloned() else {
+                only_running_list_changes = false;
                 out.begin_object();
                 out.prop_str("id", Some(session.id()));
                 out.name("session");
                 session.write_with(&mut out, true, false);
                 out.end_object();
+                emitted_sessions.push(session);
                 panes += 1;
                 continue;
             };
             if previous.same_non_list_fields(session) {
+                let lists_same = same_list(Some(previous.logs()), Some(session.logs()), same_entry)
+                    && same_list(Some(previous.graph_runs()), Some(session.graph_runs()), same_run);
+                if lists_same {
+                    if let Some((known, _)) = self.sent_fields.get_mut(session.id())
+                        && Arc::ptr_eq(known, &previous)
+                    {
+                        *known = session.clone();
+                    }
+                    emitted_sessions.push(session);
+                    continue;
+                }
+                if only_running_list_changes && !streaming_keeps_shell_card(&previous, session) {
+                    only_running_list_changes = false;
+                }
+                if let Some(vis) = visible
+                    && !vis.contains(session.id())
+                {
+                    next_deferred.insert(session.id().to_string());
+                    continue;
+                }
                 if write_lists_only(&mut out, &previous, session) {
                     panes += 1;
                 }
@@ -439,8 +727,10 @@ impl Bridge {
                 {
                     *known = session.clone();
                 }
+                emitted_sessions.push(session);
                 continue;
             }
+            only_running_list_changes = false;
             let before = match self.sent_fields.get(session.id()) {
                 Some((known, fields)) if Arc::ptr_eq(known, &previous) => fields.clone(),
                 _ => self.compute_fields(&previous),
@@ -450,6 +740,7 @@ impl Bridge {
                 panes += 1;
             }
             self.sent_fields.insert(session.id().to_string(), (session.clone(), after));
+            emitted_sessions.push(session);
         }
         out.end_array();
         out.prop_strings("removed", Some(&removed));
@@ -462,14 +753,16 @@ impl Bridge {
         }
         out.end_object();
         match order {
-            Some(order) => self.remember(state, revision, order, next_state_text),
-            None => self.remember_same_order(state, revision, &changed, next_state_text),
+            Some(order) => self.remember(state, revision, order, next_state_text, &next_deferred),
+            None => self.remember_same_order(state, revision, &emitted_sessions, next_state_text, &next_deferred),
         }
+        let deferred_hidden = !self.deferred_panes.is_empty();
         // A pane made anew with the same values (a normalize) is no change to the page.
         if panes == 0 && removed.is_empty() && !state_changed && !order_changed {
-            return None;
+            return FlushReport { delta: None, deferred_hidden, only_running_list_changes };
         }
-        Some(out.finish())
+        self.wire_rev = next_rev;
+        FlushReport { delta: Some(out.finish()), deferred_hidden, only_running_list_changes }
     }
 }
 
@@ -481,9 +774,35 @@ mod tests {
     use mighty_core::Wire;
     use serde_json::json;
 
+    fn apply_entry_append(entry: &Value, patch: &Value) -> Value {
+        let mut next = entry.as_object().cloned().unwrap_or_default();
+        let old_text = next.get("text").and_then(Value::as_str).unwrap_or("");
+        let suffix = patch.get("append").and_then(Value::as_str).unwrap_or("");
+        next.insert("text".into(), Value::String(format!("{old_text}{suffix}")));
+        if let Some(ts) = patch.get("timestamp").and_then(Value::as_str) {
+            next.insert("timestamp".into(), Value::String(ts.to_string()));
+        }
+        Value::Object(next)
+    }
+
+    fn apply_run_patch(run: &Value, patch: &Value) -> Value {
+        let mut next = run.as_object().cloned().unwrap_or_default();
+        if let Some(root) = patch.get("rootEntries") {
+            let old = next.get("rootEntries").and_then(Value::as_array).cloned().unwrap_or_default();
+            next.insert("rootEntries".into(), Value::Array(apply_list(&old, root)));
+        }
+        if let Some(result) = patch.get("resultEntries") {
+            let old = next.get("resultEntries").and_then(Value::as_array).cloned().unwrap_or_default();
+            next.insert("resultEntries".into(), Value::Array(apply_list(&old, result)));
+        }
+        Value::Object(next)
+    }
+
     fn apply_list(previous: &[Value], delta: &Value) -> Vec<Value> {
         let empty = delta.get("drop").and_then(Value::as_u64).unwrap_or(0) == 0
             && delta.get("replaced").and_then(Value::as_array).is_none_or(Vec::is_empty)
+            && delta.get("appended").and_then(Value::as_array).is_none_or(Vec::is_empty)
+            && delta.get("patched").and_then(Value::as_array).is_none_or(Vec::is_empty)
             && delta.get("added").and_then(Value::as_array).is_none_or(Vec::is_empty)
             && delta.get("order").is_none();
         if empty {
@@ -501,6 +820,18 @@ mod tests {
             {
                 by_id.insert(id(record), record.clone());
             }
+            for patch in delta.get("appended").and_then(Value::as_array).into_iter().flatten() {
+                let key = id(patch);
+                if let Some(before) = by_id.get(&key).cloned() {
+                    by_id.insert(key, apply_entry_append(&before, patch));
+                }
+            }
+            for patch in delta.get("patched").and_then(Value::as_array).into_iter().flatten() {
+                let key = id(patch);
+                if let Some(before) = by_id.get(&key).cloned() {
+                    by_id.insert(key, apply_run_patch(&before, patch));
+                }
+            }
             return order.iter().filter_map(|i| by_id.get(i.as_str().unwrap_or("")).cloned()).collect();
         }
         let drop = delta.get("drop").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -508,6 +839,16 @@ mod tests {
         for record in delta.get("replaced").and_then(Value::as_array).into_iter().flatten() {
             if let Some(at) = next.iter().rposition(|r| id(r) == id(record)) {
                 next[at] = record.clone();
+            }
+        }
+        for patch in delta.get("appended").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(at) = next.iter().rposition(|r| id(r) == id(patch)) {
+                next[at] = apply_entry_append(&next[at], patch);
+            }
+        }
+        for patch in delta.get("patched").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(at) = next.iter().rposition(|r| id(r) == id(patch)) {
+                next[at] = apply_run_patch(&next[at], patch);
             }
         }
         next.extend(delta.get("added").and_then(Value::as_array).into_iter().flatten().cloned());
@@ -775,7 +1116,7 @@ mod tests {
         let delta = bridge.flush(&read(&next), 1).unwrap();
         assert_eq!(
             delta,
-            r#"{"kind":"delta","sessions":[{"id":"s1","logs":{"replaced":[{"id":"e2","kind":"assistant","text":"hello","timestamp":"t"}]}}],"removed":[]}"#
+            r#"{"kind":"delta","rev":2,"baseRev":1,"sessions":[{"id":"s1","logs":{"replaced":[{"id":"e2","kind":"assistant","text":"hello","timestamp":"t"}]}}],"removed":[]}"#
         );
     }
 
@@ -948,5 +1289,131 @@ mod tests {
             let applied = apply_list(&to_values(&prev), &delta["list"]);
             assert_eq!(applied, to_values(&next), "case {name}: applied delta must match next");
         }
+    }
+
+    /// MC-301: long streaming entries emit compact `appended` text suffixes and `graphRuns` emit nested `patched`
+    /// deltas instead of resending the entire entry or graph run, and wire revisions advance contiguously.
+    #[test]
+    fn streaming_uses_append_and_nested_graph_run_patches_with_contiguous_revs() {
+        let long_prefix = "Line 0: the answer starts with a long enough paragraph to exceed the append threshold cleanly.\n";
+        let mut state = json!({
+            "version": 1,
+            "workspaces": [{"id": "w1", "name": "W", "path": "C:\\w", "createdAt": "t"}],
+            "sessions": [{
+                "id": "s1",
+                "workspaceId": "w1",
+                "status": "running",
+                "createdAt": "t",
+                "logs": [
+                    {"id": "e0", "kind": "user", "text": "hi", "timestamp": "t"},
+                    {"id": "e1", "kind": "assistant", "text": long_prefix, "timestamp": "t0"}
+                ],
+                "graphRuns": [{
+                    "id": "r1",
+                    "input": "hi",
+                    "status": "running",
+                    "provider": "claude",
+                    "rootEntries": [
+                        {"id": "e1", "kind": "assistant", "text": long_prefix, "timestamp": "t0"}
+                    ],
+                    "agents": [{"id": "a1", "title": "worker", "input": "big context payload ".repeat(50), "status": "running", "entries": []}],
+                    "resultEntries": []
+                }]
+            }]
+        });
+        let mut bridge = Bridge::default();
+        let snap: Value = serde_json::from_str(&bridge.snapshot(&read(&state), 0)).unwrap();
+        assert_eq!(snap["rev"], 1);
+        let mut page = snap["snapshot"].clone();
+
+        let mut text = long_prefix.to_string();
+        let mut total_bytes = 0usize;
+        for step in 1..=200u64 {
+            let chunk = format!("Line {step}: the answer goes on with a sentence long enough to wrap in a narrow pane.\n");
+            text.push_str(&chunk);
+            let ts = format!("t{step}");
+            state["sessions"][0]["logs"][1]["text"] = json!(text);
+            state["sessions"][0]["logs"][1]["timestamp"] = json!(ts);
+            state["sessions"][0]["graphRuns"][0]["rootEntries"][0]["text"] = json!(text);
+            state["sessions"][0]["graphRuns"][0]["rootEntries"][0]["timestamp"] = json!(ts);
+            let next = read(&state);
+            let report = bridge.flush_with_visibility(&next, step, None);
+            assert!(report.only_running_list_changes, "step {step} keeps shell card unchanged");
+            let raw = report.delta.expect("step emits delta");
+            total_bytes += raw.len();
+            let delta: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(delta["baseRev"], step);
+            assert_eq!(delta["rev"], step + 1);
+            assert!(delta["sessions"][0]["logs"].get("appended").is_some(), "logs uses appended: {raw}");
+            assert!(delta["sessions"][0]["logs"].get("replaced").is_none(), "logs skips full replaced: {raw}");
+            assert!(delta["sessions"][0]["graphRuns"].get("patched").is_some(), "graphRuns uses patched: {raw}");
+            assert!(delta["sessions"][0]["graphRuns"].get("replaced").is_none(), "graphRuns skips full replaced: {raw}");
+            page = apply(&page, &delta);
+            let expected: Value = serde_json::from_str(&page_snapshot(&next)).unwrap();
+            assert!(page_equal(&page, &expected), "step {step} round-trip mismatch");
+        }
+        // Each of the 200 streaming deltas stays tiny (~350-450 B) instead of growing to 16+ KB x 2.
+        assert!(total_bytes < 110_000, "200 streaming deltas should be < 110 KB total, got {total_bytes} B");
+
+        // Resync snapshot keeps wire_rev monotonically increasing.
+        let resync: Value = serde_json::from_str(&bridge.resync_snapshot(&read(&state), 200)).unwrap();
+        assert_eq!(resync["kind"], "snapshot");
+        assert_eq!(resync["rev"], 202);
+        assert_eq!(bridge.wire_rev(), 202);
+    }
+
+    /// MC-301: hidden panes defer list-only streaming deltas until visible (or catch-up) while still emitting scalar changes.
+    #[test]
+    fn hidden_panes_defer_streaming_deltas_and_catch_up_when_visible() {
+        let mut state = json!({
+            "version": 1,
+            "workspaces": [{"id": "w1", "name": "W", "path": "C:\\w", "createdAt": "t"}],
+            "sessions": [
+                {"id": "s1", "workspaceId": "w1", "status": "idle", "createdAt": "t", "logs": []},
+                {"id": "s2", "workspaceId": "w1", "status": "running", "createdAt": "t", "logs": [
+                    {"id": "e1", "kind": "assistant", "text": "Line 0: initial paragraph long enough to exceed sixty four bytes cleanly.\n", "timestamp": "t0"}
+                ]}
+            ]
+        });
+        let mut bridge = Bridge::default();
+        let snap: Value = serde_json::from_str(&bridge.snapshot(&read(&state), 0)).unwrap();
+        let mut page = snap["snapshot"].clone();
+
+        // Only s1 is visible; s2 streams 10 chunks while hidden -> deferred (0 deltas emitted).
+        let visible_s1: HashSet<String> = HashSet::from(["s1".to_string()]);
+        let mut text = state["sessions"][1]["logs"][0]["text"].as_str().unwrap().to_string();
+        for step in 1..=10u64 {
+            text.push_str(&format!("hidden chunk {step}\n"));
+            state["sessions"][1]["logs"][0]["text"] = json!(text);
+            let report = bridge.flush_with_visibility(&read(&state), step, Some(&visible_s1));
+            assert!(report.delta.is_none(), "step {step}: hidden pane list-only stream is deferred");
+            assert!(report.deferred_hidden);
+            assert!(bridge.has_deferred_hidden());
+        }
+
+        // Scalar change on hidden pane s2 (status -> completed) STILL flushes immediately so sidebar/tabs update!
+        state["sessions"][1]["status"] = json!("completed");
+        let status_report = bridge.flush_with_visibility(&read(&state), 11, Some(&visible_s1));
+        let status_delta: Value = serde_json::from_str(&status_report.delta.expect("scalar change flushes")).unwrap();
+        assert_eq!(status_delta["sessions"][0]["id"], "s2");
+        assert_eq!(status_delta["sessions"][0]["set"]["status"], "completed");
+        page = apply(&page, &status_delta);
+        assert_eq!(page["sessions"][1]["status"], "completed");
+        assert!(!bridge.has_deferred_hidden());
+
+        // Stream again on s2 while hidden, then switch visibility to s2 -> single catch-up delta brings page to exact state.
+        for step in 12..=15u64 {
+            text.push_str(&format!("second hidden chunk {step}\n"));
+            state["sessions"][1]["logs"][0]["text"] = json!(text);
+            let report = bridge.flush_with_visibility(&read(&state), step, Some(&visible_s1));
+            assert!(report.delta.is_none());
+            assert!(report.deferred_hidden);
+        }
+        let visible_s2: HashSet<String> = HashSet::from(["s2".to_string()]);
+        let catchup = bridge.flush_with_visibility(&read(&state), 15, Some(&visible_s2));
+        assert!(!catchup.deferred_hidden);
+        let catchup_delta: Value = serde_json::from_str(&catchup.delta.expect("becoming visible sends catch-up")).unwrap();
+        page = apply(&page, &catchup_delta);
+        assert!(page_equal(&page, &serde_json::from_str(&page_snapshot(&read(&state))).unwrap()));
     }
 }

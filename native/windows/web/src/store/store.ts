@@ -6,6 +6,7 @@ import type { Card } from '../cards/types';
 import type { ComposerState } from '../composer/types';
 import { applyMighty, type MightyPane } from '../mighty/types';
 import { applySessionDelta, type SessionDelta } from './delta';
+import { reconcileById, reconcileShell, reconcileValue } from './reconcile';
 import type { AgentActivity, AppSnapshot, RunEvent, RunSession, ToolPermissionRequest } from './models';
 import type { OpenDialog, ShellModel } from '../shell/types';
 import { applyNative, type NativeOpen, type TextSetting } from '../native/types';
@@ -18,6 +19,10 @@ import type { LoopRecord, LoopsState, RemoteLoopGroup } from '../loops/types';
 
 export interface StoreState {
   snapshot: AppSnapshot | null;
+  /** MC-301: last applied host delta/snapshot revision (undefined when host omits `rev`). */
+  snapshotRev?: number;
+  /** MC-301: true when a delta's `baseRev` or target id did not line up with `snapshot` and a full resync snapshot is needed. */
+  needsResync?: boolean;
   /** A pane's latest activity (RunSession.CurrentActivity is not on the wire); cleared when its run ends. */
   activities: Readonly<Record<string, AgentActivity>>;
   /** Waiting tool-permission requests, by pane id, oldest first. */
@@ -337,14 +342,20 @@ const terminal = new Set(['completed', 'error', 'stopped']);
  * The panes after a delta: changed ones patched (or added when the delta holds the whole record), removed ones dropped, then
  * put in `order` when it came. A pane the delta does not name keeps its object.
  */
-export function mergeSessions(current: readonly RunSession[], changed: readonly SessionDelta[], removed: readonly string[], order?: readonly string[]): RunSession[] {
+export function mergeSessions(
+  current: readonly RunSession[],
+  changed: readonly SessionDelta[],
+  removed: readonly string[],
+  order?: readonly string[],
+  onMismatch?: () => void,
+): RunSession[] {
   if (changed.length === 0 && removed.length === 0 && !order) return current as RunSession[];
   const byId = new Map(current.map((session) => [session.id, session]));
   for (const id of removed) byId.delete(id);
   const added: RunSession[] = [];
   for (const delta of changed) {
     const before = byId.get(delta.id);
-    const session = applySessionDelta(before, delta);
+    const session = applySessionDelta(before, delta, onMismatch);
     if (!session) continue;
     if (!before) added.push(session);
     byId.set(session.id, session);
@@ -363,7 +374,12 @@ function withoutKey<T>(record: Readonly<Record<string, T>>, key: string): Record
 
 /** A run event: what it says about the pane that the snapshot will not (its activity). The pane's record comes with the next delta. */
 export function applyEvent(state: StoreState, event: RunEvent): StoreState {
-  if (event.type === 'activity' && event.activity) return { ...state, activities: { ...state.activities, [event.sessionId]: event.activity } };
+  if (event.type === 'activity' && event.activity) {
+    const prev = state.activities[event.sessionId];
+    const next = prev ? reconcileValue(prev, event.activity) : event.activity;
+    if (next === prev) return state;
+    return { ...state, activities: { ...state.activities, [event.sessionId]: next } };
+  }
   if (event.type === 'status' && event.status && terminal.has(event.status)) {
     const activities = withoutKey(state.activities, event.sessionId);
     const permissions = withoutKey(state.permissions, event.sessionId);
@@ -383,17 +399,41 @@ export function applyPermission(state: StoreState, request: ToolPermissionReques
 
 export function reduce(state: StoreState, message: StoreMessage): StoreState {
   switch (message.kind) {
-    case 'snapshot':
-      return settleViews(settlePending(settle({ ...state, snapshot: message.snapshot })), true);
+    case 'snapshot': {
+      const nextBase: StoreState = {
+        ...state,
+        snapshot: message.snapshot,
+        ...(message.rev !== undefined ? { snapshotRev: message.rev } : {}),
+        ...(state.needsResync ? { needsResync: undefined } : {}),
+      };
+      return settleViews(settlePending(settle(nextBase)), true);
+    }
     case 'delta': {
       const current = state.snapshot;
       if (!current) return state;
-      const sessions = mergeSessions(current.sessions, message.sessions, message.removed, message.order);
-      if (sessions === current.sessions && !message.state) return state;
+      if (message.baseRev !== undefined) {
+        if (state.snapshotRev !== undefined && message.rev !== undefined && message.rev <= state.snapshotRev) {
+          return state;
+        }
+        if (state.snapshotRev === undefined || message.baseRev !== state.snapshotRev) {
+          return state.needsResync ? state : { ...state, needsResync: true };
+        }
+      }
+      let mismatched = false;
+      const sessions = mergeSessions(current.sessions, message.sessions, message.removed, message.order, () => {
+        mismatched = true;
+      });
+      if (mismatched && message.baseRev !== undefined) {
+        return state.needsResync ? state : { ...state, needsResync: true };
+      }
+      const nextRev = message.rev ?? state.snapshotRev;
+      if (sessions === current.sessions && !message.state) {
+        return nextRev !== state.snapshotRev ? { ...state, snapshotRev: nextRev } : state;
+      }
       const snapshot: AppSnapshot = message.state ? { ...message.state, sessions } : { ...current, sessions };
       let base: StoreState;
       if (message.removed.length === 0) {
-        base = { ...state, snapshot };
+        base = { ...state, snapshot, ...(nextRev !== undefined ? { snapshotRev: nextRev } : {}) };
       } else {
         const gone = new Set(message.removed);
         const filterGone = <T,>(record: Readonly<Record<string, T>>): Readonly<Record<string, T>> => {
@@ -414,7 +454,20 @@ export function reduce(state: StoreState, message: StoreMessage): StoreState {
         const preview = state.preview ? filterGone(state.preview) : undefined;
         // A picture whose pane closed closes with it.
         const picture = state.picture && gone.has(state.picture.source.paneId) ? undefined : state.picture;
-        base = { ...state, snapshot, activities, permissions, composers, cards, fills, mighty, picture, ...(verify ? { verify } : {}), ...(preview ? { preview } : {}) };
+        base = {
+          ...state,
+          snapshot,
+          ...(nextRev !== undefined ? { snapshotRev: nextRev } : {}),
+          activities,
+          permissions,
+          composers,
+          cards,
+          fills,
+          mighty,
+          picture,
+          ...(verify ? { verify } : {}),
+          ...(preview ? { preview } : {}),
+        };
       }
       const moved = settleViews(settlePending(settle(base)), true);
       return queuedStarts(moved, message.sessions, Date.now(), current.sessions);
@@ -424,11 +477,22 @@ export function reduce(state: StoreState, message: StoreMessage): StoreState {
     case 'permission':
       return applyPermission(state, message.request);
     case 'composer': {
-      const dequeued = rememberDequeued(state, message.state, Date.now());
-      return { ...state, composers: { ...state.composers, [message.state.paneId]: message.state }, ...(dequeued !== state.dequeued ? { dequeued } : {}) };
+      const prev = state.composers[message.state.paneId];
+      const nextComposer = prev ? reconcileValue(prev, message.state) : message.state;
+      const dequeued = rememberDequeued(state, nextComposer, Date.now());
+      if (nextComposer === prev && dequeued === state.dequeued) return state;
+      return {
+        ...state,
+        composers: nextComposer === prev ? state.composers : { ...state.composers, [nextComposer.paneId]: nextComposer },
+        ...(dequeued !== state.dequeued ? { dequeued } : {}),
+      };
     }
-    case 'cards':
-      return { ...state, cards: { ...state.cards, [message.paneId]: message.cards } };
+    case 'cards': {
+      const prev = state.cards[message.paneId];
+      const nextCards = prev ? reconcileValue(prev, message.cards) : message.cards;
+      if (nextCards === prev) return state;
+      return { ...state, cards: { ...state.cards, [message.paneId]: nextCards } };
+    }
     case 'mighty':
       // The Mighty view's own data came: a request's stand-in it now holds goes.
       return settlePending({ ...state, mighty: { ...state.mighty, [message.paneId]: applyMighty(state.mighty[message.paneId], message) } });
@@ -459,18 +523,25 @@ export function reduce(state: StoreState, message: StoreMessage): StoreState {
         for (const loop of message.loops) byId.set(loop.id, loop);
         loops = message.order.flatMap((id) => { const loop = byId.get(id); return loop ? [loop] : []; });
       }
+      loops = reconcileById(state.loops.loops, loops);
       const next = rev ?? last;
       const ahead = state.loops.aheadRev;
+      const enabled = message.enabled ?? state.loops.enabled;
       // A whole list older than a delta already dropped (it crossed that push): taken, but read again.
       if (ahead !== undefined && (next === undefined || next < ahead)) {
-        return { ...state, loops: { enabled: message.enabled ?? state.loops.enabled, loops, rev: next, needsResync: true, aheadRev: ahead } };
+        return { ...state, loops: { enabled, loops, rev: next, needsResync: true, aheadRev: ahead } };
       }
-      return { ...state, loops: { enabled: message.enabled ?? state.loops.enabled, loops, rev: next } };
+      if (enabled === state.loops.enabled && loops === state.loops.loops && next === state.loops.rev && !state.loops.needsResync && state.loops.aheadRev === undefined) {
+        return state;
+      }
+      return { ...state, loops: { enabled, loops, rev: next } };
     }
     case 'remoteLoops':
       return { ...state, remoteLoops: message.groups };
-    case 'shell':
-      return { ...state, shell: message.shell };
+    case 'shell': {
+      const shell = reconcileShell(state.shell, message.shell);
+      return shell === state.shell ? state : { ...state, shell };
+    }
     case 'dialog':
       return { ...state, dialogs: [...state.dialogs.filter((open) => open.id !== message.id), { id: message.id, dialog: message.dialog }] };
     case 'dialogClose': {
@@ -491,8 +562,11 @@ export function reduce(state: StoreState, message: StoreMessage): StoreState {
       };
     case 'native':
       return { ...state, natives: applyNative(state.natives, message) };
-    case 'text':
-      return { ...state, text: { scale: message.scale, family: message.family, transcriptFamily: message.transcriptFamily, codeFamily: message.codeFamily } };
+    case 'text': {
+      const nextText = { scale: message.scale, family: message.family, transcriptFamily: message.transcriptFamily, codeFamily: message.codeFamily };
+      const text = state.text ? reconcileValue(state.text, nextText) : nextText;
+      return text === state.text ? state : { ...state, text };
+    }
     case 'select':
       return { ...state, selected: { paneId: message.paneId, seq: (state.selected?.seq ?? 0) + 1 } };
     case 'choose':
@@ -523,6 +597,8 @@ export function reduce(state: StoreState, message: StoreMessage): StoreState {
 export class Store {
   private state: StoreState;
   private readonly listeners = new Set<() => void>();
+  private batchDepth = 0;
+  private dirty = false;
 
   constructor(initial: StoreState = emptyState) {
     this.state = initial;
@@ -535,12 +611,30 @@ export class Store {
     return () => this.listeners.delete(listener);
   };
 
+  /** Runs `run` while coalescing subscriber notifications so a frame batch notifies listeners at most once. */
+  batch(run: () => void): void {
+    this.batchDepth += 1;
+    try {
+      run();
+    } finally {
+      this.batchDepth -= 1;
+      if (this.batchDepth === 0 && this.dirty) {
+        this.dirty = false;
+        for (const listener of this.listeners) listener();
+      }
+    }
+  }
+
   dispatch(message: StoreMessage): void {
     const next = reduce(this.state, message);
     if (next === this.state) return;
     const pendingChanged = next.pending !== this.state.pending;
     this.state = next;
     if (pendingChanged) this.scheduleSettle();
+    if (this.batchDepth > 0) {
+      this.dirty = true;
+      return;
+    }
     for (const listener of this.listeners) listener();
   }
 

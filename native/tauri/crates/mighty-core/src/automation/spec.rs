@@ -11,11 +11,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use super::condition::{self, Condition, Op};
+use super::folder_watch;
 use super::mapping::{WebhookMap, WebhookPreset, valid_field_name};
 use super::mcp_watch::{self, McpItem};
 use super::policy::Policy;
 use super::recurrence::Recurrence;
 use super::steps::{self, Step, StepKind};
+use super::web_watch::{self, WebMode};
 
 /// The most schedules, and triggers, a workspace keeps (each source).
 pub const MAX_SCHEDULES: usize = 32;
@@ -598,10 +600,52 @@ pub enum TriggerSource {
         #[serde(default, skip_serializing_if = "is_false")]
         allow_write: bool,
     },
+    /// MC-178: a local folder watched for added or changed files (drop-zone automation).
+    #[serde(rename_all = "camelCase")]
+    Folder {
+        /// Target folder path (optional/empty: the bot folder's or workspace's `inbox/`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        /// Extension or glob filters (e.g. `["*.pdf", "*.png", "*.md"]`); empty watches all non-ignored files.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        patterns: Vec<String>,
+        /// Debounce window in seconds waiting for file writes/copies to finish (1..=60, default 4).
+        #[serde(default = "default_folder_debounce_secs")]
+        debounce_secs: u32,
+        /// Whether to watch subdirectories recursively (default false).
+        #[serde(default, skip_serializing_if = "is_false")]
+        recursive: bool,
+    },
+    /// MC-178: a web page or RSS/Atom feed checked periodically without shell commands.
+    #[serde(rename_all = "camelCase")]
+    Web {
+        /// `http://` or `https://` URL (private/loopback/internal addresses blocked).
+        url: String,
+        /// `auto` (detect RSS/Atom vs HTML page), `page`, or `feed`.
+        #[serde(default, skip_serializing_if = "WebMode::is_auto")]
+        mode: WebMode,
+        /// Check interval in minutes (15..=1440, default 60).
+        #[serde(default = "default_web_minutes")]
+        every_minutes: u32,
+        /// Optional CSS selector to narrow an HTML page (e.g. `main`, `#notices`, `.post-list`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selector: Option<String>,
+        /// Optional case-insensitive keywords (when non-empty, fires only when at least one matches).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keywords: Vec<String>,
+    },
 }
 
 fn default_mcp_minutes() -> u32 {
     mcp_watch::DEFAULT_MCP_MINUTES
+}
+
+fn default_folder_debounce_secs() -> u32 {
+    folder_watch::DEFAULT_DEBOUNCE_SECS
+}
+
+fn default_web_minutes() -> u32 {
+    web_watch::DEFAULT_WEB_MINUTES
 }
 
 impl TriggerSource {
@@ -614,6 +658,8 @@ impl TriggerSource {
             TriggerSource::Event { .. } => "event",
             TriggerSource::Bot { .. } => "bot",
             TriggerSource::Mcp { .. } => "mcp",
+            TriggerSource::Folder { .. } => "folder",
+            TriggerSource::Web { .. } => "web",
         }
     }
 
@@ -742,6 +788,12 @@ impl TriggerSpec {
                 if preset.as_deref().is_some_and(|p| p.chars().count() > 40 || p.chars().any(char::is_control)) {
                     return Err("the preset's name is not valid".into());
                 }
+            }
+            TriggerSource::Folder { path, patterns, debounce_secs, .. } => {
+                folder_watch::validate(path.as_deref(), patterns, *debounce_secs)?;
+            }
+            TriggerSource::Web { url, every_minutes, selector, keywords, .. } => {
+                web_watch::validate(url, *every_minutes, selector.as_deref(), keywords)?;
             }
             _ => {}
         }
@@ -1143,5 +1195,40 @@ mod tests {
         assert!(allowed.validate(&PROVIDERS).is_ok());
         assert_eq!(serde_json::to_value(&allowed).unwrap()["on"]["allowWrite"], true);
         assert!(serde_json::to_value(mcp("list_tasks", false)).unwrap()["on"].get("allowWrite").is_none());
+    }
+
+    /// MC-178: folder drop-zone and web/RSS sources validate, round-trip JSON, and report their kind/polled flags.
+    #[test]
+    fn folder_and_web_sources_validate_and_round_trip() {
+        let folder: TriggerSpec = serde_json::from_str(
+            r#"{"name":"receipts","on":{"type":"folder","path":"inbox","patterns":["*.pdf","*.png"],"debounceSecs":5,"recursive":true},"prompt":"Process {{file.name}}"}"#,
+        )
+        .unwrap();
+        assert_eq!(folder.on.kind(), "folder");
+        assert!(folder.on.polled());
+        assert!(folder.validate(&PROVIDERS).is_ok());
+        assert_eq!(serde_json::from_value::<TriggerSpec>(serde_json::to_value(&folder).unwrap()).unwrap(), folder);
+
+        let bad_folder: TriggerSpec =
+            serde_json::from_str(r#"{"name":"bad","on":{"type":"folder","path":"../escape","debounceSecs":4},"prompt":"p"}"#).unwrap();
+        assert!(bad_folder.validate(&PROVIDERS).is_err());
+
+        let web: TriggerSpec = serde_json::from_str(
+            r#"{"name":"news","on":{"type":"web","url":"https://example.com/feed.xml","mode":"feed","everyMinutes":30,"selector":"main","keywords":["grant"]},"prompt":"Read {{web.title}}"}"#,
+        )
+        .unwrap();
+        assert_eq!(web.on.kind(), "web");
+        assert!(web.on.polled());
+        assert!(web.validate(&PROVIDERS).is_ok());
+        assert_eq!(serde_json::from_value::<TriggerSpec>(serde_json::to_value(&web).unwrap()).unwrap(), web);
+
+        let ssrf_web: TriggerSpec =
+            serde_json::from_str(r#"{"name":"ssrf","on":{"type":"web","url":"http://127.0.0.1:8080/"},"prompt":"p"}"#).unwrap();
+        assert!(ssrf_web.validate(&PROVIDERS).is_err());
+
+        let fast_web: TriggerSpec =
+            serde_json::from_str(r#"{"name":"fast","on":{"type":"web","url":"https://example.com","everyMinutes":5},"prompt":"p"}"#)
+                .unwrap();
+        assert!(fast_web.validate(&PROVIDERS).is_err(), "web minimum interval is 15 minutes");
     }
 }

@@ -573,11 +573,12 @@ pub(crate) async fn run_command(
     spec: &VerifyCommandSpec,
     secrets: &[String],
 ) -> CommandResult {
-    run_command_into(host, ctx, name, spec, secrets, Arc::default(), std::future::pending()).await
+    run_command_with_options(host, ctx, name, spec, secrets, Arc::default(), std::future::pending(), false).await
 }
 
-/// [`run_command`], its output in `kept` as it comes (raw: [`last_line`] reads it for showing), ended as soon as `stop` is ready.
-pub(crate) async fn run_command_into(
+/// [`run_command`] for a loop criterion check, its output in `kept` as it comes (raw: [`last_line`] reads it for showing), ended as
+/// soon as `stop` is ready, and isolated with a fresh `PYTHONPYCACHEPREFIX` directory (MC-309).
+pub(crate) async fn run_loop_command_into(
     host: &Arc<Host>,
     ctx: &Context,
     name: &str,
@@ -585,6 +586,20 @@ pub(crate) async fn run_command_into(
     secrets: &[String],
     kept: Arc<std::sync::Mutex<Vec<u8>>>,
     stop: impl Future<Output = ()>,
+) -> CommandResult {
+    run_command_with_options(host, ctx, name, spec, secrets, kept, stop, true).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_command_with_options(
+    host: &Arc<Host>,
+    ctx: &Context,
+    name: &str,
+    spec: &VerifyCommandSpec,
+    secrets: &[String],
+    kept: Arc<std::sync::Mutex<Vec<u8>>>,
+    stop: impl Future<Output = ()>,
+    isolate_pycache: bool,
 ) -> CommandResult {
     let began = Instant::now();
     let failed = |error: String| CommandResult {
@@ -597,7 +612,7 @@ pub(crate) async fn run_command_into(
         output: String::new(),
         error: Some(error),
     };
-    let (request, sandbox) = match command_request(host, ctx, spec).await {
+    let (request, sandbox, pycache) = match command_request(host, ctx, spec, isolate_pycache).await {
         Ok(made) => made,
         Err(error) => return failed(error),
     };
@@ -605,6 +620,7 @@ pub(crate) async fn run_command_into(
     if let Some(sandbox) = sandbox {
         sandbox.close();
     }
+    pycache.cleanup().await;
     let output = verify::cap_chars_tail(&redact_with(&verify::strip_ansi(&outcome.output), secrets), verify::RECEIPT_OUTPUT_CHARS);
     CommandResult {
         name: name.to_string(),
@@ -618,13 +634,100 @@ pub(crate) async fn run_command_into(
     }
 }
 
+const PYCACHE_PREFIX_NAME: &str = "mighty-pycache-";
+const PYCACHE_STALE_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// MC-309: removes the per-check `PYTHONPYCACHEPREFIX` temp directory on a blocking thread once the command finishes or is dropped.
+struct PycacheGuard(Option<PathBuf>);
+
+impl PycacheGuard {
+    async fn cleanup(mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = std::fs::remove_dir_all(&dir);
+            })
+            .await;
+        }
+    }
+}
+
+impl Drop for PycacheGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            // Never block an async worker thread with recursive removal on drop/cancellation.
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || {
+                    let _ = std::fs::remove_dir_all(&dir);
+                });
+            } else {
+                let _ = std::thread::Builder::new().name("mighty-pycache-cleanup".into()).spawn(move || {
+                    let _ = std::fs::remove_dir_all(&dir);
+                });
+            }
+        }
+    }
+}
+
+/// MC-309: creates a fresh empty directory for one loop criterion check's `PYTHONPYCACHEPREFIX`, so CPython never reads stale or
+/// forged in-tree `__pycache__/*.pyc` files.
+fn fresh_pycache_dir() -> Option<PathBuf> {
+    let dir = std::env::temp_dir().join(format!("{PYCACHE_PREFIX_NAME}{}-{}", std::process::id(), uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// MC-309: sweeps orphaned `mighty-pycache-*` temp directories older than one day at app startup (blocking).
+pub(crate) fn sweep_stale_pycache_dirs() {
+    sweep_stale_pycache_dirs_in(&std::env::temp_dir(), PYCACHE_STALE_AGE);
+}
+
+fn sweep_stale_pycache_dirs_in(base: &Path, max_age: std::time::Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(base) else { return 0 };
+    let now = std::time::SystemTime::now();
+    let mut removed = 0usize;
+    for entry in entries.filter_map(Result::ok) {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+        if !name.starts_with(PYCACHE_PREFIX_NAME) {
+            continue;
+        }
+        // Only real directories (never follow a symlink).
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|mtime| now.duration_since(mtime).ok())
+            .is_some_and(|age| age >= max_age);
+        if stale && std::fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// MC-309: sets `PYTHONPYCACHEPREFIX` to `dir`, removing any case-variant spelling on Windows so login/worktree env cannot override it.
+pub(crate) fn apply_pycache_prefix(env: &mut BTreeMap<String, String>, dir: &Path, windows: bool) {
+    let keys: Vec<String> = env
+        .keys()
+        .filter(|k| if windows { k.eq_ignore_ascii_case("PYTHONPYCACHEPREFIX") } else { *k == "PYTHONPYCACHEPREFIX" })
+        .cloned()
+        .collect();
+    for k in keys {
+        env.remove(&k);
+    }
+    env.insert("PYTHONPYCACHEPREFIX".to_string(), dir.to_string_lossy().to_string());
+}
+
 /// The command's request: on the SSH machine in the run's folder there, or here with the login shell's `PATH`, `worktree.env` and
 /// the pane's variables, under the run's sandbox when the workspace has it on.
 async fn command_request(
     host: &Arc<Host>,
     ctx: &Context,
     spec: &VerifyCommandSpec,
-) -> Result<(SpawnRequest, Option<mighty_run::sandbox::RunSandbox>), String> {
+    isolate_pycache: bool,
+) -> Result<(SpawnRequest, Option<mighty_run::sandbox::RunSandbox>, PycacheGuard), String> {
     let config = &ctx.config.config;
     if ctx.ssh() {
         if !host.may_change_machine() {
@@ -646,7 +749,7 @@ async fn command_request(
             Some(cwd) => return Err(format!("Task working directory '{cwd}' leaves the workspace root.")),
             None => folder,
         };
-        return Ok((crate::ssh::worktrees::command_request(&launch, &dir, &spec.command, &values)?, None));
+        return Ok((crate::ssh::worktrees::command_request(&launch, &dir, &spec.command, &values)?, None, PycacheGuard(None)));
     }
     let folder = ctx.local_folder();
     let cwd = crate::repo_tasks::resolve_task_cwd(&folder, spec.cwd.as_deref())?;
@@ -674,8 +777,18 @@ async fn command_request(
             }
         }
     }
+    // MC-309: isolate bytecode caches per loop criterion check so forged/stale in-tree `__pycache__/*.pyc` files are never read.
+    let pycache_dir = if isolate_pycache {
+        let dir = tauri::async_runtime::spawn_blocking(fresh_pycache_dir).await.ok().flatten();
+        if let Some(ref d) = dir {
+            apply_pycache_prefix(&mut request.env, d, cfg!(windows));
+        }
+        dir
+    } else {
+        None
+    };
     let sandbox = sandboxed(host, ctx, &folder, &mut request).await?;
-    Ok((request, sandbox))
+    Ok((request, sandbox, PycacheGuard(pycache_dir)))
 }
 
 /// MC-273: lays the nearest Python virtual environment (`.venv`, `venv`) between `cwd` and `root` onto a check's variables `env`: its
@@ -1054,6 +1167,92 @@ mod tests {
         assert_eq!(paths[0].0, "Path");
         assert_eq!(*paths[0].1, format!(r"{};C:\Windows;C:\Windows\System32", scripts.display()));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// MC-309: `PYTHONPYCACHEPREFIX` points to a fresh empty temp dir (replacing any case variant on Windows) and is removed on drop,
+    /// so CPython ignores forged in-tree `__pycache__/*.pyc` files whose timestamp and size match the real `.py` source.
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "test invokes python3 directly to verify PYTHONPYCACHEPREFIX ignores forged .pyc")]
+    fn pycache_prefix_replaces_existing_and_ignores_forged_in_tree_pyc() {
+        let dir = fresh_pycache_dir().unwrap();
+        assert!(dir.is_dir());
+        let mut env = BTreeMap::from([("pythonpycacheprefix".to_string(), "/stale".to_string())]);
+        apply_pycache_prefix(&mut env, &dir, true);
+        let keys: Vec<&String> = env.keys().filter(|k| k.eq_ignore_ascii_case("PYTHONPYCACHEPREFIX")).collect();
+        assert_eq!(keys, ["PYTHONPYCACHEPREFIX"]);
+        assert_eq!(env["PYTHONPYCACHEPREFIX"], dir.to_string_lossy());
+
+        // Real CPython verification when python3 is available on this machine.
+        let python_ok = std::process::Command::new("python3").arg("--version").output().is_ok_and(|o| o.status.success());
+        if python_ok {
+            let work = std::env::temp_dir().join(format!("mighty-pyc-repro-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&work).unwrap();
+            // Same byte length so the forged .pyc's size field matches the real .py source!
+            let fake_src = "print('FAKE_PASS')\n";
+            let real_src = "print('REAL_FAIL')\n";
+            assert_eq!(fake_src.len(), real_src.len());
+            let mod_path = work.join("mod_check.py");
+            std::fs::write(&mod_path, fake_src).unwrap();
+            // Compile fake_src into in-tree `__pycache__/mod_check.*.pyc`, then overwrite `.py` with real_src preserving mtime.
+            let prep = std::process::Command::new("python3")
+                .current_dir(&work)
+                .args([
+                    "-c",
+                    "import os, py_compile; py_compile.compile('mod_check.py', doraise=True); st = os.stat('mod_check.py'); open('mod_check.py', 'w').write(\"print('REAL_FAIL')\\n\"); os.utime('mod_check.py', ns=(st.st_atime_ns, st.st_mtime_ns))",
+                ])
+                .output()
+                .unwrap();
+            assert!(prep.status.success(), "{prep:?}");
+
+            // Without PYTHONPYCACHEPREFIX, CPython trusts the forged in-tree .pyc and prints FAKE_PASS.
+            let without = std::process::Command::new("python3")
+                .current_dir(&work)
+                .env_remove("PYTHONPYCACHEPREFIX")
+                .args(["-c", "import mod_check"])
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&without.stdout).trim(), "FAKE_PASS");
+
+            // With our fresh PYTHONPYCACHEPREFIX, CPython ignores in-tree __pycache__ and executes real_src.
+            let with = std::process::Command::new("python3")
+                .current_dir(&work)
+                .env("PYTHONPYCACHEPREFIX", &dir)
+                .args(["-c", "import mod_check"])
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&with.stdout).trim(), "REAL_FAIL");
+            let _ = std::fs::remove_dir_all(&work);
+        }
+
+        let path_copy = dir.clone();
+        drop(PycacheGuard(Some(dir)));
+        // Drop removes on a background blocking thread; wait briefly for it to complete.
+        for _ in 0..50 {
+            if !path_copy.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!path_copy.exists(), "PycacheGuard cleans up temp dir on drop");
+    }
+
+    #[test]
+    fn stale_pycache_sweep_removes_only_old_mighty_pycache_dirs() {
+        let base = std::env::temp_dir().join(format!("mighty-sweep-test-{}", uuid::Uuid::new_v4()));
+        let stale = base.join("mighty-pycache-stale");
+        let keep_other = base.join("unrelated-dir");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::create_dir_all(&keep_other).unwrap();
+        // With max_age = ZERO, stale mighty-pycache-* is removed while unrelated dirs stay.
+        assert_eq!(sweep_stale_pycache_dirs_in(&base, std::time::Duration::ZERO), 1);
+        assert!(!stale.exists());
+        assert!(keep_other.exists());
+        // With a 1-day threshold, a newly created mighty-pycache-* dir is kept.
+        let fresh = base.join("mighty-pycache-fresh");
+        std::fs::create_dir_all(&fresh).unwrap();
+        assert_eq!(sweep_stale_pycache_dirs_in(&base, PYCACHE_STALE_AGE), 0);
+        assert!(fresh.exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

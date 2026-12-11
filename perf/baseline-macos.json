@@ -1,0 +1,152 @@
+{
+  "os": "macos",
+  "image": "macos26 20261207.0551.1 ARM64",
+  "commit": "a0174ca9",
+  "run": "48699378107",
+  "date": "2026-12-11",
+  "runs": 3,
+  "budget": 0.2,
+  "metrics": {
+    "switchTabsMighty.opMedian": {
+      "median": 43,
+      "min": 42,
+      "max": 52
+    },
+    "switchTabsMighty.opP95": {
+      "median": 74,
+      "min": 69,
+      "max": 109
+    },
+    "addPane.opMedian": {
+      "median": 522,
+      "min": 454,
+      "max": 566
+    },
+    "addPane.opP95": {
+      "median": 637,
+      "min": 601,
+      "max": 645
+    },
+    "streamMighty.opMedian": {
+      "median": 5,
+      "min": 4,
+      "max": 6
+    },
+    "streamMighty.opP95": {
+      "median": 13,
+      "min": 11,
+      "max": 15
+    },
+    "sendBlockMighty.opMedian": {
+      "median": 36,
+      "min": 32,
+      "max": 43
+    },
+    "sendBlockMighty.opP95": {
+      "median": 91,
+      "min": 71,
+      "max": 325
+    },
+    "idle.hostCpu": {
+      "median": 0.52,
+      "min": 0.45,
+      "max": 0.64
+    },
+    "idle.webCpu": {
+      "median": 0.29,
+      "min": 0.26,
+      "max": 0.37
+    },
+    "idle.webRss": {
+      "median": 203.5,
+      "min": 198.4,
+      "max": 218.2
+    },
+    "idle.hostRss": {
+      "median": 145.7,
+      "min": 145.4,
+      "max": 149.9
+    },
+    "streamMighty.stall": {
+      "median": 4554.4,
+      "min": 4503.8,
+      "max": 4658.9
+    },
+    "streamMighty.push": {
+      "median": 35326.4,
+      "min": 34469.8,
+      "max": 36227.2
+    },
+    "bigState.switchTabsMighty.opMedian": {
+      "median": 47,
+      "min": 39,
+      "max": 58
+    },
+    "bigState.switchTabsMighty.opP95": {
+      "median": 70,
+      "min": 52,
+      "max": 76
+    },
+    "bigState.addPane.opMedian": {
+      "median": 476,
+      "min": 449,
+      "max": 520
+    },
+    "bigState.addPane.opP95": {
+      "median": 520,
+      "min": 518,
+      "max": 571
+    },
+    "bigState.streamMighty.opMedian": {
+      "median": 6,
+      "min": 4,
+      "max": 6
+    },
+    "bigState.streamMighty.opP95": {
+      "median": 8,
+      "min": 8,
+      "max": 10
+    },
+    "bigState.sendBlockMighty.opMedian": {
+      "median": 37,
+      "min": 29,
+      "max": 42
+    },
+    "bigState.sendBlockMighty.opP95": {
+      "median": 72,
+      "min": 52,
+      "max": 77
+    },
+    "bigState.idle.hostCpu": {
+      "median": 1.73,
+      "min": 1.17,
+      "max": 1.94
+    },
+    "bigState.idle.webCpu": {
+      "median": 3.37,
+      "min": 2.31,
+      "max": 3.96
+    },
+    "bigState.idle.webRss": {
+      "median": 257.1,
+      "min": 249.1,
+      "max": 262.1
+    },
+    "bigState.idle.hostRss": {
+      "median": 164.1,
+      "min": 163.1,
+      "max": 171.2
+    },
+    "bigState.streamMighty.stall": {
+      "median": 4527.3,
+      "min": 4344.6,
+      "max": 4675.7
+    },
+    "bigState.streamMighty.push": {
+      "median": 41261.5,
+      "min": 33040.7,
+      "max": 42739.6
+    }
+  },
+  "longTasksOver100": 0
+}

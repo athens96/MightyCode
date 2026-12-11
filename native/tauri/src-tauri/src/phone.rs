@@ -826,11 +826,13 @@ async fn start_request(
     if queued {
         request.permission_mode_override = permission_override;
     }
+    // MC-179: capture a non-Git bot folder snapshot synchronously BEFORE sending the request (never mutating `graph_run_id`).
+    let direct_snapshot = crate::bot_snapshot::capture_for_direct_run(host, id, text).await;
     let ids = || {
         let made = lock(&receipt);
         Started::Now(made.entry_id.clone(), made.graph_run_id.clone())
     };
-    match crate::delegation::app() {
+    let outcome = match crate::delegation::app() {
         Some(app) => match app.send(request).await {
             Ok(DelegationRelease::NotStarted) => Started::NotStarted,
             Ok(DelegationRelease::Released { .. }) => Started::Released,
@@ -842,7 +844,13 @@ async fn start_request(
             Ok(None) => Started::NotStarted,
             Err(error) => Started::Failed(error.message().to_string()),
         },
+    };
+    if let Some(snapshot_id) = direct_snapshot
+        && matches!(outcome, Started::NotStarted | Started::Failed(_))
+    {
+        crate::bot_snapshot::discard_direct_run(host, id, &snapshot_id).await;
     }
+    outcome
 }
 
 /// C# `DelegatedRunBlockReason(pane)`: why a delegated pane may not run now, if it may not.

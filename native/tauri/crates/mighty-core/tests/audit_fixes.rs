@@ -94,6 +94,7 @@ fn engine_record_targeted_transitions_update_exact_fifo_record_not_newest_queued
         steps: vec![],
         times: 0,
         retry_of: None,
+        snapshot: None,
     };
     history.records.push(make("job-a"));
     history.records.push(make("job-b"));

@@ -9,7 +9,7 @@ import { useServices, useStoreSelector } from '../app/context';
 import { Icon, type IconName } from '../icons/Icon';
 import { usePageOverlay } from '../shell/overlay';
 import { DialogShell } from '../dialogs/DialogShell';
-import { clampPan, clampZoom, drawnSize, stepZoom, zoomPercent, ZoomMax, ZoomMin, type OpenPicture, type Offset, type PictureAction, type Size } from './viewer';
+import { clampPan, clampZoom, drawnSize, isObjectUrl, paneObjectUrls, revokeObjectUrl, stepZoom, zoomPercent, ZoomMax, ZoomMin, type OpenPicture, type Offset, type PictureAction, type Size } from './viewer';
 
 /** The viewer while a picture is open; nothing otherwise. Mounted once, in the shell. */
 export function PictureViewer() {
@@ -36,6 +36,15 @@ export function Viewer({ picture }: { picture: OpenPicture }) {
   const [busy, setBusy] = useState(false);
   const drag = useRef<{ x: number; y: number; pan: Offset } | null>(null);
   usePageOverlay(true);
+  // If the viewer holds a standalone blob: URL not owned by an active tile registry, revoke it when the viewer closes.
+  useEffect(() => {
+    const url = picture.url;
+    if (!isObjectUrl(url)) return undefined;
+    const ownedElsewhere = paneObjectUrls.has(url);
+    return () => {
+      if (!ownedElsewhere && !paneObjectUrls.has(url)) revokeObjectUrl(url);
+    };
+  }, [picture.url]);
   const close = () => store.dispatch({ kind: 'picture' });
   const drawn = natural ? drawnSize(natural, room, zoom) : null;
   const zoomTo = (next: number) => { setZoom(next); setPan((current) => natural ? clampPan(current, drawnSize(natural, room, next), room) : current); };

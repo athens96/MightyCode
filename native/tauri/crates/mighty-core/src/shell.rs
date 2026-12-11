@@ -801,6 +801,14 @@ pub struct SidebarChild {
     pub card: ChildCardState,
 }
 
+impl SidebarChild {
+    /// MC-313: closed after its merge (its merge can still be undone, so the close was a merged one), with an idle card that kept
+    /// nothing: the sidebar leaves it out.
+    fn settled(&self) -> bool {
+        self.row.state == ChildState::Closed && self.row.can_undo && !self.card.busy && self.card.kept.is_none()
+    }
+}
+
 /// `DelegationPaths.Standardized` and `Same`/`IsInside` the Windows way (case and separators do not matter).
 fn standardized(path: &str) -> String {
     let unified = path.replace('/', "\\");
@@ -991,7 +999,9 @@ fn sidebar_items(
     children: &[SidebarChild],
     attention: &dyn Fn(&str) -> Attention,
 ) -> Vec<SidebarItem> {
-    let rows: Vec<DelegationChildRow> = children.iter().map(|child| child.row.clone()).collect();
+    // MC-313: a child closed after its merge has nothing left to decide (its work is on the parent branch, its worktree cleaned up),
+    // so its pane's close takes it off the list. One whose close kept something, or whose card is busy, stays to say so.
+    let rows: Vec<DelegationChildRow> = children.iter().filter(|child| !child.settled()).map(|child| child.row.clone()).collect();
     let cards: HashMap<&str, &ChildCardState> = children.iter().map(|child| (child.row.id.as_str(), &child.card)).collect();
     let resting = ChildCardState::default();
     let card = |id: &str| cards.get(id).copied().unwrap_or(&resting);
@@ -1049,6 +1059,9 @@ pub struct SidebarBot {
     /// MC-183: the name of the schedule that fire is (the row says `next weekday 09:00 · morning brief`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_job: Option<String>,
+    /// MC-176: the cron/rrule of the next scheduled job, rendered in plain language on the page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_when: Option<String>,
     /// MC-68: it carries instructions of its own: with an independent bot or one with jobs, a bot at work, listed in the 봇 tab
     /// unless every pane is shown.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -1139,6 +1152,7 @@ pub fn sidebar_bots(state: &AppSnapshot) -> Vec<SidebarBot> {
                 jobs: 0,
                 next_run: None,
                 next_job: None,
+                next_when: None,
                 instructed: bot.instructions.as_deref().is_some_and(|t| !t.trim().is_empty()),
                 report: None,
                 watches: Vec::new(),
@@ -1980,6 +1994,19 @@ mod tests {
             [SidebarChild { row: discarded, card: ChildCardState { busy: false, note: Some(("gone".into(), Tone::Idle)), kept: None } }];
         let text = serde_json::to_value(sidebar_items(&en, &state, "w1", &answered, &|_| Attention::default())).unwrap();
         assert_eq!(text[1]["card"], json!({"busy": false, "actions": [], "note": "gone", "noteTone": "idle"}));
+
+        // MC-313: a child closed after its merge leaves the list; one closed unmerged, or whose close kept its worktree, stays.
+        let mut closed = children.clone();
+        closed[1].row.state = ChildState::Closed;
+        let ids = |children: &[SidebarChild]| -> Vec<String> {
+            let text = serde_json::to_value(sidebar_items(&en, &state, "w1", children, &|_| Attention::default())).unwrap();
+            text.as_array().unwrap().iter().map(|item| item["id"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(ids(&closed), ["p1", "c1", "gone", "c2", "c3"], "closed unmerged: still a card");
+        closed[1].row.can_undo = true;
+        assert_eq!(ids(&closed), ["p1", "c1", "gone", "c3"], "closed after its merge: off the list");
+        closed[1].card.kept = Some("kept".into());
+        assert_eq!(ids(&closed), ["p1", "c1", "gone", "c2", "c3"], "a close that kept its worktree keeps the card");
     }
 
     /// WorkDashboard.cs:67: waiting first, then running, failed, done, stopped, idle; newest first within a tone.

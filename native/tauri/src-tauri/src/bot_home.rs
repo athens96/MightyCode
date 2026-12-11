@@ -39,12 +39,22 @@ pub fn job_row(l: &Locale, job: &Job, next: Option<DateTime<Utc>>, last: Option<
         // A `.mighty.yaml` job is turned in its file.
         "own": job.origin == Origin::App,
         "runnable": job.runnable(),
+        // MC-179: Dry Run is allowed even while a schedule is turned off, as long as the job is approved and valid.
+        "canDryRun": job.approved && job.error.is_none(),
         "why": why,
         "last": last.map(|r| json!({ "state": r.state.name(), "at": r.fired_at })),
     })
 }
 
-/// One run: which job, how it went and why, what it cost, its link.
+fn snapshot_json(l: &Locale, snapshot: &mighty_core::bot_snapshot::FolderSnapshotSummary) -> Value {
+    let mut val = serde_json::to_value(snapshot).unwrap_or(Value::Null);
+    if let Some(reason) = snapshot.skipped.as_ref() {
+        val["skippedWords"] = json!(crate::bot_snapshot::skipped_words(l, reason));
+    }
+    val
+}
+
+/// One run: which job, how it went and why, what it cost, its link, and any non-Git snapshot summary.
 pub fn run_row(l: &Locale, record: &RunRecord) -> Value {
     let link = |url: &Option<String>| url.clone().filter(|u| u.starts_with("https://") || u.starts_with("http://"));
     json!({
@@ -60,6 +70,8 @@ pub fn run_row(l: &Locale, record: &RunRecord) -> Value {
         "pane": record.pane,
         // MC-187: what each step of a recipe came to.
         "steps": record.steps,
+        // MC-179: non-Git folder snapshot changes & revert metadata.
+        "snapshot": record.snapshot.as_ref().map(|s| snapshot_json(l, s)),
     })
 }
 
@@ -183,19 +195,45 @@ fn model(host: &Arc<Host>, pane: &str) -> Value {
         .map(|a| json!({ "id": a.id, "name": a.name, "what": a.what, "subject": a.event.subject, "title": a.event.title, "at": a.at }))
         .collect();
     let permission = crate::automation::permission_of(host, pane);
+    let permission_preset = mighty_core::bot_risk::EasyPermission::from_mode(&provider, &permission).map(|p| l.get(p.label_key()));
     let spent = crate::automation::bot_spent_today(&bot.handle);
     let records = crate::automation::recent(None, mighty_core::automation::records::MAX_RECORDS);
     let rows: Vec<Value> = in_order(&jobs, &next)
         .into_iter()
         .map(|j| job_row(&l, j, next.get(&j.key).copied(), crate::automation::last_of(j).as_ref(), paused))
         .collect();
+    let mut runs = run_rows(&l, &jobs, &records);
+    // MC-179: include recent direct (non-scheduled) turns in non-Git bot folders so their changed files & revert action show too.
+    let attached_ids: std::collections::HashSet<String> =
+        runs.iter().filter_map(|r| r.get("snapshot").and_then(|s| s.get("id")).and_then(Value::as_str).map(str::to_string)).collect();
+    for manifest in crate::bot_snapshot::recent_direct_for_bot(host, &bot.handle, pane, &attached_ids, MAX_RUNS) {
+        let summary = manifest.summary();
+        let name = manifest.meta.label.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("@{}", bot.handle));
+        runs.push(json!({
+            "id": format!("snap:{}", manifest.id),
+            "name": name,
+            "state": "done",
+            "word": crate::automation::state_word(&l, "done"),
+            "reason": l.get("bot.snapshot.directTurn"),
+            "why": Value::Null,
+            "at": manifest.finalized_at.as_deref().unwrap_or(&manifest.created_at),
+            "costUsd": Value::Null,
+            "url": Value::Null,
+            "pane": pane,
+            "times": 1,
+            "steps": [],
+            "snapshot": snapshot_json(&l, &summary),
+        }));
+    }
+    runs.sort_by(|a, b| b.get("at").and_then(Value::as_str).unwrap_or("").cmp(a.get("at").and_then(Value::as_str).unwrap_or("")));
+    runs.truncate(MAX_RUNS);
     json!({
         "pane": pane,
         "handle": bot.handle,
         "title": title,
         "agent": mighty_run::providers::name(&provider),
         "workspace": workspace,
-        "permission": mighty_composer::runtime::permission_label(&provider, &permission, &l),
+        "permission": permission_preset.unwrap_or_else(|| mighty_composer::runtime::permission_label(&provider, &permission, &l)),
         "wide": mighty_core::bot_risk::reach(&permission) >= 3,
         "asleep": bot.is_asleep(),
         "muted": crate::automation::is_muted(pane),
@@ -204,7 +242,7 @@ fn model(host: &Arc<Host>, pane: &str) -> Value {
         "budget": bot.budget_per_day,
         "approvals": approvals,
         "jobs": rows,
-        "runs": run_rows(&l, &jobs, &records),
+        "runs": runs,
         "metrics": metrics(&jobs, &records, Utc::now()),
         "onboarding": onboarding(host, pane, &bot.handle, &jobs, &records),
     })
@@ -218,11 +256,19 @@ fn job_of(host: &Host, pane: &str, key: &str) -> Option<Job> {
 
 pub fn register(methods: &mut Registry) {
     methods.add("botHome", |host: Arc<Host>, args| async move { Ok(model(&host, arg(&args, "paneId").unwrap_or_default())) });
-    // 지금 실행.
+    // 지금 실행 (or MC-179 one-shot execution from Dry Run with `once: true`, which also runs a currently-disabled job once).
     methods.add("botHomeRun", |host: Arc<Host>, args| async move {
         let (pane, key) = (arg(&args, "paneId").unwrap_or_default().to_string(), arg(&args, "key").unwrap_or_default().to_string());
+        let once = args.get("once").and_then(Value::as_bool).unwrap_or(false);
         let ran = match job_of(&host, &pane, &key) {
-            Some(job) => crate::automation::run_now_outcome(&host, &job.key).await.map(|outcome| (job, outcome)),
+            Some(job) => {
+                let res = if once {
+                    crate::automation::run_now_once_outcome(&host, &job.key).await
+                } else {
+                    crate::automation::run_now_outcome(&host, &job.key).await
+                };
+                res.map(|outcome| (job, outcome))
+            }
             None => Err(host.locale.get("automation.retry.gone")),
         };
         Ok(match ran {

@@ -1,5 +1,8 @@
-import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
-import { shallowEqual, useServices, useStoreSelector } from '../app/context';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from 'react';
+import { shallowEqual, useServices } from '../app/context';
+import { usePaneStoreSelector } from '../pane/shown';
+import { findFinalAssistantEntry, isReadingAloud, speakAnswer, stopReadAloud, subscribeReadAloud } from '../composer/readAloud';
+import { resolveVoiceLanguage } from '../composer/voiceModel';
 import type { AgentActivity, LogEntry, RunSession } from '../store/models';
 import { Entry, type EntryProps } from './Entry';
 import { providerIsBeta, providerLabel } from './format';
@@ -30,7 +33,7 @@ const PendingBubble = memo(function PendingBubble({ request }: { request: Pendin
 });
 
 /** "실행 중" from the run's start until its first output, with what the agent does when the host said (its latest activity). */
-function RunningRow({ activity }: { activity: AgentActivity | undefined }) {
+const RunningRow = memo(function RunningRow({ activity }: { activity: AgentActivity | undefined }) {
   const { t } = useServices();
   const doing = activity ? [activity.toolName, activity.summary].filter((part) => part && part.trim().length > 0).join(' · ') : '';
   return (
@@ -40,7 +43,7 @@ function RunningRow({ activity }: { activity: AgentActivity | undefined }) {
       {doing && <span className="entry-running-activity" title={doing}>{doing}</span>}
     </div>
   );
-}
+});
 
 /** The pane runs and nothing has come since its request: no reply, no tool call, no line. */
 export function awaitsFirstOutput(session: RunSession): boolean {
@@ -62,21 +65,62 @@ const Row = memo(function Row({ observe, ...props }: EntryProps & { observe: (el
  * once per width (HeightCache) and the rest stood in for by their heights. A settled entry keeps its props, so it never draws
  * again; the one that streams draws alone. The view follows the bottom only while it is within 32 px of it.
  */
-export function Conversation({ session }: { session: RunSession }) {
-  const { bridge, t } = useServices();
-  const { pending, activity, own } = useStoreSelector(
+export const Conversation = memo(function Conversation({ session }: { session: RunSession }) {
+  const { bridge, store, t } = useServices();
+  const awaitsFirst = awaitsFirstOutput(session);
+  const { pending, activity, own } = usePaneStoreSelector(
     (state) => ({
       pending: state.pending[session.id],
-      activity: state.activities[session.id],
+      activity: awaitsFirst ? state.activities[session.id] : undefined,
       own: state.ownSubmits[session.id] ?? 0,
     }),
     shallowEqual,
   );
+  const readingAloud = useSyncExternalStore(subscribeReadAloud, isReadingAloud, isReadingAloud);
+
+  // Drive read-aloud from a store-level listener so finished runs speak immediately even in a hidden background tab
+  // (including running -> completed -> running while hidden) without waking React renders on the hidden pane.
+  useEffect(() => {
+    if (!store || typeof store.subscribe !== 'function') return undefined;
+    const readInitial = () => store.getState().snapshot?.sessions.find((s) => s.id === session.id)?.status ?? session.status;
+    let prevStatus = readInitial();
+    let prevReadAloud = store.getState().snapshot?.voiceReadAloud === true;
+    let lastSpokenEntryId: string | null = null;
+    const onStore = () => {
+      const snap = store.getState().snapshot;
+      const readAloud = snap?.voiceReadAloud === true;
+      const live = snap?.sessions.find((s) => s.id === session.id);
+      if (!readAloud) {
+        if (prevReadAloud) stopReadAloud();
+        prevReadAloud = false;
+        if (live) prevStatus = live.status;
+        return;
+      }
+      prevReadAloud = true;
+      if (!live || live.kind === 'shell') return;
+      const prev = prevStatus;
+      prevStatus = live.status;
+      const finished = prev === 'running' && (live.status === 'completed' || live.status === 'idle');
+      if (!finished) return;
+      const finalEntry = findFinalAssistantEntry(live.logs);
+      if (!finalEntry || finalEntry.id === lastSpokenEntryId) return;
+      lastSpokenEntryId = finalEntry.id;
+      const appLang = snap.languagePreference && snap.languagePreference !== 'system'
+        ? snap.languagePreference
+        : (typeof document !== 'undefined' && document.documentElement.lang) || 'ko';
+      speakAnswer(finalEntry.text, resolveVoiceLanguage(snap.voiceLanguage, appLang));
+    };
+    const unsubscribe = store.subscribe(onStore);
+    return () => {
+      unsubscribe();
+      stopReadAloud();
+    };
+  }, [store, session.id]);
   const logs = session.logs;
-  const requests = shownInConversation(pending, session);
+  const requests = useMemo(() => shownInConversation(pending, session), [pending, session]);
   // A request whose 전송 중 has shown keeps its shortest time in place of the host's entry (natural submit A1).
   const held = useMemo(() => heldInConversation(pending), [pending]);
-  const running = awaitsFirstOutput(session) && requests.length === 0 && held.size === 0;
+  const running = awaitsFirst && requests.length === 0 && held.size === 0;
   const scroller = useRef<HTMLDivElement>(null);
   const [heights] = useState(() => new HeightCache());
   const following = useRef(true);
@@ -238,6 +282,15 @@ export function Conversation({ session }: { session: RunSession }) {
       onContextMenu={onContextMenu}
     >
       <div className="conversation-body" style={{ paddingTop: offsets[start], paddingBottom: total - (offsets[end] ?? total) }}>
+        {readingAloud && (
+          <div className="read-aloud-bar" data-testid="read-aloud-bar" role="status" aria-live="polite">
+            <span className="read-aloud-dot" aria-hidden="true" />
+            <span>{t('voice.readAloud.speaking')}</span>
+            <button type="button" className="read-aloud-stop" data-testid="read-aloud-stop" onClick={stopReadAloud}>
+              {t('voice.readAloud.stop')}
+            </button>
+          </div>
+        )}
         {logs.slice(start, end).map((entry) => held.has(entry.id) ? (
           <div key={entry.id} className="entry-row" data-entry-id={entry.id} ref={observe}>
             <PendingBubble request={held.get(entry.id)!} />
@@ -276,10 +329,10 @@ export function Conversation({ session }: { session: RunSession }) {
       )}
     </div>
   );
-}
+});
 
 /** The empty pane (EmptyStates.cs): the agent's mark, "start working with" its name (with the beta capsule), and what to do. */
-function EmptyPane({ session }: { session: RunSession }) {
+const EmptyPane = memo(function EmptyPane({ session }: { session: RunSession }) {
   const { t } = useServices();
   if (session.kind !== 'claude' && session.kind !== 'shell') return <div className="conversation" data-testid="conversation" data-entry-count={0} />;
   const shell = session.kind === 'shell';
@@ -296,4 +349,4 @@ function EmptyPane({ session }: { session: RunSession }) {
       </div>
     </div>
   );
-}
+});

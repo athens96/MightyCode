@@ -1,8 +1,10 @@
 // The bar over an agent pane in its own worktree (pane/worktree.ts): branch → base, how far it is (↑ ↓ ±), its PORT and port block,
 // the ports it listens on and its pull request (MC-26), the run actions running in it (MC-25), its setup, and Merge / Commit and merge, Ask to resolve and the rest in its menu. The host
 // does the git (MainWindow.PaneWorktree.cs).
-import { useCallback, useEffect, useState } from 'react';
-import { useServices, useStoreSelector } from '../app/context';
+import { memo, useCallback, useEffect, useState } from 'react';
+import { shallowEqual, useServices } from '../app/context';
+import { startVisibleInterval } from '../app/visibility';
+import { usePaneShown, usePaneStoreSelector } from './shown';
 import { safeExternalHttpUrl } from '../git/gitWorkbenchModel';
 import { Icon } from '../icons/Icon';
 import { useMenu } from '../shell/parts';
@@ -31,19 +33,29 @@ export function linkedIssueTitle(linked: LinkedTask): string {
   return [tracker, linked.key, linked.title].filter((part): part is string => Boolean(part)).join(' · ');
 }
 
-export function WorktreeBar({ session }: { session: RunSession }) {
+export const WorktreeBar = memo(function WorktreeBar({ session }: { session: RunSession }) {
   const { t, bridge } = useServices();
   const menu = useMenu();
+  const shown = usePaneShown();
   const pane = session.paneWorktree!;
   const [status, setStatus] = useState<WorktreeStatus | null>(null);
   const [working, setWorking] = useState(false);
   // MC-26: the ports its processes listen on and its branch's pull request, as the host read them.
-  const info = useStoreSelector((state) => state.shell?.panes.find((p) => p.id === session.id));
+  const signals = usePaneStoreSelector(
+    (state) => {
+      const info = state.shell?.panes.find((p) => p.id === session.id);
+      return info ? { ports: info.ports, pr: info.pr } : null;
+    },
+    shallowEqual,
+  );
   const refresh = useCallback(() => {
     void bridge.call<WorktreeStatus | null>('paneWorktreeStatus', { id: session.id }).then((value) => setStatus(value ?? null), () => {});
   }, [bridge, session.id]);
-  // Read again when a run ends and every 20 seconds (the Mac's bar).
-  useEffect(() => { refresh(); const timer = setInterval(refresh, 20000); return () => clearInterval(timer); }, [refresh, session.status]);
+  // Read again when a run ends and every 20 seconds while visible (pause silently when backgrounded or hidden).
+  useEffect(() => {
+    if (!shown) return;
+    return startVisibleInterval(20000, refresh, { immediate: true, runOnResume: true });
+  }, [shown, refresh, session.status]);
   const act = (action: string) => {
     setWorking(true);
     void bridge.call('paneWorktreeAction', { id: session.id, action }).finally(() => { setWorking(false); refresh(); });
@@ -76,7 +88,7 @@ export function WorktreeBar({ session }: { session: RunSession }) {
       {model.changed && <button type="button" className="worktree-bar-count link" title={model.changed.help} onClick={() => act('changes')}>{model.changed.text}</button>}
       <button type="button" className="worktree-bar-port link" title={model.port.help} onClick={() => act('port')}>{model.port.text}</button>
       {model.portBlock && <span className="worktree-bar-port mono" data-testid="pane-worktree-port-block" title={model.portBlock.help}>{model.portBlock.text}</span>}
-      {info && <PaneSignals info={info} compact={false} interactive />}
+      {signals && <PaneSignals info={signals} compact={false} interactive />}
       {model.actions.map((action) => (
         <button
           key={action.name}
@@ -114,4 +126,4 @@ export function WorktreeBar({ session }: { session: RunSession }) {
         onClick={(event) => menu.under(event.currentTarget, model.menu.map((item) => ({ label: item.label, action: () => act(item.action) })))}><Icon name="ellipsis" size={14} weight={2.4} /></button>
     </div>
   );
-}
+});
