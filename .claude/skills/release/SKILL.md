@@ -45,7 +45,8 @@ this step only when there is nothing on `main` past `origin/main` and no unrelea
    playbook in `drive` mode (conflicts → threads → CI; one fresh build for a flake; never rebase, force-push or merge; read the
    playbook from the plugin and follow it; Cursor-only steps such as Bugbot, Cursor cloud verifiers and `/deslop` are skipped with a
    note), else `oh-my-claudecode:babysit`, else the `ci-failure` agent for each failed run.
-5. Fix the PR's own CI failures on the branch, push, and run `pr-watch` again. A failure that also fails on runs without the PR's
+5. Fix the PR's own CI failures on the branch, push, and run `pr-watch` again. Read the `Perf budget` comment the PR gets (MC-304;
+   it only warns): a metric worse on the same runner image as the baseline is recorded as an MC task before the merge. A failure that also fails on runs without the PR's
    commits is not the PR's: record it as an MC task and say so.
 6. Merge by fast-forwarding, and do not push main: `git switch main && git merge --ff-only release/<version>`. `release.py check`
    accepts the unpushed merge when main's tip is the passing PR's tip, and `release.py push --yes` sends the merge and the release

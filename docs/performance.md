@@ -76,6 +76,30 @@ Mac에서는 `.app` 번들로 띄울 때와 달리 셸·CI 러너(`pwsh`, GitHub
 `wakeupsPerSecond`, `idleWakeups`가 `null`이다. Mac의 `wakeups`는 `ri_interrupt_wkups`, `idleWakeups`는 `ri_pkg_idle_wkups`
 (활성 상태 보기의 "유휴 깨우기")다. 메모리는 Mac은 `ri_resident_size`, Windows는 작업 집합(working set)이다.
 
+## 성능 예산 (MC-304)
+
+릴리스 PR에서 `perf.yml`이 돈 뒤, 잡 `Perf budget`이 두 OS의 결과를 저장소의 기준선 `perf/baseline-{macos,windows}.json`과 비교한다
+(`scripts/perf-budget.mjs`). **경고만 하고 막지 않는다.** 결과는 실행 요약과 PR 덧글 하나(`<!-- perf-budget -->`로 찾아 매번 고쳐 쓴다)에 표로 남고,
+예산을 넘은 지표마다 `::warning`이 붙는다.
+
+- **지표**(두 바퀴 모두): 탭 전환·창 추가·스트리밍·보내기의 `opMedian`·`opP95`, 유휴 호스트·웹 CPU와 RSS, 스트리밍의 UI 스레드 지연 합과 push 양,
+  그리고 100 ms 넘는 페이지 long task 수. 모두 클수록 나쁘다.
+- **판정**: 이번 중앙값이 기준선 중앙값보다 **20% 넘게, 그리고 지표별 최소 폭보다 크게** 나빠지면 '나빠짐'이다. 최소 폭은 시간 10 ms(p95 15 ms),
+  CPU 1%p, RSS 15 MB, 지연 합 500 ms, push 10 KB/s다. 보내기 p95는 예산이 35%다. long task는 하나라도 늘면 알린다.
+- **흔들림 폭**(MC-304에서 잰 값): 같은 코드·같은 이미지의 3회 대 3회(대조군 48648729228 대 48648735706)에서 56개 지표 중 맥 보내기 p95 하나만
+  +24%로 넘었다(예산을 35%로 둔 까닭). 1회만 비교하면 같은 코드에서도 경고가 1~4개 났다(맥 보내기, Windows 시작 직후 유휴 CPU 등).
+  그래서 릴리스 PR도 OS마다 3회 돈다.
+- **러너 이미지**: 기준선과 이번의 `runner-image.txt`가 다르면 표 위에 알린다. 그때의 차이는 이미지 탓일 수 있다(MC-314).
+- **기준선 갱신**: 수치를 옮기려고 만든 변경이 병합됐을 때만, 그 커밋에서 `runs=3`으로 돈 결과로 갱신한다.
+
+  ```bash
+  gh run download <run id> --dir /tmp/perf-run
+  node scripts/perf-budget.mjs baseline /tmp/perf-run/perf-result-macos --os macos --commit <sha> --run <run id>
+  node scripts/perf-budget.mjs baseline /tmp/perf-run/perf-result-windows --os windows --commit <sha> --run <run id>
+  ```
+
+  손으로 비교: `node scripts/perf-budget.mjs compare /tmp/perf-run`. 테스트: `node --test scripts/tests/perf-budget.test.mjs`.
+
 ## 평소 사용 기록 (`src-tauri/src/perf_meter.rs`)
 
 앱이 평소에 5분마다 `<데이터>/perf.log`에 한 줄을 남긴다. 진단 묶음이 이미 이 파일을 넣으므로(`logs/perf.log`) 사용자의 실제 수치를
