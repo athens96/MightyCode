@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use mighty_core::model::{AgentActivity, AgentImageRef, LogEntry, SessionUsage};
+use mighty_core::model::{AgentActivity, AgentImageRef, LogEntry, MessagePhase, SessionUsage};
 use mighty_core::{normalize, time};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -122,6 +122,8 @@ pub struct StreamSinks<'a> {
 }
 
 pub type LogHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
+/// MC-326: an answer with its phase (Codex's `commentary`, `partial_answer`, `final_answer`; None when the agent does not say).
+pub type AssistantHook = Arc<dyn Fn(&str, Option<MessagePhase>) + Send + Sync>;
 pub type ResumeHook = Arc<dyn Fn(&str) + Send + Sync>;
 pub type ActivityHook = Arc<dyn Fn(AgentActivity) + Send + Sync>;
 pub type UsageHook = Arc<dyn Fn(SessionUsage) + Send + Sync>;
@@ -143,6 +145,8 @@ pub type AntigravityCardHook = Arc<dyn Fn(PermissionRequest) + Send + Sync>;
 #[derive(Clone, Default)]
 pub struct ParserHooks {
     pub log: Option<LogHook>,
+    /// MC-326: hears each answer with its phase instead of `log` hearing it as `assistant`; without it `log` hears every answer.
+    pub assistant: Option<AssistantHook>,
     pub resume: Option<ResumeHook>,
     pub activity: Option<ActivityHook>,
     pub usage: Option<UsageHook>,
@@ -339,6 +343,10 @@ impl OutputParser {
     }
 
     fn assistant(&self, inner: &mut Inner, text: &str, key: Option<&str>) {
+        self.phased_assistant(inner, text, key, None);
+    }
+
+    fn phased_assistant(&self, inner: &mut Inner, text: &str, key: Option<&str>, phase: Option<MessagePhase>) {
         if text.is_empty() {
             return;
         }
@@ -354,7 +362,11 @@ impl OutputParser {
             inner.seen.remove(&expired);
         }
         inner.assistant_seen = true;
-        self.log("assistant", &activity::prefix_utf8(text, MAXIMUM_MESSAGE_BYTES));
+        let text = activity::prefix_utf8(text, MAXIMUM_MESSAGE_BYTES);
+        match &self.hooks.assistant {
+            Some(assistant) => assistant(&text, phase),
+            None => self.log("assistant", &text),
+        }
     }
 
     fn turn(&self, inner: &mut Inner, summary: &str) {
@@ -696,7 +708,8 @@ impl OutputParser {
                 Some("agent_message") => {
                     if ended {
                         let key = mighty_core::wire::clean(meta::text(item, "id").unwrap_or(""), 128);
-                        self.assistant(inner, meta::text(item, "text").unwrap_or(""), Some(&key));
+                        let phase = meta::text(item, "phase").and_then(MessagePhase::parse);
+                        self.phased_assistant(inner, meta::text(item, "text").unwrap_or(""), Some(&key), phase);
                     }
                 }
                 Some("command_execution") => {
@@ -851,6 +864,7 @@ impl OutputParser {
             provider: Some(self.provider.clone()),
             activity: None,
             images: Some(refs.into_iter().map(Some).collect()),
+            phase: None,
         };
         if self.hooks.graph_images.as_ref().is_some_and(|graph| graph(&entry, tool_id, parent_tool_id)) {
             return;

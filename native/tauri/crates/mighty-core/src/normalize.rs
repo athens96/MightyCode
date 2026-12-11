@@ -1303,6 +1303,7 @@ pub fn refresh_result(run: &mut MightyGraphRun) {
         provider: Some(provider),
         activity: None,
         images: None,
+        phase: None,
     };
     run.result_entries = Some(vec![entry.clone()]);
     let own = final_output.split(NOTICE_SECTION_MARK).next().unwrap_or("");

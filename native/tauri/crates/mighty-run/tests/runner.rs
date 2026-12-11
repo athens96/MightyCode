@@ -403,6 +403,9 @@ async fn provider_prompt_goes_to_stdin_shell_output_and_cancellation_execute_rea
     common::until(|| events.any_status("provider", "completed"), 20000, "the codex run completes").await;
     assert_eq!(read(suffixed(&record, ".prompt")), prompt);
     assert!(!read(suffixed(&record, ".args")).contains(prompt));
+    // MC-326: Codex's phase is kept on the answer's entry.
+    let answer = events.of("provider").into_iter().filter_map(|e| e.entry).find(|e| e.kind() == "assistant").expect("the answer");
+    assert_eq!((answer.text(), answer.phase), ("FAKE_CLI_OK", Some(mighty_core::model::MessagePhase::FinalAnswer)));
     manager.start(request("echo", &workspace, "shell", "echo MIGHTY_NATIVE_OK")).await.unwrap();
     common::until(|| events.any_status("echo", "completed"), 20000, "the shell command completes").await;
     assert!(

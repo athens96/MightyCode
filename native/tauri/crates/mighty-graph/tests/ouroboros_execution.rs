@@ -35,6 +35,7 @@ fn entry(id: &str, tool: &str, output: Option<&str>, state: &str) -> LogEntry {
             duration_ms: None,
         }),
         images: None,
+        phase: None,
     }
 }
 

@@ -185,7 +185,9 @@ fn fake_cli(provider: &str, record: &str, args: &[String]) {
         say("{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"FAKE_CLI_OK\\n\"}}");
     } else {
         say("{\"type\":\"thread.started\",\"thread_id\":\"fixture-thread\"}");
-        say("{\"type\":\"item.completed\",\"item\":{\"id\":\"answer\",\"type\":\"agent_message\",\"text\":\"FAKE_CLI_OK\"}}");
+        say(
+            "{\"type\":\"item.completed\",\"item\":{\"id\":\"answer\",\"type\":\"agent_message\",\"text\":\"FAKE_CLI_OK\",\"phase\":\"final_answer\"}}",
+        );
     }
     if has("--hold-run") {
         std::thread::sleep(Duration::from_secs(60));
