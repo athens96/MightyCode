@@ -59,8 +59,9 @@ The app's one window shows this page; there is no other front end. How to build 
   the `host_post` command, results and pushes leave on the `host-message` event, `tauriPort.ts`) and the call/push client.
   `devHost.ts` is the stand-in host of `npm run dev`.
 - `src/store/` — wire models (`models.ts`, the state as the host writes it, mighty-core's models), the pure state reducer and the
-  pane deltas (`delta.ts`: a pane's changed fields, and its `logs` / `graphRuns` as dropped, replaced and added records by id;
-  `native/tauri/src-tauri/src/delta.rs` is the host's half).
+  pane deltas (`delta.ts`: a pane's changed fields, and its `logs` / `graphRuns` as dropped, prepended, replaced and added records
+  by id; `native/tauri/src-tauri/src/delta.rs` is the host's half). A pane's `logs` is a window of its last entries, `logsBefore`
+  the older ones the host keeps; the conversation asks `extendLogWindow` as it scrolls up (MC-329).
 - `src/conversation/` — the agent pane's conversation: Markdown (`markdown.ts`, the old WinUI transcript's subset and limits, no
   dependency), file references and questionnaires (ported from the C# Core), the windowed list (`virtual.ts`, `Conversation.tsx`). A file
   named in a conversation, a diagram block or a timeline row (`referenceClick.ts`) opens in the pane's reference bubble

@@ -91,7 +91,9 @@ pushes the whole `snapshot` before its own result; a page that loads again start
 `WebBridge` sends it (`delta.rs`): a `delta` at most 16 ms after the call (coalesced), a 100 ms poll for changes made elsewhere,
 each pane as `{id, session}` when new or `{id, set, unset, logs?, graphRuns?}` (only the fields whose JSON changed, the two long
 lists by id), `removed`, `order` when the ids or their order changed, `state` when its JSON text changed. `shell` (the frame model)
-is pushed when its JSON changed, after every flush and on a 250 ms clock (its "3 min ago" texts move on).
+is pushed when its JSON changed, after every flush and on a 250 ms clock (its "3 min ago" texts move on). Each pane's `logs` is a window of
+its last entries with `logsBefore` the older ones left on the host (MC-329, `docs/performance.md`); `extendLogWindow` and
+`paneLogText` (`log_window.rs`) bring more of it and copy the whole log.
 
 A method the host does not have answers `ok:false, error:"unimplemented: <method>"`, is logged once to `tauri-logs/host.log`, and
 is added to `tauri-logs/unimplemented.json` when the app quits (every run's names together, with the implemented ones): the
