@@ -242,7 +242,7 @@ async fn preview(host: &Arc<Host>, words: &str, workspace: Option<&str>) -> Valu
     match draft_spec(host, words, workspace).await {
         Ok(spec) => {
             let agent = spec.agent();
-            let mode = spec.permission.as_deref().unwrap_or_else(|| EasyPermission::ReadOnly.mode_for(agent));
+            let mode = spec.permission.as_deref().or_else(|| EasyPermission::ReadOnly.mode_for(agent)).unwrap_or("manual");
             let preset = EasyPermission::from_mode(agent, mode).unwrap_or(EasyPermission::ReadOnly);
             let warnings = draft_warnings(&l, &spec);
             json!({
@@ -274,7 +274,7 @@ async fn commit(host: &Arc<Host>, args: &Value) -> Value {
     let workspace = arg(args, "workspace").map(str::trim).filter(|w| !w.is_empty());
     let mut spec = make_safe(parsed, &context(host, workspace));
     if spec.permission.is_none() {
-        spec.permission = Some(EasyPermission::ReadOnly.mode_for(spec.agent()).to_string());
+        spec.permission = Some(EasyPermission::ReadOnly.mode_for(spec.agent()).unwrap_or("manual").to_string());
     }
     if let Err(error) = spec.validate(&mighty_core::wire::PROVIDERS, mighty_core::normalize::permission_modes) {
         return json!({ "error": error });

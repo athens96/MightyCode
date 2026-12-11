@@ -1085,11 +1085,13 @@ fn model(host: &Arc<Host>) -> Value {
                     .iter()
                     .map(|m| json!({ "value": m, "label": mighty_composer::runtime::permission_label(p, m, &locale) }))
                     .collect::<Vec<_>>(),
+                // Only the presets this agent has a mode for (no FreeConfirm where its only wider mode asks nothing).
                 "easyPermissions": EasyPermission::ALL
                     .iter()
-                    .map(|preset| json!({
+                    .filter_map(|preset| Some((preset, preset.mode_for(p)?)))
+                    .map(|(preset, mode)| json!({
                         "id": preset.id(),
-                        "mode": preset.mode_for(p),
+                        "mode": mode,
                         "label": locale.get(preset.label_key()),
                         "hint": locale.get(preset.hint_key()),
                     }))

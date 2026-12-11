@@ -248,20 +248,21 @@ pub fn open(host: &Arc<Host>, id: String) {
     let asleep = Local::new(current.as_ref().is_some_and(PaneBot::is_asleep));
     let mode = Local::new(modes.iter().position(|m| *m == mode_now).unwrap_or(0));
     // MC-176: three easy permission presets, with detailed CLI modes behind an advanced toggle.
+    // Only the presets this agent has a mode for (no FreeConfirm where its only wider mode asks nothing).
+    let offered = EasyPermission::offered(&provider);
     let initial_preset = EasyPermission::from_mode(&provider, &mode_now);
-    let preset_index =
-        Local::new(initial_preset.and_then(|p| EasyPermission::ALL.iter().position(|e| *e == p)).unwrap_or(EasyPermission::ALL.len()));
+    let preset_index = Local::new(initial_preset.and_then(|p| offered.iter().position(|e| *e == p)).unwrap_or(offered.len()));
     let show_advanced_perm = Local::new(initial_preset.is_none());
-    let preset_words: Vec<String> = EasyPermission::ALL
+    let preset_words: Vec<String> = offered
         .iter()
         .map(|p| format!("{} — {}", locale.get(p.label_key()), locale.get(p.hint_key())))
         .chain(std::iter::once(locale.get("bot.permission.preset.custom")))
         .collect();
-    let preset_mode_indices: Vec<usize> = EasyPermission::ALL
+    let preset_mode_indices: Vec<usize> = offered
         .iter()
         .map(|p| {
             let target = p.mode_for(&provider);
-            modes.iter().position(|m| *m == target).unwrap_or(0)
+            modes.iter().position(|m| Some(*m) == target).unwrap_or(0)
         })
         .collect();
     let show_fallback = is_independent && labs_handoff_on && mighty_core::model::USAGE_LIMIT_PROVIDERS.contains(&primary_provider.as_str());
@@ -338,6 +339,7 @@ pub fn open(host: &Arc<Host>, id: String) {
         let preset_targets = preset_mode_indices.clone();
         let sync_modes = modes_for_sync.clone();
         let sync_provider = provider_for_sync.clone();
+        let sync_offered = offered.clone();
         let into_fallback = fallback_field.clone();
         let name = El::text_box(handle_field.get())
             .header(locale.get("bot.dialog.handle"))
@@ -376,8 +378,8 @@ pub fn open(host: &Arc<Host>, id: String) {
                 let matched = sync_modes
                     .get(idx)
                     .and_then(|m| EasyPermission::from_mode(&sync_provider, m))
-                    .and_then(|p| EasyPermission::ALL.iter().position(|e| *e == p))
-                    .unwrap_or(EasyPermission::ALL.len());
+                    .and_then(|p| sync_offered.iter().position(|e| *e == p))
+                    .unwrap_or(sync_offered.len());
                 into_mode_preset.set(matched);
             });
         let money = El::text_box(budget_field.get())

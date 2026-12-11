@@ -41,7 +41,7 @@ pub enum EasyPermission {
     ReadOnly,
     /// May create and organize files only inside the bot's own folder.
     FolderOnly,
-    /// Runs freely inside the workspace while confirming risky or external actions (maps to the agent's advanced mode).
+    /// Runs freely inside the workspace while confirming risky or external actions (claude's `auto`, codex's `onRequest`; not offered where only `fullAccess` is wider).
     FreeConfirm,
 }
 
@@ -81,34 +81,22 @@ impl EasyPermission {
         }
     }
 
-    /// Underlying CLI permission mode for `provider` (always in `normalize::permission_modes(provider)`).
-    pub fn mode_for(self, provider: &str) -> &'static str {
+    /// Underlying CLI permission mode for `provider` (always in `normalize::permission_modes(provider)`), or `None` when the provider
+    /// has no mode that does what the preset says: FreeConfirm needs one that runs on its own yet still asks before shell and outside
+    /// actions (claude's `auto`, codex's `onRequest`); the others' only wider mode than their FolderOnly one is `fullAccess`, which asks
+    /// nothing, so they are not offered it.
+    pub fn mode_for(self, provider: &str) -> Option<&'static str> {
         let modes = crate::normalize::permission_modes(provider);
         match self {
-            EasyPermission::ReadOnly => {
-                if modes.contains(&"plan") {
-                    "plan"
-                } else {
-                    "manual"
-                }
-            }
-            EasyPermission::FolderOnly => {
-                if modes.contains(&"acceptEdits") {
-                    "acceptEdits"
-                } else {
-                    "manual"
-                }
-            }
-            EasyPermission::FreeConfirm => {
-                if modes.contains(&"auto") {
-                    "auto"
-                } else if modes.contains(&"onRequest") {
-                    "onRequest"
-                } else {
-                    "fullAccess"
-                }
-            }
+            EasyPermission::ReadOnly => Some(if modes.contains(&"plan") { "plan" } else { "manual" }),
+            EasyPermission::FolderOnly => Some(if modes.contains(&"acceptEdits") { "acceptEdits" } else { "manual" }),
+            EasyPermission::FreeConfirm => ["auto", "onRequest"].into_iter().find(|mode| modes.contains(mode)),
         }
+    }
+
+    /// The presets `provider` offers, in [`EasyPermission::ALL`]'s order.
+    pub fn offered(provider: &str) -> Vec<EasyPermission> {
+        EasyPermission::ALL.into_iter().filter(|preset| preset.mode_for(provider).is_some()).collect()
     }
 
     /// The easy preset matching `mode` on `provider`, or `None` when `mode` is an advanced/custom CLI mode.
@@ -117,7 +105,7 @@ impl EasyPermission {
         if mode.is_empty() {
             return None;
         }
-        EasyPermission::ALL.into_iter().find(|preset| preset.mode_for(provider) == mode)
+        EasyPermission::ALL.into_iter().find(|preset| preset.mode_for(provider) == Some(mode))
     }
 }
 
@@ -324,26 +312,39 @@ mod tests {
     fn easy_permission_presets_map_to_valid_provider_modes() {
         for provider in crate::wire::PROVIDERS {
             let valid = crate::normalize::permission_modes(provider);
-            for preset in EasyPermission::ALL {
-                let mode = preset.mode_for(provider);
+            for preset in EasyPermission::offered(provider) {
+                let mode = preset.mode_for(provider).unwrap();
                 assert!(valid.contains(&mode), "{provider} {:?} -> {mode} not in {valid:?}", preset);
                 assert_eq!(EasyPermission::parse(preset.id()), Some(preset));
             }
         }
-        assert_eq!(EasyPermission::ReadOnly.mode_for("claude"), "plan");
-        assert_eq!(EasyPermission::FolderOnly.mode_for("claude"), "acceptEdits");
-        assert_eq!(EasyPermission::FreeConfirm.mode_for("claude"), "auto");
+        assert_eq!(EasyPermission::ReadOnly.mode_for("claude"), Some("plan"));
+        assert_eq!(EasyPermission::FolderOnly.mode_for("claude"), Some("acceptEdits"));
+        assert_eq!(EasyPermission::FreeConfirm.mode_for("claude"), Some("auto"));
         assert_eq!(EasyPermission::from_mode("claude", "plan"), Some(EasyPermission::ReadOnly));
         assert_eq!(EasyPermission::from_mode("claude", "acceptEdits"), Some(EasyPermission::FolderOnly));
         assert_eq!(EasyPermission::from_mode("claude", "auto"), Some(EasyPermission::FreeConfirm));
         assert_eq!(EasyPermission::from_mode("claude", "fullAccess"), None, "fullAccess stays under advanced");
         assert_eq!(EasyPermission::from_mode("claude", "manual"), None, "explicit manual stays under advanced");
-        assert_eq!(EasyPermission::ReadOnly.mode_for("codex"), "manual");
-        assert_eq!(EasyPermission::FolderOnly.mode_for("codex"), "acceptEdits");
-        assert_eq!(EasyPermission::FreeConfirm.mode_for("codex"), "onRequest");
+        assert_eq!(EasyPermission::ReadOnly.mode_for("codex"), Some("manual"));
+        assert_eq!(EasyPermission::FolderOnly.mode_for("codex"), Some("acceptEdits"));
+        assert_eq!(EasyPermission::FreeConfirm.mode_for("codex"), Some("onRequest"));
         assert_eq!(EasyPermission::from_mode("codex", "onRequest"), Some(EasyPermission::FreeConfirm));
         assert_eq!(EasyPermission::from_mode("codex", "fullAccess"), None);
-        assert_eq!(EasyPermission::FolderOnly.mode_for("pi"), "manual", "pi never escalates folderOnly to fullAccess");
+        assert_eq!(EasyPermission::FolderOnly.mode_for("pi"), Some("manual"), "pi never escalates folderOnly to fullAccess");
+    }
+
+    /// The preset that says it confirms risky actions never maps to a mode that asks nothing, and a bot in fullAccess is never shown as it.
+    #[test]
+    fn the_confirming_preset_is_never_full_access() {
+        for provider in crate::wire::PROVIDERS {
+            assert_ne!(EasyPermission::FreeConfirm.mode_for(provider), Some("fullAccess"), "{provider}");
+            assert_eq!(EasyPermission::from_mode(provider, "fullAccess"), None, "{provider}");
+        }
+        for provider in ["gemini", "pi", "opencode", "hermes"] {
+            assert_eq!(EasyPermission::FreeConfirm.mode_for(provider), None, "{provider} has no mode that runs freely and still asks");
+            assert!(!EasyPermission::offered(provider).contains(&EasyPermission::FreeConfirm), "{provider}");
+        }
     }
 
     /// MC-178: a folder trigger pointing at home or a system folder triggers Risk::Folder, and web/folder triggers are from_outside.
