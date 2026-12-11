@@ -38,5 +38,8 @@ A command that chains, pipes, redirects or may delete data offers only {{ui:perm
 ## Does closing a pane lose the conversation? {#history}
 No. The conversation stays as a CLI session. When you add an agent pane on the same folder, choose {{ui:resume.choice.resume}} to continue it. See [Continue an earlier session](layout.md#resume).
 
+## Does the app slow down with many panes or long conversations? {#many-panes}
+It is built not to. The screen keeps only the latest blocks of each pane (120 for a pane on screen, 24 for one hidden behind another tab). When you scroll up, the top of the conversation shows how many earlier blocks there are, and near the top it loads 100 more. You stay where you were reading. A long tool output is fetched only when you open its block, and a picture only when it comes on screen. Panes of a workspace you are not using go to disk after a while and come back when you open them. The app keeps up to the latest 400 blocks of each pane; the whole conversation stays in the CLI's session. {{ui:pane.menu.copyLog}} in the pane menu copies everything the app has, not only the part on screen.
+
 ## Where is my data kept? {#data}
 The app's settings and history stay on this computer. See where under {{ui:settings.appInfo.stateLocationLabel}} on the {{ui:settings.nav.about}} tab. Requests to the AI are sent by each CLI to its own company's service. With the phone remote, content passes the relay encrypted.

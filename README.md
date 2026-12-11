@@ -82,6 +82,7 @@ pi와 opencode는 Node.js가, Mac의 Hermes는 Git이 필요합니다.
 - 흐름 왼쪽 위의 **진행 상황** 패널에 화면에 보이는 요청의 상태와 단계, 그 요청이 띄운 백그라운드 작업이 나옵니다.
 - **흐름** | **기록** | **파이프라인** 전환으로 시간 순서 목록이나 칸반식 파이프라인으로도 봅니다. 결과 카드에서 결과 파일을 열고, 요청이 바꾼 줄만 따로 볼 수 있습니다.
 - Claude와 Codex 창은 머리의 퍼즐 단추로 플러그인과 마켓플레이스를 엽니다.
+- 창이 수십 개이고 대화가 길어도 화면이 무거워지지 않습니다. 화면은 창마다 최근 블록만 들고 있고(보이는 창 120개, 화면 밖 창 24개), 위로 스크롤하면 이전 블록을 100개씩 더 받아 옵니다. 긴 도구 출력과 그림도 펼치거나 볼 때만 받습니다. 자세한 구조는 [메모리 구조](docs/memory.md)에 있습니다.
 
 **스타일과 계획** — [스타일](docs/help/content/ko/styles.md)
 - Claude 창(Mac·Windows)에서 입력창 위 메뉴로 스타일을 고릅니다. 기본 스타일은 오로보로스(Ouroboros)와 클러드 플랜입니다.
@@ -194,7 +195,7 @@ docs/                                    설계·동작 문서, docs/help/ 도�
 scripts/                                 빌드·설치·검사 스크립트
 ```
 
-[JSON 계약](native/contracts/README.md) · [화면 문구와 번역](docs/i18n.md) · [디자인 시스템](docs/design-system/) · [도움말 원문 규칙](docs/help/README.md)
+[JSON 계약](native/contracts/README.md) · [메모리 구조](docs/memory.md) · [화면 문구와 번역](docs/i18n.md) · [디자인 시스템](docs/design-system/) · [도움말 원문 규칙](docs/help/README.md)
 
 ## 기여하는 분께
 
