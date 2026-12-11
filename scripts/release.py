@@ -1606,10 +1606,20 @@ def rust_env():
         return {}
 
 
+def npm_stale(cwd):
+    """Whether node_modules is missing or older than package-lock.json (npm writes node_modules/.package-lock.json at each
+    install; a merge that adds a package leaves an older one, and the checks then fail on a missing package CI would have)."""
+    try:
+        return os.path.getmtime(os.path.join(cwd, "node_modules", ".package-lock.json")) < \
+            os.path.getmtime(os.path.join(cwd, "package-lock.json"))
+    except OSError:
+        return True
+
+
 def npm_check(folder, scripts):
-    """npm scripts in one package's folder, after `npm ci` when its node_modules is missing (CI always installs)."""
+    """npm scripts in one package's folder, after `npm ci` when its node_modules is missing or stale (CI always installs)."""
     cwd = os.path.join(ROOT, folder)
-    install = [] if os.path.isdir(os.path.join(cwd, "node_modules")) else [(["npm", "ci", "--no-audit", "--no-fund"], cwd)]
+    install = [(["npm", "ci", "--no-audit", "--no-fund"], cwd)] if npm_stale(cwd) else []
     return install + [(["npm", "test"] if script == "test" else ["npm", "run", script], cwd) for script in scripts]
 
 

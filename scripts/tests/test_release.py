@@ -1537,6 +1537,9 @@ class PreflightTests(unittest.TestCase):
         Path(self.root, "scripts", "locale-touched-baseline").write_text("db8d661f\n", encoding="utf-8")
         for folder in ("native/windows/web", "mods/mighty-bridge/tests", "mobile", "relay", "relay/cloudflare", "phone-updates"):
             os.makedirs(os.path.join(self.root, folder, "node_modules"))
+            Path(self.root, folder, "package-lock.json").write_text("{}", encoding="utf-8")
+            Path(self.root, folder, "node_modules", ".package-lock.json").write_text("{}", encoding="utf-8")
+            os.utime(os.path.join(self.root, folder, "package-lock.json"), (1000, 1000))
         self.ran, self.said = [], []
         self.failing = set()
 
@@ -1628,11 +1631,14 @@ class PreflightTests(unittest.TestCase):
         self.run_preflight(("preflight", "--skip-tests"), changed=None)  # no origin/main: everything
         self.assertTrue({"mobile", "relay", "relay/cloudflare", "phone-updates"} <= {cwd for _, cwd, _ in self.ran})
 
-    def test_a_missing_node_modules_is_installed_first(self):
+    def test_a_missing_or_stale_node_modules_is_installed_first(self):
         shutil.rmtree(os.path.join(self.root, "mods/mighty-bridge/tests/node_modules"))
+        os.utime(os.path.join(self.root, "native/windows/web/package-lock.json"))  # a merge brought a newer lockfile
         self.run_preflight(("preflight", "--skip-tests"))
-        mod = [" ".join(args) for args, cwd, _ in self.ran if cwd == os.path.join("mods", "mighty-bridge", "tests")]
-        self.assertEqual(mod, ["npm ci --no-audit --no-fund", "npm run check"])
+        def ran_in(folder):
+            return [" ".join(args) for args, cwd, _ in self.ran if cwd == os.path.join(*folder.split("/"))]
+        self.assertEqual(ran_in("mods/mighty-bridge/tests"), ["npm ci --no-audit --no-fund", "npm run check"])
+        self.assertEqual(ran_in("native/windows/web"), ["npm ci --no-audit --no-fund", "npm run typecheck", "npm test"])
 
     def test_the_guards_run_the_workflow_steps_in_pwsh(self):
         self.run_preflight(("preflight", "--skip-tests"))
