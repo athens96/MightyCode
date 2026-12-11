@@ -615,7 +615,8 @@ On the Mac (`macos-latest`, the stage's CI) the same smoke runs in WKWebView wit
 
 `.github/workflows/native-tauri.yml` runs on pushes to `feat/tauri` and on pull requests touching `native/tauri/**` or the page,
 on `windows-latest` and `macos-latest` (arm64): the page's typecheck and unit tests, `cargo fmt --all --check`,
-`cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `npm run tauri build -- --debug`, and on Windows
+`cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace` (test binaries side by side, MC-317) and
+`cargo test --workspace --doc`, `npm run tauri build -- --debug`, and on Windows
 the smoke against the seeded demo profile (its result is kept as the `tauri-smoke-windows` artifact). W9-G added the source guards
 (the `start_detached*` callers, no `verify_strict`, the frozen style files) and the `package` job (x64 and arm64 release builds with a
 throwaway key, `check-imports.ps1`, the smoke and `helper-e2e.ps1` on the packaged exe). The update rehearsals from the C# and Swift
@@ -625,6 +626,9 @@ Mac stage M-I added:
 - `package-macos`: `scripts/build-tauri-macos.sh` with a throwaway update key and a loopback address, then the same app
   under the hardened runtime with a throwaway self-signed identity, its MCP servers and the smoke. The
   candidate is the `MightyCode-native-macos-candidate` artifact.
+- Since MC-321 `package` and `package-macos` skip pull requests: `native-windows.yml`'s `windows` job and `native-macos.yml`'s
+  `macos` + `macos-smoke` (which signs a copy under the hardened runtime with a throwaway identity and smokes it) check the same
+  packages on every pull request.
 - The notarization dry run (D20): `notarize-dry-run-build` (no secrets), then `notarize-dry-run` (environment `release`, SHA-pinned
   actions only). It runs only when the user dispatches the workflow **on `main`** with `notarize_dry_run`, which is after the 0.5
   merge, since the `release` environment allows `main` only. Do not open that environment to `feat/tauri`, which agents push to (or
