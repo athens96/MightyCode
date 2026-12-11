@@ -972,7 +972,7 @@ mod tests {
         if r.chance(20) {
             e["activity"] = json!({"id": format!("a{n}"), "provider": "claude", "kind": "command", "state": "completed", "summary": format!("s{}", r.below(9)), "durationMs": r.below(5000) as f64 / 4.0});
             // MC-330: every third one with an output longer than the page's preview.
-            if n % 3 == 0 {
+            if n.is_multiple_of(3) {
                 e["activity"]["output"] = json!(format!("line 1\nline 2\n{}", "o".repeat(n as usize % 400)));
             }
         }
