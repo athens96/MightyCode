@@ -80,8 +80,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'tauri build failed' }
       - name: Run the perf scenario
         # The scenario itself has no limit once it runs (smoke.rs); the script stops a run after 30 minutes.
-        # MC-314: one run takes ~14 minutes on Windows and ~19 on the Mac (both rounds of phases plus the usage stretch), so runs=3
-        # (42-57 minutes) is the most that fits in 60; runs=5 times out and keeps nothing.
+        # MC-315: with claude-mods in place one run takes ~2 minutes on both OSes (both rounds of phases plus the usage stretch); before
+        # it, each failed canned send waited out its 30 s and a run took 14-19 minutes.
         timeout-minutes: 60
         run: |
           $exe = if ($IsWindows) { 'native/tauri/target/release/MightyCode.exe' } else { 'native/tauri/target/release/MightyCode' }
