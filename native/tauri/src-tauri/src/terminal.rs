@@ -310,6 +310,24 @@ impl PaneEvents for HostEvents {
         }
     }
 
+    /// MC-325: the Codex chat the shell pane reopens when restored, kept in the host's own file (never the page's state).
+    fn resume_changed(&self, pane: &str, registration: Option<mighty_terminal::resume::Registration>) {
+        if let Some(host) = self.host.upgrade() {
+            crate::terminal_resume::set(&host.data_dir, pane, registration);
+        }
+    }
+
+    fn saved_resume(&self, pane: &str) -> Option<mighty_terminal::resume::Registration> {
+        let host = self.host.upgrade()?;
+        crate::terminal_resume::get(&host.data_dir, pane)
+    }
+
+    fn note(&self, pane: &str, line: &str) {
+        if let Some(host) = self.host.upgrade() {
+            host.log.line(&format!("{line} (pane {pane})"));
+        }
+    }
+
     fn light(&self) -> bool {
         self.host.upgrade().is_some_and(|host| host.view().snapshot.theme() == "light")
     }
@@ -725,6 +743,9 @@ impl Terminals {
             self.wake.set_panes(panes.len());
             removed
         };
+        if !gone.is_empty() {
+            crate::terminal_resume::forget(&host.data_dir, gone.iter().map(|pane| pane.id()));
+        }
         for pane in gone {
             crate::surface_terminal::natives().forget(pane.id());
             self.close_later(async move { pane.dispose().await });
