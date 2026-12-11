@@ -2827,7 +2827,7 @@ dependencies = [
 
 [[package]]
 name = "mightycode"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "base64 0.23.1",
  "chrono",
