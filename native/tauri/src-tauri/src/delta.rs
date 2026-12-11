@@ -68,7 +68,7 @@ pub struct Bridge {
     sent_starts: HashMap<String, usize>,
     /// MC-329: the panes on screen; None counts every pane as on screen.
     on_screen: Option<HashSet<String>>,
-    /// MC-329: windows `extendLogWindow` enlarged, by size, until their pane leaves the screen or closes.
+    /// MC-329: windows `extendLogWindow` enlarged, by size, while their pane is on screen.
     extended: HashMap<String, usize>,
     /// MC-329: a window changed without a state change, so the next flush looks at every pane.
     windows_changed: bool,
@@ -671,13 +671,13 @@ impl Bridge {
         self.wire_rev
     }
 
-    /// MC-329: the panes on screen now. A pane that left the screen gets the default window back.
+    /// MC-329: the panes on screen now, set before every flush. A window extended for a pane not on screen is forgotten: it left
+    /// the screen, or the page asked for a pane hidden here (an ask that came just before its pane's first flush on screen is kept,
+    /// since that flush counts it on screen).
     pub fn set_on_screen(&mut self, on_screen: HashSet<String>) {
+        self.extended.retain(|id, _| on_screen.contains(id));
         if self.on_screen.as_ref() == Some(&on_screen) {
             return;
-        }
-        if let Some(before) = &self.on_screen {
-            self.extended.retain(|id, _| on_screen.contains(id) || !before.contains(id));
         }
         self.on_screen = Some(on_screen);
         self.windows_changed = true;
@@ -695,15 +695,18 @@ impl Bridge {
     }
 
     /// MC-329: where the page's window of `session`'s log starts: its last [`VISIBLE_WINDOW`] entries on screen (more once
-    /// extended), [`hidden_window`]'s off screen, the summary's entries of a pane whose body is on disk.
+    /// extended), [`hidden_window`]'s off screen (never extended), the summary's entries of a pane whose body is on disk.
     pub fn window_start(&self, session: &RunSession) -> usize {
         let logs = session.logs();
         if session.body_on_disk {
             return 0;
         }
         let shown = self.on_screen.as_ref().is_none_or(|ids| ids.contains(session.id()));
-        let size = if shown { VISIBLE_WINDOW } else { hidden_window(logs) };
-        let size = self.extended.get(session.id()).map_or(size, |extended| size.max(*extended));
+        let size = if shown {
+            self.extended.get(session.id()).map_or(VISIBLE_WINDOW, |extended| VISIBLE_WINDOW.max(*extended))
+        } else {
+            hidden_window(logs)
+        };
         logs.len().saturating_sub(size)
     }
 
@@ -1790,6 +1793,31 @@ mod tests {
         bridge.set_on_screen(screen(&["s1", "s2"]));
         page = apply(&page, &serde_json::from_str(&bridge.flush(&state, 0).unwrap()).unwrap());
         assert_eq!(page["sessions"][0]["logs"].as_array().unwrap().len(), VISIBLE_WINDOW);
+        assert!(page_equal(&page, &serde_json::from_str(&bridge.page_text(&state)).unwrap()));
+    }
+
+    /// An ask for a hidden pane's older entries grows nothing and is forgotten at the next flush; an ask that comes just before
+    /// its pane's first flush on screen (the select and the scroll in one frame) is kept.
+    #[test]
+    fn only_a_pane_on_screen_is_extended() {
+        let state = read(&long_state(&[("s1", 300), ("s2", 300)]));
+        let mut bridge = Bridge::default();
+        bridge.set_on_screen(screen(&["s1"]));
+        let mut page: Value = serde_json::from_str::<Value>(&bridge.snapshot(&state, 0)).unwrap()["snapshot"].clone();
+        bridge.extend_window("s2", 300, WINDOW_STEP);
+        bridge.set_on_screen(screen(&["s1"]));
+        assert!(bridge.flush(&state, 0).is_none(), "a hidden pane's window does not grow");
+        bridge.set_on_screen(screen(&["s1", "s2"]));
+        page = apply(&page, &serde_json::from_str(&bridge.flush(&state, 0).unwrap()).unwrap());
+        assert_eq!(page["sessions"][1]["logsBefore"], 300 - VISIBLE_WINDOW, "the forgotten ask does not come back on screen");
+
+        // s2 hidden again, then selected and scrolled up before the flush that shows it.
+        bridge.set_on_screen(screen(&["s1"]));
+        page = apply(&page, &serde_json::from_str(&bridge.flush(&state, 0).unwrap()).unwrap());
+        bridge.extend_window("s2", 300, WINDOW_STEP);
+        bridge.set_on_screen(screen(&["s1", "s2"]));
+        page = apply(&page, &serde_json::from_str(&bridge.flush(&state, 0).unwrap()).unwrap());
+        assert_eq!(page["sessions"][1]["logsBefore"], 300 - VISIBLE_WINDOW - WINDOW_STEP);
         assert!(page_equal(&page, &serde_json::from_str(&bridge.page_text(&state)).unwrap()));
     }
 
