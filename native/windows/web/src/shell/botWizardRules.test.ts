@@ -462,6 +462,9 @@ describe('MC-178 local folder & web/RSS triggers in the wizard', () => {
     expect(validWebUrl('http://localhost/admin')).toBe(false);
     expect(validWebUrl('http://169.254.169.254/latest/meta-data/')).toBe(false);
     expect(validWebUrl('file:///etc/passwd')).toBe(false);
+    // Private and loopback IPv6 literals stay out; public names that merely begin with fc/fd are sites (fdroid.org, fcc.gov, fd.io).
+    for (const url of ['http://[fd00::1]/', 'http://[fc00::1]/', 'http://[fe80::1]/', 'http://[::1]/', 'http://[::]/']) expect(validWebUrl(url), url).toBe(false);
+    for (const url of ['https://fdroid.org/feed.xml', 'https://fcc.gov/news-events/rss', 'https://fd.io/feed.xml']) expect(validWebUrl(url), url).toBe(true);
 
     const c = choicesFor(model, briefing);
     expect(stepProblem('when', briefing, { ...c, extra: [{ ...folder, path: '../secret' }] })).toBe('bot.wizard.folder.invalid');
