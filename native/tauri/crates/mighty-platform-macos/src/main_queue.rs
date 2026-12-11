@@ -46,7 +46,13 @@ pub fn post_after(delay: Duration, f: impl FnOnce() + Send + 'static) {
 
 /// Starts `/usr/bin/sample` on this process for `seconds`, writing its report to `file` (no shell; its own output goes nowhere).
 pub fn sample_self(seconds: u32, file: &Path) -> std::io::Result<Child> {
-    Command::new("/usr/bin/sample")
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "macOS std::process::Command sets FD_CLOEXEC (the handle inheritance the rule guards against is Windows'); the system's \
+                  sampler, started and waited for on the hang watch's own thread, with no async runtime in the way"
+    )]
+    let mut command = Command::new("/usr/bin/sample");
+    command
         .arg(std::process::id().to_string())
         .arg(seconds.to_string())
         .arg("-mayDie")

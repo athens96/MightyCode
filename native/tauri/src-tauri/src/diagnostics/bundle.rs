@@ -211,10 +211,8 @@ mod tests {
         let dir = temp_dir("hang");
         let sample = dir.join("hang-20261211-153759.txt");
         std::fs::write(&sample, "Call graph:\n    2500 Thread_1   DispatchQueue_1: com.apple.main-thread\n").unwrap();
-        let built = build(
-            &inputs(vec![LogSource { name: "logs/hangs/hang-20261211-153759.txt".into(), path: sample }]),
-            &Redactor::new(None),
-        );
+        let built =
+            build(&inputs(vec![LogSource { name: "logs/hangs/hang-20261211-153759.txt".into(), path: sample }]), &Redactor::new(None));
         let manifest: Value = serde_json::from_slice(&built.files[0].1).unwrap();
         let entry = &manifest["files"][2];
         assert_eq!(entry["name"], "logs/hangs/hang-20261211-153759.txt");
