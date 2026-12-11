@@ -949,6 +949,11 @@ impl From<RunError> for Failure {
 impl Exec {
     /// `RunManager.Log`: one transcript line of the run (an answer whole, anything else in pieces of 8192), output bounded to 2 MiB.
     fn log(run: &Run, emit: &Emit, kind: &str, text: &str) {
+        Exec::phased_log(run, emit, kind, text, None);
+    }
+
+    /// [`Exec::log`] with an answer's phase (MC-326), kept on its entry.
+    fn phased_log(run: &Run, emit: &Emit, kind: &str, text: &str, phase: Option<mighty_core::model::MessagePhase>) {
         if run.finished.load(Ordering::SeqCst) || text.is_empty() {
             return;
         }
@@ -975,7 +980,11 @@ impl Exec {
             }
         }
         if kind == "assistant" {
-            emit(RunEvent::log(&run.request.session_id, kind, &text, Some(provider)));
+            let mut event = RunEvent::log(&run.request.session_id, kind, &text, Some(provider));
+            if let Some(entry) = &mut event.entry {
+                entry.phase = phase;
+            }
+            emit(event);
             return;
         }
         let named = if run.request.kind == "shell" { None } else { Some(provider) };
@@ -1504,6 +1513,7 @@ impl Exec {
     fn parser_hooks(inner: &Arc<Inner>, run: &Arc<Run>, tracker: Option<SharedSink>) -> ParserHooks {
         let emit = inner.options.emit.clone();
         let (log_run, log_emit) = (run.clone(), emit.clone());
+        let (assistant_run, assistant_emit) = (run.clone(), emit.clone());
         let (resume_run, resume_emit, resume_inner) = (run.clone(), emit.clone(), inner.clone());
         let (activity_run, activity_emit) = (run.clone(), emit.clone());
         let (usage_run, usage_emit) = (run.clone(), emit.clone());
@@ -1536,6 +1546,7 @@ impl Exec {
         let (graph_activity, graph_images) = (tracker.clone(), tracker);
         ParserHooks {
             log: Some(Arc::new(move |kind, text| Exec::log(&log_run, &log_emit, kind, text))),
+            assistant: Some(Arc::new(move |text, phase| Exec::phased_log(&assistant_run, &assistant_emit, "assistant", text, phase))),
             resume: Some(Arc::new(move |id| {
                 // MC-204: the session a run started in Code Mode is named: the pane is told once for it, and the runs that continue it
                 // are not told again (MC-214).

@@ -96,4 +96,16 @@ describe('Entry', () => {
     expect(html).toContain('What should the branch be called?');
     expect(html).not.toContain('questionnaire-options');
   });
+
+  it('draws Codex commentary smaller than its final answer, and a reply without a phase as before (MC-326)', () => {
+    const commentary = render({ id: 'c', kind: 'assistant', text: 'Looking at the tests.', timestamp: '', provider: 'codex', phase: 'commentary' });
+    expect(commentary).toContain('reply-card commentary');
+    expect(commentary).toContain('data-phase="commentary"');
+    const answer = render({ id: 'f', kind: 'assistant', text: 'Fixed.', timestamp: '', provider: 'codex', phase: 'finalAnswer' });
+    expect(answer).toContain('class="reply-card"');
+    expect(answer).toContain('data-phase="finalAnswer"');
+    const plain = render({ id: 'p', kind: 'assistant', text: 'Fixed.', timestamp: '' });
+    expect(plain).toContain('class="reply-card"');
+    expect(plain).not.toContain('data-phase');
+  });
 });

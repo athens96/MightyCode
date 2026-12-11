@@ -3,6 +3,7 @@
 import { prunePaneHighlights, releasePaneHighlights } from '../conversation/codeHighlight';
 import { prunePaneOutputs, releasePaneOutputs } from '../conversation/activityOutput';
 import { prunePaneProgressState, releasePaneProgressState } from '../mighty/FlowParts';
+import { prunePaneStepsState, releasePaneStepsState } from '../mighty/StepsPanel';
 import { prunePaneObjectUrls, releasePaneObjectUrls } from './viewer';
 
 export interface PaneCleanupCounts {
@@ -22,6 +23,7 @@ export function releasePaneResources(paneId: string): PaneCleanupCounts {
   const objectUrls = releasePaneObjectUrls(paneId);
   const highlights = releasePaneHighlights(paneId);
   releasePaneProgressState(paneId);
+  releasePaneStepsState(paneId);
   releasePaneOutputs(paneId);
   return { objectUrls, highlights };
 }
@@ -30,7 +32,7 @@ export function releasePaneResources(paneId: string): PaneCleanupCounts {
 export function pruneClosedPaneResources(livePaneIds: ReadonlySet<string>): PaneCleanupCounts {
   const objectUrls = prunePaneObjectUrls(livePaneIds);
   const highlights = prunePaneHighlights(livePaneIds);
-  const progressStates = prunePaneProgressState(livePaneIds);
+  const progressStates = prunePaneProgressState(livePaneIds) + prunePaneStepsState(livePaneIds);
   prunePaneOutputs(livePaneIds);
   return { objectUrls, highlights, progressStates };
 }

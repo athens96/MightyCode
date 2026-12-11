@@ -2743,6 +2743,7 @@ name = "mighty-terminal"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "getrandom 0.4.3",
  "mighty-core",
  "mighty-platform",
  "mighty-platform-macos",
@@ -2751,6 +2752,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "url",
 ]

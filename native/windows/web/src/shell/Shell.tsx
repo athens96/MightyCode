@@ -28,6 +28,7 @@ import { closeLoopDetailEvent, openLoopDetailEvent } from '../loops/events';
 import type { LoopListAnswer, RemoteLoopGroup } from '../loops/types';
 import { startInitialLoopSync, startLoopResync } from './loopSync';
 import { pruneClosedTerminals } from '../panes/terminal/entries';
+import { watchStorePaneCleanup } from '../pictures/paneCleanup';
 
 const LazySurfaces = lazy(() => import('../native/Surfaces').then((m) => ({ default: m.Surfaces })));
 const LazyReviewPanel = lazy(() => import('../review/ReviewPanel').then((m) => ({ default: m.ReviewPanel })));
@@ -200,6 +201,8 @@ export function Shell() {
       if (hadRemoval) pruneClosedTerminals(alive);
     });
   }, [store]);
+  // MC-298 step 5: a closed pane's page-side caches (coloured code, object URLs, fold states) go also when no Mighty view is mounted.
+  useEffect(() => watchStorePaneCleanup(store), [store]);
   const reviewOpen = useReviewOpen();
   const [live, setLive] = useState<number | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);

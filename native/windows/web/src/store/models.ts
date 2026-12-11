@@ -130,6 +130,9 @@ export interface AgentImageRef {
   path?: string;
 }
 
+/** MC-326: what a Codex message is: commentary on the way, part of the answer, or the final answer. */
+export type MessagePhase = 'commentary' | 'partialAnswer' | 'finalAnswer';
+
 export interface LogEntry {
   id: string;
   kind: LogKind;
@@ -138,6 +141,8 @@ export interface LogEntry {
   provider?: string;
   activity?: AgentActivity;
   images?: AgentImageRef[];
+  /** MC-326: absent for every other agent, and for a Codex model that does not say. */
+  phase?: MessagePhase;
 }
 
 export interface AgentRunTiming {

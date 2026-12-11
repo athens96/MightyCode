@@ -6036,6 +6036,8 @@
   "bot.dryRun.writeBlockedNote": "미리보기 중 쓰기 시도({count}건)를 막아 원래 상태로 복원했습니다.",
   "bot.snapshot.skippedStoreFull": "스냅샷 저장 공간({size})이 한도({limit})에 달해 스냅샷을 건너뛰었습니다.",
   "bot.snapshot.activeRun": "이 봇이나 폴더에서 실행이 진행 중이라 되돌릴 수 없습니다. 끝난 뒤 다시 시도하세요.",
+  "bot.snapshot.notCovered": "복원 대상 아님",
+  "bot.snapshot.notCoveredHelp": "읽을 수 없는 파일이나 심볼릭 링크처럼 스냅샷에 담지 못한 항목입니다. 되돌리기로 복원되지 않습니다.",
   "bot.dryRun.activeRun": "이 봇이나 폴더에서 다른 실행이 진행 중이라 미리보기를 시작할 수 없습니다.",
   "bot.dryRun.sandboxRefused": "이 폴더에는 OS 읽기 전용 샌드박스를 적용할 수 없어 미리보기를 실행하지 않았습니다.",
   "bot.dryRun.folderTooLarge": "미리보기 안전 검사를 진행할 수 없습니다: {reason}",

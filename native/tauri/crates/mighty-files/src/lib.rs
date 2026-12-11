@@ -21,6 +21,7 @@ pub mod frames;
 pub mod hunks;
 pub mod listing;
 pub mod model;
+pub mod origin;
 pub mod pane;
 pub mod patch;
 pub mod preview;

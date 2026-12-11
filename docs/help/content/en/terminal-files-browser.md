@@ -14,6 +14,12 @@ If the shell exits, click {{ui:terminal.restart}}. Earlier command history is un
 
 ![[terminal-pane]]
 
+### Reopening a Codex conversation {#terminal-codex-resume}
+On the Mac, if you quit the app while the Codex CLI (0.176.0 or later) runs in a terminal pane, the pane reopens the same Codex conversation the next time you open the app. Once the new shell starts, the app types `codex resume <conversation ID>` into the pane.
+- Only a pane Codex told about after it saved the conversation is reopened. If you ended Codex with `/quit` or ended the shell, nothing is reopened.
+- It runs only when the Codex executable is the same file as before. If an update replaced the file, or the executable is in the project folder or in a folder anyone can write to, it does not run.
+- SSH panes, agent terminals and Windows do not reopen conversations. When the app keeps work running after it closes and the shell is still alive, Codex is still there too, so nothing is typed.
+
 ### Notifications and the bell {#terminal-signals}
 When a program in a terminal pane, or a CLI the app does not read, sends a notification or rings the bell, its pane is marked. Notifications come as OSC 9 (`printf '\e]9;Build done\a'`), OSC 777 (`notify;title;body`) and OSC 99 (kitty's, title and body only). The `9;4;…` progress report is not a notification. The text shows without control characters, up to 200 characters, and a pane takes at most one a second.
 - While you look at another pane or the app is in the background, the pane's sidebar row and tab get a dot and its border is highlighted. A notification also sends an OS notification; the bell only marks the pane.

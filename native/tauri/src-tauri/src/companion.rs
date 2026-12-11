@@ -9,6 +9,8 @@
 //!   Claude panes are followed, a waiting request, a waiting activity and a run alive only for the notices it awaits all read "waiting";
 //!   the most pressing agent is shown unless one was paged to ([`mighty_companion::follow`]); a request's card is keyed by the SHA-256
 //!   of its tool and input, so a press on a card that changed meanwhile is nobody's.
+//!   MC-328: while the pet window cannot be seen (`PetWindow::visible`: the displays asleep, the screen locked) nothing is drawn and
+//!   the clock ticks once a second, reading the panes each time.
 //! - The bubble's answers go through the run service: Allow once and Deny, the question's taps, Back, Next and Send, the plan's Cancel
 //!   and its two approvals. Its review, written answer and plan buttons focus the pane, whose own card shows the whole request (C# opens
 //!   separate WinUI windows; the page has none, D10).
@@ -51,6 +53,9 @@ use crate::host::{Host, Reply};
 
 /// The popover's surface id and kind.
 pub const SURFACE: &str = "companion";
+
+/// MC-328: the clock's tick while the pet window cannot be seen.
+const UNSEEN_TICK: Duration = Duration::from_secs(1);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -231,8 +236,14 @@ pub fn start(host: &Arc<Host>, platform: &Platform, surfaces: Arc<dyn SurfaceFac
                 clock.reset();
                 ticks = 0;
             }
+            // MC-328: a pet window that cannot be seen (the displays asleep, the screen locked) is not drawn; the clock then ticks
+            // once a second, reading the panes each time, until it shows again.
+            let unseen = lock(&companion.overlay).as_ref().is_some_and(|o| !o.window.visible());
             tokio::select! {
-                _ = clock.tick() => {}
+                _ = clock.tick(), if !unseen => {}
+                _ = tokio::time::sleep(UNSEEN_TICK), if unseen => {
+                    clock.reset();
+                }
                 _ = companion.wake.notified() => {
                     if host.closing() || companion.closing.load(Ordering::SeqCst) {
                         break;
@@ -251,13 +262,13 @@ pub fn start(host: &Arc<Host>, platform: &Platform, surfaces: Arc<dyn SurfaceFac
             guarded(&companion, || {
                 let theme = host.view().snapshot.theme().to_string();
                 let themed = std::mem::replace(&mut lock(&companion.state).theme, theme.clone()) != theme;
-                if ticks.is_multiple_of(12) || themed {
+                if unseen || ticks.is_multiple_of(12) || themed {
                     let motion = lock(&companion.overlay).as_ref().is_none_or(|o| o.window.animations());
                     lock(&companion.state).system_motion = motion;
                     refresh(&host);
                 }
                 let enabled = lock(&companion.state).prefs.enabled;
-                if enabled {
+                if enabled && !unseen {
                     draw(&host);
                 }
             });

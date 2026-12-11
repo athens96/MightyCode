@@ -83,6 +83,10 @@ pub trait PtyControl: Send + Sync {
     fn busy(&self) -> Option<bool> {
         None
     }
+    /// MC-325: the terminal is one an earlier app left running that the background daemon gave back, not one started now.
+    fn reattached(&self) -> bool {
+        false
+    }
     fn wait(&self) -> BoxFuture<'_, Result<i32>>;
     /// Ends the shell and its descendants (Windows: the session's kill-on-close job, then `ClosePseudoConsole`), lets the output
     /// drain read the console's final frame, and releases everything. It returns whether or not anyone reads the output: once it

@@ -6036,6 +6036,8 @@
   "bot.dryRun.writeBlockedNote": "已拦截试运行期间的 {count} 次写入尝试并恢复原状。",
   "bot.snapshot.skippedStoreFull": "快照存储空间（{size}）已达上限（{limit}），已跳过快照。",
   "bot.snapshot.activeRun": "此机器人或文件夹正在运行中，暂时无法还原。请等待运行结束后重试。",
+  "bot.snapshot.notCovered": "不可恢复",
+  "bot.snapshot.notCoveredHelp": "快照未能保存的项目，例如无法读取的文件或符号链接。还原时不会恢复这些项目。",
   "bot.dryRun.activeRun": "此机器人或文件夹中已有运行正在进行，无法开始试运行。",
   "bot.dryRun.sandboxRefused": "无法对此文件夹应用系统只读沙箱，已拒绝试运行。",
   "bot.dryRun.folderTooLarge": "超出试运行安全检查上限，无法执行：{reason}",

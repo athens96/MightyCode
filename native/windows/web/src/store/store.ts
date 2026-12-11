@@ -397,11 +397,53 @@ export function applyPermission(state: StoreState, request: ToolPermissionReques
   return { ...state, permissions: { ...state.permissions, [request.runId]: next } };
 }
 
+/**
+ * The page's own records of the panes in `gone` dropped (MC-298 step 5): what the host pushed for them (activity, requests, composer,
+ * cards, words for the draft, Mighty model, receipts, preview) and what the page kept (own sends, queue items let go). A picture whose
+ * pane closed closes with it. The sent requests and view choices go in `settlePending` and `settleViews`.
+ */
+export function forgetPanes(state: StoreState, gone: ReadonlySet<string>): StoreState {
+  if (gone.size === 0) return state;
+  const filterGone = <T,>(record: Readonly<Record<string, T>>): Readonly<Record<string, T>> => {
+    let changed = false;
+    for (const id of gone) {
+      if (id in record) { changed = true; break; }
+    }
+    if (!changed) return record;
+    return Object.fromEntries(Object.entries(record).filter(([id]) => !gone.has(id)));
+  };
+  const verify = state.verify ? filterGone(state.verify) : undefined;
+  const preview = state.preview ? filterGone(state.preview) : undefined;
+  const dequeued = state.dequeued ? filterGone(state.dequeued) : undefined;
+  return {
+    ...state,
+    activities: filterGone(state.activities),
+    permissions: filterGone(state.permissions),
+    composers: filterGone(state.composers),
+    cards: filterGone(state.cards),
+    fills: filterGone(state.fills),
+    mighty: filterGone(state.mighty),
+    ownSubmits: filterGone(state.ownSubmits),
+    picture: state.picture && gone.has(state.picture.source.paneId) ? undefined : state.picture,
+    ...(verify ? { verify } : {}),
+    ...(preview ? { preview } : {}),
+    ...(dequeued ? { dequeued } : {}),
+  };
+}
+
+/** The panes of `before` that `after` no longer has. */
+function closedPanes(before: AppSnapshot | null, after: AppSnapshot): Set<string> {
+  if (!before) return new Set();
+  const live = new Set(after.sessions.map((session) => session.id));
+  return new Set(before.sessions.map((session) => session.id).filter((id) => !live.has(id)));
+}
+
 export function reduce(state: StoreState, message: StoreMessage): StoreState {
   switch (message.kind) {
     case 'snapshot': {
+      // A whole snapshot (a resync) forgets the panes it no longer has, as a delta's `removed` does.
       const nextBase: StoreState = {
-        ...state,
+        ...forgetPanes(state, closedPanes(state.snapshot, message.snapshot)),
         snapshot: message.snapshot,
         ...(message.rev !== undefined ? { snapshotRev: message.rev } : {}),
         ...(state.needsResync ? { needsResync: undefined } : {}),
@@ -435,38 +477,10 @@ export function reduce(state: StoreState, message: StoreMessage): StoreState {
       if (message.removed.length === 0) {
         base = { ...state, snapshot, ...(nextRev !== undefined ? { snapshotRev: nextRev } : {}) };
       } else {
-        const gone = new Set(message.removed);
-        const filterGone = <T,>(record: Readonly<Record<string, T>>): Readonly<Record<string, T>> => {
-          let changed = false;
-          for (const id of gone) {
-            if (id in record) { changed = true; break; }
-          }
-          if (!changed) return record;
-          return Object.fromEntries(Object.entries(record).filter(([id]) => !gone.has(id)));
-        };
-        const activities = filterGone(state.activities);
-        const permissions = filterGone(state.permissions);
-        const composers = filterGone(state.composers);
-        const cards = filterGone(state.cards);
-        const fills = filterGone(state.fills);
-        const mighty = filterGone(state.mighty);
-        const verify = state.verify ? filterGone(state.verify) : undefined;
-        const preview = state.preview ? filterGone(state.preview) : undefined;
-        // A picture whose pane closed closes with it.
-        const picture = state.picture && gone.has(state.picture.source.paneId) ? undefined : state.picture;
         base = {
-          ...state,
+          ...forgetPanes(state, new Set(message.removed)),
           snapshot,
           ...(nextRev !== undefined ? { snapshotRev: nextRev } : {}),
-          activities,
-          permissions,
-          composers,
-          cards,
-          fills,
-          mighty,
-          picture,
-          ...(verify ? { verify } : {}),
-          ...(preview ? { preview } : {}),
         };
       }
       const moved = settleViews(settlePending(settle(base)), true);
