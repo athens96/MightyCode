@@ -1,7 +1,7 @@
-import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from 'react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { shallowEqual, useServices } from '../app/context';
 import { usePaneStoreSelector } from '../pane/shown';
-import { isReadingAloud, stopReadAloud, subscribeReadAloud } from '../composer/readAloud';
+import { ReadAloudBar } from '../composer/ReadAloudBar';
 import type { AgentActivity, LogEntry, RunSession } from '../store/models';
 import { Entry, type EntryProps } from './Entry';
 import { providerIsBeta, providerLabel } from './format';
@@ -75,7 +75,6 @@ export const Conversation = memo(function Conversation({ session }: { session: R
     }),
     shallowEqual,
   );
-  const readingAloud = useSyncExternalStore(subscribeReadAloud, isReadingAloud, isReadingAloud);
 
   const logs = session.logs;
   const requests = useMemo(() => shownInConversation(pending, session), [pending, session]);
@@ -243,15 +242,7 @@ export const Conversation = memo(function Conversation({ session }: { session: R
       onContextMenu={onContextMenu}
     >
       <div className="conversation-body" style={{ paddingTop: offsets[start], paddingBottom: total - (offsets[end] ?? total) }}>
-        {readingAloud && (
-          <div className="read-aloud-bar" data-testid="read-aloud-bar" role="status" aria-live="polite">
-            <span className="read-aloud-dot" aria-hidden="true" />
-            <span>{t('voice.readAloud.speaking')}</span>
-            <button type="button" className="read-aloud-stop" data-testid="read-aloud-stop" onClick={() => stopReadAloud()}>
-              {t('voice.readAloud.stop')}
-            </button>
-          </div>
-        )}
+        <ReadAloudBar paneId={session.id} />
         {logs.slice(start, end).map((entry) => held.has(entry.id) ? (
           <div key={entry.id} className="entry-row" data-entry-id={entry.id} ref={observe}>
             <PendingBubble request={held.get(entry.id)!} />

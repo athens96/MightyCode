@@ -97,6 +97,11 @@ export function isReadingAloud(): boolean {
   return speaking;
 }
 
+/** Whether `paneId`'s answer is being read (or one read without a pane), for that pane's stop bar. */
+export function isReadingAloudIn(paneId: string): boolean {
+  return speaking && (owner === null || owner === paneId);
+}
+
 export function subscribeReadAloud(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
