@@ -72,6 +72,18 @@ pub fn process_usage() -> mighty_platform::usage::ProcessUsage {
     os::usage::sample()
 }
 
+/// MC-328: `seen` told whether `window` can be seen at all (the Mac's occlusion state and its displays' sleep), at once and on each
+/// change. Windows tells nothing: its page engine reports its own hidden state and has the Long Tasks API.
+pub fn watch_window_visible(window: &tauri::Window, seen: Arc<dyn Fn(bool) + Send + Sync>) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return os::window_visibility::watch(window, seen);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, seen);
+        Ok(())
+    }
+}
+
 /// MC-324: `ping` queued on the main thread's dispatch queue (the hang watch's ping); false where the main thread is not watched
 /// (Windows: its UI thread has no such queue here).
 pub fn post_to_main_queue(ping: impl FnOnce() + Send + 'static) -> bool {

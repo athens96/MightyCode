@@ -62,6 +62,7 @@ pub mod update;
 pub mod update_transport;
 /// MC-299: the host's and its WebKit helpers' memory, CPU time and wakeups.
 pub mod usage;
+pub mod window_visibility;
 
 use std::path::PathBuf;
 use std::sync::Arc;

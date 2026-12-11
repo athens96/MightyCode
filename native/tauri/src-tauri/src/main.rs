@@ -414,6 +414,8 @@ fn open_main_window(app: &tauri::AppHandle, theme: &str) -> Result<(), String> {
     app_update::watch_window(&host, &window.as_ref().window());
     // MC-26: the window's focus, for the panes waiting for the user.
     attention::watch_window(&host, &window);
+    // MC-328: whether the window can be seen at all (the Mac's occlusion state): long tasks, slowed clocks (perf_meter.rs).
+    perf_meter::watch_window(&host, &window.as_ref().window());
     // MC-3: an app started without a window keeps running when this window closes (it hides instead).
     server::watch_window(&host, &window);
     // The native views over the page (the Mac's terminal, the pet), in the OS's implementation.
