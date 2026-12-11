@@ -64,6 +64,31 @@ describe('reduce', () => {
     expect(next.snapshot!.sessions).toBe(state.snapshot!.sessions);
   });
 
+  it('forgets a closed pane\'s records on a delta that removes it and on a whole snapshot without it (MC-298 step 5)', () => {
+    const state = loaded();
+    const [first, second] = state.snapshot!.sessions;
+    const gone = first!.id, kept = second!.id;
+    const withRecords = {
+      ...state,
+      ownSubmits: { [gone]: 2, [kept]: 1 },
+      dequeued: { [gone]: [{ text: 'x', at: 1 }] },
+      fills: { [gone]: { text: 'y', seq: 1 } },
+      cards: { [gone]: [], [kept]: [] },
+    };
+    const afterDelta = reduce(withRecords, { kind: 'delta', sessions: [], removed: [gone] });
+    expect(afterDelta.ownSubmits).toEqual({ [kept]: 1 });
+    expect(afterDelta.dequeued).toEqual({});
+    expect(afterDelta.fills).toEqual({});
+    expect(Object.keys(afterDelta.cards)).toEqual([kept]);
+    const resync = { ...state.snapshot!, sessions: state.snapshot!.sessions.filter((s) => s.id !== gone) };
+    const afterSnapshot = reduce(withRecords, { kind: 'snapshot', snapshot: resync });
+    expect(afterSnapshot.ownSubmits).toEqual({ [kept]: 1 });
+    expect(Object.keys(afterSnapshot.cards)).toEqual([kept]);
+    // A pane the page has records of but no snapshot ever had is not the snapshot's to forget.
+    const unknown = reduce({ ...withRecords, cards: { later: [] } }, { kind: 'snapshot', snapshot: resync });
+    expect(Object.keys(unknown.cards)).toEqual(['later']);
+  });
+
   it('returns the same state for an empty delta', () => {
     const state = loaded();
     expect(reduce(state, { kind: 'delta', sessions: [], removed: [] })).toBe(state);

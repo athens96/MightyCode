@@ -118,7 +118,7 @@ describe('the page\'s long tasks', () => {
     fake.setThrottle(0);
     fake.advance(400_000);
     expect(reports.length).toBe(2);
-    expect(reports[1].maxMs).toBe(1100);
+    expect(reports[1]?.maxMs).toBe(1100);
     stop();
   });
 });

@@ -10,6 +10,20 @@ const stateKey: Readonly<Record<StepState, string>> = {
 /** Panes whose 진행 단계 panel is folded: per pane, for as long as the page runs (never saved). */
 const folded = new Set<string>();
 
+/** Forgets the fold of every pane no longer in `livePaneIds` (MC-298 step 5, `pictures/paneCleanup.ts`). */
+export function prunePaneStepsState(livePaneIds: ReadonlySet<string>): number {
+  let removed = 0;
+  for (const id of [...folded]) {
+    if (!livePaneIds.has(id)) { folded.delete(id); removed += 1; }
+  }
+  return removed;
+}
+
+/** Forgets one closed pane's fold. */
+export function releasePaneStepsState(paneId: string): void {
+  folded.delete(paneId);
+}
+
 /**
  * The agent's own step list over the diagram's top-left corner (steps.ts decides when it shows): a header with the count and
  * a fold button, then one row per step. Its own scroll; a press or a wheel in it never pans the diagram.
