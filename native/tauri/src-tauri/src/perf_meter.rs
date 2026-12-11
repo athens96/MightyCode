@@ -3,6 +3,10 @@
 //! - Every host → page message (host.rs' outbox, surface.rs' pushes) is counted by its kind: how many and how many bytes of JSON. One
 //!   lock and a map lookup per message, no allocation once a kind has been seen.
 //! - The page reports its long tasks (100 ms or more; the page's `app/longTasks.ts`) through `perfLongTasks`: how many and the longest.
+//!   MC-328: a report is dropped when the main window could not be seen at any time it may cover ([`REPORT_SPAN`]: the Mac's occlusion
+//!   state and its displays' sleep, [`watch_window`]). WebKit then holds the page's 1 s probe timer back to about 2 s while
+//!   `document.hidden` stays false, and every probe read as a ~1.2 s task (153 five-minute lines of 0.7.7 with `long tasks 150 max
+//!   ~1180ms sampled`, the display asleep).
 //! - Every 5 minutes one line goes to `<data>/perf.log`, the file the diagnostics bundle already takes: the host's and the page
 //!   engine's resident memory, CPU and wakeups ([`crate::platform::process_usage`]), the pushes' bytes a second and the long tasks since
 //!   the line before. Nothing leaves the computer; the file is moved to `perf.log.1` past 1 MiB. Not in a smoke, whose profile is
@@ -107,7 +111,58 @@ pub struct LongTasks {
 
 static LONG_TASKS: Mutex<LongTasks> = Mutex::new(LongTasks { count: 0, max_ms: 0.0, sampled: false });
 
+/// The time a page report may cover: its 10 s delay after the first task (`REPORT_DELAY_MS`), a probe's second and some slack.
+pub const REPORT_SPAN: Duration = Duration::from_secs(13);
+
+/// Whether the main window can be seen, and since when it has been (None: not since it last could not be, or never told).
+#[derive(Debug, Clone, Copy)]
+struct WindowSeen {
+    visible: bool,
+    since: Option<Instant>,
+}
+
+static WINDOW: Mutex<WindowSeen> = Mutex::new(WindowSeen { visible: true, since: None });
+
+impl WindowSeen {
+    fn set(&mut self, visible: bool, now: Instant) {
+        if self.visible != visible {
+            *self = WindowSeen { visible, since: visible.then_some(now) };
+        }
+    }
+
+    /// A report arriving `now` counts: the window was seen the whole [`REPORT_SPAN`] before it.
+    fn seen_through(&self, now: Instant) -> bool {
+        self.visible && self.since.is_none_or(|since| now.saturating_duration_since(since) >= REPORT_SPAN)
+    }
+}
+
+/// The main window can be seen (`true`) or cannot (MC-328; told by [`watch_window`]).
+pub fn window_visible(visible: bool) {
+    lock(&WINDOW).set(visible, Instant::now());
+}
+
+/// MC-328: follows the main window's visibility for the long tasks and the host's clocks (`Host::set_window_occluded`). Not in a smoke
+/// (a CI runner's window may count as covered; the smoke's timings stay as they were).
+pub fn watch_window(host: &Arc<Host>, window: &tauri::Window) {
+    if host.smoke.is_some() {
+        return;
+    }
+    let weak = Arc::downgrade(host);
+    let seen = Arc::new(move |visible: bool| {
+        window_visible(visible);
+        if let Some(host) = weak.upgrade() {
+            host.set_window_occluded(!visible);
+        }
+    });
+    if let Err(error) = crate::platform::watch_window_visible(window, seen) {
+        host.log.line(&format!("window visibility: {error}"));
+    }
+}
+
 fn add_long_tasks(count: f64, max_ms: f64, sampled: bool) {
+    if !lock(&WINDOW).seen_through(Instant::now()) {
+        return;
+    }
     // The page's numbers, kept within what a page can mean (a report is at most a few minutes of tasks).
     let count = if count.is_finite() { count.clamp(0.0, 1_000_000.0) as u64 } else { 0 };
     let max_ms = if max_ms.is_finite() { max_ms.clamp(0.0, 3_600_000.0) } else { 0.0 };
@@ -261,6 +316,20 @@ mod tests {
         let top = pushes.json(1.0)["top"].as_array().unwrap().clone();
         assert_eq!(top.len(), TOP_KINDS);
         assert_eq!(top[0]["kind"], "k19");
+    }
+
+    #[test]
+    fn a_report_counts_only_when_the_window_was_seen_through_its_span() {
+        let start = Instant::now();
+        let mut seen = WindowSeen { visible: true, since: None };
+        assert!(seen.seen_through(start), "never told: seen");
+        seen.set(false, start);
+        assert!(!seen.seen_through(start + Duration::from_secs(60)), "covered or asleep");
+        let back = start + Duration::from_secs(100);
+        seen.set(true, back);
+        assert!(!seen.seen_through(back + Duration::from_secs(5)), "a report may cover the time before it showed");
+        seen.set(true, back + Duration::from_secs(10));
+        assert!(seen.seen_through(back + REPORT_SPAN), "a second `visible` does not start the span again");
     }
 
     #[test]

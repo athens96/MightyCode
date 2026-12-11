@@ -2,6 +2,7 @@
 // and Mighty diagram per-pane module state when a pane closes.
 import { prunePaneHighlights, releasePaneHighlights } from '../conversation/codeHighlight';
 import { prunePaneProgressState, releasePaneProgressState } from '../mighty/FlowParts';
+import { prunePaneStepsState, releasePaneStepsState } from '../mighty/StepsPanel';
 import { prunePaneObjectUrls, releasePaneObjectUrls } from './viewer';
 
 export interface PaneCleanupCounts {
@@ -21,6 +22,7 @@ export function releasePaneResources(paneId: string): PaneCleanupCounts {
   const objectUrls = releasePaneObjectUrls(paneId);
   const highlights = releasePaneHighlights(paneId);
   releasePaneProgressState(paneId);
+  releasePaneStepsState(paneId);
   return { objectUrls, highlights };
 }
 
@@ -28,7 +30,7 @@ export function releasePaneResources(paneId: string): PaneCleanupCounts {
 export function pruneClosedPaneResources(livePaneIds: ReadonlySet<string>): PaneCleanupCounts {
   const objectUrls = prunePaneObjectUrls(livePaneIds);
   const highlights = prunePaneHighlights(livePaneIds);
-  const progressStates = prunePaneProgressState(livePaneIds);
+  const progressStates = prunePaneProgressState(livePaneIds) + prunePaneStepsState(livePaneIds);
   return { objectUrls, highlights, progressStates };
 }
 

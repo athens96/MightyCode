@@ -22,6 +22,10 @@
 //!   non-opaque window (`ignoresMouseEvents` is never set, which would turn that off). Plan §1.6 has it toggled per hit as on Windows;
 //!   the window server's own rule is kept instead, and a click through the pet's clear corners onto the app under it is on the user's
 //!   §9 checklist (review item 15: CI's synthetic input reaches the view directly and cannot judge it).
+//! - **Unseen** (MC-328): while the shown panel cannot be seen (its occlusion state: the displays asleep, the screen locked), a frame
+//!   is not drawn but held, and drawn once the panel shows again; `visible` tells the overlay, which then ticks once a second.
+//!   The renderer keeps the last frames' images ([`draw::Frames`]): the idle loop's few pictures are drawn once and shown again,
+//!   so neither this thread nor Core Animation (which keeps its colour-matched copy with each image) does the work again.
 
 mod draw;
 mod text;
@@ -148,6 +152,10 @@ pub struct Shared {
     /// The session's press counters at the last `poll`.
     presses: Mutex<u32>,
     text: Arc<text::Text>,
+    /// MC-328: the panel shown and its occlusion state without `Visible`; the render thread is told when it shows again.
+    presented: AtomicBool,
+    occluded: AtomicBool,
+    redraw: Mutex<Option<std::sync::mpsc::Sender<Command>>>,
 }
 
 impl Shared {
@@ -213,6 +221,7 @@ struct Panel {
     panel: Retained<NSPanel>,
     view: Retained<PetView>,
     observer: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+    occlusion: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
     shown: bool,
 }
 
@@ -414,8 +423,13 @@ fn set_cursor(cursor: PetCursor) {
 
 /// What the render thread is told, in order.
 enum Command {
-    Draw { scene: Box<PetScene>, show: bool },
+    Draw {
+        scene: Box<PetScene>,
+        show: bool,
+    },
     Place(LogicalPoint),
+    /// The panel can be seen again: a frame held meanwhile is drawn.
+    Shown,
     Close,
 }
 
@@ -449,7 +463,12 @@ pub async fn open(window: &tauri::Window) -> Result<Box<dyn PetWindow>> {
         wheel: Mutex::new(0.0),
         presses: Mutex::new(presses()),
         text: Arc::new(text::Text::on(window.clone())),
+        presented: AtomicBool::new(false),
+        occluded: AtomicBool::new(false),
+        redraw: Mutex::new(None),
     });
+    let (commands, queue) = std::sync::mpsc::channel::<Command>();
+    *lock(&shared.redraw) = Some(commands.clone());
     let (made, opened) = tokio::sync::oneshot::channel::<Result<MainOnly<Panel>>>();
     let on_main = shared.clone();
     window
@@ -463,7 +482,6 @@ pub async fn open(window: &tauri::Window) -> Result<Box<dyn PetWindow>> {
         .map_err(|e| PlatformError::Refused(e.to_string()))?;
     let panel = opened.await.map_err(|_| PlatformError::Refused("the pet's panel was not made".into()))??;
     let panel = Arc::new(Mutex::new(Some(panel)));
-    let (commands, queue) = std::sync::mpsc::channel::<Command>();
     let (thread_shared, thread_window, thread_panel) = (shared.clone(), window.clone(), panel.clone());
     let thread = std::thread::Builder::new()
         .name("mighty-pet".into())
@@ -538,7 +556,33 @@ fn make_panel(mtm: MainThreadMarker, shared: Arc<Shared>) -> Panel {
             &block,
         )
     };
-    Panel { panel, view, observer: Some(observer), shown: false }
+    let watched = Arc::downgrade(&shared);
+    let occlusion = block2::RcBlock::new(move |note: std::ptr::NonNull<NSNotification>| {
+        guarded((), || {
+            let Some(shared) = watched.upgrade() else { return };
+            // SAFETY: the notice AppKit posts with the panel as its object.
+            let Some(window) = (unsafe { note.as_ref() }).object() else { return };
+            // SAFETY: the object of an occlusion notice is the window observed.
+            let window: &objc2_app_kit::NSWindow = unsafe { &*(Retained::as_ptr(&window) as *const objc2_app_kit::NSWindow) };
+            let occluded = !crate::window_visibility::on_screen(window);
+            if shared.occluded.swap(occluded, Ordering::SeqCst)
+                && !occluded
+                && let Some(redraw) = lock(&shared.redraw).as_ref()
+            {
+                let _ = redraw.send(Command::Shown);
+            }
+        });
+    });
+    // SAFETY: as above, the panel as the object (AppKit posts it on the main thread).
+    let occlusion = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(objc2_app_kit::NSWindowDidChangeOcclusionStateNotification),
+            Some(&panel),
+            None,
+            &occlusion,
+        )
+    };
+    Panel { panel, view, observer: Some(observer), occlusion: Some(occlusion), shown: false }
 }
 
 impl Panel {
@@ -555,7 +599,7 @@ impl Panel {
     }
 
     fn close(&mut self) {
-        if let Some(observer) = self.observer.take() {
+        for observer in [self.observer.take(), self.occlusion.take()].into_iter().flatten() {
             // SAFETY: the token the default centre returned for the observation.
             unsafe { NSNotificationCenter::defaultCenter().removeObserver(&*(Retained::as_ptr(&observer) as *const AnyObject)) };
         }
@@ -568,6 +612,9 @@ impl Panel {
     }
 }
 
+/// A frame's scene and whether it shows the panel.
+type Held = Option<(Box<PetScene>, bool)>;
+
 /// The render thread: each command in order; a run of draws drawn once (the last), a place or a close after them.
 fn render(
     shared: Arc<Shared>,
@@ -576,6 +623,16 @@ fn render(
     queue: std::sync::mpsc::Receiver<Command>,
 ) {
     let mut renderer = draw::Renderer::new(shared.text.clone());
+    // MC-328: the frame not drawn while the shown panel could not be seen.
+    let mut held: Held = None;
+    let draw_or_hold = |renderer: Option<&mut draw::Renderer>, held: &mut Held, scene: Box<PetScene>, show: bool| {
+        if !show && unseen(&shared) {
+            *held = Some((scene, show));
+            return;
+        }
+        *held = None;
+        frame(&shared, &window, &panel, renderer, &scene, show);
+    };
     while let Ok(first) = queue.recv() {
         let mut commands = vec![first];
         commands.extend(queue.try_iter());
@@ -586,9 +643,14 @@ fn render(
                     let show = show || draw.as_ref().is_some_and(|d| d.1);
                     draw = Some((scene, show));
                 }
+                Command::Shown => {
+                    if draw.is_none() {
+                        draw = held.take();
+                    }
+                }
                 Command::Place(at) => {
                     if let Some((scene, show)) = draw.take() {
-                        frame(&shared, &window, &panel, renderer.as_mut(), &scene, show);
+                        draw_or_hold(renderer.as_mut(), &mut held, scene, show);
                     }
                     shared.left.store(at.x.to_bits(), Ordering::SeqCst);
                     shared.top.store(at.y.to_bits(), Ordering::SeqCst);
@@ -602,13 +664,14 @@ fn render(
                     });
                 }
                 Command::Close => {
+                    *lock(&shared.redraw) = None;
                     close_on_main(&window, &panel);
                     return;
                 }
             }
         }
         if let Some((scene, show)) = draw {
-            frame(&shared, &window, &panel, renderer.as_mut(), &scene, show);
+            draw_or_hold(renderer.as_mut(), &mut held, scene, show);
         }
     }
     // The port went without a close: the panel still goes on the main thread.
@@ -633,6 +696,11 @@ fn close_on_main(window: &tauri::Window, panel: &Arc<Mutex<Option<MainOnly<Panel
     }
 }
 
+/// The panel was shown and cannot be seen now (MC-328). A capture (the smoke's) always draws.
+fn unseen(shared: &Shared) -> bool {
+    shared.presented.load(Ordering::SeqCst) && shared.occluded.load(Ordering::SeqCst) && !shared.capture_wanted.load(Ordering::SeqCst)
+}
+
 /// One frame: drawn here, numbered and kept for `capture` with its pixels, then shown with its place on the main thread.
 fn frame(
     shared: &Arc<Shared>,
@@ -647,7 +715,10 @@ fn frame(
     shared.left.store(scene.origin.x.to_bits(), Ordering::SeqCst);
     shared.top.store(scene.origin.y.to_bits(), Ordering::SeqCst);
     let wanted = shared.capture_wanted.load(Ordering::SeqCst);
-    let Some(drawn) = renderer.and_then(|r| r.render(scene, wanted)) else {
+    if show {
+        shared.presented.store(true, Ordering::SeqCst);
+    }
+    let Some(drawn) = renderer.and_then(|r| r.render_kept(scene, wanted)) else {
         shared.emit(PetEvent::Failed { message: "CoreGraphics could not draw the pet".into() });
         return;
     };
@@ -732,6 +803,9 @@ impl PetWindow for MacPet {
     }
     fn animations(&self) -> bool {
         !self.shared.reduce_motion.load(Ordering::SeqCst)
+    }
+    fn visible(&self) -> bool {
+        !unseen(&self.shared)
     }
     fn measure(&self) -> Arc<dyn PetMeasure> {
         Arc::new(CoreTextMeasure(self.shared.text.clone()))
@@ -866,9 +940,8 @@ mod tests {
     }
 
     /// Input sent to the window becomes the events Windows' window procedure makes of it, at the window's place and scale.
-    #[test]
-    fn input_becomes_the_window_events() {
-        let shared = Shared {
+    fn shared() -> Shared {
+        Shared {
             events: Mutex::new(Some({
                 let (sender, receiver) = mpsc::unbounded_channel();
                 (sender, Some(receiver))
@@ -888,7 +961,31 @@ mod tests {
             wheel: Mutex::new(0.0),
             presses: Mutex::new(0),
             text: Arc::default(),
-        };
+            presented: AtomicBool::new(false),
+            occluded: AtomicBool::new(false),
+            redraw: Mutex::new(None),
+        }
+    }
+
+    /// MC-328: only a panel shown and then covered (the displays asleep) is unseen; a capture always draws.
+    #[test]
+    fn a_shown_panel_that_cannot_be_seen_holds_its_frames() {
+        let shared = shared();
+        shared.occluded.store(true, Ordering::SeqCst);
+        assert!(!unseen(&shared), "not shown yet: the first frame shows it");
+        shared.presented.store(true, Ordering::SeqCst);
+        assert!(unseen(&shared));
+        shared.capture_wanted.store(true, Ordering::SeqCst);
+        assert!(!unseen(&shared), "a capture draws");
+        shared.capture_wanted.store(false, Ordering::SeqCst);
+        shared.occluded.store(false, Ordering::SeqCst);
+        assert!(!unseen(&shared));
+    }
+
+    /// Input sent to the window becomes the events Windows' window procedure makes of it, at the window's place and scale.
+    #[test]
+    fn input_becomes_the_window_events() {
+        let shared = shared();
         let mut events = lock(&shared.events).as_mut().unwrap().1.take().unwrap();
         let at = LogicalPoint { x: 10.0, y: 20.0 };
         shared.input(PetInput::Click(at));

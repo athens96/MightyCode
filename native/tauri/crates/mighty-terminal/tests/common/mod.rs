@@ -22,6 +22,10 @@ pub struct Window {
     pub agents: Mutex<HashMap<String, Arc<AgentTerminal>>>,
     pub light: Mutex<bool>,
     pub font: Mutex<TerminalFont>,
+    /// MC-325: each resume registration change, in order, and the registration the window keeps for the pane.
+    pub resumes: Mutex<Vec<Option<mighty_terminal::resume::Registration>>>,
+    pub saved_resume: Mutex<Option<mighty_terminal::resume::Registration>>,
+    pub notes: Mutex<Vec<String>>,
 }
 
 impl Window {
@@ -82,6 +86,16 @@ impl PaneEvents for Window {
     }
     fn signal(&self, pane: &str, signal: mighty_terminal::signals::Signal) {
         self.signals.lock().unwrap().push((pane.to_string(), signal));
+    }
+    fn resume_changed(&self, _pane: &str, registration: Option<mighty_terminal::resume::Registration>) {
+        *self.saved_resume.lock().unwrap() = registration.clone();
+        self.resumes.lock().unwrap().push(registration);
+    }
+    fn saved_resume(&self, _pane: &str) -> Option<mighty_terminal::resume::Registration> {
+        self.saved_resume.lock().unwrap().clone()
+    }
+    fn note(&self, _pane: &str, line: &str) {
+        self.notes.lock().unwrap().push(line.to_string());
     }
 }
 

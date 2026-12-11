@@ -8,6 +8,7 @@ import { Icon } from '../icons/Icon';
 import { parseQuestionnaire } from './questionnaire';
 import { leadingNotices } from './delegationNotice';
 import { NoticeChip } from './NoticeChip';
+import { keepThumbnail, keptThumbnail } from './thumbnails';
 
 export interface EntryProps {
   entry: LogEntry;
@@ -59,13 +60,17 @@ function UserBubble({ entry }: { entry: LogEntry }) {
   );
 }
 
-/** A reply: one card with the agent's mark, name and time over the questions it asks or its Markdown (its shell blocks runnable). */
+/**
+ * A reply: one card with the agent's mark, name and time over the questions it asks or its Markdown (its shell blocks runnable).
+ * MC-326: Codex's commentary on the way is drawn smaller and quieter than its answer.
+ */
 function Reply({ entry, paneId, provider }: { entry: LogEntry; paneId: string; provider: string }) {
   const time = entryTime(entry.timestamp, language());
   const questions = parseQuestionnaire(entry.text);
+  const commentary = entry.phase === 'commentary';
   return (
-    <div className="entry entry-assistant" data-entry-kind="assistant">
-      <div className="reply-card">
+    <div className={'entry entry-assistant' + (commentary ? ' entry-commentary' : '')} data-entry-kind="assistant" data-phase={entry.phase}>
+      <div className={'reply-card' + (commentary ? ' commentary' : '')}>
         <div className="reply-head">
           <ProviderMark provider={provider} size={13} />
           <span>{providerLabel(provider) + (time ? '  ·  ' + time : '')}</span>
@@ -134,9 +139,6 @@ function Pictures({ entry, paneId }: { entry: LogEntry; paneId: string }) {
   );
 }
 
-/** Pictures already read from the host, by hash (a data URL, or null once the host has none). */
-const thumbnails = new Map<string, string | null>();
-const maximumThumbnails = 64;
 
 /**
  * A thumbnail at most 480 × 640, never larger than the picture; `images.loading` until it came, `images.missing` if it did not.
@@ -144,15 +146,14 @@ const maximumThumbnails = 64;
  */
 function Thumbnail({ image, paneId }: { image: AgentImageRef; paneId: string }) {
   const { bridge, store, t } = useServices();
-  const [data, setData] = useState<string | null | undefined>(() => thumbnails.get(image.hash));
+  const [data, setData] = useState<string | null | undefined>(() => keptThumbnail(image.hash));
   useEffect(() => {
     if (data !== undefined) return;
     let live = true;
     bridge.call<string | null>('imageData', { paneId, hash: image.hash })
       .catch(() => null)
       .then((value) => {
-        thumbnails.set(image.hash, value ?? null);
-        if (thumbnails.size > maximumThumbnails) thumbnails.delete(thumbnails.keys().next().value as string);
+        keepThumbnail(image.hash, value ?? null);
         if (live) setData(value ?? null);
       });
     return () => {

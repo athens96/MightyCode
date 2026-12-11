@@ -17,9 +17,11 @@ use mighty_core::wire::utf16_len;
 use mighty_platform::{Clipboard, PtyControl, PtyHost, PtyRequest, PtySize, ShellEnvironment};
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::agent::AgentTerminal;
+use crate::resume::{Report, ResumeToken};
+use crate::signals::{Kinds, OscScanner};
 use crate::text::{BoundedText, Utf8Decoder, last_units};
 
 /// The largest `terminalMessage` taken, in UTF-16 units of its JSON (C# `message.Length > 1_048_576`).
@@ -36,6 +38,9 @@ pub const FLUSH_INTERVAL: Duration = Duration::from_millis(32);
 pub const ACTIVITY_INTERVAL: Duration = Duration::from_millis(500);
 /// The end of the output the smoke's diagnostics keep.
 const TAIL: usize = 400;
+/// MC-325: how long a restored shell is given to write its prompt before the Codex chat is reopened anyway, and the pause after it.
+const RESTORE_WAIT: Duration = Duration::from_secs(5);
+const RESTORE_SETTLE: Duration = Duration::from_millis(200);
 
 /// What the footer and the notice above it say (page `src/panes/terminal/types.ts` `TerminalFooter`; C# `WebTerminalFooter`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -173,6 +178,20 @@ pub trait PaneEvents: Send + Sync {
     /// SSH bar.
     fn ssh_changed(&self, pane: &str) {
         let _ = pane;
+    }
+    /// MC-325: the shell pane's Codex resume registration changed (None: cleared). The window keeps it for the pane's next fresh
+    /// shell; it never holds the pane's token.
+    fn resume_changed(&self, pane: &str, registration: Option<crate::resume::Registration>) {
+        let _ = (pane, registration);
+    }
+    /// MC-325: the registration the window kept for the pane, read when the pane's shell starts fresh (not given back by the daemon).
+    fn saved_resume(&self, pane: &str) -> Option<crate::resume::Registration> {
+        let _ = pane;
+        None
+    }
+    /// MC-325: one line for the host's log (a report refused, a restore skipped). It never carries the token.
+    fn note(&self, pane: &str, line: &str) {
+        let _ = (pane, line);
     }
 }
 
@@ -688,26 +707,27 @@ impl TerminalPane {
             state.lost = false;
             PtySize { columns: state.columns as u16, rows: state.rows as u16 }
         };
+        // MC-325: no shell inherits a resume token from the app's own environment; a local shell pane on Unix gets its own.
+        let mut env = crate::resume::without_tokens(self.ports.environment.current().values);
+        let token = (cfg!(unix) && self.shell() && self.options.remote.is_none()).then(ResumeToken::generate).flatten();
+        if let Some(token) = &token {
+            env.insert(crate::resume::TOKEN_ENV.to_string(), token.as_str().to_string());
+        }
         let request = match &self.options.remote {
             // MC-33: the far side's shell through the local ssh, in the stand-in folder.
-            Some(remote) => PtyRequest {
-                program: remote.program.clone(),
-                args: remote.args.clone(),
-                cwd: folder,
-                env: self.ports.environment.current().values,
-                size,
-            },
+            Some(remote) => PtyRequest { program: remote.program.clone(), args: remote.args.clone(), cwd: folder, env, size },
             None => {
                 let shell = self.ports.ptys.default_shell();
                 PtyRequest {
                     args: self.ports.ptys.shell_arguments(&shell, None, self.options.no_profile),
                     program: shell,
                     cwd: folder,
-                    env: self.ports.environment.current().values,
+                    env,
                     size,
                 }
             }
         };
+        let shell_program = request.program.clone();
         // Keyed by the pane (MC-3): where work keeps running after the app closes, the background daemon owns the shell and gives a
         // pane that opens again the shell it left.
         let session = self.ports.ptys.open_keyed(request, &self.options.id).await.map_err(|error| error.to_string())?;
@@ -747,7 +767,21 @@ impl TerminalPane {
             generation
         };
         lock(&self.title_watch).forget();
-        tokio::spawn(TerminalPane::pump(self.weak.clone(), session.output, drained_sender));
+        // MC-325: a shell started now reads its reports against its token and reopens the Codex chat kept. A shell the daemon gave
+        // back was started with an earlier app's token, which no one knows any more: its reports (and the replayed old ones) are
+        // not read, and its kept registration stays for the day it starts fresh.
+        let (first_sender, first_output) = oneshot::channel();
+        let resume = token.filter(|_| !control.reattached()).map(|token| {
+            let (reports, receiver) = mpsc::unbounded_channel();
+            tokio::spawn(TerminalPane::watch_resume(self.weak.clone(), generation, token, receiver));
+            (OscScanner::new(Kinds::RESUME), reports)
+        });
+        if resume.is_some()
+            && let Some(saved) = self.events.saved_resume(&self.options.id)
+        {
+            tokio::spawn(TerminalPane::restore(self.weak.clone(), generation, control.clone(), saved, shell_program, first_output));
+        }
+        tokio::spawn(TerminalPane::pump(self.weak.clone(), session.output, drained_sender, resume, first_sender));
         tokio::spawn(TerminalPane::observe_exit(self.weak.clone(), generation, control, drained));
         // Attached: idle until a reading says a command runs (M/LocalTerminalSession.swift:144).
         effects.status = Some("idle");
@@ -755,9 +789,27 @@ impl TerminalPane {
         Ok(())
     }
 
-    async fn pump(pane: Weak<TerminalPane>, mut output: mpsc::Receiver<Vec<u8>>, drained: watch::Sender<bool>) {
+    async fn pump(
+        pane: Weak<TerminalPane>,
+        mut output: mpsc::Receiver<Vec<u8>>,
+        drained: watch::Sender<bool>,
+        mut resume: Option<(OscScanner, mpsc::UnboundedSender<String>)>,
+        first: oneshot::Sender<()>,
+    ) {
         let mut decoder = Utf8Decoder::default();
+        let mut first = Some(first);
         while let Some(bytes) = output.recv().await {
+            if !bytes.is_empty()
+                && let Some(first) = first.take()
+            {
+                let _ = first.send(());
+            }
+            if let Some((scanner, reports)) = resume.as_mut() {
+                scanner.feed(&bytes);
+                for report in scanner.take_resume_reports() {
+                    let _ = reports.send(report);
+                }
+            }
             let text = decoder.decode(&bytes);
             if let Some(pane) = pane.upgrade()
                 && !text.is_empty()
@@ -773,6 +825,88 @@ impl TerminalPane {
             pane.receive(&rest);
         }
         drained.send_replace(true);
+    }
+
+    /// Whether `generation` is the shell the pane runs now (not closed, not exited, not restarted).
+    fn current(&self, generation: u64) -> bool {
+        let state = lock(&self.state);
+        !state.closed && state.running.as_ref().is_some_and(|running| running.generation == generation && !running.exited)
+    }
+
+    /// MC-325: the shell's OSC 7577 reports in order, each kept only when it carries the MAC of this shell's `token` and is not older
+    /// than the last one taken: a registration (its program checked and hashed off the async threads) or a clear, handed to the
+    /// window. A registration whose program is refused clears the one before it (the chat it named is no longer the pane's).
+    async fn watch_resume(pane: Weak<TerminalPane>, generation: u64, token: ResumeToken, mut reports: mpsc::UnboundedReceiver<String>) {
+        let mut last_time = 0i64;
+        while let Some(payload) = reports.recv().await {
+            let Some(current) = pane.upgrade() else { return };
+            if !current.current(generation) {
+                return;
+            }
+            let Some(verified) = crate::resume::verify_report(&payload, &token) else {
+                current.events.note(&current.options.id, "terminal resume: a report without this pane's MAC was ignored");
+                continue;
+            };
+            if verified.time < last_time {
+                continue;
+            }
+            last_time = verified.time;
+            let registration = match verified.report {
+                Report::Clear => None,
+                Report::Register(command) => {
+                    let folder = current.options.folder.clone();
+                    drop(current);
+                    let registered = tokio::task::spawn_blocking(move || crate::resume::register(command, folder.as_deref())).await;
+                    let Some(current_again) = pane.upgrade().filter(|p| p.current(generation)) else { return };
+                    match registered {
+                        Ok(Ok(registration)) => {
+                            current_again.events.resume_changed(&current_again.options.id, Some(registration));
+                        }
+                        Ok(Err(refusal)) => {
+                            current_again.events.note(&current_again.options.id, &format!("terminal resume: not kept: {refusal}"));
+                            current_again.events.resume_changed(&current_again.options.id, None);
+                        }
+                        Err(_) => {}
+                    }
+                    continue;
+                }
+            };
+            current.events.resume_changed(&current.options.id, registration);
+        }
+    }
+
+    /// MC-325: a restored pane's fresh shell runs the Codex chat the pane last registered, once the shell has written something (its
+    /// prompt) — only when the program still passes its checks and hashes as when it was registered. The registration is used up
+    /// either way: the reopened Codex registers its chat again with this shell's token. It runs without asking: the person started
+    /// Codex in this pane, and the report that named it carried the pane's own token.
+    async fn restore(
+        pane: Weak<TerminalPane>,
+        generation: u64,
+        control: Arc<dyn PtyControl>,
+        registration: crate::resume::Registration,
+        shell: PathBuf,
+        first_output: oneshot::Receiver<()>,
+    ) {
+        let Some(current) = pane.upgrade() else { return };
+        let (id, folder) = (current.options.id.clone(), current.options.folder.clone());
+        current.events.resume_changed(&id, None);
+        drop(current);
+        let line = tokio::task::spawn_blocking(move || crate::resume::restore_line(&registration, folder.as_deref(), &shell)).await;
+        let line = match line {
+            Ok(Ok(line)) => line,
+            Ok(Err(refusal)) => {
+                if let Some(current) = pane.upgrade() {
+                    current.events.note(&id, &format!("terminal resume: the Codex chat was not reopened: {refusal}"));
+                }
+                return;
+            }
+            Err(_) => return,
+        };
+        let _ = tokio::time::timeout(RESTORE_WAIT, first_output).await;
+        tokio::time::sleep(RESTORE_SETTLE).await;
+        if pane.upgrade().is_some_and(|current| current.current(generation)) {
+            let _ = mighty_platform::TerminalInput::apply(&line, true, |text| control.write(text.as_bytes()));
+        }
     }
 
     /// C# `ObserveTerminalExit`: the shell's exit waited on, its terminal closed and its last output read; then, unless the pane
@@ -797,6 +931,7 @@ impl TerminalPane {
             }
         }
         pane.flush();
+        let mut clear_resume = false;
         let effects = {
             let mut state = lock(&pane.state);
             if state.closed || state.running.as_ref().is_none_or(|running| running.generation != generation) {
@@ -813,9 +948,16 @@ impl TerminalPane {
             state.notice_visible = true;
             state.restart_visible = true;
             state.restart_enabled = true;
+            if code.is_ok() && pane.shell() && pane.options.remote.is_none() {
+                // MC-325: the person ended the shell: its Codex chat is not the pane's to reopen any more.
+                clear_resume = true;
+            }
             let failed = code.is_err() || closed.is_err();
             Effects { posts: vec![], status: Some(if failed { "error" } else { "completed" }), error: None, ssh: state.lost }
         };
+        if clear_resume {
+            pane.events.resume_changed(&pane.options.id, None);
+        }
         pane.emit(effects);
     }
 

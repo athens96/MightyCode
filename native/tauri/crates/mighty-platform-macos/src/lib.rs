@@ -36,6 +36,8 @@ pub mod formats;
 pub mod http;
 pub mod input_method;
 pub mod listening;
+/// MC-324: work queued on the main dispatch queue, and the app's own main thread sampled when it stops answering.
+pub mod main_queue;
 /// M-F: the menu bar read back and a key equivalent pressed through it (the smoke).
 pub mod menu;
 pub mod net;
@@ -60,6 +62,7 @@ pub mod update;
 pub mod update_transport;
 /// MC-299: the host's and its WebKit helpers' memory, CPU time and wakeups.
 pub mod usage;
+pub mod window_visibility;
 
 use std::path::PathBuf;
 use std::sync::Arc;

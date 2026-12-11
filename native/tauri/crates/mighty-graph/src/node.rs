@@ -390,6 +390,7 @@ pub fn entry(id: String, kind: &str, text: String, timestamp: String, provider: 
         provider: provider.map(str::to_string),
         activity,
         images: None,
+        phase: None,
     }
 }
 

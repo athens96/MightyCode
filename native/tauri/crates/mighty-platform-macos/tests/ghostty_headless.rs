@@ -6,7 +6,7 @@
 //! Beyond the round trip: one write of far more bells and titles than libghostty's mailbox holds goes in through the surface's writer
 //! while the main thread ticks, and never hangs (the review's HIGH: a write made on the main thread would wait for a tick only that
 //! thread could run); a program's OSC 52 read gets no reply and its write never reaches the clipboard (`clipboard-read = deny`,
-//! `clipboard-write = ask` answered no); the close stops the writer and frees the surface.
+//! `clipboard-write = ask` answered no); the close stops the writer and frees the surface, in steps that never wait (MC-324).
 
 fn main() {
     // MC-317: cargo-nextest asks a test binary for its tests (`--list --format terse`, `--ignored` for the ignored ones) before it
@@ -35,6 +35,8 @@ fn main() {
         assert!(report.grids.iter().any(|(columns, rows)| *columns > 10 && *rows > 5), "receive_resize reported the grid: {report:?}");
         assert!(report.titles > 0, "the flood went through: {report:?}");
         assert!(report.freed, "the close stopped the writer and freed the surface");
+        // MC-324: no close step holds the main thread waiting for the writer.
+        assert!(report.longest_close_step < std::time::Duration::from_millis(100), "a close step waited: {report:?}");
         assert!(started.elapsed() < std::time::Duration::from_secs(30), "nothing hung");
         println!(
             "ghostty headless: grid {:?}, {} input bytes, {} bells and {} titles through, text ok, freed in {:?}",

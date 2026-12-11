@@ -711,27 +711,46 @@ impl FlushWake {
 
 /// Wakes sleeping clock threads immediately when the host begins closing or drops.
 struct CloseSignal {
-    closed: Mutex<bool>,
+    /// Closed, and how many times the page or window became visible again (MC-328: a slowed clock wakes at once).
+    closed: Mutex<(bool, u64)>,
     signal: Condvar,
 }
 
 impl CloseSignal {
     fn new() -> Arc<CloseSignal> {
-        Arc::new(CloseSignal { closed: Mutex::new(false), signal: Condvar::new() })
+        Arc::new(CloseSignal { closed: Mutex::new((false, 0)), signal: Condvar::new() })
     }
 
     fn close(&self) {
-        *lock(&self.closed) = true;
+        lock(&self.closed).0 = true;
+        self.signal.notify_all();
+    }
+
+    /// The page or window shows again: [`CloseSignal::wait_or_shown`]'s waiters wake (the others wait on).
+    fn shown(&self) {
+        lock(&self.closed).1 += 1;
         self.signal.notify_all();
     }
 
     fn wait(&self, duration: Duration) -> bool {
         let guard = lock(&self.closed);
-        if *guard {
+        if guard.0 {
             return false;
         }
-        let (guard, _) = self.signal.wait_timeout_while(guard, duration, |closed| !*closed).unwrap_or_else(|p| p.into_inner());
-        !*guard
+        let (guard, _) = self.signal.wait_timeout_while(guard, duration, |state| !state.0).unwrap_or_else(|p| p.into_inner());
+        !guard.0
+    }
+
+    /// As [`CloseSignal::wait`], also ending early when the page or window shows again.
+    fn wait_or_shown(&self, duration: Duration) -> bool {
+        let guard = lock(&self.closed);
+        if guard.0 {
+            return false;
+        }
+        let shown = guard.1;
+        let (guard, _) =
+            self.signal.wait_timeout_while(guard, duration, |state| !state.0 && state.1 == shown).unwrap_or_else(|p| p.into_inner());
+        !guard.0
     }
 }
 
@@ -753,8 +772,15 @@ pub struct Host {
     ready_atomic: AtomicBool,
     /// Lock-free mirror of `View::bridge.sent_revision()` (`NO_REVISION` when `None`).
     sent_revision_atomic: AtomicU64,
-    /// MC-301: true while the page reported `document.hidden === true` via `pageVisibility`.
+    /// MC-301: true while the page reported `document.hidden === true` via `pageVisibility`, or (MC-328) while the main window
+    /// cannot be seen at all (`window_occluded`): the clocks and pushes slow down.
     page_hidden: Arc<AtomicBool>,
+    /// MC-301: what the page last reported (`pageVisibility`).
+    page_reported_hidden: AtomicBool,
+    /// MC-328: the main window covered whole, minimised, on another Space or the displays asleep (the Mac's occlusion state).
+    window_occluded: AtomicBool,
+    /// Orders the two hidden flags' changes into `page_hidden`.
+    hidden_change: Mutex<()>,
     /// Bumped whenever an external subsystem feeding `ShellModel` changes (`remote`, `setup`, `companion`, `terminal`, `git`, etc.).
     shell_epoch: AtomicU64,
     /// In-flight lazy workspace body loads (`bodies.rs`).
@@ -884,6 +910,9 @@ impl Host {
             ready_atomic: AtomicBool::new(false),
             sent_revision_atomic: AtomicU64::new(NO_REVISION),
             page_hidden,
+            page_reported_hidden: AtomicBool::new(false),
+            window_occluded: AtomicBool::new(false),
+            hidden_change: Mutex::new(()),
             shell_epoch: AtomicU64::new(0),
             body_loads: Arc::new(crate::bodies::BodyLoads::default()),
             saver,
@@ -937,18 +966,33 @@ impl Host {
         self.ready_atomic.load(Ordering::Acquire)
     }
 
-    /// MC-301: true while the page reported `document.hidden === true`.
+    /// MC-301: true while the page reported `document.hidden === true`, or (MC-328) while the main window cannot be seen.
     pub fn is_page_hidden(&self) -> bool {
         self.page_hidden.load(Ordering::Acquire)
     }
 
     /// MC-301: updates visibility from the page's `visibilitychange` listener; returning to visible triggers one immediate catch-up flush.
     pub fn set_page_hidden(&self, hidden: bool) {
+        self.page_reported_hidden.store(hidden, Ordering::Release);
+        self.apply_hidden();
+    }
+
+    /// MC-328: the main window can no longer be seen (`true`) or can again; slows the clocks and pushes as a hidden page does.
+    pub fn set_window_occluded(&self, occluded: bool) {
+        self.window_occluded.store(occluded, Ordering::Release);
+        self.apply_hidden();
+    }
+
+    /// Either flag hides; the last one off triggers one immediate catch-up flush.
+    fn apply_hidden(&self) {
+        let _order = lock(&self.hidden_change);
+        let hidden = self.page_reported_hidden.load(Ordering::Acquire) || self.window_occluded.load(Ordering::Acquire);
         let was_hidden = self.page_hidden.swap(hidden, Ordering::AcqRel);
         self.flush_wake.set_hidden(hidden);
         if was_hidden && !hidden {
             self.flush_wake.request_catchup();
             self.flush_outbox_now();
+            self.close_signal.shown();
         }
     }
 
@@ -972,6 +1016,12 @@ impl Host {
     /// Sleeps up to `duration`, waking immediately on shutdown; returns `true` while the host is still open.
     pub fn wait_or_close(&self, duration: Duration) -> bool {
         !self.closing() && self.close_signal.wait(duration)
+    }
+
+    /// MC-328: as [`Host::wait_or_close`], also waking as soon as a hidden page or window shows again (the clocks slowed while
+    /// hidden catch up at once).
+    pub fn wait_or_shown(&self, duration: Duration) -> bool {
+        !self.closing() && self.close_signal.wait_or_shown(duration)
     }
 
     /// C# `StateStore.ApproveLocal`: a folder the user picked, as a workspace a save may write (the one listed for it, if any).
@@ -1235,8 +1285,10 @@ impl Host {
         let mut view = self.view();
         view.ready = false;
         self.ready_atomic.store(false, Ordering::Release);
-        self.page_hidden.store(false, Ordering::Release);
-        self.flush_wake.set_hidden(false);
+        self.page_reported_hidden.store(false, Ordering::Release);
+        let occluded = self.window_occluded.load(Ordering::Acquire);
+        self.page_hidden.store(occluded, Ordering::Release);
+        self.flush_wake.set_hidden(occluded);
         view.bridge.reset();
         self.sent_revision_atomic.store(NO_REVISION, Ordering::Release);
         view.sent_shell = None;
@@ -1488,8 +1540,12 @@ impl Host {
             .spawn(move || {
                 let mut ticks = 0u64;
                 let mut last_git_rev: Option<u64> = None;
-                while host.wait_or_close(Duration::from_millis(100)) {
-                    ticks += 1;
+                // MC-328: while the page is hidden or the window cannot be seen, one pass a second (ten ticks' worth, kept on a
+                // multiple of ten so the 500 ms and 10 s steps still come).
+                let mut hidden = false;
+                while host.wait_or_shown(Duration::from_millis(if hidden { 1000 } else { 100 })) {
+                    ticks = if hidden { (ticks / 10 + 1) * 10 } else { ticks + 1 };
+                    hidden = host.is_page_hidden();
                     host.pass("bridge-poll", || {
                         let rev = host.revision();
                         if host.is_ready()
@@ -1499,7 +1555,8 @@ impl Host {
                             host.schedule();
                         }
                         if ticks.is_multiple_of(5) {
-                            let force = ticks.is_multiple_of(100);
+                            // The forced read (git processes) every 10 s, every minute while hidden.
+                            let force = ticks.is_multiple_of(if hidden { 600 } else { 100 });
                             if force || last_git_rev != Some(rev) {
                                 last_git_rev = Some(rev);
                                 host.refresh_git(force);
@@ -1516,15 +1573,18 @@ impl Host {
             .name("pane-clock".into())
             .spawn(move || {
                 // The composer and cards pushes (30 ms coalesce, C# FlushWebComposers / FlushWebCards) and the Mighty views' (120 ms).
-                // MC-301: while the page is hidden (`document.hidden`), slow both to ~1 s (every 33 ticks).
+                // MC-301: while the page is hidden (`document.hidden`), slow both to ~1 s. MC-328: and the window that cannot be
+                // seen; the clock then sleeps the whole second (not 33 wakeups to skip) and wakes at once when it shows again.
                 let mut ticks = 0u64;
-                while host.wait_or_close(Duration::from_millis(30)) {
+                let mut hidden = false;
+                while host.wait_or_shown(Duration::from_millis(if hidden { 1000 } else { 30 })) {
                     ticks += 1;
-                    let hidden = host.is_page_hidden();
-                    if !hidden || ticks.is_multiple_of(33) {
+                    let was_hidden = hidden;
+                    hidden = host.is_page_hidden();
+                    if was_hidden || !hidden {
                         host.pass("pane-clock", || crate::panes::flush(&host));
                     }
-                    if (!hidden && ticks.is_multiple_of(4)) || (hidden && ticks.is_multiple_of(33)) {
+                    if was_hidden || (!hidden && ticks.is_multiple_of(4)) {
                         host.pass("mighty-clock", || crate::mighty::flush(&host));
                     }
                 }
@@ -1534,13 +1594,9 @@ impl Host {
         std::thread::Builder::new()
             .name("shell-clock".into())
             .spawn(move || {
-                let mut ticks = 0u64;
-                while host.wait_or_close(Duration::from_millis(250)) {
-                    ticks += 1;
-                    // MC-301: while the page is hidden, slow the 250 ms shell/native clock to 1 s.
-                    if host.is_page_hidden() && !ticks.is_multiple_of(4) {
-                        continue;
-                    }
+                // MC-301: while the page is hidden, slow the 250 ms shell/native clock to 1 s (MC-328: sleeping the whole second,
+                // waking at once when the page or window shows again).
+                while host.wait_or_shown(Duration::from_millis(if host.is_page_hidden() { 1000 } else { 250 })) {
                     host.pass("shell-clock", || {
                         if host.is_ready() {
                             let app_update = crate::app_update::frame(&host);
@@ -2136,6 +2192,22 @@ mod tests {
         signal.close();
         assert!(!thread.join().unwrap(), "closed waiter returns false");
         assert!(started.elapsed() < Duration::from_millis(500), "woke promptly instead of sleeping 30s");
+    }
+
+    /// MC-328: a clock slowed while hidden wakes as soon as the page or window shows again; a plain `wait` sleeps on.
+    #[test]
+    fn showing_again_wakes_only_the_slowed_clocks() {
+        let signal = CloseSignal::new();
+        let (slowed, plain) = (signal.clone(), signal.clone());
+        let started = Instant::now();
+        let slowed = std::thread::spawn(move || (slowed.wait_or_shown(Duration::from_secs(30)), Instant::now()));
+        let plain = std::thread::spawn(move || (plain.wait(Duration::from_millis(400)), Instant::now()));
+        std::thread::sleep(Duration::from_millis(30));
+        signal.shown();
+        let (open, woke) = slowed.join().unwrap();
+        assert!(open && woke - started < Duration::from_millis(300), "the slowed clock woke at once, still open");
+        let (open, woke) = plain.join().unwrap();
+        assert!(open && woke - started >= Duration::from_millis(400), "a plain wait slept its whole time");
     }
 
     /// P1-PERF-1: `shell_time_bucket` uses minute buckets when idle and second buckets while a Claude pane timer is running.

@@ -32,7 +32,13 @@ export function SnapshotChangesBox({
       </div>
     );
   }
-  if (snapshot.changes.length === 0) return null;
+  const notCovered = (
+    <NotCoveredSection paths={snapshot.notCovered ?? []} more={snapshot.notCoveredMore ?? 0} testIdPrefix={testIdPrefix} />
+  );
+  const hasNotCovered = (snapshot.notCovered?.length ?? 0) > 0 || (snapshot.notCoveredMore ?? 0) > 0;
+  if (snapshot.changes.length === 0) {
+    return hasNotCovered ? <div className="bot-snapshot-box" data-testid={`${testIdPrefix}-not-covered-only`}>{notCovered}</div> : null;
+  }
   const total = snapshot.changes.length + (snapshot.more ?? 0);
   return (
     <div className="bot-snapshot-box" data-testid={`${testIdPrefix}-changes`}>
@@ -61,6 +67,7 @@ export function SnapshotChangesBox({
           <li className="bot-snapshot-more">{t('bot.snapshot.moreFiles', { count: snapshot.more ?? 0 })}</li>
         )}
       </ul>
+      {notCovered}
       {!snapshot.revertedAt && onRevert && (
         <div className="bot-snapshot-actions">
           <button
@@ -74,6 +81,28 @@ export function SnapshotChangesBox({
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** MC-323: what the snapshot could not see (unreadable files, symlinks, ...), so a revert does not restore it. Nothing when empty. */
+function NotCoveredSection({ paths, more, testIdPrefix }: { paths: readonly string[]; more: number; testIdPrefix: string }) {
+  const { t } = useServices();
+  if (paths.length === 0 && more <= 0) return null;
+  return (
+    <div className="bot-snapshot-section" data-testid={`${testIdPrefix}-not-covered`} title={t('bot.snapshot.notCoveredHelp')}>
+      <div className="bot-snapshot-head">
+        <span className="tone-dot dot-wait" aria-hidden="true" />
+        <span className="bot-snapshot-title">{t('bot.snapshot.notCovered')}</span>
+      </div>
+      <ul className="bot-snapshot-list">
+        {paths.map((path, idx) => (
+          <li key={`${path}:${idx}`} className="bot-snapshot-item">
+            <code className="bot-snapshot-path">{path}</code>
+          </li>
+        ))}
+        {more > 0 && <li className="bot-snapshot-more">{t('bot.snapshot.moreFiles', { count: more })}</li>}
+      </ul>
     </div>
   );
 }

@@ -6035,6 +6035,8 @@
   "bot.dryRun.writeBlockedNote": "Blocked {count} write attempt(s) during Dry Run and kept files unchanged.",
   "bot.snapshot.skippedStoreFull": "Snapshot skipped: snapshot storage ({size}) reached the {limit} limit.",
   "bot.snapshot.activeRun": "Cannot revert while a run is active in this bot or folder. Try again once it finishes.",
+  "bot.snapshot.notCovered": "Not restorable",
+  "bot.snapshot.notCoveredHelp": "Items the snapshot could not capture, such as unreadable files or symbolic links. Reverting does not restore them.",
   "bot.dryRun.activeRun": "Cannot start Dry Run while another run is active in this bot or folder.",
   "bot.dryRun.sandboxRefused": "Dry Run was refused because the OS read-only sandbox could not be applied to this folder.",
   "bot.dryRun.folderTooLarge": "Dry Run cannot safely inspect this folder: {reason}",

@@ -10,6 +10,7 @@ import { Diagram, type Aim, type DiagramMemory } from './Diagram';
 import { Timeline } from './Timeline';
 import { emptyMighty } from './types';
 import { Icon } from '../icons/Icon';
+import { ReadAloudBar } from '../composer/ReadAloudBar';
 import { releasePaneResources, watchStorePaneCleanup } from '../pictures/paneCleanup';
 
 /** The view the pane is saved in (MightyTimeline.Mode): an unknown word (the retired 파이프라인's "structure" too) is the diagram. */
@@ -130,6 +131,8 @@ export function MightyView({ session }: { session: RunSession }) {
       </div>
       {presentation === 'diagram' ? <Diagram session={session} mighty={mighty} memory={memory} aim={aim} onAimed={aimed} pending={pending} own={own} />
         : <Timeline session={session} groups={mighty.timeline} older={mighty.older} history={mighty.inputs?.history} onOpenRow={aimAt} pending={pending} own={own} />}
+      {/* MC-323: the read-aloud stop bar, as the conversation has it. */}
+      <ReadAloudBar paneId={session.id} floating />
     </div>
   );
 }
