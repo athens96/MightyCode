@@ -86,6 +86,13 @@ jobs:
         run: |
           $exe = if ($IsWindows) { 'native/tauri/target/release/MightyCode.exe' } else { 'native/tauri/target/release/MightyCode' }
           $runs = if ('${{ inputs.runs }}') { [int]'${{ inputs.runs }}' } else { 1 }
+          # MC-315: the mighty-bridge plugin beside the exe as claude-mods, as the packaged builds put it (build-tauri-windows.ps1;
+          # the Mac bundle's Resources/mods). Without it runs::plugin_directory() is empty in this unbundled release build, every
+          # sendBlockMighty run fails before its canned CLI starts, and each turn waits out its 30 s settle.
+          $mods = Join-Path (Split-Path $exe) 'claude-mods'
+          New-Item -ItemType Directory -Force $mods | Out-Null
+          Get-ChildItem -LiteralPath 'mods/mighty-bridge' -Force | Where-Object { $_.Name -ne 'tests' } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $mods -Recurse -Force }
+          if (-not (Test-Path (Join-Path $mods '.claude-plugin/plugin.json'))) { throw 'claude-mods has no plugin.json' }
           # MC-314: the hosted image moves under the same label (macos-26-arm64 20261130 vs 20261207 changed the Mac's add-pane
           # time by ~90 ms), so each result keeps the image it ran on; compare runs only across the same image.
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/perf" | Out-Null
