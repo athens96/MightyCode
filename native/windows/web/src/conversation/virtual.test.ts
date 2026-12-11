@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LogEntry } from '../store/models';
-import { HeightCache, estimateHeight, followsAfterScroll, layout, nearBottom, visibleRange } from './virtual';
+import { HeightCache, anchorAt, anchoredTop, estimateHeight, followsAfterScroll, layout, nearBottom, nearTop, visibleRange } from './virtual';
 
 const entry = (id: string, text = 'x'): LogEntry => ({ id, kind: 'assistant', text, timestamp: '' });
 const entries = (count: number) => Array.from({ length: count }, (_, index) => entry('e' + index));
@@ -76,5 +76,38 @@ describe('followsAfterScroll', () => {
     expect(followsAfterScroll({ top: 705, height: 1000 }, 1000, 700, 300)).toBe(true);
     // New lines made it longer while it stood at its end: the next look still follows.
     expect(followsAfterScroll({ top: 700, height: 1000 }, 1020, 700, 300)).toBe(true);
+  });
+});
+
+describe('the scroll anchor of a log window (MC-329)', () => {
+  it('keeps the entry on screen in place when older entries come before it', () => {
+    const window = entries(10).slice(5);
+    const before = layout(window, () => 100);
+    // Scrolled to the middle of e6, under the 36 px older row.
+    const mark = anchorAt(window, before, 36, 36 + 150)!;
+    expect(mark).toEqual({ id: 'e6', offset: -50 });
+    // Five older entries came, and the row stays (more are left).
+    const grown = entries(10);
+    const after = layout(grown, (entry) => (entry.id < 'e5' ? 80 : 100));
+    expect(anchoredTop(mark, grown, after, 36)).toBe(36 + 400 + 100 + 50);
+    // The whole log now: the row goes too.
+    expect(anchoredTop(mark, grown, after, 0)).toBe(400 + 100 + 50);
+  });
+
+  it('keeps it in place when a full window slides, and lets go once the entry itself left', () => {
+    const window = entries(6);
+    const mark = anchorAt(window, layout(window, () => 50), 0, 120)!;
+    expect(mark.id).toBe('e2');
+    const slid = [...window.slice(2), entry('n1'), entry('n2')];
+    expect(anchoredTop(mark, slid, layout(slid, () => 50), 0)).toBe(20);
+    expect(anchoredTop(mark, window.slice(3), layout(window.slice(3), () => 50), 0)).toBeNull();
+    expect(anchorAt([], layout([], () => 1), 0, 0)).toBeNull();
+  });
+
+  it('asks for older entries within a screen of the top, never from a pane with no height', () => {
+    expect(nearTop(0, 600)).toBe(true);
+    expect(nearTop(599, 600)).toBe(true);
+    expect(nearTop(600, 600)).toBe(false);
+    expect(nearTop(0, 0)).toBe(false);
   });
 });

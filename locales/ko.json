@@ -1760,6 +1760,8 @@
   "pane.log.roleSystem": "시스템",
   "pane.log.roleUser": "나",
   "pane.log.switchedProvider": "{provider}로 전환했습니다. 다음 입력은 새 대화로 시작합니다.",
+  "pane.log.olderCount": "이전 블록 {count}개",
+  "pane.log.olderLoading": "이전 블록을 불러오는 중…",
   "pane.plugins.help": "{provider} 플러그인 · 설치 목록 및 마켓플레이스",
   "layout.divider.horizontal": "좌우 분할 크기 조절",
   "layout.divider.vertical": "상하 분할 크기 조절",

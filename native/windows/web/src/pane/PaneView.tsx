@@ -21,7 +21,7 @@ import { WorktreeBar } from './WorktreeBar';
 import { MirrorStrip } from './MirrorStrip';
 import { SshBar } from './SshBar';
 import { ContinuationStrip, ForkStrip, Opinions } from './Opinions';
-import { logText } from './log';
+import { hasLog } from './log';
 import { sandboxed } from '../sandbox/sandboxModel';
 import { PreviewButton, PreviewStrip } from '../preview/PreviewStrip';
 import { LoopBand } from '../loops/LoopBand';
@@ -74,10 +74,11 @@ const PaneMenu = memo(function PaneMenu({ session }: { session: RunSession }) {
   ];
   // A shell's history of what its pane recorded, as the tab's menu has it (Layout.tsx paneMenu, `terminalHistory`).
   if (session.kind === 'shell') items.push({ label: t('pane.menu.terminalHistory'), action: () => call('terminalHistory', { paneId: session.id }) });
-  else items.push({ label: t('pane.menu.copyLog'), disabled: session.logs.length === 0, action: () => void navigator.clipboard?.writeText(logText(session.logs, session.provider, t)).catch(() => {}) });
+  // MC-329: the host copies its whole log (log_window.rs); the page holds only a window of it.
+  else items.push({ label: t('pane.menu.copyLog'), disabled: !hasLog(session), action: () => void bridge.call('paneLogText', { paneId: session.id, language: document.documentElement.lang, copy: true }).catch(() => {}) });
   if (session.kind !== 'shell') items.push({ label: t('pane.menu.newConversation'), disabled: session.status === 'running' || !session.resumeId, action: () => void bridge.call('newConversation', { paneId: session.id }).catch(() => {}) });
   // MC-28: the conversation into a new pane in a new worktree (fork.rs); never a mirror's or while it runs.
-  if (session.kind === 'claude' && !mirrored) items.push({ label: t('fork.menu.pane'), disabled: session.status === 'running' || session.logs.length === 0, action: () => call('paneFork', { paneId: session.id }) });
+  if (session.kind === 'claude' && !mirrored) items.push({ label: t('fork.menu.pane'), disabled: session.status === 'running' || !hasLog(session), action: () => call('paneFork', { paneId: session.id }) });
   // MC-58: a top-level agent pane of this computer may be a bot (bot.rs).
   if (session.kind === 'claude' && !mirrored && !session.parentSessionId) items.push({ label: t('bot.menu.edit'), action: () => call('paneBot', { paneId: session.id }) });
   // MC-184: a bot's memory panel (its notes, the shared USER.md, the tidy and the search).

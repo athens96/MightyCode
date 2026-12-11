@@ -1760,6 +1760,8 @@
   "pane.log.roleSystem": "System",
   "pane.log.roleUser": "Me",
   "pane.log.switchedProvider": "Switched to {provider}. The next input starts a new conversation.",
+  "pane.log.olderCount": "{count} earlier blocks",
+  "pane.log.olderLoading": "Loading earlier blocks…",
   "pane.plugins.help": "{provider} plugins · installed list and marketplace",
   "layout.divider.horizontal": "Resize the left and right panes",
   "layout.divider.vertical": "Resize the top and bottom panes",

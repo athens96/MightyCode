@@ -16,6 +16,27 @@ function roundTrip<T extends { id: string }>(previous: T[], next: T[]) {
 }
 
 describe('diffList / applyListDelta', () => {
+  it('puts the older records a log window brings before the rest, keeping their objects (MC-329)', () => {
+    const list = entries(3, 5);
+    const older = entries(5);
+    const { delta, applied } = roundTrip(list, [...older, ...list]);
+    expect(delta).toEqual({ prepended: older });
+    expect(applied[5]).toBe(list[0]);
+    // With the last entry streamed and one added in the same delta.
+    const streamed = entry('e7', 'more');
+    const both = roundTrip(list, [...older, list[0]!, list[1]!, streamed, entry('n1')]).delta;
+    expect(both).toEqual({ prepended: older, replaced: [streamed], added: [entry('n1')] });
+    // A kept id again is a reordering.
+    expect(diffList(list, [list[2]!, ...list]).order).toBeDefined();
+    roundTrip(list, [list[2]!, ...list]);
+  });
+
+  it('applies the host prepended op as it writes it, and in an order', () => {
+    const list = entries(2, 3);
+    expect(applyListDelta(list, { prepended: entries(3) }).map((e) => e.id)).toEqual(['e0', 'e1', 'e2', 'e3', 'e4']);
+    expect(applyListDelta(list, { prepended: entries(1), order: ['e0', 'e3', 'e4'] }).map((e) => e.id)).toEqual(['e0', 'e3', 'e4']);
+  });
+
   it('says nothing when nothing changed and keeps the array', () => {
     const list = entries(3);
     const delta = diffList(list, list.slice());

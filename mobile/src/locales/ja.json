@@ -1760,6 +1760,8 @@
   "pane.log.roleSystem": "システム",
   "pane.log.roleUser": "自分",
   "pane.log.switchedProvider": "{provider}に切り替えました。次の入力から新しい会話が始まります。",
+  "pane.log.olderCount": "以前のブロック {count}件",
+  "pane.log.olderLoading": "以前のブロックを読み込み中…",
   "pane.plugins.help": "{provider}のプラグイン · インストール一覧とマーケットプレイス",
   "layout.divider.horizontal": "左右のペインのサイズを調整",
   "layout.divider.vertical": "上下のペインのサイズを調整",

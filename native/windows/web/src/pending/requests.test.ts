@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { LogEntry, MightyGraphRun, RunSession } from '../store/models';
 import {
   ArrivedGrace, StartedGrace, applyAnswer, drawsDiagram, failRequest, heldInConversation, holding, newPendingRequest, nextDeadline, pendingRun, pendingRunId,
-  reconcile, requestState, runsFor, shownInConversation, shownInMighty, type PendingRequest,
+  reconcile, requestState, runsFor, shownInConversation, shownInMighty, userEntriesSince, type PendingRequest,
 } from './requests';
 
 const at = Date.parse('2026-10-27T10:00:00Z');
@@ -23,6 +23,16 @@ const before = pane([entry('u1', 'user', 'first'), entry('a1', 'assistant', 'ans
 const sent = (): PendingRequest => newPendingRequest(before, 'c1', 'second request', at);
 
 describe('pending requests', () => {
+  it('takes a last request missing from a cut log window as older than the window, not by time (MC-329)', () => {
+    const request = sent();
+    // The window slid past u1: the request entry timed long before Enter (clock skew) still counts, as everything in it came after.
+    const windowed = [entry('a2', 'assistant', 'more'), entry('u2', 'user', 'second request', at - 30_000)];
+    expect(userEntriesSince(request, windowed, 40).map((e) => e.id)).toEqual(['u2']);
+    // A whole log without u1 (the host dropped it) still reads by time.
+    expect(userEntriesSince(request, windowed, 0)).toEqual([]);
+    expect(userEntriesSince(request, windowed)).toEqual([]);
+  });
+
   it('remembers the pane as it was at Enter', () => {
     const request = sent();
     expect(request).toMatchObject({ clientId: 'c1', text: 'second request', at, phase: 'sending', lastUserEntryId: 'u1', knownRunIds: ['r1'] });

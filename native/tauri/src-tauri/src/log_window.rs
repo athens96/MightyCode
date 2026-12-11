@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::delta::WINDOW_STEP;
 use crate::host::{Host, Registry};
-use crate::methods::{number, text};
+use crate::methods::{flag, number, text};
 
 /// The most entries one `extendLogWindow` adds.
 const MAX_STEP: usize = 1000;
@@ -25,11 +25,23 @@ pub fn register(methods: &mut Registry) {
         }
         Ok(Value::Null)
     });
+    // With `copy`, the text goes to the system clipboard here (a page write after the call would no longer be the click's)
+    // and the reply is null.
     methods.add("paneLogText", |host: Arc<Host>, args| async move {
         let locale = text(&args, "language").map_or(host.locale, Locale::new);
-        let view = host.view();
-        let Some(pane) = text(&args, "paneId").and_then(|id| view.snapshot.session(id)) else { return Ok(Value::Null) };
-        Ok(Value::String(log_text(pane.logs(), pane.provider(), &locale)))
+        let log = {
+            let view = host.view();
+            let Some(pane) = text(&args, "paneId").and_then(|id| view.snapshot.session(id)) else { return Ok(Value::Null) };
+            log_text(pane.logs(), pane.provider(), &locale)
+        };
+        if !flag(&args, "copy") || host.smoke.is_some() {
+            return Ok(Value::String(log));
+        }
+        tauri::async_runtime::spawn_blocking(move || crate::platform::clipboard().write_text(&log))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        Ok(Value::Null)
     });
 }
 

@@ -58,10 +58,17 @@ function lastUserEntry(logs: readonly LogEntry[]): LogEntry | undefined {
   return undefined;
 }
 
-/** The user entries that came after the request's Enter: after the last one the pane had then, else the ones timed after it. */
-export function userEntriesSince(request: PendingRequest, logs: readonly LogEntry[]): LogEntry[] {
+/**
+ * The user entries that came after the request's Enter: after the last one the pane had then, else the ones timed after it.
+ * MC-329: when the pane's log is a window with older entries left out (`logsBefore`), that last one missing from it is older
+ * than the window, so every entry in it came after.
+ */
+export function userEntriesSince(request: PendingRequest, logs: readonly LogEntry[], logsBefore = 0): LogEntry[] {
   const known = request.lastUserEntryId === undefined ? -1 : logs.findIndex((entry) => entry.id === request.lastUserEntryId);
-  const after = known >= 0 ? logs.slice(known + 1) : logs.filter((entry) => Date.parse(entry.timestamp) >= request.at - ClockSlack);
+  const olderThanWindow = known < 0 && request.lastUserEntryId !== undefined && logsBefore > 0;
+  const after = known >= 0 ? logs.slice(known + 1)
+    : olderThanWindow ? logs
+    : logs.filter((entry) => Date.parse(entry.timestamp) >= request.at - ClockSlack);
   return after.filter((entry) => entry.kind === 'user');
 }
 
@@ -83,7 +90,7 @@ export function runsSince(request: PendingRequest, runs: readonly MightyGraphRun
 /** Whether the host's user entry for `request` is in the pane: the one the answer named, or a new one with its words. */
 export function entryArrived(request: PendingRequest, session: RunSession): boolean {
   if (request.entryId !== undefined) return session.logs.some((entry) => entry.id === request.entryId);
-  const fresh = userEntriesSince(request, session.logs);
+  const fresh = userEntriesSince(request, session.logs, session.logsBefore);
   // A start the host answered without ids (it went out with held items): any new request entry is it.
   return fresh.some((entry) => sameWords(entry.text, request.text)) || (request.phase === 'started' && fresh.length > 0);
 }
@@ -147,7 +154,7 @@ function release(request: PendingRequest, now: number): PendingRequest | null {
 /** The host's user entry `request` arrived as: the one the answer named, else the first new one with its words, else (a start answered without ids) the first new one. */
 function arrivedEntry(request: PendingRequest, session: RunSession): string | undefined {
   if (request.entryId !== undefined) return request.entryId;
-  const fresh = userEntriesSince(request, session.logs);
+  const fresh = userEntriesSince(request, session.logs, session.logsBefore);
   return (fresh.find((entry) => sameWords(entry.text, request.text)) ?? (request.phase === 'started' ? fresh[0] : undefined))?.id;
 }
 

@@ -1,13 +1,13 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from 'react';
 import { shallowEqual, useServices } from '../app/context';
-import { usePaneStoreSelector } from '../pane/shown';
+import { usePaneShown, usePaneStoreSelector } from '../pane/shown';
 import { isReadingAloud, stopReadAloud, subscribeReadAloud } from '../composer/readAloud';
 import type { AgentActivity, LogEntry, RunSession } from '../store/models';
 import { Entry, type EntryProps } from './Entry';
 import { providerIsBeta, providerLabel } from './format';
 import { ProviderMark } from './ProviderMark';
 import { ReferenceContext, clickedAt, editorClick, linkKeyTarget, type Clicked } from './referenceClick';
-import { HeightCache, estimateHeight, followsAfterScroll, layout, visibleRange, type ScrollPlace } from './virtual';
+import { HeightCache, anchorAt, anchoredTop, estimateHeight, followsAfterScroll, layout, nearTop, visibleRange, type ScrollAnchor, type ScrollPlace } from './virtual';
 import { usePageOverlay } from '../shell/overlay';
 import { Pending, PendingBars } from '../pending/Pending';
 import { heldInConversation, requestState, shownInConversation, type PendingRequest } from '../pending/requests';
@@ -51,6 +51,25 @@ export function awaitsFirstOutput(session: RunSession): boolean {
   return last !== undefined && last.kind === 'user';
 }
 
+/** MC-329: the row over a log window whose older entries the host still holds, and how long a front change is held in place. */
+const OlderRowPx = 36;
+const AnchorHoldMs = 1500;
+/** MC-329: how long a scroll near the top waits before it asks for older entries, and how long one ask may stay unanswered. */
+const OlderDebounceMs = 120;
+const OlderTimeoutMs = 3000;
+
+const OlderRow = memo(function OlderRow({ count, loading, onLoad }: { count: number; loading: boolean; onLoad: () => void }) {
+  const { t } = useServices();
+  return (
+    <div className="conversation-older" data-testid="conversation-older" style={{ height: OlderRowPx }}>
+      <button type="button" className="conversation-older-button" disabled={loading} onClick={onLoad} aria-busy={loading}>
+        {loading && <span className="conversation-older-dot" aria-hidden="true" />}
+        <span>{loading ? t('pane.log.olderLoading') : t('pane.log.olderCount', { count })}</span>
+      </button>
+    </div>
+  );
+});
+
 const Row = memo(function Row({ observe, ...props }: EntryProps & { observe: (element: HTMLDivElement | null) => (() => void) | undefined }) {
   return (
     <div className="entry-row" data-entry-id={props.entry.id} ref={observe}>
@@ -76,8 +95,12 @@ export const Conversation = memo(function Conversation({ session }: { session: R
     shallowEqual,
   );
   const readingAloud = useSyncExternalStore(subscribeReadAloud, isReadingAloud, isReadingAloud);
+  const shown = usePaneShown();
 
   const logs = session.logs;
+  // MC-329: the host's entries older than the window the page holds.
+  const logsBefore = session.logsBefore ?? 0;
+  const bodyTop = logsBefore > 0 ? OlderRowPx : 0;
   const requests = useMemo(() => shownInConversation(pending, session), [pending, session]);
   // A request whose 전송 중 has shown keeps its shortest time in place of the host's entry (natural submit A1).
   const held = useMemo(() => heldInConversation(pending), [pending]);
@@ -94,6 +117,13 @@ export const Conversation = memo(function Conversation({ session }: { session: R
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [menu, setMenu] = useState<MenuState | null>(null);
   usePageOverlay(menu !== null);
+  // MC-329: the first entry on screen and how far below the top it stood, kept in place when entries come or go before it.
+  const anchor = useRef<ScrollAnchor | null>(null);
+  const front = useRef<{ first: string | undefined; bodyTop: number } | null>(null);
+  const holdUntil = useRef(0);
+  const [olderLoading, setOlderLoading] = useState(false);
+  const olderAsked = useRef<number | null>(null);
+  const olderTimers = useRef<{ debounce?: ReturnType<typeof setTimeout>; timeout?: ReturnType<typeof setTimeout> }>({});
 
   const stickToBottom = useCallback(() => {
     const element = scroller.current;
@@ -125,7 +155,7 @@ export const Conversation = memo(function Conversation({ session }: { session: R
     return () => rows.unobserve(element);
   }, [rows]);
 
-  const empty = logs.length === 0 && requests.length === 0;
+  const empty = logs.length === 0 && logsBefore === 0 && requests.length === 0;
   useLayoutEffect(() => {
     const element = scroller.current;
     if (!element) return undefined;
@@ -170,8 +200,60 @@ export const Conversation = memo(function Conversation({ session }: { session: R
     // `version` changes when a measured height did.
     [logs, view.width, version, heights],
   );
-  const [start, end] = visibleRange(offsets, view.top, view.height);
+  const [start, end] = visibleRange(offsets, view.top - bodyTop, view.height);
   const total = offsets[offsets.length - 1] ?? 0;
+  const latest = useRef({ logs, offsets, bodyTop, logsBefore, shown });
+  latest.current = { logs, offsets, bodyTop, logsBefore, shown };
+
+  // MC-329: more of the log from the host (`extendLogWindow`): one ask at a time, until the window grows or it times out.
+  const loadOlder = useCallback(() => {
+    if (olderAsked.current !== null || latest.current.logsBefore <= 0) return;
+    olderAsked.current = latest.current.logsBefore;
+    setOlderLoading(true);
+    void bridge.call('extendLogWindow', { paneId: session.id }).catch(() => {});
+    clearTimeout(olderTimers.current.timeout);
+    olderTimers.current.timeout = setTimeout(() => { olderAsked.current = null; setOlderLoading(false); }, OlderTimeoutMs);
+  }, [bridge, session.id]);
+  useEffect(() => {
+    if (olderAsked.current === null || olderAsked.current === logsBefore) return;
+    olderAsked.current = null;
+    clearTimeout(olderTimers.current.timeout);
+    setOlderLoading(false);
+  }, [logsBefore]);
+  useEffect(() => () => { clearTimeout(olderTimers.current.debounce); clearTimeout(olderTimers.current.timeout); }, []);
+  // Within about a screen of the top, older entries are asked for (a short log that does not fill the pane too).
+  const askNearTop = useCallback(() => {
+    clearTimeout(olderTimers.current.debounce);
+    olderTimers.current.debounce = setTimeout(() => {
+      const element = scroller.current;
+      if (element && latest.current.shown && latest.current.logsBefore > 0 && nearTop(element.scrollTop, element.clientHeight)) loadOlder();
+    }, OlderDebounceMs);
+  }, [loadOlder]);
+  useEffect(() => {
+    const element = scroller.current;
+    if (element && shown && logsBefore > 0 && nearTop(element.scrollTop, element.clientHeight)) askNearTop();
+  }, [askNearTop, shown, logsBefore, total, view.height]);
+
+  // MC-329: entries put before the first one (older ones loaded) or taken from the front (a full window that slid) keep the
+  // entry on screen where it stood, and again as the new rows are measured; a view at the bottom keeps to the bottom instead.
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    const first = logs[0]?.id;
+    const now = performance.now();
+    if (front.current && (front.current.first !== first || front.current.bodyTop !== bodyTop)) holdUntil.current = now + AnchorHoldMs;
+    front.current = { first, bodyTop };
+    const mark = anchor.current;
+    if (!following.current && mark && now < holdUntil.current) {
+      const top = anchoredTop(mark, logs, offsets, bodyTop);
+      if (top !== null && Math.abs(element.scrollTop - top) >= 1) {
+        element.scrollTop = top;
+        setView((current) => (current.top === element.scrollTop ? current : { ...current, top: element.scrollTop }));
+      }
+      return;
+    }
+    anchor.current = anchorAt(logs, offsets, bodyTop, element.scrollTop);
+  });
 
   const onScroll = useCallback(() => {
     const element = scroller.current;
@@ -179,9 +261,12 @@ export const Conversation = memo(function Conversation({ session }: { session: R
     // A scroll up of the reader's own ends the following at once (virtual.ts followsAfterScroll).
     following.current = followsAfterScroll(place.current, element.scrollHeight, element.scrollTop, element.clientHeight);
     place.current = { top: element.scrollTop, height: element.scrollHeight };
+    const now = latest.current;
+    anchor.current = anchorAt(now.logs, now.offsets, now.bodyTop, element.scrollTop);
+    if (now.logsBefore > 0 && nearTop(element.scrollTop, element.clientHeight)) askNearTop();
     setView((current) => (current.top === element.scrollTop ? current : { ...current, top: element.scrollTop }));
     setMenu(null);
-  }, []);
+  }, [askNearTop]);
 
   const onToggle = useCallback((id: string) => {
     setExpanded((current) => {
@@ -237,11 +322,13 @@ export const Conversation = memo(function Conversation({ session }: { session: R
       ref={scroller}
       data-testid="conversation"
       data-entry-count={logs.length}
+      data-logs-before={logsBefore}
       onScroll={onScroll}
       onClick={onClick}
       onKeyDown={onKeyDown}
       onContextMenu={onContextMenu}
     >
+      {logsBefore > 0 && <OlderRow count={logsBefore} loading={olderLoading} onLoad={loadOlder} />}
       <div className="conversation-body" style={{ paddingTop: offsets[start], paddingBottom: total - (offsets[end] ?? total) }}>
         {readingAloud && (
           <div className="read-aloud-bar" data-testid="read-aloud-bar" role="status" aria-live="polite">

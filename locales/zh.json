@@ -1760,6 +1760,8 @@
   "pane.log.roleSystem": "系统",
   "pane.log.roleUser": "我",
   "pane.log.switchedProvider": "已切换到 {provider}。下一次输入将开始新对话。",
+  "pane.log.olderCount": "之前的 {count} 个块",
+  "pane.log.olderLoading": "正在加载之前的块…",
   "pane.plugins.help": "{provider} 插件 · 已安装列表和市场",
   "layout.divider.horizontal": "调整左右窗格大小",
   "layout.divider.vertical": "调整上下窗格大小",

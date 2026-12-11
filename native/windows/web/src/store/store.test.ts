@@ -355,6 +355,29 @@ describe('sent requests and view choices (natural submit)', () => {
     const oldUserEntry = { id: 'u-old', kind: 'user' as const, text: 'old task', timestamp: '2026-01-01T00:00:00Z' };
     expect(queuedStarts(withExpired, [{ id: session.id, logs: { added: [oldUserEntry] } }], now, state.snapshot!.sessions)).toBe(withExpired);
   });
+
+  it('never takes older entries the log window brings for a queued send that started (MC-329)', () => {
+    const state = loaded();
+    const session = selectedSession(state.snapshot)!;
+    const now = 1_000_000;
+    // The queue holds the words of a request the pane sent long ago, older than its window.
+    const composer = { paneId: session.id, queue: { held: [], items: [{ id: 'q', text: 'run the tests', attachments: [] }], waitsOnBackground: null } } as unknown as ComposerState;
+    const queued = reduce(state, { kind: 'composer', state: composer });
+    const old = { id: 'u-long-ago', kind: 'user' as const, text: 'run the tests', timestamp: '2026-01-01T00:00:00Z' };
+    const before = queued.snapshot!.sessions;
+    // Prepended by a window that grew.
+    expect(queuedStarts(queued, [{ id: session.id, logs: { prepended: [old] } }], now, before)).toBe(queued);
+    // Placed before the known entries by an order.
+    const order = [old.id, ...session.logs.map((entry) => entry.id)];
+    expect(queuedStarts(queued, [{ id: session.id, logs: { added: [old], order } }], now, before)).toBe(queued);
+    // Through the reducer, with the window's new size.
+    const grown = reduce(queued, { kind: 'delta', sessions: [{ id: session.id, set: { logsBefore: 3 }, logs: { prepended: [old] } }], removed: [] });
+    expect(grown.ownSubmits[session.id]).toBeUndefined();
+    expect(selectedSession(grown.snapshot)!.logs[0]).toEqual(old);
+    // A new entry after the known ones still counts.
+    const fresh = { ...old, id: 'u-now' };
+    expect(queuedStarts(queued, [{ id: session.id, logs: { added: [fresh], order: [...order, fresh.id] } }], now, before).ownSubmits[session.id]).toBe(1);
+  });
 });
 
 

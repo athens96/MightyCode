@@ -377,7 +377,10 @@ export interface RunSession {
   model: string;
   provider: string;
   settings: RunSettings;
+  /** MC-329: the last entries of the pane's log, the window the host sends (delta.rs `Bridge::window_start`). */
   logs: LogEntry[];
+  /** MC-329: how many of the host's entries are older than `logs` (none when absent); `extendLogWindow` brings more. */
+  logsBefore?: number;
   resumeId?: string;
   createdAt: string;
   draft: string;

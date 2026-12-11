@@ -19,13 +19,15 @@ export interface GraphRunPatch {
 
 /**
  * What happened to a list of records with ids. Without `order`: the first `drop` records went (retention trims the front),
- * the records in `replaced` took the place of the ones with their id, `appended` appended text suffixes to existing entries,
+ * the records in `prepended` came before the rest (a log window that grew, MC-329), the records in `replaced` took the place
+ * of the ones with their id, `appended` appended text suffixes to existing entries,
  * `patched` applied nested entry list deltas to existing graph runs, and `added` came after the rest. With `order` (any
  * other change: a removal inside, a reordering): the list is `order`'s ids, read from `replaced`, `appended`, `patched`,
  * `added` and the old records.
  */
 export interface ListDelta<T> {
   drop?: number;
+  prepended?: T[];
   replaced?: T[];
   appended?: EntryTextAppend[];
   patched?: GraphRunPatch[];
@@ -52,7 +54,7 @@ interface Identified {
 
 /** Whether a list delta says nothing. */
 export function emptyListDelta<T>(delta: ListDelta<T>): boolean {
-  return !delta.drop && !delta.replaced?.length && !delta.appended?.length && !delta.patched?.length && !delta.added?.length && !delta.order;
+  return !delta.drop && !delta.prepended?.length && !delta.replaced?.length && !delta.appended?.length && !delta.patched?.length && !delta.added?.length && !delta.order;
 }
 
 /**
@@ -63,6 +65,10 @@ export function diffList<T extends Identified>(previous: readonly T[], next: rea
   const first = next[0];
   let drop = first === undefined ? previous.length : previous.findIndex((record) => record.id === first.id);
   if (drop < 0) drop = previous.length;
+  if (drop === previous.length && previous.length > 0 && first !== undefined) {
+    const prepended = diffPrepend(previous, next, same);
+    if (prepended) return prepended;
+  }
   const kept = previous.length - drop;
   let simple = next.length >= kept;
   for (let index = 0; simple && index < kept; index++) simple = next[index]!.id === previous[drop + index]!.id;
@@ -90,6 +96,23 @@ export function diffList<T extends Identified>(previous: readonly T[], next: rea
   if (replaced.length > 0) delta.replaced = replaced;
   if (added.length > 0) delta.added = added;
   delta.order = next.map((record) => record.id);
+  return delta;
+}
+
+/** MC-329: `next` as records before `previous` (kept in order, some replaced) and more after it, or null when it is not that. */
+function diffPrepend<T extends Identified>(previous: readonly T[], next: readonly T[], same: (a: T, b: T) => boolean): ListDelta<T> | null {
+  const at = next.findIndex((record) => record.id === previous[0]!.id);
+  if (at <= 0 || next.length - at < previous.length) return null;
+  for (let index = 0; index < previous.length; index++) if (next[at + index]!.id !== previous[index]!.id) return null;
+  // A record put before must be new, or the lookups by id could take the wrong one.
+  const kept = new Set(previous.map((record) => record.id));
+  const added = next.slice(at + previous.length);
+  if (next.slice(0, at).some((record) => kept.has(record.id)) || added.some((record) => kept.has(record.id))) return null;
+  const delta: ListDelta<T> = { prepended: next.slice(0, at) };
+  const replaced: T[] = [];
+  for (let index = 0; index < previous.length; index++) if (!same(previous[index]!, next[at + index]!)) replaced.push(next[at + index]!);
+  if (replaced.length > 0) delta.replaced = replaced;
+  if (added.length > 0) delta.added = added;
   return delta;
 }
 
@@ -123,6 +146,7 @@ export function applyListDelta<T extends Identified>(previous: readonly T[], del
   if (emptyListDelta(delta)) return previous as T[];
   if (delta.order) {
     const byId = new Map(previous.map((record) => [record.id, record]));
+    for (const record of delta.prepended ?? []) byId.set(record.id, record);
     for (const record of delta.replaced ?? []) byId.set(record.id, record);
     for (const patch of delta.appended ?? []) {
       const before = byId.get(patch.id);
@@ -137,7 +161,8 @@ export function applyListDelta<T extends Identified>(previous: readonly T[], del
     for (const record of delta.added ?? []) byId.set(record.id, record);
     return delta.order.map((id) => byId.get(id)).filter((record): record is T => record !== undefined);
   }
-  const next = delta.drop ? previous.slice(delta.drop) : previous.slice();
+  const kept = delta.drop ? previous.slice(delta.drop) : previous;
+  const next = delta.prepended?.length ? [...delta.prepended, ...kept] : kept.slice();
   for (const record of delta.replaced ?? []) {
     // A streamed record is nearly always the last: look from the end.
     for (let index = next.length - 1; index >= 0; index--) {

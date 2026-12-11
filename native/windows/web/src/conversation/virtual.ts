@@ -89,3 +89,32 @@ export function followsAfterScroll(before: ScrollPlace | null, scrollHeight: num
   if (before && short && scrollTop < before.top - 0.5 && scrollHeight >= before.height - 0.5) return false;
   return nearBottom(scrollHeight, scrollTop, clientHeight);
 }
+
+/** MC-329: the first entry on screen and how far below the scroller's top it starts. */
+export interface ScrollAnchor { id: string; offset: number }
+
+/** MC-329: the anchor at `scrollTop`, the entries starting `bodyTop` below the scroller's top (the older entries' row). */
+export function anchorAt(entries: readonly LogEntry[], offsets: Float64Array, bodyTop: number, scrollTop: number): ScrollAnchor | null {
+  const count = Math.min(entries.length, offsets.length - 1);
+  if (count <= 0) return null;
+  const top = scrollTop - bodyTop;
+  let low = 0, high = count - 1;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (offsets[middle + 1]! > top) high = middle;
+    else low = middle + 1;
+  }
+  return { id: entries[low]!.id, offset: bodyTop + offsets[low]! - scrollTop };
+}
+
+/** MC-329: the scroll top that puts the anchor's entry where it stood, now that entries came or went before it; null when it is gone. */
+export function anchoredTop(anchor: ScrollAnchor, entries: readonly LogEntry[], offsets: Float64Array, bodyTop: number): number | null {
+  const index = entries.findIndex((entry) => entry.id === anchor.id);
+  if (index < 0 || index >= offsets.length) return null;
+  return Math.max(0, bodyTop + offsets[index]! - anchor.offset);
+}
+
+/** MC-329: within about a screen of the top, where older entries are asked for. */
+export function nearTop(scrollTop: number, clientHeight: number): boolean {
+  return clientHeight > 0 && scrollTop < clientHeight;
+}

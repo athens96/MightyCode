@@ -195,3 +195,13 @@ ol.md-list > .md-item::before { content: attr(data-marker); left: 0; }
   border-radius: var(--radius-segment); padding: 2px var(--space-sm); font: inherit; font-weight: 500; cursor: default;
 }
 .read-aloud-stop:hover { background: var(--track); }
+
+/* MC-329: the row over a log window whose older entries the host still holds; a small dot while they load. */
+.conversation-older { display: flex; align-items: center; justify-content: center; }
+.conversation-older-button {
+  display: inline-flex; align-items: center; gap: var(--space-xs); background: none; border: 0; padding: var(--space-xs) var(--space-sm);
+  color: var(--ink2); font-size: var(--type-small); cursor: pointer;
+}
+.conversation-older-button:hover:not(:disabled) { color: var(--ink); }
+.conversation-older-button:disabled { cursor: default; }
+.conversation-older-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }

@@ -272,9 +272,11 @@ export function queuedStarts(state: StoreState, sessions: readonly SessionDelta[
       .filter((entry) => entry.kind === 'user' && words.has(entry.text.trim()));
     if (candidates.length === 0) continue;
 
-    // Only entries the pane did not have before this delta: a whole record sent again carries every past request too.
+    // Only entries the pane did not have before this delta: a whole record sent again carries every past request too. MC-329:
+    // older entries the log window brings (`prepended`, or placed before the known ones by an `order`) are never new.
     const known = new Set(previous.find((session) => session.id === delta.id)?.logs.map((entry) => entry.id) ?? []);
-    const matched = candidates.filter((entry) => !known.has(entry.id)).map((entry) => entry.text.trim());
+    const older = olderThanKnown(delta.logs?.order, known);
+    const matched = candidates.filter((entry) => !known.has(entry.id) && !older.has(entry.id)).map((entry) => entry.text.trim());
     if (matched.length === 0) continue;
 
     next = bumpOwn(next, delta.id);
@@ -284,6 +286,14 @@ export function queuedStarts(state: StoreState, sessions: readonly SessionDelta[
     next = { ...next, dequeued };
   }
   return next;
+}
+
+/** MC-329: the ids an `order` puts before the last entry the page already had. */
+function olderThanKnown(order: readonly string[] | undefined, known: ReadonlySet<string>): ReadonlySet<string> {
+  if (!order || known.size === 0) return new Set();
+  let last = -1;
+  for (let index = 0; index < order.length; index++) if (known.has(order[index]!)) last = index;
+  return new Set(order.slice(0, Math.max(0, last)));
 }
 
 const bumpOwn = (state: StoreState, paneId: string): StoreState => ({ ...state, ownSubmits: { ...state.ownSubmits, [paneId]: (state.ownSubmits[paneId] ?? 0) + 1 } });
