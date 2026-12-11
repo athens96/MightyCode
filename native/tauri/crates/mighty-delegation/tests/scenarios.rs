@@ -454,11 +454,14 @@ async fn s2() {
                 && held.children.iter().all(|child| child.state == ChildState::Reported),
             "one notice delivered and two held"
         );
-        assert_eq!(
-            s.app.held_items(PARENT).into_iter().map(|item| item.id).collect::<Vec<_>>(),
-            [notices[1].id.clone(), notices[2].id.clone()],
-            "the parent's queued list holds them, oldest first"
-        );
+        // MC-317: the coordinator writes the file before it holds what it wrote, so the list (read from the coordinator) may lag the
+        // file read above by a moment: wait for both rows, then check their order.
+        let queued = awaited("both notices in the parent's queued list", || {
+            let queued: Vec<_> = s.app.held_items(PARENT).into_iter().map(|item| item.id).collect();
+            (queued.len() == 2).then_some(queued)
+        })
+        .await;
+        assert_eq!(queued, [notices[1].id.clone(), notices[2].id.clone()], "the parent's queued list holds them, oldest first");
         s.dispose().await;
         (children, notices, s.file())
     };
