@@ -2133,6 +2133,9 @@ pub struct RunSession {
     /// Monotonic revision of the pane's split body file (`bodyRevision`), kept in memory across hot/cold transitions and never emitted
     /// by `Wire::write` or `write_page` (C# parity).
     pub body_revision: Option<u64>,
+    /// MC-329: how many of the host's entries are older than the page's window (`logsBefore`). Set only on the page bridge's copy
+    /// (delta.rs); never read or saved, written only when above 0.
+    pub logs_before: usize,
 }
 
 /// What lists need of a pane's body without the body (the phone's and the mirror's pane lists, the dashboard card, the review's kept
@@ -2281,6 +2284,7 @@ impl Default for RunSession {
             body_on_disk: false,
             stored_digest: None,
             body_revision: None,
+            logs_before: 0,
         }
     }
 }
@@ -2375,6 +2379,7 @@ impl Wire for RunSession {
             body_on_disk: false,
             stored_digest: None,
             body_revision: None,
+            logs_before: 0,
         })
     }
 
@@ -2461,6 +2466,9 @@ impl RunSession {
         out.prop("settings", self.settings.as_ref());
         if fields == PaneFields::All {
             out.prop_list("logs", self.logs.as_ref());
+            if self.logs_before > 0 {
+                out.prop_int("logsBefore", self.logs_before as i64);
+            }
         }
         out.prop_str("resumeId", self.resume_id.as_deref());
         out.prop_str("createdAt", self.created_at.as_deref());
@@ -2690,6 +2698,7 @@ impl RunSession {
             body_on_disk: _,
             stored_digest: _,
             body_revision: _,
+            logs_before: _,
         } = self;
         id == &other.id
             && workspace_id == &other.workspace_id

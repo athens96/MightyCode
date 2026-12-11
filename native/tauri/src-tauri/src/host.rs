@@ -1254,6 +1254,8 @@ impl Host {
         view.ready = true;
         self.ready_atomic.store(true, Ordering::Release);
         let revision = view.revision;
+        let on_screen = visible_panes(&mut view).unwrap_or_default();
+        view.bridge.set_on_screen(on_screen);
         let View { snapshot, bridge, .. } = &mut *view;
         let text = bridge.snapshot(snapshot, revision);
         self.sent_revision_atomic.store(revision, Ordering::Release);
@@ -1267,10 +1269,19 @@ impl Host {
             return;
         }
         let revision = view.revision;
+        let on_screen = visible_panes(&mut view).unwrap_or_default();
+        view.bridge.set_on_screen(on_screen);
         let View { snapshot, bridge, .. } = &mut *view;
         let text = bridge.resync_snapshot(snapshot, revision);
         self.sent_revision_atomic.store(revision, Ordering::Release);
         self.push(&view, "snapshot", text);
+    }
+
+    /// MC-329 `extendLogWindow`: `count` more older entries in the pane's log window on the page, sent by the next flush.
+    pub fn extend_log_window(&self, id: &str, count: usize) {
+        let mut view = self.view();
+        let Some(log_len) = view.snapshot.session(id).map(|pane| pane.logs().len()) else { return };
+        view.bridge.extend_window(id, log_len, count);
     }
 
     pub fn shell_model(&self, view: &mut View) -> ShellModel {
@@ -1419,7 +1430,10 @@ impl Host {
                 return;
             }
             let sync_hidden = force_all_panes || view.last_hidden_pane_sync.elapsed() >= HIDDEN_PANE_SYNC_INTERVAL;
-            let visible = if sync_hidden { None } else { visible_panes(&mut view) };
+            // MC-329: the panes on screen also size each pane's log window on the page.
+            let on_screen = visible_panes(&mut view);
+            view.bridge.set_on_screen(on_screen.clone().unwrap_or_default());
+            let visible = if sync_hidden { None } else { on_screen };
             let revision = view.revision;
             let report = {
                 let View { snapshot, bridge, .. } = &mut *view;
