@@ -907,8 +907,13 @@ mod tests {
     /// MC-317: a group whose leader exited but is not reaped still counts as alive for a close, yet no signal reaches it, so the
     /// reaper's [`terminate_group`] does not wait out its 150 ms there; a group with a running process gets the signals.
     #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        clippy::zombie_processes,
+        reason = "the test's own children in groups of their own, each reaped below through reap()"
+    )]
     fn a_group_left_with_its_zombie_leader_gets_no_signal() {
-        use std::os::unix::process::CommandExt;
+        use std::os::unix::process::CommandExt as _;
         let exited = std::process::Command::new("/usr/bin/true").process_group(0).spawn().unwrap();
         let pid = exited.id() as libc::pid_t;
         assert!(wait_exited(pid).zombie(), "the leader exited and was not reaped");
