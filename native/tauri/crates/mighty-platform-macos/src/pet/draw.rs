@@ -35,12 +35,61 @@ pub struct Frame {
 /// An SF Symbol's template image and its width over its height.
 type Mask = (CFRetained<CGImage>, f64);
 
-/// The renderer of one window (its thread's): the atlas's image and the symbols' masks, each made once.
+/// The renderer of one window (its thread's): the atlas's image and the symbols' masks, each made once, and the last frames.
 pub struct Renderer {
     text: std::sync::Arc<Text>,
     space: CFRetained<CGColorSpace>,
     atlas: Option<(String, CFRetained<CGImage>)>,
     symbols: HashMap<(String, u64, u64), Option<Mask>>,
+    frames: Frames,
+}
+
+/// MC-328: the frames drawn last, by their picture (the scene without its place), the one used last at the back. The idle pet loops
+/// over a few pictures several times a second (`mighty_companion::pet::frame`); each is drawn once, and Core Animation, which keeps its
+/// colour-matched copy with each image, matches it once too. At most [`KEPT_FRAMES`] of them and [`KEPT_BYTES`] of pixels.
+#[derive(Default)]
+pub struct Frames {
+    kept: std::collections::VecDeque<(PetScene, u32, u32, CFRetained<CGImage>)>,
+    /// Frames shown again and frames drawn, since the renderer was made.
+    pub reused: u64,
+    pub drawn: u64,
+}
+
+pub const KEPT_FRAMES: usize = 8;
+pub const KEPT_BYTES: usize = 12 * 1024 * 1024;
+
+/// The same picture: everything but the place (the atlas by its key, which names its pixels).
+fn same_picture(a: &PetScene, b: &PetScene) -> bool {
+    let atlas = match (&a.atlas, &b.atlas) {
+        (Some(x), Some(y)) => x.key == y.key && x.width == y.width && x.height == y.height,
+        (None, None) => true,
+        _ => false,
+    };
+    atlas && a.width == b.width && a.height == b.height && a.scale == b.scale && a.items == b.items
+}
+
+impl Frames {
+    fn find(&mut self, scene: &PetScene) -> Option<(u32, u32, CFRetained<CGImage>)> {
+        let at = self.kept.iter().position(|k| same_picture(&k.0, scene))?;
+        let kept = self.kept.remove(at)?;
+        let found = (kept.1, kept.2, kept.3.clone());
+        self.kept.push_back(kept);
+        Some(found)
+    }
+
+    fn keep(&mut self, scene: &PetScene, width: u32, height: u32, image: CFRetained<CGImage>) {
+        if let Some(at) = self.kept.iter().position(|k| same_picture(&k.0, scene)) {
+            self.kept.remove(at);
+        }
+        let picture = PetScene { origin: Default::default(), ..scene.clone() };
+        self.kept.push_back((picture, width, height, image));
+        let bytes = |k: &std::collections::VecDeque<(PetScene, u32, u32, CFRetained<CGImage>)>| {
+            k.iter().map(|f| f.1 as usize * f.2 as usize * 4).sum::<usize>()
+        };
+        while self.kept.len() > KEPT_FRAMES || (self.kept.len() > 1 && bytes(&self.kept) > KEPT_BYTES) {
+            self.kept.pop_front();
+        }
+    }
 }
 
 fn rect(r: &PetRect) -> CGRect {
@@ -75,7 +124,19 @@ pub fn symbol(family: &str, glyph: &str) -> Option<&'static str> {
 
 impl Renderer {
     pub fn new(text: std::sync::Arc<Text>) -> Option<Renderer> {
-        Some(Renderer { text, space: CGColorSpace::new_device_rgb()?, atlas: None, symbols: HashMap::new() })
+        Some(Renderer { text, space: CGColorSpace::new_device_rgb()?, atlas: None, symbols: HashMap::new(), frames: Frames::default() })
+    }
+
+    /// [`Renderer::render`], or the image of the same picture drawn lately (MC-328). Pixels wanted (a capture) always draw.
+    pub fn render_kept(&mut self, scene: &PetScene, pixels: bool) -> Option<Frame> {
+        if !pixels && let Some((width, height, image)) = self.frames.find(scene) {
+            self.frames.reused += 1;
+            return Some(Frame { width, height, bgra: Vec::new(), image });
+        }
+        let frame = self.render(scene, pixels)?;
+        self.frames.drawn += 1;
+        self.frames.keep(scene, frame.width, frame.height, frame.image.clone());
+        Some(frame)
     }
 
     /// The scene drawn at its scale into a bitmap of exactly its pixels; the pixels copied out only when `pixels` (a capture wants them,
@@ -276,15 +337,18 @@ impl Renderer {
                 self.items(context, items, scale);
                 CGContext::restore_g_state(c);
             }
-            PetItem::Group { opacity, items, .. } => {
+            PetItem::Group { opacity, items, rect: bounds, .. } => {
                 if *opacity >= 1.0 {
                     self.items(context, items, scale);
                     return;
                 }
                 CGContext::save_g_state(c);
                 CGContext::set_alpha(c, opacity.clamp(0.0, 1.0));
+                // MC-328: the layer only as big as the group (two DIPs over for the ink's edges), not the whole window: a faded
+                // finished line of the progress card was a window-sized layer composited every frame.
+                let around = PetRect::new(bounds.x - 2.0, bounds.y - 2.0, bounds.width + 4.0, bounds.height + 4.0);
                 // SAFETY: a layer with no auxiliary info, ended below on the same context.
-                unsafe { CGContext::begin_transparency_layer(c, None) };
+                unsafe { CGContext::begin_transparency_layer_with_rect(c, rect(&around), None) };
                 self.items(context, items, scale);
                 CGContext::end_transparency_layer(c);
                 CGContext::restore_g_state(c);
@@ -521,6 +585,94 @@ mod tests {
                 assert_eq!((edge[2], edge[1], edge[0]), (*r, *g, *b), "nothing of the next cell in row {row} column {column}");
             }
         }
+    }
+
+    /// An atlas of `cells` 192×208 cells in a row, each its own colour, and the idle pet's scene of one of them at Retina scale.
+    fn idle_scene(cells: u32, cell: u32, origin: f64) -> PetScene {
+        let (width, height) = (192 * cells, 208);
+        let mut bgra = vec![0u8; (width * height * 4) as usize];
+        for (i, px) in bgra.chunks_mut(4).enumerate() {
+            let x = (i as u32 % width) / 192;
+            px.copy_from_slice(&[(x * 40) as u8, 90, 200, 255]);
+        }
+        let atlas = PetBitmap { key: format!("idle{cells}"), width, height, bgra: std::sync::Arc::new(bgra) };
+        PetScene {
+            width: 258.0,
+            height: 330.0,
+            scale: 2.0,
+            origin: PetPoint { x: origin, y: 0.0 },
+            items: vec![PetItem::Sprite {
+                cell: PetRect::new(f64::from(cell * 192), 0.0, 192.0, 208.0),
+                dest: PetRect::new(66.0, 183.0, 125.0, 135.0),
+                opacity: 1.0,
+            }],
+            atlas: Some(atlas),
+        }
+    }
+
+    /// MC-328: a picture drawn lately is shown again (its place does not matter), a capture still draws, and no more than
+    /// KEPT_FRAMES are kept.
+    #[test]
+    fn a_picture_drawn_lately_is_shown_again_and_the_kept_frames_are_capped() {
+        let mut renderer = Renderer::new(std::sync::Arc::new(Text::default())).unwrap();
+        let first = renderer.render_kept(&idle_scene(6, 0, 10.0), false).unwrap();
+        let again = renderer.render_kept(&idle_scene(6, 0, 400.0), false).unwrap();
+        assert_eq!(CFRetained::as_ptr(&first.image), CFRetained::as_ptr(&again.image), "the same image, moved");
+        assert_eq!((renderer.frames.drawn, renderer.frames.reused), (1, 1));
+        let captured = renderer.render_kept(&idle_scene(6, 0, 10.0), true).unwrap();
+        assert!(!captured.bgra.is_empty() && renderer.frames.drawn == 2, "a capture draws its pixels");
+        let other = renderer.render_kept(&idle_scene(6, 1, 10.0), false).unwrap();
+        assert_ne!(CFRetained::as_ptr(&first.image), CFRetained::as_ptr(&other.image), "another cell is another picture");
+        for cell in 0..12 {
+            renderer.render_kept(&idle_scene(12, cell, 0.0), false).unwrap();
+        }
+        assert_eq!(renderer.frames.kept.len(), KEPT_FRAMES);
+        let bytes: usize = renderer.frames.kept.iter().map(|k| k.1 as usize * k.2 as usize * 4).sum();
+        assert!(bytes <= KEPT_BYTES, "{bytes} bytes kept");
+    }
+
+    /// MC-328's measure: the idle pet's six-frame loop drawn every time against drawn once and shown again (render thread only).
+    /// `cargo test -p mighty-platform-macos --release -- --ignored --nocapture idle_loop`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn idle_loop_frame_cost() {
+        let scenes: Vec<PetScene> = (0..6).map(|cell| idle_scene(6, cell, 0.0)).collect();
+        let mut renderer = Renderer::new(std::sync::Arc::new(Text::default())).unwrap();
+        let rounds = 600;
+        let started = std::time::Instant::now();
+        for i in 0..rounds {
+            renderer.render(&scenes[i % 6], false).unwrap();
+        }
+        let drawn = started.elapsed().as_secs_f64() * 1000.0 / rounds as f64;
+        let started = std::time::Instant::now();
+        for i in 0..rounds {
+            renderer.render_kept(&scenes[i % 6], false).unwrap();
+        }
+        let kept = started.elapsed().as_secs_f64() * 1000.0 / rounds as f64;
+        println!("idle frame: drawn {drawn:.3} ms, kept {kept:.4} ms ({} drawn, {} reused)", renderer.frames.drawn, renderer.frames.reused);
+    }
+
+    /// MC-328's measure: a frame with five faded lines (the progress card's finished steps), each a transparency layer.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn faded_lines_frame_cost() {
+        let mut scene = idle_scene(6, 0, 0.0);
+        for line in 0..5 {
+            let row = PetRect::new(20.0, 20.0 + f64::from(line) * 20.0, 160.0, 18.0);
+            scene.items.push(PetItem::Group {
+                role: "done".into(),
+                rect: row,
+                opacity: 0.75,
+                items: vec![PetItem::Fill { rect: row, radius: 4.0, color: PetColor { r: 200, g: 200, b: 200, a: 255 } }],
+            });
+        }
+        let mut renderer = Renderer::new(std::sync::Arc::new(Text::default())).unwrap();
+        let rounds = 300;
+        let started = std::time::Instant::now();
+        for _ in 0..rounds {
+            renderer.render(&scene, false).unwrap();
+        }
+        println!("faded lines frame: {:.3} ms", started.elapsed().as_secs_f64() * 1000.0 / rounds as f64);
     }
 
     #[test]

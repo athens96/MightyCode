@@ -348,6 +348,11 @@ pub trait PetWindow: Send + Sync {
     fn animations(&self) -> bool {
         true
     }
+    /// MC-328: whether the shown window can be seen at all (the Mac: its occlusion state; off while the displays sleep or the screen
+    /// is locked). While it cannot, the caller may draw less often; a frame drawn meanwhile is held and shown once it can be seen.
+    fn visible(&self) -> bool {
+        true
+    }
     /// The words measured as this window draws them.
     fn measure(&self) -> Arc<dyn crate::pet::PetMeasure> {
         Arc::new(crate::pet::ApproximateMeasure)
