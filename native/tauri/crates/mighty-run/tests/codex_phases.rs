@@ -7,6 +7,7 @@ use mighty_run::parser::{OutputParser, ParserHooks};
 use serde_json::{Value, json};
 
 type Heard = Arc<Mutex<Vec<(String, Option<MessagePhase>)>>>;
+type Logs = Arc<Mutex<Vec<(String, String)>>>;
 
 fn message(id: &str, text: &str, phase: Option<Value>) -> String {
     let mut item = json!({"id": id, "type": "agent_message", "text": text});
@@ -16,9 +17,9 @@ fn message(id: &str, text: &str, phase: Option<Value>) -> String {
     json!({"type": "item.completed", "item": item}).to_string()
 }
 
-fn phased_parser() -> (OutputParser, Heard, Arc<Mutex<Vec<(String, String)>>>) {
+fn phased_parser() -> (OutputParser, Heard, Logs) {
     let heard: Heard = Arc::default();
-    let logs: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let logs: Logs = Arc::default();
     let (sink, log_sink) = (heard.clone(), logs.clone());
     let hooks = ParserHooks {
         log: Some(Arc::new(move |kind, text| log_sink.lock().unwrap().push((kind.into(), text.into())))),
@@ -53,7 +54,7 @@ fn each_phase_is_read_and_a_missing_or_unknown_one_is_none() {
 
 #[test]
 fn without_the_assistant_hook_the_log_hears_every_answer_as_before() {
-    let logs: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let logs: Logs = Arc::default();
     let sink = logs.clone();
     let hooks = ParserHooks {
         log: Some(Arc::new(move |kind, text| sink.lock().unwrap().push((kind.into(), text.into())))),

@@ -896,7 +896,8 @@ mod tests {
     #[test]
     fn an_agent_message_keeps_its_phase() {
         use mighty_core::model::MessagePhase;
-        let heard: Arc<Mutex<Vec<(String, Option<MessagePhase>)>>> = Arc::default();
+        type Heard = Arc<Mutex<Vec<(String, Option<MessagePhase>)>>>;
+        let heard: Heard = Arc::default();
         let sink = heard.clone();
         let hooks = crate::parser::ParserHooks {
             assistant: Some(Arc::new(move |text, phase| sink.lock().unwrap().push((text.to_string(), phase)))),
