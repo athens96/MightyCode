@@ -38,6 +38,12 @@ pub struct FolderSnapshotSummary {
     pub skipped: Option<SnapshotSkipReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reverted_at: Option<String>,
+    /// Paths the snapshot could not see (unreadable, a symlink, a name this system cannot restore): a restore does not cover them.
+    /// At most [`MAX_SUMMARY_FILES`]; the rest are counted in `not_covered_more`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_covered: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub not_covered_more: usize,
 }
 
 fn is_zero_usize(n: &usize) -> bool {

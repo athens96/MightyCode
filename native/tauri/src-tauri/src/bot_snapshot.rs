@@ -166,9 +166,15 @@ pub async fn capture_for_record(host: &Arc<Host>, pane_id: &str, record_id: &str
     };
     let captured = tauri::async_runtime::spawn_blocking(move || folder_snapshot::capture(&root, &folder, SnapshotLimits::default(), meta))
         .await
-        .ok()
-        .and_then(Result::ok);
-    let Some(outcome) = captured else { return };
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    let outcome = match captured {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            host.log.line(&format!("bot snapshot: capture failed for @{handle}: {error}"));
+            return;
+        }
+    };
     let id = outcome.id().to_string();
     match &outcome {
         CaptureOutcome::Captured { file_count, total_bytes, .. } => {
@@ -221,11 +227,18 @@ pub async fn capture_for_direct_run(host: &Arc<Host>, pane_id: &str, input: &str
     let label = mighty_core::normalize::shortened(input);
     let meta = SnapshotMeta { bot_handle: Some(handle.clone()), pane_id: Some(pane_id.to_string()), run_id: None, record_id: None, label };
     let capture_root = root.clone();
-    let outcome =
+    let captured =
         tauri::async_runtime::spawn_blocking(move || folder_snapshot::capture(&capture_root, &folder, SnapshotLimits::default(), meta))
             .await
-            .ok()
-            .and_then(Result::ok)?;
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+    let outcome = match captured {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            host.log.line(&format!("bot snapshot: direct turn capture failed for @{handle}: {error}"));
+            return None;
+        }
+    };
     let id = outcome.id().to_string();
     let displaced = lock(&DIRECT_BOOK).register_capture(pane_id, id.clone());
     if let Some(old_id) = displaced {
