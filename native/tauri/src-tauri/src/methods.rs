@@ -202,6 +202,7 @@ pub fn registry() -> Registry {
     crate::composer::register(&mut methods);
     crate::cards::register(&mut methods);
     crate::mighty::register(&mut methods);
+    crate::page_logs::register(&mut methods);
     crate::terminal::register(&mut methods);
     crate::files::register(&mut methods);
     // 편집기에서 열기 and the review queue (editor.rs, review.rs).
