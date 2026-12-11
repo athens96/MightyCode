@@ -1,0 +1,19 @@
+# cargo-nextest (MC-317): CI's "Rust — tests" steps and .claude/rules/checks.md run the workspace's tests with
+# `cargo nextest run --workspace --no-fail-fast -- --skip …`, every test in a process of its own and the test binaries side by side
+# (cargo test ran the binaries one after another; on the Mac runner that was 27 minutes). nextest runs no doctests:
+# `cargo test --workspace --doc` runs them after it.
+#
+# Within a binary, the delegation and remote checks still take `support::lane` (one check at a time) when cargo test runs them on
+# threads of one process; under nextest each check has its process, so the lane holds only itself. No check needed a serial
+# test group: the whole workspace passed side by side in every run on a 12-core Mac, at 3, 6, 12, 32 and 48 threads.
+
+[profile.default]
+# Every failure named in one run, as cargo test's --no-fail-fast; the failures are printed again at the end of the run.
+fail-fast = false
+failure-output = "immediate-final"
+
+# The checks that wait out real time by design start first, so they do not run on alone at the end of the run:
+# a delegation answer after 31 s (the pipe's 45 s bound), a PTY's SIGINT → SIGTERM → SIGKILL steps, a run no one polls stopped.
+[[profile.default.overrides]]
+filter = 'binary_id(mighty-delegation::pipe_delegation) | binary_id(mighty-terminal::agent_terminal_mac) | binary_id(mighty-remote::remote_loopback) | binary_id(mighty-delegation::remote_worktree)'
+priority = 50

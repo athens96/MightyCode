@@ -87,16 +87,26 @@ jobs:
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw 'cargo clippy failed' }
+      - name: cargo-nextest for the Rust tests
+        # MC-317: the same pinned nextest as native-tauri.yml's Tauri job.
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457  # v2.90.19
+        with:
+          tool: cargo-nextest@0.9.152
       - name: Rust — tests
         # Every test target runs even after one fails, so one red run names every failure. The --skip names are tests that hold
         # a wall-clock bound and fail on a loaded runner with no code change behind them: skipped in CI only and still run by
-        # every local cargo test (the same list in native-macos.yml and native-tauri.yml).
+        # every local cargo test (the same list in native-macos.yml and native-tauri.yml). MC-317: nextest runs the test binaries
+        # side by side (cargo test ran them one after another), two per core as native-tauri.yml does; cargo test runs the
+        # doctests it skips.
         run: |
-          cargo test --workspace --no-fail-fast -- `
+          cargo nextest run --workspace --no-fail-fast --test-threads (2 * [Environment]::ProcessorCount) -- `
             --skip install_on_quit_waits_for_the_app_but_not_for_its_headless_children `
             --skip a_wake_calls_back_until_the_subscription_ends `
             --skip a_windows_host_refuses_codex_and_antigravity_until_the_switch_is_on
-          if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
+          $tests = $LASTEXITCODE
+          cargo test --workspace --doc
+          if ($tests -ne 0) { throw 'cargo nextest failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test --doc failed' }
 
   windows:
     # A pull request's only Windows package check (native-tauri.yml's package no longer repeats it, MC-321). A release commit runs it

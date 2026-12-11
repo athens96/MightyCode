@@ -130,6 +130,11 @@ jobs:
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw 'cargo clippy failed' }
+      - name: cargo-nextest for the Rust tests
+        # MC-317: a prebuilt nextest, pinned to a release of the action and of nextest, so the next step needs no compile of it.
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457  # v2.90.19
+        with:
+          tool: cargo-nextest@0.9.152
       - name: Rust — tests
         working-directory: native/tauri
         # Every test target runs even after one fails, so one red run names every failure (a failing target used to hide the
@@ -139,12 +144,20 @@ jobs:
           MIGHTY_DELEGATION_RECORD_EXPORT: ${{ runner.temp }}/delegation-records
         # The --skip names hold a wall-clock bound and fail on a loaded runner with no code change behind them: skipped in CI only
         # (the same list in native-windows.yml and native-macos.yml, which run these checks on main's pushes).
+        # MC-317: nextest runs the test binaries side by side, each test in its own process; cargo test ran them one after another
+        # (the Mac's 27 minutes of running were mostly a few delegation binaries waiting on git). Its settings are in
+        # .config/nextest.toml. Two tests per core: the checks mostly wait on git and child processes (on a 12-core Mac a run took
+        # 174 s at 3 threads, 90 s at 6, 47 s at 12 and 31 s at 32, and passed at 48). nextest runs no doctests, so cargo test runs
+        # those after it.
         run: |
-          cargo test --workspace --no-fail-fast -- `
+          cargo nextest run --workspace --no-fail-fast --test-threads (2 * [Environment]::ProcessorCount) -- `
             --skip install_on_quit_waits_for_the_app_but_not_for_its_headless_children `
             --skip a_wake_calls_back_until_the_subscription_ends `
             --skip a_windows_host_refuses_codex_and_antigravity_until_the_switch_is_on
-          if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
+          $tests = $LASTEXITCODE
+          cargo test --workspace --doc
+          if ($tests -ne 0) { throw 'cargo nextest failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test --doc failed' }
       - name: The delegation record script judges its fixtures and the Rust scenarios' S1–S3 records (Mac)
         # Read-only, passed on each record the Rust scenarios left.
         if: (success() || failure()) && matrix.os == 'macos'
