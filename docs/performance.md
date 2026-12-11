@@ -125,3 +125,23 @@ Mac에서는 `.app` 번들로 띄울 때와 달리 셸·CI 러너(`pwsh`, GitHub
 
 push 수는 `host.rs`의 메시지 스레드와 `surface.rs`의 push에서 센다: 메시지마다 잠금 한 번과 맵 조회 한 번이고, 처음 본 종류가 아니면
 할당이 없다.
+
+## 큰 문자열 빼기 (MC-330)
+
+페이지의 JS 힙에 큰 문자열을 들고 있지 않는다. 휴대폰·원격 미러·CLI는 호스트 상태에서 따로 만들므로 지금처럼 전체를 받는다.
+
+- **도구 출력**: 페이지로 가는 스냅샷과 델타만 페이지용 `JsonOut::page()`로 쓴다(`delta.rs`). 이 writer는 `activity.output`이
+  미리보기보다 길면 앞 2줄(최대 240자, `mighty-core` `output_preview`)만 쓰고 `outputBytes`(전체 바이트 수)와 `outputCut: true`를 붙인다.
+  뒤에 공백만 남으면 자르지 않는다. 블록을 펼치면 페이지가 `activityOutput {paneId, entryId}`로 전체를 받는다(`page_logs.rs`, 창의 로그와
+  실행 기록의 항목에서 찾는다. 창이나 항목이 없으면 null이고, 디스크에 있는 본문은 읽지 않는다). 받는 동안은 미리보기와 "불러오는 중"
+  줄을, 실패하면 "불러오지 못했습니다"와 다시 시도 버튼을 보인다(`conversation/Entry.tsx` `WholeOutput`). 받은 출력은 창·항목·크기를
+  키로 2 MiB(UTF-16 기준) LRU에 두고 창을 닫으면 버린다(`conversation/activityOutput.ts`, `pictures/paneCleanup.ts`). 접힌 블록은
+  예전과 같다.
+- **썸네일**: 호스트의 비동기 커스텀 스킴 `mightyimage`가 그림 바이트를 바로 내보낸다(`page_logs.rs` `image_protocol`). 주소는
+  `<imageBase>/<paneId>/<hash>`이고 맥은 `mightyimage://localhost/…`, Windows는 페이지의 스킴을 따라 `http(s)://mightyimage.localhost/…`다.
+  페이지는 `imageBase` RPC로 앞부분을 한 번 받고 주소만 든다(`pictures/logImages.ts`). 처리기는 `main` 웹뷰에만 답하고, 해시(16진 64자)와
+  창 id(영문·숫자·`-`·`_`, 128자 이하)를 검사한 뒤 그 창의 로그가 그 해시로 가리키는 그림만 그림 캐시에서 읽는다. 주소의 경로는 파일
+  시스템에 닿지 않는다. 그 밖은 404다. SVG는 PNG로 그리고 8 MB를 넘으면 404, 동시에 8개까지 읽고 `nosniff`,
+  `Cache-Control: private, max-age=86400`(해시가 내용을 가리킴)을 붙인다. `<img>`는 `loading="lazy"`, `decoding="async"`이고 실패하면
+  "그림을 더 이상 찾을 수 없음"을 보인다. 그림 보기도 같은 주소를 쓴다. 예전의 `imageData` RPC와 페이지의 data URL 캐시(64개)는 없앴다.
+  페이지 CSP의 `img-src`에 `mightyimage: http://mightyimage.localhost https://mightyimage.localhost`를 더했다.

@@ -178,8 +178,10 @@ module uses those. The host answers 150 methods (`tauri-logs/unimplemented.json`
 - **The Mighty views** (`mighty.rs`, C# MainWindow.WebShell.Mighty.cs): `mightyVisible`, `mightySetPresentation`, `mightySaveSize`,
   `mightyExpand`, `mightyResultFiles`, `mightyLoadOlder` (the next ten older requests of the session record, read off the page's thread
   and drawn above the retained ones: `history.rs`), `mightyImages` (a step's tiles as data URLs, older runs' too), `mightyTimelineFlip`,
-  `mightyLogCollapsed`, `mightyOpenDashboard`, `imageData` (a log picture from the cache by its hash; an SVG drawn to PNG at most 2,048
-  on its long side, as C#'s `WebImageUrl` draws it, and so are `mightyImages`' tiles).
+  `mightyLogCollapsed`, `mightyOpenDashboard` (`mightyImages`' tiles: an SVG drawn to PNG at most 2,048 on its long side, as C#'s
+  `WebImageUrl` draws it). MC-330 (`page_logs.rs`): a log picture is served by its hash as bytes on the `mightyimage` protocol
+  (`imageBase` gives the page its address; SVG drawn the same way), and `activityOutput` hands back a tool output the page got as a
+  preview (`docs/performance.md`).
 - **The terminals** (`terminal.rs`, C# MainWindow.Terminal.cs, MainWindow.WebShell.Panes.cs, MainWindow.TerminalPrompts.cs,
   MainWindow.ShellBlockRuns.cs, over mighty-terminal): `terminalOpen` (the footer; from then on a `footer` push whenever it changes),
   `terminalMessage` (ready starts the shell — the platform's default shell in the workspace's folder at the page's grid, with the CLI
