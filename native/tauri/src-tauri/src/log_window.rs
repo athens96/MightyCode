@@ -29,11 +29,10 @@ pub fn register(methods: &mut Registry) {
     // and the reply is null.
     methods.add("paneLogText", |host: Arc<Host>, args| async move {
         let locale = text(&args, "language").map_or(host.locale, Locale::new);
-        let log = {
-            let view = host.view();
-            let Some(pane) = text(&args, "paneId").and_then(|id| view.snapshot.session(id)) else { return Ok(Value::Null) };
-            log_text(pane.logs(), pane.provider(), &locale)
-        };
+        // The pane's record under the lock, its text made after.
+        let pane = text(&args, "paneId").and_then(|id| host.view().snapshot.session(id).cloned());
+        let Some(pane) = pane else { return Ok(Value::Null) };
+        let log = log_text(pane.logs(), pane.provider(), &locale);
         if !flag(&args, "copy") || host.smoke.is_some() {
             return Ok(Value::String(log));
         }
