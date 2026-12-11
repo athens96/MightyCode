@@ -503,3 +503,18 @@ describe('MC-178 local folder & web/RSS triggers in the wizard', () => {
     expect(drafted.extra[1]?.kind).toBe('web');
   });
 });
+
+describe('customizing a drafted bot keeps its schedule (MC-177)', () => {
+  it('carries a cron line the wizard cannot edit through unchanged, in the draft card\'s words', () => {
+    const crons = ['0 */2 * * *', '0 9 1 * *', '15 10 * * 1-5', '*/30 9-18 * * *'];
+    const drafted = choicesFromDraft(model, { name: 'b', agent: 'claude', schedules: crons.map((cron) => ({ cron, prompt: 'go' })) });
+    const rules = drafted.extra.map((job) => (job.kind === 'schedule' ? job.rule : null));
+    expect(rules.map((rule) => (rule ? toCron(rule) : null))).toEqual(crons);
+    expect(rules[0]).toEqual({ kind: 'cron', cron: '0 */2 * * *' });
+    expect(rules[2]).toEqual({ kind: 'at', hour: 10, minute: 15, days: [1, 2, 3, 4, 5] });
+    expect(extraWords(drafted.extra[0]!, t)).toBe('bot.schedule.everyHours{"hours":2}');
+    expect(extraWords(drafted.extra[1]!, t)).toBe('bot.schedule.monthly{"day":1,"time":"bot.time.clock12{\\"period\\":\\"bot.time.am\\",\\"hour\\":9,\\"minute\\":\\"00\\"}"}');
+    expect(stepProblem('when', template('blank'), drafted)).toBeNull();
+    expect((createRequest(drafted).extra as Array<{ cron?: string }>).map((job) => job.cron)).toEqual(crons);
+  });
+});

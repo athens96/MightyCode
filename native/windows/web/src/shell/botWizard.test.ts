@@ -323,3 +323,15 @@ describe('local folder and web/RSS triggers in WhenStep (MC-178)', () => {
     expect(html).toContain('https://example.com/feed.xml에 변화가 생기면');
   });
 });
+
+describe('a drafted schedule the wizard cannot edit, in the 언제 step (MC-177)', () => {
+  it('shows the drafted schedule in words and as it is, with neither time kind picked and no days', () => {
+    const drafted = choicesFromDraft(model, { name: 'b', schedules: [{ cron: '0 */2 * * *', prompt: 'go' }] });
+    const html = draw(createElement(WhenStep, { template, choices: { ...drafted, jobs: [false] }, bots: [], onChange: () => {} }));
+    expect(html).toContain('data-testid="bot-wizard-time-cron"');
+    expect(html).toContain('2시간마다');
+    expect(html).toContain('<code>0 */2 * * *</code>');
+    expect(html).not.toContain('aria-checked="true"');
+    expect(html).not.toContain('class="bot-wizard-days"');
+  });
+});
