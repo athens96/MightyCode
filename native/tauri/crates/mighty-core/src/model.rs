@@ -3114,8 +3114,14 @@ impl Wire for AgentActivity {
         out.prop_str("state", Some(&self.state));
         out.prop_str("summary", Some(&self.summary));
         out.prop_str("toolName", self.tool_name.as_deref());
-        // MC-330: the desktop page gets a preview and the full size; it asks for the rest when the block is unfolded.
-        match self.output.as_deref().filter(|_| out.for_page()).and_then(|o| output_preview(o).map(|p| (p, o.len()))) {
+        // MC-330: the desktop page gets a preview and the full size; it asks for the rest when the block is unfolded. A failed call's
+        // output goes whole: the page reads it for a denied approval (mighty/audit.ts).
+        match self
+            .output
+            .as_deref()
+            .filter(|_| out.for_page() && self.state != "error")
+            .and_then(|o| output_preview(o).map(|p| (p, o.len())))
+        {
             Some((preview, bytes)) => {
                 out.prop_str("output", Some(preview));
                 out.prop_int("outputBytes", bytes as i64);
@@ -3706,6 +3712,10 @@ mod tests {
         let whole: Value = serde_json::from_str(&activity.to_json()).unwrap();
         assert_eq!(whole["output"].as_str().map(str::len), Some(5013));
         assert!(whole.get("outputCut").is_none() && whole.get("outputBytes").is_none());
+        let failed = AgentActivity { state: "error".into(), ..activity.clone() };
+        let mut page = JsonOut::page();
+        failed.write(&mut page);
+        assert_eq!(page.finish(), failed.to_json(), "a failed call's output goes whole (the page looks for a denial in it)");
         let short = AgentActivity { output: Some("ok".into()), ..activity };
         let mut page = JsonOut::page();
         short.write(&mut page);
