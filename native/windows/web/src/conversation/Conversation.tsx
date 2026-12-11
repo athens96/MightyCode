@@ -214,7 +214,8 @@ export const Conversation = memo(function Conversation({ session }: { session: R
     olderTimers.current.timeout = setTimeout(() => { olderAsked.current = null; setOlderLoading(false); }, OlderTimeoutMs);
   }, [bridge, session.id]);
   useEffect(() => {
-    if (olderAsked.current === null || olderAsked.current === logsBefore) return;
+    // Only a window that grew answers the ask: one that slid as entries came counts more before it, not fewer.
+    if (olderAsked.current === null || logsBefore >= olderAsked.current) return;
     olderAsked.current = null;
     clearTimeout(olderTimers.current.timeout);
     setOlderLoading(false);
