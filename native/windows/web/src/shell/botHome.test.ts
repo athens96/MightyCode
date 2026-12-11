@@ -219,6 +219,31 @@ describe('bot safety: non-Git folder snapshots, revert, and Dry Run (MC-179)', (
     expect(snapshotSkipText({ id: 's', changes: [], skipped: { kind: 'tooLarge', bytes: 150 * 1024 * 1024, limit: 100 * 1024 * 1024 } }, tKo)).toContain('150MB');
   });
 
+  it('lists what the snapshot could not see as 복원 대상 아님, with the rest counted, and nothing when it saw everything (MC-323)', () => {
+    const drawRuns = (runs: BotHomeRun[], tr = tKo) => renderToStaticMarkup(createElement(ServicesContext.Provider, { value: { t: tr } as unknown as AppServices },
+      createElement(BotHomeView, { home: home({ runs }), note: null, busy: null, actions: { ...actions, onRevert: none } })));
+    const html = drawRuns([
+      run({ id: 'r1', snapshot: { id: 'snap-1', changes: [{ status: 'M', path: 'notes.md' }], notCovered: ['locked.md', 'link.md'], notCoveredMore: 3 } }),
+    ]);
+    expect(html).toContain('data-testid="bot-home-snapshot-changes"');
+    expect(html).toContain('data-testid="bot-home-snapshot-not-covered"');
+    expect(html).toContain('복원 대상 아님');
+    expect(html).toContain('locked.md');
+    expect(html).toContain('link.md');
+    expect(html).toContain('외 3개 더');
+    expect(html).not.toMatch(/bot\.snapshot\./);
+    // No changes, yet paths it could not see: the box shows that list alone, without a revert button.
+    const alone = drawRuns([run({ id: 'r2', snapshot: { id: 'snap-2', changes: [], notCovered: ['link.md'] } })]);
+    expect(alone).toContain('data-testid="bot-home-snapshot-not-covered-only"');
+    expect(alone).not.toContain('data-testid="bot-home-snapshot-revert"');
+    // Saw everything: no section.
+    const plain = drawRuns([run({ id: 'r3', snapshot: { id: 'snap-3', changes: [{ status: 'A', path: 'a.md' }] } })]);
+    expect(plain).not.toContain('not-covered');
+    expect(drawRuns([run({ id: 'r4', snapshot: { id: 'snap-4', changes: [] } })])).not.toContain('bot-home-snapshot');
+    // Every language has the words.
+    expect(drawRuns([run({ id: 'r1', snapshot: { id: 'snap-1', changes: [], notCovered: ['x'] } })], t)).toContain('Not restorable');
+  });
+
   it('draws snapshot changes and revert action on bot report cards too', () => {
     const html = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: { t: tKo } as unknown as AppServices },
       createElement(ReportCard, {

@@ -44,6 +44,9 @@ export interface FolderSnapshotSummary {
   skipped?: SnapshotSkipReason | null;
   skippedWords?: string | null;
   revertedAt?: string | null;
+  /** MC-323: paths the snapshot could not see (unreadable, a symlink, ...); a revert does not restore them. */
+  notCovered?: string[];
+  notCoveredMore?: number;
 }
 
 /** MC-179: one expected file change reported by a Dry Run preview. */

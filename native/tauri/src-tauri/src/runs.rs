@@ -378,6 +378,10 @@ impl Runs {
                     crate::accounts::on_run_event(&pump, run);
                     // Delegation's offers and queued merges on a run's start or end (C# DesktopService.cs:261-273; delegation.rs, W7-D).
                     crate::delegation::on_run_event(&pump, run);
+                    // MC-323: a bot's tool calls, for telling the files its run made in a watched folder from the person's.
+                    if let Some(activity) = run.activity.as_ref().filter(|_| run.kind == "activity") {
+                        crate::automation::folder::on_run_activity(&run.session_id, activity);
+                    }
                     if run.kind == "status" {
                         status = Some(RunStatusNotice {
                             session: run.session_id.clone(),
