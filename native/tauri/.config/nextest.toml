@@ -17,3 +17,9 @@ failure-output = "immediate-final"
 [[profile.default.overrides]]
 filter = 'binary_id(mighty-delegation::pipe_delegation) | binary_id(mighty-terminal::agent_terminal_mac) | binary_id(mighty-remote::remote_loopback) | binary_id(mighty-delegation::remote_worktree)'
 priority = 50
+
+# A check that times itself against wall-clock time (20 guard scans under 2 s in a debug build) runs alone: side by side with
+# two tests per core on the Mac runner it took 6.6 s (PR #93), and the budget measures the scan, not the machine's load.
+[[profile.default.overrides]]
+filter = 'binary_id(mighty-delegation::loop_perf_v071)'
+threads-required = 'num-test-threads'
