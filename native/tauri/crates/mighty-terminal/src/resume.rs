@@ -407,12 +407,17 @@ mod tests {
         sequence.strip_prefix("\x1b]").unwrap().strip_suffix("\x1b\\").unwrap()
     }
 
+    /// An absolute path on this system: `C:` in front on Windows, where `/opt/…` has no drive and is not absolute.
+    fn abs(path: &str) -> String {
+        if cfg!(windows) { format!("C:{path}") } else { path.to_string() }
+    }
+
     fn command(program: &str) -> ResumeCommand {
         ResumeCommand {
-            program: program.into(),
+            program: abs(program).into(),
             thread_id: "0199a213-81c0-7800-8aa1-bbab2a035a53".into(),
             no_daemon: false,
-            cwd: Some("/work/app".into()),
+            cwd: Some(abs("/work/app").into()),
         }
     }
 
@@ -442,7 +447,7 @@ mod tests {
         let mut sent = command("/opt/installed cli/codex");
         let encoded = encode_report(7, 9, &Report::Register(sent.clone()), &token());
         assert!(encoded.len() <= REPORT_LIMIT);
-        let argv = ["/opt/installed cli/codex", "resume", &sent.thread_id].map(|a| STANDARD.encode(a)).join(",");
+        let argv = [abs("/opt/installed cli/codex").as_str(), "resume", &sent.thread_id].map(|a| STANDARD.encode(a)).join(",");
         assert!(encoded.contains(&format!(":argv={argv}:cwd=")), "{encoded}");
         let read = verify_report(payload(&encoded), &token()).unwrap();
         assert_eq!(read, Verified { pid: 7, time: 9, report: Report::Register(sent.clone()) });
@@ -470,20 +475,25 @@ mod tests {
             "time=2:pid=1:clear=1".into(),
             "pid=1:time=2:clear=1:extra=1".into(),
             format!("pid=1:time=2:argv={},{},{}", b("codex"), b("resume"), b("id")),
-            format!("pid=1:time=2:argv={},{},{}", b("/opt/codex"), b("exec"), b("id")),
-            format!("pid=1:time=2:argv={},{},{}", b("/opt/codex"), b("resume"), b("id;rm -rf ~")),
-            format!("pid=1:time=2:argv={},{},{}", b("/opt/codex"), b("resume"), b("--help")),
-            format!("pid=1:time=2:argv={},{},{},{}", b("/opt/codex"), b("resume"), b("id"), b("--yolo")),
-            format!("pid=1:time=2:argv={},{},{}:cwd=???", b("/opt/codex"), b("resume"), b("id")),
+            format!("pid=1:time=2:argv={},{},{}", b(&abs("/opt/codex")), b("exec"), b("id")),
+            format!("pid=1:time=2:argv={},{},{}", b(&abs("/opt/codex")), b("resume"), b("id;rm -rf ~")),
+            format!("pid=1:time=2:argv={},{},{}", b(&abs("/opt/codex")), b("resume"), b("--help")),
+            format!("pid=1:time=2:argv={},{},{},{}", b(&abs("/opt/codex")), b("resume"), b("id"), b("--yolo")),
+            format!("pid=1:time=2:argv={},{},{}:cwd=???", b(&abs("/opt/codex")), b("resume"), b("id")),
         ] {
             assert!(verify_report(&signed(&body), &token()).is_none(), "{body}");
         }
         let oversize = signed(&format!("pid=1:time=2:clear=1{}", "x".repeat(PAYLOAD_LIMIT)));
         assert!(verify_report(&oversize, &token()).is_none(), "over 2048 bytes");
-        let relative = signed(&format!("pid=1:time=2:argv={},{},{}:cwd={}", b("/opt/codex"), b("resume"), b("id"), b("rel")));
+        let relative = signed(&format!("pid=1:time=2:argv={},{},{}:cwd={}", b(&abs("/opt/codex")), b("resume"), b("id"), b("rel")));
         assert_eq!(
             verify_report(&relative, &token()).map(|v| v.report),
-            Some(Report::Register(ResumeCommand { program: "/opt/codex".into(), thread_id: "id".into(), no_daemon: false, cwd: None })),
+            Some(Report::Register(ResumeCommand {
+                program: abs("/opt/codex").into(),
+                thread_id: "id".into(),
+                no_daemon: false,
+                cwd: None
+            })),
             "a relative folder is left out, the chat still identified"
         );
     }
