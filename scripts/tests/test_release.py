@@ -1664,6 +1664,16 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(env, {})
         self.assertIn("libghostty를 받지 못해", "\n".join(self.said))
 
+    def test_it_runs_every_script_test_the_scripts_job_runs(self):
+        # A test added to mobile-relay-scripts.yml's scripts job without preflight would restart the PR's CI again.
+        workflow = Path(release.ROOT, ".github", "workflows", "mobile-relay-scripts.yml").read_text(encoding="utf-8")
+        job = workflow.split("\n  scripts:\n", 1)[1].split("\n  rust-audit:\n", 1)[0]
+        wanted = set(re.findall(r"scripts/[\w/.-]+\.(?:mjs|py|sh|js)\b", job))
+        self.assertIn("scripts/help/build.mjs", wanted)
+        self.run_preflight(("preflight", "--skip-tests"))
+        ran = set(arg for args, _, _ in self.ran for arg in args)
+        self.assertEqual(sorted(wanted - ran), [])
+
     def test_preflight_takes_no_pr_number(self):
         with self.assertRaises(SystemExit), patch("sys.stderr"):
             release.main(["preflight", "83"])
