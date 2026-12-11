@@ -550,6 +550,8 @@ pub(crate) const LOG_ENTRY: &[Member] = &[
     // AgentActivityConverter loads a value it cannot use as none.
     Member("activity", Any, Nullable),
     Member("images", Any, Nullable),
+    // MC-326: an answer's phase (Codex).
+    Member("phase", Text, Nullable),
 ];
 pub(crate) const TOOL_REQUEST: &[Member] = &[
     Member("id", Text, Required),

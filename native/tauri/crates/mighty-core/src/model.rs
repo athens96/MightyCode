@@ -2958,6 +2958,53 @@ pub struct LogEntry {
     pub activity: Option<AgentActivity>,
     /// A null picture is kept until `AgentImageSupport.Normalized` counts and drops it.
     pub images: Option<Vec<Option<AgentImageRef>>>,
+    /// MC-326: an answer's phase, as Codex labels its messages; None for every other agent and for a model that does not say.
+    pub phase: Option<MessagePhase>,
+}
+
+/// MC-326: what a Codex message is (Codex's `MessagePhase`): commentary on the way, part of the answer, or the final answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessagePhase {
+    Commentary,
+    PartialAnswer,
+    FinalAnswer,
+}
+
+impl MessagePhase {
+    /// Codex's name (`commentary`, `partial_answer`, `final_answer`, in `exec --json` and the app-server alike) or the page's
+    /// camelCase one; None for any other.
+    pub fn parse(name: &str) -> Option<MessagePhase> {
+        match name {
+            "commentary" => Some(MessagePhase::Commentary),
+            "partial_answer" | "partialAnswer" => Some(MessagePhase::PartialAnswer),
+            "final_answer" | "finalAnswer" => Some(MessagePhase::FinalAnswer),
+            _ => None,
+        }
+    }
+
+    /// The name the page and the saved transcript use.
+    pub fn name(self) -> &'static str {
+        match self {
+            MessagePhase::Commentary => "commentary",
+            MessagePhase::PartialAnswer => "partialAnswer",
+            MessagePhase::FinalAnswer => "finalAnswer",
+        }
+    }
+}
+
+/// MC-326: the answer among `entries`: the last non-empty assistant entry marked as the final answer. None when no entry says so,
+/// where the caller keeps its own rule (the last message, as before phases).
+pub fn final_answer(entries: &[LogEntry]) -> Option<&LogEntry> {
+    entries.iter().rev().find(|e| e.kind() == "assistant" && e.phase == Some(MessagePhase::FinalAnswer) && !e.text().trim().is_empty())
+}
+
+/// MC-326: the answer among `entries` as a run's result shows it: [`final_answer`], else the last non-empty assistant entry that is
+/// not commentary, else the last non-empty assistant entry.
+pub fn answer_entry(entries: &[LogEntry]) -> Option<&LogEntry> {
+    let said = |e: &&LogEntry| e.kind() == "assistant" && !e.text().trim().is_empty();
+    final_answer(entries)
+        .or_else(|| entries.iter().rev().filter(said).find(|e| e.phase != Some(MessagePhase::Commentary)))
+        .or_else(|| entries.iter().rev().find(said))
 }
 
 /// The entry kinds a transcript keeps (C# `LogEntry.Stored`).
@@ -2977,6 +3024,7 @@ impl Wire for LogEntry {
                 Some(v) => AgentActivity::from_json(v),
             },
             images: json::list(o.get("images"), AgentImageRef::read)?,
+            phase: json::text(value, "phase").and_then(MessagePhase::parse),
         })
     }
 
@@ -2992,6 +3040,7 @@ impl Wire for LogEntry {
             out.name("images");
             write_nullable_list(out, images);
         }
+        out.prop_str("phase", self.phase.map(MessagePhase::name));
         out.end_object();
     }
 }
@@ -3006,6 +3055,7 @@ impl LogEntry {
             provider,
             activity: None,
             images: None,
+            phase: None,
         }
     }
     pub fn id(&self) -> &str {
@@ -3602,6 +3652,52 @@ impl PaneLayoutNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn said(id: &str, text: &str, phase: Option<MessagePhase>) -> LogEntry {
+        LogEntry { phase, ..LogEntry::new(id.into(), "assistant", text.into(), "2026-12-11T00:00:00Z".into(), Some("codex".into())) }
+    }
+
+    /// MC-326: a phase is written in the page's camelCase and read back; an old entry without one, or an unknown one, reads as None.
+    #[test]
+    fn a_log_entrys_phase_is_kept_and_an_old_entry_loads_unchanged() {
+        let entry = said("a", "Done.", Some(MessagePhase::FinalAnswer));
+        let written = entry.to_json();
+        assert!(written.contains(r#""phase":"finalAnswer""#), "{written}");
+        assert_eq!(LogEntry::read(&serde_json::from_str(&written).unwrap()).unwrap(), entry);
+        let old = serde_json::json!({"id": "a", "kind": "assistant", "text": "Done.", "timestamp": "2026-12-11T00:00:00Z"});
+        let read = LogEntry::read(&old).unwrap();
+        assert_eq!(read.phase, None);
+        assert!(!read.to_json().contains("phase"), "no phase, no field");
+        let unknown = serde_json::json!({"id": "a", "kind": "assistant", "text": "x", "timestamp": "t", "phase": "aside"});
+        assert_eq!(LogEntry::read(&unknown).unwrap().phase, None);
+        for (name, phase) in [
+            ("commentary", MessagePhase::Commentary),
+            ("partial_answer", MessagePhase::PartialAnswer),
+            ("final_answer", MessagePhase::FinalAnswer),
+        ] {
+            assert_eq!(MessagePhase::parse(name), Some(phase));
+            assert_eq!(MessagePhase::parse(phase.name()), Some(phase));
+        }
+    }
+
+    /// MC-326: the final answer is the answer over commentary before and after it; without phases the last message still is.
+    #[test]
+    fn the_final_answer_is_chosen_over_commentary() {
+        use MessagePhase::*;
+        let before = [said("1", "Looking.", Some(Commentary)), said("2", "Fixed.", Some(FinalAnswer))];
+        assert_eq!(answer_entry(&before).map(LogEntry::text), Some("Fixed."));
+        let after = [said("1", "Fixed.", Some(FinalAnswer)), said("2", "Cleaning up.", Some(Commentary))];
+        assert_eq!(answer_entry(&after).map(LogEntry::text), Some("Fixed."));
+        assert_eq!(final_answer(&after).map(LogEntry::id), Some("1"));
+        let plain = [said("1", "First.", None), said("2", "Second.", None), said("3", "  ", None)];
+        assert_eq!(answer_entry(&plain).map(LogEntry::text), Some("Second."));
+        assert_eq!(final_answer(&plain), None);
+        let partial = [said("1", "Part.", Some(PartialAnswer)), said("2", "Still looking.", Some(Commentary))];
+        assert_eq!(answer_entry(&partial).map(LogEntry::text), Some("Part."), "commentary is not the answer when anything else is");
+        let only_commentary = [said("1", "Looking.", Some(Commentary))];
+        assert_eq!(answer_entry(&only_commentary).map(LogEntry::text), Some("Looking."));
+        assert_eq!(answer_entry(&[]), None);
+    }
 
     #[test]
     fn the_agent_checklist_is_on_unless_switched_off() {

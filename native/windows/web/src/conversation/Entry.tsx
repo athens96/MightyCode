@@ -59,13 +59,17 @@ function UserBubble({ entry }: { entry: LogEntry }) {
   );
 }
 
-/** A reply: one card with the agent's mark, name and time over the questions it asks or its Markdown (its shell blocks runnable). */
+/**
+ * A reply: one card with the agent's mark, name and time over the questions it asks or its Markdown (its shell blocks runnable).
+ * MC-326: Codex's commentary on the way is drawn smaller and quieter than its answer.
+ */
 function Reply({ entry, paneId, provider }: { entry: LogEntry; paneId: string; provider: string }) {
   const time = entryTime(entry.timestamp, language());
   const questions = parseQuestionnaire(entry.text);
+  const commentary = entry.phase === 'commentary';
   return (
-    <div className="entry entry-assistant" data-entry-kind="assistant">
-      <div className="reply-card">
+    <div className={'entry entry-assistant' + (commentary ? ' entry-commentary' : '')} data-entry-kind="assistant" data-phase={entry.phase}>
+      <div className={'reply-card' + (commentary ? ' commentary' : '')}>
         <div className="reply-head">
           <ProviderMark provider={provider} size={13} />
           <span>{providerLabel(provider) + (time ? '  ·  ' + time : '')}</span>

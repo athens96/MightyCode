@@ -211,6 +211,7 @@ pub fn entry_in(value: &Value) -> LogEntry {
         provider: text(value, "provider").map(Into::into),
         activity: None,
         images: None,
+        phase: None,
     }
 }
 

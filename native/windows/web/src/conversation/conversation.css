@@ -18,6 +18,9 @@
   padding: var(--inset-reply-card-t) var(--inset-reply-card-h) var(--inset-reply-card-b);
 }
 .reply-head { display: flex; align-items: center; gap: var(--space-xs); color: var(--ink2); font-size: 12px; font-weight: 600; margin-bottom: var(--space-sm); white-space: pre; }
+/* MC-326: Codex's commentary on the way: smaller, quieter, no card fill; its border stays uniform. */
+.reply-card.commentary { background: transparent; padding: var(--space-xs) var(--inset-reply-card-h); color: var(--ink2); font-size: 12.5px; }
+.reply-card.commentary .reply-head { font-weight: 500; margin-bottom: var(--space-xs); }
 .provider-mark { flex: none; color: var(--ink2); }
 .provider-mark.brand[data-provider="claude"] { color: var(--provider-claude); }
 .provider-mark.brand[data-provider="codex"] { color: var(--provider-codex); }

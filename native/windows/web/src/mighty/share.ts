@@ -5,7 +5,7 @@ import type { LogEntry, MightyGraphAgent, MightyGraphRun } from '../store/models
 
 function sameEntry(a: LogEntry, b: LogEntry): boolean {
   if (a === b) return true;
-  if (a.id !== b.id || a.text !== b.text || a.kind !== b.kind || a.timestamp !== b.timestamp || a.provider !== b.provider) return false;
+  if (a.id !== b.id || a.text !== b.text || a.kind !== b.kind || a.timestamp !== b.timestamp || a.provider !== b.provider || a.phase !== b.phase) return false;
   if (a.activity !== b.activity && JSON.stringify(a.activity) !== JSON.stringify(b.activity)) return false;
   return (a.images?.length ?? 0) === (b.images?.length ?? 0);
 }
