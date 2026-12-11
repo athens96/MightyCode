@@ -381,7 +381,7 @@ pub fn restore_line(registration: &Registration, folder: Option<&Path>, shell: &
     if !same(sha256.as_bytes(), registration.sha256.as_bytes()) {
         return Err(Refusal::Changed);
     }
-    let program = command.program.to_str().ok_or(Refusal::Text)?;
+    let program = command.program.to_str().filter(|t| typable(t)).ok_or(Refusal::Text)?;
     let mut line = format!("{} resume {}", shell_quote(program), shell_quote(&command.thread_id));
     if command.no_daemon {
         line.push_str(" --no-daemon");
@@ -505,6 +505,8 @@ mod tests {
     fn quoting_survives_quotes_and_spaces() {
         assert_eq!(shell_quote("/opt/it's here/codex"), r"'/opt/it'\''s here/codex'");
         assert_eq!(shell_quote("$(rm -rf ~)"), "'$(rm -rf ~)'");
+        // The program path is typed into the shell too: a newline or a backslash in it refuses the restore, as in the cwd.
+        assert!(!typable("/opt/co\ndex/codex") && !typable(r"/opt/a\b/codex") && typable("/opt/it's here/codex"));
     }
 
     #[cfg(unix)]
