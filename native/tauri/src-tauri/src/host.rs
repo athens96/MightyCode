@@ -2403,38 +2403,49 @@ mod tests {
 
     /// MC-301: outbox loop emits the first push after idle immediately, coalesces rapid bursts within one frame,
     /// never delays urgent results, and slows when hidden with immediate catch-up on visible.
+    /// The frame is 200 ms (the app uses 16 ms) so "immediate" (< 100 ms) holds on a busy Windows runner, whose
+    /// timer ticks every 15.6 ms (MC-334).
     #[test]
     fn outbox_loop_frame_pacing_and_visibility_throttling() {
+        const FRAME: Duration = Duration::from_millis(200);
+        const HIDDEN: Duration = Duration::from_secs(2);
+        const PROMPT: Duration = Duration::from_millis(100);
         let (tx, rx) = mpsc::channel::<OutboxCmd>();
         let hidden = Arc::new(AtomicBool::new(false));
         let emitted: Arc<Mutex<Vec<(Instant, EmittedFrame)>>> = Arc::default();
         let sink = emitted.clone();
         let loop_hidden = hidden.clone();
         let worker = std::thread::spawn(move || {
-            run_outbox_loop(rx, loop_hidden, Duration::from_millis(20), Duration::from_millis(400), move |frame| {
+            run_outbox_loop(rx, loop_hidden, FRAME, HIDDEN, move |frame| {
                 lock(&sink).push((Instant::now(), frame));
             });
         });
+        let wait_for = |count: usize| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while lock(&emitted).len() < count && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        // An empty FlushNow emits nothing; it only makes sure the loop thread is up and waiting before the clock starts.
+        tx.send(OutboxCmd::FlushNow).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(lock(&emitted).is_empty());
 
-        // 1. First push after idle emits promptly (< 16 ms), then a burst of 20 shell pushes coalesces into 1 trailing frame.
+        // 1. First push after idle emits promptly, then a burst of 20 shell pushes coalesces into 1 trailing frame.
         let t0 = Instant::now();
         tx.send(OutboxCmd::Message(Outgoing::json("shell", None, r#"{"kind":"shell","shell":{"n":0}}"#.into()))).unwrap();
-        for _ in 0..40 {
-            if !lock(&emitted).is_empty() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        wait_for(1);
         assert_eq!(lock(&emitted).len(), 1);
-        assert!(lock(&emitted)[0].0.duration_since(t0) < Duration::from_millis(16), "first push after idle is immediate");
+        assert!(lock(&emitted)[0].0.duration_since(t0) < PROMPT, "first push after idle is immediate");
 
         for n in 1..=20 {
             tx.send(OutboxCmd::Message(Outgoing::json("shell", None, format!(r#"{{"kind":"shell","shell":{{"n":{n}}}}}"#)))).unwrap();
         }
-        std::thread::sleep(Duration::from_millis(40));
+        std::thread::sleep(FRAME * 2);
         {
             let frames = lock(&emitted);
             assert_eq!(frames.len(), 2, "20 rapid shell pushes coalesced into 1 trailing frame");
+            assert!(frames[1].0.duration_since(frames[0].0) >= FRAME, "the trailing frame waits for the frame window");
             let v: Value = serde_json::from_str(&frames[1].1.json).unwrap();
             assert_eq!(v["shell"]["n"], 20, "latest shell value kept");
         }
@@ -2442,37 +2453,27 @@ mod tests {
         // 2. Urgent result bypasses the frame wait immediately.
         let t_urgent = Instant::now();
         tx.send(OutboxCmd::Message(Outgoing::json("result", None, r#"{"kind":"result","id":1,"ok":true}"#.into()))).unwrap();
-        for _ in 0..40 {
-            if lock(&emitted).len() >= 3 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        wait_for(3);
         assert_eq!(lock(&emitted).len(), 3);
-        assert!(lock(&emitted)[2].0.duration_since(t_urgent) < Duration::from_millis(20), "result is never delayed");
+        assert!(lock(&emitted)[2].0.duration_since(t_urgent) < PROMPT, "result is never delayed");
 
-        // 3. While hidden, non-urgent pushes wait for the hidden window (400 ms) instead of 20 ms,
+        // 3. While hidden, non-urgent pushes wait for the hidden window instead of the frame,
         // and becoming visible + FlushNow flushes one catch-up frame immediately.
         hidden.store(true, Ordering::Release);
         for n in 1..=10 {
             tx.send(OutboxCmd::Message(Outgoing::json("shell", None, format!(r#"{{"kind":"shell","shell":{{"h":{n}}}}}"#)))).unwrap();
         }
-        std::thread::sleep(Duration::from_millis(60));
-        assert_eq!(lock(&emitted).len(), 3, "hidden pushes held back well past normal 20 ms frame");
+        std::thread::sleep(FRAME * 2);
+        assert_eq!(lock(&emitted).len(), 3, "hidden pushes held back well past the normal frame");
 
         let t_visible = Instant::now();
         hidden.store(false, Ordering::Release);
         tx.send(OutboxCmd::FlushNow).unwrap();
-        for _ in 0..40 {
-            if lock(&emitted).len() >= 4 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        wait_for(4);
         {
             let frames = lock(&emitted);
             assert_eq!(frames.len(), 4, "visibility return emits one catch-up frame");
-            assert!(frames[3].0.duration_since(t_visible) < Duration::from_millis(40), "catch-up is immediate");
+            assert!(frames[3].0.duration_since(t_visible) < PROMPT, "catch-up is immediate");
             let v: Value = serde_json::from_str(&frames[3].1.json).unwrap();
             assert_eq!(v["shell"]["h"], 10, "catch-up carries latest hidden state");
         }
