@@ -6,6 +6,9 @@
 //! Where the page draws the terminal (Windows: xterm.js) the page finds them itself (src/panes/terminal/signals.ts) and sends
 //! `terminalMessage {type:'notify'|'bell'}`; the Mac's Ghostty gives the bell and OSC 9/777 as its own actions, and the host's scanner
 //! finds the OSC 99 Ghostty leaves alone.
+//!
+//! MC-325: a shell pane's scanner also keeps Codex's OSC 7577 resume reports whole ([`OscScanner::take_resume_reports`]); what they
+//! say, and whether they are genuine, is [`crate::resume`]'s to decide.
 
 use std::collections::HashMap;
 
@@ -208,13 +211,17 @@ pub struct Kinds {
     pub notify: bool,
     /// OSC 99.
     pub kitty: bool,
+    /// MC-325: OSC 7577 (Codex's terminal resume report), kept for [`OscScanner::take_resume_reports`].
+    pub resume: bool,
 }
 
 impl Kinds {
     /// Everything (a terminal whose engine reports none of them).
-    pub const ALL: Kinds = Kinds { bell: true, notify: true, kitty: true };
+    pub const ALL: Kinds = Kinds { bell: true, notify: true, kitty: true, resume: false };
     /// OSC 99 alone: the Mac's Ghostty reports the bell and OSC 9/777 itself.
-    pub const KITTY: Kinds = Kinds { bell: false, notify: false, kitty: true };
+    pub const KITTY: Kinds = Kinds { bell: false, notify: false, kitty: true, resume: false };
+    /// MC-325: OSC 7577 alone (a shell pane's own scanner on the host).
+    pub const RESUME: Kinds = Kinds { bell: false, notify: false, kitty: false, resume: true };
 }
 
 /// Finds the signals in a terminal's output as it comes, a sequence split across reads included.
@@ -225,11 +232,22 @@ pub struct OscScanner {
     buffer: Vec<u8>,
     overflow: bool,
     kitty: Kitty,
+    /// MC-325: the OSC 7577 payloads found and not yet taken (at most [`RESUME_PENDING`]).
+    resume: Vec<String>,
 }
+
+/// MC-325: the most OSC 7577 payloads kept between two takes; older ones go first.
+const RESUME_PENDING: usize = 8;
 
 impl OscScanner {
     pub fn new(kinds: Kinds) -> OscScanner {
-        OscScanner { kinds, state: State::Ground, buffer: Vec::new(), overflow: false, kitty: Kitty::default() }
+        OscScanner { kinds, state: State::Ground, buffer: Vec::new(), overflow: false, kitty: Kitty::default(), resume: Vec::new() }
+    }
+
+    /// MC-325: the OSC 7577 payloads (`7577;…`, without `ESC ]` and the terminator) found since the last take, in order. One longer
+    /// than [`crate::resume::REPORT_LIMIT`] allows is dropped whole, as Codex never sends one.
+    pub fn take_resume_reports(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.resume)
     }
 
     /// Forgets a sequence it was inside (a terminal reset).
@@ -301,6 +319,18 @@ impl OscScanner {
     fn finish(&mut self, found: &mut Vec<Signal>) {
         let payload = std::mem::take(&mut self.buffer);
         if std::mem::take(&mut self.overflow) {
+            return;
+        }
+        if payload.starts_with(b"7577;") {
+            if self.kinds.resume
+                && payload.len() <= crate::resume::PAYLOAD_LIMIT
+                && let Ok(text) = String::from_utf8(payload)
+            {
+                if self.resume.len() >= RESUME_PENDING {
+                    self.resume.remove(0);
+                }
+                self.resume.push(text);
+            }
             return;
         }
         let text = String::from_utf8_lossy(&payload);
@@ -401,6 +431,22 @@ mod tests {
         let mut scanner = OscScanner::new(Kinds::KITTY);
         assert!(scanner.feed(b"\x07\x1b]9;x\x07\x1b]777;notify;a;b\x07").is_empty());
         assert_eq!(scanner.feed(b"\x1b]99;;Hi\x07"), [notify("Hi", "")]);
+    }
+
+    #[test]
+    fn resume_reports_are_kept_whole_split_or_not_and_only_for_their_kind() {
+        let mut scanner = OscScanner::new(Kinds::RESUME);
+        assert!(scanner.feed(b"x\x1b]7577;pid=1:time=2:cl").is_empty());
+        assert!(scanner.feed(b"ear=1:mac=ab\x1b").is_empty());
+        assert!(scanner.feed(b"\\\x07\x1b]9;n\x07").is_empty(), "no bell nor notification for this kind");
+        assert_eq!(scanner.take_resume_reports(), ["7577;pid=1:time=2:clear=1:mac=ab"]);
+        assert!(scanner.take_resume_reports().is_empty(), "taken once");
+        let long = format!("\x1b]7577;{}\x1b\\", "a".repeat(crate::resume::PAYLOAD_LIMIT));
+        scanner.feed(long.as_bytes());
+        assert!(scanner.take_resume_reports().is_empty(), "too long: dropped whole");
+        let mut other = OscScanner::new(Kinds::ALL);
+        assert!(other.feed(b"\x1b]7577;pid=1:time=2:clear=1:mac=ab\x1b\\").is_empty());
+        assert!(other.take_resume_reports().is_empty(), "a scanner not asked for them keeps none");
     }
 
     #[test]
