@@ -823,6 +823,8 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
     if (viewport.w > 0 && viewport.h > 0) return new Set(visibleNodeIds(layout.nodes, camera.current, viewport, zoom, Overscan));
     return new Set<string>();
   }, [visibleKey, layout.nodes, viewport, zoom]);
+  // Every request block's id, mounted or culled: the smoke counts a resumed session's requests from these (MC-303 mounts only the ones in view).
+  const requestIds = useMemo(() => layout.nodes.filter((node) => node.kind === 'request').map((node) => node.id).join(' '), [layout.nodes]);
   const mountedNodes = useMemo(() => {
     if (!cullOffscreen) return layout.nodes;
     const keep = new Set<string>();
@@ -858,7 +860,7 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
   );
 
   return (
-    <div className="mighty-diagram" ref={rootRef} data-testid="mighty-diagram" data-node-count={layout.nodes.length} data-mounted-count={mountedNodes.length} data-edge-count={layout.edges.length} data-page-hidden={pageHidden ? '1' : undefined}>
+    <div className="mighty-diagram" ref={rootRef} data-testid="mighty-diagram" data-node-count={layout.nodes.length} data-request-ids={requestIds} data-mounted-count={mountedNodes.length} data-edge-count={layout.edges.length} data-page-hidden={pageHidden ? '1' : undefined}>
       <div className="mighty-diagram-zoom">{toolbarZoom}</div>
       <div className="mighty-viewport" ref={viewportRef} tabIndex={0} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerLeave={() => { if (!drag.current) showResizeCursor(''); }}
         onPointerUp={(e) => endDrag(e, false)} onPointerCancel={() => endDrag(null, true)} onLostPointerCapture={() => { if (drag.current || panning.current) endDrag(null, !!drag.current); }}

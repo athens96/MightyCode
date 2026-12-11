@@ -1194,11 +1194,12 @@ mod tests {
             let mod_path = work.join("mod_check.py");
             std::fs::write(&mod_path, fake_src).unwrap();
             // Compile fake_src into in-tree `__pycache__/mod_check.*.pyc`, then overwrite `.py` with real_src preserving mtime.
+            // newline='': Windows' text mode would write "\r\n", one byte more than the .pyc's size field, and CPython would recompile.
             let prep = std::process::Command::new("python3")
                 .current_dir(&work)
                 .args([
                     "-c",
-                    "import os, py_compile; py_compile.compile('mod_check.py', doraise=True); st = os.stat('mod_check.py'); open('mod_check.py', 'w').write(\"print('REAL_FAIL')\\n\"); os.utime('mod_check.py', ns=(st.st_atime_ns, st.st_mtime_ns))",
+                    "import os, py_compile; py_compile.compile('mod_check.py', doraise=True); st = os.stat('mod_check.py'); open('mod_check.py', 'w', newline='').write(\"print('REAL_FAIL')\\n\"); os.utime('mod_check.py', ns=(st.st_atime_ns, st.st_mtime_ns))",
                 ])
                 .output()
                 .unwrap();

@@ -82,11 +82,14 @@ const PROBE: &str = r#"(async () => {
     const blocks = () => [...(slot(paneId)?.querySelectorAll('[data-testid=mighty-diagram] .mighty-block[data-kind=request]') ?? [])];
     const history = () => slot(paneId)?.querySelector('[data-testid=mighty-diagram] .mighty-history');
     report.historyBlock = !!(await until(() => history(), 20000));
-    let loaded = await until(() => blocks().length >= 3, 6000);
-    if (!loaded) { history()?.querySelector('button')?.click(); loaded = await until(() => blocks().length >= 3, 15000); }
-    report.loadedRequests = blocks().length;
+    // The diagram mounts only the blocks in view (MC-303); its root lists every request block's id, mounted or not.
+    const requestIds = () => (slot(paneId)?.querySelector('[data-testid=mighty-diagram]')?.dataset.requestIds ?? '').split(' ').filter((id) => id !== '');
+    let loaded = await until(() => requestIds().length >= 3, 6000);
+    if (!loaded) { history()?.querySelector('button')?.click(); loaded = await until(() => requestIds().length >= 3, 15000); }
+    report.loadedRequests = requestIds().length;
+    report.mountedRequests = blocks().length;
     // A block's id is "<length of the run id>:<run id>:<suffix>"; runs read back from the record are "record-…".
-    report.loadedFromRecord = blocks().filter((b) => ((b.dataset.blockId ?? '').split(':')[1] ?? '').startsWith('record-')).length;
+    report.loadedFromRecord = requestIds().filter((id) => (id.split(':')[1] ?? '').startsWith('record-')).length;
     report.historyText = history()?.textContent ?? null;
   } catch (error) {
     report.error = String(error);

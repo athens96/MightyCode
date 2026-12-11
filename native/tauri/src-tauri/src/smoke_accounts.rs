@@ -40,7 +40,10 @@ const PROBE: &str = r#"(async () => {
     const chips = () => [...document.querySelectorAll('[data-testid=usage-chips] .usage-chip')];
     report.chipsShown = !!(await until(() => chips().length === fixture.providers.length && chips().length > 0, 15000));
     report.chips = chips().length;
-    report.claudeChip = chips().find((c) => (c.getAttribute('aria-label') ?? '').startsWith(words.claudeName))?.textContent ?? '';
+    // The chips' words come a shell push after the fixture (pushes are paced, slower in a hidden window): wait for the reported windows.
+    const claudeChip = () => chips().find((c) => (c.getAttribute('aria-label') ?? '').startsWith(words.claudeName))?.textContent ?? '';
+    await until(() => claudeChip().includes(words.session) && claudeChip().includes(words.weekly), 10000);
+    report.claudeChip = claudeChip();
     document.querySelector('[data-testid=usage-chips]')?.click();
     const popover = () => document.querySelector('[data-testid=usage-popover]');
     report.popoverShown = !!(await until(() => popover() && popover().querySelectorAll('.usage-card').length === fixture.providers.length, 10000));
@@ -94,6 +97,8 @@ pub fn start(host: &Arc<Host>) -> bool {
     let words = json!({
         "claudeName": mighty_run::providers::name("claude"),
         "shared": usage::copy::shared_limits_note(),
+        "session": usage::copy::window_session(),
+        "weekly": usage::copy::window_weekly(),
         "confirm": account_copy::confirm_message_template().replace("{provider}", "Claude"),
     });
     host.log.line("smoke: accounts steps");

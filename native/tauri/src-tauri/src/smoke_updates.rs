@@ -142,7 +142,9 @@ const PROBE: &str = r#"(async () => {
     x.noMarketplaceHelp = words('codex', 'marketplace-help');
     press('codex', 'reload');
     await until(async () => (await panel()).reads >= 3 && !(await panel()).loading, 10000);
-    await until(() => words('codex', 'load-status').length > 0 && words('codex', 'load-status') !== x.readyStatus, 5000);
+    // The host has the third read once it stops loading; the page draws its status a push later (paced, slower in a hidden window), so
+    // wait for the status the host holds rather than any status other than the first.
+    await until(async () => { const s = (await panel()).status; return s.length > 0 && words('codex', 'load-status') === s; }, 5000);
     x.unsupportedStatus = words('codex', 'load-status');
     x.reads = (await panel()).reads;
     x.closed = await close();
@@ -419,6 +421,7 @@ fn panel_state(host: &Host) -> Value {
         "canClose": browser.can_close(),
         "canCancel": browser.can_cancel(),
         "result": browser.result_text().unwrap_or_default(),
+        "status": browser.status_text().unwrap_or_default(),
         "resultStatus": browser.last_result().map(|r| r.status).unwrap_or_default(),
         "installedSubtitle": browser.installed_rows().first().map(|r| r.subtitle.clone()).unwrap_or_default(),
         "dialogOpen": host.view().dialog_open,

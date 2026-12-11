@@ -91,7 +91,11 @@ async fn a_detached_start_gets_exactly_its_environment_and_joins_no_job() {
     match host.start_detached(long_request.clone()) {
         Ok(long) => {
             assert_eq!(pid_from(&pid_file).await, long, "the answer is the started process's id");
-            assert_eq!(in_any_job(long), Some(false), "a detached child is in no job, not even the test runner's");
+            // nextest (MC-317) runs every test in a job object of its own, nested in the runner's: there the child still reads as in a
+            // job (CI's Windows run under nextest), so "in no job at all" holds only when cargo test runs the test.
+            if std::env::var_os("NEXTEST").is_none() {
+                assert_eq!(in_any_job(long), Some(false), "a detached child is in no job, not even the test runner's");
+            }
             kill(long);
         }
         Err(PlatformError::Refused(_)) => {
