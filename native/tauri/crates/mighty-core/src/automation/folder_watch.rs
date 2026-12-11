@@ -410,9 +410,9 @@ impl DebounceQueue {
 ///    inside the watched folder, the identical content hash does not re-trigger the bot.
 /// 3. Tracks explicit self-write paths with expiry timestamps (`self_writes`) and bot-run windows (`[start, end + grace]`)
 ///    so files written while the bot ran or within its post-run grace period do not fire then, even if drained after it stopped.
-/// 4. Holds those files (`held`) until the bot is done ([`Self::take_held`]): the caller tells the person's (a file dropped in
-///    keeps a modification time from before the run; whatever the bot writes gets one inside it) and [`Self::settle_held`]
-///    delivers them unless they are a move or copy of a file the folder had; the bot's own are remembered and never fire.
+/// 4. Holds those files (`held`) until the bot is done ([`Self::take_held`]): the caller tells the person's from the run's own
+///    ([`HeldEvidence`]) and [`Self::settle_held`] delivers them unless they are a move or copy of a file the folder had; the bot's
+///    own are remembered and never fire.
 #[derive(Debug, Default)]
 pub struct LoopGuard {
     known: HashMap<PathBuf, String>,
@@ -433,6 +433,41 @@ pub struct HeldFile {
     pub kind: FolderEventKind,
     /// When its first OS event arrived (the watcher's clock).
     pub first_event_ms: u64,
+    /// When its last OS event arrived (the watcher's clock).
+    pub last_event_ms: u64,
+}
+
+/// MC-323: what the host knows of a file held through the bot's run, to tell whether the run made it. An agent touches files only
+/// through its tools, and the host sees each tool call as it starts and ends (its activity rows, every provider) with what it is
+/// about (its command or path):
+/// - a file one of the run's tool calls names (its file name in a command or a path) is the run's, whatever its times say: a
+///   `cp -p` or `mv` of it keeps an old modification time;
+/// - otherwise a file from before the run started (one copied or moved in keeps its own time) is the person's, as before;
+/// - a file that appeared while none of the run's tools ran cannot be the run's: a download, a screenshot or a document saved in
+///   the meantime is the person's;
+/// - one that appeared while a tool ran is the person's only with a mark of where it came from that the agent's tools do not
+///   leave: a download's (macOS quarantine, Windows Zone.Identifier) or a screenshot's.
+///
+/// Limits: a file a tool makes without naming it (an archive unpacked, a glob copied with `cp -p`, a script's output) and that
+/// predates the run, or carries a download mark copied along with it, fires once; a document saved without such a mark while a
+/// tool runs is taken for the run's (as before MC-323).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeldEvidence {
+    /// Its modification time is from before the run started.
+    pub predates_run: bool,
+    /// One of the run's tool calls names it.
+    pub named_by_run: bool,
+    /// One of its OS events came while one of the run's tools ran (or just before or after, for the clocks' slack).
+    pub during_tool: bool,
+    /// It carries a download's or a screenshot's mark.
+    pub outside_mark: bool,
+}
+
+impl HeldEvidence {
+    /// Whether the person put the file there (see [`HeldEvidence`]).
+    pub fn persons(&self) -> bool {
+        !self.named_by_run && (self.predates_run || !self.during_tool || self.outside_mark)
+    }
 }
 
 impl LoopGuard {
@@ -532,12 +567,14 @@ impl LoopGuard {
         }
         // A file event that arrived during a bot run / post-run grace window: held until the bot is done (`take_held`).
         if self.bot_busy(now_ms, bot_running) || self.was_bot_active_at(first_event_ms) || self.was_bot_active_at(last_event_ms) {
-            let kind = match self.held.iter().position(|(held, _)| held == path) {
-                Some(at) => self.held.remove(at).map_or(FolderEventKind::Changed, |(_, earlier)| earlier.kind),
-                None if previous.is_none() => FolderEventKind::Added,
-                None => FolderEventKind::Changed,
+            let (kind, first_event_ms) = match self.held.iter().position(|(held, _)| held == path) {
+                Some(at) => self.held.remove(at).map_or((FolderEventKind::Changed, first_event_ms), |(_, earlier)| {
+                    (earlier.kind, earlier.first_event_ms.min(first_event_ms))
+                }),
+                None if previous.is_none() => (FolderEventKind::Added, first_event_ms),
+                None => (FolderEventKind::Changed, first_event_ms),
             };
-            self.held.push_back((path.to_path_buf(), HeldFile { hash: hash.to_string(), kind, first_event_ms }));
+            self.held.push_back((path.to_path_buf(), HeldFile { hash: hash.to_string(), kind, first_event_ms, last_event_ms }));
             while self.held.len() > MAX_HELD_FILES {
                 if let Some((_, dropped)) = self.held.pop_front() {
                     self.remember_hash(&dropped.hash);
@@ -573,9 +610,9 @@ impl LoopGuard {
         self.held.drain(..).collect()
     }
 
-    /// Settles a held file: `dropped_by_person` when it still has the held content and a modification time from before the run.
-    /// Fires then, unless its content is that of a file the folder had (at another path, or one removed since: the bot moved or
-    /// copied it). Otherwise it is the bot's own: its content is remembered so a later move or copy of it does not fire either.
+    /// Settles a held file: `dropped_by_person` when it still has the held content and [`HeldEvidence::persons`] says so. Fires
+    /// then, unless its content is that of a file the folder had (at another path, or one removed since: the bot moved or copied
+    /// it). Otherwise it is the bot's own: its content is remembered so a later move or copy of it does not fire either.
     pub fn settle_held(&mut self, path: &Path, held: &HeldFile, dropped_by_person: bool) -> Option<FolderEventKind> {
         let elsewhere = self.known.iter().any(|(other, hash)| other != path && *hash == held.hash)
             || self.gone_hashes.iter().any(|hash| *hash == held.hash)
@@ -655,6 +692,38 @@ mod tests {
         assert_eq!(guard.observe_event(&PathBuf::from("/inbox/gone.pdf"), "hash-gone", 2_000, 2_000, 6_000, true), None);
         guard.forget_path(Path::new("/inbox/gone.pdf"));
         assert!(guard.take_held(10_000, false).is_empty());
+    }
+
+    /// MC-323: a file made while the bot ran is the person's unless the run made it: what the run's tools named, or what appeared
+    /// while one of them ran without a download's or screenshot's mark, is the run's.
+    #[test]
+    fn a_held_file_is_the_persons_unless_the_run_made_it() {
+        let evidence =
+            |predates_run, named_by_run, during_tool, outside_mark| HeldEvidence { predates_run, named_by_run, during_tool, outside_mark };
+        // A browser download (or a screenshot, a newly saved document) while the bot thought: its time is inside the run.
+        assert!(evidence(false, false, false, false).persons(), "appeared while no tool ran");
+        assert!(evidence(false, false, true, true).persons(), "a download's mark while a tool ran");
+        // The bot's own: written by a tool, or named by one.
+        assert!(!evidence(false, false, true, false).persons(), "written while a tool ran, no mark");
+        assert!(!evidence(false, true, false, false).persons(), "a tool named it");
+        // `cp -p` by the bot keeps the source's old time, yet the command names the file.
+        assert!(!evidence(true, true, true, false).persons(), "an old copy the run named");
+        assert!(!evidence(true, true, false, true).persons(), "named, even with a mark");
+        // A file copied in by the person keeps a time from before the run: delivered as before.
+        assert!(evidence(true, false, false, false).persons());
+        assert!(evidence(true, false, true, false).persons(), "old and unnamed, even while a tool ran");
+    }
+
+    /// MC-323: a file held twice keeps its first event's time, and its last event's is the latest.
+    #[test]
+    fn a_file_held_twice_keeps_its_first_event_and_its_latest_last_event() {
+        let mut guard = LoopGuard::default();
+        let path = PathBuf::from("/inbox/download.pdf");
+        assert_eq!(guard.observe_event(&path, "hash-1", 2_000, 3_000, 7_000, true), None);
+        assert_eq!(guard.observe_event(&path, "hash-2", 5_000, 9_000, 13_000, true), None);
+        let held = guard.take_held(60_000, false);
+        assert_eq!(held.len(), 1);
+        assert_eq!((held[0].1.first_event_ms, held[0].1.last_event_ms, held[0].1.kind), (2_000, 9_000, FolderEventKind::Added));
     }
 
     #[test]
