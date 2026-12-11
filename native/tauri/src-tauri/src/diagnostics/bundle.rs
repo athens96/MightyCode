@@ -5,8 +5,8 @@
 //! - `manifest.json`: the list, the rules, what is never included, and that the bundle was sent nowhere;
 //! - `system.json`: the app's version, the OS and architecture, and each agent CLI's installed version as the app last read it;
 //! - `settings-summary.json`: the switches and counts of [`super::summary::settings_summary`];
-//! - `logs/<name>`: the app's logs (`host.log` and its previous file, the daemon's, the start-up and performance logs), each its last
-//!   [`MAX_LOG_BYTES`] cut at a line.
+//! - `logs/<name>`: the app's logs (`host.log` and its previous file, the daemon's, the start-up and performance logs, MC-324's hang
+//!   samples `logs/hangs/hang-*.txt`), each its last [`MAX_LOG_BYTES`] cut at a line.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -69,6 +69,7 @@ fn about(name: &str) -> &'static str {
         "logs/daemon.log" => "The background bot's log.",
         "logs/startup.log" => "The app's start-up stages.",
         "logs/perf.log" => "The app's performance measurements.",
+        name if name.starts_with("logs/hangs/") => "A sample of the app's threads taken while its main thread did not answer.",
         _ => "A log.",
     }
 }
@@ -202,6 +203,24 @@ mod tests {
             settings: json!({"workspaces": {"count": 2}}),
             logs,
         }
+    }
+
+    /// MC-324: a hang sample goes in as a log of its own, said to be one.
+    #[test]
+    fn a_hang_sample_is_carried_and_described() {
+        let dir = temp_dir("hang");
+        let sample = dir.join("hang-20261211-153759.txt");
+        std::fs::write(&sample, "Call graph:\n    2500 Thread_1   DispatchQueue_1: com.apple.main-thread\n").unwrap();
+        let built = build(
+            &inputs(vec![LogSource { name: "logs/hangs/hang-20261211-153759.txt".into(), path: sample }]),
+            &Redactor::new(None),
+        );
+        let manifest: Value = serde_json::from_slice(&built.files[0].1).unwrap();
+        let entry = &manifest["files"][2];
+        assert_eq!(entry["name"], "logs/hangs/hang-20261211-153759.txt");
+        assert!(entry["contains"].as_str().unwrap().contains("main thread"), "{entry}");
+        assert!(String::from_utf8_lossy(&built.files[3].1).contains("com.apple.main-thread"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
