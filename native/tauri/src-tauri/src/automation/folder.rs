@@ -9,15 +9,18 @@
 //! - Enforces canonical path boundary (`folder_watch::is_within_root`) so symlinks escaping the watched folder are ignored.
 //! - Suppresses self-write loops via [`folder_watch::LoopGuard`] (active bot run + post-run grace window + recent content hash
 //!   deduplication for bot moves/renames) and works alongside default `oncePer: subject` (`<rel_path>@<hash>`) in `policy.rs`.
+//!   Files that arrive while the bot runs are held, and once it is done those the person dropped (a modification time from before
+//!   the run, content the folder did not have) are delivered; the bot's own writes never are.
 //! - Stops cleanly when the bot sleeps, is deleted, is paused, or the app closes (dropping the `notify` watcher).
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use mighty_core::automation::folder_watch::{
-    self, DebounceQueue, FolderEventKind, LoopGuard, fingerprint_file, is_ignored_path, is_within_root, matches_patterns, resolve_folder,
+    self, DebounceQueue, FolderEventKind, HeldFile, LoopGuard, fingerprint_file, is_ignored_path, is_within_root, matches_patterns,
+    resolve_folder,
 };
 use mighty_core::model::PaneBot;
 use notify::{Event, EventKind, RecursiveMode, Watcher};
@@ -94,6 +97,27 @@ fn bot_was_active_at(bot_key: &str, at: Instant) -> bool {
         return true;
     }
     entry.windows.iter().any(|&(start, end)| at >= start && at <= end)
+}
+
+/// When the bot's run that `at` fell in (or its grace period) started.
+fn bot_run_start_at(bot_key: &str, at: Instant) -> Option<Instant> {
+    let map = super::lock(bot_runs());
+    let entry = map.get(bot_key)?;
+    let windows = entry.windows.iter().filter(|&&(start, end)| at >= start && at <= end).map(|&(start, _)| start);
+    let active = entry.active_since.filter(|start| entry.active_runs > 0 && at >= *start);
+    windows.chain(active).min()
+}
+
+/// Whether the person dropped the held file at `path` while the bot ran: it still has the held content, and its modification time
+/// is from before `run_started` (a file copied or moved in keeps its own; whatever the bot writes gets one inside the run). Its
+/// size when so.
+fn dropped_by_person(path: &Path, held: &HeldFile, run_started: SystemTime) -> Option<u64> {
+    let modified = std::fs::symlink_metadata(path).ok().filter(|m| m.is_file())?.modified().ok()?;
+    if modified >= run_started {
+        return None;
+    }
+    let (size, hash) = fingerprint_file(path).ok()?;
+    (hash == held.hash).then_some(size)
 }
 
 fn bot_is_in_grace_or_active(bot_key: &str, now: Instant) -> bool {
@@ -266,7 +290,7 @@ pub(crate) async fn watch(weak: Weak<Host>, job: Job, path: Option<String>, patt
     let _watcher = watcher;
 
     loop {
-        if queue.is_empty() {
+        if queue.is_empty() && !guard.has_held() {
             // Completely idle: park on OS events with zero timers / zero wakeups.
             let Some(msg) = rx.recv().await else { return };
             ingest_notify_event(&canon_root, recursive, msg, &mut queue, &mut guard, epoch.elapsed().as_millis() as u64);
@@ -284,7 +308,7 @@ pub(crate) async fn watch(weak: Weak<Host>, job: Job, path: Option<String>, patt
 
         let now_ms = epoch.elapsed().as_millis() as u64;
         let ready = queue.drain_ready(now_ms, debounce_ms, |p| std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len()));
-        if ready.is_empty() {
+        if ready.is_empty() && !guard.has_held() {
             continue;
         }
 
@@ -303,6 +327,43 @@ pub(crate) async fn watch(weak: Weak<Host>, job: Job, path: Option<String>, patt
         }
 
         let mut passed = 0usize;
+        // The bot is done: the files the person dropped while it ran are delivered now; the bot's own never are.
+        let held = guard.take_held(now_ms, bot_running);
+        if !held.is_empty() {
+            let (now_wall, now_at) = (SystemTime::now(), Instant::now());
+            // A run whose start is unknown leaves its files the bot's, as before.
+            let checks: Vec<(PathBuf, HeldFile, Option<SystemTime>)> = held
+                .into_iter()
+                .map(|(path, file)| {
+                    let first_at = epoch + Duration::from_millis(file.first_event_ms);
+                    let started = bot_key.as_deref().and_then(|k| bot_run_start_at(k, first_at));
+                    let started = started.and_then(|at| now_wall.checked_sub(now_at.saturating_duration_since(at)));
+                    (path, file, started)
+                })
+                .collect();
+            let Ok(sizes) = tauri::async_runtime::spawn_blocking(move || {
+                checks
+                    .into_iter()
+                    .map(|(path, file, started)| {
+                        let size = started.and_then(|started| dropped_by_person(&path, &file, started));
+                        (path, file, size)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            else {
+                continue;
+            };
+            for (path, file, size) in sizes {
+                let Some(kind) = guard.settle_held(&path, &file, size.is_some()) else { continue };
+                let Ok(rel) = path.strip_prefix(&canon_root) else { continue };
+                let rel_path = rel.to_string_lossy().replace('\\', "/");
+                let abs_str = path.to_string_lossy().to_string();
+                let event = folder_watch::event_of(&root_display, kind, &rel_path, &abs_str, size.unwrap_or_default(), &file.hash);
+                let held_back = passed >= super::triggers::MAX_FIRES_A_LOOK;
+                passed += super::triggers::deliver(&host, std::slice::from_ref(&job), event, held_back, |_, _| {});
+            }
+        }
         for ready_file in ready {
             let raw_path = ready_file.path;
             if is_ignored_path(&raw_path) || !is_within_root(&canon_root, &raw_path) {
@@ -394,6 +455,28 @@ fn ingest_notify_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MC-178: of the files held while the bot ran, one the person copied in (its modification time from before the run) is theirs;
+    /// one the bot wrote during the run, or one that changed since it was held, is not.
+    #[test]
+    fn a_held_file_is_the_persons_only_when_it_predates_the_run() {
+        let base = std::env::temp_dir().join(format!("mc-folder-held-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&base).unwrap();
+        let run_started = SystemTime::now() - Duration::from_secs(30);
+        let dropped = base.join("second.pdf");
+        std::fs::write(&dropped, b"%PDF the person's file").unwrap();
+        std::fs::File::options().write(true).open(&dropped).unwrap().set_modified(run_started - Duration::from_secs(3_600)).unwrap();
+        let written = base.join("summary.md");
+        std::fs::write(&written, b"the bot's summary").unwrap();
+        let held = |path: &Path| HeldFile { hash: fingerprint_file(path).unwrap().1, kind: FolderEventKind::Added, first_event_ms: 0 };
+        let (dropped_held, written_held) = (held(&dropped), held(&written));
+        assert_eq!(dropped_by_person(&dropped, &dropped_held, run_started), Some(22));
+        assert_eq!(dropped_by_person(&written, &written_held, run_started), None, "the bot wrote it during the run");
+        std::fs::write(&dropped, b"%PDF changed since").unwrap();
+        std::fs::File::options().write(true).open(&dropped).unwrap().set_modified(run_started - Duration::from_secs(3_600)).unwrap();
+        assert_eq!(dropped_by_person(&dropped, &dropped_held, run_started), None, "not the content that was held");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     /// End-to-end OS watcher test using `notify` on a temporary directory:
     /// - ignores `.crdownload` and `.DS_Store`

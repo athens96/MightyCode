@@ -35,6 +35,8 @@ const SAMPLE_BYTES: usize = 64 * 1024;
 const MAX_RECENT_HASHES: usize = 512;
 /// How many recent bot-run suppression windows `(start_ms, end_plus_grace_ms)` to remember.
 const MAX_BOT_WINDOWS: usize = 64;
+/// How many files that arrived during a bot run are held for after it (the oldest go first past this).
+const MAX_HELD_FILES: usize = 256;
 /// Maximum persisted subject length (in characters).
 const MAX_SUBJECT_CHARS: usize = 200;
 
@@ -407,7 +409,10 @@ impl DebounceQueue {
 /// 2. Tracks recently processed/self-written content hashes (`recent_hashes`), so if a bot moves/renames/copies a file
 ///    inside the watched folder, the identical content hash does not re-trigger the bot.
 /// 3. Tracks explicit self-write paths with expiry timestamps (`self_writes`) and bot-run windows (`[start, end + grace]`)
-///    so files written while the bot ran or within its post-run grace period are suppressed even if drained after the bot stopped.
+///    so files written while the bot ran or within its post-run grace period do not fire then, even if drained after it stopped.
+/// 4. Holds those files (`held`) until the bot is done ([`Self::take_held`]): the caller tells the person's (a file dropped in
+///    keeps a modification time from before the run; whatever the bot writes gets one inside it) and [`Self::settle_held`]
+///    delivers them unless they are a move or copy of a file the folder had; the bot's own are remembered and never fire.
 #[derive(Debug, Default)]
 pub struct LoopGuard {
     known: HashMap<PathBuf, String>,
@@ -417,6 +422,17 @@ pub struct LoopGuard {
     active_runs: usize,
     active_run_start_ms: Option<u64>,
     bot_windows: VecDeque<(u64, u64)>,
+    held: VecDeque<(PathBuf, HeldFile)>,
+    gone_hashes: VecDeque<String>,
+}
+
+/// A file that arrived while the guard's bot ran or in its grace period, held until the bot is done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldFile {
+    pub hash: String,
+    pub kind: FolderEventKind,
+    /// When its first OS event arrived (the watcher's clock).
+    pub first_event_ms: u64,
 }
 
 impl LoopGuard {
@@ -509,15 +525,24 @@ impl LoopGuard {
         // Always update known baseline so we don't re-evaluate this version.
         self.known.insert(path.to_path_buf(), hash.to_string());
 
-        // Explicit self-write mark, active bot run, or file event that arrived during a bot run / post-run grace window.
-        if bot_running
-            || self.active_runs > 0
-            || now_ms < self.bot_busy_until_ms
-            || self.was_bot_active_at(first_event_ms)
-            || self.was_bot_active_at(last_event_ms)
-            || self.self_writes.contains_key(path)
-        {
+        // Explicit self-write mark: never fires.
+        if self.self_writes.contains_key(path) {
             self.remember_hash(hash);
+            return None;
+        }
+        // A file event that arrived during a bot run / post-run grace window: held until the bot is done (`take_held`).
+        if self.bot_busy(now_ms, bot_running) || self.was_bot_active_at(first_event_ms) || self.was_bot_active_at(last_event_ms) {
+            let kind = match self.held.iter().position(|(held, _)| held == path) {
+                Some(at) => self.held.remove(at).map_or(FolderEventKind::Changed, |(_, earlier)| earlier.kind),
+                None if previous.is_none() => FolderEventKind::Added,
+                None => FolderEventKind::Changed,
+            };
+            self.held.push_back((path.to_path_buf(), HeldFile { hash: hash.to_string(), kind, first_event_ms }));
+            while self.held.len() > MAX_HELD_FILES {
+                if let Some((_, dropped)) = self.held.pop_front() {
+                    self.remember_hash(&dropped.hash);
+                }
+            }
             return None;
         }
 
@@ -530,20 +555,107 @@ impl LoopGuard {
         Some(if previous.is_none() { FolderEventKind::Added } else { FolderEventKind::Changed })
     }
 
+    fn bot_busy(&self, now_ms: u64, bot_running: bool) -> bool {
+        bot_running || self.active_runs > 0 || now_ms < self.bot_busy_until_ms
+    }
+
+    /// Whether files are held for after the bot's run.
+    pub fn has_held(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// Once the bot is done (`bot_running` false, no run, past its grace period), the files held during its runs, oldest first, for
+    /// the caller to tell whether the person dropped them; each goes back through [`Self::settle_held`]. Empty while it still runs.
+    pub fn take_held(&mut self, now_ms: u64, bot_running: bool) -> Vec<(PathBuf, HeldFile)> {
+        if self.bot_busy(now_ms, bot_running) {
+            return Vec::new();
+        }
+        self.held.drain(..).collect()
+    }
+
+    /// Settles a held file: `dropped_by_person` when it still has the held content and a modification time from before the run.
+    /// Fires then, unless its content is that of a file the folder had (at another path, or one removed since: the bot moved or
+    /// copied it). Otherwise it is the bot's own: its content is remembered so a later move or copy of it does not fire either.
+    pub fn settle_held(&mut self, path: &Path, held: &HeldFile, dropped_by_person: bool) -> Option<FolderEventKind> {
+        let elsewhere = self.known.iter().any(|(other, hash)| other != path && *hash == held.hash)
+            || self.gone_hashes.iter().any(|hash| *hash == held.hash)
+            || self.recent_hashes.iter().any(|hash| *hash == held.hash);
+        self.remember_hash(&held.hash);
+        (dropped_by_person && !elsewhere).then_some(held.kind)
+    }
+
     /// Convenience wrapper around [`Self::observe_event`] when the event timestamp equals `now_ms`.
     pub fn observe(&mut self, path: &Path, hash: &str, now_ms: u64, bot_running: bool) -> Option<FolderEventKind> {
         self.observe_event(path, hash, now_ms, now_ms, now_ms, bot_running)
     }
 
-    /// Removes `path` from known files when deleted.
+    /// Removes `path` from known files (and from those held) when deleted; its content is kept a while, so a held file that is
+    /// the same content elsewhere is known for a move.
     pub fn forget_path(&mut self, path: &Path) {
-        self.known.remove(path);
+        self.held.retain(|(held, _)| held != path);
+        if let Some(hash) = self.known.remove(path) {
+            if !self.gone_hashes.contains(&hash) {
+                self.gone_hashes.push_back(hash);
+            }
+            while self.gone_hashes.len() > MAX_RECENT_HASHES {
+                self.gone_hashes.pop_front();
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MC-178: a file the person drops while the bot works on an earlier one is held, and delivered once the bot is done; what the
+    /// bot wrote in the meantime is not, nor a later move or copy of it.
+    #[test]
+    fn a_file_dropped_during_a_bot_run_is_delivered_after_it() {
+        let mut guard = LoopGuard::default();
+        let first = PathBuf::from("/inbox/first.pdf");
+        let second = PathBuf::from("/inbox/second.pdf");
+        let summary = PathBuf::from("/inbox/first-summary.md");
+        assert_eq!(guard.observe_event(&first, "hash-1", 1_000, 1_000, 5_000, false), Some(FolderEventKind::Added));
+        // The bot runs on it; the person drops a second file, and the bot writes its summary.
+        assert_eq!(guard.observe_event(&second, "hash-2", 15_000, 15_000, 19_000, true), None);
+        assert_eq!(guard.observe_event(&summary, "hash-summary", 16_000, 16_000, 20_000, true), None);
+        assert!(guard.has_held());
+        assert!(guard.take_held(21_000, true).is_empty(), "held while the bot still runs");
+        guard.mark_bot_active(26_000);
+        assert!(guard.take_held(25_000, false).is_empty(), "held through the grace period");
+
+        let held = guard.take_held(30_000, false);
+        assert_eq!(held.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), [second.clone(), summary.clone()]);
+        assert!(!guard.has_held());
+        // The caller found the second file older than the run (the person's), the summary written inside it (the bot's).
+        assert_eq!(guard.settle_held(&held[0].0, &held[0].1, true), Some(FolderEventKind::Added));
+        assert_eq!(guard.settle_held(&held[1].0, &held[1].1, false), None);
+        // Neither fires again: not the person's file reported again, nor the bot's summary moved or copied.
+        assert_eq!(guard.observe_event(&second, "hash-2", 600_000, 600_000, 604_000, false), None);
+        assert_eq!(
+            guard.observe_event(&PathBuf::from("/inbox/done/first-summary.md"), "hash-summary", 610_000, 610_000, 614_000, false),
+            None
+        );
+    }
+
+    /// MC-178: an organizing bot that moves a file the folder already had keeps its modification time, yet does not trigger itself.
+    #[test]
+    fn a_file_the_bot_moved_during_its_run_is_not_delivered() {
+        let mut guard = LoopGuard::default();
+        let old = PathBuf::from("/inbox/old.pdf");
+        guard.seed(old.clone(), "hash-old".into());
+        guard.forget_path(&old);
+        let moved = PathBuf::from("/inbox/2024/old.pdf");
+        assert_eq!(guard.observe_event(&moved, "hash-old", 2_000, 2_000, 6_000, true), None);
+        let held = guard.take_held(10_000, false);
+        assert_eq!(held.len(), 1);
+        assert_eq!(guard.settle_held(&held[0].0, &held[0].1, true), None, "same content as a file the folder had");
+        // One removed again before the bot is done is not delivered at all.
+        assert_eq!(guard.observe_event(&PathBuf::from("/inbox/gone.pdf"), "hash-gone", 2_000, 2_000, 6_000, true), None);
+        guard.forget_path(Path::new("/inbox/gone.pdf"));
+        assert!(guard.take_held(10_000, false).is_empty());
+    }
 
     #[test]
     fn validates_folder_settings_and_rejects_traversal_and_bad_bounds() {
