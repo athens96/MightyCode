@@ -1084,6 +1084,45 @@ fn case_twins<'a>(real_root: &Path, changes: &'a [SnapshotFileChange]) -> HashMa
     twins
 }
 
+/// Which name a case-only rename's one file is listed under now (see [`case_only_rename`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaseRename {
+    /// Under the bot's name: to be renamed back.
+    Bot,
+    /// Under its own name again.
+    Back,
+}
+
+/// Whether the `"R"` change `old_rel` to `new_rel` only changed the case of the file name (same folder) on a case-insensitive file
+/// system, where both names open the one file; and which of the two names the folder lists. None on a case-sensitive file system
+/// (the names are two entries there and the usual rename path applies) or when the names are two files.
+fn case_only_rename(real_root: &Path, old_rel: &str, new_rel: &str, old_abs: &Path, new_abs: &Path) -> Option<CaseRename> {
+    let (old_path, new_path) = (Path::new(old_rel), Path::new(new_rel));
+    if old_rel == new_rel || old_rel.to_lowercase() != new_rel.to_lowercase() || old_path.parent() != new_path.parent() {
+        return None;
+    }
+    let (old_meta, new_meta) = (fs::symlink_metadata(old_abs).ok()?, fs::symlink_metadata(new_abs).ok()?);
+    if !same_file(&old_meta, &new_meta) {
+        return None;
+    }
+    match (named_exactly(real_root, old_rel), named_exactly(real_root, new_rel)) {
+        (false, true) => Some(CaseRename::Bot),
+        (true, false) => Some(CaseRename::Back),
+        _ => None,
+    }
+}
+
+/// Renames the file listed as `from` back to `to`, another case of the same name, through a temporary name beside it: a
+/// case-insensitive file system takes the two names as one, so a non-replacing rename straight to `to` would see it as taken.
+/// On a failed second step the file goes back to `from`.
+fn rename_case_back(from: &Path, to: &Path) -> io::Result<()> {
+    let tmp = from.with_file_name(format!(".{}.mighty-restore.tmp", uuid::Uuid::new_v4().simple()));
+    rename_no_replace(from, &tmp)?;
+    rename_no_replace(&tmp, to).inspect_err(|_| {
+        let _ = fs::rename(&tmp, from);
+    })
+}
+
 fn current_state(path: &Path) -> Result<Option<(String, Option<u32>)>, String> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -1362,6 +1401,23 @@ pub fn restore(store_root: &Path, id: &str, trash: &dyn FileTrash) -> Result<Res
                 // Already moved back?
                 if old_now.as_ref().is_some_and(|s| entry_matches(s, pre)) && new_now.is_none() {
                     report.skipped_unchanged.push(old_rel.to_string());
+                    continue;
+                }
+                // A case-only rename (`Notes.md` to `notes.md`) on a case-insensitive file system: both names open the one file.
+                if let Some(case) = case_only_rename(&real_root, old_rel, &change.path, &old_abs, &new_abs) {
+                    match (case, new_now) {
+                        (CaseRename::Back, _) => report.skipped_unchanged.push(old_rel.to_string()),
+                        (CaseRename::Bot, Some(now)) if entry_matches(&now, post) => match rename_case_back(&new_abs, &old_abs) {
+                            Ok(()) => {
+                                let _ = apply_mode(&old_abs, pre.mode);
+                                report.moved_back.push(format!("{old_rel} ← {}", change.path));
+                            }
+                            Err(e) => report.errors.push(RestoreIssue { path: change.path.clone(), message: e.to_string() }),
+                        },
+                        (CaseRename::Bot, _) => {
+                            report.conflicts.push(RestoreConflict { path: change.path.clone(), reason: ConflictReason::ModifiedAfterRun });
+                        }
+                    }
                     continue;
                 }
                 if old_now.is_some() {
@@ -1896,6 +1952,63 @@ mod tests {
         let trashed = trash.trashed_items();
         assert_eq!(trashed.len(), 1, "{trashed:?}");
         assert_eq!(trashed[0].1, b"edited by the bot\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// MC-323: the bot only renames `Notes.md` to `notes.md`. On a case-insensitive file system both names open the one file, so a
+    /// plain rename back saw the original name as taken (a conflict, the file left as it was); it goes back through a temporary
+    /// name. A case-sensitive file system takes the usual rename path, and the outcome is the same.
+    #[test]
+    fn a_case_only_rename_without_an_edit_is_restored() {
+        let root = temp_root("case-rename");
+        let store = root.join("store");
+        let folder = root.join("docs");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("Notes.md"), "original\n").unwrap();
+        let id = capture(&store, &folder, SnapshotLimits::default(), SnapshotMeta::default()).unwrap().id().to_string();
+        fs::rename(folder.join("Notes.md"), folder.join("notes.md")).unwrap();
+        let summary = finalize(&store, &id).unwrap();
+        let changes: Vec<(&str, &str, Option<&str>)> =
+            summary.changes.iter().map(|c| (c.path.as_str(), c.status.as_str(), c.old_path.as_deref())).collect();
+        assert_eq!(changes, [("notes.md", "R", Some("Notes.md"))]);
+        let case_insensitive = folder.join("NOTES.MD").exists();
+        if case_insensitive {
+            let (old_abs, new_abs) = (folder.join("Notes.md"), folder.join("notes.md"));
+            assert_eq!(case_only_rename(&folder, "Notes.md", "notes.md", &old_abs, &new_abs), Some(CaseRename::Bot));
+        }
+        let trash = FakeTrash::with_bin(root.join("bin"));
+        let report = restore(&store, &id, &trash).unwrap();
+        assert!(report.is_clean(), "{report:?}");
+        assert_eq!(report.moved_back, ["Notes.md ← notes.md"]);
+        assert!(trash.trashed_items().is_empty());
+        assert_eq!(names_in(&folder), ["Notes.md"]);
+        assert_eq!(fs::read_to_string(folder.join("Notes.md")).unwrap(), "original\n");
+        if case_insensitive {
+            let (old_abs, new_abs) = (folder.join("Notes.md"), folder.join("notes.md"));
+            assert_eq!(case_only_rename(&folder, "Notes.md", "notes.md", &old_abs, &new_abs), Some(CaseRename::Back));
+        }
+        // Two different files, or names that differ by more than case, are never taken for one.
+        assert_eq!(case_only_rename(&folder, "Notes.md", "other.md", &folder.join("Notes.md"), &folder.join("other.md")), None);
+        assert_eq!(case_only_rename(&folder, "a/Notes.md", "b/notes.md", &folder.join("Notes.md"), &folder.join("Notes.md")), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The same rename with nothing but the file's case changed, then edited by the person after the run: left in place.
+    #[test]
+    fn a_case_only_rename_edited_by_the_person_is_left_in_place() {
+        let root = temp_root("case-rename-edit");
+        let store = root.join("store");
+        let folder = root.join("docs");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("Notes.md"), "original\n").unwrap();
+        let id = capture(&store, &folder, SnapshotLimits::default(), SnapshotMeta::default()).unwrap().id().to_string();
+        fs::rename(folder.join("Notes.md"), folder.join("notes.md")).unwrap();
+        finalize(&store, &id).unwrap();
+        fs::write(folder.join("notes.md"), "edited by the person\n").unwrap();
+        let report = restore(&store, &id, &FakeTrash::new()).unwrap();
+        assert!(!report.conflicts.is_empty(), "{report:?}");
+        assert_eq!(names_in(&folder), ["notes.md"]);
+        assert_eq!(fs::read_to_string(folder.join("notes.md")).unwrap(), "edited by the person\n");
         let _ = fs::remove_dir_all(&root);
     }
 
