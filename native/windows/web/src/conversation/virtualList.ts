@@ -200,6 +200,14 @@ export function useVirtualList<T>({
     return () => observer.unobserve(element);
   }, [active, getRowObserver]);
 
+  // MC-303: the list's place in its scroller moves when content above it folds or grows without a scroll (a loop group above,
+  // what is above LoopDetail's turns). Read it again after each render here (the effect below reads it at once when it starts);
+  // `read` sets the view only when it changed, so this never draws twice for nothing.
+  const readRef = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    readRef.current?.();
+  });
+
   useLayoutEffect(() => {
     if (!active) return undefined;
     const root = rootRef?.current ?? scrollRef?.current ?? null;
@@ -217,14 +225,21 @@ export function useVirtualList<T>({
     };
 
     read();
+    readRef.current = read;
     scroller.addEventListener('scroll', read, { passive: true });
     let resize: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       resize = new ResizeObserver(read);
       resize.observe(scroller);
-      if (root && root !== scroller) resize.observe(root);
+      if (root && root !== scroller) {
+        resize.observe(root);
+        // The scroller's content between it and the list: one of these changes size when something above the list does,
+        // even when this list does not draw again.
+        for (let el = root.parentElement; el && el !== scroller; el = el.parentElement) resize.observe(el);
+      }
     }
     return () => {
+      readRef.current = null;
       scroller.removeEventListener('scroll', read);
       resize?.disconnect();
     };
