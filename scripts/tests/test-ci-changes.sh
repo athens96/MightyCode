@@ -200,4 +200,16 @@ capture_if="$(awk '/- name: Capture help screenshots/ { on = 1; next } on && /^ 
 [[ -n "$capture_if" && "$capture_if" != *"outputs.tests"* ]] || fail "native-macos.yml's help capture depends on tests: $capture_if"
 echo "ok - native-macos.yml takes the help screenshots whatever tests says"
 
+# 11. native-tauri.yml's Tauri job restores the Rust cache rust-cache.yml saves on main only while both name the same shared key and
+#     set the same variables rust-cache hashes into the key (CARGO_*, RUST*, CC*, CFLAGS, CXX*, CMAKE*), MC-321.
+tauri_job() { awk '/^  tauri:/ { on = 1; print; next } on && /^  [a-z][a-z_-]*:/ { exit } on { print }' "$PROJECT_ROOT/.github/workflows/native-tauri.yml"; }
+hashed_env() { grep -Eo '^ +(CARGO|RUST|CC|CFLAGS|CXX|CMAKE)[A-Z_]*: .*' | sed 's/^ *//' | sort -u; }
+warm="$PROJECT_ROOT/.github/workflows/rust-cache.yml"
+tauri_key="$(tauri_job | grep -Eo 'shared-key: .*' || true)"
+[[ -n "$tauri_key" && "$tauri_key" == "$(grep -Eo 'shared-key: .*' "$warm")" ]] \
+  || fail "native-tauri.yml's Tauri job ($tauri_key) and rust-cache.yml do not share one rust-cache key"
+[[ "$(tauri_job | hashed_env)" == "$(hashed_env < "$warm")" ]] \
+  || fail "native-tauri.yml's Tauri job and rust-cache.yml set different CARGO_*/RUST* variables, so their cache keys differ"
+echo "ok - rust-cache.yml warms the key native-tauri.yml's Tauri job restores"
+
 echo "PASS: ci-changes.sh skips the Rust checks, the tests and the smoke only for a release commit that bumps the version and nothing else"

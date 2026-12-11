@@ -1,0 +1,66 @@
+name: Rust cache (main)
+# MC-321: keeps on main the Rust dependency cache that native-tauri.yml's Tauri job restores on pull requests. A pull request restores
+# only caches saved on main (or its own), and native-tauri.yml no longer runs on main (MC-280), so every pull request compiled the
+# dependencies cold (0.7.7's run 48366296287: "No cache found" in every Rust job). native-windows.yml's Rust checks save the same key on
+# main's pushes that change Rust, but the Mac's run on the self-hosted Mac, where no cache is saved; this job covers both OSes.
+# Only the dependencies are cached (rust-cache drops the workspace's own crates), which were about 3 of the Mac's 16 minutes of
+# `cargo test` compiling and about 2.5 of clippy's 4.5. When the key is already saved (the same Cargo.lock, toolchain and
+# environment) nothing is compiled and the job ends in a minute; a run compiles (about 20 minutes on the Mac) only after
+# a dependency or toolchain change. It must keep the Tauri job's key: the same toolchain and components, the same CARGO_* variables
+# (rust-cache hashes them into the key; MIGHTY_* it does not) and the same `workspaces`.
+on:
+  schedule:
+    # Daily, off the hour (GitHub delays the busy top of the hour).
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rust-cache
+  cancel-in-progress: false
+jobs:
+  warm:
+    name: Rust cache ${{ matrix.os }}
+    # Only main's caches reach every pull request.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The Tauri job's runners.
+          - os: windows
+            runner: windows-latest
+          - os: macos
+            runner: macos-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      MIGHTY_TAURI_ENV: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          workspaces: native/tauri -> target
+          shared-key: rust-checks
+      - name: libghostty for the Mac's terminal (as the Tauri job; the Mac crate's build.rs links it with MIGHTY_MAC_NATIVE=1)
+        if: matrix.os == 'macos' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          xcframework="$(bash scripts/fetch-ghosttykit.sh "$RUNNER_TEMP/ghosttykit")"
+          echo "MIGHTY_MAC_NATIVE=1" >> "$GITHUB_ENV"
+          echo "MIGHTY_GHOSTTY_XCFRAMEWORK=$xcframework" >> "$GITHUB_ENV"
+      - name: Compile what the Tauri job's clippy and tests compile (nothing runs)
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: native/tauri
+        run: |
+          cargo clippy --workspace --all-targets
+          cargo test --workspace --no-run

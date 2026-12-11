@@ -67,10 +67,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # The key native-tauri.yml's Tauri job restores on pull requests (rust-cache.yml keeps it warm too, MC-321): the same toolchain,
+      # CARGO_* environment and dependency build.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native/tauri -> target
-          key: windows-rust-checks
+          shared-key: rust-checks
       - name: Rust — format
         # One package at a time: `cargo fmt --all` hands rustfmt every target's root file in one command line, and at 373 files
         # that passed Windows' 32,767-character limit ("The filename or extension is too long", os error 206, MC-288).
@@ -126,10 +128,13 @@ jobs:
             native/tauri/package-lock.json
       # The app is the Rust + Tauri one (native/tauri).
       - uses: dtolnay/rust-toolchain@stable
+      # Saved on main's pushes, restored by pull requests; a pull request's own copy would only push main's out of the repository's
+      # 10 GB (MC-321).
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native/tauri -> target
           key: windows-${{ matrix.architecture }}
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Web UI — install, typecheck and unit tests
         shell: pwsh
         # The window is this page (native/windows/web); the Tauri build below runs its npm run build --mode tauri into dist-tauri.

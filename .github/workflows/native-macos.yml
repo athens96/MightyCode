@@ -102,11 +102,12 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           components: rustfmt, clippy
+      # On GitHub's runners only (a hosted dispatch): the key native-tauri.yml's Tauri job restores (MC-321).
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
         with:
           workspaces: native/tauri -> target
-          key: macos-rust-checks
+          shared-key: rust-checks
       - name: The self-hosted Mac's Rust toolchain
         if: runner.environment != 'github-hosted'
         run: |
@@ -231,7 +232,8 @@ jobs:
           mkdir -p release/tauri-macos
           ditto -x -k "$RUNNER_TEMP/built/MightyCode-macos.zip" release/tauri-macos
           test -x release/tauri-macos/MightyCode.app/Contents/MacOS/MightyCode
-      # The smoke seeds its demo profile with cargo (mighty-core's seed_demo); the help capture needs no cargo.
+      # The smoke seeds its demo profile with cargo (mighty-core's seed_demo); the help capture needs no cargo. The cache is
+      # main's (MC-321): a pull request's own copy would only push main's caches out of the repository's 10 GB.
       - uses: dtolnay/rust-toolchain@stable
         if: needs.changes.outputs.tests == 'true'
       - uses: Swatinem/rust-cache@v2
@@ -239,6 +241,7 @@ jobs:
         with:
           workspaces: native/tauri -> target
           key: macos-smoke
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: What the bundle holds, and the same app under the hardened runtime, signed by a throwaway self-signed identity
         # What notarization needs (plan R2), with no real credentials, as native-tauri.yml's package-macos checked it until MC-321: the
         # built app's ad hoc signature, then a copy with every nested binary signed inside out with its entitlements

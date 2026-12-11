@@ -84,9 +84,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # MC-321: this workflow never runs on main, and a pull request restores only caches saved on main (or its own), so each
+      # pull request compiled the dependencies cold (0.7.7's 48366296287: "No cache found" in every Rust job). The shared key is the
+      # one rust-cache.yml saves on main every day (and native-windows.yml's and native-macos.yml's Rust checks on main's pushes), with
+      # the same toolchain, the same CARGO_* environment and the same commands. A pull request saves nothing: its copy would serve only
+      # itself, and at about 1 GB a job it pushed main's caches out of the repository's 10 GB.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native/tauri -> target
+          shared-key: rust-checks
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: libghostty for the Mac's terminal (M-D; the Mac crate's build.rs links it with MIGHTY_MAC_NATIVE=1)
         if: matrix.os == 'macos'
         shell: bash
