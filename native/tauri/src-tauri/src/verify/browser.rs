@@ -49,14 +49,18 @@ fn chrome_for_testing(home: &Path) -> Option<PathBuf> {
             let mut parts = name.to_str()?.strip_prefix("chrome-")?.split('.');
             let mut version = [0u32; 4];
             for part in &mut version {
-                *part = parts.next()?.parse().ok()?;
+                let digits = parts.next().filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))?;
+                *part = digits.parse().ok()?;
             }
             if parts.next().is_some() || !entry.file_type().ok()?.is_dir() {
                 return None;
             }
-            let path = entry.path().join("Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+            let app = entry.path().join("Google Chrome for Testing.app/Contents");
+            let path = app.join("MacOS/Google Chrome for Testing");
             let meta = path.symlink_metadata().ok()?;
-            (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some((version, path))
+            // `agent-browser install` unzips in place and writes Info.plist last: without it the extraction stopped part way.
+            let complete = app.join("Info.plist").symlink_metadata().is_ok_and(|m| m.is_file());
+            (complete && meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some((version, path))
         })
         .max_by_key(|(version, _)| *version)
         .map(|(_, path)| path)
@@ -320,10 +324,14 @@ mod tests {
             browsers.join(format!("chrome-{version}/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"))
         };
         std::fs::create_dir_all(browsers.join("chrome-101.0.0.0")).unwrap();
-        for version in ["99.0.0.0", "100.0.0.0", "102.0.0.0-partial"] {
+        for version in ["99.0.0.0", "100.0.0.0", "102.0.0.0-partial", "+200.0.0.0", "103.0.0.0"] {
             let path = executable(version);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::copy("/usr/bin/true", path).unwrap();
+            std::fs::copy("/usr/bin/true", &path).unwrap();
+            // 103 stopped part way through its extraction: no Info.plist yet.
+            if version != "103.0.0.0" {
+                std::fs::write(path.parent().unwrap().parent().unwrap().join("Info.plist"), "").unwrap();
+            }
         }
         assert_eq!(chrome_for_testing(&home), Some(executable("100.0.0.0")));
         std::fs::remove_dir_all(home).unwrap();
