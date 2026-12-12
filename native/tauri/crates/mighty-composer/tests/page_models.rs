@@ -1073,6 +1073,7 @@ fn a_draft_can_join_behind_a_starting_queue_head_but_cannot_fork_it() {
     let state = composer::composer_state(&inputs(&pane, &ws, Some(&runtime), &levels, &view, &window));
     assert!(state.busy && !state.starting && state.primary_enabled && !state.worktree);
     assert_eq!(state.primary, "queue");
+    assert_eq!(state.placeholder_key, "composer.placeholder.busyQueue");
     view.stopping = true;
     assert!(!composer::composer_state(&inputs(&pane, &ws, Some(&runtime), &levels, &view, &window)).primary_enabled);
 }

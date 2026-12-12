@@ -2,7 +2,7 @@
 //! Keep original indices so that expanding a milestone can still reveal the matching graph nodes.
 use super::card;
 use super::steps::{self, ProgressRow, ProgressState};
-use mighty_core::graph::MightyGraphRun;
+use mighty_core::graph::{FlowStep, MightyGraphRun};
 use mighty_core::locale::{self, LANGUAGES, Locale};
 use std::collections::{BTreeMap, HashMap};
 
@@ -178,8 +178,8 @@ pub(super) fn current_label(run: &MightyGraphRun, raw: &str, prose: bool, locale
 }
 
 /// A step's state and span from its calls: one under way makes it current; a call that failed makes it failed unless a later call of
-/// the same step finished (it was tried again); its time runs from the first call's start to the last call's end.
-fn settle(summary: &mut ProgressRow, members: &[ProgressRow]) {
+/// the same operation succeeded on retry; its time runs from the first call's start to the last call's end.
+fn settle(summary: &mut ProgressRow, members: &[ProgressRow], all: &[FlowStep]) {
     let rank = |s| match s {
         ProgressState::Current => 4,
         ProgressState::Failed => 3,
@@ -187,12 +187,19 @@ fn settle(summary: &mut ProgressRow, members: &[ProgressRow]) {
         ProgressState::Pending => 1,
         ProgressState::Done => 0,
     };
-    let last_done = members.iter().rposition(|m| m.state == ProgressState::Done);
+    let mut succeeded = std::collections::HashSet::new();
     summary.state = members
         .iter()
-        .enumerate()
-        .filter(|(at, m)| !(m.state == ProgressState::Failed && last_done.is_some_and(|done| done > *at)))
-        .map(|(_, m)| m.state)
+        .rev()
+        .filter_map(|member| {
+            let operation = steps::content(&all[member.index]);
+            if member.state == ProgressState::Done {
+                succeeded.insert(operation);
+            } else if member.state == ProgressState::Failed && succeeded.contains(operation) {
+                return None;
+            }
+            Some(member.state)
+        })
         .max_by_key(|s| rank(*s))
         .unwrap_or(ProgressState::Done);
     // Sum only gaps outside the union of calls, including overlapping parallel work once.
@@ -283,7 +290,7 @@ pub(super) fn summarize(
     }
     for summary in result.iter_mut().filter(|r| automatic(r)) {
         if let Some(members) = details.get(&summary.index) {
-            settle(summary, members);
+            settle(summary, members, all);
         }
     }
     // A tool ending between two calls does not mean that the active goal has finished.

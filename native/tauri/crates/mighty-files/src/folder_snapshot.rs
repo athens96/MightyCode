@@ -1220,16 +1220,26 @@ fn restore_case_twin(
             report.conflicts.push(RestoreConflict { path: twin.to_string(), reason: ConflictReason::ModifiedAfterRun });
         }
         Ok(Some(_)) => match read_blob(snapshot_dir, &pre.sha256) {
-            Ok(bytes) => match restore_modified_via_trash(target, &current, &bytes, pre.mode, trash) {
-                Ok(()) => {
-                    report.restored.push(deleted.to_string());
-                    report.trashed.push(twin.to_string());
+            Ok(bytes) => {
+                // The replacement below restores the file name itself, but its parents
+                // may also have changed case. Other siblings may have fixed them already.
+                if let (Some((before, _)), Some((after, _))) = (deleted.rsplit_once('/'), twin.rsplit_once('/'))
+                    && before != after
+                    && let Err(e) = restore_case(real_root, before, after)
+                {
+                    return report.errors.push(RestoreIssue { path: deleted.to_string(), message: e.to_string() });
                 }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    report.conflicts.push(RestoreConflict { path: deleted.to_string(), reason: ConflictReason::CreatedAfterRun });
+                match restore_modified_via_trash(target, &current, &bytes, pre.mode, trash) {
+                    Ok(()) => {
+                        report.restored.push(deleted.to_string());
+                        report.trashed.push(twin.to_string());
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        report.conflicts.push(RestoreConflict { path: deleted.to_string(), reason: ConflictReason::CreatedAfterRun });
+                    }
+                    Err(e) => report.errors.push(RestoreIssue { path: deleted.to_string(), message: e.to_string() }),
                 }
-                Err(e) => report.errors.push(RestoreIssue { path: deleted.to_string(), message: e.to_string() }),
-            },
+            }
             Err(msg) => report.errors.push(RestoreIssue { path: deleted.to_string(), message: msg }),
         },
     }
@@ -1434,7 +1444,10 @@ pub fn restore(store_root: &Path, id: &str, trash: &dyn FileTrash) -> Result<Res
                 // A case-only rename (`Notes.md` to `notes.md`) on a case-insensitive file system: both names open the one file.
                 if let Some(case) = case_only_rename(&real_root, old_rel, &change.path, &old_abs, &new_abs) {
                     match (case, new_now) {
-                        (CaseRename::Back, _) => report.skipped_unchanged.push(old_rel.to_string()),
+                        (CaseRename::Back, Some(now)) if entry_matches(&now, pre) => report.skipped_unchanged.push(old_rel.to_string()),
+                        (CaseRename::Back, _) => {
+                            report.conflicts.push(RestoreConflict { path: change.path.clone(), reason: ConflictReason::ModifiedAfterRun })
+                        }
                         (CaseRename::Bot, Some(now)) if entry_matches(&now, post) => {
                             match restore_case(&real_root, old_rel, &change.path) {
                                 Ok(()) => {
@@ -1983,6 +1996,44 @@ mod tests {
         assert_eq!(trashed.len(), 1, "{trashed:?}");
         assert_eq!(trashed[0].1, b"edited by the bot\n");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_case_change_preserves_edits_and_reports_conflicts_even_after_a_sibling_moved() {
+        for edit_after in [false, true] {
+            let root = temp_root("case-with-edits");
+            let store = root.join("store");
+            let folder = root.join("workspace");
+            fs::create_dir_all(folder.join("Docs")).unwrap();
+            if !folder.join("docs").exists() {
+                return;
+            }
+            fs::write(folder.join("Docs/a"), "one").unwrap();
+            if edit_after {
+                fs::write(folder.join("Docs/b"), "two").unwrap();
+            }
+            let id = capture(&store, &folder, SnapshotLimits::default(), SnapshotMeta::default()).unwrap().id().to_string();
+            fs::rename(folder.join("Docs"), folder.join("docs")).unwrap();
+            if !edit_after {
+                fs::write(folder.join("docs/a"), "bot").unwrap();
+            }
+            finalize(&store, &id).unwrap();
+            if edit_after {
+                fs::write(folder.join("docs/b"), "user").unwrap();
+            }
+            let report = restore(&store, &id, &FakeTrash::with_bin(root.join("bin"))).unwrap();
+            assert_eq!(names_in(&folder), ["Docs"]);
+            assert_eq!(fs::read_to_string(folder.join("Docs/a")).unwrap(), "one");
+            if edit_after {
+                assert_eq!(fs::read_to_string(folder.join("Docs/b")).unwrap(), "user");
+                assert_eq!(report.conflicts.len(), 1);
+                assert!(matches!(report.conflicts[0].reason, ConflictReason::ModifiedAfterRun));
+                assert!(report.reverted_at.is_none());
+            } else {
+                assert!(report.is_clean(), "{report:?}");
+            }
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 
     #[test]

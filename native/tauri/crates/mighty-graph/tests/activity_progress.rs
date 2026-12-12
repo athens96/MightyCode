@@ -172,3 +172,15 @@ fn a_call_seen_only_as_completed_belongs_to_the_heading_before_it() {
     desk.frame(r#"{"type":"item.completed","item":{"id":"item_1","type":"file_change","changes":[{"path":"/w/src/session.rs","kind":"update"}],"status":"completed"}}"#);
     assert_eq!(names(&desk.panel()), ["로그인 흐름 파악", "세션 복구 구현"]);
 }
+
+#[test]
+fn an_unrelated_success_does_not_clear_a_failed_call_under_the_same_goal() {
+    let mut desk = Desk::new();
+    desk.say("목표: 로그인 복구");
+    desk.command(0, "cargo test -p login", "failed");
+    desk.command(1, "git status", "completed");
+    desk.runs[0].status = Some("completed".into());
+    let page = desk.panel();
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].state, "failed");
+}

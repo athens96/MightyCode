@@ -408,7 +408,7 @@ pub fn refresh(i: &ComposerInputs) -> Refreshed {
     } else if busy {
         if pane.kind() == "claude" && busy_agent(i).is_some() {
             "composer.placeholder.busyRunNow"
-        } else if pane.kind() == "claude" && i.window.second_send == ComposerSecondSend::Worktree {
+        } else if pane.kind() == "claude" && !i.view.queue_starting && i.window.second_send == ComposerSecondSend::Worktree {
             "composer.placeholder.busyWorktree"
         } else {
             "composer.placeholder.busyQueue"
