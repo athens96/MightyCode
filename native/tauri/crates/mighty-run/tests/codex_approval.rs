@@ -271,10 +271,10 @@ fn completion_and_legacy_events() {
         "thread/tokenUsage/updated",
         json!({"threadId": "thread-1", "turnId": "turn-1", "tokenUsage": {"last": {"inputTokens": 12, "outputTokens": 4}}}),
     );
-    // The turn's plan reaches the checklist as exec's todo_list does (the first unfinished step is the current one).
+    // The active step need not be the first unfinished one.
     f.notice(
         "turn/plan/updated",
-        json!({"threadId": "thread-1", "turnId": "turn-1", "plan": [{"step": "Implement", "status": "completed"}, {"step": "Build", "status": "inProgress"}, {"step": "Deploy", "status": "pending"}]}),
+        json!({"threadId": "thread-1", "turnId": "turn-1", "plan": [{"step": "Implement", "status": "completed"}, {"step": "Deploy", "status": "pending"}, {"step": "Build", "status": "inProgress"}]}),
     );
     f.notice(
         "turn/plan/updated",

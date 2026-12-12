@@ -180,7 +180,9 @@ fn now_of(activity: &[&MightyGraphRun], background: &[ProgressBackground], local
     if let Some(run) = activity.iter().rev().find(|r| !support::layout_terminal(r.status())) {
         let newest = run.root_entries().iter().rev().find(|e| e.activity.as_ref().is_none_or(|a| a.kind != "turn"));
         let started_at = newest.and_then(|e| time::parse(e.timestamp.as_deref()));
-        let text = latest(run.root_entries()).map(|(line, _)| line).unwrap_or_else(|| locale.get("graph.progress.working"));
+        let text = latest(run.root_entries())
+            .map(|(line, prose)| super::milestones::current_label(run, &line, prose, locale))
+            .unwrap_or_else(|| locale.get("graph.progress.working"));
         return ProgressNow { text, started_at };
     }
     let waiting: Vec<&ProgressBackground> = background.iter().filter(|b| b.state == ProgressState::Current).collect();
@@ -238,6 +240,16 @@ pub fn background_of(run: &MightyGraphRun, locale: &Locale) -> (Vec<ProgressBack
 
 /// `ProgressOf`: the progress of request `runs[index]`, headed `heading` ("요청 27").
 pub fn progress_of(index: usize, runs: &[MightyGraphRun], heading: &str, locale: &Locale) -> Progress {
+    progress_with_details(index, runs, heading, locale, &mut HashMap::new())
+}
+
+pub(super) fn progress_with_details(
+    index: usize,
+    runs: &[MightyGraphRun],
+    heading: &str,
+    locale: &Locale,
+    details: &mut HashMap<usize, Vec<ProgressRow>>,
+) -> Progress {
     let request = &runs[index];
     let all = steps(request);
     let activity = activity_runs(index, runs);
@@ -274,6 +286,7 @@ pub fn progress_of(index: usize, runs: &[MightyGraphRun], heading: &str, locale:
             }
         })
         .collect();
+    let rows = super::milestones::summarize(request, rows, locale, details);
     let room = if rows.len() <= PROGRESS_VISIBLE_ROWS { PROGRESS_VISIBLE_ROWS } else { PROGRESS_VISIBLE_ROWS - 1 };
     let focus = rows
         .iter()

@@ -136,6 +136,11 @@ fn codex_items_are_the_steps_until_a_plan_replaces_them() {
     assert_eq!(shown(&plan), pairs(&[("상태 확인", "completed"), ("고치기", "in_progress")]), "the plan replaces the activity");
     let more = r#"{"type":"item.started","item":{"id":"item_6","type":"command_execution","command":"cargo test","status":"in_progress"}}"#;
     assert!(tracker.consume(&common::json(more)).is_none(), "a tool call no longer changes the steps");
+    let cleared = r#"{"type":"item.updated","item":{"id":"turn-plan","type":"todo_list","items":[]}}"#;
+    let resumed = tracker.consume(&common::json(cleared)).expect("clearing a plan restores activity");
+    assert_eq!(todos::total(&resumed), 6);
+    assert_eq!(shown(&resumed).last(), Some(&("명령 · cargo test".into(), "in_progress".into())));
+    assert!(tracker.consume(&common::json(more)).is_none(), "a repeated call id is not another step");
 }
 
 /// opencode 2's own lines (the probe and the recorded fixture): its tool calls are steps, a call's later update names its file, a

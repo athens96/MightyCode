@@ -605,6 +605,44 @@ fn the_web_pages_copy_is_the_role_views_words() {
         step("text:푸시", "푸시", Some("푸시하는 중"), "in_progress", Some(10), None),
         step("text:CI", "CI", None, "pending", None, None),
     ]);
+    let mut activity = stepped.clone();
+    activity.root_entries = Some(vec![
+        flow::said("phase", "**입력창 전송 조건 확인** 전송 경로를 확인합니다.", 0),
+        flow::said("later", "**대기열 복구 경로 확인** 오류를 조사합니다.", 2),
+        flow::said("answer", "최종 답변은 이전 단계를 변경하지 않습니다.", 10),
+    ]);
+    activity.steps = Some(vec![
+        step("id:activity:codex:1", "명령 · rg token", None, "completed", Some(0), Some(1)),
+        step("id:activity:agy:2", "내용 검색 · key", None, "completed", Some(1), Some(2)),
+        step("id:activity:codex:3", "명령 · cat lib.rs", None, "completed", Some(2), Some(3)),
+        step("text:명령 · cat lib.rs", "명령 · cat lib.rs", None, "completed", Some(3), Some(4)),
+    ]);
+    let mut fallback = activity.clone();
+    fallback.root_entries = None;
+    fallback.steps = Some(vec![
+        step("id:activity:codex:1", "명령 · rg token", None, "completed", Some(0), Some(1)),
+        step("id:activity:agy:2", "파일 읽기 · app.ts", None, "completed", Some(1), Some(2)),
+        step("id:activity:codex:3", "명령 · npm test", None, "completed", Some(2), Some(3)),
+        step("id:activity:codex:4", "명령 · cargo build", None, "completed", Some(3), Some(4)),
+    ]);
+    let fallback_copy = copy::progress_of(&[fallback], &ko);
+    let fallback_panel = &fallback_copy[stepped.id()];
+    let labels: Vec<_> = fallback_panel.rows.iter().map(|row| row.text.as_str()).collect();
+    assert_eq!(labels, ["관련 코드와 의존 관계 파악", "테스트로 동작 검증", "빌드 및 컴파일 확인"]);
+    assert_eq!(fallback_panel.rows[0].members.len(), 2);
+    // The request is still running between calls, so the last milestone stays active.
+    assert_eq!(fallback_panel.count.as_deref(), Some("2/3"));
+    assert_eq!(fallback_panel.rows[2].state, "current");
+    assert_eq!(fallback_panel.rows[2].members[0].state, "done");
+    let activity_copy = copy::progress_of(&[activity], &ko);
+    let rows = &activity_copy[stepped.id()].rows;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].text, "입력창 전송 조건 확인");
+    assert_eq!(rows[1].text, "대기열 복구 경로 확인");
+    assert!(rows[2].members.is_empty());
+    assert_eq!(rows[0].members[1].index, 1);
+    assert!(rows[0].members[1].node_id.is_some());
+
     let stepped_runs = vec![stepped.clone()];
     let stepped_copy =
         copy::blocks(&flow::flow_layout(&stepped_runs, true, &[], true), &stepped_runs, true, &none(), &|_: &str| vec![], &ko);

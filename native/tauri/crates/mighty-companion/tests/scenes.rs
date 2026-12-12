@@ -601,4 +601,20 @@ fn the_task_bubble_folds_to_its_heading() {
     let shown = words(&mut companion);
     assert!(!shown.contains("사용자 응답을 기다리는 중") && shown.contains("Claude"), "folded, only the heading: {shown}");
     assert!(companion.target("task-fold").is_some(), "the chevron is still there to open it again");
+    let scene = companion.scene();
+    let bubble = scene
+        .items
+        .iter()
+        .find_map(|item| match item {
+            PetItem::Group { role, items, .. } if role == "bubble" => Some(items),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        bubble.windows(2).any(|pair| matches!(pair,
+            [PetItem::Line { from, to: tip, .. }, PetItem::Line { from: next, to, .. }]
+                if tip == next && from.x == to.x && tip.x > from.x && from.y < tip.y && tip.y < to.y
+        )),
+        "the folded message points right"
+    );
 }

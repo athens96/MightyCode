@@ -7,5 +7,6 @@ pub mod card;
 pub mod copy;
 pub mod lines;
 pub mod log;
+mod milestones;
 pub mod roles;
 pub mod steps;

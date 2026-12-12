@@ -87,6 +87,7 @@ export interface FlowLineCopy { head: string; parts: FlowPartCopy[]; model?: str
 export interface FlowStepCopy { title: string; stateWord: string; status: string; entryIds: string[] }
 export type FlowProgressState = 'done' | 'current' | 'pending' | 'stopped' | 'failed';
 export interface FlowProgressRowCopy {
+  members?: FlowProgressRowCopy[];
   /** The step's index among the request's steps. */
   index: number;
   /** The step's card on the spine, when it began. */

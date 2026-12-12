@@ -76,19 +76,19 @@ pub fn without_app_notes(text: &str) -> String {
 /// Codex: its `update_plan` tool is the turn's plan (exec's `todo_list` item, the app-server's `turn/plan/updated`).
 pub const CODEX_INSTRUCTION: &str = concat!(
     codex_checklist_start!(),
-    " When a request takes more than one step, call update_plan before any other work with one short step per item, in the user's language, then call it again to mark each step in_progress when you start it and completed as soon as it is done, adding or removing steps when the plan changes. Skip the plan for a request that takes a single step. The app shows it itself, so leave it out of your answer."
+    " Describe each milestone by the component and intended behavior or verification in the user's language. When a request takes more than one step and update_plan is available, call update_plan before any other work with one short step per item, in the user's language, then call it again to mark each step in_progress when you start it and completed as soon as it is done, adding or removing steps when the plan changes. If update_plan is unavailable, start each significant phase with a public update beginning with a short bold milestone title **component and goal** in the user's language, followed by a sentence about the work. Give each distinct objective its own title. Omit commands and tool names from titles. Skip the plan for a request that takes a single step. The app shows it itself, so leave it out of your answer."
 );
 
 /// opencode: its `todowrite` tool becomes the ACP `plan` update.
 pub const OPENCODE_INSTRUCTION: &str = concat!(
     acp_note_start!(),
-    " the app shows your todo list as this request's checklist. When the request takes more than one step, write the todo list with the todowrite tool before any other work, one short todo per step in the user's language, then update it with todowrite to mark each todo in_progress when you start it and completed as soon as it is done. Skip it for a request that takes a single step. The app shows it itself, so leave it out of your answer.]"
+    " the app shows your todo list as this request's checklist. Name the affected component and intended behavior in each milestone. When the request takes more than one step, write the todo list with the todowrite tool before any other work, one short todo per step in the user's language, then update it with todowrite to mark each todo in_progress when you start it and completed as soon as it is done. Skip it for a request that takes a single step. The app shows it itself, so leave it out of your answer.]"
 );
 
 /// Hermes: its `todo` tool becomes the ACP `plan` update.
 pub const HERMES_INSTRUCTION: &str = concat!(
     acp_note_start!(),
-    " the app shows your todo list as this request's checklist. When the request takes more than one step, write the todo list with your todo tool before any other work, one short item per step in the user's language, then update it with the todo tool to mark each item in_progress when you start it and completed as soon as it is done. Skip it for a request that takes a single step. The app shows it itself, so leave it out of your answer.]"
+    " the app shows your todo list as this request's checklist. Name the affected component and intended behavior in each milestone. When the request takes more than one step, write the todo list with your todo tool before any other work, one short item per step in the user's language, then update it with the todo tool to mark each item in_progress when you start it and completed as soon as it is done. Skip it for a request that takes a single step. The app shows it itself, so leave it out of your answer.]"
 );
 
 /// Whether the switch asks `provider`'s agent for a checklist (pi has no plan tool: its steps are its tool calls).

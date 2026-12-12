@@ -1,6 +1,9 @@
+// @vitest-environment jsdom
 // The progress panel's background section (macOS MightyGraphProgressPanel backgroundSection, Core FlowSteps.BackgroundOf): under the steps, headed
 // 백그라운드 with running/total, a line per command or sub-agent with its mark and time, a count of the rest, and nothing while the panel is folded.
 import { createElement } from 'react';
+import { flushSync } from 'react-dom';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import ko from '@locales/ko.json';
@@ -117,5 +120,56 @@ describe('the progress panel\'s bar (MC-259 B)', () => {
     expect(html).toContain('<i class="done" style="width:50%"></i><i class="current" style="width:25%"></i>');
     expect(html.indexOf('mighty-progress-bar')).toBeLessThan(html.indexOf('mighty-progress-request'));
     expect(render(progress({ rows: [] }))).not.toContain('mighty-progress-bar');
+  });
+});
+
+describe('progress activity groups', () => {
+  it('opens the original calls, reveals their cards and resets when the request changes', () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const rows: FlowProgressCopy['rows'] = [{
+      index: 0, text: '세션 복구 조건 확인', state: 'current', members: [
+        { index: 0, nodeId: 'a', text: 'cat a', state: 'done' },
+        { index: 1, nodeId: 'b', text: 'head b', state: 'current' },
+      ],
+    }];
+    const revealed: string[] = [];
+    const show = (requestNodeId: string) => flushSync(() => root.render(createElement(ServicesContext.Provider,
+      { value: services }, createElement(ProgressPanel, {
+        paneId: 'group-test', progress: progress({ rows, requestNodeId }), onReveal: id => revealed.push(id),
+      }))));
+    const header = () => container.querySelector<HTMLButtonElement>('[data-group]');
+    try {
+      show('one');
+      expect(header()?.classList.contains('state-current')).toBe(true);
+      flushSync(() => header()?.click());
+      expect(header()?.getAttribute('aria-expanded')).toBe('true');
+      container.querySelector<HTMLButtonElement>('[title="head b"]')?.click();
+      expect(revealed).toEqual(['b']);
+      show('two');
+      expect(header()?.getAttribute('aria-expanded')).toBe('false');
+      expect(container.textContent).not.toContain('head b');
+    } finally {
+      root.unmount();
+    }
+  });
+
+  it('uses the shared milestone state, count and bar while hiding the underlying commands', () => {
+    const rows: FlowProgressCopy['rows'] = [
+      { index: 0, text: '세션 복구 조건 확인', state: 'failed', members: [
+        { index: 0, text: 'rg one', state: 'done' }, { index: 1, text: 'grep two', state: 'failed' },
+      ] },
+      { index: 2, text: '검토 계획', state: 'current' },
+      { index: 3, text: '재로그인 검증', state: 'done', members: [{ index: 3, text: 'npm test', state: 'done' }] },
+    ];
+    const html = render(progress({ rows, count: '1/3' }));
+    expect(html).toContain('세션 복구 조건 확인');
+    expect(html).toContain('state-failed');
+    expect(html).not.toContain('rg one');
+    expect(html).toContain('검토 계획');
+    expect(html).not.toContain('npm test');
+    expect(html).toContain('>1/3<');
+    expect(html).toContain('data-testid="mighty-progress-row-2"');
+    expect(html.match(/data-group=/g)).toHaveLength(2);
   });
 });

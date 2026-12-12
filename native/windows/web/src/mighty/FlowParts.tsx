@@ -190,6 +190,36 @@ function ProgressBar({ rows }: { rows: readonly FlowProgressRowCopy[] }) {
   );
 }
 
+function ProgressGroup({ step, running, onReveal }: {
+  step: FlowProgressRowCopy;
+  running: boolean;
+  onReveal: (nodeId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const grouped = !!step.members?.length;
+  const rows = step.members?.length ? step.members : [step];
+  const state = step.state;
+  return <>
+    {grouped && <button type="button" className={'flow-outline-row state-' + state}
+      title={step.text} data-group={step.index} aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} weight={2} />
+      <span className={'flow-outline-mark state-' + state} aria-hidden="true"><ProgressMark state={state} /></span>
+      <span className="flow-outline-text">{step.text}</span>
+      <span className="flow-head-spacer" />
+      <ProgressTime startedAt={step.startedAt} endedAt={step.endedAt} ticking={state === 'current' && running} />
+    </button>}
+    {(!grouped || open) && rows.map(row => (
+      <button key={row.index} type="button" className={'flow-outline-row state-' + row.state} data-member={grouped || undefined} title={row.text} disabled={row.nodeId === undefined}
+        data-testid={'mighty-progress-row-' + row.index} onClick={() => { if (row.nodeId) onReveal(row.nodeId); }}>
+        <span className={'flow-outline-mark state-' + row.state} aria-hidden="true"><ProgressMark state={row.state} /></span>
+        <span className="flow-outline-text">{row.text}</span>
+        <span className="flow-head-spacer" />
+        <ProgressTime startedAt={row.startedAt} endedAt={row.endedAt} ticking={row.state === 'current' && running} />
+      </button>
+    ))}
+  </>;
+}
+
 /**
  * The role view's progress panel (macOS MightyGraphProgressPanel, Core FlowSteps.Progress), over the diagram's top-left corner where it stays while
  * the diagram scrolls under it: the request in view ("요청 27" and its first line) with its state, then its plan — every step with its mark (done, the
@@ -216,8 +246,11 @@ export function ProgressPanel({ paneId, progress, onReveal, narrow = false }: { 
   const focusIndex = focus?.index;
   useEffect(() => {
     if (collapsed || focusIndex === undefined) return;
-    scrollRowIntoView(rowsRef.current, rowsRef.current?.querySelector<HTMLElement>(`[data-testid="mighty-progress-row-${focusIndex}"]`) ?? null);
-  }, [collapsed, focusIndex, paneId, progress.heading]);
+    const list = rowsRef.current;
+    const target = list?.querySelector<HTMLElement>(`[data-testid="mighty-progress-row-${focusIndex}"]`)
+      ?? list?.querySelector<HTMLElement>(`[data-group="${focusIndex}"]`);
+    scrollRowIntoView(list, target ?? null);
+  }, [collapsed, focusIndex, paneId, progress.requestNodeId]);
   return (
     <section className="mighty-progress" data-testid="mighty-progress" data-collapsed={collapsed ? '' : undefined} aria-label={progress.title + ' ' + progress.heading}
       onPointerDown={(event) => event.stopPropagation()}>
@@ -249,14 +282,9 @@ export function ProgressPanel({ paneId, progress, onReveal, narrow = false }: { 
       )}
       {!collapsed && progress.rows.length > 0 && (
         <div className="flow-outline-rows mighty-progress-rows" ref={rowsRef} data-testid="mighty-progress-rows">
-          {progress.rows.map((row) => (
-            <button key={row.index} type="button" className={'flow-outline-row state-' + row.state} title={row.text} disabled={row.nodeId === undefined}
-              data-testid={'mighty-progress-row-' + row.index} onClick={() => { if (row.nodeId) onReveal(row.nodeId); }}>
-              <span className={'flow-outline-mark state-' + row.state} aria-hidden="true"><ProgressMark state={row.state} /></span>
-              <span className="flow-outline-text">{row.text}</span>
-              <span className="flow-head-spacer" />
-              <ProgressTime startedAt={row.startedAt} endedAt={row.endedAt} ticking={row.state === 'current' && progress.running} />
-            </button>
+          {progress.rows.map(step => (
+            <ProgressGroup key={progress.requestNodeId + ':' + step.index + ':' + step.nodeId}
+              step={step} running={progress.running} onReveal={onReveal} />
           ))}
           {progress.hidden > 0 && progress.more && <div className="flow-outline-more" data-testid="mighty-progress-more">{progress.more}</div>}
         </div>

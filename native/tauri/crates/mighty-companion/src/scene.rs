@@ -63,7 +63,7 @@ pub const PROGRESS_FOLD: &str = "progress-fold";
 /// MC-87: the chevron at the right of the task bubble's heading that folds the bubble to it.
 pub const TASK_FOLD: &str = "task-fold";
 /// The fold's chevron column at the right of the task bubble's heading, and the gap before it.
-const TASK_CHEVRON: f64 = 9.0;
+const FOLD_CHEVRON: f64 = 9.0;
 const TASK_CHEVRON_GAP: f64 = 6.0;
 /// C# `DesignMetrics.Radius.Row`, `.Search`.
 const RADIUS_ROW: f64 = 8.0;
@@ -280,6 +280,25 @@ impl<'a> Painter<'a> {
         });
     }
 
+    fn fold_chevron(&mut self, right: f64, y: f64, collapsed: bool) {
+        let x = right - FOLD_CHEVRON / 2.0;
+        let (start, tip, end) = if collapsed {
+            ((x - 1.8, y - 3.5), (x + 1.8, y), (x - 1.8, y + 3.5))
+        } else {
+            ((x - 3.5, y - 1.8), (x, y + 1.8), (x + 3.5, y - 1.8))
+        };
+        let color = self.color(Token::Ink2);
+        for (from, to) in [(start, tip), (tip, end)] {
+            self.push(PetItem::Line {
+                from: PetPoint { x: from.0, y: from.1 },
+                to: PetPoint { x: to.0, y: to.1 },
+                color,
+                width: 1.5,
+                round: true,
+            });
+        }
+    }
+
     /// The task (C# `TaskContent`) inside the bubble's padding: laid out, drawn when drawing, its height returned. `room` is what a bubble
     /// of a fixed height leaves for it.
     pub fn task_content(&mut self, current: &CompanionCard, x: f64, y: f64, w: f64, room: Option<f64>) -> f64 {
@@ -295,7 +314,7 @@ impl<'a> Painter<'a> {
         let trailing = state.width.max(clock.as_ref().map_or(0.0, |c| CLOCK_ICON + CLOCK_GAP + c.width)).ceil();
         let trailing_height = state.height + clock.as_ref().map_or(0.0, |c| 2.0 + c.height);
         // MC-87: the fold's chevron stands at the very right; the state and the clock end before it.
-        let fold = TASK_CHEVRON + TASK_CHEVRON_GAP;
+        let fold = FOLD_CHEVRON + TASK_CHEVRON_GAP;
         let right = x + w - fold;
         // 15 for the mark, then 7 before the names, 7 before the spacer and 7 after it.
         let leading = (w - fold - 15.0 - 7.0 - 7.0 - 7.0 - trailing).max(1.0);
@@ -327,21 +346,7 @@ impl<'a> Painter<'a> {
                 );
                 self.put(clock, right - clock.width, line, Token::Ink2);
             }
-            // The chevron points up when the bubble is open (a press folds it) and down when folded, as the progress card's does.
-            let (chevron_x, middle) = (x + w - TASK_CHEVRON / 2.0, y + head / 2.0);
-            let tip = if current.task_collapsed { -1.8 } else { 1.8 };
-            let ink2 = self.color(Token::Ink2);
-            for (from, to) in
-                [((chevron_x - 3.5, middle - tip), (chevron_x, middle + tip)), ((chevron_x, middle + tip), (chevron_x + 3.5, middle - tip))]
-            {
-                self.push(PetItem::Line {
-                    from: PetPoint { x: from.0, y: from.1 },
-                    to: PetPoint { x: to.0, y: to.1 },
-                    color: ink2,
-                    width: 1.5,
-                    round: true,
-                });
-            }
+            self.fold_chevron(x + w, y + head / 2.0, current.task_collapsed);
             self.hits.push((PetRect::new(x + w - fold, y - 3.0, fold + 3.0, head + 6.0), TASK_FOLD.into()));
         }
         // MC-87: folded, the heading (and the pager) is all the bubble holds.
@@ -805,25 +810,11 @@ impl<'a> Painter<'a> {
             }
         }
         // The right of the heading first: the chevron, the state's pill and the spinner before it.
-        const CHEVRON: f64 = 9.0;
         let gap = metrics::SPACING_XS;
-        let chevron_x = x + w - CHEVRON / 2.0;
-        let ink2 = self.color(Token::Ink2);
-        let tip = if collapsed { -1.8 } else { 1.8 };
-        for (from, to) in
-            [((chevron_x - 3.5, middle - tip), (chevron_x, middle + tip)), ((chevron_x, middle + tip), (chevron_x + 3.5, middle - tip))]
-        {
-            self.push(PetItem::Line {
-                from: PetPoint { x: from.0, y: from.1 },
-                to: PetPoint { x: to.0, y: to.1 },
-                color: ink2,
-                width: 1.5,
-                round: true,
-            });
-        }
+        self.fold_chevron(x + w, middle, collapsed);
         let word = self.text(&progress.state_word, 10.0, 700, WIDE, 1, None, false);
         let pill_width = (word.width + 2.0 * metrics::SPACING_SM).ceil();
-        let pill_x = x + w - CHEVRON - gap - pill_width;
+        let pill_x = x + w - FOLD_CHEVRON - gap - pill_width;
         let soft = paint(self.palette[status_soft(&progress.status)], 1.0);
         self.fill(PetRect::new(pill_x, middle - PILL_HEIGHT / 2.0, pill_width, PILL_HEIGHT), PILL_HEIGHT / 2.0, soft);
         self.put(&word, pill_x + metrics::SPACING_SM, (middle - word.height / 2.0).round(), status_ink(&progress.status));

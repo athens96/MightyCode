@@ -613,7 +613,7 @@ fn a_running_request_without_a_current_row_says_what_is_under_way() {
     working.steps = Some(vec![fstep("1", "점검", None, "completed", Some(stamp(1.0)), Some(stamp(4.0)))]);
     let progress = steps::progress_of(0, &[working], "요청 1", &ko);
     let now = progress.now.as_ref().expect("a line under way");
-    check(now.text == "cargo test" && now.started_at == Some(at(5.0)), format!("its newest tool call: {now:?}"));
+    check(now.text == ko.get("graph.phase.test") && now.started_at == Some(at(5.0)), format!("its newest tool call: {now:?}"));
 
     // No plan and nothing recorded yet: the words for working.
     let fresh = steps::progress_of(0, &[request("r", "running", vec![], vec![])], "요청 1", &ko);
@@ -632,5 +632,5 @@ fn a_running_request_without_a_current_row_says_what_is_under_way() {
     busy.steps = Some(vec![]);
     let page = copy::progress_of(std::slice::from_ref(&busy), &ko);
     let json = page["r"].to_json();
-    check(json["now"]["text"] == "make" && json["now"]["startedAt"].is_number(), format!("the copy: {}", json["now"]));
+    check(json["now"]["text"] == ko.get("graph.phase.build") && json["now"]["startedAt"].is_number(), format!("the copy: {}", json["now"]));
 }

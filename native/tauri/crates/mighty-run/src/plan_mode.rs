@@ -487,12 +487,8 @@ impl TodoProgressTracker {
                     todo_item(meta::text(e, "content").unwrap_or(""), status, None, None)
                 })
                 .collect();
-            if list.is_empty() {
-                self.todo_write = Some(list);
-                return None;
-            }
+            self.planned = !list.is_empty();
             self.todo_write = Some(list);
-            self.planned = true;
             changed = true;
         } else if meta::text(frame, "event").is_some() {
             // agy's stream: the request's task.md, task boundaries or tool calls.
@@ -510,23 +506,29 @@ impl TodoProgressTracker {
             let Some(Value::Array(entries)) = item.and_then(|i| meta::prop(i, "items")) else {
                 return None;
             };
-            self.planned = true;
-            let mut current = false;
-            self.todo_write = Some(
-                entries
-                    .iter()
-                    .filter(|t| !clean(meta::text(t, "text"), 1024, true).is_empty())
-                    .map(|t| {
-                        let text = meta::text(t, "text").unwrap_or("");
-                        if meta::flag(t, "completed") {
-                            return todo_item(text, "completed", None, None);
+            // app-server reports an explicit current step. exec only supplies completion flags.
+            let mut inferred_current = false;
+            let list: Vec<_> = entries
+                .iter()
+                .filter(|t| !clean(meta::text(t, "text"), 1024, true).is_empty())
+                .take(MAXIMUM_TODO_ITEMS)
+                .map(|t| {
+                    let status = match meta::text(t, "status") {
+                        Some("completed") => "completed",
+                        Some("inProgress" | "in_progress") => "in_progress",
+                        Some("pending") => "pending",
+                        _ if meta::flag(t, "completed") => "completed",
+                        _ if inferred_current => "pending",
+                        _ => {
+                            inferred_current = true;
+                            "in_progress"
                         }
-                        let status = if current { "pending" } else { "in_progress" };
-                        current = true;
-                        todo_item(text, status, None, None)
-                    })
-                    .collect(),
-            );
+                    };
+                    todo_item(meta::text(t, "text").unwrap_or(""), status, None, None)
+                })
+                .collect();
+            self.planned = !list.is_empty();
+            self.todo_write = Some(list);
             changed = true;
         } else if matches!(kind, Some("tool_execution_start" | "tool_execution_update" | "tool_execution_end")) {
             // pi keeps no plan: its tool calls are the steps.

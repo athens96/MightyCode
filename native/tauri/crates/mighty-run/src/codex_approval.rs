@@ -537,7 +537,8 @@ impl CodexApprovalChannel {
                     .iter()
                     .filter_map(|step| {
                         let text = meta::text(step, "step")?;
-                        Some(json!({"text": text, "completed": meta::text(step, "status") == Some("completed")}))
+                        let status = meta::text(step, "status");
+                        Some(json!({"text": text, "completed": status == Some("completed"), "status": status}))
                     })
                     .take(MAXIMUM_TODO_ITEMS)
                     .collect();

@@ -115,6 +115,7 @@ pub struct Block {
 /// `ProgressRow(Index, NodeId, Text, State, StartedAt, EndedAt)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgressRow {
+    pub members: Vec<ProgressRow>,
     pub index: usize,
     pub node_id: Option<String>,
     pub text: String,
@@ -369,20 +370,26 @@ pub fn progress_of(runs: &[MightyGraphRun], locale: &Locale) -> IndexMap<String,
             continue;
         }
         let heading = locale.get_with("graph.timeline.requestOrdinal", &[("n", &ordinals[index].to_string())]);
-        let progress = steps::progress_of(index, shown, &heading, locale);
+        let mut details = HashMap::new();
+        let progress = steps::progress_with_details(index, shown, &heading, locale, &mut details);
         let all = steps::steps(run);
-        let rows = progress
-            .rows
-            .iter()
-            .map(|row| ProgressRow {
-                index: row.index,
-                node_id: (row.state != ProgressState::Pending).then(|| support::node_id(run, &steps::node_suffix(&all[row.index]))),
-                text: row.text.clone(),
-                state: row.state.name().into(),
-                started_at: row.started_at.as_ref().map(steps::unix_ms),
-                ended_at: row.ended_at.as_ref().map(steps::unix_ms),
-            })
-            .collect();
+        let copy = |row: &steps::ProgressRow| ProgressRow {
+            members: Vec::new(),
+            index: row.index,
+            node_id: (row.state != ProgressState::Pending).then(|| support::node_id(run, &steps::node_suffix(&all[row.index]))),
+            text: row.text.clone(),
+            state: row.state.name().into(),
+            started_at: row.started_at.as_ref().map(steps::unix_ms),
+            ended_at: row.ended_at.as_ref().map(steps::unix_ms),
+        };
+        let rows = progress.rows.iter().map(|row| {
+            let mut summary = copy(row);
+            if let Some(members) = details.get(&row.index) {
+                summary.members = members.iter().map(copy).collect();
+            }
+            summary
+        }).collect();
+        let now = progress.now.map(|n| (n.text, n.started_at.as_ref().map(steps::unix_ms)));
         let more = (progress.hidden > 0).then(|| locale.get_with("graph.progress.more", &[("count", &progress.hidden.to_string())]));
         let background = (!progress.background.is_empty()).then(|| {
             progress
@@ -415,7 +422,7 @@ pub fn progress_of(runs: &[MightyGraphRun], locale: &Locale) -> IndexMap<String,
                 request_help: locale.get("graph.progress.showRequest"),
                 background,
                 background_hidden: progress.background_hidden,
-                now: progress.now.map(|n| (n.text, n.started_at.as_ref().map(steps::unix_ms))),
+                now,
             },
         );
     }
@@ -573,21 +580,20 @@ impl ProgressCopy {
         put(&mut m, "stateWord", self.state_word.clone());
         put(&mut m, "status", self.status.clone());
         put(&mut m, "count", opt(self.count.clone()));
-        let rows = self
-            .rows
-            .iter()
-            .map(|r| {
-                let mut row = Map::new();
-                put(&mut row, "index", r.index);
-                put(&mut row, "nodeId", opt(r.node_id.clone()));
-                put(&mut row, "text", r.text.clone());
-                put(&mut row, "state", r.state.clone());
-                put(&mut row, "startedAt", opt(r.started_at));
-                put(&mut row, "endedAt", opt(r.ended_at));
-                Value::Object(row)
-            })
-            .collect();
-        put(&mut m, "rows", Value::Array(rows));
+        fn row_json(r: &ProgressRow) -> Value {
+            let mut row = Map::new();
+            put(&mut row, "index", r.index);
+            if !r.members.is_empty() {
+                put(&mut row, "members", Value::Array(r.members.iter().map(row_json).collect()));
+            }
+            put(&mut row, "nodeId", opt(r.node_id.clone()));
+            put(&mut row, "text", r.text.clone());
+            put(&mut row, "state", r.state.clone());
+            put(&mut row, "startedAt", opt(r.started_at));
+            put(&mut row, "endedAt", opt(r.ended_at));
+            Value::Object(row)
+        }
+        put(&mut m, "rows", Value::Array(self.rows.iter().map(row_json).collect()));
         put(&mut m, "hidden", self.hidden);
         put(&mut m, "more", opt(self.more.clone()));
         put(&mut m, "running", self.running);
