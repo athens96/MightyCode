@@ -44,6 +44,7 @@ function composerSessionPropsEqual(prev: { session: RunSession }, next: { sessio
   const b = next.session;
   return a === b
     || (a.id === b.id
+      && a.status === b.status
       && a.kind === b.kind
       && a.provider === b.provider
       && a.workspaceId === b.workspaceId
@@ -52,7 +53,7 @@ function composerSessionPropsEqual(prev: { session: RunSession }, next: { sessio
 
 /**
  * The agent pane's composer (spec §3). The draft lives here and is mirrored to the host once typing rests (`updateDraft`);
- * what may happen to it (send, queue, stop, a block) is the host's composer state, pushed when it changes. Enter empties the
+ * what may happen to it (send, queue, stop, a block) is the host's composer state, pushed when it changes. A confirmed send empties the
  * editor at once and the views draw the request with 전송 중 before the host answers (natural submit B1, src/pending).
  * Memoized on the static session identity fields so streaming log/graph deltas on this pane never re-render the composer.
  */
@@ -96,6 +97,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
   const unsaved = useRef<string | null>(null);
   /** The editor was typed in since the last send (a failed send gives its words back only to an editor left alone). */
   const edited = useRef(false);
+  const [accepting, setAccepting] = useState(false);
   /** MC-106: where ↑/↓ stand among the pane's earlier requests; typing (or a send) starts over from the words being typed. */
   const walk = useRef<HistoryWalk>(atDraft);
   /** The queue row flashes when a request joins it (B3). */
@@ -120,9 +122,31 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
   const usageShown = useCallback(() => setShowUsage(false), []);
   const paneId = session.id;
 
+  const [attempt, setAttempt] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [delayed, setDelayed] = useState(false);
+  const [tried, setTried] = useState(false);
   useEffect(() => {
-    bridge.call<ComposerState>('composerState', { paneId }).then((value) => { if (value) store.dispatch({ kind: 'composer', state: value }); }, () => {});
-  }, [bridge, store, paneId]);
+    if (state) return;
+    let active = true;
+    bridge.call<ComposerState>('composerState', { paneId }).then(value => {
+      if (!active || store.getState().composers[paneId]) return;
+      if (value) store.dispatch({ kind: 'composer', state: value });
+      else setLoadFailed(true);
+    }, () => { if (active) setLoadFailed(true); });
+    return () => { active = false; };
+  }, [bridge, store, paneId, attempt, !!state]);
+
+  const preparing = state?.starting || state?.checkingRuntime;
+  const phase = !state ? loadFailed ? 'failed' : 'loading' : accepting ? 'sending' : state.blocked ? null
+    : preparing ? 'loading' : state.hold ? 'update' : null;
+  useEffect(() => {
+    setDelayed(false);
+    setTried(false);
+    if (!phase || phase === 'failed') return;
+    const timer = setTimeout(() => setDelayed(true), 10000);
+    return () => clearTimeout(timer);
+  }, [phase, attempt, paneId]);
 
   useLayoutEffect(() => {
     const element = editor.current;
@@ -231,32 +255,35 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
   }, [fill, change]);
 
   const send = useCallback(async (second: boolean, overrideText?: string) => {
-    if (sending.current) return;
+    if (!state || preparing || sending.current || state.blocked || state.attachmentsLoading) {
+      if (overrideText !== undefined) change(overrideText);
+      setTried(true);
+      return;
+    }
+    setAccepting(true);
     sending.current = true;
     setError(null);
     const sent = overrideText ?? editor.current?.value ?? text;
     const attachments = state?.attachments ?? [];
-    // The words go with the send, which sets the host's draft itself: the write still waiting is dropped, then the editor empties.
+    // The words go with the send, which sets the host's draft itself: the write still waiting is dropped, retain the local draft until receipt.
     cancelDraft();
-    setText('');
     edited.current = false;
     walk.current = atDraft;
     // The request is drawn at once when it will start now: not for a queue (the queue row says it), a Ctrl+Enter child (its own
     // pane), a slash command (the host may answer it itself) or a blocked composer.
     const clientId = newClientId();
     const words = sent.trim().length > 0 ? sent.trim() : attachments.map((a) => a.name).join(', ');
-    const drawn = !second && state?.primary === 'send' && !state.blocked && words.length > 0 && !sent.trimStart().startsWith('/');
+    const drawn = !state.hold && !second && state.primary === 'send' && !state.blocked && words.length > 0 && !sent.trimStart().startsWith('/');
     if (drawn) {
       const latestSession = store.getState().snapshot?.sessions.find((s) => s.id === paneId) ?? session;
       store.dispatch({ kind: 'pending', action: 'add', paneId, request: newPendingRequest(latestSession, clientId, words, Date.now()) });
     }
     /** Whether the request's block now shows its failure (it may have been replaced by the host's already, or never drawn). */
     const blockShowsFailure = (id: string) => (store.getState().pending[paneId] ?? []).some((request) => request.clientId === id && request.phase === 'failed');
-    /** A send that did not go gives its words back, only to an editor still empty and not typed in since. */
-    const restore = (draft: string) => {
-      if ((editor.current?.value ?? '') !== '' || edited.current || draft.length === 0) return;
+    const finishDraft = (draft: string) => {
+      if (edited.current) return;
       setText(draft);
-      writeDraft(draft);
+      if (draft) writeDraft(draft);
     };
     try {
       const result = await bridge.call<SendResult>('send', { paneId, text: sent, second, attachments: attachments.map((a) => a.id), clientId });
@@ -265,21 +292,23 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
       store.dispatch({ kind: 'pending', action: 'answer', paneId, clientId, outcome: result.outcome, entryId: result.entryId, runId: result.runId, message, at: Date.now() });
       // The host's editor after the send: empty when it went, the words back when it did not (notStarted, blocked, none), or
       // what a built-in command left there.
-      restore(result.draft);
+      const refused = result.outcome === 'notStarted' || result.outcome === 'blocked'
+        || (result.outcome === 'none' && !sent.trimStart().startsWith('/') && words.length > 0);
+      finishDraft(refused ? result.draft || sent : result.draft);
+      if (refused && !result.state.blocked && !blockShowsFailure(clientId)) setError(message);
       if (result.outcome === 'queued') flashQueue();
       setOutcome(result.outcome);
-      // A failure says itself once: in the request's block when one shows it, else in the composer's error row.
-      if (result.outcome === 'notStarted' && !blockShowsFailure(clientId)) setError(t('remote.error.startFailed'));
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : String(failure);
       store.dispatch({ kind: 'pending', action: 'fail', paneId, clientId, message, at: Date.now() });
-      restore(sent);
+      finishDraft(sent);
       setOutcome('error');
       if (!blockShowsFailure(clientId)) setError(message);
     } finally {
       sending.current = false;
+      setAccepting(false);
     }
-  }, [bridge, store, t, paneId, text, state, session, cancelDraft, writeDraft, flashQueue]);
+  }, [bridge, store, t, paneId, text, state, session, preparing, change, cancelDraft, writeDraft, flashQueue]);
   sendRef.current = send;
 
   const call = useCallback((method: string, args: Record<string, unknown> = {}) => {
@@ -463,12 +492,16 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
   const agents = state?.worktreeAgents ?? EMPTY_AGENTS;
   const runsWith = agents.find((agent) => agent.agent === state?.busySend) ?? null;
   const holdWords = state?.hold ? t('settings.cliUpdate.backgroundUpdateQueued', { provider: state.hold }) : null;
-  const placeholder = holdWords ?? t(secondSendWords(state?.placeholderKey ?? (session.kind === 'shell' ? 'composer.placeholder.shell' : 'composer.placeholder.idle'), onMac()), { agent: runsWith?.label ?? '' });
+  const status = phase === 'loading' ? t('composer.preparing') : phase === 'sending' ? t('composer.accepting')
+    : phase === 'update' ? t('composer.updating', { agent: state?.hold ?? '' }) : null;
+  const detail = phase === 'failed' ? t('composer.loadFailed') : phase === 'sending' ? t('composer.waitReceipt')
+    : phase === 'update' ? holdWords : t('composer.waitReady');
+  const placeholder = t(secondSendWords(state?.placeholderKey ?? (session.kind === 'shell' ? 'composer.placeholder.shell' : 'composer.placeholder.idle'), onMac()), { agent: runsWith?.label ?? '' });
   const primaryName = state?.primary === 'worktree' ? t('queue.runNowAgent', { agent: runsWith?.label ?? '' }) : state?.primary === 'queue' ? t('queue.add') : state?.primary === 'stop' ? t('composer.stop.name') : t('composer.send.name');
   const primaryTipBase = state?.primary === 'worktree' ? t('queue.runNowAgentHint', { agent: runsWith?.label ?? '' }) : state?.primary === 'queue' ? t('queue.addHint') : state?.primary === 'stop' ? t('composer.stop.tooltip') : t('composer.send.tooltip');
   const primaryTip = holdWords ? holdWords + '\n' + primaryTipBase : primaryTipBase;
   // In the busy split control the send button says "send" (↑): the target beside it says where to.
-  const inSplit = !!state?.busy && !!state?.pills && (state?.worktreeAgents?.length ?? 0) > 0 && (state?.primary === 'queue' || state?.primary === 'worktree');
+  const inSplit = !state?.hold && !!state?.busy && !!state?.pills && (state?.worktreeAgents?.length ?? 0) > 0 && (state?.primary === 'queue' || state?.primary === 'worktree');
   // MC-29: 비교 실행… — an agent pane that is no delegated child offers it on its send menus; the picker takes the editor's words.
   const comparable = session.kind !== 'shell' && !!state?.pills && !session.parentSessionId;
   const textRef = useRef(text);
@@ -485,18 +518,22 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
   const stopVoiceNormal = useCallback(() => voice.stopVoice(false), [voice.stopVoice]);
   const stopVoiceCancel = useCallback(() => voice.stopVoice(true), [voice.stopVoice]);
   const [sendMenu, setSendMenu] = useState(false);
+  const holdOnly = !!state?.hold && session.status !== 'running';
+  const waitingForReceipt = (phase === 'loading' || accepting) && state?.primary !== 'stop';
   const primaryButton = (
     <button
       type="button"
-      className={'composer-primary mode-' + (state?.primary ?? 'send')}
+      className={'composer-primary mode-' + (holdOnly ? 'queue' : state?.primary ?? 'send')}
       data-testid="composer-primary"
-      aria-label={primaryName}
-      title={primaryTip}
-      disabled={!state?.primaryEnabled}
+      aria-label={holdOnly ? t('queue.add') : primaryName}
+      title={holdOnly ? holdWords ?? primaryTip : primaryTip}
+      disabled={!state?.primaryEnabled || (holdOnly && state.primary === 'stop') || waitingForReceipt}
       onClick={() => primary()}
       onContextMenu={(openCompare || openLoop) && state?.primary === 'send' ? (event) => { event.preventDefault(); setSendMenu(true); } : undefined}
     >
-      {state?.primary === 'stop' ? <Icon name="square" size={11} weight={0} fill /> : inSplit ? <Icon name="arrow-up" size={15} weight={2.4} />
+      {waitingForReceipt ? <span className="composer-spinner" />
+        : holdOnly ? <Icon name="list-plus" size={14} weight={2.2} />
+        : state?.primary === 'stop' ? <Icon name="square" size={11} weight={0} fill /> : inSplit ? <Icon name="arrow-up" size={15} weight={2.4} />
         : state?.primary === 'queue' ? <Icon name="list-plus" size={14} weight={2.2} />
         : state?.primary === 'worktree' ? <Icon name="split" size={14} weight={2.2} /> : <Icon name="arrow-up" size={15} weight={2.4} />}
     </button>
@@ -511,9 +548,15 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
           {state.install && <button type="button" className="composer-text-button" title={t('tooltip.composer.installCli')} onClick={() => call('installCli')}>{t('setup.blocked.install')}</button>}
         </div>
       )}
-      {/* MC-102: a CLI updating in the background says so in the editor's placeholder and the send button's tooltip, not in a row
-          above the editor that would make it taller for a moment and shake the diagram above. */}
-      {state?.hold && <span className="visually-hidden" role="status">{holdWords}</span>}
+      {phase && (phase === 'failed' || delayed || tried) && (
+        <div className="composer-row composer-blocked" role="status">
+          <span>{detail}</span>
+          {!state && <button type="button" className="composer-text-button" onClick={() => {
+            setLoadFailed(false);
+            setAttempt(n => n + 1);
+          }}>{t('phone.files.retry')}</button>}
+        </div>
+      )}
       {state?.attachmentsLoading && !state.busy && <div className="composer-row" role="status">{t('composer.hint.attachmentsLoading')}</div>}
       {(state?.attachmentError ?? error) && (
         <div className="composer-row composer-error" data-testid="composer-error" role="alert">
@@ -571,6 +614,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
           <div className="slash-count">{t('composer.workspaceMention.count', { count: mentionRows.length })}</div>
         </div>
       )}
+      <ComposerCard paneId={paneId} kind="login" />
       <div
         className={'composer-card' + (dropping ? ' dropping' : '')}
         data-testid="composer"
@@ -639,6 +683,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
           ref={editor}
           className="composer-input"
           data-testid="composer-input"
+          aria-busy={accepting}
           rows={1}
           value={text}
           maxLength={maximumDraft}
@@ -650,7 +695,6 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
           onKeyDown={keyDown}
           onPaste={paste}
         />
-        <ComposerCard paneId={paneId} kind="login" />
         <div className="composer-toolbar">
           {state?.attachmentsAllowed !== false && (
             <button type="button" className="composer-pill compact composer-attach" aria-label={t('composer.attach.name')} title={t('tooltip.composer.attach')} disabled={state?.attachmentsLoading} onClick={() => call('pickAttachments')}><Icon name="paperclip" size={14} weight={1.75} /></button>
@@ -668,12 +712,13 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
             </button>
           )}
           {state?.pills ? <Toolbar paneId={paneId} pills={state.pills} busy={state.busy} showUsage={showUsage} onUsageShown={usageShown} resumed={state.resumed} worktreeAgents={agents} busySend={runsWith?.agent ?? null} />
-            : <span className="composer-shell-title">{t('composer.shell.title')}</span>}
+            : state && <span className="composer-shell-title">{t('composer.shell.title')}</span>}
+          {status && <span className="composer-readiness" role="status" data-phase={phase} title={detail ?? status}>{status}</span>}
           {state?.toggles && state.toggles.statusLine !== null && (
             <button type="button" className={'composer-toggle' + (state.toggles.statusLine ? ' on' : '')} aria-pressed={state.toggles.statusLine} title={t(state.toggles.statusLine ? 'composer.statusLine.hide' : 'composer.statusLine.show')}
               aria-label={t('composer.statusLine.name')} onClick={() => call('composerToggle', { which: 'statusLine' })}><Icon name="panel-bottom" size={13} weight={1.75} /></button>
           )}
-          {(state?.primary === 'queue' || state?.primary === 'worktree') && (
+          {!holdOnly && (state?.primary === 'queue' || state?.primary === 'worktree') && (
             <button type="button" className="composer-stop-small" aria-label={t('composer.stop.name')} title={t('composer.stop.tooltip')} disabled={state.stopping} onClick={() => call('stop')}><Icon name="square" size={9} weight={0} fill /></button>
           )}
           {voiceEnabled && (
@@ -691,14 +736,14 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
           {state?.worktree && !(state.busy && state.pills && state.primary === 'worktree') && (
             <button type="button" className="composer-worktree" data-testid="composer-worktree" aria-label={t('queue.worktree')} title={t(onMac() ? 'queue.worktreeHintMac' : 'queue.worktreeHint')} disabled={!state.worktreeEnabled} onClick={() => void send(true)}><Icon name="split" size={13} weight={2.2} /></button>
           )}
-          {state?.busy && state.pills && agents.length > 0 && (state.primary === 'queue' || state.primary === 'worktree') ? (
+          {inSplit ? (
             <span className="composer-send-split" data-testid="composer-send-split">
               <BusySendPill paneId={paneId} agents={agents} current={runsWith?.agent ?? null} split onCompare={openCompare} onLoop={openLoop} mac={onMac()} />
               {primaryButton}
             </span>
           ) : (
             <>
-              {state?.busy && state.pills && <BusySendPill paneId={paneId} agents={agents} current={runsWith?.agent ?? null} compact onCompare={openCompare} onLoop={openLoop} mac={onMac()} />}
+              {!state?.hold && state?.busy && state.pills && <BusySendPill paneId={paneId} agents={agents} current={runsWith?.agent ?? null} compact onCompare={openCompare} onLoop={openLoop} mac={onMac()} />}
               {primaryButton}
             </>
           )}

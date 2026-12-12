@@ -273,8 +273,8 @@ async fn send(host: &Arc<Host>, id: &str, second: bool) -> Result<SubmitReceipt,
         let holds = crate::updates::holds(host, &view.snapshot, &pane);
         let delegation = crate::delegation::window_inputs(host, &view.snapshot, &pane);
         let ui = panes::ui(&mut view, id)?;
-        if busy_run || ui.view.starting {
-            if pane.kind() != "claude" || !ui.has_content() || ui.view.starting || ui.view.attachments_loading {
+        if busy_run || holds || ui.view.starting || ui.view.queue_starting {
+            if pane.kind() != "claude" || !ui.has_content() || ui.view.starting || ui.view.queue_starting || ui.view.attachments_loading {
                 return Ok(SubmitReceipt::new("none"));
             }
             let text = ui.view.draft.clone();

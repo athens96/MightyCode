@@ -248,3 +248,24 @@
 .voice-field-mic { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); vertical-align: middle; }
 .voice-field-status { flex: 1 1 220px; min-width: 0; }
 .loop-create-label-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs); }
+
+.composer-readiness {
+  min-width: 0;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--accent);
+}
+.composer-readiness[data-phase="update"] { color: var(--wait-text); }
+.composer-spinner {
+  width: 13px;
+  height: 13px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .composer-spinner { animation: guided-spin 900ms linear infinite; }
+}

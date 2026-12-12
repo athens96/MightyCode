@@ -36,6 +36,7 @@ export interface ComposerState {
   starting: boolean;
   stopping: boolean;
   canSend: boolean;
+  checkingRuntime?: boolean;
   checkingModels: boolean;
   attachmentsLoading: boolean;
   placeholderKey: string;

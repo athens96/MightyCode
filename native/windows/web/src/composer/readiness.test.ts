@@ -1,0 +1,73 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import ko from '@locales/ko.json';
+import { ServicesContext, type AppServices } from '../app/context';
+import { Store } from '../store/store';
+import type { RunSession } from '../store/models';
+import { translator } from '../i18n/locale';
+import { Composer } from './Composer';
+import type { ComposerState } from './types';
+
+const state = {
+  paneId: 'p', kind: 'claude', attachments: [], primary: 'send', primaryEnabled: true,
+  placeholderKey: 'composer.placeholder.idle', queue: { held: [], items: [] },
+} as unknown as ComposerState;
+const session = { id: 'p', kind: 'claude', provider: 'codex', draft: '확인해줘', status: 'idle', logs: [] } as unknown as RunSession;
+const container = document.createElement('div');
+let root: ReturnType<typeof createRoot>;
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.useFakeTimers();
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+async function mount(call: (name: string) => Promise<unknown>) {
+  const store = new Store();
+  const services = { bridge: { call }, store, t: translator([ko]) } as unknown as AppServices;
+  await act(async () => root.render(createElement(ServicesContext.Provider, { value: services }, createElement(Composer, { session }))));
+  return store;
+}
+const input = () => container.querySelector('textarea')!;
+const enter = () => act(() => { input().dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' })); });
+it('keeps typing available during runtime discovery, explains Enter and recovers on the host push', async () => {
+  const call = vi.fn(async () => ({ ...state, primaryEnabled: false, checkingRuntime: true, placeholderKey: 'composer.placeholder.checkingRuntime' }));
+  const store = await mount(call);
+  expect(container.textContent).toContain('준비 중');
+  enter();
+  expect(input().value).toBe(session.draft);
+  expect(container.textContent).toContain('입력한 내용은 유지');
+  expect(call).toHaveBeenCalledTimes(1);
+  act(() => store.dispatch({ kind: 'composer', state }));
+  expect(container.textContent).not.toContain('준비 중');
+});
+it('retries a failed initial read and retains the draft until queue confirmation', async () => {
+  const held = { ...state, hold: 'Codex', busy: true, primary: 'queue' };
+  let resolve!: (value: unknown) => void;
+  const receipt = new Promise<unknown>(done => { resolve = done; });
+  const call = vi.fn().mockRejectedValueOnce(Error()).mockResolvedValueOnce(held).mockReturnValue(receipt);
+  await mount(call);
+  expect(container.textContent).toContain('불러오지 못했습니다');
+  await act(async () => container.querySelector<HTMLButtonElement>('.composer-blocked button')!.click());
+  expect(container.textContent).toContain('Codex 업데이트 중');
+  act(() => vi.advanceTimersByTime(10000));
+  expect(container.textContent).toContain('백그라운드에서 업데이트');
+  enter();
+  enter();
+  expect(input().value).toBe(session.draft);
+  expect(call.mock.calls.filter(([method]) => method === 'send')).toHaveLength(1);
+  await act(async () => resolve({ state: held, outcome: 'queued', draft: '' }));
+  expect(input().value).toBe('');
+});
+
+it('retains an unaccepted request and shows a failure', async () => {
+  const store = await mount(vi.fn().mockResolvedValue(null).mockResolvedValueOnce(state).mockRejectedValueOnce(Error('연결 끊김')));
+  await act(async () => { input().dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' })); });
+  expect(input().value).toBe(session.draft);
+  expect(store.getState().pending.p?.[0]?.phase).toBe('failed');
+});

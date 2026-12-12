@@ -290,6 +290,8 @@ pub struct ComposerState {
     pub starting: bool,
     pub stopping: bool,
     pub can_send: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub checking_runtime: bool,
     pub checking_models: bool,
     pub attachments_loading: bool,
     pub placeholder_key: &'static str,
@@ -642,7 +644,7 @@ pub fn composer_state(i: &ComposerInputs) -> ComposerState {
     // RefreshQueuedComposer (MainWindow.QueuedComposer.cs:138-144).
     // The worktree button is the second send's: a child of the pane's own agent. Another agent's is 실행 중 보내기's.
     let second = if queueable { i.window.second_send } else { ComposerSecondSend::Queue };
-    let offers_worktree = second == ComposerSecondSend::Worktree && !blank(&view.draft);
+    let offers_worktree = !i.window.background_update_holds && second == ComposerSecondSend::Worktree && !blank(&view.draft);
     let rows = run_now_rows(i);
     let mutation_block = i.window.manual_mutation_block.as_ref();
     let queue_enabled = !view.starting
@@ -660,6 +662,7 @@ pub fn composer_state(i: &ComposerInputs) -> ComposerState {
         starting: view.starting || view.queue_starting,
         stopping: view.stopping,
         can_send: refreshed.can_send,
+        checking_runtime: !busy && i.runtime.is_none() && pane.kind() == "claude" && i.window.remote_block.is_none(),
         checking_models: view.checking_models,
         attachments_loading: view.attachments_loading,
         placeholder_key: refreshed.placeholder_key,
