@@ -1,4 +1,6 @@
 //! MC-1. An opt-in, outbound-only transport. One private conversation and one active request per desktop.
+#[cfg(test)]
+mod delivery_tests;
 mod gateway;
 #[cfg(test)]
 mod privacy_tests;
@@ -204,25 +206,26 @@ impl Job {
         if !matches!(status, "running" | "blocked") {
             return false;
         }
-        let request = self.pending(host);
+        self.notify_pending(self.pending(host), cfg, http).await;
+        true
+    }
+    async fn notify_pending(&mut self, request: Option<ToolPermissionRequest>, cfg: &Config, http: &dyn HttpsSend) {
         if self.card.as_ref().map(|c| &c.request) != request.as_ref() {
             self.card = None;
             if let Some(r) = request {
                 if self.desktop_only.as_ref() == Some(&r.id) {
-                    return true;
+                    return;
                 }
                 let id = r.id.clone();
                 if let Some(card) = Card::make(r) {
                     if cfg.send(http, &format!("{} · {}", self.alias, card.text), card.buttons()).await {
                         self.card = Some(card);
                     }
-                } else {
-                    cfg.send(http, "Review this request on the desktop.", vec![]).await;
+                } else if cfg.send(http, "Review this request on the desktop.", vec![]).await {
                     self.desktop_only = Some(id);
                 }
             }
         }
-        true
     }
 }
 
