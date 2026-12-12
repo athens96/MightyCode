@@ -712,7 +712,7 @@ pub fn mac_step_body(item: &ComputerUseItem) -> Option<String> {
     let skill_cmd = format!(
         "mighty_tmp=\"$(mktemp -d)\" && ( trap 'rm -rf \"$mighty_tmp\"' EXIT; \
          git init -q \"$mighty_tmp/repo\" && \
-         git -C \"$mighty_tmp/repo\" fetch -q --depth 1 --filter=blob:none {repo} {sha} && \
+         git -C \"$mighty_tmp/repo\" fetch -q --depth 1 {repo} {sha} && \
          git -C \"$mighty_tmp/repo\" checkout -q FETCH_HEAD -- {subpath} && \
          mighty_src=\"$mighty_tmp/repo\"/{subpath} && [ -f \"$mighty_src/SKILL.md\" ] && \
          [ -z \"$(find \"$mighty_src\" -type l | head -n 1)\" ] && {} )",
@@ -790,7 +790,7 @@ pub fn windows_step_body(item: &ComputerUseItem) -> Option<String> {
     let skill_cmd = format!(
         "$tmp = Join-Path ([IO.Path]::GetTempPath()) ('mighty-skill-' + [Guid]::NewGuid().ToString('N')); \
          try {{ git init -q (Join-Path $tmp 'repo'); if ($LASTEXITCODE -ne 0) {{ throw 'git init failed' }}; \
-         git -C (Join-Path $tmp 'repo') fetch -q --depth 1 --filter=blob:none {repo} {sha}; if ($LASTEXITCODE -ne 0) {{ throw 'git fetch failed' }}; \
+         git -C (Join-Path $tmp 'repo') fetch -q --depth 1 {repo} {sha}; if ($LASTEXITCODE -ne 0) {{ throw 'git fetch failed' }}; \
          git -C (Join-Path $tmp 'repo') checkout -q FETCH_HEAD -- {subpath_git}; if ($LASTEXITCODE -ne 0) {{ throw 'git checkout failed' }}; \
          $src = Join-Path (Join-Path $tmp 'repo') {subpath}; if (-not (Test-Path -LiteralPath (Join-Path $src 'SKILL.md'))) {{ throw ('missing SKILL.md: ' + $src) }}; \
          if (Get-ChildItem -LiteralPath $src -Recurse -Force | Where-Object {{ $_.Attributes -band [IO.FileAttributes]::ReparsePoint }}) {{ throw ('refusing symlink in skill source: ' + $src) }}; \

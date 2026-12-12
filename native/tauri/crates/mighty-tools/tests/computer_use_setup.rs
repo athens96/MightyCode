@@ -150,7 +150,10 @@ fn macos_and_windows_install_scripts_place_multi_agent_skills_safely_without_lat
     assert!(rendered_mac.contains("CUA_DRIVER_RS_TELEMETRY_ENABLED='false'"));
     assert!(rendered_mac.contains("CUA_TELEMETRY='0'"));
     assert!(rendered_mac.contains("DO_NOT_TRACK='1'"));
-    assert!(rendered_mac.contains("--filter=blob:none"));
+    // A partial clone fetched by URL has no remote to fetch its blobs from, so `checkout -- <subpath>` failed with
+    // "unable to read sha1 file" and no skill was installed: the skill fetch takes the blobs of its one commit.
+    assert!(rendered_mac.contains("fetch -q --depth 1 "));
+    assert!(!rendered_mac.contains("--filter=blob:none"));
     assert!(rendered_mac.contains("libs/cua-driver/rust/Skills/cua-driver"));
     assert!(rendered_mac.contains("SKILL.md"));
     assert!(rendered_mac.contains("umask 077"));
@@ -181,7 +184,10 @@ fn macos_and_windows_install_scripts_place_multi_agent_skills_safely_without_lat
     assert!(rendered_win.contains("$env:CUA_DRIVER_RS_VERSION = '0.73.1'"));
     assert!(rendered_win.contains("CUA_DRIVER_RS_TELEMETRY_ENABLED = 'false'"));
     assert!(rendered_win.contains("CUA_TELEMETRY = '0'"));
-    assert!(rendered_win.contains("--filter=blob:none"));
+    // A partial clone fetched by URL has no remote to fetch its blobs from, so `checkout -- <subpath>` failed with
+    // "unable to read sha1 file" and no skill was installed: the skill fetch takes the blobs of its one commit.
+    assert!(rendered_win.contains("fetch -q --depth 1 "));
+    assert!(!rendered_win.contains("--filter=blob:none"));
     assert!(rendered_win.contains("SKILL.md"));
     assert!(rendered_win.contains("ReparsePoint"), "Windows script must guard against symlink/reparse points");
     assert!(rendered_win.contains(".claude\\skills"));
