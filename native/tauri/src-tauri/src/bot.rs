@@ -712,7 +712,7 @@ fn may_ask(host: &Arc<Host>, caller: &str, handle: &str) -> Result<String, AskRe
     Ok(pane)
 }
 
-fn available(host: &Host, handle: &str) -> Result<(), AskRefusal> {
+pub(crate) fn available(host: &Host, handle: &str) -> Result<(), AskRefusal> {
     // MC-144: 모두 멈춤.
     if crate::automation::paused() {
         return Err(AskRefusal::Failed(host.locale.get("automation.paused.skip")));
@@ -739,7 +739,7 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// The words of the pane's latest request (its last `user` entry), trimmed.
-fn latest_request(logs: &[mighty_core::model::LogEntry]) -> Option<&str> {
+pub(crate) fn latest_request(logs: &[mighty_core::model::LogEntry]) -> Option<&str> {
     logs.iter().rev().find(|e| e.kind() == "user").map(|e| e.text().trim())
 }
 
@@ -755,7 +755,7 @@ pub(crate) fn is_answering_a_bot(pane_id: &str, prompt: &str) -> bool {
 }
 
 /// The bot pane's state as the control API names it (`idle`, `running`, `blocked`, `done`, `failed`, `stopped`); None when it is gone.
-fn state(host: &Host, pane: &str) -> Option<&'static str> {
+pub(crate) fn state(host: &Host, pane: &str) -> Option<&'static str> {
     let view = host.view();
     let session = view.snapshot.session(pane)?.clone();
     Some(crate::control::pane_state(host, &view, &session).0.name())

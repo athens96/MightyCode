@@ -16,6 +16,7 @@ pub mod client;
 pub mod endpoint;
 pub mod hooks;
 pub mod server;
+mod telegram;
 #[cfg(test)]
 mod tests;
 pub mod webhooks;
@@ -88,6 +89,7 @@ pub fn start(host: &Arc<Host>) {
     let loader = host.clone();
     tauri::async_runtime::spawn(async move { webhooks::load(&loader).await });
     dispatch(host);
+    telegram::start(host);
     listen(host);
 }
 
