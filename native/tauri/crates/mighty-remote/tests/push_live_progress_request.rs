@@ -2,7 +2,9 @@
 //! whole checklist, which keeps up to 100 tasks across the session's requests.
 
 use mighty_core::graph::{FlowStep, MightyGraphRun};
-use mighty_core::model::{RunSession, TodoItem, TodoProgress, Workspace};
+use mighty_core::locale::Locale;
+use mighty_core::model::{LogEntry, RunSession, TodoItem, TodoProgress, Workspace};
+use mighty_graph::view::mobile;
 use mighty_remote::push::progress::{self, LiveProgress};
 
 fn todo(content: &str, status: &str) -> TodoItem {
@@ -94,4 +96,43 @@ fn a_pane_without_request_steps_still_reads_its_own_list() {
     let mut no_runs = pane(vec![], release_list(), Some("run-2"));
     no_runs.graph_runs = None;
     assert_eq!(progress(&no_runs).and_then(|p| p.total), Some(98));
+}
+
+/// MC-336: a request without a plan has a step per tool call; the card counts and names the steps the phone's panel folds them
+/// into, not one per call.
+#[test]
+fn the_card_counts_the_folded_steps_the_phones_panel_shows() {
+    mighty_run::strings::set_language("ko");
+    let stamp = |n: usize| format!("2026-12-12T00:00:{n:02}Z");
+    let call = |id: &str, text: &str, start: usize, status: &str| FlowStep {
+        key: Some(format!("id:activity:codex:{id}")),
+        content: Some(text.into()),
+        active_form: None,
+        status: Some(status.into()),
+        started_at: Some(stamp(start)),
+        ended_at: (status == "completed").then(|| stamp(start + 1)),
+    };
+    let run = MightyGraphRun {
+        id: Some("sample".into()),
+        status: Some("running".into()),
+        input: Some("재로그인 카드를 정리해주세요".into()),
+        root_entries: Some(vec![
+            LogEntry::new("a".into(), "assistant", "**중복 안내 제거** 화면을 확인합니다.".into(), stamp(0), None),
+            LogEntry::new("b".into(), "assistant", "**좁은 창에서 버튼 배치 검증**".into(), stamp(4), None),
+        ]),
+        steps: Some(vec![
+            call("1", "명령 · rg login", 1, "completed"),
+            call("2", "명령 · apply_patch", 2, "completed"),
+            call("3", "명령 · npm test", 5, "in_progress"),
+        ]),
+        ..Default::default()
+    };
+    let panel = mobile::progress(0, std::slice::from_ref(&run), 1, &Locale::new("ko")).unwrap();
+    let mut session = pane(vec![run], vec![], None);
+    session.todo_progress = None;
+    let live = progress(&session).unwrap();
+    assert_eq!(panel.count.as_deref(), Some("1/2"));
+    assert_eq!((live.step, live.total), (Some(2), Some(2)), "the panel's two steps, the second under way");
+    assert_eq!(live.label.as_deref(), Some("좁은 창에서 버튼 배치 검증"), "named as the panel names it");
+    assert_eq!(live.label.as_deref(), panel.rows.iter().find(|r| r.state == "current").map(|r| r.text.as_str()));
 }

@@ -439,29 +439,50 @@ fn item_text(item: &TodoItem, in_progress: bool) -> &str {
 }
 
 /// The checklist a progress push counts (MC-288): the steps of the pane's newest request, as the desktop's progress panel shows
-/// them (mighty-run `flow_steps::record`, which leaves out the tasks an earlier request left behind). The pane's own list is the
-/// whole session's, up to 100 tasks across its requests, so it would show a release's ten steps as 98 with +87 and +8 beside the
-/// card. A request with no steps recorded yet takes the pane's list only when that list is this request's (an agent whose runs
-/// record no steps, or a list not tied to a run).
+/// them (mighty-graph `steps::progress_of`, which leaves out the tasks an earlier request left behind and, MC-336, folds a request's
+/// tool calls into the steps the panel, the pet and the phone's panel name). The pane's own list is the whole session's, up to 100
+/// tasks across its requests, so it would show a release's ten steps as 98 with +87 and +8 beside the card. A request with no steps
+/// recorded yet takes the pane's list only when that list is this request's (an agent whose runs record no steps, or a list not tied
+/// to a run).
 fn request_checklist(session: &RunSession) -> Option<TodoProgress> {
     let list = session.todo_progress.as_ref();
-    let Some(request) = session.graph_runs.as_deref().unwrap_or_default().iter().rev().find(|run| !run.is_notice()) else {
+    let runs = session.graph_runs.as_deref().unwrap_or_default();
+    let Some(index) = runs.iter().rposition(|run| !run.is_notice()) else {
         return list.cloned();
     };
+    let request = &runs[index];
     if let Some(steps) = request.steps.as_deref() {
-        let items = steps
+        let progress = mighty_graph::flow::steps::progress_of(index, runs, "", &mighty_run::strings::locale());
+        let items = progress
+            .rows
             .iter()
-            .map(|step| TodoItem {
-                content: step.content.clone(),
-                status: step.status.clone(),
-                active_form: step.active_form.clone(),
-                id: step.key.clone(),
+            .map(|row| {
+                // A plan's step is pushed in its own words (the panel numbers it); a step of tool calls by the name the panel gives it.
+                let step = steps.get(row.index).filter(|step| !mighty_run::flow_steps::is_activity(step));
+                TodoItem {
+                    content: Some(step.and_then(|s| s.content.clone()).unwrap_or_else(|| row.text.clone())),
+                    status: Some(row_status(row.state).into()),
+                    active_form: step.and_then(|s| s.active_form.clone()),
+                    id: Some(row.id.clone()),
+                }
             })
             .collect();
         return Some(TodoProgress { items: Some(items), run_id: request.id.clone() });
     }
     let ours = |run_id: &str| request.id.as_deref() == Some(run_id) || request.source_run_id.as_deref() == Some(run_id);
     list.filter(|list| list.run_id.as_deref().is_none_or(ours)).cloned()
+}
+
+/// A panel row's state as a checklist status: a step that stopped or failed is neither done nor still to come.
+fn row_status(state: mighty_graph::flow::steps::ProgressState) -> &'static str {
+    use mighty_graph::flow::steps::ProgressState;
+    match state {
+        ProgressState::Done => "completed",
+        ProgressState::Current => "in_progress",
+        ProgressState::Pending => "pending",
+        ProgressState::Stopped => "stopped",
+        ProgressState::Failed => "failed",
+    }
 }
 
 fn todo_metrics(todos: Option<&TodoProgress>) -> Option<TodoMetrics> {
@@ -488,15 +509,15 @@ fn todo_metrics(todos: Option<&TodoProgress>) -> Option<TodoMetrics> {
                         .or_else(|| item.content.as_deref().filter(|s| !s.trim().is_empty()));
                 }
             }
-            _ => {
-                if next_pending_raw.is_none() {
-                    next_pending_raw = item
-                        .active_form
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| item.content.as_deref().filter(|s| !s.trim().is_empty()));
-                }
+            "pending" if next_pending_raw.is_none() => {
+                next_pending_raw = item
+                    .active_form
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| item.content.as_deref().filter(|s| !s.trim().is_empty()));
             }
+            // A later pending step, or one that stopped or failed (MC-336), which is not the one to come.
+            _ => {}
         }
     }
     let label = active_raw.or(next_pending_raw).map(|s| sanitize_preview(s, MAX_LABEL_SCALARS)).filter(|s| !s.is_empty());
@@ -514,7 +535,7 @@ fn todo_metrics(todos: Option<&TodoProgress>) -> Option<TodoMetrics> {
     let current = items
         .iter()
         .position(|item| state_of(item) == StepState::Current)
-        .or_else(|| items.iter().position(|item| state_of(item) == StepState::Pending));
+        .or_else(|| items.iter().position(|item| item.status.as_deref().is_none_or(|s| s == "pending")));
     let current_kind = current.map(|index| kind_of(&items[index]));
     let labels = step_labels(&items[..total as usize], current.filter(|index| *index < total as usize));
     Some(TodoMetrics { step, total, percent, label, all_completed, steps, current_kind, labels })
