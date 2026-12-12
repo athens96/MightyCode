@@ -8,8 +8,7 @@
 //! When the app runs as a LaunchServices `.app` bundle, `responsible(own) == own`, and its WebKit helpers report `responsible(pid) == own`.
 //! When the bare binary is spawned from a shell or CI runner (e.g. `pwsh` on GitHub Actions `macos-latest`), macOS does not disclaim
 //! responsibility for the child, so both the app and its WebKit XPC helpers report the same ancestor responsible pid `responsible(own)`
-//! (`> 1`). Matching `own` or `responsible_root(own)` (when `> 1`) finds the helpers in both launch modes without picking up other apps'
-//! WebKit processes or launchd-owned (`pid <= 1`) ones.
+//! (`> 1`). A launcher can have its own WebKit processes, so also check that each candidate started after this host.
 //!
 //! That call is not in the SDK, so it is looked up when first needed (`dlsym`) rather than linked: a macOS without it still starts the
 //! app, and the sample then says the web processes are unknown (`web_known: false`) instead of guessing. Their parent is launchd, so the
@@ -57,8 +56,8 @@ pub fn sample() -> ProcessUsage {
 fn sample_with(responsible: Option<Responsible>) -> ProcessUsage {
     // SAFETY: plain call.
     let own = unsafe { libc::getpid() };
-    let host = usage(own).unwrap_or_default();
-    let Some(responsible) = responsible else {
+    let Some((start, host)) = usage(own) else { return ProcessUsage::default() };
+    let Some(responsible) = responsible.filter(|_| start != 0) else {
         return ProcessUsage { host, web: Usage::default(), web_processes: 0, web_known: false };
     };
     let pids = all_pids();
@@ -70,7 +69,7 @@ fn sample_with(responsible: Option<Responsible>) -> ProcessUsage {
         // SAFETY: plain call on a pid; a gone process answers -1.
         |pid| unsafe { responsible(pid) },
     );
-    let (web, count) = sum_usage(&matched, usage);
+    let (web, count) = sum_helpers(&matched, start, usage);
     ProcessUsage { host, web, web_processes: count, web_known: true }
 }
 
@@ -200,8 +199,16 @@ fn path(pid: libc::pid_t) -> String {
     String::from_utf8_lossy(&buffer[..length as usize]).into_owned()
 }
 
-/// `proc_pid_rusage`'s resident size, CPU time and wakeups; None when the process is gone or is not this user's.
-fn usage(pid: libc::pid_t) -> Option<Usage> {
+/// A helper cannot predate its host. Both times are absolute Mach ticks from the same boot.
+fn sum_helpers(pids: &[libc::pid_t], host_start: u64, mut read: impl FnMut(libc::pid_t) -> Option<(u64, Usage)>) -> (Usage, u32) {
+    sum_usage(pids, |pid| {
+        let (start, counters) = read(pid)?;
+        (start > host_start).then_some(counters)
+    })
+}
+
+/// Read the start time and counters together so they refer to the same process.
+fn usage(pid: libc::pid_t) -> Option<(u64, Usage)> {
     // SAFETY: a zeroed plain struct proc_pid_rusage fills.
     let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
     // SAFETY: RUSAGE_INFO_V2 fills a rusage_info_v2.
@@ -209,12 +216,13 @@ fn usage(pid: libc::pid_t) -> Option<Usage> {
     if read != 0 {
         return None;
     }
-    Some(Usage {
+    let counters = Usage {
         rss_bytes: info.ri_resident_size,
         cpu_ns: ticks_to_ns(info.ri_user_time.saturating_add(info.ri_system_time)),
         wakeups: Some(info.ri_interrupt_wkups),
         idle_wakeups: Some(info.ri_pkg_idle_wkups),
-    })
+    };
+    Some((info.ri_proc_start_abstime, counters))
 }
 
 /// The CPU times are in Mach time units: nanoseconds on Intel, 125/3 ns ticks on Apple silicon.
@@ -227,6 +235,18 @@ fn ticks_to_ns(ticks: u64) -> u64 {
         if ok { (info.numer, info.denom) } else { (1, 1) }
     });
     (u128::from(ticks) * u128::from(numer) / u128::from(denom)) as u64
+}
+
+#[test]
+fn shared_launcher_helpers_that_predate_the_host_do_not_count() {
+    let pids = webkit_pids(100, &[10, 20, 30, 40], |_| "com.apple.WebKit.WebContent".into(), |_| String::new(), |_| 5);
+    let expected = Usage { rss_bytes: 42, cpu_ns: 7, ..Usage::default() };
+    let result = sum_helpers(&pids, 1000, |pid| match pid {
+        10 | 20 | 30 => Some((900, Usage { rss_bytes: 100, ..Usage::default() })),
+        40 => Some((1001, expected)),
+        _ => None,
+    });
+    assert_eq!(result, (expected, 1));
 }
 
 #[cfg(test)]
