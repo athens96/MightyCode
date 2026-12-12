@@ -705,6 +705,11 @@ function assembleSpec(input: BuildCoreInput): LiveProgressSpec {
   if (plan.length > 0) {
     ringPercent = input.phase === 'completed' ? 100 : clampPercent(((done + current) / plan.length) * 100);
     ringText = `${input.phase === 'completed' ? plan.length : focus + 1}/${plan.length}`;
+    // A plan over 1,000 steps comes scaled to 1,000 cells: the count is the plan's own, as the progress text reads (MC-350).
+    const counted = normalizeStepTotal(input.step, input.total);
+    if (counted !== null && counted.total > plan.length) {
+      ringText = `${input.phase === 'completed' ? counted.total : counted.step}/${counted.total}`;
+    }
     // Android 16's Live Update card has no ring: its title carries the count, as the app's progress panel does.
     if (active && titleCarriesStepCount()) stepTitle = `${ringText} · ${stepTitle}`;
   }
@@ -979,10 +984,21 @@ export function buildLiveProgressFromSession(
     const before = rowsBefore(rows, hidden);
     const compact = computedTotal > MAX_COUNTED_STEPS;
     steps = stepsFromRows(rows, compact ? 0 : hidden);
+    // A plan over 1,000 steps is drawn on 1,000 cells (MC-350): the rows keep their own adjacent cells, placed where the row in
+    // progress falls on the scaled plan, so no two rows share a cell and none loses its state or its words.
+    const anchor = Math.max(0, currentRow ? rows.indexOf(currentRow) : 0);
+    const firstCell = compact
+      ? Math.max(
+          0,
+          Math.min(
+            MAX_COUNTED_STEPS - rows.length,
+            Math.round(((before + anchor) / (computedTotal - 1)) * (MAX_COUNTED_STEPS - 1)) - anchor,
+          ),
+        )
+      : before;
     // The rows have their own words: the card's step list names them as the host's push would.
     rows.forEach((row, i) => {
-      const position = compact ? Math.round(((before + i) / (computedTotal - 1)) * (MAX_COUNTED_STEPS - 1)) : before + i;
-      if (!stepLabels[position] || row === currentRow) stepLabels[position] = redactNotificationText(row.text);
+      stepLabels[firstCell + i] = redactNotificationText(row.text);
     });
     const doneSteps = steps.filter((s) => s.state === 'done').length;
     const focus = steps.findIndex((s) => s.state === 'current');
@@ -1001,15 +1017,12 @@ export function buildLiveProgressFromSession(
     const focusStep = next >= 0 ? steps[next] : undefined;
     if (phase === 'working' && focusStep) phase = phaseOfKind(focusStep.kind);
     if (compact) {
-      // The scaled list loses the rows' own states: a failed row keeps its mark at its scaled place (MC-350).
-      const scaled = resolveSteps(phase, step, computedTotal);
-      rows.forEach((row, i) => {
-        if (row.state !== 'failed') return;
-        const position = Math.round(((before + i) / (computedTotal - 1)) * (MAX_COUNTED_STEPS - 1));
-        const at = scaled[position];
-        if (at) scaled[position] = { kind: at.kind, state: 'failed' };
+      // The cells before the rows are done, the rows keep their own states (a failed one stays failed), the rest are pending.
+      const rowSteps = steps;
+      steps = Array.from({ length: MAX_COUNTED_STEPS }, (_, cell): ProgressStep => {
+        if (cell < firstCell) return { kind: 'work', state: 'done' };
+        return rowSteps[cell - firstCell] ?? { kind: 'work', state: 'pending' };
       });
-      steps = scaled;
     }
     startedAtMs = rows[0]?.startedAt;
   } else if (detail?.verify && (detail.verify.status === 'running' || detail.verify.status === 'repairing')) {

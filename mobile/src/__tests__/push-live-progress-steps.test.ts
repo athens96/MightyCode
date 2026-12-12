@@ -542,5 +542,54 @@ test('MC-350: a plan over 1000 steps keeps its failed rows on the scaled card', 
   expect(failedAt).toBeGreaterThanOrEqual(0);
   expect(shown.filter((s) => s.state === 'failed')).toHaveLength(1);
   expect(shown.findIndex((s) => s.state === 'current')).toBe(failedAt + 1);
-  expect((spec.hiddenBefore ?? 0) + failedAt).toBe(Math.round((1991 / 4999) * 999));
+  expect((spec.hiddenBefore ?? 0) + failedAt + 1).toBe(Math.round((1992 / 4999) * 999));
+});
+
+function scaledDetail(rows: Array<{ index: number; text: string; state: string }>, hidden: number): MobileSessionDetail {
+  const detail = panelDetail(rows);
+  (detail.mighty!.runs[0]!.progress as { hidden: number }).hidden = hidden;
+  return detail;
+}
+
+test('MC-350: on a scaled plan the failed row, the row in progress and the next keep their own words and states', () => {
+  const rows = [
+    { index: 499, text: '500. 빌드', state: 'done' },
+    { index: 500, text: '501. 테스트 실행', state: 'failed' },
+    { index: 501, text: '502. 다시 고치기', state: 'current' },
+    { index: 502, text: '503. 커밋', state: 'pending' },
+  ];
+  for (const hidden of [997, 4996]) {
+    const spec = buildLiveProgressFromSession('host-1', panelState, panelSession, scaledDetail(rows, hidden))!;
+    expect(spec.stepRows).toEqual([
+      { label: '테스트 실행', state: 'failed' },
+      { label: '다시 고치기', state: 'current' },
+      { label: '커밋', state: 'pending' },
+    ]);
+    expect(spec.stepTitle).toContain('다시 고치기');
+  }
+});
+
+test('MC-350: a failed row right before the step in progress at 1001 steps keeps both', () => {
+  const spec = buildLiveProgressFromSession('host-1', panelState, panelSession, scaledDetail([
+    { index: 499, text: '500. 빌드', state: 'done' },
+    { index: 500, text: '501. 테스트 실행', state: 'failed' },
+    { index: 501, text: '502. 다시 고치기', state: 'current' },
+  ], 998))!;
+  expect(spec.steps!.some((s) => s.state === 'failed')).toBe(true);
+  expect(spec.stepRows.find((r) => r.state === 'current')?.label).toContain('다시 고치기');
+});
+
+test('MC-350: the ring and the title count the plan, not its 1000 scaled cells', () => {
+  const spec = buildLiveProgressFromSession('host-1', panelState, panelSession, scaledDetail([
+    { index: 1999, text: '2000. 테스트 실행', state: 'current' },
+    { index: 2000, text: '2001. 커밋', state: 'pending' },
+  ], 4998))!;
+  expect(spec.progressText).toBe('2000/5000');
+  expect(spec.ringText).toBe('2000/5000');
+  const edge = buildLiveProgressFromSession('host-1', panelState, panelSession, scaledDetail([
+    { index: 10, text: '11. a', state: 'done' },
+    { index: 11, text: '12. b', state: 'current' },
+    { index: 12, text: '13. c', state: 'pending' },
+  ], 998))!;
+  expect(edge.ringText).toBe('12/1001');
 });
