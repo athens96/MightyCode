@@ -135,6 +135,8 @@ struct State {
     busy: HashSet<String>,
     /// The panes whose last merge was refused for a conflict: their bar offers to ask the agent to resolve it.
     conflicts: HashSet<String>,
+    /// MC-352: the panes whose tidy-up after a loop's merge runs on its own ([`clean_up_in_background`]); 루프 완료 waits for it.
+    cleaning: HashSet<String>,
     /// How far each pane's worktree was from its base when the bar (the window's or the phone's) last read it: the phone's
     /// `worktree` counts.
     statuses: std::collections::HashMap<String, Status>,
@@ -1218,6 +1220,17 @@ async fn status_model(host: &Arc<Host>, id: &str) -> Value {
 /// tidy-up. Returns what the merge said when it did not merge (a refusal such as a conflict, or a failure); none when it merged, the
 /// checks were declined, or the pane cannot be written to (that says so itself).
 async fn merge_action(host: &Arc<Host>, id: &str, action: &str) -> Option<String> {
+    let said = merge_checked(host, id, action).await?;
+    if said.0 {
+        Box::pin(clean_up_after_merge(host, id, true)).await;
+        return None;
+    }
+    said.1
+}
+
+/// [`merge_action`] without the tidy-up: the pre-merge checks ask first, then the merge. None when the pane has no worktree or cannot be
+/// written to (that says so itself).
+async fn merge_checked(host: &Arc<Host>, id: &str, action: &str) -> Option<Said> {
     let pane = host.view().snapshot.session(id).and_then(|session| session.pane_worktree.clone())?;
     if writes_refused(host, id, &pane).await {
         return None;
@@ -1236,11 +1249,7 @@ async fn merge_action(host: &Arc<Host>, id: &str, action: &str) -> Option<String
         said = merge_pane(host, id, &pane, commit_first).await;
     })
     .await;
-    if said.0 {
-        Box::pin(clean_up_after_merge(host, id, true)).await;
-        return None;
-    }
-    said.1
+    Some(said)
 }
 
 /// 충돌 해결 요청: the pane's agent is asked to bring its base in and resolve the conflict (MC-206: from the loop report too). Returns
@@ -1272,26 +1281,55 @@ pub(crate) async fn merge_for_loop(host: &Arc<Host>, id: &str, ask: bool) -> Loo
         None => true,
     };
     let action = if changed { "commitMerge" } else { "merge" };
-    let said = if ask {
-        Box::pin(merge_action(host, id, action)).await
+    let said: Said = if ask {
+        Box::pin(merge_checked(host, id, action)).await.unwrap_or((false, None))
     } else {
         if writes_refused(host, id, &pane).await {
             return LoopMerge::NotMerged(None);
         }
         let mut said: Said = (false, None);
         busy(host, id, async { said = merge_pane(host, id, &pane, changed).await }).await;
-        if said.0 {
-            Box::pin(clean_up_after_merge(host, id, false)).await;
-            None
-        } else {
-            said.1
-        }
+        said
+    };
+    // MC-352: the loop answers once its branch is merged; the worktree goes on its own (removing it can take long, and it may ask).
+    let said = if said.0 {
+        clean_up_in_background(host, id, ask);
+        None
+    } else {
+        said.1
     };
     let merged = host.view().snapshot.session(id).is_none_or(|s| s.pane_worktree.as_ref().is_none_or(|p| p.merged_commit.is_some()));
     match said {
         None if merged => LoopMerge::Merged,
         Some(text) if lock(&STATE).conflicts.contains(id) => LoopMerge::Conflict(text),
         other => LoopMerge::NotMerged(other),
+    }
+}
+
+/// MC-352: [`clean_up_after_merge`] for the pane `id`, run on its own so the loop report is free as soon as the branch is merged.
+fn clean_up_in_background(host: &Arc<Host>, id: &str, ask: bool) {
+    /// The pane is no longer being tidied however the tidy-up ends.
+    struct Cleaning(String);
+    impl Drop for Cleaning {
+        fn drop(&mut self) {
+            lock(&STATE).cleaning.remove(&self.0);
+        }
+    }
+    if !lock(&STATE).cleaning.insert(id.to_string()) {
+        return;
+    }
+    let cleaning = Cleaning(id.to_string());
+    let host = host.clone();
+    tauri::async_runtime::spawn(async move {
+        let cleaning = cleaning;
+        Box::pin(clean_up_after_merge(&host, &cleaning.0, ask)).await;
+    });
+}
+
+/// MC-352: returns once no tidy-up after a loop's merge runs for the pane `id` (루프 완료 then closes what is left, not the same twice).
+pub(crate) async fn cleanup_done(id: &str) {
+    while lock(&STATE).cleaning.contains(id) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 

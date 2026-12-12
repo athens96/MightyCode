@@ -23,7 +23,7 @@ import {
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
   iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
   defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, RUBRIC_CHARS, rowChip, stateChip, type LoopAfter, toggleDraftCriterion, toggleLens,
-  formatElapsed, loopContinues, loopMergeAction, MERGE_ATTEMPTS, mergeStepActive, mergeStepLine, loopOfBotPane, loopOffersResolve, loopReview, offersDiscard, loopStages, progressLine, progressWords, verdictChip,
+  formatElapsed, loopContinues, loopMergeAction, MERGE_ATTEMPTS, mergeStepActive, mergeStepLine, loopOfBotPane, loopOffersResolve, loopReview, offersDiscard, loopStages, progressLine, progressShown, progressWords, verdictChip,
 } from './model';
 import { buildLoopReport } from './report';
 import type { LoopIteration, LoopRecord } from './types';
@@ -858,6 +858,12 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     // The row says the bot is at the conflict while the step runs; once stuck it waits to be merged again.
     expect(rowChip(step('checking'), true, t).label).toBe('loop.ui.merge.chip');
     expect(rowChip(step('stuck'), true, t).label).toBe('loop.ui.state.mergeWaiting');
+    // MC-352: a passed loop whose merge step checks the criteria again shows that progress (it ran unseen before), nothing otherwise.
+    const progress = { step: 'check', since: '2026-12-05T00:00:00Z', checks: [{ id: 'c1', state: 'running' }] };
+    expect(progressShown(step('checking'))).toBe(true);
+    expect(progressShown(step('resolving'))).toBe(false);
+    expect(progressWords({ ...step('checking'), progress } as LoopRecord, t)).toBe('loop.ui.progress.check{"done":0,"total":1}');
+    expect(progressWords({ ...step('stuck'), progress } as LoopRecord, t)).toBe('');
 
     const services = { bridge: { call: () => Promise.resolve(null) }, store: new Store(), t: (key: string) => key } as unknown as AppServices;
     const hero = (loop: LoopRecord) => renderToStaticMarkup(createElement(

@@ -3,7 +3,7 @@ import { memo } from 'react';
 import { useServices } from '../app/context';
 import { StatusGlyph } from '../shell/parts';
 import {
-  failedCriterionLabel, formatDurationMs, formatElapsed, loopStages, progressWords, sanitizeDisplayText, sinceMs,
+  failedCriterionLabel, formatDurationMs, formatElapsed, loopStages, progressShown, progressWords, sanitizeDisplayText, sinceMs,
 } from './model';
 import { planDone, type LoopRound } from './rounds';
 import type { LoopRecord } from './types';
@@ -25,7 +25,7 @@ export const LoopProgressCard = memo(function LoopProgressCard({
 }) {
   const { t } = useServices();
   const progress = loop.progress;
-  const now = useNow(loop.state === 'running' && !!progress, 1000);
+  const now = useNow(progressShown(loop) && !!progress, 1000);
   const words = progressWords(loop, t);
   if (!progress || !words) return null;
   const elapsed = sinceMs(progress.since, now);

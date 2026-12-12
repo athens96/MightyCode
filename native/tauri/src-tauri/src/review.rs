@@ -447,7 +447,7 @@ mod tests {
 
     #[test]
     fn the_model_puts_conflicts_first_counts_what_is_not_merged_and_leaves_out_what_was_dismissed() {
-        let warned = vec![crate::merge_checks::Warning { code: "checksFailed", count: 1 }];
+        let warned = vec![crate::merge_checks::Warning { code: "checksFailed", count: 1, items: vec![] }];
         let worktrees = vec![
             WorktreeSeed { merged: true, warnings: Some(warned.clone()), ..worktree(Kind::Worktree, "m", Some((0, 0))) },
             WorktreeSeed { warnings: Some(warned), ..worktree(Kind::Worktree, "r", Some((1, 2))) },

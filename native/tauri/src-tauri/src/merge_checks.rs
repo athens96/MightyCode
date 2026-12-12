@@ -131,44 +131,55 @@ pub struct Model {
 pub struct Warning {
     pub code: &'static str,
     pub count: usize,
+    /// MC-352: what it is (the checklist items left, the checks that failed or wait), for the merge's confirmation to name; the page and
+    /// the phone read the codes and counts only.
+    #[serde(skip)]
+    pub items: Vec<String>,
 }
+
+/// How many of a warning's items the merge's confirmation names before it says there are more.
+const NAMED_ITEMS: usize = 5;
 
 /// The warnings a reading holds: failing or pending checks, unresolved threads, a draft, conflicts and requested changes of an
 /// open pull request; remaining checklist items; uncommitted changes (not for 커밋하고 병합, which commits them first). A part that
 /// could not be read warns of nothing.
 pub fn warnings(model: &Model, commit_first: bool) -> Vec<Warning> {
     let mut out = vec![];
-    let mut push = |code: &'static str, count: usize| {
+    let mut push_named = |code: &'static str, count: usize, items: Vec<String>| {
         if count > 0 {
-            out.push(Warning { code, count });
+            out.push(Warning { code, count, items });
         }
+    };
+    let names = |checks: &[CheckItem], state: &str| -> Vec<String> {
+        checks.iter().filter(|c| c.state == state).map(|c| plain(&c.name)).filter(|n| !n.is_empty()).collect()
     };
     if let Ok(git) = &model.git
         && !commit_first
     {
-        push("uncommitted", git.uncommitted);
+        push_named("uncommitted", git.uncommitted, vec![]);
     }
     let open = model.pr.as_ref().is_ok_and(|pr| pr.state == "open");
     if let Ok(pr) = &model.pr
         && open
     {
-        push("draft", usize::from(pr.is_draft));
-        push("conflicts", usize::from(pr.mergeable == "conflicting"));
-        push("changesRequested", usize::from(pr.review_decision == "changesRequested"));
+        push_named("draft", usize::from(pr.is_draft), vec![]);
+        push_named("conflicts", usize::from(pr.mergeable == "conflicting"), vec![]);
+        push_named("changesRequested", usize::from(pr.review_decision == "changesRequested"), vec![]);
     }
     if let Ok(checks) = &model.checks
         && open
     {
-        push("checksFailed", checks.iter().filter(|c| c.state == "failed").count());
-        push("checksPending", checks.iter().filter(|c| c.state == "pending").count());
+        push_named("checksFailed", checks.iter().filter(|c| c.state == "failed").count(), names(checks, "failed"));
+        push_named("checksPending", checks.iter().filter(|c| c.state == "pending").count(), names(checks, "pending"));
     }
     if let Ok(threads) = &model.threads
         && open
     {
-        push("threads", threads.len());
+        push_named("threads", threads.len(), vec![]);
     }
     if let Ok(checklist) = &model.checklist {
-        push("checklist", checklist.remaining.len());
+        let items = checklist.remaining.iter().map(|item| plain(item)).filter(|item| !item.is_empty()).collect();
+        push_named("checklist", checklist.remaining.len(), items);
     }
     out
 }
@@ -212,7 +223,16 @@ pub fn warning_lines(locale: &mighty_core::locale::Locale, warnings: &[Warning])
                 "threads" => locale.get_with("git.checks.warn.threads", &[("count", &count)]),
                 _ => locale.get_with("git.checks.warn.checklist", &[("count", &count)]),
             };
-            format!("• {line}")
+            // MC-352: "남은 할 일 1개" alone does not say which: the items follow, indented, the first few of them.
+            let mut text = format!("• {line}");
+            for item in w.items.iter().take(NAMED_ITEMS) {
+                let item: String = item.chars().take(120).collect();
+                text.push_str(&format!("\n   - {item}"));
+            }
+            if w.items.len() > NAMED_ITEMS {
+                text.push_str("\n   - …");
+            }
+            text
         })
         .collect()
 }
@@ -960,6 +980,24 @@ mod tests {
         assert_eq!(lines.len(), 4);
         assert!(lines.iter().all(|line| line.starts_with("• ")));
         assert_eq!(lines[0], format!("• {}", ko.get_with("git.checks.warn.uncommitted", &[("count", "2")])));
+    }
+
+    #[test]
+    fn the_merge_confirmation_names_the_items_left_and_the_checks_that_failed() {
+        let ko = mighty_core::locale::Locale::new("ko");
+        let lines = warning_lines(&ko, &warnings(&model(), false));
+        assert_eq!(lines[1], format!("• {}\n   - ci / test", ko.get_with("git.checks.warn.checksFailed", &[("count", "1")])));
+        assert_eq!(lines[3], format!("• {}\n   - write tests", ko.get_with("git.checks.warn.checklist", &[("count", "1")])));
+        // The page and the phone get codes and counts as before, not the items.
+        assert_eq!(serde_json::to_value(&warnings(&model(), false)[3]).unwrap(), json!({ "code": "checklist", "count": 1 }));
+
+        // Many items: the first five, one line each (a newline in an item does not start a line of its own), then "…".
+        let mut many = model();
+        let remaining: Vec<String> = (1..=7).map(|n| format!("step\n{n}")).collect();
+        many.checklist = Ok(ChecklistFacts { total: 7, remaining });
+        let line = warning_lines(&ko, &warnings(&many, true)).pop().unwrap();
+        let items: Vec<&str> = line.lines().skip(1).collect();
+        assert_eq!(items, ["   - step 1", "   - step 2", "   - step 3", "   - step 4", "   - step 5", "   - …"]);
     }
 
     #[test]

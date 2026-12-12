@@ -3843,6 +3843,8 @@ pub async fn complete(host: &Arc<Host>, id: &str) -> Result<bool, String> {
     if !record.state.finished() {
         return Err(l.get("loop.host.error.notFinished"));
     }
+    // MC-352: the merge's own tidy-up may still remove the bot's worktree (and close its pane): that ends first.
+    crate::pane_worktree::cleanup_done(&record.pane_id).await;
     if let Some(pane) = own_bot_pane(host, &record)
         && !forget_bot(host, &record, &pane).await?
     {
@@ -4048,6 +4050,8 @@ pub async fn forget_from_phone(host: &Arc<Host>, id: &str, discard: bool) -> Res
     if !record.state.finished() {
         return Err(l.get("loop.host.error.notFinished"));
     }
+    // MC-352: the merge's own tidy-up may still remove the bot's worktree (and close its pane): that ends first.
+    crate::pane_worktree::cleanup_done(&record.pane_id).await;
     if let Some(pane) = own_bot_pane(host, &record) {
         if let Some(reason) = bot_held(host, &pane) {
             return Err(reason);

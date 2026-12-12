@@ -6,6 +6,7 @@ import type { Bridge } from '../bridge/bridge';
 import { ReferenceContext } from '../conversation/referenceClick';
 import type { ReferenceTarget } from '../conversation/references';
 import { useVirtualList } from '../conversation/virtualList';
+import { startVisibleInterval } from '../app/visibility';
 import { SidebarToggle } from '../dashboard/Dashboard';
 import { Icon } from '../icons/Icon';
 import { clockOf } from '../shell/reportRules';
@@ -17,7 +18,7 @@ import { LoopProgressCard } from './LoopProgressCard';
 import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero } from './LoopReportSummary';
 import {
   buildLoopFallbackOptions, drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, loopContinues, loopFallbackAgents, loopMergeAction,
-  loopOffersResolve, MAXIMUM_AGENT_NOTE_CHARS, mergeStepActive, mergeStepLine, offersDiscard, noJudgement, pauseGuideKey, pauseReasonWords, phaseWords, ranLong, sanitizeDisplayText, stateChip, stopReasonWords,
+  loopOffersResolve, MAXIMUM_AGENT_NOTE_CHARS, mergeStepActive, mergeStepLine, offersDiscard, noJudgement, pauseGuideKey, pauseReasonWords, phaseWords, progressShown, ranLong, sanitizeDisplayText, stateChip, stopReasonWords,
   supportsLoopUsageLimitFallback, whyProgressNow,
 } from './model';
 import type { WizardModel } from '../shell/botWizardRules';
@@ -297,10 +298,16 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     void bridge.call<WorktreeStatus | null>('paneWorktreeStatus', { id: loop.paneId })
       .then((value) => { if (mounted.current && activeLoopId.current === loopId) setWorktreeStatus(value ?? null); }, () => {});
   }, [bridge, loop.id, loop.paneId]);
+  // MC-352: read again as the merge step moves on (the bot resolved the conflict, the criteria were checked, it merged), and every 20 s
+  // while the report waits for a merge, as the pane's bar does: a status read before the step ended no longer holds the merge back.
+  const stepKey = `${loop.mergeStep?.stage ?? ''}:${loop.mergeStep?.attempt ?? ''}:${loop.mergeStep?.note ?? ''}:${loop.mergedCommit ?? ''}`;
   useEffect(() => {
-    if (report.review === 'open') refreshWorktree();
-    else setWorktreeStatus(null);
-  }, [refreshWorktree, report.review, botWorking]);
+    if (report.review !== 'open') {
+      setWorktreeStatus(null);
+      return undefined;
+    }
+    return startVisibleInterval(20_000, refreshWorktree, { immediate: true, runOnResume: true });
+  }, [refreshWorktree, report.review, botWorking, stepKey]);
 
   const runAction = async (kind: 'pause' | 'resume' | 'stop' | 'forget' | 'delete', method: string) => {
     if (busy) return;
@@ -493,7 +500,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   const stopLabel = pauseReasonWords(loop, t) || stopReasonWords(loop.stopReason, t);
   const whyNow = useMemo(() => whyProgressNow(loop, t), [loop, t]);
   const agentNotes = loop.agentNotes ?? EMPTY_AGENT_NOTES;
-  const checking = loop.state === 'running' && (loop.progress?.checks?.length ?? 0) > 0;
+  const checking = progressShown(loop) && (loop.progress?.checks?.length ?? 0) > 0;
   const judgements = loop.judgements ?? [];
   const latestJudgeUnavailable = judgements.length > 0 && noJudgement(judgements[judgements.length - 1]?.verdict)
     ? judgements[judgements.length - 1]

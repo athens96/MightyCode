@@ -365,9 +365,14 @@ export function runningCheck(loop: LoopRecord) {
 }
 
 /** What a running loop does, in words; '' when it is not known (paused, finished, or an app that does not tell). */
+/** MC-352: what the loop is doing is shown while it runs, and while its merge step checks the criteria again (a passed loop). */
+export function progressShown(loop: Pick<LoopRecord, 'state' | 'mergeStep'>): boolean {
+  return loop.state === 'running' || loop.mergeStep?.stage === 'checking';
+}
+
 export function progressWords(loop: LoopRecord, t: Translate): string {
   const progress = loop.progress;
-  if (!progress || loop.state !== 'running') return '';
+  if (!progress || !progressShown(loop)) return '';
   const improving = (loop.improvements ?? []).find((i) => i.outcome === 'running');
   const checks = progress.checks ?? [];
   const done = checks.filter((c) => c.state === 'passed' || c.state === 'failed').length;
