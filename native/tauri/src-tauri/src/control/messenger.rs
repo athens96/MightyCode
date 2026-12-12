@@ -5,7 +5,7 @@ mod gateway;
 #[cfg(test)]
 mod privacy_tests;
 use super::{Host, endpoint};
-use mighty_core::permission::ToolPermissionRequest;
+use mighty_core::{locale::Locale, permission::ToolPermissionRequest};
 use mighty_platform::http::{HttpsRequest, HttpsSend};
 use mighty_run::{
     plan_mode::PlanDecision,
@@ -83,6 +83,16 @@ struct Job {
     status: String,
     card: Option<Card>,
     desktop_only: Option<String>,
+    // MC-353: the desktop's language, for the notices and buttons the job sends.
+    locale: Locale,
+}
+
+/// MC-353: a pane state in the desktop's language (`gone` when the pane closed).
+fn status_text(locale: Locale, status: &str) -> String {
+    match status {
+        "running" | "blocked" | "idle" | "done" | "failed" | "stopped" | "gone" => locale.get(&format!("messenger.status.{status}")),
+        other => other.to_owned(),
+    }
 }
 
 struct Card {
@@ -104,7 +114,7 @@ fn safe(text: &str) -> bool {
 }
 
 impl Card {
-    fn make(r: ToolPermissionRequest) -> Option<Self> {
+    fn make(r: ToolPermissionRequest, locale: Locale) -> Option<Self> {
         if r.state != "pending" || !safe(&r.tool_name) {
             return None;
         }
@@ -123,9 +133,9 @@ impl Card {
             if !safe(&r.summary) {
                 return None;
             }
-            let mut labels = vec!["Deny".to_owned()];
+            let mut labels = vec![locale.get("messenger.card.deny")];
             if r.can_allow || r.can_answer_plan {
-                labels.push(if r.can_answer_plan { "Approve plan · confirm each edit" } else { "Allow once" }.to_owned());
+                labels.push(locale.get(if r.can_answer_plan { "messenger.card.approvePlan" } else { "messenger.card.allowOnce" }));
             }
             (format!("{} · {}", r.tool_name, r.summary), labels)
         };
@@ -163,7 +173,15 @@ impl Job {
         let prompt = format!("[Messenger {}] {}", uuid::Uuid::new_v4(), mighty_core::automation::outside::clean(task.trim()));
         crate::phone::directed_send(host, pane, &prompt).await.ok()?;
         crate::automation::chain::sent(pane, &prompt, true);
-        Some(Self { pane: pane.clone(), prompt, alias: alias.to_owned(), status: String::new(), card: None, desktop_only: None })
+        Some(Self {
+            pane: pane.clone(),
+            prompt,
+            alias: alias.to_owned(),
+            status: String::new(),
+            card: None,
+            desktop_only: None,
+            locale: host.locale,
+        })
     }
     fn current(&self, host: &Host) -> bool {
         host.view().snapshot.session(&self.pane).and_then(|p| crate::bot::latest_request(p.logs())) == Some(self.prompt.as_str())
@@ -196,11 +214,11 @@ impl Job {
             if self.status.is_empty() && status == "running" {
                 return true;
             }
-            cfg.send(http, "Task changed. Check the desktop.", vec![]).await;
+            cfg.send(http, &self.locale.get("messenger.taskChanged"), vec![]).await;
             return false;
         }
         if status != self.status {
-            cfg.send(http, &format!("{} · {status}", self.alias), vec![]).await;
+            cfg.send(http, &format!("{} · {}", self.alias, status_text(self.locale, status)), vec![]).await;
             self.status = status.into();
         }
         if !matches!(status, "running" | "blocked") {
@@ -217,11 +235,11 @@ impl Job {
                     return;
                 }
                 let id = r.id.clone();
-                if let Some(card) = Card::make(r) {
+                if let Some(card) = Card::make(r, self.locale) {
                     if cfg.send(http, &format!("{} · {}", self.alias, card.text), card.buttons()).await {
                         self.card = Some(card);
                     }
-                } else if cfg.send(http, "Review this request on the desktop.", vec![]).await {
+                } else if cfg.send(http, &self.locale.get("messenger.reviewOnDesktop"), vec![]).await {
                     self.desktop_only = Some(id);
                 }
             }
@@ -288,7 +306,7 @@ pub(super) fn start(host: &Arc<Host>, platform: &mighty_platform::Platform) {
                         .call(
                             http,
                             "answerCallbackQuery",
-                            json!({"callback_query_id":item["callback_query"]["id"],"text":if ok{"Answered"}else{"Expired"}}),
+                            json!({"callback_query_id":item["callback_query"]["id"],"text":host.locale.get(if ok{"messenger.answered"}else{"messenger.expired"})}),
                         )
                         .await;
                     continue;
@@ -301,15 +319,15 @@ pub(super) fn start(host: &Arc<Host>, platform: &mighty_platform::Platform) {
                 if !paired {
                     if line.strip_prefix("/pair ") == Some(&code) && now - started < 600 {
                         paired = true;
-                        config.send(http, "Paired. /run <target> <task>", vec![]).await;
+                        config.send(http, &host.locale.get_with("messenger.paired", &[("command", "/run")]), vec![]).await;
                     }
                 } else if job.is_none() {
                     job = Job::begin(&host, &config, line).await;
                     if job.is_none() {
-                        config.send(http, "Check the target and its availability.", vec![]).await;
+                        config.send(http, &host.locale.get("messenger.checkTarget"), vec![]).await;
                     }
                 } else {
-                    config.send(http, "A task is active.", vec![]).await;
+                    config.send(http, &host.locale.get("messenger.taskActive"), vec![]).await;
                 }
             }
             if let Some(j) = job.as_mut()
@@ -324,6 +342,27 @@ pub(super) fn start(host: &Arc<Host>, platform: &mighty_platform::Platform) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    pub(super) fn en() -> Locale {
+        Locale::new("en")
+    }
+    #[test]
+    fn notices_and_buttons_follow_the_desktop_language() {
+        let ko = Locale::new("ko");
+        let mut r = ToolPermissionRequest::new("a", "b", "c", "Bash", "{}", "Build");
+        r.can_allow = true;
+        let card = Card::make(r, ko).unwrap();
+        assert_eq!(card.choices, [ko.get("messenger.card.deny"), ko.get("messenger.card.allowOnce")]);
+        assert_ne!(card.choices[0], "Deny");
+        for key in ["taskChanged", "reviewOnDesktop", "answered", "expired", "paired", "checkTarget", "taskActive"] {
+            let key = format!("messenger.{key}");
+            assert_ne!(ko.get(&key), key);
+            assert_ne!(ko.get(&key), en().get(&key));
+        }
+        assert!(ko.get_with("messenger.paired", &[("command", "!run")]).contains("!run"));
+        assert_eq!(status_text(en(), "blocked"), en().get("messenger.status.blocked"));
+        assert_ne!(status_text(ko, "running"), "running");
+        assert_eq!(status_text(ko, "unknown"), "unknown");
+    }
     #[test]
     fn direct_sender_and_chat_must_both_match() {
         let c = Config { token: String::new(), user: 41, gateway: None, targets: HashMap::new() };
@@ -338,14 +377,14 @@ mod tests {
         let mut plan = ToolPermissionRequest::new("a", "run", "tool", "ExitPlanMode", r#"{"plan":"Build tests"}"#, "Build tests");
         plan.can_allow = false;
         plan.can_answer_plan = true;
-        let card = Card::make(plan).unwrap();
+        let card = Card::make(plan, en()).unwrap();
         assert_eq!(card.choices, ["Deny", "Approve plan · confirm each edit"]);
         let payload = json!({"questions":[{"header":"Choice","question":"Which color?","multiSelect":false,
             "options":[{"label":"Blue","description":""},{"label":"Green","description":""}]}]});
         let mut question = ToolPermissionRequest::new("b", "run", "tool", "AskUserQuestion", &payload.to_string(), "");
         question.can_allow = false;
         question.can_answer_questions = true;
-        let card = Card::make(question).unwrap();
+        let card = Card::make(question, en()).unwrap();
         assert_eq!(card.choices, ["Blue", "Green"]);
         assert_eq!(card.choice(card.buttons()[1][0]["callback_data"].as_str().unwrap()), Some(1));
     }
@@ -353,14 +392,14 @@ mod tests {
     fn no_raw_input_or_replayed_choice() {
         let mut r = ToolPermissionRequest::new("a", "b", "c", "Bash", "secret raw code", "Build");
         r.can_allow = false;
-        let card = Card::make(r.clone()).unwrap();
+        let card = Card::make(r.clone(), en()).unwrap();
         assert_eq!(card.choices, ["Deny"]);
         let buttons = card.buttons();
         let data = buttons[0][0]["callback_data"].as_str().unwrap();
         assert_eq!(card.choice(data), Some(0));
-        assert_eq!(Card::make(r.clone()).unwrap().choice(data), None);
+        assert_eq!(Card::make(r.clone(), en()).unwrap().choice(data), None);
         assert!(!card.text.contains("secret"));
         r.summary = "/home/file".into();
-        assert!(Card::make(r).is_none());
+        assert!(Card::make(r, en()).is_none());
     }
 }

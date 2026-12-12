@@ -273,16 +273,16 @@ pub(super) fn start(host: &Arc<Host>, cfg: Config, code: String, http: Arc<dyn H
                         if !paired {
                             if line.strip_prefix("/pair ") == Some(&code) {
                                 paired = true;
-                                cfg.send(http, "Paired. !run <target> <task>", vec![]).await;
+                                cfg.send(http, &host.locale.get_with("messenger.paired", &[("command", "!run")]), vec![]).await;
                             }
                         } else if line.starts_with("/run ") {
                             if job.is_none() {
                                 job = Job::begin(&host, &cfg, &line).await;
                                 if job.is_none() {
-                                    cfg.send(http, "Check the target and its availability.", vec![]).await;
+                                    cfg.send(http, &host.locale.get("messenger.checkTarget"), vec![]).await;
                                 }
                             } else {
-                                cfg.send(http, "A task is active.", vec![]).await;
+                                cfg.send(http, &host.locale.get("messenger.taskActive"), vec![]).await;
                             }
                         }
                     }
@@ -291,7 +291,7 @@ pub(super) fn start(host: &Arc<Host>, cfg: Config, code: String, http: Arc<dyn H
                             continue;
                         }
                         let ok = if let Some(j) = job.as_mut() { j.decide(&host, &value).await } else { false };
-                        cfg.send(http, if ok { "Answered" } else { "Expired" }, vec![]).await;
+                        cfg.send(http, &host.locale.get(if ok { "messenger.answered" } else { "messenger.expired" }), vec![]).await;
                     }
                     _ => {}
                 }

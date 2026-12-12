@@ -6116,5 +6116,22 @@
   "bot.dryRun.folderTooLarge": "미리보기 안전 검사를 진행할 수 없습니다: {reason}",
   "bot.dryRun.noOsSandboxChip": "OS 샌드박스 없음",
   "bot.dryRun.noOsSandboxNote": "이 환경에서는 OS 수준 쓰기 차단 샌드박스를 쓸 수 없어 에이전트 읽기 전용 모드와 실행 후 검사만 적용했습니다.",
-  "bot.dryRun.externalChangesNote": "미리보기 중 폴더에서 외부 변경({count}건)이 감지되었습니다. OS 샌드박스가 에이전트 쓰기를 막았으므로 변경 내용은 되돌리지 않고 그대로 두었습니다."
+  "bot.dryRun.externalChangesNote": "미리보기 중 폴더에서 외부 변경({count}건)이 감지되었습니다. OS 샌드박스가 에이전트 쓰기를 막았으므로 변경 내용은 되돌리지 않고 그대로 두었습니다.",
+  "messenger.card.deny": "거부",
+  "messenger.card.approvePlan": "계획 승인 · 편집마다 확인",
+  "messenger.card.allowOnce": "한 번 허용",
+  "messenger.taskChanged": "작업이 바뀌었습니다. 데스크톱에서 확인하세요.",
+  "messenger.reviewOnDesktop": "이 요청은 데스크톱에서 확인하세요.",
+  "messenger.answered": "응답했습니다",
+  "messenger.expired": "만료되었습니다",
+  "messenger.paired": "페어링했습니다. {command} <대상> <작업>",
+  "messenger.checkTarget": "대상과 사용 가능 여부를 확인하세요.",
+  "messenger.taskActive": "진행 중인 작업이 있습니다.",
+  "messenger.status.running": "실행 중",
+  "messenger.status.blocked": "응답 대기",
+  "messenger.status.idle": "대기",
+  "messenger.status.done": "완료",
+  "messenger.status.failed": "실패",
+  "messenger.status.stopped": "중지됨",
+  "messenger.status.gone": "닫힘"
 }

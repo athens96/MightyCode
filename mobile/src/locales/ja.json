@@ -6116,5 +6116,22 @@
   "bot.dryRun.folderTooLarge": "安全チェックの上限を超えたためドライランを実行できません: {reason}",
   "bot.dryRun.noOsSandboxChip": "OS サンドボックスなし",
   "bot.dryRun.noOsSandboxNote": "この環境では OS の書き込みブロック用サンドボックスを利用できないため、読み取り専用モードと実行後チェックで保護しました。",
-  "bot.dryRun.externalChangesNote": "ドライラン中に外部からの変更（{count}件）を検知しました。OS サンドボックスがエージェントの書き込みを防いでいるため、そのまま残しています。"
+  "bot.dryRun.externalChangesNote": "ドライラン中に外部からの変更（{count}件）を検知しました。OS サンドボックスがエージェントの書き込みを防いでいるため、そのまま残しています。",
+  "messenger.card.deny": "拒否",
+  "messenger.card.approvePlan": "計画を承認 · 編集ごとに確認",
+  "messenger.card.allowOnce": "今回だけ許可",
+  "messenger.taskChanged": "タスクが変わりました。デスクトップで確認してください。",
+  "messenger.reviewOnDesktop": "このリクエストはデスクトップで確認してください。",
+  "messenger.answered": "応答しました",
+  "messenger.expired": "期限切れです",
+  "messenger.paired": "ペアリングしました。{command} <対象> <タスク>",
+  "messenger.checkTarget": "対象と利用可否を確認してください。",
+  "messenger.taskActive": "実行中のタスクがあります。",
+  "messenger.status.running": "実行中",
+  "messenger.status.blocked": "応答待ち",
+  "messenger.status.idle": "待機中",
+  "messenger.status.done": "完了",
+  "messenger.status.failed": "失敗",
+  "messenger.status.stopped": "停止",
+  "messenger.status.gone": "終了"
 }

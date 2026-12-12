@@ -6116,5 +6116,22 @@
   "bot.dryRun.folderTooLarge": "Dry Run cannot safely inspect this folder: {reason}",
   "bot.dryRun.noOsSandboxChip": "No OS sandbox",
   "bot.dryRun.noOsSandboxNote": "OS write-blocking sandbox is not available here; ran with agent read-only mode and post-run guard.",
-  "bot.dryRun.externalChangesNote": "Detected {count} external file change(s) during Dry Run. The OS sandbox blocked agent writes, so external changes were left untouched."
+  "bot.dryRun.externalChangesNote": "Detected {count} external file change(s) during Dry Run. The OS sandbox blocked agent writes, so external changes were left untouched.",
+  "messenger.card.deny": "Deny",
+  "messenger.card.approvePlan": "Approve plan · confirm each edit",
+  "messenger.card.allowOnce": "Allow once",
+  "messenger.taskChanged": "Task changed. Check the desktop.",
+  "messenger.reviewOnDesktop": "Review this request on the desktop.",
+  "messenger.answered": "Answered",
+  "messenger.expired": "Expired",
+  "messenger.paired": "Paired. {command} <target> <task>",
+  "messenger.checkTarget": "Check the target and its availability.",
+  "messenger.taskActive": "A task is active.",
+  "messenger.status.running": "running",
+  "messenger.status.blocked": "waiting for you",
+  "messenger.status.idle": "idle",
+  "messenger.status.done": "done",
+  "messenger.status.failed": "failed",
+  "messenger.status.stopped": "stopped",
+  "messenger.status.gone": "closed"
 }

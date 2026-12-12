@@ -6116,5 +6116,22 @@
   "bot.dryRun.folderTooLarge": "超出试运行安全检查上限，无法执行：{reason}",
   "bot.dryRun.noOsSandboxChip": "无系统沙箱",
   "bot.dryRun.noOsSandboxNote": "当前环境不支持系统级写入拦截沙箱，仅启用了代理只读模式与运行后校验。",
-  "bot.dryRun.externalChangesNote": "试运行期间检测到 {count} 处外部文件更改。系统沙箱已阻止代理写入，因此未还原外部更改。"
+  "bot.dryRun.externalChangesNote": "试运行期间检测到 {count} 处外部文件更改。系统沙箱已阻止代理写入，因此未还原外部更改。",
+  "messenger.card.deny": "拒绝",
+  "messenger.card.approvePlan": "批准计划 · 每次编辑都确认",
+  "messenger.card.allowOnce": "允许一次",
+  "messenger.taskChanged": "任务已更改。请在桌面上查看。",
+  "messenger.reviewOnDesktop": "请在桌面上处理此请求。",
+  "messenger.answered": "已回复",
+  "messenger.expired": "已过期",
+  "messenger.paired": "已配对。{command} <目标> <任务>",
+  "messenger.checkTarget": "请检查目标及其是否可用。",
+  "messenger.taskActive": "已有任务正在进行。",
+  "messenger.status.running": "运行中",
+  "messenger.status.blocked": "等待你的回复",
+  "messenger.status.idle": "空闲",
+  "messenger.status.done": "完成",
+  "messenger.status.failed": "失败",
+  "messenger.status.stopped": "已停止",
+  "messenger.status.gone": "已关闭"
 }
