@@ -315,7 +315,7 @@ jobs:
           delegation = ask("--agent-delegation-mcp")
           workspace = ask("--agent-workspace-mcp")
           print(json.dumps({"terminal": terminal, "delegation": delegation, "workspace": workspace}))
-          terminal_tools = ["run_in_terminal", "read_latest_output", "stop", "open_url", "mighty_browser_check", "list_bots", "ask_bot", "bot_answer", "create_bot", "update_bot", "bot_report"]
+          terminal_tools = ["run_in_terminal", "read_latest_output", "stop", "open_url", "mighty_browser_check", "list_bots", "ask_bot", "bot_answer", "create_bot", "update_bot", "bot_report", "ask_user"]
           six = ["delegate", "list_children", "child_status", "merge", "follow_up", "discard"]
           ws_tools = ["list_workspaces", "search_workspace", "read_workspace_file", "recent_workspace_activity", "search_bot_memory", "read_bot_skill"]
           problems = []
