@@ -83,7 +83,7 @@ const PROBE: &str = r#"(async () => {
     const card = () => document.querySelector(`[data-session-id="${login.pane}"] [data-card=login]`);
     report.loginShown = !!login.pane && !!(await until(() => card(), 15000));
     report.loginTitle = card()?.querySelector('.login-title')?.textContent ?? '';
-    card()?.querySelector('.card-icon-button')?.click();
+    card()?.querySelector('.login-dismiss')?.click();
     report.loginDismissed = !!(await until(async () => !card() && !(await host('loginState', { pane: login.pane })).kept, 10000));
   } catch (error) {
     report.error = String(error);

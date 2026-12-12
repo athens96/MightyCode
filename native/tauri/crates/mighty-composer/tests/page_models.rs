@@ -285,6 +285,13 @@ fn a_running_pane_offers_the_busy_send_choices_and_runs_now_with_the_chosen_agen
     let idle = composer::composer_state(&inputs(&idle_pane, &ws, Some(&runtime), &levels, &view, &window));
     assert!(idle.busy_send.is_none() && idle.primary == "send");
     assert_eq!(idle.placeholder_key, "composer.placeholder.idle");
+
+    let loading = composer::composer_state(&inputs(&idle_pane, &ws, None, &levels, &view, &window));
+    assert!(loading.checking_runtime && !loading.primary_enabled);
+    let updating = WindowRules { background_update_holds: true, second_send: ComposerSecondSend::Worktree, ..window };
+    let held = composer::composer_state(&inputs(&idle_pane, &ws, None, &levels, &view, &updating));
+    assert!(!held.checking_runtime && held.hold.is_some() && held.primary_enabled && !held.worktree && !held.can_send);
+    assert_eq!(held.primary, "queue");
 }
 
 /// A pane whose own agent cannot make a child in its mode (the old menu-only state) has no worktree button: its other agents are
@@ -548,10 +555,8 @@ fn web_login_cs554_lines_and_buttons() {
     );
     same(
         &running,
-        json!({ "title": l.get_with("loginRecovery.title", &[("provider", "Claude Code")]),
-                "lines": [ { "text": l.get_with("loginRecovery.resendBlockedTemplate", &[("reason", "busy")]), "tone": "wait", "busy": false },
-                           { "text": l.get("loginRecovery.autoStarted"), "tone": "ink2", "busy": false },
-                           { "text": l.get("loginRecovery.waiting"), "tone": "ink2", "busy": true } ],
+        json!({ "title": l.get_with("loginRecovery.codeTitle", &[("provider", "Claude Code")]),
+                "lines": [ { "text": l.get_with("loginRecovery.resendBlockedTemplate", &[("reason", "busy")]), "tone": "wait", "busy": false } ],
                 "url": "https://claude.ai/x", "asksForCode": true, "buttons": ["cancel", "terminal"], "loginEnabled": true, "kind": "login" }),
     );
     let terminal = cards::login_card(
@@ -559,12 +564,23 @@ fn web_login_cs554_lines_and_buttons() {
         &l,
     );
     assert_eq!(terminal.buttons, ["cancel"]);
-    assert_eq!(terminal.lines[1].text, l.get("loginRecovery.antigravityTerminal"));
+    assert_eq!(terminal.lines[0].text, l.get("loginRecovery.antigravityTerminal"));
     let failed = cards::login_card(
         &LoginInput { provider: "codex".into(), job: None, failure: Some("denied".into()), note: None, account_wait: false },
         &l,
     );
     assert_eq!(failed.buttons, ["login", "terminal", "resend"]);
+    let mut initial = LoginInput { provider: "codex".into(), job: None, failure: None, note: None, account_wait: false };
+    let idle = cards::login_card(&initial, &l);
+    assert!(idle.lines.is_empty());
+    assert_eq!(idle.title, l.get_with("loginRecovery.compact", &[("provider", "Codex CLI")]));
+    assert_eq!(idle.buttons, ["login", "resend"]);
+    let mut browser = job(false);
+    browser.asks_for_code = false;
+    initial.job = Some(browser);
+    let approving = cards::login_card(&initial, &l);
+    assert!(approving.lines.is_empty());
+    assert_eq!(approving.title, l.get_with("loginRecovery.approve", &[("provider", "Codex CLI")]));
     let waiting = cards::login_card(&LoginInput { provider: "codex".into(), job: None, failure: None, note: None, account_wait: true }, &l);
     assert!(
         !waiting.login_enabled && waiting.lines[0].text == l.get("loginRecovery.terminalPending") && waiting.buttons == ["login", "resend"]
@@ -815,6 +831,10 @@ fn the_composer_state_has_the_pages_field_names() {
     let mut value = serde_json::to_value(&state).unwrap();
     // A CLI update's hold (for `hold`) only queues, so 실행 중 보내기's agent is not in effect: its key is checked as written elsewhere.
     value["busySend"] = json!("codex");
+    let idle = self::pane("claude", "idle");
+    let loading = composer::composer_state(&inputs(&idle, &ws, None, &levels, &view, &WindowRules::default()));
+    value["checkingRuntime"] = serde_json::to_value(loading).unwrap()["checkingRuntime"].clone();
+    assert_eq!(value["checkingRuntime"], true);
     same_keys(&types, "ComposerState", &value);
     for (name, item) in [
         ("QueueHeld", &value["queue"]["held"][0]),
@@ -869,7 +889,7 @@ fn the_cards_have_the_pages_field_names() {
         provider: "claude".into(),
         job: Some(LoginJob { automatic: false, phase: "x".into(), terminal: false, url: Some("u".into()), asks_for_code: false }),
         failure: None,
-        note: None,
+        note: Some("busy".into()),
         account_wait: false,
     });
     world.status = Some(StatusLineInput {

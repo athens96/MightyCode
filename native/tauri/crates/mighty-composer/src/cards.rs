@@ -659,27 +659,29 @@ pub fn login_card(login: &LoginInput, l: &Locale) -> LoginCard {
     if let Some(note) = &login.note {
         lines.push(LoginLine { text: l.get_with("loginRecovery.resendBlockedTemplate", &[("reason", note)]), tone: "wait", busy: false });
     }
-    if let Some(job) = &login.job {
-        if job.automatic {
-            lines.push(LoginLine { text: l.get("loginRecovery.autoStarted"), tone: "ink2", busy: false });
-        }
-        let text = if job.phase == "starting" {
-            l.get("loginRecovery.starting")
-        } else if job.terminal {
-            l.get(terminal_sign_in(provider).unwrap_or("loginRecovery.waiting"))
+    let title_key = if let Some(job) = &login.job {
+        if job.phase == "starting" || job.terminal {
+            let key = if job.phase == "starting" {
+                "loginRecovery.starting"
+            } else {
+                terminal_sign_in(provider).unwrap_or("loginRecovery.waiting")
+            };
+            lines.push(LoginLine { text: l.get(key), tone: "ink2", busy: true });
+            "loginRecovery.terminalTitle"
+        } else if job.asks_for_code {
+            "loginRecovery.codeTitle"
         } else {
-            l.get("loginRecovery.waiting")
-        };
-        lines.push(LoginLine { text, tone: "ink2", busy: true });
+            "loginRecovery.approve"
+        }
     } else if let Some(failure) = &login.failure {
         lines.push(LoginLine { text: failure.clone(), tone: "wait", busy: false });
+        "loginRecovery.compact"
+    } else if pending {
+        lines.push(LoginLine { text: l.get("loginRecovery.terminalPending"), tone: "ink2", busy: false });
+        "loginRecovery.terminalTitle"
     } else {
-        lines.push(LoginLine {
-            text: l.get(if pending { "loginRecovery.terminalPending" } else { "loginRecovery.body" }),
-            tone: "ink2",
-            busy: false,
-        });
-    }
+        "loginRecovery.compact"
+    };
     let in_terminal = terminal_sign_in(provider).is_some();
     let buttons: Vec<&'static str> = match (&login.job, &login.failure) {
         (Some(_), _) if !in_terminal => vec!["cancel", "terminal"],
@@ -688,7 +690,7 @@ pub fn login_card(login: &LoginInput, l: &Locale) -> LoginCard {
         _ => vec!["login", "resend"],
     };
     LoginCard {
-        title: l.get_with("loginRecovery.title", &[("provider", mighty_core::normalize::provider_name(provider))]),
+        title: l.get_with(title_key, &[("provider", mighty_core::normalize::provider_name(provider))]),
         lines,
         url: login.job.as_ref().and_then(|j| j.url.clone()),
         asks_for_code: login.job.as_ref().is_some_and(|j| j.asks_for_code),

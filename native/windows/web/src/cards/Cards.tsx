@@ -689,34 +689,67 @@ const loginLabels: Record<string, string> = { login: 'loginRecovery.loginButton'
 const Login = memo(function Login({ card, call }: { card: LoginCard; call: Call }) {
   const { t } = useServices();
   const [code, setCode] = useState('');
-  const submit = () => { void call('loginAction', { action: 'code', code }); setCode(''); };
+  const [expanded, setExpanded] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const extras = card.buttons.filter(button => button === 'terminal' || button === 'resend');
+  const showLink = !!card.url && !card.asksForCode;
+  const act = (action: string) => {
+    setExpanded(false);
+    void call('loginAction', { action });
+  };
+  const submit = () => {
+    if (!code.trim()) return;
+    void call('loginAction', { action: 'code', code });
+    setCode('');
+  };
+  const link = <button type="button" className={'card-button' + (showLink ? ' prominent' : '')}
+    title={t('loginRecovery.openLink')} onClick={() => act('openLink')}>{t('loginRecovery.link')}</button>;
   return (
-    <div className="login-card" data-card="login" role="status">
-      <span className="login-mark" aria-hidden="true">⚠</span>
-      <div className="login-words">
+    <div className="login-card" data-card="login" onKeyDown={event => {
+      if (expanded && event.key === 'Escape') {
+        event.stopPropagation();
+        setExpanded(false);
+        toggle.current?.focus();
+      }
+    }}>
+      <div className="login-words" role="status">
         <div className="login-title">{card.title}</div>
         {card.lines.map((line, index) => (
           <div key={index} className={'login-line tone-' + line.tone}><Pending busy={line.busy} showsLabel={false} />{line.text}</div>
         ))}
-        {card.url && <button type="button" className="card-button small" title={card.url} onClick={() => void call('loginAction', { action: 'openLink' })}>{t('loginRecovery.openLink')}</button>}
-        {card.asksForCode && (
-          <>
-            <div className="login-line tone-ink2">{t('loginRecovery.codePrompt')}</div>
-            <div className="login-code">
-              <input type="password" maxLength={4096} value={code} placeholder={t('loginRecovery.codePlaceholder')} aria-label={t('loginRecovery.codePlaceholder')} onChange={(event) => setCode(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); submit(); } }} />
-              <button type="button" className="card-button small" title={t('tooltip.card.loginCodeSubmit')} onClick={submit}>{t('loginRecovery.codeSubmit')}</button>
-            </div>
-          </>
-        )}
       </div>
+      {card.asksForCode && (
+        <div className="login-code">
+          <input type="password" autoComplete="off" maxLength={4096} value={code} placeholder={t('loginRecovery.codePlaceholder')}
+            aria-label={t('loginRecovery.codePlaceholder')} title={t('loginRecovery.codePrompt')} onChange={event => setCode(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                event.stopPropagation();
+                submit();
+              }
+            }} />
+          <button type="button" className="card-button prominent" disabled={!code.trim()} onClick={submit}>{t('loginRecovery.codeSubmit')}</button>
+        </div>
+      )}
       <div className="login-buttons">
-        {card.buttons.map((button) => (
-          <button type="button" key={button} className="card-button small" disabled={button === 'login' && !card.loginEnabled} title={button === 'resend' ? t('loginRecovery.resendHelp') : undefined} onClick={() => void call('loginAction', { action: button })}>
-            {t(loginLabels[button] ?? button)}
-          </button>
-        ))}
-        <button type="button" className="card-icon-button" title={t('loginRecovery.dismiss')} aria-label={t('loginRecovery.dismiss')} onClick={() => void call('loginAction', { action: 'dismiss' })}>×</button>
+        {card.buttons.includes('login') && card.loginEnabled &&
+          <button type="button" className="card-button prominent" onClick={() => act('login')}>{t('loginRecovery.loginButton')}</button>}
+        {showLink && link}
+        {card.buttons.includes('cancel') &&
+          <button type="button" className="card-button" onClick={() => act('cancel')}>{t('loginRecovery.cancel')}</button>}
+        {(extras.length > 0 || (card.asksForCode && card.url)) &&
+          <button type="button" className="card-icon-button" ref={toggle} aria-expanded={expanded}
+            title={t('composer.more')} aria-label={t('composer.more')} onClick={() => setExpanded(!expanded)}>•••</button>}
+        <button type="button" className="card-icon-button login-dismiss" title={t('loginRecovery.dismiss')} aria-label={t('loginRecovery.dismiss')} onClick={() => act('dismiss')}>×</button>
       </div>
+      {expanded && <div className="login-options">
+        {card.url && card.asksForCode && link}
+        {extras.map(button => (
+          <button type="button" key={button} className="card-button" title={button === 'resend' ? t('loginRecovery.resendHelp') : undefined}
+            onClick={() => act(button)}>{t(loginLabels[button] ?? button)}</button>
+        ))}
+      </div>}
     </div>
   );
 });
@@ -758,7 +791,7 @@ const StatusLine = memo(function StatusLine({ card, call }: { card: StatusLineCa
   );
 });
 
-/** The cards inside the composer card: the sign-in card over the toolbar, or the status line under it. */
+/** Sign-in recovery above the composer and the status line below its toolbar. */
 export const ComposerCard = memo(function ComposerCard({ paneId, kind }: { paneId: string; kind: 'login' | 'statusLine' }) {
   const { bridge } = useServices();
   const card = usePaneStoreSelector((state) => state.cards[paneId]?.find((item) => item.kind === kind));
@@ -769,7 +802,7 @@ export const ComposerCard = memo(function ComposerCard({ paneId, kind }: { paneI
       return undefined;
     }
   }, [bridge, paneId]);
-  if (card?.kind === 'login') return <Login card={card} call={call} />;
+  if (card?.kind === 'login') return <Login key={JSON.stringify([paneId, card.title, card.buttons, card.asksForCode])} card={card} call={call} />;
   if (card?.kind === 'statusLine') return <StatusLine card={card} call={call} />;
   return null;
 });
