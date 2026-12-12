@@ -33,6 +33,18 @@ fn close_target(owner: &str, info: &Value) -> bool {
     info["type"] == "page" && (info["targetId"] != owner || info["url"].as_str().is_some_and(|u| u.starts_with("file:")))
 }
 
+/// MC-354: a connection that streams data after one handshake (WebSocket and its successors) never reaches the confirm step a
+/// paused request does (DevTools `Fetch` does not see it), so the preview takes the constructors away in every page, frame and worker.
+const NO_SOCKETS: &str = "(()=>{const refuse=function(){throw new DOMException('Blocked by Mighty Code','SecurityError')};\
+for(const name of ['WebSocket','WebSocketStream','WebTransport']){try{if(name in self)Object.defineProperty(self,name,\
+{value:refuse,writable:false,configurable:false})}catch(_){}}})()";
+
+/// MC-354: the workers that run code of their own (a dedicated worker opens sockets in its own scope; shared and service workers
+/// also live outside the tab).
+fn worker(info: &Value) -> bool {
+    matches!(info["type"].as_str(), Some("worker" | "shared_worker" | "service_worker"))
+}
+
 fn tunnel_request(header: &[u8], domain: &str) -> bool {
     header.starts_with(format!("CONNECT {domain}:443 HTTP/1.1\r\n").as_bytes())
 }
@@ -172,11 +184,26 @@ async fn drive(host: &Arc<Host>, pane: &str, ws: &str, cdp: &mut Cdp, url: &Url,
     cdp.call(session, "Network.enable", json!({}), deadline).await?;
     cdp.call(session, "Network.setBypassServiceWorker", json!({"bypass":true}), deadline).await?;
     cdp.call(session, "Network.setBlockedURLs", json!({"urls":["file:*"]}), deadline).await?;
-    cdp.call(session, "Fetch.enable", json!({"patterns":[{"urlPattern":"*"}]}), deadline).await?;
+    cdp.call(session, "Page.addScriptToEvaluateOnNewDocument", json!({"source":NO_SOCKETS}), deadline).await?;
+    // MC-354: requests are paused for the whole browser, not only the tab, so a shared or service worker's sends get the same
+    // origin check and confirm. New workers (and the tab's own dedicated workers) wait until they have lost their sockets.
+    cdp.call(None, "Fetch.enable", json!({"patterns":[{"urlPattern":"*"}]}), deadline).await?;
+    let attach = json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true});
+    cdp.call(None, "Target.setAutoAttach", attach.clone(), deadline).await?;
+    cdp.call(session, "Target.setAutoAttach", attach, deadline).await?;
     cdp.send(session, "Page.navigate", json!({"url":url.as_str()})).await?;
     while !cdp.closed() && !host.closing() && workspace(host, pane).as_deref() == Some(ws) {
-        let Some((_, event, data)) = cdp.next_event(Instant::now() + Duration::from_secs(1)).await else { continue };
+        let Some((from, event, data)) = cdp.next_event(Instant::now() + Duration::from_secs(1)).await else { continue };
         match event.as_str() {
+            "Target.attachedToTarget" => {
+                let child = data["sessionId"].as_str();
+                if worker(&data["targetInfo"]) {
+                    cdp.send(child, "Runtime.evaluate", json!({"expression":NO_SOCKETS})).await?;
+                }
+                if data["waitingForDebugger"] == true {
+                    cdp.send(child, "Runtime.runIfWaitingForDebugger", json!({})).await?;
+                }
+            }
             "Target.targetCreated" | "Target.targetInfoChanged" => {
                 let info = &data["targetInfo"];
                 if close_target(target, info) {
@@ -204,10 +231,12 @@ async fn drive(host: &Arc<Host>, pane: &str, ws: &str, cdp: &mut Cdp, url: &Url,
                         false
                     };
                 }
+                // The pause came to whichever session enabled it (the browser's, since MC-354).
+                let from = from.as_deref();
                 if allowed {
-                    cdp.send(session, "Fetch.continueRequest", json!({"requestId":data["requestId"]})).await?;
+                    cdp.send(from, "Fetch.continueRequest", json!({"requestId":data["requestId"]})).await?;
                 } else {
-                    cdp.send(session, "Fetch.failRequest", json!({"requestId":data["requestId"],"errorReason":"BlockedByClient"})).await?;
+                    cdp.send(from, "Fetch.failRequest", json!({"requestId":data["requestId"],"errorReason":"BlockedByClient"})).await?;
                 }
             }
             _ => {}
@@ -230,6 +259,18 @@ mod tests {
         assert!(close_target(owner, &tab(owner, "file:///tmp/page")));
         assert!(permits(&home, "https://example.org/redirect"));
         assert!(!permits(&home, "https://elsewhere.org/landing"));
+    }
+    #[test]
+    fn workers_lose_their_sockets_and_pages_get_the_same_script() {
+        for kind in ["worker", "shared_worker", "service_worker"] {
+            assert!(worker(&json!({"type":kind})));
+        }
+        for kind in ["page", "iframe", "browser", "other"] {
+            assert!(!worker(&json!({"type":kind})));
+        }
+        for name in ["'WebSocket'", "'WebSocketStream'", "'WebTransport'", "configurable:false", "SecurityError"] {
+            assert!(NO_SOCKETS.contains(name), "{name}");
+        }
     }
     #[test]
     fn only_the_chosen_https_origin_is_reachable() {
