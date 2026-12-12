@@ -2,7 +2,7 @@
 // with its pane, agent, branch, size and state, and the actions that already do the work (their confirmations are the host's
 // dialogs, drawn over this panel: it sits on the surface layer). Opened from the sidebar's 검토 entry, ⇧⌘R on the Mac and
 // Ctrl+Shift+R on Windows.
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices, useStoreSelector } from '../app/context';
 import { DialogLoading, DialogShell } from '../dialogs/DialogShell';
@@ -113,10 +113,16 @@ function ReviewDialog() {
   const waiting = waitingPanes(panes);
   const [selected, setSelected] = useState<string | null>(null);
   const chosen = selectedWaiting(waiting, selected);
-  useEffect(() => { if (!chosen) setSelected(null); }, [chosen]);
   const [refreshing, setRefreshing] = useState(false);
   const [working, setWorking] = useState<string | null>(null);
   const [runChanges, setRunChanges] = useState<{ paneId: string; runId: string } | null>(null);
+  const refreshButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!selected || chosen) return;
+    setSelected(null);
+    // The focused request may have disappeared. Restore a neutral control without taking focus from another dialog.
+    if (document.activeElement === document.body && !dialogs && !runChanges) refreshButton.current?.focus();
+  }, [selected, chosen, dialogs, runChanges]);
   usePageOverlay(true);
   const call = useCallback((method: string, args?: unknown) => bridge.call(method, args), [bridge]);
   const refresh = useCallback(() => {
@@ -135,7 +141,7 @@ function ReviewDialog() {
     <>
       <DialogShell kind="panel" panel="review" width={860} height={560} minWidth={560} minHeight={300} label={t('review.open')} testId="review-panel"
         layer="surface" top={dialogs === 0 && !runChanges} icon={<Icon name="list-checks" size={18} weight={1.8} />} title={t('review.open')}
-        tools={<button type="button" className="icon-button" data-testid="review-refresh" aria-label={t('review.refresh')} title={t('tooltip.review.refresh')} disabled={refreshing}
+        tools={<button ref={refreshButton} type="button" className="icon-button" data-testid="review-refresh" aria-label={t('review.refresh')} title={t('tooltip.review.refresh')} disabled={refreshing}
           onClick={refresh}><Icon name="refresh-cw" size={14} weight={2} /></button>}
         onCancel={close} closeTestId="review-close" bodyClassName="review-body" backdrop={{ 'data-page-overlay': '' }}
         status={queue ? t('review.summary', { count: queue.count + waiting.length }) : ''}>
@@ -143,13 +149,15 @@ function ReviewDialog() {
           <section className="review-waiting" aria-label={t('review.waiting')}>
             <strong>{t('review.waiting')} · {waiting.length}</strong>
             {waiting.map((pane) => (
-              <button type="button" key={pane.id} className="btn review-decision" aria-expanded={chosen?.id === pane.id}
-                onClick={() => setSelected(chosen?.id === pane.id ? null : pane.id)}>
-                <b>{workspaces?.find((w) => w.id === pane.workspaceId)?.name} · {pane.agentLabel || pane.provider} · {pane.title}</b>
-                <span>{pane.wait || pane.attention?.help}</span>
-              </button>
+              <Fragment key={pane.id}>
+                <button type="button" className="btn review-decision" aria-expanded={chosen?.id === pane.id}
+                  onClick={() => setSelected(chosen?.id === pane.id ? null : pane.id)}>
+                  <b>{workspaces?.find((w) => w.id === pane.workspaceId)?.name} · {pane.agentLabel || pane.provider} · {pane.title}</b>
+                  <span>{pane.wait || pane.attention?.help}</span>
+                </button>
+                {chosen?.id === pane.id && <Cards paneId={pane.id} requestOnly />}
+              </Fragment>
             ))}
-            {chosen && <Cards key={chosen.id} paneId={chosen.id} requestOnly />}
           </section>
         )}
         {(!waiting.length || !!queue?.items.length) && <ReviewList queue={queue} t={t} working={working} onAction={act} onChecks={(item) => openChecks(item)} />}

@@ -5719,6 +5719,7 @@
   "loop.ui.pause.usageLimitWithReset": "使用制限のため一時停止中（リセット: {reset}）",
   "loop.host.note.pausedUsageLimit": "エージェントの使用制限に達したため、ループ「{title}」を一時停止しました（リセット: {reset}）。制限が解除されるか、ループ詳細で別エージェントへの引き継ぎをオンにしてから再開してください。",
   "loop.host.note.pausedUsageLimitNoTime": "エージェントの使用制限に達したため、ループ「{title}」を一時停止しました。制限が解除されるか、ループ詳細で別エージェントへの引き継ぎをオンにしてから再開してください。",
+  "loop.ui.create.freshContext": "反復ごとに新しい会話を開始",
   "loop.ui.fallback.toggle": "使用制限に達したら別エージェントで引き継ぐ",
   "loop.ui.fallback.agent": "引き継ぐエージェント",
   "loop.ui.fallback.auto": "自動（実験室の順）",

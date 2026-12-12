@@ -5719,6 +5719,7 @@
   "loop.ui.pause.usageLimitWithReset": "因达到使用限额已暂停（重置：{reset}）",
   "loop.host.note.pausedUsageLimit": "因代理达到使用限额，已暂停循环“{title}”（重置：{reset}）。请在限额重置后恢复，或在循环详情中开启其他代理接替后继续。",
   "loop.host.note.pausedUsageLimitNoTime": "因代理达到使用限额，已暂停循环“{title}”。请在限额重置后恢复，或在循环详情中开启其他代理接替后继续。",
+  "loop.ui.create.freshContext": "每轮都从新对话开始",
   "loop.ui.fallback.toggle": "达到使用限额时由其他代理接替",
   "loop.ui.fallback.agent": "接替代理",
   "loop.ui.fallback.auto": "自动（按实验室顺序）",

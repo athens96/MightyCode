@@ -291,8 +291,11 @@ fn register_remote_loops(methods: &mut Registry) {
             let snapshot = host.runs().map(|r| r.service.snapshot()).unwrap_or_default();
             let (connection, host_workspace) =
                 host_workspace(&snapshot, workspace).ok_or_else(|| host.locale.get("remote.workspace.error.notShared"))?;
-            let keys: &[&str] =
-                if verb == "draft" { &["goal"] } else { &["agent", "model", "goal", "criteria", "limits", "improve", "judge", "rubric"] };
+            let keys: &[&str] = if verb == "draft" {
+                &["goal"]
+            } else {
+                &["agent", "model", "goal", "criteria", "limits", "improve", "judge", "rubric", "freshContext"]
+            };
             let mut body = serde_json::Map::new();
             for key in keys {
                 if let Some(value) = args.get(*key).filter(|v| !v.is_null()) {

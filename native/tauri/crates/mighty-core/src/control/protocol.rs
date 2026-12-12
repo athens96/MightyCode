@@ -168,6 +168,7 @@ pub enum Command {
         pane: String,
         goal: String,
         checks: Vec<(String, String)>,
+        fresh_context: bool,
         max_iterations: Option<u32>,
         /// MC-150: when the page warns that the loop has run long.
         warn_minutes: Option<u32>,
@@ -260,10 +261,13 @@ impl Command {
             Command::ServerStop { stop_all } => {
                 out.insert("stopAll".into(), json!(stop_all));
             }
-            Command::LoopStart { pane, goal, checks, max_iterations, warn_minutes, max_minutes, max_cost_usd } => {
+            Command::LoopStart { pane, goal, checks, fresh_context, max_iterations, warn_minutes, max_minutes, max_cost_usd } => {
                 out.insert("pane".into(), json!(pane));
                 out.insert("goal".into(), json!(goal));
                 out.insert("checks".into(), json!(checks.iter().map(|(n, c)| json!({ "name": n, "command": c })).collect::<Vec<_>>()));
+                if *fresh_context {
+                    out.insert("freshContext".into(), json!(true));
+                }
                 if let Some(n) = max_iterations {
                     out.insert("maxIterations".into(), json!(n));
                 }
@@ -522,6 +526,10 @@ pub fn parse_request(line: &[u8]) -> Result<Request, ControlError> {
                 pane: id_field(object, "pane")?,
                 goal,
                 checks,
+                fresh_context: match object.get("freshContext") {
+                    None => false,
+                    Some(value) => value.as_bool().ok_or_else(|| ControlError::bad("freshContext must be boolean"))?,
+                },
                 max_iterations: whole("maxIterations"),
                 warn_minutes: whole("warnMinutes"),
                 max_minutes: whole("maxMinutes"),
@@ -671,6 +679,7 @@ mod tests {
             Command::EventEmit { name: "release.done".into(), data: Some(r#"{"version":"0.6.3"}"#.into()) },
             Command::EventEmit { name: "release.done".into(), data: None },
             Command::LoopStart {
+                fresh_context: true,
                 pane: "p-1".into(),
                 goal: "CI 초록불까지".into(),
                 checks: vec![("test".into(), "npm test".into())],

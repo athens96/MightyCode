@@ -335,6 +335,20 @@ fn write_file(file: &std::path::Path, rounds: &BTreeMap<String, Round>) {
     }
 }
 
+/// Read only the final answer and the paths of this turn, including runs interrupted by a usage limit.
+pub fn handoff(host: &Host, id: &str, run: &str, earlier: &[String]) -> (String, Vec<String>) {
+    let Some(file) = path(host, id) else { return Default::default() };
+    let mut cache = cache();
+    let rounds = cache.rounds.entry(file.clone()).or_insert_with(|| read_file(&file));
+    let answer = rounds.get(run).map(|r| r.answer.clone()).unwrap_or_default();
+    let paths = std::iter::once(run)
+        .chain(earlier.iter().map(String::as_str))
+        .filter_map(|id| rounds.get(id))
+        .flat_map(|r| r.files.iter().map(|f| f.path.clone()))
+        .collect::<std::collections::BTreeSet<_>>();
+    (answer, paths.into_iter().collect())
+}
+
 /// The kept rounds of the loop `id`, by run id.
 pub fn load(host: &Host, id: &str) -> BTreeMap<String, Round> {
     let Some(file) = path(host, id) else { return BTreeMap::new() };

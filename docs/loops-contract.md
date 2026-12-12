@@ -3,6 +3,21 @@
 The loop skeleton of 0.7.0. The host (Rust, `native/tauri`) owns the loop; the page (`native/windows/web/src`) shows it and asks for
 actions. This file is the contract both sides build against. Design: MightyWork wiki "루프 설계: 검증의 확실성과 다각도 개선".
 
+## Fresh conversations (MC-345)
+
+The creation sheet and `mighty loop start <pane> --goal "Fix login" --check "test=npm test" --fresh-context` opt in.
+Existing records and new loops without the flag keep their conversation. With the flag, the first request also starts
+a new conversation, including in an existing CLI pane. Each build, repair and improvement clears the provider resume
+ID and session usage when the pane is reserved. A busy pane or intervening user submission cancels the fresh send.
+The pane, worktree, run history, snapshots, loop costs and usage-limit retry accounting stay in place.
+
+On subsequent turns the driver rebuilds a JSON summary from `loops.json` and the matching record in
+`loop-rounds/<id>.json`. It supplies the goal, criterion texts and statuses, previous run ID, up to 1,200 characters
+of the redacted answer and up to 40 changed paths (240 characters each), including files from earlier runs of the same
+turn. The normal repair or improvement instructions follow. Pending peer notes keep their existing non-authoritative
+format and delivery tracking. The summary excludes the full conversation and tool output. If the round is missing,
+the goal and criteria remain available.
+
 ## What a loop is
 
 A loop drives one agent pane toward a goal: it sends the goal, and after each turn the app runs the loop's checks. While a check fails
@@ -49,6 +64,7 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "judge": "auto", "judgements": [ /* oldest first */ ], "judgedBefore": 3, // MC-138; judgedBefore: refusals the person went on after
   "rubric": "- A wrong password shows an error", // MC-295: the person's rubric for the judge; absent when none or nobody judges
   "pauseReason": "judgeRejected", // why it paused itself (see States; also "usageLimit" in MC-227)
+  "freshContext": true,        // MC-345: optional, omitted when off
   "usageLimitFallback": "auto",  // MC-227: optional ("auto" | "claude" | "codex" | "gemini"); absent when off
   "limitResetsAt": "5:00 PM",    // MC-227: sanitized quota reset hint when paused for "usageLimit"
   "cutOff": { "startedAt": "…", "runs": ["…"], "costUsd": 0.1 }, // MC-230: a turn the usage limit paused; the turn that goes on takes it over
@@ -343,7 +359,7 @@ baseline keep their status and `evidence` from it (MC-274; before, a loop that s
 |---|---|---|
 | `loopList` | `{}` | `{ "enabled": bool, "loops": LoopRecord[] }` newest first, at most 50 |
 | `loopDraft` | `{ "paneId", "goal" }` | a `LoopRecord` in `draft`: its `criteria` proposed from the workspace's approved `verify` (one `verifyConfig` criterion per command, plus the browser check), each titled in plain words (MC-130: a verify one by its name, its `command` and `cwd` copied for the detail line only — it still runs the approved config by name; the browser check 화면에 오류가 없음), or without one (MC-129) the checks the folder's projects suggest as `command` criteria with their `cwd`, titled like "Rust 테스트가 모두 통과" (tests, L2; up to six suites, so a deeper app folder is not crowded out by shallower ones, and two that would read alike get their folder after the title: MC-131) then "JS/TS 타입 검사가 통과", "… 린트 검사가 통과", "Rust 빌드가 통과" (`npm run typecheck`, `npm run lint`, `cargo check`: L1, which the sheet leaves unticked while there are tests) (`npm test` where a package.json has a real test script, `cargo test` at the top-most Cargo.toml, `go test ./...`, `pytest`; root first, then up to three levels down), and its default `limits` |
-| `loopStart` | `{ "workspaceId", "agent", "model"?, "goal", "criteria": Criterion[], "limits", "improve"?: {"lenses", "rounds"}, "judge"?: "auto"\|"off"\|agent, "usageLimitFallback"?: "off"\|"auto"\|agent }` or, in a pane, `{ "paneId", "goal", "criteria", "limits" }` | the started `LoopRecord`. Starting is the person's approval of the criteria; they are locked (hash) from here |
+| `loopStart` | `{ "workspaceId", "agent", "model"?, "goal", "criteria": Criterion[], "limits", "improve"?: {"lenses", "rounds"}, "judge"?: "auto"\|"off"\|agent, "freshContext"?: boolean, "usageLimitFallback"?: "off"\|"auto"\|agent }` or, in a pane, `{ "paneId", "goal", "criteria", "limits", "freshContext"?: boolean }` | the started `LoopRecord`. Starting is the person's approval of the criteria; they are locked (hash) from here |
 | `loopSetUsageLimitFallback` | `{ "id", "fallback": null \| "off" \| "auto" \| "claude" \| "codex" \| "gemini" }` | MC-227: updates a running or paused local loop's usage-limit continuation target live (requires Settings › Labs switch ON when enabling) |
 | `loopAddNote` | `{ "id", "text", "from"?, "fromPaneId"? }` | v0.7.0: records a non-interrupting status note on a running or paused loop (`agentNotes`), posts a system note in the bot pane without stopping the loop, and returns `{ "loop": LoopRecord, "status": LoopStatusSummary }` |
 | `loopPause` | `{ "id" }` | the record |
@@ -398,7 +414,7 @@ The pane model is not changed.
 
 ## CLI
 
-`mighty loop start <pane> --goal "…" [--check "name=command"]… [--max-iterations N] [--warn-minutes M]` (`--max-cost` and `--max-minutes` are refused, MC-149, MC-150: no loop is held to a cost or a time),
+`mighty loop start <pane> --goal "…" [--check "name=command"]… [--max-iterations N] [--warn-minutes M] [--fresh-context]` (`--max-cost` and `--max-minutes` are refused, MC-149, MC-150: no loop is held to a cost or a time),
 `mighty loop status [<id>]`, `mighty loop stop <id>`, `mighty loop note <id|@bot> <message> [--from <name>]` (JSON out, like the other `mighty` commands).
 
 ## v0.7.0: Usage-Limit Runs (MC-230), Peer Agent Messaging & Release Events

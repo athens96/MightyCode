@@ -69,6 +69,7 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
   const [form, setForm] = useState<LoopDraftForm | null>(null);
   const [after, setAfter] = useState<LoopAfter>(defaultAfter);
   // MC-227: usage-limit continuation (only shown & sent when Settings › Labs switch is ON on a local workspace).
+  const [freshContext, setFreshContext] = useState(false);
   const [fallbackOn, setFallbackOn] = useState(false);
   const [fallbackAgent, setFallbackAgent] = useState('auto');
   const labsHandoff = useStoreSelector((state) => state.snapshot?.usageLimitHandoff === true) || wizard?.usageLimitHandoff === true;
@@ -179,7 +180,7 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
   const start = async () => {
     if (!form || busy) return;
     if (!target) return;
-    const built = buildWorkspaceLoopStartArgs(target, form, after, showUsageLimitFallback && fallbackOn ? fallbackAgent : null);
+    const built = buildWorkspaceLoopStartArgs(target, form, after, showUsageLimitFallback && fallbackOn ? fallbackAgent : null, freshContext);
     if (!built.ok) {
       setError(t(built.errorKey));
       return;
@@ -380,6 +381,11 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
         {cmdError && <div className="loop-create-error" role="alert">{cmdError}</div>}
       </div>
 
+      <label className="loop-create-lens">
+        <input type="checkbox" data-testid="loop-create-fresh-context" checked={freshContext}
+          disabled={busy} onChange={(event) => setFreshContext(event.currentTarget.checked)} />
+        <span>{t('loop.ui.create.freshContext')}</span>
+      </label>
       <LoopAfterFields after={after} busy={busy} onChange={setAfter} />
 
       {showUsageLimitFallback && (

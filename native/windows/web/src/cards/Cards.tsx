@@ -105,7 +105,7 @@ export const Cards = memo(function Cards({ paneId, hideBackground = false, reque
         }
       })}
       {request && (
-        <KeyboardCard>
+        <KeyboardCard inDialog={requestOnly}>
           {request.kind === 'permission' && <Permission key={request.requestId} card={request} reply={reply} />}
           {request.kind === 'questionnaire' && <Questionnaire key={request.requestId} card={request} reply={reply} />}
           {request.kind === 'plan' && <Plan key={request.requestId} card={request} reply={reply} />}
@@ -125,7 +125,7 @@ export const Cards = memo(function Cards({ paneId, hideBackground = false, reque
  * answer or the first one. Focus elsewhere is left alone, so a card arriving never takes the keyboard from the composer. Keys in
  * the card stay in the card: the window's shortcuts do not see them, and in a text box they are the text's.
  */
-function KeyboardCard({ children }: { children: ReactNode }) {
+function KeyboardCard({ children, inDialog = false }: { children: ReactNode; inDialog?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const focused = useRef<string | null>(null);
   const inside = useRef(false);
@@ -162,6 +162,8 @@ function KeyboardCard({ children }: { children: ReactNode }) {
   }, []);
 
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Let the review dialog cycle all controls even when WebKit skips buttons on native Tab.
+    if (inDialog && (event.key === 'Tab' || event.key === 'Escape')) return;
     event.stopPropagation();
     const target = event.target as HTMLElement;
     if (!target.dataset.answer || target.tagName === 'TEXTAREA') return;

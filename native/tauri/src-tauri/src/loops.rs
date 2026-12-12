@@ -746,6 +746,7 @@ fn current_submission(host: &Host, pane: &str) -> Option<u64> {
 // ── the driver's host ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 struct AppLoopHost {
+    fresh_context: bool,
     host: Arc<Host>,
     ctx: Context,
     id: String,
@@ -921,6 +922,10 @@ fn partial_tool_summary(partial: &[loop_tools::PartialPackage]) -> Option<String
 }
 
 impl LoopHost for AppLoopHost {
+    fn previous_round(&self, run: &str, earlier: &[String]) -> (String, Vec<String>) {
+        crate::loop_rounds::handoff(&self.host, &self.id, run, earlier)
+    }
+
     async fn turn(&mut self, prompt: String) -> TurnOutcome {
         lock(&TURN_FAILURES).remove(&self.ctx.pane);
         // MC-136: a bot whose worktree went would be run in the workspace's own folder.
@@ -941,7 +946,12 @@ impl LoopHost for AppLoopHost {
         }
         let host = self.host.clone();
         let pane = self.ctx.pane.clone();
-        if crate::phone::control_send(&host, &pane, &prompt).await.is_err() {
+        let sent = if self.fresh_context {
+            crate::phone::fresh_loop_send(&host, &pane, &prompt, self.submission).await
+        } else {
+            crate::phone::control_send(&host, &pane, &prompt).await
+        };
+        if sent.is_err() {
             if let Some(live) = lock(&LIVE).get_mut(&self.id) {
                 live.waiting = None;
             }
@@ -2741,8 +2751,15 @@ pub async fn start_in_workspace(
 }
 
 /// `loopStart`: the criteria approved and locked, the guard's baseline read, the goal sent.
-pub async fn start(host: &Arc<Host>, pane: &str, goal: &str, criteria: Vec<Criterion>, limits: Limits) -> Result<LoopRecord, String> {
-    start_with(host, pane, goal, criteria, limits, None, After::default()).await
+pub async fn start(
+    host: &Arc<Host>,
+    pane: &str,
+    goal: &str,
+    criteria: Vec<Criterion>,
+    limits: Limits,
+    fresh_context: bool,
+) -> Result<LoopRecord, String> {
+    start_with(host, pane, goal, criteria, limits, None, After { fresh_context, ..After::default() }).await
 }
 
 async fn start_with(
@@ -2791,6 +2808,7 @@ async fn start_with(
     record.improve = after.improve;
     record.rubric = after.rubric.filter(|_| after.judge.is_some());
     record.judge = after.judge;
+    record.fresh_context = after.fresh_context;
     record.usage_limit_fallback = after.usage_limit_fallback.filter(|_| !ctx.ssh() && host.view().snapshot.usage_limit_handoff_on());
     record.phase = loops::LoopPhase::Prepare;
     save(host, &record);
@@ -2802,6 +2820,7 @@ async fn start_with(
 /// What a loop does once its criteria pass (MC-137, MC-138) and whether it falls back on usage limits (MC-227).
 #[derive(Default)]
 pub struct After {
+    fresh_context: bool,
     improve: Option<loops::Improve>,
     judge: Option<String>,
     rubric: Option<String>,
@@ -2852,7 +2871,11 @@ impl After {
             _ => return None,
         };
         let usage_limit_fallback = parse_usage_limit_fallback(&args["usageLimitFallback"])?;
-        Some(After { improve, judge, rubric, usage_limit_fallback })
+        let fresh_context = match &args["freshContext"] {
+            Value::Null => false,
+            value => value.as_bool()?,
+        };
+        Some(After { fresh_context, improve, judge, rubric, usage_limit_fallback })
     }
 }
 
@@ -3097,6 +3120,7 @@ async fn drive_to_end(host: &Arc<Host>, mut ctx: Context, mut record: LoopRecord
         let before_minutes = record.active_minutes;
         let criteria_folders: Vec<Option<String>> = record.criteria.iter().filter_map(|c| command_folder(&ctx, c)).collect();
         let mut driver = AppLoopHost {
+            fresh_context: record.fresh_context,
             host: host.clone(),
             ctx: ctx.clone(),
             id: record.id.clone(),
@@ -3768,6 +3792,7 @@ async fn check_again(host: &Arc<Host>, record: &LoopRecord) -> Result<Vec<CheckR
     show(host, &record.id, |before| Some(Progress::begin(before, loops::Step::Check, &criteria, time::now_o())));
     let criteria_folders: Vec<Option<String>> = criteria.iter().filter_map(|c| command_folder(&ctx, c)).collect();
     let mut driver = AppLoopHost {
+        fresh_context: record.fresh_context,
         host: host.clone(),
         submission: current_submission(host, &ctx.pane).unwrap_or_default(),
         baseline: guard_baseline(host, &record.id),
@@ -4154,7 +4179,7 @@ pub fn register(methods: &mut Registry) {
                 let after = After::read(&args).ok_or_else(|| host.locale.get("loop.host.error.after"))?;
                 start_in_workspace(&host, workspace, (&agent, model), &goal, criteria, limits, after).await?
             }
-            None => start(&host, &arg(&args, "paneId")?, &goal, criteria, limits).await?,
+            None => start(&host, &arg(&args, "paneId")?, &goal, criteria, limits, args["freshContext"].as_bool().unwrap_or(false)).await?,
         };
         serde_json::to_value(record).map_err(|e| e.to_string())
     });
@@ -4338,6 +4363,9 @@ mod tests {
     #[test]
     fn what_follows_a_pass_is_read_whole_or_refused() {
         let nothing = After::read(&json!({})).unwrap();
+        assert!(!nothing.fresh_context);
+        assert!(After::read(&json!({"freshContext": true})).unwrap().fresh_context);
+        assert!(After::read(&json!({"freshContext": "false"})).is_none());
         assert!(nothing.improve.is_none() && nothing.judge.is_none());
         let off = After::read(&json!({ "improve": null, "judge": "off" })).unwrap();
         assert!(off.improve.is_none() && off.judge.is_none());

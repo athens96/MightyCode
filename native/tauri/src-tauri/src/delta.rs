@@ -1054,6 +1054,35 @@ mod tests {
     use mighty_core::Wire;
     use serde_json::json;
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "manual memory benchmark"]
+    fn graph_memory_fixture() {
+        let ids: Vec<_> = (0..8).map(|i| format!("s{i}")).collect();
+        let mut raw = long_state(&ids.iter().map(|id| (id.as_str(), 400)).collect::<Vec<_>>());
+        for session in raw["sessions"].as_array_mut().unwrap() {
+            let runs: Vec<_> = (0..200)
+                .map(|i| {
+                    json!({
+                        "id": format!("r{i}"), "input": format!("request {i}"), "status":"completed",
+                        "rootEntries":[{"id":format!("e{i}"),"kind":"assistant","text":"","timestamp":"t",
+                            "activity":{"id":format!("a{i}"),"provider":"claude","kind":"command","state":"completed",
+                                "summary":"test","output":format!("test {i}\npassed\n{}", "x".repeat(16384))}}]
+                    })
+                })
+                .collect();
+            session["graphRuns"] = json!(runs);
+        }
+        let state = read(&raw);
+        drop(raw);
+        let mut bridge = Bridge::default();
+        let wire = bridge.snapshot(&state, 0);
+        std::fs::write(std::env::var("MC_GRAPH_SAMPLE").expect("set MC_GRAPH_SAMPLE to an output JSON path"), &wire).unwrap();
+        let rss = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().unwrap();
+        println!("resident KiB {} wire bytes {}", String::from_utf8_lossy(&rss.stdout).trim(), wire.len());
+        std::hint::black_box((&bridge, &state, &wire));
+    }
+
     fn apply_entry_append(entry: &Value, patch: &Value) -> Value {
         let mut next = entry.as_object().cloned().unwrap_or_default();
         let old_text = next.get("text").and_then(Value::as_str).unwrap_or("");

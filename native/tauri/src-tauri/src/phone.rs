@@ -500,6 +500,21 @@ fn hash_of(write: impl FnOnce(&mut DefaultHasher)) -> i32 {
 /// choice apply, an idle pane starts through delegation's send — for a local agent pane. Its outcome (`started`, `queued`) or the
 /// refusal's status and words.
 pub(crate) async fn control_send(host: &Arc<Host>, id: &str, text: &str) -> Result<String, (u16, String)> {
+    send_control(host, id, text, Origin::Control).await
+}
+
+pub(crate) async fn fresh_loop_send(host: &Arc<Host>, id: &str, text: &str, submission: u64) -> Result<String, (u16, String)> {
+    send_control(host, id, text, Origin::FreshLoop(submission)).await
+}
+
+#[derive(Clone, Copy)]
+enum Origin {
+    Human,
+    Control,
+    FreshLoop(u64),
+}
+
+async fn send_control(host: &Arc<Host>, id: &str, text: &str, origin: Origin) -> Result<String, (u16, String)> {
     let refusal = |error: MobileError| match error {
         MobileError::Request { status, message, .. } => (status, message),
         MobileError::Invalid => (400, "Invalid request.".into()),
@@ -508,7 +523,7 @@ pub(crate) async fn control_send(host: &Arc<Host>, id: &str, text: &str) -> Resu
         MobileError::Failed(message) => (500, message),
     };
     mobile_pane(host, id).map_err(refusal)?;
-    submit_with_origin(host, id, text, vec![], false, None, false).await.map(|receipt| receipt.outcome).map_err(refusal)
+    submit_with_origin(host, id, text, vec![], false, None, origin).await.map(|receipt| receipt.outcome).map_err(refusal)
 }
 
 /// MC-9: `mighty agent new`: a new agent pane of `provider` in the local workspace `workspace_id`, as the phone's `create` makes one
@@ -588,7 +603,7 @@ async fn submit(
     prepared: bool,
     queue_id: Option<&str>,
 ) -> Result<SubmitReceipt, MobileError> {
-    submit_with_origin(host, id, text, files, prepared, queue_id, true).await
+    submit_with_origin(host, id, text, files, prepared, queue_id, Origin::Human).await
 }
 
 async fn submit_with_origin(
@@ -598,8 +613,9 @@ async fn submit_with_origin(
     files: Vec<RunAttachment>,
     prepared: bool,
     queue_id: Option<&str>,
-    human: bool,
+    origin: Origin,
 ) -> Result<SubmitReceipt, MobileError> {
+    let human = matches!(origin, Origin::Human);
     let l = host.locale;
     let own = !prepared && queue_id.is_none();
     if own && host.view().snapshot.session(id).is_some_and(|p| p.ask_target.is_some()) {
@@ -642,6 +658,13 @@ async fn submit_with_origin(
             let flags = view.panes.get(id).is_some_and(|u| u.view.starting || u.view.queue_starting);
             flags || live_pane.status() == "running" || running(host, id) || crate::updates::holds(host, &view.snapshot, live_pane)
         };
+        // Reserve and reset together. A queued or superseded request must never reset someone else's conversation.
+        if let Origin::FreshLoop(expected) = origin {
+            if is_busy || view.panes.get(id).is_none_or(|ui| ui.submission != expected) {
+                return Err(MobileError::Changed);
+            }
+            crate::composer::change(&mut view, id, crate::composer::fresh_conversation).map_err(MobileError::Failed)?;
+        }
         if is_busy {
             if queue_id.is_some() {
                 return Err(request(409, "Session is still running."));

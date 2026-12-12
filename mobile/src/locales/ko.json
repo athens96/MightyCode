@@ -5719,6 +5719,7 @@
   "loop.ui.pause.usageLimitWithReset": "사용 한도에 걸려 잠시 멈춤 (초기화: {reset})",
   "loop.host.note.pausedUsageLimit": "루프 '{title}'을(를) 잠시 멈췄습니다. 에이전트 사용 한도에 도달했습니다 (초기화: {reset}). 한도가 풀리거나 루프 상세에서 다른 에이전트로 이어가기를 켠 뒤 계속하세요.",
   "loop.host.note.pausedUsageLimitNoTime": "루프 '{title}'을(를) 잠시 멈췄습니다. 에이전트 사용 한도에 도달했습니다. 한도가 풀리거나 루프 상세에서 다른 에이전트로 이어가기를 켠 뒤 계속하세요.",
+  "loop.ui.create.freshContext": "반복마다 새 대화로 시작",
   "loop.ui.fallback.toggle": "사용 한도에 걸리면 다른 에이전트로 이어가기",
   "loop.ui.fallback.agent": "이어갈 에이전트",
   "loop.ui.fallback.auto": "자동 (실험실 순서)",

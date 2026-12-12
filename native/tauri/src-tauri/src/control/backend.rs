@@ -120,7 +120,16 @@ impl Backend for HostBackend {
                 Command::LoopStart { max_minutes: Some(_), .. } => {
                     Err(ControlError::bad("maxMinutes is gone: a loop has no time limit (warnMinutes sets when the app warns)"))
                 }
-                Command::LoopStart { pane, goal, checks, max_iterations, warn_minutes, max_minutes: None, max_cost_usd: None } => {
+                Command::LoopStart {
+                    pane,
+                    goal,
+                    checks,
+                    fresh_context,
+                    max_iterations,
+                    warn_minutes,
+                    max_minutes: None,
+                    max_cost_usd: None,
+                } => {
                     let pane = self.resolve(&pane)?;
                     let criteria =
                         checks.iter().map(|(name, command)| mighty_delegation::loops::command_criterion(name, command)).collect();
@@ -130,7 +139,7 @@ impl Backend for HostBackend {
                         max_minutes: warn_minutes.unwrap_or(defaults.max_minutes),
                         max_cost_usd: defaults.max_cost_usd,
                     };
-                    let record = crate::loops::start(&host, &pane, &goal, criteria, limits).await.map_err(failed)?;
+                    let record = crate::loops::start(&host, &pane, &goal, criteria, limits, fresh_context).await.map_err(failed)?;
                     serde_json::to_value(record).map_err(|e| failed(e.to_string()))
                 }
                 Command::LoopStatus { id: None } => Ok(crate::loops::list_value(&host)),

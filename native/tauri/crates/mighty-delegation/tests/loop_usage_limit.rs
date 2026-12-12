@@ -37,6 +37,10 @@ impl FakeLoopHost {
 }
 
 impl LoopHost for FakeLoopHost {
+    fn previous_round(&self, run: &str, earlier: &[String]) -> (String, Vec<String>) {
+        (format!("summary of {run}"), earlier.iter().map(|id| format!("{id}.rs")).chain([format!("{run}.rs")]).collect())
+    }
+
     async fn turn(&mut self, prompt: String) -> TurnOutcome {
         self.prompts_seen.push(prompt);
         self.turns.pop_front().unwrap_or(TurnOutcome::Done { run_id: Some("r-default".into()), cost_usd: Some(0.0) })
@@ -366,4 +370,25 @@ async fn a_repair_a_pause_cut_off_is_a_turn_when_it_had_already_done_it() {
     assert_eq!(record.iterations[1].run_id.as_deref(), Some("r2"));
     assert_eq!(record.iterations[1].outcome, IterationOutcome::Passed);
     assert_eq!((record.cost_usd, parts(&record), record.cut_off), (1.5, 1.5, None));
+}
+
+#[tokio::test]
+async fn fresh_repair_receives_only_last_round_and_keeps_limit_costs() {
+    let mut record = sample_record();
+    record.fresh_context = true;
+    let mut host = FakeLoopHost::new(
+        vec![limit("r1", 1.0), done("r2", 2.0), done("r3", 3.0)],
+        vec![vec![fail_check("c1")], vec![fail_check("c1")], vec![fail_check("c1")], vec![pass_check("c1")]],
+        vec![true],
+    );
+    drive(&mut host, &mut record, Start::Goal("initial prompt only".into()), &PromptWords::default()).await;
+    assert_eq!(record.state, LoopState::Passed);
+    assert_eq!(host.prompts_seen[0], host.prompts_seen[1]);
+    let repair = &host.prompts_seen[2];
+    for text in ["Fix login bug", "tests pass", "summary of r2", "r1.rs", "r2.rs"] {
+        assert!(repair.contains(text), "{repair}");
+    }
+    assert!(!repair.contains("initial prompt only") && !repair.contains("summary of r1"));
+    assert_eq!(record.run_ids(), ["r1", "r2", "r3"]);
+    assert_eq!((record.cost_usd, parts(&record)), (6.0, 6.0));
 }

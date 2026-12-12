@@ -118,6 +118,8 @@ mighty loop stop <ループid>
 mighty loop note <ループid|@ボット> "APIの応答形式が変わりました"
 ```
 
+ループ作成時に {{ui:loop.ui.create.freshContext}} を選ぶか、コマンドに `--fresh-context` を付けると、最初の依頼から新しい会話を開始します。次の反復には目標、各条件の結果、直前の回答の要約、変更ファイルと未送信のメモを引き継ぎます。既定では同じ会話を続けます。
+
 `mighty loop start`は指定したペインでそのままループを実行します。この場合はボットもworktreeも作らず、そのペインのフォルダーで作業するので、マージするものはありません。
 
 ループが終わったりマージされたりすると、`loop.passed`、`loop.failed`、`loop.stopped`、`loop.paused`、`loop.merged`のイベントが発生します。[スケジュールとトリガー](settings.md#schedules)でこのイベントを受けて、次の作業を続けて実行できます。

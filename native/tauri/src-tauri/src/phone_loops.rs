@@ -149,7 +149,7 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
             for key in body.keys() {
                 if !matches!(
                     key.as_str(),
-                    "workspaceId" | "agent" | "model" | "goal" | "criteria" | "limits" | "improve" | "judge" | "rubric"
+                    "workspaceId" | "agent" | "model" | "goal" | "criteria" | "limits" | "improve" | "judge" | "rubric" | "freshContext"
                 ) {
                     return Err(bad_body());
                 }
@@ -196,6 +196,7 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
                 "judge": body.get("judge").cloned().unwrap_or(Value::Null),
                 "rubric": body.get("rubric").cloned().unwrap_or(Value::Null),
                 "usageLimitFallback": Value::Null,
+                "freshContext": body.get("freshContext").cloned().unwrap_or(Value::Null),
             });
             return Ok(LoopAction::Start(Box::new(StartArgs {
                 workspace_id: workspace_id.to_string(),
@@ -717,11 +718,12 @@ mod tests {
     #[test]
     fn a_remote_start_keeps_the_rubric() {
         let body =
-            json!({"workspaceId": "ws-1", "goal": "g", "criteria": [], "judge": "auto", "rubric": "- a wrong password shows an error"})
+            json!({"workspaceId": "ws-1", "goal": "g", "criteria": [], "freshContext": true, "judge": "auto", "rubric": "- a wrong password shows an error"})
                 .as_object()
                 .cloned()
                 .unwrap();
         let LoopAction::Start(args) = parse("", "start", &body).unwrap() else { panic!("a start") };
+        assert_eq!(args.after_raw["freshContext"], json!(true));
         assert_eq!(args.after_raw["rubric"], json!("- a wrong password shows an error"));
         assert!(crate::loops::After::read(&args.after_raw).is_some());
         let mut bad = body.clone();

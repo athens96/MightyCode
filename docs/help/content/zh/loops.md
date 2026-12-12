@@ -118,6 +118,8 @@ mighty loop stop <循环 id>
 mighty loop note <循环 id|@机器人> "API 响应格式已更改"
 ```
 
+创建循环时选择 {{ui:loop.ui.create.freshContext}} 或添加 `--fresh-context`，即可从第一次请求起每轮开启新对话。下一轮会收到目标、各项检查结果、上次回答摘要、变更文件路径和待发送的备注。默认沿用同一对话。
+
 `mighty loop start` 会直接在指定的窗格中运行循环。这种情况下不会创建机器人和 worktree，而是在该窗格的文件夹中工作，因此没有需要合并的内容。
 
 循环结束或被合并时，会发出 `loop.passed`、`loop.failed`、`loop.stopped`、`loop.paused`、`loop.merged` 事件。可以在[计划与触发器](settings.md#schedules)中接收这些事件，接着运行后续工作。

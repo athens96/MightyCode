@@ -37,7 +37,7 @@ usage: mighty <command> [options]
   mighty bot run <@bot> [--job <name>]            run a bot's schedule or trigger now
   mighty bot doctor [--fix]                       the bots' security and health check (--fix strips hidden characters only)
   mighty event emit <name> [--data <json>]        wake the triggers listening for an event (release.done)
-  mighty loop start <pane> --goal <text> --check <name=command>… [--max-iterations N] [--warn-minutes M]
+  mighty loop start <pane> --goal <text> --check <name=command>… [--max-iterations N] [--warn-minutes M] [--fresh-context]
                                                   drive a pane until every check passes (Loops on in Settings)
   mighty loop status [<id>]                       the loops, or one
   mighty loop note <id|@bot> <message> [--from <name>]
@@ -136,7 +136,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
                     } else {
                         options.push((name, Some(value)));
                     }
-                } else if name == "--worktree" || name == "--stop-all" || name == "--fix" {
+                } else if name == "--worktree" || name == "--stop-all" || name == "--fix" || (name == "--fresh-context" && inline.is_none())
+                {
                     options.push((name, None));
                 } else {
                     return Err(usage(format!("unknown option {name}")));
@@ -275,7 +276,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
         }
         // MC-118
         ["loop", "start", ..] => {
-            allowed(&["--goal", "--check", "--max-iterations", "--warn-minutes", "--max-minutes", "--max-cost"])?;
+            allowed(&["--goal", "--check", "--max-iterations", "--warn-minutes", "--max-minutes", "--max-cost", "--fresh-context"])?;
             extra(3)?;
             let pane = pane_at(2)?;
             let goal = option("--goal").filter(|g| !g.trim().is_empty()).ok_or_else(|| usage("--goal <text> is needed"))?;
@@ -306,6 +307,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
                 pane,
                 goal: goal.to_string(),
                 checks,
+                fresh_context: flag("--fresh-context"),
                 max_iterations: whole("--max-iterations")?,
                 warn_minutes: whole("--warn-minutes")?,
                 max_minutes: None,
@@ -414,12 +416,18 @@ mod tests {
     /// MC-118: the loop commands.
     #[test]
     fn loop_commands_read_into_their_requests() {
+        assert!(matches!(
+            command(&["loop", "start", "p1", "--goal", "fix", "--check", "test=npm test", "--fresh-context"]),
+            Command::LoopStart { fresh_context: true, .. }
+        ));
+
         assert_eq!(
             command(&["loop", "start", "p1", "--goal", "CI 초록불까지", "--check", "test=npm test", "--check=lint=npm run lint",]),
             Command::LoopStart {
                 pane: "p1".into(),
                 goal: "CI 초록불까지".into(),
                 checks: vec![("test".into(), "npm test".into()), ("lint".into(), "npm run lint".into())],
+                fresh_context: false,
                 max_iterations: None,
                 warn_minutes: None,
                 max_minutes: None,

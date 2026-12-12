@@ -813,6 +813,11 @@ pub(crate) fn switch_provider_preserving_permission(
     next
 }
 
+/// Detach the provider session without dropping pane history, settings or snapshot references.
+pub(crate) fn fresh_conversation(pane: &RunSession) -> RunSession {
+    RunSession { resume_id: None, session_usage: None, ..pane.clone() }
+}
+
 /// C# `ResetConversationAsync` (MainWindow.WorkflowParity.cs:35): a pane at rest forgets its CLI conversation; false otherwise.
 pub(crate) fn reset_conversation(host: &Host, view: &mut View, id: &str) -> Result<bool, String> {
     if !panes::alive(view, id) {
@@ -830,9 +835,7 @@ pub(crate) fn reset_conversation(host: &Host, view: &mut View, id: &str) -> Resu
     crate::bot_memory_index::sessions::capture(host, &pane);
     let note = host.locale.get("composer.newConversationNote");
     change(view, id, |p| {
-        let mut next = p.clone();
-        next.resume_id = None;
-        next.session_usage = None;
+        let mut next = fresh_conversation(p);
         next.logs.get_or_insert_with(Vec::new).push(LogEntry::new(wire::new_id(), "system", note, time::now_o(), p.provider.clone()));
         next
     })?;
@@ -1624,6 +1627,21 @@ mod tests {
     use mighty_run::antigravity::{AllowGrant, PermissionRequest};
 
     use super::{panes, queue, still_queued};
+
+    #[test]
+    fn fresh_turns_do_not_reuse_provider_sessions_or_drop_the_pane_history() {
+        let mut pane = super::RunSession { id: Some("loop-pane".into()), provider: Some("codex".into()), ..Default::default() };
+        for id in ["first", "second"] {
+            pane.resume_id = Some(id.into());
+            pane.logs.get_or_insert_with(Vec::new).push(super::LogEntry::new(id.into(), "system", id.into(), "t".into(), None));
+            let next = super::fresh_conversation(&pane);
+            assert!(next.resume_id.is_none());
+            assert_eq!(next.id(), "loop-pane");
+            assert_eq!(next.provider(), "codex");
+            assert_eq!(next.logs(), pane.logs());
+            pane = next;
+        }
+    }
 
     #[test]
     fn errors_require_an_explicit_selection_that_is_still_the_head() {

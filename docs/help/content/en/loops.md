@@ -118,6 +118,8 @@ mighty loop stop <loop id>
 mighty loop note <loop id|@bot> "The API response format changed"
 ```
 
+Select {{ui:loop.ui.create.freshContext}} when creating a loop or add `--fresh-context` to start a new conversation from the first request onward. Each subsequent iteration receives the goal, check results, a summary of the last answer, changed file paths and pending notes. By default the loop keeps the same conversation.
+
 `mighty loop start` runs the loop in the pane you name. In that case no bot or worktree is made: the work happens in that pane's folder, so there is nothing to merge.
 
 When a loop ends or is merged, the events `loop.passed`, `loop.failed`, `loop.stopped`, `loop.paused` and `loop.merged` are raised. A trigger in [Schedules and triggers](settings.md#schedules) can take one of them and run what comes next.

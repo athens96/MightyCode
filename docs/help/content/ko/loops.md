@@ -118,6 +118,8 @@ mighty loop stop <루프 id>
 mighty loop note <루프 id|@봇> "API 응답 형식이 바뀌었습니다"
 ```
 
+루프 만들기에서 {{ui:loop.ui.create.freshContext}}을 켜거나 명령에 `--fresh-context`를 붙이면 첫 요청부터 새 대화를 시작합니다. 다음 반복에는 목표, 완료 기준별 결과, 직전 답변 요약, 변경 파일과 아직 전달하지 않은 메모를 넘깁니다. 기본값은 같은 대화를 유지합니다.
+
 `mighty loop start`는 고른 창에서 바로 루프를 돌립니다. 이 경우에는 봇과 worktree를 만들지 않고 그 창의 폴더에서 일하므로 병합할 것이 없습니다.
 
 루프가 끝나거나 병합되면 `loop.passed`, `loop.failed`, `loop.stopped`, `loop.paused`, `loop.merged` 이벤트가 나옵니다. [예약과 트리거](settings.md#schedules)에서 이 이벤트를 받아 다음 일을 이어서 실행할 수 있습니다.

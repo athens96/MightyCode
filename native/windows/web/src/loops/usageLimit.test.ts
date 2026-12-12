@@ -94,6 +94,10 @@ describe('MC-227: Loop usage-limit continuation & pause UI', () => {
     expect(off.ok).toBe(true);
     if (off.ok) expect('usageLimitFallback' in off.args).toBe(false);
 
+    const fresh = buildWorkspaceLoopStartArgs({ workspaceId: 'ws-local', agent: 'claude', model: '' }, baseForm, defaultAfter, 'auto', true);
+    expect(fresh.ok && fresh.args).toMatchObject({ freshContext: true, usageLimitFallback: 'auto' });
+    expect(off.ok && off.args).not.toHaveProperty('freshContext');
+
     const explicitOff = buildWorkspaceLoopStartArgs({ workspaceId: 'ws-local', agent: 'claude', model: '' }, baseForm, defaultAfter, 'off');
     expect(explicitOff.ok).toBe(true);
     if (explicitOff.ok) expect('usageLimitFallback' in explicitOff.args).toBe(false);

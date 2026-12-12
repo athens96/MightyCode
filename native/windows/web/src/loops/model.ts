@@ -838,6 +838,7 @@ export function buildWorkspaceLoopStartArgs(
   form: LoopDraftForm,
   after: LoopAfter = defaultAfter,
   usageLimitFallback?: string | null,
+  freshContext = false,
 ): { ok: true; args: WorkspaceLoopStartArgs } | { ok: false; errorKey: string } {
   if (target.workspaceId.trim() === '') return { ok: false, errorKey: 'loop.ui.create.workspaceRequired' };
   const built = buildLoopStartArgs('', form);
@@ -860,6 +861,7 @@ export function buildWorkspaceLoopStartArgs(
       improve,
       judge: after.judge,
       ...(rubric ? { rubric } : {}),
+      ...(freshContext ? { freshContext: true } : {}),
       ...(fallback ? { usageLimitFallback: fallback } : {}),
     },
   };
