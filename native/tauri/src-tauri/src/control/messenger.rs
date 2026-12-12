@@ -1,4 +1,5 @@
 //! MC-1. An opt-in, outbound-only transport. One private conversation and one active request per desktop.
+mod gateway;
 use super::{Host, endpoint};
 use mighty_core::permission::ToolPermissionRequest;
 use mighty_platform::http::{HttpsRequest, HttpsSend};
@@ -13,21 +14,26 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 #[serde(deny_unknown_fields)]
 struct Config {
     token: String,
+    #[serde(default)]
     user: i64,
+    gateway: Option<gateway::Channel>,
     // Friendly alias -> (workspace id, pane id). No arbitrary CLI arguments or paths.
     targets: HashMap<String, [String; 2]>,
 }
 
 impl Config {
     fn valid(&self) -> bool {
-        self.user > 0
-            && self.token.split_once(':').is_some_and(|(id, key)| {
-                !id.is_empty()
-                    && id.bytes().all(|b| b.is_ascii_digit())
-                    && key.len() >= 20
-                    && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            })
-            && !self.targets.is_empty()
+        (if let Some(channel) = &self.gateway {
+            channel.valid(&self.token) && self.user == 0
+        } else {
+            self.user > 0
+                && self.token.split_once(':').is_some_and(|(id, key)| {
+                    !id.is_empty()
+                        && id.bytes().all(|b| b.is_ascii_digit())
+                        && key.len() >= 20
+                        && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                })
+        }) && !self.targets.is_empty()
             && self.targets.keys().all(|k| mighty_core::model::PaneBot::valid_handle(k))
     }
     fn accepts(&self, update: &Value) -> bool {
@@ -55,6 +61,9 @@ impl Config {
         (value["ok"] == true).then(|| value["result"].clone())
     }
     async fn send(&self, http: &dyn HttpsSend, text: &str, buttons: Vec<Value>) -> bool {
+        if let Some(channel) = &self.gateway {
+            return channel.send(http, &self.token, text, buttons).await;
+        }
         let mut body = json!({"chat_id":self.user,"text":text,"protect_content":true,"link_preview_options":{"is_disabled":true}});
         if !buttons.is_empty() {
             body["reply_markup"] = json!({"inline_keyboard":buttons});
@@ -109,7 +118,7 @@ impl Card {
                 return None;
             }
             let mut labels = vec!["Deny".to_owned()];
-            if r.can_allow {
+            if r.can_allow || r.can_answer_plan {
                 labels.push(if r.can_answer_plan { "Approve plan · confirm each edit" } else { "Allow once" }.to_owned());
             }
             (format!("{} · {}", r.tool_name, r.summary), labels)
@@ -145,8 +154,9 @@ impl Job {
         if !matches!(crate::bot::state(host, pane), Some("idle" | "done" | "failed" | "stopped")) {
             return None;
         }
-        let prompt = format!("[Telegram {}] {}", uuid::Uuid::new_v4(), task.trim());
-        crate::phone::control_send(host, pane, &prompt).await.ok()?;
+        let prompt = format!("[Messenger {}] {}", uuid::Uuid::new_v4(), mighty_core::automation::outside::clean(task.trim()));
+        crate::phone::directed_send(host, pane, &prompt).await.ok()?;
+        crate::automation::chain::sent(pane, &prompt, true);
         Some(Self { pane: pane.clone(), prompt, alias: alias.to_owned(), status: String::new(), card: None, desktop_only: None })
     }
     fn current(&self, host: &Host) -> bool {
@@ -212,12 +222,12 @@ impl Job {
     }
 }
 
-pub(super) fn start(host: &Arc<Host>) {
-    if !host.writes() || std::env::var("MIGHTY_TELEGRAM").as_deref() != Ok("1") {
+pub(super) fn start(host: &Arc<Host>, platform: &mighty_platform::Platform) {
+    if !host.writes() || std::env::var("MIGHTY_MESSENGER").as_deref() != Ok("1") {
         return;
     }
     let folder = endpoint::folder(&host.data_dir);
-    let path = folder.join("telegram.json");
+    let path = folder.join("messenger.json");
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -231,7 +241,11 @@ pub(super) fn start(host: &Arc<Host>) {
     let Some(ports) = tauri::Manager::try_state::<crate::platform::Ports>(&host.app) else { return };
     let http = ports.https.clone();
     let code = endpoint::new_token();
-    if endpoint::write_private(&folder.join("telegram-pair"), code.as_bytes()).is_err() {
+    if endpoint::write_private(&folder.join("messenger-pair"), code.as_bytes()).is_err() {
+        return;
+    }
+    if config.gateway.is_some() {
+        gateway::start(host, config, code, http, platform.proxy.clone());
         return;
     }
     let weak = Arc::downgrade(host);
@@ -305,12 +319,28 @@ mod tests {
     use super::*;
     #[test]
     fn direct_sender_and_chat_must_both_match() {
-        let c = Config { token: String::new(), user: 41, targets: HashMap::new() };
+        let c = Config { token: String::new(), user: 41, gateway: None, targets: HashMap::new() };
         let mut msg = json!({"message":{"from":{"id":41,"is_bot":false},"chat":{"id":41,"type":"private"}}});
         assert!(c.accepts(&msg));
         msg["message"]["chat"]["type"] = json!("group");
         assert!(!c.accepts(&msg));
         assert!(!c.accepts(&json!({"callback_query":{"from":{"id":42,"is_bot":false},"message":{"chat":{"id":41,"type":"private"}}}})));
+    }
+    #[test]
+    fn plan_and_question_permissions_use_their_own_capabilities() {
+        let mut plan = ToolPermissionRequest::new("a", "run", "tool", "ExitPlanMode", r#"{"plan":"Build tests"}"#, "Build tests");
+        plan.can_allow = false;
+        plan.can_answer_plan = true;
+        let card = Card::make(plan).unwrap();
+        assert_eq!(card.choices, ["Deny", "Approve plan · confirm each edit"]);
+        let payload = json!({"questions":[{"header":"Choice","question":"Which color?","multiSelect":false,
+            "options":[{"label":"Blue","description":""},{"label":"Green","description":""}]}]});
+        let mut question = ToolPermissionRequest::new("b", "run", "tool", "AskUserQuestion", &payload.to_string(), "");
+        question.can_allow = false;
+        question.can_answer_questions = true;
+        let card = Card::make(question).unwrap();
+        assert_eq!(card.choices, ["Blue", "Green"]);
+        assert_eq!(card.choice(card.buttons()[1][0]["callback_data"].as_str().unwrap()), Some(1));
     }
     #[test]
     fn no_raw_input_or_replayed_choice() {

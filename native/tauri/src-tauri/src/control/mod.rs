@@ -16,7 +16,7 @@ pub mod client;
 pub mod endpoint;
 pub mod hooks;
 pub mod server;
-mod telegram;
+mod messenger;
 #[cfg(test)]
 mod tests;
 pub mod webhooks;
@@ -74,7 +74,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 // ── start and stop ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// Starts the control API, the hooks and the webhooks; not in a smoke.
-pub fn start(host: &Arc<Host>) {
+pub fn start(host: &Arc<Host>, platform: &mighty_platform::Platform) {
     if host.smoke.is_some() {
         return;
     }
@@ -89,7 +89,7 @@ pub fn start(host: &Arc<Host>) {
     let loader = host.clone();
     tauri::async_runtime::spawn(async move { webhooks::load(&loader).await });
     dispatch(host);
-    telegram::start(host);
+    messenger::start(host, platform);
     listen(host);
 }
 

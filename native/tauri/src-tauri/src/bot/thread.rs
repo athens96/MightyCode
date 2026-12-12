@@ -139,7 +139,7 @@ async fn run(
             }
             check()?;
         }
-        crate::phone::control_send(host, pane, &prompt).await.map_err(|(_, e)| e)?;
+        crate::phone::directed_send(host, pane, &prompt).await.map_err(|(_, e)| e)?;
         lock(&ASKED).insert(pane.clone(), prompt.clone());
         let mut answer = None;
         for _ in 0..3600 {

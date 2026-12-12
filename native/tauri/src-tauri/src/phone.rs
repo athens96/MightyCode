@@ -503,6 +503,12 @@ pub(crate) async fn control_send(host: &Arc<Host>, id: &str, text: &str) -> Resu
     send_control(host, id, text, Origin::Control).await
 }
 
+/// A thread or messenger watches the exact task it started. Never let a queued task
+/// run later without that watcher, or wrap it for a different recipient.
+pub(crate) async fn directed_send(host: &Arc<Host>, id: &str, text: &str) -> Result<String, (u16, String)> {
+    send_control(host, id, text, Origin::Directed).await
+}
+
 pub(crate) async fn fresh_loop_send(host: &Arc<Host>, id: &str, text: &str, submission: u64) -> Result<String, (u16, String)> {
     send_control(host, id, text, Origin::FreshLoop(submission)).await
 }
@@ -511,6 +517,7 @@ pub(crate) async fn fresh_loop_send(host: &Arc<Host>, id: &str, text: &str, subm
 enum Origin {
     Human,
     Control,
+    Directed,
     FreshLoop(u64),
 }
 
@@ -634,6 +641,9 @@ async fn submit_with_origin(
         (pane, asked)
     };
     let mut text = text.to_string();
+    if matches!(origin, Origin::Directed) && asked.is_some() {
+        return Err(MobileError::Changed);
+    }
     if own && asked.is_some() {
         // An older phone may still send files: an ask carries words alone.
         if !files.is_empty() {
@@ -658,6 +668,9 @@ async fn submit_with_origin(
             let flags = view.panes.get(id).is_some_and(|u| u.view.starting || u.view.queue_starting);
             flags || live_pane.status() == "running" || running(host, id) || crate::updates::holds(host, &view.snapshot, live_pane)
         };
+        if matches!(origin, Origin::Directed) && (is_busy || view.panes.get(id).is_some_and(|ui| !ui.queue.items().is_empty())) {
+            return Err(MobileError::Changed);
+        }
         // Reserve and reset together. A queued or superseded request must never reset someone else's conversation.
         if let Origin::FreshLoop(expected) = origin {
             if is_busy || view.panes.get(id).is_none_or(|ui| ui.submission != expected) {

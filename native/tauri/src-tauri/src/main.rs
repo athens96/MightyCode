@@ -830,7 +830,7 @@ fn main() {
             // MC-26: the window's focus for the panes waiting for the user, and the shown panes' ports and pull requests.
             attention::start(&host);
             // MC-9: the local control API (the `mighty` CLI's), the status hooks and the webhooks; not in a smoke.
-            control::start(&host);
+            control::start(&host, &platform);
             // MC-32: schedules and triggers (the one timer, the watches, the webhook listener); not in a smoke.
             automation::start(&host, &platform);
             // MC-3: the background daemon, when the person keeps work running after the app closes; not in a smoke.
