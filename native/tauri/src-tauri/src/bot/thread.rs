@@ -25,6 +25,12 @@ fn mention(answer: &str, members: &[String], current: &str) -> Option<String> {
     members.iter().find(|m| PaneBot::key(m) == PaneBot::key(name)).cloned()
 }
 
+fn handoff(answer: &str, members: &[String], current: &str, completed: usize) -> (Option<String>, bool) {
+    let next = mention(answer, members, current);
+    let pause = next.is_some() && completed >= LIMIT;
+    (next, pause)
+}
+
 fn roster(names: &[String]) -> bool {
     (2..=4).contains(&names.len())
         && names.iter().enumerate().all(|(i, n)| {
@@ -158,7 +164,7 @@ async fn run(
         }
         let words = answer.ok_or_else(unavailable)?;
         previous = words.chars().take(ANSWER_LIMIT).collect();
-        let next = mention(&previous, members, &current).filter(|_| words == previous);
+        let (next, pause) = if words == previous { handoff(&words, members, &current, hop) } else { (None, false) };
         {
             let mut rooms = lock(&ROOMS);
             let room = rooms.get_mut(owner).ok_or_else(unavailable)?;
@@ -166,7 +172,7 @@ async fn run(
             let excess = room.messages.len().saturating_sub(40);
             room.messages.drain(..excess);
         }
-        if hop == LIMIT || next.is_none() {
+        if pause || next.is_none() {
             return Ok(next);
         }
         current = next.unwrap();
@@ -178,6 +184,16 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fourth_handoff_waits_for_a_person_before_the_fifth() {
+        let team = vec!["one".into(), "two".into()];
+        for completed in 0..4 {
+            assert_eq!(handoff("@two", &team, "one", completed), (Some("two".into()), false));
+        }
+        assert_eq!(handoff("@two", &team, "one", 4), (Some("two".into()), true));
+        assert_eq!(handoff("finished", &team, "one", 4), (None, false));
+    }
+
     #[test]
     fn only_explicit_final_line_to_another_participant_routes() {
         let team = vec!["설계".into(), "Review".into()];
