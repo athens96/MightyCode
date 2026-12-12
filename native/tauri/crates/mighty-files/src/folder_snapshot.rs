@@ -1342,6 +1342,11 @@ pub fn restore(store_root: &Path, id: &str, trash: &dyn FileTrash) -> Result<Res
                     Ok(None) => {
                         report.skipped_unchanged.push(change.path.clone());
                     }
+                    // A case-insensitive file system opened another spelling of the name: the bot's file is already gone (an
+                    // earlier restore put the original back), and what answers is the original. Leave it alone.
+                    Ok(Some(_)) if !named_exactly(&real_root, &change.path) => {
+                        report.skipped_unchanged.push(change.path.clone());
+                    }
                     Ok(Some(now)) if !entry_matches(&now, post) => {
                         report.conflicts.push(RestoreConflict { path: change.path.clone(), reason: ConflictReason::ModifiedAfterRun });
                     }
@@ -2031,6 +2036,76 @@ mod tests {
                 assert!(report.reverted_at.is_none());
             } else {
                 assert!(report.is_clean(), "{report:?}");
+            }
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn restoring_a_case_change_twice_leaves_the_restored_files_alone() {
+        type Step = fn(&Path);
+        let cases: [(&str, Step, Step, &[&str]); 3] = [
+            (
+                "empty-in-folders",
+                |f| {
+                    fs::create_dir_all(f.join("Docs/Sub")).unwrap();
+                    fs::write(f.join("Docs/__init__.py"), "").unwrap();
+                    fs::write(f.join("Docs/Sub/__init__.py"), "").unwrap();
+                },
+                |f| {
+                    fs::rename(f.join("Docs"), f.join("docs")).unwrap();
+                    fs::rename(f.join("docs/Sub"), f.join("docs/sub")).unwrap();
+                },
+                &["Docs/__init__.py", "Docs/Sub/__init__.py"],
+            ),
+            (
+                "empty-files",
+                |f| {
+                    fs::write(f.join("X.py"), "").unwrap();
+                    fs::write(f.join("Y.py"), "").unwrap();
+                },
+                |f| {
+                    fs::rename(f.join("X.py"), f.join("x.py")).unwrap();
+                    fs::rename(f.join("Y.py"), f.join("y.py")).unwrap();
+                },
+                &["X.py", "Y.py"],
+            ),
+            (
+                "edited-in-folder",
+                |f| {
+                    fs::create_dir_all(f.join("Docs")).unwrap();
+                    fs::write(f.join("Docs/a.md"), "one").unwrap();
+                    fs::write(f.join("Docs/b.md"), "bee").unwrap();
+                },
+                |f| {
+                    fs::rename(f.join("Docs"), f.join("docs")).unwrap();
+                    fs::write(f.join("docs/a.md"), "edited").unwrap();
+                },
+                &["Docs/a.md", "Docs/b.md"],
+            ),
+        ];
+        for (tag, setup, bot, kept) in cases {
+            let root = temp_root(tag);
+            let store = root.join("store");
+            let folder = root.join("workspace");
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("Probe"), "").unwrap();
+            if !folder.join("probe").exists() {
+                return;
+            }
+            fs::remove_file(folder.join("Probe")).unwrap();
+            setup(&folder);
+            let id = capture(&store, &folder, SnapshotLimits::default(), SnapshotMeta::default()).unwrap().id().to_string();
+            bot(&folder);
+            finalize(&store, &id).unwrap();
+            let trash = FakeTrash::with_bin(root.join("bin"));
+            let first = restore(&store, &id, &trash).unwrap();
+            assert!(first.is_clean(), "{tag}: {first:?}");
+            let second = restore(&store, &id, &trash).unwrap();
+            assert!(second.trashed.is_empty(), "{tag}: {second:?}");
+            assert!(second.conflicts.is_empty(), "{tag}: {second:?}");
+            for path in kept {
+                assert!(named_exactly(&folder, path), "{tag}: {path} is gone after the second restore");
             }
             let _ = fs::remove_dir_all(&root);
         }

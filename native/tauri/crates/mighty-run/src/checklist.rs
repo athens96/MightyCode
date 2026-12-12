@@ -45,11 +45,14 @@ pub(crate) use {acp_note_start, agy_checklist_start};
 pub const ACP_NOTE_START: &str = acp_note_start!();
 pub const AGY_CHECKLIST_START: &str = agy_checklist_start!();
 pub const CODEX_CHECKLIST_START: &str = codex_checklist_start!();
+/// MC-347: the note a Codex exec request gets so the agent asks a person through `ask_user`.
+pub const ASK_USER_NOTE_START: &str = "[Mighty Code] For a human decision, show a card using ask_user";
+pub const ASK_USER_NOTE: &str = "[Mighty Code] For a human decision, show a card using ask_user on mighty-terminal with spec.questions. If pending, poll with spec.requestId until answered or cancelled. If unavailable, ask clearly in your final message. Never treat a timeout, dismissal or a suggested option as consent. System and tool permissions remain separate.";
 
 /// How each note the app may add after a request starts: the words every instruction is built from, so the writer and
 /// [`without_app_notes`] cannot drift apart.
-pub const APPENDED_NOTE_STARTS: [&str; 5] =
-    [ACP_NOTE_START, AGY_CHECKLIST_START, CODEX_CHECKLIST_START, crate::bot::NOTE_START, crate::bot::SKILL_NOTE_START];
+pub const APPENDED_NOTE_STARTS: [&str; 6] =
+    [ACP_NOTE_START, AGY_CHECKLIST_START, CODEX_CHECKLIST_START, ASK_USER_NOTE_START, crate::bot::NOTE_START, crate::bot::SKILL_NOTE_START];
 
 /// A stored user message without the notes the app added after it (each its own paragraph at the end, starting with one of
 /// [`APPENDED_NOTE_STARTS`]), trimmed; a message with none is returned as it is. The same words inside what the user wrote, or in a

@@ -52,7 +52,7 @@ impl RunManager {
                 return Err(gone());
             }
             let mut display = None;
-            if let Some(request) = spec.get("requestId") {
+            if let Some(request) = spec.get("requestId").filter(|id| !id.is_null()) {
                 if slot.as_ref().is_none_or(|c| Some(c.display.id.as_str()) != request.as_str()) {
                     return Err(gone());
                 }

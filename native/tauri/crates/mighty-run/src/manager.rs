@@ -2496,7 +2496,8 @@ impl Exec {
                     && inner.options.permission_requested.is_some()
                     && !request.input.starts_with('/')
                 {
-                    input.push_str("\n\n[Mighty Code] For a human decision, show a card using ask_user on mighty-terminal with spec.questions. If pending, poll with spec.requestId until answered or cancelled. If unavailable, ask clearly in your final message. Never treat a timeout, dismissal or a suggested option as consent. System and tool permissions remain separate.");
+                    input.push_str("\n\n");
+                    input.push_str(crate::checklist::ASK_USER_NOTE);
                 }
                 run.add_redactor(binding.redact.clone());
                 *lock(&run.binding_ended) = binding.ended;

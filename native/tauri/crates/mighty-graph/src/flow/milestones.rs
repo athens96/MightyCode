@@ -69,7 +69,8 @@ fn command_phase(command: &str) -> &'static str {
         }
     }
     for part in command.trim_matches(['"', '\'']).split([';', '&', '\n']) {
-        let mut words = part.split_whitespace();
+        // A subshell, `(cd web && npx vitest run)`, runs the same commands.
+        let mut words = part.trim_start().trim_start_matches('(').split_whitespace();
         let Some(mut cmd) = words.next() else { continue };
         if cmd == "cd" {
             words.next();
@@ -93,7 +94,7 @@ fn command_phase(command: &str) -> &'static str {
             "gradlew" | "gradle" | "mvn" | "dotnet" | "swift" | "flutter" if args.contains(&"test") => return "test",
             "gradlew" | "gradle" | "mvn" | "dotnet" | "swift" | "flutter" if args.contains(&"build") => return "build",
             "cargo" | "npm" | "pnpm" | "yarn" | "npx" | "go" | "bun" | "python" | "python3" | "xcodebuild"
-                if args.iter().any(|a| matches!(*a, "test" | "vitest" | "jest" | "pytest")) =>
+                if args.iter().any(|a| matches!(*a, "test" | "nextest" | "vitest" | "jest" | "pytest")) =>
             {
                 return "test";
             }

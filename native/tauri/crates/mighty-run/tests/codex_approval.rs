@@ -544,3 +544,151 @@ async fn unattended_exec_questions_wait_for_a_person_and_can_be_cancelled() {
     assert!(manager.respond_to_tool_permission("exec-pane", &last.id, true).is_err());
     manager.dispose().await;
 }
+
+// MC-347 review: Codex frames and ask_user calls the first version refused or mishandled.
+
+/// Codex 0.177's schema: `McpServerElicitationRequestParams.turnId: string | null`.
+#[test]
+fn a_form_without_a_turn_id_still_gets_a_card() {
+    let f = Fixture::new(None);
+    f.ready();
+    f.channel.receive(
+        &json!({"id":70,"method":"mcpServer/elicitation/request","params":{
+            "threadId":"thread-1","turnId":null,"serverName":"example","environmentId":null,"mode":"form","_meta":null,"message":"Pick",
+            "requestedSchema":{"type":"object","properties":{"channel":{"type":"string","enum":["stable","preview"]}}}
+        }})
+        .to_string(),
+    );
+    assert_eq!(f.requests().len(), 1, "a form elicitation without a correlated turn should still reach the card");
+}
+
+#[test]
+fn a_form_field_named_password_is_refused() {
+    let f = Fixture::new(None);
+    f.ready();
+    f.channel.receive(&json!({"id":71,"method":"mcpServer/elicitation/request","params":{
+        "threadId":"thread-1","turnId":"turn-1","serverName":"example","mode":"form","_meta":null,"message":"Sign in",
+        "requestedSchema":{"type":"object","properties":{"password":{"type":"string","title":"Password","description":"Your account password"}}}
+    }}).to_string());
+    if let Some(card) = f.requests().last() {
+        f.channel
+            .answer_questions(
+                &card.id,
+                &indexmap::IndexMap::from([("Your account password".into(), UserQuestionAnswer::new(&[], Some("hunter2")))]),
+            )
+            .unwrap();
+    }
+    assert!(f.requests().is_empty(), "a password field must be refused");
+}
+
+async fn held_exec_manager(name: &str) -> (Arc<mighty_run::RunManager>, tokio::sync::mpsc::UnboundedReceiver<ToolPermissionRequest>) {
+    use mighty_core::model::Workspace;
+    use mighty_run::{RunManager, RunManagerOptions};
+    common::korean();
+    let dir = common::temp(name);
+    let record = dir.join("fake").to_string_lossy().into_owned();
+    let catalog = common::fake_catalog(&["--fake-cli", "codex", &record, "--hold-run"]);
+    let workspace = Workspace { id: Some("workspace".into()), path: Some(dir.to_string_lossy().into_owned()), ..Workspace::default() };
+    let mut options = RunManagerOptions::new(
+        "",
+        Arc::new(move |_| {
+            let ws = workspace.clone();
+            Box::pin(async move { Ok(ws) })
+        }),
+        Arc::new(|_| {}),
+    );
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    options.permission_requested = Some(Arc::new(move |value| {
+        let _ = tx.send(value);
+    }));
+    let manager = Arc::new(RunManager::new(catalog, options));
+    let req = StartRunRequest::new("exec-pane", "workspace", "claude", "run")
+        .with_provider("codex")
+        .with_settings(RunSettings { permission_mode: "fullAccess".into(), ..RunSettings::default() });
+    manager.start(req).await.unwrap();
+    (manager, rx)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ask_user_with_a_null_request_id_opens_the_card() {
+    let (manager, mut rx) = held_exec_manager("ask-user-null-request").await;
+    let m = manager.clone();
+    let wait = tokio::spawn(async move {
+        m.ask_user("exec-pane", &json!({"questions":[{"title":"Ship?","options":["Preview","Wait"]}],"requestId":null})).await
+    });
+    let card = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await;
+    wait.abort();
+    manager.dispose().await;
+    assert!(card.is_ok(), "an optional requestId sent as null opens the card");
+}
+
+#[test]
+fn malformed_question_frames_never_panic() {
+    let f = Fixture::new(None);
+    f.ready();
+    let base = |questions: Value| json!({"threadId":"thread-1","turnId":"turn-1","itemId":"i1","questions":questions});
+    let bad = [
+        json!("x"),
+        json!(5),
+        json!(null),
+        json!({}),
+        json!([]),
+        json!(["q"]),
+        json!([null]),
+        json!([{"id":1,"question":"Q?"}]),
+        json!([{"id":"a","question":"Q?","options":"x"}]),
+        json!([{"id":"a","question":"Q?","options":[1,2]}]),
+        json!([{"id":"a","question":"Q?","options":[{"label":null}]}]),
+        json!([{"id":"a","question":5}]),
+        json!([{"id":"a","question":"Q?","isOther":"yes","options":[{"label":"A","description":"d"}]}]),
+        json!([{"id":"a","question":"Q?"},{"id":"a","question":"R?"}]),
+        json!([{"id":"","question":"Q?"}]),
+        json!([{"id":"a","question":"Q?","header":7}]),
+    ];
+    let mut id = 100;
+    for q in bad {
+        id += 1;
+        f.channel.receive(&json!({"id":id,"method":"item/tool/requestUserInput","params":base(q.clone())}).to_string());
+        id += 1;
+        f.notice(
+            "item/completed",
+            json!({"threadId":"thread-1","turnId":"turn-1","item":{"type":"agentMessage","id":format!("m{id}"),"text":"","questions":q}}),
+        );
+    }
+    for item in [
+        json!("s"),
+        json!(1),
+        json!([1]),
+        json!({"type":"agentMessage","questions":[{"title":"T"}]}),
+        json!({"type":"agentMessage","id":5,"questions":[{"title":"T"}]}),
+    ] {
+        f.notice("item/completed", json!({"threadId":"thread-1","turnId":"turn-1","item":item}));
+    }
+    for params in [
+        json!({"threadId":"thread-1","turnId":"turn-1","mode":"form","requestedSchema":"x"}),
+        json!({"threadId":"thread-1","turnId":"turn-1","mode":5}),
+        json!({"threadId":"thread-1","turnId":"turn-1","mode":"form","requestedSchema":{"properties":{"a":"x"}}}),
+        json!({"threadId":"thread-1","turnId":"turn-1","mode":"form","requestedSchema":{"properties":{"a":{"type":"number"}}}}),
+    ] {
+        id += 1;
+        f.channel.receive(&json!({"id":id,"method":"mcpServer/elicitation/request","params":params}).to_string());
+    }
+    // A kept message card replays without its prose, once, and is answered by a steer.
+    f.notice("item/completed", json!({"threadId":"thread-1","turnId":"turn-1","item":{"type":"agentMessage","id":"keep","text":"secret prose","questions":[{"title":"Go?","options":["Yes"]}]}}));
+    let kept = f.channel.kept(65536);
+    let resumed = Fixture::new(None);
+    let mut doctored = kept.clone();
+    doctored["requests"].as_array_mut().unwrap().push(json!(r#"{"method":"item/completed","params":"x"}"#));
+    doctored["requests"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(r#"{"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":"x"}}"#));
+    doctored["requests"].as_array_mut().unwrap().push(json!(r#"[1]"#));
+    resumed.channel.restore(&doctored);
+    let cards: Vec<_> = resumed.requests().into_iter().filter(|c| c.summary == "Go?").collect();
+    assert_eq!(cards.len(), 1);
+    resumed
+        .channel
+        .answer_questions(&cards[0].id, &indexmap::IndexMap::from([("Go?".into(), UserQuestionAnswer::new(&["Yes"], None))]))
+        .unwrap();
+}

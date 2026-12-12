@@ -48,6 +48,14 @@ pub(crate) fn items(questions: &Value, message: bool) -> Option<Vec<agent::Item>
         .collect()
 }
 
+/// MC-347: MCP's form schema has no secret marker, so a field named or titled like a password, token or key is refused.
+fn secret_name(text: &str) -> bool {
+    let folded: String = text.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    ["password", "passwd", "passphrase", "secret", "token", "apikey", "privatekey", "credential", "비밀번호", "암호"]
+        .iter()
+        .any(|word| folded.contains(word))
+}
+
 impl Question {
     pub(super) fn read(method: &str, params: &Value, session: &str) -> Option<(Self, ToolPermissionRequest)> {
         if params.to_string().len() > MAXIMUM_INPUT_BYTES {
@@ -60,10 +68,12 @@ impl Question {
                 return None;
             }
             let properties = params.get("requestedSchema")?.get("properties")?.as_object()?;
-            if properties
-                .values()
-                .any(|p| p.get("format").and_then(Value::as_str) == Some("password") || p.get("writeOnly") == Some(&Value::Bool(true)))
-            {
+            if properties.iter().any(|(name, p)| {
+                p.get("format").and_then(Value::as_str) == Some("password")
+                    || p.get("writeOnly") == Some(&Value::Bool(true))
+                    || secret_name(name)
+                    || ["title", "description"].iter().any(|k| p.get(*k).and_then(Value::as_str).is_some_and(secret_name))
+            }) {
                 return None;
             }
             let form = AcpElicitationForm::read(params.as_object()?, false)?;

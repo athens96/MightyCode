@@ -184,3 +184,22 @@ fn an_unrelated_success_does_not_clear_a_failed_call_under_the_same_goal() {
     assert_eq!(page.rows.len(), 1);
     assert_eq!(page.rows[0].state, "failed");
 }
+
+/// `cargo nextest` and a test run in a subshell, `(cd web && npx vitest run)`, are tests like `cargo test`.
+#[test]
+fn nextest_and_a_subshell_test_run_make_the_test_step() {
+    for command in ["cargo nextest run -p login", "(cd web && npx vitest run)"] {
+        let mut desk = Desk::new();
+        desk.command(0, "rg login", "completed");
+        desk.command(1, command, "failed");
+        desk.runs[0].status = Some("completed".into());
+        let page = desk.panel();
+        let test = page.rows.iter().find(|r| r.text == "테스트로 동작 검증");
+        assert_eq!(
+            test.map(|t| t.state.as_str()),
+            Some("failed"),
+            "{command}: {:?}",
+            page.rows.iter().map(|r| &r.text).collect::<Vec<_>>()
+        );
+    }
+}

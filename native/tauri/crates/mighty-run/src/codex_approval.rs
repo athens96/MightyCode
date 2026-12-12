@@ -611,7 +611,10 @@ impl CodexApprovalChannel {
             return;
         }
         let belongs = matches!((&state.thread_id, &state.turn_id), (Some(thread), Some(turn))
-            if meta::text(parameters, "threadId") == Some(thread.as_str()) && meta::text(parameters, "turnId") == Some(turn.as_str()));
+            if meta::text(parameters, "threadId") == Some(thread.as_str())
+                && (meta::text(parameters, "turnId") == Some(turn.as_str())
+                    // MC-347: app-server sends a form it cannot tie to a turn with `turnId: null`; it still belongs to this thread.
+                    || (method == questions::FORM && parameters.get("turnId").is_some_and(Value::is_null))));
         if !belongs {
             self.rpc_error(raw_id, "Request does not belong to the active thread and turn.");
             return;
