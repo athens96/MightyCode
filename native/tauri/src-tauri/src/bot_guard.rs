@@ -237,6 +237,29 @@ pub fn must_ask(host: &Host, caller: &str, bot: &str) -> bool {
 /// Asks the person whether the agent in `caller` may ask the bot `handle` (in pane `bot`) for `prompt`; sent when they allow it. Err
 /// when another sheet is open.
 pub fn ask_person(host: &Arc<Host>, caller: &str, bot: &str, handle: &str, prompt: &str) -> Result<(), String> {
+    let approval = confirm(host, caller, bot, handle, prompt)?;
+    let (host, caller, handle, prompt) = (host.clone(), caller.to_string(), handle.to_string(), prompt.to_string());
+    tauri::async_runtime::spawn(async move {
+        if !approval.await {
+            return;
+        }
+        if let Err(refusal) = crate::bot::ask(&host, &caller, &handle, &prompt).await {
+            host.log.line(&format!("bot: an allowed request to @{handle} was not sent"));
+            let words = refusal.words(&host);
+            host.view().error = Some(words);
+            host.schedule();
+        }
+    });
+    Ok(())
+}
+
+pub(crate) fn confirm(
+    host: &Arc<Host>,
+    caller: &str,
+    bot: &str,
+    handle: &str,
+    prompt: &str,
+) -> Result<impl Future<Output = bool> + use<>, String> {
     let l = host.locale;
     let Some(sheet) = Sheet::open() else { return Err(l.get("bot.approve.busy")) };
     let permission = crate::automation::permission_of(host, bot);
@@ -253,8 +276,8 @@ pub fn ask_person(host: &Arc<Host>, caller: &str, bot: &str, handle: &str, promp
         format!("{}: @{handle} · {}", l.get("bot.dialog.permission"), mighty_composer::runtime::permission_label(&agent, &permission, &l)),
         whole(prompt),
     ];
-    let (host, caller, bot, handle, prompt) = (host.clone(), caller.to_string(), bot.to_string(), handle.to_string(), prompt.to_string());
-    tauri::async_runtime::spawn(async move {
+    let (host, caller, bot, handle) = (host.clone(), caller.to_string(), bot.to_string(), handle.to_string());
+    Ok(async move {
         let answer = show(
             &host,
             l.get_with("bot.ask.approve.title", &[("handle", &handle)]),
@@ -268,7 +291,7 @@ pub fn ask_person(host: &Arc<Host>, caller: &str, bot: &str, handle: &str, promp
         match answer {
             DialogResult::None => {
                 host.log.line(&format!("bot: a request to @{handle} was not allowed"));
-                return;
+                return false;
             }
             DialogResult::Secondary => {
                 allowed().insert((caller.clone(), bot.clone(), permission.clone()));
@@ -277,16 +300,10 @@ pub fn ask_person(host: &Arc<Host>, caller: &str, bot: &str, handle: &str, promp
         }
         // What the person saw is what they allowed: a bot whose permission changed meanwhile is asked about again.
         if crate::automation::permission_of(&host, &bot) != permission {
-            return;
+            return false;
         }
-        if let Err(refusal) = crate::bot::ask(&host, &caller, &handle, &prompt).await {
-            host.log.line(&format!("bot: an allowed request to @{handle} was not sent"));
-            let words = refusal.words(&host);
-            host.view().error = Some(words);
-            host.schedule();
-        }
-    });
-    Ok(())
+        true
+    })
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@ import { scheduleWords } from './botTime';
 import { usePageOverlay } from './overlay';
 import './reportBox.css';
 import './botHome.css';
+import { BotThread } from './BotThread';
 
 /** The event that opens it: its detail the bot's pane. */
 export const openBotHomeEvent = 'mighty:open-bot-home';
@@ -50,6 +51,7 @@ export function BotHomeView({
   note,
   busy,
   actions,
+  thread,
   dryRun = null,
   onDismissDryRun,
 }: {
@@ -57,6 +59,7 @@ export function BotHomeView({
   note: string | null;
   busy: string | null;
   actions: BotHomeActions;
+  thread?: React.ReactNode;
   dryRun?: DryRunResult | null;
   onDismissDryRun?: () => void;
 }) {
@@ -106,6 +109,7 @@ export function BotHomeView({
             ))}
           </section>
         )}
+        {thread}
         {/* MC-188: a bot just made (every job off, nothing run yet): what it saw where it works, and whether to turn its jobs on. */}
         {home.onboarding && (
           <section data-testid="bot-home-onboarding">
@@ -290,6 +294,7 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
   return (
     <aside className="report-box bot-home" role="dialog" data-page-overlay="" aria-label={t('botHome.title', { handle: home.handle })} data-testid="bot-home">
       <BotHomeView
+        thread={<BotThread key={pane} pane={pane} handle={home.handle} />}
         home={home}
         note={note}
         busy={busy}

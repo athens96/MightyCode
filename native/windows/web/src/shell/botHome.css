@@ -17,3 +17,7 @@
 .bot-home-steps { font-family: var(--font-mono, monospace); }
 /* MC-176: section header with "edit by words" shortcut. */
 .bot-home-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+.bot-thread summary { cursor: pointer; }
+.bot-thread p { white-space: pre-wrap; }
+.bot-thread textarea { box-sizing: border-box; width: 100%; margin-top: 8px; padding: 6px; resize: vertical; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px; font: inherit; }

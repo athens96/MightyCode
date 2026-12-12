@@ -154,7 +154,10 @@ fn shown(handle: &str) -> String {
     format!("@{}", PaneBot::handle_of(handle).unwrap_or_else(|| handle.trim().trim_start_matches('@').to_string()))
 }
 
+mod thread;
+
 pub fn register(methods: &mut Registry) {
+    thread::register(methods);
     methods.add("botSleep", |host: Arc<Host>, args| async move {
         if let Some(id) = arg(&args, "paneId") {
             let on = args.get("asleep").and_then(Value::as_bool).unwrap_or(true);
@@ -705,6 +708,11 @@ fn may_ask(host: &Arc<Host>, caller: &str, handle: &str) -> Result<String, AskRe
     if answering_a_bot(&lock(&ASKED), caller, caller_request.as_deref()) {
         return Err(AskRefusal::FromBot);
     }
+    available(host, handle)?;
+    Ok(pane)
+}
+
+fn available(host: &Host, handle: &str) -> Result<(), AskRefusal> {
     // MC-144: 모두 멈춤.
     if crate::automation::paused() {
         return Err(AskRefusal::Failed(host.locale.get("automation.paused.skip")));
@@ -719,7 +727,7 @@ fn may_ask(host: &Arc<Host>, caller: &str, handle: &str) -> Result<String, AskRe
             host.locale.get_with("bot.ask.overBudget", &[("spent", &format!("${spent:.2}")), ("budget", &format!("${budget:.2}"))]),
         ));
     }
-    Ok(pane)
+    Ok(())
 }
 
 /// MC-61: what a bot was last asked by another agent, by its pane id: while that is the pane's latest request, the pane works for
