@@ -209,21 +209,11 @@ impl Shared {
     /// (`DelegationRunEnded`), the save asked for.
     fn receive_locked(&self, state: &mut State, value: &RunEvent) -> Received {
         let before = state.snapshot.session(&value.session_id).map(|s| s.graph_runs().to_vec()).unwrap_or_default();
-        if value.kind == "log"
-            && let Some(entry) = value.entry.as_ref()
-            && let Some(pane) = state.snapshot.session(&value.session_id)
-            && pane.kind() == "claude"
-            && pane.mirror.is_none()
-            && pane.logs().len() == apply::MAXIMUM_ENTRIES
-            && !pane.logs().iter().any(|e| e.id() == entry.id())
-        {
-            self.send(ServiceEvent::OlderLog {
-                pane: pane.id().into(),
-                before: pane.logs()[1].id().into(),
-                entry: Box::new(pane.logs()[0].clone()),
-            });
-        }
+        let prior = state.snapshot.session(&value.session_id).cloned();
         state.snapshot = apply::apply(&state.snapshot, value, DateTimeOffset::now());
+        for event in older_logs(prior.as_deref(), state.snapshot.session(&value.session_id).map(|s| &**s)) {
+            self.send(event);
+        }
         let after = state.snapshot.session(&value.session_id).map(|s| s.graph_runs().to_vec()).unwrap_or_default();
         // A step's end comes with the checklist's events, a run's with its graph run's.
         if value.kind != "checkpoint" {
@@ -760,6 +750,12 @@ impl RunService {
                     touched.remove(gone.id());
                 }
             }
+            // MC-346: the normalize's trim to 400 blocks drops the oldest ones too (a note, a reset, a provider switch): they go to disk.
+            for pane in next.sessions() {
+                for event in older_logs(state.snapshot.session(pane.id()).map(|s| &**s), Some(pane)) {
+                    self.shared.send(event);
+                }
+            }
             let moved = next.active_workspace_id != state.snapshot.active_workspace_id
                 || next.active_session_id != state.snapshot.active_session_id;
             let looking = if moved { next.active_workspace_id.clone() } else { None };
@@ -1141,8 +1137,13 @@ impl RunService {
             // The run's diagram block is named here, so a send can answer with it before the runner's first event.
             request.graph_run_id =
                 (!remote && request.kind != "shell" && GRAPH_PROVIDERS.contains(&request.provider.as_str())).then(wire::new_id);
+            let prior = state.snapshot.session(&request.session_id).cloned();
             state.snapshot = apply::apply(&state.snapshot, &RunEvent::state(&request.session_id, "running", None), now);
             state.snapshot = apply::apply(&state.snapshot, &asked, now);
+            // MC-346: the typed request pushes the oldest block out of a full pane; it goes to disk like any other.
+            for event in older_logs(prior.as_deref(), state.snapshot.session(&request.session_id).map(|s| &**s)) {
+                self.shared.send(event);
+            }
             // The folder as the request starts: the base its first change is measured from.
             if let (Some(checkpoints), Some(run_id)) = (self.shared.checkpoints.get(), request.graph_run_id.clone())
                 && let Some(folder) = crate::checkpoints::folder_of(&state.snapshot, &request.session_id)
@@ -1618,6 +1619,28 @@ fn worktree_reachable(workspace: &mighty_core::model::Workspace, folder: &str) -
 /// The workspace's folder as its runs name it (`MIGHTY_WORKSPACE_FOLDER`): an SSH workspace's remote folder (MC-47), else its path.
 fn workspace_folder(workspace: &mighty_core::model::Workspace) -> String {
     workspace.ssh.as_ref().map_or_else(|| workspace.path().to_string(), |reference| reference.dir.clone())
+}
+
+/// MC-346: the blocks a change pushed out of the front of a full local Claude pane, oldest first, each linked to the block that now
+/// follows it, so the disk archive's chain from the pane's first block back stays whole whichever path trimmed the log.
+fn older_logs(before: Option<&RunSession>, after: Option<&RunSession>) -> Vec<ServiceEvent> {
+    let (Some(before), Some(after)) = (before, after) else { return Vec::new() };
+    if after.kind() != "claude" || after.mirror.is_some() || after.logs().len() < apply::MAXIMUM_ENTRIES {
+        return Vec::new();
+    }
+    let (old, now) = (before.logs(), after.logs());
+    let Some(first) = now.first() else { return Vec::new() };
+    if old.first().is_none_or(|e| e.id() == first.id()) {
+        return Vec::new();
+    }
+    let Some(at) = old.iter().position(|e| e.id() == first.id()) else { return Vec::new() };
+    (0..at)
+        .map(|i| ServiceEvent::OlderLog {
+            pane: after.id().into(),
+            before: old.get(i + 1).filter(|_| i + 1 < at).map_or(first.id(), |e| e.id()).into(),
+            entry: Box::new(old[i].clone()),
+        })
+        .collect()
 }
 
 #[cfg(test)]
