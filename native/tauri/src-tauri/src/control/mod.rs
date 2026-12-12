@@ -15,8 +15,8 @@ pub mod bus;
 pub mod client;
 pub mod endpoint;
 pub mod hooks;
-pub mod server;
 mod messenger;
+pub mod server;
 #[cfg(test)]
 mod tests;
 pub mod webhooks;

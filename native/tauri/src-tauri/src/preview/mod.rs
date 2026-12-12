@@ -15,9 +15,9 @@
 //!   콘솔 오류 n and 실패한 요청 n (the page's since it last loaded, as text attachments), 닫기. SSH and remote workspaces are not
 //!   previewed yet.
 
-mod sites;
 pub mod element;
 pub mod session;
+mod sites;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

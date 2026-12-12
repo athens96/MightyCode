@@ -299,10 +299,7 @@ pub(crate) fn confirm(
             DialogResult::Primary => {}
         }
         // What the person saw is what they allowed: a bot whose permission changed meanwhile is asked about again.
-        if crate::automation::permission_of(&host, &bot) != permission {
-            return false;
-        }
-        true
+        crate::automation::permission_of(&host, &bot) == permission
     })
 }
 
