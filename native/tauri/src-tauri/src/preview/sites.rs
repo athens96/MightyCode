@@ -45,6 +45,12 @@ fn worker(info: &Value) -> bool {
     matches!(info["type"].as_str(), Some("worker" | "shared_worker" | "service_worker"))
 }
 
+/// A frame Chrome runs in its own process (a sandboxed or cross-site iframe) is a target of its own, so the tab's new-document
+/// script does not reach it.
+fn frame(info: &Value) -> bool {
+    info["type"] == "iframe"
+}
+
 fn tunnel_request(header: &[u8], domain: &str) -> bool {
     header.starts_with(format!("CONNECT {domain}:443 HTTP/1.1\r\n").as_bytes())
 }
@@ -203,6 +209,11 @@ async fn drive(host: &Arc<Host>, pane: &str, ws: &str, cdp: &mut Cdp, url: &Url,
                     cdp.send(child, "Runtime.evaluate", json!({"expression":NO_SOCKETS})).await?;
                     // A worker can start workers of its own; they wait here too and lose their sockets the same way.
                     cdp.send(child, "Target.setAutoAttach", attach.clone()).await?;
+                } else if frame(&data["targetInfo"]) {
+                    cdp.send(child, "Page.enable", json!({})).await?;
+                    cdp.send(child, "Page.addScriptToEvaluateOnNewDocument", json!({"source":NO_SOCKETS})).await?;
+                    cdp.send(child, "Runtime.evaluate", json!({"expression":NO_SOCKETS})).await?;
+                    cdp.send(child, "Target.setAutoAttach", attach.clone()).await?;
                 }
                 if data["waitingForDebugger"] == true {
                     cdp.send(child, "Runtime.runIfWaitingForDebugger", json!({})).await?;
@@ -272,6 +283,8 @@ mod tests {
         for kind in ["page", "iframe", "browser", "other"] {
             assert!(!worker(&json!({"type":kind})));
         }
+        assert!(frame(&json!({"type":"iframe"})));
+        assert!(!frame(&json!({"type":"page"})) && !frame(&json!({"type":"worker"})));
         for name in ["'WebSocket'", "'WebSocketStream'", "'WebTransport'", "configurable:false", "SecurityError"] {
             assert!(NO_SOCKETS.contains(name), "{name}");
         }
