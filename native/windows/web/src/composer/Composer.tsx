@@ -280,8 +280,13 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
     }
     /** Whether the request's block now shows its failure (it may have been replaced by the host's already, or never drawn). */
     const blockShowsFailure = (id: string) => (store.getState().pending[paneId] ?? []).some((request) => request.clientId === id && request.phase === 'failed');
-    const finishDraft = (draft: string) => {
-      if (edited.current) return;
+    const finishDraft = (draft: string, accepted = false) => {
+      if (edited.current) {
+        // Typed while the receipt was awaited: once the host took the words, keep only what was added after them.
+        const current = editor.current?.value ?? '';
+        if (accepted && sent && current.startsWith(sent)) change(current.slice(sent.length).trimStart());
+        return;
+      }
       setText(draft);
       if (draft) writeDraft(draft);
     };
@@ -294,7 +299,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
       // what a built-in command left there.
       const refused = result.outcome === 'notStarted' || result.outcome === 'blocked'
         || (result.outcome === 'none' && !sent.trimStart().startsWith('/') && words.length > 0);
-      finishDraft(refused ? result.draft || sent : result.draft);
+      finishDraft(refused ? result.draft || sent : result.draft, !refused);
       if (refused && !result.state.blocked && !blockShowsFailure(clientId)) setError(message);
       if (result.outcome === 'queued') flashQueue();
       setOutcome(result.outcome);
@@ -557,7 +562,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
           }}>{t('phone.files.retry')}</button>}
         </div>
       )}
-      {state?.attachmentsLoading && !state.busy && <div className="composer-row" role="status">{t('composer.hint.attachmentsLoading')}</div>}
+      {state?.attachmentsLoading && (!state.busy || tried) && <div className="composer-row" role="status">{t('composer.hint.attachmentsLoading')}</div>}
       {(state?.attachmentError ?? error) && (
         <div className="composer-row composer-error" data-testid="composer-error" role="alert">
           <span>{state?.attachmentError ?? error}</span>

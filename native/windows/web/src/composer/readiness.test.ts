@@ -71,3 +71,22 @@ it('retains an unaccepted request and shows a failure', async () => {
   expect(input().value).toBe(session.draft);
   expect(store.getState().pending.p?.[0]?.phase).toBe('failed');
 });
+
+it('keeps only the words typed after an accepted request, so the next Enter does not send it again', async () => {
+  let resolve!: (value: unknown) => void;
+  const receipt = new Promise<unknown>(done => { resolve = done; });
+  const call = vi.fn().mockResolvedValueOnce(state).mockReturnValue(receipt);
+  await mount(call);
+  enter();
+  const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+  act(() => { setValue.call(input(), '확인해줘 그리고'); input().dispatchEvent(new Event('input', { bubbles: true })); });
+  await act(async () => resolve({ state, outcome: 'started', draft: '' }));
+  expect(input().value).toBe('그리고');
+});
+
+it('says why Enter waits while attachments load on a busy pane', async () => {
+  await mount(vi.fn().mockResolvedValue({ ...state, busy: true, primary: 'queue', attachmentsLoading: true }));
+  enter();
+  expect(input().value).toBe(session.draft);
+  expect(container.textContent).toContain(ko['composer.hint.attachmentsLoading' as keyof typeof ko]);
+});

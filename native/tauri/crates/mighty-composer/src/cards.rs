@@ -667,7 +667,8 @@ pub fn login_card(login: &LoginInput, l: &Locale) -> LoginCard {
                 terminal_sign_in(provider).unwrap_or("loginRecovery.waiting")
             };
             lines.push(LoginLine { text: l.get(key), tone: "ink2", busy: true });
-            "loginRecovery.terminalTitle"
+            // A sign-in started on its own after a failed request still says that request goes again.
+            if job.automatic { "loginRecovery.compact" } else { "loginRecovery.terminalTitle" }
         } else if job.asks_for_code {
             "loginRecovery.codeTitle"
         } else {

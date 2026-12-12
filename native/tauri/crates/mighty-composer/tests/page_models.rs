@@ -585,6 +585,21 @@ fn web_login_cs554_lines_and_buttons() {
     assert!(
         !waiting.login_enabled && waiting.lines[0].text == l.get("loginRecovery.terminalPending") && waiting.buttons == ["login", "resend"]
     );
+    // A sign-in started on its own after a failed request still says the request goes again once it is done.
+    let mut starting = job(false);
+    starting.phase = "starting".into();
+    let auto = cards::login_card(
+        &LoginInput { provider: "claude".into(), job: Some(starting.clone()), failure: None, note: None, account_wait: false },
+        &l,
+    );
+    assert_eq!(auto.title, l.get_with("loginRecovery.compact", &[("provider", "Claude Code")]));
+    assert_eq!(auto.lines[0].text, l.get("loginRecovery.starting"));
+    starting.automatic = false;
+    let manual = cards::login_card(
+        &LoginInput { provider: "claude".into(), job: Some(starting), failure: None, note: None, account_wait: false },
+        &l,
+    );
+    assert_eq!(manual.title, l.get_with("loginRecovery.terminalTitle", &[("provider", "Claude Code")]));
 }
 
 /// MainWindow.WebShell.Cards.cs:436-447 `WebBackground`: the strip once the turn ended, its counts done · running, its rows when open.
