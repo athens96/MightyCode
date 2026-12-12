@@ -44,6 +44,31 @@ export async function startWorker(state: string, vars: Record<string, string>): 
   }
 }
 
+// The process groups of the workers still running. Each is detached so `stop` can end Wrangler and workerd together, which also
+// means Ctrl+C on the test run no longer reaches them: the run ends them itself when it is interrupted or exits.
+const liveGroups = new Set<number>();
+let cleanupInstalled = false;
+
+function killLiveGroups(): void {
+  for (const group of liveGroups) {
+    try { process.kill(group, 'SIGKILL'); } catch { /* already gone */ }
+  }
+  liveGroups.clear();
+}
+
+function installCleanup(): void {
+  if (cleanupInstalled || process.platform === 'win32') return;
+  cleanupInstalled = true;
+  process.once('exit', killLiveGroups);
+  for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+    process.once(name, () => {
+      killLiveGroups();
+      // Let the signal end the process as it would have without this handler.
+      process.kill(process.pid, name);
+    });
+  }
+}
+
 async function startOn(
   port: number,
   state: string,
@@ -56,6 +81,10 @@ async function startOn(
     ['wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port), '--persist-to', state, '--show-interactive-dev-session=false', ...varArgs],
     { detached: process.platform !== 'win32', cwd: join(import.meta.dirname, '..'), env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'] },
   );
+  if (worker.pid && process.platform !== 'win32') {
+    installCleanup();
+    liveGroups.add(-worker.pid);
+  }
   let output = '';
   worker.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
   worker.stderr?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
@@ -76,11 +105,15 @@ async function startOn(
       try { return process.kill(group, name); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; return false; }
     };
-    if (!signal('SIGTERM')) return;
-    const until = Date.now() + 5000;
-    while (signal(0)) {
-      if (Date.now() >= until) { signal('SIGKILL'); break; }
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    try {
+      if (!signal('SIGTERM')) return;
+      const until = Date.now() + 5000;
+      while (signal(0)) {
+        if (Date.now() >= until) { signal('SIGKILL'); break; }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    } finally {
+      liveGroups.delete(group);
     }
   };
   const deadline = Date.now() + 90_000;
