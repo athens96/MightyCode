@@ -1,5 +1,7 @@
 //! MC-1. An opt-in, outbound-only transport. One private conversation and one active request per desktop.
 mod gateway;
+#[cfg(test)]
+mod privacy_tests;
 use super::{Host, endpoint};
 use mighty_core::permission::ToolPermissionRequest;
 use mighty_platform::http::{HttpsRequest, HttpsSend};
@@ -93,6 +95,8 @@ fn safe(text: &str) -> bool {
         && text.len() <= 240
         && !text.contains(['/', '\\', '`', '{', '}', '=', '<', '>'])
         && !text.chars().any(char::is_control)
+        // Keep address-like tokens on the desktop. A standalone @handle is still a mention.
+        && !text.split_whitespace().any(|word| word.rsplit_once('@').is_some_and(|(local, host)| !local.is_empty() && !host.is_empty()))
         && crate::git_workbench::redact_secret_text(text) == text
         && mighty_core::automation::outside::clean(text) == text
 }
