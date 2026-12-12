@@ -43,6 +43,13 @@ describe('the bot memory panel (MC-184)', () => {
     expect(offered).toContain(t('bot.memory.tidy.offered', { count: 80 }));
   });
 
+  it('shows reference names and orders pinned notes first', () => {
+    const html = draw({ state: state({ pinned: ['PRs need a label'], references: ['guide.md'] }) });
+    expect(html.indexOf('PRs need a label')).toBeLessThan(html.indexOf('CI runs on main'));
+    expect(html).toContain('guide.md');
+    expect(html).toContain(t('bot.memory.unpin'));
+  });
+
   it('shows a tidy draft as a diff, applied only by the button and never with a secret in it', () => {
     const html = draw({ draft: draft() });
     expect(html).toContain('data-kind="removed"');

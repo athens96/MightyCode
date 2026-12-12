@@ -624,6 +624,10 @@ pub(crate) fn with_state<T>(change: impl FnOnce(&mut store::State) -> T) -> T {
     change(&mut lock(&automation().state))
 }
 
+pub(crate) fn digest_changed() {
+    automation().wake.notify_one();
+}
+
 /// The one timer: reads the jobs (first, and when stale), runs what is due, sleeps until the next fire or a change.
 async fn scheduler(weak: Weak<Host>) {
     loop {
@@ -670,12 +674,21 @@ async fn scheduler(weak: Weak<Host>) {
         }
         // MC-140: what a trigger waited for that did not come by its deadline.
         policy::tell_missed(&host, &jobs, now);
+        if !paused() {
+            crate::bot_report::daily_digest(&host);
+        }
         let deadline = policy::next_deadline(&jobs, now);
         wake::first_pass_done();
         let next = with_state(|state| plan::next_wake(&slots, &state.slots, Utc::now(), &LocalZone));
         // MC-39: the OS wake-up follows the next fire (registered, moved after a fire or a change, or removed).
         wake::sync_later(&host, next, wake::Urgency::Normal);
-        let until_next = [next, deadline].into_iter().flatten().min().and_then(|at| (at - Utc::now()).to_std().ok()).unwrap_or(RELOAD);
+        let briefing = (!paused()).then(|| crate::bot_report::digest_deadline(&host)).flatten();
+        let until_next = [next, deadline, briefing]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|at| (at - Utc::now()).to_std().unwrap_or_default())
+            .unwrap_or(RELOAD);
         drop(host);
         // Woken at the next fire, at the reload's time at the latest, or early by a change or the computer's resume.
         tokio::select! {

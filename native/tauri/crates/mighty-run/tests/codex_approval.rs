@@ -479,6 +479,24 @@ fn final_message_can_start_a_followup_only_on_an_explicit_answer() {
 }
 
 #[test]
+fn partial_message_sends_only_explicit_answers() {
+    let f = Fixture::new(None);
+    f.ready();
+    f.notice(
+        "item/completed",
+        json!({"threadId":"thread-1","turnId":"turn-1","item":{"type":"agentMessage","id":"a1",
+        "text":"","questions":[{"title":"Skip?"},{"title":"Continue?","options":["Yes","No"]}]}}),
+    );
+    let card = f.last_request();
+    assert!(card.input_json.contains("allowPartial"));
+    assert!(f.channel.answer_questions(&card.id, &indexmap::IndexMap::new()).is_err());
+    let reply = |name: &str| indexmap::IndexMap::from([(name.into(), UserQuestionAnswer::new(&["No"], None))]);
+    assert!(f.channel.answer_questions(&card.id, &reply("Unknown")).is_err());
+    f.channel.answer_questions(&card.id, &reply("Continue?")).unwrap();
+    assert_eq!(f.last()["params"]["input"][0]["text"], "Continue?\nNo");
+}
+
+#[test]
 fn async_agent_questions_steer_only_the_current_turn() {
     let f = Fixture::new(None);
     f.ready();

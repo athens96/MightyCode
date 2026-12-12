@@ -1,0 +1,12 @@
+.quick-bot[open] {
+  display: grid; gap: 12px; width: min(440px, 86vw); padding: 20px;
+  border: 1px solid var(--line); border-radius: 12px; color: inherit; background: var(--card);
+}
+.quick-bot::backdrop { background: var(--dialog-backdrop); }
+.quick-bot textarea { min-height: 90px; resize: vertical; }
+.quick-bot footer { display: flex; gap: 8px; justify-content: end; }
+.quick-bot button { white-space: normal; overflow-wrap: anywhere; }
+.quick-bot[open] { max-height: 90vh; overflow: auto; }
+.quick-bot label { font-size: 0.9em; }
+.quick-bot [role="alert"] { display: block; }
+.quick-bot footer { flex-wrap: wrap; }

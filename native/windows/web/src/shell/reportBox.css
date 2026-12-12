@@ -117,3 +117,6 @@
   font-family: var(--font-mono); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .proposal-hint { margin: 6px 0 0; font-size: 11.5px; }
+.report-reader { max-height: 45vh; overflow: auto; overflow-wrap: anywhere; }
+.report-reader .report-actions { flex-wrap: wrap; }
+.report-reader .link-button { min-width: 0; white-space: normal; text-align: start; }

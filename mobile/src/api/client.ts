@@ -910,7 +910,7 @@ export function createClient(channel: RelayChannel): MobileClient {
       request<MobileBotAnswer>(
         'POST',
         `/m1/bots/${encodeURIComponent(handle)}/${verb}`,
-        verb === 'run' && job ? { job } : {},
+        ['run', 'enable', 'disable'].includes(verb) && job ? { job } : {},
         signal,
       ),
 

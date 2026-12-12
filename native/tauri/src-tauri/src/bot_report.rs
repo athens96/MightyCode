@@ -92,6 +92,12 @@ fn one() -> u32 {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Store {
+    #[serde(default)]
+    digest_time: Option<String>,
+    #[serde(default)]
+    digest_sent: Option<i64>,
+    #[serde(default)]
+    digest_ids: Vec<String>,
     reports: Vec<Report>,
 }
 
@@ -562,7 +568,7 @@ pub fn digest(host: &Host) -> String {
     with_store(host, |store| {
         let last = store.reports.last().map(|r| format!("{}\u{1f}{}\u{1f}{}", r.id, r.at, r.repeat)).unwrap_or_default();
         let read: usize = store.reports.iter().filter(|r| r.read).count();
-        (format!("{}\u{1f}{last}\u{1f}{read}", store.reports.len()), false)
+        (format!("{}\u{1f}{last}\u{1f}{read}:{:?}:{}", store.reports.len(), store.digest_sent, store.digest_ids.len()), false)
     })
 }
 
@@ -589,11 +595,192 @@ pub async fn rerun(host: &Arc<Host>, id: &str) -> Result<(), String> {
     crate::automation::retry(host, &record).await
 }
 
+fn due(time: &str, last: Option<DateTime<Utc>>, now: DateTime<Local>) -> bool {
+    let Ok(at) = chrono::NaiveTime::parse_from_str(time, "%H:%M") else { return false };
+    now.time() >= at && last.is_none_or(|t| t.with_timezone(&Local).date_naive() < now.date_naive())
+}
+
+pub fn digest_deadline(host: &Host) -> Option<DateTime<Utc>> {
+    with_store(host, |store| (store.next_digest(Local::now()), false))
+}
+
+impl Store {
+    fn next_digest(&self, now: DateTime<Local>) -> Option<DateTime<Utc>> {
+        let time = chrono::NaiveTime::parse_from_str(self.digest_time.as_deref()?, "%H:%M").ok()?;
+        let today = now.date_naive();
+        let sent = self.digest_sent.and_then(DateTime::from_timestamp_millis);
+        let day = if sent.is_some_and(|s| s.with_timezone(&Local).date_naive() >= today) { today.succ_opt()? } else { today };
+        // The first valid minute after a spring-forward gap, the first occurrence on a repeated hour.
+        let start = day.and_time(time);
+        (0..=180).find_map(|minutes| (start + chrono::Duration::minutes(minutes)).and_local_timezone(Local).earliest()).map(|d| d.to_utc())
+    }
+
+    fn collect_digest(&mut self, now: DateTime<Local>, muted: impl Fn(&str) -> bool) -> Option<usize> {
+        let sent = self.digest_sent.and_then(DateTime::from_timestamp_millis);
+        if !due(self.digest_time.as_deref()?, sent, now) {
+            return None;
+        }
+        let since = sent.unwrap_or_else(|| now.to_utc() - chrono::Duration::days(1));
+        self.digest_ids = self
+            .reports
+            .iter()
+            .rev()
+            .filter(|r| {
+                r.status == "report"
+                    && !r.read
+                    && !r.pane.as_deref().is_some_and(&muted)
+                    && DateTime::parse_from_rfc3339(&r.at).is_ok_and(|t| t > since && t <= now)
+            })
+            .map(|r| r.id.clone())
+            .collect();
+        self.digest_sent = Some(now.timestamp_millis());
+        Some(self.digest_ids.len())
+    }
+
+    fn briefing(&self, visible: impl Fn(&Report) -> bool) -> Value {
+        let Some(at) = self.digest_sent else { return Value::Null };
+        let ids: std::collections::HashSet<_> = self.digest_ids.iter().collect();
+        let rows: Vec<_> = self
+            .reports
+            .iter()
+            .rev()
+            .filter(|r| ids.contains(&r.id) && r.status == "report" && visible(r))
+            .map(|r| json!({"id":r.id,"handle":r.handle,"summary":r.summary}))
+            .collect();
+        if rows.is_empty() { Value::Null } else { json!({"at":at,"rows":rows}) }
+    }
+}
+
+pub fn briefing(host: &Host, visible: impl Fn(&Report) -> bool) -> Value {
+    with_store(host, |store| (store.briefing(visible), false))
+}
+
+// Keep contents inside the paired channel. Shared notifications only mention a count.
+pub fn daily_digest(host: &Arc<Host>) {
+    let count = with_store(host, |store| {
+        let count = store.collect_digest(Local::now(), crate::automation::is_muted);
+        (count.unwrap_or_default(), count.is_some())
+    });
+    if count == 0 {
+        return;
+    }
+    let title = host.locale.get("bot.report.digest");
+    let body = host.locale.get_with("bot.report.digestCount", &[("count", &count.to_string())]);
+    crate::notifications::notify_custom(host, title.clone(), body.clone());
+    if let Some(push) = crate::mobile::push(host) {
+        let _ = push.send_custom(mighty_remote::push::message::COMPLETED, &title, &body, crate::phone_bots::REPORT_PUSH);
+    }
+}
+
+// Resolve only the run recorded with this report, never a later turn in the same pane.
+#[cfg(test)]
+mod digest_tests {
+    use super::*;
+
+    #[test]
+    fn daily_local_time_once() {
+        let now = Local::now();
+        let mut store = Store::default();
+        assert!(store.next_digest(now).is_none());
+        store.digest_time = Some("12:34".into());
+        let at = store.next_digest(now).unwrap().with_timezone(&Local);
+        assert_eq!(at.date_naive(), now.date_naive());
+        assert_eq!(at.format("%H:%M").to_string(), "12:34");
+        store.digest_sent = Some(now.timestamp_millis());
+        assert_eq!(store.next_digest(now).unwrap().with_timezone(&Local).date_naive(), now.date_naive().succ_opt().unwrap());
+        assert!(due("00:00", None, now));
+        assert!(!due("00:00", Some(now.to_utc()), now));
+        assert!(!due("25:77", None, now));
+    }
+
+    #[test]
+    fn briefing_is_scoped_and_never_includes_urgent_read_or_muted_reports() {
+        let now = Local::now();
+        let mut store = Store { digest_time: Some("00:00".into()), ..Default::default() };
+        for (id, status) in
+            [("a", "report"), ("b", "report"), ("read", "report"), ("quiet", "report"), ("failed", "failed"), ("needs", "needs")]
+        {
+            store.reports.push(
+                serde_json::from_value(json!({
+                    "id":id, "pane":id, "status":status, "handle":id, "summary":"summary", "read":id=="read",
+                    "at":now.to_rfc3339(), "record":"local-only"
+                }))
+                .unwrap(),
+            );
+        }
+        assert_eq!(store.collect_digest(now, |p| p == "quiet"), Some(2));
+        assert_eq!(store.collect_digest(now, |_| false), None);
+        assert_eq!(store.briefing(|r| r.handle == "a")["rows"], json!([{"id":"a","handle":"a","summary":"summary"}]));
+        assert_eq!(store.briefing(|_| false), Value::Null);
+        let loaded: Store = serde_json::from_slice(&serde_json::to_vec(&store).unwrap()).unwrap();
+        assert_eq!(loaded.briefing(|_| true)["rows"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn report_uses_its_own_result() {
+        let run = mighty_core::graph::MightyGraphRun { final_output: Some("**done**".into()), ..Default::default() };
+        assert_eq!(report_detail(&run)["body"], "**done**");
+    }
+}
+
+fn report_detail(run: &mighty_core::graph::MightyGraphRun) -> Value {
+    let mut paths = std::collections::BTreeSet::new();
+    for change in run.checkpoints().iter().filter(|c| c.kind != "start").flat_map(|c| &c.files) {
+        if change.status == "D" {
+            paths.remove(&change.path);
+        } else {
+            paths.insert(&change.path);
+        }
+    }
+    let steps: Vec<_> = run.steps.iter().flatten().filter_map(|s| s.content.as_deref()).take(100).map(|s| cut(s, 300)).collect();
+    let mut text = mighty_graph::view_model::result_texts(run);
+    if text.is_empty()
+        && let Some(answer) = mighty_core::model::answer_entry(run.root_entries())
+    {
+        text.push(answer.text().to_string());
+    }
+    let body: String = text.join("\n\n").chars().take(128_000).collect();
+    json!({"body": body, "files": paths.into_iter().take(100).collect::<Vec<_>>(), "steps": steps})
+}
+
 pub fn register(methods: &mut Registry) {
+    methods.add("botReportDetail", |host: Arc<Host>, args| async move {
+        let Some(report) = arg(&args, "id").and_then(|id| find(&host, id)) else { return Ok(Value::Null) };
+        let (Some(pane), Some(run)) = (report.pane, report.run) else { return Ok(Value::Null) };
+        let loader = host.clone();
+        let id = pane.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || crate::bodies::ensure(&loader, &[id.as_str()])).await;
+        let view = host.view();
+        let Some(session) = view.snapshot.session(&pane) else { return Ok(Value::Null) };
+        Ok(session.graph_runs().iter().find(|r| r.id.as_deref() == Some(run.as_str())).map(report_detail).unwrap_or(Value::Null))
+    });
+    methods.add("botReportDigest", |host: Arc<Host>, args| async move {
+        let time = arg(&args, "time").unwrap_or("");
+        if !time.is_empty() && (time.len() != 5 || chrono::NaiveTime::parse_from_str(time, "%H:%M").is_err()) {
+            return Ok(json!(false));
+        }
+        with_store(&host, |store| {
+            store.digest_time = (!time.is_empty()).then(|| time.to_owned());
+            if time.is_empty() {
+                store.digest_ids.clear();
+            }
+            ((), true)
+        });
+        crate::automation::digest_changed();
+        Ok(json!(true))
+    });
     // The report box: every report kept, the newest first.
     methods.add("botReports", |host: Arc<Host>, _args| async move {
-        let reports = with_store(&host, |store| (store.reports.iter().rev().cloned().collect::<Vec<_>>(), false));
-        Ok(json!({ "reports": reports }))
+        Ok(with_store(&host, |store| {
+            (
+                json!({
+                    "reports": store.reports.iter().rev().collect::<Vec<_>>(),
+                    "digestTime": store.digest_time,
+                    "briefing": store.briefing(|_| true)
+                }),
+                false,
+            )
+        }))
     });
     // Read: one report (`id`), or every one.
     methods.add("botReportRead", |host: Arc<Host>, args| async move {

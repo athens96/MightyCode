@@ -86,6 +86,9 @@ Windows PC でも同じです。ただし接続が遮断されないよう、Win
 デスクトップアプリがあなたを待っていると示したペイン（ターミナルの通知やベル、許可・質問カード、失敗した setup）は、セッション一覧でタイトルの後ろにオレンジの点が付き、{{ui:phone.tabs.dashboard}} タブの件数の下にそのペインの数が一行で表示されます。タップすると最後に示されたペインが開きます。[フォークしたペイン](delegation.md#fork)には元のペインへのリンクが、サンドボックスで実行されるペインには {{ui:sandbox.badge}} バッジとサンドボックスが最後にブロックしたものが表示されます。これらの表示は、それを送るデスクトップアプリ（0.6.0 以降）でのみ表示されます。
 
 ## ボット {#bots}
+
+Android の共有メニューからリンク、テキスト、写真、PDF を Mighty Code に渡し、接続先とボットを確認して送信します。ボット詳細で予定とトリガーを切り替えられます。リポジトリ定義のジョブは読み取り専用です。
+
 {{ui:phone.tabs.bots}} タブは、デスクトップアプリの[ボットタブ](agent-pane.md#bots)をスマートフォンで見る {{ui:badge.beta}} 機能です。接続したコンピューターをすべて一つの画面に表示し、複数あるときはコンピューター名ごとに分けて表示します。ボットはまだベータのため、このタブは最初は非表示です。{{ui:phone.tabs.hosts}}タブの{{ui:phone.settings.title}}で{{ui:phone.settings.showBots}}をオンにするとタブバーに表示されます。非表示の間も、ボットの通知をタップするとこの画面が開きます。
 
 - 上部の {{ui:automation.approvals.title}} には、[ポリシー](agent-pane.md#bots)があなたの承認を待たせているトリガーの処理が並びます。イベント、{{ui:automation.approvals.rule}}、{{ui:automation.approvals.what}}、{{ui:automation.approvals.when}} が表示され、{{ui:automation.approvals.run}} はもう一度確認してからコンピューターで実行し、{{ui:automation.approvals.skip}} はすぐにスキップします。承認はアプリの中でだけ行います。この通知にはボタンがないので、ロック中のスマートフォンから承認されることはありません。

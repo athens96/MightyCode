@@ -2,6 +2,7 @@
 // workspaces with their panes and delegated children, the layout choice and the footer. Every row's words, counts and state
 // are the host's (WebShellModel); every click runs a window action.
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { QuickBot, openQuickBot } from './QuickBot';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import { startVisibleInterval } from '../app/visibility';
 import { ProviderMark } from '../conversation/ProviderMark';
@@ -453,6 +454,7 @@ const BotRow = memo(function BotRow({
   const watching = watchWords(bot);
   const items: MenuItem[] = [
     // MC-144: what it waits for, what comes next, its last runs.
+    { label: t('bot.quick.title'), action: () => openQuickBot(bot.id) },
     { label: t('botHome.menu'), action: () => openBotHome(bot.id) },
     { label: t('bot.menu.edit'), action: () => call('paneBot', { paneId: bot.id }) },
     // MC-184: its notes, the shared USER.md, the tidy and the search.
@@ -654,6 +656,7 @@ const BotTab = memo(function BotTab({ bots, activeId, search, workspaces, focus,
       role="tabpanel"
       data-testid="sidebar-bots"
       onDragOver={(event) => {
+        if ((event.target as Element).closest('[data-testid="sidebar-bot"]') && event.dataTransfer.types.includes('text/uri-list')) event.preventDefault();
         if (event.dataTransfer.types.includes('Files')) {
           event.preventDefault();
           setRecipeDropping(true);
@@ -663,6 +666,14 @@ const BotTab = memo(function BotTab({ bots, activeId, search, workspaces, focus,
       onDrop={(event) => {
         setRecipeDropping(false);
         const file = event.dataTransfer.files?.[0];
+        const target = (event.target as Element).closest<HTMLElement>('[data-testid="sidebar-bot"]')?.dataset.sessionId;
+        const url = event.dataTransfer.getData('text/uri-list').split(/\r?\n/).find(s => /^https?:\/\//i.test(s));
+        if (target && (file || url) && !file?.name.endsWith('.mightybot.json')) {
+          event.preventDefault();
+          event.stopPropagation();
+          openQuickBot(target, Array.from(event.dataTransfer.files), file ? '' : url, event.isTrusted);
+          return;
+        }
         if (!file) return;
         event.preventDefault();
         void importRecipeDrop(file);
@@ -956,6 +967,7 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null }: { select
           <LoopTab search={search} selectedLoopId={selectedLoopId} />
         )}
       </div>
+      {botsEnabled && bots.length > 0 && <QuickBot bots={bots} />}
       {/* With no workspace listed (none yet, or none matching the search) these are the sidebar's ways in (M/WorkspaceView.swift:164-171). */}
       {tab === 'workspaces' && listed.length === 0 && (
         <div className="sidebar-add-choices">

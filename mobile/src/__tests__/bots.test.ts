@@ -212,6 +212,8 @@ describe('the bot routes and pushes', () => {
       onNotify: () => () => undefined,
     };
     const client = createClient(channel);
+    await client.botAction('bot', 'disable', 'w:app:s:night');
+    expect(calls.pop()).toEqual({ method: 'POST', path: '/m1/bots/bot/disable', body: { job: 'w:app:s:night' } });
     await client.bots();
     await client.botAction('리뷰어', 'run', 'Daily');
     await client.botAction('리뷰어', 'sleep', 'Daily');
@@ -255,6 +257,7 @@ describe('the bot home on the phone (MC-183)', () => {
           nextRun: '2026-11-27T00:00:00Z',
           nextJob: '아침 브리핑',
           home: {
+            upcoming: [{ key: 'job', name: 'Daily', enabled: true, own: true }, { name: 'Bad' }],
             recent: [{ name: 'Daily', state: 'done', word: '완료', at: '2026-11-26T01:00:00Z', times: 2 }, { nope: 1 }],
             metrics: [{ days: 7, runs: 5, successPercent: 80, quiet: 40, interventions: 1, averageCost: 0.2 }, { days: 'x' }],
           },
@@ -263,6 +266,7 @@ describe('the bot home on the phone (MC-183)', () => {
     });
     expect(read.paused).toBe(true);
     expect(read.bots[0]).toMatchObject({ muted: true, nextJob: '아침 브리핑' });
+    expect(read.bots[0]!.home!.upcoming).toMatchObject([{ key: 'job', enabled: true, own: true }]);
     expect(read.bots[0]!.home!.recent).toHaveLength(1);
     expect(read.bots[0]!.home!.metrics).toEqual([{ days: 7, runs: 5, successPercent: 80, quiet: 40, interventions: 1, averageCost: 0.2 }]);
     expect(parseBots({ bots: [{ id: 'p', handle: 'a', home: 3 }] }).bots[0]!.home).toBeUndefined();
@@ -280,4 +284,11 @@ describe('the bot home on the phone (MC-183)', () => {
     );
     expect(metricsWords({ days: 7, runs: 0, quiet: 0, interventions: 0 }, t)).toBe('아직 실행이 없습니다');
   });
+});
+
+it('reads only complete digest summaries and supports hosts without a briefing', () => {
+  const row = { id: 'one', handle: 'lulu', summary: 'ready' };
+  expect(parseBots({ briefing: { at: 123, rows: [null, row, { id: 'bad' }] } }).briefing).toEqual({ at: 123, rows: [row] });
+  expect(parseBots({ briefing: { at: 'invalid', rows: [row] } }).briefing).toBeUndefined();
+  expect(parseBots({}).briefing).toBeUndefined();
 });

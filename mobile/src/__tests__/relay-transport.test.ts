@@ -27,6 +27,7 @@ import {
   type RelaySocket,
   type RelayState,
 } from '@/api/relay/transport';
+import { shareToBot } from '@/lib/share-to-bot';
 import { createClient } from '@/api/client';
 import type { DeviceAuthState } from '@/lib/device-token';
 import { resetLanguage } from '@/lib/i18n';
@@ -42,6 +43,7 @@ const SERVER_ID = 'mac-studio.local';
 interface FakeOptions {
   /** Close every client socket with this code instead of talking. */
   rejectWithCode?: number;
+  uploadTickets?: boolean;
   pairingKey?: string;
   /** Sent right after `auth_ok`. */
   notifyAfterAuth?: { scope: string; revision: number };
@@ -104,6 +106,7 @@ async function startFakeRelay(options: FakeOptions = {}): Promise<FakeRelay> {
   let pingsIgnored = false;
 
   server.on('connection', (socket, request) => {
+    let ticket = 0;
     const query = new URLSearchParams((request.url ?? '').split('?')[1] ?? '');
     queries.push(query);
 
@@ -287,6 +290,8 @@ async function startFakeRelay(options: FakeOptions = {}): Promise<FakeRelay> {
               : {
                   protocol: 1,
                   revision: 7,
+                  ...(options.uploadTickets && message.path?.endsWith('/uploads') ? { uploadId: 'u' + ++ticket, chunkSize: 65536 } : {}),
+                  ...(options.uploadTickets && message.path?.endsWith('/complete') ? { attachment: { id: 'a' + ticket } } : {}),
                   echo: { method: message.method, path: message.path, body: message.body },
                 },
           }),
@@ -504,6 +509,37 @@ describe('RelayConnection against a fake host', () => {
     await waitFor(() => states.includes('closed') && states[states.length - 1] === 'ready');
     expect(states[0]).toBe('closed');
     expect(relay.queries).toHaveLength(2);
+  });
+
+  it('shares a photo and PDF with the selected bot over the encrypted upload and submit routes', async () => {
+    const relay = await startFakeRelay({ uploadTickets: true });
+    const connection = connect(relay);
+    try {
+      await connection.ready();
+      const client = createClient(connection);
+      const files = [
+        { uri: 'file:///photo.jpg', name: 'photo.jpg', size: 3, mimeType: 'image/jpeg' },
+        { uri: 'file:///doc.pdf', name: 'doc.pdf', size: 3, mimeType: 'application/pdf' },
+      ];
+      const read = async () => new Uint8Array([1, 2, 3]);
+      expect(await shareToBot(client, 'bot/1', 'read', files, read, () => true)).toBe(false);
+      expect(await shareToBot(client, 'bot/1', 'read', files, read, () => false)).toBe(true);
+      const frames = relay.received.filter(m => (m as { path?: string }).path);
+      expect(frames).toMatchObject([
+        { path: '/m1/sessions/bot%2F1/uploads', body: { name: 'photo.jpg', mimeType: 'image/jpeg' } },
+        { path: '/m1/uploads/u1/chunks/0', body: { dataBase64: 'AQID' } },
+        { path: '/m1/uploads/u1/complete' },
+        { path: '/m1/sessions/bot%2F1/uploads', body: { name: 'doc.pdf', mimeType: 'application/pdf' } },
+        { path: '/m1/uploads/u2/chunks/0', body: { dataBase64: 'AQID' } },
+        { path: '/m1/uploads/u2/complete' },
+        { path: '/m1/sessions/bot%2F1/submit', body: { text: 'read', attachments: ['a1', 'a2'] } },
+      ]);
+      await shareToBot(client, 'bot/1', 'https://example.org', [], read, () => false);
+      expect(relay.received.at(-1)).toMatchObject({ body: { text: 'https://example.org' } });
+    } finally {
+      connection.close();
+      await relay.stop();
+    }
   });
 
   it('serves the m1 client surface over the tunnel', async () => {

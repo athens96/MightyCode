@@ -51,6 +51,9 @@ Claude, pi, opencode, Hermes가 선택지를 주고 물으면 {{ui:phone.questio
 
 ![[question-card]]
 
+일부 Codex 후속 질문에서는 번호를 눌러 순서에 관계없이 답할 수 있습니다. 일부만 전송하면 선택한 답변만 전달되고 카드가 닫힙니다. 필수 양식은 전부 답해야 합니다. ★는 추천 표시이며 자동 선택되지 않습니다.
+
+
 1. 질문을 읽고 답을 고릅니다. 여러 개를 고를 수 있는 질문도 있습니다.
 2. 알맞은 답이 없으면 {{ui:phone.questionnaire.custom}}에 직접 씁니다.
 3. 질문이 여럿이면 {{ui:phone.questionnaire.next}} 단추로 넘어갑니다.

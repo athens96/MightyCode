@@ -22,7 +22,7 @@ static JWT: std::sync::LazyLock<regex::Regex> =
 
 /// What an answer may quote goes through the diagnostics bundle's redactor (URL credentials, `password:` and `"apiKey"` fields,
 /// `Authorization` headers, `--password` flags, known tokens, the commit scan's patterns), then the word scan and JWTs.
-fn clean(text: &str, limit: usize) -> String {
+pub(crate) fn clean(text: &str, limit: usize) -> String {
     let normalized = outside::clean(text);
     let (text, _) = crate::diagnostics::redact::Redactor::for_this_user().redact(&normalized);
     let text = sanitize_secrets_in_words(&text).0;

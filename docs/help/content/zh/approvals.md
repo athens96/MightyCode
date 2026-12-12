@@ -51,6 +51,9 @@ Claude、pi、opencode 或 Hermes 给出选项向你提问时，会弹出{{ui:ph
 
 ![[question-card]]
 
+部分 Codex 追问允许按编号跳转。部分发送只提交已填答案并关闭卡片。必填表单仍须全部回答。★ 表示推荐，不会自动选择。
+
+
 1. 阅读问题并选择答案。有些问题可以多选。
 2. 如果没有合适的答案，请在{{ui:phone.questionnaire.custom}}中自己填写。
 3. 如果有多个问题，用{{ui:phone.questionnaire.next}}按钮进入下一题。

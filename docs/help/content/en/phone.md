@@ -86,6 +86,9 @@ A pane that started a [compare run](delegation.md#compare) shows a compare card 
 A pane the desktop app marks as waiting for you (a terminal notification or bell, an approval or question card, a failed setup) gets an orange dot after its title in the session list, and the {{ui:phone.tabs.dashboard}} tab shows how many such panes there are in a line under its counts. Tap the line to open the pane marked last. A [forked pane](delegation.md#fork) shows a link to the pane it came from, and a pane running in the sandbox shows a {{ui:sandbox.badge}} badge and the last thing the sandbox blocked. These marks need a desktop app that sends them (0.6.0 or later).
 
 ## Bots {#bots}
+
+Share a link, text, photo or PDF to Mighty Code from Android. Check the paired computer and bot, then tap Send. Turn schedules and triggers on or off in bot details. Repository jobs are read-only.
+
 The {{ui:phone.tabs.bots}} tab is the desktop app's [Bots tab](agent-pane.md#bots) on your phone, a {{ui:badge.beta}} feature. It shows every paired computer on one screen, split under each computer's name when there are several. Bots are still a beta, so the tab is hidden at first: turn on {{ui:phone.settings.showBots}} in {{ui:phone.settings.title}} on the {{ui:phone.tabs.hosts}} tab to show it in the tab bar. While it is hidden, tapping a bot notification still opens this screen.
 
 - {{ui:automation.approvals.title}} at the top lists the trigger actions a [policy](agent-pane.md#bots) holds for your approval: the event, the {{ui:automation.approvals.rule}}, {{ui:automation.approvals.what}} and {{ui:automation.approvals.when}}. {{ui:automation.approvals.run}} asks once more and then runs it on the computer; {{ui:automation.approvals.skip}} skips it at once. You approve only inside the app: the notification has no buttons, so nothing is approved from a locked phone.

@@ -4,7 +4,7 @@ use super::{Card, ToolPermissionRequest, json};
 fn email_in_approval_summary_stays_on_desktop() {
     let request = |summary| ToolPermissionRequest::new("id", "run", "tool", "Review", "{}", summary);
     assert!(Card::make(request("Ask @review for feedback")).is_some());
-    assert!(Card::make(request("검토 대상 (team+review@example.org)")).is_none());
+    assert!(Card::make(request("確認対象 (team+review@example.org)")).is_none());
 }
 
 #[test]

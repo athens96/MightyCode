@@ -571,6 +571,7 @@ export interface MobileBotRun {
 }
 
 export interface MobileBotHome {
+  upcoming?: { key: string; name: string; enabled: boolean; own: boolean; kind: string; next?: string }[];
   recent: MobileBotRun[];
   metrics: MobileBotMetrics[];
 }
@@ -612,11 +613,13 @@ export interface MobileBotApproval {
   title?: string;
   url?: string;
   what: string;
+  preview?: string;
   at: string;
 }
 
 /** `GET /m1/bots`. */
 export interface MobileBots {
+  briefing?: { at: number; rows: Pick<MobileBotReport, 'id' | 'handle' | 'summary'>[] };
   protocol: number;
   bots: MobileBot[];
   reports: MobileBotReport[];
@@ -632,7 +635,7 @@ export interface MobileBotAnswer {
   note?: string;
 }
 
-export type BotVerb = 'run' | 'sleep' | 'wake' | 'mute' | 'unmute';
+export type BotVerb = 'enable' | 'disable' | 'run' | 'sleep' | 'wake' | 'mute' | 'unmute';
 export type BotReportVerb = 'read' | 'rerun';
 export type BotApprovalVerb = 'approve' | 'skip';
 
@@ -994,6 +997,7 @@ export interface Question {
 }
 
 export interface Questionnaire {
+  allowPartial?: boolean;
   questions: Question[];
 }
 

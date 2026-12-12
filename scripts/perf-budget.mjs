@@ -5,7 +5,9 @@
 //
 //   node scripts/perf-budget.mjs baseline <results dir> --os <macos|windows> --commit <sha> --run <id> [--out perf/baseline-<os>.json]
 //       Writes a baseline from every perf-result.json under <results dir> (the median of the runs, with their range).
-//   node scripts/perf-budget.mjs compare <results dir> [--baseline perf] [--out <file.md>]
+//   node scripts/perf-budget.mjs recheck <initial dir> --os <macos|windows> --runs N
+//       Prints only true or false for the matrix job.
+//   node scripts/perf-budget.mjs compare <results dir> [--runs N --recheck N] [--baseline perf] [--out <file.md>]
 //       <results dir> holds perf-result-macos/ and perf-result-windows/ (perf.yml's artifacts). Prints a Markdown report, writes it to
 //       --out, and prints a GitHub `::warning` line for each metric over budget.
 //
@@ -158,6 +160,44 @@ function percent(ratio) {
   return `${ratio > 0 ? '+' : ''}${Math.round(ratio * 100)}%`;
 }
 
+function overBudget(comparison) {
+  return comparison.longTasksWorse || comparison.rows.some(row => row.verdict === 'worse');
+}
+
+function measure(dir, os, baseline, expected) {
+  const { results, image } = readResults(dir);
+  if (!results.length) return { missing: '이번 실행에 결과(perf-result.json)가 없습니다. 잡이 취소되었거나 시간 초과일 수 있습니다.' };
+  if (expected !== undefined) {
+    const complete = results.filter(r => r.completed === true &&
+      METRICS.every(m => !baseline.metrics[m.id] || valueOf(r, m) !== null) &&
+      (os !== 'windows' || ['', 'bigState.'].every(round =>
+        PHASES.every(phase => Number.isFinite(phaseOf(r, round, phase)?.pageLongTasks?.over100)))));
+    if (results.length !== Number(expected) || complete.length !== results.length) {
+      return { missing: `예정 ${expected}회 중 유효한 결과가 ${complete.length}회입니다. 판정 보류.` };
+    }
+  }
+  const current = { image, runs: results.length, ...summarize(results) };
+  return { current, comparison: compare(baseline, current) };
+}
+
+// Keep the two samples independent. A new warning in the second sample never triggers a third.
+function recheckRows(first, second) {
+  const rows = [];
+  function add(id, label, base, initial, retry, firstOver, secondOver) {
+    if (!firstOver && !secondOver) return;
+    const status = firstOver ? (secondOver ? '재현' : '재현 안 됨') : '재측정에서만 초과';
+    rows.push({ id, label, base, initial, retry, status, warning: secondOver });
+  }
+  for (const { metric, base, now, verdict } of first.rows) {
+    const next = second.rows.find(row => row.metric.id === metric.id);
+    const fmt = value => format(value, metric.unit);
+    add(metric.id, labelOf(metric), fmt(base), fmt(now), fmt(next.now), verdict === 'worse', next.verdict === 'worse');
+  }
+  add('longTasksOver100', '100 ms 넘는 페이지 long task', first.longTasks.base, first.longTasks.now,
+    second.longTasks.now, first.longTasksWorse, second.longTasksWorse);
+  return rows;
+}
+
 export const MARKER = '<!-- perf-budget -->';
 
 /** The Markdown report: one section per OS, the over-budget rows first, every row under a fold. */
@@ -181,7 +221,15 @@ export function report(sections) {
     const worse = comparison.rows.filter((row) => row.verdict === 'worse');
     const better = comparison.rows.filter((row) => row.verdict === 'better');
     lines.push('');
-    if (!worse.length && !comparison.longTasksWorse) lines.push('예산을 넘은 지표가 없습니다.');
+    if (section.retry?.missing) lines.push(`⚠️ 재측정 미완료 · 판정 보류. ${section.retry.missing}`, '');
+    if (section.rows) {
+      lines.push(`같은 러너에서 ${section.retry.current.runs}회 재측정했습니다.`, '',
+        '| 지표 | 기준선 | 최초 | 재측정 | 결과 |', '|---|---:|---:|---:|---|');
+      for (const row of section.rows) {
+        lines.push(`| ${row.label} | ${row.base} | ${row.initial} | ${row.retry} | ${row.status} |`);
+      }
+      lines.push('', '아래 개선 목록과 전체 지표는 최초 측정 기준입니다.');
+    } else if (!worse.length && !comparison.longTasksWorse) lines.push('예산을 넘은 지표가 없습니다.');
     else {
       lines.push('| 나빠진 지표 | 기준선 | 이번 | 변화 |', '|---|---:|---:|---:|');
       for (const row of worse) {
@@ -231,26 +279,44 @@ function main(argv) {
     console.log(`${out}: ${baseline.runs} runs, image ${baseline.image ?? 'unknown'}`);
     return 0;
   }
+  const baselineDir = named.baseline ?? 'perf';
+  if (command === 'recheck') {
+    const [dir] = positional;
+    if (!dir || !['windows', 'macos'].includes(named.os) || !named.runs) throw new Error('recheck needs dir, --os and --runs');
+    const file = path.join(baselineDir, `baseline-${named.os}.json`);
+    const sample = fs.existsSync(file) && measure(dir, named.os, JSON.parse(fs.readFileSync(file, 'utf8')), named.runs);
+    console.log(Boolean(sample.comparison && overBudget(sample.comparison)));
+    return 0;
+  }
   if (command === 'compare') {
     const [dir] = positional;
     if (!dir) throw new Error('usage: perf-budget.mjs compare <results dir> [--baseline <dir>] [--out <file.md>]');
-    const baselineDir = named.baseline ?? 'perf';
     const sections = [];
     for (const os of ['macos', 'windows']) {
       const baselineFile = path.join(baselineDir, `baseline-${os}.json`);
-      const read = readResults(path.join(dir, `perf-result-${os}`));
       if (!fs.existsSync(baselineFile)) {
         sections.push({ os, missing: `기준선 파일(\`${baselineFile}\`)이 없어 비교하지 않았습니다.` });
         continue;
       }
-      if (!read.results.length) {
-        sections.push({ os, missing: '이번 실행에 결과(perf-result.json)가 없습니다. 잡이 취소되었거나 시간 초과일 수 있습니다.' });
-        continue;
-      }
       const baseline = JSON.parse(fs.readFileSync(baselineFile, 'utf8'));
-      const current = { image: read.image, runs: read.results.length, ...summarize(read.results) };
-      const comparison = compare(baseline, current);
-      sections.push({ os, baseline, current, comparison });
+      const section = { os, baseline, ...measure(path.join(dir, `perf-result-${os}`), os, baseline, named.runs) };
+      sections.push(section);
+      if (section.missing) continue;
+      const { current, comparison } = section;
+      if (named.recheck && overBudget(comparison)) {
+        const retry = measure(path.join(dir, `perf-recheck-${os}`), os, baseline, named.recheck);
+        if (!retry.missing && (!current.image || current.image !== retry.current.image)) {
+          retry.missing = '최초 측정과 동일한 러너 이미지를 확인하지 못했습니다.';
+        }
+        section.retry = retry;
+        if (!retry.missing) {
+          section.rows = recheckRows(comparison, retry.comparison);
+          for (const row of section.rows) {
+            console.log(`::${row.warning ? 'warning' : 'notice'} title=Perf budget (${os})::${row.id} ${row.initial} -> ${row.retry} (${row.status})`);
+          }
+          continue;
+        }
+      }
       for (const row of comparison.rows.filter((r) => r.verdict === 'worse')) {
         console.log(`::warning title=Perf budget (${os})::${row.metric.id} ${round1(row.base)} -> ${round1(row.now)} ${row.metric.unit} (${percent(row.ratio)})`);
       }
@@ -261,7 +327,7 @@ function main(argv) {
     else process.stdout.write(markdown);
     return 0;
   }
-  throw new Error('usage: perf-budget.mjs <baseline|compare> ...');
+  throw new Error('usage: perf-budget.mjs <baseline|recheck|compare> ...');
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {

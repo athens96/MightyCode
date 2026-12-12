@@ -192,7 +192,14 @@ function parseHome(value: unknown): MobileBotHome | undefined {
     if (average !== undefined) out.averageCost = average;
     return [out];
   });
-  return { recent, metrics };
+  const upcoming = list(raw.upcoming).flatMap(item => {
+    const job = record(item);
+    const key = text(job?.key);
+    const name = text(job?.name);
+    if (!job || !key || !name || typeof job.enabled !== 'boolean') return [];
+    return [{ key, name, enabled: job.enabled, own: job.own === true, kind: text(job.kind) ?? '', next: text(job.next) }];
+  });
+  return upcoming.length ? { recent, metrics, upcoming } : { recent, metrics };
 }
 
 function parseBot(value: unknown): MobileBot | undefined {
@@ -287,6 +294,8 @@ function parseApproval(value: unknown): MobileBotApproval | undefined {
     at: text(raw.at) ?? '',
   };
   const workspace = text(raw.workspace);
+  const preview = text(raw.preview);
+  if (preview) approval.preview = preview;
   if (workspace) approval.workspace = workspace;
   const title = text(raw.title);
   if (title) approval.title = title;
@@ -298,11 +307,21 @@ function parseApproval(value: unknown): MobileBotApproval | undefined {
 /** `GET /m1/bots` read defensively: anything malformed is dropped rather than drawn; approvals the oldest first. */
 export function parseBots(value: unknown): MobileBots {
   const raw = record(value);
+  const briefing = record(raw?.briefing);
+  const at = briefing?.at;
+  const rows = list(briefing?.rows).flatMap(value => {
+    const row = record(value);
+    const id = text(row?.id);
+    const handle = text(row?.handle);
+    const summary = text(row?.summary);
+    return id && handle && summary ? [{id, handle, summary}] : [];
+  });
   const reports = list(raw?.reports).flatMap((r) => parseReport(r) ?? []);
   const approvals = list(raw?.approvals)
     .flatMap((a) => parseApproval(a) ?? [])
     .sort((a, b) => a.at.localeCompare(b.at));
   return {
+    ...(typeof at === 'number' && Number.isFinite(new Date(at).getTime()) && rows.length ? { briefing: { at, rows } } : {}),
     protocol: typeof raw?.protocol === 'number' ? raw.protocol : 1,
     bots: list(raw?.bots).flatMap((b) => parseBot(b) ?? []),
     reports,

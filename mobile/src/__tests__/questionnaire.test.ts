@@ -16,12 +16,22 @@ import {
   isValid,
   pickFor,
   progressLabel,
+  phoneDraft,
   selectionHint,
   setCustomText,
   toggleCustom,
   toggleOption,
 } from '@/lib/questionnaire';
 import { resetLanguage } from '@/lib/i18n';
+
+it('isolates answers by request and removes completed drafts', () => {
+  const state = { index: 1, picks: {} };
+  phoneDraft('one', state);
+  expect(phoneDraft('one')).toEqual(state);
+  expect(phoneDraft('two')).toEqual(createQuestionnaireState());
+  phoneDraft('one', null);
+  expect(phoneDraft('one')).toEqual(createQuestionnaireState());
+});
 
 beforeAll(() => resetLanguage('ko'));
 afterAll(() => resetLanguage());

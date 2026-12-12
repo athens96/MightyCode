@@ -10,7 +10,7 @@ import {
   canGoBack,
   canGoNext,
   canGoTo,
-  createQuestionnaireState,
+  phoneDraft,
   currentQuestion,
   goBack,
   goNext,
@@ -33,12 +33,8 @@ import { cardShadow, radius, spacing, typeScale, useStyles, usePalette, type Pal
  * docked right above the composer. A header chip and the "하나 선택 / 여러 개 선택 가능"
  * hint, the question, one full-width row per option with its description always shown,
  * and "직접 입력" as the last row, which reveals a text box once chosen. 다음 moves on
- * once the question on screen is answered, 이전 goes back with the picks intact, and only
- * 답변 보내기 on the last question sends anything; 취소 turns the request down.
- *
- * Picks live in this component only: the screen keys it by run and request id, so when the
- * host drops the request the card unmounts and every answer typed here is discarded.
- * Nothing is written to disk and nothing survives a reconnect.
+ * once the question on screen is answered. Free-form follow-ups can accept a subset.
+ * In-memory drafts survive navigation until submission, cancellation, or expiry.
  */
 export function QuestionnaireCard({
   permission,
@@ -60,7 +56,9 @@ export function QuestionnaireCard({
   onAnswer: (answers: QuestionAnswers) => void;
 }) {
   const styles = useStyles(makeStyles);
-  const [state, setState] = useState(createQuestionnaireState);
+  const key = JSON.stringify([permission.runId, permission.id, questionnaire.questions]);
+  const [state, setState] = useState(() => phoneDraft(key));
+  useEffect(() => { phoneDraft(key, state); }, [key, state]);
   const body = useRef<ScrollView | null>(null);
   const customInput = useRef<TextInput | null>(null);
   const scrollFrame = useRef<number | null>(null);
@@ -94,6 +92,11 @@ export function QuestionnaireCard({
 
   const questions = questionnaire.questions;
   const question = currentQuestion(questions, state);
+  const answered = questions.filter(q => isAnswered(state, q));
+  const send = (items: Question[]) => {
+    phoneDraft(key, null);
+    onAnswer(buildAnswers(items, state));
+  };
   const last = isLastQuestion(questions, state);
 
   return (
@@ -103,7 +106,7 @@ export function QuestionnaireCard({
         {questions.length > 1 ? (
           <>
             <Text style={styles.progress}>{progressLabel(questions, state)}</Text>
-            <ProgressDots
+            <ProgressDots partial={questionnaire.allowPartial}
               questions={questions}
               state={state}
               disabled={busy}
@@ -148,7 +151,7 @@ export function QuestionnaireCard({
           compact
           disabled={busy}
           style={styles.action}
-          onPress={onCancel}
+          onPress={() => { phoneDraft(key, null); onCancel(); }}
         />
         {canGoBack(state) ? (
           <Button
@@ -160,6 +163,10 @@ export function QuestionnaireCard({
             onPress={() => setState(goBack)}
           />
         ) : null}
+        {questionnaire.allowPartial && answered.length > 0 && answered.length < questions.length && (
+          <Button label={t('phone.questionnaire.partial', { count: answered.length, total: questions.length })}
+            compact tone="neutral" disabled={busy} onPress={() => send(answered)} />
+        )}
         {last ? (
           <Button
             label={t('phone.questionnaire.submit')}
@@ -168,7 +175,7 @@ export function QuestionnaireCard({
             busy={busy}
             disabled={!isComplete(questions, state)}
             style={styles.action}
-            onPress={() => onAnswer(buildAnswers(questions, state))}
+            onPress={() => send(questions)}
           />
         ) : (
           <Button
@@ -191,11 +198,13 @@ export function QuestionnaireCard({
  * are already there.
  */
 function ProgressDots({
+  partial,
   questions,
   state,
   disabled,
   onJump,
 }: {
+  partial?: boolean;
   questions: readonly Question[];
   state: QuestionnaireState;
   disabled: boolean;
@@ -209,7 +218,7 @@ function ProgressDots({
       {questions.map((question, index) => {
         const current = shown === question;
         const answered = isAnswered(state, question);
-        const reachable = !disabled && canGoTo(questions, state, index);
+        const reachable = !disabled && (partial || canGoTo(questions, state, index));
         return (
           <Pressable
             accessibilityLabel={t('phone.questionnaire.jump', { index: index + 1 })}
@@ -277,7 +286,7 @@ function QuestionView({
       {question.options.map((option) => (
         <ChoiceRow
           key={option.label}
-          label={option.label}
+          label={['recommended', t('phone.questionnaire.recommended').toLowerCase()].includes(/[（(]([^()（）]+)[）)]$/.exec(option.label)?.[1]?.toLowerCase() ?? '') ? '★ ' + option.label : option.label}
           description={option.description}
           multiple={question.multiSelect}
           selected={pick.selectedOptions.includes(option.label)}

@@ -223,6 +223,10 @@ export function ApprovalCard({ hostId, hostName, approval }: { hostId: string; h
         <Text style={styles.lineValue}>{[approval.rule, approval.workspace].filter(Boolean).join(' · ')}</Text>
         <Text style={styles.lineLabel}>{t('automation.approvals.what')}</Text>
         <Text style={styles.lineValue}>{approval.what}</Text>
+        {approval.preview && <>
+          <Text style={styles.lineLabel}>{t('automation.preview.title')}</Text>
+          <Text style={styles.lineValue}>{approval.preview}</Text>
+        </>}
         <Text style={styles.lineLabel}>{t('automation.approvals.when')}</Text>
         <Text style={styles.lineValue}>{ageText(approval.at, now) ?? approval.at}</Text>
       </View>

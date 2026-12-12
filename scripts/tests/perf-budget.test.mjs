@@ -138,3 +138,66 @@ test('a partial perf-result.json is skipped, and no results is reported, not thr
   assert.equal(compared.status, 0, compared.stderr);
   assert.match(fs.readFileSync(out, 'utf8'), /이번 실행에 결과\(perf-result\.json\)가 없습니다/);
 });
+
+function recheckFixture(t, initial, os = 'windows') {
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const before = path.join(dir, `perf-result-${os}`);
+  const retry = path.join(dir, `perf-recheck-${os}`);
+  writeRuns(before, Array(5).fill(initial), 'current');
+  const baseline = makeBaseline({ results: [result()], image: 'old' }, { os });
+  fs.writeFileSync(path.join(dir, `baseline-${os}.json`), JSON.stringify(baseline));
+  function cli(...args) {
+    const run = spawnSync(process.execPath, [SCRIPT, ...args, '--baseline', dir, '--runs', '5'], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.trim();
+  }
+  return {
+    decision: () => cli('recheck', before, '--os', os),
+    report: () => cli('compare', dir, '--recheck', '5'),
+    repeat: (sample, count = 5, image = 'current') => writeRuns(retry, Array(count).fill(sample), image),
+  };
+}
+
+test('only an OS over budget requests a retry, including long tasks alone', t => {
+  assert.equal(recheckFixture(t, result(), 'macos').decision(), 'false');
+  const fixture = recheckFixture(t, result({ 'idle.longTasks': 1 }));
+  assert.equal(fixture.decision(), 'true');
+  fixture.repeat(result());
+  assert.match(fixture.report(), /100 ms 넘는 페이지 long task \| 0 \| 1 \| 0 \| 재현 안 됨/);
+});
+
+test('independent samples distinguish repeated, transient and new warnings', t => {
+  const fixture = recheckFixture(t, result({ 'addPane.opMedian': 150, 'idle.hostCpu': 5 }));
+  assert.equal(fixture.decision(), 'true');
+  fixture.repeat(result({ 'addPane.opMedian': 140, 'idle.webCpu': 4 }));
+  const text = fixture.report();
+  assert.match(text, /창 추가 중앙값 \| 100 ms \| 150 ms \| 140 ms \| 재현 \|/);
+  assert.match(text, /::notice .*idle.hostCpu .*재현 안 됨/);
+  assert.match(text, /::warning .*idle.webCpu .*재측정에서만 초과/);
+  assert.match(text, /러너 이미지가 기준선과 다릅니다/);
+});
+
+test('incomplete initial results cannot pass or trigger remeasurement', t => {
+  const fixture = recheckFixture(t, { ...result({ 'addPane.opMedian': 150 }), completed: false });
+  assert.equal(fixture.decision(), 'false');
+  assert.match(fixture.report(), /판정 보류/);
+  assert.doesNotMatch(fixture.report(), /예산을 넘은 지표가 없습니다/);
+});
+
+test('missing, partial, incomplete or different-image retries keep the original warning', t => {
+  const fixture = recheckFixture(t, result({ 'addPane.opMedian': 150 }));
+  function pending() {
+    const text = fixture.report();
+    assert.match(text, /재측정 미완료/);
+    assert.match(text, /::warning .*addPane.opMedian/);
+    assert.doesNotMatch(text, /재현 안 됨/);
+  }
+  pending();
+  fixture.repeat(result(), 4);
+  pending();
+  fixture.repeat(result({ 'addPane.opMedian': null }));
+  pending();
+  fixture.repeat(result(), 5, 'other');
+  pending();
+});

@@ -135,6 +135,7 @@ export default function RootLayout() {
               name="pair"
               options={{ title: t('phone.pair.title'), presentation: 'modal', headerLeft: () => <CloseButton /> }}
             />
+            <Stack.Screen name="expo-sharing" options={{ title: t('bot.quick.title') }} />
             <Stack.Screen name="settings" options={{ title: t('phone.settings.title') }} />
             <Stack.Screen name="host/[hostId]/index" options={{ title: t('phone.workspaces.title') }} />
             <Stack.Screen name="host/[hostId]/session/[sessionId]" options={{ title: t('phone.session.title') }} />

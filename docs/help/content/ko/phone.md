@@ -86,6 +86,9 @@ Windows PC에서도 같습니다. 다만 Windows 방화벽이 연결을 막지 �
 데스크톱 앱이 나를 기다린다고 표시한 창(터미널 알림이나 벨, 승인·질문 카드, 실패한 setup)은 세션 목록에서 제목 뒤에 주황 점이 붙고, {{ui:phone.tabs.dashboard}} 탭의 개수 아래에 그런 창의 수가 한 줄로 보입니다. 누르면 가장 최근에 표시된 창이 열립니다. [갈라낸 창](delegation.md#fork)에는 원본 창으로 가는 링크가, 샌드박스에서 실행되는 창에는 {{ui:sandbox.badge}} 배지와 샌드박스가 마지막으로 막은 일이 보입니다. 이 표시들은 그것을 보내는 데스크톱 앱(0.6.0 이상)에서만 나옵니다.
 
 ## 봇 {#bots}
+
+Android 공유 메뉴에서 Mighty Code를 고르면 링크·텍스트·사진·PDF를 보낼 수 있습니다. 연결된 컴퓨터와 봇을 확인하고 전송을 누릅니다. 봇 상세 화면에서 일정과 트리거를 켜거나 끌 수 있습니다. 저장소에서 정의한 작업은 읽기 전용입니다.
+
 {{ui:phone.tabs.bots}} 탭은 데스크톱 앱의 [봇 탭](agent-pane.md#bots)을 휴대폰에서 보는 {{ui:badge.beta}} 기능입니다. 연결한 컴퓨터를 모두 한 화면에 보이고, 컴퓨터가 둘 이상이면 컴퓨터 이름 아래에 나눠 보입니다. 봇은 아직 베타라서 이 탭은 처음에 숨겨져 있습니다. {{ui:phone.tabs.hosts}} 탭의 {{ui:phone.settings.title}}에서 {{ui:phone.settings.showBots}}를 켜면 아래 탭 줄에 나타납니다. 숨겨져 있어도 봇 알림을 누르면 이 화면이 열립니다.
 
 - 맨 위의 {{ui:automation.approvals.title}}에는 [정책](agent-pane.md#bots)이 사람의 승인을 기다리게 한 트리거의 일이 보입니다. 이벤트와 {{ui:automation.approvals.rule}}, {{ui:automation.approvals.what}}, {{ui:automation.approvals.when}}이 보이고, {{ui:automation.approvals.run}}을 누르면 한 번 더 물은 뒤 컴퓨터에서 실행하며, {{ui:automation.approvals.skip}}는 바로 건너뜁니다. 승인은 앱 안에서만 합니다. 이 알림에는 단추가 없어 잠긴 휴대폰에서는 승인할 수 없습니다.

@@ -166,6 +166,7 @@ pub fn approval_value(approval: &Approval) -> Value {
     put(&mut map, "title", Some(approval.event.title.clone()).filter(|t| !t.is_empty()));
     put(&mut map, "url", link(approval.event.url.as_deref()));
     map.insert("what".into(), json!(approval.what));
+    put(&mut map, "preview", approval.preview.clone());
     map.insert("at".into(), json!(approval.at));
     Value::Object(map)
 }
@@ -202,6 +203,11 @@ pub fn digest(bots: &[PhoneBot], reports: &str, approvals: &[String], paused: bo
 /// What a phone asked of the bots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotAction {
+    SetJob {
+        handle: String,
+        key: String,
+        on: bool,
+    },
     /// 지금 실행: one of the bot's jobs (by name; the only one when None).
     Run {
         handle: String,
@@ -234,7 +240,14 @@ pub enum BotAction {
 impl BotAction {
     /// Whether it starts work (refused to a phone paired before device ids, as the app update is).
     fn starts_work(&self) -> bool {
-        matches!(self, BotAction::Run { .. } | BotAction::ReportRerun(_) | BotAction::ResumeAll | BotAction::Decide { run: true, .. })
+        matches!(
+            self,
+            BotAction::SetJob { .. }
+                | BotAction::Run { .. }
+                | BotAction::ReportRerun(_)
+                | BotAction::ResumeAll
+                | BotAction::Decide { run: true, .. }
+        )
     }
 }
 
@@ -262,7 +275,7 @@ pub fn parse(route: &[String], body: &Map<String, Value>) -> Result<BotAction, M
         Some(Value::String(name)) if !name.trim().is_empty() => Some(name.trim().to_string()),
         Some(_) => return Err(refusal(400, "Invalid request body.")),
     };
-    let takes_job = scope == "bots" && verb == "run";
+    let takes_job = scope == "bots" && matches!(verb.as_str(), "run" | "enable" | "disable");
     let takes_stop = scope == "bots" && id == ALL && verb == "pause";
     if body.keys().any(|k| !((takes_job && k == "job") || (takes_stop && k == "stop"))) {
         return Err(refusal(400, "Invalid request body."));
@@ -281,6 +294,9 @@ pub fn parse(route: &[String], body: &Map<String, Value>) -> Result<BotAction, M
         };
     }
     Ok(match (scope.as_str(), verb.as_str()) {
+        ("bots", "enable" | "disable") => {
+            BotAction::SetJob { handle: id, key: job.ok_or_else(|| refusal(400, "Missing job key."))?, on: verb == "enable" }
+        }
         ("bots", "run") => BotAction::Run { handle: id, job },
         ("bots", "sleep") => BotAction::Sleep { handle: id, asleep: true },
         ("bots", "wake") => BotAction::Sleep { handle: id, asleep: false },
@@ -346,7 +362,7 @@ pub fn check(action: &BotAction, seen: &Seen, device: &str, l: &mighty_core::loc
             Ok(Target::Bot { pane: pane.clone(), job: Some(chosen.clone()) })
         }
         BotAction::PauseAll { .. } | BotAction::ResumeAll => Ok(Target::All),
-        BotAction::Mute { handle, .. } | BotAction::Sleep { handle, .. } => {
+        BotAction::SetJob { handle, .. } | BotAction::Mute { handle, .. } | BotAction::Sleep { handle, .. } => {
             bot(handle).map(|(_, pane, _)| Target::Bot { pane: pane.clone(), job: None })
         }
         BotAction::ReportRead(id) | BotAction::ReportRerun(id) => {
@@ -392,7 +408,7 @@ fn facts(host: &Host, snapshot: &AppSnapshot, pane: &str, now: DateTimeOffset) -
 /// The bots the phone sees, with their pane's facts and job names; `next` fills their next run (left out of the digest).
 fn bots(host: &Host, snapshot: &AppSnapshot, allowed: Option<&[String]>, next: bool) -> Vec<PhoneBot> {
     let now = DateTimeOffset::now();
-    let jobs = crate::automation::jobs();
+    let jobs: Vec<_> = crate::automation::jobs().into_iter().filter(|job| sees(allowed, &job.workspace)).collect();
     let mut rows: Vec<SidebarBot> = sidebar_bots(snapshot)
         .into_iter()
         .filter(|bot| snapshot.session(&bot.id).is_some_and(|pane| sees(allowed, pane.workspace_id())))
@@ -429,7 +445,15 @@ fn home_of(host: &Host, handle: &str, jobs: &[crate::automation::Job]) -> Value 
         .take(5)
         .map(|row| json!({ "name": row["name"], "state": row["state"], "word": row["word"], "at": row["at"], "times": row["times"], "why": row["why"], "costUsd": row["costUsd"] }))
         .collect();
-    json!({ "recent": recent, "metrics": crate::bot_home::metrics(&own, &records, chrono::Utc::now()) })
+    let next = crate::automation::next_fires();
+    let upcoming: Vec<_> = own
+        .iter()
+        .map(|j| {
+            let row = crate::bot_home::job_row(&l, j, next.get(&j.key).copied(), None, crate::automation::paused());
+            json!({"key":j.key, "name":j.name(), "enabled":j.enabled(), "own":row["own"], "kind":row["kind"], "next":row["next"]})
+        })
+        .collect();
+    json!({ "upcoming":upcoming, "recent": recent, "metrics": crate::bot_home::metrics(&own, &records, chrono::Utc::now()) })
 }
 
 /// The approvals of triggers in the workspaces the phone sees (one whose trigger is gone only when it sees every workspace).
@@ -458,7 +482,12 @@ fn reports(host: &Host, bots: &[PhoneBot], allowed: Option<&[String]>, max: usiz
 pub fn read(host: &Arc<Host>, snapshot: &AppSnapshot, allowed: Option<&[String]>) -> Value {
     let bots = bots(host, snapshot, allowed, true);
     let reports = reports(host, &bots, allowed, MAX_REPORTS);
-    payload(&bots, &reports, &approvals(host, allowed), crate::automation::paused())
+    let mut value = payload(&bots, &reports, &approvals(host, allowed), crate::automation::paused());
+    value["briefing"] = crate::bot_report::briefing(host, |report| {
+        allowed.is_none()
+            || bots.iter().any(|b| report.pane.as_ref() == Some(&b.bot.id) && PaneBot::key(&report.handle) == PaneBot::key(&b.bot.handle))
+    });
+    value
 }
 
 /// [`mighty_remote::phone::desk::PhoneDesk::bots_digest`].
@@ -502,6 +531,25 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileBotReq
     let target = check(&action, &seen, &request.device, &l)?;
     let busy = |words: String| refusal(409, words);
     let note = match (&action, target) {
+        (BotAction::SetJob { handle, key, on }, Target::Bot { .. }) => {
+            let job = crate::automation::job(key)
+                .filter(|j| {
+                    j.origin == crate::automation::Origin::App
+                        && sees(allowed, &j.workspace)
+                        && j.action().bot().is_some_and(|b| PaneBot::key(&b) == PaneBot::key(handle))
+                })
+                .ok_or_else(|| refusal(404, l.get("automation.retry.gone")))?;
+            if job.enabled() != *on {
+                crate::automation::set_enabled(
+                    host,
+                    &job.workspace,
+                    matches!(job.item, crate::automation::Item::Trigger(_)),
+                    job.name(),
+                    *on,
+                );
+            }
+            None
+        }
         (BotAction::Run { handle, .. }, Target::Bot { job: Some(name), .. }) => {
             let key = crate::automation::jobs_of_bot(handle).into_iter().find(|j| j.name() == name).map(|j| j.key);
             let key = key.ok_or_else(|| busy(l.get("automation.retry.gone")))?;
@@ -615,6 +663,7 @@ mod tests {
 
     fn approval(id: &str) -> Approval {
         Approval {
+            preview: None,
             id: id.into(),
             key: "ws:app:t:PR review".into(),
             name: "PR review".into(),
@@ -734,6 +783,17 @@ mod tests {
     }
 
     /// Each route's verb, and the refusals: an unknown scope or verb 404, a body member other than `run`'s `job` 400.
+    #[test]
+    fn a_job_toggle_needs_a_key_and_a_visible_bot() {
+        let route = route(&["bots", "abc", "disable"]);
+        assert_eq!(status(parse(&route, &Map::new())), 400);
+        let action = parse(&route, &body(json!({"job":"w:app:s:night"}))).unwrap();
+        assert_eq!(action, BotAction::SetJob { handle: "abc".into(), key: "w:app:s:night".into(), on: false });
+        let seen = Seen { bots: vec![], reports: vec![], approvals: vec![] };
+        assert_eq!(status(check(&action, &seen, "phone", &en())), 404);
+        assert_eq!(status(check(&action, &seen, mighty_platform::pairing::identity_file::LEGACY, &en())), 403);
+    }
+
     #[test]
     fn a_bot_route_is_read_and_its_body_checked() {
         let none = Map::new();

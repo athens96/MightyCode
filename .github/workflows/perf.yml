@@ -19,6 +19,9 @@ permissions:
 concurrency:
   group: perf-${{ github.ref }}
   cancel-in-progress: true
+env:
+  PERF_RUNS: ${{ inputs.runs || 5 }}
+  PERF_RECHECK: 5
 jobs:
   perf:
     name: Perf ${{ matrix.os }}
@@ -79,15 +82,15 @@ jobs:
           npm run tauri build -- --no-bundle
           if ($LASTEXITCODE -ne 0) { throw 'tauri build failed' }
       - name: Run the perf scenario
+        id: initial
         # The scenario itself has no limit once it runs (smoke.rs); the script stops a run after 30 minutes.
         # MC-315: with claude-mods in place one run takes ~2 minutes on both OSes (both rounds of phases plus the usage stretch); before
         # it, each failed canned send waited out its 30 s and a run took 14-19 minutes.
         timeout-minutes: 60
         run: |
           $exe = if ($IsWindows) { 'native/tauri/target/release/MightyCode.exe' } else { 'native/tauri/target/release/MightyCode' }
-          # MC-304: a release PR runs three times, so the perf budget compares medians: one run alone warned on 1-4 metrics of the
-          # same code against its own baseline.
-          $runs = if ('${{ inputs.runs }}') { [int]'${{ inputs.runs }}' } elseif ('${{ github.event_name }}' -eq 'pull_request') { 3 } else { 1 }
+          $runs = [int]$env:PERF_RUNS
+          "exe=$exe" >> $env:GITHUB_OUTPUT
           # MC-315: the mighty-bridge plugin beside the exe as claude-mods, as the packaged builds put it (build-tauri-windows.ps1;
           # the Mac bundle's Resources/mods). Without it runs::plugin_directory() is empty in this unbundled release build, every
           # sendBlockMighty run fails before its canned CLI starts, and each turn waits out its 30 s settle.
@@ -106,6 +109,27 @@ jobs:
         with:
           name: perf-result-${{ matrix.os }}
           path: ${{ runner.temp }}/perf
+          if-no-files-found: warn
+      - name: Check this OS against its budget
+        id: decision
+        run: |
+          $retry = node scripts/perf-budget.mjs recheck "$env:RUNNER_TEMP/perf" --os ${{ matrix.os }} --runs $env:PERF_RUNS
+          if ($LASTEXITCODE -ne 0) { throw 'perf budget check failed' }
+          "retry=$retry" >> $env:GITHUB_OUTPUT
+      - name: Repeat once on the same runner and build
+        if: steps.decision.outputs.retry == 'true'
+        timeout-minutes: 60
+        run: |
+          $out = "$env:RUNNER_TEMP/perf-recheck"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item "$env:RUNNER_TEMP/perf/runner-image.txt" $out
+          ./scripts/perf-scenario.ps1 -Executable '${{ steps.initial.outputs.exe }}' -Runs ([int]$env:PERF_RECHECK) -Out $out
+      - name: Keep recheck results separately
+        if: always() && steps.decision.outputs.retry == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-recheck-${{ matrix.os }}
+          path: ${{ runner.temp }}/perf-recheck
           if-no-files-found: warn
   # MC-304: the perf budget. Compares both OSes' results with perf/baseline-<os>.json and reports what got worse by more than its
   # budget (scripts/perf-budget.mjs) in the run's summary and, on a release PR, in one PR comment it keeps up to date. It only warns.
@@ -126,12 +150,12 @@ jobs:
           node-version: '22'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          pattern: perf-result-*
+          pattern: perf-*
           path: perf-results
       - name: Compare with the baseline
         run: |
           mkdir -p perf-results
-          node scripts/perf-budget.mjs compare perf-results --baseline perf --out perf-budget.md
+          node scripts/perf-budget.mjs compare perf-results --baseline perf --runs "$PERF_RUNS" --recheck "$PERF_RECHECK" --out perf-budget.md
           cat perf-budget.md >> "$GITHUB_STEP_SUMMARY"
       - name: Comment on the release PR
         # Only a PR from this repository: a fork's token cannot write, and its results are not ours to post.

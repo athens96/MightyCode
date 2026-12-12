@@ -86,6 +86,9 @@ Windows 电脑也一样，只是需要一条 Windows 防火墙规则，以免连
 桌面应用标记为在等你的窗格（终端通知或响铃、批准或提问卡片、失败的 setup），会在会话列表中标题后面显示一个橙色圆点，{{ui:phone.tabs.dashboard}} 标签的计数下方会用一行显示这类窗格的数量。点按即可打开最近被标记的窗格。[分叉的窗格](delegation.md#fork)会显示指向原窗格的链接，在沙箱中运行的窗格会显示 {{ui:sandbox.badge}} 徽章和沙箱最近拦截的内容。这些标记只在会发送它们的桌面应用（0.6.0 及以上）中显示。
 
 ## 机器人 {#bots}
+
+从 Android 分享菜单将链接、文本、照片或 PDF 发给 Mighty Code。确认已配对的电脑和机器人后点击发送。在机器人详情中可启停计划和触发器。仓库定义的任务只读。
+
 {{ui:phone.tabs.bots}} 标签页是在手机上查看桌面应用的[机器人标签页](agent-pane.md#bots)的 {{ui:badge.beta}} 功能。它在一个屏幕上显示所有已配对的电脑，有多台电脑时按电脑名称分开显示。机器人仍是测试版，所以这个标签页默认隐藏：在 {{ui:phone.tabs.hosts}} 标签页的 {{ui:phone.settings.title}} 中打开 {{ui:phone.settings.showBots}} 后，它会出现在标签栏中。隐藏期间点按机器人通知仍会打开这个页面。
 
 - 顶部的 {{ui:automation.approvals.title}} 列出被[策略](agent-pane.md#bots)留待你批准的触发器操作：事件、{{ui:automation.approvals.rule}}、{{ui:automation.approvals.what}} 和 {{ui:automation.approvals.when}}。{{ui:automation.approvals.run}} 会再确认一次，然后在电脑上执行；{{ui:automation.approvals.skip}} 会立即跳过。只能在应用内批准：这条通知没有按钮，因此锁定的手机无法批准任何操作。

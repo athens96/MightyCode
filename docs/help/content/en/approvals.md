@@ -51,6 +51,9 @@ When Claude, pi, opencode or Hermes asks you to choose between options, a {{ui:p
 
 ![[question-card]]
 
+For compatible Codex follow-ups, tap any question number. Sending a subset closes the card and sends only the answers you entered. Required forms still need all answers. A star marks a recommendation without selecting it.
+
+
 1. Read the question and pick an answer. Some questions take more than one.
 2. If no option fits, write your own in {{ui:phone.questionnaire.custom}}.
 3. If there are several questions, go on with {{ui:phone.questionnaire.next}}.

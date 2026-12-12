@@ -341,6 +341,8 @@ pub struct PermissionCard {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionnaireCard {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub allow_partial: bool,
     pub request_id: String,
     pub count: usize,
     pub questions: Vec<Question>,
@@ -559,6 +561,7 @@ pub fn request_card(i: &CardInputs) -> Option<Card> {
         && let Some(questionnaire) = UserQuestionnaire::parse(&current.input_json)
     {
         return Some(Card::Questionnaire(QuestionnaireCard {
+            allow_partial: questionnaire.allow_partial,
             request_id: current.id.clone(),
             count: pending.len(),
             questions: questionnaire

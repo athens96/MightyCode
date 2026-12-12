@@ -109,6 +109,9 @@ impl MobileOut for MobileAntigravityCard {
 /// A questionnaire as `Wire.Json` writes C#'s `UserQuestionnaire`.
 pub fn write_questionnaire(out: &mut JsonOut, value: &UserQuestionnaire) {
     out.begin_object();
+    if value.allow_partial {
+        out.prop_bool("allowPartial", true);
+    }
     out.name("questions");
     out.begin_array();
     for q in &value.questions {

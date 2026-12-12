@@ -112,6 +112,7 @@ mod phone_loops_security_tests;
 mod platform;
 mod plugins;
 mod preview;
+mod quick_bot;
 #[cfg(test)]
 mod release_review_072_tests;
 mod remote;
@@ -345,6 +346,17 @@ struct WindowParts {
     adopted: bool,
 }
 
+impl WindowParts {
+    // WebView2 requires identical arguments for windows sharing a user data folder.
+    fn browser_args(&self) -> Option<String> {
+        if let Some(port) = self.debugging_port {
+            Some(format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={port}"))
+        } else {
+            self.adopted.then(|| startup::CSHARP_BROWSER_ARGUMENTS.to_owned())
+        }
+    }
+}
+
 /// The main window made, then what hangs on it: the session-ending watch, the focus watch, the native views over its page and the
 /// pet. On the main thread only (the setup, or `run_on_main_thread`); nothing when the window is there already. `theme` is the
 /// state's, for the window's first colour.
@@ -398,14 +410,8 @@ fn open_main_window(app: &tauri::AppHandle, theme: &str) -> Result<(), String> {
                         }
                     }
                 });
-            if let Some(port) = parts.debugging_port {
-                // These replace wry's own arguments, which are kept.
-                window = window.additional_browser_args(&format!(
-                    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={port}"
-                ));
-            } else if parts.adopted {
-                // C#'s folder opens with C#'s options: no browser arguments (review M1).
-                window = window.additional_browser_args(startup::CSHARP_BROWSER_ARGUMENTS);
+            if let Some(args) = parts.browser_args() {
+                window = window.additional_browser_args(&args);
             }
             window.build()
         },
@@ -690,10 +696,12 @@ fn main() {
     let adopted = startup::adopts_csharp_web_data(&options, policy);
     let web_folders = platform.paths.web_folders(adopted);
 
-    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    let builder =
+        tauri::Builder::default().plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_global_shortcut::Builder::new().build());
     #[cfg(feature = "dev-harness")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         host_post,
+        quick_bot::capture,
         smoke_probe,
         smoke::smoke_surface,
         smoke_runs::smoke_step,
@@ -705,7 +713,7 @@ fn main() {
         smoke_updates::smoke_updates
     ]);
     #[cfg(not(feature = "dev-harness"))]
-    let builder = builder.invoke_handler(tauri::generate_handler![host_post]);
+    let builder = builder.invoke_handler(tauri::generate_handler![host_post, quick_bot::capture]);
     let app = builder
         // HTML previews' folders, each under a host of its own, for the page's sandboxed frame (files.rs).
         .register_asynchronous_uri_scheme_protocol(files::PROTOCOL, files::protocol)

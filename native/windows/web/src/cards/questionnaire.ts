@@ -79,3 +79,22 @@ export function answers(draft: QuestionDraft, questions: readonly Question[]): {
     custom: typing(draft, questions, step) ? draft.text[step] ?? '' : null,
   }));
 }
+
+// Per-webview drafts. Never persist an answer to the bot's memory or reuse it for another request.
+export function savedDraft(key: string, questions: readonly Question[], value?: QuestionDraft | null): QuestionDraft {
+  try {
+    const storageKey = 'mighty.question.' + key;
+    if (value === null) sessionStorage.removeItem(storageKey);
+    else if (value) {
+      sessionStorage.setItem(storageKey, JSON.stringify({ questions, value, at: Date.now() }));
+    } else {
+      const item = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null');
+      const draft = item?.value;
+      if (Date.now() - item?.at < 1800000 && JSON.stringify(item.questions) === JSON.stringify(questions)
+        && Number.isInteger(draft?.step) && questions[draft.step]
+        && questions.every((_, i) => Array.isArray(draft.picks[i] ?? []) && typeof (draft.text[i] ?? '') === 'string' && typeof (draft.custom[i] ?? false) === 'boolean')) return draft;
+      sessionStorage.removeItem(storageKey);
+    }
+  } catch { /* Storage can be unavailable. The card still works in memory. */ }
+  return emptyDraft;
+}

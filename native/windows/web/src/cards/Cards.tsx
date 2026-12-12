@@ -107,7 +107,7 @@ export const Cards = memo(function Cards({ paneId, hideBackground = false, reque
       {request && (
         <KeyboardCard>
           {request.kind === 'permission' && <Permission key={request.requestId} card={request} reply={reply} />}
-          {request.kind === 'questionnaire' && <Questionnaire key={request.requestId} card={request} reply={reply} />}
+          {request.kind === 'questionnaire' && <Questionnaire paneId={paneId} key={JSON.stringify([paneId, request.requestId])} card={request} reply={reply} />}
           {request.kind === 'plan' && <Plan key={request.requestId} card={request} reply={reply} />}
           {request.kind === 'antigravity' && <Antigravity key={request.cardId} card={request} reply={reply} />}
         </KeyboardCard>
@@ -381,9 +381,10 @@ const Permission = memo(function Permission({ card, reply }: { card: PermissionC
  * eight), the question's tiles (up to twelve, two a row where there is room) and its own-answer tile, or only the typed answer;
  * Cancel, Back and Next or Send answers. The host checks the answers.
  */
-export const Questionnaire = memo(function Questionnaire({ card, reply }: { card: QuestionnaireCard; reply: Reply }) {
+export const Questionnaire = memo(function Questionnaire({ paneId = '', card, reply }: { paneId?: string; card: QuestionnaireCard; reply: Reply }) {
   const { t } = useServices();
-  const [draft, setDraft] = useState<draftOf.QuestionDraft>(draftOf.emptyDraft);
+  const key = JSON.stringify([paneId, card.requestId]);
+  const [draft, setDraft] = useState(() => draftOf.savedDraft(key, card.questions));
   const { state, running: sending, run } = usePendingAction();
   const [error, setError] = useState<string | null>(null);
   const questions = card.questions;
@@ -398,8 +399,13 @@ export const Questionnaire = memo(function Questionnaire({ card, reply }: { card
   // own-answer tile, only the typed answer, open from the start and needed to go on.
   const choices = question.options.length > 0;
   const typed = draftOf.typing(draft, questions, step);
-  const change = (next: draftOf.QuestionDraft) => { setError(null); setDraft(next); };
-  const submit = () => run(async () => refused(await reply('questionnaireAnswer', { requestId: card.requestId, answers: draftOf.answers(draft, questions) }), setError));
+  const change = (next: draftOf.QuestionDraft) => { setError(null); setDraft(next); draftOf.savedDraft(key, questions, next); };
+  const count = questions.filter((_, i) => draftOf.answered(draft, questions, i)).length;
+  const submit = (partial = false) => run(async () => {
+    const result = refused(await reply('questionnaireAnswer', { requestId: card.requestId, answers: draftOf.answers(draft, questions), ...(partial ? { partial } : {}) }), setError);
+    if (result.ok) draftOf.savedDraft(key, questions, null);
+    return result;
+  });
   const forward = () => (last ? void submit() : change(draftOf.next(draft, questions)));
   const enabled = !sending && (last ? draftOf.canSubmit(draft, questions) : draftOf.answered(draft, questions, step));
   return (
@@ -418,8 +424,8 @@ export const Questionnaire = memo(function Questionnaire({ card, reply }: { card
                 className={'question-dot' + (index === step ? ' now' : draftOf.answered(draft, questions, index) ? ' done' : '')}
                 title={t('phone.questionnaire.jump', { index: index + 1 })}
                 aria-label={t('phone.questionnaire.jump', { index: index + 1 })}
-                disabled={sending || !draftOf.canJump(draft, questions, index)}
-                onClick={() => change(draftOf.jump(draft, questions, index))}
+                disabled={sending || !card.allowPartial && !draftOf.canJump(draft, questions, index)}
+                onClick={() => change(card.allowPartial ? { ...draft, step: index } : draftOf.jump(draft, questions, index))}
               >{index + 1}</button>
             ))}
           </span>
@@ -451,7 +457,7 @@ export const Questionnaire = memo(function Questionnaire({ card, reply }: { card
                   onClick={() => change(draftOf.pick(draft, question, option.label))}
                 >
                   <span className="question-mark" aria-hidden="true">{question.multiSelect ? (on ? '☑' : '☐') : on ? '◉' : '○'}</span>
-                  <span className="question-words"><strong>{option.label}</strong>{option.description && <span>{option.description}</span>}</span>
+                  <span className="question-words"><strong>{['recommended', t('phone.questionnaire.recommended').toLowerCase()].includes(/[（(]([^()（）]+)[）)]$/.exec(option.label)?.[1]?.toLowerCase() ?? '') && '★ '}{option.label}</strong>{option.description && <span>{option.description}</span>}</span>
                 </button>
               );
             })}
@@ -490,7 +496,12 @@ export const Questionnaire = memo(function Questionnaire({ card, reply }: { card
       <div className="wait-card-footer">
         <span className="card-hint">{t(last ? 'phone.questionnaire.hintSubmit' : 'phone.questionnaire.hintNext')}</span>
         <Pending state={state} showsFailure={false} />
-        <button type="button" className="card-button" title={t('tooltip.card.questionCancel')} data-answer="cancel" disabled={sending} onClick={() => void run(() => reply('permissionAnswer', { requestId: card.requestId, allow: false }))}>{t('phone.questionnaire.cancel')}</button>
+        <button type="button" className="card-button" title={t('tooltip.card.questionCancel')} data-answer="cancel" disabled={sending} onClick={() => void run(async () => {
+          const result = await reply('permissionAnswer', { requestId: card.requestId, allow: false });
+          if (result.ok) draftOf.savedDraft(key, questions, null);
+          return result;
+        })}>{t('phone.questionnaire.cancel')}</button>
+        {card.allowPartial && count > 0 && count < total && <button type="button" className="card-button" disabled={sending} onClick={() => void submit(true)}>{t('phone.questionnaire.partial', { count, total })}</button>}
         {step > 0 && <button type="button" className="card-button" title={t('tooltip.card.questionBack')} data-answer="back" disabled={sending} onClick={() => change(draftOf.back(draft))}>{t('phone.questionnaire.back')}</button>}
         <button type="button" className="card-button prominent" title={t(last ? 'tooltip.card.questionSubmit' : 'tooltip.card.questionNext')} data-answer={last ? 'submit' : 'next'} disabled={!enabled} onClick={forward}>
           {t(last ? 'phone.questionnaire.submit' : 'phone.questionnaire.next')}

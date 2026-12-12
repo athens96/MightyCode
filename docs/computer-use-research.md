@@ -176,7 +176,7 @@ MightyWork MC 프로젝트에서 버전 필드가 v0.8.0인 일감은 여섯 개
 
 - [MC-165](https://mightywork.duckdns.org/projects/d49b79c3ee714b91af381685bafcf4db/tasks/dd6d7ec2f4674c91b415d918e034ddf5)와 [MC-168](https://mightywork.duckdns.org/projects/d49b79c3ee714b91af381685bafcf4db/tasks/7c21712e0c2541419a556a92bb29b392)의 버전 필드는 0.8.0이지만 트래커 제목에 보류가 명시되어 있다. 에이전트에게 브라우저 제어권을 넘기거나 거두는 기능은 없다. MC-167은 [외부 사이트 창](live-preview.md#외부-사이트-열기-mc-167)으로 분리했다.
 - [MC-242](https://mightywork.duckdns.org/projects/d49b79c3ee714b91af381685bafcf4db/tasks/4e3c24160d6144b8a8e10f5cecbf45e8)에서 자체 화면 드라이버를 보류하고 공개 스킬을 쓰기로 했다. MC-162·166·169·170·172의 버전 필드는 0.7.2다. 설치 목록은 `native/contracts/fixtures/computer-use-catalog.json`, 구성 요소 연결과 권한 확인은 `native/tauri/src-tauri/src/setup.rs`와 `platform.rs`의 `computer_use_permissions`, 무인 실행 거절은 `native/tauri/crates/mighty-run/src/computer_use.rs`의 `evaluate_match`에서 확인할 수 있다. [설치와 정책](computer-use.md#071-공개-스킬-기본-설치와-안전-정책-mc-169-mc-172-mc-166-mc-170)에 적었듯 플랫폼의 ScreenCapture·RemoteInput 구현과 격리 VM 실기 비교는 없다.
-- [MC-171](https://mightywork.duckdns.org/projects/d49b79c3ee714b91af381685bafcf4db/tasks/b07c443ca7be47ce82ac0437f921917a)은 0.7.13에서 진행 중이다. 이 브랜치의 `.github/workflows/native-macos.yml`은 도움말을 촬영한다. PR에 변경 전후 그림을 붙이는 과정은 아직 없다.
+- [MC-171](https://mightywork.duckdns.org/projects/d49b79c3ee714b91af381685bafcf4db/tasks/b07c443ca7be47ce82ac0437f921917a)은 0.7.13에서 진행 중이다. main에서 합쳐진 [PR 화면 비교](visual-review.md)는 macOS와 Windows에서 변경 전후 화면을 촬영하고 비교 보고서를 제공한다.
 
 ## 위키 기록
 
