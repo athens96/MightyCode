@@ -20,7 +20,7 @@ button { font: inherit; color: inherit; }
   border: 0; border-radius: var(--radius-file-row); background: transparent; color: var(--ink2); cursor: default;
 }
 .icon-button:hover:not(:disabled) { background: var(--card-raised); color: var(--ink); }
-.icon-button:disabled { color: var(--ink3); }
+.icon-button:disabled, .icon-button[aria-disabled="true"] { color: var(--ink3); }
 .accent-button, .plain-button {
   border-radius: var(--radius-segment); padding: var(--space-xs) var(--space-md); font-size: var(--type-body); cursor: default;
 }

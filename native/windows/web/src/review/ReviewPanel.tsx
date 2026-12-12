@@ -141,8 +141,9 @@ function ReviewDialog() {
     <>
       <DialogShell kind="panel" panel="review" width={860} height={560} minWidth={560} minHeight={300} label={t('review.open')} testId="review-panel"
         layer="surface" top={dialogs === 0 && !runChanges} icon={<Icon name="list-checks" size={18} weight={1.8} />} title={t('review.open')}
-        tools={<button ref={refreshButton} type="button" className="icon-button" data-testid="review-refresh" aria-label={t('review.refresh')} title={t('tooltip.review.refresh')} disabled={refreshing}
-          onClick={refresh}><Icon name="refresh-cw" size={14} weight={2} /></button>}
+        tools={<button ref={refreshButton} type="button" className="icon-button" data-testid="review-refresh" aria-label={t('review.refresh')} title={t('tooltip.review.refresh')}
+          // aria-disabled, not disabled: the button keeps focus while the queue reads, as the panel's neutral control (MC-349).
+          aria-disabled={refreshing} onClick={() => { if (!refreshing) refresh(); }}><Icon name="refresh-cw" size={14} weight={2} /></button>}
         onCancel={close} closeTestId="review-close" bodyClassName="review-body" backdrop={{ 'data-page-overlay': '' }}
         status={queue ? t('review.summary', { count: queue.count + waiting.length }) : ''}>
         {waiting.length > 0 && (
