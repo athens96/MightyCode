@@ -35,7 +35,7 @@ fn subject(request: &str) -> Option<&str> {
                 let pos = line[start..].find(word)? + start;
                 if word.ends_with("으로") || matches!(word, "먼저" | "이제" | "현재" | "기존" | "이" | "공통") {
                     start = pos + word.len();
-                } else if let Some(noun) = word.strip_suffix(['을', '를']) {
+                } else if let Some(noun) = word.strip_suffix("을").or_else(|| word.strip_suffix("를")) {
                     return line.get(start..pos + noun.len());
                 }
             }

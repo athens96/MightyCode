@@ -382,13 +382,17 @@ pub fn progress_of(runs: &[MightyGraphRun], locale: &Locale) -> IndexMap<String,
             started_at: row.started_at.as_ref().map(steps::unix_ms),
             ended_at: row.ended_at.as_ref().map(steps::unix_ms),
         };
-        let rows = progress.rows.iter().map(|row| {
-            let mut summary = copy(row);
-            if let Some(members) = details.get(&row.index) {
-                summary.members = members.iter().map(copy).collect();
-            }
-            summary
-        }).collect();
+        let rows = progress
+            .rows
+            .iter()
+            .map(|row| {
+                let mut summary = copy(row);
+                if let Some(members) = details.get(&row.index) {
+                    summary.members = members.iter().map(copy).collect();
+                }
+                summary
+            })
+            .collect();
         let now = progress.now.map(|n| (n.text, n.started_at.as_ref().map(steps::unix_ms)));
         let more = (progress.hidden > 0).then(|| locale.get_with("graph.progress.more", &[("count", &progress.hidden.to_string())]));
         let background = (!progress.background.is_empty()).then(|| {

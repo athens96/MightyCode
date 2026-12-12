@@ -318,7 +318,13 @@ fn the_records_name_their_fields_as_the_page_reads_them() {
         count: some("1/2"),
         rows: vec![copy::ProgressRow {
             members: vec![copy::ProgressRow {
-                members: vec![], index: 0, node_id: some("a"), text: "rg".into(), state: "done".into(), started_at: Some(1), ended_at: Some(2),
+                members: vec![],
+                index: 0,
+                node_id: some("a"),
+                text: "rg".into(),
+                state: "done".into(),
+                started_at: Some(1),
+                ended_at: Some(2),
             }],
             index: 0,
             node_id: some("n"),
