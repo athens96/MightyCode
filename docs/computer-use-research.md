@@ -218,3 +218,16 @@ MightyWork MC 프로젝트에 만들었다. id는 트래커의 일감 id다. 단
 - **아직 실행하지 않았고 격리 VM에서 확인할 것**:
   - 호스트 Mac에는 드라이버를 설치하지 않는 원칙에 따라 `cua-driver`·`agent-desktop`·Peekaboo의 실제 GUI 조작 5개 작업 비교와 macOS 27에서의 ScreenCaptureKit 권한 동작은 격리된 가상 머신 실기 시험으로 남겨 둔다.
 - **보안 경계**: 앱의 명령 분류기·승인 채널·환경 변수(`CUA_DRIVER_RS_TELEMETRY_ENABLED=false`, `CUA_TELEMETRY=0`, `DO_NOT_TRACK=1`, `AGENT_BROWSER_ALLOWED_DOMAINS=localhost,127.0.0.1,[::1]` 등)·기본 거절 매니페스트(`0600`)·스킬 지침은 협조적 에이전트를 보호하는 가드이며, 호스트 셸 전체를 격리하는 보안 경계는 OS 샌드박스 또는 VM이다.
+
+## iOS 시뮬레이터 도구 비교 예비 측정 (MC-173, 2026-12-12)
+
+Mac에서 두 서버를 로컬 표준 입출력으로 각각 세 번 시작했다. HTTP 포트를 열지 않았고 실제 기기와 원격 기기를 호출하지 않았다. 아래 시간은 시작부터 첫 `tools/list` 응답까지다. 토큰 수는 응답의 tools 배열을 공백 없이 JSON으로 직렬화해 `o200k_base`로 센 값이다. 페어링 완료 시간과 모델 사용량은 아직 측정하지 않았다.
+
+| 고정 버전 | 시작 시간 3회(ms) | 도구 수 | 목록 토큰 수 |
+|---|---|---|---|
+| @mobilenext/mobile-mcp 1.0.21 | 460, 193, 150 | 35 | 7,594 |
+| mobilebuildmcp 2.7.1 | 676, 533, 431 | 24 | 26,724 |
+
+- 공통으로 `DO_NOT_TRACK=1`을 설정했다. mobile-mcp는 `MOBILEMCP_DISABLE_TELEMETRY=1`, MobileBuildMCP는 `MOBILEBUILDMCP_SENTRY_DISABLED=true`와 `SENTRY_DISABLED=true`를 설정했다.
+- mobile-mcp 기본 목록에는 요소 조회, 탭과 화면 캡처, 원격 기기 할당도 포함됐다. MobileBuildMCP 기본 목록에는 시뮬레이터 빌드, 실행, 접근성 트리 조회와 화면 캡처가 있고 탭은 없었다.
+- 현재는 둘 다 기본 추천에서 제외한다. 로컬 시뮬레이터로 범위를 제한할 수 있고 실제 페어링 화면에서 동작하는지 확인한 다음 결정한다. 화면 그림만으로는 연결에 성공했는지 알 수 없으므로 `simctl io screenshot`은 수동 확인 자료로만 사용한다.
