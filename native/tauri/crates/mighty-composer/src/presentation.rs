@@ -288,6 +288,7 @@ pub struct UserQuestionAnswer {
 /// C# `UserQuestionnaire` (UserQuestionnaire.cs:16): the complete bounded AskUserQuestion input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserQuestionnaire {
+    pub allow_partial: bool,
     pub questions: Vec<UserQuestion>,
 }
 
@@ -334,7 +335,7 @@ impl UserQuestionnaire {
         if result.iter().map(|q| q.question.as_str()).collect::<HashSet<_>>().len() != result.len() {
             return None;
         }
-        Some(UserQuestionnaire { questions: result })
+        Some(UserQuestionnaire { allow_partial: root.get("allowPartial").and_then(Value::as_bool) == Some(true), questions: result })
     }
 
     /// C# `UserQuestionnaire.ValidateAnswers` (UserQuestionnaire.cs:52): each question's answer as the CLI takes it, or the refusal.

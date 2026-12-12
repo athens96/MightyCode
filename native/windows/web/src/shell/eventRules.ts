@@ -63,6 +63,7 @@ export interface Approval {
   event: InboxEvent;
   /** What will run, in words. */
   what: string;
+  preview?: string;
   /** RFC 3339. */
   at: string;
 }

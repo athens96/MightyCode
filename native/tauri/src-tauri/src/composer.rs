@@ -1019,6 +1019,55 @@ impl Drop for Stopping {
     }
 }
 
+pub async fn quick_send(host: Arc<Host>, args: Value) -> Result<Value, String> {
+    let blocked = || host.locale.get("bot.quick.blocked");
+    let typed = text(&args, "text").unwrap_or_default().trim();
+    let files: Vec<_> = args
+        .get("files")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|f| (text(f, "name").unwrap_or("attachment").to_owned(), text(f, "data").unwrap_or_default().to_owned()))
+        .collect();
+    if typed.starts_with('/') || typed.is_empty() && files.is_empty() || clamp(typed) != typed {
+        return Err(blocked());
+    }
+    let id = {
+        let mut view = host.view();
+        let id = ensure(&mut view, pane_id(&args))?;
+        let pane = session(&view, &id)?;
+        if !view.snapshot.bots_enabled_on() || pane.bot.as_ref().is_none_or(|bot| bot.is_asleep()) || pane.mirror.is_some() {
+            return Err(blocked());
+        }
+        let data = read_dropped(&host, pane.kind(), &files)?;
+        if !data.is_empty() {
+            attachments::validate(&data, &host.locale)?;
+        }
+        let state = panes::composer_state(&host, &mut view, &id).ok_or_else(blocked)?;
+        let ui = panes::ui(&mut view, &id)?;
+        if state.starting
+            || state.stopping
+            || state.busy
+            || state.checking_runtime
+            || state.hold.is_some()
+            || state.blocked.is_some()
+            || state.guided.is_some()
+            || state.attachments_loading
+            || !data.is_empty() && !state.attachments_allowed
+            || !ui.view.draft.is_empty()
+            || !ui.view.attachments.is_empty()
+        {
+            return Err(blocked());
+        }
+        ui.view.attachments = data;
+        ui.view.draft = if typed.is_empty() { host.locale.get("attachments.prompt.default") } else { typed.to_owned() };
+        ui.dirty = true;
+        id
+    };
+    let receipt = submit(&host, &id, false).await?;
+    Ok(json!(receipt.accepted()))
+}
+
 pub fn register(methods: &mut Registry) {
     methods.add("composerState", |host: Arc<Host>, args| async move {
         let mut view = host.view();
@@ -1042,6 +1091,8 @@ pub fn register(methods: &mut Registry) {
         }
         Ok(Value::Null)
     });
+    methods.add("botQuickSend", quick_send);
+    methods.add("botQuickShortcut", |host: Arc<Host>, args| async move { crate::quick_bot::shortcut(&host, args["enabled"].as_bool()) });
     methods.add("send", |host: Arc<Host>, args| async move {
         let id = {
             let mut view = host.view();

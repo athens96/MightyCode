@@ -9,6 +9,9 @@ export const botMemoryTabs: readonly BotMemoryTab[] = ['notes', 'user', 'search'
 export interface BotMemoryState {
   handle?: string | null;
   notes: string[];
+  pinned?: string[];
+  references?: string[];
+  referenceBodies?: Record<string, string>;
   maxNotes: number;
   tidyAt: number;
   tidyOffered: boolean;

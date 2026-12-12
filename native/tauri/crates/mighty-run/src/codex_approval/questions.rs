@@ -85,8 +85,14 @@ impl Question {
         let item = data.get(if message { "id" } else { "itemId" })?.as_str().filter(|s| wire::identifier(s))?;
         let questions = data.get("questions")?;
         let entries = items(questions, message)?;
-        let display = card(item, &entries)?;
+        let mut display = card(item, &entries)?;
         if message {
+            // Only a free-form follow-up accepts a subset. RPC forms still require all fields.
+            if entries.len() > 1 {
+                let mut data: Value = serde_json::from_str(&display.input_json).ok()?;
+                data["allowPartial"] = json!(true);
+                display.input_json = data.to_string();
+            }
             return Some((Self::Message, display));
         }
         let mut seen = HashSet::new();
@@ -103,7 +109,8 @@ impl Question {
     }
 
     pub(super) fn result(&self, display: &ToolPermissionRequest, answers: &IndexMap<String, UserQuestionAnswer>) -> Result<Value> {
-        let checked = agent::answers(display, answers)?;
+        let checked =
+            if matches!(self, Self::Message) { agent::message_answers(display, answers)? } else { agent::answers(display, answers)? };
         match self {
             Self::Form(form) => Ok(json!({"action":"accept","content":form.content(&checked)?,"_meta":null})),
             Self::Input(fields) => {

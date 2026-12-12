@@ -1,0 +1,155 @@
+name: Visual review
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'native/**'
+      - 'docs/help/shots.json'
+      - 'scripts/visual_review.py'
+      - 'scripts/tests/test_visual_review.py'
+      - '.github/workflows/visual-review.yml'
+permissions:
+  contents: read
+concurrency:
+  group: shots-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  capture:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        rev: [base, head]
+        os: [windows, macos]
+        include:
+          - os: macos
+            runner: macos-latest
+          - os: windows
+            runner: windows-2025
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_TERM_COLOR: always
+      # As native-tauri.yml: rustc finds the runners' Visual Studio itself.
+      MIGHTY_TAURI_ENV: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.rev == 'base' && github.event.pull_request.base.sha || github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            native/windows/web/package-lock.json
+            native/tauri/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/tauri -> target
+          key: shots-${{ matrix.os }}
+      - name: libghostty for the Mac's terminal (the Mac crate's build.rs links it with MIGHTY_MAC_NATIVE=1)
+        if: matrix.os == 'macos'
+        shell: bash
+        run: |
+          xcframework="$(bash scripts/fetch-ghosttykit.sh "$RUNNER_TEMP/ghosttykit")"
+          echo "MIGHTY_MAC_NATIVE=1" >> "$GITHUB_ENV"
+          echo "MIGHTY_GHOSTTY_XCFRAMEWORK=$xcframework" >> "$GITHUB_ENV"
+      - name: Install the page's and the Tauri CLI's packages
+        run: |
+          npm ci --no-audit --no-fund --prefix native/windows/web
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci (page) failed' }
+          npm ci --no-audit --no-fund --prefix native/tauri
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci (Tauri CLI) failed' }
+      - name: Build the app (release, with the dev harness's scenario; no bundle)
+        working-directory: native/tauri
+        # beforeBuildCommand builds the page with --mode tauri into dist-tauri/. The default features keep `dev-harness`, which has
+        # --perf-scenario; what is measured is otherwise the release build.
+        run: |
+          npm run tauri build -- --no-bundle
+          if ($LASTEXITCODE -ne 0) { throw 'tauri build failed' }
+      - name: Capture both themes in a clean demo profile
+        timeout-minutes: 15
+        run: |
+          $exe = if ($IsWindows) { 'native/tauri/target/release/MightyCode.exe' } else { 'native/tauri/target/release/MightyCode' }
+          $mods = Join-Path (Split-Path $exe) 'claude-mods'
+          New-Item -ItemType Directory -Force $mods | Out-Null
+          Get-ChildItem -LiteralPath 'mods/mighty-bridge' -Force | Where-Object { $_.Name -ne 'tests' } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $mods -Recurse -Force }
+          $dir = Join-Path $env:RUNNER_TEMP 'visual'
+          & $exe --help-capture --smoke-exit --profile $dir -language ko | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw 'Capture failed' }
+          $out = Join-Path $dir 'help-shots/ko'
+          $manifest = Get-Content -Raw -LiteralPath "$out/manifest.json" | ConvertFrom-Json
+          if (!$manifest.passed) { throw 'Capture incomplete' }
+          $expected = Get-Content -Raw -LiteralPath docs/help/shots.json | ConvertFrom-Json
+          foreach ($shot in $expected.shots) {
+            $themes = if ($shot.themes) { $shot.themes } else { 'light','dark' }
+            foreach ($theme in $themes) {
+              $name = "$($shot.id)-$theme.png"
+              if ($name -notin $manifest.shots.file -or !(Test-Path -LiteralPath "$out/$name")) { throw "Missing $name" }
+            }
+          }
+          "$env:ImageOS $env:ImageVersion $env:RUNNER_ARCH" | Set-Content "$out/runner-image.txt"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: shots-${{ matrix.os }}-${{ matrix.rev }}
+          path: |
+            ${{ runner.temp }}/visual/help-shots/ko/*.png
+            ${{ runner.temp }}/visual/help-shots/ko/manifest.json
+            ${{ runner.temp }}/visual/help-shots/ko/runner-image.txt
+          if-no-files-found: error
+          retention-days: 3
+  compare:
+    needs: capture
+    runs-on: ubuntu-latest
+    outputs:
+      url: ${{ steps.report.outputs.artifact-url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: shots-*
+          path: shots
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: |
+          python3 -m pip install --only-binary=:all: Pillow==12.2.0
+          python3 -m unittest scripts.tests.test_visual_review
+          python3 scripts/visual_review.py shots index.html >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        id: report
+        with:
+          name: visual-review
+          path: index.html
+          if-no-files-found: error
+          retention-days: 30
+  note:
+    needs: compare
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Keep one link on the PR without running PR code in this job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          URL: ${{ needs.compare.outputs.url }}
+          REV: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$URL" =~ ^https://github\.com/[-a-zA-Z0-9_.]+/[-a-zA-Z0-9_.]+/actions/runs/[0-9]+/artifacts/[0-9]+$ ]] || exit 1
+          [[ "$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)" == "$REV" ]] || exit 0
+          printf '<!-- visual-review -->\n### 화면 비교 · %.8s\n[macOS 및 Windows 변경 전후 화면](%s) · 내려받아 index.html을 열어 보세요. 30일 보관됩니다.\n' "$REV" "$URL" > note.md
+          id="$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- visual-review -->"))) | .id' | tail -1)"
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@note.md >/dev/null
+          else
+            gh pr comment "$PR" --repo "$REPO" --body-file note.md
+          fi

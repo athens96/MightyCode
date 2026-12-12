@@ -4,9 +4,7 @@ import { t } from '@/lib/i18n';
 /**
  * State machine behind the one-question-at-a-time questionnaire card.
  *
- * Picks live only here (and therefore only in the card's component state): if the
- * connection drops mid-flow nothing is persisted — the picks survive as long as the card
- * is mounted and are discarded the moment the request disappears from the session detail.
+ * Drafts are cached by request in memory for up to 30 minutes.
  */
 
 export interface QuestionPick {
@@ -264,4 +262,16 @@ export function buildAnswers(
     answers[question.question] = answer;
   }
   return answers;
+}
+
+// Survives navigation and reconnects without writing typed text to the device.
+const drafts = new Map<string, { state: QuestionnaireState; at: number }>();
+export function phoneDraft(key: string, state?: QuestionnaireState | null): QuestionnaireState {
+  for (const [id, draft] of drafts) if (Date.now() - draft.at >= 1800000) drafts.delete(id);
+  if (state !== undefined) {
+    drafts.delete(key);
+    if (state) drafts.set(key, { state, at: Date.now() });
+    if (drafts.size > 16) drafts.delete(drafts.keys().next().value!);
+  }
+  return drafts.get(key)?.state ?? createQuestionnaireState();
 }

@@ -948,6 +948,7 @@ fn the_cards_have_the_pages_field_names() {
     same_keys(&types, "BackgroundTask", &task);
     same_keys(&types, "BackgroundCard", &cards::BackgroundCard { counts: "c".into(), open: true, tasks: vec![task], kind: "background" });
     let questionnaire = cards::QuestionnaireCard {
+        allow_partial: true,
         request_id: "r".into(),
         count: 1,
         questions: vec![cards::Question {

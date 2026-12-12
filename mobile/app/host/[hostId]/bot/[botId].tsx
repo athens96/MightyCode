@@ -116,6 +116,17 @@ function BotActions({ hostId, bot }: { hostId: string; bot: MobileBot }) {
           </View>
         </>
       )}
+      {bot.home?.upcoming?.map(job => (
+        <View key={job.key} style={styles.actionsBlock}>
+          <Text style={styles.label}>{job.name} · {job.kind} · {t(job.enabled ? 'botHome.on' : 'botHome.off')}</Text>
+          {job.next && <Text style={styles.hint}>{new Date(job.next).toLocaleString()}</Text>}
+          {job.own ? <Button compact tone="neutral"
+            label={t(job.enabled ? 'phone.bots.disableJob' : 'phone.bots.enableJob')}
+            busy={busy === job.key} disabled={!client || busy !== null}
+            onPress={() => act(job.key, job.enabled ? 'disable' : 'enable', job.key, t('automation.form.saved'))}
+          /> : <Text style={styles.hint}>{t('automation.jobs.readOnly')}</Text>}
+        </View>
+      ))}
       {bot.jobNames.length === 0 ? <Text style={styles.hint}>{t('phone.bots.detail.noJobs')}</Text> : null}
     </View>
   );

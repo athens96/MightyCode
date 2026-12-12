@@ -44,6 +44,7 @@ impl UserQuestionAnswer {
 /// C# `UserQuestionnaire`: one to eight questions of up to twelve options (Claude asks one to four of two to four).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserQuestionnaire {
+    pub allow_partial: bool,
     pub questions: Vec<UserQuestion>,
 }
 
@@ -89,7 +90,7 @@ impl UserQuestionnaire {
         if result.iter().map(|q| q.question.as_str()).collect::<HashSet<_>>().len() != result.len() {
             return None;
         }
-        Some(UserQuestionnaire { questions: result })
+        Some(UserQuestionnaire { allow_partial: document.get("allowPartial").and_then(Value::as_bool) == Some(true), questions: result })
     }
 
     /// `ValidateAnswers`: every question answered as its card allows (a single choice once, picks it offers, a typed answer within
@@ -311,9 +312,27 @@ pub mod agent {
         request: &ToolPermissionRequest,
         answers: &IndexMap<String, UserQuestionAnswer>,
     ) -> Result<IndexMap<String, (Vec<String>, String)>> {
-        let questionnaire = UserQuestionnaire::parse(&request.input_json)
+        checked_answers(request, answers, false)
+    }
+
+    pub(crate) fn message_answers(
+        request: &ToolPermissionRequest,
+        answers: &IndexMap<String, UserQuestionAnswer>,
+    ) -> Result<IndexMap<String, (Vec<String>, String)>> {
+        checked_answers(request, answers, true)
+    }
+
+    fn checked_answers(
+        request: &ToolPermissionRequest,
+        answers: &IndexMap<String, UserQuestionAnswer>,
+        message: bool,
+    ) -> Result<IndexMap<String, (Vec<String>, String)>> {
+        let mut questionnaire = UserQuestionnaire::parse(&request.input_json)
             .filter(|_| request.can_answer_questions)
             .ok_or_else(|| RunError::State(strings::get("permission.error.noAnswers")))?;
+        if message && questionnaire.allow_partial && !answers.is_empty() {
+            questionnaire.questions.retain(|q| answers.contains_key(&q.question));
+        }
         questionnaire.validate_answers(answers)?;
         let mut result = IndexMap::new();
         for question in &questionnaire.questions {

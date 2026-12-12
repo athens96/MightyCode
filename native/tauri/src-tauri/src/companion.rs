@@ -1333,7 +1333,7 @@ mod tests {
 
     #[test]
     fn empty_questionnaire_returns_none_without_panicking() {
-        let empty = UserQuestionnaire { questions: vec![] };
+        let empty = UserQuestionnaire { allow_partial: false, questions: vec![] };
         let progress = QuestionnaireProgress::new("req-empty");
         assert!(current_or_last_question(&empty, &progress).is_none());
     }

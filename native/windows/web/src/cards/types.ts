@@ -91,6 +91,7 @@ export interface Question {
 }
 
 export interface QuestionnaireCard {
+  allowPartial?: boolean;
   kind: 'questionnaire';
   requestId: string;
   count: number;

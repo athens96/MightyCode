@@ -78,7 +78,7 @@ pub fn register(methods: &mut Registry) {
         let Some(request) = current(&host, &id).filter(|r| Some(r.id.as_str()) == text(&args, "requestId")) else {
             return Ok(json!(not_pending(&host)));
         };
-        let Some(questionnaire) = UserQuestionnaire::parse(&request.input_json) else { return Ok(json!(not_pending(&host))) };
+        let Some(mut questionnaire) = UserQuestionnaire::parse(&request.input_json) else { return Ok(json!(not_pending(&host))) };
         let answers: Vec<(Vec<String>, Option<String>)> = args
             .get("answers")
             .and_then(Value::as_array)
@@ -94,7 +94,13 @@ pub fn register(methods: &mut Registry) {
                     .collect()
             })
             .unwrap_or_default();
-        let picked = questionnaire_answers(&questionnaire, &answers);
+        let mut picked = questionnaire_answers(&questionnaire, &answers);
+        if questionnaire.allow_partial && flag(&args, "partial") {
+            picked.retain(|_, a| !a.selected_options.is_empty() || a.custom_text.as_deref().is_some_and(|s| !s.trim().is_empty()));
+            if !picked.is_empty() {
+                questionnaire.questions.retain(|q| picked.contains_key(&q.question));
+            }
+        }
         if let Err(error) = questionnaire.validate_answers(&picked) {
             return Ok(json!(error.message()));
         }

@@ -85,7 +85,7 @@ pub const VIEW: [Item; 11] = [
 ];
 
 /// Workspace (Swift's `CommandMenu(L("menu.workspace"))`, grouped by navigation, tools/panels, CLI setup, and IME diagnostics).
-pub const WORKSPACE: [Item; 13] = [
+pub const WORKSPACE: [Item; 14] = [
     page("search", "menu.searchWorkspaces", Some("Cmd+K")),
     // MC-26: the newest pane waiting for the user (a terminal's notification or bell, a card, a failed setup), then the next.
     page("nextAttention", "attention.next", Some("Shift+Cmd+U")),
@@ -94,6 +94,7 @@ pub const WORKSPACE: [Item; 13] = [
     page("conversationSearch", "conversationSearch.open", Some("Shift+Cmd+F")),
     page("reviewQueue", "review.open", Some("Shift+Cmd+R")),
     page("workMap", "workMap.open", None),
+    host("quickBot", "bot.quick.title"),
     page("usage", "usage.open", None),
     SEPARATOR,
     host("shellCommand", "shellCommand.install"),
@@ -437,6 +438,7 @@ fn chosen(app: &tauri::AppHandle, id: &str) {
 /// The host's own items.
 async fn run(host: &Arc<Host>, id: &str) {
     match id {
+        "quickBot" => crate::quick_bot::open(&host.app),
         "settings" => crate::settings::open(host, None),
         "checkUpdates" => {
             crate::settings::open(host, Some("about"));
@@ -526,7 +528,8 @@ mod tests {
                 ("help", "Cmd+?"),
             ]
         );
-        assert_eq!(items().filter(|i| i.act == Act::Host).count(), 6);
+        assert!(WORKSPACE.iter().any(|i| i.id == "quickBot" && i.act == Act::Host && i.accelerator.is_none()));
+        assert_eq!(items().filter(|i| i.act == Act::Host).count(), 7);
         assert_eq!(character_key("Cmd+?"), Some("?"));
         assert_eq!(character_key("Cmd+K"), None);
         for language in mighty_core::locale::LANGUAGES {

@@ -14,6 +14,7 @@ import { createPortal } from 'react-dom';
 import { useServices, useStoreSelector } from '../app/context';
 import { VIRTUAL_LIST_THRESHOLD, useVirtualList } from '../conversation/virtualList';
 import { safeExternalHttpUrl } from '../git/gitWorkbenchModel';
+import { Markdown } from '../conversation/MarkdownView';
 import { Icon } from '../icons/Icon';
 import { usePageOverlay } from './overlay';
 import { BetaBadge } from './parts';
@@ -68,6 +69,44 @@ export interface ReportCardProps {
   reverting?: boolean;
 }
 
+interface ReportDetail { body: string; files: string[]; steps: string[] }
+
+function ReportReader({ report }: { report: BotReport }) {
+  const { bridge, t } = useServices();
+  const [detail, setDetail] = useState<ReportDetail | null>(null);
+  const [note, setNote] = useState('');
+  useEffect(() => {
+    let active = true;
+    void bridge.call<ReportDetail | null>('botReportDetail', { id: report.id })
+      .then(value => { if (active) setDetail(value); }, () => { if (active) setNote(t('files.preview.failed')); });
+    return () => { active = false; };
+  }, [bridge, report.id, t]);
+  async function fileAction(path: string, method: 'referenceOpen' | 'referenceReveal' | 'referencePreview') {
+    setNote('');
+    try {
+      const value = await bridge.call<{ preview?: { text?: string } } | false | null>(method, { paneId: report.pane, path });
+      if (method === 'referencePreview') {
+        const text = value && value.preview?.text;
+        if (!text) return setNote(t('bot.report.noText'));
+        await navigator.clipboard.writeText(text);
+        setNote(t('turnAudit.copied'));
+      } else if (value === false) setNote(t('files.preview.failed'));
+    } catch { setNote(t('files.preview.failed')); }
+  }
+  return <section className="report-reader" onDoubleClick={e => e.stopPropagation()}>
+    {detail?.files.length ? <><b>{t('graph.resultFiles.rollUpTitle')}</b>
+      {detail.files.map(path => <div className="report-actions" key={path}>
+        <button type="button" className="link-button" onClick={() => void fileAction(path, 'referenceOpen')}>{path}</button>
+        <button type="button" className="btn" onClick={() => void fileAction(path, 'referenceReveal')}>{t('menu.showInExplorer')}</button>
+        <button type="button" className="btn" onClick={() => void fileAction(path, 'referencePreview')}>{t('bot.report.copy')}</button>
+      </div>)}</> : null}
+    {note && <p role="status">{note}</p>}
+    {detail?.body && detail.body !== report.summary && <Markdown text={detail.body} paneId={report.pane ?? undefined} />}
+    {detail?.steps.length ? <details><summary>{t('bot.report.process')}</summary>
+      <ol>{detail.steps.map((step, i) => <li key={i}>{step}</li>)}</ol></details> : null}
+  </section>;
+}
+
 export function ReportCard({ report: r, expanded, onToggle, onOpenPane, onGo, onRerun, onThumb, onOpenUrl, onReason, onRevert, reverting = false }: ReportCardProps) {
   const { t } = useServices();
   const [asking, setAsking] = useState(false);
@@ -90,6 +129,7 @@ export function ReportCard({ report: r, expanded, onToggle, onOpenPane, onGo, on
         <span className={'report-status status-' + r.status}>{statusMarks[r.status]} {t(statusKeys[r.status])}</span>
       </button>
       <p className="report-summary">{r.summary}</p>
+      {expanded && r.pane && r.run && <ReportReader key={r.id} report={r} />}
       {r.items.length > 0 && (
         <ul className="report-items">
           {r.items.map((item, i) => (
@@ -275,6 +315,7 @@ export function ApprovalCard({ approval: a, busy, paused = false, onDecide }: { 
       <dl className="approval-lines">
         <div><dt>{t('automation.approvals.rule')}</dt><dd>{[a.name, a.workspace].filter(Boolean).join(' · ')}</dd></div>
         <div><dt>{t('automation.approvals.what')}</dt><dd className="approval-what">{a.what}</dd></div>
+        {a.preview && <div><dt>{t('automation.preview.title')}</dt><dd>{a.preview}</dd></div>}
         <div><dt>{t('automation.approvals.when')}</dt><dd>{clockOf(a.at)}</dd></div>
       </dl>
       <div className="report-actions">
@@ -377,6 +418,9 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
   const [tab, setTab] = useState<NoticeTab>(() => asked ?? (approvalsWaiting > 0 ? 'events' : openingTab(noticesUnread, reportsUnread)));
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [deciding, setDeciding] = useState<string | null>(null);
+  type Briefing = { at: number; rows: Pick<BotReport, 'id' | 'handle' | 'summary'>[] };
+  const [briefing, setBriefing] = useState<Briefing | null>(null);
+  const [digestTime, setDigestTime] = useState('');
   const [reports, setReports] = useState<BotReport[] | null>(null);
   const [proposals, setProposals] = useState<BotProposal[]>([]);
   const [notices, setNotices] = useState<Notice[] | null>(null);
@@ -389,12 +433,21 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
   const [note, setNote] = useState<string | null>(null);
   // Read again whenever the host's unread counts move (a new one came, one was read).
   const loadReports = useCallback(() => {
-    void bridge.call<{ reports: BotReport[] }>('botReports').then((value) => setReports(value.reports), () => setReports([]));
+    void bridge.call<{ reports: BotReport[]; digestTime?: string; briefing?: Briefing }>('botReports').then((value) => {
+      setReports(value.reports);
+      setDigestTime(value.digestTime ?? '');
+      setBriefing(value.briefing ?? null);
+    }, () => setReports([]));
   }, [bridge]);
   const loadNotices = useCallback(() => {
     void bridge.call<{ notices: Notice[] }>('notices').then((value) => setNotices(value.notices), () => setNotices([]));
   }, [bridge]);
   useEffect(loadReports, [loadReports, reportsUnread]);
+  useEffect(() => {
+    if (tab !== 'bots' || !digestTime) return;
+    const timer = window.setInterval(loadReports, 60_000);
+    return () => window.clearInterval(timer);
+  }, [digestTime, tab, loadReports]);
   // MC-186: the proposals, read with the reports (they are counted with them).
   const loadProposals = useCallback(() => {
     void bridge.call<{ proposals: BotProposal[] }>('botProposals').then((value) => setProposals(value.proposals ?? []), () => setProposals([]));
@@ -679,6 +732,20 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
       )}
       {note && <div className="report-box-note" role="status">{note}</div>}
       <div className="report-box-body" ref={bodyRef}>
+        {tab === 'bots' && briefing && !handle && <details className="report-card" open>
+          <summary>{t('bot.report.digest')} · {new Date(briefing.at).toLocaleString()} · {briefing.rows.length}</summary>
+          <ul>{briefing.rows.map(r => <li key={r.id}>@{r.handle} · {r.summary}</li>)}</ul>
+        </details>}
+        {tab === 'bots' && <details className="report-card">
+          <summary>{t('bot.report.today')} · {days.find(d => d.key === 'today')?.shown.filter(r => r.status === 'report').length ?? 0}</summary>
+          <label>{t('bot.report.digest')} <input type="time" value={digestTime} onChange={event => {
+            const time = event.target.value;
+            setDigestTime(time);
+            if (!time) setBriefing(null);
+            void bridge.call<boolean>('botReportDigest', { time }).then(ok => { if (!ok) loadReports(); }, loadReports);
+          }} /></label>
+          <ul>{days.find(d => d.key === 'today')?.shown.filter(r => r.status === 'report').map(r => <li key={r.id}>@{r.handle} · {r.summary}</li>)}</ul>
+        </details>}
         {tab === 'bots' && shownProposals.length > 0 && (
           <section data-testid="proposals">
             <h4 className="report-day">{t('bot.proposal.section')}</h4>

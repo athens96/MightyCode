@@ -65,6 +65,13 @@
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
+      ["expo-sharing", {
+        "android": {
+          "enabled": true,
+          "singleShareMimeTypes": ["text/plain", "image/*", "application/pdf"],
+          "multipleShareMimeTypes": ["image/*", "application/pdf"]
+        }
+      }],
       "expo-router",
       "expo-secure-store",
       [

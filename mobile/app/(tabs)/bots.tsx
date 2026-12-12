@@ -73,11 +73,16 @@ function HostReportsSection({ host, name, several }: { host: PairedHost; name: s
   const styles = useStyles(makeStyles);
   const entry = useBotsStore((store) => store.hosts[host.id]);
   const reports = entry?.data?.reports ?? [];
+  const briefing = entry?.data?.briefing;
   return (
     <View style={styles.section}>
       {several ? <HostHeader name={name} /> : null}
       <HostNote hostId={host.id} entry={entry} name={name} />
-      {entry?.data && reports.length === 0 ? <Text style={styles.note}>{t('bot.report.empty')}</Text> : null}
+      {briefing && <View style={styles.briefing}>
+        <Text style={styles.groupTitle}>{t('bot.report.digest')} · {new Date(briefing.at).toLocaleString()} · {briefing.rows.length}</Text>
+        {briefing.rows.map(row => <Text key={row.id} style={styles.note}>@{row.handle} · {row.summary}</Text>)}
+      </View>}
+      {entry?.data && !briefing && reports.length === 0 ? <Text style={styles.note}>{t('bot.report.empty')}</Text> : null}
       <View>
         {reports.map((report, index) => (
           <ReportRow key={report.id} hostId={host.id} report={report} first={index === 0} last={index === reports.length - 1} />
@@ -230,6 +235,7 @@ const makeStyles = (palette: Palette) =>
     },
     hostName: { color: palette.text, fontSize: 18, fontWeight: '700', paddingHorizontal: spacing.xs },
     note: { color: palette.textMuted, fontSize: 13.5, lineHeight: 19, paddingHorizontal: spacing.xs },
+    briefing: { gap: spacing.sm, padding: spacing.md, backgroundColor: palette.surface, borderRadius: 14 },
     approval: { gap: spacing.sm },
     approvalHost: { color: palette.textMuted, fontSize: 12.5, fontWeight: '600', paddingHorizontal: spacing.xs },
   });

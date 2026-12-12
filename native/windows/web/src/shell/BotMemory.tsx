@@ -29,6 +29,7 @@ const tabKeys: Record<BotMemoryTab, string> = {
 export interface BotMemoryActions {
   onTab: (tab: BotMemoryTab) => void;
   onMakeDraft: () => void;
+  onEdit?: (op: 'add' | 'remove' | 'pin' | 'unpin' | 'delete', item: string, body?: string) => void;
   onApplyDraft: () => void;
   onDiscardDraft: () => void;
   onUserText: (text: string) => void;
@@ -62,6 +63,17 @@ export interface BotMemoryViewProps {
 /** The panel as drawn from what the host answered (pure, for the tests). */
 export function BotMemoryView({ state, tab, draft, userText, query, thisBot, hits, note, busy, actions, skills = null }: BotMemoryViewProps) {
   const { t } = useServices();
+  const [filter, setFilter] = useState('');
+  const [fileError, setFileError] = useState(false);
+  const reference = async (file?: File) => {
+    if (!file || busy) return;
+    setFileError(false);
+    try {
+      if (file.size > 65536 || !/\.(txt|md)$/i.test(file.name)) return setFileError(true);
+      const body = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+      actions.onEdit?.('add', file.name, body);
+    } catch { setFileError(true); }
+  };
   const handle = state?.handle ? '@' + state.handle : '';
   const counts = draft ? diffCounts(draft.diff) : null;
   const tooLong = state ? userTooLong(userText, state.userMax) : false;
@@ -159,11 +171,37 @@ export function BotMemoryView({ state, tab, draft, userText, query, thisBot, hit
                 </div>
               </div>
             ) : state.notes.length === 0 ? <p className="bot-wizard-muted">{t('bot.memory.empty')}</p> : (
-              <ol className="bot-memory-list">
-                {state.notes.map((line, i) => <li key={i}>{line}</li>)}
-              </ol>
+              <>
+                <input type="search" className="dialog-field" aria-label={t('bot.memory.tab.search')} placeholder={t('bot.memory.tab.search')} value={filter} onChange={e => setFilter(e.target.value)} />
+                <ol className="bot-memory-list">
+                  {state.notes.filter(line => line.toLowerCase().includes(filter.toLowerCase()))
+                    .sort((a, b) => Number(!!state.pinned?.includes(b)) - Number(!!state.pinned?.includes(a)))
+                    .map((line, i) => {
+                      const pinned = state.pinned?.includes(line);
+                      return <li key={i}>{line}
+                        <button className="btn" type="button" disabled={busy} onClick={() => actions.onEdit?.(pinned ? 'unpin' : 'pin', line)}>{t(pinned ? 'bot.memory.unpin' : 'bot.memory.pin')}</button>
+                        <button className="btn" type="button" disabled={busy} onClick={() => actions.onEdit?.('delete', line)}>{t('phone.queue.remove')}</button>
+                      </li>;
+                    })}
+                </ol>
+              </>
             )}
             <p className="bot-memory-hint">{t('bot.memory.notesHint')}</p>
+            <label className="bot-memory-hint" onDragOver={e => e.preventDefault()} onDrop={e => {
+              e.preventDefault(); e.stopPropagation(); void reference(e.dataTransfer.files[0]);
+            }}>
+              {t('bot.memory.references')}
+              <input type="file" accept=".txt,.md" disabled={busy} onChange={e => {
+                void reference(e.target.files?.[0]); e.target.value = '';
+              }} />
+            </label>
+            {fileError && <p role="alert">{t('files.preview.failed')}</p>}
+            {!!state.references?.length && <p className="bot-memory-hint">{t('bot.memory.savedReferences')}</p>}
+            {state.references?.map(name => <details key={name}>
+              <summary>{name}</summary>
+              <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '16rem', overflowY: 'auto' }}>{state.referenceBodies?.[name]}</pre>
+              <button type="button" className="btn" disabled={busy} onClick={() => actions.onEdit?.('remove', name)}>{t('phone.queue.remove')}</button>
+            </details>)}
           </section>
         ) : tab === 'user' ? (
           <section data-testid="bot-memory-user">
@@ -305,6 +343,12 @@ function BotMemoryPanel({ pane, onClose }: { pane: string; onClose: () => void }
   const actions: BotMemoryActions = {
     onTab: (next) => { setTab(next); setNote(null); },
     onMakeDraft: makeDraft,
+    onEdit: (op, item, body) => {
+      void call<boolean>('botMemoryEdit', { paneId: pane, op, item, body }).then(ok => {
+        setNote(ok ? null : t('files.preview.failed'));
+        if (ok) void bridge.call<BotMemoryState>('botMemoryState', { paneId: pane }).then(setState, () => setNote(t('bot.memory.search.failed')));
+      });
+    },
     onDiscardDraft: () => setDraft(null),
     onApplyDraft: () => {
       if (!draft) return;

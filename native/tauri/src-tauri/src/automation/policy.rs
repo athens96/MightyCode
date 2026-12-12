@@ -52,6 +52,8 @@ pub struct Approval {
     pub event: TriggerEvent,
     /// What will run, in words.
     pub what: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
     /// RFC 3339.
     pub at: String,
 }
@@ -382,6 +384,21 @@ fn start(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String) {
     });
 }
 
+// Read only the job definition. External event text must not affect the confidence label.
+fn preview(locale: &Locale, kind: ActionKind, pipeline: bool) -> String {
+    let (scope, confidence) = if pipeline {
+        ("automation.preview.steps", "automation.preview.low")
+    } else {
+        match kind {
+            ActionKind::Emit => ("automation.preview.emit", "automation.preview.high"),
+            ActionKind::Develop => ("automation.preview.develop", "automation.preview.medium"),
+            ActionKind::Ask => ("automation.preview.ask", "automation.preview.low"),
+            ActionKind::Run => ("automation.preview.run", "automation.preview.low"),
+        }
+    };
+    format!("{} · {}", locale.get(scope), locale.get(confidence))
+}
+
 /// The approval asked: kept, noted beside the event, and told to the OS and the phone once.
 fn ask(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String) {
     let l = host.locale;
@@ -398,6 +415,7 @@ fn ask(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String) {
         inbox: inbox.clone(),
         event: event.clone(),
         what: what.clone(),
+        preview: Some(preview(&l, job.action().effective_kind(), !job.action().steps.is_empty())),
         at: Utc::now().to_rfc3339(),
     };
     with_pending(host, |p| p.approvals.push(approval));
@@ -597,6 +615,7 @@ mod tests {
         );
         let pending = Pending {
             approvals: vec![Approval {
+                preview: None,
                 id: "a1".into(),
                 key: "w:app:t:release".into(),
                 name: "release".into(),
