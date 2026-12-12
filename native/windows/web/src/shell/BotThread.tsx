@@ -13,12 +13,15 @@ export function BotThread({ pane, handle }: { pane: string; handle: string }) {
   const { bridge, t } = useServices();
   const bots = useStoreSelector(state => state.shell?.bots);
   const [members, setMembers] = useState([handle]);
-  const [room, setRoom] = useState<Thread | null>(null);
+  // undefined needs the initial read; null is a loaded pane without a thread.
+  const [room, setRoom] = useState<Thread | null>();
   const [task, setTask] = useState('');
   const [busy, setBusy] = useState(true);
   const [failed, setFailed] = useState(false);
+  const initial = room === undefined;
   const running = room?.status === 'running';
   useEffect(() => {
+    if (!initial && !running) return;
     let cancelled = false;
     let timer: number | undefined;
     async function refresh() {
@@ -27,16 +30,17 @@ export function BotThread({ pane, handle }: { pane: string; handle: string }) {
         if (cancelled) return;
         setRoom(result);
         if (result) setMembers(result.members);
-        if (result?.status === 'running') timer = window.setTimeout(refresh, 1500);
+        if (running && result?.status === 'running') timer = window.setTimeout(refresh, 1500);
       } catch {
         if (!cancelled) setFailed(true);
       } finally {
         if (!cancelled) setBusy(false);
       }
     }
-    void refresh();
+    if (initial) void refresh();
+    else timer = window.setTimeout(refresh, 1500);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [bridge, pane, running]);
+  }, [bridge, pane, initial, running]);
 
   async function send(action: 'start' | 'reset') {
     setBusy(true);
