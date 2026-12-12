@@ -115,6 +115,7 @@ pub struct Block {
 /// `ProgressRow(Index, NodeId, Text, State, StartedAt, EndedAt)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgressRow {
+    pub waiting_ms: i64,
     pub members: Vec<ProgressRow>,
     pub index: usize,
     pub node_id: Option<String>,
@@ -138,6 +139,7 @@ pub struct ProgressBackgroundRow {
 /// `ProgressCopy`: a request's progress panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgressCopy {
+    pub outcome: Option<String>,
     pub title: String,
     pub heading: String,
     pub request: String,
@@ -374,6 +376,7 @@ pub fn progress_of(runs: &[MightyGraphRun], locale: &Locale) -> IndexMap<String,
         let progress = steps::progress_with_details(index, shown, &heading, locale, &mut details);
         let all = steps::steps(run);
         let copy = |row: &steps::ProgressRow| ProgressRow {
+            waiting_ms: row.waiting_ms,
             members: Vec::new(),
             index: row.index,
             node_id: (row.state != ProgressState::Pending).then(|| support::node_id(run, &steps::node_suffix(&all[row.index]))),
@@ -414,6 +417,7 @@ pub fn progress_of(runs: &[MightyGraphRun], locale: &Locale) -> IndexMap<String,
             ProgressCopy {
                 title: progress.title,
                 heading: progress.heading,
+                outcome: progress.outcome,
                 request: progress.request,
                 state_word: progress.state_word,
                 status: progress.status,
@@ -580,12 +584,18 @@ impl ProgressCopy {
         let mut m = Map::new();
         put(&mut m, "title", self.title.clone());
         put(&mut m, "heading", self.heading.clone());
+        if let Some(outcome) = &self.outcome {
+            put(&mut m, "outcome", outcome.clone());
+        }
         put(&mut m, "request", self.request.clone());
         put(&mut m, "stateWord", self.state_word.clone());
         put(&mut m, "status", self.status.clone());
         put(&mut m, "count", opt(self.count.clone()));
         fn row_json(r: &ProgressRow) -> Value {
             let mut row = Map::new();
+            if r.waiting_ms > 0 {
+                put(&mut row, "waitingMs", r.waiting_ms);
+            }
             put(&mut row, "index", r.index);
             if !r.members.is_empty() {
                 put(&mut row, "members", Value::Array(r.members.iter().map(row_json).collect()));

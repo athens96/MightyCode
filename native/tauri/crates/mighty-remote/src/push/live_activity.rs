@@ -65,6 +65,7 @@ impl std::fmt::Debug for LiveActivityUpdate {
 /// Where a plan step stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
+    Failed,
     Done,
     Current,
     Pending,
@@ -390,6 +391,8 @@ fn plan(task: &Task) -> Vec<Step> {
                     Step::Done
                 } else if c.is_ascii_uppercase() {
                     Step::Current
+                } else if ('5'..='8').contains(&c) {
+                    Step::Failed
                 } else {
                     Step::Pending
                 }
@@ -405,7 +408,7 @@ fn plan(task: &Task) -> Vec<Step> {
         None => return vec![],
     };
     if task.phase == PHASE_COMPLETED {
-        return vec![Step::Done; plan.len()];
+        return plan.into_iter().map(|s| if s == Step::Failed { s } else { Step::Done }).collect();
     }
     if !plan.contains(&Step::Current)
         && let Some(next) = plan.iter().position(|s| *s == Step::Pending)
@@ -441,6 +444,7 @@ fn code(step: Step, failed: bool) -> &'static str {
         Step::Current if failed => "f",
         Step::Current => "c",
         Step::Pending => "p",
+        Step::Failed => "f",
     }
 }
 

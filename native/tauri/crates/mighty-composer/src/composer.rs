@@ -431,7 +431,7 @@ pub fn refresh(i: &ComposerInputs) -> Refreshed {
 
 /// The 실행 중 보내기 agent of a busy pane ([`busy_send_agent`]); None while a CLI update holds the pane, which only queues.
 fn busy_agent<'a>(i: &'a ComposerInputs) -> Option<&'a WorktreeAgent> {
-    if i.window.background_update_holds {
+    if i.window.background_update_holds || i.view.queue_starting {
         return None;
     }
     busy_send_agent(i.view.busy_send.as_deref(), &i.window.worktree_agents)
@@ -629,9 +629,9 @@ pub fn composer_state(i: &ComposerInputs) -> ComposerState {
     let refreshed = refresh(i);
     let busy = busy(i);
     let has_content = !blank(&view.draft) || !view.attachments.is_empty();
-    let queueable = busy && !view.starting && !view.queue_starting && pane.kind() == "claude" && has_content;
+    let queueable = busy && !view.starting && pane.kind() == "claude" && has_content;
     // 실행 중 보내기 on an agent: written words run now in its new worktree (files alone still queue, as the second send's).
-    let runs_now = queueable && !blank(&view.draft) && busy_agent(i).is_some();
+    let runs_now = queueable && !view.queue_starting && !blank(&view.draft) && busy_agent(i).is_some();
     let primary = if runs_now {
         "worktree"
     } else if queueable {
@@ -643,12 +643,11 @@ pub fn composer_state(i: &ComposerInputs) -> ComposerState {
     };
     // RefreshQueuedComposer (MainWindow.QueuedComposer.cs:138-144).
     // The worktree button is the second send's: a child of the pane's own agent. Another agent's is 실행 중 보내기's.
-    let second = if queueable { i.window.second_send } else { ComposerSecondSend::Queue };
+    let second = if queueable && !view.queue_starting { i.window.second_send } else { ComposerSecondSend::Queue };
     let offers_worktree = !i.window.background_update_holds && second == ComposerSecondSend::Worktree && !blank(&view.draft);
     let rows = run_now_rows(i);
     let mutation_block = i.window.manual_mutation_block.as_ref();
     let queue_enabled = !view.starting
-        && !view.queue_starting
         && !view.attachments_loading
         && !view.stopping
         && view.queue.len() < queue::MAXIMUM_ITEMS
@@ -659,7 +658,7 @@ pub fn composer_state(i: &ComposerInputs) -> ComposerState {
         pane_id: pane.id().into(),
         kind: pane.kind().into(),
         busy,
-        starting: view.starting || view.queue_starting,
+        starting: view.starting || (view.queue_starting && pane.kind() != "claude"),
         stopping: view.stopping,
         can_send: refreshed.can_send,
         checking_runtime: !busy && i.runtime.is_none() && pane.kind() == "claude" && i.window.remote_block.is_none(),

@@ -124,11 +124,15 @@ export const DelegateLineNode = memo(function DelegateLineNode({ id, x, y, w, h,
 
 /** A step's time in the progress panel: how long it took once it ended, the time since it began while it runs (read once a second), nothing for a
  * step not begun. */
-function ProgressTime({ startedAt, endedAt, ticking }: { startedAt?: number; endedAt?: number; ticking: boolean }) {
+function ProgressTime({ startedAt, endedAt, ticking, waitingMs = 0 }: { waitingMs?: number; startedAt?: number; endedAt?: number; ticking: boolean }) {
   const { t } = useServices();
   const live = ticking && endedAt === undefined && startedAt !== undefined;
   const now = useNow(live);
   if (startedAt === undefined) return null;
+  if (waitingMs > 0 && (live || endedAt !== undefined)) {
+    const end = endedAt ?? now;
+    return <span className="flow-outline-time" title={t('graph.progress.waitTime', { time: elapsed(t, 0, waitingMs) })}>{elapsed(t, Math.min(end, startedAt + waitingMs), end)}</span>;
+  }
   if (live) return <span className="flow-outline-time">{elapsed(t, startedAt, now)}</span>;
   if (endedAt !== undefined && endedAt >= startedAt) return <span className="flow-outline-time">{elapsed(t, startedAt, endedAt)}</span>;
   return null;
@@ -206,7 +210,7 @@ function ProgressGroup({ step, running, onReveal }: {
       <span className={'flow-outline-mark state-' + state} aria-hidden="true"><ProgressMark state={state} /></span>
       <span className="flow-outline-text">{step.text}</span>
       <span className="flow-head-spacer" />
-      <ProgressTime startedAt={step.startedAt} endedAt={step.endedAt} ticking={state === 'current' && running} />
+      <ProgressTime waitingMs={step.waitingMs} startedAt={step.startedAt} endedAt={step.endedAt} ticking={state === 'current' && running} />
     </button>}
     {(!grouped || open) && rows.map(row => (
       <button key={row.index} type="button" className={'flow-outline-row state-' + row.state} data-member={grouped || undefined} title={row.text} disabled={row.nodeId === undefined}
@@ -269,6 +273,7 @@ export function ProgressPanel({ paneId, progress, onReveal, narrow = false }: { 
           <span className="mighty-progress-ordinal">{progress.heading}</span>
           <span className={'mighty-pill tone-' + statusTone(progress.status)}>{progress.stateWord}</span>
         </span>
+        {progress.outcome && <span className="mighty-progress-text">{progress.outcome}</span>}
         {progress.request !== '' && <span className="mighty-progress-text">{progress.request}</span>}
       </button>
       {progress.now && (

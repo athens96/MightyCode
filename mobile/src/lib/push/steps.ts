@@ -16,7 +16,7 @@
  */
 
 export type StepKind = 'analyze' | 'work' | 'verify' | 'finish';
-export type StepState = 'done' | 'current' | 'pending';
+export type StepState = 'done' | 'current' | 'pending' | 'failed';
 
 export interface ProgressStep {
   kind: StepKind;
@@ -32,6 +32,7 @@ const KINDS: readonly StepKind[] = ['analyze', 'work', 'verify', 'finish'];
 const DONE = 'awvf';
 const CURRENT = 'AWVF';
 const PENDING = '1234';
+const FAILED = '5678';
 
 /** The steps of a steps code, or undefined for anything that is not a string of 1 to `MAX_STEPS_CODE` characters. */
 export function parseStepsCode(value: unknown): ProgressStep[] | undefined {
@@ -41,6 +42,8 @@ export function parseStepsCode(value: unknown): ProgressStep[] | undefined {
     if (done >= 0) return { kind: KINDS[done]!, state: 'done' };
     const current = CURRENT.indexOf(c);
     if (current >= 0) return { kind: KINDS[current]!, state: 'current' };
+    const failed = FAILED.indexOf(c);
+    if (failed >= 0) return { kind: KINDS[failed]!, state: 'failed' };
     const pending = PENDING.indexOf(c);
     return { kind: pending >= 0 ? KINDS[pending]! : 'work', state: 'pending' };
   });
@@ -51,7 +54,7 @@ export function stepsCode(steps: readonly ProgressStep[]): string {
   return steps
     .map((s) => {
       const index = Math.max(0, KINDS.indexOf(s.kind));
-      return (s.state === 'done' ? DONE : s.state === 'current' ? CURRENT : PENDING)[index]!;
+      return (s.state === 'done' ? DONE : s.state === 'current' ? CURRENT : s.state === 'failed' ? FAILED : PENDING)[index]!;
     })
     .join('');
 }

@@ -197,8 +197,8 @@
     },
     {
       "file": "native/tauri/crates/mighty-graph/src/flow/milestones.rs",
-      "literals": ["으로", "먼저", "이제", "현재", "기존", "이", "공통", "을", "를"],
-      "reason": "MC-336: Korean particles and lead words matched against the user's own request to find the object it names for a step title; never shown in the UI."
+      "literals": ["으로", "먼저", "이제", "현재", "기존", "이", "공통", "을", "를", "목표: ", "작업 목표: "],
+      "reason": "MC-336: Korean particles and lead words matched against the user's own request to find the object it names for a step title; MC-342: goal prefixes matched against an agent's progress update beside \"Goal: \". Never shown in the UI."
     }
   ]
 }

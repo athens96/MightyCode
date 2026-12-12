@@ -281,6 +281,7 @@ export function ProgressPanel({ progress, onRequest }: { progress: MobileProgres
             <Text style={styles.progressHeading}>{progress.heading}</Text>
             <Text style={styles.progressState}>{progress.stateWord}</Text>
           </View>
+          {progress.outcome ? <Text style={styles.progressRequest}>{progress.outcome}</Text> : null}
           {progress.request ? (
             <Text numberOfLines={2} style={styles.progressRequest}>
               {progress.request}

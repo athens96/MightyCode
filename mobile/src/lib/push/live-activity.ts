@@ -98,7 +98,9 @@ function segmentsFor(spec: LiveProgressSpec): string {
   if (shown.length === 0) return '';
   const count = spec.hiddenBefore + shown.length + spec.hiddenAfter;
   if (count > MAX_ACTIVITY_SEGMENTS) return '';
-  if (spec.phase === 'completed') return 'd'.repeat(count);
+  if (spec.phase === 'completed') {
+    return 'd'.repeat(spec.hiddenBefore) + shown.map(step => step.state === 'failed' ? 'f' : 'd').join('') + 'd'.repeat(spec.hiddenAfter);
+  }
   const failed = spec.phase === 'failed';
   const window = shown
     .map((step) => {

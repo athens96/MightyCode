@@ -508,3 +508,9 @@ describe('the Android module', () => {
     }
   });
 });
+
+it('keeps failed step kinds distinct from pending and current', () => {
+  const steps = parseStepsCode('5678')!;
+  expect(steps.map(s => s.state)).toEqual(Array(4).fill('failed'));
+  expect(stepsCode(steps)).toBe('5678');
+});

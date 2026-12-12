@@ -129,6 +129,7 @@ impl ProgressState {
 /// `ProgressRow(Index, Id, Text, State, StartedAt, EndedAt)`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProgressRow {
+    pub waiting_ms: i64,
     pub index: usize,
     pub id: String,
     pub text: String,
@@ -151,6 +152,7 @@ pub struct ProgressBackground {
 /// `Progress`: what the progress panel says.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Progress {
+    pub outcome: Option<String>,
     pub title: String,
     pub heading: String,
     pub request: String,
@@ -279,6 +281,7 @@ pub(super) fn progress_with_details(
                 if begun && matches!(state, ProgressState::Stopped | ProgressState::Failed) { activity_end(index, runs) } else { None }
             });
             ProgressRow {
+                waiting_ms: 0,
                 index: offset,
                 id: key(step).into(),
                 text: title(offset, words, locale),
@@ -301,7 +304,41 @@ pub(super) fn progress_with_details(
     let status = if running { "running".to_string() } else { card::status_bucket(request.status()).to_string() };
     let (background, background_hidden) = background_of(request, locale);
     let now = (running && !rows.iter().any(|r| r.state == ProgressState::Current)).then(|| now_of(&activity, &background, locale));
+    let outcome = if running {
+        None
+    } else {
+        let mut parts = Vec::new();
+        let mut paths = std::collections::HashSet::new();
+        let mut truncated = false;
+        for checkpoint in request.checkpoints().iter().filter(|c| c.kind != "start" && c.base.is_some()) {
+            paths.extend(checkpoint.files.iter().map(|f| f.path.as_str()));
+            truncated |= checkpoint.more.unwrap_or(0) > 0;
+        }
+        if !paths.is_empty() {
+            let count = format!("{}{}", paths.len(), if truncated { "+" } else { "" });
+            parts.push(locale.get_with("graph.outcome.files", &[("count", &count)]));
+        }
+        let mut passed = 0;
+        let mut failed = 0;
+        for step in all.iter().chain(request.steps_aside.iter().flatten()) {
+            if key(step).starts_with("id:activity:") && super::milestones::classify(content(step)) == "test" {
+                match self::status(step) {
+                    "completed" => passed += 1,
+                    "failed" => failed += 1,
+                    _ => (),
+                }
+            }
+        }
+        if passed + failed > 0 {
+            parts.push(locale.get_with("graph.outcome.tests", &[("passed", &passed.to_string()), ("failed", &failed.to_string())]));
+        }
+        if done < rows.len() {
+            parts.push(locale.get_with("graph.outcome.remaining", &[("count", &(rows.len() - done).to_string())]));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    };
     Progress {
+        outcome,
         title: locale.get("graph.progress.title"),
         heading: heading.into(),
         request: card::line(card::first_line(request.input())).unwrap_or_default(),
@@ -518,7 +555,7 @@ pub fn card_held(step: usize, index: usize, runs: &[MightyGraphRun], held: &[&Lo
 
 /// `State`: the state a step's card shows: done as the list says; in progress, the state of its activity.
 pub fn state_of(step: &FlowStep, activity: &[&MightyGraphRun], locale: &Locale) -> String {
-    match status(step) {
+    match self::status(step) {
         "completed" => return "completed".into(),
         "failed" => return "error".into(),
         _ => {}

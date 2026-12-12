@@ -1224,6 +1224,7 @@ export interface MobileBlockCard {
 
 /** One step of a request's plan (`FlowSteps.Progress.Row`). */
 export interface MobileProgressRow {
+  waitingMs?: number;
   /** The step's index among the request's steps. */
   index: number;
   /** "3. 버전 커밋"; the step in progress reads what it is doing while it runs. */
@@ -1236,6 +1237,7 @@ export interface MobileProgressRow {
 
 /** A request's progress (`FlowSteps.Progress`): the panel pinned over the session's Mighty view. */
 export interface MobileProgress {
+  outcome?: string;
   /** "진행 상황". */
   title: string;
   /** "요청 27". */

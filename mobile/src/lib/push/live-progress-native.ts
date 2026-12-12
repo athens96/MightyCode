@@ -21,7 +21,7 @@ export interface NativeLiveProgressPayload {
   segments: Array<{ weight: number; color: string }>;
   milestones: Array<{ position: number; reached: boolean; current: boolean }>;
   /** The shown plan steps (at most 5), drawn as nodes with a kind glyph; empty for one plain bar. Older modules ignore it. */
-  steps: Array<{ kind: 'analyze' | 'work' | 'verify' | 'finish'; state: 'done' | 'current' | 'pending' }>;
+  steps: Array<{ kind: 'analyze' | 'work' | 'verify' | 'finish'; state: 'done' | 'current' | 'pending' | 'failed' }>;
   /** Plan steps left out before and after `steps`: the track shows it goes on ("‹ +N", "+N ›"). */
   hiddenBefore: number;
   hiddenAfter: number;

@@ -14,6 +14,7 @@ import { Guided } from './Guided';
 import { editedWords, queueMoveTarget, queueRowButtons, readRunNow, remoteRunNowTip, remoteRunNowWaits, rowAgent, runNowBranches, runNowTip, runNowWaits, type QueueRowButtons, type RunNow } from './queue';
 import { Icon } from '../icons/Icon';
 import type { AttachmentPreview, ComposerState, QueueItem, SendResult, WorktreeAgent } from './types';
+import { providerLabel } from '../conversation/format';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { usePageOverlay } from '../shell/overlay';
 import { hostCapabilities } from '../slot/host';
@@ -497,7 +498,8 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
   const agents = state?.worktreeAgents ?? EMPTY_AGENTS;
   const runsWith = agents.find((agent) => agent.agent === state?.busySend) ?? null;
   const holdWords = state?.hold ? t('settings.cliUpdate.backgroundUpdateQueued', { provider: state.hold }) : null;
-  const status = phase === 'loading' ? t('composer.preparing') : phase === 'sending' ? t('composer.accepting')
+  const loading = session.kind === 'shell' ? t('composer.preparing') : providerLabel(session.provider) + ' · ' + t('composer.preparing');
+  const status = phase === 'loading' ? loading : phase === 'sending' ? t('composer.accepting')
     : phase === 'update' ? t('composer.updating', { agent: state?.hold ?? '' }) : null;
   const detail = phase === 'failed' ? t('composer.loadFailed') : phase === 'sending' ? t('composer.waitReceipt')
     : phase === 'update' ? holdWords : t('composer.waitReady');
@@ -649,6 +651,9 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
               <Icon name="rotate-ccw-clock" size={11} weight={2.4} className="composer-queue-clock" />
               <span>{t(state.busy ? 'queue.waitingBusy' : 'queue.waiting', { count: queued })}</span>
             </div>
+            {session.status === 'error' && !state.busy && !queue.remote && queue.items.length > 0 && (
+              <div role="status" className="composer-queue-notice">{t('queue.afterError')}</div>
+            )}
             {queue.waitsOnBackground && <div className="composer-queue-notice">{t(secondSendWords(queue.waitsOnBackground, onMac()))}</div>}
             {queue.held.map((item, index) => {
               // A child's notice reads as a chip (its title and what happened); the pointer text the agent gets is its tooltip.

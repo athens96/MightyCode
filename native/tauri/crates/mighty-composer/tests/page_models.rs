@@ -1064,3 +1064,15 @@ fn the_menu_rows_have_the_pages_field_names() {
         assert_eq!(&rust_keys(&row), expected, "{kind}");
     }
 }
+
+#[test]
+fn a_draft_can_join_behind_a_starting_queue_head_but_cannot_fork_it() {
+    let (pane, ws, runtime, levels) = (pane("claude", "idle"), workspace(), claude_runtime(), efforts());
+    let mut view = PaneViewState { draft: "second".into(), queue_starting: true, ..Default::default() };
+    let window = WindowRules { second_send: ComposerSecondSend::Worktree, ..WindowRules::default() };
+    let state = composer::composer_state(&inputs(&pane, &ws, Some(&runtime), &levels, &view, &window));
+    assert!(state.busy && !state.starting && state.primary_enabled && !state.worktree);
+    assert_eq!(state.primary, "queue");
+    view.stopping = true;
+    assert!(!composer::composer_state(&inputs(&pane, &ws, Some(&runtime), &levels, &view, &window)).primary_enabled);
+}

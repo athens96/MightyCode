@@ -310,6 +310,7 @@ fn the_records_name_their_fields_as_the_page_reads_them() {
     same("FlowPartCopy", names(&of("FlowPartCopy")), keys(&line.parts[0].to_json()));
     same("FlowStepCopy", names(&of("FlowStepCopy")), keys(&block["step"]));
     let progress = copy::ProgressCopy {
+        outcome: some("summary"),
         title: "t".into(),
         heading: "h".into(),
         request: "r".into(),
@@ -317,7 +318,9 @@ fn the_records_name_their_fields_as_the_page_reads_them() {
         status: "running".into(),
         count: some("1/2"),
         rows: vec![copy::ProgressRow {
+            waiting_ms: 1200,
             members: vec![copy::ProgressRow {
+                waiting_ms: 0,
                 members: vec![],
                 index: 0,
                 node_id: some("a"),

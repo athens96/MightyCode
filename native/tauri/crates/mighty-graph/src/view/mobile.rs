@@ -327,6 +327,7 @@ impl MobileOut for MobileBlockCard {
 /// `MobileProgress`: a request's progress panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MobileProgress {
+    pub outcome: Option<String>,
     pub title: String,
     pub heading: String,
     pub request: String,
@@ -347,6 +348,9 @@ impl MobileOut for MobileProgress {
         out.begin_object();
         out.prop_str("title", Some(&self.title));
         out.prop_str("heading", Some(&self.heading));
+        if let Some(text) = &self.outcome {
+            out.prop_str("outcome", Some(text));
+        }
         out.prop_str("request", Some(&self.request));
         out.prop_str("stateWord", Some(&self.state_word));
         out.prop_str("status", Some(&self.status));
@@ -392,6 +396,7 @@ impl MobileOut for MobileProgressBackground {
 /// `MobileProgressRow(Index, Text, State, StartedAt, EndedAt)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MobileProgressRow {
+    pub waiting_ms: i64,
     pub index: usize,
     pub text: String,
     pub state: String,
@@ -402,6 +407,9 @@ pub struct MobileProgressRow {
 impl MobileOut for MobileProgressRow {
     fn write(&self, out: &mut JsonOut) {
         out.begin_object();
+        if self.waiting_ms > 0 {
+            out.prop_int("waitingMs", self.waiting_ms);
+        }
         out.prop_int("index", self.index as i64);
         out.prop_str("text", Some(&self.text));
         out.prop_str("state", Some(&self.state));
@@ -638,6 +646,7 @@ pub fn progress(index: usize, runs: &[MightyGraphRun], ordinal: i32, locale: &Lo
         .rows
         .iter()
         .map(|row| MobileProgressRow {
+            waiting_ms: row.waiting_ms,
             index: row.index,
             text: row.text.clone(),
             state: row.state.name().into(),
@@ -649,6 +658,7 @@ pub fn progress(index: usize, runs: &[MightyGraphRun], ordinal: i32, locale: &Lo
     Some(MobileProgress {
         title: value.title,
         heading: value.heading,
+        outcome: value.outcome,
         request: value.request,
         state_word: value.state_word,
         status: value.status,

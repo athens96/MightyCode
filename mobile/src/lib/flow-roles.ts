@@ -115,6 +115,7 @@ export function parseProgress(raw: unknown): MobileProgress | undefined {
         text,
         state: state as MobileProgressRow['state'],
       };
+      if (typeof row.waitingMs === 'number' && Number.isSafeInteger(row.waitingMs) && row.waitingMs > 0) parsed.waitingMs = row.waitingMs;
       const startedAt = moment(row.startedAt);
       if (startedAt !== undefined) parsed.startedAt = startedAt;
       const endedAt = moment(row.endedAt);
@@ -126,6 +127,7 @@ export function parseProgress(raw: unknown): MobileProgress | undefined {
   const progress: MobileProgress = {
     title: inlineText(value.title, MAX_WORD),
     heading,
+    ...(value.outcome ? { outcome: inlineText(value.outcome, MAX_LINE) } : {}),
     request: inlineText(value.request, MAX_LINE),
     stateWord: inlineText(value.stateWord, MAX_WORD),
     status: inlineText(value.status, 20) || 'running',
@@ -163,10 +165,11 @@ export function parseProgress(raw: unknown): MobileProgress | undefined {
 
 /** A plan row's time: since it began while it is the step in progress and the request runs (on the phone's clock), how long it took once
  * it ended, nothing for a step not begun. */
-export function progressTime(row: Pick<MobileProgressRow, 'state' | 'startedAt' | 'endedAt'>, running: boolean, now: number): string | undefined {
+export function progressTime(row: Pick<MobileProgressRow, 'state' | 'startedAt' | 'endedAt' | 'waitingMs'>, running: boolean, now: number): string | undefined {
   if (row.startedAt === undefined) return undefined;
-  if (row.state === 'current' && running && row.endedAt === undefined) return elapsedText(row.startedAt, now);
-  return row.endedAt !== undefined && row.endedAt >= row.startedAt ? elapsedText(row.startedAt, row.endedAt) : undefined;
+  const start = row.startedAt + (row.waitingMs ?? 0);
+  if (row.state === 'current' && running && row.endedAt === undefined) return elapsedText(Math.min(now, start), now);
+  return row.endedAt !== undefined && row.endedAt >= row.startedAt ? elapsedText(Math.min(start, row.endedAt), row.endedAt) : undefined;
 }
 
 /**

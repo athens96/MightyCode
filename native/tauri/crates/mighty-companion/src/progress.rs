@@ -100,7 +100,13 @@ impl CompanionProgress {
                 text: row.text.clone(),
                 state: row.state,
                 agent: None,
-                time: time(row.started_at, row.ended_at, row.state == ProgressState::Current && progress.running, now, locale),
+                time: time(
+                    row.started_at.map(|v| DateTimeOffset::from_utc_ticks(v.utc_ticks() + row.waiting_ms * 10000)),
+                    row.ended_at,
+                    row.state == ProgressState::Current && progress.running,
+                    now,
+                    locale,
+                ),
             })
             .collect();
         let background: Vec<ProgressLine> = progress

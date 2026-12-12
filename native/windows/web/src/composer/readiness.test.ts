@@ -27,10 +27,10 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
-async function mount(call: (name: string) => Promise<unknown>) {
+async function mount(call: (name: string) => Promise<unknown>, current = session) {
   const store = new Store();
   const services = { bridge: { call }, store, t: translator([ko]) } as unknown as AppServices;
-  await act(async () => root.render(createElement(ServicesContext.Provider, { value: services }, createElement(Composer, { session }))));
+  await act(async () => root.render(createElement(ServicesContext.Provider, { value: services }, createElement(Composer, { session: current }))));
   return store;
 }
 const input = () => container.querySelector('textarea')!;
@@ -38,13 +38,13 @@ const enter = () => act(() => { input().dispatchEvent(new KeyboardEvent('keydown
 it('keeps typing available during runtime discovery, explains Enter and recovers on the host push', async () => {
   const call = vi.fn(async () => ({ ...state, primaryEnabled: false, checkingRuntime: true, placeholderKey: 'composer.placeholder.checkingRuntime' }));
   const store = await mount(call);
-  expect(container.textContent).toContain('준비 중');
+  expect(container.textContent).toContain('Codex · 준비 중');
   enter();
   expect(input().value).toBe(session.draft);
   expect(container.textContent).toContain('입력한 내용은 유지');
   expect(call).toHaveBeenCalledTimes(1);
   act(() => store.dispatch({ kind: 'composer', state }));
-  expect(container.textContent).not.toContain('준비 중');
+  expect(container.textContent).not.toContain('Codex · 준비 중');
 });
 it('retries a failed initial read and retains the draft until queue confirmation', async () => {
   const held = { ...state, hold: 'Codex', busy: true, primary: 'queue' };
@@ -89,4 +89,12 @@ it('says why Enter waits while attachments load on a busy pane', async () => {
   enter();
   expect(input().value).toBe(session.draft);
   expect(container.textContent).toContain(ko['composer.hint.attachmentsLoading' as keyof typeof ko]);
+});
+
+it('explains the paused queue after an error without automatically restarting it', async () => {
+  const queue = { held: [], items: [{ id: 'q', text: '다음', attachments: [], runNow: 'here' }] };
+  const call = vi.fn().mockResolvedValue({ ...state, queue });
+  await mount(call, { ...session, status: 'error' });
+  expect(container.textContent).toContain(ko['queue.afterError']);
+  expect(call).toHaveBeenCalledTimes(1);
 });

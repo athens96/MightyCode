@@ -1280,11 +1280,13 @@ impl HeldPoll {
     fn hook(&self) -> HookFn {
         let held = self.clone();
         Arc::new(move |seen: &Seen| {
-            if !seen.target.starts_with("/v2/runs/job-1/events") || held.arrived.swap(true, Ordering::SeqCst) {
+            let mut slot = held.released.lock().unwrap();
+            if !seen.target.starts_with("/v2/runs/job-1/events") || held.arrived.load(Ordering::SeqCst) {
                 return None;
             }
             let (send, receive) = tokio::sync::oneshot::channel();
-            *held.released.lock().unwrap() = Some(send);
+            *slot = Some(send);
+            held.arrived.store(true, Ordering::SeqCst);
             Some(Box::pin(async move { receive.await.unwrap_or_else(|_| empty_poll("0")) }))
         })
     }
@@ -1373,13 +1375,13 @@ async fn a_route_outside_the_tunnel_ends_the_connection_and_a_stale_run_never_fa
         }
         held.release(empty_poll("0"));
         *scripted.hook.lock().unwrap() = None;
+        tokio::time::timeout(Duration::from_secs(10), c.client.follows_ended()).await.unwrap();
         assert!(
             scripted.seen(&format!("/v2/runs/job-1/{action}")).is_empty()
                 && c.client.connection(&id).unwrap().detail.as_deref() == Some(not_via.as_str())
                 && !c.client.is_running("pane-3"),
             "the {action} was not sent and the connection is lost"
         );
-        c.client.follows_ended().await;
     }
     // A stale run: its route check fails after its connection was disconnected and connected again. The newer connection stands.
     tunnel.store(true, Ordering::SeqCst);

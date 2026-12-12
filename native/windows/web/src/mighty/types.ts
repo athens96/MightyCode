@@ -87,6 +87,7 @@ export interface FlowLineCopy { head: string; parts: FlowPartCopy[]; model?: str
 export interface FlowStepCopy { title: string; stateWord: string; status: string; entryIds: string[] }
 export type FlowProgressState = 'done' | 'current' | 'pending' | 'stopped' | 'failed';
 export interface FlowProgressRowCopy {
+  waitingMs?: number;
   members?: FlowProgressRowCopy[];
   /** The step's index among the request's steps. */
   index: number;
@@ -102,6 +103,7 @@ export interface FlowProgressRowCopy {
 export interface FlowProgressCopy {
   title: string;
   heading: string;
+  outcome?: string;
   request: string;
   stateWord: string;
   /** The request's state bucket, or "waiting" while it awaits its notices. */

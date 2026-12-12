@@ -625,6 +625,16 @@ fn the_web_pages_copy_is_the_role_views_words() {
         step("id:activity:codex:3", "명령 · npm test", None, "completed", Some(2), Some(3)),
         step("id:activity:codex:4", "명령 · cargo build", None, "completed", Some(3), Some(4)),
     ]);
+    let mut timed = fallback.clone();
+    timed.steps = Some(vec![
+        step("id:activity:1", "명령 · rg a", None, "completed", Some(0), Some(4)),
+        step("id:activity:2", "명령 · rg b", None, "completed", Some(1), Some(3)),
+        step("id:activity:3", "명령 · rg c", None, "completed", Some(7), Some(9)),
+    ]);
+    assert_eq!(copy::progress_of(&[timed], &ko)[stepped.id()].rows[0].waiting_ms, 3000);
+    let mut finished = fallback.clone();
+    finished.status = Some("completed".into());
+    assert_eq!(copy::progress_of(&[finished], &ko)[stepped.id()].outcome.as_deref(), Some("테스트 명령 성공 1건 · 실패 0건"));
     let fallback_copy = copy::progress_of(&[fallback], &ko);
     let fallback_panel = &fallback_copy[stepped.id()];
     let labels: Vec<_> = fallback_panel.rows.iter().map(|row| row.text.as_str()).collect();

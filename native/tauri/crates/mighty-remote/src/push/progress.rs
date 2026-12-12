@@ -528,6 +528,7 @@ fn todo_metrics(todos: Option<&TodoProgress>) -> Option<TodoMetrics> {
     let state_of = |item: &TodoItem| match item.status.as_deref().unwrap_or("pending") {
         "completed" => StepState::Done,
         "in_progress" => StepState::Current,
+        "failed" => StepState::Failed,
         _ => StepState::Pending,
     };
     let kind_of = |item: &TodoItem| step_kind(item_text(item, state_of(item) == StepState::Current));

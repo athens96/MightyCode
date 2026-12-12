@@ -360,6 +360,7 @@ describe('the progress panel', () => {
     expect(progressRunIndex(three, undefined, { offset: 400, viewport: 600, headerHeight: 0, heights })).toBe(2);
     // Rows not measured yet: the newest.
     expect(progressRunIndex(three, undefined, { offset: 0, viewport: 600, headerHeight: 0, heights: [400, undefined, 300] })).toBe(2);
+    expect(progressTime({ state: 'done', startedAt: 0, endedAt: 9_000, waitingMs: 3_000 }, false, 99_000)).toBe('6초');
     expect(progressTime({ state: 'done', startedAt: 0, endedAt: 3_000 }, true, 99_000)).toBe('3초');
     expect(progressTime({ state: 'pending' }, true, 0)).toBeUndefined();
   });

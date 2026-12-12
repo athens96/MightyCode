@@ -159,20 +159,19 @@ pub fn record(progress: &TodoProgress, runs: &mut [MightyGraphRun], previous: Op
         .filter(|(_, s)| is_activity(s) && !listed.contains(s.key.as_deref().unwrap_or("")) && seen.insert(s.key.clone()))
         .map(|(at, s)| (at, (*s).clone()))
         .collect();
-    if next.iter().any(is_activity) {
+    if next.iter().any(is_activity) || (next.is_empty() && !dropped.is_empty()) {
         let order: HashMap<&str, usize> = before.iter().enumerate().filter_map(|(at, s)| Some((s.key.as_deref()?, at))).collect();
         let mut dropped = dropped.into_iter().peekable();
         let mut merged = Vec::with_capacity(next.len() + dropped.len());
         for step in next {
-            if let Some(&at) = step.key.as_deref().and_then(|k| order.get(k)) {
-                while let Some((_, earlier)) = dropped.next_if(|(was, _)| *was < at) {
-                    merged.push(earlier);
-                }
+            let at = step.key.as_deref().and_then(|k| order.get(k)).copied().unwrap_or(usize::MAX);
+            while let Some((_, earlier)) = dropped.next_if(|(was, _)| *was < at) {
+                merged.push(earlier);
             }
             merged.push(step);
         }
         merged.extend(dropped.map(|(_, s)| s));
-        while merged.len() > normalize::MAXIMUM_FLOW_STEPS {
+        while merged.len() > normalize::MAXIMUM_ACTIVITY_STEPS {
             let oldest = merged.iter().position(|s| is_activity(s) && matches!(s.status.as_deref(), Some("completed" | "failed")));
             merged.remove(oldest.unwrap_or(0));
         }
@@ -180,7 +179,7 @@ pub fn record(progress: &TodoProgress, runs: &mut [MightyGraphRun], previous: Op
         run.steps_aside = None;
     } else {
         if !dropped.is_empty() {
-            let keep = dropped.len().saturating_sub(normalize::MAXIMUM_FLOW_STEPS);
+            let keep = dropped.len().saturating_sub(normalize::MAXIMUM_ACTIVITY_STEPS);
             run.steps_aside = Some(dropped.into_iter().skip(keep).map(|(_, s)| s).collect());
         }
         run.steps = Some(next);

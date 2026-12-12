@@ -380,7 +380,7 @@ export function resolveSteps(
   } else {
     return [];
   }
-  if (phase === 'completed') return list.map((s) => ({ kind: s.kind, state: 'done' }));
+  if (phase === 'completed') return list.map((s) => s.state === 'failed' ? s : ({ kind: s.kind, state: 'done' }));
   if (!list.some((s) => s.state === 'current')) {
     const next = list.findIndex((s) => s.state === 'pending');
     if (next >= 0) list[next] = { kind: list[next]!.kind, state: 'current' };
@@ -432,7 +432,7 @@ export function buildTrack(
   const weights = equalWeights(count);
   const segments = shown.map((s, i) => ({
     weight: weights[i]!,
-    color: completed ? COLOR_DONE : s.state === 'done' ? KIND_COLOR[s.kind] : s.state === 'current' ? accent : COLOR_TRACK,
+    color: s.state === 'failed' ? '#dc4141' : completed ? COLOR_DONE : s.state === 'done' ? KIND_COLOR[s.kind] : s.state === 'current' ? accent : COLOR_TRACK,
   }));
   const focus = shown[window.focus];
   const focusPlace = focus === undefined ? 0 : focus.state === 'done' ? window.focus + 1 : focus.state === 'current' ? window.focus + 0.5 : window.focus;
@@ -710,7 +710,7 @@ function assembleSpec(input: BuildCoreInput): LiveProgressSpec {
   }
   const bar =
     plan.length > 0 && plan.length <= MAX_BAR_STEPS
-      ? plan.map((s) => (s.state === 'done' ? 'd' : s.state === 'current' ? 'c' : 'p')).join('')
+      ? plan.map((s) => (s.state === 'done' ? 'd' : s.state === 'current' ? 'c' : s.state === 'failed' ? 'f' : 'p')).join('')
       : '';
 
   const spec: LiveProgressSpec = {
@@ -902,7 +902,7 @@ function stepsFromRows(rows: readonly MobileProgressRow[], hidden: number): Prog
   const steps: ProgressStep[] = [];
   for (let i = 0; i < before; i += 1) steps.push({ kind: 'work', state: 'done' });
   for (const row of rows) {
-    const state = row.state === 'done' ? 'done' : row.state === 'current' || row.state === 'failed' ? 'current' : 'pending';
+    const state = row.state === 'done' ? 'done' : row.state === 'current' || row.state === 'failed' ? row.state : 'pending';
     steps.push({ kind: stepKindFromText(row.text.replace(ROW_NUMBER, '')), state });
   }
   const total = rows.length + hidden;

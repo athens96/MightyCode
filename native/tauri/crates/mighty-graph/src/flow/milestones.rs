@@ -13,6 +13,18 @@ struct Update {
 
 fn public_update(text: &str) -> Option<Update> {
     let line = text.trim().lines().next()?;
+    // Keep a stated goal across reading, editing and testing even without Markdown.
+    for prefix in ["목표: ", "작업 목표: ", "Goal: ", "目的: ", "目标："] {
+        if let Some(goal) = line.strip_prefix(prefix) {
+            let mut update = public_update_without_prefix(goal.trim())?;
+            update.explicit = true;
+            return Some(update);
+        }
+    }
+    public_update_without_prefix(line)
+}
+
+fn public_update_without_prefix(line: &str) -> Option<Update> {
     let heading = line.strip_prefix("**").and_then(|s| s.split_once("**")).map(|(name, _)| name.trim());
     let first = heading.unwrap_or_else(|| line.split_once(". ").map_or(line, |(sentence, _)| sentence).split('。').next().unwrap_or(""));
     if !(4..=80).contains(&first.chars().count())
@@ -64,7 +76,11 @@ fn command_phase(command: &str) -> &'static str {
             let Some(next) = words.next() else { continue };
             cmd = next;
         }
-        let args: Vec<_> = words.take(4).collect();
+        if cmd.contains('=') && !cmd.starts_with('-') {
+            let Some(actual) = words.find(|w| !w.contains('=')) else { continue };
+            cmd = actual;
+        }
+        let args: Vec<_> = words.take(6).collect();
         let first = args.first().copied().unwrap_or("");
         let cmd = cmd.rsplit('/').next().unwrap_or("");
         match cmd {
@@ -73,7 +89,9 @@ fn command_phase(command: &str) -> &'static str {
             "echo" | "printf" | "sleep" | "true" | ":" => return "helper",
             "git" if first == "status" => return "inspect",
             "git" if matches!(first, "diff" | "show" | "log") => return "review",
-            "pytest" | "vitest" | "jest" => return "test",
+            "pytest" | "vitest" | "jest" | "nextest" => return "test",
+            "gradlew" | "gradle" | "mvn" | "dotnet" | "swift" | "flutter" if args.contains(&"test") => return "test",
+            "gradlew" | "gradle" | "mvn" | "dotnet" | "swift" | "flutter" if args.contains(&"build") => return "build",
             "cargo" | "npm" | "pnpm" | "yarn" | "npx" | "go" | "bun" | "python" | "python3" | "xcodebuild"
                 if args.iter().any(|a| matches!(*a, "test" | "vitest" | "jest" | "pytest")) =>
             {
@@ -95,7 +113,7 @@ fn command_phase(command: &str) -> &'static str {
 }
 
 // A step's words are in the language the app had when the call was recorded, not always the one the panel is drawn in.
-fn classify(text: &str) -> &'static str {
+pub(super) fn classify(text: &str) -> &'static str {
     let (label, detail) = text.split_once(" · ").unwrap_or((text, ""));
     let is = |key: &str| LANGUAGES.iter().any(|language| locale::catalogue(language).get(key).is_some_and(|words| words == label));
     if is("antigravity.permission.kind.command") {
@@ -169,13 +187,30 @@ fn settle(summary: &mut ProgressRow, members: &[ProgressRow]) {
         ProgressState::Pending => 1,
         ProgressState::Done => 0,
     };
+    let last_done = members.iter().rposition(|m| m.state == ProgressState::Done);
     summary.state = members
         .iter()
         .enumerate()
-        .filter(|(at, m)| !(m.state == ProgressState::Failed && members[at + 1..].iter().any(|later| later.state == ProgressState::Done)))
+        .filter(|(at, m)| !(m.state == ProgressState::Failed && last_done.is_some_and(|done| done > *at)))
         .map(|(_, m)| m.state)
         .max_by_key(|s| rank(*s))
         .unwrap_or(ProgressState::Done);
+    // Sum only gaps outside the union of calls, including overlapping parallel work once.
+    let mut intervals = members
+        .iter()
+        .filter_map(|m| {
+            let start = steps::unix_ms(m.started_at.as_ref()?);
+            let end = m.ended_at.as_ref().map(steps::unix_ms).unwrap_or(i64::MAX);
+            (end >= start).then_some((start, end))
+        })
+        .collect::<Vec<_>>();
+    intervals.sort_unstable();
+    let mut through = None;
+    for (start, end) in intervals {
+        let prior = through.unwrap_or(start);
+        summary.waiting_ms += (start - prior).max(0);
+        through = Some(end.max(prior));
+    }
     summary.started_at = members.iter().filter_map(|m| m.started_at).min_by_key(|t| t.utc_ticks());
     summary.ended_at = if matches!(summary.state, ProgressState::Current | ProgressState::Pending) {
         None
@@ -260,7 +295,7 @@ pub(super) fn summarize(
         && !matches!(steps::latest(request.root_entries()), Some((_, true)))
     {
         last.state = ProgressState::Current;
-        last.ended_at = None;
+        // Keep the completed interval frozen until another call starts.
     }
     result
 }

@@ -1093,23 +1093,51 @@ enum CaseRename {
     Back,
 }
 
-/// Whether the `"R"` change `old_rel` to `new_rel` only changed the case of the file name (same folder) on a case-insensitive file
-/// system, where both names open the one file; and which of the two names the folder lists. None on a case-sensitive file system
-/// (the names are two entries there and the usual rename path applies) or when the names are two files.
+/// Walk the spelling of each component separately. Another file from the same
+/// snapshot may already have restored one or more shared parent directories.
+fn case_components(root: &Path, old: &str, new: &str) -> Option<Vec<(PathBuf, PathBuf)>> {
+    if old == new || old.to_lowercase() != new.to_lowercase() {
+        return None;
+    }
+    let mut dir = root.to_owned();
+    let mut changes = Vec::new();
+    for (before, after) in old.split('/').zip(new.split('/')) {
+        if before != after {
+            let from = dir.join(after);
+            let to = dir.join(before);
+            let a = fs::symlink_metadata(&from).ok()?;
+            let b = fs::symlink_metadata(&to).ok()?;
+            if !same_file(&a, &b) || a.is_symlink() || b.is_symlink() || is_reparse_point(&a) || is_reparse_point(&b) {
+                return None;
+            }
+            match (named_exactly(&dir, before), named_exactly(&dir, after)) {
+                (false, true) => changes.push((from, to)),
+                (true, false) => (),
+                _ => return None,
+            }
+        }
+        dir.push(before);
+    }
+    Some(changes)
+}
+
 fn case_only_rename(real_root: &Path, old_rel: &str, new_rel: &str, old_abs: &Path, new_abs: &Path) -> Option<CaseRename> {
-    let (old_path, new_path) = (Path::new(old_rel), Path::new(new_rel));
-    if old_rel == new_rel || old_rel.to_lowercase() != new_rel.to_lowercase() || old_path.parent() != new_path.parent() {
+    if !same_file(&fs::symlink_metadata(old_abs).ok()?, &fs::symlink_metadata(new_abs).ok()?) {
         return None;
     }
-    let (old_meta, new_meta) = (fs::symlink_metadata(old_abs).ok()?, fs::symlink_metadata(new_abs).ok()?);
-    if !same_file(&old_meta, &new_meta) {
-        return None;
+    Some(if case_components(real_root, old_rel, new_rel)?.is_empty() { CaseRename::Back } else { CaseRename::Bot })
+}
+
+fn restore_case(root: &Path, old: &str, new: &str) -> io::Result<()> {
+    let changes = case_components(root, old, new).ok_or_else(|| io::Error::other("path spelling changed during restore"))?;
+    for (from, to) in changes {
+        if from.symlink_metadata()?.is_dir() {
+            fs::rename(from, to)?;
+        } else {
+            rename_case_back(&from, &to)?;
+        }
     }
-    match (named_exactly(real_root, old_rel), named_exactly(real_root, new_rel)) {
-        (false, true) => Some(CaseRename::Bot),
-        (true, false) => Some(CaseRename::Back),
-        _ => None,
-    }
+    Ok(())
 }
 
 /// Renames the file listed as `from` back to `to`, another case of the same name, through a temporary name beside it: a
@@ -1407,13 +1435,15 @@ pub fn restore(store_root: &Path, id: &str, trash: &dyn FileTrash) -> Result<Res
                 if let Some(case) = case_only_rename(&real_root, old_rel, &change.path, &old_abs, &new_abs) {
                     match (case, new_now) {
                         (CaseRename::Back, _) => report.skipped_unchanged.push(old_rel.to_string()),
-                        (CaseRename::Bot, Some(now)) if entry_matches(&now, post) => match rename_case_back(&new_abs, &old_abs) {
-                            Ok(()) => {
-                                let _ = apply_mode(&old_abs, pre.mode);
-                                report.moved_back.push(format!("{old_rel} ← {}", change.path));
+                        (CaseRename::Bot, Some(now)) if entry_matches(&now, post) => {
+                            match restore_case(&real_root, old_rel, &change.path) {
+                                Ok(()) => {
+                                    let _ = apply_mode(&old_abs, pre.mode);
+                                    report.moved_back.push(format!("{old_rel} ← {}", change.path));
+                                }
+                                Err(e) => report.errors.push(RestoreIssue { path: change.path.clone(), message: e.to_string() }),
                             }
-                            Err(e) => report.errors.push(RestoreIssue { path: change.path.clone(), message: e.to_string() }),
-                        },
+                        }
                         (CaseRename::Bot, _) => {
                             report.conflicts.push(RestoreConflict { path: change.path.clone(), reason: ConflictReason::ModifiedAfterRun });
                         }
@@ -1952,6 +1982,32 @@ mod tests {
         let trashed = trash.trashed_items();
         assert_eq!(trashed.len(), 1, "{trashed:?}");
         assert_eq!(trashed[0].1, b"edited by the bot\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_case_only_folder_rename_is_restored() {
+        let root = temp_root("folder-case");
+        let store = root.join("store");
+        let folder = root.join("workspace");
+        fs::create_dir_all(folder.join("Docs/Sub")).unwrap();
+        if !folder.join("docs").exists() {
+            return;
+        }
+        fs::write(folder.join("Docs/a.md"), "one").unwrap();
+        fs::write(folder.join("Docs/Sub/B.md"), "two").unwrap();
+        let id = capture(&store, &folder, SnapshotLimits::default(), SnapshotMeta::default()).unwrap().id().to_string();
+        fs::rename(folder.join("Docs"), folder.join("docs")).unwrap();
+        fs::rename(folder.join("docs/Sub"), folder.join("docs/sub")).unwrap();
+        fs::rename(folder.join("docs/sub/B.md"), folder.join("docs/sub/b.md")).unwrap();
+        finalize(&store, &id).unwrap();
+        let trash = FakeTrash::with_bin(root.join("bin"));
+        let report = restore(&store, &id, &trash).unwrap();
+        assert!(report.is_clean(), "{report:?}");
+        assert!(report.moved_back.contains(&"Docs/a.md ← docs/a.md".to_string()), "{report:?}");
+        assert_eq!(names_in(&folder), ["Docs"]);
+        assert!(named_exactly(&folder, "Docs/Sub/B.md"));
+        assert!(restore(&store, &id, &trash).unwrap().is_clean());
         let _ = fs::remove_dir_all(&root);
     }
 

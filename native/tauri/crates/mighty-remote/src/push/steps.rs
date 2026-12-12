@@ -14,6 +14,7 @@
 //! | `verify`  | `v`  | `V`     | `3`     |
 //! | `finish`  | `f`  | `F`     | `4`     |
 //!
+//! Digits 5 through 8 encode failed steps in the same kind order.
 //! Lower case is done, upper case is current (the item in progress), and the digits 1 to 4 are pending (in the order
 //! analyze, work, verify, finish). The phone reads any other character as a pending `work` step. The code is sent only for
 //! a plan of at most [`MAX_STEPS`] items, and its length is always the plan's `total`.
@@ -58,10 +59,12 @@ pub enum StepState {
     Done,
     Current,
     Pending,
+    Failed,
 }
 
 const DONE: [char; 4] = ['a', 'w', 'v', 'f'];
 const CURRENT: [char; 4] = ['A', 'W', 'V', 'F'];
+const FAILED: [char; 4] = ['5', '6', '7', '8'];
 const PENDING: [char; 4] = ['1', '2', '3', '4'];
 
 /// The steps code character of one step (see the module docs).
@@ -71,12 +74,13 @@ pub fn step_code(kind: StepKind, state: StepState) -> char {
         StepState::Done => DONE[index],
         StepState::Current => CURRENT[index],
         StepState::Pending => PENDING[index],
+        StepState::Failed => FAILED[index],
     }
 }
 
 /// Whether `c` is a character of the steps code.
 pub fn is_step_code(c: char) -> bool {
-    DONE.contains(&c) || CURRENT.contains(&c) || PENDING.contains(&c)
+    DONE.contains(&c) || CURRENT.contains(&c) || PENDING.contains(&c) || FAILED.contains(&c)
 }
 
 // The patterns run on lower-cased text. They are copied byte for byte into mobile/src/lib/push/steps.ts: keep them in step.

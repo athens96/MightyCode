@@ -288,3 +288,18 @@ fn a_task_that_finished_unseen_is_caught_up_and_never_a_step_of_the_next_request
     let pruned = tracker.reconcile(&only_seven).expect("task 8 deleted");
     assert_eq!(todos::items(&pruned).len(), 1);
 }
+
+#[test]
+fn a_long_activity_history_survives_a_plan_and_restart() {
+    let mut runs = vec![request("r", "running")];
+    for i in 0..550 {
+        let call = item("읽기", "completed", Some(&format!("activity:{i}")));
+        flow_steps::record(&list(vec![call], "r"), &mut runs, None, at(i as f64));
+    }
+    assert_eq!(runs[0].steps.as_ref().unwrap().len(), 550);
+    flow_steps::record(&list(vec![item("계획", "in_progress", Some("plan"))], "r"), &mut runs, None, at(551.0));
+    runs[0] = MightyGraphRun::read(&common::json(&runs[0].to_json())).unwrap();
+    assert_eq!(runs[0].steps_aside.as_ref().unwrap().len(), 550);
+    flow_steps::record(&list(vec![], "r"), &mut runs, None, at(552.0));
+    assert_eq!(runs[0].steps.as_ref().unwrap().len(), 550);
+}

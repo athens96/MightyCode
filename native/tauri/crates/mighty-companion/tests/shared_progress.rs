@@ -244,3 +244,21 @@ fn a_failed_call_is_a_failed_step_on_every_surface() {
     assert_eq!(page.rows[1].members[0].state, "failed");
     assert_eq!(page.count.as_deref(), Some("1/2"));
 }
+
+#[test]
+fn a_stated_goal_groups_work_across_providers_without_markdown() {
+    let run = request(
+        "s8",
+        "completed",
+        "고쳐줘",
+        vec![said("a", "목표: 입력 중인 메시지 보존", 0)],
+        vec![
+            step("id:activity:codex:1", "명령 · rg draft", 1, "completed"),
+            step("id:activity:agy:2", "파일 수정 · draft.rs", 3, "completed"),
+            step("id:activity:codex:3", "명령 · CI=true swift test", 5, "completed"),
+        ],
+    );
+    let page = compare(&run);
+    assert_eq!(texts(&page), ["입력 중인 메시지 보존"]);
+    assert_eq!(page.outcome.as_deref(), Some("테스트 명령 성공 1건 · 실패 0건"));
+}

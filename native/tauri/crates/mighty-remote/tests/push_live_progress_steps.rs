@@ -90,7 +90,9 @@ fn the_code_carries_kind_and_state_in_one_character() {
     assert_eq!(current, "AWVF");
     assert_eq!(pending, "1234");
     assert!("awvfAWVF1234".chars().all(is_step_code));
-    assert!(!"xX05 .".chars().any(is_step_code));
+    assert!(!"xX09 .".chars().any(is_step_code));
+    assert_eq!(kinds.iter().map(|k| step_code(*k, StepState::Failed)).collect::<String>(), "5678");
+    assert!("5678".chars().all(is_step_code));
 }
 
 #[test]
@@ -306,4 +308,12 @@ fn a_step_that_changes_out_of_order_counts_as_a_step_change() {
     assert_eq!(moved[0].progress.steps.as_deref(), Some("aW2f"));
     // Nothing moved: nothing goes out before the cooldown.
     assert!(planner.observe(&[snap("aW2f", 2)], "h", "Mac", later + progress::PROGRESS_MIN_INTERVAL_MS, "t").is_empty());
+}
+
+#[test]
+fn a_failed_test_stays_failed_in_the_encoded_push() {
+    let progress = progress_of(vec![todo("cargo test", "failed"), todo("구현", "in_progress")]);
+    let encoded = message(progress).encoded_for_push().expect("fits");
+    let parsed: Value = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(parsed["progress"]["steps"], "7W");
 }

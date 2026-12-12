@@ -274,7 +274,7 @@ async fn send(host: &Arc<Host>, id: &str, second: bool) -> Result<SubmitReceipt,
         let delegation = crate::delegation::window_inputs(host, &view.snapshot, &pane);
         let ui = panes::ui(&mut view, id)?;
         if busy_run || holds || ui.view.starting || ui.view.queue_starting {
-            if pane.kind() != "claude" || !ui.has_content() || ui.view.starting || ui.view.queue_starting || ui.view.attachments_loading {
+            if pane.kind() != "claude" || !ui.has_content() || ui.view.starting || ui.view.stopping || ui.view.attachments_loading {
                 return Ok(SubmitReceipt::new("none"));
             }
             let text = ui.view.draft.clone();
@@ -286,7 +286,7 @@ async fn send(host: &Arc<Host>, id: &str, second: bool) -> Result<SubmitReceipt,
             probe.settings = pane.settings.clone();
             probe.attachments = (!files.is_empty()).then(|| files.clone());
             probe.validate().map_err(|e| e.message().to_string())?;
-            let route = if holds {
+            let route = if holds || ui.view.queue_starting {
                 queue::BusyRoute::Queue
             } else {
                 let agent = mighty_composer::composer::busy_send_agent(ui.view.busy_send.as_deref(), &delegation.worktree_agents);
@@ -312,7 +312,7 @@ async fn send(host: &Arc<Host>, id: &str, second: bool) -> Result<SubmitReceipt,
             ui.view.attachments.retain(|a| !consumed.contains(&a.id));
             ui.view.draft.clear();
             ui.dirty = true;
-            let drained = matches!(pane.status(), "completed" | "idle");
+            let drained = !ui.view.queue_starting && matches!(pane.status(), "completed" | "idle");
             drop(view);
             if let Some(runs) = host.runs() {
                 let _ = runs.service.update_draft(id, "");
@@ -492,6 +492,19 @@ pub fn run_event(view: &mut View, event: &RunEvent) -> bool {
 /// C# `queueDrainTimer` + `StartNextQueuedInput`: once the pane is no longer running, its first queued request starts (the item a
 /// start did not take stays at the head).
 pub fn drain_queue(host: Arc<Host>, id: String) {
+    drain_selected(host, id, None);
+}
+
+// A failed pane only resumes the exact item explicitly selected by the user.
+// If that item is removed or another run starts, an old click cannot launch its successor.
+fn can_drain(status: &str, head: &str, selected: Option<&str>) -> bool {
+    match selected {
+        Some(id) => head == id && status != "running",
+        None => status != "error",
+    }
+}
+
+fn drain_selected(host: Arc<Host>, id: String, selected: Option<String>) {
     tauri::async_runtime::spawn(async move {
         for _ in 0..600 {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -510,7 +523,13 @@ pub fn drain_queue(host: Arc<Host>, id: String) {
                 if ui.queue.items().is_empty() {
                     return;
                 }
-                if status == "running" || status == "error" || ui.view.starting || ui.view.queue_starting || running(&host, &id) || held {
+                if !can_drain(&status, &ui.queue.items()[0].id, selected.as_deref()) {
+                    return;
+                }
+                if status == "running" || ui.view.starting || ui.view.queue_starting || running(&host, &id) || held {
+                    if selected.is_some() {
+                        return;
+                    }
                     continue;
                 }
                 ui.view.queue_starting = true;
@@ -1157,7 +1176,7 @@ pub fn register(methods: &mut Registry) {
                 if let Some(ui) = host.view().panes.get_mut(&id) {
                     ui.queue.move_to_front(&item);
                 }
-                drain_queue(host.clone(), id);
+                drain_selected(host.clone(), id, Some(item));
             }
             // SteerQueuedInput: into the run that only waits on background work, as a new turn.
             QueueRunNowPath::Steer => {
@@ -1604,6 +1623,16 @@ mod tests {
     use mighty_run::antigravity::{AllowGrant, PermissionRequest};
 
     use super::{panes, queue, still_queued};
+
+    #[test]
+    fn errors_require_an_explicit_selection_that_is_still_the_head() {
+        assert!(!super::can_drain("error", "a", None));
+        assert!(super::can_drain("error", "a", Some("a")));
+        assert!(!super::can_drain("error", "b", Some("a")));
+        assert!(!super::can_drain("idle", "b", Some("a")));
+        assert!(!super::can_drain("running", "a", Some("a")));
+        assert!(super::can_drain("completed", "b", None));
+    }
 
     /// A pane view whose queue's start took its first item and waits for the models (`queue_starting`), a second item behind it; the
     /// first carries an Antigravity card's continuation.

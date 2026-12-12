@@ -46,7 +46,7 @@ pub struct MightyGraphRun {
     pub steps: Option<Vec<FlowStep>>,
     pub steps_carried: Option<Vec<String>>,
     /// MC-336: the tool-call steps (`id:activity:`) a plan replaced, with the times they ran at, given back when the plan is cleared.
-    /// Kept while the app runs only: never read or written.
+    /// Optional on disk so plans recorded before MC-342 still load.
     pub steps_aside: Option<Vec<FlowStep>>,
     /// What the run's folder held as the request started and as each of its steps, turns and the run itself ended
     /// ([`RunCheckpoint`]): git snapshots the app takes itself, so every agent's changes are seen, however it made them.
@@ -139,7 +139,7 @@ impl Wire for MightyGraphRun {
                     Some(keys.into_iter().map(|k| k.ok_or_else(|| json::ReadError::crash("a null carried step"))).collect::<R<_>>()?)
                 }
             },
-            steps_aside: None,
+            steps_aside: json::strict_list(o.get("stepsAside"), "flow step")?,
             // A damaged checkpoint is left out; it never keeps the run from loading.
             checkpoints: json::skipping_list(o.get("checkpoints"))?.filter(|list: &Vec<RunCheckpoint>| !list.is_empty()),
             shown_fan_out: None,
@@ -188,6 +188,9 @@ impl MightyGraphRun {
         out.prop("advisor", self.advisor.as_ref());
         out.prop_str("configuredAdvisor", self.configured_advisor.as_deref());
         out.prop_list("steps", self.steps.as_ref());
+        if self.steps_aside.is_some() {
+            out.prop_list("stepsAside", self.steps_aside.as_ref());
+        }
         out.prop_strings("stepsCarried", self.steps_carried.as_ref());
         out.prop_list("checkpoints", self.checkpoints.as_ref());
         out.end_object();

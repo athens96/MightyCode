@@ -1771,11 +1771,17 @@ pub fn newest_todos(items: Vec<TodoItem>, limit: usize) -> Vec<TodoItem> {
 
 /// The most steps a request run keeps (MC-336: a request without a plan has one per tool call, and a finished one stays).
 pub const MAXIMUM_FLOW_STEPS: usize = 500;
+pub const MAXIMUM_ACTIVITY_STEPS: usize = 2000;
 
 /// A run's saved steps, bounded. A tool call's step may have failed (MC-336); a plan's item is pending, in progress or done.
 fn flow_steps(saved: &[FlowStep], budget: &mut i64) -> R<Vec<FlowStep>> {
     let mut steps = vec![];
-    for step in saved.iter().take(MAXIMUM_FLOW_STEPS) {
+    let limit = if saved.first().and_then(|s| s.key.as_deref()).is_some_and(|k| k.starts_with("id:activity:")) {
+        MAXIMUM_ACTIVITY_STEPS
+    } else {
+        MAXIMUM_FLOW_STEPS
+    };
+    for step in saved.iter().take(limit) {
         let key = step.key.as_deref().ok_or_else(|| null("flow step key"))?;
         let key = if wire::utf16_len(key) > 1_100 { utf16_prefix(key, 1_100) } else { key.to_string() };
         let content = bounded(step.content.as_deref(), 1_024, budget, "flow step content")?;
