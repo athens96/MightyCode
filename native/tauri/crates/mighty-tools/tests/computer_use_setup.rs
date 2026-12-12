@@ -143,6 +143,8 @@ fn macos_and_windows_install_scripts_place_multi_agent_skills_safely_without_lat
     assert_eq!(mac_steps.len(), 2);
     let rendered_mac = mac::render(&mac_steps, &MacScriptLabels::localized(), "/Users/tester", "/tmp/started", "/tmp/done");
     assert!(!rendered_mac.contains("@latest"));
+    assert!(rendered_mac.contains(r#""$(npm prefix -g)/bin/agent-browser" install"#));
+    assert!(rendered_mac.contains("AGENT_BROWSER_EXECUTABLE_PATH"));
     assert!(rendered_mac.contains("https://cua.ai/driver/install.sh"));
     assert!(rendered_mac.contains("CUA_DRIVER_RS_VERSION='0.73.1'"));
     assert!(rendered_mac.contains("CUA_DRIVER_NO_CONNECT='1'"));

@@ -35,6 +35,33 @@ impl CheckLimits {
     };
 }
 
+// macOS attributes regular Chrome's bundle writes to the app that launched it.
+// Use the dedicated browser installed by agent-browser for both preview and verification.
+#[cfg(target_os = "macos")]
+fn chrome_for_testing(home: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::read_dir(home.join(".agent-browser/browsers"))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let mut parts = name.to_str()?.strip_prefix("chrome-")?.split('.');
+            let mut version = [0u32; 4];
+            for part in &mut version {
+                *part = parts.next()?.parse().ok()?;
+            }
+            if parts.next().is_some() || !entry.file_type().ok()?.is_dir() {
+                return None;
+            }
+            let path = entry.path().join("Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+            let meta = path.symlink_metadata().ok()?;
+            (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some((version, path))
+        })
+        .max_by_key(|(version, _)| *version)
+        .map(|(_, path)| path)
+}
+
 /// The browser installed here: its name and program.
 pub fn installed() -> Option<(String, PathBuf)> {
     let os = if cfg!(target_os = "macos") {
@@ -45,6 +72,10 @@ pub fn installed() -> Option<(String, PathBuf)> {
         "linux"
     };
     let home = std::env::home_dir();
+    #[cfg(target_os = "macos")]
+    if let Some(path) = home.as_deref().and_then(chrome_for_testing) {
+        return Some(("Google Chrome for Testing".into(), path));
+    }
     let windows_dirs: Vec<PathBuf> =
         ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
     let candidates = verify::browser_candidates(os, home.as_deref(), &windows_dirs);
@@ -278,6 +309,25 @@ pub fn targets(base: &str, paths: &[String], scope: &BrowserScope) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn prefer_the_latest_complete_testing_browser_on_mac() {
+        let home = std::env::temp_dir().join(format!("mighty-browser-{}", uuid::Uuid::new_v4()));
+        let browsers = home.join(".agent-browser/browsers");
+        assert_eq!(chrome_for_testing(&home), None);
+        let executable = |version: &str| {
+            browsers.join(format!("chrome-{version}/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"))
+        };
+        std::fs::create_dir_all(browsers.join("chrome-101.0.0.0")).unwrap();
+        for version in ["99.0.0.0", "100.0.0.0", "102.0.0.0-partial"] {
+            let path = executable(version);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::copy("/usr/bin/true", path).unwrap();
+        }
+        assert_eq!(chrome_for_testing(&home), Some(executable("100.0.0.0")));
+        std::fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn screenshot_names_never_name_a_folder() {

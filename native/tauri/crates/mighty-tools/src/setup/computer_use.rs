@@ -719,7 +719,14 @@ pub fn mac_step_body(item: &ComputerUseItem) -> Option<String> {
         copy_cmds.join(" && ")
     );
 
-    let mut parts = vec![cli_cmd, skill_cmd];
+    let mut parts = vec![cli_cmd];
+    if item.id == "agent-browser" {
+        // Without its testing browser, agent-browser starts the user's self-updating Chrome.
+        parts.push(
+            r#"( [ -n "${AGENT_BROWSER_EXECUTABLE_PATH:-}" ] || DO_NOT_TRACK=1 "$(npm prefix -g)/bin/agent-browser" install )"#.into(),
+        );
+    }
+    parts.push(skill_cmd);
     if item.role == ToolRole::Screen {
         let manifest_json = mighty_run::computer_use::default_capability_manifest_json();
         let manifest_rel = mac::quote(MANIFEST_RELATIVE_PATH);
