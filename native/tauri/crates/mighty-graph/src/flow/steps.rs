@@ -320,11 +320,15 @@ pub(super) fn progress_with_details(
         }
         let mut passed = 0;
         let mut failed = 0;
-        for step in all.iter().chain(request.steps_aside.iter().flatten()) {
+        let mut recovered = std::collections::HashSet::new();
+        for step in all.iter().chain(request.steps_aside.iter().flatten()).rev() {
             if key(step).starts_with("id:activity:") && super::milestones::classify(content(step)) == "test" {
                 match self::status(step) {
-                    "completed" => passed += 1,
-                    "failed" => failed += 1,
+                    "completed" => {
+                        passed += 1;
+                        recovered.insert(content(step).trim());
+                    }
+                    "failed" if !recovered.contains(content(step).trim()) => failed += 1,
                     _ => (),
                 }
             }

@@ -49,6 +49,8 @@ mod antigravity;
 /// What the service tells its host, in order.
 #[derive(Debug, Clone)]
 pub enum ServiceEvent {
+    /// An entry leaving the live 400-block window. Its successor anchors disk pagination.
+    OlderLog { pane: String, before: String, entry: Box<mighty_core::model::LogEntry> },
     /// A run event as applied (C# `RunEventReceived`). `notice_turn_ended`: a notice turn ran before it and no longer does.
     Run { event: Box<RunEvent>, notice_turn_ended: bool },
     /// A request is about to start (C# `RequestStarting`).
@@ -207,6 +209,20 @@ impl Shared {
     /// (`DelegationRunEnded`), the save asked for.
     fn receive_locked(&self, state: &mut State, value: &RunEvent) -> Received {
         let before = state.snapshot.session(&value.session_id).map(|s| s.graph_runs().to_vec()).unwrap_or_default();
+        if value.kind == "log"
+            && let Some(entry) = value.entry.as_ref()
+            && let Some(pane) = state.snapshot.session(&value.session_id)
+            && pane.kind() == "claude"
+            && pane.mirror.is_none()
+            && pane.logs().len() == apply::MAXIMUM_ENTRIES
+            && !pane.logs().iter().any(|e| e.id() == entry.id())
+        {
+            self.send(ServiceEvent::OlderLog {
+                pane: pane.id().into(),
+                before: pane.logs()[1].id().into(),
+                entry: Box::new(pane.logs()[0].clone()),
+            });
+        }
         state.snapshot = apply::apply(&state.snapshot, value, DateTimeOffset::now());
         let after = state.snapshot.session(&value.session_id).map(|s| s.graph_runs().to_vec()).unwrap_or_default();
         // A step's end comes with the checklist's events, a run's with its graph run's.

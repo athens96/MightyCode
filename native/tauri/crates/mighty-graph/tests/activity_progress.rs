@@ -136,6 +136,7 @@ fn a_failed_command_run_again_leaves_its_step_done() {
     desk.runs[0].status = Some("completed".into());
     let page = desk.panel();
     let test = page.rows.iter().find(|r| r.text == "테스트로 동작 검증").expect("the test step");
+    assert_eq!(page.outcome.as_deref(), Some("테스트 명령 성공 1건 · 실패 0건"));
     assert_eq!((test.state.as_str(), test.members[0].state.as_str()), ("done", "failed"), "the step is done, the first call failed");
 }
 

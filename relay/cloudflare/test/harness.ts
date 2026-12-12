@@ -54,12 +54,35 @@ async function startOn(
   const worker: ChildProcess = spawn(
     'npx',
     ['wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port), '--persist-to', state, '--show-interactive-dev-session=false', ...varArgs],
-    { cwd: join(import.meta.dirname, '..'), env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'] },
+    { detached: process.platform !== 'win32', cwd: join(import.meta.dirname, '..'), env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'] },
   );
   let output = '';
   worker.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
   worker.stderr?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
   const exited = new Promise<void>((resolve) => worker.once('exit', () => resolve()));
+  // npx starts Wrangler and workerd as descendants. Stop only the group we created.
+  const stop = async (): Promise<void> => {
+    if (!worker.pid || worker.exitCode !== null || worker.signalCode !== null) return;
+    if (process.platform === 'win32') {
+      const task = spawn('taskkill', ['/pid', String(worker.pid), '/T', '/F'], { stdio: 'ignore' });
+      await new Promise<void>((resolve) => {
+        task.once('error', () => { worker.kill(); resolve(); });
+        task.once('exit', () => resolve());
+      });
+      return;
+    }
+    const group = -worker.pid;
+    const signal = (name: NodeJS.Signals | 0): boolean => {
+      try { return process.kill(group, name); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; return false; }
+    };
+    if (!signal('SIGTERM')) return;
+    const until = Date.now() + 5000;
+    while (signal(0)) {
+      if (Date.now() >= until) { signal('SIGKILL'); break; }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
   const deadline = Date.now() + 90_000;
   for (;;) {
     if (worker.exitCode !== null || worker.signalCode !== null) {
@@ -73,7 +96,7 @@ async function startOn(
       }
     }
     if (Date.now() > deadline) {
-      worker.kill('SIGTERM');
+      await stop();
       return { worker: null, portTaken: false, output };
     }
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 300))]);
@@ -81,13 +104,7 @@ async function startOn(
   return {
     worker: {
       base,
-      stop: () =>
-        new Promise((resolve) => {
-          if (worker.exitCode !== null) return resolve();
-          worker.once('exit', () => resolve());
-          worker.kill('SIGTERM');
-          setTimeout(() => { worker.kill('SIGKILL'); resolve(); }, 5000);
-        }),
+      stop,
     },
     portTaken: false,
     output,

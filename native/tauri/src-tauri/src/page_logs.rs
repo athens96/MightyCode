@@ -107,7 +107,26 @@ pub fn register(methods: &mut Registry) {
     // The whole output of a tool call whose block the page unfolds (it holds a preview, MC-330); null once it is gone.
     methods.add("activityOutput", |host: Arc<Host>, args| async move {
         let (Some(pane), Some(entry)) = (text(&args, "paneId"), text(&args, "entryId")) else { return Ok(Value::Null) };
-        Ok(activity_output(&host.view().snapshot, pane, entry).map_or(Value::Null, Value::from))
+        let session = host.view().snapshot.session(pane).cloned();
+        let Some(session) = session else { return Ok(Value::Null) };
+        let output = activity_output(&host.view().snapshot, pane, entry);
+        if let Some(output) = output {
+            return Ok(Value::from(output));
+        }
+        let older = crate::history::loaded(&host, &session);
+        let output = older
+            .iter()
+            .flat_map(|run| run.root_entries().iter().chain(run.result_entries()).chain(run.agents().iter().flat_map(|a| a.entries())))
+            .filter(|e| e.id() == entry)
+            .find_map(|e| e.activity.as_ref()?.output.clone());
+        if let Some(output) = output {
+            return Ok(Value::from(output));
+        }
+        let (dir, pane, entry) = (host.data_dir.clone(), pane.to_owned(), entry.to_owned());
+        let archived = tauri::async_runtime::spawn_blocking(move || crate::log_window::archive::output(&dir, &pane, &entry))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(archived.map_or(Value::Null, Value::from))
     });
     // Where the page's log picture addresses start (`<base>/<paneId>/<hash>`).
     methods.add("imageBase", |host: Arc<Host>, _| async move { Ok(Value::from(image_base(crate::files::frame_scheme(&host.app)))) });

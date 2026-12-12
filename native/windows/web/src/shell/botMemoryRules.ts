@@ -15,6 +15,7 @@ export interface BotMemoryState {
   user: string;
   userMax: number;
   flush: boolean;
+  summaries?: boolean;
 }
 
 export interface DiffLine { kind: 'same' | 'removed' | 'added'; text: string }
@@ -28,7 +29,7 @@ export interface TidyDraft {
   secrets: number;
 }
 
-export interface MemoryHit { kind: 'note' | 'report' | string; bot: string; at: string; snippet: string }
+export interface MemoryHit { workspaceId?: string | null; kind: 'note' | 'report' | string; bot: string; at: string; snippet: string }
 
 /** The event that opens the panel (its detail the bot's pane id). */
 export const openBotMemoryEvent = 'mighty:open-bot-memory';
@@ -63,6 +64,7 @@ export function draftApplicable(draft: TidyDraft | null): boolean {
 
 /** The locale key of a hit's kind. */
 export function hitKindKey(kind: string): string {
+  if (kind === 'session') return 'bot.memory.kind.session';
   return kind === 'report' ? 'bot.memory.kind.report' : 'bot.memory.kind.note';
 }
 

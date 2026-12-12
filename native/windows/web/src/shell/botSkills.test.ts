@@ -90,7 +90,7 @@ describe('a report card with a reason (MC-186)', () => {
 
 describe('the bot memory panel skills tab (MC-186)', () => {
   const actions: BotMemoryActions = {
-    onTab: none, onMakeDraft: none, onApplyDraft: none, onDiscardDraft: none, onUserText: none, onSaveUser: none, onFlush: none,
+    onTab: none, onMakeDraft: none, onApplyDraft: none, onDiscardDraft: none, onUserText: none, onSaveUser: none, onFlush: none, onSummaries: none,
     onQuery: none, onThisBot: none, onSearch: none, onClose: none,
   };
   const draw = (skills: SkillRow[]) => wrap(createElement(BotMemoryView, {

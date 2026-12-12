@@ -157,7 +157,7 @@ pub struct View {
     revision: u64,
     revision_atomic: Arc<AtomicU64>,
     pub ready: bool,
-    bridge: Bridge,
+    pub(crate) bridge: Bridge,
     sent_shell: Option<String>,
     last_shell_key: Option<ShellKey>,
     /// The window's `layoutDefaults`: layouts made for workspaces without a saved one, kept so their ids stay put.
@@ -1212,6 +1212,11 @@ impl Host {
             // before its status event comes through).
             ServiceEvent::SaveNow => self.saver.queue(self.current()),
             ServiceEvent::SaveSoon => self.saver.schedule(),
+            ServiceEvent::OlderLog { pane, before, entry } => {
+                if self.writes() {
+                    crate::log_window::archive::append(self, pane, before, *entry);
+                }
+            }
             ServiceEvent::Changed => {
                 let mut view = self.view();
                 view.sync();
@@ -1342,7 +1347,24 @@ impl Host {
     }
 
     fn shell_model_with(&self, view: &mut View, now: chrono::DateTime<chrono::Utc>, app_update: Option<&AppUpdateFrame>) -> ShellModel {
-        let empty_attention: HashMap<String, Attention> = HashMap::new();
+        // Opening a pane clears its notification dot, but the decision stays pending.
+        let attention: HashMap<String, Attention> = view
+            .snapshot
+            .sessions()
+            .iter()
+            .filter(|pane| pane.kind() == "claude")
+            .filter_map(|pane| {
+                let mut count = Attention { questions: 0, permissions: 0 };
+                for req in crate::panes::requests(self, pane.id()).iter().filter(|r| r.state == "pending") {
+                    if req.can_answer_questions {
+                        count.questions += 1;
+                    } else {
+                        count.permissions += 1;
+                    }
+                }
+                (count.total() > 0).then(|| (pane.id().to_owned(), count))
+            })
+            .collect();
         let empty_git: HashMap<String, WorkspaceGitInfo> = HashMap::new();
         // The remote workspaces' connections (remote.rs, W8-D) and the companion's controls (companion.rs, W8-E), read with the state locked.
         let remote: HashMap<String, RemoteConnection> = crate::remote::connections(self);
@@ -1364,7 +1386,7 @@ impl Host {
             resource: None,
             dialog_open: *dialog_open,
             shows_dashboard: *shows_dashboard,
-            attention: &empty_attention,
+            attention: &attention,
             git: active_git,
             dashboard_git: &empty_git,
             children: &children,

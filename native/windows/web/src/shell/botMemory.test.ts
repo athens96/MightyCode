@@ -13,7 +13,7 @@ import {
 const t = translator([en]);
 const none = () => {};
 const actions: BotMemoryActions = {
-  onTab: none, onMakeDraft: none, onApplyDraft: none, onDiscardDraft: none, onUserText: none, onSaveUser: none, onFlush: none,
+  onTab: none, onMakeDraft: none, onApplyDraft: none, onDiscardDraft: none, onUserText: none, onSaveUser: none, onFlush: none, onSummaries: none,
   onQuery: none, onThisBot: none, onSearch: none, onClose: none,
 };
 const state = (over: Partial<BotMemoryState> = {}): BotMemoryState => ({

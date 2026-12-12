@@ -28,6 +28,7 @@ import './SharedMemoryPanel.css';
 export interface SharedMemoryPanelProps {
   open: boolean;
   workspaceId?: string | null;
+  initialContent?: string;
   onClose: () => void;
 }
 
@@ -41,6 +42,7 @@ function renderInBodyPortal(node: ReactNode) {
 export function SharedMemoryPanel({
   open,
   workspaceId: propWorkspaceId,
+  initialContent,
   onClose,
 }: SharedMemoryPanelProps) {
   const { bridge, t } = useServices();
@@ -58,7 +60,7 @@ export function SharedMemoryPanel({
   const [error, setError] = useState<string | null>(null);
   const [redactedCount, setRedactedCount] = useState(0);
   const [query, setQuery] = useState('');
-  const [draft, setDraft] = useState<MemoryDraft>(() => emptyMemoryDraft());
+  const [draft, setDraft] = useState<MemoryDraft>(() => ({ ...emptyMemoryDraft(), content: initialContent ?? '' }));
 
   // Settings form state
   const [shareProject, setShareProject] = useState(true);

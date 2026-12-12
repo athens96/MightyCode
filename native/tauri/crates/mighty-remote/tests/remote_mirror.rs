@@ -480,6 +480,7 @@ fn details_are_bounded_and_revisions_move_with_them() {
     let cut = mirror::fitted(mirror::session(&big, &[], &[], None, None), 40_000);
     assert!(cut.logs.len() == 1 && cut.logs[0].text().len() == 32 * 1024 && cut.graph_runs.len() == 1, "then the text, the graph kept");
     let tight = mirror::fitted(mirror::session(&big, &[], &[], None, None), 20_000);
+    assert!(tight.has_older && serde_json::to_vec(&serde_json::Value::Object(mirror::write(&tight))).unwrap().len() <= 20_000);
     assert!(tight.logs.len() == 1 && tight.graph_runs.is_empty(), "and last the graph emptied");
     // MC-264: the search drops exactly what dropping one at a time did, whatever the budget.
     let size =

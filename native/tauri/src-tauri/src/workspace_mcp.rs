@@ -101,7 +101,7 @@ impl WorkspaceHandler for AppWorkspaceMcp {
                 "search_workspace" => search_workspace(&host, &snapshot, &request).await,
                 "read_workspace_file" => read_workspace_file(&host, &snapshot, &request).await,
                 "recent_workspace_activity" => recent_workspace_activity(&host, &snapshot, &request).await,
-                "search_bot_memory" => search_bot_memory(&host, &request),
+                "search_bot_memory" => search_bot_memory(&host, &request, &caller.workspace_id),
                 "read_bot_skill" => {
                     let slug = request.arguments.get("slug").map(String::as_str).unwrap_or_default();
                     match crate::bot_skills::read_for_tool(&host, &caller.pane_id, slug) {
@@ -116,15 +116,19 @@ impl WorkspaceHandler for AppWorkspaceMcp {
 }
 
 /// MC-184: `search_bot_memory`: the index brought up to date and searched; the hits introduced as notes, never instructions.
-fn search_bot_memory(host: &Host, request: &WorkspaceRequest) -> WorkspaceResponse {
+fn search_bot_memory(host: &Host, request: &WorkspaceRequest, workspace: &str) -> WorkspaceResponse {
     let query = request.arguments.get("query").map(String::as_str).unwrap_or_default();
     let limit = match request.arguments.get("limit").map(|l| l.trim().parse::<usize>()) {
         None => crate::bot_memory_index::DEFAULT_LIMIT,
         Some(Ok(n)) if (1..=crate::bot_memory_index::MAX_LIMIT).contains(&n) => n,
         Some(_) => return WorkspaceResponse::failure("limit must be a number from 1 to 50."),
     };
-    match crate::bot_memory::search(host, query, request.arguments.get("bot").map(String::as_str), limit) {
-        Ok(hits) => WorkspaceResponse::ok(crate::bot_memory_index::render(query, &hits, |hit| crate::bot_memory::hit_name(host, hit))),
+    let bot = request.arguments.get("bot").map(String::as_str);
+    let result = crate::bot_memory::search(host, query, bot, limit, Some(workspace));
+    match result {
+        Ok(hits) => WorkspaceResponse::ok(crate::bot_memory_index::render(query, &hits, |hit| {
+            if hit.kind == "session" { "workspace".to_owned() } else { crate::bot_memory::hit_name(host, hit) }
+        })),
         Err(words) => {
             host.log.line(&format!("bot memory: {words}"));
             WorkspaceResponse::failure("The bot memory search failed; try again.")

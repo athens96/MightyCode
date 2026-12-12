@@ -129,3 +129,9 @@ describe('MC-274: why a loop stopped', () => {
     expect(render(loopOf({ state: 'running', stopReason: null }))).toBe('');
   });
 });
+
+it('keeps a newer host stop reason visible without offering restart', () => {
+  const why = whyStopped(loopOf({ state: 'failed', stopReason: 'futureReason', stopDetail: null }), tKo);
+  expect(why?.sentences).toEqual(['futureReason']);
+  expect(why?.offersRestart).toBe(false);
+});

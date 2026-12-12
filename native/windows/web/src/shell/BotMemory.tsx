@@ -34,6 +34,7 @@ export interface BotMemoryActions {
   onUserText: (text: string) => void;
   onSaveUser: () => void;
   onFlush: (on: boolean) => void;
+  onSummaries: (on: boolean) => void;
   onQuery: (text: string) => void;
   onThisBot: (on: boolean) => void;
   onSearch: () => void;
@@ -181,6 +182,13 @@ export function BotMemoryView({ state, tab, draft, userText, query, thisBot, hit
               <button type="button" className="btn primary" disabled={busy || tooLong || userText === state.user} data-testid="bot-memory-save-user" onClick={actions.onSaveUser}>{t('bot.memory.user.save')}</button>
             </div>
             <label className="bot-memory-switch">
+              <input type="checkbox" checked={!!state.summaries} disabled={busy} onChange={(e) => actions.onSummaries(e.target.checked)} />
+              <span>
+                <b>{t('bot.memory.kind.session')}</b>
+                <span className="bot-memory-hint">{t('bot.memory.sessionHint')}</span>
+              </span>
+            </label>
+            <label className="bot-memory-switch">
               <input type="checkbox" checked={state.flush} disabled={busy} onChange={(e) => actions.onFlush(e.target.checked)} />
               <span>
                 <b>{t('bot.memory.flush')}</b>
@@ -214,6 +222,13 @@ export function BotMemoryView({ state, tab, draft, userText, query, thisBot, hit
                       <span className="bot-memory-kind">{t(hitKindKey(hit.kind))}</span>
                       <b>{hit.bot}</b>
                       <span className="spacer" />
+                      {hit.kind === 'session' && hit.workspaceId && hit.bot && (
+                        <button type="button" className="btn" onClick={() => {
+                          actions.onClose();
+                          const draft = snippetParts(hit.snippet).map((part) => part.text).join('');
+                          window.dispatchEvent(new CustomEvent('mighty:open-shared-memory', { detail: { workspaceId: hit.workspaceId, draft } }));
+                        }}>{t('sharedMemory.open')}</button>
+                      )}
                       {hit.at && <span className="bot-memory-count">{new Date(hit.at).toLocaleString()}</span>}
                     </div>
                     <p className="bot-memory-snippet">{snippetParts(hit.snippet).map((part, j) => part.found ? <mark key={j}>{part.text}</mark> : <span key={j}>{part.text}</span>)}</p>
@@ -304,6 +319,12 @@ function BotMemoryPanel({ pane, onClose }: { pane: string; onClose: () => void }
       void call<{ ok?: boolean; error?: string }>('botUserNotesSave', { text: userText }).then((answer) => {
         setNote(answer?.ok ? t('bot.memory.user.saved') : answer?.error ?? t('bot.memory.user.notSaved'));
         if (answer?.ok) load();
+      });
+    },
+    onSummaries: (on) => {
+      void call<{ summaries: boolean }>('sessionSummariesSet', { on }).then((answer) => {
+        if (answer) setState((prev) => prev && { ...prev, summaries: answer.summaries });
+        setHits(null);
       });
     },
     onFlush: (on) => {

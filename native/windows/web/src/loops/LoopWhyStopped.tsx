@@ -74,7 +74,7 @@ export const LoopWhyStopped = memo(function LoopWhyStopped({ loop, canRestart = 
           {c.output && (
             <details className="loop-why-output">
               <summary>{t('loop.ui.why.output')}</summary>
-              <pre className="mono">{c.output}</pre>
+              <pre className="mono">{sanitizeDisplayText(c.output)}</pre>
             </details>
           )}
         </section>
@@ -91,7 +91,7 @@ export const LoopWhyStopped = memo(function LoopWhyStopped({ loop, canRestart = 
           {why.output && (
             <details className="loop-why-output">
               <summary>{t('loop.ui.why.output')}</summary>
-              <pre className="mono">{why.output}</pre>
+              <pre className="mono">{sanitizeDisplayText(why.output)}</pre>
             </details>
           )}
         </section>

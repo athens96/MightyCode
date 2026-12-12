@@ -1687,7 +1687,7 @@ pub fn venv_in(dir: &std::path::Path, windows: bool) -> Option<(&'static str, st
         let venv = dir.join(name);
         let programs = venv.join(bin);
         let configured = std::fs::symlink_metadata(venv.join("pyvenv.cfg")).is_ok_and(|m| m.is_file());
-        let runs = std::fs::symlink_metadata(programs.join(python)).is_ok() || std::fs::symlink_metadata(programs.join(pytest)).is_ok();
+        let runs = programs.join(python).is_file() || programs.join(pytest).is_file();
         (configured && runs).then_some((name, programs))
     })
 }
@@ -1699,7 +1699,7 @@ pub fn venv_pytest(venv_dir: &std::path::Path, depth: usize, windows: bool) -> O
     let (separator, bin, python, pytest) =
         if windows { ("\\", "Scripts", "python.exe", "pytest.exe") } else { ("/", "bin", "python", "pytest") };
     let up = format!("..{separator}").repeat(depth);
-    Some(if std::fs::symlink_metadata(programs.join(python)).is_ok() {
+    Some(if programs.join(python).is_file() {
         format!("{up}{name}{separator}{bin}{separator}{python} -m pytest")
     } else {
         format!("{up}{name}{separator}{bin}{separator}{pytest}")
@@ -5011,6 +5011,20 @@ mod tests {
 
     /// MC-273: a Python project with a virtual environment is checked with that environment's Python (pytest is rarely on PATH); one at
     /// the top serves a folder below it; without one it stays plain `pytest`. The environment's own files are never searched.
+    #[test]
+    #[cfg(unix)]
+    fn broken_venv_python_is_not_a_program() {
+        let root = std::env::temp_dir().join(format!("broken-venv-{}", std::process::id()));
+        let dir = root.join(".venv/bin");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(root.join(".venv/pyvenv.cfg"), "").unwrap();
+        std::os::unix::fs::symlink("missing", dir.join("python")).unwrap();
+        assert!(venv_in(&root, false).is_none());
+        std::fs::write(dir.join("pytest"), "").unwrap();
+        assert_eq!(venv_pytest(&root, 0, false).as_deref(), Some(".venv/bin/pytest"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn a_python_project_with_a_venv_suggests_its_pytest() {
         let root = std::env::temp_dir().join(format!("mighty-loop-venv-{}", std::process::id()));

@@ -242,7 +242,7 @@ fn text_of<T: Serialize>(value: &T) -> String {
 
 /// `WebDelta.PageRun`: a run as the page holds it, its agents' output files left on the host's side.
 pub fn page_run(run: &MightyGraphRun) -> Value {
-    let mut out = mighty_core::json::JsonOut::new();
+    let mut out = mighty_core::json::JsonOut::page();
     run.write_with(&mut out, false);
     serde_json::from_str(&out.finish()).unwrap_or(Value::Null)
 }

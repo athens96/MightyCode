@@ -2648,6 +2648,10 @@ impl RunSession {
     /// MC-329: the pane as the page holds it, its log the entries from `start` (`logs_before` counts the ones before), cloned
     /// without the rest of the log.
     pub fn with_log_window(&self, start: usize) -> RunSession {
+        self.with_windows(start, 0)
+    }
+
+    pub fn with_windows(&self, start: usize, graph_start: usize) -> RunSession {
         let RunSession {
             logs,
             logs_before: _,
@@ -2723,7 +2727,7 @@ impl RunSession {
             mighty_style: mighty_style.clone(),
             mighty_style_hash: mighty_style_hash.clone(),
             mighty_style_since: mighty_style_since.clone(),
-            graph_runs: graph_runs.clone(),
+            graph_runs: graph_runs.as_ref().map(|runs| runs[graph_start.min(runs.len())..].to_vec()),
             graph_result_size: *graph_result_size,
             graph_plan_size: *graph_plan_size,
             graph_block_sizes: graph_block_sizes.clone(),

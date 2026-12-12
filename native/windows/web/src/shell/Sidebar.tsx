@@ -24,6 +24,7 @@ import { Icon } from '../icons/Icon';
 import appIcon from '../assets/app-icon.png';
 import { Pending } from '../pending/Pending';
 import { PaneSignals } from '../pane/PaneSignals';
+import { waitingPanes } from '../review/waiting';
 import { setReviewQueue, toggleReview, useReviewOpen, useReviewQueue, type ReviewQueue } from '../review/queue';
 import { LoopTab } from '../loops/LoopTab';
 import { closeLoopDetail, openLoopDetail } from '../loops/events';
@@ -41,7 +42,8 @@ export const ReviewEntry = memo(function ReviewEntry() {
   const queue = useReviewQueue();
   const open = useReviewOpen();
   useEffect(() => { void bridge.call<ReviewQueue>('reviewQueue').then(setReviewQueue, () => {}); }, [bridge]);
-  const count = queue?.count ?? 0;
+  const waiting = useStoreSelector((state) => waitingPanes(state.shell?.panes).length);
+  const count = (queue?.count ?? 0) + waiting;
   return (
     <button type="button" className={'sidebar-entry' + (open ? ' selected' : '')} title={t('review.sidebarHelp')} data-testid="sidebar-review" onClick={toggleReview}>
       <span className="sidebar-entry-tile review-tile" aria-hidden="true"><Icon name="list-checks" size={12} weight={2.6} /></span>

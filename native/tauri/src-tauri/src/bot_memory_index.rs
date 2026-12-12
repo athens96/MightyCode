@@ -1,6 +1,6 @@
 //! MC-184: a local full-text index of what bots kept, `<data>/bot-memory/index.sqlite` (SQLite FTS5, built into rusqlite's bundled
 //! SQLite as mighty-history uses it): every bot's notes (`<data>/bot-memory/<pane>.md`) and the bots' reports (`bot-reports.json`).
-//! The app keeps no archive of session summaries yet, so there is nothing more to index. It is brought up to date before each search,
+//! Opt-in session summaries use a separate local index. The bot index is brought up to date before each search,
 //! one source at a time: a file whose size and time did not change is not read again, one that went is taken out.
 //!
 //! mighty-workspace's read-only `search_bot_memory` and the bot memory panel's search read it, ranked by BM25. What it answers is
@@ -266,10 +266,23 @@ pub fn fts_query(text: &str, all: bool) -> Option<String> {
 /// The hits for `text`, the best first: every word first, any word when that finds none. `bot` keeps one bot's (its pane id and
 /// its name).
 pub fn search(conn: &Connection, text: &str, bot: Option<(&str, &str)>, limit: usize) -> rusqlite::Result<Vec<Hit>> {
+    search_scoped(conn, text, bot, None, limit)
+}
+
+fn search_scoped(
+    conn: &Connection,
+    text: &str,
+    bot: Option<(&str, &str)>,
+    workspace: Option<&str>,
+    limit: usize,
+) -> rusqlite::Result<Vec<Hit>> {
     let limit = i64::try_from(limit.clamp(1, MAX_LIMIT)).unwrap_or(10);
     let mut sql = String::from("SELECT kind, pane, bot, at, snippet(docs, 0, '«', '»', '…', 16), bm25(docs) FROM docs WHERE docs MATCH ?1");
     if bot.is_some() {
         sql.push_str(" AND (pane = ?3 OR bot = ?4 COLLATE NOCASE)");
+    }
+    if workspace.is_some() {
+        sql.push_str(" AND pane = ?3");
     }
     sql.push_str(" ORDER BY bm25(docs) LIMIT ?2");
     let mut statement = conn.prepare(&sql)?;
@@ -287,6 +300,7 @@ pub fn search(conn: &Connection, text: &str, bot: Option<(&str, &str)>, limit: u
         };
         let hits: Vec<Hit> = match bot {
             Some((pane, handle)) => statement.query_map(params![query, limit, pane, handle], row)?.collect::<rusqlite::Result<_>>()?,
+            None if workspace.is_some() => statement.query_map(params![query, limit, workspace], row)?.collect::<rusqlite::Result<_>>()?,
             None => statement.query_map(params![query, limit], row)?.collect::<rusqlite::Result<_>>()?,
         };
         if !hits.is_empty() || !all {
@@ -328,6 +342,8 @@ pub fn render(text: &str, hits: &[Hit], name_of: impl Fn(&Hit) -> String) -> Str
     }
     out
 }
+
+pub mod sessions;
 
 #[cfg(test)]
 mod tests {

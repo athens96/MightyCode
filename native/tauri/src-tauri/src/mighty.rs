@@ -147,7 +147,19 @@ fn projection(host: &Arc<Host>, view: &mut View, pane: &Arc<RunSession>) -> Opti
     let tails = crate::tails::output_for(&id);
     let locator = locate;
     // The session record's older requests and the history block's words (history.rs, C# `GraphHistoryRuns`).
-    let (older, history) = crate::history::older(host, view, pane);
+    let start = view.bridge.graph_start(pane);
+    let window;
+    let (pane, older, history) = if start > 0 {
+        window = Arc::new(pane.with_windows(0, start));
+        (
+            &window,
+            Arc::default(),
+            Some(mighty_graph::view::WebMightyHistory { text: host.locale.get("graph.history.load"), acts: true, phase: "window".into() }),
+        )
+    } else {
+        let (older, history) = crate::history::older(host, view, pane);
+        (pane, older, history)
+    };
     let runs: Vec<MightyGraphRun> = older.iter().chain(pane.graph_runs()).cloned().collect();
     let shown = mighty_graph::support::shown_runs(&runs, &host.locale);
     let run_root = run_root_of(view, pane);
@@ -317,7 +329,10 @@ pub fn register(methods: &mut Registry) {
     methods.add("mightyLoadOlder", |host: Arc<Host>, args| async move {
         let mut view = host.view();
         let id = ensure(&mut view, text(&args, "paneId"))?;
-        crate::history::load_older(&host, &mut view, &id);
+        let pane = session(&view, &id)?;
+        if !view.bridge.extend_graph(&pane) {
+            crate::history::load_older(&host, &mut view, &id);
+        }
         dirty(&mut view, &id);
         Ok(Value::Null)
     });

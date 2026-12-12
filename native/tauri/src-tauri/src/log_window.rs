@@ -2,6 +2,8 @@
 //! an on-screen pane's window, sent by the next delta; `paneLogText` is the pane menu's 실행 기록 복사 from the host's whole log,
 //! which the page no longer has.
 
+pub mod archive;
+
 use std::sync::Arc;
 
 use mighty_core::locale::Locale;
@@ -17,6 +19,7 @@ use crate::methods::{flag, number, text};
 const MAX_STEP: usize = 1000;
 
 pub fn register(methods: &mut Registry) {
+    archive::register(methods);
     // Replies null; the entries come with the next delta.
     methods.add("extendLogWindow", |host: Arc<Host>, args| async move {
         let count = number(&args, "count").filter(|n| *n >= 1.0).map_or(WINDOW_STEP, |n| (n as usize).min(MAX_STEP));

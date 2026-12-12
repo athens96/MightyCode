@@ -70,6 +70,8 @@ pub struct Bridge {
     on_screen: Option<HashSet<String>>,
     /// MC-329: windows `extendLogWindow` enlarged, by size, while their pane is on screen.
     extended: HashMap<String, usize>,
+    graph_limits: HashMap<String, usize>,
+    graph_sources: HashMap<String, std::sync::Weak<RunSession>>,
     /// MC-329: a window changed without a state change, so the next flush looks at every pane.
     windows_changed: bool,
     #[cfg(test)]
@@ -676,6 +678,7 @@ impl Bridge {
     /// since that flush counts it on screen).
     pub fn set_on_screen(&mut self, on_screen: HashSet<String>) {
         self.extended.retain(|id, _| on_screen.contains(id));
+        self.graph_limits.retain(|id, _| on_screen.contains(id));
         if self.on_screen.as_ref() == Some(&on_screen) {
             return;
         }
@@ -708,6 +711,56 @@ impl Bridge {
             hidden_window(logs)
         };
         logs.len().saturating_sub(size)
+    }
+
+    pub fn graph_start(&self, pane: &RunSession) -> usize {
+        let runs = pane.graph_runs();
+        let mut start = runs.len().saturating_sub(self.graph_limits.get(pane.id()).copied().unwrap_or(32));
+        // Never separate a notice from its request or hide a running task.
+        if let Some(active) = runs[..start].iter().position(|r| !r.settled()) {
+            start = active;
+        }
+        while start > 0 && runs[start].is_notice() {
+            start -= 1;
+        }
+        start
+    }
+
+    pub fn extend_graph(&mut self, pane: &RunSession) -> bool {
+        let start = self.graph_start(pane);
+        if start == 0 {
+            return false;
+        }
+        self.graph_limits.insert(pane.id().to_owned(), pane.graph_runs().len() - start + 32);
+        self.windows_changed = true;
+        true
+    }
+
+    fn graph_window<'a>(&mut self, state: &'a AppSnapshot) -> Cow<'a, AppSnapshot> {
+        if !state.sessions().iter().any(|p| self.graph_start(p) > 0) {
+            self.graph_sources.clear();
+            return Cow::Borrowed(state);
+        }
+        self.graph_sources.retain(|_, source| source.strong_count() > 0);
+        let sessions = state
+            .sessions()
+            .iter()
+            .map(|p| match self.graph_start(p) {
+                0 => p.clone(),
+                start => {
+                    if let Some(previous) = self.sent_sessions.get(p.id())
+                        && previous.graph_runs().len() == p.graph_runs().len() - start
+                        && self.graph_sources.get(p.id()).and_then(std::sync::Weak::upgrade).is_some_and(|seen| Arc::ptr_eq(&seen, p))
+                        && !self.deferred_panes.contains(p.id())
+                    {
+                        return previous.clone();
+                    }
+                    self.graph_sources.insert(p.id().into(), Arc::downgrade(p));
+                    Arc::new(p.with_windows(0, start))
+                }
+            })
+            .collect();
+        Cow::Owned(AppSnapshot { sessions: Some(sessions), ..state.clone() })
     }
 
     fn compute_state_json(&mut self, state: &AppSnapshot) -> String {
@@ -798,13 +851,17 @@ impl Bridge {
 
     /// MC-329: the page's state as a snapshot would send it now (the tests' expected page).
     #[cfg(test)]
-    fn page_text(&self, state: &AppSnapshot) -> String {
+    fn page_text(&mut self, state: &AppSnapshot) -> String {
+        let window = self.graph_window(state);
+        let state = window.as_ref();
         let starts: Vec<usize> = state.sessions().iter().map(|s| self.window_start(s)).collect();
         page_snapshot(&Self::page_state(state, &starts))
     }
 
     /// `SendSnapshot`: the snapshot push, and the state remembered as sent.
     pub fn snapshot(&mut self, state: &AppSnapshot, revision: u64) -> String {
+        let window = self.graph_window(state);
+        let state = window.as_ref();
         self.wire_rev += 1;
         let starts: Vec<usize> = state.sessions().iter().map(|s| self.window_start(s)).collect();
         let mut out = JsonOut::new();
@@ -847,6 +904,8 @@ impl Bridge {
             }
         }
         self.windows_changed = false;
+        let window = self.graph_window(state);
+        let state = window.as_ref();
         let sessions = state.sessions();
         let starts: Vec<usize> = sessions.iter().map(|s| self.window_start(s)).collect();
         let order_same =
@@ -1701,6 +1760,47 @@ mod tests {
     }
 
     /// A snapshot carries each pane's window and `logsBefore`; a pane short of its window is sent whole, without the field.
+    #[test]
+    fn graph_windows_reach_the_page_in_order() {
+        let mut raw = long_state(&[("s1", 1)]);
+        let runs: Vec<_> = (0..70).map(|i| json!({"id":format!("r{i}"),"input":format!("request {i}"),"status":"completed"})).collect();
+        raw["sessions"][0]["graphRuns"] = json!(runs);
+        let state = read(&raw);
+        let mut bridge = Bridge::default();
+        bridge.set_on_screen(screen(&["s1"]));
+        let mut page = serde_json::from_str::<Value>(&bridge.snapshot(&state, 0)).unwrap()["snapshot"].clone();
+        assert_eq!(page["sessions"][0]["graphRuns"][0]["id"], "r38");
+        for start in [6, 0, 38] {
+            if start == 38 {
+                bridge.set_on_screen(screen(&[]));
+            } else {
+                assert!(bridge.extend_graph(&state.sessions()[0]));
+            }
+            let delta = serde_json::from_str(&bridge.flush(&state, 0).unwrap()).unwrap();
+            page = apply(&page, &delta);
+            assert_eq!(page["sessions"][0]["graphRuns"][0]["id"], format!("r{start}"));
+            assert_eq!(page["sessions"][0]["graphRuns"].as_array().unwrap().len(), 70 - start);
+        }
+        raw["sessions"][0]["graphRuns"][3]["status"] = json!("running");
+        assert_eq!(bridge.graph_start(&read(&raw).sessions()[0]), 3);
+    }
+
+    #[test]
+    fn graph_window_expands_and_releases_without_touching_the_source() {
+        let runs: Vec<_> = (0..70).map(|n| serde_json::json!({"id":format!("r{n}"),"status":"completed"})).collect();
+        let pane =
+            RunSession::read(&serde_json::json!({"id":"s","kind":"claude","workspaceId":"w","createdAt":"t","graphRuns":runs})).unwrap();
+        let mut bridge = Bridge::default();
+        assert_eq!(bridge.graph_start(&pane), 38);
+        assert!(bridge.extend_graph(&pane));
+        assert_eq!(bridge.graph_start(&pane), 6);
+        assert!(bridge.extend_graph(&pane));
+        assert_eq!(bridge.graph_start(&pane), 0);
+        bridge.set_on_screen(HashSet::new());
+        assert_eq!(bridge.graph_start(&pane), 38);
+        assert_eq!(pane.graph_runs().len(), 70);
+    }
+
     #[test]
     fn a_snapshot_carries_only_the_windows() {
         let state = read(&long_state(&[("s1", 300), ("s2", 300), ("s3", 10)]));

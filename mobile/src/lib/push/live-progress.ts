@@ -371,7 +371,7 @@ export function resolveSteps(
     list = steps.map((s) => ({ kind: s.kind, state: s.state }));
   } else if (normalized !== null) {
     const count = Math.min(normalized.total, MAX_COUNTED_STEPS);
-    const current = Math.min(normalized.step, count) - 1;
+    const current = Math.round(((normalized.step - 1) / Math.max(1, normalized.total - 1)) * (count - 1));
     const currentKind = stepKindFromPhase(phase);
     list = Array.from({ length: count }, (_, i): ProgressStep => ({
       kind: i === current ? currentKind : 'work',
@@ -975,18 +975,21 @@ export function buildLiveProgressFromSession(
     const hidden = Number.isFinite(latestProgress.hidden) ? Math.max(0, Math.floor(latestProgress.hidden)) : 0;
     const computedTotal = rows.length + hidden;
     const currentRow = rows.find((row) => row.state === 'current') ?? rows.find((row) => row.state === 'pending');
-    steps = stepsFromRows(rows, hidden);
-    // The rows have their own words: the card's step list names them as the host's push would.
+    // Count distant rows without constructing one object per omitted step.
     const before = rowsBefore(rows, hidden);
+    const compact = computedTotal > MAX_COUNTED_STEPS;
+    steps = stepsFromRows(rows, compact ? 0 : hidden);
+    // The rows have their own words: the card's step list names them as the host's push would.
     rows.forEach((row, i) => {
-      stepLabels[before + i] = redactNotificationText(row.text);
+      const position = compact ? Math.round(((before + i) / (computedTotal - 1)) * (MAX_COUNTED_STEPS - 1)) : before + i;
+      if (!stepLabels[position] || row === currentRow) stepLabels[position] = redactNotificationText(row.text);
     });
     const doneSteps = steps.filter((s) => s.state === 'done').length;
     const focus = steps.findIndex((s) => s.state === 'current');
     const next = focus >= 0 ? focus : steps.findIndex((s) => s.state === 'pending');
     total = computedTotal;
-    step = next >= 0 ? next + 1 : computedTotal;
-    percent = clampPercent(((doneSteps + (focus >= 0 ? 0.5 : 0)) / computedTotal) * 100);
+    step = next >= 0 ? next + 1 + (compact ? before : 0) : Math.min(computedTotal, before + rows.length + 1);
+    percent = clampPercent(((doneSteps + (compact ? before : 0) + (focus >= 0 ? 0.5 : 0)) / computedTotal) * 100);
     percent = Math.max(8, Math.min(95, percent));
     if (currentRow) {
       label = redactNotificationText(currentRow.text);
@@ -997,6 +1000,7 @@ export function buildLiveProgressFromSession(
     // activity or the preview alone never does.
     const focusStep = next >= 0 ? steps[next] : undefined;
     if (phase === 'working' && focusStep) phase = phaseOfKind(focusStep.kind);
+    if (compact) steps = resolveSteps(phase, step, computedTotal);
     startedAtMs = rows[0]?.startedAt;
   } else if (detail?.verify && (detail.verify.status === 'running' || detail.verify.status === 'repairing')) {
     phase = isWaiting ? 'waiting' : 'verifying';

@@ -395,7 +395,8 @@ pub fn project(pane: &RunSession, state: &mut MightyPane, sources: &Sources, loc
     let plan_records = diagram_records(pane.plan_history.as_deref(), runs);
     // A Claude pane's flow is its role view: every card is laid out open here, so every block the page may open has its copy.
     let fan_out = pane.kind() == "claude" && pane.provider() == "claude";
-    let history = shows_history_block(pane.provider(), retained, pane.resume_id.as_deref());
+    let history = sources.history.as_ref().is_some_and(|h| h.phase == "window")
+        || shows_history_block(pane.provider(), retained, pane.resume_id.as_deref());
     // The copy is the layout's blocks; frames do not matter here, so the layout is made without a viewport.
     let options = layout::Options {
         result_files_run_id: state.result_files.selected_run_id().map(str::to_string),

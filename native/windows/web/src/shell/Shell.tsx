@@ -229,7 +229,7 @@ export function Shell() {
     workspaceId: null,
   });
   const [sandboxState, setSandboxState] = useState<{ open: boolean; workspaceId: string | null }>({ open: false, workspaceId: null });
-  const [sharedMemoryState, setSharedMemoryState] = useState<{ open: boolean; workspaceId: string | null }>({
+  const [sharedMemoryState, setSharedMemoryState] = useState<{ open: boolean; workspaceId: string | null; draft?: string }>({
     open: false,
     workspaceId: null,
   });
@@ -313,8 +313,9 @@ export function Shell() {
       });
     };
     const onOpenMemory = (event: Event) => {
-      const detail = (event as CustomEvent<{ workspaceId?: string | null }>).detail;
+      const detail = (event as CustomEvent<{ workspaceId?: string | null; draft?: string }>).detail;
       setSharedMemoryState({
+        draft: detail?.draft,
         open: true,
         workspaceId: detail?.workspaceId ?? currentWorkspaceId(),
       });
@@ -475,6 +476,7 @@ export function Shell() {
         <Suspense fallback={null}>
           <LazySharedMemoryPanel
             open={sharedMemoryState.open}
+            initialContent={sharedMemoryState.draft}
             workspaceId={sharedMemoryState.workspaceId ?? activeWorkspaceId}
             onClose={() => setSharedMemoryState((prev) => ({ ...prev, open: false }))}
           />

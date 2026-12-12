@@ -13,6 +13,8 @@ import {
   itemActions, openChecks, runReviewAction, setReviewOpen, setReviewQueue, useReviewOpen, useReviewQueue,
   type ReviewAction, type ReviewItem, type ReviewKind, type ReviewQueue, type ReviewStatus,
 } from './queue';
+import { Cards } from '../cards/Cards';
+import { selectedWaiting, waitingPanes } from './waiting';
 import './review.css';
 
 const LazyRunChanges = lazy(() => import('../mighty/RunChanges').then((m) => ({ default: m.RunChanges })));
@@ -106,6 +108,12 @@ function ReviewDialog() {
   const { bridge, t } = useServices();
   const dialogs = useStoreSelector((state) => state.dialogs.length);
   const queue = useReviewQueue();
+  const panes = useStoreSelector((state) => state.shell?.panes);
+  const workspaces = useStoreSelector((state) => state.snapshot?.workspaces);
+  const waiting = waitingPanes(panes);
+  const [selected, setSelected] = useState<string | null>(null);
+  const chosen = selectedWaiting(waiting, selected);
+  useEffect(() => { if (!chosen) setSelected(null); }, [chosen]);
   const [refreshing, setRefreshing] = useState(false);
   const [working, setWorking] = useState<string | null>(null);
   const [runChanges, setRunChanges] = useState<{ paneId: string; runId: string } | null>(null);
@@ -130,8 +138,21 @@ function ReviewDialog() {
         tools={<button type="button" className="icon-button" data-testid="review-refresh" aria-label={t('review.refresh')} title={t('tooltip.review.refresh')} disabled={refreshing}
           onClick={refresh}><Icon name="refresh-cw" size={14} weight={2} /></button>}
         onCancel={close} closeTestId="review-close" bodyClassName="review-body" backdrop={{ 'data-page-overlay': '' }}
-        status={queue ? t('review.summary', { count: queue.count }) : ''}>
-        <ReviewList queue={queue} t={t} working={working} onAction={act} onChecks={(item) => openChecks(item)} />
+        status={queue ? t('review.summary', { count: queue.count + waiting.length }) : ''}>
+        {waiting.length > 0 && (
+          <section className="review-waiting" aria-label={t('review.waiting')}>
+            <strong>{t('review.waiting')} · {waiting.length}</strong>
+            {waiting.map((pane) => (
+              <button type="button" key={pane.id} className="btn review-decision" aria-expanded={chosen?.id === pane.id}
+                onClick={() => setSelected(chosen?.id === pane.id ? null : pane.id)}>
+                <b>{workspaces?.find((w) => w.id === pane.workspaceId)?.name} · {pane.agentLabel || pane.provider} · {pane.title}</b>
+                <span>{pane.wait || pane.attention?.help}</span>
+              </button>
+            ))}
+            {chosen && <Cards key={chosen.id} paneId={chosen.id} requestOnly />}
+          </section>
+        )}
+        {(!waiting.length || !!queue?.items.length) && <ReviewList queue={queue} t={t} working={working} onAction={act} onChecks={(item) => openChecks(item)} />}
       </DialogShell>
       {runChanges && (
         <Suspense fallback={null}>

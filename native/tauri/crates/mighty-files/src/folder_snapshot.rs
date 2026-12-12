@@ -500,7 +500,7 @@ fn scan_for_capture(root: &Path, limits: SnapshotLimits, exclude_git: bool) -> R
 }
 
 enum ScanHashesOutcome {
-    WithinLimits { entries: Vec<SnapshotFileEntry>, unseen: Vec<UnseenEntry> },
+    WithinLimits { entries: Vec<SnapshotFileEntry>, unseen: Vec<UnseenEntry>, empty_dirs: Vec<String> },
     Exceeded(SnapshotSkipReason),
 }
 
@@ -508,6 +508,7 @@ enum ScanHashesOutcome {
 /// `exclude_git` is true, records what it cannot see as unseen, and enforces `limits.max_files` (what it saw and what it could
 /// not) and `limits.max_total_bytes`.
 fn scan_hashes_bounded(root: &Path, limits: SnapshotLimits, exclude_git: bool) -> Result<ScanHashesOutcome, String> {
+    let mut empty_dirs = Vec::new();
     let mut entries = Vec::new();
     let mut unseen = Vec::new();
     let mut total_bytes = 0u64;
@@ -522,6 +523,9 @@ fn scan_hashes_bounded(root: &Path, limits: SnapshotLimits, exclude_git: bool) -
             }
         };
         let mut children: Vec<_> = read.flatten().collect();
+        if children.is_empty() && !prefix.is_empty() {
+            empty_dirs.push(prefix.clone());
+        }
         children.sort_by_key(|e| e.file_name());
         for entry in children {
             let (rel, meta) = match meet(&entry, &prefix, exclude_git) {
@@ -564,7 +568,7 @@ fn scan_hashes_bounded(root: &Path, limits: SnapshotLimits, exclude_git: bool) -
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     unseen.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(ScanHashesOutcome::WithinLimits { entries, unseen })
+    Ok(ScanHashesOutcome::WithinLimits { entries, unseen, empty_dirs })
 }
 
 /// Computes total disk bytes currently stored under `store_root` (snapshots + `.dry-run-guards`), never following symlinks.
@@ -731,6 +735,33 @@ pub fn capture(store_root: &Path, folder: &Path, limits: SnapshotLimits, meta: S
     Ok(CaptureOutcome::Captured { id, file_count, total_bytes: copied_bytes })
 }
 
+fn snapshot_changes(manifest: &SnapshotManifest, post: &[SnapshotFileEntry], empty_dirs: &[String]) -> Vec<SnapshotFileChange> {
+    let mut changes = diff_entries(&manifest.pre_files, post);
+    let mut before = HashMap::new();
+    for dir in &manifest.pre_dirs {
+        before.entry(dir.to_lowercase()).and_modify(|old| *old = None).or_insert(Some(dir));
+    }
+    let occupied: HashSet<_> = manifest
+        .pre_files
+        .iter()
+        .map(|f| &f.path)
+        .chain(&manifest.pre_dirs)
+        .chain(manifest.pre_unseen.iter().map(|f| &f.path))
+        .filter_map(|p| p.rsplit_once('/').map(|(parent, _)| parent))
+        .collect();
+    let current: HashSet<_> = empty_dirs.iter().collect();
+    for dir in empty_dirs {
+        if let Some(Some(old)) = before.get(&dir.to_lowercase())
+            && *old != dir
+            && !current.contains(old)
+            && !occupied.contains(old.as_str())
+        {
+            changes.push(SnapshotFileChange { path: dir.clone(), status: "R".into(), old_path: Some((*old).clone()) });
+        }
+    }
+    changes
+}
+
 /// Computes the diff between `pre` and `post` file sets:
 /// - `M`: present in both with different content hash or unix permission mode.
 /// - `R`: removed from `old_path` and created at `path` with the exact same content hash (1-to-1 match, sorted deterministically).
@@ -760,28 +791,30 @@ pub fn diff_entries(pre: &[SnapshotFileEntry], post: &[SnapshotFileEntry]) -> Ve
         }
     }
 
-    // Pair removed + added files with identical content hashes as renames/moves (deterministic order by path).
-    // Empty files (0 bytes) are only paired if unambiguous (1 removed & 1 added with empty hash) to avoid false renames.
-    let mut removed_by_hash: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (idx, entry) in removed.iter().enumerate() {
-        removed_by_hash.entry(entry.sha256.as_str()).or_default().push(idx);
-    }
-    let mut added_by_hash: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (idx, entry) in added.iter().enumerate() {
-        added_by_hash.entry(entry.sha256.as_str()).or_default().push(idx);
-    }
-
     let mut matched_removed = HashSet::new();
     let mut matched_added = HashSet::new();
     let mut changes = modified;
+    let unique_empty = removed.iter().filter(|e| e.size == 0).count() == 1 && added.iter().filter(|e| e.size == 0).count() == 1;
 
-    for (add_idx, after) in added.iter().enumerate() {
-        let Some(rem_list) = removed_by_hash.get_mut(after.sha256.as_str()) else { continue };
-        if after.size == 0 && (rem_list.len() != 1 || added_by_hash.get(after.sha256.as_str()).is_none_or(|a| a.len() != 1)) {
-            continue;
+    // Reserve case-only paths before matching basenames, then generic moves. Index
+    // each pass so a directory full of identical files stays linear after sorting.
+    for pass in 0..3 {
+        let name = |path: &str| match pass {
+            0 => path.to_lowercase(),
+            1 => path.rsplit('/').next().unwrap_or_default().to_lowercase(),
+            _ => String::new(),
+        };
+        let mut candidates = HashMap::new();
+        for (idx, entry) in removed.iter().enumerate().rev() {
+            if !matched_removed.contains(&idx) {
+                candidates.entry((entry.sha256.as_str(), name(&entry.path))).or_insert_with(Vec::new).push(idx);
+            }
         }
-        if let Some(pos) = rem_list.iter().position(|r| !matched_removed.contains(r)) {
-            let rem_idx = rem_list[pos];
+        for (add_idx, after) in added.iter().enumerate() {
+            if matched_added.contains(&add_idx) || (pass != 0 && after.size == 0 && !unique_empty) {
+                continue;
+            }
+            let Some(rem_idx) = candidates.get_mut(&(after.sha256.as_str(), name(&after.path))).and_then(Vec::pop) else { continue };
             matched_removed.insert(rem_idx);
             matched_added.insert(add_idx);
             changes.push(SnapshotFileChange {
@@ -837,8 +870,8 @@ pub fn finalize_with_limits(store_root: &Path, id: &str, limits: SnapshotLimits)
             write_manifest_atomic(&dir, &manifest)?;
             Ok(manifest.summary())
         }
-        ScanHashesOutcome::WithinLimits { entries: post, unseen } => {
-            let changes = diff_entries(&manifest.pre_files, &post);
+        ScanHashesOutcome::WithinLimits { entries: post, unseen, empty_dirs } => {
+            let changes = snapshot_changes(&manifest, &post, &empty_dirs);
             manifest.post_files = Some(post);
             manifest.post_unseen = unseen;
             manifest.changes = changes;
@@ -1128,6 +1161,20 @@ fn case_only_rename(real_root: &Path, old_rel: &str, new_rel: &str, old_abs: &Pa
     Some(if case_components(real_root, old_rel, new_rel)?.is_empty() { CaseRename::Back } else { CaseRename::Bot })
 }
 
+// A directory cannot use the file hard-link fallback.
+#[cfg(target_os = "macos")]
+fn rename_empty_dir(from: &Path, to: &Path) -> io::Result<()> {
+    rename_no_replace(from, to)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn rename_empty_dir(from: &Path, to: &Path) -> io::Result<()> {
+    if to.try_exists()? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(from, to)
+}
+
 fn restore_case(root: &Path, old: &str, new: &str) -> io::Result<()> {
     let changes = case_components(root, old, new).ok_or_else(|| io::Error::other("path spelling changed during restore"))?;
     for (from, to) in changes {
@@ -1267,8 +1314,8 @@ pub fn restore(store_root: &Path, id: &str, trash: &dyn FileTrash) -> Result<Res
     if manifest.post_files.is_none() {
         match scan_hashes_bounded(&real_root, SnapshotLimits::default(), true)? {
             ScanHashesOutcome::Exceeded(_) => return Err("folder exceeds snapshot limits".into()),
-            ScanHashesOutcome::WithinLimits { entries: post, unseen } => {
-                manifest.changes = diff_entries(&manifest.pre_files, &post);
+            ScanHashesOutcome::WithinLimits { entries: post, unseen, empty_dirs } => {
+                manifest.changes = snapshot_changes(&manifest, &post, &empty_dirs);
                 manifest.post_files = Some(post);
                 manifest.post_unseen = unseen;
             }
@@ -1411,6 +1458,39 @@ pub fn restore(store_root: &Path, id: &str, trash: &dyn FileTrash) -> Result<Res
             }
             "R" => {
                 let Some(old_rel) = change.old_path.as_deref() else { continue };
+                if !pre_map.contains_key(old_rel)
+                    && manifest.pre_dirs.iter().any(|d| d == old_rel)
+                    && old_rel.to_lowercase() == change.path.to_lowercase()
+                    && old_rel != change.path
+                {
+                    let Ok(from) = safe_target_path(&real_root, &change.path) else {
+                        report.refused.push(RestoreIssue { path: change.path.clone(), message: "invalid directory".into() });
+                        continue;
+                    };
+                    let Ok(to) = safe_target_path(&real_root, old_rel) else { continue };
+                    let empty = |p: &Path| {
+                        p.symlink_metadata().is_ok_and(|m| m.is_dir() && !is_reparse_point(&m))
+                            && p.read_dir().is_ok_and(|mut items| items.next().is_none())
+                    };
+                    if empty(&to)
+                        && (!from.exists() || case_only_rename(&real_root, old_rel, &change.path, &to, &from) == Some(CaseRename::Back))
+                    {
+                        report.skipped_unchanged.push(old_rel.into());
+                    } else if !empty(&from) {
+                        report.conflicts.push(RestoreConflict { path: change.path.clone(), reason: ConflictReason::ModifiedAfterRun });
+                    } else {
+                        let result = if !to.exists() && from.parent() == to.parent() {
+                            rename_empty_dir(&from, &to)
+                        } else {
+                            restore_case(&real_root, old_rel, &change.path)
+                        };
+                        match result {
+                            Ok(()) => report.moved_back.push(format!("{old_rel} ← {}", change.path)),
+                            Err(e) => report.errors.push(RestoreIssue { path: change.path.clone(), message: e.to_string() }),
+                        }
+                    }
+                    continue;
+                }
                 let Some(pre) = pre_map.get(old_rel) else { continue };
                 let Some(post) = post_map.get(change.path.as_str()) else { continue };
                 let old_abs = match safe_target_path(&real_root, old_rel) {
@@ -1769,7 +1849,7 @@ impl DryRunGuard {
         match mode {
             DryRunGuardMode::ReportOnly => match scan_hashes_bounded(&real_folder, limits, true).map_err(DryRunArmError::Io)? {
                 ScanHashesOutcome::Exceeded(reason) => Err(DryRunArmError::LimitExceeded(reason)),
-                ScanHashesOutcome::WithinLimits { entries, unseen } => Ok(DryRunGuard {
+                ScanHashesOutcome::WithinLimits { entries, unseen, .. } => Ok(DryRunGuard {
                     store_root: store_root.join(DRY_RUN_GUARDS_DIR),
                     folder: real_folder,
                     limits,
@@ -1826,7 +1906,7 @@ impl DryRunGuard {
             DryRunGuardMode::ReportOnly => {
                 let (pre, pre_unseen) = self.report_only_pre.unwrap_or_default();
                 let (post, post_unseen) = match scan_hashes_bounded(&self.folder, self.limits, true)? {
-                    ScanHashesOutcome::WithinLimits { entries, unseen } => (entries, unseen),
+                    ScanHashesOutcome::WithinLimits { entries, unseen, .. } => (entries, unseen),
                     ScanHashesOutcome::Exceeded(_) => {
                         return Ok(DryRunGuardReport { clean: false, reverted: false, blocked_paths: vec![], unrecovered_paths: vec![] });
                     }
@@ -2109,6 +2189,34 @@ mod tests {
             }
             let _ = fs::remove_dir_all(&root);
         }
+    }
+
+    #[test]
+    fn same_content_and_empty_directories_keep_their_names() {
+        let root = temp_root("case-identical");
+        let store = root.join("store");
+        let folder = root.join("workspace");
+        fs::create_dir_all(folder.join("Empty")).unwrap();
+        fs::create_dir_all(folder.join("Docs/Sub")).unwrap();
+        for file in ["A.md", "Docs/a.md", "Docs/Sub/b.md"] {
+            fs::write(folder.join(file), "x").unwrap();
+        }
+        let id = capture(&store, &folder, SnapshotLimits::default(), SnapshotMeta::default()).unwrap().id().to_string();
+        fs::rename(folder.join("Empty"), folder.join("empty")).unwrap();
+        fs::rename(folder.join("Docs"), folder.join("docs")).unwrap();
+        fs::remove_file(folder.join("A.md")).unwrap();
+        let summary = finalize(&store, &id).unwrap();
+        assert!(summary.changes.iter().any(|c| c.path == "A.md" && c.status == "D"));
+        let trash = FakeTrash::with_bin(root.join("bin"));
+        for _ in 0..2 {
+            let report = restore(&store, &id, &trash).unwrap();
+            assert!(report.is_clean(), "{report:?}");
+            assert!(named_exactly(&folder, "Empty"));
+            for file in ["A.md", "Docs/a.md", "Docs/Sub/b.md"] {
+                assert_eq!(fs::read(folder.join(file)).unwrap(), b"x");
+            }
+        }
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

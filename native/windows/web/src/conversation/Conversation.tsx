@@ -96,10 +96,37 @@ export const Conversation = memo(function Conversation({ session }: { session: R
   );
   const shown = usePaneShown();
 
-  const logs = session.logs;
+  const [archive, setArchive] = useState<{ pane: string; anchor: string; rows: LogEntry[]; end: boolean }>();
+  const [readingDisk, setReadingDisk] = useState(false);
+  const anchorId = session.logs[0]?.id;
+  const earlier = archive?.pane === session.id && archive.anchor === anchorId ? archive : undefined;
+  const logs = useMemo(() => earlier ? [...earlier.rows, ...session.logs] : session.logs, [earlier, session.logs]);
   // MC-329: the host's entries older than the window the page holds.
   const logsBefore = session.logsBefore ?? 0;
-  const bodyTop = logsBefore > 0 ? OlderRowPx : 0;
+  const diskAvailable = shown && logsBefore === 0 && session.logs.length >= 400 && !earlier?.end;
+  const bodyTop = logsBefore > 0 || diskAvailable ? OlderRowPx : 0;
+  const diskRequest = useRef(0);
+  useEffect(() => {
+    diskRequest.current++;
+    setArchive(undefined);
+    setReadingDisk(false);
+  }, [session.id, anchorId, shown]);
+  const loadDisk = async () => {
+    if (!diskAvailable || readingDisk || !anchorId) return;
+    const ticket = ++diskRequest.current;
+    setReadingDisk(true);
+    try {
+      const rows = await bridge.call<LogEntry[]>('olderLogPage', { paneId: session.id, before: logs[0]!.id });
+      if (ticket !== diskRequest.current || !Array.isArray(rows)) return;
+      const seen = new Set(logs.map((entry) => entry.id));
+      const added = rows.filter((entry) => !seen.has(entry.id));
+      setArchive({ pane: session.id, anchor: anchorId, rows: [...added, ...(earlier?.rows ?? [])], end: added.length === 0 });
+    } catch {
+      // A transient read failure leaves the previous page available for another try.
+    } finally {
+      if (ticket === diskRequest.current) setReadingDisk(false);
+    }
+  };
   const requests = useMemo(() => shownInConversation(pending, session), [pending, session]);
   // A request whose 전송 중 has shown keeps its shortest time in place of the host's entry (natural submit A1).
   const held = useMemo(() => heldInConversation(pending), [pending]);
@@ -316,6 +343,11 @@ export const Conversation = memo(function Conversation({ session }: { session: R
       onKeyDown={onKeyDown}
       onContextMenu={onContextMenu}
     >
+      {diskAvailable && <div className="conversation-older" style={{ height: OlderRowPx }}>
+        <button type="button" className="conversation-older-button" disabled={readingDisk} onClick={() => void loadDisk()}>
+          {t(readingDisk ? 'pane.log.olderLoading' : 'graph.history.load')}
+        </button>
+      </div>}
       {logsBefore > 0 && <OlderRow count={logsBefore} loading={olderLoading} onLoad={loadOlder} />}
       <div className="conversation-body" style={{ paddingTop: offsets[start], paddingBottom: total - (offsets[end] ?? total) }}>
         <ReadAloudBar paneId={session.id} />

@@ -37,7 +37,7 @@ const SECS_PER_DAY: u64 = 24 * 3600;
 
 /// Unified retention thresholds and storage caps for a Mighty Code profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct RetentionPolicy {
     pub idle_body_ttl_secs: u64,
     pub max_hot_inactive_panes: usize,
@@ -53,6 +53,8 @@ pub struct RetentionPolicy {
     pub remote_cache_keep_days: u64,
     pub remote_cache_max_bytes: u64,
     pub host_log_max_bytes: u64,
+    pub summary_keep_days: u64,
+    pub summary_max_bytes: u64,
 }
 
 impl Default for RetentionPolicy {
@@ -72,6 +74,8 @@ impl Default for RetentionPolicy {
             remote_cache_keep_days: DEFAULT_REMOTE_CACHE_KEEP_DAYS,
             remote_cache_max_bytes: DEFAULT_REMOTE_CACHE_MAX_BYTES,
             host_log_max_bytes: DEFAULT_HOST_LOG_MAX_BYTES,
+            summary_keep_days: 30,
+            summary_max_bytes: 8 * 1024 * 1024,
         }
     }
 }

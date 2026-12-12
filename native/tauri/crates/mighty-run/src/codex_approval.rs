@@ -86,6 +86,7 @@ struct State {
     usage: Value,
     initialized: bool,
     turn_completed: bool,
+    awaiting_answer: bool,
     failed: bool,
 }
 
@@ -253,6 +254,7 @@ impl CodexApprovalChannel {
                 usage: json!({}),
                 initialized: false,
                 turn_completed: false,
+                awaiting_answer: false,
                 failed: false,
             }),
         }
@@ -435,6 +437,10 @@ impl CodexApprovalChannel {
     fn start_turn(&self, state: &mut State, settings: &mighty_core::model::RunSettings) {
         let mut input = vec![json!({"type": "text", "text": self.prompt})];
         input.extend(self.images.iter().map(|path| json!({"type": "localImage", "path": path})));
+        self.start_with_input(state, settings, input);
+    }
+
+    fn start_with_input(&self, state: &mut State, settings: &mighty_core::model::RunSettings, input: Vec<Value>) {
         let roots: Vec<Value> = match &self.request.delegation_worktree_root {
             Some(root) => vec![Value::String(self.workspace.clone()), Value::String(root.clone())],
             None => vec![Value::String(self.workspace.clone())],
@@ -495,6 +501,9 @@ impl CodexApprovalChannel {
             }
             return;
         }
+        if state.awaiting_answer {
+            return;
+        }
         if method == "turn/completed" {
             let result = meta::prop(parameters, "turn");
             let Some(turn) = state.turn_id.clone() else { return };
@@ -510,10 +519,19 @@ impl CodexApprovalChannel {
                 self.fail_closed(state, effects, &message);
                 return;
             }
-            Self::legacy(effects, &json!({"type": "turn.completed", "usage": state.usage.clone()}));
-            state.turn_completed = true;
-            Self::cancel_all_locked(state, effects);
-            effects.push(Effect::Completed);
+            // Only a structured message can continue a finished turn. RPC permissions
+            // belong to the old turn and must never survive it.
+            if let Some(id) = state.pending.iter().rev().find(|(_, p)| p.rpc_id.is_null() && p.question.is_some()).map(|(id, _)| id.clone())
+            {
+                let others: Vec<_> = state.pending.keys().filter(|k| **k != id).cloned().collect();
+                for key in others {
+                    Self::cancel_pending(state, effects, &key);
+                }
+                state.awaiting_answer = true;
+                state.files.clear();
+                return;
+            }
+            Self::complete(state, effects);
             return;
         }
         let Some(turn) = state.turn_id.clone() else { return };
@@ -615,7 +633,7 @@ impl CodexApprovalChannel {
                 && (meta::text(parameters, "turnId") == Some(turn.as_str())
                     // MC-347: app-server sends a form it cannot tie to a turn with `turnId: null`; it still belongs to this thread.
                     || (method == questions::FORM && parameters.get("turnId").is_some_and(Value::is_null))));
-        if !belongs {
+        if state.awaiting_answer || !belongs {
             self.rpc_error(raw_id, "Request does not belong to the active thread and turn.");
             return;
         }
@@ -765,6 +783,7 @@ impl CodexApprovalChannel {
                 "ready": state.ready,
                 "awaitingTurn": state.awaiting_turn,
                 "turnCompleted": state.turn_completed,
+                "awaitingAnswer": state.awaiting_answer,
                 "closed": state.closed,
                 "usage": state.usage,
                 "files": files,
@@ -795,6 +814,7 @@ impl CodexApprovalChannel {
             state.ready = flag("ready");
             state.awaiting_turn = flag("awaitingTurn");
             state.turn_completed = flag("turnCompleted");
+            state.awaiting_answer = flag("awaitingAnswer");
             state.closed = flag("closed");
             if let Some(usage) = kept.get("usage").filter(|u| u.is_object()) {
                 state.usage = usage.clone();
@@ -864,7 +884,12 @@ impl CodexApprovalChannel {
         let question = ask.question.as_ref().ok_or_else(gone)?;
         let result = question.result(&ask.display, answers)?;
         let ask = state.pending.shift_remove(id).ok_or_else(gone)?;
-        if ask.rpc_id.is_null() {
+        if state.awaiting_answer && ask.rpc_id.is_null() {
+            state.awaiting_answer = false;
+            state.turn_id = None;
+            state.usage = json!({});
+            self.start_with_input(&mut state, &self.request.settings(), vec![json!({"type":"text","text":result,"text_elements":[]})]);
+        } else if ask.rpc_id.is_null() {
             let params = json!({"threadId":state.thread_id,"expectedTurnId":state.turn_id,"input":[{"type":"text","text":result,"text_elements":[]}]});
             self.call(&mut state, "turn/steer", params);
         } else {
@@ -895,9 +920,20 @@ impl CodexApprovalChannel {
             let value = ToolPermissionRequest { state: if allow { "allowed" } else { "denied" }.into(), ..ask.display };
             effects.push(Effect::Activity(value.clone(), if allow { "running" } else { "error" }.into()));
             effects.push(Effect::Emit(value));
+            if state.awaiting_answer {
+                Self::complete(&mut state, &mut effects);
+            }
         }
         self.run(effects);
         Ok(())
+    }
+
+    fn complete(state: &mut State, effects: &mut Vec<Effect>) {
+        Self::legacy(effects, &json!({"type":"turn.completed","usage":state.usage.clone()}));
+        state.awaiting_answer = false;
+        state.turn_completed = true;
+        Self::cancel_all_locked(state, effects);
+        effects.push(Effect::Completed);
     }
 
     fn cancel_pending(state: &mut State, effects: &mut Vec<Effect>, id: &str) {

@@ -228,10 +228,24 @@ pub fn fitted(value: MirrorSession, budget: usize) -> MirrorSession {
         for entry in &mut session.logs {
             if entry.text().len() > CUT {
                 entry.text = Some(utf8_prefix(entry.text(), CUT).to_string());
+                session.has_older = true;
             }
         }
         if !session.graph_runs.is_empty() && size(&session) > budget {
             session.graph_runs.clear();
+        }
+        if size(&session) > budget && !session.logs.is_empty() {
+            // Measure encoded JSON: escaping can use more bytes than the UTF-8 input.
+            session.has_older = true;
+            let original = session.logs[0].text().to_owned();
+            let cut = fewest(original.len() + 1, |n| {
+                session.logs[0].text = Some(utf8_prefix(&original, original.len() - n).to_owned());
+                size(&session) <= budget
+            });
+            session.logs[0].text = Some(utf8_prefix(&original, original.len() - cut).to_owned());
+            if size(&session) > budget {
+                session.logs.clear();
+            }
         }
     }
     session

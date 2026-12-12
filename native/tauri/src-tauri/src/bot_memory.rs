@@ -421,16 +421,31 @@ pub(crate) fn resolve_search_target(
 }
 
 /// MC-184: the search the panel and mighty-workspace's `search_bot_memory` run: one bot's (`bot`, a pane id or a handle) or all.
-pub fn search(host: &Host, query: &str, bot: Option<&str>, limit: usize) -> Result<Vec<bot_memory_index::Hit>, String> {
+pub fn search(
+    host: &Host,
+    query: &str,
+    bot: Option<&str>,
+    limit: usize,
+    workspace: Option<&str>,
+) -> Result<Vec<bot_memory_index::Hit>, String> {
     // A name no pane answers to still finds its reports (a bot since closed); as a pane id it matches only itself.
     let Ok(one) = resolve_search_target(bot, |text| bot_of(host, text)) else {
         return Ok(Vec::new());
     };
-    bot_memory_index::search_data(&host.data_dir, query, one.as_ref().map(|(p, h)| (p.as_str(), h.as_str())), limit)
+    let mut hits = bot_memory_index::search_data(&host.data_dir, query, one.as_ref().map(|(p, h)| (p.as_str(), h.as_str())), limit)?;
+    if one.is_none() && workspace != Some("") {
+        hits.extend(bot_memory_index::sessions::lookup(&host.data_dir, query, workspace, limit)?);
+        hits.sort_by(|a, b| a.rank.total_cmp(&b.rank));
+        hits.truncate(limit.clamp(1, bot_memory_index::MAX_LIMIT));
+    }
+    Ok(hits)
 }
 
 /// A hit's bot as the agent and the page read it: `@handle` (a note's from its pane's bot now).
 pub fn hit_name(host: &Host, hit: &bot_memory_index::Hit) -> String {
+    if hit.kind == "session" {
+        return host.view().snapshot.workspace(&hit.pane).map(|w| w.name().to_owned()).unwrap_or_default();
+    }
     let handle = handle_of(host, &hit.pane).filter(|_| !hit.pane.is_empty()).unwrap_or_else(|| hit.bot.clone());
     if handle.is_empty() { "a bot".into() } else { format!("@{handle}") }
 }
@@ -449,6 +464,7 @@ pub fn register(methods: &mut Registry) {
             "user": user_text(&host),
             "userMax": USER_BYTES,
             "flush": flush_on(&host.data_dir),
+            "summaries":bot_memory_index::sessions::enabled(&host.data_dir),
         }))
     });
     // USER.md, as the person typed it (no bot writes it).
@@ -463,6 +479,14 @@ pub fn register(methods: &mut Registry) {
                 json!({ "error": host.locale.get_with("bot.memory.user.tooLong", &[("max", &USER_BYTES.to_string())]) })
             }
         })
+    });
+    methods.add("sessionSummariesSet", |host: Arc<Host>, args| async move {
+        if host.writes()
+            && let Some(on) = args.get("on").and_then(Value::as_bool)
+        {
+            bot_memory_index::sessions::set(&host.data_dir, on).map_err(|e| e.to_string())?;
+        }
+        Ok(json!({"summaries":bot_memory_index::sessions::enabled(&host.data_dir)}))
     });
     methods.add("botMemoryFlushSet", |host: Arc<Host>, args| async move {
         let on = args.get("on").and_then(Value::as_bool).unwrap_or(true);
@@ -492,9 +516,10 @@ pub fn register(methods: &mut Registry) {
     });
     methods.add("botMemorySearch", |host: Arc<Host>, args| async move {
         let limit = args.get("limit").and_then(Value::as_u64).map_or(bot_memory_index::DEFAULT_LIMIT, |n| n as usize);
-        Ok(match search(&host, arg(&args, "query").unwrap_or_default(), arg(&args, "bot"), limit) {
+        let result = search(&host, arg(&args, "query").unwrap_or_default(), arg(&args, "bot"), limit, None);
+        Ok(match result {
             Ok(hits) => json!({
-                "hits": hits.iter().map(|h| json!({ "kind": h.kind, "bot": hit_name(&host, h), "at": h.at, "snippet": h.snippet })).collect::<Vec<_>>()
+                "hits": hits.iter().map(|h| json!({ "kind": h.kind, "workspaceId": if h.kind=="session"{Some(&h.pane)}else{None}, "bot": hit_name(&host, h), "at": h.at, "snippet": h.snippet })).collect::<Vec<_>>()
             }),
             Err(words) => {
                 host.log.line(&format!("bot memory: {words}"));

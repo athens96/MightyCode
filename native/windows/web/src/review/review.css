@@ -37,3 +37,9 @@
 }
 .review-checks.warn { color: var(--err-text); }
 .review-checks:hover { background: var(--accent-soft); }
+
+.review-waiting { display: flex; flex-direction: column; gap: var(--space-sm); max-height: 80%; overflow: auto; padding: var(--space-sm); }
+.review-waiting > * { flex: none; }
+.review-waiting .review-decision { display: flex; align-items: flex-start; flex-direction: column; gap: var(--space-xs); height: auto; padding: var(--space-sm); white-space: normal; text-align: left; overflow-wrap: anywhere; }
+.review-decision[aria-expanded="true"] { border-color: var(--accent); }
+.review-decision span { color: var(--ink2); font-size: var(--type-small); }

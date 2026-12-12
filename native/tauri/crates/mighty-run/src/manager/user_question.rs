@@ -78,10 +78,10 @@ impl RunManager {
             }
         };
         let mut slot = lock(&run.user_question);
-        if slot.as_ref().is_none_or(|card| card.display.id != id) {
-            return Err(gone());
+        // Other subscribers own the same settled result. Only retire our own slot.
+        if slot.as_ref().is_some_and(|card| card.display.id == id) {
+            *slot = None;
         }
-        *slot = None;
         Ok(result)
     }
 

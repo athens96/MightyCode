@@ -453,6 +453,32 @@ fn codex_mcp_forms_keep_typed_values_and_decline_unknown_modes() {
 }
 
 #[test]
+fn final_message_can_start_a_followup_only_on_an_explicit_answer() {
+    for answer in [true, false] {
+        let f = Fixture::new(None);
+        f.ready();
+        f.notice("item/completed", json!({"threadId":"thread-1","turnId":"turn-1","item":{"type":"agentMessage","id":"a1","text":"","questions":[{"title":"Continue?","options":["Yes","No"]}]}}));
+        let id = f.last_request().id;
+        f.notice("turn/completed", json!({"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}));
+        assert!(!f.channel.turn_completed());
+        assert!(f.channel.respond(&id, true).is_err());
+        if answer {
+            f.channel
+                .answer_questions(&id, &indexmap::IndexMap::from([("Continue?".into(), UserQuestionAnswer::new(&["No"], None))]))
+                .unwrap();
+            let sent = f.last();
+            assert_eq!(sent["method"], "turn/start");
+            assert_eq!(sent["params"]["input"][0]["text"], "Continue?\nNo");
+            assert_eq!(sent["params"]["approvalPolicy"], "on-request");
+            assert_eq!(sent["params"]["threadId"], "thread-1");
+        } else {
+            f.channel.respond(&id, false).unwrap();
+            assert!(f.channel.turn_completed());
+        }
+    }
+}
+
+#[test]
 fn async_agent_questions_steer_only_the_current_turn() {
     let f = Fixture::new(None);
     f.ready();
@@ -507,6 +533,9 @@ async fn unattended_exec_questions_wait_for_a_person_and_can_be_cancelled() {
     assert!(!wait.is_finished());
     assert!(manager.respond_to_tool_permission("exec-pane", &first.id, true).is_err());
     assert!(manager.ask_user("exec-pane", &json!({"requestId":"stale"})).await.is_err());
+    let spec = json!({"requestId":first.id});
+    let mut poll = std::pin::pin!(manager.ask_user("exec-pane", &spec));
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(5), &mut poll).await.is_err());
     manager
         .answer_questionnaire(
             "exec-pane",
@@ -514,6 +543,7 @@ async fn unattended_exec_questions_wait_for_a_person_and_can_be_cancelled() {
             &indexmap::IndexMap::from([("Ship?".into(), UserQuestionAnswer::new(&["Wait"], None))]),
         )
         .unwrap();
+    assert_eq!(poll.await.unwrap()["answers"][0]["answer"], "Wait");
     assert_eq!(wait.await.unwrap().unwrap(), json!({"status":"answered","answers":[{"title":"Ship?","answer":"Wait"}]}));
     assert_eq!(rx.recv().await.unwrap().state, "answered");
     let wait = ask();

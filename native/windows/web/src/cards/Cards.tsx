@@ -87,15 +87,15 @@ const none: readonly Card[] = [];
  * The cards over the composer, in the WinUI order (MainWindow.Composer.cs): next actions, the plan history, background work,
  * the permission host (a plan, a question, a tool permission or the Antigravity card) and the web-open prompts.
  */
-export const Cards = memo(function Cards({ paneId, hideBackground = false }: { paneId: string; hideBackground?: boolean }) {
+export const Cards = memo(function Cards({ paneId, hideBackground = false, requestOnly = false }: { paneId: string; hideBackground?: boolean; requestOnly?: boolean }) {
   const { cards, call, reply, error } = usePaneCards(paneId, true);
   const request = cards.find((card) => card.kind === 'permission' || card.kind === 'questionnaire' || card.kind === 'plan' || card.kind === 'antigravity');
   // `hideBackground`: the Mighty view shows the background work in its progress panel, so the strip over the composer would repeat it.
   const shown = cards.filter((card) => card.kind !== 'login' && card.kind !== 'statusLine' && !(hideBackground && card.kind === 'background'));
-  if (shown.length === 0 && !error) return null;
+  if ((requestOnly ? !request : shown.length === 0) && !error) return null;
   return (
     <div className="cards" data-testid="cards">
-      {cards.map((card) => {
+      {!requestOnly && cards.map((card) => {
         switch (card.kind) {
           case 'nextActions': return <NextActions key="next" paneId={paneId} card={card} call={call} />;
           case 'planHistory': return <PlanHistory key="history" card={card} />;

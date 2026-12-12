@@ -116,11 +116,11 @@ export function whyStopped(
   const message = (detail?.message ?? '').trim();
   const phase = stopPhaseWords(detail?.phase, detail?.iteration ?? (loop.iterations.length || null), t);
   const sentences: string[] = [];
-  const perCriterion = CRITERION_SENTENCES[reason];
+  const perCriterion = Object.prototype.hasOwnProperty.call(CRITERION_SENTENCES, reason) ? CRITERION_SENTENCES[reason] : undefined;
   if (perCriterion) {
     for (const c of criteria) sentences.push(t(perCriterion.each, { ...criterionVars(c, t), max: loop.limits.maxIterations }));
     if (criteria.length === 0) sentences.push(t(perCriterion.none, { max: loop.limits.maxIterations }));
-  } else if (LIMIT_SENTENCES[reason]) {
+  } else if (Object.prototype.hasOwnProperty.call(LIMIT_SENTENCES, reason) && LIMIT_SENTENCES[reason]) {
     sentences.push(t(LIMIT_SENTENCES[reason]));
     for (const c of criteria) sentences.push(t('loop.ui.why.sentence.stillFailing', criterionVars(c, t)));
   } else if (reason === 'prepareFailed') {
@@ -136,7 +136,7 @@ export function whyStopped(
   } else if (reason === 'person') {
     sentences.push(t('loop.ui.why.sentence.person', { phase }));
   } else {
-    return null;
+    return { reason, sentences: [message || reason], fixes: [], criteria: [], offersRestart: false };
   }
   // A judge that said no until the limit: its last words.
   if (message && reason !== 'prepareFailed' && reason !== 'repairEnded') sentences.push(t('loop.ui.why.sentence.judgeSaid', { message }));

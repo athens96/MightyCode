@@ -82,6 +82,12 @@ pub fn run_gc_pass(host: &Arc<Host>, policy: &RetentionPolicy) -> GcReport {
     let evicted_panes = crate::bodies::evict_idle_with_policy(host, policy);
     let snapshot = host.current();
     let live_session_ids: HashSet<String> = snapshot.sessions().iter().map(|s| s.id().to_string()).collect();
+    if crate::bot_memory_index::sessions::sweep(&host.data_dir, policy).is_err() {
+        host.log.line("Could not prune old session summaries");
+    }
+    if crate::log_window::archive::sweep(&host.data_dir, &live_session_ids).is_err() {
+        host.log.line("Could not prune archived log blocks");
+    }
     let image_cache_dir = host.runs().map(|r| r.images.directory().to_path_buf()).unwrap_or_else(|| host.data_dir.join("image-cache"));
     // The sweep reads `sessions/*` for the hashes they reference itself; only the panes in memory are added here (one read, not two).
     let referenced_images = retention::collect_snapshot_images(&image_cache_dir, &snapshot);

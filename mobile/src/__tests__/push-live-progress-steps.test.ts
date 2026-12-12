@@ -21,6 +21,7 @@ import { utf8Encode } from '@/api/relay/crypto';
 import type { MobileSessionDetail, MobileSessionSummary, MobileState } from '@/api/types';
 import {
   buildLiveProgressFromSession,
+  resolveSteps,
   buildLiveProgressSpec,
   buildSettledProgressSpec,
   buildTrack,
@@ -386,6 +387,10 @@ describe('cards with steps', () => {
     expect(spec.phase).toBe('verifying');
     expect(stepsCode(spec.steps)).toBe('awV44');
     expect([spec.hiddenBefore, spec.hiddenAfter]).toEqual([3, 2]);
+    const huge = JSON.parse(JSON.stringify(detail).replace('"hidden":5', '"hidden":5000000'));
+    const large = buildLiveProgressFromSession('host-1', panelState, session, huge)!;
+    expect(large.total).toBe(5000005);
+    expect(large.step).toBe(6);
   });
 
   it('takes the phase from the step in progress, never from the activity or preview alone', () => {
@@ -513,4 +518,10 @@ it('keeps failed step kinds distinct from pending and current', () => {
   const steps = parseStepsCode('5678')!;
   expect(steps.map(s => s.state)).toEqual(Array(4).fill('failed'));
   expect(stepsCode(steps)).toBe('5678');
+});
+
+test('large counted plans keep their proportional position', () => {
+  const plan = resolveSteps('working', 2000, 5000);
+  expect(plan).toHaveLength(1000);
+  expect(plan.findIndex((s) => s.state === 'current') + 1).toBe(400);
 });

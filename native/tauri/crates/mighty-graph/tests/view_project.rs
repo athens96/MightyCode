@@ -545,6 +545,9 @@ fn a_pane_projects_as_the_diagram_draws_it() {
     let mut opencode = pane.clone();
     opencode.provider = Some("opencode".into());
     assert!(project(&opencode, &mut MightyPane::new(), &world.sources(&[]), &ko).inputs.history.is_none(), "no record to read");
+    let mut local = world.sources(&[]);
+    local.history.as_mut().unwrap().phase = "window".into();
+    assert!(project(&opencode, &mut MightyPane::new(), &local, &ko).inputs.history.is_some(), "local history remains reachable");
 }
 
 #[test]

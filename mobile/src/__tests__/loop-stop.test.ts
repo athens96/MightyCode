@@ -45,3 +45,7 @@ describe('MC-274: why a loop stopped, on the phone', () => {
     expect(loopWhyStopped(loopOf({ state: 'passed', stopReason: 'passed' }), t)).toBeNull();
   });
 });
+
+test('a newer host reason keeps the stop card', () => {
+  expect(loopWhyStopped(loopOf({ stopReason: 'futureReason' }), t)?.sentences).toEqual(['futureReason']);
+});
