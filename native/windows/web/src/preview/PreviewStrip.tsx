@@ -32,6 +32,12 @@ export function PreviewButton({ paneId }: { paneId: string }) {
           }
           return { label: row.label, disabled: true };
         });
+        if (targets.sites && targets.browser) {
+          items.push({ separator: true }, {
+            label: t('site.title'), testId: 'preview-site',
+            action: () => { void bridge.call('previewSite', { paneId }).catch(() => {}); },
+          });
+        }
         if (button.isConnected) menu.under(button, items);
       },
       (error: unknown) => { if (button.isConnected) menu.under(button, [{ label: errorText(error), disabled: true }]); },

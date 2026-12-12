@@ -15,6 +15,7 @@
 //!   콘솔 오류 n and 실패한 요청 n (the page's since it last loaded, as text attachments), 닫기. SSH and remote workspaces are not
 //!   previewed yet.
 
+mod sites;
 pub mod element;
 pub mod session;
 
@@ -348,6 +349,13 @@ async fn open(host: &Arc<Host>, pane: &str, url: &str, external: bool) -> Result
 
 pub fn register(methods: &mut Registry) {
     // The dev servers of the pane's workspace, each with the pane its preview belongs to.
+    methods.add("previewSite", |host: Arc<Host>, args| async move {
+        let pane = pane_arg(&args)?;
+        if let Err(reason) = sites::open(&host, &pane).await {
+            note(&host, &pane, Some(reason));
+        }
+        Ok(Value::Null)
+    });
     methods.add("previewTargets", |host: Arc<Host>, args| async move {
         let pane = pane_arg(&args)?;
         let places = match places(&host, &pane) {
@@ -360,7 +368,7 @@ pub fn register(methods: &mut Registry) {
             Some(name) => Some(name),
             None => tauri::async_runtime::spawn_blocking(|| crate::verify::browser::installed().map(|(name, _)| name)).await.ok().flatten(),
         };
-        Ok(json!({ "available": true, "browser": browser, "servers": servers, "outside": outside }))
+        Ok(json!({ "available": true, "browser": browser, "sites": sites::workspace(&host, &pane).is_some(), "servers": servers, "outside": outside }))
     });
 
     // Opens `url` in the pane's preview (or the default browser: `external`, or no browser to drive), within the pane's ports.

@@ -38,6 +38,7 @@ export interface PreviewServer {
 
 /** `previewTargets`' answer. */
 export interface PreviewTargets {
+  sites?: boolean;
   available: boolean;
   reason?: string;
   /** The browser the preview drives; null: none installed (the address opens in the default browser, with no picking). */

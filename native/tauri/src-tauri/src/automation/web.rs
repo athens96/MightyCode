@@ -86,7 +86,7 @@ fn tls_server_name(url: &Url) -> Result<String, String> {
     }
 }
 
-async fn resolve_and_validate(url: &Url, policy: IpPolicy) -> Result<Vec<SocketAddr>, String> {
+pub(crate) async fn resolve_and_validate(url: &Url, policy: IpPolicy) -> Result<Vec<SocketAddr>, String> {
     let port = url.port_or_known_default().ok_or_else(|| "url has no port".to_string())?;
     let resolved: Vec<SocketAddr> = match url.host().ok_or_else(|| "url has no host".to_string())? {
         UrlHost::Ipv4(v4) => vec![SocketAddr::new(IpAddr::V4(v4), port)],
