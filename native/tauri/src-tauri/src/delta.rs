@@ -1057,6 +1057,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     #[ignore = "manual memory benchmark"]
+    #[allow(clippy::disallowed_methods, reason = "the benchmark reads its own resident size with ps, no child of the app")]
     fn graph_memory_fixture() {
         let ids: Vec<_> = (0..8).map(|i| format!("s{i}")).collect();
         let mut raw = long_state(&ids.iter().map(|id| (id.as_str(), 400)).collect::<Vec<_>>());

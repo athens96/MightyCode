@@ -254,8 +254,9 @@ export interface LoopRecord {
   mergeStep?: LoopMergeStep | null;
   /** MC-249: when the person completed it (루프 완료): its bot and pane are gone; it stays in the 완료 group until deleted. */
   completedAt?: string | null;
-  /** MC-227: usage-limit agent continuation setting: null/undefined (off), 'auto', or a provider id. */
+  /** MC-345: each build, repair and improvement turn starts a new provider conversation. */
   freshContext?: boolean;
+  /** MC-227: usage-limit agent continuation setting: null/undefined (off), 'auto', or a provider id. */
   usageLimitFallback?: string | null;
   /** MC-227: sanitized quota reset time shown when paused for 'usageLimit'. */
   limitResetsAt?: string | null;
@@ -345,8 +346,9 @@ export interface WorkspaceLoopStartArgs {
   judge: string;
   /** MC-295: the person's rubric for the judge, omitted when empty or when nobody judges. */
   rubric?: string;
-  /** MC-227: usage-limit continuation target ('auto' or provider id), omitted when off. */
+  /** MC-345: start each turn in a new provider conversation, omitted when off. */
   freshContext?: boolean;
+  /** MC-227: usage-limit continuation target ('auto' or provider id), omitted when off. */
   usageLimitFallback?: string;
 }
 
