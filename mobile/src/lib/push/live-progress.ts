@@ -355,7 +355,7 @@ export function stageCaptionFor(
 }
 
 /**
- * Every plan step of the run: the host's steps when they match the count, else `total` steps of unknown kind (`work`) with
+ * Every plan step of the run: the host's steps when they match the count (a plan over 1,000 steps comes scaled to 1,000), else `total` steps of unknown kind (`work`) with
  * the one in progress taking the phase's kind, else none. A run that completed has every step done; a running one with no
  * step in progress works on its first pending step.
  */
@@ -367,7 +367,7 @@ export function resolveSteps(
 ): ProgressStep[] {
   const normalized = normalizeStepTotal(step, total);
   let list: ProgressStep[];
-  if (steps && steps.length > 0 && (normalized === null || steps.length === normalized.total)) {
+  if (steps && steps.length > 0 && (normalized === null || steps.length === Math.min(normalized.total, MAX_COUNTED_STEPS))) {
     list = steps.map((s) => ({ kind: s.kind, state: s.state }));
   } else if (normalized !== null) {
     const count = Math.min(normalized.total, MAX_COUNTED_STEPS);
@@ -1000,7 +1000,17 @@ export function buildLiveProgressFromSession(
     // activity or the preview alone never does.
     const focusStep = next >= 0 ? steps[next] : undefined;
     if (phase === 'working' && focusStep) phase = phaseOfKind(focusStep.kind);
-    if (compact) steps = resolveSteps(phase, step, computedTotal);
+    if (compact) {
+      // The scaled list loses the rows' own states: a failed row keeps its mark at its scaled place (MC-350).
+      const scaled = resolveSteps(phase, step, computedTotal);
+      rows.forEach((row, i) => {
+        if (row.state !== 'failed') return;
+        const position = Math.round(((before + i) / (computedTotal - 1)) * (MAX_COUNTED_STEPS - 1));
+        const at = scaled[position];
+        if (at) scaled[position] = { kind: at.kind, state: 'failed' };
+      });
+      steps = scaled;
+    }
     startedAtMs = rows[0]?.startedAt;
   } else if (detail?.verify && (detail.verify.status === 'running' || detail.verify.status === 'repairing')) {
     phase = isWaiting ? 'waiting' : 'verifying';

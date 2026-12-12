@@ -525,3 +525,22 @@ test('large counted plans keep their proportional position', () => {
   expect(plan).toHaveLength(1000);
   expect(plan.findIndex((s) => s.state === 'current') + 1).toBe(400);
 });
+
+test('MC-350: a plan over 1000 steps keeps its failed rows on the scaled card', () => {
+  const detail = panelDetail([
+    { index: 1990, text: '1991. 빌드', state: 'done' },
+    { index: 1991, text: '1992. 테스트 실행', state: 'failed' },
+    { index: 1992, text: '1993. 다시 고치기', state: 'current' },
+    { index: 1993, text: '1994. 커밋', state: 'pending' },
+  ]);
+  (detail.mighty!.runs[0]!.progress as { hidden: number }).hidden = 4996;
+  const spec = buildLiveProgressFromSession('host-1', panelState, panelSession, detail)!;
+  expect(spec.total).toBe(5000);
+  // The card shows a window of the scaled 1000: the failed row sits right before the step in progress.
+  const shown = spec.steps!;
+  const failedAt = shown.findIndex((s) => s.state === 'failed');
+  expect(failedAt).toBeGreaterThanOrEqual(0);
+  expect(shown.filter((s) => s.state === 'failed')).toHaveLength(1);
+  expect(shown.findIndex((s) => s.state === 'current')).toBe(failedAt + 1);
+  expect((spec.hiddenBefore ?? 0) + failedAt).toBe(Math.round((1991 / 4999) * 999));
+});
