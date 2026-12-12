@@ -88,3 +88,12 @@ fn another_agents_answer_has_no_phase() {
     parser.parse(r#"{"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"Hello."}]}}"#);
     assert_eq!(*heard.lock().unwrap(), [("Hello.".to_string(), None)]);
 }
+
+#[test]
+fn a_question_only_message_does_not_vanish_from_exec_history() {
+    let (parser, heard, _) = phased_parser();
+    let frame = json!({"type":"item.completed","item":{"id":"q","type":"agent_message","text":"","phase":"commentary","questions":[{"title":"Ship?","options":["Preview","Wait"]}]}});
+    parser.parse(&frame.to_string());
+    parser.parse(&frame.to_string());
+    assert_eq!(*heard.lock().unwrap(), [("Ship?\n- Preview\n- Wait".to_owned(), Some(MessagePhase::Commentary))]);
+}

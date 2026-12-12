@@ -273,8 +273,11 @@ type Redact = Arc<dyn Fn(&str) -> String + Send + Sync>;
 /// What `Run::redacted` puts in `MIGHTY_CLAUDE_BRIDGE_TOKEN`'s place.
 const BRIDGE_TOKEN_REDACTED: &str = "<bridge-token-redacted>";
 
+mod user_question;
+
 /// One run (C# `RunManager.Run`).
 struct Run {
+    user_question: Mutex<Option<user_question::Card>>,
     request: StartRunRequest,
     cancel: Cancel,
     accepted: Mutex<Option<oneshot::Sender<std::result::Result<(), RunError>>>>,
@@ -634,6 +637,7 @@ impl RunManager {
                 input_gate: Mutex::new(()),
                 permissions: Mutex::new(None),
                 codex: Mutex::new(None),
+                user_question: Mutex::new(None),
                 pi_dialogs: Mutex::new(None),
                 pi_input_closed: AtomicBool::new(false),
                 acp: Mutex::new(None),
@@ -689,6 +693,9 @@ impl RunManager {
         let Some(run) = self.run(session_id).filter(|run| !run.cancel.is_cancelled()) else {
             return Err(RunError::State(copy::already_settled()));
         };
+        if self.answer_local_question(&run, request_id, allow, None)? {
+            return Ok(());
+        }
         // MC-34: the sandbox's network card.
         if let Some(gate) = run.network_gate().filter(|gate| gate.owns(request_id)) {
             return gate.respond(request_id, allow).map_err(RunError::State);
@@ -801,6 +808,12 @@ impl RunManager {
         let run = self.run(session_id).ok_or_else(gone)?;
         if run.finalizing.load(Ordering::SeqCst) || run.finished.load(Ordering::SeqCst) || run.cancel.is_cancelled() {
             return Err(gone());
+        }
+        if self.answer_local_question(&run, request_id, false, Some(answers))? {
+            return Ok(());
+        }
+        if let Some(codex) = run.codex() {
+            return codex.answer_questions(request_id, answers);
         }
         if let Some(acp) = run.acp() {
             return acp.answer_questions(request_id, answers);
@@ -1304,6 +1317,7 @@ impl Exec {
     async fn panicked(inner: &Inner, run: &Run, text: &str) {
         let emit = inner.options.emit.clone();
         run.finalizing.store(true, Ordering::SeqCst);
+        user_question::close(run, inner);
         run.cancel.cancel();
         if !run.finished.load(Ordering::SeqCst) {
             Self::log(run, &emit, "error", text);
@@ -1730,6 +1744,7 @@ impl Exec {
         let run = &self.run;
         let request = &run.request;
         run.finalizing.store(true, Ordering::SeqCst);
+        user_question::close(run, &self.inner);
         self.graph_stop.cancel();
         // The pump takes no line from now on: what the ACP channel queued before (a card, the end of a reply) goes out first, and the
         // picker a Hermes session offered is on disk before the run's end is told.
@@ -2476,6 +2491,13 @@ impl Exec {
                 && let Some(factory) = &inner.options.binding
                 && let Some(binding) = factory(&request, &workspace)
             {
+                if provider == "codex"
+                    && !codex_approvals
+                    && inner.options.permission_requested.is_some()
+                    && !request.input.starts_with('/')
+                {
+                    input.push_str("\n\n[Mighty Code] For a human decision, show a card using ask_user on mighty-terminal with spec.questions. If pending, poll with spec.requestId until answered or cancelled. If unavailable, ask clearly in your final message. Never treat a timeout, dismissal or a suggested option as consent. System and tool permissions remain separate.");
+                }
                 run.add_redactor(binding.redact.clone());
                 *lock(&run.binding_ended) = binding.ended;
                 *lock(&run.kept_binding) = binding.kept;
@@ -3112,6 +3134,7 @@ mod tests {
             input_gate: Mutex::new(()),
             permissions: Mutex::new(None),
             codex: Mutex::new(None),
+            user_question: Mutex::new(None),
             pi_dialogs: Mutex::new(None),
             pi_input_closed: AtomicBool::new(false),
             acp: Mutex::new(None),

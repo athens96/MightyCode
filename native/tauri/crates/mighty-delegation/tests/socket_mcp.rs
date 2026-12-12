@@ -90,6 +90,7 @@ impl TerminalHandler for EchoTerminal {
         self.0.lock().unwrap().push((call.pane_id.clone(), call.tool.clone(), call.value.clone()));
         Box::pin(async move {
             match call.tool.as_str() {
+                "ask_user" => Ok(json!({"status":"pending","requestId":"card-id"})),
                 "run_in_terminal" => Ok(json!({"handle": "h1", "status": "done", "output": "hi\n", "exitCode": 0})),
                 "read_latest_output" if call.value == "h1" => {
                     Ok(json!({"handle": "h1", "status": "done", "output": "hi\n", "exitCode": 0}))
@@ -150,7 +151,8 @@ async fn mcp_server_over_pipes_runs_echo_through_the_real_socket_server() {
                     "bot_answer",
                     "create_bot",
                     "update_bot",
-                    "bot_report"
+                    "bot_report",
+                    "ask_user"
                 ],
         "{names:?}"
     );
@@ -176,6 +178,10 @@ async fn mcp_server_over_pipes_runs_echo_through_the_real_socket_server() {
         ],
         "both calls reached the app on the pane's token"
     );
+    mcp.send(json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ask_user","arguments":{"spec":{"questions":[{"title":"Continue?"}]}}}}));
+    let card = mcp.next().await;
+    assert_eq!(card["result"]["structuredContent"], json!({"status":"pending","requestId":"card-id"}));
+    assert_eq!(calls.lock().unwrap()[2], ("pane-a".into(), "ask_user".into(), r#"{"questions":[{"title":"Continue?"}]}"#.into()));
     assert!(mcp.close().await);
     io.close().await;
 }

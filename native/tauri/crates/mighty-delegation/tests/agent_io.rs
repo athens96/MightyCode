@@ -133,11 +133,12 @@ async fn stdio_mcp_contract() {
     let listed = tools["result"]["tools"].as_array().unwrap();
     assert_eq!(
         listed.len(),
-        11,
+        12,
         "the Mac terminal/web tool set, MC-48's browser check, MC-58's bot tools, MC-65's bot specs and MC-73's report"
     );
     // MC-73: bot_report takes a status (one of four) and a summary, items optional.
     assert_eq!(listed[10]["name"], "bot_report");
+    assert_eq!(listed[11]["name"], "ask_user");
     assert_eq!(listed[10]["inputSchema"]["required"], serde_json::json!(["status", "summary"]));
     assert_eq!(listed[10]["inputSchema"]["properties"]["status"]["enum"], serde_json::json!(["ok", "report", "needs", "failed"]));
     let check = &listed[4];

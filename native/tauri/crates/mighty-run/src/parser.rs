@@ -709,7 +709,26 @@ impl OutputParser {
                     if ended {
                         let key = mighty_core::wire::clean(meta::text(item, "id").unwrap_or(""), 128);
                         let phase = meta::text(item, "phase").and_then(MessagePhase::parse);
-                        self.phased_assistant(inner, meta::text(item, "text").unwrap_or(""), Some(&key), phase);
+                        let mut text = meta::text(item, "text").unwrap_or("").to_string();
+                        // MC-347: exec can finish a turn with a question-only message.
+                        // Keep its words available even when there is no interactive pipe.
+                        if let Some(questions) = item
+                            .get("questions")
+                            .filter(|q| q.to_string().len() <= crate::codex_approval::MAXIMUM_INPUT_BYTES)
+                            .and_then(|q| crate::codex_approval::questions::items(q, true))
+                        {
+                            for q in questions {
+                                if !text.is_empty() {
+                                    text.push_str("\n\n");
+                                }
+                                text.push_str(&q.question);
+                                for (option, _) in q.options {
+                                    text.push_str("\n- ");
+                                    text.push_str(&option);
+                                }
+                            }
+                        }
+                        self.phased_assistant(inner, &text, Some(&key), phase);
                     }
                 }
                 Some("command_execution") => {

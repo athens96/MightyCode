@@ -311,6 +311,10 @@ fn codex_approval_fixture(args: &[String]) {
     say(&json!({"id": turn["id"], "result": {"turn": {"id": "turn-1"}}}).to_string());
     say(&json!({"id": 40, "method": "item/commandExecution/requestApproval", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "cmd-1", "command": "fixture command", "cwd": "C:\\work"}}).to_string());
     check(read()["result"]["decision"] == "accept", "explicit single-call response arrives");
+    if args.iter().any(|a| a == "--ask-card") {
+        say(&json!({"id":41,"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"q1","questions":[{"id":"v","header":"Release","question":"Which?","options":null}]}}).to_string());
+        check(read()["result"]["answers"]["v"]["answers"] == json!(["Preview"]), "question answer arrives");
+    }
     say(&json!({"method": "item/completed", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {"id": "result", "type": "agentMessage", "text": "fixture complete"}}}).to_string());
     say(&json!({"method": "turn/completed", "params": {"threadId": "thread-1", "turn": {"id": "turn-1", "status": "completed"}}})
         .to_string());

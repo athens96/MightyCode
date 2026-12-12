@@ -224,6 +224,13 @@ async fn handle_tool(host: &Arc<Host>, call: &TerminalCall) -> Result<Value, Str
     if !pane_open(host, call) {
         return Err("Agent pane closed.".into());
     }
+    if call.tool == mighty_delegation::agent_io::tools::ASK_USER {
+        let spec: Value = serde_json::from_str(&call.value).map_err(|e| e.to_string())?;
+        let runs = host.runs().ok_or("Agent pane closed.")?;
+        let result = runs.service.manager().ask_user(&call.pane_id, &spec).await.map_err(|e| e.to_string())?;
+        require_active(host, &call.binding)?;
+        return Ok(result);
+    }
     if call.tool == "open_url" {
         return open_url(host, call).await;
     }

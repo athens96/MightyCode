@@ -7,6 +7,9 @@
 //! the writes to the CLI happen under it, in order, and the other callbacks (`consume`, `emit`, `activity`, `warning`, `fail`,
 //! `completed`) run after it is released, in the order C# calls them, so a sink may answer the request it was just handed.
 
+pub(crate) mod questions;
+use crate::questionnaire::UserQuestionAnswer;
+use questions::Question;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
@@ -61,6 +64,7 @@ enum Effect {
 }
 
 struct Pending {
+    question: Option<Question>,
     rpc_id: Value,
     display: ToolPermissionRequest,
     /// MC-38: the request as the CLI sent it, so a later app that takes the run up asks it again ([`CodexApprovalChannel::kept`]).
@@ -356,6 +360,12 @@ impl CodexApprovalChannel {
         }
         let Some(key) = id_key(meta::prop(root, "id")) else { return };
         let Some(response_method) = state.rpc.remove(&key) else { return };
+        if response_method == "turn/steer" {
+            if root.get("error").is_some() || root.get("result").is_none() {
+                effects.push(Effect::Warning(strings::get("permission.error.questionGone")));
+            }
+            return;
+        }
         let result = meta::prop(root, "result").filter(|r| r.is_object());
         let Some(result) = result.filter(|_| meta::prop(root, "error").is_none()) else {
             let detail = meta::prop(root, "error")
@@ -552,6 +562,17 @@ impl CodexApprovalChannel {
             return;
         }
         let Some(item_id) = meta::text(item, "id") else { return };
+        let message_questions = !started
+            && meta::text(item, "type") == Some("agentMessage")
+            && item.get("questions").and_then(Value::as_array).is_some_and(|q| !q.is_empty());
+        if message_questions
+            && (meta::text(parameters, "turnId") != state.turn_id.as_deref()
+                || state.turn_id.is_none()
+                || state.seen.len() >= 2048
+                || !state.seen.insert(format!("message:{item_id}")))
+        {
+            return;
+        }
         if !started {
             let ended: Vec<String> =
                 state.pending.iter().filter(|(_, p)| p.display.tool_use_id == item_id).map(|(id, _)| id.clone()).collect();
@@ -567,6 +588,9 @@ impl CodexApprovalChannel {
             if !started {
                 state.files.remove(item_id);
             }
+        }
+        if message_questions && !self.ask(state, effects, &Value::Null, method, parameters) {
+            effects.push(Effect::Warning(copy::declined_elicitation()));
         }
         if let Some(mapped) = legacy_item(item) {
             Self::legacy(effects, &json!({"type": if started { "item.started" } else { "item.completed" }, "item": mapped}));
@@ -596,8 +620,11 @@ impl CodexApprovalChannel {
             self.reply(raw_id, json!({"permissions": {}, "scope": "turn"}));
             return;
         }
-        if method == "mcpServer/elicitation/request" {
-            self.reply(raw_id, json!({"action": "decline", "content": null, "_meta": null}));
+        if matches!(method, questions::INPUT | questions::FORM) {
+            if !self.ask(state, effects, raw_id, method, parameters) {
+                self.decline(raw_id, method);
+                effects.push(Effect::Warning(copy::declined_elicitation()));
+            }
             return;
         }
         let command = method == "item/commandExecution/requestApproval";
@@ -691,7 +718,7 @@ impl CodexApprovalChannel {
         value.reason = Some(reason_text);
         value.can_allow = can_allow;
         let frame = json!({"id": raw_id, "method": method, "params": parameters});
-        state.pending.insert(value.id.clone(), Pending { rpc_id: raw_id.clone(), display: value.clone(), frame });
+        state.pending.insert(value.id.clone(), Pending { question: None, rpc_id: raw_id.clone(), display: value.clone(), frame });
         effects.push(Effect::Activity(value.clone(), "waiting".into()));
         effects.push(Effect::Emit(value));
     }
@@ -713,7 +740,7 @@ impl CodexApprovalChannel {
                     used += frame.len();
                     requests.push(Value::String(frame));
                 } else if let Some(ask) = state.pending.shift_remove(&id) {
-                    self.reply(&ask.rpc_id, json!({"decision": "decline"}));
+                    self.decline(&ask.rpc_id, ask.frame["method"].as_str().unwrap_or(""));
                     effects.push(Effect::Warning(strings::get("run.notice.keptRequestDeclined")));
                 }
             }
@@ -779,10 +806,70 @@ impl CodexApprovalChannel {
                 if state.closed {
                     break;
                 }
-                self.receive_frame(&mut state, &mut effects, &root);
+                if root.get("method").and_then(Value::as_str) == Some("item/completed") {
+                    // Reopen the card without replaying an old transcript entry.
+                    let params = &root["params"];
+                    if state.thread_id.is_some()
+                        && state.turn_id.is_some()
+                        && meta::text(params, "threadId") == state.thread_id.as_deref()
+                        && meta::text(params, "turnId") == state.turn_id.as_deref()
+                        && let Some(id) = meta::text(&params["item"], "id")
+                        && state.seen.insert(format!("message:{id}"))
+                    {
+                        self.ask(&mut state, &mut effects, &Value::Null, "item/completed", params);
+                    }
+                } else {
+                    self.receive_frame(&mut state, &mut effects, &root);
+                }
             }
         }
         self.run(effects);
+    }
+
+    fn ask(&self, state: &mut State, effects: &mut Vec<Effect>, rpc_id: &Value, method: &str, parameters: &Value) -> bool {
+        if state.pending.len() >= MAXIMUM_PENDING {
+            return false;
+        }
+        let Some((question, display)) = Question::read(method, parameters, &self.request.session_id) else { return false };
+        let mut frame = json!({"method":method,"params":parameters});
+        if !rpc_id.is_null() {
+            frame["id"] = rpc_id.clone();
+        } else {
+            // A restored asynchronous card must not replay the assistant's prose.
+            frame["params"]["item"]["text"] = json!("");
+        }
+        state
+            .pending
+            .insert(display.id.clone(), Pending { rpc_id: rpc_id.clone(), display: display.clone(), frame, question: Some(question) });
+        effects.push(Effect::Emit(display));
+        true
+    }
+
+    fn decline(&self, id: &Value, method: &str) {
+        match method {
+            questions::FORM => self.reply(id, json!({"action":"decline","content":null,"_meta":null})),
+            questions::INPUT => self.reply(id, json!({"answers":{}})),
+            "item/completed" => (),
+            _ => self.reply(id, json!({"decision":"decline"})),
+        }
+    }
+
+    pub fn answer_questions(&self, id: &str, answers: &IndexMap<String, UserQuestionAnswer>) -> Result<()> {
+        let mut state = lock(&self.state);
+        let gone = || RunError::State(copy::already_settled());
+        let ask = state.pending.get(id).filter(|_| !state.closed).ok_or_else(gone)?;
+        let question = ask.question.as_ref().ok_or_else(gone)?;
+        let result = question.result(&ask.display, answers)?;
+        let ask = state.pending.shift_remove(id).ok_or_else(gone)?;
+        if ask.rpc_id.is_null() {
+            let params = json!({"threadId":state.thread_id,"expectedTurnId":state.turn_id,"input":[{"type":"text","text":result,"text_elements":[]}]});
+            self.call(&mut state, "turn/steer", params);
+        } else {
+            self.reply(&ask.rpc_id, result);
+        }
+        drop(state);
+        self.run(vec![Effect::Emit(ToolPermissionRequest { state: "answered".into(), ..ask.display })]);
+        Ok(())
     }
 
     /// `Respond`: 이번만 허용 / 거부 for one waiting request; only the single displayed command or diff is granted.
@@ -797,7 +884,11 @@ impl CodexApprovalChannel {
                 return Err(RunError::State(copy::cannot_allow()));
             }
             let Some(ask) = state.pending.shift_remove(id) else { return Err(RunError::State(copy::already_settled())) };
-            self.reply(&ask.rpc_id, json!({"decision": if allow { "accept" } else { "decline" }}));
+            if ask.question.is_some() {
+                self.decline(&ask.rpc_id, ask.frame["method"].as_str().unwrap_or(""));
+            } else {
+                self.reply(&ask.rpc_id, json!({"decision": if allow { "accept" } else { "decline" }}));
+            }
             let value = ToolPermissionRequest { state: if allow { "allowed" } else { "denied" }.into(), ..ask.display };
             effects.push(Effect::Activity(value.clone(), if allow { "running" } else { "error" }.into()));
             effects.push(Effect::Emit(value));

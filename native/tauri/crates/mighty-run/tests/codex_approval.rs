@@ -316,7 +316,7 @@ async fn actual_run_manager_protocol() {
     let directory = common::temp("codex-approval");
     let workspace =
         Workspace { id: Some("workspace".into()), path: Some(directory.to_string_lossy().into_owned()), ..Workspace::default() };
-    let catalog = common::fake_catalog(&["--codex-approval-fixture"]);
+    let catalog = common::fake_catalog(&["--codex-approval-fixture", "--ask-card"]);
     let resolved = workspace.clone();
     let resolve: mighty_run::manager::ResolveWorkspace = Arc::new(move |_| {
         let workspace = resolved.clone();
@@ -332,7 +332,17 @@ async fn actual_run_manager_protocol() {
         seen.lock().unwrap().push(value.clone());
         if value.state == "pending" {
             let manager = answer.get().and_then(Weak::upgrade).expect("the manager");
-            manager.respond_to_tool_permission("codex-pane", &value.id, true).unwrap();
+            if value.can_answer_questions {
+                manager
+                    .answer_questionnaire(
+                        "codex-pane",
+                        &value.id,
+                        &indexmap::IndexMap::from([("Which?".into(), UserQuestionAnswer::new(&[], Some("Preview")))]),
+                    )
+                    .unwrap();
+            } else {
+                manager.respond_to_tool_permission("codex-pane", &value.id, true).unwrap();
+            }
         }
     }));
     let manager = Arc::new(RunManager::new(catalog.clone(), options));
@@ -351,6 +361,7 @@ async fn actual_run_manager_protocol() {
     let all = events.lock().unwrap().clone();
     let texts: Vec<String> = all.iter().filter_map(|e| e.entry.as_ref().and_then(|l| l.text.clone())).collect();
     assert_eq!(ended().as_deref(), Some("completed"), "real child app-server exchange must complete: {}", texts.join(" / "));
+    assert!(requests.lock().unwrap().iter().any(|r| r.state == "answered"));
     assert!(requests.lock().unwrap().iter().any(|r| r.state == "allowed"), "RunManager routes the UI decision to the active Codex channel");
     assert!(
         all.iter().any(|e| e.kind == "resume" && e.resume_id.as_deref() == Some("thread-1")),
@@ -361,4 +372,175 @@ async fn actual_run_manager_protocol() {
     assert!(matches!(headless.start(request(None)).await, Err(RunError::State(_))), "Stale or unsupported consent was accepted.");
     headless.dispose().await;
     common::remove_when_free(&directory).await;
+}
+
+use mighty_run::questionnaire::UserQuestionAnswer;
+fn ask_input(f: &Fixture, id: i32) {
+    f.channel.receive(
+        &json!({"id":id,"method":"item/tool/requestUserInput","params":{
+            "threadId":"thread-1","turnId":"turn-1","itemId":"input-1","isBlocking":true,
+            "questions":[{"id":"which","header":"Release","question":"Version?","isSecret":false,"isOther":false,
+                "options":[{"label":"Preview","description":"Private"},{"label":"Stable","description":"Public"}]},
+                {"id":"name","header":"Name","question":"Title?","options":null}]
+        }})
+        .to_string(),
+    );
+}
+
+#[test]
+fn codex_questions_survive_resume_and_answers_are_bound_to_the_original_keys() {
+    let f = Fixture::new(None);
+    f.ready();
+    ask_input(&f, 50);
+    let req = f.last_request();
+    assert!(req.can_answer_questions && !req.can_allow);
+    assert_eq!(req.tool_name, "AskUserQuestion");
+    assert!(f.channel.respond(&req.id, true).is_err());
+    let resumed = Fixture::new(None);
+    resumed.channel.restore(&f.channel.kept(65536));
+    let id = resumed.last_request().id;
+    assert!(resumed.channel.answer_questions(&id, &Default::default()).is_err());
+    let mut answers = indexmap::IndexMap::from([
+        ("Title?".into(), UserQuestionAnswer::new(&[], Some("My app"))),
+        ("Version?".into(), UserQuestionAnswer::new(&[], Some("invented"))),
+    ]);
+    assert!(resumed.channel.answer_questions(&id, &answers).is_err());
+    assert!(resumed.writes().is_empty());
+    answers.insert("Version?".into(), UserQuestionAnswer::new(&["Stable"], None));
+    resumed.channel.answer_questions(&id, &answers).unwrap();
+    assert_eq!(resumed.last(), json!({"id":50,"result":{"answers":{"which":{"answers":["Stable"]},"name":{"answers":["My app"]}}}}));
+    assert_eq!(resumed.last_request().state, "answered");
+    assert!(resumed.channel.answer_questions(&id, &answers).is_err());
+}
+
+#[test]
+fn codex_questions_decline_resolve_or_expire_without_consent() {
+    let f = Fixture::new(None);
+    f.ready();
+    ask_input(&f, 51);
+    f.channel.respond(&f.last_request().id, false).unwrap();
+    assert_eq!(f.last()["result"], json!({"answers":{}}));
+    ask_input(&f, 52);
+    f.notice("serverRequest/resolved", json!({"threadId":"thread-1","requestId":52}));
+    assert_eq!(f.last_request().state, "cancelled");
+    ask_input(&f, 53);
+    f.channel.kept(0);
+    assert_eq!(f.last(), json!({"id":53,"result":{"answers":{}}}));
+    let count = f.requests().len();
+    for (id, turn, secret) in [(54, "turn-1", true), (55, "old", false)] {
+        f.channel.receive(&json!({"id":id,"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","turnId":turn,"itemId":"item","questions":[{"id":"q","question":"Secret?","isSecret":secret}]}}).to_string());
+    }
+    assert_eq!(f.requests().len(), count);
+}
+
+#[test]
+fn codex_mcp_forms_keep_typed_values_and_decline_unknown_modes() {
+    let f = Fixture::new(None);
+    f.ready();
+    for (id, mode) in [(56, "url"), (57, "form")] {
+        f.channel.receive(&json!({"id":id,"method":"mcpServer/elicitation/request","params":{
+            "threadId":"thread-1","turnId":"turn-1","serverName":"example","mode":mode,"message":"Pick",
+            "requestedSchema":{"type":"object","properties":{"channel":{"type":"string","enum":["stable","preview"],"enumNames":["Stable","Preview"]}}}
+        }}).to_string());
+        if id == 56 {
+            assert_eq!(f.last()["result"]["action"], "decline");
+            assert!(f.requests().is_empty());
+        }
+    }
+    let id = f.last_request().id;
+    f.channel.answer_questions(&id, &indexmap::IndexMap::from([("Pick".into(), UserQuestionAnswer::new(&["Stable"], None))])).unwrap();
+    assert_eq!(f.last()["result"], json!({"action":"accept","content":{"channel":"stable"},"_meta":null}));
+}
+
+#[test]
+fn async_agent_questions_steer_only_the_current_turn() {
+    let f = Fixture::new(None);
+    f.ready();
+    f.notice(
+        "item/completed",
+        json!({"threadId":"thread-1","turnId":"turn-1","item":{"type":"agentMessage","id":"a1",
+        "text":"","questions":[{"title":"Continue?","options":["Yes","No"]}]}}),
+    );
+    let id = f.last_request().id;
+    f.channel.answer_questions(&id, &indexmap::IndexMap::from([("Continue?".into(), UserQuestionAnswer::new(&["No"], None))])).unwrap();
+    let sent = f.last();
+    assert_eq!(sent["method"], "turn/steer");
+    assert_eq!(sent["params"]["expectedTurnId"], "turn-1");
+    assert_eq!(sent["params"]["input"][0]["text"], "Continue?\nNo");
+    assert!(sent["params"].get("approvalPolicy").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unattended_exec_questions_wait_for_a_person_and_can_be_cancelled() {
+    use mighty_core::model::Workspace;
+    use mighty_run::{RunManager, RunManagerOptions};
+    common::korean();
+    let dir = common::temp("codex-user-question");
+    let record = dir.join("fake").to_string_lossy().into_owned();
+    let catalog = common::fake_catalog(&["--fake-cli", "codex", &record, "--hold-run"]);
+    let workspace = Workspace { id: Some("workspace".into()), path: Some(dir.to_string_lossy().into_owned()), ..Workspace::default() };
+    let mut options = RunManagerOptions::new(
+        "",
+        Arc::new(move |_| {
+            let ws = workspace.clone();
+            Box::pin(async move { Ok(ws) })
+        }),
+        Arc::new(|_| {}),
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    options.permission_requested = Some(Arc::new(move |value| {
+        let _ = tx.send(value);
+    }));
+    let manager = Arc::new(RunManager::new(catalog, options));
+    let mut req = StartRunRequest::new("exec-pane", "workspace", "claude", "run")
+        .with_provider("codex")
+        .with_settings(RunSettings { permission_mode: "fullAccess".into(), ..RunSettings::default() });
+    req.unattended = true;
+    manager.start(req).await.unwrap();
+    let ask = || {
+        let m = manager.clone();
+        tokio::spawn(async move { m.ask_user("exec-pane", &json!({"questions":[{"title":"Ship?","options":["Preview","Wait"]}]})).await })
+    };
+    let wait = ask();
+    let first = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await.unwrap().unwrap();
+    assert!(first.can_answer_questions && !first.can_allow);
+    assert!(!wait.is_finished());
+    assert!(manager.respond_to_tool_permission("exec-pane", &first.id, true).is_err());
+    assert!(manager.ask_user("exec-pane", &json!({"requestId":"stale"})).await.is_err());
+    manager
+        .answer_questionnaire(
+            "exec-pane",
+            &first.id,
+            &indexmap::IndexMap::from([("Ship?".into(), UserQuestionAnswer::new(&["Wait"], None))]),
+        )
+        .unwrap();
+    assert_eq!(wait.await.unwrap().unwrap(), json!({"status":"answered","answers":[{"title":"Ship?","answer":"Wait"}]}));
+    assert_eq!(rx.recv().await.unwrap().state, "answered");
+    let wait = ask();
+    let second = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await.unwrap().unwrap();
+    manager.respond_to_tool_permission("exec-pane", &second.id, false).unwrap();
+    assert_eq!(wait.await.unwrap().unwrap()["status"], "cancelled");
+    assert!(manager.ask_user("exec-pane", &json!({"requestId":second.id})).await.is_err());
+    assert_eq!(rx.recv().await.unwrap().state, "cancelled");
+    let interrupted = ask();
+    let third = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await.unwrap().unwrap();
+    interrupted.abort();
+    let _ = interrupted.await;
+    manager
+        .answer_questionnaire(
+            "exec-pane",
+            &third.id,
+            &indexmap::IndexMap::from([("Ship?".into(), UserQuestionAnswer::new(&[], Some("Later")))]),
+        )
+        .unwrap();
+    let resumed = manager.ask_user("exec-pane", &json!({"requestId":third.id})).await.unwrap();
+    assert_eq!(resumed["answers"][0]["answer"], "Later");
+    assert_eq!(rx.recv().await.unwrap().state, "answered");
+    let stopped = ask();
+    let last = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await.unwrap().unwrap();
+    manager.stop("exec-pane").await.unwrap();
+    let result = stopped.await.unwrap();
+    assert!(result.is_err() || result.unwrap()["status"] == "cancelled");
+    assert!(manager.respond_to_tool_permission("exec-pane", &last.id, true).is_err());
+    manager.dispose().await;
 }

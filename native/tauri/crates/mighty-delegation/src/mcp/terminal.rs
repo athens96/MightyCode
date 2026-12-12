@@ -151,7 +151,7 @@ impl TerminalServer {
                             out.end_object();
                         }
                         out.end_object();
-                    } else if tool.name == tools::CREATE_BOT || tool.name == tools::UPDATE_BOT {
+                    } else if matches!(tool.name, tools::CREATE_BOT | tools::UPDATE_BOT | tools::ASK_USER) {
                         // MC-65: the bot's spec, an object.
                         out.name("spec");
                         out.begin_object();
