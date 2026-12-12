@@ -184,13 +184,15 @@ async fn drive(host: &Arc<Host>, pane: &str, ws: &str, cdp: &mut Cdp, url: &Url,
     cdp.call(session, "Network.enable", json!({}), deadline).await?;
     cdp.call(session, "Network.setBypassServiceWorker", json!({"bypass":true}), deadline).await?;
     cdp.call(session, "Network.setBlockedURLs", json!({"urls":["file:*"]}), deadline).await?;
+    // Without Page.enable Chrome keeps the script but never runs it in the tab or its frames.
+    cdp.call(session, "Page.enable", json!({}), deadline).await?;
     cdp.call(session, "Page.addScriptToEvaluateOnNewDocument", json!({"source":NO_SOCKETS}), deadline).await?;
     // MC-354: requests are paused for the whole browser, not only the tab, so a shared or service worker's sends get the same
     // origin check and confirm. New workers (and the tab's own dedicated workers) wait until they have lost their sockets.
     cdp.call(None, "Fetch.enable", json!({"patterns":[{"urlPattern":"*"}]}), deadline).await?;
     let attach = json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true});
     cdp.call(None, "Target.setAutoAttach", attach.clone(), deadline).await?;
-    cdp.call(session, "Target.setAutoAttach", attach, deadline).await?;
+    cdp.call(session, "Target.setAutoAttach", attach.clone(), deadline).await?;
     cdp.send(session, "Page.navigate", json!({"url":url.as_str()})).await?;
     while !cdp.closed() && !host.closing() && workspace(host, pane).as_deref() == Some(ws) {
         let Some((from, event, data)) = cdp.next_event(Instant::now() + Duration::from_secs(1)).await else { continue };
@@ -199,6 +201,8 @@ async fn drive(host: &Arc<Host>, pane: &str, ws: &str, cdp: &mut Cdp, url: &Url,
                 let child = data["sessionId"].as_str();
                 if worker(&data["targetInfo"]) {
                     cdp.send(child, "Runtime.evaluate", json!({"expression":NO_SOCKETS})).await?;
+                    // A worker can start workers of its own; they wait here too and lose their sockets the same way.
+                    cdp.send(child, "Target.setAutoAttach", attach.clone()).await?;
                 }
                 if data["waitingForDebugger"] == true {
                     cdp.send(child, "Runtime.runIfWaitingForDebugger", json!({})).await?;
