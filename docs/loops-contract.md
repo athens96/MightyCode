@@ -14,7 +14,8 @@ The pane, worktree, run history, snapshots, loop costs and usage-limit retry acc
 On subsequent turns the driver rebuilds a JSON summary from `loops.json` and the matching record in
 `loop-rounds/<id>.json`. It supplies the goal, criterion texts and statuses, previous run ID, up to 1,200 characters
 of the redacted answer and up to 40 changed paths (240 characters each), including files from earlier runs of the same
-turn. The normal repair or improvement instructions follow. Pending peer notes keep their existing non-authoritative
+turn (also when a pause cut that turn off). The previous run is the newest one whose changes are still in the files: an
+improvement the checks took back is skipped and listed under `revertedRuns`. The normal repair or improvement instructions follow. Pending peer notes keep their existing non-authoritative
 format and delivery tracking. The summary excludes the full conversation and tool output. If the round is missing,
 the goal and criteria remain available.
 

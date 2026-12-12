@@ -3210,15 +3210,29 @@ fn with_handoff(host: &impl LoopHost, record: &LoopRecord, prompt: String) -> St
     if !record.fresh_context {
         return prompt;
     }
-    let Some(run) = record.last_run() else { return prompt };
-    let earlier = record
+    // An improvement the checks took back left no files: the handoff is the newest run whose changes are still there.
+    let reverted: Vec<String> = record
+        .improvements
+        .iter()
+        .filter(|i| i.outcome == ImprovementOutcome::Reverted)
+        .flat_map(|i| i.earlier_runs.iter().chain(&i.run_id).cloned())
+        .collect();
+    let Some(run) = record.run_ids().into_iter().rev().find(|id| !reverted.contains(id)) else { return prompt };
+    // The same turn's earlier runs (a usage limit switched agents), wherever the turn is kept: a finished turn, an improvement, or the
+    // turn a pause cut off.
+    let cut_off = record.cut_off.iter().map(|c| c.runs.iter().collect::<Vec<_>>());
+    let earlier: Vec<String> = record
         .iterations
         .iter()
-        .map(|i| (&i.run_id, &i.earlier_runs))
-        .chain(record.improvements.iter().map(|i| (&i.run_id, &i.earlier_runs)))
-        .find_map(|(id, earlier)| (id.as_ref() == Some(&run)).then_some(earlier.as_slice()))
+        .map(|i| i.earlier_runs.iter().chain(&i.run_id).collect::<Vec<_>>())
+        .chain(record.improvements.iter().map(|i| i.earlier_runs.iter().chain(&i.run_id).collect()))
+        .chain(cut_off)
+        .find_map(|ids| match ids.split_last() {
+            Some((last, before)) if **last == run => Some(before.iter().map(|id| (*id).clone()).collect()),
+            _ => None,
+        })
         .unwrap_or_default();
-    let (answer, paths) = host.previous_round(&run, earlier);
+    let (answer, paths) = host.previous_round(&run, &earlier);
     let criteria: Vec<_> = record
         .criteria
         .iter()
@@ -3232,6 +3246,7 @@ fn with_handoff(host: &impl LoopHost, record: &LoopRecord, prompt: String) -> St
         "goal": record.goal,
         "criteria": criteria,
         "previousRun": run,
+        "revertedRuns": reverted,
         "summary": sanitize_note_text(&host.redact(&answer), 1200),
         "changedFiles": paths.iter().take(40).map(|p| sanitize_note_text(&host.redact(p), 240)).collect::<Vec<_>>(),
     });

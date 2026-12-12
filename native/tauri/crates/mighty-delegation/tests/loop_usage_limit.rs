@@ -392,3 +392,50 @@ async fn fresh_repair_receives_only_last_round_and_keeps_limit_costs() {
     assert_eq!(record.run_ids(), ["r1", "r2", "r3"]);
     assert_eq!((record.cost_usd, parts(&record)), (6.0, 6.0));
 }
+
+/// docs/loops-contract.md: the handoff holds "up to 40 changed paths ..., including files from earlier runs of the same turn".
+/// A turn that switched agents once (r2 after r1) and was then paused by the limit goes on after the pause.
+#[tokio::test]
+async fn a_fresh_resume_after_a_pause_keeps_the_turns_earlier_files() {
+    let mut record = sample_record();
+    record.fresh_context = true;
+    // baseline fails; r1 reaches the limit and the loop switches; r2 reaches it too and nothing is left to switch to: paused.
+    let mut host = FakeLoopHost::new(vec![limit("r1", 1.0), limit("r2", 1.0)], vec![vec![fail_check("c1")]], vec![true, false]);
+    drive(&mut host, &mut record, Start::Goal("Fix".into()), &PromptWords::default()).await;
+    assert_eq!(record.state, LoopState::Paused);
+    assert_eq!(record.cut_off.as_ref().map(|c| c.runs.clone()), Some(vec!["r1".to_string(), "r2".to_string()]));
+
+    record.state = LoopState::Running;
+    let mut host = FakeLoopHost::new(vec![done("r3", 1.0)], vec![vec![pass_check("c1")]], vec![]);
+    let start = record.resume_start(&PromptWords::default());
+    drive(&mut host, &mut record, start, &PromptWords::default()).await;
+    let resumed = &host.prompts_seen[0];
+    assert!(resumed.contains("r2.rs"), "{resumed}");
+    assert!(resumed.contains("r1.rs"), "the same turn's earlier run r1 changed r1.rs: {resumed}");
+}
+
+/// An improvement that failed the checks is taken back (git restore). The next turn starts a new conversation.
+#[tokio::test]
+async fn a_fresh_handoff_does_not_pass_off_a_reverted_improvement() {
+    let mut record = sample_record();
+    record.fresh_context = true;
+    record.improve = Some(Improve { lenses: vec![Lens::Security, Lens::Correctness], rounds: 1 });
+    let mut host = FakeLoopHost::new(
+        vec![done("r1", 1.0), done("r2", 1.0), done("r3", 1.0)],
+        // baseline fails, r1 passes, the security improvement r2 breaks the check
+        // (a failed check is run a second time before it counts)
+        vec![vec![fail_check("c1")], vec![pass_check("c1")], vec![fail_check("c1")], vec![fail_check("c1")]],
+        vec![],
+    );
+    host.snapshots = VecDeque::from([
+        Some("t1 h0 refs/heads/b".into()), // before the security improvement
+        Some("t2 h0 refs/heads/b".into()), // what r2 left
+        Some("t2 h0 refs/heads/b".into()), // unchanged before the restore
+        Some("t1 h0 refs/heads/b".into()), // before the correctness improvement
+        Some("t1 h0 refs/heads/b".into()), // r3 changed nothing
+    ]);
+    drive(&mut host, &mut record, Start::Goal("Fix".into()), &PromptWords::default()).await;
+    assert_eq!(host.restored.len(), 1, "r2 was taken back");
+    let next = &host.prompts_seen[2];
+    assert!(!next.contains("r2.rs") && next.contains("r1.rs") && next.contains(r#""revertedRuns":["r2"]"#), "{next}");
+}
