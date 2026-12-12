@@ -207,11 +207,16 @@ pub fn follow_run_index(runs: &[MightyGraphRun]) -> Option<usize> {
 
 /// `MightyGraphSupport.RequestOrdinals`: each run's request number, at least 1; notice runs carry the number before them.
 pub fn request_ordinals(runs: &[MightyGraphRun]) -> Vec<i32> {
-    let mut count = 0;
+    request_ordinals_after(runs, 0)
+}
+
+/// [`request_ordinals`] for runs that follow `earlier` requests the caller left out (a window over the pane's newest runs).
+pub fn request_ordinals_after(runs: &[MightyGraphRun], earlier: usize) -> Vec<i32> {
+    let mut count = i32::try_from(earlier).unwrap_or(i32::MAX);
     runs.iter()
         .map(|r| {
             if !r.is_notice() {
-                count += 1;
+                count = count.saturating_add(1);
             }
             count.max(1)
         })

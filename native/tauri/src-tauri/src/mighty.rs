@@ -149,6 +149,8 @@ fn projection(host: &Arc<Host>, view: &mut View, pane: &Arc<RunSession>) -> Opti
     // The session record's older requests and the history block's words (history.rs, C# `GraphHistoryRuns`).
     let start = view.bridge.graph_start(pane);
     let window;
+    // The requests the window leaves out still count: the first one shown keeps its number in the whole pane.
+    let earlier_requests = pane.graph_runs()[..start].iter().filter(|r| !r.is_notice()).count();
     let (pane, older, history) = if start > 0 {
         window = Arc::new(pane.with_windows(0, start));
         (
@@ -204,6 +206,7 @@ fn projection(host: &Arc<Host>, view: &mut View, pane: &Arc<RunSession>) -> Opti
         style,
         animations: true,
         zone: None,
+        earlier_requests,
     };
     let ui = view.panes.get_mut(&id)?;
     Some(project(pane, &mut ui.mighty, &sources, &host.locale))

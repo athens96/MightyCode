@@ -418,6 +418,7 @@ impl World {
             style: None,
             animations: true,
             zone: None,
+            earlier_requests: 0,
         }
     }
 }

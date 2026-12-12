@@ -132,6 +132,7 @@ fn sources<'a>(tails: &'a HashMap<String, Vec<String>>, definitions: &'a Definit
         style: None,
         animations: true,
         zone: None,
+        earlier_requests: 0,
     }
 }
 

@@ -98,6 +98,9 @@ pub struct Sources<'a> {
     pub animations: bool,
     /// The reader's time zone for the session log's clocks; none reads the local one.
     pub zone: Option<chrono::FixedOffset>,
+    /// How many requests the pane holds before the runs shown (the host's 32-run window leaves them out), so each request keeps the
+    /// number it has in the whole pane.
+    pub earlier_requests: usize,
 }
 
 /// A result the projection found not looked through yet (`LookThroughResultFiles`): the host reads the files it names off the page's
@@ -427,7 +430,7 @@ pub fn project(pane: &RunSession, state: &mut MightyPane, sources: &Sources, loc
     let tails = sources.tails;
     let output = |id: &str| tails.get(id).cloned().unwrap_or_default();
     let flow = copy::blocks(&made, shown, fan_out, sources.definitions, &output, locale);
-    let ordinals = support::request_ordinals(runs);
+    let ordinals = support::request_ordinals_after(runs, sources.earlier_requests);
     // Each request block's run, by its node id (the first run that has it), made once rather than looked for again for every block.
     let mut requests: HashMap<String, usize> = HashMap::with_capacity(runs.len());
     for (i, run) in runs.iter().enumerate() {
@@ -595,7 +598,8 @@ fn web_timeline(
 ) -> Vec<WebTimelineGroup> {
     let shown_runs = support::shown_runs(runs, locale);
     let mut groups = vec![];
-    for group in timeline::groups(runs, locale) {
+    for mut group in timeline::groups(runs, locale) {
+        group.ordinal = group.ordinal.saturating_add(i32::try_from(sources.earlier_requests).unwrap_or(i32::MAX));
         let run = &shown_runs[group.run_index];
         let rows = group
             .rows
