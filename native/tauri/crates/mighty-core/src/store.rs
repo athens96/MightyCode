@@ -775,6 +775,11 @@ fn replay_journal_if_present(folder: &Path, id: &str, body: Map<String, Value>, 
 /// Reads the full transcript logs of a cold (`body_on_disk`) pane from `<dir>/sessions/<stem>.json` (plus any `.jsonl` replay)
 /// without mutating any `Store` state or disk files.
 pub fn read_cold_body_logs(dir: &Path, id: &str) -> Option<Vec<LogEntry>> {
+    read_cold_body(dir, id).map(|(logs, _)| logs)
+}
+
+/// The same read, with the pane's diagram runs: what a summary of a closed cold pane needs (its request, answer and changed files).
+pub fn read_cold_body(dir: &Path, id: &str) -> Option<(Vec<LogEntry>, Option<Vec<MightyGraphRun>>)> {
     let folder = dir.join(SESSIONS_DIR);
     let name = body_file_name(id);
     let primary = folder.join(&name);
@@ -787,7 +792,8 @@ pub fn read_cold_body_logs(dir: &Path, id: &str) -> Option<Vec<LogEntry>> {
         return None;
     };
     let (replayed, rev) = replay_journal_if_present(&folder, id, body, revision);
-    Some(PaneBody::from_map(&replayed, rev)?.logs)
+    let body = PaneBody::from_map(&replayed, rev)?;
+    Some((body.logs, body.graph_runs))
 }
 
 /// Reads contiguous incremental `BodyJournalRecord` deltas after `since_rev` for `id` (`MC-13` remote delta sync).

@@ -382,11 +382,12 @@ pub(crate) async fn close_session(host: &Arc<Host>, id: &str) -> Result<(), Stri
     }
     let closed = host.view().snapshot.session(id).cloned();
     let was_bot = closed.as_ref().is_some_and(|p| p.bot.is_some());
-    host.view().update(|state| state.sessions_mut().retain(|pane| pane.id() != id))?;
-    crate::log_window::archive::forget(host, id);
+    // MC-344: summarised before the pane goes, while a cold pane's body file is still on disk.
     if let Some(pane) = closed.as_ref() {
         crate::bot_memory_index::sessions::capture(host, pane);
     }
+    host.view().update(|state| state.sessions_mut().retain(|pane| pane.id() != id))?;
+    crate::log_window::archive::forget(host, id);
     // A worktree pane's worktree goes with it, or is kept on the workspace when work or children are left (W9-I, C# `ClosePane`).
     crate::pane_worktree::after_close(host, id, closed).await;
     // MC-33: the pane's port forwards go with it.
