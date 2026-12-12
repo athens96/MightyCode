@@ -123,7 +123,7 @@ pub(super) async fn open(host: &Arc<Host>, pane: &str) -> Result<(), String> {
         "--disable-quic".into(),
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
         "--disable-session-crashed-bubble".into(),
-        "--app=about:blank".into(),
+        "about:blank".into(),
     ]);
     let mut request = mighty_platform::SpawnRequest::new(&program, args, &profile);
     request.devtools_pipe = true;
