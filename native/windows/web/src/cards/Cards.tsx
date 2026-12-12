@@ -162,7 +162,9 @@ function KeyboardCard({ children }: { children: ReactNode }) {
   }, []);
 
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    event.stopPropagation();
+    // In a dialog (the review panel's request), Esc and Tab are still the dialog's: it closes and keeps the focus inside.
+    const dialogKey = (event.key === 'Escape' || event.key === 'Tab') && !!host.current?.closest('[role=dialog]');
+    if (!dialogKey) event.stopPropagation();
     const target = event.target as HTMLElement;
     if (!target.dataset.answer || target.tagName === 'TEXTAREA') return;
     const list = answers().filter(enabled);

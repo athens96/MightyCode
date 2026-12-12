@@ -96,10 +96,22 @@ export const Conversation = memo(function Conversation({ session }: { session: R
   );
   const shown = usePaneShown();
 
-  const [archive, setArchive] = useState<{ pane: string; anchor: string; rows: LogEntry[]; end: boolean }>();
+  // `window`: the live entries when `anchor` (their first) was seen. A running pane at the 400 cap drops its first entry with each
+  // new one; the dropped entries move to the end of the disk rows, so the loaded page stays and the next read goes on from it.
+  const [archive, setArchive] = useState<{ pane: string; anchor: string; window: readonly LogEntry[]; rows: LogEntry[]; end: boolean }>();
   const [readingDisk, setReadingDisk] = useState(false);
   const anchorId = session.logs[0]?.id;
-  const earlier = archive?.pane === session.id && archive.anchor === anchorId ? archive : undefined;
+  const earlier = useMemo(() => {
+    if (!archive || archive.pane !== session.id || !anchorId) return undefined;
+    if (archive.anchor === anchorId) return archive;
+    const dropped = archive.window.findIndex((entry) => entry.id === anchorId);
+    // Not found: the log was reset or replaced, so the disk rows no longer join it.
+    if (dropped <= 0) return undefined;
+    return { ...archive, anchor: anchorId, window: session.logs, rows: [...archive.rows, ...archive.window.slice(0, dropped)] };
+  }, [archive, session.id, anchorId, session.logs]);
+  useEffect(() => {
+    if (earlier !== archive) setArchive(earlier);
+  }, [earlier, archive]);
   const logs = useMemo(() => earlier ? [...earlier.rows, ...session.logs] : session.logs, [earlier, session.logs]);
   // MC-329: the host's entries older than the window the page holds.
   const logsBefore = session.logsBefore ?? 0;
@@ -110,17 +122,21 @@ export const Conversation = memo(function Conversation({ session }: { session: R
     diskRequest.current++;
     setArchive(undefined);
     setReadingDisk(false);
-  }, [session.id, anchorId, shown]);
+  }, [session.id, shown]);
   const loadDisk = async () => {
     if (!diskAvailable || readingDisk || !anchorId) return;
     const ticket = ++diskRequest.current;
+    const [pane, liveLogs, before] = [session.id, session.logs, logs[0]!.id];
+    const seen = new Set(logs.map((entry) => entry.id));
     setReadingDisk(true);
     try {
-      const rows = await bridge.call<LogEntry[]>('olderLogPage', { paneId: session.id, before: logs[0]!.id });
+      const rows = await bridge.call<LogEntry[]>('olderLogPage', { paneId: pane, before });
       if (ticket !== diskRequest.current || !Array.isArray(rows)) return;
-      const seen = new Set(logs.map((entry) => entry.id));
       const added = rows.filter((entry) => !seen.has(entry.id));
-      setArchive({ pane: session.id, anchor: anchorId, rows: [...added, ...(earlier?.rows ?? [])], end: added.length === 0 });
+      setArchive((prev) => {
+        const base = prev?.pane === pane ? prev : { pane, anchor: anchorId, window: liveLogs, rows: [], end: false };
+        return { ...base, rows: [...added, ...base.rows], end: added.length === 0 };
+      });
     } catch {
       // A transient read failure leaves the previous page available for another try.
     } finally {
