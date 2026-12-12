@@ -283,7 +283,9 @@ export function ProgressPanel({ paneId, progress, onReveal, narrow = false }: { 
       {!collapsed && progress.rows.length > 0 && (
         <div className="flow-outline-rows mighty-progress-rows" ref={rowsRef} data-testid="mighty-progress-rows">
           {progress.rows.map(step => (
-            <ProgressGroup key={progress.requestNodeId + ':' + step.index + ':' + step.nodeId}
+            // A step that began is known by its card, which stays while its request runs (MC-336: its index may move when the request's
+            // oldest calls are let go), so an open step stays open; one not begun yet by its place in the plan.
+            <ProgressGroup key={progress.requestNodeId + ':' + (step.nodeId ?? 'step-' + step.index)}
               step={step} running={progress.running} onReveal={onReveal} />
           ))}
           {progress.hidden > 0 && progress.more && <div className="flow-outline-more" data-testid="mighty-progress-more">{progress.more}</div>}

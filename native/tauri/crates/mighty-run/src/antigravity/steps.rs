@@ -132,9 +132,14 @@ impl AntigravitySteps {
         self.note_activity(index, &text, state)
     }
 
-    /// A tool call or sub-agent start seen again: running until it is done (or failed: the step model has no failed step, so done).
+    /// A tool call or sub-agent start seen again: running until it is done or failed.
     fn note_activity(&mut self, index: i64, text: &str, state: &str) -> bool {
-        self.activity.note(&Activity { key: format!("agy:{index}"), text: text.into(), ended: matches!(state, "DONE" | "ERROR") })
+        self.activity.note(&Activity {
+            key: format!("agy:{index}"),
+            text: text.into(),
+            ended: matches!(state, "DONE" | "ERROR"),
+            failed: state == "ERROR",
+        })
     }
 
     /// A task boundary: its name the current step (the previous one done), its status the words shown while it runs.

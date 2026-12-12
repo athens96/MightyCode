@@ -9,6 +9,7 @@ use mighty_core::Wire;
 use mighty_core::graph::{FlowStep, GraphAgentFigures, MightyGraphAgent, MightyGraphRun};
 use mighty_core::json::JsonOut;
 use mighty_core::model::{LogEntry, RunSession, TodoItem, TodoProgress};
+use mighty_core::normalize;
 use mighty_core::time::DateTimeOffset;
 use mighty_graph::flow::card;
 use mighty_graph::flow::copy;
@@ -526,7 +527,7 @@ fn a_saved_heartbeat_block_is_dropped_and_saved_steps_are_bounded() {
     let mut stepped = run("s", "요청", "completed");
     stepped.provider = Some("claude".into());
     stepped.steps = Some(
-        (0..150)
+        (0..normalize::MAXIMUM_FLOW_STEPS + 50)
             .map(|i| {
                 fstep(
                     &format!("text:{i}"),
@@ -543,7 +544,7 @@ fn a_saved_heartbeat_block_is_dropped_and_saved_steps_are_bounded() {
     let saved = support::normalized(&[stepped], true, &mut budget, None);
     let s = steps_of(&saved[0]);
     check(
-        s.len() == 100 && steps::status(&s[0]) == "pending" && s.iter().all(|x| x.started_at.is_none()),
+        s.len() == normalize::MAXIMUM_FLOW_STEPS && steps::status(&s[0]) == "pending" && s.iter().all(|x| x.started_at.is_none()),
         "as many as a list holds, statuses and times checked",
     );
 }

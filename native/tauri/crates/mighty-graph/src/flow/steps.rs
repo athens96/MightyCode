@@ -3,7 +3,7 @@
 //! recording of a checklist change onto its request's run. The step record itself is `mighty_core::graph::FlowStep`.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use mighty_core::graph::{FlowStep, MightyGraphAgent, MightyGraphRun};
 use mighty_core::locale::Locale;
@@ -261,6 +261,8 @@ pub(super) fn progress_with_details(
         .map(|(offset, step)| {
             let state = match status(step) {
                 "completed" => ProgressState::Done,
+                // MC-336: a tool call that failed.
+                "failed" => ProgressState::Failed,
                 "in_progress" => match state_of(step, &activity, locale).as_str() {
                     "running" => ProgressState::Current,
                     "error" => ProgressState::Failed,
@@ -344,95 +346,13 @@ fn title(index: usize, text: &str, locale: &Locale) -> String {
 
 // ── recording ──
 
-/// MC-121: between a carried task's key and the status it had when its request began.
-const CARRIED_STATUS: char = '\u{1f}';
+pub use mighty_run::flow_steps::{carried_entry, carried_hides};
 
-/// How a task of the checklist a request began with is kept in `steps_carried`: a finished one by its key (as before), an unfinished
-/// one by its key and status, so it stays the earlier request's until this request changes it.
-pub fn carried_entry(key: &str, status: Option<&str>) -> String {
-    match status.unwrap_or("pending") {
-        "completed" => key.to_string(),
-        open => format!("{key}{CARRIED_STATUS}{open}"),
-    }
-}
-
-/// Whether the item `key` in `status` is an earlier request's task, not a step of this one: it was carried finished, or carried
-/// unfinished and still in the status it came with. A step already shown stays.
-pub fn carried_hides(carried: &HashSet<String>, key: &str, status: Option<&str>, shown: bool) -> bool {
-    !shown && (carried.contains(key) || carried.contains(&format!("{key}{CARRIED_STATUS}{}", status.unwrap_or("pending"))))
-}
-
-/// `Record`: a checklist change applied to the request run it names. Each item keeps the times of the step it was; an item that goes in
-/// progress starts now, one that is done ends now. Items `previous` already had are the earlier request's (MC-121: unfinished ones too, until this request changes them), never this one's steps.
+/// `Record`: a checklist change applied to the request run it names (mighty-run's `flow_steps::record`, which the app runs). Each item
+/// keeps the times of the step it was; an item that goes in progress starts now, one that is done ends now. Items `previous` already
+/// had are the earlier request's (MC-121: unfinished ones too, until this request changes them), never this one's steps.
 pub fn record(progress: &TodoProgress, runs: &mut [MightyGraphRun], previous: Option<&TodoProgress>, now: DateTimeOffset) {
-    let Some(run_id) = progress.run_id.as_deref() else { return };
-    let Some(index) = runs.iter().rposition(|r| !r.is_notice() && (r.source_run_id.as_deref() == Some(run_id) || r.id() == run_id)) else {
-        return;
-    };
-    let mut run = runs[index].clone();
-    if run.steps.is_none() {
-        let carried: Vec<String> = match previous {
-            Some(before) if before.run_id.as_deref() != Some(run_id) => {
-                before.items.iter().flatten().map(|i| carried_entry(&item_key(i), i.status.as_deref())).collect()
-            }
-            _ => vec![],
-        };
-        run.steps_carried = (!carried.is_empty()).then_some(carried);
-    }
-    let skip: HashSet<String> = run.steps_carried.iter().flatten().cloned().collect();
-    let mut old: HashMap<String, FlowStep> = HashMap::new();
-    for step in run.steps.iter().flatten() {
-        old.entry(key(step).to_string()).or_insert_with(|| step.clone());
-    }
-    let now_stamp = stamp(&now);
-    // The latest a step ended before this change: where a step marked done without going in progress began.
-    let mut ends: Vec<String> = run.steps.iter().flatten().filter_map(|s| s.ended_at.clone()).collect();
-    ends.sort_by_key(|e| time::parse(Some(e)).map_or(i64::MIN, |t| t.utc_ticks()));
-    let mut last_end = ends.pop();
-    let first_root = run.root_entries().first().and_then(|e| e.timestamp.clone());
-    let mut next = vec![];
-    for item in progress.items.iter().flatten() {
-        let item_key = item_key(item);
-        if carried_hides(&skip, &item_key, item.status.as_deref(), old.contains_key(&item_key)) {
-            continue;
-        }
-        let mut step = old.get(&item_key).cloned().unwrap_or_else(|| FlowStep {
-            key: Some(item_key.clone()),
-            content: item.content.clone(),
-            active_form: None,
-            status: Some("pending".into()),
-            started_at: None,
-            ended_at: None,
-        });
-        step.content = Some(item.content.clone().unwrap_or_default());
-        step.active_form = item.active_form.clone();
-        let item_status = item.status.as_deref().unwrap_or("pending");
-        match item_status {
-            "in_progress" => {
-                if step.started_at.is_none() || status(&step) == "pending" {
-                    step.started_at = Some(now_stamp.clone());
-                }
-                step.ended_at = None;
-            }
-            "completed" => {
-                if step.started_at.is_none() {
-                    step.started_at = Some(last_end.clone().or_else(|| first_root.clone()).unwrap_or_else(|| now_stamp.clone()));
-                }
-                if step.ended_at.is_none() {
-                    step.ended_at = Some(now_stamp.clone());
-                    last_end = Some(now_stamp.clone());
-                }
-            }
-            _ => {
-                step.started_at = None;
-                step.ended_at = None;
-            }
-        }
-        step.status = Some(item_status.into());
-        next.push(step);
-    }
-    run.steps = Some(next);
-    runs[index] = run;
+    mighty_run::flow_steps::record(progress, runs, previous, now);
 }
 
 /// `RecordSteps`: a checklist change of the main session's (a `todos` event's checklist), kept on the request it belongs to. Read before
@@ -598,8 +518,10 @@ pub fn card_held(step: usize, index: usize, runs: &[MightyGraphRun], held: &[&Lo
 
 /// `State`: the state a step's card shows: done as the list says; in progress, the state of its activity.
 pub fn state_of(step: &FlowStep, activity: &[&MightyGraphRun], locale: &Locale) -> String {
-    if status(step) == "completed" {
-        return "completed".into();
+    match status(step) {
+        "completed" => return "completed".into(),
+        "failed" => return "error".into(),
+        _ => {}
     }
     if activity.iter().any(|r| !support::layout_terminal(r.status())) {
         return "running".into();

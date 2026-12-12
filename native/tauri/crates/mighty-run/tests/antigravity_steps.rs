@@ -57,7 +57,7 @@ const PROBE: [&str; 12] = [
     r#"{"event":"result","result":{"conversation_id":"adc2a13e-6bd7-4119-baec-2514162788e3","status":"SUCCESS","response":"","num_turns":1}}"#,
 ];
 
-/// "each tool call is a step in the app's words, running until it ends; a refused one ends too; the request, the text and the result
+/// "each tool call is a step in the app's words, running until it ends; a refused one ends failed (MC-336); the request, the text and the result
 /// are no steps".
 #[test]
 fn the_agents_tool_calls_are_the_steps_without_a_checklist() {
@@ -73,8 +73,8 @@ fn the_agents_tool_calls_are_the_steps_without_a_checklist() {
         shown(seen[10].as_ref().unwrap()),
         pairs(&[
             ("파일 읽기 · calc.py", "completed"),
-            ("명령 · ls -la /tmp/agy-probe/work", "completed"),
-            ("파일 수정 · calc.py", "completed"),
+            ("명령 · ls -la /tmp/agy-probe/work", "failed"),
+            ("파일 수정 · calc.py", "failed"),
             ("파일 쓰기 · test_calc.py", "completed"),
             ("파일 쓰기 · README.md", "in_progress"),
         ]),
@@ -346,7 +346,7 @@ async fn the_runner_sends_an_antigravity_runs_steps() {
     let checklists: Vec<TodoProgress> =
         events.lock().unwrap().iter().filter(|e| e.kind == "todos").filter_map(|e| e.todos.clone()).collect();
     let last = checklists.last().expect("a todos event");
-    assert_eq!(shown(last), pairs(&[("명령 · echo hi", "completed")]), "the refused command is a done step");
+    assert_eq!(shown(last), pairs(&[("명령 · echo hi", "failed")]), "the refused command is a failed step");
     assert_eq!(last.run_id.as_deref(), Some("run-1"), "on the request's run");
     common::remove_when_free(&directory).await;
 }

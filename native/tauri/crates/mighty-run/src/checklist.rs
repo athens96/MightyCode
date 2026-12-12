@@ -153,15 +153,17 @@ pub fn is_activity(item: &TodoItem) -> bool {
     item.id.as_deref().is_some_and(|id| id.starts_with(ACTIVITY_ID))
 }
 
-/// One step of the main agent's work: its key (a tool call's id), its words and whether it ended.
+/// One step of the main agent's work: its key (a tool call's id), its words, whether it ended and whether it failed (MC-336: a
+/// command that exited non-zero, a call that errored or was declined).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Activity {
     pub key: String,
     pub text: String,
     pub ended: bool,
+    pub failed: bool,
 }
 
-/// The main agent's tool calls in order, each running until it ended (a failed call ends too: the step model has no failed step).
+/// The main agent's tool calls in order, each running until it ended; one that failed stays `failed`.
 #[derive(Debug, Clone, Default)]
 pub struct ActivityList {
     items: Vec<TodoItem>,
@@ -179,18 +181,23 @@ impl ActivityList {
     /// A call seen (again); whether the list changed.
     pub fn note(&mut self, activity: &Activity) -> bool {
         let id = format!("{ACTIVITY_ID}{}", activity.key);
-        let status = if activity.ended { "completed" } else { "in_progress" };
+        let status = match (activity.ended, activity.failed) {
+            (true, true) => "failed",
+            (true, false) => "completed",
+            _ => "in_progress",
+        };
+        let ended = |item: &TodoItem| matches!(item.status.as_deref(), Some("completed" | "failed"));
         if let Some(item) = self.items.iter_mut().find(|i| i.id.as_deref() == Some(id.as_str())) {
             // A later update may name what the call works on (opencode announces a call before its input); one that names less
             // does not take the name back.
-            let named = item.status.as_deref() != Some("completed")
+            let named = !ended(item)
                 && !activity.text.is_empty()
                 && item.content.as_deref() != Some(activity.text.as_str())
                 && (activity.text.contains(" · ") || !item.content.as_deref().unwrap_or("").contains(" · "));
             if named {
                 item.content = Some(activity.text.clone());
             }
-            if item.status.as_deref() == Some("completed") || item.status.as_deref() == Some(status) {
+            if ended(item) || item.status.as_deref() == Some(status) {
                 return named;
             }
             item.status = Some(status.into());
@@ -200,7 +207,7 @@ impl ActivityList {
             return false;
         }
         if self.items.len() >= MAXIMUM_STEPS {
-            let oldest = self.items.iter().position(|i| i.status.as_deref() == Some("completed")).unwrap_or(0);
+            let oldest = self.items.iter().position(ended).unwrap_or(0);
             self.items.remove(oldest);
         }
         self.items.push(todo_item(&activity.text, status, None, Some(&id)));
@@ -224,6 +231,8 @@ pub fn codex_activity(frame: &Value) -> Option<Activity> {
     let id = meta::text(item, "id").filter(|i| !i.is_empty())?;
     let status = meta::text(item, "status").unwrap_or("");
     let ended = kind == "item.completed" || matches!(status, "completed" | "failed" | "declined");
+    let failed =
+        matches!(status, "failed" | "declined") || meta::prop(item, "exit_code").and_then(Value::as_i64).is_some_and(|code| code != 0);
     let text = match meta::text(item, "type")? {
         "command_execution" => with_detail(&strings::get("antigravity.permission.kind.command"), &shell_line(meta::text(item, "command")?)),
         "file_change" => {
@@ -245,7 +254,7 @@ pub fn codex_activity(frame: &Value) -> Option<Activity> {
         "web_search" => with_detail(&strings::get("permission.tool.webSearch"), meta::text(item, "query").unwrap_or("")),
         _ => return None,
     };
-    Some(Activity { key: format!("codex:{id}"), text, ended })
+    Some(Activity { key: format!("codex:{id}"), text, ended, failed })
 }
 
 /// A shell wrapper's line (`/bin/zsh -lc 'ls -la'`, Codex's form) as the command it runs.
@@ -279,6 +288,7 @@ pub fn acp_activity(frame: &Value) -> Option<Activity> {
     }
     let id = meta::text(update, "toolCallId").filter(|i| !i.is_empty())?;
     let ended = matches!(meta::text(update, "status"), Some("completed" | "failed"));
+    let failed = meta::text(update, "status") == Some("failed");
     let (kind, title) = (meta::text(update, "kind"), meta::text(update, "title"));
     let named = crate::acp::titled_tool(title).map(|t| t.to_lowercase());
     if named.as_deref().is_some_and(plan_tool) || meta::text(update, "name").is_some_and(|n| plan_tool(&n.to_lowercase())) {
@@ -286,7 +296,7 @@ pub fn acp_activity(frame: &Value) -> Option<Activity> {
     }
     // An update that says nothing of itself only moves a step already seen.
     if kind.is_none() && title.is_none() && meta::prop(update, "rawInput").is_none() {
-        return Some(Activity { key: format!("acp:{id}"), text: String::new(), ended });
+        return Some(Activity { key: format!("acp:{id}"), text: String::new(), ended, failed });
     }
     if kind == Some("think") {
         return None;
@@ -314,7 +324,7 @@ pub fn acp_activity(frame: &Value) -> Option<Activity> {
         };
         text = with_detail(&text, detail);
     }
-    Some(Activity { key: format!("acp:{id}"), text, ended })
+    Some(Activity { key: format!("acp:{id}"), text, ended, failed })
 }
 
 /// pi's `tool_execution_start` / `tool_execution_end` (read, bash, edit, write); its question tool is no step.
@@ -329,7 +339,8 @@ pub fn pi_activity(frame: &Value) -> Option<Activity> {
         return None;
     }
     let input = crate::acp::display_input(meta::prop(frame, "args"));
-    Some(Activity { key: format!("pi:{id}"), text: step_text(tool, Some(&input)), ended: kind == "tool_execution_end" })
+    let ended = kind == "tool_execution_end";
+    Some(Activity { key: format!("pi:{id}"), text: step_text(tool, Some(&input)), ended, failed: ended && meta::flag(frame, "isError") })
 }
 
 // ── a step's words ──────────────────────────────────────────────────────────────────────────────────────────────────────

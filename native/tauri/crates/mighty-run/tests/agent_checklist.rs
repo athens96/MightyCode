@@ -123,7 +123,7 @@ fn codex_items_are_the_steps_until_a_plan_replaces_them() {
         pairs(&[
             ("명령 · git status", "completed"),
             ("파일 수정 · calc.py, README.md", "completed"),
-            ("파일 쓰기 · NOTES.md", "completed"),
+            ("파일 쓰기 · NOTES.md", "failed"),
             ("MCP 도구 · github · search_issues", "in_progress"),
             ("웹 검색 · rust 2024 edition", "in_progress"),
         ])
@@ -144,7 +144,7 @@ fn codex_items_are_the_steps_until_a_plan_replaces_them() {
 }
 
 /// opencode 2's own lines (the probe and the recorded fixture): its tool calls are steps, a call's later update names its file, a
-/// refused edit ends; its todowrite call is no step, and its plan replaces the activity.
+/// refused edit ends failed; its todowrite call is no step, and its plan replaces the activity.
 #[test]
 fn opencodes_tool_calls_are_the_steps_until_its_plan() {
     common::korean();
@@ -187,9 +187,9 @@ fn opencodes_tool_calls_are_the_steps_until_its_plan() {
             ("파일 읽기 · opencode2", "completed"),
             ("파일 쓰기 · README.md", "in_progress"),
             ("명령 · npm test", "in_progress"),
-            ("파일 수정 · main.ts", "completed"),
+            ("파일 수정 · main.ts", "failed"),
         ]),
-        "opencode's write is a write, a refused edit ends"
+        "opencode's write is a write, a refused edit ends failed"
     );
     let plan = acp(r#"{"sessionUpdate":"plan","entries":[{"content":"README.md 작성","status":"in_progress","priority":"medium"}]}"#);
     assert_eq!(
@@ -258,7 +258,7 @@ fn pis_tool_events_are_the_steps() {
     assert!(seen[0].is_none() && seen[5].is_none(), "the agent's start and its question are no steps");
     assert_eq!(
         shown(seen[6].as_ref().unwrap()),
-        pairs(&[("파일 읽기 · notes.txt", "completed"), ("명령 · ls -la", "completed"), ("파일 쓰기 · out.md", "in_progress")])
+        pairs(&[("파일 읽기 · notes.txt", "completed"), ("명령 · ls -la", "failed"), ("파일 쓰기 · out.md", "in_progress")])
     );
 }
 

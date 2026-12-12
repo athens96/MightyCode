@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use mighty_core::graph::{FlowStep, MightyGraphRun};
 use mighty_core::model::{RunSession, TodoItem, TodoProgress};
+use mighty_core::normalize;
 use mighty_core::time::{self, DateTimeOffset};
 
 use crate::model::RunEvent;
@@ -90,9 +91,11 @@ pub fn record(progress: &TodoProgress, runs: &mut [MightyGraphRun], previous: Op
         run.steps_carried = (!carried.is_empty()).then_some(carried);
     }
     let skip: HashSet<String> = run.steps_carried.iter().flatten().cloned().collect();
+    // The steps a plan set aside count as the run's own: clearing the plan gives them back with their times (MC-336).
+    let before: Vec<&FlowStep> = run.steps.iter().flatten().chain(run.steps_aside.iter().flatten()).collect();
     let mut old: HashMap<String, FlowStep> = HashMap::new();
-    for step in run.steps.iter().flatten() {
-        old.entry(step.key.clone().unwrap_or_default()).or_insert_with(|| step.clone());
+    for step in &before {
+        old.entry(step.key.clone().unwrap_or_default()).or_insert_with(|| (*step).clone());
     }
     let now_text = stamp(now);
     // The latest a step ended before this change: where a step marked done without going in progress began.
@@ -123,9 +126,15 @@ pub fn record(progress: &TodoProgress, runs: &mut [MightyGraphRun], previous: Op
                 }
                 step.ended_at = None;
             }
-            Some("completed") => {
+            Some("completed" | "failed") => {
+                // A tool call first seen ended ran up to now (Codex sends a file change only as it completes), after what was said
+                // before it; a plan's step marked done without going in progress began where the last one ended.
                 if step.started_at.is_none() {
-                    step.started_at = Some(last_end.clone().or_else(|| first_root.clone()).unwrap_or_else(|| now_text.clone()));
+                    step.started_at = Some(if is_activity(&step) {
+                        now_text.clone()
+                    } else {
+                        last_end.clone().or_else(|| first_root.clone()).unwrap_or_else(|| now_text.clone())
+                    });
                 }
                 if step.ended_at.is_none() {
                     step.ended_at = Some(now_text.clone());
@@ -140,8 +149,48 @@ pub fn record(progress: &TodoProgress, runs: &mut [MightyGraphRun], previous: Op
         step.status = item.status.clone();
         next.push(step);
     }
-    run.steps = Some(next);
+    // MC-336: a tool call the list no longer holds stays the request's. The checklist keeps only its newest 100 items, so the oldest
+    // calls stay where they were; a plan replaces them, so they wait aside until the plan is cleared.
+    let listed: HashSet<&str> = next.iter().filter_map(|s| s.key.as_deref()).collect();
+    let mut seen = HashSet::new();
+    let dropped: Vec<(usize, FlowStep)> = before
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| is_activity(s) && !listed.contains(s.key.as_deref().unwrap_or("")) && seen.insert(s.key.clone()))
+        .map(|(at, s)| (at, (*s).clone()))
+        .collect();
+    if next.iter().any(is_activity) {
+        let order: HashMap<&str, usize> = before.iter().enumerate().filter_map(|(at, s)| Some((s.key.as_deref()?, at))).collect();
+        let mut dropped = dropped.into_iter().peekable();
+        let mut merged = Vec::with_capacity(next.len() + dropped.len());
+        for step in next {
+            if let Some(&at) = step.key.as_deref().and_then(|k| order.get(k)) {
+                while let Some((_, earlier)) = dropped.next_if(|(was, _)| *was < at) {
+                    merged.push(earlier);
+                }
+            }
+            merged.push(step);
+        }
+        merged.extend(dropped.map(|(_, s)| s));
+        while merged.len() > normalize::MAXIMUM_FLOW_STEPS {
+            let oldest = merged.iter().position(|s| is_activity(s) && matches!(s.status.as_deref(), Some("completed" | "failed")));
+            merged.remove(oldest.unwrap_or(0));
+        }
+        run.steps = Some(merged);
+        run.steps_aside = None;
+    } else {
+        if !dropped.is_empty() {
+            let keep = dropped.len().saturating_sub(normalize::MAXIMUM_FLOW_STEPS);
+            run.steps_aside = Some(dropped.into_iter().skip(keep).map(|(_, s)| s).collect());
+        }
+        run.steps = Some(next);
+    }
     runs[index] = run;
+}
+
+/// Whether `step` is one of the main agent's tool calls (`checklist::ACTIVITY_ID`), not a plan's item.
+pub fn is_activity(step: &FlowStep) -> bool {
+    step.key.as_deref().and_then(|k| k.strip_prefix("id:")).is_some_and(|id| id.starts_with(crate::checklist::ACTIVITY_ID))
 }
 
 /// `FlowSteps.RecordSteps`: a checklist change of the main session's, kept on the request it belongs to. Read before the pane's

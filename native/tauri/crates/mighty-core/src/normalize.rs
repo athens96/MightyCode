@@ -1398,32 +1398,13 @@ pub fn graph_runs(values: &[MightyGraphRun], restoring: bool, budget: &mut i64, 
             *budget -= text.len() as i64 * 2;
         }
         r.root_entries = Some(limited_entries(run.root_entries.as_deref(), 131_072, restoring, budget, "graph run root entries")?);
-        if r.notice_run != Some(true)
-            && let Some(saved) = &run.steps
-        {
-            let mut steps = vec![];
-            for step in saved.iter().take(100) {
-                let key = step.key.as_deref().ok_or_else(|| null("flow step key"))?;
-                let key = if wire::utf16_len(key) > 1_100 { utf16_prefix(key, 1_100) } else { key.to_string() };
-                let content = bounded(step.content.as_deref(), 1_024, budget, "flow step content")?;
-                let active = match &step.active_form {
-                    Some(form) => Some(bounded(Some(form), 1_024, budget, "flow step form")?),
-                    None => None,
-                };
-                let status = match step.status.as_deref() {
-                    Some(s @ ("pending" | "in_progress" | "completed")) => s.to_string(),
-                    _ => "pending".into(),
-                };
-                steps.push(FlowStep {
-                    key: Some(key),
-                    content: Some(content),
-                    active_form: active,
-                    status: Some(status),
-                    started_at: step.started_at.clone().filter(|t| time::parse(Some(t)).is_some()),
-                    ended_at: step.ended_at.clone().filter(|t| time::parse(Some(t)).is_some()),
-                });
+        if r.notice_run != Some(true) {
+            if let Some(saved) = &run.steps {
+                r.steps = Some(flow_steps(saved, budget)?);
             }
-            r.steps = Some(steps);
+            if let Some(aside) = &run.steps_aside {
+                r.steps_aside = Some(flow_steps(aside, budget)?).filter(|steps| !steps.is_empty());
+            }
         }
         r.steps_carried = run
             .steps_carried
@@ -1751,6 +1732,8 @@ pub fn todo_progress(value: Option<&TodoProgress>) -> Option<TodoProgress> {
             let id = item.id.as_deref().map(|i| activity_clean(Some(i), 128, true)).filter(|i| !i.is_empty());
             let status = match item.status.as_deref() {
                 Some(s @ ("pending" | "in_progress" | "completed")) => s.to_string(),
+                // MC-336: only a tool call can fail; a plan's item has no failed state.
+                Some("failed") if id.as_deref().is_some_and(|i| i.starts_with(&ACTIVITY_STEP[3..])) => "failed".into(),
                 _ => "pending".into(),
             };
             TodoItem { content: Some(content), status: Some(status), active_form: active, id }
@@ -1774,7 +1757,7 @@ pub fn newest_todos(items: Vec<TodoItem>, limit: usize) -> Vec<TodoItem> {
     let mut kept: Vec<TodoItem> = items
         .into_iter()
         .filter(|item| {
-            if over > 0 && item.status.as_deref() == Some("completed") {
+            if over > 0 && matches!(item.status.as_deref(), Some("completed" | "failed")) {
                 over -= 1;
                 return false;
             }
@@ -1785,6 +1768,40 @@ pub fn newest_todos(items: Vec<TodoItem>, limit: usize) -> Vec<TodoItem> {
     kept.drain(..extra);
     kept
 }
+
+/// The most steps a request run keeps (MC-336: a request without a plan has one per tool call, and a finished one stays).
+pub const MAXIMUM_FLOW_STEPS: usize = 500;
+
+/// A run's saved steps, bounded. A tool call's step may have failed (MC-336); a plan's item is pending, in progress or done.
+fn flow_steps(saved: &[FlowStep], budget: &mut i64) -> R<Vec<FlowStep>> {
+    let mut steps = vec![];
+    for step in saved.iter().take(MAXIMUM_FLOW_STEPS) {
+        let key = step.key.as_deref().ok_or_else(|| null("flow step key"))?;
+        let key = if wire::utf16_len(key) > 1_100 { utf16_prefix(key, 1_100) } else { key.to_string() };
+        let content = bounded(step.content.as_deref(), 1_024, budget, "flow step content")?;
+        let active = match &step.active_form {
+            Some(form) => Some(bounded(Some(form), 1_024, budget, "flow step form")?),
+            None => None,
+        };
+        let status = match step.status.as_deref() {
+            Some(s @ ("pending" | "in_progress" | "completed")) => s.to_string(),
+            Some("failed") if key.starts_with(ACTIVITY_STEP) => "failed".into(),
+            _ => "pending".into(),
+        };
+        steps.push(FlowStep {
+            key: Some(key),
+            content: Some(content),
+            active_form: active,
+            status: Some(status),
+            started_at: step.started_at.clone().filter(|t| time::parse(Some(t)).is_some()),
+            ended_at: step.ended_at.clone().filter(|t| time::parse(Some(t)).is_some()),
+        });
+    }
+    Ok(steps)
+}
+
+/// The key of a step that is one of the main agent's tool calls (mighty-run `checklist::ACTIVITY_ID` under `id:`).
+const ACTIVITY_STEP: &str = "id:activity:";
 
 /// `BackgroundTaskTracker.ValidId`.
 fn valid_task_id(value: Option<&str>) -> bool {

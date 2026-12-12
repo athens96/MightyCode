@@ -154,6 +154,32 @@ describe('progress activity groups', () => {
     }
   });
 
+  it('keeps an open step open while calls of its request arrive, even when its index moves (MC-336)', () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    // A long request's open step: its first call's index moves when the request's oldest calls are let go; its card does not.
+    const rows = (index: number, members: number): FlowProgressCopy['rows'] => [
+      { index: 0, nodeId: 'first', text: '로그인 흐름 파악', state: 'done', members: [{ index: 0, nodeId: 'first', text: '1. 명령 · rg login', state: 'done' }] },
+      {
+        index, nodeId: 'tests', text: '재로그인 테스트 검증', state: 'current',
+        members: Array.from({ length: members }, (_, n) => ({ index: index + n, nodeId: 'm' + n, text: `${index + n + 1}. 명령 · cargo test`, state: 'done' as const })),
+      },
+    ];
+    const show = (copy: FlowProgressCopy['rows']) => flushSync(() => root.render(createElement(ServicesContext.Provider,
+      { value: services }, createElement(ProgressPanel, { paneId: 'moving-index', progress: progress({ rows: copy, running: true }), onReveal: () => {} }))));
+    const header = () => [...container.querySelectorAll<HTMLButtonElement>('[data-group]')].find(b => b.textContent?.includes('재로그인 테스트 검증'));
+    try {
+      show(rows(98, 2));
+      flushSync(() => header()?.click());
+      expect(header()?.getAttribute('aria-expanded')).toBe('true');
+      show(rows(97, 3));
+      expect(header()?.getAttribute('aria-expanded')).toBe('true');
+      expect(container.textContent).toContain('100. 명령 · cargo test');
+    } finally {
+      root.unmount();
+    }
+  });
+
   it('uses the shared milestone state, count and bar while hiding the underlying commands', () => {
     const rows: FlowProgressCopy['rows'] = [
       { index: 0, text: '세션 복구 조건 확인', state: 'failed', members: [

@@ -1,8 +1,9 @@
 //! One request-local projection for the desktop panel, companion and mobile. A real checklist is authoritative.
 //! Keep original indices so that expanding a milestone can still reveal the matching graph nodes.
+use super::card;
 use super::steps::{self, ProgressRow, ProgressState};
 use mighty_core::graph::MightyGraphRun;
-use mighty_core::locale::Locale;
+use mighty_core::locale::{self, LANGUAGES, Locale};
 use std::collections::{BTreeMap, HashMap};
 
 struct Update {
@@ -68,6 +69,8 @@ fn command_phase(command: &str) -> &'static str {
         let cmd = cmd.rsplit('/').next().unwrap_or("");
         match cmd {
             "set" | "export" => continue,
+            // Echoes and pauses between the work's own calls stay with that work.
+            "echo" | "printf" | "sleep" | "true" | ":" => return "helper",
             "git" if first == "status" => return "inspect",
             "git" if matches!(first, "diff" | "show" | "log") => return "review",
             "pytest" | "vitest" | "jest" => return "test",
@@ -91,9 +94,10 @@ fn command_phase(command: &str) -> &'static str {
     "tools"
 }
 
-fn classify(text: &str, locale: &Locale) -> &'static str {
+// A step's words are in the language the app had when the call was recorded, not always the one the panel is drawn in.
+fn classify(text: &str) -> &'static str {
     let (label, detail) = text.split_once(" · ").unwrap_or((text, ""));
-    let is = |key| label == locale.get(key);
+    let is = |key: &str| LANGUAGES.iter().any(|language| locale::catalogue(language).get(key).is_some_and(|words| words == label));
     if is("antigravity.permission.kind.command") {
         command_phase(detail)
     } else if is("permission.tool.write") || is("permission.tool.edit") {
@@ -131,36 +135,59 @@ fn title(phase: &str, note: Option<&Update>, target: Option<&str>, locale: &Loca
 /// Between checklist updates, the live line uses the same vocabulary as the milestone list.
 pub(super) fn current_label(run: &MightyGraphRun, raw: &str, prose: bool, locale: &Locale) -> String {
     if prose {
-        return public_update(raw).filter(|note| note.explicit).map_or_else(|| raw.to_string(), |note| note.title);
+        // `raw` lost its marks (`steps::prose`): a bold heading is read from what was said.
+        let said = run
+            .root_entries()
+            .iter()
+            .rev()
+            .find(|e| e.activity.is_none() && e.kind() == "assistant" && steps::prose(card::last_line(e.text())).is_some())
+            .map_or(raw, |e| card::last_line(e.text()));
+        return public_update(said).filter(|note| note.explicit).map_or_else(|| raw.to_string(), |note| note.title);
     }
-    let command = raw.split_once(" -lc ").map_or(raw, |(_, command)| command);
     let phase =
         match run.root_entries().iter().rev().filter_map(|e| e.activity.as_ref()).find(|a| a.kind != "turn").map(|a| a.kind.as_str()) {
             Some("read" | "search") => "inspect",
             Some("edit" | "write") => "edit",
             Some("web") => "web",
-            _ => command_phase(command),
+            Some("command") => match command_phase(raw.split_once(" -lc ").map_or(raw, |(_, command)| command)) {
+                "helper" => "tools",
+                phase => phase,
+            },
+            // A sub-agent's task or another tool's summary is no shell command: it says itself what is under way.
+            _ => return raw.to_string(),
         };
     title(phase, None, subject(run.input()), locale)
 }
 
-fn merge(summary: &mut ProgressRow, row: &ProgressRow) {
+/// A step's state and span from its calls: one under way makes it current; a call that failed makes it failed unless a later call of
+/// the same step finished (it was tried again); its time runs from the first call's start to the last call's end.
+fn settle(summary: &mut ProgressRow, members: &[ProgressRow]) {
     let rank = |s| match s {
-        ProgressState::Failed => 4,
-        ProgressState::Current => 3,
+        ProgressState::Current => 4,
+        ProgressState::Failed => 3,
         ProgressState::Stopped => 2,
         ProgressState::Pending => 1,
         ProgressState::Done => 0,
     };
-    if rank(row.state) > rank(summary.state) {
-        summary.state = row.state;
-    }
-    summary.started_at = [summary.started_at, row.started_at].into_iter().flatten().min_by_key(|t| t.utc_ticks());
+    summary.state = members
+        .iter()
+        .enumerate()
+        .filter(|(at, m)| !(m.state == ProgressState::Failed && members[at + 1..].iter().any(|later| later.state == ProgressState::Done)))
+        .map(|(_, m)| m.state)
+        .max_by_key(|s| rank(*s))
+        .unwrap_or(ProgressState::Done);
+    summary.started_at = members.iter().filter_map(|m| m.started_at).min_by_key(|t| t.utc_ticks());
     summary.ended_at = if matches!(summary.state, ProgressState::Current | ProgressState::Pending) {
         None
     } else {
-        [summary.ended_at, row.ended_at].into_iter().flatten().max_by_key(|t| t.utc_ticks())
+        members.iter().filter_map(|m| m.ended_at).max_by_key(|t| t.utc_ticks())
     };
+}
+
+/// Whether a step may be named for `target`: a file name only names calls that touched it, or the tests, builds and reviews of the
+/// work on it, which name no file of their own.
+fn names(target: &str, phase: &str, text: &str) -> bool {
+    !target.contains('.') || matches!(phase, "test" | "build" | "review") || text.contains(target)
 }
 
 pub(super) fn summarize(
@@ -184,7 +211,8 @@ pub(super) fn summarize(
             Some((time.utc_ticks(), public_update(entry.text())?))
         })
         .collect();
-    let mut target = subject(request.input());
+    // The user's own target names the whole request; one the agent said names only the calls after it, until it says the next.
+    let requested = subject(request.input());
     let mut positions = HashMap::<String, usize>::new();
     let mut prior_phase = None;
     let all = steps::steps(request);
@@ -197,26 +225,30 @@ pub(super) fn summarize(
             continue;
         }
         let note = row.started_at.and_then(|t| notes.range(..=t.utc_ticks()).next_back().map(|(_, n)| n));
-        if target.is_none()
-            && let Some(note) = note
-        {
-            target = subject(&note.title);
-        }
-        let mut phase = classify(steps::content(&all[row.index]), locale);
-        // Unlabelled helper calls during a named phase stay with that work.
-        if phase == "tools" && target.is_some() {
+        let text = steps::content(&all[row.index]);
+        let mut phase = classify(text);
+        // Echoes and pauses during a named phase stay with that work; any other call of no known kind is its own step.
+        if phase == "helper" {
             phase = prior_phase.unwrap_or("tools");
         }
         prior_phase = Some(phase);
+        let named = requested.or_else(|| note.and_then(|n| subject(&n.title)));
+        let target = named.filter(|target| names(target, phase, text));
+        // Nor is it named by the sentence that says that file, unless that sentence is a heading.
+        let note = if named.is_some() && target.is_none() { note.filter(|n| n.explicit) } else { note };
         let label = title(phase, note, target, locale);
         if let Some(&position) = positions.get(&label) {
-            let previous = &mut result[position];
-            merge(previous, &row);
+            let previous = &result[position];
             details.entry(previous.index).or_default().push(row);
         } else {
             positions.insert(label.clone(), result.len());
             result.push(ProgressRow { text: label, ..row.clone() });
             details.insert(row.index, vec![row]);
+        }
+    }
+    for summary in result.iter_mut().filter(|r| automatic(r)) {
+        if let Some(members) = details.get(&summary.index) {
+            settle(summary, members);
         }
     }
     // A tool ending between two calls does not mean that the active goal has finished.

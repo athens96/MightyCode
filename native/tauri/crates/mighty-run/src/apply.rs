@@ -279,6 +279,7 @@ pub fn apply_session(session: &RunSession, event: &RunEvent, now: DateTimeOffset
                 Some(at) => {
                     if run.steps.is_none() {
                         run.steps = runs[at].steps.clone();
+                        run.steps_aside = runs[at].steps_aside.clone();
                     }
                     if run.steps_carried.is_none() {
                         run.steps_carried = runs[at].steps_carried.clone();

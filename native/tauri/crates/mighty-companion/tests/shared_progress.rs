@@ -2,13 +2,13 @@
 use mighty_companion::progress::CompanionProgress;
 use mighty_core::graph::{FlowStep, MightyGraphRun};
 use mighty_core::locale::Locale;
-use mighty_core::model::LogEntry;
+use mighty_core::model::{AgentActivity, LogEntry};
 use mighty_core::time::DateTimeOffset;
 use mighty_graph::flow::copy;
 use mighty_graph::view::mobile;
 
 fn stamp(n: usize) -> String {
-    format!("2026-12-12T00:00:{n:02}Z")
+    format!("2026-12-12T00:{:02}:{:02}Z", n / 60, n % 60)
 }
 
 fn step(id: &str, text: &str, start: usize, status: &str) -> FlowStep {
@@ -18,12 +18,50 @@ fn step(id: &str, text: &str, start: usize, status: &str) -> FlowStep {
         active_form: None,
         status: Some(status.into()),
         started_at: Some(stamp(start)),
-        ended_at: (status == "completed").then(|| stamp(start + 1)),
+        ended_at: matches!(status, "completed" | "failed").then(|| stamp(start + 1)),
     }
 }
 
+fn said(id: &str, text: &str, at: usize) -> LogEntry {
+    LogEntry::new(id.into(), "assistant", text.into(), stamp(at), None)
+}
+
+fn tool(id: &str, kind: &str, name: &str, summary: &str, at: usize) -> LogEntry {
+    let mut entry = LogEntry::new(id.into(), "activity", String::new(), stamp(at), None);
+    entry.activity = Some(AgentActivity {
+        id: id.into(),
+        provider: "claude".into(),
+        kind: kind.into(),
+        state: "running".into(),
+        summary: summary.into(),
+        tool_name: Some(name.into()),
+        output: None,
+        duration_ms: None,
+    });
+    entry
+}
+
+fn request(id: &str, status: &str, input: &str, entries: Vec<LogEntry>, steps: Vec<FlowStep>) -> MightyGraphRun {
+    MightyGraphRun {
+        id: Some(id.into()),
+        status: Some(status.into()),
+        input: Some(input.into()),
+        root_entries: Some(entries),
+        steps: Some(steps),
+        ..Default::default()
+    }
+}
+
+fn texts(page: &copy::ProgressCopy) -> Vec<&str> {
+    page.rows.iter().map(|r| r.text.as_str()).collect()
+}
+
 fn compare(run: &MightyGraphRun) -> copy::ProgressCopy {
-    let locale = Locale::new("ko");
+    compare_in(run, "ko")
+}
+
+fn compare_in(run: &MightyGraphRun, language: &str) -> copy::ProgressCopy {
+    let locale = Locale::new(language);
     let runs = std::slice::from_ref(run);
     let page = copy::progress_of(runs, &locale).swap_remove(run.id()).unwrap();
     let pet = CompanionProgress::newest(runs, 0, DateTimeOffset::now(), &locale).unwrap();
@@ -94,4 +132,115 @@ fn repeated_checks_keep_their_original_graph_links_under_one_goal() {
     assert_ne!(tests.members[0].node_id, tests.members[1].node_id);
     assert_eq!(tests.started_at, tests.members[0].started_at);
     assert_eq!(tests.ended_at, tests.members[1].ended_at);
+}
+
+/// MC-336: a step's words are in the language the app had when the call was recorded; drawn in another, the steps keep their kinds.
+#[test]
+fn steps_recorded_in_one_language_keep_their_kinds_in_another() {
+    let run = request(
+        "s1",
+        "completed",
+        "fix the login",
+        vec![],
+        vec![
+            step("id:activity:codex:1", "명령 · rg login", 1, "completed"),
+            step("id:activity:codex:2", "파일 수정 · login.rs", 3, "completed"),
+            step("id:activity:codex:3", "명령 · cargo test", 5, "completed"),
+            step("id:activity:codex:4", "웹 검색 · rust 2024", 7, "completed"),
+        ],
+    );
+    let ko = compare_in(&run, "ko");
+    let en = compare_in(&run, "en");
+    assert_eq!(texts(&ko), ["관련 코드와 의존 관계 파악", "구현 변경", "테스트로 동작 검증", "외부 자료 확인"]);
+    assert_eq!(
+        texts(&en),
+        ["Trace related code and dependencies", "Update implementation", "Verify behavior with tests", "Check external references"]
+    );
+}
+
+/// MC-336: a target the agent said names the calls after it, not every later step, and a file only names calls that touched it.
+#[test]
+fn a_step_is_not_named_for_a_file_its_calls_never_touched() {
+    let run = request(
+        "s4",
+        "completed",
+        "버그 좀 고쳐줘",
+        vec![said("a", "먼저 `auth.rs`를 살펴보겠습니다.", 0), said("b", "이제 `billing.rs`를 고치고 테스트하겠습니다.", 4)],
+        vec![
+            step("id:activity:codex:1", "명령 · cat auth.rs", 1, "completed"),
+            step("id:activity:codex:2", "파일 수정 · billing.rs", 5, "completed"),
+            step("id:activity:codex:3", "명령 · cargo test -p billing", 7, "completed"),
+        ],
+    );
+    let page = compare(&run);
+    assert_eq!(texts(&page), ["auth.rs 관련 코드와 의존 관계 파악", "billing.rs 구현 변경", "billing.rs 테스트로 동작 검증"]);
+}
+
+/// MC-336: between a plan's steps, the live line names a sub-agent's task or another tool's call in its own words; only a shell
+/// command is read for the kind of work.
+#[test]
+fn the_live_line_classifies_only_shell_commands() {
+    for (kind, name, summary, expected) in [
+        ("agent", "Agent", "make the button blue", "make the button blue"),
+        ("tool", "mcp__slack__post_message", "cat pictures channel", "cat pictures channel"),
+        ("agent", "Agent", "go through the docs and check links", "go through the docs and check links"),
+        ("command", "Bash", "cargo test -p login", "테스트로 동작 검증"),
+    ] {
+        let mut plan = vec![step("text:plan", "버튼 색 바꾸기", 1, "completed"), step("text:plan2", "확인", 9, "pending")];
+        plan[1].started_at = None;
+        let run = request("s6", "running", "fix the button", vec![tool("t1", kind, name, summary, 5)], plan);
+        let page = compare(&run);
+        assert_eq!(page.now.map(|now| now.0).as_deref(), Some(expected), "{name}: {summary}");
+    }
+}
+
+/// MC-336: the live line reads a bold heading as the step list does.
+#[test]
+fn the_live_line_reads_a_bold_heading_as_the_step_list_does() {
+    let run = request(
+        "s7",
+        "running",
+        "fix it",
+        vec![said("a", "**세션 복구 구현** 코드를 고칩니다.", 3)],
+        vec![step("id:activity:codex:1", "명령 · rg login", 1, "completed")],
+    );
+    assert_eq!(compare(&run).now.map(|now| now.0).as_deref(), Some("세션 복구 구현"));
+}
+
+/// MC-336: a push, a delete and an outside service's call are not folded into the test step before them; an echo is.
+#[test]
+fn a_call_of_no_known_kind_is_not_named_for_the_step_before_it() {
+    let run = request(
+        "s5",
+        "completed",
+        "`README.md`를 고쳐줘",
+        vec![],
+        vec![
+            step("id:activity:codex:1", "명령 · npm test", 1, "completed"),
+            step("id:activity:codex:2", "명령 · echo done", 3, "completed"),
+            step("id:activity:codex:3", "명령 · git push origin main", 5, "completed"),
+            step("id:activity:codex:4", "명령 · rm -rf node_modules", 7, "completed"),
+            step("id:activity:codex:5", "MCP 도구 · slack · post_message", 9, "completed"),
+        ],
+    );
+    let page = compare(&run);
+    assert_eq!(texts(&page), ["README.md 테스트로 동작 검증", "개발 도구 실행"]);
+    assert_eq!(page.rows[0].members.len(), 2, "the test and its echo");
+    assert_eq!(page.rows[1].members.len(), 3);
+}
+
+/// MC-336: a failed tool call makes a failed step on the page, the pet and the phone alike, and the count leaves it out.
+#[test]
+fn a_failed_call_is_a_failed_step_on_every_surface() {
+    let run = request(
+        "s8",
+        "completed",
+        "fix the login",
+        vec![],
+        vec![step("id:activity:codex:1", "명령 · rg login", 1, "completed"), step("id:activity:codex:2", "명령 · cargo test", 3, "failed")],
+    );
+    let page = compare(&run);
+    assert_eq!(page.rows[1].state, "failed");
+    assert_eq!(page.rows[1].members[0].state, "failed");
+    assert_eq!(page.count.as_deref(), Some("1/2"));
 }
