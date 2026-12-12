@@ -5510,6 +5510,8 @@
   "botThread.paused": "返信して続ける",
   "botThread.done": "完了",
   "botThread.stopped": "停止",
+  "botThread.readFailed": "ボットの会話を読み込めませんでした。",
+  "botThread.retry": "再試行",
   "botThread.unavailable": "参加ボットと実行状態を確認してください。",
   "botHome.title": "@{handle} のホーム",
   "botHome.needsYou": "あなたを待つもの",

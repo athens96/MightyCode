@@ -5510,6 +5510,8 @@
   "botThread.paused": "계속하려면 답장하세요",
   "botThread.done": "완료",
   "botThread.stopped": "중단됨",
+  "botThread.readFailed": "협업 대화를 불러오지 못했습니다.",
+  "botThread.retry": "다시 시도",
   "botThread.unavailable": "참여 봇과 실행 상태를 확인하세요.",
   "botHome.title": "@{handle} 봇 홈",
   "botHome.needsYou": "나를 기다리는 것",

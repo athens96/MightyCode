@@ -5510,6 +5510,8 @@
   "botThread.paused": "回复以继续",
   "botThread.done": "完成",
   "botThread.stopped": "已停止",
+  "botThread.readFailed": "无法加载机器人对话。",
+  "botThread.retry": "重试",
   "botThread.unavailable": "请检查参与者和运行状态。",
   "botHome.title": "@{handle} 的主页",
   "botHome.needsYou": "等待你处理",

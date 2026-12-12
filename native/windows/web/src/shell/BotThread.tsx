@@ -13,15 +13,15 @@ export function BotThread({ pane, handle }: { pane: string; handle: string }) {
   const { bridge, t } = useServices();
   const bots = useStoreSelector(state => state.shell?.bots);
   const [members, setMembers] = useState([handle]);
-  // undefined needs the initial read; null is a loaded pane without a thread.
-  const [room, setRoom] = useState<Thread | null>();
+  const [room, setRoom] = useState<Thread | null>(null);
+  const [read, setRead] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [task, setTask] = useState('');
-  const [busy, setBusy] = useState(true);
-  const [failed, setFailed] = useState(false);
-  const initial = room === undefined;
+  const [sending, setSending] = useState(false);
+  const [sendFailed, setSendFailed] = useState(false);
+  const busy = sending || read !== 'ready';
   const running = room?.status === 'running';
   useEffect(() => {
-    if (!initial && !running) return;
+    if (read === 'failed' || (read === 'ready' && !running)) return;
     let cancelled = false;
     let timer: number | undefined;
     async function refresh() {
@@ -29,31 +29,30 @@ export function BotThread({ pane, handle }: { pane: string; handle: string }) {
         const result = await bridge.call<Thread | null>('botThread', { paneId: pane });
         if (cancelled) return;
         setRoom(result);
+        setRead('ready');
         if (result) setMembers(result.members);
-        if (running && result?.status === 'running') timer = window.setTimeout(refresh, 1500);
+        if (read === 'ready' && result?.status === 'running') timer = window.setTimeout(refresh, 1500);
       } catch {
-        if (!cancelled) setFailed(true);
-      } finally {
-        if (!cancelled) setBusy(false);
+        if (!cancelled) setRead('failed');
       }
     }
-    if (initial) void refresh();
+    if (read === 'loading') void refresh();
     else timer = window.setTimeout(refresh, 1500);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [bridge, pane, initial, running]);
+  }, [bridge, pane, read, running]);
 
   async function send(action: 'start' | 'reset') {
-    setBusy(true);
-    setFailed(false);
+    setSending(true);
+    setSendFailed(false);
     try {
       const result = await bridge.call<Thread | null>('botThread', { paneId: pane, action, members, task });
       setRoom(result);
-      setTask('');
+      setTask(current => current === task ? '' : current);
       if (!result) setMembers([handle]);
     } catch {
-      setFailed(true);
+      setSendFailed(true);
     } finally {
-      setBusy(false);
+      setSending(false);
     }
   }
   return <details className="report-card bot-thread">
@@ -72,12 +71,16 @@ export function BotThread({ pane, handle }: { pane: string; handle: string }) {
       <b>{message.handle ? '@' + message.handle : t('botThread.you')}</b><br />{message.text}
     </p>)}
     <div role="status" className="bot-home-line">
-      {failed ? t('botThread.unavailable') : room?.error || (room && t('botThread.' + room.status))}
+      {read === 'failed' ? t('botThread.readFailed') : sendFailed ? t('botThread.unavailable')
+        : room?.error || (room && t('botThread.' + room.status))}
       {room?.next && ' @' + room.next}
     </div>
     <textarea maxLength={4000} rows={3} placeholder={t('botThread.task')} aria-label={t('botThread.task')}
       value={task} onChange={event => setTask(event.target.value)} />
     <div className="report-actions">
+      {read === 'failed' && <button type="button" className="btn" onClick={() => setRead('loading')}>
+        {t('botThread.retry')}
+      </button>}
       <button className="btn primary" disabled={busy || running || !task.trim() || members.length < 2}
         onClick={() => void send('start')}>{t('botThread.send')}</button>
       {room && !running && <button className="btn" disabled={busy} onClick={() => void send('reset')}>{t('botThread.reset')}</button>}

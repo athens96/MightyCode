@@ -5510,6 +5510,8 @@
   "botThread.paused": "Reply to continue with",
   "botThread.done": "Done",
   "botThread.stopped": "Stopped",
+  "botThread.readFailed": "Could not load the bot conversation.",
+  "botThread.retry": "Try again",
   "botThread.unavailable": "Check the participants and their availability.",
   "botHome.title": "@{handle}'s home",
   "botHome.needsYou": "Needs you",
