@@ -1,5 +1,5 @@
 //! Links libghostty, the Mac's terminal (plan D1 as the user chose it: libghostty's C API driven from Rust), only for macOS builds
-//! with `MIGHTY_MAC_NATIVE=1`, and does nothing elsewhere: until M-D lands, a plain `cargo test` on the Mac needs no download.
+//! with `MIGHTY_MAC_NATIVE=1`. MC-365's local media experiment is a separate, explicit build-time opt-in.
 //!
 //! `MIGHTY_GHOSTTY_XCFRAMEWORK` names the unzipped `GhosttyKit.xcframework` (`scripts/fetch-ghosttykit.sh`, by the URL and checksum
 //! pinned in `native/tauri/vendor/ghostty/GhosttyKit.pin`). With it the crate is built with
@@ -7,6 +7,12 @@
 //! (`native/tauri/spikes/mac/ghostty/build.rs`); M-D keeps them in step.
 
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(mighty_jarvis_local_media)");
+    println!("cargo:rerun-if-env-changed=MIGHTY_JARVIS_LOCAL_MEDIA");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") && std::env::var("MIGHTY_JARVIS_LOCAL_MEDIA").as_deref() == Ok("1") {
+        println!("cargo:rustc-cfg=mighty_jarvis_local_media");
+    }
+
     println!("cargo::rustc-check-cfg=cfg(mighty_ghostty)");
     println!("cargo:rerun-if-env-changed=MIGHTY_MAC_NATIVE");
     println!("cargo:rerun-if-env-changed=MIGHTY_GHOSTTY_XCFRAMEWORK");

@@ -43,6 +43,11 @@ fn fullscreen(
 
 pub fn register(methods: &mut Registry) {
     methods.add("jarvisSystem", |_, _| async { tauri::async_runtime::spawn_blocking(system).await.map_err(|error| error.to_string()) });
+    // A media reading belongs to this question alone. No cache, periodic sample or telemetry.
+    methods.add("jarvisNowPlaying", |_, _| async {
+        let snapshot = tauri::async_runtime::spawn_blocking(platform::now_playing).await.unwrap_or_default();
+        Ok(json!(snapshot))
+    });
     methods.add("jarvisFullscreen", |host, args| async move {
         let window = host.app.get_webview_window(WINDOW);
         if let Some(window) = window.filter(|_| platform::profile().os == mighty_platform::Os::Macos) {
@@ -60,7 +65,18 @@ mod tests {
     #[test]
     fn dashboard_calls_are_registered() {
         let methods = crate::methods::registry().names();
-        assert!(methods.contains("jarvisSystem") && methods.contains("jarvisFullscreen"));
+        assert!(methods.contains("jarvisSystem") && methods.contains("jarvisFullscreen") && methods.contains("jarvisNowPlaying"));
+    }
+
+    #[test]
+    fn unsupported_media_reports_no_playback_state() {
+        assert_eq!(
+            json!(platform::NowPlaying::default()),
+            json!({
+                "supported": false, "playing": null, "title": null, "artist": null,
+                "appName": null, "elapsedSeconds": null, "durationSeconds": null
+            })
+        );
     }
 
     #[test]

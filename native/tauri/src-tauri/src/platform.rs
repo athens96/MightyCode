@@ -110,6 +110,35 @@ pub fn system_usage() -> SystemUsage {
     }
 }
 
+/// MC-365: no item is distinct from a build without the optional local reader.
+#[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NowPlaying {
+    supported: bool,
+    playing: Option<bool>,
+    title: Option<String>,
+    artist: Option<String>,
+    app_name: Option<String>,
+    elapsed_seconds: Option<f64>,
+    duration_seconds: Option<f64>,
+}
+
+pub fn now_playing() -> NowPlaying {
+    #[cfg(target_os = "macos")]
+    if let Some(item) = os::media::now_playing() {
+        return NowPlaying {
+            supported: true,
+            playing: item.playing,
+            title: item.title,
+            artist: item.artist,
+            app_name: item.app_name,
+            elapsed_seconds: item.elapsed_seconds,
+            duration_seconds: item.duration_seconds,
+        };
+    }
+    NowPlaying::default()
+}
+
 /// MC-328: `seen` told whether `window` can be seen at all (the Mac's occlusion state and its displays' sleep), at once and on each
 /// change. Windows tells nothing: its page engine reports its own hidden state and has the Long Tasks API.
 pub fn watch_window_visible(window: &tauri::Window, seen: Arc<dyn Fn(bool) + Send + Sync>) -> Result<()> {
