@@ -443,7 +443,10 @@ fn measure_all(paths: &[PathBuf]) -> Vec<measure::Measured> {
 
 /// Files changed and not committed in the worktree (an unknown answer counts as changed).
 async fn has_changes(git: &Git, folder: &str) -> bool {
-    run(git, &["status", "--porcelain"], folder, GIT_TIMEOUT).await.is_none_or(|r| r.exit_code != 0 || !r.stdout.trim().is_empty())
+    // `--untracked-files=normal`: a never committed file is work too, even where `status.showUntrackedFiles` is `no`.
+    run(git, &["status", "--porcelain", "--untracked-files=normal"], folder, GIT_TIMEOUT)
+        .await
+        .is_none_or(|r| r.exit_code != 0 || !r.stdout.trim().is_empty())
 }
 
 /// Whether a branch other than the worktree's own and the app's `mighty/*` ones (or a remote's) holds its HEAD, so its commits
@@ -473,15 +476,30 @@ async fn ignored(git: &Git, folder: &str, caches: Vec<(PathBuf, measure::Usage)>
     }
     let relative: Vec<String> =
         caches.iter().filter_map(|(p, _)| p.strip_prefix(folder).ok().map(|r| r.to_string_lossy().replace('\\', "/"))).collect();
-    let mut arguments = vec!["check-ignore", "--"];
-    arguments.extend(relative.iter().map(String::as_str));
-    let Some(out) = run(git, &arguments, folder, GIT_TIMEOUT).await.filter(|r| r.exit_code == 0) else { return vec![] };
-    let ignored: HashSet<String> = out.stdout.lines().map(|l| l.trim().trim_end_matches('/').to_string()).collect();
+    let mut ignored = check_ignore(git, folder, &relative).await;
+    // A path inside a submodule fails the whole call (exit 128); then each path is asked alone, and those are left out.
+    if ignored.is_none() && relative.len() > 1 {
+        let mut each = HashSet::new();
+        for path in &relative {
+            each.extend(check_ignore(git, folder, std::slice::from_ref(path)).await.unwrap_or_default());
+        }
+        ignored = Some(each);
+    }
+    let Some(ignored) = ignored else { return vec![] };
     caches
         .into_iter()
         .filter(|(p, _)| p.strip_prefix(folder).is_ok_and(|r| ignored.contains(&r.to_string_lossy().replace('\\', "/"))))
         .map(|(p, u)| (p.to_string_lossy().into_owned(), u))
         .collect()
+}
+
+/// The paths git ignores, a non-ASCII name unescaped (`core.quotePath=false`); `None` when git could not answer.
+async fn check_ignore(git: &Git, folder: &str, relative: &[String]) -> Option<HashSet<String>> {
+    let mut arguments = vec!["-c", "core.quotePath=false", "check-ignore", "--"];
+    arguments.extend(relative.iter().map(String::as_str));
+    // Exit 1: none is ignored.
+    let out = run(git, &arguments, folder, GIT_TIMEOUT).await.filter(|r| r.exit_code == 0 || r.exit_code == 1)?;
+    Some(out.stdout.lines().map(|l| l.trim().trim_end_matches('/')).filter(|l| !l.is_empty()).map(str::to_string).collect())
 }
 
 // ── pins ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -794,6 +812,91 @@ mod tests {
         step(&["branch", "keep", "HEAD"], &wt_text).await;
         assert!(held_elsewhere(&git, &wt_text).await, "a branch of the person's own keeps it");
         let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    async fn scratch_repo(name: &str) -> (Git, std::path::PathBuf, String, String) {
+        let parent = std::env::temp_dir().join(format!("mighty-disk-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        let repo = parent.join("repo");
+        let worktree = parent.join("wt");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = Git::new(crate::platform::process_host(), parent.join("hooks"));
+        let (repo_text, wt_text) = (repo.to_string_lossy().into_owned(), worktree.to_string_lossy().into_owned());
+        for args in [&["init", "-q", "-b", "main"][..], &["config", "user.email", "t@example.com"], &["config", "user.name", "t"]] {
+            assert_eq!(run(&git, args, &repo_text, GIT_TIMEOUT).await.unwrap().exit_code, 0);
+        }
+        std::fs::write(repo.join(".gitignore"), "target/\nnode_modules/\n").unwrap();
+        for args in [&["add", "."][..], &["commit", "-q", "-m", "one"], &["worktree", "add", "-q", "-b", "mighty/wt", &wt_text, "main"]] {
+            assert_eq!(run(&git, args, &repo_text, GIT_TIMEOUT).await.unwrap().exit_code, 0);
+        }
+        (git, parent, repo_text, wt_text)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_never_committed_file_is_work_whatever_status_show_untracked_files_says() {
+        let (git, parent, repo, wt) = scratch_repo("untracked").await;
+        std::fs::write(Path::new(&wt).join("notes-never-committed.md"), "work").unwrap();
+        assert!(has_changes(&git, &wt).await);
+        assert_eq!(run(&git, &["config", "status.showUntrackedFiles", "no"], &repo, GIT_TIMEOUT).await.unwrap().exit_code, 0);
+        let uncommitted = has_changes(&git, &wt).await;
+        let found = Found {
+            name: "wt".into(),
+            path: wt.clone(),
+            owner: Owner::Child { id: "wt".into(), title: "t".into(), state: "failed" },
+            total: Default::default(),
+            caches: vec![],
+            uncommitted,
+            unmerged: !held_elsewhere(&git, &wt).await,
+        };
+        let rows = plan::candidates(&[found], &HashSet::new(), SystemTime::now());
+        let _ = std::fs::remove_dir_all(&parent);
+        assert!(uncommitted);
+        assert!(!rows[0].selected);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cache_under_a_non_ascii_folder_is_offered() {
+        let (git, parent, _repo, wt) = scratch_repo("quoted").await;
+        std::fs::create_dir_all(Path::new(&wt).join("패키지/node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(Path::new(&wt).join("target/debug")).unwrap();
+        let caches = measure::measure(Path::new(&wt)).caches;
+        let mut measured: Vec<String> = caches.iter().map(|(p, _)| p.to_string_lossy().into_owned()).collect();
+        measured.sort();
+        let mut offered: Vec<String> = ignored(&git, &wt, caches).await.into_iter().map(|(p, _)| p).collect();
+        offered.sort();
+        let _ = std::fs::remove_dir_all(&parent);
+        assert_eq!(offered.len(), 2);
+        assert_eq!(offered, measured);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cache_in_a_submodule_does_not_hide_the_other_caches() {
+        let (git, parent, _repo, wt) = scratch_repo("submodule").await;
+        let sub = parent.join("subrepo");
+        std::fs::create_dir_all(&sub).unwrap();
+        let sub_text = sub.to_string_lossy().into_owned();
+        std::fs::write(sub.join("a"), "a").unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@example.com"],
+            &["config", "user.name", "t"],
+            &["add", "."],
+            &["commit", "-q", "-m", "s"],
+        ] {
+            assert_eq!(run(&git, args, &sub_text, GIT_TIMEOUT).await.unwrap().exit_code, 0);
+        }
+        let added = run(&git, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &sub_text, "vendor/lib"], &wt, GIT_TIMEOUT)
+            .await
+            .unwrap();
+        assert_eq!(added.exit_code, 0, "{}", added.stderr);
+        assert_eq!(run(&git, &["commit", "-q", "-m", "sub"], &wt, GIT_TIMEOUT).await.unwrap().exit_code, 0);
+        std::fs::create_dir_all(Path::new(&wt).join("vendor/lib/node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(Path::new(&wt).join("target/debug")).unwrap();
+        let caches = measure::measure(Path::new(&wt)).caches;
+        let offered: Vec<String> = ignored(&git, &wt, caches).await.into_iter().map(|(p, _)| p).collect();
+        let _ = std::fs::remove_dir_all(&parent);
+        assert!(offered.iter().any(|p| p.ends_with("/target")), "{offered:?}");
+        assert!(!offered.iter().any(|p| p.contains("vendor")), "{offered:?}");
     }
 
     #[test]

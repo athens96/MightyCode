@@ -16,7 +16,8 @@
 //! - the line does not ask for a secret (password, passphrase, …).
 //!
 //! Echo that never comes (a password typed with echo off) is the other guard, mosh's epochs: after Enter, a control key, a cursor
-//! key or a paste, and when the pane starts, predictions are only tracked, never drawn, until one of them is confirmed by the echo.
+//! key or a paste, a new line in the output, and when the pane starts, predictions are only tracked, never drawn, until one of them
+//! is confirmed by its echo: the same character printed on the column it was typed for.
 //! One that waits too long is dropped and starts a new epoch, so a prompt that does not echo never shows a typed character.
 //!
 //! [`PredictionMode::Auto`] draws only while the measured echo time (typed character to its echo reaching the pane's flush) is long;
@@ -107,6 +108,8 @@ struct Pending {
     ch: char,
     at: Instant,
     epoch: u64,
+    /// The column its echo lands on: a matching character printed anywhere else (another program's output) confirms nothing.
+    column: usize,
 }
 
 /// One terminal pane's predictions (see the module's words).
@@ -121,6 +124,10 @@ pub struct Predictor {
     mouse: bool,
     /// The program saved the cursor itself (`ESC 7`, `CSI s`, `?1048h`) and has not restored it: the slot is not ours to use.
     saved: bool,
+    /// Where the program saved the cursor (column, line end), and whether the cursor left that row since: its restore puts the column
+    /// back, and the text drawn between the two stays right of it.
+    saved_at: (Option<usize>, Option<usize>),
+    left_saved_row: bool,
     /// The cursor's column (0-based) as the output put it; None when it cannot be known (a character of unknown width, a wrap).
     column: Option<usize>,
     /// The cells up to which the cursor's line may hold something; None when unknown. A prediction needs it at or left of the cursor.
@@ -152,6 +159,8 @@ impl Predictor {
             hidden: false,
             mouse: false,
             saved: false,
+            saved_at: (Some(0), Some(0)),
+            left_saved_row: false,
             column: Some(0),
             line_end: Some(0),
             fresh_below: true,
@@ -201,10 +210,11 @@ impl Predictor {
         }
         let count = text.chars().count();
         if count > 0 && count <= TYPED_LIMIT && text.chars().all(|c| (' '..='~').contains(&c)) {
-            if self.usable() {
+            if let (true, Some(column)) = (self.usable(), self.column) {
                 for ch in text.chars() {
                     if self.pending.len() < PENDING_LIMIT {
-                        self.pending.push_back(Pending { ch, at: now, epoch: self.epoch });
+                        let column = column + self.pending.len();
+                        self.pending.push_back(Pending { ch, at: now, epoch: self.epoch, column });
                     }
                 }
             } else {
@@ -320,7 +330,7 @@ impl Predictor {
     }
 
     fn confirm(&mut self, ch: char, now: Instant) {
-        if self.pending.front().is_none_or(|front| front.ch != ch) {
+        if self.pending.front().is_none_or(|front| front.ch != ch || self.column != Some(front.column)) {
             return;
         }
         let Some(front) = self.pending.pop_front() else { return };
@@ -416,8 +426,11 @@ impl Predictor {
     }
 
     fn line_feed(&mut self) {
-        // The predictions were for the line that ended.
+        // The predictions were for the line that ended, and what is typed on the next one (another prompt, perhaps one that does
+        // not echo) waits for its own echo.
         self.pending.clear();
+        self.epoch += 1;
+        self.left_saved_row = true;
         self.line.clear();
         self.line_end = if self.fresh_below { self.column } else { None };
     }
@@ -430,8 +443,8 @@ impl Predictor {
                 self.parse = Parse::Csi;
             }
             ']' | 'P' | 'X' | '^' | '_' => self.parse = Parse::Text,
-            '7' => self.saved = true,
-            '8' => self.saved = false,
+            '7' => self.save_cursor(),
+            '8' => self.restore_cursor(),
             'c' => self.full_reset(),
             'E' => {
                 self.column = Some(0);
@@ -446,8 +459,28 @@ impl Predictor {
 
     /// The cursor moved to a row whose content is not known.
     fn jumped(&mut self) {
+        self.left_saved_row = true;
         self.line_end = None;
         self.fresh_below = false;
+    }
+
+    /// The program saved the cursor (`ESC 7`, `CSI s`, `?1048h`).
+    fn save_cursor(&mut self) {
+        self.saved = true;
+        self.saved_at = (self.column, self.line_end);
+        self.left_saved_row = false;
+    }
+
+    /// … and restored it: the column comes back; the line keeps what was drawn meanwhile (a line editor's text right of the cursor
+    /// and its hint), and is unknown if the cursor left the row.
+    fn restore_cursor(&mut self) {
+        self.saved = false;
+        let (column, end) = self.saved_at;
+        self.column = column;
+        self.line_end = match (self.left_saved_row, end, self.line_end) {
+            (false, Some(before), Some(now)) => Some(before.max(now)),
+            _ => None,
+        };
     }
 
     fn full_reset(&mut self) {
@@ -482,7 +515,8 @@ impl Predictor {
                         47 | 1047 | 1049 => self.alternate = set,
                         25 => self.hidden = !set,
                         1000..=1003 | 1005 | 1006 | 1015 | 1016 => self.mouse = set,
-                        1048 => self.saved = set,
+                        1048 if set => self.save_cursor(),
+                        1048 => self.restore_cursor(),
                         _ => {}
                     }
                 }
@@ -525,8 +559,8 @@ impl Predictor {
                     self.line_end = Some(end.saturating_sub(count).max(column));
                 }
             }
-            's' if params.is_empty() => self.saved = true,
-            'u' if params.is_empty() => self.saved = false,
+            's' if params.is_empty() => self.save_cursor(),
+            'u' if params.is_empty() => self.restore_cursor(),
             _ => {}
         }
     }
@@ -809,6 +843,61 @@ mod tests {
         predictor.input("a", clock.at(200));
         predictor.set_mode(PredictionMode::Off);
         assert_eq!(predictor.input("b", clock.at(210)), retract(1));
+    }
+
+    #[test]
+    fn another_programs_output_confirms_nothing_at_a_blind_prompt() {
+        let (mut predictor, clock) = at_prompt(PredictionMode::Always);
+        for (at, ch) in "./deploy.sh".chars().enumerate() {
+            predictor.input(&ch.to_string(), clock.at(200 + at as u64));
+            predictor.output(&ch.to_string(), clock.at(300 + at as u64));
+        }
+        predictor.input("\r", clock.at(400));
+        predictor.output("\r\nAPI key: ", clock.at(500));
+        assert_eq!(predictor.input("s", clock.at(600)), "");
+        // A background job's line, which happens to hold an `s`, lands at the cursor.
+        assert_eq!(predictor.output("[server] listening\r\n", clock.at(650)), (String::new(), String::new()));
+        let mut shown = String::new();
+        for (at, ch) in "ecret42".chars().enumerate() {
+            shown.push_str(&predictor.input(&ch.to_string(), clock.at(700 + at as u64)));
+        }
+        assert_eq!(shown, "");
+        // Even on the same line: an `s` printed off the typed column is not its echo.
+        let (mut predictor, clock) = at_prompt(PredictionMode::Always);
+        predictor.input("\r", clock.at(200));
+        predictor.output("\r\nKey: ", clock.at(300));
+        predictor.input("s", clock.at(400));
+        predictor.output("\x1b7\x1b[1;40Hs\x1b8", clock.at(450));
+        assert_eq!(predictor.input("e", clock.at(500)), "");
+    }
+
+    #[test]
+    fn a_blind_prompt_after_a_one_key_prompt_draws_nothing() {
+        let (mut predictor, clock) = at_prompt(PredictionMode::Always);
+        predictor.input("\r", clock.at(200));
+        predictor.output("\r\nUse saved login? [y/n] ", clock.at(300));
+        predictor.input("n", clock.at(400));
+        // The program echoes the key and asks the next question, which reads without echo.
+        predictor.output("n\r\nKey: ", clock.at(500));
+        let mut shown = String::new();
+        for (at, ch) in "hunter2".chars().enumerate() {
+            shown.push_str(&predictor.input(&ch.to_string(), clock.at(600 + at as u64)));
+        }
+        assert_eq!(shown, "");
+    }
+
+    #[test]
+    fn text_a_line_editor_draws_between_its_cursor_save_and_restore_stays_right_of_the_cursor() {
+        let (mut predictor, clock) = at_prompt(PredictionMode::Always);
+        predictor.input("l", clock.at(200));
+        // reedline's repaint: home, clear, prompt, `l`, save, the grey hint `s -la`, restore.
+        predictor.output("\x1b[?25l\x1b[1;1H\x1b[J> l\x1b7\x1b[90ms -la\x1b[0m\x1b8\x1b[?25h", clock.at(300));
+        assert_eq!(predictor.input("x", clock.at(400)), "");
+        assert_eq!(predictor.tick(clock.at(5_000)), "");
+        // `CSI s` / `CSI u` the same.
+        let (mut predictor, clock) = at_prompt(PredictionMode::Always);
+        predictor.output("\x1b[sgit st\x1b[u", clock.at(200));
+        assert_eq!(predictor.input("o", clock.at(300)), "");
     }
 
     #[test]

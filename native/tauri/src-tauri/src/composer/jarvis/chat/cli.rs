@@ -296,7 +296,9 @@ fn parse(provider: &str, output: &str) -> Result<Answer, Error> {
                     Some("item.started" | "item.updated" | "item.completed") => {
                         let item = &event["item"];
                         match item["type"].as_str() {
-                            Some("reasoning") => {}
+                            // A notice, not a step: with `code_mode_host` switched off, codex 0.177 reports that Code Mode is
+                            // unavailable before every turn. It runs nothing, so the answer still stands.
+                            Some("reasoning" | "error") => {}
                             Some("agent_message") => {
                                 if kind == Some("item.completed") {
                                     final_text =
@@ -577,6 +579,9 @@ mod tests {
         let answer = parse("codex", &text).unwrap();
         assert_eq!(answer.body, "4예요.");
         assert_eq!(answer.tokens, Some(15));
+        let notice = r#"{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Code Mode is unavailable because code-mode host is disabled."}}"#;
+        assert_eq!(parse("codex", &format!("{notice}\n{text}")).unwrap().body, "4예요.");
+        assert!(matches!(parse("codex", &format!("{notice}\n{done}")), Err(Error::Failed)));
         for bad in [
             message.to_owned(),
             format!("{progress}\n{done}"),
