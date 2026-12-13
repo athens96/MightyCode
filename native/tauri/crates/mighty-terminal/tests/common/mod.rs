@@ -110,18 +110,19 @@ pub struct Fixture {
     pub environment: Arc<FakeShellEnvironment>,
     pub window: Arc<Window>,
     pub folder: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl Fixture {
     pub fn new(name: &str) -> Fixture {
-        let folder = std::env::temp_dir().join(format!("mighty-terminal-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let directory = tempfile::TempDir::with_prefix(format!("mighty-terminal-{name}-")).unwrap();
         Fixture {
             ptys: Arc::new(FakePtyHost::default()),
             clipboard: Arc::new(MemoryClipboard::default()),
             environment: Arc::new(FakeShellEnvironment::new(BTreeMap::from([("PATH".to_string(), "/fake/bin".to_string())]))),
             window: Arc::new(Window::default()),
-            folder,
+            folder: directory.path().to_path_buf(),
+            _directory: directory,
         }
     }
 

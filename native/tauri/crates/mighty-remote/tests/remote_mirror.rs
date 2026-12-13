@@ -896,6 +896,7 @@ async fn the_host_serves_its_loops_only_with_full_access() {
     *host.refuse.lock().unwrap() = Some("The loop is not paused.".into());
     let busy = ask(port, &key, Method::Post, "/v2/mirror/loops/loop-1/resume", Some("{}")).await;
     assert!(busy.0 == 409 && error_of(&busy) == "The loop is not paused.", "the app's refusal is the answer: {busy:?}");
+    fixture.dispose().await;
 }
 
 /// C#'s `Ask`: one request to the host; a refusal as its status and `{error}`.
@@ -1273,7 +1274,9 @@ async fn a_windows_client_mirrors_a_windows_host() {
     let sharing = sharing_host.start(&["shared-ws".to_string()], 0).await.unwrap();
 
     // The client.
-    let (store, directory) = client_store();
+    let client_temp = Temp::new("remote-client");
+    let directory = client_temp.path();
+    let store = client_store_in(directory);
     std::fs::create_dir_all(directory.join("near")).unwrap();
     let near = store.lock().unwrap().approve_local(&directory.join("near")).unwrap();
     let client_state = AppSnapshot { workspaces: Some(vec![near.clone()]), ..AppSnapshot::default() };
@@ -1281,7 +1284,7 @@ async fn a_windows_client_mirrors_a_windows_host() {
         World::over(Temp::new("client-pc"), mighty_core::normalize::normalize(&client_state, false).unwrap(), "c", "c", |_| {});
     let service = client_world.desk.service.clone();
     let seen = Arc::new(Collected::default());
-    let client = client_with(&store, &directory, Arc::new(MemoryVault::default()), &seen, loopback_options());
+    let client = client_with(&store, directory, Arc::new(MemoryVault::default()), &seen, loopback_options());
     let stage = Arc::new(Stage { service: service.clone(), permissions: Mutex::new(vec![]), failures: Mutex::new(vec![]) });
     let desk = MirrorDesk::new(client.clone(), stage.clone(), spawn());
     desk.set_intervals(Duration::from_millis(100), Duration::from_millis(200));
@@ -1434,6 +1437,7 @@ async fn a_windows_client_mirrors_a_windows_host() {
     );
     assert!(client.connection(&info.id).is_none());
     desk.dispose();
+    client.dispose().await;
     sharing_host.dispose().await;
 }
 

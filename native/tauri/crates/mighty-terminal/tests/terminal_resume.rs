@@ -57,19 +57,20 @@ fn shell_pane(fixture: &Fixture, remote: Option<RemoteShell>) -> Arc<TerminalPan
 
 /// A `codex` the checks take: an executable in a private folder (0700) outside the pane's project; None where the temp folder's
 /// own chain is world-writable (`/tmp` on Linux), as the check refuses that.
-fn installed_codex(name: &str) -> Option<PathBuf> {
-    let dir = std::env::temp_dir().join(format!("mighty-resume-bin-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let dir = std::fs::canonicalize(dir).unwrap();
+fn installed_codex(name: &str) -> Option<(tempfile::TempDir, PathBuf)> {
+    let bin = tempfile::Builder::new()
+        .prefix(&format!("mighty-resume-bin-{name}-"))
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let dir = bin.path().canonicalize().unwrap();
     if !dir.ancestors().all(|d| std::fs::metadata(d).is_ok_and(|m| m.permissions().mode() & 0o002 == 0)) {
         return None;
     }
     let program = dir.join("codex");
     std::fs::write(&program, "#!/bin/sh\n").unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    Some(program)
+    Some((bin, program))
 }
 
 fn token_of(fixture: &Fixture, index: usize) -> String {
@@ -83,6 +84,26 @@ async fn send(pane: &TerminalPane, report: &str) {
 
 fn resumes(fixture: &Fixture) -> Vec<Option<Registration>> {
     fixture.window.resumes.lock().unwrap().clone()
+}
+
+#[test]
+fn a_failed_fixture_removes_only_its_own_folder() {
+    let existing = Fixture::new("cleanup");
+    let kept = existing.folder.join("keep");
+    std::fs::write(&kept, "untouched").unwrap();
+    let outside = existing.folder.clone();
+    let scratch = std::sync::OnceLock::new();
+    let failure = std::panic::catch_unwind(|| {
+        let fixture = Fixture::new("cleanup");
+        let nested = fixture.folder.join("sub");
+        std::fs::create_dir(&nested).unwrap();
+        std::os::unix::fs::symlink(&outside, nested.join("link")).unwrap();
+        scratch.set(fixture.folder.clone()).unwrap();
+        panic!("simulated test failure");
+    });
+    assert!(failure.is_err());
+    assert!(!scratch.get().unwrap().try_exists().unwrap());
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "untouched");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -152,7 +173,7 @@ impl AgentTerminalProbe {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reports_with_the_shells_token_register_and_clear_and_others_are_ignored() {
-    let Some(program) = installed_codex("reports") else { return };
+    let Some((_bin, program)) = installed_codex("reports") else { return };
     let fixture = Fixture::new("resume-reports");
     let pane = shell_pane(&fixture, None);
     pane.handle_message(&json!({"type": "ready", "columns": 80, "rows": 24})).await;
@@ -219,7 +240,7 @@ async fn reports_with_the_shells_token_register_and_clear_and_others_are_ignored
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restored_pane_reopens_its_chat_only_with_the_same_program() {
-    let Some(program) = installed_codex("restore") else { return };
+    let Some((_bin, program)) = installed_codex("restore") else { return };
     let fixture = Fixture::new("resume-restore");
     let command = ResumeCommand {
         program: program.clone(),

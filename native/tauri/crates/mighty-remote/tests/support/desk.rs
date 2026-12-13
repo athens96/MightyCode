@@ -42,7 +42,7 @@ pub struct Temp(pub PathBuf);
 impl Temp {
     pub fn new(tag: &str) -> Temp {
         let path = std::env::temp_dir().join(format!("mighty-{tag}-{}", mighty_core::wire::new_id()));
-        std::fs::create_dir_all(&path).expect("a temp folder");
+        std::fs::create_dir(&path).expect("a new temp folder");
         Temp(path)
     }
     pub fn path(&self) -> &Path {
