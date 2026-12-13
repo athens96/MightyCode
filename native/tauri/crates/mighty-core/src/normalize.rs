@@ -2588,7 +2588,8 @@ mod tests {
         assert!(pane_worktree(&record("lin/ENG-1-fix"), "lin-ENG-1-fix", false).is_some());
         assert!(pane_worktree(&record("mighty/lin-ENG-1-fix"), "lin-ENG-1-fix", false).is_some());
         assert!(pane_worktree(&record("lin/ENG-2-other"), "lin-ENG-1-fix", false).is_none());
-        assert!(pane_worktree(&record("mw/ENG-1-fix"), "mw-ENG-1-fix", false).is_none());
+        assert!(pane_worktree(&record("mw/ENG-1-fix"), "mw-ENG-1-fix", false).is_some());
+        assert!(pane_worktree(&record("other/ENG-1-fix"), "other-ENG-1-fix", false).is_none());
         assert!(pane_worktree(&record("mighty/lin-ENG-1-fix"), "other", false).is_none());
     }
 

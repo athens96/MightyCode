@@ -16,17 +16,20 @@ pub fn clean(text: &str) -> String {
     words.chars().take(MAX_VALUE_CHARS).collect()
 }
 
-/// The variables of a hook run for `event`: `MIGHTY_EVENT` (started, blocked, done, failed, stopped), `MIGHTY_STATE`,
-/// `MIGHTY_PREVIOUS_STATE`, `MIGHTY_REASON` (approval or question, when blocked), the pane's and workspace's ids and names, the
+/// The variables of a hook run for `event`: `MIGHTY_EVENT` (started, blocked, waiting, done, failed, stopped), `MIGHTY_STATE`,
+/// `MIGHTY_PREVIOUS_STATE`, `MIGHTY_REASON` (approval or question, when blocked), `MIGHTY_WAITING` (the background tasks a waiting
+/// pane waits on), the pane's and workspace's ids and names, the
 /// agent and the time. `workspace_path` is the folder the hook runs in.
 pub fn env(event: &ControlEvent, workspace_path: &str) -> Vec<(String, String)> {
     let mut values: Vec<(String, String)> = Vec::with_capacity(12);
     let mut put = |key: &str, value: &str| values.push((key.to_string(), clean(value)));
-    if let EventBody::State { from, to, event: announced, reason } = &event.body {
+    if let EventBody::State { from, to, event: announced, reason, waiting } = &event.body {
         put("MIGHTY_EVENT", announced.map_or("", |e| e.name()));
         put("MIGHTY_STATE", to.name());
         put("MIGHTY_PREVIOUS_STATE", from.name());
         put("MIGHTY_REASON", reason.map_or("", |r| r.name()));
+        // GitHub #95: how much background work a waiting pane waits on.
+        put("MIGHTY_WAITING", &waiting.map_or(String::new(), |w| w.total().to_string()));
     }
     // MC-32: an automation run's end or skip: `MIGHTY_EVENT` is `automation.finished` or `automation.skipped`.
     if let EventBody::Automation(note) = &event.body {
@@ -72,6 +75,7 @@ mod tests {
                 to: PaneState::Blocked,
                 event: Some(StateEvent::Blocked),
                 reason: Some(BlockReason::Question),
+                waiting: None,
             },
         };
         let values = env(&event, "/Users/me/my  app");

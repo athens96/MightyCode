@@ -521,7 +521,7 @@ pub fn on_event(host: &Arc<Host>, event: &ControlEvent) {
         return;
     }
     match &event.body {
-        EventBody::State { from, to, event: announced, reason } => {
+        EventBody::State { from, to, event: announced, reason, .. } => {
             if *announced == Some(StateEvent::Started)
                 && let Some(starting_id) = starting(pane)
             {
@@ -534,7 +534,7 @@ pub fn on_event(host: &Arc<Host>, event: &ControlEvent) {
                     needs_you(host, &record, *reason);
                     publish(host, "blocked", &record);
                 }
-            } else if *from == PaneState::Blocked && *to == PaneState::Running {
+            } else if *from == PaneState::Blocked && matches!(to, PaneState::Running | PaneState::Waiting) {
                 with_history(host, |h| engine::resumed_record(h, &record_id));
             }
         }

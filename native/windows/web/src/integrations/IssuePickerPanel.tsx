@@ -1,4 +1,4 @@
-// Issue Picker panel: browse GitHub issues and (MC-31) Linear, Jira and GitLab issues, configure the workspace's trackers,
+// Issue Picker panel: browse GitHub issues and (MC-31) Linear, Jira, GitLab and MightyWork issues, configure the workspace's trackers,
 // attach formatted context to the composer, or launch an agent pane / git worktree directly from an item.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -22,7 +22,7 @@ export interface WorkspaceIntegrationStatus {
   isGitRepo: boolean;
   githubRepo: string;
   detectedGithubRepo: string;
-  /** MC-31: Linear, Jira and GitLab settings (never a token). */
+  /** MC-31: Linear, Jira, GitLab and MightyWork settings (never a token). */
   trackers?: TrackerStatus[];
 }
 
@@ -32,7 +32,7 @@ export interface IntegrationChecklistItem {
 }
 
 export interface IntegrationItem {
-  source: 'github_issue' | 'linear_issue' | 'jira_issue' | 'gitlab_issue';
+  source: 'github_issue' | 'linear_issue' | 'jira_issue' | 'gitlab_issue' | 'mightywork_task';
   key: string;
   title: string;
   stage?: string;
@@ -67,6 +67,7 @@ const TAB_KEYS: Record<IntegrationTab, string> = {
   linear: 'integrations.tab.linear',
   jira: 'integrations.tab.jira',
   gitlab: 'integrations.tab.gitlab',
+  mightywork: 'integrations.tab.mightywork',
 };
 
 const TRACKER_FILTER_ORDER: readonly TrackerFilter[] = ['mine', 'open', 'all'];
@@ -76,9 +77,9 @@ const TRACKER_FILTER_KEYS: Record<TrackerFilter, string> = {
   all: 'integrations.filter.all',
 };
 
-/** Whether a tab lists an external tracker's issues (Linear, Jira, GitLab). */
+/** Whether a tab lists an external tracker's issues. */
 export function isTrackerTab(tab: IntegrationTab): tab is ExternalTracker {
-  return tab === 'linear' || tab === 'jira' || tab === 'gitlab';
+  return tab !== 'github';
 }
 
 const GITHUB_FILTER_ORDER: readonly GithubStateFilter[] = ['open', 'all'];
@@ -92,6 +93,7 @@ const TAB_SOURCE: Record<IntegrationTab, IntegrationItem['source']> = {
   linear: 'linear_issue',
   jira: 'jira_issue',
   gitlab: 'gitlab_issue',
+  mightywork: 'mightywork_task',
 };
 
 /** Default stage/state filter when switching tabs; an external tracker's comes from its settings (assigned to me, not done). */
@@ -135,12 +137,11 @@ export function filterIntegrationItems(
 
   return items.filter((item) => {
     if (expectedSource && item.source !== expectedSource) return false;
-    if (activeFilter && activeFilter !== 'all') {
+    // Other trackers apply assignee and state category filters on the server.
+    if (item.source === 'github_issue' && activeFilter && activeFilter !== 'all') {
       const normalizedStage = normalizeStageKey(item.stage);
-      if (item.source === 'github_issue' && activeFilter === 'open') {
+      if (activeFilter === 'open') {
         if (normalizedStage && normalizedStage !== 'open') return false;
-      } else if (item.source === 'linear_issue' || item.source === 'jira_issue' || item.source === 'gitlab_issue') {
-        // The tracker filtered on its side (assignee, state category): nothing more to check here.
       } else if (normalizedStage !== normalizeStageKey(activeFilter)) {
         return false;
       }
@@ -361,6 +362,10 @@ export function IssuePickerPanel(props: IssuePickerPanelProps) {
   if (!open) return null;
 
   const switchTab = (nextTab: IntegrationTab) => {
+    if (nextTab !== tab) {
+      setSelectedItem(null);
+      setDetail(null);
+    }
     setTab(nextTab);
     setFilter(defaultFilterForTab(nextTab, status));
   };
@@ -519,6 +524,9 @@ export function IssuePickerPanel(props: IssuePickerPanelProps) {
             status={status}
             onStatus={(next) => {
               applyLoadedStatus(next, false);
+              setSelectedItem(null);
+              setDetail(null);
+              if (tab === 'mightywork') setFilter(defaultFilterForTab(tab, next));
               triggerRefresh();
             }}
             onError={setListError}

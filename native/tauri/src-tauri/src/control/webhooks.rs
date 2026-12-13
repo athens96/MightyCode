@@ -151,6 +151,7 @@ pub fn event_word(locale: &Locale, state: StateEvent) -> String {
     locale.get(match state {
         StateEvent::Started => "automation.event.started",
         StateEvent::Blocked => "automation.event.blocked",
+        StateEvent::Waiting => "automation.event.waiting",
         StateEvent::Done => "automation.event.done",
         StateEvent::Failed => "automation.event.failed",
         StateEvent::Stopped => "automation.event.stopped",
@@ -410,7 +411,13 @@ mod tests {
                 agent: "claude".into(),
                 kind: "agent".into(),
             },
-            body: EventBody::State { from: PaneState::Running, to: PaneState::Done, event: Some(StateEvent::Done), reason: None },
+            body: EventBody::State {
+                from: PaneState::Running,
+                to: PaneState::Done,
+                event: Some(StateEvent::Done),
+                reason: None,
+                waiting: None,
+            },
         }
     }
 

@@ -31,7 +31,7 @@ Mac では表示メニューの {{ui:menu.textBigger}}（{{kbd:⌘=}}）、{{ui:
 - {{ui:settings.agents.checklistToggle}}: 初期状態でオンです。オンのあいだは、Gemini、Codex、opencode、Hermesに作業中の計画（チェックリスト）を残すよう短い指示を添え、進行状況パネルに実際の計画のステップが出ます。ペインのリクエストには入力した内容だけが残ります。オフのときや計画が届かないときは、エージェントがしていることがステップとして出ます（[マイティ表示](agent-pane.md#diagram)）。
 - {{ui:settings.editor.label}}: {{ui:editor.open}}が起動するエディタです。自動(見つかった最初のもの)、このコンピュータで見つかったエディタ、{{ui:settings.editor.system}}から選びます。設定を開くたびに探し直します([エディタで開く](terminal-files-browser.md#open-in-editor))。
 - その下にキーの案内があります。{{kbd:Enter}}で送信し、{{kbd:Shift+Enter}}で改行します。タブをドラッグしてほかのタブとまとめたり、端へ移して分割したりします。コマンド実行ペインは、Macではログインシェル、WindowsではPowerShell(ない場合はcmd)を開く対話型ターミナルです。
-- Issue トラッカー(GitHub、Linear、Jira、GitLab)の接続は設定ウィンドウではなく、ワークスペースごとにサイドバーのワークスペースメニューの {{ui:integrations.menu.settings}} で行います。[Issue から始める](delegation.md#issues)を参照してください。
+- Issue トラッカー(GitHub、Linear、Jira、GitLab、MightyWork)の接続は設定ウィンドウではなく、ワークスペースごとにサイドバーのワークスペースメニューの {{ui:integrations.menu.settings}} で行います。[Issue から始める](delegation.md#issues)を参照してください。
 
 ### 音声入力 {#voice}
 同じタブの{{ui:settings.voice.sectionTitle}}で音声入力と音声読み上げを設定します。エージェント入力欄({{kbd:⇧⌘M}} / Windows は {{kbd:Ctrl+Shift+M}})、ループ作成シート、ボット記憶管理の入力欄でマイクボタンを使えます。
@@ -106,9 +106,9 @@ Mac では表示メニューの {{ui:menu.textBigger}}（{{kbd:⌘=}}）、{{ui:
 
 ## 自動化とコマンドライン {#automation}
 {{ui:settings.nav.companion}} タブの {{ui:automation.settings.sectionTitle}} ボックスで、エージェントペインの状態が変わったときに知らせる先を決めます。依頼の文面、ファイルの内容、トークンはどこにも送りません。
-- {{ui:automation.settings.events}}: {{ui:automation.event.started}}、{{ui:automation.event.blocked}}、{{ui:automation.event.done}}、{{ui:automation.event.failed}}、{{ui:automation.event.stopped}} から選びます。最初は承認・質問待ち、完了、失敗がオンです。Webhook と状態コマンドの両方がこれに従います。
+- {{ui:automation.settings.events}}: {{ui:automation.event.started}}、{{ui:automation.event.blocked}}、{{ui:automation.event.waiting}}、{{ui:automation.event.done}}、{{ui:automation.event.failed}}、{{ui:automation.event.stopped}} から選びます。最初は承認・質問待ち、完了、失敗がオンです。Webhook と状態コマンドの両方がこれに従います。
 - {{ui:automation.webhooks.title}}: Slack、Discord、ほかの HTTPS アドレスを五つまで追加します。アドレスはシステムのキーチェーン（Windows は資格情報マネージャー）に保存し、画面には一部だけ表示します。送るのはタイトル、状態、ワークスペースとペインの名前だけです。{{ui:automation.webhooks.test}} ボタンでテストメッセージを送ります。同じペインの同じ状態は 5 秒に一度、アドレスごとに 1 分に六回まで送り、サーバーエラーのときはもう一度送ります。
-- {{ui:automation.hook.title}}: ペインが選んだ状態になると、そのペインのフォルダーでこのコマンドを実行します。状態は引数ではなく環境変数で渡します: `MIGHTY_EVENT`、`MIGHTY_STATE`、`MIGHTY_PREVIOUS_STATE`、`MIGHTY_REASON`、`MIGHTY_PANE_ID`、`MIGHTY_PANE_TITLE`、`MIGHTY_AGENT`、`MIGHTY_WORKSPACE_ID`、`MIGHTY_WORKSPACE_NAME`、`MIGHTY_WORKSPACE_PATH`。20 秒で止めます。
+- {{ui:automation.hook.title}}: ペインが選んだ状態になると、そのペインのフォルダーでこのコマンドを実行します。状態は引数ではなく環境変数で渡します: `MIGHTY_EVENT`、`MIGHTY_STATE`、`MIGHTY_PREVIOUS_STATE`、`MIGHTY_REASON`、`MIGHTY_WAITING`（待っているバックグラウンド作業の数）、`MIGHTY_PANE_ID`、`MIGHTY_PANE_TITLE`、`MIGHTY_AGENT`、`MIGHTY_WORKSPACE_ID`、`MIGHTY_WORKSPACE_NAME`、`MIGHTY_WORKSPACE_PATH`。20 秒で止めます。
 - {{ui:automation.api.title}}: 実行中のアプリを `mighty` コマンドで操作できるかを表示します。{{ui:automation.api.rotate}} ボタンはトークンを替え、開いていた接続を切ります。
 
 リポジトリごとに状態コマンドを置くには `.mighty.local.yaml` に書きます。[ほかの設定と同じく](delegation.md#mighty-yaml)承認した後にだけ実行され、共有の `.mighty.yaml` には書けません。
@@ -141,7 +141,8 @@ mighty bot doctor --fix                         # ボットのセキュリティ
 mighty event emit release.done --data '{"version":"0.6.3"}'   # このイベントを待つトリガーを実行
 ```
 
-- ペイン id はアプリが使うものそのままで、変わりません。状態は `idle`、`running`、`blocked`（承認・質問待ち）、`done`、`failed`、`stopped` です。
+- ペイン id はアプリが使うものそのままで、変わりません。状態は `idle`、`running`、`blocked`（承認・質問待ち）、`waiting`、`done`、`failed`、`stopped` です。
+- `waiting` は、エージェントのターンは終わったものの、そのエージェントが起動したバックグラウンドのエージェントやコマンドがまだ動いている状態です。ペインのヘッダーとサイドバーに {{ui:session.state.waiting}} と待っている対象の数が表示されます。まだ終わったペインではないので、`agent wait --until done` はバックグラウンド作業が終わってペインが本当に終わるまで待ちます。`pane.state` イベントと `pane list` は `waiting` に `agents`、`commands`、`others`、`total` の数を載せます。
 - `agent send` は入力欄から送るのと同じです。実行中なら待ち行列に入ります。`-` を渡すと標準入力から読みます。
 - `agent wait` と `pane wait-output` は状態や出力が変わったときだけ動きます。`pane wait-output` は待ち始めた後の新しい行を一行ずつ見ます。
 - `pane read` と出力では、秘密情報に見える行は隠します。`events` は一行に一つのイベントを書きます（`pane.state`、`attention`、費用つきの `run.completed`）。

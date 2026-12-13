@@ -18,7 +18,6 @@ use serde::Serialize;
 
 use crate::ask_targets::{self, AskTarget};
 use crate::attachments;
-use crate::presentation::plan as plan_support;
 use crate::queue::{self, ComposerSecondSend, QueueRunNowPath, QueuedComposerInput, RunNowPane};
 use crate::runtime::{self, ModelCatalog, ProviderCapabilities, ProviderRuntime};
 
@@ -610,8 +609,9 @@ pub fn header(i: &ComposerInputs) -> Header {
         l.get_with("phone.card.attention", &[("count", &pending.to_string())])
     } else if awaiting {
         l.get("graph.state.awaitingNotice")
-    } else if let Some(waiting) = plan_support::background_status(pane.background_work.as_ref(), l).filter(|_| pane.status() == "running") {
-        waiting
+    } else if let Some(on) = mighty_core::control::events::WaitingOn::of(pane) {
+        // GitHub #95: the turn ended and the run waits on its background work: what it waits on, by kind.
+        shell::waiting_words(l, on)
     } else {
         runtime::state_label(shown, l)
     };

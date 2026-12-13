@@ -427,12 +427,6 @@ pub mod plan {
         })
     }
 
-    /// C# `PlanCardSupport.BackgroundStatus`: the header's word while the turn is over but background work runs.
-    pub fn background_status(work: Option<&BackgroundWork>, l: &Locale) -> Option<String> {
-        let work = work.filter(|w| crate::queue::waiting_on_background(Some(w)))?;
-        Some(l.get_with("plan.background.status", &[("count", &crate::queue::running_tasks(work).to_string())]))
-    }
-
     /// C# `PlanCardSupport.NoticeDelivered`.
     pub fn notice_delivered(status: &str) -> bool {
         matches!(status, "completed" | "failed" | "stopped")

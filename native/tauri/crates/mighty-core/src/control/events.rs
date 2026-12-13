@@ -3,6 +3,8 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::model::RunSession;
+
 /// What a pane is doing, as scripts and hooks see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PaneState {
@@ -11,9 +13,58 @@ pub enum PaneState {
     Running,
     /// A run waits for the person: an approval or a question.
     Blocked,
+    /// GitHub #95: the agent's turn ended but its run waits on background work it started (agents, commands, monitors). The run is
+    /// not over: it is neither done nor idle until that work ends and the agent answers its notices.
+    Waiting,
     Done,
     Failed,
     Stopped,
+}
+
+/// GitHub #95: what a [`PaneState::Waiting`] pane waits on, by kind (Claude Code's background tasks, `BackgroundTask.kind`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct WaitingOn {
+    /// Background sub-agents (`local_agent`, `remote_agent`, workflows, teammates).
+    pub agents: usize,
+    /// Background shell commands (`local_bash`).
+    pub commands: usize,
+    /// Anything else the agent left running: monitors and scheduled checks.
+    pub others: usize,
+}
+
+impl WaitingOn {
+    pub fn total(&self) -> usize {
+        self.agents + self.commands + self.others
+    }
+
+    /// What `session` waits on: its turn ended (the request's own result came, not a notice's), its process lives on, background tasks
+    /// of it still run, and no notice turn is answering one of them right now (then the agent works: it is running). None otherwise.
+    pub fn of(session: &RunSession) -> Option<WaitingOn> {
+        if session.kind() != "claude" || session.status() != "running" {
+            return None;
+        }
+        let work = session.background_work.as_ref().filter(|w| w.turn_ended)?;
+        let mut on = WaitingOn::default();
+        for task in work.tasks.as_deref().unwrap_or_default().iter().filter(|t| t.status.as_deref() == Some("running")) {
+            match task.kind.as_deref() {
+                Some("agent") => on.agents += 1,
+                Some("shell") => on.commands += 1,
+                _ => on.others += 1,
+            }
+        }
+        if on.total() == 0 {
+            return None;
+        }
+        let runs = session.graph_runs();
+        let after = runs.iter().rposition(|r| !r.is_notice()).map_or(0, |n| n + 1);
+        let answering = runs[after..].iter().any(|r| r.is_notice() && !crate::graph::terminal(r.status()));
+        (!answering).then_some(on)
+    }
+
+    /// `{"agents": 1, "commands": 2, "others": 0, "total": 3}`, as events and `pane list` carry it.
+    pub fn to_json(&self) -> Value {
+        json!({ "agents": self.agents, "commands": self.commands, "others": self.others, "total": self.total() })
+    }
 }
 
 /// Why a blocked pane waits.
@@ -33,14 +84,22 @@ impl BlockReason {
 }
 
 impl PaneState {
-    pub const ALL: [PaneState; 6] =
-        [PaneState::Idle, PaneState::Running, PaneState::Blocked, PaneState::Done, PaneState::Failed, PaneState::Stopped];
+    pub const ALL: [PaneState; 7] = [
+        PaneState::Idle,
+        PaneState::Running,
+        PaneState::Blocked,
+        PaneState::Waiting,
+        PaneState::Done,
+        PaneState::Failed,
+        PaneState::Stopped,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             PaneState::Idle => "idle",
             PaneState::Running => "running",
             PaneState::Blocked => "blocked",
+            PaneState::Waiting => "waiting",
             PaneState::Done => "done",
             PaneState::Failed => "failed",
             PaneState::Stopped => "stopped",
@@ -68,6 +127,12 @@ impl PaneState {
         }
     }
 
+    /// GitHub #95: a running pane whose turn ended on background work ([`WaitingOn::of`]) waits; any other state stays as it is (a
+    /// card still wins).
+    pub fn waiting_if(self, waiting: Option<WaitingOn>) -> PaneState {
+        if self == PaneState::Running && waiting.is_some() { PaneState::Waiting } else { self }
+    }
+
     /// Whether a run ended in this state.
     pub fn finished(self) -> bool {
         matches!(self, PaneState::Done | PaneState::Failed | PaneState::Stopped)
@@ -86,6 +151,8 @@ pub enum StateEvent {
     Started,
     /// A run waits for an approval or an answer.
     Blocked,
+    /// GitHub #95: the agent's turn ended and its run waits on background work. Off until chosen.
+    Waiting,
     Done,
     Failed,
     Stopped,
@@ -95,8 +162,15 @@ pub enum StateEvent {
 }
 
 impl StateEvent {
-    pub const ALL: [StateEvent; 6] =
-        [StateEvent::Started, StateEvent::Blocked, StateEvent::Done, StateEvent::Failed, StateEvent::Stopped, StateEvent::Automation];
+    pub const ALL: [StateEvent; 7] = [
+        StateEvent::Started,
+        StateEvent::Blocked,
+        StateEvent::Waiting,
+        StateEvent::Done,
+        StateEvent::Failed,
+        StateEvent::Stopped,
+        StateEvent::Automation,
+    ];
     /// What settings choose until the person changes it: the moments that need someone.
     pub const DEFAULT: [StateEvent; 3] = [StateEvent::Blocked, StateEvent::Done, StateEvent::Failed];
 
@@ -104,6 +178,7 @@ impl StateEvent {
         match self {
             StateEvent::Started => "started",
             StateEvent::Blocked => "blocked",
+            StateEvent::Waiting => "waiting",
             StateEvent::Done => "done",
             StateEvent::Failed => "failed",
             StateEvent::Stopped => "stopped",
@@ -127,14 +202,16 @@ impl StateEvent {
     }
 }
 
-/// The event a move from `from` to `to` announces, if any.
+/// The event a move from `from` to `to` announces, if any. A card answered, or a notice turn after background work, is the same run
+/// going on: no new start.
 pub fn transition(from: PaneState, to: PaneState) -> Option<StateEvent> {
     if from == to {
         return None;
     }
     match to {
-        PaneState::Running if from != PaneState::Blocked => Some(StateEvent::Started),
+        PaneState::Running if !matches!(from, PaneState::Blocked | PaneState::Waiting) => Some(StateEvent::Started),
         PaneState::Blocked => Some(StateEvent::Blocked),
+        PaneState::Waiting => Some(StateEvent::Waiting),
         PaneState::Done => Some(StateEvent::Done),
         PaneState::Failed => Some(StateEvent::Failed),
         PaneState::Stopped => Some(StateEvent::Stopped),
@@ -148,7 +225,7 @@ pub enum WaitUntil {
     /// Nothing runs and nothing waits (a finished pane is idle too).
     Idle,
     Blocked,
-    /// A run ended (done, failed or stopped).
+    /// A run ended (done, failed or stopped). A pane waiting on its background work (GitHub #95) has not ended.
     Done,
 }
 
@@ -215,17 +292,13 @@ pub enum EventBody {
         to: PaneState,
         event: Option<StateEvent>,
         reason: Option<BlockReason>,
+        /// GitHub #95: what a waiting pane waits on (also announced when only its counts change); None in any other state.
+        waiting: Option<WaitingOn>,
     },
     /// The pane was marked as waiting (MC-26's kinds: `notify`, `bell`, `approval`, `question`, `setupFailed`).
-    Attention {
-        kind: String,
-    },
+    Attention { kind: String },
     /// A run ended: its status, what it cost when the agent said, how long it took.
-    RunCompleted {
-        status: String,
-        cost_usd: Option<f64>,
-        duration_ms: Option<i64>,
-    },
+    RunCompleted { status: String, cost_usd: Option<f64>, duration_ms: Option<i64> },
     /// MC-32: a schedule or trigger fired, was skipped, waits for the person, or its run settled. Names and states only, never the
     /// prompt or what the event carried.
     Automation(AutomationNote),
@@ -308,11 +381,12 @@ impl ControlEvent {
         out.insert("workspaceName".into(), json!(self.pane.workspace_name));
         out.insert("agent".into(), if self.pane.agent.is_empty() { Value::Null } else { json!(self.pane.agent) });
         match &self.body {
-            EventBody::State { from, to, event, reason } => {
+            EventBody::State { from, to, event, reason, waiting } => {
                 out.insert("from".into(), json!(from.name()));
                 out.insert("state".into(), json!(to.name()));
                 out.insert("event".into(), event.map_or(Value::Null, |e| json!(e.name())));
                 out.insert("reason".into(), reason.map_or(Value::Null, |r| json!(r.name())));
+                out.insert("waiting".into(), waiting.map_or(Value::Null, |w| w.to_json()));
             }
             EventBody::Attention { kind } => {
                 out.insert("kind".into(), json!(kind));
@@ -382,6 +456,62 @@ mod tests {
         assert_eq!(transition(Done, Idle), None);
     }
 
+    /// GitHub #95: a pane whose turn ended on background work waits; it is neither done nor idle, and moving in and out of it is the
+    /// same run.
+    #[test]
+    fn a_pane_waiting_on_background_work_is_not_done() {
+        use PaneState::*;
+        let three = WaitingOn { agents: 1, commands: 2, others: 0 };
+        let on = Some(three);
+        assert_eq!(Running.waiting_if(on), Waiting);
+        assert_eq!(Running.waiting_if(None), Running);
+        assert_eq!(Blocked.waiting_if(on), Blocked, "a card wins");
+        assert_eq!(Done.waiting_if(on), Done);
+        assert!(!Waiting.finished() && !Waiting.quiet());
+        assert!(!WaitUntil::Done.reached(Waiting) && !WaitUntil::Idle.reached(Waiting));
+        assert_eq!(transition(Running, Waiting), Some(StateEvent::Waiting));
+        assert_eq!(transition(Waiting, Running), None, "a notice turn is the same run");
+        assert_eq!(transition(Waiting, Done), Some(StateEvent::Done));
+        assert_eq!(transition(Waiting, Blocked), Some(StateEvent::Blocked));
+        assert_eq!(transition(Blocked, Waiting), Some(StateEvent::Waiting));
+        assert_eq!(PaneState::parse("waiting"), Some(Waiting));
+        assert_eq!(StateEvent::parse("waiting"), Some(StateEvent::Waiting));
+        assert!(!StateEvent::DEFAULT.contains(&StateEvent::Waiting), "off until chosen");
+        assert_eq!(three.to_json(), json!({ "agents": 1, "commands": 2, "others": 0, "total": 3 }));
+    }
+
+    /// GitHub #95: what a pane waits on comes from its background work: its turn over, its process alive, tasks of it running, and no
+    /// notice turn answering one now.
+    #[test]
+    fn what_a_pane_waits_on_comes_from_its_background_work() {
+        use crate::Wire;
+        let task = |kind: &str, status: &str| json!({ "id": format!("{kind}-{status}"), "kind": kind, "status": status });
+        let tasks = json!([
+            task("agent", "running"),
+            task("shell", "running"),
+            task("shell", "running"),
+            task("other", "running"),
+            task("agent", "completed")
+        ]);
+        let pane = |status: &str, tasks: &Value, turn_ended: bool, runs: Value| {
+            RunSession::read(&json!({
+                "id": "p1", "workspaceId": "w1", "title": "t", "kind": "claude", "provider": "claude", "status": status,
+                "backgroundWork": { "tasks": tasks, "turnEnded": turn_ended }, "graphRuns": runs,
+            }))
+            .unwrap()
+        };
+        let run = |id: &str, notice: bool, status: &str| json!({ "id": id, "noticeRun": notice, "status": status });
+        assert_eq!(WaitingOn::of(&pane("running", &tasks, true, json!([]))), Some(WaitingOn { agents: 1, commands: 2, others: 1 }));
+        assert_eq!(WaitingOn::of(&pane("running", &tasks, false, json!([]))), None, "the turn still runs: the agent works");
+        assert_eq!(WaitingOn::of(&pane("completed", &tasks, true, json!([]))), None);
+        let done = json!([task("agent", "completed")]);
+        assert_eq!(WaitingOn::of(&pane("running", &done, true, json!([]))), None, "nothing left running: the agent answers the notices");
+        let answering = json!([run("r", false, "completed"), run("r:notice:1", true, "running")]);
+        assert_eq!(WaitingOn::of(&pane("running", &tasks, true, answering)), None, "a notice turn answers: the agent works");
+        let answered = json!([run("r", false, "completed"), run("r:notice:1", true, "completed")]);
+        assert_eq!(WaitingOn::of(&pane("running", &tasks, true, answered)).map(|w| w.total()), Some(4));
+    }
+
     #[test]
     fn event_lists_read_and_write_back_in_one_order() {
         assert_eq!(StateEvent::parse_list("done, blocked,nope,done"), vec![StateEvent::Blocked, StateEvent::Done]);
@@ -421,6 +551,7 @@ mod tests {
                 to: PaneState::Blocked,
                 event: Some(StateEvent::Blocked),
                 reason: Some(BlockReason::Approval),
+                waiting: None,
             },
         };
         let value = event.to_json();
@@ -449,7 +580,8 @@ mod tests {
                 "from",
                 "state",
                 "event",
-                "reason"
+                "reason",
+                "waiting"
             ]
         );
         let done = ControlEvent {
