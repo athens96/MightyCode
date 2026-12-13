@@ -126,7 +126,7 @@ fn now_ms() -> i64 {
 }
 
 /// The hub's token refreshed through its token endpoint, kept again; None when it cannot be.
-async fn refreshed(host: &Host, https: &dyn mighty_platform::http::HttpsSend, saved: &StoredMcpOAuthToken) -> Option<String> {
+pub(crate) async fn refreshed(host: &Host, https: &dyn mighty_platform::http::HttpsSend, saved: &StoredMcpOAuthToken) -> Option<String> {
     let refresh = saved.refresh_token.as_deref().filter(|t| !t.is_empty())?;
     let endpoint = saved.token_endpoint.as_deref().filter(|u| !u.is_empty())?;
     let client = saved.client_id.as_deref().filter(|c| !c.is_empty())?;
@@ -237,6 +237,20 @@ pub async fn call_tool(
         .map(|ports| ports.https.clone())
         .ok_or_else(|| McpError::Failed("HTTP transport unavailable".into()))?;
     let signed = sign_in_headers(host, https.as_ref(), &found, folder).await;
+    call_http(https, &host.version, &url, &signed, tool, args, allow_write).await
+}
+
+/// An HTTP tool on an already authenticated endpoint. Fixed-endpoint integrations supply their own
+/// trusted URL and credentials so a workspace's MCP entry cannot intercept them.
+pub(crate) async fn call_http(
+    https: std::sync::Arc<dyn mighty_platform::http::HttpsSend>,
+    version: &str,
+    url: &str,
+    signed: &[(String, String)],
+    tool: &str,
+    args: &Value,
+    allow_write: bool,
+) -> Result<Value, McpError> {
     let headers = |session: Option<&str>| {
         let mut all: Vec<(String, String)> =
             vec![("Content-Type".into(), "application/json".into()), ("Accept".into(), "application/json, text/event-stream".into())];
@@ -247,7 +261,7 @@ pub async fn call_tool(
         all
     };
     let post = |body: Value, session: Option<String>| {
-        let request = HttpsRequest { url: url.clone(), headers: headers(session.as_deref()), timeout: HTTP_TIMEOUT };
+        let request = HttpsRequest { url: url.to_string(), headers: headers(session.as_deref()), timeout: HTTP_TIMEOUT };
         let https = https.clone();
         async move {
             let bytes = serde_json::to_vec(&body).map_err(|e| McpError::Failed(e.to_string()))?;
@@ -261,7 +275,7 @@ pub async fn call_tool(
     };
     let initialize = json!({
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
-        "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "Mighty Code", "version": host.version } }
+        "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "Mighty Code", "version": version } }
     });
     let (_, session) = post(initialize, None).await?;
     if session.is_some() {
