@@ -74,6 +74,7 @@
   "composer.effort.menu": "사고 강도 · {effort}",
   "composer.effort.unknownLevels": "이 모델에서 지원되는 강도를 확인하지 못해 Auto를 사용합니다.",
   "composer.effort.ultra": "Ultra · 자동 위임",
+  "composer.effort.persistent": "Persistent · 장시간 작업",
   "composer.fast.off": "Fast 끔",
   "composer.fast.on": "Fast 켜짐",
   "composer.fast.tooltip": "지원 모델과 계정에서 빠른 처리를 사용합니다. 사용량이 더 많이 소모될 수 있습니다.",

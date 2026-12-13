@@ -74,6 +74,7 @@
   "composer.effort.menu": "Thinking effort · {effort}",
   "composer.effort.unknownLevels": "The levels this model supports could not be confirmed, so Auto is used.",
   "composer.effort.ultra": "Ultra · auto-delegation",
+  "composer.effort.persistent": "Persistent · long-running tasks",
   "composer.fast.off": "Fast off",
   "composer.fast.on": "Fast on",
   "composer.fast.tooltip": "Uses faster processing on supported models and accounts. It may use more of your usage.",

@@ -436,6 +436,7 @@ pub fn effort_label(effort: &str, locale: &Locale) -> String {
         "xhigh" => "XHigh".into(),
         "max" => "Max".into(),
         "ultra" => locale.get("composer.effort.ultra"),
+        "persistent" => locale.get("composer.effort.persistent"),
         _ => "Auto".into(),
     }
 }

@@ -74,6 +74,7 @@
   "composer.effort.menu": "思考レベル · {effort}",
   "composer.effort.unknownLevels": "このモデルが対応するレベルを確認できなかったため、Autoを使います。",
   "composer.effort.ultra": "Ultra · 自動委任",
+  "composer.effort.persistent": "Persistent · 長時間の作業",
   "composer.fast.off": "Fastオフ",
   "composer.fast.on": "Fastオン",
   "composer.fast.tooltip": "対応するモデルとアカウントで高速処理を使います。使用量が多く消費される場合があります。",

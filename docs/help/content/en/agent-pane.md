@@ -40,7 +40,7 @@ The row under the composer has, from the left: attach, model, thinking effort, p
 Click the model chip to choose the {{ui:composer.label.runner}} (Claude, Codex, Antigravity, pi, opencode or Hermes) and the {{ui:composer.label.model}}. If the list looks wrong, click {{ui:composer.model.refresh}}. Switching agents starts a new conversation.
 
 ### Thinking effort {#effort}
-{{ui:composer.effort.label}} sets how deeply the model thinks: Auto, Low, Medium, High, XHigh or Max. Only the levels the model supports are shown. Codex models that list it also have {{ui:composer.effort.ultra}}: the deepest thinking, and Codex may hand parts of the work to sub-agents of its own, which can use more of your plan. Antigravity has none; pi has Off, Minimal, Low, Medium, High and XHigh; opencode has Low, Medium, High and Max, the variants its model offers; Hermes has Low, Medium, High, XHigh and Max.
+{{ui:composer.effort.label}} sets how deeply the model thinks: Auto, Low, Medium, High, XHigh or Max. Only the levels the model supports are shown. Codex models that list it also have {{ui:composer.effort.ultra}}: the deepest thinking, and Codex may hand parts of the work to sub-agents of its own, which can use more of your plan. On supported Codex models, {{ui:composer.effort.persistent}} lets the model spend longer verifying and improving a result. This may increase usage. Antigravity has none; pi has Off, Minimal, Low, Medium, High and XHigh; opencode has Low, Medium, High and Max, the variants its model offers; Hermes has Low, Medium, High, XHigh and Max.
 
 ### Permissions {#permission}
 The permission mode sets what the agent may do without asking.

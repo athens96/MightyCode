@@ -40,7 +40,7 @@ section: agent-pane
 모델 칩을 누르면 {{ui:composer.label.runner}}(Claude, Codex, Antigravity, pi, opencode, Hermes)와 {{ui:composer.label.model}} 항목을 고를 수 있습니다. 목록이 맞지 않으면 {{ui:composer.model.refresh}}을 누르세요. 에이전트를 바꾸면 대화가 새로 시작됩니다.
 
 ### 사고 강도 {#effort}
-{{ui:composer.effort.label}}는 모델이 얼마나 깊이 생각할지 정합니다. Auto, Low, Medium, High, XHigh, Max 중에서 고릅니다. 모델이 지원하는 단계만 보입니다. Codex 모델이 알리면 {{ui:composer.effort.ultra}}도 있습니다. 가장 깊이 생각하면서 일의 일부를 Codex 자신의 하위 에이전트에게 맡길 수 있어 사용량이 더 들 수 있습니다. Antigravity에는 없고, pi는 Off, Minimal, Low, Medium, High, XHigh이고, opencode는 모델이 제공하는 변형인 Low, Medium, High, Max이고, Hermes는 Low, Medium, High, XHigh, Max입니다.
+{{ui:composer.effort.label}}는 모델이 얼마나 깊이 생각할지 정합니다. Auto, Low, Medium, High, XHigh, Max 중에서 고릅니다. 모델이 지원하는 단계만 보입니다. Codex 모델이 알리면 {{ui:composer.effort.ultra}}도 있습니다. 가장 깊이 생각하면서 일의 일부를 Codex 자신의 하위 에이전트에게 맡길 수 있어 사용량이 더 들 수 있습니다. {{ui:composer.effort.persistent}}을 지원하는 Codex 모델은 한 작업을 오래 이어가며 결과를 검증하고 개선합니다. 사용량이 늘 수 있습니다. Antigravity에는 없고, pi는 Off, Minimal, Low, Medium, High, XHigh이고, opencode는 모델이 제공하는 변형인 Low, Medium, High, Max이고, Hermes는 Low, Medium, High, XHigh, Max입니다.
 
 ### 작업 권한 {#permission}
 권한은 에이전트가 묻지 않고 할 수 있는 일의 범위입니다.

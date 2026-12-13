@@ -154,10 +154,40 @@ fn codexs_list_keeps_ultra_for_the_models_that_name_it() {
             && efforts("codex", "gpt-5.5", &catalog, None) == ["low", "medium", "high", "xhigh"],
         "the others are not offered it"
     );
-    // An effort no agent knows is still left out.
-    let unknown =
-        rows("codex", r#"[{"model":"gpt-7","supportedReasoningEfforts":[{"reasoningEffort":"ultra"},{"reasoningEffort":"persistent"}]}]"#);
-    assert_eq!(unknown.models.last().unwrap().supported_effort_levels.as_deref(), Some(&strings_of(&["ultra"])[..]), "persistent left out");
+}
+
+#[test]
+fn persistent_is_only_available_when_advertised_by_codex() {
+    common::korean();
+    let catalog = rows(
+        "codex",
+        r#"[
+        {"model":"gpt-6.3-astra","isDefault":true,"supportedReasoningEfforts":[
+            {"reasoningEffort":"ultra"},{"reasoningEffort":"persistent"},{"reasoningEffort":"unknown"}]},
+        {"model":"gpt-6.2-sol","supportedReasoningEfforts":[{"reasoningEffort":"ultra"}]}
+    ]"#,
+    );
+    for model in ["default", "gpt-6.3-astra"] {
+        assert_eq!(efforts("codex", model, &catalog, None), ["ultra", "persistent"]);
+        assert!(effort_refusal("codex", model, "persistent", &catalog, None).is_none());
+    }
+    assert!(effort_refusal("codex", "gpt-6.2-sol", "persistent", &catalog, None).is_some());
+    assert!(effort_refusal("codex", "gpt-6.3-astra", "persistent", &codex_catalog(), None).is_some());
+    for provider in ["claude", "pi", "gemini", "opencode", "hermes"] {
+        assert!(!run_efforts(provider).contains(&"persistent"));
+    }
+    let settings = providers::normalize_settings("codex", Some(&effort("persistent")));
+    assert_eq!(settings.effort, "persistent");
+    for (mode, command) in [("manual", "exec"), ("onRequest", "app-server")] {
+        let mut request = StartRunRequest::new("pane", "space", "claude", "ok")
+            .with_provider("codex")
+            .with_settings(RunSettings { permission_mode: mode.into(), ..settings.clone() });
+        request.model = "gpt-6.3-astra".into();
+        request.validate().unwrap();
+        let args = providers::arguments(&request, "/tmp/plugin", None).unwrap();
+        assert!(args.iter().any(|arg| arg == command));
+        assert!(args.iter().any(|arg| arg == r#"model_reasoning_effort="persistent""#));
+    }
 }
 
 #[test]

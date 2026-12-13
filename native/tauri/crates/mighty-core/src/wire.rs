@@ -9,7 +9,7 @@ pub const PROVIDERS: [&str; 6] = ["claude", "codex", "gemini", "pi", "opencode",
 /// `Wire.Efforts`, `Wire.PiThinkingLevels`, `Wire.CodexEfforts`.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 pub const PI_THINKING_LEVELS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
-pub const CODEX_EFFORTS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
+pub const CODEX_EFFORTS: [&str; 7] = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 
 /// `Wire.RunEfforts`: the efforts a pane of `provider` may be set to besides "default".
 pub fn run_efforts(provider: &str) -> &'static [&'static str] {

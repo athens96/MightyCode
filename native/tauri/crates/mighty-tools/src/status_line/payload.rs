@@ -131,7 +131,7 @@ fn is_letter_or_digit(unit: u16) -> bool {
         .is_ok()
 }
 
-/// Claude Code's five levels, and Codex's `ultra` for a Codex pane set to it.
+/// Claude Code's five levels, and Codex's `ultra` and `persistent` levels.
 fn valid_effort(effort: &str) -> bool {
     mighty_core::wire::CODEX_EFFORTS.contains(&effort)
 }

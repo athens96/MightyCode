@@ -40,7 +40,7 @@ section: agent-pane
 モデルのチップをクリックすると、{{ui:composer.label.runner}}(Claude、Codex、Antigravity、pi、opencode、Hermes)と{{ui:composer.label.model}}を選べます。一覧が正しくない場合は{{ui:composer.model.refresh}}をクリックしてください。エージェントを変更すると、会話は新しく始まります。
 
 ### 思考レベル {#effort}
-{{ui:composer.effort.label}}は、モデルがどれだけ深く考えるかを決めます。Auto、Low、Medium、High、XHigh、Maxから選びます。モデルが対応している段階だけが表示されます。Codexのモデルが対応していれば{{ui:composer.effort.ultra}}もあります。最も深く考え、作業の一部をCodex自身のサブエージェントに任せることがあるため、使用量が増えることがあります。Antigravityにはなく、piはOff、Minimal、Low、Medium、High、XHighで、opencodeはモデルが提供するバリアントのLow、Medium、High、Maxで、HermesはLow、Medium、High、XHigh、Maxです。
+{{ui:composer.effort.label}}は、モデルがどれだけ深く考えるかを決めます。Auto、Low、Medium、High、XHigh、Maxから選びます。モデルが対応している段階だけが表示されます。Codexのモデルが対応していれば{{ui:composer.effort.ultra}}もあります。最も深く考え、作業の一部をCodex自身のサブエージェントに任せることがあるため、使用量が増えることがあります。対応するCodexモデルでは、{{ui:composer.effort.persistent}}を選ぶと時間をかけて結果の検証と改善を続けます。使用量が増えることがあります。Antigravityにはなく、piはOff、Minimal、Low、Medium、High、XHighで、opencodeはモデルが提供するバリアントのLow、Medium、High、Maxで、HermesはLow、Medium、High、XHigh、Maxです。
 
 ### 作業の権限 {#permission}
 権限は、エージェントが確認なしで行える作業の範囲です。

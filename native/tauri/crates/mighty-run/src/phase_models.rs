@@ -219,7 +219,7 @@ pub fn registration(name: &str, existing: &[RegisteredModelEntry], supports_effo
     registration_for("claude", name, existing, supports_effort, levels)
 }
 
-/// Provider-aware registration so Codex models may declare `"ultra"` alongside the shared effort levels.
+/// Provider-aware registration so Codex models may declare `"ultra"` and `"persistent"` alongside the shared effort levels.
 pub fn registration_for(
     provider: &str,
     name: &str,

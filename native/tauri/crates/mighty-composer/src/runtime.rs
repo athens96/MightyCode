@@ -164,13 +164,18 @@ pub fn effort_label(effort: &str, l: &Locale) -> String {
         "xhigh" => "composer.effort.level.xhigh",
         "max" => "composer.effort.level.max",
         "ultra" => "composer.effort.ultra",
+        "persistent" => "composer.effort.persistent",
         _ => "composer.effort.level.auto",
     })
 }
 
 /// C# `EffortPillLabel` (MainWindow.cs:775).
 pub fn effort_pill_label(effort: &str, l: &Locale) -> String {
-    if effort == "ultra" { "Ultra".into() } else { effort_label(effort, l) }
+    match effort {
+        "ultra" => "Ultra".into(),
+        "persistent" => "Persistent".into(),
+        _ => effort_label(effort, l),
+    }
 }
 
 /// C# `PermissionHelp` (MainWindow.cs:776).
