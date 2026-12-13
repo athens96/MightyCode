@@ -120,6 +120,7 @@ pub(crate) async fn start_run(
 enum Origin<'a> {
     Direct,
     Queue,
+    Editor,
     Jarvis(&'a jarvis::Target, u64),
 }
 
@@ -173,7 +174,14 @@ async fn start_from(
     // path so it also discards any direct snapshot. Never let a newly held item join the dashboard text.
     let outcome = match origin {
         Origin::Jarvis(target, submission) if !target.matches_request(&request) || !target.still_ready(host, submission) => Ok(None),
-        _ => crate::delegation::send(&engine, request).await,
+        _ => {
+            // Only accepted editors may replace the prompt used by a later quota handoff.
+            // Other callers and queued entries record their own origin.
+            if matches!(origin, Origin::Editor | Origin::Jarvis(..)) {
+                crate::usage_limit::note_run_origin(id, text, true);
+            }
+            crate::delegation::send(&engine, request).await
+        }
     };
     match outcome {
         Ok(Some(())) => {
@@ -391,8 +399,7 @@ async fn finish_submit(
         Some(match crate::styles::prepare_submission(host, id, &typed, !files.is_empty()).await {
             Ok(_) if jarvis.is_some_and(|target| !target.still_ready(host, submission)) => Ok(None),
             Ok(text) => {
-                crate::usage_limit::note_run_origin(id, &text, true);
-                let origin = jarvis.map_or(Origin::Direct, |target| Origin::Jarvis(target, submission));
+                let origin = jarvis.map_or(Origin::Editor, |target| Origin::Jarvis(target, submission));
                 start_from(host, id, &text, files.clone(), None, origin, None).await
             }
             Err(error) => Err(error),
