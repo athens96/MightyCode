@@ -85,3 +85,13 @@ it('never treats a missing or invalid measurement as a known duration or state',
   expect(playback(t, { ...data, elapsedSeconds: NaN, durationSeconds: Infinity }, '')).not.toContain('NaN');
   expect(playback(t, { ...data, title: '/Users/me/movie', artist: 'https://example.org' }, '')).not.toMatch(/Users|example/);
 });
+
+it('sends questions about other products to the chosen agent, not this Mac readings', () => {
+  for (const q of ['How much disk space does Xcode need?', 'How much battery does the iPhone 16 have?',
+    'How much memory does Chrome use?', '아이폰 배터리 용량은 얼마야?', 'What is the uptime of AWS?']) {
+    expect(localTopic(q), q).toBeUndefined();
+  }
+  expect(localTopic('배터리 얼마나 남았어?')).toBe('battery');
+  expect(localTopic('디스크')).toBe('disk');
+  expect(localTopic('How much memory is left?')).toBe('memory');
+});

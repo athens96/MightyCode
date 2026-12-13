@@ -58,7 +58,7 @@
   --ink2: var(--j-muted);
   --card-raised: var(--j-mode-selected);
   --line: var(--j-line);
-  --accent: white;
+  --accent: var(--j-mode-accent);
   --subtle: var(--j-mode-track);
   justify-self: center;
   padding: 4px;
@@ -229,7 +229,7 @@
 .j-core[data-phase=thinking] .j-plasma { animation-duration: 13s; }
 .j-heart {
   animation: j-breathe 5s ease-in-out infinite;
-  background: radial-gradient(circle, white 0%, var(--j-core-highlight) 1.4%, currentColor 2.5%, transparent 7%),
+  background: radial-gradient(circle, var(--j-core-hot) 0%, var(--j-core-highlight) 1.4%, currentColor 2.5%, transparent 7%),
     radial-gradient(circle, currentColor 3%, color-mix(in srgb, var(--j-glow) 65%, transparent) 8%, transparent 37%);
 }
 .j-core:is([data-phase=listening],[data-phase=speaking]) .j-heart { animation-duration: 1.25s; }

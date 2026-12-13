@@ -16,6 +16,7 @@
   "nonMetric": "(?:원리|만들|만드는|추천|교체|가격|수명|비교|업그레이드|어떻게|차이|종류|코드|공부|whatisan?|howto|explain|why|compare|recommend|仕組み|おすすめ|如何|为什么)",
   "overview": "(?:맥|컴퓨터|시스템|mac|电脑|マック)(?:의)?(?:지금|현재)?(?:상태|상황|어때|status|状態|状态)|systemstatus",
   "metricQuestion": "(?:얼마|남|어때|몇|퍼센트|사용|지금|현재|상태|알려|가동|켜진|배터리잔량|충전|残|状況|使用|还有|多少|电量|howmuch|howlong|load|usage|left|remaining|status|free|charge|uptime)",
+  "otherSubject": "(?:아이폰|아이패드|갤럭시|안드로이드|윈도우|리눅스|크롬|사파리|엑스코드|iphone|ipad|galaxy|android|windows|linux|chrome|safari|xcode|aws|azure|필요|요구|사양|스펙|권장|does|need|require|spec|recommended|必要|需要|配置)",
   "shortMetric": "^(?:그럼|내|맥|이맥|mac)?(?:배터리|밧데리|배터리잔량|cpu|시피유|메모리|램|디스크|저장공간|용량|가동시간|battery|memory|ram|disk|storage|uptime|バッテリー|メモリ|電池|电池|内存)(?:은|는|도|는요|은요)?$",
   "battery": "배터리|밧데리|베터리|충전|battery|バッテリー|電池|电量|电池",
   "cpu": "cpu|시피유|씨피유|프로세서",

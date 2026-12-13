@@ -23,6 +23,8 @@ export const jarvisPalette = {
   jBrandGlow: '#5acee867',
   jModeSelected: '#17384a',
   jModeTrack: '#07101c',
+  jModeAccent: '#fff',
+  jCoreHot: '#fff',
   jModeOutline: '#78deff33',
   jIconHover: '#81d4ff13',
   jBadgeInk: '#241909',

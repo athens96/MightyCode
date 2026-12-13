@@ -44,8 +44,10 @@ export function localTopic(text: string, previous?: LocalTopic): LocalTopic | un
   if (match.work.test(phrase)) return 'work';
   if (match.nonMetric.test(phrase)) return;
   if (match.overview.test(phrase)) return 'brief';
-  const metricQuestion = match.metricQuestion.test(phrase);
-  if (!metricQuestion && !match.shortMetric.test(phrase)) return;
+  // "How much memory does Chrome use?" asks about something else. Those go to the chosen agent.
+  const short = match.shortMetric.test(phrase);
+  if (!short && match.otherSubject.test(phrase)) return;
+  if (!short && !match.metricQuestion.test(phrase)) return;
   if (match.battery.test(phrase)) return 'battery';
   if (match.cpu.test(phrase)) return 'cpu';
   if (match.memory.test(phrase)) return 'memory';

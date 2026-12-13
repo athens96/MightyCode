@@ -13,6 +13,7 @@ import { cancelJarvisCapture } from './mode';
 import { MicGlyph, QuestionMic } from './QuestionMic';
 import { conversation, makeQuestion, maxQuestion, readPreference, responders, setPreference, type Responder } from './questionModel';
 import type { SystemSample } from './system';
+import type { Store } from '../store/store';
 import './questions.css';
 
 interface Props {
@@ -28,17 +29,17 @@ export const Questions = memo(function Questions(props: Props) {
   const options = useStoreSelector(responders, sameDestinations);
   const [selected, setSelected] = useState(readPreference);
   const choice = options.find(d => d.preference === selected);
+  // When the chosen agent goes away (pane closed, model or sandbox changed), its unsent text moves to the
+  // device thread so it stays on screen. It moves on only when the user picks an agent; nothing is sent.
+  const shown = useRef(choice?.key);
+  if (shown.current !== choice?.key) {
+    if (shown.current && !choice) carryDraft(store, shown.current, '');
+    shown.current = choice?.key;
+  }
   function select(next: Responder | undefined) {
-    if (!choice && !selected && next) {
-      // The very first provider choice can come after asking an unrecognised question locally.
-      // Don't silently submit it or transfer any text from one AI destination to another.
-      const local = conversation(store, '');
-      const target = conversation(store, next.key);
-      if (!target.draft && local.draft) {
-        target.draft = local.draft;
-        local.draft = '';
-      }
-    }
+    // A provider choice can come after asking an unrecognised question locally, or after the saved one was lost.
+    // Don't silently submit it or transfer any text from one AI destination to another.
+    if (!choice && next) carryDraft(store, '', next.key);
     const value = next?.preference ?? '';
     setPreference(value);
     setSelected(value);
@@ -46,6 +47,15 @@ export const Questions = memo(function Questions(props: Props) {
   return <QuestionPane key={choice?.key ?? ''} {...props} choice={choice} options={options}
     lost={!!selected && !choice} select={select} />;
 });
+
+function carryDraft(store: Store, from: string, to: string) {
+  const source = conversation(store, from);
+  const target = conversation(store, to);
+  if (!target.draft && source.draft) {
+    target.draft = source.draft;
+    source.draft = '';
+  }
+}
 
 interface PaneProps extends Props {
   choice?: Responder;
@@ -182,7 +192,14 @@ function QuestionPane({ blocked: overlay, sample, running, waiting, delegate, ch
   }
 
   useLayoutEffect(() => {
-    if ((!enabled && field) || blocked) stop();
+    if (!(!enabled && field) && !blocked) return;
+    const interrupted = current.current;
+    stop();
+    // A dialog over the dashboard cancels the pending answer. Say so, and keep the question to send again.
+    if (interrupted) {
+      setProblem(t('jarvis.ask.error.cancelled'));
+      if (!thread.draft && interrupted.question.length <= maxQuestion) change(interrupted.question);
+    }
   }, [enabled, field, blocked, stop]);
 
   useEffect(() => {
