@@ -173,6 +173,13 @@ impl DelegationWindow for Window {
         });
     }
 
+    /// GitHub #101: a child of the pane was refused for low disk: the window offers its cleanup.
+    fn low_disk(&self, session_id: &str) {
+        if let Some(host) = self.host.upgrade() {
+            crate::disk_cleanup::low_disk_refused(&host, Some(session_id));
+        }
+    }
+
     /// The state changed through the run service: the page's copy follows on the next tick.
     fn state_changed(&self) {
         let Some(host) = self.host.upgrade() else { return };
@@ -994,6 +1001,39 @@ fn child_worktree_path(app: &DelegationApp, id: &str) -> Option<(String, String)
 
 /// C# `DiscardChild`: the confirmation names the worktrees nested in the child's that go with it; when more are nested by the time it
 /// runs, nothing is removed and it asks again naming them all.
+/// GitHub #101: the child `id` discarded from the disk cleanup window, which asked already: the card's discard without its sheet. One
+/// with worktrees nested in it is left for its card, which names them. Err with the words of why it did not go.
+pub(crate) async fn discard_for_cleanup(host: &Arc<Host>, id: &str) -> Result<(), String> {
+    let locale = host.locale;
+    let Some(app) = app() else { return Err(locale.get("phone.compare.unavailable")) };
+    if app.is_card_busy(id) {
+        return Err(locale.get("phone.worktree.busy"));
+    }
+    if !host.delegation_live() || !child_may_be_touched(host, &app, id) {
+        return Err(crate::setup::verification_mode());
+    }
+    let worktree_path = child_worktree_path(&app, id);
+    let Some(pending) = app.merged_discard_offer(id).await else { return Err(locale.get("phone.worktree.busy")) };
+    match &pending.nested {
+        None => return Err(text::discard_message(&pending, &locale)),
+        Some(nested) if !nested.is_empty() => return Err(locale.get("phone.compare.nested")),
+        Some(_) => {}
+    }
+    let outcome = match app.discard_child(&pending).await {
+        Some(note) if matches!(note.result, DelegationCardResult::Done | DelegationCardResult::DoneUnsaved(_)) => {
+            if let Some((checkout, path)) = worktree_path.as_ref() {
+                crate::worktree_lifecycle::release_local_worktree(host, checkout, path);
+            }
+            Ok(())
+        }
+        Some(note) if matches!(note.result, DelegationCardResult::Reconfirm(_)) => Err(locale.get("phone.compare.nested")),
+        Some(note) => Err(phone_note(host, &app, id, &note).unwrap_or_else(|| locale.get("phone.compare.notDiscarded"))),
+        None => Err(locale.get("phone.worktree.busy")),
+    };
+    host.schedule();
+    outcome
+}
+
 async fn discard_child(host: &Arc<Host>, app: &DelegationApp, id: &str) {
     if host.view().dialog_open {
         return;

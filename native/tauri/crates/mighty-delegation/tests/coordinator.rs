@@ -506,6 +506,8 @@ mod checks {
                 let (bytes, file) = (refused.bytes(), refused.file());
                 assert_eq!(refused.delegate("Do the work.", "plan").await, DelegationResponse::refusal(reason), "the workspace is refused");
                 refused.nothing_made(&bytes, &file, reason != DelegationReasonCode::NotGit).await;
+                let told = refused.host.calls().iter().any(|call| call.starts_with("lowDisk "));
+                assert_eq!(told, reason == DelegationReasonCode::LowDisk, "only low_disk tells the host to offer a cleanup (GitHub #101)");
             }
             drop((plain, unborn, detached, full));
         })

@@ -797,26 +797,26 @@ impl Workspace {
         self.sandbox.as_ref().filter(|s| s.enabled && self.is_local())
     }
 
-    /// MC-31: the workspace's record for `tracker` (`"linear"`, `"jira"`, `"gitlab"`), when it has one.
+    /// MC-31: the workspace's record for `tracker` (`"linear"`, `"jira"`, `"gitlab"`, `"mightywork"`), when it has one.
     pub fn issue_tracker(&self, tracker: &str) -> Option<&IssueTrackerConfig> {
         self.issue_trackers.as_ref()?.iter().find(|c| c.tracker == tracker)
     }
 }
 
-/// MC-31: one external issue tracker a workspace uses (Linear, Jira Cloud or GitLab): which team or project, the default filter and
+/// MC-31: one external issue tracker a workspace uses (Linear, Jira Cloud, GitLab or MightyWork): which team or project, the default filter and
 /// the write-back switches. Its token is never here (the OS keychain only).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct IssueTrackerConfig {
-    /// `"linear"`, `"jira"` or `"gitlab"`.
+    /// `"linear"`, `"jira"`, `"gitlab"` or `"mightywork"`.
     pub tracker: String,
     pub enabled: bool,
-    /// The Linear team key (`ENG`), the Jira project key (`PROJ`) or the GitLab project path (`group/app`).
+    /// The Linear team key (`ENG`), the Jira or MightyWork project key (`PROJ`) or the GitLab project path (`group/app`).
     pub project: Option<String>,
     /// The Jira site (`https://team.atlassian.net`) or the GitLab address (`https://gitlab.com`).
     pub site: Option<String>,
     /// The Jira account's email (Basic auth's user name; not a secret).
     pub email: Option<String>,
-    /// Default filter: assigned to me (None = true).
+    /// Default filter: assigned to me (None = true except for MightyWork).
     pub filter_mine: Option<bool>,
     /// Default filter: not done (None = true).
     pub filter_open: Option<bool>,
@@ -826,13 +826,13 @@ pub struct IssueTrackerConfig {
     pub write_pr: Option<bool>,
     /// Write back: a merge moves the issue to done (None = false).
     pub write_merge: Option<bool>,
-    /// Write back: a pull request's link is posted on the issue (None = true).
+    /// Write back: a pull request's link is posted on the issue (None = true except for MightyWork).
     pub comment_pr: Option<bool>,
 }
 
 impl IssueTrackerConfig {
     pub fn filter_mine_on(&self) -> bool {
-        self.filter_mine != Some(false)
+        self.filter_mine.unwrap_or(self.tracker != "mightywork")
     }
     pub fn filter_open_on(&self) -> bool {
         self.filter_open != Some(false)
@@ -847,7 +847,7 @@ impl IssueTrackerConfig {
         self.write_merge == Some(true)
     }
     pub fn comment_pr_on(&self) -> bool {
-        self.comment_pr != Some(false)
+        self.comment_pr.unwrap_or(self.tracker != "mightywork")
     }
 }
 
@@ -855,8 +855,8 @@ impl Wire for IssueTrackerConfig {
     fn read(value: &Value) -> R<Self> {
         let o = Obj::of(value, "an issue tracker")?;
         let tracker = lenient_string(o.get("tracker")).unwrap_or_default();
-        if !matches!(tracker.as_str(), "linear" | "jira" | "gitlab") {
-            return json::fail("issue tracker must be linear, jira or gitlab");
+        if !matches!(tracker.as_str(), "linear" | "jira" | "gitlab" | "mightywork") {
+            return json::fail("issue tracker must be linear, jira, gitlab or mightywork");
         }
         Ok(IssueTrackerConfig {
             tracker,
@@ -958,7 +958,7 @@ impl Wire for SandboxConfig {
 /// MC-31: the prefixes an issue's worktree branch may start with (`lin/ENG-123-fix-login`, `jira/PROJ-7-…`, `gl/12-…`). A pane whose
 /// session id is `<prefix>-<rest>` with one of these may work on the branch `<prefix>/<rest>` instead of `mighty/<session id>`: the
 /// branch still follows from the id alone, so no two panes can claim one branch, and `mighty/…` never reads as an issue branch.
-pub const ISSUE_BRANCH_PREFIXES: [&str; 3] = ["lin", "jira", "gl"];
+pub const ISSUE_BRANCH_PREFIXES: [&str; 4] = ["lin", "jira", "gl", "mw"];
 
 /// MC-31: the issue branch the session id `id` names (`lin-ENG-1-x` → `lin/ENG-1-x`), or None when it names none.
 pub fn issue_pane_branch(id: &str) -> Option<String> {

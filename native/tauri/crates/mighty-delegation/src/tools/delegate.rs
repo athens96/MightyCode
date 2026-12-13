@@ -138,6 +138,13 @@ fn article(label: &str) -> &'static str {
 }
 
 impl Coordinator {
+    /// GitHub #101: a refusal for low disk tells the host which pane it stopped, so the app can offer to free space.
+    fn low_disk_refused(&self, reason: DelegationReasonCode, parent_id: &str) {
+        if reason == DelegationReasonCode::LowDisk {
+            self.inner.host.low_disk(parent_id.to_string());
+        }
+    }
+
     /// delegate(task, mode, agent) from `caller`. The first rule that applies answers:
     /// 1. agent_unknown: `agent` names no agent. Left out or blank, the child runs the caller's own agent.
     /// 2. a mode that is not one of the child agent's or one in which it could not change files, or an empty task, one with a NUL
@@ -213,7 +220,10 @@ impl Coordinator {
         }
         let start = match self.inner.worktrees.check(&parent.folder).await {
             ChildWorktreeCheck::Ready(start) => start,
-            ChildWorktreeCheck::Refused(reason) => return DelegationResponse::refusal(reason),
+            ChildWorktreeCheck::Refused(reason) => {
+                self.low_disk_refused(reason, parent_id);
+                return DelegationResponse::refusal(reason);
+            }
         };
         let context = self.prune_context().await;
         let child = {
@@ -432,7 +442,10 @@ impl Coordinator {
         }
         let start = match self.inner.worktrees.check(&parent.folder).await {
             ChildWorktreeCheck::Ready(start) => start,
-            ChildWorktreeCheck::Refused(reason) => return HumanChildStart::Refused(reason),
+            ChildWorktreeCheck::Refused(reason) => {
+                self.low_disk_refused(reason, parent_id);
+                return HumanChildStart::Refused(reason);
+            }
         };
         // MC-29: a compare run's children all start from the commit it chose, the head or an earlier commit of the parent's branch.
         let start = match at.base_commit.as_deref() {

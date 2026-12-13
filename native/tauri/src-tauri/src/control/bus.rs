@@ -79,7 +79,7 @@ mod tests {
         bus.output("p1", "nobody listens");
         let mut first = bus.subscribe();
         let mut second = bus.subscribe();
-        let body = EventBody::State { from: PaneState::Idle, to: PaneState::Running, event: None, reason: None };
+        let body = EventBody::State { from: PaneState::Idle, to: PaneState::Running, event: None, reason: None, waiting: None };
         let a = bus.publish(PaneRef { pane: "p1".into(), ..PaneRef::default() }, body.clone());
         let b = bus.publish(PaneRef { pane: "p2".into(), ..PaneRef::default() }, body);
         bus.output("p1", "line");

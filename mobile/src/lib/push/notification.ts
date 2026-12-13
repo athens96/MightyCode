@@ -157,6 +157,8 @@ export function notificationData(data: Record<string, unknown> | undefined): Pus
 /** MC-107: the session id of a host's push about an approval waiting, and of a bot report with no pane: no pane to open. */
 export const BOT_APPROVAL_PUSH = 'bot-approval';
 export const BOT_REPORT_PUSH = 'bot-report';
+/** GitHub #101: the desktop's disk is low: the push opens its disk cleanup screen. */
+export const DISK_CLEANUP_PUSH = 'disk-cleanup';
 
 export function notificationPath(data: PushNotificationData): string {
   if (data.kind === 'budget' || data.sessionId === 'budget') {
@@ -165,6 +167,7 @@ export function notificationPath(data: PushNotificationData): string {
   // MC-107: an approval opens the 봇 tab with 승인 대기 on top (decided there, never from the shade); a report, 봇 알림.
   if (data.sessionId === BOT_APPROVAL_PUSH) return '/bots?view=bots';
   if (data.sessionId === BOT_REPORT_PUSH) return '/bots?view=reports';
+  if (data.sessionId === DISK_CLEANUP_PUSH) return `/host/${encodeURIComponent(data.storageId)}/disk-cleanup`;
   return `/host/${encodeURIComponent(data.storageId)}/session/${encodeURIComponent(data.sessionId)}`;
 }
 

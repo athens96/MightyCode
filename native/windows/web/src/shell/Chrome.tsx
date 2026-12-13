@@ -21,6 +21,7 @@ export const Banners = memo(function Banners({ shell }: { shell?: ShellModel }) 
     (state) => ({
       countdown: state.shell?.countdown,
       resource: state.shell?.resource,
+      resourceAction: state.shell?.resourceAction,
       error: state.shell?.error,
     }),
     shallowEqual,
@@ -28,6 +29,7 @@ export const Banners = memo(function Banners({ shell }: { shell?: ShellModel }) 
   );
   const countdown = shell ? shell.countdown : selected.countdown;
   const resource = shell ? shell.resource : selected.resource;
+  const resourceAction = shell ? shell.resourceAction : selected.resourceAction;
   const error = shell ? shell.error : selected.error;
   return (
     <>
@@ -41,6 +43,7 @@ export const Banners = memo(function Banners({ shell }: { shell?: ShellModel }) 
       {resource && (
         <div className="banner banner-warning" data-testid="resource-banner">
           <span className="banner-text selectable">{resource}</span>
+          {resourceAction && <button type="button" className="accent-button" data-testid="resource-action" onClick={() => call('diskCleanupOpen')}>{resourceAction}</button>}
           <button type="button" className="icon-button" aria-label={t('window.warning.dismiss')} title={t('window.warning.dismiss')} onClick={() => call('dismissResource')}>×</button>
         </div>
       )}

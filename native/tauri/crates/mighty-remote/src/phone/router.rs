@@ -1018,6 +1018,9 @@ impl Inner {
         if method == "POST" && route == ["m1", "app-update"] && query.is_empty() {
             return self.app_update(device, body, &l).await;
         }
+        if route == ["m1", "disk-cleanup"] && query.is_empty() {
+            return self.disk_cleanup(method, device, body, &l).await;
+        }
         if route.len() == 3 && route[1] == "screen-share" {
             return Err(request(503, "Screen sharing is not available on this host."));
         }
@@ -1297,6 +1300,32 @@ impl Inner {
             }
         })
         .await
+    }
+
+    /// GitHub #101: the disk cleanup window on the phone. It reaches every worktree under the root, so only a phone that sees every
+    /// workspace (no share list) and is no legacy client may use it.
+    async fn disk_cleanup(&self, method: &str, device: &str, body: Option<&RawValue>, l: &Locale) -> Routed {
+        if device == mighty_platform::pairing::identity_file::LEGACY {
+            return Err(MobileError::request(403, l.get("phone.screenShare.refusal.legacyClient"), Some("legacyClient")));
+        }
+        if self.allowed(&self.desk.snapshot()).is_some() {
+            return Err(request(403, l.get("diskCleanup.phone.shared")));
+        }
+        match method {
+            "GET" => {
+                let Some(scan) = self.desk.disk_cleanup_scan() else { return Err(not_found()) };
+                Ok(value_reply(200, &scan.await))
+            }
+            "POST" => {
+                let value = body_object(body, MAXIMUM_BODY)?;
+                if !matches!(text(&value, "action"), Some("apply" | "pin" | "retry")) {
+                    return Err(request(400, "Unknown disk cleanup action."));
+                }
+                let answer = self.desk.disk_cleanup_act(value).await?;
+                Ok(value_reply(200, &answer))
+            }
+            _ => Err(not_found()),
+        }
     }
 
     async fn app_update(&self, device: &str, body: Option<&RawValue>, l: &Locale) -> Routed {

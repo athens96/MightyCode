@@ -46,6 +46,7 @@ section: delegation
 - 子窗格的用法和同一代理的普通窗格一样：可以回答批准卡片、发送后续请求、更改权限模式。
 - 对于你亲自启动的子窗格，父窗格中的 Claude 不会收到通知，因为这不是父窗格交出的工作。父窗格的工具也不会列出它，也不能合并它或向它发送后续指示（`human_started`）。请在侧边栏中查看它的状态，并亲自使用卡片上的按钮。
 - 一个父窗格最多可以有 3 个打开的子窗格，并且需要 10 GB 可用磁盘空间。关闭或丢弃已完成的子窗格就能腾出名额。
+- 当子窗格因可用空间不足 10 GB 被拒绝,或可用空间降到这个值以下时,窗口顶部的横幅和系统通知(手机上为推送)会提醒你。点按横幅上的 {{ui:diskCleanup.bannerAction}} 按钮或工作区菜单中的 {{ui:diskCleanup.menu}} 项即可打开清理窗口。它会列出已合并或已关闭的子窗格、已关闭窗格和机器人的工作树、无人使用的残留文件夹,以及 git 忽略的构建缓存(`target`、`node_modules` 等),并显示各自的大小和上次使用时间。有未提交更改或未合并提交的工作树默认不选,你也可以固定要保留的项目。点按 {{ui:diskCleanup.apply}} 后会显示释放了多少空间,并询问是否重试因空间不足被拒绝的委派。
 - 无法创建子窗格或创建后无法启动时（已有 3 个打开的子窗格、磁盘空间不足、worktree 或第一次运行失败等），窗格的对话中会写明原因。随后，你的文字会像按 {{kbd:Enter}} 那样成为该窗格的下一个请求。队列已满时会放回输入框。启动失败的子窗格会一直列出，直到你在卡片上丢弃它。
 - 在子窗格中，或关闭 Mighty 编排的窗格中，{{kbd:⌘Enter}} 也会像 {{kbd:Enter}} 一样放入队列。从手机发给运行中窗格的内容同样总是进入队列。人发送的内容不会插入正在运行的任务。
 
@@ -65,17 +66,18 @@ section: delegation
 - **审阅队列**：工作结束且留下更改的 worktree 窗格和子窗格会汇集到[{{ui:review.open}}](layout.md#review)。栏菜单中的{{ui:editor.openFolder}}会在外部编辑器中打开窗格工作的文件夹。
 
 ## 从 Issue 开始 {#issues}
-选择 GitHub Issue 或 Linear、Jira、GitLab Issue，直接开始工作。在侧边栏工作区的右键菜单中用 {{ui:integrations.menu.browse}} 打开列表。
+选择 GitHub、Linear、Jira、GitLab Issue 或 MightyWork 任务，直接开始工作。在侧边栏工作区的右键菜单中用 {{ui:integrations.menu.browse}} 打开列表。
 
-- **连接**：在同一菜单的 {{ui:integrations.menu.settings}} 中进行。GitHub 使用 `gh`。在 {{ui:integrations.tracker.section}} 中选择 Linear、Jira 或 GitLab，并打开 {{ui:integrations.tracker.enabled}}。
+- **连接**：在同一菜单的 {{ui:integrations.menu.settings}} 中进行。GitHub 使用 `gh`。在 {{ui:integrations.tracker.section}} 中选择 Linear、Jira、GitLab 或 MightyWork，并打开 {{ui:integrations.tracker.enabled}}。
   - Linear：{{ui:integrations.tracker.linearToken}} 和 {{ui:integrations.tracker.linearTeam}}(留空为所有团队)。
   - Jira Cloud：{{ui:integrations.tracker.jiraSite}}(`https://团队.atlassian.net`)、{{ui:integrations.tracker.email}}、{{ui:integrations.tracker.jiraToken}}、{{ui:integrations.tracker.jiraProject}}。
   - GitLab：已安装并登录 `glab` 时使用它，否则填入 {{ui:integrations.tracker.gitlabToken}}。{{ui:integrations.tracker.gitlabProject}} 和地址留空时从 `origin` 读取。
-  - 令牌只保存在操作系统的钥匙串(Mac 钥匙串、Windows 凭据管理器)中，不会出现在界面、日志或状态文件里。用 {{ui:integrations.tracker.test}} 检查，用 {{ui:integrations.auth.logout}} 删除。
-- **列表**：每个启用的跟踪器都有一个标签页。用 {{ui:integrations.filter.mine}}、{{ui:integrations.filter.open}}、{{ui:integrations.filter.all}} 筛选，首先选中的筛选项取决于 {{ui:integrations.tracker.filter}}({{ui:integrations.tracker.filterMine}}、{{ui:integrations.tracker.filterOpen}})。列表只在打开和刷新时读取。
+  - 使用 MightyWork 时，输入项目键（如 `MC`），在 MCP 中心登录 `mightywork`（`https://mightywork.duckdns.org/mcp`）或输入 MCP 令牌。优先使用已保存的令牌，中心的登录由中心管理。选择 {{ui:integrations.tracker.test}} 保存并验证连接。在 {{ui:integrations.tab.mightywork}} 中按键、标题或标签搜索任务，检查描述和清单，然后附加到输入框或在新窗格或 worktree 中启动。默认关闭阶段更新和 PR 评论，启用时需要写入权限。 每个阶段最多显示 200 个任务。超过此限制时，搜索会额外检查最多 10 个匹配项。{{ui:integrations.filter.mine}} 仅搜索列表中的任务。
+  - 在此输入的令牌只保存在操作系统的钥匙串(Mac 钥匙串、Windows 凭据管理器)中，不会出现在界面、日志或状态文件里。用 {{ui:integrations.tracker.test}} 检查，用 {{ui:integrations.auth.logout}} 删除。
+- **列表**：每个启用的跟踪器都有一个标签页。用 {{ui:integrations.filter.mine}}、{{ui:integrations.filter.open}}、{{ui:integrations.filter.all}} 筛选，首先选中的筛选项取决于 {{ui:integrations.tracker.filter}}({{ui:integrations.tracker.filterMine}}、{{ui:integrations.tracker.filterOpen}})。
 - **{{ui:integrations.action.startWorktree}}**：为 Issue 打开一个拥有[自己 worktree](#pane-worktree) 的窗格。Linear、Jira、GitLab Issue 的分支是 `<前缀>/<键>-<标题>`(例如 `lin/ENG-123-fix-login`、`jira/PROJ-7-…`、`gl/12-…`)，GitHub Issue 仍为 `mighty/<窗格 id>`。Issue 的标题、正文(Jira 正文转换为 Markdown)、子项和链接会放进第一个请求。worktree 栏显示关联 Issue 的标签，点击即可打开 Issue。
 - **PR**：在 Git 工作台创建 PR 时，正文末尾会附上 Issue 链接(正文留空时连同提交标题列表)。
-- **{{ui:integrations.tracker.writeBack}}**：每个跟踪器用开关分别启用：{{ui:integrations.tracker.writeStart}}、{{ui:integrations.tracker.writePr}}、{{ui:integrations.tracker.writeMerge}}、{{ui:integrations.tracker.commentPr}}(默认开启)。Linear 移到团队的 started 或 completed 状态，Jira 使用名称匹配的转换，GitLab 使用 `In Progress`、`In Review` 标签并关闭。写入结果会留在窗格记录中。不会写入 GitHub。
+- **{{ui:integrations.tracker.writeBack}}**：每个跟踪器用开关分别启用：{{ui:integrations.tracker.writeStart}}、{{ui:integrations.tracker.writePr}}、{{ui:integrations.tracker.writeMerge}}、{{ui:integrations.tracker.commentPr}}(除 MightyWork 外默认开启)。Linear 移到团队的 started 或 completed 状态，Jira 使用名称匹配的转换，GitLab 使用 `In Progress`、`In Review` 标签并关闭。写入结果会留在窗格记录中。不会写入 GitHub。
 
 ## 分叉对话 {#fork}
 想保留已积累的上下文去尝试另一种做法时，可以在新的 worktree 中打开一个接续此窗格对话的新窗格。原窗格的对话和文件保持不变。

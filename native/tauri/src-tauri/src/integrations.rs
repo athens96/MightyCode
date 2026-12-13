@@ -2,7 +2,7 @@
 //! - Per-workspace GitHub `owner/repo` mapping with automatic repository detection
 //! - Browsing & searching GitHub issues
 //! - Attaching rich context to the composer or launching directly in a new pane / isolated git worktree
-//! - MC-31: issues go through `trackers.rs` (GitHub, Linear, Jira, GitLab); Linear, Jira and GitLab issues start on their own
+//! - MC-31: issues go through `trackers.rs` (GitHub, Linear, Jira, GitLab, MightyWork); external issues start on their own
 //!   branch and write back as each workspace's switches say
 
 use std::path::{Path, PathBuf};
@@ -65,6 +65,7 @@ pub fn format_item_context(
 ) -> String {
     let mut lines = Vec::new();
     let header_tag = match source {
+        "mightywork_task" => format!("[MightyWork {key}]"),
         "github_issue" => format!("[GitHub {key}]"),
         "linear_issue" => format!("[Linear {key}]"),
         "jira_issue" => format!("[Jira {key}]"),
@@ -170,7 +171,10 @@ async fn tracker_statuses(host: &Arc<Host>, ws: &Workspace) -> Vec<Value> {
             .cloned()
             .unwrap_or_else(|| IssueTrackerConfig { tracker: tracker.to_string(), ..IssueTrackerConfig::default() });
         let has_token = crate::trackers::load_token(host, &config).await.is_some();
-        let extra = if tracker == "gitlab" {
+        let extra = if tracker == "mightywork" {
+            let hub = !has_token && crate::trackers::mightywork::hub_token(host).is_some();
+            json!({"connected": has_token || hub, "hubAuth": hub, "defaultFilter": crate::trackers::default_filter(&config)})
+        } else if tracker == "gitlab" {
             let detected = crate::trackers::gitlab::detect(host, ws).await;
             let glab = ws.remote.is_none() && crate::trackers::gitlab::glab_signed_in(host, ws, &config).await;
             json!({
@@ -241,7 +245,7 @@ pub fn register(methods: &mut Registry) {
         let filter = text(&args, "filter").unwrap_or("all");
 
         match tab {
-            "github" | "linear" | "jira" | "gitlab" => {
+            "github" | "linear" | "jira" | "gitlab" | "mightywork" => {
                 let tracker_id = tab;
                 let source = crate::trackers::source_of_tracker(tracker_id).unwrap_or_default();
                 if crate::trackers::EXTERNAL_TRACKERS.contains(&tracker_id) && !ws.issue_tracker(tracker_id).is_some_and(|c| c.enabled) {
@@ -313,6 +317,7 @@ pub fn register(methods: &mut Registry) {
             return Err("Unknown issue tracker.".into());
         }
         let checked = match crate::trackers::tracker_for(&host, &ws, tracker).await {
+            Ok(crate::trackers::AnyTracker::MightyWork(t)) => t.check().await.map(|project| (project, "mcp")),
             Ok(crate::trackers::AnyTracker::Linear(t)) => t.viewer().await.map(|user| (user, "token")),
             Ok(crate::trackers::AnyTracker::Jira(t)) => t.myself().await.map(|user| (user, "token")),
             Ok(crate::trackers::AnyTracker::GitLab(t)) => {
@@ -369,7 +374,8 @@ pub fn register(methods: &mut Registry) {
         };
         let on_issue_branch = issue_session.is_some();
         let session_id = issue_session.unwrap_or_else(|| make_task_session_id(item_key));
-        let persist_linked = matches!(linked.source.as_str(), "github" | "linear" | "jira" | "gitlab").then(|| linked.clone());
+        let persist_linked =
+            matches!(linked.source.as_str(), "github" | "linear" | "jira" | "gitlab" | "mightywork").then(|| linked.clone());
         let initial_draft = if auto_send { String::new() } else { prompt.clone() };
 
         let created = if mode == "worktree" {

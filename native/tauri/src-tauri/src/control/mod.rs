@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use base64::Engine as _;
 use mighty_core::attention::AttentionKind;
-use mighty_core::control::events::{BlockReason, EventBody, PaneRef, PaneState, StateEvent, pane_kind, transition};
+use mighty_core::control::events::{BlockReason, EventBody, PaneRef, PaneState, StateEvent, WaitingOn, pane_kind, transition};
 use mighty_core::control::text::{OutputRing, strip_ansi};
 use mighty_core::model::{AppSnapshot, RunSession};
 use mighty_platform::{AgentIoListener, PrefValue, PrefsStore};
@@ -55,8 +55,8 @@ struct Settings {
 struct Control {
     auth: Mutex<Option<Arc<server::Auth>>>,
     listener: Mutex<Option<(Arc<dyn AgentIoListener>, String)>>,
-    /// Each pane's state as last announced.
-    states: Mutex<HashMap<String, PaneState>>,
+    /// Each pane's state as last announced, with what it waited on when it was waiting (GitHub #95).
+    states: Mutex<HashMap<String, (PaneState, Option<WaitingOn>)>>,
     /// Each terminal's last lines, and the bytes of a character its last chunk cut.
     rings: Mutex<HashMap<String, (OutputRing, Vec<u8>)>>,
     settings: Mutex<Settings>,
@@ -82,7 +82,7 @@ pub fn start(host: &Arc<Host>, platform: &mighty_platform::Platform) {
         let view = host.view();
         let mut states = lock(&control().states);
         for session in view.snapshot.sessions() {
-            states.insert(session.id().to_string(), PaneState::of(session.status(), false, None));
+            states.insert(session.id().to_string(), (PaneState::of(session.status(), false, None), None));
         }
     }
     load_settings(host);
@@ -206,7 +206,8 @@ pub fn pane_ref(snapshot: &AppSnapshot, session: &RunSession) -> PaneRef {
     }
 }
 
-/// `session`'s state now: the card it waits on, whether a send of it is starting, its saved status.
+/// `session`'s state now: the card it waits on, whether a send of it is starting, its saved status, and (GitHub #95) whether its turn
+/// ended on background work that still runs ([`PaneState::Waiting`]; [`WaitingOn::of`] says on what).
 pub fn pane_state(host: &Host, view: &View, session: &RunSession) -> (PaneState, Option<BlockReason>) {
     let id = session.id();
     let blocked = if session.kind() == "claude" {
@@ -219,7 +220,12 @@ pub fn pane_state(host: &Host, view: &View, session: &RunSession) -> (PaneState,
     // them; the run engine's own list may still hold a run whose last status already came, so it is not asked. A send that has not
     // started its run yet counts as running.
     let starting = view.panes.get(id).is_some_and(|ui| ui.view.starting || ui.view.queue_starting);
-    (PaneState::of(session.status(), starting, blocked), blocked)
+    (PaneState::of(session.status(), starting, blocked).waiting_if(WaitingOn::of(session).filter(|_| !starting)), blocked)
+}
+
+/// What `session` waits on when its state is [`PaneState::Waiting`]; None in any other state.
+fn waiting_on(state: PaneState, session: &RunSession) -> Option<WaitingOn> {
+    (state == PaneState::Waiting).then(|| WaitingOn::of(session)).flatten()
 }
 
 /// A pane as `status` and `pane list` give it.
@@ -249,6 +255,7 @@ pub fn pane_json(host: &Host, view: &View, session: &RunSession) -> Value {
         "status": session.status(),
         "state": state.name(),
         "reason": reason.map(BlockReason::name),
+        "waiting": waiting_on(state, session).map_or(Value::Null, |w| w.to_json()),
         "attention": attention,
         "active": snapshot.active_session_id.as_deref() == Some(session.id()),
         "worktree": worktree,
@@ -259,7 +266,8 @@ pub fn pane_json(host: &Host, view: &View, session: &RunSession) -> Value {
 
 // ── what happens, onto the bus ───────────────────────────────────────────────────────────────────────────────────────
 
-/// A pane may have moved: its state read again and, when it changed, announced. A pane that is gone is forgotten.
+/// A pane may have moved: its state read again and, when it changed, announced. A waiting pane whose background work changed is
+/// announced again (no state event: the same wait, new counts). A pane that is gone is forgotten.
 pub fn touch(host: &Host, pane: &str) {
     if host.closing() {
         return;
@@ -268,17 +276,17 @@ pub fn touch(host: &Host, pane: &str) {
         let view = host.view();
         view.snapshot.session(pane).map(|session| {
             let (state, reason) = pane_state(host, &view, session);
-            (pane_ref(&view.snapshot, session), state, reason)
+            (pane_ref(&view.snapshot, session), state, reason, waiting_on(state, session))
         })
     };
-    let Some((reference, to, reason)) = read else {
+    let Some((reference, to, reason, waiting)) = read else {
         lock(&control().states).remove(pane);
         lock(&control().rings).remove(pane);
         return;
     };
-    let from = lock(&control().states).insert(pane.to_string(), to).unwrap_or(PaneState::Idle);
-    if from != to {
-        bus::global().publish(reference, EventBody::State { from, to, event: transition(from, to), reason });
+    let (from, before) = lock(&control().states).insert(pane.to_string(), (to, waiting)).unwrap_or((PaneState::Idle, None));
+    if from != to || before != waiting {
+        bus::global().publish(reference, EventBody::State { from, to, event: transition(from, to), reason, waiting });
     }
 }
 

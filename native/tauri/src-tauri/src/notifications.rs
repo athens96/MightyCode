@@ -157,10 +157,10 @@ pub fn start(host: &Arc<Host>, platform: &mighty_platform::Platform) {
     refresh();
     if let Some(ports) = host.app.try_state::<crate::platform::Ports>() {
         let to = host.clone();
-        ports.notifier.on_activated(Arc::new(move |pane| {
-            if let Some(pane) = pane {
-                focus(&to, &pane);
-            }
+        ports.notifier.on_activated(Arc::new(move |pane| match pane {
+            Some(pane) if pane == crate::disk_cleanup::PUSH_SESSION => crate::disk_cleanup::open(&to),
+            Some(pane) => focus(&to, &pane),
+            None => {}
         }));
     }
 }
@@ -235,12 +235,22 @@ pub fn on_status(host: &Arc<Host>, session_id: &str, status: Option<&str>) {
 
 /// Sends a non-pane system notification (e.g. daily budget exceeded) when OS notifications are allowed.
 pub fn notify_custom(host: &Arc<Host>, title: String, body: String) {
+    notify_with(host, title, body, None);
+}
+
+/// GitHub #101: a notification whose click opens a window of the app instead of a pane: `action` is what the click carries back
+/// (`disk_cleanup::PUSH_SESSION` opens the disk cleanup window).
+pub fn notify_action(host: &Arc<Host>, title: String, body: String, action: &str) {
+    notify_with(host, title, body, Some(action.to_string()));
+}
+
+fn notify_with(host: &Arc<Host>, title: String, body: String, pane_id: Option<String>) {
     if host.closing() || permission(host) != NotificationPermission::Allowed {
         return;
     }
     let Some(ports) = host.app.try_state::<crate::platform::Ports>() else { return };
     let notifier = ports.notifier.clone();
-    let notification = Notification { title, body, pane_id: None };
+    let notification = Notification { title, body, pane_id };
     let log = host.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(error) = notifier.notify(notification).await {

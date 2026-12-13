@@ -58,6 +58,7 @@ mod delta;
 mod diagnostics;
 mod dialogs;
 mod direct;
+mod disk_cleanup;
 mod editor;
 mod event_inbox;
 mod files;
@@ -799,6 +800,7 @@ fn main() {
             // (W9-C, never in a smoke).
             mirror::start(&host, &platform);
             pane_worktree::start(&host);
+            disk_cleanup::start(&host);
             styles::start(&host, &platform);
             tails::start(&host);
             ouroboros::start(&host);

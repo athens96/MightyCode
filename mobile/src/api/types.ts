@@ -139,7 +139,9 @@ export type Capability =
    * closing/discarding finished loops (`POST /m1/loops/{id}/forget`), drafting criteria (`POST /m1/loops/draft`),
    * and starting new workspace loops (`POST /m1/loops/start`).
    */
-  | 'loopControl';
+  | 'loopControl'
+  /** GitHub #101: the desktop's disk cleanup window (`GET`/`POST /m1/disk-cleanup`). */
+  | 'diskCleanup';
 
 export const CAPABILITIES: readonly Capability[] = [
   'submit-mode',
@@ -171,6 +173,7 @@ export const CAPABILITIES: readonly Capability[] = [
   'bots',
   'loops',
   'loopControl',
+  'diskCleanup',
 ] as const;
 
 export interface HostInfo {
@@ -945,6 +948,42 @@ export type AppUpdatePhase =
   | 'ready'
   | 'installing'
   | 'failed';
+
+/** GitHub #101: one row of the disk cleanup window (the host's disk_cleanup/plan.rs `Candidate`). */
+export interface DiskCleanupRow {
+  id: string;
+  kind: 'child' | 'kept' | 'bot' | 'leftover' | 'cache';
+  title: string;
+  detail: string;
+  path: string;
+  bytes: number;
+  lastUsed?: number | null;
+  uncommitted: boolean;
+  unmerged: boolean;
+  busy: boolean;
+  pinned: boolean;
+  selected: boolean;
+  parent?: string | null;
+}
+
+/** `GET /m1/disk-cleanup`. */
+export interface DiskCleanupScan {
+  available: boolean;
+  free?: number | null;
+  minimum: number;
+  rows: DiskCleanupRow[];
+  refused: number;
+}
+
+/** `POST /m1/disk-cleanup` `{ action: 'apply', ids }`. */
+export interface DiskCleanupApplied {
+  removed: string[];
+  failed: { id: string; title: string; reason: string }[];
+  freed: number;
+  free?: number | null;
+  minimum: number;
+  retry: number;
+}
 
 export interface MobileAppUpdate {
   phase: AppUpdatePhase;

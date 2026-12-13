@@ -756,7 +756,12 @@ async fn make_on(
                 ChildWorktreeOutcome::Failed(message) => (None, String::new(), Some(message)),
             }
         }
-        ChildWorktreeCheck::Refused(reason) => (None, String::new(), Some(text::reason(reason, &host.locale))),
+        ChildWorktreeCheck::Refused(reason) => {
+            if reason == DelegationReasonCode::LowDisk && place.ssh.is_none() {
+                crate::disk_cleanup::low_disk_refused(host, None);
+            }
+            (None, String::new(), Some(text::reason(reason, &host.locale)))
+        }
     }
 }
 
@@ -785,8 +790,15 @@ pub async fn worktree_without_asking(host: &Arc<Host>, workspace: &Workspace, id
         Err(reason) => return fell_back(&reason),
     };
     let folder = place.folder(workspace);
-    let ChildWorktreeCheck::Ready(start) = place.worktrees.check(&folder).await else {
-        return fell_back(&text::reason(DelegationReasonCode::NotGit, &locale));
+    let start = match place.worktrees.check(&folder).await {
+        ChildWorktreeCheck::Ready(start) => start,
+        // GitHub #101: the refusal's own reason (low_disk was said as not_git), and a low disk offers the cleanup window.
+        ChildWorktreeCheck::Refused(reason) => {
+            if reason == DelegationReasonCode::LowDisk && place.ssh.is_none() {
+                crate::disk_cleanup::low_disk_refused(host, None);
+            }
+            return fell_back(&text::reason(reason, &locale));
+        }
     };
     if !place.may_write(host, &[&folder, &start.repository, place.root()]) {
         return fell_back(&crate::setup::verification_mode());
@@ -2353,6 +2365,50 @@ async fn row_action(host: &Arc<Host>, workspace: &Workspace, row: &Row, action: 
             true
         }
         _ => false,
+    }
+}
+
+/// GitHub #101: the kept worktree `session_id` of the workspace `workspace_id` deleted as the list's 삭제 does, without its question (the
+/// disk cleanup window asked). Err with the words of why it did not go.
+pub(crate) async fn delete_kept_worktree(host: &Arc<Host>, workspace_id: &str, session_id: &str) -> Result<(), String> {
+    let locale = host.locale;
+    let (workspace, record) = {
+        let view = host.view();
+        let workspace = view.snapshot.workspace(workspace_id).cloned().ok_or_else(|| locale.get("diskCleanup.error.gone"))?;
+        let record = workspace
+            .kept_pane_worktrees
+            .iter()
+            .flatten()
+            .find(|k| k.session_id() == session_id)
+            .and_then(|k| k.worktree.clone())
+            .ok_or_else(|| locale.get("diskCleanup.error.gone"))?;
+        (workspace, record)
+    };
+    let count = {
+        let view = host.view();
+        let sessions = view.snapshot.sessions().iter().map(|s| s.as_ref());
+        core::shared_worktree_panes(session_id, record.worktree_path(), sessions).len()
+    };
+    if count > 0 {
+        return Err(locale.get_with("paneWorktree.refused.sharedWithPanes", &[("count", &count.to_string())]));
+    }
+    let place = place_for(host, &workspace).await?;
+    if let Some(why) = write_refusal_at(host, &place, &record).await {
+        return Err(why);
+    }
+    crate::worktree_lifecycle::before_remove(host, workspace.id(), session_id, &record, Some(&place)).await;
+    match core::discard(place.machine(), &record, session_id, place.root(), &locale).await {
+        ChildDiscardOutcome::Failed(message) => Err(locale.get_with("paneWorktree.error.discardFailed", &[("reason", &message)])),
+        ChildDiscardOutcome::Discarded => {
+            crate::worktree_lifecycle::release_worktree_at(host, &place, &record);
+            let id = session_id.to_string();
+            update_workspace(host, workspace.id(), |w| {
+                if let Some(kept) = w.kept_pane_worktrees.as_mut() {
+                    kept.retain(|k| k.session_id() != id);
+                }
+            });
+            Ok(())
+        }
     }
 }
 

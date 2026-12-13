@@ -46,6 +46,7 @@ Claude・Codex・Antigravityペインの実行中にリクエストを書いて{
 - 子ペインは同じエージェントのふつうのペインと同じように使えます。承認カードに答え、追加のリクエストを送り、権限モードを変えられます。
 - 自分で起動した子について、親ペインのClaudeは通知を受け取りません。親が任せた作業ではないからです。親のツールもこの子を一覧に出さず、マージも追加の指示もできません(`human_started`)。サイドバーで状態を確かめ、カードのボタンを自分で使ってください。
 - 開いておける子は親ペイン一つにつき3つまでで、ディスクの空きが10 GB必要です。終わった子ペインを閉じるか破棄すると空きができます。
+- 空きが10 GBに足りず子が拒否されたとき、または空きがそれを下回ったとき、ウィンドウ上部のバナーとシステム通知(スマートフォンにはプッシュ)でお知らせします。バナーの {{ui:diskCleanup.bannerAction}} ボタンか、作業スペースメニューの {{ui:diskCleanup.menu}} 項目で整理ウィンドウが開きます。マージ済みや閉じた子、閉じたペインとボットの worktree、どこからも使われていない残りのフォルダー、git が無視するビルドキャッシュ(`target`、`node_modules` など)を、サイズと最終使用日時とともに表示します。未コミットの変更や未マージのコミットがある worktree は既定で外れ、残すものは固定できます。{{ui:diskCleanup.apply}} を押すと空けた容量を知らせ、容量不足で拒否された委任を再試行するか尋ねます。
 - 子を作れないとき、または作った後で起動できなかったとき(開いている子がすでに3つある、ディスクが足りない、worktreeや最初の実行が失敗したなど)は、ペインの会話に理由が残ります。そのとき、テキストは{{kbd:Enter}}を押したときと同じようにそのペインの次のリクエストになります。キューがいっぱいなら入力欄に戻ります。起動できなかった子は、カードから破棄するまで一覧に残ります。
 - 子ペインやMightyオーケストレーションをオフにしたペインでは、{{kbd:⌘Enter}}も{{kbd:Enter}}と同じようにキューに入れます。スマートフォンから実行中のペインに送った内容も、常にキューに入ります。人が送った内容が実行中のタスクに割り込むことはありません。
 
@@ -65,17 +66,18 @@ Claude・Codex・Antigravityペインの実行中にリクエストを書いて{
 - **レビュー待ち**: 作業が終わって変更が残ったworktreeペインと子ペインは[{{ui:review.open}}](layout.md#review)に集まります。バーのメニューの{{ui:editor.openFolder}}は、ペインが作業するフォルダを外部エディタで開きます。
 
 ## Issue から始める {#issues}
-GitHub の Issue、Linear・Jira・GitLab の Issue を選んで、すぐに作業を始めます。サイドバーのワークスペースの右クリックメニュー {{ui:integrations.menu.browse}} で一覧を開きます。
+GitHub・Linear・Jira・GitLab の Issue や MightyWork のタスクを選んで、すぐに作業を始めます。サイドバーのワークスペースの右クリックメニュー {{ui:integrations.menu.browse}} で一覧を開きます。
 
-- **接続**: 同じメニューの {{ui:integrations.menu.settings}} で行います。GitHub は `gh` を使います。{{ui:integrations.tracker.section}} で Linear、Jira、GitLab を選び、{{ui:integrations.tracker.enabled}} をオンにします。
+- **接続**: 同じメニューの {{ui:integrations.menu.settings}} で行います。GitHub は `gh` を使います。{{ui:integrations.tracker.section}} で Linear、Jira、GitLab、MightyWork を選び、{{ui:integrations.tracker.enabled}} をオンにします。
   - Linear: {{ui:integrations.tracker.linearToken}} と {{ui:integrations.tracker.linearTeam}}(空欄ですべてのチーム)。
   - Jira Cloud: {{ui:integrations.tracker.jiraSite}}(`https://チーム.atlassian.net`)、{{ui:integrations.tracker.email}}、{{ui:integrations.tracker.jiraToken}}、{{ui:integrations.tracker.jiraProject}}。
   - GitLab: `glab` がインストールされログイン済みならそれを使い、なければ {{ui:integrations.tracker.gitlabToken}} を入れます。{{ui:integrations.tracker.gitlabProject}} とアドレスは空欄なら `origin` から読みます。
-  - トークンは OS のキーチェーン(Mac のキーチェーン、Windows の資格情報マネージャー)にだけ保存され、画面、ログ、状態ファイルには残りません。{{ui:integrations.tracker.test}} で確認し、{{ui:integrations.auth.logout}} で削除します。
-- **一覧**: オンにしたトラッカーごとにタブができます。{{ui:integrations.filter.mine}}、{{ui:integrations.filter.open}}、{{ui:integrations.filter.all}} で絞り込み、最初に選ばれるチップは {{ui:integrations.tracker.filter}}({{ui:integrations.tracker.filterMine}}、{{ui:integrations.tracker.filterOpen}})に従います。一覧は開いたときと更新したときだけ読みます。
+  - MightyWork ではプロジェクトキー（例 `MC`）を入力します。MCP ハブで `mightywork`（`https://mightywork.duckdns.org/mcp`）にログインするか、MCP トークンを入力します。保存したトークンが優先され、ハブのログインはハブで管理します。{{ui:integrations.tracker.test}} で保存して接続を確認します。{{ui:integrations.tab.mightywork}} でキー、タイトル、タグを検索し、説明とチェックリストを確認してから、入力欄に添付するか新しいペインや worktree で開始できます。ステージ変更と PR コメントは既定でオフで、書き込み権限が必要です。 一覧にはステージごとに最大 200 件のタスクが表示されます。上限を超えると、検索時に最大 10 件の候補を追加で確認します。{{ui:integrations.filter.mine}} では一覧内のみを検索します。
+  - ここで入力したトークンは OS のキーチェーン(Mac のキーチェーン、Windows の資格情報マネージャー)にだけ保存され、画面、ログ、状態ファイルには残りません。{{ui:integrations.tracker.test}} で確認し、{{ui:integrations.auth.logout}} で削除します。
+- **一覧**: オンにしたトラッカーごとにタブができます。{{ui:integrations.filter.mine}}、{{ui:integrations.filter.open}}、{{ui:integrations.filter.all}} で絞り込み、最初に選ばれるチップは {{ui:integrations.tracker.filter}}({{ui:integrations.tracker.filterMine}}、{{ui:integrations.tracker.filterOpen}})に従います。
 - **{{ui:integrations.action.startWorktree}}**: Issue ごとに[専用の worktree](#pane-worktree) を持つペインを開きます。Linear・Jira・GitLab の Issue のブランチは `<接頭辞>/<キー>-<タイトル>`(例: `lin/ENG-123-fix-login`、`jira/PROJ-7-…`、`gl/12-…`)で、GitHub の Issue は `mighty/<ペイン id>` のままです。Issue のタイトル、本文(Jira の本文は Markdown に変換)、子項目、リンクが最初の依頼に入ります。worktree バーに連携した Issue のチップが表示され、クリックで Issue を開きます。
 - **PR**: Git ワークベンチで PR を作ると、本文の末尾に Issue のリンクが付きます(本文が空ならコミットの件名一覧と一緒に)。
-- **{{ui:integrations.tracker.writeBack}}**: トラッカーごとにスイッチでオンにします。{{ui:integrations.tracker.writeStart}}、{{ui:integrations.tracker.writePr}}、{{ui:integrations.tracker.writeMerge}}、{{ui:integrations.tracker.commentPr}}(既定でオン)。Linear はチームの started・completed の状態へ、Jira は名前の合う遷移で、GitLab は `In Progress`・`In Review` ラベルとクローズで動かします。書き込んだ結果はペインの記録に残ります。GitHub には書き込みません。
+- **{{ui:integrations.tracker.writeBack}}**: トラッカーごとにスイッチでオンにします。{{ui:integrations.tracker.writeStart}}、{{ui:integrations.tracker.writePr}}、{{ui:integrations.tracker.writeMerge}}、{{ui:integrations.tracker.commentPr}}(MightyWork 以外は既定でオン)。Linear はチームの started・completed の状態へ、Jira は名前の合う遷移で、GitLab は `In Progress`・`In Review` ラベルとクローズで動かします。書き込んだ結果はペインの記録に残ります。GitHub には書き込みません。
 
 ## 会話の分岐 {#fork}
 積み上げた文脈をそのままに別の方法を試したいとき、画面の会話を引き継いだ新しい画面を新しいworktreeで開きます。元の画面の会話とファイルはそのままです。

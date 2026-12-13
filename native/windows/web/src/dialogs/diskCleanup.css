@@ -1,0 +1,18 @@
+/* GitHub #101: the disk cleanup window (DiskCleanup.tsx). Rows are plain lines with uniform hairlines; state is said with small
+   chips, never a colored edge stripe (.claude/rules/ui-cards.md). */
+.disk-cleanup { display: flex; flex-direction: column; min-width: 0; }
+.disk-cleanup-heading { margin: 10px 0 2px; font-size: var(--type-caption, 12px); font-weight: 600; color: var(--ink-2, inherit); opacity: .8; }
+.disk-cleanup-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.disk-cleanup-row .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.disk-cleanup-row .text > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.disk-cleanup-row .title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.disk-cleanup-row .title strong { overflow: hidden; text-overflow: ellipsis; }
+.disk-cleanup-row.pinned { opacity: .75; }
+.disk-cleanup-row .btn.active { color: var(--accent); }
+.disk-cleanup-size { flex: none; font-variant-numeric: tabular-nums; min-width: 72px; text-align: right; }
+.disk-cleanup-chip { flex: none; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; line-height: 16px; }
+.disk-cleanup-chip.tone-warn { background: var(--wait-soft); color: var(--wait-text); border-color: transparent; }
+.disk-cleanup-chip.tone-busy { background: var(--done-soft); color: var(--done-text); border-color: transparent; }
+.disk-cleanup-warning { color: var(--err-text); }
+.disk-cleanup-failed ul { margin: 4px 0 0; padding-left: 18px; }
+.disk-cleanup-result { display: flex; flex-direction: column; gap: 6px; }

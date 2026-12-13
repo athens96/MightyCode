@@ -28,7 +28,7 @@ use mighty_run::questionnaire::UserQuestionAnswer;
 use mighty_terminal::prompt::TerminalPrompt;
 use mighty_workmap::WorkMapModel;
 use mighty_workmap::service::WorkMapStart;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// C# `MobileImagePreview(Mime, Data, Width, Height, ThumbnailWidth, ThumbnailHeight)`: a thumbnail as base64 `data`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -349,6 +349,19 @@ pub trait PhoneDesk: Send + Sync {
     fn saved_prompts(&self, workspace_id: &str) -> Vec<mighty_core::saved_prompts::SavedPrompt> {
         let _ = workspace_id;
         vec![]
+    }
+
+    // ── GitHub #101: the disk cleanup ──
+
+    /// `GET /m1/disk-cleanup`: the disk cleanup window's rows (`{ available, free, minimum, rows, refused }`). None: this desktop has
+    /// no cleanup (the route answers 404).
+    fn disk_cleanup_scan(&self) -> Option<BoxFuture<'_, Value>> {
+        None
+    }
+    /// `POST /m1/disk-cleanup` `{ action: "apply", ids }`, `{ action: "pin", id, pinned }` or `{ action: "retry" }`: its answer.
+    fn disk_cleanup_act(&self, body: Map<String, Value>) -> BoxFuture<'_, Result<Value, MobileError>> {
+        let _ = body;
+        Box::pin(async { Err(MobileError::request(404, "Mobile route not found.", None)) })
     }
 
     // ── MC-107: the bots ──
