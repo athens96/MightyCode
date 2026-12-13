@@ -71,6 +71,7 @@ mod help_capture;
 mod history;
 mod host;
 mod integrations;
+mod jarvis;
 mod log_window;
 mod logfile;
 mod loop_rounds;

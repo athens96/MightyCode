@@ -72,6 +72,44 @@ pub fn process_usage() -> mighty_platform::usage::ProcessUsage {
     os::usage::sample()
 }
 
+/// MC-363: system-wide readings, independent of the app's own process usage. Unavailable values stay null on the wire.
+#[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemUsage {
+    cpu_percent: Option<f64>,
+    memory_used_bytes: Option<u64>,
+    memory_total_bytes: Option<u64>,
+    disk_free_bytes: Option<u64>,
+    disk_total_bytes: Option<u64>,
+    uptime_seconds: Option<u64>,
+    battery_percent: Option<f64>,
+    charging: Option<bool>,
+}
+
+/// Read only on request and off the main thread.
+pub fn system_usage() -> SystemUsage {
+    #[cfg(windows)]
+    return SystemUsage::default();
+    #[cfg(target_os = "macos")]
+    {
+        let uptime = os::system::uptime();
+        let cpu_percent = os::system::cpu_percent(uptime);
+        let (memory_used_bytes, memory_total_bytes) = os::system::memory();
+        let (disk_free_bytes, disk_total_bytes) = os::system::disk().unzip();
+        let (battery_percent, charging) = os::system::battery().unwrap_or_default();
+        SystemUsage {
+            cpu_percent,
+            memory_used_bytes,
+            memory_total_bytes,
+            disk_free_bytes,
+            disk_total_bytes,
+            uptime_seconds: uptime.map(|duration| duration.as_secs()),
+            battery_percent,
+            charging,
+        }
+    }
+}
+
 /// MC-328: `seen` told whether `window` can be seen at all (the Mac's occlusion state and its displays' sleep), at once and on each
 /// change. Windows tells nothing: its page engine reports its own hidden state and has the Long Tasks API.
 pub fn watch_window_visible(window: &tauri::Window, seen: Arc<dyn Fn(bool) + Send + Sync>) -> Result<()> {

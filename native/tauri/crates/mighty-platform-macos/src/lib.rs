@@ -55,6 +55,7 @@ pub mod secrets;
 pub mod session;
 pub mod setup;
 pub mod speech;
+pub mod system;
 /// The setup script in a Terminal.app window (the terminal launcher).
 pub mod terminal;
 pub mod terminal_surface;
