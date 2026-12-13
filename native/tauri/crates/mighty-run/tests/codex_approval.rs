@@ -516,32 +516,20 @@ fn async_agent_questions_steer_only_the_current_turn() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn unattended_exec_questions_wait_for_a_person_and_can_be_cancelled() {
-    use mighty_core::model::Workspace;
-    use mighty_run::{RunManager, RunManagerOptions};
-    common::korean();
     let folder = tempfile::TempDir::with_prefix("mighty-run-test-codex-user-question-").unwrap();
-    let dir = folder.path();
-    let record = dir.join("fake").to_string_lossy().into_owned();
-    let catalog = common::fake_catalog(&["--fake-cli", "codex", &record, "--hold-run"]);
-    let workspace = Workspace { id: Some("workspace".into()), path: Some(dir.to_string_lossy().into_owned()), ..Workspace::default() };
-    let mut options = RunManagerOptions::new(
-        "",
-        Arc::new(move |_| {
-            let ws = workspace.clone();
-            Box::pin(async move { Ok(ws) })
-        }),
-        Arc::new(|_| {}),
-    );
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    options.permission_requested = Some(Arc::new(move |value| {
-        let _ = tx.send(value);
-    }));
-    let manager = Arc::new(RunManager::new(catalog, options));
-    let mut req = StartRunRequest::new("exec-pane", "workspace", "claude", "run")
-        .with_provider("codex")
-        .with_settings(RunSettings { permission_mode: "fullAccess".into(), ..RunSettings::default() });
-    req.unattended = true;
-    manager.start(req).await.unwrap();
+    let (manager, rx) = held_exec_manager(folder.path(), true).await;
+    // Even a failed assertion must let the held CLI exit before its working folder is removed.
+    let checked = tokio::spawn(check_unattended_questions(manager.clone(), rx)).await;
+    manager.dispose().await;
+    if let Err(error) = checked {
+        std::panic::resume_unwind(error.into_panic());
+    }
+}
+
+async fn check_unattended_questions(
+    manager: Arc<mighty_run::RunManager>,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<ToolPermissionRequest>,
+) {
     let ask = || {
         let m = manager.clone();
         tokio::spawn(async move { m.ask_user("exec-pane", &json!({"questions":[{"title":"Ship?","options":["Preview","Wait"]}]})).await })
@@ -591,7 +579,6 @@ async fn unattended_exec_questions_wait_for_a_person_and_can_be_cancelled() {
     let result = stopped.await.unwrap();
     assert!(result.is_err() || result.unwrap()["status"] == "cancelled");
     assert!(manager.respond_to_tool_permission("exec-pane", &last.id, true).is_err());
-    manager.dispose().await;
 }
 
 // MC-347 review: Codex frames and ask_user calls the first version refused or mishandled.
@@ -632,6 +619,7 @@ fn a_form_field_named_password_is_refused() {
 
 async fn held_exec_manager(
     dir: &std::path::Path,
+    unattended: bool,
 ) -> (Arc<mighty_run::RunManager>, tokio::sync::mpsc::UnboundedReceiver<ToolPermissionRequest>) {
     use mighty_core::model::Workspace;
     use mighty_run::{RunManager, RunManagerOptions};
@@ -652,9 +640,10 @@ async fn held_exec_manager(
         let _ = tx.send(value);
     }));
     let manager = Arc::new(RunManager::new(catalog, options));
-    let req = StartRunRequest::new("exec-pane", "workspace", "claude", "run")
+    let mut req = StartRunRequest::new("exec-pane", "workspace", "claude", "run")
         .with_provider("codex")
         .with_settings(RunSettings { permission_mode: "fullAccess".into(), ..RunSettings::default() });
+    req.unattended = unattended;
     manager.start(req).await.unwrap();
     (manager, rx)
 }
@@ -662,7 +651,7 @@ async fn held_exec_manager(
 #[tokio::test(flavor = "multi_thread")]
 async fn ask_user_with_a_null_request_id_opens_the_card() {
     let folder = tempfile::TempDir::with_prefix("mighty-run-test-ask-user-null-request-").unwrap();
-    let (manager, mut rx) = held_exec_manager(folder.path()).await;
+    let (manager, mut rx) = held_exec_manager(folder.path(), false).await;
     let m = manager.clone();
     let wait = tokio::spawn(async move {
         m.ask_user("exec-pane", &json!({"questions":[{"title":"Ship?","options":["Preview","Wait"]}],"requestId":null})).await

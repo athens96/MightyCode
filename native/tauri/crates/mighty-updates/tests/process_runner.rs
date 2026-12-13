@@ -179,9 +179,20 @@ mod real {
             let service = service.clone();
             tokio::spawn(async move { service.update("claude", &CancellationToken::new()).await })
         };
-        until(|| calls(&home).iter().filter(|c| c.ends_with("\tupdate")).count() == 3, 10_000, "the hung update started").await;
-        service.cancel().await;
+        let started = tokio::time::timeout(Duration::from_secs(10), async {
+            while calls(&home).iter().filter(|c| c.ends_with("\tupdate")).count() != 3 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        if started.is_ok() {
+            service.cancel().await;
+        } else {
+            // Refuse a late start and release the executable before reporting the timeout.
+            service.shutdown().await;
+        }
         let cancelled = running.await.unwrap();
+        started.expect("the hung update started");
         assert!(cancelled.status == "cancelled" && cancelled.detail == strings::detail_cancelled(), "{cancelled:?}");
     }
 

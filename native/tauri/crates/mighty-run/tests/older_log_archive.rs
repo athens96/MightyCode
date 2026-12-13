@@ -162,8 +162,10 @@ async fn a_request_typed_at_the_cap_keeps_the_archive_chain() {
     drain(&mut events, &mut archive);
     let _ = service.start(StartRunRequest::new("p", workspace.id.as_deref().unwrap(), "claude", "next request")).await;
     // Right after the start: the user entry is in, old-0 is out of memory.
-    let logs = service.snapshot().session("p").unwrap().logs().to_vec();
+    let snapshot = service.snapshot();
     drain(&mut events, &mut archive);
+    service.dispose().await;
+    let logs = snapshot.session("p").unwrap().logs();
     let first = logs[0].id().to_string();
     let gone = initial.iter().filter(|e| !logs.iter().any(|l| l.id() == e.id())).count();
     println!(
@@ -175,6 +177,5 @@ async fn a_request_typed_at_the_cap_keeps_the_archive_chain() {
         archive.len(),
         reachable(&archive, &first)
     );
-    service.dispose().await;
     assert_eq!(reachable(&archive, &first), gone, "the entry the request pushed out should be on disk, linked to logs[0]");
 }
