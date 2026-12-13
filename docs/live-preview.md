@@ -9,7 +9,7 @@
 0.5에서 앱 안 브라우저(CEF)는 뺐다(그 기록 `docs/browser-pane.md`는 0.4 Swift·C# 앱과 함께 MC-125에서 지웠다). 새 창 종류를 만들지 않고, Tauri 웹뷰(자식 웹뷰는 `unstable` 기능이다)에 dev 서버를 띄우지도 않는다. 프리뷰는 MC-48과 같은 순서로 설치된 브라우저를 찾아 별도 창으로 띄운다. Mac은 Chrome for Testing, Edge, Chromium, Brave 순으로 고른다. 일반 Chrome은 실행 시 앱 파일을 변경해 macOS가 Mighty Code에 경고를 보낼 수 있으므로 자동 선택에서 제외한다(MC-371). Windows와 Linux에서는 기존대로 Chrome을 먼저 찾는다.
 
 - 프로필: 실행마다 새 폴더 `<data>/preview-browser/<id>`. 브라우저가 끝나면 지우고, 시작할 때 남은 폴더도 지운다. 사람의 브라우저 프로필·쿠키는 쓰지 않는다.
-- 인자: `verify::browser::private_args`(DevTools는 루프백의 아무 포트, `--user-data-dir`, 확장·동기화·첫 실행 화면·백그라운드 통신 끔) + `--window-size=1280,860 about:blank`. `--headless`가 없다는 것만 MC-48과 다르다.
+- `verify::browser::private_args`에서 `--remote-debugging-pipe`와 `--user-data-dir`를 지정하고 확장·동기화·첫 실행 화면·백그라운드 통신을 끈다. 프리뷰는 `--window-size=1280,860 about:blank`로 창을 열고, 브라우저 점검은 `--headless=new`로 실행한다.
 - 브라우저 하나에 창마다 프리뷰 하나(브라우저 창 하나). 같은 창에서 다른 서버를 열면 그 창에서 이동한다.
 - 마지막 프리뷰가 닫히면(사람이 창을 닫거나 띠의 닫기, 창을 닫음) `Browser.close`로 끝내고 프로필을 지운다. 사람이 브라우저를 끄면 DevTools 연결이 끊긴 것을 보고 정리한다. 앱이 끝나면(`RunEvent::Exit`) 프로세스를 죽이고 프로필을 지운다.
 - Mac에서 사용할 수 있는 브라우저가 없으면 메뉴에 설치 방법을 표시한다. 설정 → 구성 요소에서 agent-browser를 설치하거나 설치된 CLI로 `agent-browser install`을 실행하면 Chrome for Testing을 받을 수 있다. 서버 주소를 직접 선택하면 기본 브라우저로 열린다(같은 주소 규칙, 요소 고르기 없음). 프리뷰 창을 열다가 브라우저가 사라지면 설치 안내를 표시한다.
@@ -19,7 +19,7 @@
 1. 장소: 묻는 창의 장소, 같은 워크스페이스의 다른 에이전트 창(`kind == "claude"`)의 worktree, 기본 체크아웃 한 번(묻는 창이 거기서 일하면 그 창, 아니면 그런 첫 창). 같은 폴더는 한 번만.
 2. 장소마다 열 수 있는 포트: worktree 창은 그 레코드의 포트 블록, 기본 체크아웃은 `ports.json`에 이미 있는 블록(`worktree_lifecycle::main_block`, 읽기만: 프리뷰는 블록을 배정하지 않는다), 그리고 그 폴더에서 도는 실행 동작들이 출력에서 찾은 주소(첫 것만이 아니라 전부).
 3. 그 포트들과 MC-26이 읽은 창의 열린 포트(`attention::pane_ports`)를 루프백으로 한 번씩 묻는다(`preview::probe`: 127.0.0.1, 안 되면 ::1에 접속해 `HEAD / HTTP/1.0`을 보내 `HTTP/`로 답하면 http, TLS 경고(0x15)면 https, 그 밖은 웹 서버가 아님. 접속 250 ms, 답 600 ms, 한 번에 64개).
-4. 답: 실행 동작 주소 → 블록에서 답한 포트 순서의 `servers`(`paneId`, `branch`(기본 체크아웃은 null), `url`, `port`, `action`, `open`), 창의 열린 포트 중 그 창의 포트 밖인 것은 `outside`(메뉴에 회색으로, 열지 않는다), `browser`(쓸 브라우저 이름, 없으면 null). SSH·원격(페어링) 워크스페이스는 `available: false`와 이유.
+4. 답: 실행 동작 주소 → 블록에서 답한 포트 순서의 `servers`(`paneId`, `branch`(기본 체크아웃은 null), `url`, `port`, `action`, `open`), 창의 열린 포트 중 그 창의 포트 밖인 것은 `outside`(메뉴에 회색으로, 열지 않는다), `browser`(쓸 브라우저 이름, 없으면 null), `browserHint`(Mac에서 사용할 브라우저가 없을 때 설치 안내). SSH·원격(페어링) 워크스페이스는 `available: false`와 이유.
 
 메뉴(`preview.ts` `previewMenu`): 장소 · 실행 동작 · 주소. 이미 열린 창의 서버는 ●. 창이 둘 이상이면 `모두 열기`(창마다 첫 서버).
 
@@ -33,7 +33,7 @@
 
 - 페이지는 앱의 웹뷰가 아니라 다른 프로그램(설치된 브라우저)의 창에 뜬다. 앱은 프리뷰를 위해 웹뷰를 만들지 않는다.
 - 설령 앱 웹뷰에 떠도: 앱의 capability는 `main` 웹뷰 하나(`capabilities/default.json`, `remote` 없음), `withGlobalTauri: false`, `host_post`는 `main` 라벨 + 앱 자신의 origin(`AppOrigin::trusts`) + 이번 실행의 nonce만 받는다. 프리뷰 주소는 앱 origin이 아니다(배포 빌드의 `tauri://localhost`·`http://tauri.localhost`).
-- 페이지가 DevTools 소켓을 열 수 없다: `--remote-allow-origins`를 주지 않으므로 브라우저가 `Origin`이 붙은(웹 페이지가 여는) 연결을 거절한다. 앱의 CDP 클라이언트는 `ws://127.0.0.1`·`localhost`에만 붙는다.
+- DevTools와 통신할 때는 앱이 브라우저를 띄우며 만든 파이프 쌍을 쓴다(MC-241). 페이지나 다른 프로그램이 접속할 디버깅 포트나 WebSocket을 열지 않는다.
 - 요소 고르기는 DevTools의 검사 모드(`Overlay.setInspectMode`)다. 페이지에 앱이 부를 수 있는 함수·바인딩(`Runtime.addBinding`)·메시지 통로를 넣지 않는다. 읽기 스크립트(`element::PICK_SCRIPT`)는 DevTools가 고른 노드 위에서 `Runtime.callFunctionOn`으로 한 번 돌린다.
 
 테스트: `preview::tests::the_previewed_page_has_no_way_to_the_apps_ipc`(설정·capability·웹뷰를 만들지 않음), `tests::preview_addresses_are_never_the_apps_origin`(main.rs), `session::tests::the_preview_browser_is_another_program_on_a_private_profile_no_page_can_drive`(실행 인자), `element::tests::the_pick_script_reaches_nothing_but_the_page`, 주소 규칙 `a_preview_opens_only_on_this_computer_within_the_panes_ports`, 이동 규칙 `a_previews_top_frame_stays_within_the_panes_ports`, `another_tab_off_every_previews_ports_is_closed`.

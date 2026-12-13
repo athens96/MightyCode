@@ -38,7 +38,7 @@ verify:
 
 ## 브라우저 점검 (`src-tauri/src/verify/browser.rs`, `cdp.rs`)
 
-- 브라우저: `verify::browser_candidates`가 OS별 알려진 설치 경로(Mac `/Applications`·`~/Applications`의 Chrome, Edge, Chromium, Brave / Windows `ProgramFiles`, `ProgramFiles(x86)`, `LocalAppData` 아래 / Linux `/usr/bin` 등)를 순서대로 본다. 내려받지 않는다. 없으면 "설치된 브라우저가 없다"고 적고 실패로 치지 않는다.
+- Mac에서는 [라이브 프리뷰](live-preview.md)와 마찬가지로 agent-browser가 설치한 Chrome for Testing을 먼저 찾는다. 없으면 `/Applications`와 `~/Applications`에서 Edge, Chromium, Brave 순으로 찾는다. 일반 Chrome은 자동으로 실행하지 않는다(MC-371). Windows와 Linux는 기존대로 Chrome을 먼저 찾는다. 사용할 브라우저가 없으면 점검만 건너뛰고 나머지 검증은 계속한다. Mac에서는 설치 방법도 안내한다. 자동으로 내려받지는 않는다.
 - 실행: `--headless=new --remote-debugging-pipe --user-data-dir=<data>/verify-browser/<id>` 등(확장·동기화·백그라운드 네트워크 끔; MC-241: 포트를 열지 않고 `SpawnRequest::devtools_pipe`가 만든 파이프로 CDP를 NUL로 끝나는 JSON으로 주고받는다). 끝나면 `ChildControl::kill`로 브라우저와 그 자식을 모두 끝내고 프로필을 지운다.
 - CDP 클라이언트(MC-241): 브라우저의 파이프 쌍(`--remote-debugging-pipe`)으로 NUL로 끝나는 JSON을 주고받는다. 포트도 WebSocket도 없다. 맨 위 프레임의 이동은 `Fetch`로 멈춰 프리뷰와 같은 규칙으로 허용 주소만 보낸다(MC-164). 페이지마다 `Target.createTarget` → `attachToTarget(flatten)` → `Runtime/Log/Network/Page.enable` → `Page.navigate` → `Page.loadEventFired`까지(검증 20초, 도구 5초) 기다린 뒤 잠깐(1.5초/0.7초) 더 모은다. `Runtime.consoleAPICalled`(error/assert), `Runtime.exceptionThrown`, `Log.entryAdded`(error, network 출처 제외), `Network.responseReceived`(400 이상), `Network.loadingFailed`(취소 제외)를 센다. `Accessibility.getFullAXTree`는 무시되지 않은 노드를 `역할 "이름"` 60줄로 줄이고 이름 없는 버튼·링크·이미지·입력칸을 따로 센다. `Page.captureScreenshot` PNG는 `<data>/verify-screenshots/<창 id>/<영수증 id>-<회차>-<n>.png`(창마다 최근 100개 유지). 에이전트 도구의 답에는 그림(PNG, 600KB 초과 시 JPEG)과 파일 이름만 가고 폴더 경로는 가지 않는다.
 - 실패로 치는 것: 페이지 오류(불러오지 못함), 콘솔 오류, 예외, 실패한 요청. 이름 없는 컨트롤은 세기만 한다.

@@ -114,7 +114,7 @@ pub fn profile_root(host: &Host) -> PathBuf {
     host.data_dir.join("preview-browser")
 }
 
-/// The browser's start: its window, its own profile, DevTools on loopback only (no `--headless`: the person sees and uses it).
+/// The browser's start: its window, its own profile, DevTools over a private pipe pair (the person sees the window).
 pub fn launch_request(program: &Path, profile: &Path) -> SpawnRequest {
     let mut args = browser::private_args(profile);
     args.extend(["--window-size=1280,860".to_string(), "about:blank".into()]);

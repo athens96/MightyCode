@@ -31,6 +31,8 @@
 .preview-strip-button:disabled { opacity: 0.5; cursor: default; }
 .preview-strip-button.active { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .preview-strip-note { display: inline-flex; align-items: center; gap: var(--space-xxs, 3px); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Without an active preview, leave room for installation steps and keep long errors inside the pane. */
+.preview-strip-note:first-child { align-items: flex-start; white-space: normal; overflow-wrap: anywhere; max-height: 6lh; overflow-y: auto; }
 .preview-strip-icon { display: inline-flex; align-items: center; flex: none; background: none; border: 0; padding: 2px; color: var(--ink3); cursor: pointer; }
 .preview-strip-icon:hover { color: var(--ink); }
 .preview-strip .spacer { flex: 1; }

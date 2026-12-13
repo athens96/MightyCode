@@ -6,10 +6,10 @@
 //!   preview of the pane it belongs to; a port a pane listens on outside its ports is listed but not opened.
 //! - Opening follows MC-48's browser rule ([`Allowed`], mighty-delegation `verify::allowed_browser_url`): http(s) on `localhost`,
 //!   `127.0.0.1` or `[::1]`, no credentials, a port in the pane's block or a running run action's address. The preview is a window
-//!   of an installed Chrome, Edge, Chromium or Brave on a private profile ([`session`]), never a webview of this app: the page has
+//!   of an installed browser on a private profile ([`session`]), never a webview of this app: the page has
 //!   no way to the app's IPC (the app's capability is the main webview's alone, `host_post` takes only its page with this run's
-//!   nonce, and no page can open the browser's DevTools socket). Without such a browser the address opens in the default browser,
-//!   with no element picking.
+//!   nonce, and DevTools uses a private pipe pair). Without a supported browser, users can open a server link in their
+//!   default browser, with no element picking.
 //! - The strip over the pane's composer: 요소 고르기 (DevTools' inspect mode; the element clicked goes to the composer as
 //!   `preview-element-<tag>.txt`: [`element::describe`]), 스크린샷 (the element picked last, else the page, as an image attachment),
 //!   콘솔 오류 n and 실패한 요청 n (the page's since it last loaded, as text attachments), 닫기. SSH and remote workspaces are not
