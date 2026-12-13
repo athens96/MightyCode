@@ -1,4 +1,4 @@
-// MC-31: settings for the external issue trackers (Linear, Jira Cloud, GitLab) in the issue picker's settings drawer:
+// MC-31: settings for the external issue trackers (Linear, Jira Cloud, GitLab, MightyWork) in the issue picker's settings drawer:
 // turn one on, its team or project, its site and email, a token (kept only in the OS keychain), the default filter,
 // the write-back switches, and connect / test / disconnect.
 import { useEffect, useState } from 'react';
@@ -6,9 +6,9 @@ import { useServices } from '../app/context';
 import type { Translate } from '../i18n/locale';
 import type { WorkspaceIntegrationStatus } from './IssuePickerPanel';
 
-export type ExternalTracker = 'linear' | 'jira' | 'gitlab';
+export type ExternalTracker = 'linear' | 'jira' | 'gitlab' | 'mightywork';
 
-export const EXTERNAL_TRACKERS: readonly ExternalTracker[] = ['linear', 'jira', 'gitlab'];
+export const EXTERNAL_TRACKERS: readonly ExternalTracker[] = ['linear', 'jira', 'gitlab', 'mightywork'];
 
 /** One external tracker's settings as `integrationsStatus` gives them: never a token, only whether one is kept. */
 export interface TrackerStatus {
@@ -27,6 +27,7 @@ export interface TrackerStatus {
   commentPr: boolean;
   defaultFilter?: 'mine' | 'open' | 'all';
   glab?: boolean;
+  hubAuth?: boolean;
   detectedProject?: string;
   detectedSite?: string;
 }
@@ -35,24 +36,28 @@ export const TRACKER_NAMES: Record<ExternalTracker, string> = {
   linear: 'Linear',
   jira: 'Jira',
   gitlab: 'GitLab',
+  mightywork: 'MightyWork',
 };
 
 const PROJECT_LABEL_KEYS: Record<ExternalTracker, string> = {
   linear: 'integrations.tracker.linearTeam',
   jira: 'integrations.tracker.jiraProject',
   gitlab: 'integrations.tracker.gitlabProject',
+  mightywork: 'integrations.tracker.mightyworkProject',
 };
 
 const PROJECT_PLACEHOLDER_KEYS: Record<ExternalTracker, string> = {
   linear: 'integrations.tracker.linearTeamPlaceholder',
   jira: 'integrations.tracker.jiraProjectPlaceholder',
   gitlab: 'integrations.tracker.gitlabProjectPlaceholder',
+  mightywork: 'integrations.tracker.mightyworkProjectPlaceholder',
 };
 
 const TOKEN_LABEL_KEYS: Record<ExternalTracker, string> = {
   linear: 'integrations.tracker.linearToken',
   jira: 'integrations.tracker.jiraToken',
   gitlab: 'integrations.tracker.gitlabToken',
+  mightywork: 'integrations.tracker.mightyworkToken',
 };
 
 /** The tracker's status from `integrationsStatus`, or an empty one (off, nothing kept). */
@@ -67,12 +72,12 @@ export function trackerStatus(status: WorkspaceIntegrationStatus | null, tracker
       project: '',
       site: '',
       email: '',
-      filterMine: true,
+      filterMine: tracker !== 'mightywork',
       filterOpen: true,
       writeStart: false,
       writePr: false,
       writeMerge: false,
-      commentPr: true,
+      commentPr: tracker !== 'mightywork',
     }
   );
 }
@@ -173,6 +178,9 @@ export function TrackerSettings({ workspaceId, status, onStatus, onError }: Trac
     if (next) onStatus(next);
   });
 
+  const mightywork = tracker === 'mightywork';
+  const missingProject = mightywork && !form.project.trim();
+  const sharedAuth = (mightywork && current.hubAuth) || (tracker === 'gitlab' && current.glab);
   const projectPlaceholder =
     tracker === 'gitlab' && current.detectedProject ? current.detectedProject : t(PROJECT_PLACEHOLDER_KEYS[tracker]);
   const sitePlaceholder =
@@ -193,6 +201,7 @@ export function TrackerSettings({ workspaceId, status, onStatus, onError }: Trac
               aria-selected={tracker === id}
               className={'issue-picker-tab' + (tracker === id ? ' active' : '')}
               data-testid={'tracker-settings-tab-' + id}
+              disabled={busy}
               onClick={() => setTracker(id)}
             >
               {TRACKER_NAMES[id]}
@@ -202,11 +211,9 @@ export function TrackerSettings({ workspaceId, status, onStatus, onError }: Trac
         <span className={'issue-picker-conn-badge' + (current.connected ? ' connected' : '')}>
           <span className="issue-picker-conn-dot" aria-hidden="true" />
           <span>
-            {current.connected
-              ? tracker === 'gitlab' && current.glab
-                ? t('integrations.tracker.glab')
-                : t('integrations.tracker.connected')
-              : t('integrations.tracker.notConnected')}
+            {sharedAuth
+              ? t(mightywork ? 'integrations.tracker.hubAuth' : 'integrations.tracker.glab')
+              : t(current.connected ? 'integrations.tracker.connected' : 'integrations.tracker.notConnected')}
           </span>
         </span>
       </div>
@@ -234,12 +241,13 @@ export function TrackerSettings({ workspaceId, status, onStatus, onError }: Trac
             type="text"
             className="dialog-field issue-picker-input-wide mono"
             placeholder={projectPlaceholder}
+            required={mightywork && form.enabled}
             value={form.project}
             onChange={(event) => set('project', event.target.value)}
           />
         </div>
 
-        {tracker !== 'linear' && (
+        {(tracker === 'jira' || tracker === 'gitlab') && (
           <>
             <label className="issue-picker-field-label" htmlFor={'tracker-site-' + tracker}>
               {t(tracker === 'jira' ? 'integrations.tracker.jiraSite' : 'integrations.tracker.gitlabSite')}
@@ -289,7 +297,7 @@ export function TrackerSettings({ workspaceId, status, onStatus, onError }: Trac
             disabled={busy}
             onChange={(event) => setToken(event.target.value)}
           />
-          {current.connected && !(tracker === 'gitlab' && current.glab) && (
+          {current.connected && !sharedAuth && (
             <button
               type="button"
               className="btn"
@@ -303,6 +311,8 @@ export function TrackerSettings({ workspaceId, status, onStatus, onError }: Trac
             </button>
           )}
         </div>
+
+        {mightywork && <small className="issue-picker-auth-hint">{t('integrations.tracker.mightyworkHint')}</small>}
 
         <span className="issue-picker-field-label">{t('integrations.tracker.filter')}</span>
         <div className="issue-picker-field-row">
@@ -351,7 +361,7 @@ export function TrackerSettings({ workspaceId, status, onStatus, onError }: Trac
             type="button"
             className="btn"
             data-testid={'tracker-test-' + tracker}
-            disabled={busy || workspaceId === null}
+            disabled={busy || workspaceId === null || missingProject || (mightywork && !form.enabled)}
             onClick={() => {
               void handleTest();
             }}
@@ -362,7 +372,7 @@ export function TrackerSettings({ workspaceId, status, onStatus, onError }: Trac
             type="button"
             className="btn primary"
             data-testid={'tracker-save-' + tracker}
-            disabled={busy || workspaceId === null}
+            disabled={busy || workspaceId === null || (form.enabled && missingProject)}
             onClick={() => {
               void handleSave();
             }}

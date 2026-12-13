@@ -1,8 +1,8 @@
 //! MC-31: issue trackers behind one interface ([`IssueTracker`]): GitHub (`gh`), which `integrations.rs` had on its own, and Linear
-//! (GraphQL), Jira Cloud (REST v3) and GitLab (`glab` or REST with a token).
+//! (GraphQL), Jira Cloud (REST v3), GitLab (`glab` or REST with a token) and MightyWork (MCP).
 //!
 //! - A tracker lists issues for a query, reads one (its body as Markdown), moves it to in progress, in review or done, and comments.
-//! - Tokens live only in the OS keychain (`remote::secret_vault`), read when a call needs one; a [`Secret`] never prints, serializes
+//! - Tracker-specific tokens live only in the OS keychain (`remote::secret_vault`), read when a call needs one; a [`Secret`] never prints, serializes
 //!   or goes into an error, a status, a state file or MCP output.
 //! - Every HTTP call goes through the app's HTTPS port with a timeout; nothing here runs on a timer.
 //! - An issue started in a worktree pane gets the branch `<prefix>/<KEY>-<slug>` ([`issue_session_id`]), the pane's session id being
@@ -13,6 +13,7 @@ pub(crate) mod github;
 pub(crate) mod gitlab;
 pub(crate) mod jira;
 pub(crate) mod linear;
+pub(crate) mod mightywork;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,7 +28,7 @@ pub(crate) const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_BODY: usize = 2 * 1024 * 1024;
 
 /// The trackers a workspace may add beyond GitHub, in the order the issue list shows their tabs.
-pub(crate) const EXTERNAL_TRACKERS: [&str; 3] = ["linear", "jira", "gitlab"];
+pub(crate) const EXTERNAL_TRACKERS: [&str; 4] = ["linear", "jira", "gitlab", "mightywork"];
 
 // ── the common shapes ──────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -116,6 +117,7 @@ pub(crate) enum AnyTracker {
     Linear(linear::LinearTracker),
     Jira(jira::JiraTracker),
     GitLab(gitlab::GitLabTracker),
+    MightyWork(mightywork::MightyWorkTracker),
 }
 
 impl IssueTracker for AnyTracker {
@@ -125,6 +127,7 @@ impl IssueTracker for AnyTracker {
             AnyTracker::Linear(t) => t.id(),
             AnyTracker::Jira(t) => t.id(),
             AnyTracker::GitLab(t) => t.id(),
+            AnyTracker::MightyWork(t) => t.id(),
         }
     }
 
@@ -134,6 +137,7 @@ impl IssueTracker for AnyTracker {
             AnyTracker::Linear(t) => t.list(query).await,
             AnyTracker::Jira(t) => t.list(query).await,
             AnyTracker::GitLab(t) => t.list(query).await,
+            AnyTracker::MightyWork(t) => t.list(query).await,
         }
     }
 
@@ -143,6 +147,7 @@ impl IssueTracker for AnyTracker {
             AnyTracker::Linear(t) => t.get(key).await,
             AnyTracker::Jira(t) => t.get(key).await,
             AnyTracker::GitLab(t) => t.get(key).await,
+            AnyTracker::MightyWork(t) => t.get(key).await,
         }
     }
 
@@ -152,6 +157,7 @@ impl IssueTracker for AnyTracker {
             AnyTracker::Linear(t) => t.set_state(key, state).await,
             AnyTracker::Jira(t) => t.set_state(key, state).await,
             AnyTracker::GitLab(t) => t.set_state(key, state).await,
+            AnyTracker::MightyWork(t) => t.set_state(key, state).await,
         }
     }
 
@@ -161,14 +167,19 @@ impl IssueTracker for AnyTracker {
             AnyTracker::Linear(t) => t.comment(key, body).await,
             AnyTracker::Jira(t) => t.comment(key, body).await,
             AnyTracker::GitLab(t) => t.comment(key, body).await,
+            AnyTracker::MightyWork(t) => t.comment(key, body).await,
         }
     }
 }
 
-/// The tracker `tracker` of `ws` (`"github"`, `"linear"`, `"jira"`, `"gitlab"`), its token read from the keychain.
+/// The tracker `tracker` of `ws` using the workspace’s settings.
 pub(crate) async fn tracker_for(host: &Arc<Host>, ws: &Workspace, tracker: &str) -> Result<AnyTracker, TrackerError> {
     match tracker {
         "github" => github::GitHubTracker::for_workspace(host, ws).await.map(AnyTracker::GitHub),
+        "mightywork" => {
+            let config = ws.issue_tracker(tracker).filter(|c| c.enabled).ok_or(TrackerError::NotConfigured("mightywork"))?;
+            mightywork::MightyWorkTracker::new(host, config).await.map(AnyTracker::MightyWork)
+        }
         "linear" | "jira" | "gitlab" => {
             let config = ws
                 .issue_tracker(tracker)
@@ -190,6 +201,7 @@ pub(crate) async fn tracker_for(host: &Arc<Host>, ws: &Workspace, tracker: &str)
 pub(crate) fn tracker_of_source(source: &str) -> Option<&'static str> {
     match source {
         "github_issue" => Some("github"),
+        "mightywork_task" => Some("mightywork"),
         "linear_issue" => Some("linear"),
         "jira_issue" => Some("jira"),
         "gitlab_issue" => Some("gitlab"),
@@ -201,6 +213,7 @@ pub(crate) fn tracker_of_source(source: &str) -> Option<&'static str> {
 pub(crate) fn source_of_tracker(tracker: &str) -> Option<&'static str> {
     match tracker {
         "github" => Some("github_issue"),
+        "mightywork" => Some("mightywork_task"),
         "linear" => Some("linear_issue"),
         "jira" => Some("jira_issue"),
         "gitlab" => Some("gitlab_issue"),
@@ -212,6 +225,7 @@ pub(crate) fn source_of_tracker(tracker: &str) -> Option<&'static str> {
 pub(crate) fn tracker_name(tracker: &str) -> &'static str {
     match tracker {
         "github" => "GitHub",
+        "mightywork" => "MightyWork",
         "linear" => "Linear",
         "jira" => "Jira",
         "gitlab" => "GitLab",
@@ -260,6 +274,7 @@ pub(crate) fn detail_json(source: &str, d: &IssueDetail, formatted: &str) -> Val
 /// The branch prefix of a tracker's issue worktrees (`mighty_core::model::ISSUE_BRANCH_PREFIXES`); GitHub keeps `mighty/<id>`.
 pub(crate) fn branch_prefix(tracker: &str) -> Option<&'static str> {
     match tracker {
+        "mightywork" => Some("mw"),
         "linear" => Some("lin"),
         "jira" => Some("jira"),
         "gitlab" => Some("gl"),
@@ -379,6 +394,7 @@ pub(crate) fn normalized_site(site: &str) -> Option<String> {
 /// The keychain item of a tracker's token: one per tracker, and for Jira and GitLab one per site.
 pub(crate) fn secret_id(config: &IssueTrackerConfig) -> String {
     match config.tracker.as_str() {
+        "mightywork" => "issue-tracker.mightywork".into(),
         "linear" => "issue-tracker.linear".into(),
         "jira" => format!("issue-tracker.jira.{}", config.site.as_deref().and_then(site_host).unwrap_or_default()),
         _ => format!(
@@ -475,7 +491,7 @@ pub(crate) fn write_back_plan(config: &IssueTrackerConfig, event: &WorkEvent) ->
     }
 }
 
-/// Writes `event` back to a Linear, Jira or GitLab issue linked to a pane, as the workspace's switches say, on a task of its own; a
+/// Writes `event` back to an external issue linked to a pane, as the workspace's switches say, on a task of its own; a
 /// note in the pane says what was written (or why not). GitHub writes nothing.
 pub(crate) fn spawn_write_back(host: &Arc<Host>, workspace_id: &str, linked: &LinkedTask, event: WorkEvent, pane_id: Option<String>) {
     if !EXTERNAL_TRACKERS.contains(&linked.source.as_str()) || !host.may_change_machine() {
@@ -483,6 +499,10 @@ pub(crate) fn spawn_write_back(host: &Arc<Host>, workspace_id: &str, linked: &Li
     }
     let Some(ws) = host.view().snapshot.workspace(workspace_id).cloned() else { return };
     let Some(config) = ws.issue_tracker(&linked.source).cloned() else { return };
+    // A workspace may since have been linked to a different project.
+    if linked.source == "mightywork" && linked.project != config.project {
+        return;
+    }
     let (state, comment) = write_back_plan(&config, &event);
     if state.is_none() && comment.is_none() {
         return;
@@ -600,6 +620,14 @@ pub(crate) fn config_from_args(tracker: &str, current: Option<&IssueTrackerConfi
     if let Some(email) = text("email") {
         config.email = (!email.is_empty()).then_some(email);
     }
+    if tracker == "mightywork" {
+        config.site = None;
+        config.email = None;
+        config.project = config.project.map(|p| p.to_ascii_uppercase());
+        if config.enabled && config.project.is_none() {
+            return Err(TrackerError::NotConfigured("mightywork").into());
+        }
+    }
     config.filter_mine = flag("filterMine").or(config.filter_mine);
     config.filter_open = flag("filterOpen").or(config.filter_open);
     config.write_start = flag("writeStart").or(config.write_start);
@@ -635,7 +663,10 @@ mod tests {
         assert_eq!(issue_session_id("linear", "--", "x", 1), None);
         // `mighty/…` never reads as an issue branch, and an id without a known prefix names none.
         assert!(!mighty_core::model::is_pane_branch("mighty/lin-x", "lin-x") || mighty_core::model::is_pane_branch("lin/x", "lin-x"));
-        assert_eq!(mighty_core::model::issue_pane_branch("mw-12-abcd"), None);
+        assert_eq!(mighty_core::model::issue_pane_branch("other-12-abcd"), None);
+        let id = issue_session_id("mightywork", "MC-359", "Work items", 1).unwrap();
+        assert_eq!(mighty_core::model::issue_pane_branch(&id).as_deref(), Some("mw/MC-359-work-items"));
+        assert_eq!(mighty_core::model::pane_session_of_branch("mw/MC-359-work-items").as_deref(), Some(id.as_str()));
         assert_eq!(mighty_core::model::issue_pane_branch("0123abcd"), None);
         assert!(mighty_core::model::is_pane_branch("mighty/mw-12-abcd", "mw-12-abcd"));
         assert!(!mighty_core::model::is_pane_branch("lin/other", "lin-ENG-1"));
@@ -722,12 +753,10 @@ mod tests {
 
     #[test]
     fn sources_and_trackers_map_both_ways() {
-        for tracker in ["github", "linear", "jira", "gitlab"] {
+        for tracker in ["github", "linear", "jira", "gitlab", "mightywork"] {
             assert_eq!(tracker_of_source(source_of_tracker(tracker).unwrap()), Some(tracker));
         }
-        // A pane still linked to a MightyWork task or wiki page (saved by an older version) names no tracker.
-        assert_eq!(tracker_of_source("mightywork_task"), None);
+        assert_eq!(tracker_of_source("mightywork_task"), Some("mightywork"));
         assert_eq!(tracker_of_source("mightywork_wiki"), None);
-        assert_eq!(source_of_tracker("mightywork"), None);
     }
 }
