@@ -1,0 +1,207 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import en from '@locales/en.json';
+import { ServicesContext, type AppServices } from '../app/context';
+import { translator } from '../i18n/locale';
+import { Store } from '../store/store';
+import type { AppSnapshot, RunSession } from '../store/models';
+import type { ComposerState } from '../composer/types';
+import { dispatchPanePush } from '../panes/channel';
+import { JarvisAssistant } from './Assistant';
+import { blockReason, destinations, draftsFor, lastAnswer } from './assistantModel';
+
+const pane = (id: string, extra: Partial<RunSession> = {}): RunSession => ({
+  id, workspaceId: 'w', kind: 'claude', provider: 'codex', title: 'Desk', model: 'default',
+  settings: { permissionMode: 'manual', effort: 'default', maxBudgetUsd: null, maxTurns: null },
+  status: 'idle', createdAt: '2026-01-01T00:00:00Z', draft: '', logs: [], ...extra,
+});
+function snapshot(...sessions: RunSession[]): AppSnapshot {
+  return { sessions, activeSessionId: 'one', voiceHandsFree: true, workspaces: [
+    { id: 'w', name: 'Office' }, { id: 'remote', name: 'Server', remote: {} }, { id: 'ssh', name: 'SSH', ssh: {} },
+  ] } as AppSnapshot;
+}
+function composer(paneId: string, more: Partial<ComposerState> = {}) {
+  return { paneId, pills: { permission: 'Read only' }, queue: { items: [], held: [] }, attachments: [], ...more } as ComposerState;
+}
+
+it('offers local agent conversations with distinct labels and respects the bots setting', () => {
+  const store = new Store();
+  const data = snapshot(pane('one'), pane('two'), pane('bot', { bot: { handle: 'Ada' } }),
+    pane('sh', { kind: 'shell' }), pane('child', { parentSessionId: 'one' }),
+    pane('remote', { workspaceId: 'remote' }), pane('ssh', { workspaceId: 'ssh' }));
+  store.dispatch({ kind: 'snapshot', snapshot: data });
+  const choices = destinations(store.getState());
+  expect(choices.map((c) => c.target.paneId)).toEqual(['one', 'two', 'bot']);
+  expect(new Set(choices.map((c) => c.label)).size).toBe(3);
+  expect(choices[2]?.label).toContain('@Ada');
+  store.dispatch({ kind: 'snapshot', snapshot: { ...data, botsEnabled: false } });
+  expect(destinations(store.getState()).map((c) => c.target.paneId)).toEqual(['one', 'two']);
+});
+
+it('blocks stale, busy, unready, approval, and occupied editors', () => {
+  const store = new Store();
+  const session = pane('one');
+  const blocked = (change: Partial<ComposerState>) => blockReason({ ...store.getState(), composers: { one: composer('one', change) } }, session);
+  expect(blocked({})).toBeNull();
+  expect(blocked({ busy: true })).toBe('blocked');
+  expect(blocked({ attachmentsLoading: true })).toBe('draft');
+  expect(blocked({ checkingRuntime: true })).toBe('preparing');
+  expect(blocked({ hold: 'Codex' })).toBe('preparing');
+  expect(blocked({ checkingModels: true })).toBe('preparing');
+  expect(blocked({ guided: { waiting: true } })).toBe('blocked');
+  expect(blocked({ blocked: 'install' })).toBe('blocked');
+  expect(blockReason({ ...store.getState(), cards: { one: [{ kind: 'questionnaire', requestId: 'q', count: 1, questions: [] }] } }, session)).toBe('waiting');
+  expect(blockReason(store.getState(), pane('one', { draft: 'my code' }))).toBe('draft');
+  expect(blockReason(store.getState(), pane('one', { status: 'running' }))).toBe('working');
+});
+
+it('never presents commentary or partial output as the final answer', () => {
+  const entry = { kind: 'assistant', id: 'a', timestamp: '', text: 'Progress' } as const;
+  const current = pane('one', { status: 'completed', logs: [{ ...entry, phase: 'commentary' }] });
+  expect(lastAnswer(current)).toBe('');
+  current.logs.push({ ...entry, phase: 'partialAnswer' });
+  expect(lastAnswer(current)).toBe('');
+  current.logs.push({ ...entry, phase: 'finalAnswer', text: '**Ready**' });
+  expect(lastAnswer(current)).toBe('Ready');
+  expect(lastAnswer({ ...current, status: 'running' })).toBe('');
+});
+
+it('keeps unsent text per destination, declines duplicate submissions and restores failed text across remounts', async () => {
+  const store = new Store();
+  const drafts = draftsFor(store);
+  drafts.edit('one', 'hello');
+  const send = vi.fn(async () => { throw new Error('no response'); });
+  const first = drafts.send('one', send);
+  await draftsFor(store).send('one', send);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(drafts.read('two').text).toBe('');
+  await first;
+  expect(draftsFor(store).read('one')).toEqual({ text: 'hello', failed: true, sending: false });
+  await drafts.send('one', async () => true);
+  expect(drafts.read('one').text).toBe('');
+});
+
+let root: ReturnType<typeof createRoot>;
+let container: HTMLElement;
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  container = document.body.appendChild(document.createElement('div'));
+  root = createRoot(container);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
+
+async function mount(...sessions: RunSession[]) {
+  const store = new Store();
+  store.dispatch({ kind: 'snapshot', snapshot: snapshot(...sessions) });
+  const call = vi.fn(async (method: string, args: { paneId: string }) => {
+    if (method === 'composerState') return composer(args.paneId);
+    if (method === 'voiceStatus') return { nativeAvailable: true };
+    if (method === 'voiceStart') return { started: true };
+    return true;
+  });
+  const services = { store, bridge: { call }, t: translator([en]) } as unknown as AppServices;
+  const props = { onOpenPane: vi.fn(), onOpenCode: vi.fn(), onActivity: vi.fn() };
+  const render = () => act(async () => root.render(createElement(ServicesContext.Provider, { value: services },
+    createElement(JarvisAssistant, props))));
+  await render();
+  const input = () => container.querySelector('textarea')!;
+  const type = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input(), text);
+    input().dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const enter = (extra?: KeyboardEventInit) => act(async () => {
+    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...extra }));
+  });
+  return { store, call, props, render, type, input, enter };
+}
+
+it('sends once to the visible target, preserves others’ drafts, and never submits an IME confirmation', async () => {
+  const { type, enter, input, call, props } = await mount(pane('one'));
+  await type('안녕하세요');
+  await enter({ isComposing: true });
+  await enter({ repeat: true });
+  const hidden = document.body.appendChild(document.createElement('div'));
+  hidden.dataset.sessionId = 'one';
+  const code = hidden.appendChild(document.createElement('textarea'));
+  code.dataset.testid = 'composer-input';
+  code.value = 'not yet mirrored';
+  await enter();
+  expect(code.value).toBe('not yet mirrored');
+  expect(call).not.toHaveBeenCalledWith('jarvisSend', expect.anything());
+  hidden.remove();
+  await enter();
+  expect(call).toHaveBeenCalledWith('jarvisSend', {
+    target: { workspaceId: 'w', paneId: 'one', provider: 'codex', permissionMode: 'manual' }, text: '안녕하세요',
+  });
+  expect(input().value).toBe('');
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Open conversation"]')!.click());
+  expect(props.onOpenPane).toHaveBeenCalledWith('one');
+});
+
+it('keeps an unsent draft bound to its destination through mode switches and permission changes', async () => {
+  const { store, render, type, input, call, enter } = await mount(pane('one'), pane('two'));
+  await type('review it');
+  await act(async () => root.render(null));
+  await render();
+  expect(input().value).toBe('review it');
+  const promoted = pane('one');
+  promoted.settings.permissionMode = 'fullAccess';
+  await act(async () => store.dispatch({ kind: 'snapshot', snapshot: snapshot(promoted, pane('two')) }));
+  expect(input().readOnly).toBe(true);
+  expect(input().value).toBe('review it');
+  await enter();
+  expect(call).not.toHaveBeenCalledWith('jarvisSend', expect.anything());
+});
+
+it('uses an isolated microphone, never auto-sends and cancels when leaving the dashboard', async () => {
+  const { input, call, props } = await mount(pane('one'));
+  const start = () => act(async () => {
+    container.querySelector('[data-testid="jarvis-mic"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+  });
+  expect(call).not.toHaveBeenCalledWith('voiceStart', expect.anything());
+  await start();
+  const field = call.mock.calls.find(([method]) => method === 'voiceStart')![1].paneId;
+  expect(field).toMatch(/^one:field:jarvis-/);
+  expect(props.onActivity).toHaveBeenCalledWith('listening');
+  await act(async () => dispatchPanePush({ kind: 'voice', state: 'result', paneId: field, text: 'hello' }));
+  expect(input().value).toBe('hello');
+  expect(call).not.toHaveBeenCalledWith('jarvisSend', expect.anything());
+  await start();
+  await act(async () => root.render(null));
+  expect(call).toHaveBeenCalledWith('voiceStop', { paneId: field, cancel: true });
+});
+
+it('does not redirect a lost pane’s draft or update the original conversation when changing destinations', async () => {
+  const { store, call, type, input, enter } = await mount(pane('one'), pane('two'));
+  await type('for the first');
+  await act(async () => store.dispatch({ kind: 'snapshot', snapshot: snapshot(pane('two')) }));
+  await enter();
+  expect(input().readOnly).toBe(true);
+  expect(input().value).toBe('for the first');
+  const select = container.querySelector('select')!;
+  await act(async () => {
+    select.selectedIndex = 1;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(input().value).toBe('');
+  await type('for the second');
+  await enter();
+  expect(call).toHaveBeenCalledWith('jarvisSend', {
+    target: { workspaceId: 'w', paneId: 'two', provider: 'codex', permissionMode: 'manual' }, text: 'for the second',
+  });
+  expect(call.mock.calls.map(([method]) => method)).not.toContain('updateDraft');
+});
+
+it('links to code mode when this machine has no eligible agent', async () => {
+  const { props, call } = await mount(pane('one', { kind: 'shell' }));
+  expect(container.textContent).toContain(en['jarvis.assistant.empty']);
+  await act(async () => container.querySelector('button')!.click());
+  expect(props.onOpenCode).toHaveBeenCalledOnce();
+  expect(call).not.toHaveBeenCalled();
+});
