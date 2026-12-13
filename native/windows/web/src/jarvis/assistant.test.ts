@@ -164,6 +164,58 @@ it('keeps an unsent draft bound to its destination through mode switches and per
   expect(call).not.toHaveBeenCalledWith('jarvisSend', expect.anything());
 });
 
+it.each([undefined, 'second'])('keeps the old draft protected after a conversation changes to %s', async (resumeId) => {
+  const { store, call, type, input, enter } = await mount(pane('one', { resumeId: 'first' }));
+  await type('old conversation only');
+  await act(async () => store.dispatch({ kind: 'snapshot', snapshot: snapshot(pane('one', { resumeId })) }));
+  expect(input().readOnly).toBe(true);
+  expect(input().value).toBe('old conversation only');
+  await enter();
+  expect(call).not.toHaveBeenCalledWith('jarvisSend', expect.anything());
+  const selector = container.querySelector('select')!;
+  await act(async () => {
+    selector.value = 'one';
+    selector.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(input().value).toBe('');
+});
+
+it('keeps progress and the final answer when the first request receives its conversation id before acknowledgement', async () => {
+  const { store, call, props, type, input, enter } = await mount(pane('one'));
+  let accept!: (result: true) => void;
+  call.mockImplementationOnce(() => new Promise<true>((resolve) => { accept = resolve; }));
+  await type('first');
+  await enter();
+  const running = pane('one', { resumeId: 'current', status: 'running' });
+  await act(async () => store.dispatch({ kind: 'snapshot', snapshot: snapshot(running) }));
+  expect(container.textContent).not.toContain(en['jarvis.assistant.lost']);
+  expect(input().readOnly).toBe(true);
+  await act(async () => accept(true));
+  expect(input().value).toBe('');
+  expect(props.onActivity).toHaveBeenLastCalledWith('thinking');
+  const done = pane('one', {
+    resumeId: 'current', status: 'completed',
+    logs: [{ id: 'a', kind: 'assistant', phase: 'finalAnswer', timestamp: '', text: 'First answer' }],
+  });
+  await act(async () => store.dispatch({ kind: 'snapshot', snapshot: snapshot(done) }));
+  expect(container.textContent).toContain('First answer');
+  await type('follow up');
+  await enter();
+  expect(call).toHaveBeenCalledWith('jarvisSend', {
+    target: expect.objectContaining({ paneId: 'one', resumeId: 'current' }), text: 'follow up',
+  });
+});
+
+it('does not carry an unsubmitted draft into a newly assigned conversation', async () => {
+  const { store, call, type, input, enter } = await mount(pane('one'));
+  await type('do not move');
+  await act(async () => store.dispatch({ kind: 'snapshot', snapshot: snapshot(pane('one', { resumeId: 'other' })) }));
+  expect(input().readOnly).toBe(true);
+  expect(input().value).toBe('do not move');
+  await enter();
+  expect(call).not.toHaveBeenCalledWith('jarvisSend', expect.anything());
+});
+
 it('uses an isolated microphone, never auto-sends and cancels when leaving the dashboard', async () => {
   const { input, call, props } = await mount(pane('one'));
   const start = () => act(async () => {

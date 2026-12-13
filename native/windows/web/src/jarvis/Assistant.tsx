@@ -19,15 +19,22 @@ interface Props {
 export const JarvisAssistant = memo(function JarvisAssistant(props: Props) {
   const { store } = useServices();
   const choices = useStoreSelector(destinations, sameDestinations);
+  const drafts = draftsFor(store);
   const [selected, setSelected] = useState(() => {
-    const drafts = draftsFor(store);
     if (drafts.read(drafts.last).text) return drafts.last;
     const active = store.getState().snapshot?.activeSessionId;
     return choices.find((d) => d.target.paneId === active)?.key ?? '';
   });
-  const choice = choices.find((d) => d.key === selected);
+  // A first run assigns a conversation id. Follow that one transition only after the request
+  // is accepted and its draft is clear. Never move any unsent text to a different conversation.
+  const hasDraft = useSyncExternalStore(drafts.subscribe, () => !!drafts.read(selected).text, () => false);
+  const choice = choices.find((d) => d.key === selected) ?? (selected && !hasDraft
+    ? choices.find(({ target }) => target.resumeId && JSON.stringify({ ...target, resumeId: undefined }) === selected)
+    : undefined);
+  const key = choice?.key ?? selected;
+  useEffect(() => { if (selected !== key) setSelected(key); }, [selected, key]);
   // A changed or closed destination must also cancel any recording bound to its field.
-  return <AssistantField key={choice?.key ?? ''} {...props} choices={choices} choice={choice} selected={selected} select={setSelected} />;
+  return <AssistantField key={choice?.key ?? ''} {...props} choices={choices} choice={choice} selected={key} select={setSelected} />;
 });
 
 function AssistantField({ onOpenPane, onOpenCode, onActivity, choices, choice, selected, select }: Props & {
@@ -57,7 +64,7 @@ function AssistantField({ onOpenPane, onOpenCode, onActivity, choices, choice, s
       language: resolveVoiceLanguage(snapshot?.voiceLanguage, typeof document === 'undefined' ? 'ko' : document.documentElement.lang),
     };
   }, shallowEqual);
-  const options = useMemo(() => choices.map((dest) => <option key={dest.key} value={dest.key}>{dest.label}</option>), [choices]);
+  const options = useMemo(() => choices.map((dest) => <option key={dest.key} value={dest.target.paneId}>{dest.label}</option>), [choices]);
   const reply = useMemo(() => lastAnswer(session), [session]);
   const reading = useSyncExternalStore(subscribeReadAloud, () => isReadingAloudIn(fieldId) || isReadingAloudIn(id), () => false);
 
@@ -99,7 +106,7 @@ function AssistantField({ onOpenPane, onOpenCode, onActivity, choices, choice, s
 
   const warning = (voice.permissionDenied && t('composer.voice.permissionGuidance')) || voice.voiceError
     || (error && t(error)) || (draft.failed && t('jarvis.assistant.failed'))
-    || (!choice && selected && t('jarvis.assistant.lost'))
+    || (!choice && selected && !draft.sending && t('jarvis.assistant.lost'))
     || (draft.text.trimStart().startsWith('/') && t('jarvis.assistant.slash'));
   const activity = listening ? 'listening' : reading ? 'speaking'
     : warning || reason === 'waiting' || reason === 'blocked' ? 'attention'
@@ -169,8 +176,11 @@ function AssistantField({ onOpenPane, onOpenCode, onActivity, choices, choice, s
       </div>
       <div className="jarvis-assistant-controls">
         <label className="jarvis-assistant-target">
-          <select aria-label={t('jarvis.assistant.target')} value={choice?.key ?? ''} title={choice?.label}
-            disabled={draft.sending || listening || !choices.length} onChange={(e) => select(e.target.value)}>
+          <select aria-label={t('jarvis.assistant.target')} value={id} title={choice?.label}
+            disabled={draft.sending || listening || !choices.length} onChange={(e) => {
+              const destination = choices.find((d) => d.target.paneId === e.target.value);
+              if (destination) select(destination.key);
+            }}>
             {!choice && <option disabled value="">{t('jarvis.assistant.choose')}</option>}
             {options}
           </select>

@@ -9,6 +9,7 @@ export interface Target {
   paneId: string;
   workspaceId: string;
   provider: string;
+  resumeId?: string;
   permissionMode: string;
   botHandle?: string;
 }
@@ -31,7 +32,10 @@ export function destinations(state: StoreState): Destination[] {
     const workspace = local.get(workspaceId);
     if (!workspace || !session.settings?.permissionMode || session.kind !== 'claude' || session.parentSessionId || session.ownerSessionId || excluded.has(paneId)) continue;
     if (bot && (snapshot.botsEnabled === false || sleeping.has(paneId))) continue;
-    const target = { paneId, workspaceId, provider, permissionMode: session.settings.permissionMode, botHandle: bot?.handle };
+    const target = {
+      paneId, workspaceId, provider, permissionMode: session.settings.permissionMode, botHandle: bot?.handle,
+      resumeId: session.resumeId || undefined,
+    };
     const title = bot ? '@' + bot.handle : session.title;
     const label = [providerLabel(provider), workspace.name, title].join(' · ');
     result.push({ target, label, key: JSON.stringify(target) });
