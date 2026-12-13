@@ -33,6 +33,14 @@ section: settings
 - 下方是按键说明：按 {{kbd:Enter}} 发送，按 {{kbd:Shift+Enter}} 换行。拖动标签页可与其他标签页合并，拖到边缘可拆分。命令运行窗格是交互式终端，在 Mac 上打开登录 shell，在 Windows 上打开 PowerShell（没有时为 cmd）。
 - Issue 跟踪器(GitHub、Linear、Jira、GitLab)不在设置窗口中连接，而是按工作区在侧边栏工作区菜单的 {{ui:integrations.menu.settings}} 中连接。参见[从 Issue 开始](delegation.md#issues)。
 
+### 终端 {#terminal}
+在同一标签页的 {{ui:settings.terminal.sectionTitle}} 项中设置终端窗格的 {{ui:settings.terminal.predictionLabel}}。在 SSH 远程这类响应较慢的终端中，不等服务器回显，先以淡色显示输入的字符。服务器输出到达后，会在原处画出实际的字符。
+- {{ui:settings.terminal.predictionOff}}：默认值，不做预测。
+- {{ui:settings.terminal.predictionAuto}}：测量输入的字符返回所需的时间，只在较慢时（平均超过 60ms）显示。像本机 shell 这样快的终端不会显示。
+- {{ui:settings.terminal.predictionAlways}}：能显示时总是显示。
+- 密码这类不显示在屏幕上的输入、vim 等全屏程序、隐藏光标的程序（如 Claude Code 这样的 TUI）中不显示。按 Enter 之后，在服务器回显第一个字符之前不画预测，因此没有回显的输入不会出现在屏幕上。行右侧有文字时（如自动补全建议）或到达行尾时也不画。
+- 更改从每个终端窗格输入下一个字符时开始生效。预测的字符只画在屏幕上，不会进入 shell 的输出，也不会进入 `mighty pane read` 读取的内容。
+
 ### 语音输入 {#voice}
 同一标签页的{{ui:settings.voice.sectionTitle}}用于配置语音听写和语音朗读。代理输入框（Mac 为 {{kbd:⇧⌘M}}，Windows 为 {{kbd:Ctrl+Shift+M}}）、循环创建面板和机器人记忆输入框中都提供麦克风按钮。
 - {{ui:settings.voice.enabledToggle}}：默认开启。关闭后会隐藏输入框和面板中的麦克风按钮。

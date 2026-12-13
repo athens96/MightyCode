@@ -6133,5 +6133,11 @@
   "messenger.status.done": "完成",
   "messenger.status.failed": "失败",
   "messenger.status.stopped": "已停止",
-  "messenger.status.gone": "已关闭"
+  "messenger.status.gone": "已关闭",
+  "settings.terminal.sectionTitle": "终端",
+  "settings.terminal.predictionLabel": "预测输入",
+  "settings.terminal.predictionOff": "关闭",
+  "settings.terminal.predictionAuto": "自动",
+  "settings.terminal.predictionAlways": "始终",
+  "settings.terminal.predictionDescription": "在 SSH 远程这类响应较慢的终端中，不等服务器回显，先以淡色显示输入的字符。服务器输出到达后会换成实际的字符。自动只在响应较慢时显示。输入密码时或在 vim 等全屏程序中不显示。"
 }

@@ -33,6 +33,14 @@ The {{ui:settings.agents.sectionTitle}} group on the same tab holds the settings
 - The tips below them: {{kbd:Enter}} sends and {{kbd:Shift+Enter}} starts a new line. Drag a tab onto another to merge them, or to an edge to split. The command pane is an interactive terminal that opens your login shell on a Mac, and PowerShell (or cmd if it is missing) on Windows.
 - Issue trackers (GitHub, Linear, Jira, GitLab) are connected per workspace, not here: {{ui:integrations.menu.settings}} in the workspace's menu in the sidebar. See [Start from an issue](delegation.md#issues).
 
+### Terminal {#terminal}
+The {{ui:settings.terminal.sectionTitle}} box on the same tab sets the terminal panes' {{ui:settings.terminal.predictionLabel}}. In terminals with a slow round trip, such as SSH machines, what you type shows faintly right away instead of after the server's echo. When the output arrives, the real characters are drawn in its place.
+- {{ui:settings.terminal.predictionOff}}: the default. Nothing is predicted.
+- {{ui:settings.terminal.predictionAuto}}: measures how long a typed character takes to come back and shows predictions only while it is slow (over 60 ms on average). A fast terminal, such as a shell on this computer, shows none.
+- {{ui:settings.terminal.predictionAlways}}: shows predictions whenever it can.
+- Nothing is shown for input that does not appear on screen, such as a password, in full-screen programs such as vim, or in programs that hide the cursor (TUIs such as Claude Code). After Enter, nothing is drawn until the server echoes the first character back, so input without an echo never appears. Nothing is drawn while text stands to the right on the line (an autosuggestion, for example) or at the end of the line either.
+- A change applies from the next character typed in each terminal pane. Predicted characters are only drawn on screen; they never join the shell's output or what `mighty pane read` reads.
+
 ### Voice input {#voice}
 The {{ui:settings.voice.sectionTitle}} group on the same tab configures voice dictation and spoken answers. Mic buttons are available in the agent composer ({{kbd:⇧⌘M}} on Mac, {{kbd:Ctrl+Shift+M}} on Windows), the loop creation sheet, and bot memory fields.
 - {{ui:settings.voice.enabledToggle}}: on by default. Turn off to hide mic buttons across composers and sheets.

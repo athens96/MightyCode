@@ -33,6 +33,14 @@ Mac에서는 보기 메뉴의 {{ui:menu.textBigger}}({{kbd:⌘=}}), {{ui:menu.te
 - 아래에 키 안내가 있습니다. {{kbd:Enter}}로 보내고 {{kbd:Shift+Enter}}로 줄을 바꿉니다. 탭을 끌어 다른 탭과 합치거나 가장자리로 옮겨 나눕니다. 명령 실행 창은 Mac에서는 로그인 셸, Windows에서는 PowerShell(없으면 cmd)을 여는 대화형 터미널입니다.
 - 이슈 트래커(GitHub, Linear, Jira, GitLab) 연결은 설정 창이 아니라 워크스페이스마다 사이드바 워크스페이스 메뉴의 {{ui:integrations.menu.settings}}에서 합니다. [이슈에서 시작하기](delegation.md#issues)를 보세요.
 
+### 터미널 {#terminal}
+같은 탭의 {{ui:settings.terminal.sectionTitle}} 항목에서 터미널 창의 {{ui:settings.terminal.predictionLabel}}을 정합니다. SSH 원격처럼 응답이 느린 터미널에서 입력한 글자를 서버의 메아리를 기다리지 않고 흐리게 먼저 보여 줍니다. 서버 출력이 오면 그 자리에 실제 글자가 그려집니다.
+- {{ui:settings.terminal.predictionOff}}: 기본값입니다. 예측하지 않습니다.
+- {{ui:settings.terminal.predictionAuto}}: 입력한 글자가 되돌아오는 시간을 재서, 느릴 때(평균 60ms 넘게)만 보여 줍니다. 이 컴퓨터의 셸처럼 빠른 터미널에서는 보이지 않습니다.
+- {{ui:settings.terminal.predictionAlways}}: 보여 줄 수 있으면 언제나 보여 줍니다.
+- 비밀번호처럼 화면에 나오지 않는 입력, vim 같은 전체 화면 프로그램, 커서를 숨기는 프로그램(Claude Code 같은 TUI)에서는 보여 주지 않습니다. Enter를 누른 뒤에는 서버가 첫 글자를 되돌려 줄 때까지 예측을 그리지 않으므로, 메아리가 없는 입력은 화면에 나오지 않습니다. 줄 오른쪽에 글자가 있을 때(자동 완성 제안 같은)와 줄 끝에 닿을 때도 그리지 않습니다.
+- 바꾼 값은 각 터미널 창에서 다음 글자를 입력할 때부터 적용됩니다. 예측한 글자는 화면에만 그려지고, 셸의 출력이나 `mighty pane read`가 읽는 내용에는 들어가지 않습니다.
+
 ### 음성 입력 {#voice}
 같은 탭의 {{ui:settings.voice.sectionTitle}} 항목에서 마이크 받아쓰기와 음성 응답을 정합니다. 에이전트 입력창({{kbd:⇧⌘M}} / Windows는 {{kbd:Ctrl+Shift+M}}), 루프 만들기 시트, 봇 기억 관리 입력창에서 마이크 단추를 쓸 수 있습니다.
 - {{ui:settings.voice.enabledToggle}}: 기본으로 켜져 있습니다. 끄면 입력창과 시트에서 마이크 단추를 숨깁니다.

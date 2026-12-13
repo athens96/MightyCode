@@ -257,7 +257,8 @@ impl PaneEvents for HostEvents {
             return;
         }
         let Some(host) = self.host.upgrade() else { return };
-        if let TerminalMessage::Output { data } = message {
+        // GitHub #96: a prediction goes to the page's xterm as output does, in the same queue, so it keeps its place between chunks.
+        if let TerminalMessage::Output { data } | TerminalMessage::Predict { data } = message {
             let view = host.view();
             host.push_terminal_output(&view, pane.to_string(), data.clone());
             return;
@@ -341,6 +342,13 @@ impl PaneEvents for HostEvents {
 
     fn agent_terminal(&self, owner: &str) -> Option<Arc<AgentTerminal>> {
         lock(&self.agents).get(owner).cloned()
+    }
+
+    /// GitHub #96: Settings › 일반 › 터미널's 예측 입력.
+    fn prediction(&self) -> mighty_terminal::predict::PredictionMode {
+        self.host.upgrade().map_or_else(Default::default, |host| {
+            mighty_terminal::predict::PredictionMode::from_setting(host.view().snapshot.terminal_prediction.as_deref())
+        })
     }
 }
 

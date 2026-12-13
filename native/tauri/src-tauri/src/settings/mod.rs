@@ -66,6 +66,7 @@ pub fn groups(locale: &Locale, category: &str) -> Vec<Group> {
             slot(sections::DISPLAY, general::display),
             titled("settings.text.sectionTitle", general::text),
             titled("settings.agents.sectionTitle", general::agents),
+            titled("settings.terminal.sectionTitle", general::terminal),
             titled("settings.voice.sectionTitle", voice::section),
             titled("daemon.settings.sectionTitle", background::background),
         ],
@@ -323,6 +324,7 @@ mod tests {
                 "화면".to_string(),
                 locale.get("settings.text.sectionTitle"),
                 locale.get("settings.agents.sectionTitle"),
+                locale.get("settings.terminal.sectionTitle"),
                 locale.get("settings.voice.sectionTitle"),
                 locale.get("daemon.settings.sectionTitle")
             ]

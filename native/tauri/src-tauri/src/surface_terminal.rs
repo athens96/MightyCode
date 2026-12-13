@@ -128,6 +128,11 @@ impl NativeTerminals {
                 }
                 Err(_) => Ok(()),
             },
+            // GitHub #96: a prediction drawn or taken back, written like output but never read for notifications.
+            TerminalMessage::Predict { data } => match base64::engine::general_purpose::STANDARD.decode(data) {
+                Ok(bytes) => view.feed(&bytes),
+                Err(_) => Ok(()),
+            },
             TerminalMessage::Reset => {
                 if let Some((_, scanner)) = lock(&self.scans).get_mut(pane) {
                     scanner.reset();

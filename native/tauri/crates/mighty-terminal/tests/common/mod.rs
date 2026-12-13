@@ -26,6 +26,8 @@ pub struct Window {
     pub resumes: Mutex<Vec<Option<mighty_terminal::resume::Registration>>>,
     pub saved_resume: Mutex<Option<mighty_terminal::resume::Registration>>,
     pub notes: Mutex<Vec<String>>,
+    /// GitHub #96: the 예측 입력 setting the window answers with.
+    pub prediction: Mutex<mighty_terminal::predict::PredictionMode>,
 }
 
 impl Window {
@@ -96,6 +98,9 @@ impl PaneEvents for Window {
     }
     fn note(&self, _pane: &str, line: &str) {
         self.notes.lock().unwrap().push(line.to_string());
+    }
+    fn prediction(&self) -> mighty_terminal::predict::PredictionMode {
+        *self.prediction.lock().unwrap()
     }
 }
 

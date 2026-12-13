@@ -1,4 +1,4 @@
-//! `general`: 화면, 글자 and 에이전트 창 (C# MainWindow.Settings.cs:83-142 `BuildDisplaySection`, `BuildAgentLinksSection`;
+//! `general`: 화면, 글자, 에이전트 창 and 터미널 (C# MainWindow.Settings.cs:83-142 `BuildDisplaySection`, `BuildAgentLinksSection`;
 //! MainWindow.TextAppearance.cs:113-202 `BuildTextSection`; MainWindow.Delegation.cs `DelegationOn`, `SetDelegationOn`). Owner: W6-A.
 //!
 //! 화면 is the app's look only (theme, language); what changes how agent panes run — Claude's status line, Mighty orchestration — and
@@ -222,6 +222,42 @@ pub fn agents(host: &Arc<Host>, ui: &mut Ui) -> El {
         rows.add(ui.settings_text(tips, TextStyle::size(11.0).ink(Token::Ink2)).aid("settings-agent-tips"));
     }
     rows.finish()
+}
+
+/// The 예측 입력 picker's values and their labels' keys (GitHub #96; mighty-terminal's `PredictionMode`).
+pub const PREDICTION_CHOICES: [(&str, &str); 3] = [
+    ("off", "settings.terminal.predictionOff"),
+    ("auto", "settings.terminal.predictionAuto"),
+    ("always", "settings.terminal.predictionAlways"),
+];
+
+/// 터미널 (GitHub #96, MC-358): 예측 입력 — off (the default), 자동 (only while the echo is slow, an SSH machine far away) or 항상,
+/// with what it does under its label. A change reaches each shell pane with the next character typed there.
+pub fn terminal(host: &Arc<Host>, ui: &mut Ui) -> El {
+    let locale = ui.locale();
+    let saved = host.view().snapshot.terminal_prediction.clone();
+    let chosen = mighty_terminal::predict::PredictionMode::from_setting(saved.as_deref()).setting();
+    let mut rows = ui.settings_rows();
+    let label = locale.get("settings.terminal.predictionLabel");
+    let options: Vec<(String, String)> = PREDICTION_CHOICES.iter().map(|(value, key)| (value.to_string(), locale.get(key))).collect();
+    let to = host.clone();
+    let picker = ui.settings_segmented(
+        &label,
+        "settings-terminal-prediction",
+        &options,
+        chosen,
+        move |value| set_prediction(&to, value),
+        false,
+        true,
+    );
+    let words = ui.settings_titled(&label, locale.get("settings.terminal.predictionDescription"));
+    rows.add(ui.settings_labeled(words, picker, true));
+    rows.finish()
+}
+
+fn set_prediction(host: &Arc<Host>, value: String) {
+    let host = host.clone();
+    crate::native::act(&host.clone(), async move { host.view().update(|state| state.terminal_prediction = Some(value)) });
 }
 
 /// The theme picker (C#: `UpdateAsync(Theme)` then `Render`): saved like `setTheme`, the terminals recoloured.

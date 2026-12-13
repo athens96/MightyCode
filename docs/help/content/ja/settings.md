@@ -33,6 +33,14 @@ Mac では表示メニューの {{ui:menu.textBigger}}（{{kbd:⌘=}}）、{{ui:
 - その下にキーの案内があります。{{kbd:Enter}}で送信し、{{kbd:Shift+Enter}}で改行します。タブをドラッグしてほかのタブとまとめたり、端へ移して分割したりします。コマンド実行ペインは、Macではログインシェル、WindowsではPowerShell(ない場合はcmd)を開く対話型ターミナルです。
 - Issue トラッカー(GitHub、Linear、Jira、GitLab)の接続は設定ウィンドウではなく、ワークスペースごとにサイドバーのワークスペースメニューの {{ui:integrations.menu.settings}} で行います。[Issue から始める](delegation.md#issues)を参照してください。
 
+### ターミナル {#terminal}
+同じタブの {{ui:settings.terminal.sectionTitle}} 項目で、ターミナルペインの {{ui:settings.terminal.predictionLabel}} を設定します。SSH リモートのように応答が遅いターミナルで、入力した文字をサーバーのエコーを待たずに薄く先に表示します。サーバーの出力が届くと、その場所に実際の文字が描かれます。
+- {{ui:settings.terminal.predictionOff}}: 既定値です。予測しません。
+- {{ui:settings.terminal.predictionAuto}}: 入力した文字が返ってくるまでの時間を測り、遅いとき(平均 60ms 超)だけ表示します。このコンピューターのシェルのように速いターミナルでは表示されません。
+- {{ui:settings.terminal.predictionAlways}}: 表示できるときは常に表示します。
+- パスワードのように画面に出ない入力、vim のような全画面プログラム、カーソルを隠すプログラム(Claude Code のような TUI)では表示しません。Enter を押した後は、サーバーが最初の文字を返すまで予測を描かないため、エコーのない入力は画面に出ません。行の右側に文字があるとき(自動補完の候補など)や行の端に届くときも描きません。
+- 変更は各ターミナルペインで次の文字を入力したときから適用されます。予測した文字は画面に描かれるだけで、シェルの出力や `mighty pane read` が読む内容には入りません。
+
 ### 音声入力 {#voice}
 同じタブの{{ui:settings.voice.sectionTitle}}で音声入力と音声読み上げを設定します。エージェント入力欄({{kbd:⇧⌘M}} / Windows は {{kbd:Ctrl+Shift+M}})、ループ作成シート、ボット記憶管理の入力欄でマイクボタンを使えます。
 - {{ui:settings.voice.enabledToggle}}: 初期状態でオンです。オフにすると入力欄やシートのマイクボタンを隠します。

@@ -6133,5 +6133,11 @@
   "messenger.status.done": "完了",
   "messenger.status.failed": "失敗",
   "messenger.status.stopped": "停止",
-  "messenger.status.gone": "終了"
+  "messenger.status.gone": "終了",
+  "settings.terminal.sectionTitle": "ターミナル",
+  "settings.terminal.predictionLabel": "予測入力",
+  "settings.terminal.predictionOff": "オフ",
+  "settings.terminal.predictionAuto": "自動",
+  "settings.terminal.predictionAlways": "常に",
+  "settings.terminal.predictionDescription": "SSH リモートのように応答が遅いターミナルで、入力した文字をサーバーのエコーを待たずに薄く先に表示します。サーバーの出力が届くと実際の文字に置き換わります。自動は応答が遅いときだけ表示します。パスワード入力中や vim のような全画面プログラムでは表示しません。"
 }

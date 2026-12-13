@@ -6,10 +6,13 @@
 //!
 //! Locks: a pane never calls [`PaneEvents`] while it holds its own lock, so the host may call into a pane while it holds its own. Its
 //! outbox lock alone is held across a post: output and a restart's reset leave in the order they were decided.
+//!
+//! GitHub #96: a shell pane's typed characters may be drawn ahead of their echo ([`crate::predict`]). The drawing leaves as
+//! [`TerminalMessage::Predict`], under the outbox lock like the output it wraps, and never joins the output, its tail or its history.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use mighty_core::locale::Locale;
@@ -20,6 +23,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::agent::AgentTerminal;
+use crate::predict::{PredictionMode, Predictor};
 use crate::resume::{Report, ResumeToken};
 use crate::signals::{Kinds, OscScanner};
 use crate::text::{BoundedText, Utf8Decoder, last_units};
@@ -87,6 +91,11 @@ pub enum TerminalMessage {
     },
     Footer {
         footer: TerminalFooter,
+    },
+    /// GitHub #96: a prediction drawn or taken back ([`crate::predict`]), base64 UTF-8 like the output and written to the terminal
+    /// the same way, but never the shell's output (not read by `mighty pane read`, never kept).
+    Predict {
+        data: String,
     },
 }
 
@@ -193,6 +202,10 @@ pub trait PaneEvents: Send + Sync {
     fn note(&self, pane: &str, line: &str) {
         let _ = (pane, line);
     }
+    /// GitHub #96: Settings › 일반 › 터미널's 예측 입력, read as the user types into a shell pane.
+    fn prediction(&self) -> PredictionMode {
+        PredictionMode::Off
+    }
 }
 
 /// A started shell: its control, which start it was, and whether its output has all been read.
@@ -241,6 +254,8 @@ pub struct TerminalPane {
     pending: Mutex<BoundedText>,
     /// MC-296: what the program holding the shell's terminal says of itself in its window title, read from the shell's output.
     title_watch: Mutex<crate::activity::TitleWatch>,
+    /// GitHub #96: the shell pane's predictions, taken under the outbox lock (after the state's).
+    predictor: Mutex<Predictor>,
     /// Held from the moment output is taken (or the reset decided) until its post is done, so a chunk read before a restart never
     /// reaches the page after that restart's reset. Taken before the state lock; never while the pane's other locks are held.
     outbox: Mutex<()>,
@@ -373,6 +388,7 @@ impl TerminalPane {
             state: Mutex::new(state),
             pending: Mutex::new(BoundedText::default()),
             title_watch: Mutex::new(crate::activity::TitleWatch::default()),
+            predictor: Mutex::new(Predictor::new(100)),
             outbox: Mutex::new(()),
             weak: weak.clone(),
         })
@@ -507,7 +523,8 @@ impl TerminalPane {
                     first
                 };
                 if !first {
-                    // A page loaded again: its new terminal takes the colours and the font again.
+                    // A page loaded again: its new terminal takes the colours and the font again, and holds no prediction.
+                    lock(&self.predictor).reset();
                     let look = self.look();
                     let mut effects = Effects::default();
                     TerminalPane::theme_messages(&lock(&self.state), &mut effects, look);
@@ -516,6 +533,7 @@ impl TerminalPane {
                 }
                 let (columns, rows) = (integer(value, "columns")?, integer(value, "rows")?);
                 TerminalPane::update_grid(&mut lock(&self.state), columns, rows);
+                *lock(&self.predictor) = Predictor::new(columns.clamp(2, 1000) as usize);
                 match &self.options.kind {
                     PaneKind::Agent { owner } => {
                         if !self.connect_agent(owner.as_deref(), columns, rows)? {
@@ -542,6 +560,10 @@ impl TerminalPane {
                     state.agent.as_ref().map(|(agent, _)| agent.clone())
                 };
                 if let Some(input) = text("text") {
+                    if agent.is_none() {
+                        // Drawn before the shell has it, so the drawing is always ahead of the echo.
+                        self.predict(|predictor, now| predictor.input(input, now));
+                    }
                     let taken = match agent {
                         Some(agent) => Some(agent.write(input)),
                         None => self.control().map(|control| control.write(input.as_bytes())),
@@ -562,6 +584,9 @@ impl TerminalPane {
                 };
                 let bytes = text("data").and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok());
                 if let Some(bytes) = bytes.filter(|bytes| utf16_len(&String::from_utf8_lossy(bytes)) <= PASTE_LIMIT) {
+                    if agent.is_none() {
+                        self.predict(|predictor, now| predictor.input(&String::from_utf8_lossy(&bytes), now));
+                    }
                     let taken = match agent {
                         Some(agent) => Some(agent.write(&String::from_utf8_lossy(&bytes))),
                         None => self.control().map(|control| control.write(&bytes)),
@@ -574,6 +599,7 @@ impl TerminalPane {
             }
             "resize" => {
                 let (columns, rows) = (integer(value, "columns")?, integer(value, "rows")?);
+                self.predict(|predictor, _| predictor.resize(columns.clamp(2, 1000) as usize));
                 let agent = {
                     let mut state = lock(&self.state);
                     TerminalPane::update_grid(&mut state, columns, rows);
@@ -997,6 +1023,7 @@ impl TerminalPane {
                 let _outbox = lock(&self.outbox);
                 let mut effects = Effects::default();
                 TerminalPane::post(&lock(&self.state), &mut effects, TerminalMessage::Reset);
+                lock(&self.predictor).reset();
                 self.emit(effects);
             }
             if let Err(error) = self.start_shell().await {
@@ -1045,10 +1072,44 @@ impl TerminalPane {
                 state.seen_ports.drain(..over);
             }
             state.tail = last_units(&tail, TAIL).to_string();
+            let (before, after) = if self.shell() { lock(&self.predictor).output(&text, Instant::now()) } else { Default::default() };
+            TerminalPane::post_prediction(&state, &mut effects, before);
             let data = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
             TerminalPane::post(&state, &mut effects, TerminalMessage::Output { data });
+            TerminalPane::post_prediction(&state, &mut effects, after);
         }
         self.emit(effects);
+    }
+
+    /// GitHub #96: a change to the shell pane's predictions (`change`, given the predictor in the mode the window has now), drawn
+    /// under the outbox lock so it never crosses a chunk of output.
+    fn predict(&self, change: impl FnOnce(&mut Predictor, Instant) -> String) {
+        if !self.shell() {
+            return;
+        }
+        let mode = self.events.prediction();
+        let _outbox = lock(&self.outbox);
+        let mut effects = Effects::default();
+        {
+            let state = lock(&self.state);
+            if state.closed || !state.ready {
+                return;
+            }
+            let mut predictor = lock(&self.predictor);
+            if predictor.mode() != mode {
+                predictor.set_mode(mode);
+            }
+            let data = change(&mut predictor, Instant::now());
+            TerminalPane::post_prediction(&state, &mut effects, data);
+        }
+        self.emit(effects);
+    }
+
+    fn post_prediction(state: &State, effects: &mut Effects, drawing: String) {
+        if !drawing.is_empty() {
+            let data = base64::engine::general_purpose::STANDARD.encode(drawing.as_bytes());
+            TerminalPane::post(state, effects, TerminalMessage::Predict { data });
+        }
     }
 
     /// C# `RefreshTerminalTheme` when the theme or the text setting changed: the colours and the font again, to a ready page.
@@ -1071,6 +1132,7 @@ impl TerminalPane {
         if lock(&self.state).flushing {
             self.flush();
         }
+        self.tick_prediction();
         let footer = {
             let mut state = lock(&self.state);
             if !state.opened || state.closed {
@@ -1084,6 +1146,14 @@ impl TerminalPane {
             footer
         };
         self.events.post(&self.options.id, &TerminalMessage::Footer { footer });
+    }
+
+    /// GitHub #96: a prediction whose echo never came is taken back (only a pane drawing or waiting on one asks the window for the
+    /// mode).
+    fn tick_prediction(&self) {
+        if self.shell() && lock(&self.predictor).waiting() {
+            self.predict(|predictor, now| predictor.tick(now));
+        }
     }
 
     /// The page will draw everything again (it loaded again): the footer goes out with its next open.

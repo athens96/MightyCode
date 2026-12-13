@@ -6133,5 +6133,11 @@
   "messenger.status.done": "완료",
   "messenger.status.failed": "실패",
   "messenger.status.stopped": "중지됨",
-  "messenger.status.gone": "닫힘"
+  "messenger.status.gone": "닫힘",
+  "settings.terminal.sectionTitle": "터미널",
+  "settings.terminal.predictionLabel": "예측 입력",
+  "settings.terminal.predictionOff": "끄기",
+  "settings.terminal.predictionAuto": "자동",
+  "settings.terminal.predictionAlways": "항상",
+  "settings.terminal.predictionDescription": "SSH 원격처럼 응답이 느린 터미널에서, 입력한 글자를 서버의 메아리를 기다리지 않고 흐리게 먼저 보여 줍니다. 서버 출력이 오면 실제 글자로 바뀝니다. 자동은 응답이 느릴 때만 보여 줍니다. 비밀번호 입력이나 vim 같은 전체 화면 프로그램에서는 보여 주지 않습니다."
 }

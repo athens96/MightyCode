@@ -6133,5 +6133,11 @@
   "messenger.status.done": "done",
   "messenger.status.failed": "failed",
   "messenger.status.stopped": "stopped",
-  "messenger.status.gone": "closed"
+  "messenger.status.gone": "closed",
+  "settings.terminal.sectionTitle": "Terminal",
+  "settings.terminal.predictionLabel": "Predictive typing",
+  "settings.terminal.predictionOff": "Off",
+  "settings.terminal.predictionAuto": "Auto",
+  "settings.terminal.predictionAlways": "Always",
+  "settings.terminal.predictionDescription": "In terminals with a slow round trip, such as SSH machines, shows what you type faintly right away instead of waiting for the server's echo. The real characters replace it when the output arrives. Auto shows it only while the echo is slow. Nothing is shown while you type a password or in full-screen programs such as vim."
 }

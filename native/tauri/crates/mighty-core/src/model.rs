@@ -68,6 +68,9 @@ pub struct AppSnapshot {
     /// MC-197: 실험실's "터미널 창의 Claude에서 코드 모드 사용 (실험)": a terminal pane's shell starts with Claude Code's Code
     /// Mode turned on (off unless true; [`AppSnapshot::terminal_code_mode_on`]). Saved as `terminalCodeMode`, only once it was set.
     pub terminal_code_mode: Option<bool>,
+    /// GitHub #96 (MC-358): 일반 › 터미널's "예측 입력": `off`, `auto` (only while the echo is slow) or `always` (off unless one of
+    /// the other two; mighty-terminal's `PredictionMode::from_setting`). Saved as `terminalPrediction`, only once it was set.
+    pub terminal_prediction: Option<String>,
     /// MC-204: 실험실's "에이전트 창의 새 세션을 코드 모드로 시작 (실험)": a new Claude session the person starts in an agent pane on
     /// this computer starts in Claude Code's Code Mode (off unless true; [`AppSnapshot::pane_code_mode_on`]). Saved as `paneCodeMode`,
     /// only once it was set.
@@ -135,6 +138,7 @@ impl Default for AppSnapshot {
             agent_checklist: None,
             cross_workspace_lookup: None,
             terminal_code_mode: None,
+            terminal_prediction: None,
             pane_code_mode: None,
             bots_enabled: None,
             usage_limit_handoff: None,
@@ -235,6 +239,7 @@ impl Wire for AppSnapshot {
             agent_checklist: lenient_bool(o.get("agentChecklist")).or_else(|| lenient_bool(o.get("antigravityChecklist"))),
             cross_workspace_lookup: lenient_bool(o.get("crossWorkspaceLookup")),
             terminal_code_mode: lenient_bool(o.get("terminalCodeMode")),
+            terminal_prediction: lenient_string(o.get("terminalPrediction")),
             pane_code_mode: lenient_bool(o.get("paneCodeMode")),
             bots_enabled: lenient_bool(o.get("botsEnabled")),
             usage_limit_handoff: lenient_bool(o.get("usageLimitHandoff")),
@@ -398,6 +403,7 @@ impl AppSnapshot {
         out.prop_opt_bool("agentChecklist", self.agent_checklist);
         out.prop_opt_bool("crossWorkspaceLookup", self.cross_workspace_lookup);
         out.prop_opt_bool("terminalCodeMode", self.terminal_code_mode);
+        out.prop_str("terminalPrediction", self.terminal_prediction.as_deref());
         out.prop_opt_bool("paneCodeMode", self.pane_code_mode);
         out.prop_opt_bool("botsEnabled", self.bots_enabled);
         out.prop_opt_bool("usageLimitHandoff", self.usage_limit_handoff);
@@ -496,6 +502,7 @@ impl AppSnapshot {
             agent_checklist,
             cross_workspace_lookup,
             terminal_code_mode,
+            terminal_prediction,
             pane_code_mode,
             bots_enabled,
             usage_limit_handoff,
@@ -536,6 +543,7 @@ impl AppSnapshot {
             && agent_checklist == &other.agent_checklist
             && cross_workspace_lookup == &other.cross_workspace_lookup
             && terminal_code_mode == &other.terminal_code_mode
+            && terminal_prediction == &other.terminal_prediction
             && pane_code_mode == &other.pane_code_mode
             && bots_enabled == &other.bots_enabled
             && usage_limit_handoff == &other.usage_limit_handoff
