@@ -60,6 +60,8 @@ export function blockReason(state: StoreState, session: RunSession) {
   if (session.status === 'running' || composer?.starting || composer?.stopping || state.pending[id]?.length) return 'working';
   if (session.draft || composer?.attachments.length || composer?.attachmentsLoading) return 'draft';
   if (!composer || composer.checkingModels || composer.checkingRuntime || composer.hold) return 'preparing';
+  // The permission pill and the pane arrive independently. Never send with stale full-access wording.
+  if (composer.pills && !!composer.pills.unlocked !== (session.settings.permissionMode === 'fullAccess')) return 'preparing';
   if (composer.busy || composer.blocked || composer.guided || composer.queue.items.length || composer.queue.held.length
       || !composer.pills || activeLoopForPane(state.loops.loops, id)) return 'blocked';
   return null;

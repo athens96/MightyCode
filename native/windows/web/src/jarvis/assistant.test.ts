@@ -8,6 +8,7 @@ import { translator } from '../i18n/locale';
 import { Store } from '../store/store';
 import type { AppSnapshot, RunSession } from '../store/models';
 import type { ComposerState } from '../composer/types';
+import { setTestSpeechSynthesisDriver } from '../composer/readAloud';
 import { dispatchPanePush } from '../panes/channel';
 import { JarvisAssistant } from './Assistant';
 import { blockReason, destinations, draftsFor, lastAnswer } from './assistantModel';
@@ -45,6 +46,9 @@ it('blocks stale, busy, unready, approval, and occupied editors', () => {
   const session = pane('one');
   const blocked = (change: Partial<ComposerState>) => blockReason({ ...store.getState(), composers: { one: composer('one', change) } }, session);
   expect(blocked({})).toBeNull();
+  const elevated = pane('one');
+  elevated.settings.permissionMode = 'fullAccess';
+  expect(blockReason({ ...store.getState(), composers: { one: composer('one') } }, elevated)).toBe('preparing');
   expect(blocked({ busy: true })).toBe('blocked');
   expect(blocked({ attachmentsLoading: true })).toBe('draft');
   expect(blocked({ checkingRuntime: true })).toBe('preparing');
@@ -93,6 +97,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   document.body.replaceChildren();
+  setTestSpeechSynthesisDriver(undefined);
   vi.unstubAllGlobals();
 });
 
@@ -204,4 +209,21 @@ it('links to code mode when this machine has no eligible agent', async () => {
   await act(async () => container.querySelector('button')!.click());
   expect(props.onOpenCode).toHaveBeenCalledOnce();
   expect(call).not.toHaveBeenCalled();
+});
+
+it('only reads the answer on request and stops its playback when the panel closes', async () => {
+  vi.stubGlobal('speechSynthesis', {});
+  const speaker = { speak: vi.fn(() => true), cancel: vi.fn() };
+  setTestSpeechSynthesisDriver(speaker);
+  const { props } = await mount(pane('one', {
+    status: 'completed',
+    logs: [{ id: 'a', kind: 'assistant', phase: 'finalAnswer', timestamp: '', text: 'Mission **complete**' }],
+  }));
+  expect(speaker.speak).not.toHaveBeenCalled();
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Listen to answer"]')!.click());
+  expect(speaker.speak).toHaveBeenCalledWith('Mission complete', expect.any(String), expect.any(Function));
+  expect(props.onActivity).toHaveBeenCalledWith('speaking');
+  speaker.cancel.mockClear();
+  await act(async () => root.render(null));
+  expect(speaker.cancel).toHaveBeenCalledOnce();
 });

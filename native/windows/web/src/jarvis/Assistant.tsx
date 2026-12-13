@@ -57,6 +57,7 @@ function AssistantField({ onOpenPane, onOpenCode, onActivity, choices, choice, s
       language: resolveVoiceLanguage(snapshot?.voiceLanguage, typeof document === 'undefined' ? 'ko' : document.documentElement.lang),
     };
   }, shallowEqual);
+  const options = useMemo(() => choices.map((dest) => <option key={dest.key} value={dest.key}>{dest.label}</option>), [choices]);
   const reply = useMemo(() => lastAnswer(session), [session]);
   const reading = useSyncExternalStore(subscribeReadAloud, () => isReadingAloudIn(fieldId) || isReadingAloudIn(id), () => false);
 
@@ -171,7 +172,7 @@ function AssistantField({ onOpenPane, onOpenCode, onActivity, choices, choice, s
           <select aria-label={t('jarvis.assistant.target')} value={choice?.key ?? ''} title={choice?.label}
             disabled={draft.sending || listening || !choices.length} onChange={(e) => select(e.target.value)}>
             {!choice && <option disabled value="">{t('jarvis.assistant.choose')}</option>}
-            {choices.map((dest) => <option key={dest.key} value={dest.key}>{dest.label}</option>)}
+            {options}
           </select>
           <Icon name="chevron-down" size={12} />
         </label>
