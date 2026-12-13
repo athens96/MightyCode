@@ -36,11 +36,13 @@ impl CheckLimits {
 }
 
 // macOS attributes regular Chrome's bundle writes to the app that launched it.
-// Use the dedicated browser installed by agent-browser for both preview and verification.
+// Preview, verification and local agents all use the same complete installation.
 #[cfg(target_os = "macos")]
-fn chrome_for_testing(home: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-
+pub(crate) fn chrome_for_testing(home: &Path) -> Option<PathBuf> {
+    if !home.is_absolute() {
+        return None;
+    }
+    let home = home.canonicalize().ok()?;
     std::fs::read_dir(home.join(".agent-browser/browsers"))
         .ok()?
         .flatten()
@@ -57,13 +59,21 @@ fn chrome_for_testing(home: &Path) -> Option<PathBuf> {
             }
             let app = entry.path().join("Google Chrome for Testing.app/Contents");
             let path = app.join("MacOS/Google Chrome for Testing");
-            let meta = path.symlink_metadata().ok()?;
             // `agent-browser install` unzips in place and writes Info.plist last: without it the extraction stopped part way.
             let complete = app.join("Info.plist").symlink_metadata().is_ok_and(|m| m.is_file());
-            (complete && meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some((version, path))
+            (complete && browser_executable(&path)).then_some((version, path))
         })
         .max_by_key(|(version, _)| *version)
         .map(|(_, path)| path)
+}
+
+// A link disguised as a testing or alternative browser could start ordinary Chrome.
+#[cfg(target_os = "macos")]
+fn browser_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    path.symlink_metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        && path.canonicalize().is_ok_and(|real| real == path)
 }
 
 /// The browser installed here: its name and program.
@@ -83,7 +93,11 @@ pub fn installed() -> Option<(String, PathBuf)> {
     let windows_dirs: Vec<PathBuf> =
         ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
     let candidates = verify::browser_candidates(os, home.as_deref(), &windows_dirs);
-    verify::find_browser(&candidates, |path| path.is_file())
+    #[cfg(target_os = "macos")]
+    let available = browser_executable;
+    #[cfg(not(target_os = "macos"))]
+    let available = Path::is_file;
+    verify::find_browser(&candidates, available)
 }
 
 /// The screenshot folder of a pane (MC-164): one folder for each window, so what a window's agent can read never holds another
@@ -317,7 +331,9 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn prefer_the_latest_complete_testing_browser_on_mac() {
-        let home = std::env::temp_dir().join(format!("mighty-browser-{}", uuid::Uuid::new_v4()));
+        use std::os::unix::fs::symlink;
+
+        let home = std::env::temp_dir().canonicalize().unwrap().join(format!("mighty-browser-{}", uuid::Uuid::new_v4()));
         let browsers = home.join(".agent-browser/browsers");
         assert_eq!(chrome_for_testing(&home), None);
         let executable = |version: &str| {
@@ -333,7 +349,22 @@ mod tests {
                 std::fs::write(path.parent().unwrap().parent().unwrap().join("Info.plist"), "").unwrap();
             }
         }
-        assert_eq!(chrome_for_testing(&home), Some(executable("100.0.0.0")));
+        let valid = executable("100.0.0.0");
+        let linked = executable("104.0.0.0");
+        let contents = linked.parent().unwrap().parent().unwrap();
+        std::fs::create_dir_all(contents).unwrap();
+        std::fs::write(contents.join("Info.plist"), "").unwrap();
+        symlink(valid.parent().unwrap(), linked.parent().unwrap()).unwrap();
+        assert!(!browser_executable(&linked), "a redirected bundle must not qualify");
+        let alias = home.join("Microsoft Edge");
+        symlink(&valid, &alias).unwrap();
+        assert!(!browser_executable(&alias), "a symlink in the alternative browser list must not qualify");
+        let partial = executable("105.0.0.0");
+        std::fs::create_dir_all(partial.parent().unwrap()).unwrap();
+        std::fs::write(partial.parent().unwrap().parent().unwrap().join("Info.plist"), "").unwrap();
+        std::fs::write(&partial, "").unwrap();
+        assert!(!browser_executable(&partial), "the browser must be executable");
+        assert_eq!(chrome_for_testing(&home), Some(valid));
         std::fs::remove_dir_all(home).unwrap();
     }
 

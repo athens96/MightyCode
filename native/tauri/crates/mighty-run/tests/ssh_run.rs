@@ -162,6 +162,11 @@ async fn a_claude_run_goes_through_ssh_with_its_approval_card() {
     let workspace = machine.workspace();
     let events = Events::default();
     let mut options = machine.options(&workspace, &events);
+    static BROWSER_LOOKUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    options.chrome_for_testing = Some(|| {
+        BROWSER_LOOKUP.store(true, std::sync::atomic::Ordering::SeqCst);
+        Some("/host/Chrome for Testing".into())
+    });
     let seen: Arc<Mutex<Vec<ToolPermissionRequest>>> = Arc::default();
     let cell: Cell = Arc::default();
     let (sink, answer) = (seen.clone(), cell.clone());
@@ -186,6 +191,7 @@ async fn a_claude_run_goes_through_ssh_with_its_approval_card() {
     let at = ssh.iter().position(|a| a == "--").unwrap();
     assert_eq!(ssh[at + 1], "devbox");
     assert!(!ssh.last().unwrap().contains("must-not-travel"), "the local environment stays here");
+    assert!(!BROWSER_LOOKUP.load(std::sync::atomic::Ordering::SeqCst), "an SSH run never looks up a local browser");
 
     assert_eq!(machine.read("cwd").trim(), machine.remote_dir.to_string_lossy(), "the CLI works in the remote folder");
     assert_eq!(machine.read("env"), "1|", "only the run's switches reach the far side");

@@ -388,6 +388,32 @@ async fn the_runner_keeps_the_input_open_for_a_resumed_agent() {
     common::remove_when_free(&directory).await;
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_local_agent_gets_the_testing_browser_but_a_shell_pane_does_not() {
+    common::korean();
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = workspace(directory.path());
+    let record = directory.path().join("browser");
+    let catalog = common::fake_catalog(&["--fake-cli", "codex", &record.to_string_lossy(), "--record-env"]);
+    let events = Events::default();
+    let mut options = RunManagerOptions::new("", resolve(&workspace), events.emit());
+    options.chrome_for_testing = Some(|| Some("/host/Chrome for Testing".into()));
+    let manager = RunManager::new(catalog, options);
+    let mut agent = request("agent", &workspace, "claude", "test").with_provider("codex");
+    agent.pane_environment = Some(vec![("MIGHTY_CHROME_FOR_TESTING".into(), "untrusted".into())]);
+    agent.computer_use_guidance = true;
+    manager.start(agent).await.unwrap();
+    common::until(|| events.any_status("agent", "completed"), 20000, "Codex completes").await;
+    let env = common::json(&read(suffixed(&record, ".env")));
+    assert_eq!(env["MIGHTY_CHROME_FOR_TESTING"], "/host/Chrome for Testing");
+    assert!(!read(suffixed(&record, ".args")).contains("/host/"), "the prompt gets only the variable name");
+    manager.start(request("shell", &workspace, "shell", r#"test -z "$MIGHTY_CHROME_FOR_TESTING""#)).await.unwrap();
+    common::until(|| !manager.is_running("shell"), 20000, "the shell completes").await;
+    manager.dispose().await;
+    assert_eq!(events.last_status("shell").as_deref(), Some("completed"));
+}
+
 /// Verification.cs "provider prompt goes to stdin; shell output and cancellation execute real children".
 #[tokio::test(flavor = "multi_thread")]
 async fn provider_prompt_goes_to_stdin_shell_output_and_cancellation_execute_real_children() {

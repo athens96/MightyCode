@@ -1209,6 +1209,22 @@ pub fn apply_safety_env(env: &mut BTreeMap<String, String>, ctx: &RunPolicyConte
     }
 }
 
+/// MC-370: only the local host can supply a dedicated browser. A missing installation must not pick up
+/// a stale path from the shell or the background daemon. Keep the user's own agent-browser override.
+pub fn apply_testing_browser(launch: &mut mighty_platform::SpawnRequest, browser: Option<&Path>) {
+    const TESTING: &str = "MIGHTY_CHROME_FOR_TESTING";
+    const AGENT_BROWSER: &str = "AGENT_BROWSER_EXECUTABLE_PATH";
+    let Some(path) = browser.filter(|p| p.is_absolute()).and_then(Path::to_str) else {
+        launch.env.remove(TESTING);
+        launch.env_remove.push(TESTING.into());
+        return;
+    };
+    launch.env.insert(TESTING.into(), path.into());
+    if launch.env.get(AGENT_BROWSER).is_none_or(|value| value.trim().is_empty()) {
+        launch.env.insert(AGENT_BROWSER.into(), path.into());
+    }
+}
+
 /// Returns the system/developer guidance block injected into panes when computer-use skills are available (MC-166).
 pub fn guidance_block(unattended: bool) -> String {
     let mut lines = vec![
@@ -1218,6 +1234,7 @@ pub fn guidance_block(unattended: bool) -> String {
         "- The human owns macOS/OS permission dialogs, logins, passwords/2FA, and irreversible actions (sending messages/email, paying, deleting, uploading, changing permissions). Stop and ask the human before proceeding.".to_string(),
         "- Never automate or type into forbidden apps: Mighty Code itself, System Settings/Preferences, password managers (1Password, Bitwarden, Keychain Access, Passwords, KeePassXC, etc.), or terminal emulators.".to_string(),
         "- Prefer narrower tools first: file/code edits and shell commands before browser hand, and browser hand before OS screen hand.".to_string(),
+        r#"- For headless checks on macOS use Chrome for Testing via "$MIGHTY_CHROME_FOR_TESTING" with a fresh --user-data-dir. If unavailable, report it. Never launch regular Google Chrome for these checks."#.to_string(),
     ];
     if unattended {
         lines.push(

@@ -24,6 +24,12 @@ node scripts/help/build.mjs --check
 - CI runs `cargo fmt --check`. A format failure blocks the release.
 - In `mobile`, errors from a stale `.expo/types` about `/loops` routes are not real. Delete `.expo/types` and run the check again.
 
+## Headless checks on macOS
+
+Use Chrome for Testing via `"$MIGHTY_CHROME_FOR_TESTING"` with a fresh temporary `--user-data-dir` for each run. Do not launch
+regular Google Chrome for screenshots or automated checks. macOS can attribute Chrome's app changes to Mighty Code.
+If the variable is unset or the executable is missing, report this and use the built-in browser check when available.
+
 ## Files every feature touches
 
 Add only your own entries. Do not reorder or reformat the others.
