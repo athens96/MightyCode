@@ -79,7 +79,7 @@ export function findFinalAssistantEntry(logs: readonly LogEntry[]): LogEntry | n
   return answer ?? latest;
 }
 
-function browserSpeak(text: string, lang: string, onEnd: () => void): boolean {
+function browserSpeak(text: string, lang: string, onEnd: () => void, onError: () => void): boolean {
   if (typeof window === 'undefined' || !('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
     return false;
   }
@@ -88,7 +88,7 @@ function browserSpeak(text: string, lang: string, onEnd: () => void): boolean {
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = lang;
     utterance.onend = onEnd;
-    utterance.onerror = onEnd;
+    utterance.onerror = onError;
     window.speechSynthesis.speak(utterance);
     return true;
   } catch {
@@ -111,6 +111,19 @@ export function setDictating(source: object, active: boolean): void {
   if (blocked === isDictating()) return;
   if (active) stopReadAloud();
   notify();
+}
+
+// An overlay may own the speaker while code panes continue their work in the background.
+let automaticSpeechHolds = 0;
+
+export function holdAutomaticSpeech() {
+  automaticSpeechHolds++;
+  if (automaticSpeechHolds === 1 && speaking) stopReadAloud();
+  return () => { automaticSpeechHolds--; };
+}
+
+export function automaticSpeechHeld() {
+  return automaticSpeechHolds > 0;
 }
 
 export function isReadingAloud(): boolean {
@@ -153,7 +166,7 @@ export function stopReadAloud(paneId?: string): void {
 }
 
 /** Reads `markdown`'s prose aloud in `lang`, in place of whatever was being read; `paneId` is the pane whose answer it is. */
-export function speakAnswer(markdown: string, lang: string, paneId?: string): boolean {
+export function speakAnswer(markdown: string, lang: string, paneId?: string, onFailure?: () => void): boolean {
   if (isDictating()) return false;
   const prose = extractSpeakableText(markdown);
   if (!prose) return false;
@@ -172,7 +185,11 @@ export function speakAnswer(markdown: string, lang: string, paneId?: string): bo
   notify();
   const started = testDriver !== undefined
     ? (testDriver?.speak(prose, lang, finish) ?? false)
-    : browserSpeak(prose, lang, finish);
+    : browserSpeak(prose, lang, finish, () => {
+      if (mine !== utterance || !speaking) return;
+      finish();
+      onFailure?.();
+    });
   if (!started) {
     owner = null;
     speaking = false;

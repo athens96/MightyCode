@@ -12,6 +12,7 @@ import type { Phase } from './Core';
 import './assistant.css';
 
 interface Props {
+  initialPane?: string;
   onOpenPane(id: string): void;
   onOpenCode(): void;
   onActivity(phase: Phase): void;
@@ -22,8 +23,8 @@ export const JarvisAssistant = memo(function JarvisAssistant(props: Props) {
   const choices = useStoreSelector(destinations, sameDestinations);
   const drafts = draftsFor(store);
   const [selected, setSelected] = useState(() => {
-    if (drafts.read(drafts.last).text) return drafts.last;
-    const active = store.getState().snapshot?.activeSessionId;
+    if (!props.initialPane && drafts.read(drafts.last).text) return drafts.last;
+    const active = props.initialPane ?? store.getState().snapshot?.activeSessionId;
     return choices.find((d) => d.target.paneId === active)?.key ?? '';
   });
   // A first run assigns a conversation id. Follow that one transition only after the request

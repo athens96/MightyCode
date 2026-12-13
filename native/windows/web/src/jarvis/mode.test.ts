@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import en from '@locales/en.json';
 import { ServicesContext, type AppServices } from '../app/context';
 import { devShell, devSnapshot } from '../bridge/devHost';
-import { isReadingAloud, isDictating, setDictating, setTestSpeechSynthesisDriver, speakAnswer, stopReadAloud } from '../composer/readAloud';
+import { automaticSpeechHeld, isReadingAloud, isDictating, setDictating, setTestSpeechSynthesisDriver, speakAnswer, stopReadAloud } from '../composer/readAloud';
 import { translator } from '../i18n/locale';
 import { Shell } from '../shell/Shell';
 import { dispatchMenu, isMenuPush } from '../shell/menu';
@@ -166,6 +166,7 @@ it('keeps other panes and briefings silent from microphone preparation through c
   let ready!: () => void;
   const { call } = await mount({ hints: new Promise<void>(resolve => { ready = resolve; }) });
   await click('.sidebar [data-testid="mode-jarvis"]');
+  await click('[data-testid="jarvis-delegate"]');
   await act(async () => {
     get('[data-testid="jarvis-mic"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
   });
@@ -204,6 +205,7 @@ it('cancels a pending microphone request on Escape, without starting it after a 
   let ready!: () => void;
   const { call } = await mount({ hints: new Promise<void>(resolve => { ready = resolve; }) });
   await click('.sidebar [data-testid="mode-jarvis"]');
+  await click('[data-testid="jarvis-delegate"]');
   await act(async () => {
     get('[data-testid="jarvis-mic"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
   });
@@ -251,4 +253,21 @@ it('deduplicates waiting work and never turns an expired or paused schedule into
   const soon = { id: 'one', handle: 'Ada', nextRun: '2026-12-13T12:00:00Z' };
   const later = { ...soon, id: 'two', nextRun: '2026-12-14T12:00:00Z' };
   expect(nextJobs([later, { ...soon, asleep: true }, soon, { ...soon, nextRun: '2026-01-01' }], Date.parse('2026-12-13'))).toEqual([soon, later]);
+});
+
+it('reserves the speaker for Jarvis and cancels a live question on a direct return to Code', async () => {
+  const { call } = await mount();
+  setTestSpeechSynthesisDriver({ speak: () => true, cancel: () => {} });
+  await act(async () => { speakAnswer('Code', 'en', 's2'); });
+  expect(isReadingAloud()).toBe(true);
+  await click('.sidebar [data-testid="mode-jarvis"]');
+  expect(isReadingAloud()).toBe(false);
+  expect(automaticSpeechHeld()).toBe(true);
+  await click('[data-testid="jarvis-talk"]');
+  expect(isDictating()).toBe(true);
+  await click('.jarvis [data-testid="mode-code"]');
+  expect(get('.jarvis')).toBeNull();
+  expect(call).toHaveBeenCalledWith('voiceStop', { paneId: expect.stringMatching(/^:field:jarvis-question-/), cancel: true });
+  expect(isDictating()).toBe(false);
+  expect(automaticSpeechHeld()).toBe(false);
 });

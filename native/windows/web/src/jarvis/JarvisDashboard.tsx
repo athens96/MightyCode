@@ -7,6 +7,7 @@ import { useChoosePane } from '../shell/Sidebar';
 import { openBotHome } from '../shell/BotHome';
 import { Banners } from '../shell/Chrome';
 import { openNotices } from '../shell/ReportBox';
+import { Questions } from './Questions';
 import { JarvisAssistant } from './Assistant';
 import { Core, type Phase } from './Core';
 import type { useJarvisWindow } from './fullscreen';
@@ -18,14 +19,16 @@ import { workList } from './work';
 import { WorkPanel } from './WorkPanel';
 import './jarvis.css';
 
-type Props = { onCode: () => boolean; fullscreen: ReturnType<typeof useJarvisWindow> };
+type Props = { blocked?: boolean; onCode: () => boolean; fullscreen: ReturnType<typeof useJarvisWindow> };
 
-export default function JarvisDashboard({ onCode, fullscreen }: Props) {
+export default function JarvisDashboard({ blocked, onCode, fullscreen }: Props) {
   const { t, store } = useServices();
   const choose = useChoosePane();
   const region = useRef<HTMLElement>(null);
   const [phase, setPhase] = useState<Phase>('idle');
   const system = useSystem();
+  const [task, setTask] = useState<{ pane?: string } | null>(null);
+  const delegate = useCallback((pane?: string) => setTask({ pane }), []);
   const reading = useSyncExternalStore(subscribeReadAloud, () => isReadingAloudIn(briefingOwner), () => false);
   const otherSpeech = useSyncExternalStore(subscribeReadAloud, isReadingAloud, () => false) && !reading && phase !== 'speaking';
   const dictating = useSyncExternalStore(subscribeReadAloud, isDictating, () => false);
@@ -92,7 +95,12 @@ export default function JarvisDashboard({ onCode, fullscreen }: Props) {
     </button>}
     <div className="j-grid">
       <div className="j-left"><Instruments system={system} /><Schedule onBot={showBot} /></div>
+      {!task ? <Questions blocked={blocked} sample={system.sample} running={running} waiting={waiting} delegate={delegate} /> :
       <div className="j-center">
+        <button type="button" className="j-small-action j-return" disabled={dictating} data-testid="jarvis-questions"
+          onClick={() => { stopReadAloud(briefingOwner); setTask(null); }}>
+          <Icon name="message-square" />{t('jarvis.ask.back')}
+        </button>
         <div className="j-stage"><Core phase={reading || otherSpeech ? 'speaking' : phase} /></div>
         <h1 role="status">{caption}</h1>
         {'speechSynthesis' in window && (
@@ -104,8 +112,8 @@ export default function JarvisDashboard({ onCode, fullscreen }: Props) {
             {speechError && <span role="alert">{t('jarvis.briefing.error')}</span>}
           </div>
         )}
-        <JarvisAssistant onOpenPane={openPane} onActivity={setPhase} onOpenCode={onCode} />
-      </div>
+        <JarvisAssistant initialPane={task.pane} onOpenPane={openPane} onActivity={setPhase} onOpenCode={onCode} />
+      </div>}
       <WorkPanel work={work} open={openPane} notices={notices} />
     </div>
   </section>;

@@ -168,6 +168,12 @@ export function useComposerVoice({
   }, [mac, t]);
 
   const startWebSpeech = useCallback(async (bcp47: string, hints: string[]) => {
+    // An explicit local recognizer is a privacy choice. A failed start must not send audio to Web Speech.
+    const engine = store?.getState().snapshot?.voiceEngine;
+    if (engine === 'whisper' || (mac && engine === 'native')) {
+      setVoiceError(t(engine === 'whisper' ? 'settings.voice.activeWhisperMissing' : 'composer.voice.unavailable'));
+      return false;
+    }
     const Ctor = webSpeechConstructor();
     if (!Ctor || (!mac && hasWebSpeechFailedForSession())) {
       if (!mac) {
@@ -286,7 +292,7 @@ export function useComposerVoice({
       });
     }
     return true;
-  }, [clearHandsFreeTimer, deliverTranscript, mac, pushLevel, scheduleHandsFreeSilence, stopWebAudioMeter, t]);
+  }, [clearHandsFreeTimer, deliverTranscript, mac, pushLevel, scheduleHandsFreeSilence, stopWebAudioMeter, store, t]);
 
   const stopWebSpeech = useCallback((cancel: boolean) => {
     stopWebAudioMeter();
@@ -515,6 +521,7 @@ export function useComposerVoice({
       setWinHHint(false);
     },
     openPermissionSettings,
+    startVoice,
     stopVoice,
     handleKeyDown,
     onMicPointerDown,

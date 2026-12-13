@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useServices } from '../app/context';
-import { findFinalAssistantEntry, speakAnswer, stopReadAloud } from './readAloud';
+import { automaticSpeechHeld, findFinalAssistantEntry, speakAnswer, stopReadAloud } from './readAloud';
 import { resolveVoiceLanguage } from './voiceModel';
 
 /**
@@ -32,7 +32,7 @@ export function useReadAloud(paneId: string, enabled: boolean): void {
       const prev = prevStatus;
       prevStatus = live.status;
       const finished = prev === 'running' && (live.status === 'completed' || live.status === 'idle');
-      if (!finished) return;
+      if (!finished || automaticSpeechHeld()) return;
       const finalEntry = findFinalAssistantEntry(live.logs);
       if (!finalEntry || finalEntry.id === lastSpokenEntryId) return;
       lastSpokenEntryId = finalEntry.id;

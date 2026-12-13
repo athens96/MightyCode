@@ -388,7 +388,8 @@ export function Shell() {
     document.querySelector('.sidebar [data-session-id="' + escapeCssAttr(selected.paneId) + '"]')?.scrollIntoView({ block: 'nearest' });
   }, [selected]);
   const modalPanelOpen = usageReportOpen || issuePickerState.open || gitWorkbenchState.open || taskRunnerState.open || agentContextState.open || sharedMemoryState.open || sandboxState.open || comparePicker !== null || compareView !== null;
-  const jarvis = useJarvisMode(blocked || modalPanelOpen || reviewOpen, selected);
+  const jarvisBlocked = blocked || modalPanelOpen || reviewOpen;
+  const jarvis = useJarvisMode(jarvisBlocked, selected);
   const fullscreen = useJarvisWindow(jarvis.active);
   useShortcuts(blocked || modalPanelOpen, jarvis.active);
   // The Mac's menu bar (D9): Workspace › Show usage opens the cumulative Usage Report dashboard.
@@ -421,7 +422,7 @@ export function Shell() {
         <div className="jarvis-layer" data-page-overlay="">
           <ErrorBoundary scope="pane">
             <Suspense fallback={<div className="jarvis-loading">{t('launch.preparing')}</div>}>
-              <LazyJarvis onCode={jarvis.navigate} fullscreen={fullscreen} />
+              <LazyJarvis blocked={jarvisBlocked} onCode={jarvis.navigate} fullscreen={fullscreen} />
             </Suspense>
           </ErrorBoundary>
         </div>

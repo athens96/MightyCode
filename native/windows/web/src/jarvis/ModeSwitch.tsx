@@ -3,8 +3,8 @@ import { useServices } from '../app/context';
 import { Icon } from '../icons/Icon';
 import { hostCapabilities } from '../slot/host';
 import { usePageOverlay } from '../shell/overlay';
-import { isDictating } from '../composer/readAloud';
-import { toggleMode, toggleModeEvent } from './mode';
+import { holdAutomaticSpeech, isDictating } from '../composer/readAloud';
+import { cancelJarvisCapture, toggleMode, toggleModeEvent } from './mode';
 import './mode.css';
 
 export function ModeSwitch({ jarvis = false, compact = false }: { jarvis?: boolean; compact?: boolean }) {
@@ -39,10 +39,10 @@ export function useJarvisMode(blocked: boolean, selected?: { paneId: string; seq
   const selectedOnEntry = useRef(selected?.seq);
   const ready = useCallback(() => {
     if (blocked) return false;
-    const recording = isDictating();
+    const recording = isDictating() && (!active || window.dispatchEvent(new Event(cancelJarvisCapture, { cancelable: true })));
     setDictating(recording);
     return !recording;
-  }, [blocked]);
+  }, [active, blocked]);
   const close = useCallback(() => {
     if (!ready()) return false;
     setActive(false);
@@ -54,6 +54,7 @@ export function useJarvisMode(blocked: boolean, selected?: { paneId: string; seq
     return true;
   }, [close]);
   usePageOverlay(active);
+  useLayoutEffect(() => active ? holdAutomaticSpeech() : undefined, [active]);
   // Keep native attention marks for the pane covered by Jarvis. Serialize even rapid reversals
   // and clear any stale visibility after a reload of the page.
   const visibility = useRef(Promise.resolve());

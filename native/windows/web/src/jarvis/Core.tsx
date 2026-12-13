@@ -1,6 +1,6 @@
 import { memo } from 'react';
 
-export type Phase = 'idle' | 'preparing' | 'listening' | 'thinking' | 'attention' | 'speaking';
+export type Phase = 'idle' | 'preparing' | 'listening' | 'transcribing' | 'thinking' | 'attention' | 'speaking';
 
 const tau = 2 * Math.PI;
 const point = (x: number, y: number) => x.toFixed(1) + ' ' + y.toFixed(1);

@@ -1,0 +1,98 @@
+.j-questions { container-type: inline-size; }
+.j-questions .j-stage { display: grid; place-items: center; min-height: 100px; }
+.j-questions h1 { margin-bottom: 6px; }
+.j-talk {
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: clamp(54px, 12cqw, 82px);
+  aspect-ratio: 1;
+  border: 1px solid #bdf9ffb5;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at 35% 12%, #267aaa, #0c3250 65%);
+  box-shadow: 0 0 0 7px #91e7ff0f, inset 0 0 12px #57d6ff55, 0 0 32px #469fff66;
+  color: #e1ffff;
+  transition: scale .18s, box-shadow .18s;
+}
+.j-talk:hover:enabled { scale: 1.07; box-shadow: 0 0 0 9px #93efff14, inset 0 0 16px #7af3ff75, 0 0 36px #469fff88; }
+.j-talk[data-active=true] { background: #105557; color: #afffdc; border-color: #71f6cb; }
+.j-intro, .j-prompts, .j-small-action, .j-talk-link, .j-mic-live, .j-mic-level, .j-from, .j-waiting {
+  display: flex; align-items: center; gap: 6px; justify-content: center;
+}
+.j-intro { flex: none; flex-wrap: wrap; row-gap: 0; color: var(--j-muted); font-size: var(--j-small); text-align: center; }
+.j-talk-link { background: transparent; color: var(--j-accent); padding: 3px 8px; gap: 10px; border: 0; border-radius: 7px; font: inherit; }
+.j-mute { gap: 5px; }
+.j-mute[aria-pressed=false] { color: var(--j-muted); }
+.j-talk-link kbd { color: var(--j-muted); font: 12px var(--j-mono); letter-spacing: .06em; }
+.j-small-action, .j-questions .j-brief button {
+  min-height: 32px; border-radius: 20px; padding: 6px 13px; color: var(--j-muted);
+  background: #0b1b29; border: 1px solid #80d7ff32; font-size: var(--j-small); font-weight: 500;
+}
+.j-small-action svg, .j-questions .j-brief button { color: var(--j-accent); }
+.j-small-action:hover:enabled, .j-talk-link:hover, .j-questions .j-brief button:hover:enabled { color: #c7fbff; background: #65d8ff1a; }
+.j-prompts { flex: none; flex-wrap: wrap; gap: 8px; margin-block: clamp(10px, 2.4vh, 22px) 16px; }
+.j-return { align-self: center; margin-top: 2px; }
+.j-questions .j-ask { flex: none; }
+.j-ask .jarvis-assistant-controls { justify-content: space-between; }
+.j-ask .jarvis-assistant-target { min-width: 0; flex: 0 1 auto; }
+.j-ask .jarvis-assistant-target select { color: var(--j-muted); }
+.j-ask .j-delegate { flex: none; font-size: inherit; color: var(--j-accent); }
+.j-ask-error {
+  flex: none; color: var(--j-warn); background: #ffb34d0d; font-size: var(--j-small); border-radius: 10px;
+  padding: 9px 14px; margin-top: 6px; text-align: center; line-height: 1.55; overflow-wrap: anywhere;
+}
+.j-mic-capture { flex: none; text-align: center; font-size: var(--j-small); }
+.j-mic-live { gap: 12px; min-height: 34px; color: var(--j-good); font-variant-numeric: tabular-nums; }
+.j-mic-level { height: 30px; gap: 3px; }
+.j-mic-level i { width: 3px; border-radius: 3px; background: currentColor; transition: height .08s; }
+.j-mic-partial { font-size: var(--j-body); color: var(--j-text); line-height: 1.5; margin-top: 8px; max-height: 4.5em; overflow: auto; overflow-wrap: anywhere; }
+.j-questions.has-dialogue .j-stage { flex: 0 1 clamp(108px, 21vh, 228px); min-height: 70px; }
+.has-dialogue .j-talk { width: 46px; }
+.has-dialogue .j-talk svg { width: 19px; }
+.j-questions.has-dialogue h1 { font-size: clamp(16px, 1.3vw, 22px); margin-top: 3px; }
+.has-dialogue .j-prompts { margin-block: 10px 13px; }
+.j-dialogue {
+  min-height: 110px; flex: 1 1 160px; overflow: auto; scrollbar-width: thin;
+  scrollbar-gutter: stable both-edges; user-select: text; overscroll-behavior: contain;
+  padding-inline: 4px; margin-top: 8px; outline-offset: -2px; border-radius: 12px;
+}
+.j-exchange { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; padding-block: 8px 15px; }
+.j-exchange p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.62; }
+.j-you {
+  justify-self: end; color: #cfeffb; padding: 9px 16px; background: #184058aa; max-width: 90%;
+  border-radius: 16px 16px 4px 16px; font-size: var(--j-body);
+}
+.j-answer { font-size: clamp(15px, 1.2vw, 19px); }
+.j-from, .j-waiting { color: var(--j-accent); font-size: var(--j-small); justify-content: flex-start; min-width: 0; }
+.j-from svg { flex: none; }
+.j-from .j-icon { width: 26px; height: 26px; color: var(--j-accent); }
+.j-from span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.j-waiting { padding-block: 8px; }
+@media (prefers-reduced-motion: no-preference) {
+  .j-questions .j-plasma { transition: scale .12s ease-out; }
+  .j-questions [data-phase=listening] .j-plasma { scale: calc(.94 + .23 * var(--j-level, 0)); }
+  .j-waiting .icon { animation: j-revolve 2s linear infinite; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .j-mic-level i, .j-talk { transition: none; }
+}
+@container (max-width: 430px) {
+  .j-small-action, .j-questions .j-brief button { padding-inline: 10px; font-size: 12px; }
+  .j-prompts { gap: 6px; margin-block: 10px; }
+  .j-mic-level { gap: 2px; }
+}
+@media (max-height: 720px) {
+  .j-questions .j-stage { min-height: 88px; }
+  .j-questions.has-dialogue .j-stage { flex-basis: 96px; min-height: 56px; }
+  .j-prompts, .has-dialogue .j-prompts { margin-block: 7px 9px; }
+  .j-questions .jarvis-assistant-input { padding-block: 6px; }
+  .j-questions h1 { margin-block: 6px; }
+}
+@media (max-width: 860px) {
+  .j-center.j-questions { height: clamp(490px, 77vh, 640px); }
+}
+@media (max-width: 670px) {
+  .j-center.j-questions { height: auto; min-height: 490px; }
+  .j-questions:not(.has-dialogue) .j-stage { min-height: 205px; }
+  .j-dialogue { max-height: 52vh; }
+}
