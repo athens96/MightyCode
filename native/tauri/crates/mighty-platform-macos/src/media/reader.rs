@@ -6,9 +6,9 @@ use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use block2::{Block, RcBlock};
-use core_foundation::base::{CFRange, CFType, TCFType};
+use core_foundation::base::{CFGetTypeID, CFRange, CFType, TCFType};
 use core_foundation::date::CFDate;
-use core_foundation::dictionary::CFDictionary;
+use core_foundation::dictionary::{CFDictionary, CFDictionaryGetTypeID};
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringGetCharacters};
 use objc2::encode::EncodeArgument;
@@ -115,9 +115,26 @@ impl Metadata {
         }
     }
 
-    fn item(self, playing: bool, app_name: Option<String>, now: f64) -> Playback {
+    fn position(&self, playing: bool, now: f64) -> Option<f64> {
         let age = self.timestamp.map(|stamp| now - stamp);
-        let elapsed_seconds = self.elapsed.and_then(|elapsed| fields::position(playing, elapsed, self.rate, age, self.duration));
+        fields::position(playing, self.elapsed?, self.rate, age, self.duration)
+    }
+
+    /// One browser process can change tabs or seek between callbacks. Compare public fields only,
+    /// allowing a player to refresh its position if the clock still agrees at a common instant.
+    fn continues(&self, earlier: &Self, playing: bool, now: f64) -> bool {
+        if self.title != earlier.title || self.artist != earlier.artist || self.duration != earlier.duration || self.rate != earlier.rate {
+            return false;
+        }
+        if self.rate.is_some_and(|r| !r.is_finite() || r < 0.0 || (r > 0.0) != playing) {
+            return false;
+        }
+        (self.elapsed == earlier.elapsed && self.timestamp == earlier.timestamp)
+            || self.position(playing, now).zip(earlier.position(playing, now)).is_some_and(|(a, b)| (a - b).abs() < 1.0)
+    }
+
+    fn item(self, playing: bool, app_name: Option<String>, now: f64) -> Playback {
+        let elapsed_seconds = self.position(playing, now);
         if self.title.is_none() && self.artist.is_none() && self.duration.is_none() && elapsed_seconds.is_none() {
             return Playback::default();
         }
@@ -141,18 +158,24 @@ fn read_with(api: &Reader, deadline: Instant) -> Option<Playback> {
     if pid <= 0 {
         return Some(Playback::default());
     }
-    let data = query(api.metadata, deadline, |ptr| {
-        if ptr.is_null() {
-            return None;
-        }
-        // SAFETY: GetNowPlayingInfo lends this dictionary for the callback only. Extract the allow-listed values here.
-        let info = unsafe { CFDictionary::wrap_under_get_rule(ptr.cast()) };
-        Some(Metadata::from_dictionary(&info))
-    })?;
-    let Some(data) = data else { return Some(Playback::default()) };
     let playing = query(api.playing, deadline, Bool::as_bool)?;
-    // Never pair one app's title with a newly active app's state. A following question starts from scratch.
-    if query(api.pid, deadline, std::convert::identity)? != pid {
+    let metadata = || {
+        query(api.metadata, deadline, |ptr| {
+            // SAFETY: GetNowPlayingInfo lends a nullable CF object for this callback. Check its type before reading it.
+            if ptr.is_null() || unsafe { CFGetTypeID(ptr) != CFDictionaryGetTypeID() } {
+                return None;
+            }
+            // SAFETY: a non-null dictionary checked above, borrowed only to copy the allow-listed values.
+            let info = unsafe { CFDictionary::wrap_under_get_rule(ptr.cast()) };
+            Some(Metadata::from_dictionary(&info))
+        })
+    };
+    let Some(first) = metadata()? else { return Some(Playback::default()) };
+    let Some(data) = metadata()? else { return Some(Playback::default()) };
+    if query(api.playing, deadline, Bool::as_bool)? != playing
+        || query(api.pid, deadline, std::convert::identity)? != pid
+        || !data.continues(&first, playing, CFDate::now().abs_time())
+    {
         return Some(Playback::default());
     }
     let app_name = objc2::rc::autoreleasepool(|_| {
@@ -185,7 +208,9 @@ mod tests {
         assert_eq!(item.playing, Some(true));
         assert_eq!(item.duration_seconds, Some(1_000.0));
         assert_eq!(item.elapsed_seconds, Some(148.0));
-        let paused = Metadata::from_dictionary(&data).item(false, None, 45.0);
+        let mut changed = Metadata::from_dictionary(&data);
+        changed.rate = Some(0.0);
+        let paused = changed.item(false, None, 45.0);
         assert_eq!(paused.elapsed_seconds, Some(123.0));
     }
 
@@ -194,6 +219,54 @@ mod tests {
         let data = CFDictionary::from_CFType_pairs(&[]);
         let item = Metadata::from_dictionary(&data).item(false, Some("Browser".into()), 0.0);
         assert!(item.playing.is_none() && item.app_name.is_none());
+    }
+
+    #[test]
+    fn comparing_the_same_browser_rejects_inconsistent_rates_and_seeks() {
+        let info = |elapsed, stamp| Metadata {
+            title: Some("Browser".into()),
+            artist: None,
+            duration: Some(1_000.0),
+            elapsed: Some(elapsed),
+            rate: Some(1.0),
+            timestamp: Some(stamp),
+        };
+        let first = info(25.0, 10.0);
+        assert!(info(26.0, 11.0).continues(&first, true, 12.0));
+        assert!(!info(265.0, 11.0).continues(&first, true, 12.0));
+        assert!(!first.continues(&first, false, 12.0));
+    }
+
+    #[test]
+    fn same_browser_switching_tabs_or_pausing_drops_the_reading() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        unsafe extern "C" fn browser(_: Queue, callback: &Block<dyn Fn(i32)>) {
+            callback.call((42,));
+        }
+        unsafe extern "C" fn different_tabs(_: Queue, callback: &Block<dyn Fn(*const c_void)>) {
+            static FIRST: AtomicBool = AtomicBool::new(true);
+            let title = if FIRST.swap(false, Ordering::SeqCst) { "One" } else { "Two" };
+            let info = CFDictionary::from_CFType_pairs(&[(CFString::new("kMRMediaRemoteNowPlayingInfoTitle"), CFString::new(title))]);
+            callback.call((info.as_CFTypeRef(),));
+        }
+        unsafe extern "C" fn playing(_: Queue, callback: &Block<dyn Fn(Bool)>) {
+            callback.call((Bool::YES,));
+        }
+        unsafe extern "C" fn pausing(_: Queue, callback: &Block<dyn Fn(Bool)>) {
+            static FIRST: AtomicBool = AtomicBool::new(true);
+            callback.call((Bool::new(FIRST.swap(false, Ordering::SeqCst)),));
+        }
+        unsafe extern "C" fn wrong_type(_: Queue, callback: &Block<dyn Fn(*const c_void)>) {
+            callback.call((CFString::new("invalid").as_CFTypeRef(),));
+        }
+
+        let mut api = Reader { pid: browser, metadata: different_tabs, playing };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        assert!(read_with(&api, deadline).unwrap().title.is_none());
+        api.playing = pausing;
+        assert!(read_with(&api, deadline).unwrap().title.is_none());
+        api.metadata = wrong_type;
+        assert!(read_with(&api, deadline).unwrap().playing.is_none());
     }
 
     #[test]
