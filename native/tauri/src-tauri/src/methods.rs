@@ -258,6 +258,7 @@ pub fn registry() -> Registry {
     crate::saved_prompts::register(&mut methods);
     crate::usage_report::register(&mut methods);
     crate::integrations::register(&mut methods);
+    crate::jarvis::register(&mut methods);
     crate::git_workbench::register(&mut methods);
     crate::merge_checks::register(&mut methods);
     crate::attention::register(&mut methods);
