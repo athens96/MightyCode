@@ -1,0 +1,55 @@
+.mode-switch {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  color: var(--ink2);
+  border-radius: 9px;
+  background: var(--subtle);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.sidebar > .mode-switch { margin: var(--space-md) var(--space-md) 0; }
+.mode-switch button {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 4px;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  font-size: var(--type-row);
+  font-weight: 550;
+}
+.mode-switch button[aria-pressed="true"] {
+  background: var(--card-raised);
+  color: var(--ink);
+  box-shadow: 0 1px 4px #0002;
+  cursor: default;
+}
+.mode-switch button[aria-pressed="false"]:hover { color: var(--accent); }
+.mode-switch button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.mode-switch.compact { display: none; background: none; box-shadow: none; padding: 0; }
+.collapsed .status-bar .mode-switch.compact { display: flex; }
+.mode-switch.compact button { font-size: inherit; padding: 0; }
+.shell[inert] { visibility: hidden; }
+.jarvis-layer { position: fixed; inset: 0; z-index: 21; overflow: hidden; background: #06101a; }
+.jarvis-layer > .error-boundary { background: var(--page); height: 100%; }
+.jarvis-loading { height: 100%; display: grid; place-items: center; color: #c3e5f0; }
+.jarvis-mode-notice {
+  position: fixed;
+  inset: 14px auto auto 50%;
+  z-index: 29;
+  transform: translateX(-50%);
+  padding: 10px 14px;
+  background: var(--card-raised);
+  color: var(--ink);
+  box-shadow: 0 3px 18px #0004;
+  border-radius: 10px;
+  pointer-events: none;
+}

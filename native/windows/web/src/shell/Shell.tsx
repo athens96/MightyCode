@@ -5,6 +5,10 @@ import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState, type Ke
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import type { ShellModel } from './types';
 import { escapeCssAttr } from '../app/cssEscape';
+import { ErrorBoundary } from '../app/ErrorBoundary';
+import { useJarvisWindow } from '../jarvis/fullscreen';
+import { useJarvisMode } from '../jarvis/ModeSwitch';
+import { toggleMode } from '../jarvis/mode';
 import { Dashboard, EmptyPanes, Welcome } from '../dashboard/Dashboard';
 import { Dialogs } from '../dialogs/Dialogs';
 import { Layout } from '../layout/Layout';
@@ -30,6 +34,7 @@ import { startInitialLoopSync, startLoopResync } from './loopSync';
 import { pruneClosedTerminals } from '../panes/terminal/entries';
 import { watchStorePaneCleanup } from '../pictures/paneCleanup';
 
+const LazyJarvis = lazy(() => import('../jarvis/JarvisDashboard'));
 const LazySurfaces = lazy(() => import('../native/Surfaces').then((m) => ({ default: m.Surfaces })));
 const LazyReviewPanel = lazy(() => import('../review/ReviewPanel').then((m) => ({ default: m.ReviewPanel })));
 const LazyPictureViewer = lazy(() => import('../pictures/PictureViewer').then((m) => ({ default: m.PictureViewer })));
@@ -86,7 +91,7 @@ const Grip = memo(function Grip({ width, setLive }: { width: number; setLive: (w
 });
 
 /** The window's shortcuts: the host's WinUI accelerators are cleared in web mode, so the page answers them. */
-function useShortcuts(blocked: boolean) {
+function useShortcuts(blocked: boolean, jarvis: boolean) {
   const { bridge, store } = useServices();
   const blockedRef = useRef(blocked);
   blockedRef.current = blocked;
@@ -96,11 +101,12 @@ function useShortcuts(blocked: boolean) {
       // The Mac in the Rust host (D9): ⌘ is the modifier, and a Ctrl key is the text field's.
       const action = import.meta.env.MODE === 'tauri' && macHost() ? macShortcutAction(event) : shortcutAction(event);
       const snapshot = store.getState().snapshot;
-      if (!action || (blockedRef.current && action !== 'help') || !snapshot) return;
+      if (!action || (jarvis && action !== 'toggleJarvis' && action !== 'help') || (blockedRef.current && action !== 'help') || !snapshot) return;
       if (action === 'tabLoops' && !store.getState().loops.enabled) return;
       if (action === 'tabBots' && snapshot.botsEnabled === false) return;
       event.preventDefault();
       switch (action) {
+        case 'toggleJarvis': if (!event.repeat && !event.isComposing) toggleMode(); return;
         case 'openFolder': return call('pickFolder');
         case 'newPane': return call('newPane', { kind: 'claude' });
         case 'newShell': return call('newPane', { kind: 'shell' });
@@ -129,7 +135,7 @@ function useShortcuts(blocked: boolean) {
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [bridge, store]);
+  }, [bridge, store, jarvis]);
 }
 
 export function resolveEventPaneId(detailPaneId: string | null | undefined, activePaneId: string | null): string | null {
@@ -382,9 +388,11 @@ export function Shell() {
     document.querySelector('.sidebar [data-session-id="' + escapeCssAttr(selected.paneId) + '"]')?.scrollIntoView({ block: 'nearest' });
   }, [selected]);
   const modalPanelOpen = usageReportOpen || issuePickerState.open || gitWorkbenchState.open || taskRunnerState.open || agentContextState.open || sharedMemoryState.open || sandboxState.open || comparePicker !== null || compareView !== null;
-  useShortcuts(blocked || modalPanelOpen);
+  const jarvis = useJarvisMode(blocked || modalPanelOpen || reviewOpen, selected);
+  const fullscreen = useJarvisWindow(jarvis.active);
+  useShortcuts(blocked || modalPanelOpen, jarvis.active);
   // The Mac's menu bar (D9): Workspace › Show usage opens the cumulative Usage Report dashboard.
-  useMenu(blocked || modalPanelOpen, openUsageReportFromMenu);
+  useMenu(blocked || modalPanelOpen, openUsageReportFromMenu, jarvis.active);
   if (!hasSnapshot || !hasShell) return <div className="shell-loading" data-testid="loading">{t('launch.preparing')}</div>;
   const width = live ?? savedWidth;
   const header = selectedLoop || selectedRemote || dashboard ? undefined : shellHeader;
@@ -396,7 +404,7 @@ export function Shell() {
     : <EmptyPanes />;
   return (
     <MenuHost>
-      <div className={'shell' + (collapsed ? ' collapsed' : '')} data-testid="shell" style={{ gridTemplateColumns: collapsed ? '0 1fr' : `${width}px 1fr` }}>
+      <div inert={jarvis.active} className={'shell' + (collapsed ? ' collapsed' : '')} data-testid="shell" style={{ gridTemplateColumns: collapsed ? '0 1fr' : `${width}px 1fr` }}>
         <div className="sidebar-column">
           {!collapsed && <Sidebar selectedLoopId={selectedLoop?.id ?? (selectedRemote ? selectedLoopId : null)} />}
           {!collapsed && <Grip width={width} setLive={setLive} />}
@@ -408,6 +416,16 @@ export function Shell() {
           <StatusBar usageOpen={usageOpen} setUsageOpen={closeUsage} />
         </div>
       </div>
+      {jarvis.dictating && <div role="status" className="jarvis-mode-notice">{t('jarvis.dictating')}</div>}
+      {jarvis.active && (
+        <div className="jarvis-layer" data-page-overlay="">
+          <ErrorBoundary scope="pane">
+            <Suspense fallback={<div className="jarvis-loading">{t('launch.preparing')}</div>}>
+              <LazyJarvis onCode={jarvis.navigate} fullscreen={fullscreen} />
+            </Suspense>
+          </ErrorBoundary>
+        </div>
+      )}
       {hasNatives && <Suspense fallback={null}><LazySurfaces skipInitialSync /></Suspense>}
       {reviewOpen && <Suspense fallback={null}><LazyReviewPanel /></Suspense>}
       {comparePicker && (

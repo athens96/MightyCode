@@ -7,6 +7,7 @@ import type { AppSnapshot } from '../store/models';
 import { hostCapabilities } from '../slot/host';
 import type { ShortcutAction } from './shortcuts';
 import { sidebarSearchId } from './Sidebar';
+import { toggleMode } from '../jarvis/mode';
 import { toggleReview } from '../review/queue';
 
 /** The page's actions the menu reaches: its shortcuts' and the menu-only items. */
@@ -25,7 +26,7 @@ export interface MenuPush {
 const actions: readonly string[] = [
   'openFolder', 'newPane', 'newCodexPane', 'newAntigravityPane', 'search', 'toggleSidebar', 'newShell', 'settings', 'files', 'help',
   'textLarger', 'textSmaller', 'textReset', 'conversationSearch', 'reviewQueue', 'nextAttention', 'newFolder', 'fromGit',
-  'dashboard', 'layoutGrid', 'layoutColumns', 'layoutFocus', 'layoutTabs', 'workMap', 'usage',
+  'toggleJarvis', 'dashboard', 'layoutGrid', 'layoutColumns', 'layoutFocus', 'layoutTabs', 'workMap', 'usage',
 ];
 
 export function isMenuPush(message: { kind: string }): message is MenuPush {
@@ -57,6 +58,7 @@ export function runAction(action: MenuAction, call: Call, snapshot: AppSnapshot,
     case 'newAntigravityPane': return run('newPane', { kind: 'claude', provider: 'gemini' });
     case 'newShell': return run('newPane', { kind: 'shell' });
     case 'toggleSidebar': return run('setSidebarCollapsed', { collapsed: !snapshot.sidebarCollapsed });
+    case 'toggleJarvis': return toggleMode();
     case 'dashboard': return run(showsDashboard ? 'hideDashboard' : 'showDashboard');
     case 'layoutGrid': return run('applyLayoutPreset', { preset: 'grid' });
     case 'layoutColumns': return run('applyLayoutPreset', { preset: 'columns' });
@@ -83,10 +85,10 @@ export function runAction(action: MenuAction, call: Call, snapshot: AppSnapshot,
 }
 
 /** The menu's pushes run while the shell is up; none while a sheet, a native view or the picture viewer is open (except Help). */
-export function useMenu(blocked: boolean, setUsageOpen: (open: boolean) => void): void {
+export function useMenu(blocked: boolean, setUsageOpen: (open: boolean) => void, jarvis = false): void {
   const { bridge, store } = useServices();
-  const state = useRef({ blocked, setUsageOpen });
-  state.current = { blocked, setUsageOpen };
+  const state = useRef({ blocked, setUsageOpen, jarvis });
+  state.current = { blocked, setUsageOpen, jarvis };
   useEffect(() => {
     if (import.meta.env.MODE !== 'tauri' && import.meta.env.MODE !== 'test') return;
     const call: Call = (method, args) => bridge.call(method, args).catch(() => undefined);
@@ -94,7 +96,7 @@ export function useMenu(blocked: boolean, setUsageOpen: (open: boolean) => void)
       const storeState = store.getState();
       const current = storeState.snapshot;
       const { blocked: held, setUsageOpen: usage } = state.current;
-      if (!macHost() || (held && action !== 'help') || !current) return;
+      if (!macHost() || (state.current.jarvis && action !== 'toggleJarvis' && action !== 'help') || (held && action !== 'help') || !current) return;
       runAction(action, call, current, () => usage(true), Boolean(storeState.shell?.dashboard));
     };
     listeners.add(listener);

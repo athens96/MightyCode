@@ -7,6 +7,15 @@ The window has a sidebar on the left and a work area on the right. In the work a
 
 ![[overview]]
 
+## Code and Jarvis modes {#jarvis}
+
+The app starts in {{ui:jarvis.mode.code}}. Choose {{ui:jarvis.mode.assistant}} above the sidebar or press {{kbd:⇧⌘J}} ({{kbd:Ctrl+Shift+J}} on Windows). If the sidebar is collapsed, use the status bar. On Mac, Jarvis opens full screen. Choose {{ui:jarvis.mode.code}} or press {{kbd:Esc}} to return to the same panes and drafts. A window already in full screen stays there.
+
+- **{{ui:jarvis.mac}}** shows CPU load after the second sample, estimated memory use, free space on the data volume and uptime. Sampling pauses when you close the dashboard or minimize the window. **{{ui:jarvis.schedule}}** lists up to three upcoming jobs, one per active bot.
+- Select a status under **{{ui:jarvis.work}}** to filter the list. Select it again to see all panes. Open a row to inspect the work or respond to an approval. Automation approvals open in the inbox.
+- Check **{{ui:jarvis.assistant.target}}** and its permission level before sending. If no local agent is available, open one in Code. The microphone only dictates. Check the words and press send. If the pane has a draft, attachment or active job, open it to review the work or choose a different pane.
+- Where speech playback is supported, **{{ui:jarvis.briefing.listen}}** reads the time, task counts and available system readings without conversation text or filenames. For recognition languages and engines, see [Voice input](settings.md#voice).
+
 ## Sidebar {#sidebar}
 From the top, the sidebar has:
 - {{ui:sidebar.searchPlaceholder}}: press {{kbd:⌘K}} to jump to the search field.

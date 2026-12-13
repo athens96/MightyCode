@@ -1,19 +1,20 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import { enterAction, maximumDraft } from '../composer/keys';
-import { isReadingAloudIn, speakAnswer, stopReadAloud, subscribeReadAloud } from '../composer/readAloud';
+import { isDictating, isReadingAloudIn, speakAnswer, stopReadAloud, subscribeReadAloud } from '../composer/readAloud';
 import type { ComposerState } from '../composer/types';
 import { useComposerVoice, VoiceMicButton } from '../composer/VoiceInput';
 import { formatVoiceDuration, insertDictatedText, resolveVoiceLanguage } from '../composer/voiceModel';
 import { Icon } from '../icons/Icon';
 import { hostCapabilities } from '../slot/host';
 import { blockReason, destinations, draftsFor, lastAnswer, sameDestinations, type Destination } from './assistantModel';
+import type { Phase } from './Core';
 import './assistant.css';
 
 interface Props {
   onOpenPane(id: string): void;
   onOpenCode(): void;
-  onActivity(phase: 'idle' | 'listening' | 'thinking' | 'attention' | 'speaking'): void;
+  onActivity(phase: Phase): void;
 }
 
 export const JarvisAssistant = memo(function JarvisAssistant(props: Props) {
@@ -94,11 +95,13 @@ function AssistantField({ onOpenPane, onOpenCode, onActivity, choices, choice, s
       });
     },
   });
-  const listening = voice.phase !== 'idle';
+  const microphone = useSyncExternalStore(subscribeReadAloud, isDictating, () => false);
+  const preparing = microphone && voice.phase === 'idle';
+  const listening = microphone || voice.phase !== 'idle';
   useEffect(() => {
     if (!voiceEnabled) voice.stopVoice(true);
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.isComposing && !e.defaultPrevented) voice.handleKeyDown(e);
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229 && !e.defaultPrevented) voice.handleKeyDown(e);
     };
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
@@ -108,7 +111,7 @@ function AssistantField({ onOpenPane, onOpenCode, onActivity, choices, choice, s
     || (error && t(error)) || (draft.failed && t('jarvis.assistant.failed'))
     || (!choice && selected && !draft.sending && t('jarvis.assistant.lost'))
     || (draft.text.trimStart().startsWith('/') && t('jarvis.assistant.slash'));
-  const activity = listening ? 'listening' : reading ? 'speaking'
+  const activity = preparing ? 'preparing' : listening ? 'listening' : reading ? 'speaking'
     : warning || reason === 'waiting' || reason === 'blocked' ? 'attention'
     : draft.sending || reason === 'working' ? 'thinking' : 'idle';
   useEffect(() => { onActivity(activity); }, [onActivity, activity]);
@@ -119,7 +122,7 @@ function AssistantField({ onOpenPane, onOpenCode, onActivity, choices, choice, s
 
   const notice = listening ? (voice.phase === 'recording'
     ? formatVoiceDuration(voice.seconds) + ' · ' + (voice.partial || t('composer.voice.listening'))
-    : t('composer.voice.transcribing'))
+    : preparing ? '' : t('composer.voice.transcribing'))
     : warning || (draft.sending && t('graph.state.sending'))
       || (reason === 'preparing' ? t('composer.waitReady') : reason && t('jarvis.assistant.' + reason))
       || (session?.status === 'error' && t('jarvis.assistant.lastError'));
@@ -146,7 +149,7 @@ function AssistantField({ onOpenPane, onOpenCode, onActivity, choices, choice, s
   return (
     <section className="jarvis-assistant" aria-label={t('jarvis.assistant.target')}>
       <div className="jarvis-assistant-response" data-warn={!!warning || activity === 'attention'}>
-        <span role="status" aria-live="polite" className="jarvis-assistant-copy">{notice || reply}</span>
+        <span role="status" aria-live="polite" className="jarvis-assistant-copy">{notice || (!listening && reply)}</span>
         {listening
           ? <button type="button" onClick={() => voice.stopVoice(true)}>{t('composer.voice.cancel')}</button>
           : reading

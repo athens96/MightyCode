@@ -96,6 +96,23 @@ function browserSpeak(text: string, lang: string, onEnd: () => void): boolean {
   }
 }
 
+// A different pane can finish a turn while the microphone is waiting on permission,
+// recording, or transcribing. Block both manual and automatic speech across all panes.
+const dictating = new Set<object>();
+
+export function isDictating(): boolean {
+  return dictating.size > 0;
+}
+
+export function setDictating(source: object, active: boolean): void {
+  const blocked = isDictating();
+  if (active) dictating.add(source);
+  else dictating.delete(source);
+  if (blocked === isDictating()) return;
+  if (active) stopReadAloud();
+  notify();
+}
+
 export function isReadingAloud(): boolean {
   return speaking;
 }
@@ -137,6 +154,7 @@ export function stopReadAloud(paneId?: string): void {
 
 /** Reads `markdown`'s prose aloud in `lang`, in place of whatever was being read; `paneId` is the pane whose answer it is. */
 export function speakAnswer(markdown: string, lang: string, paneId?: string): boolean {
+  if (isDictating()) return false;
   const prose = extractSpeakableText(markdown);
   if (!prose) return false;
   stopReadAloud();

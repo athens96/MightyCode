@@ -11,6 +11,7 @@ import { BetaBadge, GitCapsule, MiddlePath, StatusCounts, useCall, useMenu, type
 import type { HeaderModel, ShellModel, UsageDetails } from './types';
 import { usePageOverlay } from './overlay';
 import { Icon } from '../icons/Icon';
+import { ModeSwitch } from '../jarvis/ModeSwitch';
 import { Pending } from '../pending/Pending';
 import { hostCapabilities } from '../slot/host';
 
@@ -222,6 +223,7 @@ export const StatusBar = memo(function StatusBar({ shell, usageOpen, setUsageOpe
   const automationApprovals = shell ? (shell.automationApprovals ?? 0) : selected.automationApprovals;
   return (
     <footer className="status-bar" data-testid="status-bar">
+      <ModeSwitch compact />
       {/* MC-110: a local workspace shows nothing here once its runtime is known; the checks, a remote's connection and a mirror's words stay. */}
       {(status.mirror ?? status.machine) && (
         <>

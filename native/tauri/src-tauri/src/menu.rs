@@ -70,8 +70,9 @@ pub const FILE: [Item; 8] = [
 ];
 
 /// View (sidebar, dashboard, layout presets, and text size).
-pub const VIEW: [Item; 11] = [
+pub const VIEW: [Item; 12] = [
     page("toggleSidebar", "sidebar.collapse", Some("Ctrl+Cmd+S")),
+    page("toggleJarvis", "jarvis.mode.toggle", Some("Shift+Cmd+J")),
     page("dashboard", "phone.dashboard.title", None),
     SEPARATOR,
     page("layoutGrid", "layout.mode.grid", None),
@@ -517,6 +518,7 @@ mod tests {
                 ("newPane", "Cmd+N"),
                 ("newShell", "Cmd+T"),
                 ("toggleSidebar", "Ctrl+Cmd+S"),
+                ("toggleJarvis", "Shift+Cmd+J"),
                 ("textLarger", "Cmd+="),
                 ("textSmaller", "Cmd+-"),
                 ("textReset", "Cmd+0"),

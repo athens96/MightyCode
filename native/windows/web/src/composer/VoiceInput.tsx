@@ -3,7 +3,7 @@ import { useServices } from '../app/context';
 import { Icon } from '../icons/Icon';
 import { listenPane } from '../panes/channel';
 import { hostCapabilities } from '../slot/host';
-import { stopReadAloud } from './readAloud';
+import { setDictating } from './readAloud';
 import {
   HANDS_FREE_SILENCE_MS,
   HANDS_FREE_SPEECH_LEVEL,
@@ -364,6 +364,7 @@ export function useComposerVoice({
       stopWeb: (cancel) => envRef.current.stopWebSpeech(cancel),
       onPhaseChange: (next) => {
         phaseRef.current = next;
+        if (next === 'idle' && !controllerRef.current?.isStarting()) setDictating(controllerRef, false);
         setPhase(next);
       },
       onResetVisuals: () => envRef.current.resetVisuals(),
@@ -408,13 +409,20 @@ export function useComposerVoice({
     clearHandsFreeTimer();
     autoSendPendingRef.current = false;
     controllerRef.current?.dispose();
+    setDictating(controllerRef, false);
   }, [clearHandsFreeTimer, paneId]);
 
-  const startVoice = useCallback(() => {
-    // Stop read-aloud TTS before listening so the mic does not pick up spoken output.
-    stopReadAloud();
+  const startVoice = useCallback(async () => {
+    const voice = controllerRef.current;
+    if (!voice || envRef.current.disabled || voice.isStarting() || voice.getPhase() !== 'idle') return;
+    setDictating(controllerRef, true);
     autoSendPendingRef.current = false;
-    return controllerRef.current?.startVoice() ?? Promise.resolve();
+    try {
+      await voice.startVoice();
+    } finally {
+      // Hints, engine availability and permission can resolve without entering the recording phase.
+      if (!voice.isStarting() && voice.getPhase() === 'idle') setDictating(controllerRef, false);
+    }
   }, []);
   const stopVoice = useCallback((cancel = false) => {
     clearHandsFreeTimer();

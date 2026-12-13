@@ -22,6 +22,7 @@ import { clockOf, statusMarks } from './reportRules';
 import { BetaBadge, StatusCounts, StatusGlyph, useCall, useMenu, usePaneInfo, usePaneInfoById, type MenuItem } from './parts';
 import type { CardAction, ChildCard, PaneCompare, PaneInfo, RemoteServer, SidebarBot, SidebarItem, SidebarWorkspace } from './types';
 import { Icon } from '../icons/Icon';
+import { ModeSwitch } from '../jarvis/ModeSwitch';
 import appIcon from '../assets/app-icon.png';
 import { Pending } from '../pending/Pending';
 import { PaneSignals } from '../pane/PaneSignals';
@@ -900,6 +901,7 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null }: { select
   const workspaceMatches = listed.length + groups.servers.reduce((n, g) => n + g.workspaces.length, 0);
   return (
     <nav className="sidebar" aria-label={t('sidebar.workspacesHeader')} data-testid="sidebar">
+      <ModeSwitch />
       <div className="sidebar-search">
         <Icon name="search" size={14} weight={2} />
         <input id={sidebarSearchId} type="search" placeholder={t('sidebar.searchPlaceholder')} aria-label={t('sidebar.searchPlaceholder')} title={t('tooltip.sidebar.search')} value={search}

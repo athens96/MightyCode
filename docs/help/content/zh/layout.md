@@ -7,6 +7,15 @@ section: layout
 
 ![[overview]]
 
+## 代码与贾维斯模式 {#jarvis}
+
+启动时默认进入{{ui:jarvis.mode.code}}模式。在侧边栏顶部选择{{ui:jarvis.mode.assistant}}，或按 {{kbd:⇧⌘J}}（Windows 上按 {{kbd:Ctrl+Shift+J}}）。侧边栏折叠时可从状态栏切换。在 Mac 上会全屏打开。点按{{ui:jarvis.mode.code}}或按 {{kbd:Esc}} 返回原来的窗格和草稿。如果原来已全屏，返回时仍为全屏。
+
+- **{{ui:jarvis.mac}}**显示 CPU 使用率、估算的内存用量、数据卷可用空间和运行时间。CPU 使用率从第二次采样开始显示。退出仪表板或最小化窗口后暂停采样。**{{ui:jarvis.schedule}}**按时间列出最多三项即将执行的任务，每个启用的机器人只显示下一项。
+- 在**{{ui:jarvis.work}}**中点按状态可筛选列表，再次点按显示全部。打开对应窗格可查看工作或处理审批。自动化审批在通知中心处理。
+- 发送前请在**{{ui:jarvis.assistant.target}}**中确认本机智能体及其权限。没有可用窗格时，请先在代码模式中打开一个。听写不会自动发送，请核对后再发送。若有未发送的草稿、附件或进行中的任务，请先检查原窗格或选择其他窗格。
+- 支持语音播放时，**{{ui:jarvis.briefing.listen}}**会播报当前时间、任务数量及可用的系统指标，不含对话内容或文件名。语言和引擎见[语音输入](settings.md#voice)。
+
 ## 侧边栏 {#sidebar}
 侧边栏从上到下依次是：
 - {{ui:sidebar.searchPlaceholder}}：按{{kbd:⌘K}}可直接跳到搜索框。

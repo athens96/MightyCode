@@ -57,6 +57,8 @@ fn state() -> &'static State {
 
 /// Whether the app's window has the keyboard (its focus events; true until one says otherwise).
 static FRONT: AtomicBool = AtomicBool::new(true);
+/// The full-window Jarvis layer covers the active pane without changing the saved code layout.
+static JARVIS_VISIBLE: AtomicBool = AtomicBool::new(false);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -107,7 +109,10 @@ pub fn set_enabled(host: &Host, on: bool) {
 
 /// Whether `pane` is the one being looked at: the app in front, the pane active, no dashboard over it.
 fn viewed(snapshot: &AppSnapshot, shows_dashboard: bool, pane: &str) -> bool {
-    FRONT.load(Ordering::SeqCst) && !shows_dashboard && snapshot.active_session_id.as_deref() == Some(pane)
+    FRONT.load(Ordering::SeqCst)
+        && !shows_dashboard
+        && !JARVIS_VISIBLE.load(Ordering::SeqCst)
+        && snapshot.active_session_id.as_deref() == Some(pane)
 }
 
 /// A terminal's notification or bell (terminal.rs' `HostEvents::signal`).
@@ -264,6 +269,15 @@ pub fn jump(host: &Arc<Host>) -> Option<String> {
 }
 
 pub fn register(methods: &mut Registry) {
+    methods.add("jarvisVisible", |host: Arc<Host>, args| async move {
+        if let Some(visible) = args.get("visible").and_then(Value::as_bool)
+            && JARVIS_VISIBLE.swap(visible, Ordering::SeqCst) != visible
+        {
+            host.shell_dirty();
+            host.schedule();
+        }
+        Ok(Value::Null)
+    });
     methods.add("attentionNext", |host: Arc<Host>, _args| async move { Ok(json!({ "paneId": jump(&host) })) });
 }
 
@@ -481,6 +495,10 @@ mod tests {
         assert!(viewed(&snapshot, false, "a"));
         assert!(!viewed(&snapshot, false, "b"), "another pane");
         assert!(!viewed(&snapshot, true, "a"), "under the dashboard");
+        JARVIS_VISIBLE.store(true, Ordering::SeqCst);
+        assert!(!viewed(&snapshot, false, "a"), "covered by Jarvis");
+        JARVIS_VISIBLE.store(false, Ordering::SeqCst);
+        assert!(viewed(&snapshot, false, "a"), "revealed in Code mode");
         FRONT.store(false, Ordering::SeqCst);
         assert!(!viewed(&snapshot, false, "a"), "the app behind");
         FRONT.store(true, Ordering::SeqCst);

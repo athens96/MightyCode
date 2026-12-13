@@ -1,0 +1,100 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useServices } from '../app/context';
+import { Icon } from '../icons/Icon';
+import { hostCapabilities } from '../slot/host';
+import { usePageOverlay } from '../shell/overlay';
+import { isDictating } from '../composer/readAloud';
+import { toggleMode, toggleModeEvent } from './mode';
+import './mode.css';
+
+export function ModeSwitch({ jarvis = false, compact = false }: { jarvis?: boolean; compact?: boolean }) {
+  const { t } = useServices();
+  const shortcut = hostCapabilities()?.platform === 'macos' ? '⇧⌘J' : 'Ctrl+Shift+J';
+  const item = (isJarvis: boolean) => {
+    const label = t(isJarvis ? 'jarvis.mode.assistant' : 'jarvis.mode.code');
+    const current = jarvis === isJarvis;
+    return (
+      <button type="button" aria-pressed={current} data-testid={compact ? 'mode-jarvis-compact' : isJarvis ? 'mode-jarvis' : 'mode-code'}
+        title={current ? label : label + ' (' + shortcut + ')'} onClick={current ? undefined : toggleMode}>
+        <Icon name={isJarvis ? 'sparkles' : 'code-xml'} size={14} />{label}
+      </button>
+    );
+  };
+  return <div className={compact ? 'mode-switch compact' : 'mode-switch'} role="group" aria-label={t('jarvis.mode.label')}>
+    {!compact && item(false)}{item(true)}
+  </div>;
+}
+
+/** Keep the editors, terminal slots and unsent drafts mounted. An inert code view cannot take the dashboard's input. */
+export function useJarvisMode(blocked: boolean, selected?: { paneId: string; seq: number }) {
+  const { bridge, store } = useServices();
+  const [active, setActive] = useState(false);
+  const [dictating, setDictating] = useState(false);
+  useEffect(() => {
+    if (!dictating) return;
+    const timer = setTimeout(() => setDictating(false), 3500);
+    return () => clearTimeout(timer);
+  }, [dictating]);
+  const back = useRef<HTMLElement | null>(null);
+  const selectedOnEntry = useRef(selected?.seq);
+  const ready = useCallback(() => {
+    if (blocked) return false;
+    const recording = isDictating();
+    setDictating(recording);
+    return !recording;
+  }, [blocked]);
+  const close = useCallback(() => {
+    if (!ready()) return false;
+    setActive(false);
+    return true;
+  }, [ready]);
+  const navigate = useCallback(() => {
+    if (!close()) return false;
+    back.current = null;
+    return true;
+  }, [close]);
+  usePageOverlay(active);
+  // Keep native attention marks for the pane covered by Jarvis. Serialize even rapid reversals
+  // and clear any stale visibility after a reload of the page.
+  const visibility = useRef(Promise.resolve());
+  useLayoutEffect(() => {
+    visibility.current = visibility.current.then(async () => {
+      await bridge.call('jarvisVisible', { visible: active });
+    }).catch(() => {});
+  }, [active, bridge]);
+  useEffect(() => {
+    if (!active || selected?.seq === selectedOnEntry.current) return;
+    // A notification click is a direct request to see the pane.
+    navigate();
+  }, [active, selected, navigate]);
+  useEffect(() => {
+    if (!active && back.current) {
+      const target = back.current;
+      back.current = null;
+      if (target.isConnected && !blocked) target.focus({ preventScroll: true });
+    }
+  }, [active, blocked]);
+  useEffect(() => {
+    const toggle = () => {
+      if (!store.getState().snapshot || (!active && store.getState().overlays > 0) || !ready()) return;
+      if (!active) {
+        selectedOnEntry.current = selected?.seq;
+        back.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      }
+      setActive(!active);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (!active || blocked || event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229
+        || event.repeat) return;
+      event.preventDefault();
+      close();
+    };
+    window.addEventListener(toggleModeEvent, toggle);
+    window.addEventListener('keydown', escape);
+    return () => {
+      window.removeEventListener(toggleModeEvent, toggle);
+      window.removeEventListener('keydown', escape);
+    };
+  }, [active, blocked, close, ready, selected, store]);
+  return { active, navigate, dictating };
+}

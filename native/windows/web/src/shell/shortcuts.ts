@@ -5,7 +5,7 @@ export type ShortcutAction =
   | 'openFolder' | 'newPane' | 'search' | 'toggleSidebar' | 'newShell' | 'settings' | 'files' | 'help'
   | 'textLarger' | 'textSmaller' | 'textReset' | 'conversationSearch' | 'reviewQueue' | 'nextAttention'
   // MC-68: the sidebar's 워크스페이스 and 봇 tabs; MC-119: 루프 tab (⌘3 / Ctrl+3).
-  | 'tabWorkspaces' | 'tabBots' | 'tabLoops';
+  | 'toggleJarvis' | 'tabWorkspaces' | 'tabBots' | 'tabLoops';
 
 export interface ShortcutKey {
   key: string;
@@ -20,6 +20,7 @@ export function shortcutAction(event: ShortcutKey): ShortcutAction | null {
   if (event.altKey || event.metaKey) return null;
   if (!event.ctrlKey) return event.key === 'F1' && !event.shiftKey ? 'help' : null;
   if (event.shiftKey) {
+    if (event.code === 'KeyJ') return 'toggleJarvis';
     if (event.code === 'KeyE') return 'files';
     if (event.code === 'KeyF') return 'conversationSearch';
     if (event.code === 'KeyR') return 'reviewQueue';
@@ -57,6 +58,7 @@ export function macShortcutAction(event: ShortcutKey): ShortcutAction | null {
   // ⌘? is the `?` character wherever the layout has it (Swift's `keyboardShortcut("?")`).
   if (event.key === '?') return 'help';
   if (event.shiftKey) {
+    if (event.code === 'KeyJ') return 'toggleJarvis';
     if (event.code === 'KeyE') return 'files';
     if (event.code === 'KeyF') return 'conversationSearch';
     if (event.code === 'KeyR') return 'reviewQueue';
