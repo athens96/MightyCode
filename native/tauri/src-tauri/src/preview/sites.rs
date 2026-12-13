@@ -91,7 +91,7 @@ pub(super) async fn open(host: &Arc<Host>, pane: &str) -> Result<(), String> {
     let l = host.locale;
     let fail = || l.get("site.failed");
     let ws = workspace(host, pane).ok_or_else(fail)?;
-    let (_, program) = browser::installed().ok_or_else(|| l.get("preview.error.noBrowser"))?;
+    let (_, program) = browser::installed().ok_or_else(|| super::no_browser(l))?;
     let input = crate::pane_worktree::ask(
         host,
         json!({

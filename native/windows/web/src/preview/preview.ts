@@ -43,6 +43,8 @@ export interface PreviewTargets {
   reason?: string;
   /** The browser the preview drives; null: none installed (the address opens in the default browser, with no picking). */
   browser?: string | null;
+  /** Installation guidance when automatic preview has no suitable browser on Mac. */
+  browserHint?: string | null;
   servers?: PreviewServer[];
   /** Ports a pane's processes listen on outside its ports: listed, never opened. */
   outside?: { paneId: string; branch: string | null; port: number }[];
@@ -82,7 +84,11 @@ export function previewMenu(t: Translate, targets: PreviewTargets): PreviewMenuR
   const external = !targets.browser;
   const servers = targets.servers ?? [];
   const rows: PreviewMenuRow[] = [];
-  if (external && servers.length > 0) rows.push({ label: t('preview.menu.external'), open: null, disabled: true });
+  if (external && targets.browserHint) rows.push({ label: targets.browserHint, open: null, disabled: true });
+  if (external && servers.length > 0) {
+    const label = targets.browserHint ? t('preview.menu.defaultBrowser') : t('preview.menu.external');
+    rows.push({ label, open: null, disabled: true });
+  }
   for (const server of servers) {
     const address = server.url.replace(/^https?:\/\//, '').replace(/\/$/, '');
     const label = server.action

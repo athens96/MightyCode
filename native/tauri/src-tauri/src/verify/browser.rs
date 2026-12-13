@@ -243,7 +243,12 @@ pub async fn check_with_pictures(host: &Arc<Host>, spec: CheckSpec<'_>) -> (Brow
     let mut pictures = Vec::new();
     let mut total_pic_bytes = 0usize;
     let Some((name, program)) = installed() else {
-        return (BrowserReport::unavailable(host.locale.get("verify.browser.none")), pictures);
+        let message = if cfg!(target_os = "macos") {
+            host.locale.get_with("verify.browser.noneMac", &[("install", &host.locale.get("browser.installMac"))])
+        } else {
+            host.locale.get("verify.browser.none")
+        };
+        return (BrowserReport::unavailable(message), pictures);
     };
     let profile = host.data_dir.join("verify-browser").join(mighty_core::wire::new_id());
     if let Err(error) = std::fs::create_dir_all(&profile) {

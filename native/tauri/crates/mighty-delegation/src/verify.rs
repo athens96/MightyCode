@@ -635,8 +635,9 @@ pub fn browser_candidates(os: &str, home: Option<&Path>, windows_dirs: &[PathBuf
     let mut out = Vec::new();
     match os {
         "macos" => {
+            // The host tries Chrome for Testing first. Regular Chrome can write to its own bundle at launch,
+            // which macOS attributes to Mighty Code during automated checks and previews.
             let apps = [
-                ("Google Chrome", "Google Chrome.app/Contents/MacOS/Google Chrome"),
                 ("Microsoft Edge", "Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
                 ("Chromium", "Chromium.app/Contents/MacOS/Chromium"),
                 ("Brave", "Brave Browser.app/Contents/MacOS/Brave Browser"),

@@ -125,7 +125,7 @@ pub fn launch_request(program: &Path, profile: &Path) -> SpawnRequest {
 
 async fn launch(host: &Arc<Host>) -> Result<Browser, String> {
     let l = host.locale;
-    let (name, program) = browser::installed().ok_or_else(|| l.get("preview.error.noBrowser"))?;
+    let (name, program) = browser::installed().ok_or_else(|| super::no_browser(l))?;
     let root = profile_root(host);
     // A profile left behind by a run that did not end well.
     if let Ok(entries) = std::fs::read_dir(&root) {
@@ -700,9 +700,9 @@ mod tests {
 
     #[test]
     fn the_preview_browser_is_another_program_on_a_private_profile_no_page_can_drive() {
-        let request =
-            launch_request(Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"), Path::new("/data/preview-browser/x"));
-        assert_eq!(request.program, PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"));
+        let program = Path::new("/Applications/Chromium.app/Contents/MacOS/Chromium");
+        let request = launch_request(program, Path::new("/data/preview-browser/x"));
+        assert_eq!(request.program, program);
         assert_ne!(Some(request.program.clone()), std::env::current_exe().ok(), "never the app's own webview");
         assert!(request.args.iter().any(|a| a == "--user-data-dir=/data/preview-browser/x"), "its own profile, not the person's");
         assert!(request.args.contains(&"--remote-debugging-pipe".to_string()), "MC-241: DevTools on a pipe only the app holds");

@@ -387,13 +387,33 @@ fn only_this_worktrees_local_addresses_are_visited() {
 #[test]
 fn a_browser_is_found_at_its_known_places_only() {
     let mac = verify::browser_candidates("macos", Some(Path::new("/Users/me")), &[]);
-    assert!(mac[0].1.ends_with("Google Chrome.app/Contents/MacOS/Google Chrome"));
+    assert!(mac[0].1.ends_with("Microsoft Edge.app/Contents/MacOS/Microsoft Edge"));
     assert!(mac.iter().any(|(name, path)| name == "Brave" && path.starts_with("/Users/me/Applications")));
     let windows = verify::browser_candidates("windows", None, &[PathBuf::from(r"C:\Program Files")]);
     assert!(windows.iter().any(|(name, path)| name == "Microsoft Edge" && path.to_string_lossy().ends_with("msedge.exe")));
     let edge_only = verify::find_browser(&mac, |p| p.to_string_lossy().contains("Microsoft Edge"));
     assert_eq!(edge_only.map(|(name, _)| name), Some("Microsoft Edge".to_string()));
     assert!(verify::find_browser(&mac, |_| false).is_none(), "nothing installed: none, never a download");
+}
+
+#[test]
+fn mac_browser_fallbacks_never_pick_the_users_chrome() {
+    let mac = verify::browser_candidates("macos", Some(Path::new("/Users/me")), &[]);
+    let installed = |path: &Path| path.ends_with("Google Chrome.app/Contents/MacOS/Google Chrome");
+    assert!(verify::find_browser(&mac, installed).is_none(), "only regular Chrome is installed");
+    for root in ["/Applications", "/Users/me/Applications"] {
+        for (name, executable) in [
+            ("Microsoft Edge", "Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+            ("Chromium", "Chromium.app/Contents/MacOS/Chromium"),
+            ("Brave", "Brave Browser.app/Contents/MacOS/Brave Browser"),
+        ] {
+            let path = Path::new(root).join(executable);
+            assert_eq!(verify::find_browser(&mac, |p| installed(p) || p == path), Some((name.into(), path)));
+        }
+    }
+    let windows = verify::browser_candidates("windows", None, &[PathBuf::from(r"C:\Program Files")]);
+    assert_eq!(windows[0].0, "Google Chrome");
+    assert_eq!(verify::browser_candidates("linux", None, &[])[0].1, Path::new("/usr/bin/google-chrome"));
 }
 
 #[test]

@@ -59,6 +59,19 @@ describe('the live preview (MC-7)', () => {
     expect(rows.some((row) => row.label.startsWith('preview.menu.openAll'))).toBe(false);
   });
 
+  it('shows Mac install guidance even without a server and marks manual external links', () => {
+    const missing = { available: true, sites: true, browser: null, browserHint: 'agent-browser install' };
+    const hint = { label: missing.browserHint, disabled: true, open: null };
+    expect(previewMenu(t, missing)[0]).toEqual(hint);
+    const rows = previewMenu(t, { ...missing, servers: [server('p1', 41000)] });
+    expect(rows[0]).toEqual(hint);
+    expect(rows[1]).toEqual({ label: 'preview.menu.defaultBrowser', disabled: true, open: null });
+    expect(rows[2]?.open).toEqual({ paneId: 'p1', url: 'http://localhost:41000/', external: true });
+    const ready = previewMenu(t, { ...missing, browser: 'Google Chrome for Testing', servers: [server('p1', 41000)] });
+    expect(ready).toHaveLength(1);
+    expect(ready[0]?.open?.external).toBe(false);
+  });
+
   it('takes the first server of each pane and shows an address without its scheme', () => {
     expect(firstPerPane([server('a', 1), server('a', 2), server('b', 3)]).map((s) => s.port)).toEqual([1, 3]);
     expect(shortAddress('https://localhost:41000/settings')).toBe('localhost:41000/settings');

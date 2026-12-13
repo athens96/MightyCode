@@ -325,10 +325,16 @@ fn said<T>(host: &Host, pane: &str, result: Result<T, String>) -> Result<T, Stri
     result
 }
 
+fn no_browser(locale: mighty_core::locale::Locale) -> String {
+    if cfg!(target_os = "macos") { locale.get("browser.installMac") } else { locale.get("preview.error.noBrowser") }
+}
+
 async fn open(host: &Arc<Host>, pane: &str, url: &str, external: bool) -> Result<Value, String> {
     let place = place_of(host, pane)?;
     let url = place.allowed.check(url).map_err(|reason| host.locale.get_with("preview.error.refused", &[("reason", &reason)]))?;
-    if external || session::running().await.is_none() && crate::verify::browser::installed().is_none() {
+    // On Mac the default browser may be regular Chrome. Open it only when the user chose an external link,
+    // even if a preview browser disappeared between showing the menu and opening the page.
+    if external || (!cfg!(target_os = "macos") && session::running().await.is_none() && crate::verify::browser::installed().is_none()) {
         let address = url.to_string();
         tauri::async_runtime::spawn_blocking(move || crate::platform::open_url(&address)).await.map_err(|e| e.to_string())??;
         return Ok(json!({ "opened": "external" }));
@@ -368,10 +374,14 @@ pub fn register(methods: &mut Registry) {
             Some(name) => Some(name),
             None => tauri::async_runtime::spawn_blocking(|| crate::verify::browser::installed().map(|(name, _)| name)).await.ok().flatten(),
         };
-        Ok(json!({ "available": true, "browser": browser, "sites": sites::workspace(&host, &pane).is_some(), "servers": servers, "outside": outside }))
+        let browser_hint = (cfg!(target_os = "macos") && browser.is_none()).then(|| no_browser(host.locale));
+        Ok(json!({
+            "available": true, "browser": browser, "browserHint": browser_hint,
+            "sites": sites::workspace(&host, &pane).is_some(), "servers": servers, "outside": outside
+        }))
     });
 
-    // Opens `url` in the pane's preview (or the default browser: `external`, or no browser to drive), within the pane's ports.
+    // Opens `url` in the pane's preview or externally, within the pane's ports.
     methods.add("previewOpen", |host: Arc<Host>, args| async move {
         let pane = pane_arg(&args)?;
         let url = text(&args, "url").unwrap_or_default().to_string();
@@ -445,6 +455,19 @@ pub fn register(methods: &mut Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_preview_browser_explains_how_to_get_the_testing_browser_on_mac() {
+        for language in mighty_core::locale::LANGUAGES {
+            let locale = mighty_core::locale::Locale::new(language);
+            let hint = no_browser(locale);
+            if cfg!(target_os = "macos") {
+                assert!(hint.contains("Chrome for Testing") && hint.contains("agent-browser install"), "{language}: {hint}");
+            } else {
+                assert_eq!(hint, locale.get("preview.error.noBrowser"));
+            }
+        }
+    }
 
     #[test]
     fn a_preview_opens_only_on_this_computer_within_the_panes_ports() {
