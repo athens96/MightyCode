@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
+use mighty_composer::composer::ComposerState;
 use mighty_core::{model::AppSnapshot, wire};
+use mighty_run::model::StartRunRequest;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -16,6 +18,7 @@ pub(super) struct Target {
     pane_id: String,
     workspace_id: String,
     provider: String,
+    resume_id: Option<String>,
     permission_mode: String,
     bot_handle: Option<String>,
 }
@@ -35,6 +38,7 @@ impl Target {
             && snapshot.workspace(&self.workspace_id).is_some_and(|w| w.remote.is_none() && w.ssh.is_none())
             && pane.kind() == "claude"
             && pane.provider() == self.provider
+            && pane.resume_id == self.resume_id
             && pane.settings.as_ref().is_some_and(|s| s.permission_mode == self.permission_mode)
             && pane.bot.as_ref().map(|bot| &bot.handle) == self.bot_handle.as_ref()
             && pane.bot.as_ref().is_none_or(|bot| snapshot.bots_enabled_on() && !bot.is_asleep() && bot.fallback_origin.is_none())
@@ -47,29 +51,71 @@ impl Target {
             && pane.draft.as_deref().is_none_or(str::is_empty)
     }
 
-    fn available(&self, host: &Host, view: &View) -> bool {
-        let id = &self.pane_id;
-        !view.dialog_open
-            && self.matches(&view.snapshot)
-            && view.snapshot.session(id).is_some_and(|pane| {
-                !pane.body_on_disk
-                    && !crate::updates::holds(host, &view.snapshot, pane)
-                    && crate::updates::manual_block(host, &view.snapshot, pane).is_none()
-            })
-            && host.runs().is_some_and(|runs| {
-                !runs.service.is_session_running(id)
-                    && !runs.service.pending_permissions(id).iter().any(|r| r.state == "pending")
-                    && runs.service.antigravity_card(id).is_none()
-            })
-            && crate::terminal::prompt_input(host, id).is_none()
+    pub(super) fn matches_request(&self, request: &StartRunRequest) -> bool {
+        request.session_id == self.pane_id
+            && request.workspace_id == self.workspace_id
+            && request.kind == "claude"
+            && request.provider == self.provider
+            && request.resume_id == self.resume_id
+            && request.settings.as_ref().is_some_and(|s| s.permission_mode == self.permission_mode)
+            && request.permission_mode_override.as_deref().is_none_or(|mode| mode == "plan")
     }
 
-    /// The selected pane can change during the asynchronous model/approval checks.
-    pub(super) fn still_ready(&self, host: &Host, submission: u64) -> bool {
-        let view = host.view();
-        self.available(host, &view)
-            && view.panes.get(&self.pane_id).is_some_and(|ui| ui.submission == submission && ui.view.starting && untouched(ui))
+    fn unclaimed(&self, host: &Host) -> bool {
+        !host.closing()
+            && crate::loops::active_for_pane(host, &self.pane_id).is_none()
+            && crate::automation::fire::open_record_of(host, &self.pane_id).is_none()
     }
+
+    fn available(&self, host: &Host, view: &mut View, submission: Option<u64>) -> bool {
+        let id = &self.pane_id;
+        if view.dialog_open
+            || !self.matches(&view.snapshot)
+            || view.snapshot.session(id).is_none_or(|pane| pane.body_on_disk)
+            || host.runs().is_none_or(|runs| {
+                runs.service.is_session_running(id)
+                    || runs.service.pending_permissions(id).iter().any(|r| r.state == "pending")
+                    || runs.service.antigravity_card(id).is_some()
+            })
+            || crate::terminal::prompt_input(host, id).is_some()
+        {
+            return false;
+        }
+        let Some(ui) = view.panes.get_mut(id) else { return false };
+        if !reservation_matches(ui, submission) {
+            return false;
+        }
+
+        // A busy composer hides runtime and settings blocks. Under this same view lock, read its idle
+        // rules without our own reservation, then put the reservation back before releasing the lock.
+        let starting = std::mem::take(&mut ui.view.starting);
+        let state = panes::composer_state(host, view, id);
+        let Some(ui) = view.panes.get_mut(id) else { return false };
+        ui.view.starting = starting;
+        state.as_ref().is_some_and(ready)
+    }
+
+    pub(super) fn still_ready(&self, host: &Host, submission: u64) -> bool {
+        self.unclaimed(host) && self.available(host, &mut host.view(), Some(submission))
+    }
+}
+
+fn reservation_matches(ui: &PaneUi, submission: Option<u64>) -> bool {
+    untouched(ui) && ui.view.starting == submission.is_some() && submission.is_none_or(|s| s == ui.submission)
+}
+
+// can_send also requires text in the code editor, which we deliberately leave empty.
+fn ready(state: &ComposerState) -> bool {
+    !state.busy
+        && !state.checking_runtime
+        && !state.checking_models
+        && !state.stopping
+        && !state.attachments_loading
+        && state.blocked.is_none()
+        && state.hold.is_none()
+        && state.guided.is_none()
+        && state.queue.items.is_empty()
+        && state.queue.held.is_empty()
 }
 
 fn untouched(ui: &PaneUi) -> bool {
@@ -83,7 +129,7 @@ fn untouched(ui: &PaneUi) -> bool {
 }
 
 fn reserve(ui: &mut PaneUi) -> Option<u64> {
-    if ui.view.starting || !untouched(ui) {
+    if !reservation_matches(ui, None) {
         return None;
     }
     ui.view.starting = true;
@@ -108,28 +154,17 @@ pub(super) async fn send(host: Arc<Host>, args: Value) -> Result<Value, String> 
     let blocked = || host.locale.get("jarvis.assistant.blocked");
     let Request { target, text } = parse(args).ok_or_else(blocked)?;
     let id = &target.pane_id;
-    if !target.matches(&host.view().snapshot)
-        || crate::loops::active_for_pane(&host, id).is_some()
-        || crate::automation::fire::open_record_of(&host, id).is_some()
-    {
+    if !target.matches(&host.view().snapshot) {
         return Err(blocked());
     }
     crate::bodies::ensure(&host, &[id]);
+    if !target.unclaimed(&host) {
+        return Err(blocked());
+    }
     let submission = {
         let mut view = host.view();
-        if !target.available(&host, &view) {
-            return Err(blocked());
-        }
         panes::ensure(&mut view, Some(id))?;
-        // can_send also requires text in the code editor, which we deliberately leave empty.
-        let state = panes::composer_state(&host, &mut view, id).ok_or_else(blocked)?;
-        if state.busy
-            || state.checking_runtime
-            || state.blocked.is_some()
-            || state.hold.is_some()
-            || state.guided.is_some()
-            || !state.queue.held.is_empty()
-        {
+        if !target.available(&host, &mut view, None) {
             return Err(blocked());
         }
         reserve(panes::ui(&mut view, id)?).ok_or_else(blocked)?
@@ -190,6 +225,7 @@ mod tests {
             |s| s.kind = Some("shell".into()),
             |s| s.workspace_id = Some("another".into()),
             |s| s.provider = Some("codex".into()),
+            |s| s.resume_id = Some("new".into()),
             |s| s.settings.as_mut().unwrap().permission_mode = "fullAccess".into(),
             |s| s.status = Some("running".into()),
             |s| s.draft = Some("keep this".into()),
@@ -220,6 +256,79 @@ mod tests {
             mirror: false,
         });
         assert!(!target.matches(&remote));
+    }
+
+    #[test]
+    fn a_new_conversation_or_changed_launch_permissions_cannot_receive_the_old_request() {
+        let mut value = request();
+        value["target"]["resumeId"] = json!("first");
+        let target = parse(value).unwrap().target;
+        let mut snapshot = local();
+        assert!(!target.matches(&snapshot));
+        pane(&mut snapshot).resume_id = Some("first".into());
+        assert!(target.matches(&snapshot));
+
+        let mut launch = StartRunRequest::new("pane", "space", "claude", "Status?");
+        launch.settings = pane(&mut snapshot).settings.clone();
+        assert!(!target.matches_request(&launch));
+        launch.resume_id = Some("first".into());
+        assert!(target.matches_request(&launch));
+        launch.permission_mode_override = Some("plan".into());
+        assert!(target.matches_request(&launch));
+        launch.permission_mode_override = Some("fullAccess".into());
+        assert!(!target.matches_request(&launch));
+        launch.permission_mode_override = None;
+        launch.settings.as_mut().unwrap().permission_mode = "fullAccess".into();
+        assert!(!target.matches_request(&launch));
+        pane(&mut snapshot).resume_id = Some("second".into());
+        assert!(!target.matches(&snapshot));
+    }
+
+    #[test]
+    fn a_stop_a_late_draft_or_lost_reservation_cancels_the_pending_launch() {
+        let mut ui = PaneUi::default();
+        let submission = reserve(&mut ui);
+        assert!(reservation_matches(&ui, submission));
+        ui.view.draft = "new editor draft".into();
+        assert!(!reservation_matches(&ui, submission));
+        ui.view.draft.clear();
+        ui.view.starting = false;
+        assert!(!reservation_matches(&ui, submission));
+        ui.view.starting = true;
+        ui.submission += 1;
+        assert!(!reservation_matches(&ui, submission));
+    }
+
+    #[test]
+    fn held_items_and_runtime_changes_are_rechecked_before_launch() {
+        use mighty_composer::composer::{ComposerInputs, HeldItem, WindowRules, composer_state};
+        use mighty_composer::runtime::{ModelCatalog, ProviderCapabilities, ProviderRuntime};
+        use mighty_core::{locale::Locale, time::DateTimeOffset};
+        let locale = Locale::new("en");
+        let runtime = ProviderRuntime {
+            name: "Claude".into(),
+            available: true,
+            detail: String::new(),
+            catalog: ModelCatalog::fallback("claude", &locale),
+            capabilities: ProviderCapabilities::fallback("claude"),
+        };
+        let mut window = WindowRules::default();
+        let state = |window: &WindowRules, runtime: Option<&ProviderRuntime>| {
+            composer_state(&ComposerInputs {
+                locale,
+                now: DateTimeOffset::now(),
+                pane: &RunSession::default(),
+                workspace: None,
+                runtime,
+                efforts: &[],
+                view: &Default::default(),
+                window,
+            })
+        };
+        assert!(ready(&state(&window, Some(&runtime))));
+        assert!(!ready(&state(&window, None)));
+        window.held_items.push(HeldItem { id: "held".into(), text: "deferred message".into() });
+        assert!(!ready(&state(&window, Some(&runtime))));
     }
 
     #[test]

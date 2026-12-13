@@ -113,6 +113,25 @@ pub(crate) async fn start_run(
     queued: bool,
     continuation: Option<(mighty_run::antigravity::AllowGrant, mighty_run::antigravity::PermissionRequest)>,
 ) -> Result<Option<(Option<String>, Option<String>)>, String> {
+    let origin = if queued { Origin::Queue } else { Origin::Direct };
+    start_from(host, id, text, files, permission_override, origin, continuation).await
+}
+
+enum Origin<'a> {
+    Direct,
+    Queue,
+    Jarvis(&'a jarvis::Target, u64),
+}
+
+async fn start_from(
+    host: &Arc<Host>,
+    id: &str,
+    text: &str,
+    files: Vec<RunAttachment>,
+    permission_override: Option<String>,
+    origin: Origin<'_>,
+    continuation: Option<(mighty_run::antigravity::AllowGrant, mighty_run::antigravity::PermissionRequest)>,
+) -> Result<Option<(Option<String>, Option<String>)>, String> {
     let engine = host.engine()?;
     let receipt = Arc::new(Mutex::new(RunStartReceipt::default()));
     let inline_handoff = crate::usage_limit::take_inline_handoff(id);
@@ -145,13 +164,18 @@ pub(crate) async fn start_run(
     // C# `PrepareStyleRunRequest`: a styled pane's grants and plan-mode launch, its approval read again (styles.rs).
     let mut request = crate::styles::prepare_run(host, id, request).await?;
     // A queued item keeps the launch decision made when it was queued (C# QueuedComposer.cs:461).
-    if queued {
+    if matches!(origin, Origin::Queue) {
         request.permission_mode_override = permission_override;
     }
     // MC-179: capture a non-Git bot folder snapshot synchronously BEFORE sending the request (never mutating `graph_run_id`).
     let direct_snapshot = crate::bot_snapshot::capture_for_direct_run(host, id, text).await;
-    // C# `SendAsync`: the items delegation holds for the pane go with it, ahead of its words, in one run (delegation.rs).
-    match crate::delegation::send(&engine, request).await {
+    // Both the style check and snapshot can yield. A cancelled Jarvis start takes the ordinary no-start
+    // path so it also discards any direct snapshot. Never let a newly held item join the dashboard text.
+    let outcome = match origin {
+        Origin::Jarvis(target, submission) if !target.matches_request(&request) || !target.still_ready(host, submission) => Ok(None),
+        _ => crate::delegation::send(&engine, request).await,
+    };
+    match outcome {
         Ok(Some(())) => {
             let made = lock(&receipt);
             Ok(Some((made.entry_id.clone(), made.graph_run_id.clone())))
@@ -368,7 +392,8 @@ async fn finish_submit(
             Ok(_) if jarvis.is_some_and(|target| !target.still_ready(host, submission)) => Ok(None),
             Ok(text) => {
                 crate::usage_limit::note_run_origin(id, &text, true);
-                start_run(host, id, &text, files.clone(), None, false, None).await
+                let origin = jarvis.map_or(Origin::Direct, |target| Origin::Jarvis(target, submission));
+                start_from(host, id, &text, files.clone(), None, origin, None).await
             }
             Err(error) => Err(error),
         })
