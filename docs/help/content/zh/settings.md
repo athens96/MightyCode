@@ -106,9 +106,9 @@ section: settings
 
 ## 自动化与命令行 {#automation}
 在 {{ui:settings.nav.companion}} 标签页的 {{ui:automation.settings.sectionTitle}} 框中，设置智能体窗格状态变化时要通知的地方。请求内容、文件内容和令牌不会发送到任何地方。
-- {{ui:automation.settings.events}}：从 {{ui:automation.event.started}}、{{ui:automation.event.blocked}}、{{ui:automation.event.done}}、{{ui:automation.event.failed}}、{{ui:automation.event.stopped}} 中选择。默认打开等待、完成和失败。Webhook 和状态命令都按此通知。
+- {{ui:automation.settings.events}}：从 {{ui:automation.event.started}}、{{ui:automation.event.blocked}}、{{ui:automation.event.waiting}}、{{ui:automation.event.done}}、{{ui:automation.event.failed}}、{{ui:automation.event.stopped}} 中选择。默认打开等待、完成和失败。Webhook 和状态命令都按此通知。
 - {{ui:automation.webhooks.title}}：最多添加五个 Slack、Discord 或其他 HTTPS 地址。地址保存在系统钥匙串中（Windows 为凭据管理器），界面上只显示一部分。发送的内容只有标题、状态以及工作区和窗格名称。{{ui:automation.webhooks.test}} 按钮发送测试消息。同一窗格的同一状态 5 秒内只发送一次，每个地址每分钟最多六次，服务器出错时会再试一次。
-- {{ui:automation.hook.title}}：窗格进入所选状态时，在该窗格的文件夹中运行此命令。状态通过环境变量而不是参数传入：`MIGHTY_EVENT`、`MIGHTY_STATE`、`MIGHTY_PREVIOUS_STATE`、`MIGHTY_REASON`、`MIGHTY_PANE_ID`、`MIGHTY_PANE_TITLE`、`MIGHTY_AGENT`、`MIGHTY_WORKSPACE_ID`、`MIGHTY_WORKSPACE_NAME`、`MIGHTY_WORKSPACE_PATH`。20 秒后停止。
+- {{ui:automation.hook.title}}：窗格进入所选状态时，在该窗格的文件夹中运行此命令。状态通过环境变量而不是参数传入：`MIGHTY_EVENT`、`MIGHTY_STATE`、`MIGHTY_PREVIOUS_STATE`、`MIGHTY_REASON`、`MIGHTY_WAITING`（正在等待的后台任务数）、`MIGHTY_PANE_ID`、`MIGHTY_PANE_TITLE`、`MIGHTY_AGENT`、`MIGHTY_WORKSPACE_ID`、`MIGHTY_WORKSPACE_NAME`、`MIGHTY_WORKSPACE_PATH`。20 秒后停止。
 - {{ui:automation.api.title}}：显示能否用 `mighty` 命令控制正在运行的应用。{{ui:automation.api.rotate}} 按钮更换令牌并断开已打开的连接。
 
 要为每个仓库设置状态命令，请写在 `.mighty.local.yaml` 中。和[其中的其他设置](delegation.md#mighty-yaml)一样，批准后才会运行，共享的 `.mighty.yaml` 中不能写。
@@ -141,7 +141,8 @@ mighty bot doctor --fix                         # 机器人安全与健康检查
 mighty event emit release.done --data '{"version":"0.6.3"}'   # 运行等待此事件的触发器
 ```
 
-- 窗格 id 就是应用自己的 id，不会改变。状态为 `idle`、`running`、`blocked`（等待批准或回答）、`done`、`failed`、`stopped`。
+- 窗格 id 就是应用自己的 id，不会改变。状态为 `idle`、`running`、`blocked`（等待批准或回答）、`waiting`、`done`、`failed`、`stopped`。
+- `waiting` 表示代理的本轮已结束，但它启动的后台代理或命令仍在运行。窗格标题栏和侧边栏会显示 {{ui:session.state.waiting}} 以及正在等待的对象数量。此时窗格尚未完成，所以 `agent wait --until done` 会一直等到后台任务结束、窗格真正完成。`pane.state` 事件和 `pane list` 在 `waiting` 中带有 `agents`、`commands`、`others`、`total` 数量。
 - `agent send` 与在输入框中发送相同：窗格忙时会进入队列。给出 `-` 时从标准输入读取。
 - `agent wait` 和 `pane wait-output` 只在状态或输出变化时唤醒。`pane wait-output` 逐行查看开始等待之后的新输出。
 - `pane read` 和输出中看起来像密钥的行会被隐藏。`events` 每行写一个事件（`pane.state`、`attention`、带费用的 `run.completed`）。

@@ -106,9 +106,9 @@ The {{ui:settings.nav.companion}} tab sets up Mighty Pet and the completion noti
 
 ## Automation and the command line {#automation}
 The {{ui:automation.settings.sectionTitle}} box of the {{ui:settings.nav.companion}} tab sets where to tell when an agent pane's state changes. Requests, file contents and tokens are never sent anywhere.
-- {{ui:automation.settings.events}}: choose from {{ui:automation.event.started}}, {{ui:automation.event.blocked}}, {{ui:automation.event.done}}, {{ui:automation.event.failed}} and {{ui:automation.event.stopped}}. Waiting, done and failed are on at first. The webhooks and the status command both follow them.
+- {{ui:automation.settings.events}}: choose from {{ui:automation.event.started}}, {{ui:automation.event.blocked}}, {{ui:automation.event.waiting}}, {{ui:automation.event.done}}, {{ui:automation.event.failed}} and {{ui:automation.event.stopped}}. Waiting, done and failed are on at first. The webhooks and the status command both follow them.
 - {{ui:automation.webhooks.title}}: up to five Slack, Discord or other HTTPS addresses. They are kept in the system keychain (Credential Manager on Windows) and shown only in part. A post carries the title, the state and the workspace and pane names, nothing else. {{ui:automation.webhooks.test}} sends a test message. The same state of the same pane posts once in 5 seconds, each address at most six times a minute, and a server error is tried once more.
-- {{ui:automation.hook.title}}: runs this command in the pane's folder when it reaches a chosen state. The state comes in environment variables, never arguments: `MIGHTY_EVENT`, `MIGHTY_STATE`, `MIGHTY_PREVIOUS_STATE`, `MIGHTY_REASON`, `MIGHTY_PANE_ID`, `MIGHTY_PANE_TITLE`, `MIGHTY_AGENT`, `MIGHTY_WORKSPACE_ID`, `MIGHTY_WORKSPACE_NAME`, `MIGHTY_WORKSPACE_PATH`. It is stopped after 20 seconds.
+- {{ui:automation.hook.title}}: runs this command in the pane's folder when it reaches a chosen state. The state comes in environment variables, never arguments: `MIGHTY_EVENT`, `MIGHTY_STATE`, `MIGHTY_PREVIOUS_STATE`, `MIGHTY_REASON`, `MIGHTY_WAITING` (the background tasks it waits on), `MIGHTY_PANE_ID`, `MIGHTY_PANE_TITLE`, `MIGHTY_AGENT`, `MIGHTY_WORKSPACE_ID`, `MIGHTY_WORKSPACE_NAME`, `MIGHTY_WORKSPACE_PATH`. It is stopped after 20 seconds.
 - {{ui:automation.api.title}}: whether the `mighty` command can control the running app. {{ui:automation.api.rotate}} replaces the token and closes the connections that were open.
 
 For a status command per repository, write it in `.mighty.local.yaml`. Like [the other settings there](delegation.md#mighty-yaml) it runs only once approved, and the shared `.mighty.yaml` may not hold one.
@@ -141,7 +141,8 @@ mighty bot doctor --fix                         # bots' security and health chec
 mighty event emit release.done --data '{"version":"0.6.3"}'   # run the triggers waiting for this event
 ```
 
-- Pane ids are the app's own and never change. States are `idle`, `running`, `blocked` (waiting for an approval or an answer), `done`, `failed` and `stopped`.
+- Pane ids are the app's own and never change. States are `idle`, `running`, `blocked` (waiting for an approval or an answer), `waiting`, `done`, `failed` and `stopped`.
+- `waiting` means the agent's turn is over but background agents or commands it started still run. The pane header and the sidebar show {{ui:session.state.waiting}} with how many of each it waits on. The pane is not done yet, so `agent wait --until done` waits until that work ends and the pane really finishes. `pane.state` events and `pane list` carry the counts in `waiting` (`agents`, `commands`, `others`, `total`).
 - `agent send` is the same as sending from the composer: a busy pane queues it. Give `-` to read the text from standard input.
 - `agent wait` and `pane wait-output` wake only when a state or output changes. `pane wait-output` looks at each new line after the wait began.
 - Lines that look like secrets are hidden in `pane read` and in output. `events` writes one event per line (`pane.state`, `attention`, and `run.completed` with its cost).

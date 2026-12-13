@@ -62,7 +62,7 @@ impl Fake {
     fn moves(&self, pane: &str, to: PaneState) {
         let from = self.states.lock().unwrap().insert(pane.into(), to).unwrap_or(PaneState::Idle);
         let reference = PaneRef { pane: pane.into(), workspace: "w1".into(), kind: "agent".into(), ..PaneRef::default() };
-        self.bus.publish(reference, EventBody::State { from, to, event: transition(from, to), reason: None });
+        self.bus.publish(reference, EventBody::State { from, to, event: transition(from, to), reason: None, waiting: None });
     }
 }
 
@@ -246,6 +246,9 @@ async fn the_cli_drives_the_app_over_its_private_socket() {
     let mover = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(200)).await;
         fake.moves("p2", PaneState::Blocked);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // GitHub #95: the turn ends on background work; the run is not done until that work ends.
+        fake.moves("p2", PaneState::Waiting);
         tokio::time::sleep(Duration::from_millis(100)).await;
         fake.moves("p2", PaneState::Done);
     });

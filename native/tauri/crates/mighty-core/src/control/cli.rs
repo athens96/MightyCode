@@ -25,6 +25,7 @@ usage: mighty <command> [options]
   mighty agent send <pane> <text…>                as if typed in the pane's composer (- reads stdin)
   mighty agent new --workspace <id> [--agent <name>] [--worktree]
   mighty agent wait <pane> --until idle|blocked|done [--timeout S]
+                                                  (a pane waiting on its background work is not done yet)
   mighty events [--pane <id>] [--type pane.state|attention|run.completed]…
   mighty server start                             the app without a window (its phone link, schedules and this API)
   mighty server status                            headless or windowed, version, pid, uptime

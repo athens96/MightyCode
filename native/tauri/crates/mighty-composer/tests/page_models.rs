@@ -356,6 +356,33 @@ fn web_header_cs545_the_word_and_the_figures() {
     assert!(serde_json::to_string(&pills).unwrap().contains("\"contextPercent\":42,"), "a whole double is written without a fraction");
 }
 
+/// GitHub #95: a turn that ended on background work: the header says it waits and on what, in the run tone (under way, not amber).
+#[test]
+fn the_header_says_what_a_waiting_pane_waits_on() {
+    let l = ko();
+    let (mut pane, ws, runtime, levels) = (pane("claude", "running"), workspace(), claude_runtime(), efforts());
+    let task = |id: &str, kind: &str| mighty_core::model::BackgroundTask {
+        id: Some(id.into()),
+        kind: Some(kind.into()),
+        description: None,
+        started_at: None,
+        status: Some("running".into()),
+        tool_use_id: None,
+        summary: None,
+        ended_at: None,
+    };
+    pane.background_work =
+        Some(mighty_core::model::BackgroundWork { tasks: Some(vec![task("a", "agent"), task("b", "shell")]), turn_ended: true });
+    let view = PaneViewState::default();
+    let window = WindowRules::default();
+    let header = composer::header(&inputs(&pane, &ws, Some(&runtime), &levels, &view, &window));
+    assert_eq!(header.word, "기다리는 중 · 에이전트 1개 · 명령 1개");
+    assert_eq!(header.tone, "run");
+    pane.background_work.as_mut().unwrap().turn_ended = false;
+    let working = composer::header(&inputs(&pane, &ws, Some(&runtime), &levels, &view, &window));
+    assert_eq!(working.word, l.get("session.state.running"), "the turn still runs");
+}
+
 // ── the cards ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 struct CardWorld {

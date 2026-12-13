@@ -106,9 +106,9 @@ Mac에서는 보기 메뉴의 {{ui:menu.textBigger}}({{kbd:⌘=}}), {{ui:menu.te
 
 ## 자동화와 명령줄 {#automation}
 {{ui:settings.nav.companion}} 탭의 {{ui:automation.settings.sectionTitle}} 상자에서 에이전트 창의 상태가 바뀔 때 알릴 곳을 정합니다. 요청 글, 파일 내용, 토큰은 어디에도 보내지 않습니다.
-- {{ui:automation.settings.events}}: {{ui:automation.event.started}}, {{ui:automation.event.blocked}}, {{ui:automation.event.done}}, {{ui:automation.event.failed}}, {{ui:automation.event.stopped}} 중에서 고릅니다. 처음에는 승인·질문 대기, 완료, 실패가 켜져 있습니다. 웹훅과 상태 명령이 함께 따릅니다.
+- {{ui:automation.settings.events}}: {{ui:automation.event.started}}, {{ui:automation.event.blocked}}, {{ui:automation.event.waiting}}, {{ui:automation.event.done}}, {{ui:automation.event.failed}}, {{ui:automation.event.stopped}} 중에서 고릅니다. 처음에는 승인·질문 대기, 완료, 실패가 켜져 있습니다. 웹훅과 상태 명령이 함께 따릅니다.
 - {{ui:automation.webhooks.title}}: Slack, Discord, 다른 HTTPS 주소를 다섯 개까지 넣습니다. 주소는 시스템 키체인(Windows는 자격 증명 관리자)에 저장되고 화면에는 일부만 보입니다. 보내는 내용은 제목, 상태, 워크스페이스와 창 이름뿐입니다. {{ui:automation.webhooks.test}} 단추로 시험 메시지를 보냅니다. 같은 창의 같은 상태는 5초에 한 번, 주소마다 1분에 여섯 번까지 보내고, 서버 오류가 나면 한 번 더 보냅니다.
-- {{ui:automation.hook.title}}: 고른 상태가 되면 이 명령을 그 창의 폴더에서 실행합니다. 상태는 인자가 아니라 `MIGHTY_EVENT`, `MIGHTY_STATE`, `MIGHTY_PREVIOUS_STATE`, `MIGHTY_REASON`, `MIGHTY_PANE_ID`, `MIGHTY_PANE_TITLE`, `MIGHTY_AGENT`, `MIGHTY_WORKSPACE_ID`, `MIGHTY_WORKSPACE_NAME`, `MIGHTY_WORKSPACE_PATH` 환경 변수로 받습니다. 20초가 지나면 멈춥니다.
+- {{ui:automation.hook.title}}: 고른 상태가 되면 이 명령을 그 창의 폴더에서 실행합니다. 상태는 인자가 아니라 `MIGHTY_EVENT`, `MIGHTY_STATE`, `MIGHTY_PREVIOUS_STATE`, `MIGHTY_REASON`, `MIGHTY_WAITING`(기다리는 백그라운드 작업 수), `MIGHTY_PANE_ID`, `MIGHTY_PANE_TITLE`, `MIGHTY_AGENT`, `MIGHTY_WORKSPACE_ID`, `MIGHTY_WORKSPACE_NAME`, `MIGHTY_WORKSPACE_PATH` 환경 변수로 받습니다. 20초가 지나면 멈춥니다.
 - {{ui:automation.api.title}}: 실행 중인 앱을 `mighty` 명령으로 다룰 수 있는지 보여 줍니다. {{ui:automation.api.rotate}} 단추는 토큰을 바꾸고 열려 있던 연결을 끊습니다.
 
 저장소마다 상태 명령을 두려면 `.mighty.local.yaml`에 적습니다. [다른 설정처럼](delegation.md#mighty-yaml) 승인한 뒤에만 실행되고, 함께 쓰는 `.mighty.yaml`에는 넣을 수 없습니다.
@@ -141,7 +141,8 @@ mighty bot doctor --fix                         # 봇 보안·건강 진단 (--f
 mighty event emit release.done --data '{"version":"0.6.3"}'   # 이 이벤트를 기다리는 트리거 실행
 ```
 
-- 창 id는 앱이 쓰는 그대로이고 바뀌지 않습니다. 상태는 `idle`, `running`, `blocked`(승인·질문 대기), `done`, `failed`, `stopped`입니다.
+- 창 id는 앱이 쓰는 그대로이고 바뀌지 않습니다. 상태는 `idle`, `running`, `blocked`(승인·질문 대기), `waiting`, `done`, `failed`, `stopped`입니다.
+- `waiting`은 에이전트의 턴은 끝났지만 그 에이전트가 띄운 백그라운드 에이전트나 명령이 아직 도는 상태입니다. 창 머리글과 사이드바에 {{ui:session.state.waiting}}과 기다리는 대상의 개수가 보입니다. 아직 끝난 창이 아니므로 `agent wait --until done`은 백그라운드 작업이 끝나고 창이 정말 끝날 때까지 기다립니다. `pane.state` 이벤트와 `pane list`는 `waiting`에 `agents`, `commands`, `others`, `total` 개수를 싣습니다.
 - `agent send`는 입력창에서 보낸 것과 같습니다. 실행 중이면 대기열에 들어갑니다. `-`를 주면 표준 입력에서 읽습니다.
 - `agent wait`와 `pane wait-output`은 상태와 출력이 바뀔 때만 깨어납니다. `pane wait-output`은 기다리기 시작한 뒤의 새 줄을 한 줄씩 봅니다.
 - `pane read`와 출력에서 비밀값처럼 보이는 줄은 가려집니다. `events`는 한 줄에 사건 하나를 씁니다(`pane.state`, `attention`, `run.completed`와 비용).

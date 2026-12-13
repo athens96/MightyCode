@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use crate::control::events::WaitingOn;
 use crate::layout;
 use crate::locale::Locale;
 use crate::model::{AppSnapshot, PaneLayoutNode, RunSession, Workspace};
@@ -290,6 +291,10 @@ pub fn sidebar_detail(locale: &Locale, card: &Card, now: DateTimeOffset) -> Stri
         return String::new();
     }
     let mut parts = vec![];
+    // GitHub #95: a pane whose turn ended on background work says so first, with what it waits on.
+    if let Some(on) = WaitingOn::of(card.session).filter(|_| card.attention.total() == 0) {
+        parts.push(waiting_words(locale, on));
+    }
     if card.session.status() == "running" {
         if let Some(timing) = card.session.run_timing.as_ref().filter(|t| t.is_valid()) {
             parts.push(timing_label(locale, timing, now));
@@ -310,6 +315,19 @@ pub fn sidebar_detail(locale: &Locale, card: &Card, now: DateTimeOffset) -> Stri
         }
         if let Some(date) = card.updated_at {
             parts.push(age_label(locale, date, now));
+        }
+    }
+    parts.join(" · ")
+}
+
+/// GitHub #95: "기다리는 중 · 에이전트 1개 · 명령 2개": the state word, then each kind of background work the pane waits on.
+pub fn waiting_words(locale: &Locale, on: WaitingOn) -> String {
+    let mut parts = vec![locale.get("session.state.waiting")];
+    for (key, count) in
+        [("session.waiting.agents", on.agents), ("session.waiting.commands", on.commands), ("session.waiting.others", on.others)]
+    {
+        if count > 0 {
+            parts.push(locale.get_with(key, &[("count", &count.to_string())]));
         }
     }
     parts.join(" · ")
@@ -541,6 +559,12 @@ pub fn pane_info(locale: &Locale, s: &RunSession, attention: Attention, now: Dat
     let detail = sidebar_detail(locale, &card, now);
     let help =
         if normalize::follows_requests(s) { normalize::tooltip(s).unwrap_or_else(|| s.title().to_string()) } else { s.title().to_string() };
+    // GitHub #95: a pane waiting on its background work keeps the run tone (it is under way) with its own word and a line saying why.
+    let waiting = WaitingOn::of(s).filter(|_| attention.total() == 0);
+    let help = match waiting {
+        Some(_) => format!("{help}\n{}", locale.get("session.waiting.help")),
+        None => help,
+    };
     PaneInfo {
         id: s.id().into(),
         workspace_id: s.workspace_id().into(),
@@ -550,7 +574,7 @@ pub fn pane_info(locale: &Locale, s: &RunSession, attention: Attention, now: Dat
         provider: s.provider().into(),
         beta: s.kind() == "claude" && is_beta(s.provider()),
         tone: tone.name(),
-        word: locale.get(Tone::of(shown).word_key()),
+        word: if waiting.is_some() { locale.get("session.state.waiting") } else { locale.get(Tone::of(shown).word_key()) },
         settled: matches!(tone, Tone::Done | Tone::Stop | Tone::Idle),
         agent: provider.map(str::to_string),
         agent_label: provider.map(|p| provider_label(p).to_string()),
@@ -1886,6 +1910,31 @@ mod tests {
         assert_eq!(info.activity.as_deref(), Some("first line"));
         // The dashboard names the model as the composer does (ModelLabel.Selection over the fallback catalogue).
         assert!(info.dash_meta.starts_with("· Opus · 1:01:05"), "{}", info.dash_meta);
+    }
+
+    /// GitHub #95: a pane whose turn ended on background work keeps the run tone, says it waits and on what, first on its meta line.
+    #[test]
+    fn a_pane_waiting_on_background_work_says_so() {
+        let ko = Locale::new("ko");
+        let s = session(json!({
+            "id": "s1", "workspaceId": "w1", "kind": "claude", "provider": "claude", "status": "running",
+            "runTiming": {"startedAt": "2026-11-13T11:00:00Z", "lastObservedAt": "2026-11-13T11:00:05Z"},
+            "backgroundWork": {"turnEnded": true, "tasks": [
+                {"id": "a", "kind": "agent", "status": "running"}, {"id": "b", "kind": "shell", "status": "running"},
+                {"id": "c", "kind": "shell", "status": "running"}, {"id": "d", "kind": "shell", "status": "completed"}]}
+        }));
+        let info = pane_info(&ko, &s, Attention::default(), at("2026-11-13T11:10:00Z"));
+        assert_eq!(info.tone, "run");
+        assert_eq!(info.word, "기다리는 중");
+        assert!(info.meta.starts_with("· 기다리는 중 · 에이전트 1개 · 명령 2개 · "), "{}", info.meta);
+        assert!(info.help.ends_with(&ko.get("session.waiting.help")));
+        assert_eq!(waiting_words(&ko, WaitingOn { agents: 0, commands: 0, others: 1 }), "기다리는 중 · 기타 1개");
+        // A card still wins: the pane needs the person.
+        let asked = pane_info(&ko, &s, Attention { questions: 1, permissions: 0 }, at("2026-11-13T11:10:00Z"));
+        assert_eq!(asked.tone, "wait");
+        assert!(!asked.meta.contains("기다리는 중"), "{}", asked.meta);
+        let counts = badges([&s].into_iter(), &|_| Attention::default());
+        assert_eq!(counts.running, 1, "still under way in the counts");
     }
 
     /// MainWindow.WebShell.Shell.cs:359-361 and MainWindow.Navigation.cs:157: waiting words, questions before permissions.
