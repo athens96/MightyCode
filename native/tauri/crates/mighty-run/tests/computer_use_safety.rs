@@ -405,6 +405,8 @@ fn guidance_block_appends_only_when_enabled_and_covers_all_safety_rules() {
     assert!(prompt.contains(r#""$MIGHTY_CHROME_FOR_TESTING""#));
     assert!(prompt.contains("--user-data-dir"));
     assert!(prompt.contains("Never launch regular Google Chrome"));
+    assert!(prompt.contains("avoid agent-browser auto-discovery"));
+    assert!(prompt.contains("suggest `agent-browser install`"));
 
     // Codex also receives developer_instructions guidance when enabled.
     let mut codex = StartRunRequest::new("pane-2", "ws-1", "claude", "hello").with_provider("codex");

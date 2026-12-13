@@ -1234,7 +1234,7 @@ pub fn guidance_block(unattended: bool) -> String {
         "- The human owns macOS/OS permission dialogs, logins, passwords/2FA, and irreversible actions (sending messages/email, paying, deleting, uploading, changing permissions). Stop and ask the human before proceeding.".to_string(),
         "- Never automate or type into forbidden apps: Mighty Code itself, System Settings/Preferences, password managers (1Password, Bitwarden, Keychain Access, Passwords, KeePassXC, etc.), or terminal emulators.".to_string(),
         "- Prefer narrower tools first: file/code edits and shell commands before browser hand, and browser hand before OS screen hand.".to_string(),
-        r#"- For headless checks on macOS use Chrome for Testing via "$MIGHTY_CHROME_FOR_TESTING" with a fresh --user-data-dir. If unavailable, report it. Never launch regular Google Chrome for these checks."#.to_string(),
+        r#"- For headless checks on macOS use Chrome for Testing via "$MIGHTY_CHROME_FOR_TESTING" with a fresh --user-data-dir. Never launch regular Google Chrome for these checks. If unavailable, avoid agent-browser auto-discovery. Use built-in checks or suggest `agent-browser install`."#.to_string(),
     ];
     if unattended {
         lines.push(

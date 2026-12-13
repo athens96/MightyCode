@@ -28,7 +28,8 @@ node scripts/help/build.mjs --check
 
 Use Chrome for Testing via `"$MIGHTY_CHROME_FOR_TESTING"` with a fresh temporary `--user-data-dir` for each run. Do not launch
 regular Google Chrome for screenshots or automated checks. macOS can attribute Chrome's app changes to Mighty Code.
-If the variable is unset or the executable is missing, report this and use the built-in browser check when available.
+If the executable is missing, avoid `agent-browser` auto-discovery, which can launch regular Chrome. Use the built-in
+browser check or suggest `agent-browser install`.
 
 ## Files every feature touches
 
