@@ -71,7 +71,7 @@ Claude나 Codex가 사용자가 봐야 하는 명령(개발 서버, 로그인 �
 ## 라이브 프리뷰 {#live-preview}
 에이전트 창 머리의 지구본({{ui:preview.button.name}})을 누르면 이 워크스페이스에서 듣고 있는 dev 서버를 찾아 보여 줍니다. {{ui:preview.menu.main}}과 각 worktree 창의 포트 블록, 그 폴더에서 도는 실행 동작이 찾은 주소를 한 번씩 물어 웹 서버만 고릅니다. 하나를 누르면 그 서버가 속한 창의 프리뷰로 열리고, 창이 여럿이면 모두 열기로 창마다 하나씩 엽니다.
 
-1. 프리뷰는 이 컴퓨터에 설치된 Chrome, Edge, Chromium, Brave 중 하나를 따로 띄운 창입니다. 매번 새 프로필을 쓰고, 평소 쓰는 브라우저의 로그인·쿠키는 쓰지 않습니다. 없으면 기본 브라우저로 열리고 요소 고르기는 쓸 수 없습니다.
+1. 프리뷰는 매번 새 프로필로 별도 창을 엽니다. Mac은 Chrome for Testing, Windows는 Chrome을 먼저 찾고, 없으면 Edge, Chromium, Brave 순으로 찾습니다. Mac에서 Chrome for Testing을 받으려면 [설정 → 구성 요소](settings.md#computer-use)에서 agent-browser를 설치하세요. 이미 설치했다면 `agent-browser install`을 실행하세요. 사용할 브라우저가 없을 때 서버 주소를 직접 선택하면 기본 브라우저로 열리며 요소 고르기는 사용할 수 없습니다.
 2. 프리뷰가 열린 창은 입력창 위에 띠가 생깁니다. {{ui:preview.strip.pick}}를 누르고 프리뷰 창에서 요소를 누르면 그 요소의 태그, 고유 선택자, 주요 스타일, 텍스트 일부, React·Vue·Svelte·Angular 컴포넌트 단서가 입력창에 첨부되고 앱이 그 창으로 돌아옵니다. "이 버튼 간격 줄여줘"처럼 덧붙여 보내면 됩니다.
 3. {{ui:preview.strip.shotPage}}은 보이는 화면을, 요소를 고른 뒤에는 그 요소 영역만 찍어 첨부합니다. 콘솔 오류와 실패한 요청 단추는 페이지를 마지막으로 연 뒤의 오류를 한 번에 첨부합니다(없으면 꺼져 있습니다).
 4. {{ui:preview.strip.close}}를 누르거나 프리뷰 창을 닫으면 끝납니다. 마지막 프리뷰가 닫히면 그 브라우저도 끝나고 프로필은 지워집니다.

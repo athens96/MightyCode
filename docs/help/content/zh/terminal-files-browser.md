@@ -71,7 +71,7 @@ worktree 窗格还会显示该分支 PR 的编号、状态（打开、草稿、�
 ## 实时预览 {#live-preview}
 点击智能体窗格标题栏中的地球图标({{ui:preview.button.name}})，会查找此工作区中正在监听的开发服务器。它会逐一询问{{ui:preview.menu.main}}和各 worktree 窗格端口块中的端口，以及在那里运行的运行操作找到的地址，只保留 Web 服务器。选择一个，就会在它所属窗格的预览中打开；有多个窗格时，全部打开会为每个窗格各打开一个。
 
-1. 预览是单独启动的本机已安装的 Chrome、Edge、Chromium 或 Brave 窗口。每次都使用新的配置文件，不会使用你平时浏览器的登录信息和 Cookie。如果都没有安装，地址会在默认浏览器中打开，且无法选取元素。
+1. 预览每次都使用新配置文件，在单独窗口中打开。Mac 会先查找 Chrome for Testing，Windows 会先查找 Chrome，之后都依次查找 Edge、Chromium 和 Brave。要在 Mac 上获取 Chrome for Testing，请在[设置 → 组件](settings.md#computer-use)中安装 agent-browser。如果已安装，请运行 `agent-browser install`。没有可用的浏览器时，选择服务器地址会在默认浏览器中打开，且无法选取元素。
 2. 打开预览的窗格会在输入框上方出现一条工具栏。点击{{ui:preview.strip.pick}}，再在预览窗口中点击元素，该元素的标签、唯一选择器、主要样式、部分文本以及 React、Vue、Svelte、Angular 组件线索会附加到输入框，应用也会回到该窗格。再补充一句“把这个按钮的间距调小”之类的话发送即可。
 3. {{ui:preview.strip.shotPage}}会附加预览中可见的画面；选取元素后只截取该元素区域。控制台错误和失败的请求按钮会一次附加页面上次加载以来的错误(没有时为禁用状态)。
 4. 点击{{ui:preview.strip.close}}或关闭预览窗口即可结束。最后一个预览关闭后，该浏览器也会退出，配置文件会被删除。
