@@ -1,6 +1,7 @@
 // The shared design tokens (native/contracts/fixtures/design-tokens.json) as CSS variables: one block per theme, picked
 // by <html data-theme>. A colour is `--<token>` in kebab case (cardRaised → --card-raised); metrics are px.
 import tokens from '@tokens/design-tokens.json';
+import { jarvisPalette } from './jarvis';
 
 export type Palette = Readonly<Record<string, string>>;
 
@@ -129,6 +130,7 @@ export function tokenStyleSheet(): string {
     metricVariables('space', metrics.spacing) +
     metricVariables('inset', metrics.inset) +
     metricVariables('layout', metrics.layout) +
+    paletteVariables(jarvisPalette) +
     dialog.shared +
     motionVariables() +
     `--font-body:${quoteFamilies(metrics.font.body)}, sans-serif;` +

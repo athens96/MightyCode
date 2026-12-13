@@ -252,7 +252,7 @@ const makeStyles = (palette: Palette) =>
     },
     rowPinned: { opacity: 0.7 },
     rowMain: { alignItems: 'center', flex: 1, flexDirection: 'row', gap: spacing.sm },
-    rowText: { flex: 1, gap: 2 },
+    rowText: { flex: 1, gap: spacing.xs },
     title: { color: palette.text, fontSize: 14, fontWeight: '600' },
     size: { color: palette.text, fontSize: 13, fontVariant: ['tabular-nums'] },
     box: {

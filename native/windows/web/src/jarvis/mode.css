@@ -29,7 +29,7 @@
 .mode-switch button[aria-pressed="true"] {
   background: var(--card-raised);
   color: var(--ink);
-  box-shadow: 0 1px 4px #0002;
+  box-shadow: 0 1px 4px var(--j-mode-shadow);
   cursor: default;
 }
 .mode-switch button[aria-pressed="false"]:hover { color: var(--accent); }
@@ -38,9 +38,9 @@
 .collapsed .status-bar .mode-switch.compact { display: flex; }
 .mode-switch.compact button { font-size: inherit; padding: 0; }
 .shell[inert] { visibility: hidden; }
-.jarvis-layer { position: fixed; inset: 0; z-index: 21; overflow: hidden; background: #06101a; }
+.jarvis-layer { position: fixed; inset: 0; z-index: 21; overflow: hidden; background: var(--j-layer); }
 .jarvis-layer > .error-boundary { background: var(--page); height: 100%; }
-.jarvis-loading { height: 100%; display: grid; place-items: center; color: #c3e5f0; }
+.jarvis-loading { height: 100%; display: grid; place-items: center; color: var(--j-loading); }
 .jarvis-mode-notice {
   position: fixed;
   inset: 14px auto auto 50%;
@@ -49,7 +49,7 @@
   padding: 10px 14px;
   background: var(--card-raised);
   color: var(--ink);
-  box-shadow: 0 3px 18px #0004;
+  box-shadow: 0 3px 18px var(--j-notice-shadow);
   border-radius: 10px;
   pointer-events: none;
 }

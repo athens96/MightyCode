@@ -28,6 +28,15 @@ describe('tokens', () => {
     expect(sheet).toContain(`--space-md:${tokens.metrics.spacing.md}px;`);
   });
 
+  it('keeps the Jarvis dashboard, loading layer and voice controls dark in either code theme', () => {
+    const shared = tokenStyleSheet().split('}')[0];
+    expect(shared).toContain('--j-layer:#06101a;');
+    expect(shared).toContain('--j-text:#e5f3ff;');
+    expect(shared).toContain('--j-accent:#69e4fa;');
+    expect(shared).toContain('--j-send-ink:#06121d;');
+    expect(shared).toContain('--j-talk-active:#105557;');
+  });
+
   it('carries the popup standard and the settings window from the fixture', () => {
     const sheet = tokenStyleSheet();
     const { dialog, settings } = tokens.metrics;
