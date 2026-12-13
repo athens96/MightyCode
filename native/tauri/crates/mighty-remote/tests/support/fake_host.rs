@@ -29,6 +29,8 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use super::desk::Temp;
+
 pub const KEY: &str = "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk";
 
 pub fn fixtures() -> PathBuf {
@@ -331,7 +333,6 @@ pub fn resolve_local(store: &SharedStore, id: &str) -> Result<Workspace, String>
 
 /// C# `HostFixture`.
 pub struct HostFixture {
-    pub directory: PathBuf,
     pub store: SharedStore,
     pub shared: Workspace,
     pub private: Workspace,
@@ -339,6 +340,7 @@ pub struct HostFixture {
     pub host: RemoteHost,
     pub runner: Arc<Mutex<Option<Arc<FakeRunner>>>>,
     pub network: FakeNetwork,
+    _directory: Temp,
 }
 
 impl HostFixture {
@@ -348,7 +350,6 @@ impl HostFixture {
 
     pub async fn dispose(self) {
         self.host.dispose().await;
-        let _ = std::fs::remove_dir_all(&self.directory);
     }
 }
 
@@ -375,7 +376,8 @@ pub struct MakeHost {
 
 /// C# `MakeHost`: a store with a shared and a private local workspace and a remote one, and a host over it on loopback.
 pub async fn make_host(make: MakeHost) -> HostFixture {
-    let directory = temp("host");
+    let root = Temp::new("remote-host");
+    let directory = root.path();
     let mut store = Store::new(directory.join("host"), None, true);
     store.load(&Locale::new("en")).unwrap();
     std::fs::create_dir_all(directory.join("project")).unwrap();
@@ -427,7 +429,7 @@ pub async fn make_host(make: MakeHost) -> HostFixture {
     };
     let host = if tunnel { RemoteHost::new_ssh_tunnel(options) } else { RemoteHost::new(options) };
     *host_cell.lock().unwrap() = Some(host.clone());
-    HostFixture { directory, store, shared, private: hidden, remote, host, runner, network }
+    HostFixture { store, shared, private: hidden, remote, host, runner, network, _directory: root }
 }
 
 /// C# `Raw(port, head, body, address)`: one raw exchange; "" for a peer cut off at accept.
@@ -547,9 +549,13 @@ impl Collected {
 /// C# `ClientStore()`: a loaded store in a folder of its own, shared with the client's approvals.
 pub fn client_store() -> (SharedStore, PathBuf) {
     let directory = temp("client");
-    let mut store = Store::new(directory.clone(), None, true);
+    (client_store_in(&directory), directory)
+}
+
+pub fn client_store_in(directory: &Path) -> SharedStore {
+    let mut store = Store::new(directory.to_path_buf(), None, true);
     store.load(&Locale::new("en")).unwrap();
-    (Arc::new(Mutex::new(store)), directory)
+    Arc::new(Mutex::new(store))
 }
 
 /// The store's `ApproveRemote` as the client calls it.

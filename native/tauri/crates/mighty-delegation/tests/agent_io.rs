@@ -3,6 +3,9 @@
 //! of saved state. (0.5 has no open_url prompt, C#'s AgentWebOpenVerification: a page opens in the default browser.) The pipe checks run over the in-memory transport on
 //! every OS, over the real named pipe on Windows and over the real Unix socket on the Mac (M-C, with the Swift socket checks).
 
+#[cfg(target_os = "macos")]
+mod delegation_io;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -295,33 +298,22 @@ async fn authenticated_pipe_rejects_revocation_on_the_named_pipe() {
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn authenticated_pipe_rejects_revocation_on_the_unix_socket() {
-    let (listener, connector) = mac::transport("revocation");
+    let (listener, connector) = delegation_io::os_transport();
     authenticated_pipe_rejects_revocation_over(listener, connector).await;
 }
 
-/// The Mac's socket checks (M-C), each over a profile folder of its own under `/tmp` (Swift's `shortTemporaryDirectory`).
+/// The Mac's socket checks (M-C), each over a short profile folder of its own.
 #[cfg(target_os = "macos")]
 mod mac {
     use std::os::unix::fs::PermissionsExt as _;
-    use std::path::PathBuf;
 
+    use delegation_io::socket::TestListener;
     use mighty_delegation::agent_io::server::{TERMINAL_FAILURE, UNKNOWN_TOKEN_MESSAGE};
     use mighty_delegation::request::DelegationResponse;
     use mighty_platform_macos::agent_io::{UnixSocketConnector, UnixSocketListener, socket_path};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use super::*;
-
-    pub fn folder(name: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
-        let folder = PathBuf::from(format!("/tmp/mc-io-{name}-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        folder
-    }
-
-    pub fn transport(name: &str) -> (Arc<dyn AgentIoListener>, Arc<dyn AgentIoConnector>) {
-        (Arc::new(UnixSocketListener::new(&folder(name))), Arc::new(UnixSocketConnector))
-    }
 
     fn mode(path: &std::path::Path) -> u32 {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
@@ -340,9 +332,10 @@ mod mac {
     /// the socket is gone and a call fails.
     #[tokio::test(flavor = "multi_thread")]
     async fn socket_is_private_resolves_tokens_to_their_pane_and_is_removed_on_stop() {
-        let profile = folder("private");
+        let listener = TestListener::new();
+        let profile = listener.profile().to_path_buf();
         let seen = Arc::new(Mutex::new(vec![]));
-        let io = AgentIo::start(Arc::new(UnixSocketListener::new(&profile)), Arc::new(Owner(seen.clone()))).unwrap();
+        let io = AgentIo::start(Arc::new(listener), Arc::new(Owner(seen.clone()))).unwrap();
         let socket = io.name().to_string();
         assert_eq!(socket, socket_path(&profile, &std::env::temp_dir()).to_string_lossy(), "the profile's socket");
         assert_eq!(io.transport(), McpTransport::UnixSocket);
@@ -370,16 +363,33 @@ mod mac {
         io.close().await;
         assert!(!path.exists(), "the socket is removed on stop");
         assert!(connector.connect(&socket, Duration::from_millis(200)).await.is_err(), "nothing answers once stopped");
-        let _ = std::fs::remove_dir_all(&profile);
+        drop(io);
+        assert!(!profile.try_exists().unwrap(), "the listener released its empty test profile");
+    }
+
+    #[test]
+    fn dropping_the_test_listener_leaves_a_replacement_socket_running() {
+        let listener = TestListener::new();
+        let profile = listener.profile().to_path_buf();
+        let name = listener.bind().unwrap();
+        listener.close();
+        let replacement = UnixSocketListener::new(&profile);
+        assert_eq!(replacement.bind().unwrap(), name);
+        drop(listener);
+        let connection = std::os::unix::net::UnixStream::connect(&name);
+        replacement.close();
+        std::fs::remove_dir(profile).unwrap();
+        connection.expect("the new listener still serves the same name");
     }
 
     /// `AgentIOMCPServerTests.swift:355 "socketDropsAMessageOverOneMegabyteAndKeepsServing"`: a line over 1 MiB is dropped with its
     /// connection, unanswered and unhandled, and the next call is served.
     #[tokio::test(flavor = "multi_thread")]
     async fn socket_drops_a_message_over_one_megabyte_and_keeps_serving() {
-        let profile = folder("large");
+        let listener = TestListener::new();
+        let profile = listener.profile().to_path_buf();
         let seen = Arc::new(Mutex::new(vec![]));
-        let io = AgentIo::start(Arc::new(UnixSocketListener::new(&profile)), Arc::new(Owner(seen.clone()))).unwrap();
+        let io = AgentIo::start(Arc::new(listener), Arc::new(Owner(seen.clone()))).unwrap();
         let socket = io.name().to_string();
         let a = io.bind("a", "w", &profile.to_string_lossy(), "claude", &executable("app")).unwrap();
         let mut raw = tokio::net::UnixStream::connect(&socket).await.unwrap();
@@ -394,13 +404,12 @@ mod mac {
         let served = read_latest(&UnixSocketConnector, &socket, &a.environment()[TOKEN_KEY]).await;
         assert_eq!(served["result"]["owner"], "a", "the next call is served");
         io.close().await;
-        let _ = std::fs::remove_dir_all(&profile);
     }
 
     /// "Agent IO revocation cancels queued authenticated calls", over the Mac's Unix socket.
     #[tokio::test(flavor = "multi_thread")]
     async fn revocation_cancels_authenticated_queued_request_on_the_unix_socket() {
-        let (listener, connector) = transport("queued");
+        let (listener, connector) = delegation_io::os_transport();
         revocation_cancels_queued_over(listener, connector).await;
     }
 }

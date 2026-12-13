@@ -1,6 +1,6 @@
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use mighty_platform::BoxFuture;
@@ -9,14 +9,8 @@ use mighty_remote::push::hub::{PushHub, PushSeams};
 use mighty_remote::push::progress::{LiveProgress, LiveProgressSnapshot, PHASE_ANALYZING, PHASE_VERIFYING, PHASE_WORKING};
 use mighty_remote::push::transport::{PushOutcome, PushSendRequest, PushTransport};
 use serde_json::json;
+use support::desk::Temp;
 use support::fake_relay::FileStore;
-
-fn temp(name: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let path = std::env::temp_dir().join(format!("push-progress-review-{name}-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&path).unwrap();
-    path
-}
 
 fn paired(directory: &Path) -> (Arc<Identity>, String) {
     let identity = Arc::new(Identity::load_or_create(Arc::new(FileStore(directory.to_path_buf())), true).unwrap());
@@ -68,8 +62,8 @@ fn snap(id: &str, phase: &str) -> LiveProgressSnapshot {
 
 #[tokio::test]
 async fn a_failing_relay_gets_no_more_live_posts_than_the_budget_in_ten_minutes() {
-    let directory = temp("retry");
-    let (identity, client) = paired(&directory);
+    let directory = Temp::new("push-progress-review-retry");
+    let (identity, client) = paired(directory.path());
     let transport = Arc::new(FlakyRelay::default());
     let clock = Arc::new(Mutex::new(1_760_000_000_000i64));
     let c = clock.clone();

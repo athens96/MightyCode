@@ -525,12 +525,14 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         /// A private folder (0700) under the temp dir, canonical (`/var` is `/private/var` on the Mac).
-        fn folder(name: &str) -> PathBuf {
-            let dir = std::env::temp_dir().join(format!("mighty-resume-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-            std::fs::canonicalize(dir).unwrap()
+        fn folder(name: &str) -> (tempfile::TempDir, PathBuf) {
+            let dir = tempfile::Builder::new()
+                .prefix(&format!("mighty-resume-{name}-"))
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap();
+            let path = dir.path().canonicalize().unwrap();
+            (dir, path)
         }
 
         fn executable(dir: &Path, name: &str, body: &str) -> PathBuf {
@@ -547,12 +549,12 @@ mod tests {
 
         #[test]
         fn a_program_is_checked_hashed_and_its_restore_line_quoted() {
-            let bin = folder("bin");
+            let (_bin, bin) = folder("bin");
             if !private_chain(&bin) {
                 return;
             }
             let program = executable(&bin, "codex", "#!/bin/sh\n");
-            let project = folder("project");
+            let (_project, project) = folder("project");
             let work = project.join("it's here");
             std::fs::create_dir_all(&work).unwrap();
             let sent = ResumeCommand {
@@ -589,7 +591,7 @@ mod tests {
 
         #[test]
         fn programs_inside_the_project_or_writable_or_odd_are_refused() {
-            let project = folder("inside");
+            let (_project, project) = folder("inside");
             if !private_chain(&project) {
                 return;
             }
@@ -598,7 +600,7 @@ mod tests {
             let inside = executable(&project.join("sub/bin"), "codex", "x");
             assert_eq!(check_program(&inside, &[project.join("sub")]), Err(Refusal::InProject), "inside the git work tree");
 
-            let bin = folder("odd");
+            let (_bin, bin) = folder("odd");
             let named = executable(&bin, "not-codex", "x");
             assert_eq!(check_program(&named, &[]), Err(Refusal::Name));
             let plain = bin.join("codex");
@@ -606,13 +608,13 @@ mod tests {
             assert_eq!(check_program(&plain, &[]), Err(Refusal::NotExecutable));
             std::fs::remove_file(&plain).unwrap();
             let target = executable(&bin, "codex-real", "x");
-            let link_dir = folder("link");
+            let (_link, link_dir) = folder("link");
             std::os::unix::fs::symlink(&target, link_dir.join("codex")).unwrap();
             assert_eq!(check_program(&link_dir.join("codex"), &[]), Err(Refusal::NotCanonical));
             assert_eq!(check_program(Path::new("codex"), &[]), Err(Refusal::NotAbsolute));
             assert_eq!(check_program(&bin.join("codex-missing"), &[]), Err(Refusal::Missing));
 
-            let open = folder("open");
+            let (_open, open) = folder("open");
             let program = executable(&open, "codex", "x");
             std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
             assert_eq!(check_program(&program, &[]), Err(Refusal::WritableFolder));

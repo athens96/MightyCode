@@ -24,13 +24,62 @@ pub fn os_transport() -> (Arc<dyn AgentIoListener>, Arc<dyn AgentIoConnector>) {
 /// The OS's own Agent IO transport: Windows' named pipe, the Mac's Unix socket (M-C) in a fresh profile folder of its own.
 #[cfg(target_os = "macos")]
 pub fn os_transport() -> (Arc<dyn AgentIoListener>, Arc<dyn AgentIoConnector>) {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos();
-    let profile = std::env::temp_dir().join(format!("mighty-io-{}-{nanos}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
-    (
-        Arc::new(mighty_platform_macos::agent_io::UnixSocketListener::new(&profile)),
-        Arc::new(mighty_platform_macos::agent_io::UnixSocketConnector),
-    )
+    (Arc::new(socket::TestListener::new()), Arc::new(mighty_platform_macos::agent_io::UnixSocketConnector))
+}
+
+#[cfg(target_os = "macos")]
+pub mod socket {
+    use std::os::unix::fs::DirBuilderExt;
+    use std::path::{Path, PathBuf};
+
+    use mighty_platform::{AgentIoConnection, AgentIoListener, BoxFuture, McpTransport, Result};
+    use mighty_platform_macos::agent_io::{UnixSocketListener, fits};
+
+    /// The server's accept tasks can outlive the test on failure. Keep their profile with the listener.
+    pub struct TestListener {
+        inner: UnixSocketListener,
+        profile: PathBuf,
+    }
+
+    impl TestListener {
+        pub fn new() -> Self {
+            let name = format!("mighty-io-{:016x}", uuid::Uuid::new_v4().as_u64_pair().0);
+            let mut profile = std::env::temp_dir().join(&name);
+            if !fits(&profile.join("agent-io/io.sock").to_string_lossy()) {
+                profile = PathBuf::from("/tmp").join(name);
+            }
+            let inner = UnixSocketListener::new(&profile);
+            std::fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
+            Self { inner, profile }
+        }
+
+        pub fn profile(&self) -> &Path {
+            &self.profile
+        }
+    }
+
+    impl AgentIoListener for TestListener {
+        fn bind(&self) -> Result<String> {
+            self.inner.bind()
+        }
+        fn accept(&self) -> BoxFuture<'_, Result<AgentIoConnection>> {
+            self.inner.accept()
+        }
+        fn close(&self) {
+            self.inner.close();
+        }
+        fn transport(&self) -> McpTransport {
+            self.inner.transport()
+        }
+    }
+
+    impl Drop for TestListener {
+        fn drop(&mut self) {
+            self.inner.close();
+            // The real listener removes only its own socket. A replacement socket must keep the profile.
+            let _ = std::fs::remove_dir(&self.profile);
+        }
+    }
 }
 
 /// `DelegationSupport.Commit`: a commit id.
