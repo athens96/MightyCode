@@ -1144,6 +1144,7 @@ pub fn register(methods: &mut Registry) {
         Ok(Value::Null)
     });
     methods.add("jarvisSend", jarvis::send);
+    jarvis::chat::register(methods);
     methods.add("botQuickSend", quick_send);
     methods.add("botQuickShortcut", |host: Arc<Host>, args| async move { crate::quick_bot::shortcut(&host, args["enabled"].as_bool()) });
     methods.add("send", |host: Arc<Host>, args| async move {

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use mighty_composer::composer::ComposerState;
 use mighty_core::{
-    model::{AppSnapshot, RunSettings},
+    model::{AppSnapshot, RunSession, RunSettings},
     wire,
 };
 use mighty_run::model::StartRunRequest;
@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, View};
 use crate::panes::{self, DRAFT_LIMIT, PaneUi};
+
+pub(super) mod chat;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -44,9 +46,9 @@ impl Target {
     }
 
     /// The visible destination must match the live pane. Never resolve a missing id through the active pane.
-    fn matches(&self, snapshot: &AppSnapshot) -> bool {
-        let Some(pane) = snapshot.session(&self.pane_id) else { return false };
-        pane.workspace_id() == self.workspace_id
+    fn destination<'a>(&self, snapshot: &'a AppSnapshot) -> Option<&'a RunSession> {
+        let pane = snapshot.session(&self.pane_id)?;
+        (pane.workspace_id() == self.workspace_id
             && snapshot.workspace(&self.workspace_id).is_some_and(|w| w.remote.is_none() && w.ssh.is_none())
             && pane.kind() == "claude"
             && pane.provider() == self.provider
@@ -58,9 +60,13 @@ impl Target {
             && pane.owner_session_id.is_none()
             && pane.compare_member.is_none()
             && pane.mirror.is_none()
-            && pane.ask_target.is_none()
-            && pane.status() != "running"
-            && pane.draft.as_deref().is_none_or(str::is_empty)
+            && pane.ask_target.is_none())
+        .then_some(pane)
+    }
+
+    // A code request reserves the editor. A separate Jarvis question needs only the same destination.
+    fn matches(&self, snapshot: &AppSnapshot) -> bool {
+        self.destination(snapshot).is_some_and(|pane| pane.status() != "running" && pane.draft.as_deref().is_none_or(str::is_empty))
     }
 
     pub(super) fn matches_request(&self, request: &StartRunRequest) -> bool {
