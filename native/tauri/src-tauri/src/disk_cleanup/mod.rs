@@ -895,7 +895,7 @@ mod tests {
         let caches = measure::measure(Path::new(&wt)).caches;
         let offered: Vec<String> = ignored(&git, &wt, caches).await.into_iter().map(|(p, _)| p).collect();
         let _ = std::fs::remove_dir_all(&parent);
-        assert!(offered.iter().any(|p| p.ends_with("/target")), "{offered:?}");
+        assert!(offered.iter().any(|p| Path::new(p).ends_with("target")), "{offered:?}");
         assert!(!offered.iter().any(|p| p.contains("vendor")), "{offered:?}");
     }
 
