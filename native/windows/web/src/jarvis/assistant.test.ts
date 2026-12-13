@@ -216,6 +216,32 @@ it('does not carry an unsubmitted draft into a newly assigned conversation', asy
   expect(call).not.toHaveBeenCalledWith('jarvisSend', expect.anything());
 });
 
+it('leaves an old draft behind if network access changes within the same permission mode', async () => {
+  const agent = pane('one');
+  agent.settings.permissionMode = 'onRequest';
+  const { store, call, type, input, enter } = await mount(agent);
+  await type('stay offline');
+  const online = { ...agent, settings: { ...agent.settings, networkAccess: true, webSearch: 'live' } };
+  await act(async () => store.dispatch({ kind: 'snapshot', snapshot: snapshot(online) }));
+  expect(input().readOnly).toBe(true);
+  expect(input().value).toBe('stay offline');
+  await enter();
+  expect(call).not.toHaveBeenCalledWith('jarvisSend', expect.anything());
+  expect(destinations(store.getState())[0]!.target).toMatchObject({ networkAccess: true, webSearch: 'live' });
+});
+
+it('consumes Escape to cancel the microphone before leaving Jarvis', async () => {
+  const { call } = await mount(pane('one'));
+  await act(async () => {
+    container.querySelector('[data-testid="jarvis-mic"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+  });
+  const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  await act(async () => { document.dispatchEvent(escape); });
+  expect(escape.defaultPrevented).toBe(true);
+  expect(call).toHaveBeenCalledWith('voiceStop', { paneId: expect.stringMatching(/^one:field:jarvis-/), cancel: true });
+  expect(call).not.toHaveBeenCalledWith('jarvisSend', expect.anything());
+});
+
 it('uses an isolated microphone, never auto-sends and cancels when leaving the dashboard', async () => {
   const { input, call, props } = await mount(pane('one'));
   const start = () => act(async () => {

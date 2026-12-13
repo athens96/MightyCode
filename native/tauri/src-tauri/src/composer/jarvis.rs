@@ -4,7 +4,10 @@
 use std::sync::Arc;
 
 use mighty_composer::composer::ComposerState;
-use mighty_core::{model::AppSnapshot, wire};
+use mighty_core::{
+    model::{AppSnapshot, RunSettings},
+    wire,
+};
 use mighty_run::model::StartRunRequest;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -20,6 +23,9 @@ pub(super) struct Target {
     provider: String,
     resume_id: Option<String>,
     permission_mode: String,
+    #[serde(default)]
+    network_access: bool,
+    web_search: Option<String>,
     bot_handle: Option<String>,
 }
 
@@ -31,6 +37,12 @@ struct Request {
 }
 
 impl Target {
+    fn same_access(&self, settings: &RunSettings) -> bool {
+        settings.permission_mode == self.permission_mode
+            && settings.network_access == self.network_access
+            && settings.web_search == self.web_search.as_deref().unwrap_or("default")
+    }
+
     /// The visible destination must match the live pane. Never resolve a missing id through the active pane.
     fn matches(&self, snapshot: &AppSnapshot) -> bool {
         let Some(pane) = snapshot.session(&self.pane_id) else { return false };
@@ -39,7 +51,7 @@ impl Target {
             && pane.kind() == "claude"
             && pane.provider() == self.provider
             && pane.resume_id == self.resume_id
-            && pane.settings.as_ref().is_some_and(|s| s.permission_mode == self.permission_mode)
+            && pane.settings.as_ref().is_some_and(|s| self.same_access(s))
             && pane.bot.as_ref().map(|bot| &bot.handle) == self.bot_handle.as_ref()
             && pane.bot.as_ref().is_none_or(|bot| snapshot.bots_enabled_on() && !bot.is_asleep() && bot.fallback_origin.is_none())
             && pane.parent_session_id.is_none()
@@ -57,7 +69,7 @@ impl Target {
             && request.kind == "claude"
             && request.provider == self.provider
             && request.resume_id == self.resume_id
-            && request.settings.as_ref().is_some_and(|s| s.permission_mode == self.permission_mode)
+            && request.settings.as_ref().is_some_and(|s| self.same_access(s))
             && request.permission_mode_override.as_deref().is_none_or(|mode| mode == "plan")
     }
 
@@ -227,6 +239,8 @@ mod tests {
             |s| s.provider = Some("codex".into()),
             |s| s.resume_id = Some("new".into()),
             |s| s.settings.as_mut().unwrap().permission_mode = "fullAccess".into(),
+            |s| s.settings.as_mut().unwrap().network_access = true,
+            |s| s.settings.as_mut().unwrap().web_search = "live".into(),
             |s| s.status = Some("running".into()),
             |s| s.draft = Some("keep this".into()),
             |s| s.parent_session_id = Some("parent".into()),
@@ -278,6 +292,9 @@ mod tests {
         launch.permission_mode_override = Some("fullAccess".into());
         assert!(!target.matches_request(&launch));
         launch.permission_mode_override = None;
+        launch.settings.as_mut().unwrap().network_access = true;
+        assert!(!target.matches_request(&launch));
+        launch.settings.as_mut().unwrap().network_access = false;
         launch.settings.as_mut().unwrap().permission_mode = "fullAccess".into();
         assert!(!target.matches_request(&launch));
         pane(&mut snapshot).resume_id = Some("second".into());

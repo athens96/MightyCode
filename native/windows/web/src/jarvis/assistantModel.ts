@@ -11,6 +11,8 @@ export interface Target {
   provider: string;
   resumeId?: string;
   permissionMode: string;
+  networkAccess?: boolean;
+  webSearch?: string;
   botHandle?: string;
 }
 
@@ -35,6 +37,8 @@ export function destinations(state: StoreState): Destination[] {
     const target = {
       paneId, workspaceId, provider, permissionMode: session.settings.permissionMode, botHandle: bot?.handle,
       resumeId: session.resumeId || undefined,
+      networkAccess: session.settings.networkAccess || undefined,
+      webSearch: session.settings.webSearch === 'default' ? undefined : session.settings.webSearch,
     };
     const title = bot ? '@' + bot.handle : session.title;
     const label = [providerLabel(provider), workspace.name, title].join(' · ');

@@ -187,7 +187,11 @@ function AssistantField({ onOpenPane, onOpenCode, onActivity, choices, choice, s
           <Icon name="chevron-down" size={12} />
         </label>
         {composer?.pills && choice && <span className="jarvis-assistant-permission" data-elevated={choice.target.permissionMode !== 'manual'}
-          title={composer.pills.permissionHelp}><Icon name={composer.pills.unlocked ? 'lock-open' : 'shield'} size={12} />{composer.pills.permission}</span>}
+          title={composer.pills.permissionHelp}>
+          <Icon name={composer.pills.unlocked ? 'lock-open' : 'shield'} size={12} />{composer.pills.permission}
+          {choice.target.networkAccess && <span role="img" aria-label={t('settings.run.shellNetworkToggle')}
+            title={t('tooltip.runSettings.network')}><Icon name="globe" size={12} /></span>}
+        </span>}
         <button type="button" title={t(choice ? 'jarvis.assistant.open' : 'jarvis.assistant.code')}
           aria-label={t(choice ? 'jarvis.assistant.open' : 'jarvis.assistant.code')}
           onClick={() => choice ? onOpenPane(id) : onOpenCode()}><Icon name="square-arrow-out-up-right" size={15} /></button>
