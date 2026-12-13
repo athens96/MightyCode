@@ -5,7 +5,7 @@
 mod delegation_io;
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
@@ -17,15 +17,13 @@ fn fake(root: &Path, args: &[&str], cwd: &Path) -> Command {
     command
 }
 
-fn folder(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("mighty-fake-claude-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    std::fs::create_dir_all(&path).unwrap();
+fn folder(name: &str) -> tempfile::TempDir {
+    let base = std::env::temp_dir();
     // The Mac's temp folder is under `/var`, which the fake's own working folder reads as `/private/var`: its scripts and transcripts
     // are keyed by that name.
     #[cfg(unix)]
-    let path = std::fs::canonicalize(&path).unwrap();
-    path
+    let base = base.canonicalize().unwrap();
+    tempfile::TempDir::with_prefix_in(format!("mighty-fake-claude-{name}-"), base).unwrap()
 }
 
 /// The project folder name Claude Code gives a working folder (`SessionHistory.ClaudeProjectFolder`).
@@ -40,19 +38,19 @@ fn lines(path: &Path) -> Vec<Value> {
 #[test]
 fn the_fake_says_its_version_and_leaves_the_model_probe() {
     let root = folder("version");
-    let out = fake(&root, &["--version"], &root).output().unwrap();
+    let out = fake(root.path(), &["--version"], root.path()).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "2.1.271 (Claude Code)");
     assert_eq!(out.status.code(), Some(0));
-    let probe = fake(&root, &["--no-session-persistence", "-p", "x"], &root).output().unwrap();
+    let probe = fake(root.path(), &["--no-session-persistence", "-p", "x"], root.path()).output().unwrap();
     assert!(probe.status.success() && probe.stdout.is_empty());
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// A run plays its turn: `initialize` answered, a permission asked and allowed, a file written, a said line and the result; the log
 /// and the transcript where Claude Code keeps them.
 #[test]
 fn the_fake_plays_its_script_over_stream_json() {
-    let root = folder("play");
+    let directory = folder("play");
+    let root = directory.path();
     let work = root.join("work");
     std::fs::create_dir_all(&work).unwrap();
     // The folder as the fake's own current folder names it (macOS's temp folder is /var, a link to /private/var); Windows' canonical
@@ -65,7 +63,7 @@ fn the_fake_plays_its_script_over_stream_json() {
     ]]});
     std::fs::create_dir_all(root.join("scripts")).unwrap();
     std::fs::write(root.join("scripts").join(format!("{}.json", key(&work))), script.to_string()).unwrap();
-    let mut child = fake(&root, &["--input-format", "stream-json", "--permission-prompt-tool", "stdio", "--resume", "s-1"], &work)
+    let mut child = fake(root, &["--input-format", "stream-json", "--permission-prompt-tool", "stdio", "--resume", "s-1"], &work)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -108,7 +106,6 @@ fn the_fake_plays_its_script_over_stream_json() {
     assert_eq!(log[2]["behavior"], "allow");
     let transcript = lines(&root.join("claude-config").join("projects").join(key(&work)).join("s-1.jsonl"));
     assert!(transcript.len() >= 3 && transcript[0]["parentUuid"].is_null() && transcript[1]["parentUuid"] == transcript[0]["uuid"]);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// The delegation server of `--mcp-config` is started with the fake's own environment (the pane's token and pipe) and a scripted
@@ -120,6 +117,7 @@ async fn the_fake_calls_the_delegation_server_on_the_panes_token() {
     use std::time::Duration;
 
     use delegation_io::{Canned, executable, temp};
+    use mighty_delegation::agent_io::binding::AgentIoBinding;
     use mighty_delegation::agent_io::server::{AgentIo, TerminalCall, TerminalHandler};
     use mighty_platform::BoxFuture;
 
@@ -129,12 +127,22 @@ async fn the_fake_calls_the_delegation_server_on_the_panes_token() {
             Box::pin(async { Err(String::new()) })
         }
     }
-    let root = folder("call");
+    // On an early exit, release the config before the server's listener can try to remove its empty socket folder.
+    struct ConfigOnDrop<'a>(&'a AgentIoBinding);
+    impl Drop for ConfigOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.remove_config();
+        }
+    }
+
+    let directory = Arc::new(folder("call"));
+    let root = directory.path();
     let canned = Arc::new(Canned::new(Duration::ZERO));
     let calls = canned.calls.clone();
     let pipe = AgentIo::start(delegation_io::os_transport().0, Arc::new(Nothing)).unwrap();
     let binding = pipe.bind("parent", "ws", &temp(), "claude", &executable()).unwrap();
     binding.connect_delegation(Some(canned), true, "");
+    let _config = ConfigOnDrop(&binding);
     let mut arguments = vec![];
     binding.append_arguments(&mut arguments);
     // The config names the checks' exe, as the app's names MightyCode.exe.
@@ -143,11 +151,11 @@ async fn the_fake_calls_the_delegation_server_on_the_panes_token() {
         .replace(&executable().replace('\\', "\\\\"), &env!("CARGO_BIN_EXE_mighty-delegation-fake").replace('\\', "\\\\"));
     let script = json!({"turns": [[{"call": "delegate", "arguments": {"task": "Write it", "mode": "plan"}}, {"say": "Delegated."}]]});
     std::fs::create_dir_all(root.join("scripts")).unwrap();
-    std::fs::write(root.join("scripts").join(format!("{}.json", key(&root))), script.to_string()).unwrap();
-    let root_for = root.clone();
+    std::fs::write(root.join("scripts").join(format!("{}.json", key(root))), script.to_string()).unwrap();
+    let root_for = directory.clone();
     let environment = binding.environment();
     let finished = tokio::task::spawn_blocking(move || {
-        let mut child = fake(&root_for, &["--mcp-config", &config], &root_for)
+        let mut child = fake(root_for.path(), &["--mcp-config", &config], root_for.path())
             .envs(environment)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -178,9 +186,9 @@ async fn the_fake_calls_the_delegation_server_on_the_panes_token() {
     assert_eq!(result["message"]["content"][0]["is_error"], false, "{result}");
     let recorded = calls.lock().unwrap().clone();
     assert!(recorded.len() == 1 && recorded[0].0.tool == "delegate" && recorded[0].1.pane_id == "parent", "the call reached the app");
-    let log = lines(&root.join("logs").join(format!("{}.jsonl", key(&root))));
+    let log = lines(&root.join("logs").join(format!("{}.jsonl", key(root))));
     let mcp = log.iter().find(|e| e["event"] == "mcp").unwrap();
     assert_eq!(mcp["tools"].as_array().unwrap().len(), 6, "the six tools: {mcp}");
     pipe.close().await;
-    let _ = std::fs::remove_dir_all(root);
+    assert!(!Path::new(&arguments[1]).try_exists().unwrap(), "the server released its MCP config");
 }

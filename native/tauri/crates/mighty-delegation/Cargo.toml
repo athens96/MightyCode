@@ -54,6 +54,7 @@ features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "
 mighty-platform-macos.workspace = true
 
 [dev-dependencies]
+tempfile = "3.27"
 tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros", "io-util"] }
 
 # W7 Step 0 lists the parts' dependencies before their code uses them; this table goes once every one is used.

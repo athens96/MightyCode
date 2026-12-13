@@ -21,7 +21,7 @@ getrandom = "0.4"
 tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = "3.27"
 tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros"] }
 # The service half of the shell-status and shell-block checks: the light update goes through the run service.
 mighty-run.workspace = true
