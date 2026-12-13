@@ -143,10 +143,14 @@ struct Directory(PathBuf);
 impl Directory {
     fn new() -> Result<Self, Error> {
         let path = std::env::temp_dir().join(format!("mighty-jarvis-{}", uuid::Uuid::new_v4().simple()));
-        let mut dir = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
-        dir.create(&path).map_err(|_| Error::Unavailable)?;
+        let created = {
+            use std::os::unix::fs::DirBuilderExt as _;
+            std::fs::DirBuilder::new().mode(0o700).create(&path)
+        };
+        #[cfg(not(unix))]
+        let created = std::fs::create_dir(&path);
+        created.map_err(|_| Error::Unavailable)?;
         Ok(Self(path))
     }
 }
