@@ -143,7 +143,10 @@ struct Directory(PathBuf);
 impl Directory {
     fn new() -> Result<Self, Error> {
         let path = std::env::temp_dir().join(format!("mighty-jarvis-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir(&path).map_err(|_| Error::Unavailable)?;
+        let mut dir = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+        dir.create(&path).map_err(|_| Error::Unavailable)?;
         Ok(Self(path))
     }
 }
@@ -198,7 +201,20 @@ fn request(
         return Err(Error::Unsupported);
     }
     request.env.insert("PWD".into(), directory.to_string_lossy().into_owned());
-    for key in ["OLDPWD", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDE_CODE_REMOTE", "CODEX_THREAD_ID"] {
+    for key in mighty_run::model::PANE_ENVIRONMENT_KEYS.into_iter().chain([
+        "OLDPWD",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "CLAUDE_CODE_REMOTE",
+        "CODEX_THREAD_ID",
+        "MIGHTY_CLAUDE_BRIDGE_URL",
+        "MIGHTY_CLAUDE_BRIDGE_TOKEN",
+        "MIGHTY_CLAUDE_RUN_ID",
+        "MIGHTY_CLAUDE_ACTIVITY",
+        "MIGHTY_CLAUDE_GRAPH",
+        "MIGHTY_CLAUDE_USAGE",
+    ]) {
         request.env.remove(key);
         request.env_remove.push(key.to_owned());
     }
@@ -425,7 +441,14 @@ mod tests {
             let dir = Directory::new().unwrap();
             let binary = dir.0.join("claude");
             let args = arguments("claude", "opus").unwrap();
-            let env = BTreeMap::from([("CODEX_THREAD_ID".into(), "old".into()), ("GIT_DIR".into(), "repo".into())]);
+            let env = BTreeMap::from([
+                ("CODEX_THREAD_ID".into(), "old".into()),
+                ("GIT_DIR".into(), "repo".into()),
+                ("MIGHTY_CLAUDE_BRIDGE_TOKEN".into(), "private".into()),
+                ("MIGHTY_WORKSPACE_FOLDER".into(), "workspace".into()),
+            ]);
+            #[cfg(unix)]
+            assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&dir.0).unwrap().permissions()) & 0o077, 0);
             let launch = request(&NeverSpawn, &binary, &args, &dir.0, &env).unwrap();
             assert_eq!(launch.program, binary);
             assert_eq!(launch.args, args);
