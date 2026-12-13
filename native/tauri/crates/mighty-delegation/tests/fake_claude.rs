@@ -6,7 +6,7 @@ mod delegation_io;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
 
@@ -15,6 +15,27 @@ fn fake(root: &Path, args: &[&str], cwd: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_mighty-delegation-fake"));
     command.arg("--fake-claude").arg(root).args(args).current_dir(cwd);
     command
+}
+
+/// Reap the test's own process before its working folder goes away, including on a failed assertion or timeout.
+struct FakeChild(Child);
+
+impl FakeChild {
+    fn spawn(command: &mut Command) -> (Self, ChildStdin, BufReader<ChildStdout>) {
+        let mut child = Self(command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+        let input = child.0.stdin.take().unwrap();
+        let output = BufReader::new(child.0.stdout.take().unwrap());
+        (child, input, output)
+    }
+}
+
+impl Drop for FakeChild {
+    fn drop(&mut self) {
+        if let Ok(None) = self.0.try_wait() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
 }
 
 fn folder(name: &str) -> tempfile::TempDir {
@@ -63,13 +84,8 @@ fn the_fake_plays_its_script_over_stream_json() {
     ]]});
     std::fs::create_dir_all(root.join("scripts")).unwrap();
     std::fs::write(root.join("scripts").join(format!("{}.json", key(&work))), script.to_string()).unwrap();
-    let mut child = fake(root, &["--input-format", "stream-json", "--permission-prompt-tool", "stdio", "--resume", "s-1"], &work)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut command = fake(root, &["--input-format", "stream-json", "--permission-prompt-tool", "stdio", "--resume", "s-1"], &work);
+    let (mut child, mut input, mut output) = FakeChild::spawn(&mut command);
     let mut send = |message: Value| writeln!(input, "{message}").unwrap();
     send(json!({"type": "control_request", "request_id": "init", "request": {"subtype": "initialize"}}));
     send(json!({"type": "user", "message": {"role": "user", "content": "Do it"}}));
@@ -93,7 +109,7 @@ fn the_fake_plays_its_script_over_stream_json() {
     }
     drop(send);
     drop(input);
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert_eq!(child.0.wait().unwrap().code(), Some(0));
     assert!(seen[0]["type"] == "control_response" && seen[0]["response"]["subtype"] == "success", "initialize answered first");
     assert!(seen.iter().any(|m| m["type"] == "system" && m["subtype"] == "init" && m["session_id"] == "s-1"));
     assert!(seen.iter().any(|m| m["type"] == "user" && m["message"]["content"][0]["content"] == "Edit ran."), "the allowed tool ran");
@@ -135,7 +151,7 @@ async fn the_fake_calls_the_delegation_server_on_the_panes_token() {
         }
     }
 
-    let directory = Arc::new(folder("call"));
+    let directory = folder("call");
     let root = directory.path();
     let canned = Arc::new(Canned::new(Duration::ZERO));
     let calls = canned.calls.clone();
@@ -152,18 +168,10 @@ async fn the_fake_calls_the_delegation_server_on_the_panes_token() {
     let script = json!({"turns": [[{"call": "delegate", "arguments": {"task": "Write it", "mode": "plan"}}, {"say": "Delegated."}]]});
     std::fs::create_dir_all(root.join("scripts")).unwrap();
     std::fs::write(root.join("scripts").join(format!("{}.json", key(root))), script.to_string()).unwrap();
-    let root_for = directory.clone();
-    let environment = binding.environment();
+    // A blocking read can outlive a timeout. Keep the child on this side so dropping it also unblocks the read.
+    let (mut child, mut input, mut output) = FakeChild::spawn(fake(root, &["--mcp-config", &config], root).envs(binding.environment()));
     let finished = tokio::task::spawn_blocking(move || {
-        let mut child = fake(root_for.path(), &["--mcp-config", &config], root_for.path())
-            .envs(environment)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut input = child.stdin.take().unwrap();
         writeln!(input, "{}", json!({"type": "user", "message": {"role": "user", "content": "Delegate"}})).unwrap();
-        let mut output = BufReader::new(child.stdout.take().unwrap());
         let mut messages = vec![];
         let mut line = String::new();
         while output.read_line(&mut line).unwrap() > 0 {
@@ -175,10 +183,19 @@ async fn the_fake_calls_the_delegation_server_on_the_panes_token() {
                 break;
             }
         }
-        drop(input);
-        (child.wait().unwrap().code(), messages)
+        messages
     });
-    let (code, messages) = tokio::time::timeout(Duration::from_secs(60), finished).await.unwrap().unwrap();
+    let (code, messages) = tokio::time::timeout(Duration::from_secs(60), async {
+        let messages = finished.await.unwrap();
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                break (status.code(), messages);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(code, Some(0));
     let init = messages.iter().find(|m| m["subtype"] == "init").unwrap_or_else(|| panic!("no init message: {messages:?}"));
     assert!(init["tools"].as_array().unwrap().iter().any(|t| t == "mcp__mighty-delegation__delegate"), "{init}");
