@@ -18,11 +18,12 @@ const TRACKER_SHORT: Record<string, string> = {
   linear: 'Linear',
   jira: 'Jira',
   gitlab: 'GitLab',
+  mightywork: 'MightyWork',
 };
 
-/** MC-31: the linked-issue chip's text: the key, and the tracker's name for Linear, Jira and GitLab (their keys alone look alike). */
+/** MC-31: the linked-issue chip's text: the key, and the tracker's name for external trackers (their keys alone look alike). */
 export function linkedIssueLabel(linked: LinkedTask): string {
-  return linked.source === 'linear' || linked.source === 'jira' || linked.source === 'gitlab'
+  return linked.source !== 'github' && Object.hasOwn(TRACKER_SHORT, linked.source)
     ? `${TRACKER_SHORT[linked.source]} ${linked.key}`
     : linked.key;
 }

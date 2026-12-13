@@ -17,6 +17,7 @@
 
 .issue-picker-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-xxs);
   padding: var(--space-xxs);
@@ -135,6 +136,13 @@
 
 .issue-picker-auth-row {
   gap: var(--space-xs);
+}
+
+.issue-picker-auth-hint {
+  grid-column: 2;
+  color: var(--ink2);
+  font-size: var(--type-small);
+  overflow-wrap: anywhere;
 }
 
 .issue-picker-token-input {
