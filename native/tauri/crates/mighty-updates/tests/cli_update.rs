@@ -60,7 +60,6 @@ async fn missing_cli_is_skipped() {
         installation.method == "missing" && !installation.can_update && installation.version.is_none(),
         "inspect must report the missing install"
     );
-    let _ = std::fs::remove_dir_all(home);
 }
 
 /// A native Claude install is updated with Claude Code's own update command.
@@ -110,7 +109,6 @@ async fn native_claude_uses_its_own_update_command() {
         Some("2.1.270 → 2.1.271"),
         "the version line must be {{before}} → {{after}}"
     );
-    let _ = std::fs::remove_dir_all(home);
 }
 
 #[cfg(windows)]
@@ -169,7 +167,6 @@ async fn winget_upgrades_exactly_the_package_it_found() {
     assert!(!update.iter().any(|a| a == "--all" || a == "install"), "winget must never upgrade everything or install anything new");
     assert_eq!(update_executables(&runner), vec![text(&winget)], "winget itself must run the upgrade");
     assert_eq!(CliUpdateService::version_change(&result), None, "an unchanged version shows no version line");
-    let _ = std::fs::remove_dir_all(home);
 }
 
 /// The npm plan updates only the official package, in the prefix it is already installed in, through Node and npm's own cli
@@ -226,7 +223,6 @@ async fn npm_updates_only_the_official_package_in_its_prefix() {
     );
     assert_eq!(update_executables(&runner), vec![text(&node)], "npm must run through Node, never a shell");
     assert_eq!(update.iter().filter(|a| a.ends_with("@latest")).count(), 1, "exactly one package may be named");
-    let _ = std::fs::remove_dir_all(home);
 }
 
 /// A prerelease npm channel is reported as skipped with the macOS sentence and is never changed.
@@ -247,7 +243,6 @@ async fn prerelease_npm_channel_is_skipped() {
     assert!(result.status == "skipped" && result.method == "npm", "a prerelease channel must be skipped: {result:?}");
     assert_eq!(result.detail, strings::detail_npm_prerelease(), "the skipped sentence must be the macOS one");
     assert!(updates(&runner).is_empty(), "a prerelease channel must not be changed");
-    let _ = std::fs::remove_dir_all(home);
 }
 
 /// An install method the app does not recognise is skipped, not guessed at.
@@ -266,7 +261,6 @@ async fn unknown_install_method_is_skipped() {
     );
     assert_eq!(result.detail, strings::detail_unknown_method(), "the unknown-method sentence must be the macOS one");
     assert!(updates(&runner).is_empty(), "an unrecognised install must not be touched");
-    let _ = std::fs::remove_dir_all(home);
 }
 
 /// A failing installer is reported as failed with the exit code, and its diagnostic output is bounded and control-character free.
@@ -302,7 +296,6 @@ async fn failing_installer_is_reported_with_bounded_output() {
         "control characters must not reach the details view"
     );
     assert!(result.output.ends_with("tail\n권한이 없습니다."), "the tail of the output must be kept");
-    let _ = std::fs::remove_dir_all(home);
 }
 
 /// One update at a time: a second request reports busy, cancel stops the running installer, and closing the app refuses new work.
@@ -349,7 +342,6 @@ async fn second_request_is_busy_and_cancel_stops_the_run() {
         "closing the app must refuse new updates"
     );
     gate.set();
-    let _ = std::fs::remove_dir_all(home);
 }
 
 /// The start-up pass covers every CLI and runs only when the saved switch is a JSON true.
@@ -377,7 +369,6 @@ async fn startup_pass_covers_every_provider_only_when_the_switch_is_on() {
     );
     assert!(results.iter().all(|r| r.status == "skipped"), "nothing installed means every provider is skipped");
     assert!(runner.calls().is_empty(), "the start-up pass must not start anything when no CLI is installed");
-    let _ = std::fs::remove_dir_all(home);
 }
 
 // ── CliUpdateCoordinator ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -874,7 +865,6 @@ async fn opencode_upgrades_itself_open_code1_is_left_to_the_setup_screen_and_her
             && nobody.calls().is_empty(),
         "missing: nothing runs"
     );
-    let _ = std::fs::remove_dir_all(home);
 }
 
 /// Rust only: making the service reads nothing (the app makes it as its run engine attaches, possibly with the state locked); the
@@ -899,7 +889,6 @@ async fn the_environment_is_read_when_an_update_is_planned_not_when_the_service_
     assert_eq!(reads.load(Ordering::SeqCst), 1, "a plan reads the environment once");
     assert_eq!(service.update("codex", &none()).await.method, "missing");
     assert_eq!(reads.load(Ordering::SeqCst), 2, "each plan reads it again");
-    let _ = std::fs::remove_dir_all(home);
 }
 
 /// C#'s `finally`: a run whose updater panics still ends — not updating any more, its finish time set, the listeners told — so the

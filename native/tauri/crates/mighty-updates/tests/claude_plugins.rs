@@ -35,8 +35,8 @@ fn mutated(runner: &FakeRunner) -> bool {
 
 /// A PATH whose only entry holds a file named claude, so discovery finds one candidate; the fake runner answers it.
 fn fixture(runner: &Arc<FakeRunner>, installed: bool) -> (ClaudePluginReader, String, String) {
-    let workspace = temp("claude-workspace");
-    let bin = temp("claude-bin");
+    let workspace = runner.dir("claude-workspace");
+    let bin = runner.dir("claude-bin");
     let mut environment = env(&[&bin]);
     environment.insert("FORCE_AUTOUPDATE_PLUGINS".into(), "1".into());
     let executable = text(&bin.join("claude"));
@@ -48,6 +48,30 @@ fn fixture(runner: &Arc<FakeRunner>, installed: bool) -> (ClaudePluginReader, St
         Arc::new(|path: &str| Path::new(path).is_dir()),
     );
     (reader, text(&workspace), executable)
+}
+
+#[test]
+fn a_plugin_fixture_keeps_its_folders_until_the_reader_drops_even_on_unwind() {
+    let other = temp("runner");
+    let marker = exe(&other, "keep");
+    for interrupt in [false, true] {
+        let (reader, workspace, executable) = fixture(&FakeRunner::new(|_, _| ok("")), true);
+        let workspace = Path::new(&workspace);
+        let bin = Path::new(&executable).parent().unwrap();
+        assert!(workspace.is_dir() && bin.is_dir());
+        let nested = dir(workspace, &["packages", "app"]);
+        exe(&nested, "file");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&*other, nested.join("link")).unwrap();
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _reader = reader;
+            assert!(!interrupt, "simulated test failure");
+        }));
+        assert_eq!(result.is_err(), interrupt);
+        assert!(!workspace.parent().unwrap().exists() && !bin.exists());
+        assert!(marker.is_file());
+    }
 }
 
 fn json(value: &str) -> String {
@@ -96,7 +120,8 @@ fn healthy_default(workspace_path: &str) -> Arc<FakeRunner> {
 #[tokio::test]
 async fn lists_workspace_scopes_and_cached_catalog_without_mutation() {
     korean();
-    let workspace = text(&temp("claude-list"));
+    let workspace_dir = temp("claude-list");
+    let workspace = text(&workspace_dir);
     let runner = healthy_default(&workspace);
     let (reader, _, executable) = fixture(&runner, true);
     let snapshot = reader.snapshot(&common::workspace(&workspace), none()).await;
@@ -165,7 +190,8 @@ async fn missing_old_and_empty_are_explained_without_installing() {
     );
     assert!(missing_runner.calls().is_empty(), "a missing CLI starts no process");
 
-    let folder = text(&temp("claude-old"));
+    let root = temp("claude-old");
+    let folder = text(&root);
     let old_runner = healthy(&folder, None, MARKETS, "2.1.267 (Claude Code)");
     let (old, _, _) = fixture(&old_runner, true);
     let unsupported = old.snapshot(&workspace(&folder), none()).await;
@@ -202,7 +228,8 @@ async fn malformed_or_oversized_answer_never_becomes_an_empty_list() {
     assert!(support::within_row_caps(r#"{"installed":[],"available":[],"other":[1,2,3]}"#), "other fields are not counted");
 
     korean();
-    let folder = text(&temp("claude-malformed"));
+    let root = temp("claude-malformed");
+    let folder = text(&root);
     for body in ["{broken", "[]", r#"{"installed":[],"available":"wrong"}"#, "", r#"{"available":[]}"#] {
         let runner = healthy(&folder, Some(body.into()), MARKETS, "2.1.271 (Claude Code)");
         let (reader, _, _) = fixture(&runner, true);
@@ -237,7 +264,8 @@ async fn malformed_or_oversized_answer_never_becomes_an_empty_list() {
 #[tokio::test]
 async fn failed_runs_and_timeouts_keep_the_screen_intact() {
     korean();
-    let folder = text(&temp("claude-failed"));
+    let root = temp("claude-failed");
+    let folder = text(&root);
     let ws = workspace(&folder);
 
     let list_failed = FakeRunner::new(|_, args| {
@@ -301,7 +329,8 @@ async fn failed_runs_and_timeouts_keep_the_screen_intact() {
 #[tokio::test(flavor = "multi_thread")]
 async fn second_request_joins_the_running_read() {
     korean();
-    let folder = text(&temp("claude-join"));
+    let root = temp("claude-join");
+    let folder = text(&root);
     let (started, release) = (Signal::new(), Signal::new());
     let runner = healthy_default(&folder);
     let body = listing(&folder, None);
@@ -348,7 +377,8 @@ async fn second_request_joins_the_running_read() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_mac_answers_busy_while_a_read_runs() {
     korean();
-    let folder = text(&temp("claude-busy"));
+    let root = temp("claude-busy");
+    let folder = text(&root);
     let (started, release) = (Signal::new(), Signal::new());
     let runner = healthy_default(&folder);
     let body = listing(&folder, None);
@@ -383,7 +413,8 @@ async fn the_mac_answers_busy_while_a_read_runs() {
 #[tokio::test]
 async fn browser_tabs_filter_search_and_rows_match_macos() {
     korean();
-    let folder = text(&temp("claude-browser"));
+    let root = temp("claude-browser");
+    let folder = text(&root);
     let (reader, _, _) = fixture(&healthy_default(&folder), true);
     let browser = ClaudePluginBrowser::new("claude", workspace(&folder));
     assert_eq!(browser.title(), "Claude 플러그인", "window title");
@@ -441,7 +472,8 @@ async fn browser_tabs_filter_search_and_rows_match_macos() {
 #[tokio::test]
 async fn reload_reads_again_and_replaces_the_list() {
     korean();
-    let folder = text(&temp("claude-reload"));
+    let root = temp("claude-reload");
+    let folder = text(&root);
     let runner = healthy_default(&folder);
     let (reader, _, _) = fixture(&runner, true);
     let browser = ClaudePluginBrowser::new("claude", workspace(&folder));

@@ -519,7 +519,8 @@ async fn unattended_exec_questions_wait_for_a_person_and_can_be_cancelled() {
     use mighty_core::model::Workspace;
     use mighty_run::{RunManager, RunManagerOptions};
     common::korean();
-    let dir = common::temp("codex-user-question");
+    let folder = tempfile::TempDir::with_prefix("mighty-run-test-codex-user-question-").unwrap();
+    let dir = folder.path();
     let record = dir.join("fake").to_string_lossy().into_owned();
     let catalog = common::fake_catalog(&["--fake-cli", "codex", &record, "--hold-run"]);
     let workspace = Workspace { id: Some("workspace".into()), path: Some(dir.to_string_lossy().into_owned()), ..Workspace::default() };
@@ -629,11 +630,12 @@ fn a_form_field_named_password_is_refused() {
     assert!(f.requests().is_empty(), "a password field must be refused");
 }
 
-async fn held_exec_manager(name: &str) -> (Arc<mighty_run::RunManager>, tokio::sync::mpsc::UnboundedReceiver<ToolPermissionRequest>) {
+async fn held_exec_manager(
+    dir: &std::path::Path,
+) -> (Arc<mighty_run::RunManager>, tokio::sync::mpsc::UnboundedReceiver<ToolPermissionRequest>) {
     use mighty_core::model::Workspace;
     use mighty_run::{RunManager, RunManagerOptions};
     common::korean();
-    let dir = common::temp(name);
     let record = dir.join("fake").to_string_lossy().into_owned();
     let catalog = common::fake_catalog(&["--fake-cli", "codex", &record, "--hold-run"]);
     let workspace = Workspace { id: Some("workspace".into()), path: Some(dir.to_string_lossy().into_owned()), ..Workspace::default() };
@@ -659,13 +661,15 @@ async fn held_exec_manager(name: &str) -> (Arc<mighty_run::RunManager>, tokio::s
 
 #[tokio::test(flavor = "multi_thread")]
 async fn ask_user_with_a_null_request_id_opens_the_card() {
-    let (manager, mut rx) = held_exec_manager("ask-user-null-request").await;
+    let folder = tempfile::TempDir::with_prefix("mighty-run-test-ask-user-null-request-").unwrap();
+    let (manager, mut rx) = held_exec_manager(folder.path()).await;
     let m = manager.clone();
     let wait = tokio::spawn(async move {
         m.ask_user("exec-pane", &json!({"questions":[{"title":"Ship?","options":["Preview","Wait"]}],"requestId":null})).await
     });
     let card = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await;
     wait.abort();
+    let _ = wait.await;
     manager.dispose().await;
     assert!(card.is_ok(), "an optional requestId sent as null opens the card");
 }

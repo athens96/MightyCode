@@ -42,6 +42,7 @@ unicode-normalization = "0.1"
 
 [dev-dependencies]
 mighty-composer.workspace = true
+tempfile = "3.27"
 tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros", "io-util"] }
 
 [target.'cfg(windows)'.dev-dependencies]

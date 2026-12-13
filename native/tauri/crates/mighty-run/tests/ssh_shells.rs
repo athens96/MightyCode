@@ -29,8 +29,7 @@ struct Machine {
 
 impl Machine {
     /// `login`: the far side's login shell (a path).
-    fn new(name: &str, login: &Path) -> Machine {
-        let root = common::temp(name);
+    fn new(root: PathBuf, login: &Path) -> Machine {
         let bin = root.join("remote-bin");
         std::fs::create_dir_all(&bin).unwrap();
         let dir = root.join("it's my \"app\"");
@@ -113,9 +112,10 @@ async fn run(launch: &SshLaunch, request: mighty_platform::SpawnRequest) -> (i32
 
 #[tokio::test(flavor = "multi_thread")]
 async fn non_posix_login_shells_run_every_remote_command() {
-    let shells = stand_in_shells(&common::temp("ssh-login-shells"));
+    let folder = tempfile::TempDir::with_prefix("mighty-run-test-ssh-login-shells-").unwrap();
+    let shells = stand_in_shells(folder.path());
     for (index, login) in shells.iter().enumerate() {
-        let machine = Machine::new(&format!("ssh-shell-{index}"), login);
+        let machine = Machine::new(folder.path().join(format!("ssh-shell-{index}")), login);
         let launch = machine.launch();
         let name = login.display().to_string();
 
@@ -174,8 +174,9 @@ async fn non_posix_login_shells_run_every_remote_command() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_run_works_through_a_non_posix_login_shell_and_is_stopped() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let shells = stand_in_shells(&common::temp("ssh-held-shells"));
-    let machine = Machine::new("ssh-held-fish", &shells[0]);
+    let folder = tempfile::TempDir::with_prefix("mighty-run-test-ssh-held-shells-").unwrap();
+    let shells = stand_in_shells(folder.path());
+    let machine = Machine::new(folder.path().join("ssh-held-fish"), &shells[0]);
     let launch = machine.launch();
     let script = mighty_core::ssh::command::run_script(&launch.dir, "mcprobe", &["one".into()], &BTreeMap::new()).unwrap();
     let cat = format!("cd {} || exit 1\nprintf 'ready\\n'; cat; exit 4", mighty_core::ssh::command::quote_dir(&launch.dir));

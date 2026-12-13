@@ -34,8 +34,8 @@ fn mutated(runner: &FakeRunner) -> bool {
 
 /// A PATH whose only entry holds a file named codex; the fake runner answers it.
 fn fixture(runner: &Arc<FakeRunner>, installed: bool) -> (CodexPluginReader, String) {
-    let workspace = temp("codex-workspace");
-    let bin = temp("codex-bin");
+    let workspace = runner.dir("codex-workspace");
+    let bin = runner.dir("codex-bin");
     let executable = text(&bin.join("codex"));
     let reader = CodexPluginReader::with_probes(
         runner.clone(),

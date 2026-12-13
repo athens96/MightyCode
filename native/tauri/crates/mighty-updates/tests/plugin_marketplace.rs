@@ -76,7 +76,7 @@ fn claude_listing(installed_scope: &str, workspace_path: &str) -> String {
 }
 
 fn claude_reader(runner: &Arc<FakeRunner>) -> ClaudePluginReader {
-    let bin = temp("market-claude-bin");
+    let bin = runner.dir("market-claude-bin");
     let executable = text(&bin.join("claude"));
     ClaudePluginReader::with_probes(
         runner.clone(),
@@ -87,7 +87,7 @@ fn claude_reader(runner: &Arc<FakeRunner>) -> ClaudePluginReader {
 }
 
 fn claude(runner: &Arc<FakeRunner>) -> (ClaudePluginReader, Workspace) {
-    (claude_reader(runner), workspace(&text(&temp("market-claude"))))
+    (claude_reader(runner), workspace(&text(&runner.dir("market-claude"))))
 }
 
 /// A claude that answers the version probe and both reads, and hands the mutation to `mutate`.
@@ -152,7 +152,7 @@ fn codex_listing(installed: bool) -> String {
 }
 
 fn codex(runner: &Arc<FakeRunner>) -> (CodexPluginReader, Workspace) {
-    let bin = temp("market-codex-bin");
+    let bin = runner.dir("market-codex-bin");
     let executable = text(&bin.join("codex"));
     let reader = CodexPluginReader::with_probes(
         runner.clone(),
@@ -160,7 +160,7 @@ fn codex(runner: &Arc<FakeRunner>) -> (CodexPluginReader, Workspace) {
         Arc::new(move |path: &str| path == executable),
         Arc::new(|path: &str| Path::new(path).is_dir()),
     );
-    (reader, workspace(&text(&temp("market-codex"))))
+    (reader, workspace(&text(&runner.dir("market-codex"))))
 }
 
 fn codex_help(args: &[&str]) -> Result<CliRunResult, RunError> {
@@ -260,7 +260,8 @@ async fn claude_install_needing_a_command_is_never_approved_here() {
 #[tokio::test]
 async fn claude_install_is_skipped_when_the_scope_already_has_it() {
     korean();
-    let folder = text(&temp("market-skip"));
+    let root = temp("market-skip");
+    let folder = text(&root);
     let runner = claude_runner(|_| ok(INSTALL_OK), Some(claude_listing("local", &folder)), "2.1.271 (Claude Code)");
     let reader = claude_reader(&runner);
     let result = reader.install("fmt@sample", "local", &workspace(&folder), none()).await;
@@ -510,7 +511,8 @@ async fn codex_marketplace_upgrade_runs_only_for_a_registered_git_source() {
 #[test]
 fn window_offers_the_macos_scope_choice_and_controls() {
     korean();
-    let claude = ClaudePluginBrowser::new("claude", workspace(&text(&temp("market-window"))));
+    let claude_dir = temp("market-window");
+    let claude = ClaudePluginBrowser::new("claude", workspace(&text(&claude_dir)));
     assert_eq!(claude.scope(), "local", "Claude starts on the local scope");
     assert_eq!(
         claude.scope_options().into_iter().map(|o| o.label).collect::<Vec<_>>(),
@@ -521,7 +523,8 @@ fn window_offers_the_macos_scope_choice_and_controls() {
     claude.set_scope("user");
     assert_eq!(claude.scope_note(), strings::scope_note_user(), "the user scope explains itself");
 
-    let codex = ClaudePluginBrowser::new(ClaudePluginBrowser::CODEX_PROVIDER, workspace(&text(&temp("market-window-codex"))));
+    let codex_dir = temp("market-window-codex");
+    let codex = ClaudePluginBrowser::new(ClaudePluginBrowser::CODEX_PROVIDER, workspace(&text(&codex_dir)));
     let options = codex.scope_options();
     assert!(
         codex.scope() == "user" && options.len() == 1 && options[0].label == strings::scope_user_option(),
@@ -539,7 +542,8 @@ fn window_offers_the_macos_scope_choice_and_controls() {
 #[tokio::test(flavor = "multi_thread")]
 async fn window_install_shows_progress_cancel_result_and_reloads() {
     korean();
-    let folder = text(&temp("market-install"));
+    let root = temp("market-install");
+    let folder = text(&root);
     // Three plugin-list reads: the snapshot, the operation's re-read before the mutation, and the reload after it.
     let listings = Arc::new(Mutex::new(VecDeque::from([claude_listing("", ""), claude_listing("", ""), claude_listing("local", &folder)])));
     let gate = Signal::new();
@@ -581,7 +585,8 @@ async fn window_install_shows_progress_cancel_result_and_reloads() {
 #[tokio::test(flavor = "multi_thread")]
 async fn window_cancel_stops_the_operation_and_says_so() {
     korean();
-    let folder = text(&temp("market-cancel"));
+    let root = temp("market-cancel");
+    let folder = text(&root);
     let gate = Signal::new();
     let runner = FakeRunner::new(|_, _| ok(""));
     gated_claude(&runner, &gate, true, Arc::new(Mutex::new(VecDeque::new())), claude_listing("", ""));
@@ -614,24 +619,28 @@ async fn window_cancel_stops_the_operation_and_says_so() {
 #[tokio::test]
 async fn window_refuses_a_change_it_cannot_start() {
     korean();
+    let bin = temp("market-refuse-bin");
     let reader: Arc<dyn PluginReader> = Arc::new(ClaudePluginReader::with_probes(
         FakeRunner::new(|_, _| ok("")),
-        env(&[&temp("market-refuse-bin")]),
+        env(&[&bin]),
         Arc::new(|_: &str| false),
         Arc::new(|path: &str| Path::new(path).is_dir()),
     ));
 
-    let cold = ClaudePluginBrowser::new("claude", workspace(&text(&temp("market-cold"))));
+    let cold_dir = temp("market-cold");
+    let cold = ClaudePluginBrowser::new("claude", workspace(&text(&cold_dir)));
     let early = cold.install(&reader, "fmt@sample", &none()).await;
     assert!(early.status == status::FAILED && early.detail == strings::load_list_first(), "a window with no list asks for the list first");
 
-    let empty = ClaudePluginBrowser::new("claude", workspace(&text(&temp("market-empty"))));
+    let empty_dir = temp("market-empty");
+    let empty = ClaudePluginBrowser::new("claude", workspace(&text(&empty_dir)));
     empty.apply(ClaudePluginSnapshot::of(status::READY, strings::detail_no_marketplaces()));
     let nothing = empty.refresh_marketplaces(&reader, &none()).await;
     assert!(nothing.status == status::SKIPPED && nothing.detail == strings::no_refreshable_marketplaces(), "nothing to refresh says so");
     assert!(!empty.can_refresh_marketplaces(), "마켓플레이스 새로고침 is disabled when nothing can be refreshed");
 
-    let ready = ClaudePluginBrowser::new("claude", workspace(&text(&temp("market-ready"))));
+    let ready_dir = temp("market-ready");
+    let ready = ClaudePluginBrowser::new("claude", workspace(&text(&ready_dir)));
     ready.apply(ClaudePluginSnapshot {
         status: status::READY.into(),
         available: vec![ClaudeCatalogPlugin {
@@ -716,7 +725,8 @@ fn copy_matches_macos() {
 async fn the_smoke_drives_the_window_through_a_fake_reader() {
     korean();
     assert_eq!(PluginMarketplaceSmokeOutcome::RESULT_KEY, "pluginMarketplace", "the smoke key is pluginMarketplace");
-    let folder = workspace(&text(&temp("market-smoke")));
+    let smoke_dir = temp("market-smoke");
+    let folder = workspace(&text(&smoke_dir));
     let reader: Arc<dyn PluginReader> = Arc::new(FakeMarketplaceReader::new(claude_snapshot(), false));
     let browser = ClaudePluginBrowser::new("claude", folder.clone());
     browser.apply(reader.snapshot(&folder, none()).await);
@@ -752,7 +762,8 @@ async fn the_smoke_drives_the_window_through_a_fake_reader() {
 async fn the_running_app_owns_the_operations_object() {
     korean();
     let host = Arc::new(FakeProcessHost::default());
-    let real = PluginOperations::installed(host.clone(), Arc::new(FakeShellEnvironment::new(env(&[&temp("market-real-bin")]))));
+    let bin = temp("market-real-bin");
+    let real = PluginOperations::installed(host.clone(), Arc::new(FakeShellEnvironment::new(env(&[&bin]))));
     assert!(real.uses_installed_cli(), "the app's own operations object speaks to the installed CLI");
     assert!(
         matches!(real.reader("claude"), ProviderReader::Claude(_)) && matches!(real.reader("codex"), ProviderReader::Codex(_)),
@@ -767,7 +778,8 @@ async fn the_running_app_owns_the_operations_object() {
     assert_eq!(host.spawned()[0].program, Path::new(&program), "the CLI it was asked for");
 
     let gate = Signal::new();
-    let workspace_path = text(&temp("market-owns"));
+    let workspace_dir = temp("market-owns");
+    let workspace_path = text(&workspace_dir);
     let runner = claude_ok(|_| ok(INSTALL_OK));
     gated_claude(&runner, &gate, false, Arc::new(Mutex::new(VecDeque::new())), claude_listing("", ""));
     let reader = dyn_reader(&claude_reader(&runner));
@@ -817,7 +829,8 @@ async fn a_reserved_gate_refuses_every_other_operation_until_it_is_released() {
     korean();
     let runner = claude_ok(|_| ok(INSTALL_OK));
     let reader = dyn_reader(&claude_reader(&runner));
-    let folder = text(&temp("market-reserve"));
+    let root = temp("market-reserve");
+    let folder = text(&root);
     let operations = PluginOperations::new(runner.clone());
     let browser = ClaudePluginBrowser::new("claude", workspace(&folder));
     browser.apply(reader.snapshot(&workspace(&folder), none()).await);

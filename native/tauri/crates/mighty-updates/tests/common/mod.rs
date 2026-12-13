@@ -5,9 +5,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use mighty_core::model::Workspace;
 use mighty_platform::BoxFuture;
@@ -19,15 +18,21 @@ pub fn korean() {
     mighty_run::strings::set_language("ko");
 }
 
+/// The folder lives as long as this guard, including when a check fails.
+#[must_use = "keep the folder alive while its path is in use"]
+pub struct Temp(tempfile::TempDir);
+
+impl std::ops::Deref for Temp {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        self.0.path()
+    }
+}
+
 /// A new empty folder of this check's own, named in full (CI's temp folder sits under an 8.3 name, `C:\Users\RUNNER~1`).
-pub fn temp(name: &str) -> PathBuf {
-    // The count keeps two checks of one name apart when they read the same clock (tests run in parallel).
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let count = NEXT.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("mighty-updates-test-{name}-{}-{nanos}-{count}", std::process::id()));
-    std::fs::create_dir_all(&path).unwrap();
-    long_path(path)
+pub fn temp(name: &str) -> Temp {
+    Temp(tempfile::TempDir::with_prefix_in(format!("mighty-updates-test-{name}-"), long_path(std::env::temp_dir())).unwrap())
 }
 
 #[cfg(windows)]
@@ -96,6 +101,7 @@ pub type AsyncScript = Arc<dyn Fn(CliCall, CancellationToken) -> BoxFuture<'stat
 
 /// Each C# suite's `FakeRunner`: records every call, refuses a cancelled one, answers from its script.
 pub struct FakeRunner {
+    root: OnceLock<Temp>,
     calls: Mutex<Vec<CliCall>>,
     script: Mutex<SyncScript>,
     asynchronous: Mutex<Option<AsyncScript>>,
@@ -103,7 +109,17 @@ pub struct FakeRunner {
 
 impl FakeRunner {
     pub fn new(script: impl Fn(&str, &[String]) -> Result<CliRunResult, RunError> + Send + Sync + 'static) -> Arc<FakeRunner> {
-        Arc::new(FakeRunner { calls: Mutex::new(Vec::new()), script: Mutex::new(Arc::new(script)), asynchronous: Mutex::new(None) })
+        Arc::new(FakeRunner {
+            root: OnceLock::new(),
+            calls: Mutex::new(Vec::new()),
+            script: Mutex::new(Arc::new(script)),
+            asynchronous: Mutex::new(None),
+        })
+    }
+
+    /// Readers keep the runner alive while they use its PATH and workspace, even after a fixture returns.
+    pub fn dir(&self, name: &str) -> PathBuf {
+        dir(self.root.get_or_init(|| temp("runner")), &[name])
     }
 
     /// C#'s `runner.Async = …`: from now on the calls are answered by `script`.

@@ -34,7 +34,7 @@ async fn the_host_runner_starts_the_cli_through_the_process_host() {
     let request = &host.spawned()[0];
     assert_eq!(request.program, folder.join("claude.exe"), "the full path the caller found");
     assert_eq!(request.args, ["plugin", "list"], "the argument list as it is, never a command line");
-    assert_eq!(request.cwd, folder, "the working folder");
+    assert_eq!(request.cwd, &*folder, "the working folder");
     assert!(request.env["GIT_TERMINAL_PROMPT"] == "0" && request.env["NO_COLOR"] == "1", "the call's variables over NO_COLOR=1");
     assert_eq!(request.env_remove, ["FORCE_AUTOUPDATE_PLUGINS"], "a name the child must not inherit");
     assert!(host.input(0).is_empty() && host.closed(0), "stdin closed at once, the child closed after");
@@ -51,7 +51,8 @@ async fn a_run_past_its_time_is_killed_and_reported_timed_out() {
     let host = Arc::new(FakeProcessHost::default());
     host.push(FakeScript { hang: true, ..FakeScript::default() });
     let runner = HostCliRunner::new(host.clone());
-    let program = text(&temp("runner-timeout").join("claude.exe"));
+    let folder = temp("runner-timeout");
+    let program = text(&folder.join("claude.exe"));
     let result = runner.run(CliCall::new(&program, ["update"], Duration::from_millis(50)), none()).await.unwrap();
     assert!(result.timed_out && result.exit_code == -1, "a slow child is killed and reads -1: {result:?}");
     assert!(host.closed(0), "and closed with everything it started");
@@ -62,7 +63,8 @@ async fn a_cancelled_run_kills_the_child_and_says_cancelled() {
     let host = Arc::new(FakeProcessHost::default());
     host.push(FakeScript { hang: true, ..FakeScript::default() });
     let runner = Arc::new(HostCliRunner::new(host.clone()));
-    let program = text(&temp("runner-cancel").join("claude.exe"));
+    let folder = temp("runner-cancel");
+    let program = text(&folder.join("claude.exe"));
     let cancel = CancellationToken::new();
     let running = {
         let (runner, cancel, program) = (runner.clone(), cancel.clone(), program.clone());
@@ -85,7 +87,8 @@ async fn output_is_kept_to_the_cap_and_never_cut_through_a_character() {
     let host = Arc::new(FakeProcessHost::default());
     host.push(FakeScript { stdout: "abc한글".as_bytes().to_vec(), ..FakeScript::default() });
     let runner = HostCliRunner::new(host.clone()).with_output_cap(5);
-    let program = text(&temp("runner-cap").join("claude.exe"));
+    let folder = temp("runner-cap");
+    let program = text(&folder.join("claude.exe"));
     let result = runner.run(CliCall::new(&program, ["--version"], Duration::from_secs(5)), none()).await.unwrap();
     assert_eq!(result.output, "abc", "5 bytes keep \"abc\" and leave out the cut 한");
     assert_eq!(HostCliRunner::new(host).with_output_cap(0).output_cap(), HostCliRunner::OUTPUT_CAP_BYTES, "0 is the default cap");
@@ -180,7 +183,6 @@ mod real {
         service.cancel().await;
         let cancelled = running.await.unwrap();
         assert!(cancelled.status == "cancelled" && cancelled.detail == strings::detail_cancelled(), "{cancelled:?}");
-        let _ = std::fs::remove_dir_all(home);
     }
 
     /// Windows only: the installs it finds and updates (a native claude.exe, npm under AppData, winget) are Windows'; the Mac's
@@ -232,7 +234,6 @@ mod real {
             ),
             "winget upgraded exactly its package: {recorded:?}"
         );
-        let _ = std::fs::remove_dir_all(home);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -266,7 +267,6 @@ mod real {
                 && l.contains("GIT_TERMINAL_PROMPT=0")),
             "the macOS switches reached every run and FORCE_AUTOUPDATE_PLUGINS none: {seen}"
         );
-        let _ = std::fs::remove_dir_all(home);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -298,6 +298,5 @@ mod real {
         }
         assert!(recorded.contains(&"codex\tplugin\tadd\tfmt@sample\t--json".to_string()), "the install");
         assert!(recorded.contains(&"codex\tplugin\tmarketplace\tupgrade\t--json".to_string()), "the automatic upgrade");
-        let _ = std::fs::remove_dir_all(home);
     }
 }

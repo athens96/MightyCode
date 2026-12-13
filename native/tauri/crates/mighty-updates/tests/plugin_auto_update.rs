@@ -131,7 +131,8 @@ async fn default_preference_and_scheduling() {
 #[tokio::test]
 async fn claude_scope_approval_and_budget() {
     korean();
-    let home = text(&temp("auto-claude"));
+    let home_dir = temp("auto-claude");
+    let home = text(&home_dir);
     let state = answers("[]");
     *state.listing.lock().unwrap() = r#"{"installed":[{"id":"safe@sample","scope":"user"},{"id":"safe@sample","scope":"user"},{"id":"review@sample","scope":"user"},{"id":"project@sample","scope":"project"},{"id":"local@sample","scope":"local"},{"id":"mighty-bridge@sample","scope":"user"}],"available":[]}"#.into();
     *state.mutation.lock().unwrap() = Arc::new(|args, _| {
@@ -169,7 +170,8 @@ async fn claude_scope_approval_and_budget() {
 #[tokio::test(flavor = "multi_thread")]
 async fn codex_marketplaces_and_global_exclusion() {
     korean();
-    let home = text(&temp("auto-codex"));
+    let home_dir = temp("auto-codex");
+    let home = text(&home_dir);
     let git = r#"{"marketplaces":[{"name":"sample","marketplaceSource":{"sourceType":"git","source":"https://example.test/sample"}}]}"#;
     let state = answers(git);
     let entered = Signal::new();

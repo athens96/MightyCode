@@ -60,7 +60,8 @@ fn mutations(runner: &FakeRunner) -> Vec<String> {
 #[tokio::test]
 async fn a_new_machine_gets_the_marketplace_added_and_the_plugin_installed() {
     korean();
-    let home = text(&temp("bundled-new"));
+    let home_dir = temp("bundled-new");
+    let home = text(&home_dir);
     let runner = runner(r#"{"installed":[],"available":[]}"#, "[]", 0);
     let operations = PluginOperations::new(runner.clone());
     let result = operations
@@ -87,7 +88,8 @@ async fn a_new_machine_gets_the_marketplace_added_and_the_plugin_installed() {
 #[tokio::test]
 async fn a_registered_marketplace_is_refreshed_and_an_installed_plugin_updated() {
     korean();
-    let home = text(&temp("bundled-update"));
+    let home_dir = temp("bundled-update");
+    let home = text(&home_dir);
     let runner = runner(
         r#"{"installed":[{"id":"mighty-workflow@mightycode","scope":"user"}],"available":[]}"#,
         r#"[{"name":"mightycode","source":"directory","path":"/somewhere"}]"#,
@@ -114,7 +116,8 @@ async fn a_registered_marketplace_is_refreshed_and_an_installed_plugin_updated()
 #[tokio::test]
 async fn a_failed_install_is_reported_and_a_missing_cli_is_skipped() {
     korean();
-    let home = text(&temp("bundled-fail"));
+    let home_dir = temp("bundled-fail");
+    let home = text(&home_dir);
     let runner = runner(r#"{"installed":[],"available":[]}"#, r#"[{"name":"mightycode","source":"directory"}]"#, 1);
     let operations = PluginOperations::new(runner.clone());
     let result = operations
@@ -130,7 +133,8 @@ async fn a_failed_install_is_reported_and_a_missing_cli_is_skipped() {
     assert_eq!(result.status, "failed");
     assert_eq!(result.failed, ["mighty-workflow"]);
 
-    let empty = text(&temp("bundled-no-cli"));
+    let empty_dir = temp("bundled-no-cli");
+    let empty = text(&empty_dir);
     let none = FakeRunner::new(|_, _| ok(""));
     let missing: ReaderFactory = {
         let (none, empty) = (none.clone(), empty.clone());
@@ -157,7 +161,8 @@ async fn a_failed_install_is_reported_and_a_missing_cli_is_skipped() {
 #[tokio::test]
 async fn bad_names_never_reach_the_cli_and_a_second_operation_is_busy() {
     korean();
-    let home = text(&temp("bundled-names"));
+    let home_dir = temp("bundled-names");
+    let home = text(&home_dir);
     let runner = runner(r#"{"installed":[],"available":[]}"#, "[]", 0);
     let operations = PluginOperations::new(runner.clone());
     let result = operations

@@ -112,10 +112,11 @@ mod common;
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_typed_at_the_cap_keeps_the_archive_chain() {
     use mighty_run::model::{CliCommand, StartRunRequest};
-    let work = common::temp("review-older-log");
+    let root = tempfile::TempDir::with_prefix("mighty-run-test-review-older-log-").unwrap();
+    let work = root.path();
     let folder = work.join("workspace");
     std::fs::create_dir_all(&folder).unwrap();
-    let plugin = common::plugin(&work);
+    let plugin = common::plugin(work);
     let record = work.join("replay");
     let command = CliCommand::new(
         common::fake_text(),

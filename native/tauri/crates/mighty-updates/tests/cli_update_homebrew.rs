@@ -108,7 +108,6 @@ async fn homebrew_uses_actual_cask_or_formula_and_only_named_package() {
         let (runner, _) = versioned(0);
         let other = windows(runner.clone(), env(&[&bin]), &root).update(provider, &none()).await;
         assert!(other.status == "skipped" && other.method == "unknown" && updates(&runner).is_empty(), "{other:?}");
-        let _ = std::fs::remove_dir_all(root);
     }
 }
 
@@ -145,7 +144,6 @@ async fn homebrew_updates_through_the_macs_real_process_host() {
     for name in BREW_SWITCHES {
         assert!(asked.contains(&format!(" {name}=1")), "{name}: {asked}");
     }
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// The Homebrew a Cellar install names but that is not there: recognised, never run.
@@ -160,7 +158,6 @@ async fn a_missing_homebrew_is_named_and_nothing_runs() {
     assert!(result.status == "skipped" && result.method == "brew-formula", "{result:?}");
     assert_eq!(result.detail, ko("settings.cliUpdate.detailBrewRuntimeMissing"));
     assert!(updates(&runner).is_empty());
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// `CLIUpdateTests.swift:73 "nativeClaudeUsesLauncherAndReportsFreshVersion"`: Claude in `~/.local/share/claude/versions` updates
@@ -181,7 +178,6 @@ async fn native_claude_uses_launcher_and_reports_fresh_version() {
     assert_eq!(updates(&runner), vec![strings(&["update"])]);
     let same = service.update("claude", &none()).await;
     assert!(same.status == "current" && same.before_version == same.after_version, "{same:?}");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// `CLIUpdateTests.swift:107 "npmTargetsOfficialPackageAndOriginalPrefixWithPairedNode"`: an npm install is updated by the Node
@@ -232,7 +228,6 @@ async fn npm_targets_official_package_and_original_prefix_with_paired_node() {
         let (runner, _) = versioned(0);
         let other = windows(runner.clone(), env(&[&bin, &npm_bin]), &root).update(provider, &none()).await;
         assert!(other.method != "npm" && updates(&runner).is_empty(), "{other:?}");
-        let _ = std::fs::remove_dir_all(root);
     }
 }
 
@@ -255,7 +250,6 @@ async fn npm_rejects_wrong_manifest_and_preserves_prerelease_channels() {
         let result = mac(runner.clone(), env(&[&bin]), &root).update("codex", &none()).await;
         assert!(result.status == "skipped" && result.method == "npm", "{version}: {result:?}");
         assert!(updates(&runner).is_empty());
-        let _ = std::fs::remove_dir_all(root);
     }
     let (root, package, bin) = fixture("1.0.0");
     package_json(&package, "unrelated-package", "codex", "bin/codex", "1.0.0");
@@ -264,7 +258,6 @@ async fn npm_rejects_wrong_manifest_and_preserves_prerelease_channels() {
     package_json(&package, "@openai/codex", "codex", "../outside.js", "1.0.0");
     assert_eq!(mac(runner.clone(), env(&[&bin]), &root).update("codex", &none()).await.status, "skipped");
     assert!(updates(&runner).is_empty());
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// `CLIUpdateTests.swift:123 "missingUnknownAndUnhealthyInstallationsAreNeverInstalled"`.
@@ -285,7 +278,6 @@ async fn missing_unknown_and_unhealthy_installations_are_never_installed() {
     let unhealthy = FakeRunner::new(|_, _| Ok(CliRunResult::new(7, "", "", false)));
     runnable(&bin, "codex");
     assert_eq!(mac(unhealthy.clone(), env(&[&bin]), &root).update("codex", &none()).await.status, "skipped");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// `CLIUpdateTests.swift:159 "failureDoesNotBlockSubsequentProviderUpdate"`: a failed update says its exit code and keeps the
@@ -306,7 +298,6 @@ async fn failure_does_not_block_subsequent_provider_update() {
     let antigravity = mac(runner.clone(), env(&[&local]), &root).update("gemini", &none()).await;
     assert!(antigravity.status == "updated" && antigravity.method == "native", "{antigravity:?}");
     assert_eq!(updates(&runner), vec![strings(&["update"])]);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// `CLIUpdateTests.swift:185 "antigravityElsewhereIsNeverUpdated"`: an agy outside `~/.local/bin` is left alone, and the detail
@@ -323,7 +314,6 @@ async fn antigravity_elsewhere_is_never_updated() {
     assert!(!inspected.can_update && inspected.version.as_deref() == Some("1.0.0") && inspected.detail.contains("install.sh"));
     assert_eq!(service.update("gemini", &none()).await.status, "skipped");
     assert!(updates(&runner).is_empty());
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// `CLIUpdateTests.swift:173 "piUpdatesItselfWithUpdateSelfWhereverItIsInstalled"`.
@@ -340,7 +330,6 @@ async fn pi_updates_itself_with_update_self_wherever_it_is_installed() {
     let updated = service.update("pi", &none()).await;
     assert!(updated.status == "updated" && updated.after_version.as_deref() == Some("2.0.0"));
     assert_eq!(updates(&runner), vec![strings(&["update", "self"])]);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// Unix only (files there carry execute bits; Windows has none to check): a `brew` that is not executable is no Homebrew to run
@@ -361,7 +350,6 @@ async fn only_executable_files_count() {
     let missing = mac(runner.clone(), env(&[&plain]), &root).update("pi", &none()).await;
     assert_eq!(missing.method, "missing", "{missing:?}");
     assert!(updates(&runner).is_empty());
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// Unix only (a folder link needs no privilege there): Homebrew's `opt/<formula>` is a link to the version's folder in the Cellar, so
@@ -384,5 +372,4 @@ async fn a_linked_folder_on_the_way_is_resolved() {
     let call = runner.calls().into_iter().find(|c| !c.arguments.iter().any(|a| a == "--version")).unwrap();
     let real = text(&std::fs::canonicalize(&brew).unwrap());
     assert!(call.executable == real || format!("/private{}", call.executable) == real, "{} vs {real}", call.executable);
-    let _ = std::fs::remove_dir_all(root);
 }

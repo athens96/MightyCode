@@ -663,7 +663,9 @@ mod real {
         assert_eq!(hold.err(), Some(SummaryError::Timeout), "a run past its time says timeout");
         let silent = summary::run(processes.as_ref(), &fake_claude("silent"), &environment, "x", std::time::Duration::from_secs(30)).await;
         assert_eq!(silent.err(), Some(SummaryError::Output), "no result event reads as unreadable");
-        let missing = mighty_run::model::CliCommand::new(temp("missing").join("no-such-claude.exe").to_string_lossy(), vec![], Some("1"));
+        let folder = tempfile::TempDir::with_prefix("mighty-workmap-missing-").unwrap();
+        let program = folder.path().join("no-such-claude.exe");
+        let missing = mighty_run::model::CliCommand::new(program.to_string_lossy(), vec![], Some("1"));
         let cli = summary::run(processes.as_ref(), &missing, &environment, "x", std::time::Duration::from_secs(30)).await;
         assert_eq!(cli.err(), Some(SummaryError::Cli), "a program that cannot start says cli");
     }

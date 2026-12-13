@@ -2753,6 +2753,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sys-locale",
+ "tempfile",
  "tokio",
  "tokio-native-tls",
  "url",
@@ -2841,6 +2842,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "tokio",
  "tokio-util",
  "unicode-normalization",
@@ -2863,6 +2865,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "tokio",
 ]
 

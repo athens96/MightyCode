@@ -180,10 +180,12 @@ struct Window {
     installs: Arc<Mutex<Vec<String>>>,
     reloads: Arc<Mutex<usize>>,
     refreshes: Arc<Mutex<usize>>,
+    _folder: Temp,
 }
 
 fn window(provider: &str, snapshot: ClaudePluginSnapshot) -> Window {
-    let browser = Arc::new(ClaudePluginBrowser::new(provider, workspace(&text(&temp("view-plugins")))));
+    let folder = temp("view-plugins");
+    let browser = Arc::new(ClaudePluginBrowser::new(provider, workspace(&text(&folder))));
     browser.apply(snapshot);
     let (installs, reloads, refreshes) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(0)), Arc::new(Mutex::new(0)));
     let (i, r, f) = (installs.clone(), reloads.clone(), refreshes.clone());
@@ -208,7 +210,7 @@ fn window(provider: &str, snapshot: ClaudePluginSnapshot) -> Window {
             El::vstack(parts)
         }))),
     );
-    Window { surfaces, browser, installs, reloads, refreshes }
+    Window { surfaces, browser, installs, reloads, refreshes, _folder: folder }
 }
 
 fn rows(tree: &Value, provider: &str) -> usize {

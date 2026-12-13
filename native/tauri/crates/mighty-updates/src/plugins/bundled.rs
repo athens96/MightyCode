@@ -164,11 +164,8 @@ pub fn save_record(path: &Path, installed: &BTreeMap<String, String>) -> io::Res
 mod tests {
     use super::*;
 
-    fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("mighty-bundled-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp(name: &str) -> tempfile::TempDir {
+        tempfile::TempDir::with_prefix(format!("mighty-bundled-{name}-")).unwrap()
     }
 
     fn write(path: &Path, text: &str) {
@@ -193,9 +190,10 @@ mod tests {
 
     #[test]
     fn reads_only_local_plugins_under_the_plugins_folder() {
-        let root = temp("read");
-        marketplace(&root);
-        let market = read(&root).unwrap();
+        let dir = temp("read");
+        let root = dir.path();
+        marketplace(root);
+        let market = read(root).unwrap();
         assert_eq!(market.name, "mightycode");
         assert_eq!(market.plugins, vec![BundledPlugin { name: "mighty-workflow".into(), version: "0.1.0".into() }]);
         assert_eq!(market.plugin_id("mighty-workflow"), "mighty-workflow@mightycode");
@@ -215,10 +213,11 @@ mod tests {
 
     #[test]
     fn copy_takes_the_two_folders_only_and_replaces_the_old_copy() {
-        let root = temp("copy-from");
+        let dir = temp("copy");
+        let root = dir.path().join("from");
         marketplace(&root);
         write(&root.join("README.md"), "not copied");
-        let to = temp("copy-to");
+        let to = dir.path().join("to");
         write(&to.join("stale.txt"), "old");
         copy(&root, &to).unwrap();
         assert!(to.join(".claude-plugin/marketplace.json").is_file());
@@ -230,7 +229,7 @@ mod tests {
     #[test]
     fn record_round_trips_and_a_missing_one_is_empty() {
         let dir = temp("record");
-        let path = dir.join("claude-skills.json");
+        let path = dir.path().join("claude-skills.json");
         assert!(load_record(&path).is_empty());
         let installed = BTreeMap::from([("mighty-workflow".to_string(), "0.1.0".to_string())]);
         save_record(&path, &installed).unwrap();
