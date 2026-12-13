@@ -30,6 +30,8 @@ use crate::methods::{flag, text};
 use crate::panes::{self, DRAFT_LIMIT, ensure};
 use crate::runs;
 
+mod jarvis;
+
 /// `text[..input.MaxLength]`: at most 100,000 UTF-16 units, never half a pair.
 pub fn clamp(text: &str) -> String {
     let mut units = 0;
@@ -339,6 +341,19 @@ async fn send(host: &Arc<Host>, id: &str, second: bool) -> Result<SubmitReceipt,
         (typed, files, ui.submission)
     };
     let (typed, files, submission) = taken;
+    finish_submit(host, id, typed, files, submission, None).await
+}
+
+/// Both editors use the same model refresh, style, permissions, and run service. Only the code editor
+/// takes its draft from PaneUi, so only that editor should restore it on failure or clear it on success.
+async fn finish_submit(
+    host: &Arc<Host>,
+    id: &str,
+    typed: String,
+    files: Vec<RunAttachment>,
+    submission: u64,
+    jarvis: Option<&jarvis::Target>,
+) -> Result<SubmitReceipt, String> {
     // The model list as the CLI has it now comes first: the request takes the pane's model and effort after it (models.rs).
     crate::models::prepare(host, id).await;
     let moot = {
@@ -350,6 +365,7 @@ async fn send(host: &Arc<Host>, id: &str, second: bool) -> Result<SubmitReceipt,
         None
     } else {
         Some(match crate::styles::prepare_submission(host, id, &typed, !files.is_empty()).await {
+            Ok(_) if jarvis.is_some_and(|target| !target.still_ready(host, submission)) => Ok(None),
             Ok(text) => {
                 crate::usage_limit::note_run_origin(id, &text, true);
                 start_run(host, id, &text, files.clone(), None, false, None).await
@@ -364,7 +380,7 @@ async fn send(host: &Arc<Host>, id: &str, second: bool) -> Result<SubmitReceipt,
         ui.view.starting = false;
         ui.dirty = true;
         // A start that did not happen puts the draft back where nothing new was typed, and its attachments beside what was added.
-        if !started && alive {
+        if !started && alive && jarvis.is_none() {
             if ui.view.draft.is_empty() {
                 ui.view.draft = typed.clone();
             }
@@ -384,7 +400,11 @@ async fn send(host: &Arc<Host>, id: &str, second: bool) -> Result<SubmitReceipt,
         Ok(Some((entry, run))) => {
             let moot = view.panes.get(id).is_none_or(|u| u.submission != submission);
             // Only the submitted draft is consumed: a newer draft typed while start was awaiting remains untouched.
-            if !moot && view.panes.get(id).is_some_and(|u| u.view.draft.is_empty()) && view.snapshot.session(id).is_some() {
+            if jarvis.is_none()
+                && !moot
+                && view.panes.get(id).is_some_and(|u| u.view.draft.is_empty())
+                && view.snapshot.session(id).is_some()
+            {
                 change(&mut view, id, |p| RunSession { draft: Some(String::new()), ..p.clone() })?;
             }
             Ok(SubmitReceipt::with_ids("started", entry.as_deref(), run.as_deref()))
@@ -1091,6 +1111,7 @@ pub fn register(methods: &mut Registry) {
         }
         Ok(Value::Null)
     });
+    methods.add("jarvisSend", jarvis::send);
     methods.add("botQuickSend", quick_send);
     methods.add("botQuickShortcut", |host: Arc<Host>, args| async move { crate::quick_bot::shortcut(&host, args["enabled"].as_bool()) });
     methods.add("send", |host: Arc<Host>, args| async move {
