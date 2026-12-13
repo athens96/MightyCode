@@ -251,17 +251,19 @@ async fn the_probe_writes_initialize_once_reads_the_answer_and_closes_its_input(
     use mighty_run::model::CliCommand;
 
     common::korean();
-    let state = common::temp("hermes-probe");
-    let folder = state.file_name().unwrap().to_string_lossy().into_owned();
-    let marker = std::env::temp_dir().join(format!("mighty-hermes-probe-{folder}.marker"));
-    std::fs::write(&marker, "").unwrap();
+    let root = tempfile::TempDir::with_prefix("mighty-run-test-hermes-probe-").unwrap();
+    let working_directory = root.path();
+    let folder = "state";
+    let state = working_directory.join(folder);
+    std::fs::create_dir(&state).unwrap();
+    std::fs::write(working_directory.join(format!("mighty-hermes-probe-{folder}.marker")), "").unwrap();
     let environment: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     let catalog = common::catalog(|_| None);
     let probe = |mode: &str, seconds: f64| {
         let command =
             CliCommand::new(common::fake_text(), vec!["--hermes-acp-cli".into(), state.to_string_lossy().into_owned(), mode.into()], None);
         let (catalog, environment) = (catalog.clone(), environment.clone());
-        async move { accounts::hermes_probe(&catalog, &command, &environment, &std::env::temp_dir(), Duration::from_secs_f64(seconds)).await }
+        async move { accounts::hermes_probe(&catalog, &command, &environment, working_directory, Duration::from_secs_f64(seconds)).await }
     };
     let read = |name: &str| std::fs::read_to_string(state.join(name)).unwrap_or_default();
 
@@ -298,11 +300,9 @@ async fn the_probe_writes_initialize_once_reads_the_answer_and_closes_its_input(
     common::until(|| state.join("silent.closed").exists(), 5_000, "its input closed when the wait ran out").await;
     let nowhere = CliCommand::new(state.join("no-hermes-here").to_string_lossy().into_owned(), vec![], None);
     assert!(
-        accounts::hermes_probe(&catalog, &nowhere, &environment, &std::env::temp_dir(), Duration::from_secs(5)).await.is_none(),
+        accounts::hermes_probe(&catalog, &nowhere, &environment, working_directory, Duration::from_secs(5)).await.is_none(),
         "a Hermes that cannot start"
     );
-    let _ = std::fs::remove_file(&marker);
-    common::remove_when_free(&state).await;
 }
 
 /// C#'s `await using` on the probe's child and on each `hermes config` child: closed, and the close awaited, before the call returns,
