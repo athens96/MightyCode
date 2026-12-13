@@ -475,28 +475,28 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    #[test]
-    fn mac_profile_denies_global_instructions_and_changes_outside_the_scratch_folder() {
+    #[tokio::test]
+    async fn mac_profile_denies_global_instructions_and_changes_outside_the_scratch_folder() {
         if !mighty_run::sandbox::available() {
             return;
         }
         let home = Directory::new().unwrap();
         let scratch = Directory::new().unwrap();
-        let run = |program: &str, path: &Path| {
+        let run = async |program: &str, path: &Path| {
             let request = isolate(SpawnRequest::new(program, [path.to_str().unwrap()], &scratch.0)).unwrap();
-            std::process::Command::new(request.program).args(request.args).current_dir(&scratch.0).output().unwrap()
+            let child = crate::platform::process_host().spawn(request).await.unwrap();
+            collect(child, &[]).await
         };
         let plain = home.0.join("sample.txt");
         std::fs::write(&plain, "sample").unwrap();
-        assert_eq!(run("/bin/cat", &plain).stdout, b"sample");
+        assert_eq!(run("/bin/cat", &plain).await.unwrap(), "sample");
         for name in ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "MEMORY.md", "SKILL.md"] {
             let path = home.0.join(name);
             std::fs::write(&path, "private").unwrap();
-            let output = run("/bin/cat", &path);
-            assert!(!output.status.success() && output.stdout.is_empty());
+            assert_eq!(run("/bin/cat", &path).await, Err(Error::Failed));
         }
         let outside = home.0.join("unexpected");
-        assert!(!run("/usr/bin/touch", &outside).status.success());
+        assert_eq!(run("/usr/bin/touch", &outside).await, Err(Error::Failed));
         assert!(!outside.exists());
     }
 
