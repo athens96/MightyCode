@@ -3,6 +3,7 @@ import { useServices } from '../app/context';
 import { Icon } from '../icons/Icon';
 import { hostCapabilities } from '../slot/host';
 import { usePageOverlay } from '../shell/overlay';
+import { BetaBadge } from '../shell/parts';
 import { holdAutomaticSpeech, isDictating } from '../composer/readAloud';
 import { cancelJarvisCapture, toggleMode, toggleModeEvent } from './mode';
 import './mode.css';
@@ -16,7 +17,7 @@ export function ModeSwitch({ jarvis = false, compact = false }: { jarvis?: boole
     return (
       <button type="button" aria-pressed={current} data-testid={compact ? 'mode-jarvis-compact' : isJarvis ? 'mode-jarvis' : 'mode-code'}
         title={current ? label : label + ' (' + shortcut + ')'} onClick={current ? undefined : toggleMode}>
-        <Icon name={isJarvis ? 'sparkles' : 'code-xml'} size={14} />{label}
+        <Icon name={isJarvis ? 'sparkles' : 'code-xml'} size={14} />{label}{isJarvis && <BetaBadge />}
       </button>
     );
   };

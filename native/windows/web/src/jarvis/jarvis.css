@@ -52,6 +52,7 @@
 .j-brand svg { color: var(--j-accent); filter: drop-shadow(0 0 9px var(--j-brand-glow)); }
 .j-brand strong { font-size: 17px; font-weight: 650; letter-spacing: .23em; }
 .j-brand span { margin-left: 4px; color: var(--j-muted); font-size: var(--j-small); }
+.j-brand .beta-badge { margin-left: 0; color: var(--stop-text); font-size: var(--type-badge); }
 .jarvis .mode-switch {
   --ink: var(--j-accent);
   --ink2: var(--j-muted);

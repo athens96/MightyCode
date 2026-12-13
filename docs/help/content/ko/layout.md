@@ -9,6 +9,8 @@ section: layout
 
 ## 코드 모드와 자비스 모드 {#jarvis}
 
+> 자비스 모드는 {{ui:badge.beta}}입니다. {{ui:jarvis.mode.assistant}} 전환 단추와 자비스 화면의 이름 옆에 베타 표시가 붙고, 동작과 화면이 바뀔 수 있습니다.
+
 처음에는 {{ui:jarvis.mode.code}} 모드가 열립니다. 사이드바 위쪽에서 {{ui:jarvis.mode.assistant}}를 누르거나 {{kbd:⇧⌘J}}(Windows {{kbd:Ctrl+Shift+J}})로 전환하세요. 사이드바가 접혀 있으면 아래 상태 막대에 전환 단추가 있습니다. Mac에서는 전체 화면으로 열립니다. 위쪽에서 {{ui:jarvis.mode.code}}를 누르거나 {{kbd:Esc}}로 돌아오면 열어 둔 창과 초안이 남아 있습니다. 원래 전체 화면이었다면 그대로 유지됩니다.
 
 - **{{ui:jarvis.mac}}**에서 CPU 사용률과 메모리 사용량 추정치, 데이터 볼륨 여유 공간, 가동 시간을 봅니다. CPU는 두 번째 측정부터 표시됩니다. 대시보드를 닫거나 창을 최소화하면 측정을 쉽니다. {{ui:jarvis.schedule}}에는 활성 봇별 다음 일정이 시간순으로 최대 세 개 나옵니다.

@@ -9,6 +9,8 @@ The window has a sidebar on the left and a work area on the right. In the work a
 
 ## Code and Jarvis modes {#jarvis}
 
+> Jarvis mode is a {{ui:badge.beta}}. The {{ui:jarvis.mode.assistant}} switch and the name on the Jarvis screen carry a beta label, and how it works and looks may change.
+
 The app starts in {{ui:jarvis.mode.code}}. Choose {{ui:jarvis.mode.assistant}} above the sidebar or press {{kbd:⇧⌘J}} ({{kbd:Ctrl+Shift+J}} on Windows). If the sidebar is collapsed, use the status bar. On Mac, Jarvis opens full screen. Choose {{ui:jarvis.mode.code}} or press {{kbd:Esc}} to return to the same panes and drafts. A window already in full screen stays there.
 
 - **{{ui:jarvis.mac}}** shows CPU load after the second sample, estimated memory use, free space on the data volume and uptime. Sampling pauses when you close the dashboard or minimize the window. **{{ui:jarvis.schedule}}** lists up to three upcoming jobs, one per active bot.

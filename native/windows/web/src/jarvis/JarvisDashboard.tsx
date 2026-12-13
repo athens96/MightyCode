@@ -7,6 +7,7 @@ import { useChoosePane } from '../shell/Sidebar';
 import { openBotHome } from '../shell/BotHome';
 import { Banners } from '../shell/Chrome';
 import { openNotices } from '../shell/ReportBox';
+import { BetaBadge } from '../shell/parts';
 import { Questions } from './Questions';
 import { JarvisAssistant } from './Assistant';
 import { Core, type Phase } from './Core';
@@ -77,7 +78,7 @@ export default function JarvisDashboard({ blocked, onCode, fullscreen }: Props) 
           <circle cx="16" cy="16" r="9.5" strokeWidth="2" strokeDasharray="12 3" transform="rotate(15 16 16)" />
           <path d="M16 10L18 14L22 16L18 18L16 22L14 18L10 16L14 14Z" fill="currentColor" stroke="none" />
         </svg>
-        <strong>JARVIS</strong><span>Mighty Code</span>
+        <strong>JARVIS</strong><BetaBadge /><span>Mighty Code</span>
       </div>
       <ModeSwitch jarvis />
       <div className="j-actions">

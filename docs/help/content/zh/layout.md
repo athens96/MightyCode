@@ -9,6 +9,8 @@ section: layout
 
 ## 代码与贾维斯模式 {#jarvis}
 
+> 贾维斯模式是{{ui:badge.beta}}功能。{{ui:jarvis.mode.assistant}}切换按钮和贾维斯界面的名称旁带有测试版标记，其行为和界面可能会变化。
+
 启动时默认进入{{ui:jarvis.mode.code}}模式。在侧边栏顶部选择{{ui:jarvis.mode.assistant}}，或按 {{kbd:⇧⌘J}}（Windows 上按 {{kbd:Ctrl+Shift+J}}）。侧边栏折叠时可从状态栏切换。在 Mac 上会全屏打开。点按{{ui:jarvis.mode.code}}或按 {{kbd:Esc}} 返回原来的窗格和草稿。如果原来已全屏，返回时仍为全屏。
 
 - **{{ui:jarvis.mac}}**显示 CPU 使用率、估算的内存用量、数据卷可用空间和运行时间。CPU 使用率从第二次采样开始显示。退出仪表板或最小化窗口后暂停采样。**{{ui:jarvis.schedule}}**按时间列出最多三项即将执行的任务，每个启用的机器人只显示下一项。
