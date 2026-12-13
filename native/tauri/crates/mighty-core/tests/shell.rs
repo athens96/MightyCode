@@ -35,6 +35,7 @@ impl Window {
             now: chrono::Utc::now(),
             error: None,
             resource: None,
+            resource_action: None,
             dialog_open: false,
             shows_dashboard: dashboard,
             attention: &self.attention,

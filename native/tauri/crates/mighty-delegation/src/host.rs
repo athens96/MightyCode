@@ -101,4 +101,9 @@ pub trait DelegationHost: Send + Sync {
         let _ = provider;
         Box::pin(async { DelegationAgentAvailability::Ready })
     }
+    /// GitHub #101: a child of the pane `session_id` was refused because the worktree root's volume is low on space. Called at once,
+    /// never awaited; a host that offers no cleanup keeps this.
+    fn low_disk(&self, session_id: String) {
+        let _ = session_id;
+    }
 }

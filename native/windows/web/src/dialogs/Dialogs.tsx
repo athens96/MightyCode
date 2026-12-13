@@ -10,6 +10,7 @@ import { Icon } from '../icons/Icon';
 import type { DialogRequest, OpenDialog, ResumeRows } from '../shell/types';
 import { GitCreate, NewFolder } from './WorkspaceCreate';
 import { ConversationSearch } from './ConversationSearch';
+import { DiskCleanup } from './DiskCleanup';
 import { Pending } from '../pending/Pending';
 import { DialogLoading, DialogShell } from './DialogShell';
 import { diffLines, newSideLines } from '../pane/worktree';
@@ -336,6 +337,7 @@ function DialogView({ open }: { open: OpenDialog }) {
     case 'paneWorktreeChanges': return <PaneWorktreeChanges id={open.id} dialog={dialog} answer={answer} />;
     case 'paneWorktreeList': return <PaneWorktreeList id={open.id} dialog={dialog} answer={answer} />;
     case 'paneFork': return <PaneFork id={open.id} dialog={dialog} answer={answer} />;
+    case 'diskCleanup': return <DiskCleanup id={open.id} dialog={dialog} answer={answer} />;
   }
 }
 

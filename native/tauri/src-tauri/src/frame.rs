@@ -784,8 +784,11 @@ pub fn register(methods: &mut Registry) {
         text_size(&host, number(&args, "step").unwrap_or(0.0));
         Ok(Value::Null)
     });
-    // The resource banner (C# `resourceBanner`) is not fed yet (shell::Pending): nothing to hide.
-    methods.add("dismissResource", |_host: Arc<Host>, _| async move { Ok(Value::Null) });
+    // GitHub #101: the resource banner says the disk is low (disk_cleanup.rs); closing it hides it until the space is low anew.
+    methods.add("dismissResource", |host: Arc<Host>, _| async move {
+        crate::disk_cleanup::dismiss(&host);
+        Ok(Value::Null)
+    });
     methods.add("renameSession", |host: Arc<Host>, args| async move {
         match id(&args) {
             Some(id) => act(&host, rename_session(&host, &id)).await,

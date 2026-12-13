@@ -133,6 +133,18 @@ async fn mobile_remote_screen_share_switch() {
     assert!(router::extra_capabilities(None, true).is_empty(), "the host's extra capabilities drop screenShare only while it is off");
 }
 
+/// GitHub #101: `/m1/disk-cleanup` is the desktop's to answer (a desk without it is 404), a legacy key-only phone is refused, and an
+/// action the route does not know is refused before the desk hears of it.
+#[tokio::test]
+async fn mobile_disk_cleanup_route_is_guarded() {
+    let world = World::new("mobile-disk-cleanup");
+    assert_eq!(world.route("GET", "/m1/disk-cleanup", None).await.0, 404, "a desk with no cleanup");
+    assert_eq!(world.route("POST", "/m1/disk-cleanup", Some(json!({"action": "apply", "ids": []}))).await.0, 404);
+    assert_eq!(world.route("POST", "/m1/disk-cleanup", Some(json!({"action": "format"}))).await.0, 400, "an unknown action");
+    let legacy = world.from("legacy", "GET", "/m1/disk-cleanup", None).await;
+    assert_eq!(legacy.status, 403, "a legacy key-only phone");
+}
+
 /// MC-113: the 파이프라인 is retired (MobileStructureVerification.cs:158 `RouteSendsTheStructureOnlyWhenAskedAndChanged`, L465, was its
 /// route check). The host no longer advertises `structure`; an older phone's `structure=<tag>` is taken and left unread, and the detail
 /// carries neither the structure nor its tag. A detail over the limit is still refused.

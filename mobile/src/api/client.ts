@@ -43,6 +43,8 @@ import {
   type GuidedRequest,
   type HostInfo,
   type MessageCommandAction,
+  type DiskCleanupApplied,
+  type DiskCleanupScan,
   type MobileAppUpdate,
   type MobileBotAnswer,
   type MobileBots,
@@ -355,6 +357,14 @@ export interface MobileClient {
     confirm?: boolean,
     signal?: AbortSignal,
   ): Promise<MobileAppUpdate>;
+  /** GitHub #101: the desktop's disk cleanup rows ("diskCleanup" capability). */
+  diskCleanupScan(signal?: AbortSignal): Promise<DiskCleanupScan>;
+  /** Removes the chosen rows; what it freed. */
+  diskCleanupApply(ids: string[], signal?: AbortSignal): Promise<DiskCleanupApplied>;
+  /** Pins (keeps) or unpins a row. */
+  diskCleanupPin(id: string, pinned: boolean, signal?: AbortSignal): Promise<{ pinned: boolean }>;
+  /** Asks the panes whose delegation was refused for low disk to try again. */
+  diskCleanupRetry(signal?: AbortSignal): Promise<{ asked: number; failed: string[] }>;
   /** Gives this host the relay push handle and the kinds this phone wants ("push" capability). */
   registerPush(input: { handle: string; kinds: RegisterKind[] }, signal?: AbortSignal): Promise<OkResponse>;
   /** Asks this host to stop pushing to this phone. */
@@ -796,6 +806,14 @@ export function createClient(channel: RelayChannel): MobileClient {
 
     appUpdate: (action, confirm, signal) =>
       request<MobileAppUpdate>('POST', '/m1/app-update', appUpdateBody(action, confirm), signal),
+
+    diskCleanupScan: (signal) => request<DiskCleanupScan>('GET', '/m1/disk-cleanup', undefined, signal),
+    diskCleanupApply: (ids, signal) =>
+      request<DiskCleanupApplied>('POST', '/m1/disk-cleanup', { action: 'apply', ids }, signal),
+    diskCleanupPin: (id, pinned, signal) =>
+      request<{ pinned: boolean }>('POST', '/m1/disk-cleanup', { action: 'pin', id, pinned }, signal),
+    diskCleanupRetry: (signal) =>
+      request<{ asked: number; failed: string[] }>('POST', '/m1/disk-cleanup', { action: 'retry' }, signal),
 
     registerPush: (input, signal) => request<OkResponse>('POST', '/m1/push/register', input, signal),
     unregisterPush: (signal) => request<OkResponse>('POST', '/m1/push/unregister', {}, signal),

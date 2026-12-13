@@ -82,9 +82,17 @@ pub const BOT_CAPABILITIES: &[&str] = &[crate::phone_bots::CAPABILITY];
 /// MC-158 / loopControl: `loops` (list, rounds, pause/resume/stop) and `loopControl` (note, forget, draft, start) (phone_loops.rs).
 pub const LOOP_CAPABILITIES: &[&str] = &[crate::phone_loops::CAPABILITY, crate::phone_loops::CONTROL_CAPABILITY];
 
+/// GitHub #101: `diskCleanup`: `GET`/`POST /m1/disk-cleanup` (disk_cleanup.rs).
+pub const DISK_CLEANUP_CAPABILITIES: &[&str] = &["diskCleanup"];
+
 /// The Tauri host's capabilities beyond the router's baseline: [`EXTRA_CAPABILITIES`] and the later lists.
 fn extra_capabilities() -> impl Iterator<Item = &'static &'static str> {
-    EXTRA_CAPABILITIES.iter().chain(RUN_ACTION_CAPABILITIES.iter()).chain(BOT_CAPABILITIES.iter()).chain(LOOP_CAPABILITIES.iter())
+    EXTRA_CAPABILITIES
+        .iter()
+        .chain(RUN_ACTION_CAPABILITIES.iter())
+        .chain(BOT_CAPABILITIES.iter())
+        .chain(LOOP_CAPABILITIES.iter())
+        .chain(DISK_CLEANUP_CAPABILITIES.iter())
 }
 
 /// Full capability list advertised by `/m1/info` and relay `auth_ok`.
@@ -1769,6 +1777,25 @@ impl PhoneDesk for Desk {
     }
     fn saved_prompts(&self, workspace_id: &str) -> Vec<mighty_core::saved_prompts::SavedPrompt> {
         self.host().map(|h| crate::saved_prompts::offered(&h, Some(workspace_id))).unwrap_or_default()
+    }
+    fn disk_cleanup_scan(&self) -> Option<BoxFuture<'_, Value>> {
+        let host = self.host().ok()?;
+        Some(Box::pin(async move {
+            let scanned = tauri::async_runtime::spawn(async move { crate::disk_cleanup::scan(&host).await }).await;
+            scanned.ok().and_then(|scan| serde_json::to_value(scan).ok()).unwrap_or(Value::Null)
+        }))
+    }
+    fn disk_cleanup_act(&self, body: serde_json::Map<String, Value>) -> BoxFuture<'_, Result<Value, MobileError>> {
+        Box::pin(async move {
+            let host = self.host()?;
+            if host.closing() {
+                return Err(cancelled());
+            }
+            // Spawned and awaited, as the pane actions: a phone that goes away mid-request never leaves half an action behind.
+            tauri::async_runtime::spawn(async move { crate::disk_cleanup::phone_act(&host, &Value::Object(body)).await })
+                .await
+                .map_err(|_| MobileError::Failed("the disk cleanup stopped".into()))
+        })
     }
     fn bots(&self, allowed: Option<&[String]>) -> Option<Value> {
         let host = self.host().ok()?;

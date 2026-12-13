@@ -226,6 +226,7 @@ pub fn registry() -> Registry {
     crate::app_update::register(&mut methods);
     crate::styles::register(&mut methods);
     crate::pane_worktree::register(&mut methods);
+    crate::disk_cleanup::register(&mut methods);
     crate::worktree_hunks::register(&mut methods);
     crate::fork::register(&mut methods);
     crate::bot::register(&mut methods);

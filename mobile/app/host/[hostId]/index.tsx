@@ -122,6 +122,13 @@ export default function HostScreen() {
             onPress={() => router.push('/loops')}
           />
         ) : null}
+        {hasCapability(capabilities, 'diskCleanup') ? (
+          <Button
+            compact
+            label={t('diskCleanup.phone.open')}
+            onPress={() => router.push(`/host/${encodeURIComponent(host.id)}/disk-cleanup`)}
+          />
+        ) : null}
       </View>
 
       <ScrollView

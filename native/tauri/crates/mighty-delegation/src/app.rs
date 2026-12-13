@@ -98,6 +98,10 @@ pub trait DelegationWindow: Send + Sync {
     fn queued_merge_done(&self, child_id: &str) {
         let _ = child_id;
     }
+    /// GitHub #101: a child of the pane `session_id` was refused with low_disk; the window offers to free space.
+    fn low_disk(&self, session_id: &str) {
+        let _ = session_id;
+    }
 }
 
 /// What delegation is made of at its start (C# `DesktopService`'s delegation arguments and `StartDelegation`'s store).
@@ -172,6 +176,11 @@ impl DelegationHost for HostLink {
     fn permission_wait(&self, session_id: String) -> BoxFuture<'_, Option<crate::host::DelegationPermissionWait>> {
         let wait = self.0.upgrade().and_then(|app| app.permission_wait_now(&session_id));
         Box::pin(async move { wait })
+    }
+    fn low_disk(&self, session_id: String) {
+        if let Some(app) = self.0.upgrade() {
+            app.window.low_disk(&session_id);
+        }
     }
     fn agent_availability(&self, provider: String) -> BoxFuture<'_, DelegationAgentAvailability> {
         let availability = self.0.upgrade().map_or(DelegationAgentAvailability::Ready, |app| app.window.agent_availability(&provider));
@@ -1337,6 +1346,9 @@ impl DelegationHost for DelegationApp {
     fn agent_availability(&self, provider: String) -> BoxFuture<'_, DelegationAgentAvailability> {
         let availability = self.window.agent_availability(&provider);
         Box::pin(async move { availability })
+    }
+    fn low_disk(&self, session_id: String) {
+        self.window.low_disk(&session_id);
     }
 }
 

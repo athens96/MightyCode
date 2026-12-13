@@ -326,6 +326,8 @@ export interface ShellModel {
   layout?: LayoutModel;
   error?: string;
   resource?: string;
+  /** GitHub #101: the resource banner's button, which opens the disk cleanup window. */
+  resourceAction?: string;
   countdown?: string;
   status: StatusModel;
   usage?: UsageDetails;
@@ -360,7 +362,8 @@ export type DialogRequest =
   | { type: 'paneWorktreeText'; title: string; message: string; current: string; placeholder: string; save: string; cancel: string }
   | { type: 'paneWorktreeChanges'; title: string; paneId: string; files: { path: string; status: string }[]; none: string; pick: string }
   | { type: 'paneWorktreeList'; title: string; empty: string; close: string; rows: WorktreeListRow[] }
-  | { type: 'paneFork'; title: string; message: string; carry: string; canCarry: boolean; noChanges: string; fork: string; cancel: string };
+  | { type: 'paneFork'; title: string; message: string; carry: string; canCarry: boolean; noChanges: string; fork: string; cancel: string }
+  | { type: 'diskCleanup'; title: string };
 
 /** One row of a workspace's worktree list (MainWindow.PaneWorktree.cs ShowWorktreeList). */
 export interface WorktreeListRow {

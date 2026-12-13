@@ -172,7 +172,7 @@ pub(crate) fn shared_worktree_ids_under_root(root: &str, session_folders: HashSe
 
 /// The leftovers now: the ids that are known (every pane, every kept worktree, every child not discarded), the worktrees and
 /// `mighty/*` branches of the workspaces' repositories on this computer, and the folders under the root.
-async fn find(host: &Arc<Host>, git: &Git, root: &str) -> Vec<Leftover> {
+pub(crate) async fn find(host: &Arc<Host>, git: &Git, root: &str) -> Vec<Leftover> {
     let (mut known, repos, session_folders) = {
         let view = host.view();
         let mut known: HashSet<String> = view.snapshot.sessions().iter().map(|s| s.id().to_lowercase()).collect();
@@ -285,7 +285,7 @@ fn message(locale: &Locale, found: &[Leftover]) -> String {
 /// Removes the leftovers: a listed worktree by `git worktree remove --force --force` from its repository, a folder no repository lists
 /// (directly under the root, not a link) with what is in it, a branch by `git branch -D`; then each repository's worktree list pruned.
 /// What could not be removed, in words.
-async fn remove(git: &Git, root: &str, found: &[Leftover]) -> Vec<String> {
+pub(crate) async fn remove(git: &Git, root: &str, found: &[Leftover]) -> Vec<String> {
     let root_path = std::fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
     let mut failed = Vec::new();
     let mut repos: HashSet<String> = HashSet::new();

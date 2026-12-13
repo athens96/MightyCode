@@ -1428,6 +1428,9 @@ pub struct ShellModel {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource: Option<String>,
+    /// GitHub #101: the resource banner's button (the disk cleanup window), while it says the disk is low.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_action: Option<String>,
     /// The restart countdown's message while it runs (C# `countdown`, the banner's words; W9-C).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub countdown: Option<String>,
@@ -1481,6 +1484,7 @@ pub struct ShellContext<'a> {
     /// The error banner (C#'s `error.Text`): the load's notice or failure, a failed save.
     pub error: Option<String>,
     pub resource: Option<String>,
+    pub resource_action: Option<String>,
     pub dialog_open: bool,
     pub shows_dashboard: bool,
     pub attention: &'a HashMap<String, Attention>,
@@ -1742,6 +1746,7 @@ pub fn shell_model(state: &AppSnapshot, context: &ShellContext, defaults: &mut H
         layout,
         error: context.error.clone().filter(|e| !e.is_empty()),
         resource: context.resource.clone().filter(|r| !r.is_empty()),
+        resource_action: context.resource.as_ref().filter(|r| !r.is_empty()).and(context.resource_action.clone()),
         countdown: context.app_update.and_then(|u| u.countdown.clone()),
         status: Status {
             machine,

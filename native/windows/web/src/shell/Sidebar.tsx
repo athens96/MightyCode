@@ -264,6 +264,8 @@ const WorkspaceGroup = memo(function WorkspaceGroup({ workspace, selected, activ
     { label: t('paneWorktree.menu.setup'), action: () => call('workspaceWorktree', { workspaceId: workspace.id, action: 'setup' }) },
     { label: t('paneWorktree.menu.copy'), action: () => call('workspaceWorktree', { workspaceId: workspace.id, action: 'copy' }) },
     { label: t('paneWorktree.menu.list'), action: () => call('workspaceWorktree', { workspaceId: workspace.id, action: 'list' }) },
+    // GitHub #101: every worktree and build cache under the worktree root, to free disk space.
+    { label: t('diskCleanup.menu'), action: () => call('diskCleanupOpen') },
   );
   else if (workspace.ssh) items.push(
     { separator: true },
