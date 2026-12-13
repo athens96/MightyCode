@@ -362,6 +362,32 @@ fn safety_env_disables_telemetry_enforces_allowlist_and_blocks_unattended_screen
 }
 
 #[test]
+fn the_testing_browser_uses_the_host_path_and_respects_an_explicit_agent_browser() {
+    use mighty_platform::SpawnRequest;
+
+    let testing = std::env::temp_dir().join("Chrome for Testing");
+    let path = testing.to_str().unwrap();
+    let request = || SpawnRequest::new("agent", ["run"], ".").env("MIGHTY_CHROME_FOR_TESTING", "stale");
+    let mut launch = request();
+    computer_use::apply_testing_browser(&mut launch, Some(&testing));
+    assert_eq!(launch.env["MIGHTY_CHROME_FOR_TESTING"], path);
+    assert_eq!(launch.env["AGENT_BROWSER_EXECUTABLE_PATH"], path);
+
+    let mut custom = request().env("AGENT_BROWSER_EXECUTABLE_PATH", "custom");
+    computer_use::apply_testing_browser(&mut custom, Some(&testing));
+    assert_eq!(custom.env["MIGHTY_CHROME_FOR_TESTING"], path);
+    assert_eq!(custom.env["AGENT_BROWSER_EXECUTABLE_PATH"], "custom");
+
+    for missing in [None, Some(Path::new("relative"))] {
+        let mut launch = request();
+        computer_use::apply_testing_browser(&mut launch, missing);
+        assert!(!launch.env.contains_key("MIGHTY_CHROME_FOR_TESTING"));
+        assert!(launch.env_remove.iter().any(|key| key == "MIGHTY_CHROME_FOR_TESTING"));
+        assert!(!launch.env.contains_key("AGENT_BROWSER_EXECUTABLE_PATH"));
+    }
+}
+
+#[test]
 fn guidance_block_appends_only_when_enabled_and_covers_all_safety_rules() {
     let base = StartRunRequest::new("pane-1", "ws-1", "claude", "hello");
     let args_off = providers::arguments(&base, "/plugins", None).unwrap();
@@ -376,12 +402,21 @@ fn guidance_block_appends_only_when_enabled_and_covers_all_safety_rules() {
     assert!(prompt.contains("forbidden apps"));
     assert!(prompt.contains("unattended run"));
     assert!(prompt.contains("OS sandbox or a virtual machine"));
+    assert!(prompt.contains(r#""$MIGHTY_CHROME_FOR_TESTING""#));
+    assert!(prompt.contains("--user-data-dir"));
+    assert!(prompt.contains("Never launch regular Google Chrome"));
+    assert!(prompt.contains("avoid agent-browser auto-discovery"));
+    assert!(prompt.contains("suggest `agent-browser install`"));
 
     // Codex also receives developer_instructions guidance when enabled.
     let mut codex = StartRunRequest::new("pane-2", "ws-1", "claude", "hello").with_provider("codex");
     codex.computer_use_guidance = true;
     let codex_args = providers::arguments(&codex, "/plugins", None).unwrap();
-    assert!(codex_args.iter().any(|a| a.contains("developer_instructions=") && a.contains("computer-use-safety")));
+    assert!(
+        codex_args
+            .iter()
+            .any(|a| a.contains("developer_instructions=") && a.contains("computer-use-safety") && a.contains("MIGHTY_CHROME_FOR_TESTING"))
+    );
 }
 
 #[test]

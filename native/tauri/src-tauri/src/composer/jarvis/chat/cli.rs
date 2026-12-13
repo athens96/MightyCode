@@ -214,6 +214,7 @@ fn request(
         "MIGHTY_CLAUDE_ACTIVITY",
         "MIGHTY_CLAUDE_GRAPH",
         "MIGHTY_CLAUDE_USAGE",
+        "MIGHTY_CHROME_FOR_TESTING",
     ]) {
         request.env.remove(key);
         request.env_remove.push(key.to_owned());
@@ -446,6 +447,7 @@ mod tests {
                 ("GIT_DIR".into(), "repo".into()),
                 ("MIGHTY_CLAUDE_BRIDGE_TOKEN".into(), "private".into()),
                 ("MIGHTY_WORKSPACE_FOLDER".into(), "workspace".into()),
+                ("MIGHTY_CHROME_FOR_TESTING".into(), "stale".into()),
             ]);
             #[cfg(unix)]
             assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&dir.0).unwrap().permissions()) & 0o077, 0);

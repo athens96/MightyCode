@@ -145,6 +145,8 @@ pub struct RunManagerOptions {
     /// MC-186: the skills (`SKILL.md`) a bot's new conversation is told the list of, and a request's `@skill:<slug>` is given. None:
     /// no skill is told.
     pub bot_skills: Option<std::sync::Arc<dyn crate::bot::SkillSource>>,
+    /// MC-370: the Mac host looks up its dedicated browser on each local agent launch, including after a new installation.
+    pub chrome_for_testing: Option<fn() -> Option<PathBuf>>,
     /// MC-33: how an SSH workspace's folder is reached (the app's machine list). None: an SSH workspace's run is refused.
     pub ssh: Option<crate::ssh::SshResolver>,
     /// MC-34: the app's side of the OS sandbox (which runs are sandboxed, where refusals go, the reviewer). None: nothing is.
@@ -172,6 +174,7 @@ impl RunManagerOptions {
             memory_for_workspace: None,
             bot_notes: None,
             bot_skills: None,
+            chrome_for_testing: None,
             ssh: None,
             sandbox: None,
         }
@@ -2522,6 +2525,15 @@ impl Exec {
         self.cancelled()?;
         let mut launch = launch;
         launch.env_remove.extend(dropped);
+        if let Some(find) = inner.options.chrome_for_testing {
+            let browser = if ssh.is_none() && request.kind != "shell" && !request.adopted {
+                tokio::task::spawn_blocking(find).await.unwrap_or_default()
+            } else {
+                None
+            };
+            crate::computer_use::apply_testing_browser(&mut launch, browser.as_deref());
+            self.cancelled()?;
+        }
         // MC-34: an agent run of a workspace with the sandbox on starts under it (never a shell pane's command, never an SSH run, never a
         // run taken back: a sandboxed run is never kept, so its CLI was started without one).
         let sandboxed = if ssh.is_none() && request.kind != "shell" && !request.adopted {

@@ -310,6 +310,10 @@ impl Runs {
             options.file_originals = originals;
             options.antigravity_rules = Some(antigravity);
             options.hermes_session = Some(Arc::new(hermes_session));
+            #[cfg(target_os = "macos")]
+            {
+                options.chrome_for_testing = Some(|| std::env::home_dir().as_deref().and_then(crate::verify::browser::chrome_for_testing));
+            }
             options.ssh = Some(ssh_resolver.clone());
             options.sandbox = Some(sandbox_host.clone());
             options.bot_notes =
