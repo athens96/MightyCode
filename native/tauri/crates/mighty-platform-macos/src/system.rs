@@ -125,9 +125,9 @@ unsafe extern "C" {
 
 fn battery_description(source: &CFDictionary<CFString, CFType>) -> Option<(Option<f64>, Option<bool>)> {
     // IOPSKeys.h. Never report a UPS or an external accessory as the Mac's battery.
-    let boolean = |key: &str| source.find(&CFString::new(key))?.downcast::<CFBoolean>().map(bool::from);
-    let number = |key: &str| source.find(&CFString::new(key))?.downcast::<CFNumber>()?.to_f64();
-    if source.find(&CFString::new("Type"))?.downcast::<CFString>()? != CFString::new("InternalBattery")
+    let boolean = |key: &str| source.find(CFString::new(key))?.downcast::<CFBoolean>().map(bool::from);
+    let number = |key: &str| source.find(CFString::new(key))?.downcast::<CFNumber>()?.to_f64();
+    if source.find(CFString::new("Type"))?.downcast::<CFString>()? != CFString::new("InternalBattery")
         || boolean("Is Present") == Some(false)
     {
         return None;
