@@ -353,6 +353,9 @@ describe('the settled and waiting cards (D)', () => {
   it('offers nothing to stop or retry on a bot or budget push', () => {
     const bot = buildSettledProgressSpec(alert('failed', { sessionId: 'bot-report' }), 'host-a');
     expect(bot.actions.map((a) => a.id)).toEqual(['open']);
+    // The low-disk alert (GitHub #101) opens the cleanup screen; there is no pane called disk-cleanup to retry.
+    const disk = buildSettledProgressSpec(alert('failed', { sessionId: 'disk-cleanup' }), 'host-a');
+    expect(disk.actions.map((a) => a.id)).toEqual(['open']);
   });
 });
 

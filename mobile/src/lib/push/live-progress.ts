@@ -27,6 +27,7 @@ import {
   BOT_REPORT_PUSH,
   CHANNEL_LIVE,
   CHANNEL_WORK,
+  DISK_CLEANUP_PUSH,
   notificationPath,
 } from '@/lib/push/notification';
 import {
@@ -592,12 +593,13 @@ export function pushButtonsFor(permission: MobilePermission): PushButtons {
   return permission.canAllow ? 'claude' : 'none';
 }
 
-/** Whether the session id is a pane the phone can stop or send to (not a bot or budget push, not a loop's card key). */
+/** Whether the session id is a pane the phone can stop or send to (not a bot, budget or low-disk push, not a loop's card key). */
 function isPane(sessionId: string): boolean {
   return (
     sessionId !== '' &&
     sessionId !== BOT_APPROVAL_PUSH &&
     sessionId !== BOT_REPORT_PUSH &&
+    sessionId !== DISK_CLEANUP_PUSH &&
     sessionId !== 'budget' &&
     !sessionId.startsWith('loop:')
   );

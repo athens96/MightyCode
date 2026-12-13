@@ -275,8 +275,9 @@ pub async fn scan(host: &Arc<Host>) -> Scan {
         let mut state = lock(&STATE);
         state.rows = rows.clone();
         state.removals = removals;
-        retry_targets(host, &state).len()
+        state.refused.clone()
     };
+    let refused = retry_targets(host, refused).len();
     match free {
         Some(free) if free < MINIMUM_FREE_BYTES => found_low(host, free, false, false),
         Some(free) if free >= MINIMUM_FREE_BYTES + RECOVERED_MARGIN => found_enough(host),
@@ -581,8 +582,9 @@ pub async fn apply(host: &Arc<Host>, ids: &[String]) -> Applied {
         let mut state = lock(&STATE);
         let gone: HashSet<&String> = removed.iter().collect();
         state.rows.retain(|r| !gone.contains(&r.id) && r.parent.as_ref().is_none_or(|p| !gone.contains(p)));
-        retry_targets(host, &state).len()
+        state.refused.clone()
     };
+    let retry = retry_targets(host, retry).len();
     match free {
         Some(free) if free >= MINIMUM_FREE_BYTES => found_enough(host),
         Some(free) => {
@@ -670,21 +672,18 @@ async fn remove_cache(host: &Arc<Host>, root: &str, worktree: &str, cache: &str)
 
 // ── retry ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/// The refused panes still open.
-fn retry_targets(host: &Host, state: &State) -> Vec<String> {
+/// The refused panes still open. Takes the view lock, so it is called with STATE released: the shell frame holds the view
+/// while it reads the banner (STATE), and the two locks taken in the other order would deadlock.
+fn retry_targets(host: &Host, refused: Vec<String>) -> Vec<String> {
     let view = host.view();
-    state.refused.iter().filter(|id| view.snapshot.session(id).is_some()).cloned().collect()
+    refused.into_iter().filter(|id| view.snapshot.session(id).is_some()).collect()
 }
 
 /// Asks each pane whose delegation was refused for low disk to try it again; how many took the request and the words of those that
 /// did not. The list empties either way.
 pub async fn retry(host: &Arc<Host>) -> (usize, Vec<String>) {
-    let targets = {
-        let mut state = lock(&STATE);
-        let targets = retry_targets(host, &state);
-        state.refused.clear();
-        targets
-    };
+    let refused = std::mem::take(&mut lock(&STATE).refused);
+    let targets = retry_targets(host, refused);
     let prompt = host.locale.get("diskCleanup.retryPrompt");
     let mut asked = 0;
     let mut failed = Vec::new();

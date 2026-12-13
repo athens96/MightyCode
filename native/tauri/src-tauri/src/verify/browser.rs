@@ -42,8 +42,9 @@ pub(crate) fn chrome_for_testing(home: &Path) -> Option<PathBuf> {
     if !home.is_absolute() {
         return None;
     }
-    let home = home.canonicalize().ok()?;
-    std::fs::read_dir(home.join(".agent-browser/browsers"))
+    // The folder itself may be a link (to another volume, say); only links inside an installed browser are refused.
+    let browsers = home.join(".agent-browser/browsers").canonicalize().ok()?;
+    std::fs::read_dir(browsers)
         .ok()?
         .flatten()
         .filter_map(|entry| {
@@ -369,7 +370,14 @@ mod tests {
         std::fs::write(partial.parent().unwrap().parent().unwrap().join("Info.plist"), "").unwrap();
         std::fs::write(&partial, "").unwrap();
         assert!(!browser_executable(&partial), "the browser must be executable");
-        assert_eq!(chrome_for_testing(&home), Some(valid));
+        assert_eq!(chrome_for_testing(&home), Some(valid.clone()));
+
+        // ~/.agent-browser itself may be a link to another volume; the browser inside still counts.
+        let other = home.join("other-home");
+        std::fs::create_dir_all(&other).unwrap();
+        symlink(home.join(".agent-browser"), other.join(".agent-browser")).unwrap();
+        let found = chrome_for_testing(&other).expect("a browser reached through a linked ~/.agent-browser");
+        assert_eq!(found.canonicalize().unwrap(), valid);
         std::fs::remove_dir_all(home).unwrap();
     }
 
