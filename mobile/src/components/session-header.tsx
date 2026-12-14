@@ -6,6 +6,7 @@ import { Chip } from '@/components/ui';
 import { useNow } from '@/hooks/use-now';
 import { attentionOf, contextPercentOf, displayStatus, formatClock, liveElapsed } from '@/lib/dashboard';
 import { t } from '@/lib/i18n';
+import { backgroundWaitLabel } from '@/lib/session-row';
 import { statusWord } from '@/lib/status-glyph';
 import { toneOf } from '@/lib/status-tone';
 import { styleOptions } from '@/lib/styles';
@@ -101,8 +102,8 @@ export function SessionTitle({
   const elapsedSeconds = liveElapsed(detail, receivedAt, now);
   const contextPercent = contextPercentOf(usage);
   const status = displayStatus(session);
-  const word =
-    status === 'waiting' ? t('phone.card.attention', { count: attentionOf(session) }) : statusWord(status);
+  const word = backgroundWaitLabel(session) ??
+    (status === 'waiting' ? t('phone.card.attention', { count: attentionOf(session) }) : statusWord(status));
   const ink = toneColors(palette, toneOf(status)).ink;
 
   const figures: { shown: string; spoken: string }[] = [];

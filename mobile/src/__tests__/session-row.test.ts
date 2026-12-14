@@ -1,6 +1,14 @@
+import React from 'react';
+import renderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 import type { MobileSessionSummary } from '@/api/types';
+import { SessionRow } from '@/components/session-card';
+import { SessionTitle } from '@/components/session-header';
 import { resetLanguage } from '@/lib/i18n';
-import { childStateLabel, rowMark, rowMeta, rowNote, waitLabel } from '@/lib/session-row';
+import { attentionReason, countStats, displayStatus, sessionTone } from '@/lib/dashboard';
+import { backgroundWaitLabel, childStateLabel, rowMark, rowMeta, rowNote, waitLabel } from '@/lib/session-row';
+
+jest.mock('@/store/live', () => ({ useSessionDetail: () => undefined, useDetailReceivedAt: () => undefined }));
+jest.mock('@/hooks/use-capabilities', () => ({ useRunsAntigravity: () => true }));
 
 beforeAll(() => resetLanguage('ko'));
 afterAll(() => resetLanguage());
@@ -26,6 +34,73 @@ function session(overrides: Partial<MobileSessionSummary>): MobileSessionSummary
 
 const glance = { elapsedSeconds: 134, contextPercent: 41.2 };
 const line = ({ lead, rest }: { lead: string[]; rest: string[] }) => [...lead, ...rest].join(' · ');
+
+describe('background work', () => {
+  const waiting = { agents: 1, commands: 2, others: 0, total: 3 };
+  const pane = session({ status: 'running', preview: { kind: 'assistant', text: 'last step' }, waiting });
+
+  it('shows only live counts on the row and in the title without asking the person to act', () => {
+    const text = '기다리는 중 · 에이전트 1개 · 명령 2개';
+    expect(backgroundWaitLabel(pane)).toBe(text);
+    expect(rowNote(pane)).toEqual({ kind: 'background', text });
+    expect(displayStatus(pane)).toBe('running');
+    expect(sessionTone(pane)).toBe('run');
+    expect(waitLabel(pane)).toBeUndefined();
+    expect(attentionReason(pane)).toBeUndefined();
+    expect(countStats({ protocol: 1, revision: 2, hostName: 'host', workspaces: [], sessions: [pane] })).toEqual({
+      running: 1, waiting: 0, done: 0,
+    });
+    expect(rowNote(session({
+      status: 'running', waiting: { agents: 0, commands: 0, others: 1, total: 1 },
+    }))).toEqual({ kind: 'background', text: '기다리는 중 · 기타 1개' });
+  });
+
+  it('renders and speaks the same status on a child row and in the title, then clears it on approval', () => {
+    const views = (session: MobileSessionSummary) => React.createElement(
+      React.Fragment, null,
+      React.createElement(SessionRow, { hostId: 'h', session, onPress: jest.fn() }),
+      React.createElement(SessionTitle, {
+        detail: { protocol: 1, revision: 1, session, entries: [], permissions: [], queued: [] },
+      }),
+    );
+    let tree!: ReactTestRenderer;
+    act(() => { tree = renderer.create(views({ ...pane, childState: 'running' })); });
+    try {
+      const word = '기다리는 중 · 에이전트 1개 · 명령 2개';
+      const output = () => JSON.stringify(tree.toJSON());
+      for (const component of [SessionRow, SessionTitle]) {
+        const view = tree.root.findByType(component);
+        expect(view.findByProps({ children: word })).toBeDefined();
+        expect(view.findAll((node) => node.props?.accessibilityLabel?.includes(word)).length).toBeGreaterThan(0);
+      }
+      expect(output()).not.toContain('실행 중');
+      act(() => { tree.update(views({ ...pane, pendingPermissions: 1 })); });
+      expect(output()).not.toContain('기다리는 중');
+      expect(output()).toContain('응답 대기 1');
+      act(() => { tree.update(views({ ...pane, waiting: undefined })); });
+      expect(output()).toContain('실행 중');
+      expect(output()).toContain('last step');
+    } finally {
+      act(() => { tree.unmount(); });
+    }
+  });
+
+  it.each(['pendingQuestions', 'pendingPermissions'] as const)('gives %s priority', (key) => {
+    const asking = { ...pane, [key]: 1 };
+    expect(backgroundWaitLabel(asking)).toBeUndefined();
+    expect(displayStatus(asking)).toBe('waiting');
+    expect(waitLabel(asking)).toBeDefined();
+  });
+
+  it('keeps legacy hosts, stale counts and invalid summaries out of background wait', () => {
+    expect(rowNote({ ...pane, waiting: undefined })).toEqual({ kind: 'step', text: 'last step' });
+    expect(backgroundWaitLabel({ ...pane, status: 'completed' })).toBeUndefined();
+    expect(backgroundWaitLabel({ ...pane, kind: 'shell' })).toBeUndefined();
+    expect(backgroundWaitLabel({ ...pane, waiting: { ...waiting, total: 0 } })).toBeUndefined();
+    expect(backgroundWaitLabel({ ...pane, waiting: { ...waiting, total: 4 } })).toBeUndefined();
+    expect(backgroundWaitLabel({ ...pane, waiting: { ...waiting, agents: -1, total: 1 } })).toBeUndefined();
+  });
+});
 
 describe('rowMeta', () => {
   it('shows elapsed time and context while a pane runs', () => {

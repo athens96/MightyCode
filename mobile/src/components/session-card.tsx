@@ -92,8 +92,10 @@ export function SessionRow({
   const { lead, beta, rest } = rowMeta(session, numbers, age, useRunsAntigravity(hostId));
   const mark = rowMark(session);
   const note = rowNote(session);
-  const child = childStateLabel(session);
-  const word = child?.text ?? (attention > 0 ? t('phone.card.attention', { count: attention }) : statusWord(status));
+  const child = note?.kind === 'background' ? undefined : childStateLabel(session);
+  const word = note?.kind === 'background'
+    ? note.text
+    : child?.text ?? (attention > 0 ? t('phone.card.attention', { count: attention }) : statusWord(status));
   const worktree = session.worktree;
   const marked = attentionOfPane(session);
   const markLine = attentionLine(session);
@@ -148,7 +150,7 @@ export function SessionRow({
           </View>
         ) : null}
         {note ? (
-          <Text numberOfLines={1} style={[styles.note, note.kind === 'reason' && styles.reason]}>
+          <Text numberOfLines={note.kind === 'background' ? 2 : 1} style={[styles.note, note.kind === 'reason' && styles.reason]}>
             {note.text}
           </Text>
         ) : null}
