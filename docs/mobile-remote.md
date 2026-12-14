@@ -58,6 +58,9 @@ MobileSessionSummary {
   revision: number, updatedAt: ISO-8601,
   preview?: { kind, text },            // 마지막 기록 항목 (200자)
   pendingPermissions: number, pendingQuestions: number, queued: number,
+  waiting?: { agents: number, commands: number, others: number, total: number },
+                                      // MC-374 목록·상세 공통. 백그라운드 작업만 남았을 때 종류별 개수를 싣고 status는 running 유지.
+                                      // 승인·질문이 있거나 대기가 끝나면 생략. 구버전 호스트에서 빠져도 실행 중인 창으로 처리.
   resumeId?: string, terminal: boolean, // terminal: 앱 안 로컬 터미널 창이라 모바일에서 명령 불가
   titleMode?: "auto" | "fixed",        // "auto"=요청 따름, "fixed"=직접 지정; 없으면 "auto"로 처리
   resolvedModel?: string,              // model이 지금 가리키는 전체 id(opus → claude-opus-5-5); 모르면 없음

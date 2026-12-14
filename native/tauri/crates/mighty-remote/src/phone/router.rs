@@ -18,6 +18,7 @@ use base64::Engine as _;
 use mighty_composer::pending::SubmitReceipt;
 use mighty_composer::slash::{self, SlashArgument, SlashCommandAction};
 use mighty_core::attachment::RunAttachment;
+use mighty_core::control::events::WaitingOn;
 use mighty_core::json::JsonOut;
 use mighty_core::locale::Locale;
 use mighty_core::model::{AppSnapshot, LogEntry, RunSession, Workspace};
@@ -702,6 +703,14 @@ impl Inner {
         }
         out.prop_int("pendingPermissions", pending.iter().filter(|p| !p.can_answer_questions).count() as i64 + antigravity);
         out.prop_int("pendingQuestions", pending.iter().filter(|p| p.can_answer_questions).count() as i64);
+        // The agent still runs for older phones and for stop/queue. Only a human request warrants an attention badge.
+        if pending.is_empty()
+            && antigravity == 0
+            && let Some(on) = WaitingOn::of(pane)
+        {
+            out.name("waiting");
+            out.value(&on.to_json());
+        }
         out.prop_int("queued", queued);
         out.prop_str("resumeId", pane.resume_id.as_deref());
         out.prop_bool("terminal", !agent);

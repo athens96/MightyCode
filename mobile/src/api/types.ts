@@ -210,6 +210,8 @@ export interface MobileSessionSummary {
   preview?: MobileSessionPreview;
   pendingPermissions: number;
   pendingQuestions: number;
+  /** Background work left after the agent’s turn. The pane still runs. Omitted on older hosts and while waiting for a person. */
+  waiting?: { agents: number; commands: number; others: number; total: number };
   queued: number;
   resumeId?: string;
   /** Local terminal pane: cannot receive commands from mobile. */

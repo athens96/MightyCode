@@ -19,6 +19,22 @@ export function waitLabel(session: MobileSessionSummary): string | undefined {
   return undefined;
 }
 
+/** Background work is still busy. Keep the running glyph and leave the question badge for the person. */
+export function backgroundWaitLabel(session: MobileSessionSummary): string | undefined {
+  const { waiting } = session;
+  if (!waiting || session.status !== 'running' || session.kind !== 'claude' || attentionOf(session) > 0) return undefined;
+  const { agents, commands, others, total } = waiting;
+  if (
+    ![agents, commands, others, total].every((count) => Number.isSafeInteger(count) && count >= 0) ||
+    total === 0 || total !== agents + commands + others
+  ) return undefined;
+  const parts = [t('session.state.waiting')];
+  if (agents > 0) parts.push(t('session.waiting.agents', { count: agents }));
+  if (commands > 0) parts.push(t('session.waiting.commands', { count: commands }));
+  if (others > 0) parts.push(t('session.waiting.others', { count: others }));
+  return parts.join(' · ');
+}
+
 /** An agent's pane, or a pane an agent owns, names its provider; a shell does not. */
 function showsProvider(session: MobileSessionSummary): boolean {
   return session.kind === 'claude' || isAgentIOPane(session.kind);
@@ -87,12 +103,14 @@ function rowModel(session: MobileSessionSummary, antigravity: boolean): string {
 }
 
 /**
- * The line under the meta: a running pane's last step, or why a pane stopped on an error
+ * The line under the meta: background work, a running pane's last step, or why a pane stopped on an error
  * (its last line, drawn in the error ink). Every other pane has none.
  */
-export type RowNote = { kind: 'step' | 'reason'; text: string };
+export type RowNote = { kind: 'step' | 'reason' | 'background'; text: string };
 
 export function rowNote(session: MobileSessionSummary): RowNote | undefined {
+  const waiting = backgroundWaitLabel(session);
+  if (waiting) return { kind: 'background', text: waiting };
   const text = session.preview?.text.trim();
   if (!text) return undefined;
   if (session.status === 'running') return { kind: 'step', text };

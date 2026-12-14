@@ -993,6 +993,58 @@ async fn antigravity_cards_the_phone_answers_a_card_on_the_permission_route() {
     assert_eq!(world.desk.actions().len(), 4, "no refused answer reached the pane");
 }
 
+#[tokio::test]
+async fn background_wait_updates_list_and_detail_without_replacing_the_running_status() {
+    use mighty_core::json::Wire;
+
+    let world = World::new("mobile-background-wait");
+    let mut agent = pane("pane", "w");
+    agent.status = Some("running".into());
+    let start = "2026-12-13T08:11:00Z";
+    agent.background_work = Some(
+        mighty_core::model::BackgroundWork::read(&json!({
+            "turnEnded": true, "tasks": [
+                {"id":"a", "kind":"agent", "startedAt":start, "status":"running", "description":"private"},
+                {"id":"b", "kind":"shell", "startedAt":start, "status":"running"},
+                {"id":"c", "kind":"shell", "startedAt":start, "status":"completed"},
+                {"id":"d", "kind":"monitor", "startedAt":start, "status":"running"}
+            ]
+        }))
+        .unwrap(),
+    );
+    world.desk.set_sessions(vec![agent.clone()]);
+    world.router.changed();
+    let (_, state) = world.route("GET", "/m1/state", None).await;
+    let row = &state["sessions"][0];
+    assert_eq!(row["status"], "running");
+    assert_eq!(row["pendingPermissions"], 0);
+    assert_eq!(row["pendingQuestions"], 0);
+    assert_eq!(row["waiting"], json!({"agents":1, "commands":1, "others":1, "total":3}));
+    let (_, detail) = world.route("GET", "/m1/sessions/pane", None).await;
+    assert_eq!(detail["session"]["waiting"], row["waiting"]);
+
+    agent.background_work.as_mut().unwrap().tasks.as_mut().unwrap().pop();
+    world.desk.set_sessions(vec![agent.clone()]);
+    world.router.changed();
+    let (_, next) = world.route("GET", "/m1/state", None).await;
+    assert_ne!(state["revision"], next["revision"], "a count-only change wakes the phone");
+    assert_ne!(row["revision"], next["sessions"][0]["revision"]);
+    assert_eq!(next["sessions"][0]["waiting"]["total"], 2);
+
+    world.desk.calls().permissions.push(permission("p", "pane", "Bash", "{}"));
+    world.router.changed();
+    let (_, asked) = world.route("GET", "/m1/sessions/pane", None).await;
+    assert_eq!(asked["session"]["pendingPermissions"], 1);
+    assert!(asked["session"].get("waiting").is_none(), "a card for the person wins");
+
+    world.desk.calls().permissions.clear();
+    agent.background_work.as_mut().unwrap().turn_ended = false;
+    world.desk.set_sessions(vec![agent]);
+    world.router.changed();
+    let (_, active) = world.route("GET", "/m1/state", None).await;
+    assert!(active["sessions"][0].get("waiting").is_none(), "a working agent keeps the old wire shape");
+}
+
 /// The permission and question routes over a waiting request (DesktopRouteContract's live half): a pending request of a running pane is
 /// answered; a question needs its answers.
 #[tokio::test]

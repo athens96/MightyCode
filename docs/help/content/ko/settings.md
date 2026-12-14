@@ -150,7 +150,7 @@ mighty event emit release.done --data '{"version":"0.6.3"}'   # 이 이벤트를
 ```
 
 - 창 id는 앱이 쓰는 그대로이고 바뀌지 않습니다. 상태는 `idle`, `running`, `blocked`(승인·질문 대기), `waiting`, `done`, `failed`, `stopped`입니다.
-- `waiting`은 에이전트의 턴은 끝났지만 그 에이전트가 띄운 백그라운드 에이전트나 명령이 아직 도는 상태입니다. 창 머리글과 사이드바에 {{ui:session.state.waiting}}과 기다리는 대상의 개수가 보입니다. 아직 끝난 창이 아니므로 `agent wait --until done`은 백그라운드 작업이 끝나고 창이 정말 끝날 때까지 기다립니다. `pane.state` 이벤트와 `pane list`는 `waiting`에 `agents`, `commands`, `others`, `total` 개수를 싣습니다.
+- `waiting`은 에이전트의 턴은 끝났지만 그 에이전트가 띄운 백그라운드 에이전트나 명령이 아직 도는 상태입니다. 창 머리글과 사이드바, 휴대폰의 창 목록과 상세 화면, 펫의 진행 상황에 {{ui:session.state.waiting}}과 기다리는 대상의 개수가 보입니다. 승인이나 질문이 오면 먼저 표시합니다. 아직 끝난 창이 아니므로 `agent wait --until done`은 백그라운드 작업이 끝나고 창이 정말 끝날 때까지 기다립니다. `pane.state` 이벤트와 `pane list`는 `waiting`에 `agents`, `commands`, `others`, `total` 개수를 싣습니다.
 - `agent send`는 입력창에서 보낸 것과 같습니다. 실행 중이면 대기열에 들어갑니다. `-`를 주면 표준 입력에서 읽습니다.
 - `agent wait`와 `pane wait-output`은 상태와 출력이 바뀔 때만 깨어납니다. `pane wait-output`은 기다리기 시작한 뒤의 새 줄을 한 줄씩 봅니다.
 - `pane read`와 출력에서 비밀값처럼 보이는 줄은 가려집니다. `events`는 한 줄에 사건 하나를 씁니다(`pane.state`, `attention`, `run.completed`와 비용).

@@ -46,15 +46,26 @@ esbuild.build({
       root.render(<Page pair/>);
     };
     root.render(<Page/>);
-    let pressed = false;
+    // Only exercise local navigation. Never touch the camera permission or connect actions.
+    let phase = 'connect';
     function verify() {
-      const button = [...document.querySelectorAll('[role=button],button')]
-        .find(el => el.innerText.trim() === t('phone.connect.scan'));
-      if (!pressed && button && button.getBoundingClientRect().height > 0) {
-        pressed = true;
-        button.click();
-      } else if (pressed && document.body.innerText.includes(t('phone.pair.title'))
-          && document.body.innerText.includes(t('phone.pair.permissionNeeded'))) {
+      const button = key => [...document.querySelectorAll('[role=button],button')]
+        .find(el => el.innerText.trim() === t(key) && el.getBoundingClientRect().height > 0);
+      const shows = key => document.body.innerText.includes(t(key));
+      const qr = shows('phone.pair.title') && shows('phone.pair.permissionNeeded');
+      const scan = button('phone.connect.scan');
+      const manual = button('phone.pair.mode.manual');
+      const back = button('phone.pair.mode.qr');
+      if (phase === 'connect' && shows('phone.connect.title') && scan) {
+        phase = 'qr';
+        scan.click();
+      } else if (phase === 'qr' && qr && manual) {
+        phase = 'manual';
+        manual.click();
+      } else if (phase === 'manual' && shows('phone.pair.linkLabel') && document.querySelector('textarea') && back) {
+        phase = 'return';
+        back.click();
+      } else if (phase === 'return' && qr && !document.querySelector('textarea')) {
         requestAnimationFrame(() => window.webkit.messageHandlers.ready.postMessage('pair'));
         return;
       }

@@ -150,7 +150,7 @@ mighty event emit release.done --data '{"version":"0.6.3"}'   # run the triggers
 ```
 
 - Pane ids are the app's own and never change. States are `idle`, `running`, `blocked` (waiting for an approval or an answer), `waiting`, `done`, `failed` and `stopped`.
-- `waiting` means the agent's turn is over but background agents or commands it started still run. The pane header and the sidebar show {{ui:session.state.waiting}} with how many of each it waits on. The pane is not done yet, so `agent wait --until done` waits until that work ends and the pane really finishes. `pane.state` events and `pane list` carry the counts in `waiting` (`agents`, `commands`, `others`, `total`).
+- `waiting` means the agent's turn is over but background agents or commands it started still run. The pane header, sidebar, phone list and detail view, and pet progress card show {{ui:session.state.waiting}} with counts by task type. Approvals and questions take priority. The pane is not done yet, so `agent wait --until done` waits until that work ends and the pane really finishes. `pane.state` events and `pane list` carry the counts in `waiting` (`agents`, `commands`, `others`, `total`).
 - `agent send` is the same as sending from the composer: a busy pane queues it. Give `-` to read the text from standard input.
 - `agent wait` and `pane wait-output` wake only when a state or output changes. `pane wait-output` looks at each new line after the wait began.
 - Lines that look like secrets are hidden in `pane read` and in output. `events` writes one event per line (`pane.state`, `attention`, and `run.completed` with its cost).
