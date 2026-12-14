@@ -1,11 +1,17 @@
 //! MC-167. A visible, separate profile with a single approved HTTPS origin per launch.
 //! Connection destinations are pinned before launch. The local proxy has no general forwarding route.
+mod response;
+#[cfg(test)]
+mod tests;
+
 use super::*;
 use crate::automation::web::{IpPolicy, resolve_and_validate};
 use crate::verify::{browser, cdp::Cdp};
 use mighty_core::automation::web_watch::validate_url;
 use mighty_native::surface::DialogResult;
+use response::{Pause, paused, protect};
 use sha2::{Digest, Sha256};
+use std::path::PathBuf;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, timeout};
 use url::Url;
@@ -22,7 +28,56 @@ pub(super) fn workspace(host: &Host, pane: &str) -> Option<String> {
 
 fn site(raw: &str) -> Option<Url> {
     let url = validate_url(raw).ok()?;
-    (url.scheme() == "https" && url.port().is_none() && url.domain().is_some()).then_some(url)
+    // We also use this origin as a CSP source. Only DNS labels (already IDNA-encoded by Url) belong in that list.
+    let domain = url.domain()?;
+    (url.scheme() == "https"
+        && url.port().is_none()
+        && domain.split('.').all(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')))
+    .then_some(url)
+}
+
+/// Stable across restarts. A saved login must never migrate to a different workspace or a linked user profile.
+struct SiteStorage {
+    profile: PathBuf,
+    downloads: PathBuf,
+    allowed: PathBuf,
+}
+
+impl SiteStorage {
+    fn open(data_dir: &Path, workspace: &str) -> std::io::Result<Self> {
+        let sites = private_dir(data_dir.join("agent-sites"))?;
+        let root = private_dir(sites.join(format!("{:x}", Sha256::digest(workspace.as_bytes()))))?;
+        Ok(Self {
+            profile: private_dir(root.join("profile"))?,
+            downloads: private_dir(root.join("downloads"))?,
+            allowed: private_dir(root.join("allowed"))?,
+        })
+    }
+
+    fn grant(&self, domain: &str) -> PathBuf {
+        self.allowed.join(format!("{:x}", Sha256::digest(domain.as_bytes())))
+    }
+
+    fn approved(&self, domain: &str) -> bool {
+        crate::control::endpoint::read_small(&self.grant(domain)).as_deref() == Some(domain)
+    }
+}
+
+/// Create one level at a time. Inspect existing entries without following symlinks, including parent directories.
+fn private_dir(path: PathBuf) -> std::io::Result<PathBuf> {
+    #[cfg(unix)]
+    let created = {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().mode(0o700).create(&path)
+    };
+    #[cfg(not(unix))]
+    let created = std::fs::create_dir(&path);
+    if let Err(err) = created
+        && (err.kind() != std::io::ErrorKind::AlreadyExists || !path.symlink_metadata()?.is_dir())
+    {
+        return Err(err);
+    }
+    Ok(path)
 }
 
 fn permits(url: &Url, request: &str) -> bool {
@@ -35,9 +90,16 @@ fn close_target(owner: &str, info: &Value) -> bool {
 
 /// MC-354: a connection that streams data after one handshake (WebSocket and its successors) never reaches the confirm step a
 /// paused request does (DevTools `Fetch` does not see it), so the preview takes the constructors away in every page, frame and worker.
-const NO_SOCKETS: &str = "(()=>{const refuse=function(){throw new DOMException('Blocked by Mighty Code','SecurityError')};\
-for(const name of ['WebSocket','WebSocketStream','WebTransport']){try{if(name in self)Object.defineProperty(self,name,\
-{value:refuse,writable:false,configurable:false})}catch(_){}}})()";
+/// A script waiting on a popup that's paused on creation can also stall its opener. Return the browser's usual blocked result.
+const NO_SOCKETS: &str = r#"(()=>{
+  if (typeof window !== 'undefined') {
+    try { Object.defineProperty(window, 'open', {value:()=>null,writable:false,configurable:false}); } catch (_) {}
+  }
+  const refuse=function(){throw new DOMException('Blocked by Mighty Code','SecurityError')};
+  for (const name of ['WebSocket','WebSocketStream','WebTransport']) {
+    try { if (name in self) Object.defineProperty(self,name,{value:refuse,writable:false,configurable:false}); } catch (_) {}
+  }
+})()"#;
 
 /// MC-354: the workers that run code of their own (a dedicated worker opens sockets in its own scope; shared and service workers
 /// also live outside the tab).
@@ -87,6 +149,19 @@ async fn proxy(listener: TcpListener, domain: String, addresses: Vec<std::net::S
     }
 }
 
+fn browser_args(profile: &Path, addr: std::net::SocketAddr) -> Vec<String> {
+    let mut args = browser::private_args(profile);
+    args.extend([
+        format!("--proxy-server=http://{addr}"),
+        "--proxy-bypass-list=<-loopback>".into(),
+        "--disable-quic".into(),
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
+        "--disable-session-crashed-bubble".into(),
+        "about:blank".into(),
+    ]);
+    args
+}
+
 pub(super) async fn open(host: &Arc<Host>, pane: &str) -> Result<(), String> {
     let l = host.locale;
     let fail = || l.get("site.failed");
@@ -103,11 +178,13 @@ pub(super) async fn open(host: &Arc<Host>, pane: &str) -> Result<(), String> {
     let Some(raw) = input.as_str() else { return Ok(()) };
     let url = site(raw).ok_or_else(fail)?;
     let domain = url.domain().ok_or_else(fail)?.to_owned();
-    let root = host.data_dir.join("agent-sites").join(format!("{:x}", Sha256::digest(ws.as_bytes())));
-    let grant = root.join("allowed").join(format!("{:x}", Sha256::digest(domain.as_bytes())));
-    if crate::control::endpoint::read_small(&grant).as_ref() != Some(&domain) {
+    if workspace(host, pane).as_ref() != Some(&ws) {
+        return Err(fail());
+    }
+    let storage = SiteStorage::open(&host.data_dir, &ws).map_err(|_| fail())?;
+    if !storage.approved(&domain) {
         let Some(_sheet) = crate::bot_guard::Sheet::open() else { return Err(l.get("bot.approve.busy")) };
-        match crate::bot_guard::show(
+        let choice = crate::bot_guard::show(
             host,
             l.get("site.title"),
             url.origin().ascii_serialization(),
@@ -115,10 +192,15 @@ pub(super) async fn open(host: &Arc<Host>, pane: &str) -> Result<(), String> {
             l.get("site.once"),
             Some(l.get("site.always")),
         )
-        .await
-        {
+        .await;
+        if workspace(host, pane).as_ref() != Some(&ws) {
+            return Err(fail());
+        }
+        match choice {
             DialogResult::None => return Ok(()),
-            DialogResult::Secondary => crate::control::endpoint::write_private(&grant, domain.as_bytes()).map_err(|_| fail())?,
+            DialogResult::Secondary => {
+                crate::control::endpoint::write_private(&storage.grant(&domain), domain.as_bytes()).map_err(|_| fail())?
+            }
             DialogResult::Primary => {}
         }
     }
@@ -129,20 +211,8 @@ pub(super) async fn open(host: &Arc<Host>, pane: &str) -> Result<(), String> {
     if workspace(host, pane).as_ref() != Some(&ws) {
         return Err(fail());
     }
-    let profile = root.join("profile");
-    let downloads = root.join("downloads");
-    for dir in [&profile, &downloads] {
-        std::fs::create_dir_all(dir).map_err(|_| fail())?;
-    }
-    let mut args = browser::private_args(&profile);
-    args.extend([
-        format!("--proxy-server=http://{addr}"),
-        "--proxy-bypass-list=<-loopback>".into(),
-        "--disable-quic".into(),
-        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
-        "--disable-session-crashed-bubble".into(),
-        "about:blank".into(),
-    ]);
+    let SiteStorage { profile, downloads, .. } = storage;
+    let args = browser_args(&profile, addr);
     let mut request = mighty_platform::SpawnRequest::new(&program, args, &profile);
     request.devtools_pipe = true;
     let mut child = host.processes.spawn(request).await.map_err(|_| fail())?;
@@ -159,7 +229,9 @@ pub(super) async fn open(host: &Arc<Host>, pane: &str) -> Result<(), String> {
     let host = host.clone();
     let pane = pane.to_string();
     tauri::async_runtime::spawn(async move {
-        let result = drive(&host, &pane, &ws, &mut cdp, &url, &downloads).await;
+        let active = || !host.closing() && workspace(&host, &pane).as_ref() == Some(&ws);
+        let confirm = |method| confirm_send(&host, &url, method);
+        let result = drive(&mut cdp, &url, &downloads, active, confirm).await;
         relay.abort();
         if !cdp.closed() {
             let _ = cdp.send(None, "Browser.close", json!({})).await;
@@ -175,7 +247,20 @@ pub(super) async fn open(host: &Arc<Host>, pane: &str) -> Result<(), String> {
     Ok(())
 }
 
-async fn drive(host: &Arc<Host>, pane: &str, ws: &str, cdp: &mut Cdp, url: &Url, downloads: &Path) -> Result<(), String> {
+async fn confirm_send(host: &Arc<Host>, url: &Url, method: String) -> bool {
+    let l = host.locale;
+    let Some(_sheet) = crate::bot_guard::Sheet::open() else { return false };
+    crate::bot_guard::show(host, l.get("site.send"), url.origin().ascii_serialization(), vec![method], l.get("site.once"), None).await
+        == DialogResult::Primary
+}
+
+async fn drive<F: std::future::Future<Output = bool>>(
+    cdp: &mut Cdp,
+    url: &Url,
+    downloads: &Path,
+    active: impl Fn() -> bool,
+    confirm: impl Fn(String) -> F,
+) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(15);
     cdp.call(None, "Browser.setDownloadBehavior", json!({"behavior":"allowAndName","downloadPath":downloads}), deadline).await?;
     cdp.call(None, "Target.setDiscoverTargets", json!({"discover":true}), deadline).await?;
@@ -188,6 +273,7 @@ async fn drive(host: &Arc<Host>, pane: &str, ws: &str, cdp: &mut Cdp, url: &Url,
     let attached = cdp.call(None, "Target.attachToTarget", json!({"targetId":target,"flatten":true}), deadline).await?;
     let session = Some(attached["sessionId"].as_str().ok_or("no session")?);
     cdp.call(session, "Network.enable", json!({}), deadline).await?;
+    cdp.call(session, "Network.setCacheDisabled", json!({"cacheDisabled":true}), deadline).await?;
     cdp.call(session, "Network.setBypassServiceWorker", json!({"bypass":true}), deadline).await?;
     cdp.call(session, "Network.setBlockedURLs", json!({"urls":["file:*"]}), deadline).await?;
     // Without Page.enable Chrome keeps the script but never runs it in the tab or its frames.
@@ -195,16 +281,36 @@ async fn drive(host: &Arc<Host>, pane: &str, ws: &str, cdp: &mut Cdp, url: &Url,
     cdp.call(session, "Page.addScriptToEvaluateOnNewDocument", json!({"source":NO_SOCKETS}), deadline).await?;
     // MC-354: requests are paused for the whole browser, not only the tab, so a shared or service worker's sends get the same
     // origin check and confirm. New workers (and the tab's own dedicated workers) wait until they have lost their sockets.
-    cdp.call(None, "Fetch.enable", json!({"patterns":[{"urlPattern":"*"}]}), deadline).await?;
+    cdp.call(
+        None,
+        "Fetch.enable",
+        json!({"patterns":[
+            {"urlPattern":"*","requestStage":"Request"},
+            {"urlPattern":"*","requestStage":"Response","resourceType":"Document"}
+        ]}),
+        deadline,
+    )
+    .await?;
     let attach = json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true});
     cdp.call(None, "Target.setAutoAttach", attach.clone(), deadline).await?;
     cdp.call(session, "Target.setAutoAttach", attach.clone(), deadline).await?;
+    if !active() {
+        return Ok(());
+    }
     cdp.send(session, "Page.navigate", json!({"url":url.as_str()})).await?;
-    while !cdp.closed() && !host.closing() && workspace(host, pane).as_deref() == Some(ws) {
-        let Some((from, event, data)) = cdp.next_event(Instant::now() + Duration::from_secs(1)).await else { continue };
+    while !cdp.closed() {
+        let next = cdp.next_event(Instant::now() + Duration::from_secs(1)).await;
+        if !active() {
+            break;
+        }
+        let Some((from, event, data)) = next else { continue };
         match event.as_str() {
             "Target.attachedToTarget" => {
                 let child = data["sessionId"].as_str();
+                if close_target(target, &data["targetInfo"]) {
+                    cdp.send(None, "Target.closeTarget", json!({"targetId":data["targetInfo"]["targetId"]})).await?;
+                    continue;
+                }
                 if worker(&data["targetInfo"]) {
                     cdp.send(child, "Runtime.evaluate", json!({"expression":NO_SOCKETS})).await?;
                     // A worker can start workers of its own; they wait here too and lose their sockets the same way.
@@ -227,27 +333,19 @@ async fn drive(host: &Arc<Host>, pane: &str, ws: &str, cdp: &mut Cdp, url: &Url,
             }
             "Target.targetDestroyed" if data["targetId"] == target => break,
             "Fetch.requestPaused" => {
-                let r = &data["request"];
-                let mut allowed = permits(url, r["url"].as_str().unwrap_or_default());
-                if allowed && !matches!(r["method"].as_str(), Some("GET" | "HEAD" | "OPTIONS")) {
-                    let l = host.locale;
-                    allowed = if let Some(_sheet) = crate::bot_guard::Sheet::open() {
-                        crate::bot_guard::show(
-                            host,
-                            l.get("site.send"),
-                            url.origin().ascii_serialization(),
-                            vec![r["method"].as_str().unwrap_or_default().to_string()],
-                            l.get("site.once"),
-                            None,
-                        )
-                        .await
-                            == DialogResult::Primary
-                    } else {
-                        false
-                    };
-                }
-                // The pause came to whichever session enabled it (the browser's, since MC-354).
                 let from = from.as_deref();
+                let allowed = match paused(url, &data) {
+                    Pause::Block => false,
+                    Pause::Continue => true,
+                    Pause::Protect(params) => {
+                        // A failed read, timeout or unsupported browser must never fall back to unprotected delivery.
+                        if protect(cdp, from, params, &active).await.is_ok() {
+                            continue;
+                        }
+                        false
+                    }
+                    Pause::Confirm(method) => confirm(method).await && active(),
+                };
                 if allowed {
                     cdp.send(from, "Fetch.continueRequest", json!({"requestId":data["requestId"]})).await?;
                 } else {
@@ -258,54 +356,4 @@ async fn drive(host: &Arc<Host>, pane: &str, ws: &str, cdp: &mut Cdp, url: &Url,
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn popups_and_file_tabs_are_closed_and_redirects_are_rechecked() {
-        let owner = "tab";
-        let tab = |id: &str, url: &str| json!({"targetId":id,"type":"page","url":url});
-        let home = site("https://example.org").unwrap();
-        assert!(!close_target(owner, &tab(owner, "https://example.org")));
-        assert!(close_target(owner, &tab("popup", "about:blank")));
-        assert!(close_target(owner, &tab("popup", "https://elsewhere.org")));
-        assert!(close_target(owner, &tab(owner, "file:///tmp/page")));
-        assert!(permits(&home, "https://example.org/redirect"));
-        assert!(!permits(&home, "https://elsewhere.org/landing"));
-    }
-    #[test]
-    fn workers_lose_their_sockets_and_pages_get_the_same_script() {
-        for kind in ["worker", "shared_worker", "service_worker"] {
-            assert!(worker(&json!({"type":kind})));
-        }
-        for kind in ["page", "iframe", "browser", "other"] {
-            assert!(!worker(&json!({"type":kind})));
-        }
-        assert!(frame(&json!({"type":"iframe"})));
-        assert!(!frame(&json!({"type":"page"})) && !frame(&json!({"type":"worker"})));
-        for name in ["'WebSocket'", "'WebSocketStream'", "'WebTransport'", "configurable:false", "SecurityError"] {
-            assert!(NO_SOCKETS.contains(name), "{name}");
-        }
-    }
-    #[test]
-    fn only_the_chosen_https_origin_is_reachable() {
-        let home = site("https://example.org").unwrap();
-        assert!(permits(&home, "https://example.org/assets/logo"));
-        for other in [
-            "https://example.org.evil.test",
-            "https://example.org:8080",
-            "file:///tmp/report",
-            "http://example.org",
-            "https://127.0.0.1",
-            "https://[::1]",
-            "https://10.0.0.1",
-            "https://example.org@elsewhere.org",
-        ] {
-            assert!(!permits(&home, other));
-        }
-        assert!(tunnel_request(b"CONNECT example.org:443 HTTP/1.1\r\n", "example.org"));
-        assert!(!tunnel_request(b"CONNECT example.org.evil.test:443 HTTP/1.1\r\n", "example.org"));
-    }
 }
