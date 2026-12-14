@@ -30,7 +30,10 @@ const actions: readonly string[] = [
 ];
 
 export function isMenuPush(message: { kind: string }): message is MenuPush {
-  return message.kind === 'menu' && actions.includes(String((message as { action?: unknown }).action));
+  if (message.kind !== 'menu') return false;
+  const action = (message as { action?: unknown }).action;
+  if (action === 'toggleJarvis' && !hostCapabilities()?.jarvisBeta) return false;
+  return typeof action === 'string' && actions.includes(action);
 }
 
 const listeners = new Set<(action: MenuAction) => void>();

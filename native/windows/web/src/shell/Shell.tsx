@@ -7,6 +7,7 @@ import type { ShellModel } from './types';
 import { escapeCssAttr } from '../app/cssEscape';
 import { ErrorBoundary } from '../app/ErrorBoundary';
 import { useJarvisWindow } from '../jarvis/fullscreen';
+import { hostCapabilities } from '../slot/host';
 import { useJarvisMode } from '../jarvis/ModeSwitch';
 import { toggleMode } from '../jarvis/mode';
 import { Dashboard, EmptyPanes, Welcome } from '../dashboard/Dashboard';
@@ -99,7 +100,8 @@ function useShortcuts(blocked: boolean, jarvis: boolean) {
     const call = (method: string, args?: unknown) => void bridge.call(method, args).catch(() => {});
     const key = (event: KeyboardEvent) => {
       // The Mac in the Rust host (D9): ⌘ is the modifier, and a Ctrl key is the text field's.
-      const action = import.meta.env.MODE === 'tauri' && macHost() ? macShortcutAction(event) : shortcutAction(event);
+      const shortcut = import.meta.env.MODE === 'tauri' && macHost() ? macShortcutAction : shortcutAction;
+      const action = shortcut(event, hostCapabilities()?.jarvisBeta);
       const snapshot = store.getState().snapshot;
       if (!action || (jarvis && action !== 'toggleJarvis' && action !== 'help') || (blockedRef.current && action !== 'help') || !snapshot) return;
       if (action === 'tabLoops' && !store.getState().loops.enabled) return;

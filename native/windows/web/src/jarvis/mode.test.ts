@@ -12,6 +12,8 @@ import { dispatchMenu, isMenuPush } from '../shell/menu';
 import { macShortcutAction, shortcutAction } from '../shell/shortcuts';
 import { applyHostPush } from '../slot/host';
 import { emptyState, Store } from '../store/store';
+import { toggleModeEvent } from './mode';
+import { readPreference, setPreference } from './questionModel';
 import { nextJobs, workList } from './work';
 
 let root: Root;
@@ -29,12 +31,13 @@ beforeEach(() => {
   element = document.createElement('div');
   document.body.append(element);
   root = createRoot(element);
-  applyHostPush({ kind: 'host', platform: 'macos', surfaces: { terminal: 'web' } });
+  applyHostPush({ kind: 'host', platform: 'macos', surfaces: { terminal: 'web' }, jarvisBeta: true });
 });
 
 afterEach(async () => {
   await act(async () => root.unmount());
   element.remove();
+  setPreference('');
   vi.unstubAllGlobals();
   setTestSpeechSynthesisDriver(undefined);
 });
@@ -58,6 +61,37 @@ async function mount(deferred: { hints?: Promise<void>; select?: Promise<void> }
   await act(async () => root.render(createElement(ServicesContext.Provider, { value: services }, createElement(Shell))));
   return { store, call, snapshot, shell };
 }
+
+it.each(['macos', 'windows'])('keeps the %s code layout usable when the host leaves the beta off', async (platform) => {
+  applyHostPush({ kind: 'host', platform, surfaces: { terminal: 'web' }, jarvisBeta: false });
+  setPreference('previous selection');
+  const { call, store, snapshot } = await mount();
+  expect(get('.sidebar-search input')).not.toBeNull();
+  expect(get('.status-bar')).not.toBeNull();
+  expect(get('.mode-switch')).toBeNull();
+  expect(isMenuPush({ kind: 'menu', ...{ action: 'toggleJarvis' } })).toBe(false);
+  await act(async () => {
+    dispatchMenu({ kind: 'menu', action: 'toggleJarvis' });
+    window.dispatchEvent(new Event(toggleModeEvent));
+    await vi.dynamicImportSettled();
+  });
+  const modifier = platform === 'macos' && import.meta.env.MODE === 'tauri' ? { metaKey: true } : { ctrlKey: true };
+  const shortcut = new KeyboardEvent('keydown', { key: 'J', code: 'KeyJ', shiftKey: true, ...modifier, cancelable: true });
+  await act(async () => { window.dispatchEvent(shortcut); });
+  expect(shortcut.defaultPrevented).toBe(false);
+  expect(get('.jarvis-layer')).toBeNull();
+  expect(get('.shell')?.hasAttribute('inert')).toBe(false);
+  expect(automaticSpeechHeld()).toBe(false);
+  expect(call.mock.calls.filter(([method]) => method.startsWith('jarvis') || method === 'voiceStart')).toEqual([]);
+  expect(store.getState().overlays).toBe(0);
+  expect(store.getState().snapshot).toBe(snapshot);
+  expect(readPreference()).toBe('previous selection');
+  await key('K', { ...modifier, code: 'KeyK' });
+  expect(document.activeElement).toBe(get('.sidebar-search input'));
+  await act(async () => store.dispatch({ kind: 'snapshot', snapshot: { ...snapshot, sidebarCollapsed: true } }));
+  expect(get('.shell.collapsed .status-bar')).not.toBeNull();
+  expect(get('[data-testid="mode-jarvis-compact"]')).toBeNull();
+});
 
 it('keeps the code tree and the active conversation intact and restores focus on return', async () => {
   const { store, call, snapshot } = await mount();
@@ -83,6 +117,21 @@ it('keeps the code tree and the active conversation intact and restores focus on
   expect(call.mock.calls.filter(([method]) => method === 'jarvisVisible').map(([, args]) => args))
     .toEqual([{ visible: false }, { visible: true }, { visible: false }]);
   expect(call.mock.calls.some(([m]) => ['send', 'jarvisSend', 'voiceStart', 'selectSession', 'updateDraft'].includes(m))).toBe(false);
+});
+
+it('returns to the existing code tree when a host omits the beta capability', async () => {
+  const { store, call } = await mount();
+  const shell = get('.shell');
+  await click('.sidebar [data-testid="mode-jarvis"]');
+  expect(shell?.hasAttribute('inert')).toBe(true);
+  await act(async () => applyHostPush({ kind: 'host', platform: 'macos', surfaces: { terminal: 'web' } }));
+  expect(get('.shell')).toBe(shell);
+  expect(shell?.hasAttribute('inert')).toBe(false);
+  expect(get('.mode-switch')).toBeNull();
+  expect(get('.jarvis-layer')).toBeNull();
+  expect(automaticSpeechHeld()).toBe(false);
+  expect(store.getState().overlays).toBe(0);
+  expect(call.mock.calls.filter(([method]) => method === 'jarvisVisible').at(-1)?.[1]).toEqual({ visible: false });
 });
 
 it('honours the native menu, modal holds and active dictation before any navigation', async () => {
@@ -237,9 +286,12 @@ it('reads a briefing only on request and stops when the dashboard closes', async
 
 it('recognises only the intended shortcuts and native menu action', () => {
   const press = { key: 'J', code: 'KeyJ', ctrlKey: false, metaKey: true, shiftKey: true, altKey: false };
-  expect(macShortcutAction(press)).toBe('toggleJarvis');
-  expect(macShortcutAction({ ...press, shiftKey: false })).toBeNull();
-  expect(shortcutAction({ ...press, metaKey: false, ctrlKey: true })).toBe('toggleJarvis');
+  const windows = { ...press, metaKey: false, ctrlKey: true };
+  expect(macShortcutAction(press)).toBeNull();
+  expect(shortcutAction(windows)).toBeNull();
+  expect(macShortcutAction(press, true)).toBe('toggleJarvis');
+  expect(macShortcutAction({ ...press, shiftKey: false }, true)).toBeNull();
+  expect(shortcutAction(windows, true)).toBe('toggleJarvis');
   expect(isMenuPush({ kind: 'menu', ...{ action: 'toggleJarvis' } })).toBe(true);
 });
 
