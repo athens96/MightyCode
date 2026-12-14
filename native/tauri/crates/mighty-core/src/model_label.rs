@@ -5,6 +5,8 @@ use crate::locale::Locale;
 use crate::model::RunSession;
 
 pub const ONE_MILLION_SUFFIX: &str = " (1M)";
+/// Keep the display fallback and the run catalog in sync when model/list is unavailable.
+pub const CODEX_FALLBACK_MODELS: [&str; 3] = ["gpt-6.3-astra", "gpt-5.6-sol", "gpt-6-astra"];
 const FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
 /// A model a catalogue lists (C# `ModelOption`).
@@ -57,7 +59,7 @@ pub fn fallback_models(provider: &str, locale: &Locale) -> Vec<ModelOption> {
         }
         "pi" | "opencode" | "hermes" => {}
         "claude" => models.extend(["best", "fable", "opus", "sonnet", "haiku", "opusplan"].map(|v| named(v, v))),
-        _ => models.extend(["gpt-5.6-sol", "gpt-6-astra"].map(|v| named(v, v))),
+        _ => models.extend(CODEX_FALLBACK_MODELS.map(|v| named(v, v))),
     }
     models
 }
