@@ -4,13 +4,15 @@
 //! change, whatever line endings git is set to write. The check (inside a work tree, on a branch, born, 10,000,000,000 bytes free
 //! through mighty-platform's `DiskSpace`) comes first and makes nothing. Owner: W7-B.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use mighty_core::normalize::fully_qualified;
 use mighty_platform::DiskSpace;
 use mighty_run::os;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::paths::standardized;
 use super::{Git, GitRunner, branch_name, is_object_name, line, message, run};
@@ -97,6 +99,42 @@ pub enum ChildWorktreeOutcome {
     Failed(String),
 }
 
+// MC-391. Git scans other worktrees during add. Two adds can see a partially written
+// worktrees/<id>/commondir, leaving a branch but no checkout. Share the guard across
+// child and pane creation, including starts from different checkouts of one repository.
+fn additions_for(common: &str) -> Arc<AsyncMutex<()>> {
+    type Additions = HashMap<String, Weak<AsyncMutex<()>>>;
+    static ADDITIONS: LazyLock<Mutex<Additions>> = LazyLock::new(Mutex::default);
+    let mut additions = ADDITIONS.lock().unwrap_or_else(|e| e.into_inner());
+    additions.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = additions.get(common).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(AsyncMutex::new(()));
+    additions.insert(common.to_string(), Arc::downgrade(&lock));
+    lock
+}
+
+pub(crate) async fn add_worktree<G: GitRunner + ?Sized>(
+    git: &G,
+    start: &ChildWorktreeBase,
+    branch: &str,
+    worktree: &str,
+    timeout: f64,
+) -> Result<(), String> {
+    let repository = &start.repository;
+    let common = run(git, &["rev-parse", "--path-format=absolute", "--git-common-dir"], repository, timeout.min(10.0)).await;
+    let key = common.as_ref().filter(|r| r.exit_code == 0).map(|r| line(&r.stdout)).filter(|s| !s.is_empty()).unwrap_or(repository);
+    let _adding = additions_for(key).lock_owned().await;
+    let Some(added) = run(git, &["worktree", "add", "-b", branch, worktree, &start.base_commit], repository, timeout).await else {
+        return Err("Git did not finish.".into());
+    };
+    if added.exit_code != 0 {
+        return Err(message(&added));
+    }
+    Ok(())
+}
+
 /// `ChildWorktreeMaker`: makes child worktrees under one root (`%USERPROFILE%\.mightycode\worktrees` in the app, a temp folder in
 /// tests). A workspace that is not in a git checkout, whose branch has no commit yet, whose HEAD is detached, or whose root volume has
 /// under 10 GB free is refused before anything is made.
@@ -167,13 +205,8 @@ impl Maker {
         if let Err(error) = std::fs::create_dir_all(&self.root) {
             return Failed(error.to_string());
         }
-        let Some(added) =
-            run(&self.git, &["worktree", "add", "-b", &branch, &worktree, &start.base_commit], &start.repository, timeout).await
-        else {
-            return Failed("Git did not finish.".into());
-        };
-        if added.exit_code != 0 {
-            return Failed(message(&added));
+        if let Err(error) = add_worktree(&self.git, start, &branch, &worktree, timeout).await {
+            return Failed(error);
         }
         if let Err(error) = write_notes(&worktree, task) {
             return Failed(error.to_string());
@@ -292,6 +325,57 @@ fn is_device_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn concurrent_adds_wait_for_a_sibling_checkout_but_not_another_repository() {
+        use crate::git::{BoxFuture, GitFailure, GitResult, GitRun};
+        struct Fixture(tokio::sync::Notify);
+        impl GitRunner for Fixture {
+            fn git_available(&self) -> bool {
+                true
+            }
+            fn git_run<'a>(&'a self, args: &'a [&'a str], dir: &'a str, _: f64, _: Option<&'a str>) -> BoxFuture<'a, GitRun> {
+                Box::pin(async move {
+                    let mut result = GitResult { exit_code: 0, stdout: String::new(), stderr: String::new() };
+                    match args {
+                        ["rev-parse", "--path-format=absolute", "--git-common-dir"] => {
+                            result.stdout = if dir == "/other" { "/other/.git\n" } else { "/shared/.git\n" }.into();
+                        }
+                        ["worktree", "add", "-b", "first", ..] => {
+                            self.0.notified().await;
+                            result.exit_code = 1;
+                            result.stderr = "could not add".into();
+                        }
+                        ["worktree", "add", ..] => {}
+                        _ => panic!("unexpected git arguments {args:?}"),
+                    }
+                    GitRun { result: Some(result), failure: GitFailure::None }
+                })
+            }
+        }
+        let git = Fixture(tokio::sync::Notify::new());
+        let start = |repository: &str| ChildWorktreeBase {
+            repository: repository.to_string(),
+            prefix: String::new(),
+            parent_branch: "main".into(),
+            base_commit: "a".repeat(40),
+        };
+        let (root, linked, other) = (start("/shared"), start("/linked"), start("/other"));
+        let first = add_worktree(&git, &root, "first", "a", 10.0);
+        let second = add_worktree(&git, &linked, "second", "b", 10.0);
+        tokio::pin!(first, second);
+        // The fixture only suspends inside the first add. Poll each future once in order without relying on a sleep.
+        tokio::select! {
+            biased;
+            _ = &mut first => panic!("first add did not block"),
+            _ = &mut second => panic!("second add raced the first"),
+            result = add_worktree(&git, &other, "independent", "c", 10.0) => result.unwrap(),
+            _ = std::future::ready(()) => panic!("unrelated repository was blocked"),
+        }
+        git.0.notify_one();
+        assert_eq!(first.await.unwrap_err(), "could not add");
+        second.await.unwrap();
+    }
 
     #[test]
     fn a_session_id_is_one_folder_and_one_branch_part() {

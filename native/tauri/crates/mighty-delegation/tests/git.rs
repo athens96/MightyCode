@@ -44,6 +44,27 @@ mod checks {
         Locale::new("en")
     }
 
+    #[tokio::test]
+    async fn simultaneous_children_and_panes_all_start_from_the_requested_commit() {
+        let _lane = lane::enter().await;
+        let place = DelegationPlace::new();
+        let head = place.repository_default().await;
+        let maker = place.maker();
+        let panes = super::support::place::panes(&maker);
+        let ChildWorktreeCheck::Ready(start) = maker.check(&place.repo()).await else { panic!("missing fixture") };
+        let (a, b, c, d) = tokio::join!(
+            maker.make("child-a", &start, "a", 30.0),
+            mighty_delegation::pane_worktree::make_pane(&panes, "pane-b", &start, 30.0),
+            maker.make("child-c", &start, "c", 30.0),
+            mighty_delegation::pane_worktree::make_pane(&panes, "pane-d", &start, 30.0),
+        );
+        for result in [a, b, c, d] {
+            let child = made(result);
+            assert_eq!(place.git_in(&child.worktree_path, &["rev-parse", "HEAD"]).await, head);
+            assert_eq!(place.git_in(&child.worktree_path, &["branch", "--show-current"]).await, child.branch);
+        }
+    }
+
     fn made(outcome: ChildWorktreeOutcome) -> ChildWorktree {
         match outcome {
             ChildWorktreeOutcome::Created(worktree) => worktree,

@@ -34,7 +34,8 @@ use crate::git::cleanup::{ChildDiscardOutcome, remove_own_worktree_on};
 use crate::git::merge::{checked_out_head_in, has_tracked_changes, head};
 use crate::git::paths::{DelegationPaths, is_inside, same, standardized};
 use crate::git::worktree::{
-    ChildWorktree, ChildWorktreeBase, ChildWorktreeCheck, ChildWorktreeOutcome, MINIMUM_FREE_BYTES, Maker, check_with, is_safe_session_id,
+    ChildWorktree, ChildWorktreeBase, ChildWorktreeCheck, ChildWorktreeOutcome, MINIMUM_FREE_BYTES, Maker, add_worktree, check_with,
+    is_safe_session_id,
 };
 use crate::git::{Git, GitRunner, branch_name, is_object_name, line, message, run};
 use crate::machine::Machine;
@@ -134,12 +135,8 @@ async fn make_pane_on(
     if let Err(error) = machine.make_folders(&worktrees.root).await {
         return Failed(error);
     }
-    let Some(added) = run(machine, &["worktree", "add", "-b", &branch, &worktree, &start.base_commit], &start.repository, timeout).await
-    else {
-        return Failed("Git did not finish.".into());
-    };
-    if added.exit_code != 0 {
-        return Failed(message(&added));
+    if let Err(error) = add_worktree(machine, start, &branch, &worktree, timeout).await {
+        return Failed(error);
     }
     let folder = if start.prefix.is_empty() { worktree.clone() } else { machine.standardized(&machine.combine(&worktree, &start.prefix)) };
     ChildWorktreeOutcome::Created(ChildWorktree {
