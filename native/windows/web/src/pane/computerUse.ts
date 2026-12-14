@@ -101,6 +101,8 @@ function stripNpmVersion(token: string): string {
  * Classifies a command line or formatted computer-use summary in linear O(N) time without regex backtracking.
  */
 export function classifyComputerUseText(raw: string): { role: ComputerUseRole; tool: string } | null {
+  const hosted = /^(?:mcp__mighty[-_]terminal__)?(mighty_computer|mighty_browser_research)(?:$|\s|\()/.exec(raw);
+  if (hosted) return { role: hosted[1] === 'mighty_computer' ? 'screen' : 'browser', tool: hosted[1]! };
   if (!raw || !mayContainComputerUse(raw)) return null;
   const cleaned = stripHiddenChars(raw).trim();
   if (!cleaned) return null;
@@ -209,10 +211,10 @@ export function detectComputerUseActivity(session: RunSession, cards: readonly C
   for (const card of cards) {
     if (card.kind !== 'permission') continue;
     const sources = [
+      card.tool,
       card.headline ?? '',
       card.summary ?? '',
       ...card.fields.map((f) => f.value),
-      card.tool,
     ];
     for (const source of sources) {
       const matched = classifyComputerUseText(source);
@@ -220,7 +222,7 @@ export function detectComputerUseActivity(session: RunSession, cards: readonly C
         const activity: ComputerUseActivity = {
           role: matched.role,
           tool: matched.tool,
-          summary: clipOneLine(card.headline || card.summary || matched.tool),
+          summary: matched.tool.startsWith('mighty_') ? matched.tool : clipOneLine(card.headline || card.summary || matched.tool),
           waiting: true,
         };
         if (matched.role === 'screen') {
@@ -243,12 +245,12 @@ export function detectComputerUseActivity(session: RunSession, cards: readonly C
     const act = logs[i]?.activity;
     if (!act) continue;
     if (act.state !== 'running' && act.state !== 'waiting') continue;
-    const matched = classifyComputerUseText(act.summary) ?? classifyComputerUseText(act.toolName ?? '');
+    const matched = classifyComputerUseText(act.toolName ?? '') ?? classifyComputerUseText(act.summary);
     if (matched) {
       return {
         role: matched.role,
         tool: matched.tool,
-        summary: clipOneLine(act.summary || matched.tool),
+        summary: matched.tool.startsWith('mighty_') ? matched.tool : clipOneLine(act.summary || matched.tool),
         waiting: act.state === 'waiting',
       };
     }

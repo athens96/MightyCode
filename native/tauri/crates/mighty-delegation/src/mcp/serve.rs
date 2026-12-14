@@ -44,10 +44,11 @@ pub async fn serve(mut input: mpsc::Receiver<io::Result<Vec<u8>>>, output: Outpu
     let mut start: Option<Vec<u8>> = Some(vec![]);
     let mut result = Ok(());
     let dispatch = |text: String, permit: tokio::sync::OwnedSemaphorePermit| {
-        let (handle, output) = (handle.clone(), output.clone());
+        // Register cancellable calls in wire order, even when workers start in reverse order.
+        let (answer, output) = (handle(text), output.clone());
         tokio::spawn(async move {
             let _permit = permit;
-            if let Some(answer) = handle(text).await {
+            if let Some(answer) = answer.await {
                 let mut out = output.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 let _ = out.write_all(answer.as_bytes());
                 let _ = out.write_all(mighty_run::os::new_line().as_bytes());
@@ -113,6 +114,8 @@ pub async fn serve(mut input: mpsc::Receiver<io::Result<Vec<u8>>>, output: Outpu
             }
         }
     }
+    // EOF closes the terminal handler's cancellation channels before waiting for replies.
+    drop(handle);
     for task in pending {
         let _ = task.await;
     }

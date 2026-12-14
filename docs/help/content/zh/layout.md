@@ -21,6 +21,14 @@ section: layout
 - 如需执行编码任务，请打开 **{{ui:jarvis.ask.delegate}}** 并确认 **{{ui:jarvis.assistant.target}}** 及其权限。在此处听写的文字需确认后手动发送。若有草稿、附件或正在进行的任务，请检查原窗格或选择其他窗格。
 - 支持语音播放时，**{{ui:jarvis.briefing.listen}}**会播报当前时间、任务数量及可用的系统指标，不含对话内容或文件名。语言和引擎见[语音输入](settings.md#voice)。
 
+### 操作电脑 {#computer-use}
+
+在 **{{ui:jarvis.ask.delegate}}** 中选择允许使用工具的本地对话，例如 Codex 的 **{{ui:permission.label.onRequest}}** 或 Claude 的 **{{ui:permission.label.claude.acceptEdits}}**。选择任务和目标，键入或口述请求，再点击发送。所选智能体将收到请求和您批准的结果。
+
+- 在 **{{ui:jarvis.computer.web}}** 中输入公开 HTTPS 网址，要求“总结最近的变化并注明来源”。每个页面均需确认，使用未登录的临时浏览器打开。
+- 在 **{{ui:jarvis.computer.app}}** 中选择计算器，要求“打开并读取当前显示的数值”。打开、读取和操作前均需确认。应用和 KakaoTalk 需要 Cua Driver。请自行设置系统权限。
+- 在 **{{ui:jarvis.computer.chat}}** 中输入准确的聊天名称，要求“总结可见消息并只起草回复”。打开聊天可能会标记为已读。发送前需要单独确认聊天名称和正文。如果无法确定聊天或读取内容，请自行打开。发送结果不明时，请先在应用中确认。
+
 ## 侧边栏 {#sidebar}
 侧边栏从上到下依次是：
 - {{ui:sidebar.searchPlaceholder}}：按{{kbd:⌘K}}可直接跳到搜索框。

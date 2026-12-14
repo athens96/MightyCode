@@ -31,6 +31,8 @@ use tauri::Manager;
 use crate::host::Host;
 use crate::terminal::{AGENT_TERMINAL, show_agent_io_pane, terminals};
 
+mod computer;
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -223,6 +225,9 @@ async fn handle_tool(host: &Arc<Host>, call: &TerminalCall) -> Result<Value, Str
     require_active(host, &call.binding)?;
     if !pane_open(host, call) {
         return Err("Agent pane closed.".into());
+    }
+    if matches!(call.tool.as_str(), mighty_delegation::agent_io::tools::COMPUTER | mighty_delegation::agent_io::tools::RESEARCH) {
+        return Ok(computer::handle(host, call).await);
     }
     if call.tool == mighty_delegation::agent_io::tools::ASK_USER {
         let spec: Value = serde_json::from_str(&call.value).map_err(|e| e.to_string())?;

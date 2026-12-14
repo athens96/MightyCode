@@ -287,7 +287,17 @@ impl AgentIo {
                 let call = request.get("workspace").cloned().unwrap_or(Value::Null);
                 self.answer_workspace(&document, request, &call, deadline).await.map(|response| workspace_response_bytes(&response))
             }
-            request => self.answer_terminal(&document, request, deadline).await,
+            request if matches!(request["tool"].as_str(), Some(super::tools::COMPUTER | super::tools::RESEARCH)) => {
+                // One request per connection. A disconnect (or extra bytes) withdraws this
+                // request, including any pending human confirmation, before acting.
+                let mut extra = [0; 1];
+                tokio::select! {
+                    biased;
+                    _ = tokio::io::AsyncReadExt::read(&mut connection,&mut extra) => None,
+                    result = self.answer_terminal(&document, request, &mut deadline) => result,
+                }
+            }
+            request => self.answer_terminal(&document, request, &mut deadline).await,
         };
         let Some(answer) = answer else { return };
         if Instant::now() >= deadline {
@@ -297,7 +307,7 @@ impl AgentIo {
     }
 
     /// A terminal or web call: `{"ok":true,"result":…}` or the one failure; None once the app quits.
-    async fn answer_terminal(&self, document: &Lenient, request: &Value, deadline: Instant) -> Option<Vec<u8>> {
+    async fn answer_terminal(&self, document: &Lenient, request: &Value, deadline: &mut Instant) -> Option<Vec<u8>> {
         let empty = Map::new();
         let map = request.as_object().unwrap_or(&empty);
         let outcome: Result<Value, ()> = async {
@@ -309,6 +319,7 @@ impl AgentIo {
             if binding.is_revoked() {
                 return Err(());
             }
+            *deadline += Duration::from_secs(super::client::call_seconds(tool) - TERMINAL_SECONDS);
             let call = TerminalCall {
                 pane_id: binding.pane_id.clone(),
                 workspace_id: binding.workspace_id.clone(),
@@ -320,7 +331,7 @@ impl AgentIo {
             };
             let handled = self.terminal.handle(call);
             tokio::select! {
-                result = tokio::time::timeout_at(deadline, handled) => result.map_err(|_| ())?.map_err(|_| ()),
+                result = tokio::time::timeout_at(*deadline, handled) => result.map_err(|_| ())?.map_err(|_| ()),
                 _ = binding.revoked().cancelled() => Err(()),
             }
         }

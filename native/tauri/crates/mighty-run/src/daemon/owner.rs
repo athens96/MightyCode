@@ -252,6 +252,10 @@ impl ProcessHost for RoutedProcesses {
         self.local.spawn(request)
     }
 
+    fn spawn_app_driver(&self, request: SpawnRequest) -> BoxFuture<'_, Result<Child>> {
+        self.local.spawn_app_driver(request)
+    }
+
     fn spawn_keyed(&self, request: SpawnRequest, key: &str) -> BoxFuture<'_, Result<Child>> {
         // MC-42: the daemon cannot carry a restricted token; a sandboxed run starts here (and ends with the app).
         if request.restricted.is_some() {

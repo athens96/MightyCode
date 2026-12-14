@@ -119,7 +119,7 @@ mod quick_bot;
 mod release_review_072_tests;
 mod remote;
 mod repo_tasks;
-pub mod research;
+mod research;
 mod retention_gc;
 mod review;
 mod runs;

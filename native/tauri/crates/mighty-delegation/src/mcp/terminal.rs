@@ -5,7 +5,9 @@
 //! `"id":null`. Its words differ from the delegation server's on purpose (C#'s): "Parse error.", "Invalid request.", "Invalid request
 //! identifier.", "Method not found.", "Unknown tool.", "Message exceeds 1 MiB.".
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use tokio::sync::oneshot;
 
 use mighty_core::json::JsonOut;
 use mighty_platform::BoxFuture;
@@ -46,8 +48,41 @@ impl TerminalServer {
     /// The loop's handler (`Serve(input, output, Handle, …)`).
     pub fn handler(&self) -> Handle {
         let server = self.clone();
+        // Only the handler owns the senders. Dropping it at EOF or removing an id on
+        // cancellation drops the corresponding IPC future and its private connection.
+        let pending = Mutex::new(HashMap::<Value, oneshot::Sender<()>>::new());
         Arc::new(move |line: String| {
             let server = server.clone();
+            if line.len() <= MAXIMUM_BYTES
+                && let Some(document) = Lenient::parse(&line)
+            {
+                let msg = &document.value;
+                if msg["jsonrpc"] == "2.0" && msg["method"] == "notifications/cancelled" && msg.get("id").is_none() {
+                    pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&msg["params"]["requestId"]);
+                    return Box::pin(async { None });
+                }
+                if msg["jsonrpc"] == "2.0"
+                    && msg["method"] == "tools/call"
+                    && matches!(msg["params"]["name"].as_str(), Some(tools::COMPUTER | tools::RESEARCH))
+                    && (msg["id"].is_string() || msg["id"].is_number())
+                {
+                    let (tx, rx) = oneshot::channel::<()>();
+                    let mut calls = pending.lock().unwrap_or_else(|p| p.into_inner());
+                    calls.retain(|_, tx| !tx.is_closed());
+                    if calls.insert(msg["id"].clone(), tx).is_some() {
+                        // Duplicate in-flight ids cannot be safely distinguished. Stop both.
+                        calls.remove(&msg["id"]);
+                        return Box::pin(async { None });
+                    }
+                    return Box::pin(async move {
+                        tokio::select! {
+                            biased;
+                            _ = rx => None,
+                            result = server.handle(&line) => result,
+                        }
+                    });
+                }
+            }
             Box::pin(async move { server.handle(&line).await })
         })
     }
@@ -151,6 +186,35 @@ impl TerminalServer {
                             out.end_object();
                         }
                         out.end_object();
+                    } else if matches!(tool.name, tools::COMPUTER | tools::RESEARCH) {
+                        out.name("spec");
+                        out.begin_object();
+                        out.prop_str("type", Some("object"));
+                        out.name("properties");
+                        out.begin_object();
+                        let fields: &[&str] = if tool.name == tools::COMPUTER {
+                            &["action", "app", "window", "query", "element", "text", "room", "limit", "receipt"]
+                        } else {
+                            &["url", "query"]
+                        };
+                        for field in fields {
+                            out.name(field);
+                            out.begin_object();
+                            out.prop_str("type", Some(if *field == "limit" { "integer" } else { "string" }));
+                            if *field == "action" {
+                                out.name("enum");
+                                out.strings(&["apps", "open", "read", "click", "type", "chat_read", "chat_send"].map(str::to_string));
+                            }
+                            out.end_object();
+                        }
+                        out.end_object();
+                        out.name("required");
+                        out.strings(&[fields[0].to_string()]);
+                        out.prop_bool("additionalProperties", false);
+                        out.end_object();
+                        out.end_object();
+                        out.name("required");
+                        out.strings(&["spec".to_string()]);
                     } else if matches!(tool.name, tools::CREATE_BOT | tools::UPDATE_BOT | tools::ASK_USER) {
                         // MC-65: the bot's spec, an object.
                         out.name("spec");

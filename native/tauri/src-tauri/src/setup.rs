@@ -350,9 +350,11 @@ pub fn components_tab(host: &Arc<Host>, ui: &mut Ui) -> El {
 
 /// MC-166: true when `pane` is currently executing an unattended path (bot, active loop, or open schedule/trigger run).
 pub fn is_unattended_pane(host: &Host, pane: &RunSession) -> bool {
-    pane.bot.is_some()
-        || crate::loops::active_for_pane(host, pane.id()).is_some()
-        || crate::automation::fire::open_record_of(host, pane.id()).is_some()
+    pane.bot.is_some() || has_automatic_run(host, pane.id())
+}
+
+pub(crate) fn has_automatic_run(host: &Host, id: &str) -> bool {
+    crate::loops::active_for_pane(host, id).is_some() || crate::automation::fire::open_record_of(host, id).is_some()
 }
 
 /// MC-166: appends computer-use safety guidance when any computer-use skill is installed on this computer (never in smoke tests).

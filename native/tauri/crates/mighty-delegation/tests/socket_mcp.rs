@@ -152,7 +152,9 @@ async fn mcp_server_over_pipes_runs_echo_through_the_real_socket_server() {
                     "create_bot",
                     "update_bot",
                     "bot_report",
-                    "ask_user"
+                    "ask_user",
+                    "mighty_computer",
+                    "mighty_browser_research"
                 ],
         "{names:?}"
     );

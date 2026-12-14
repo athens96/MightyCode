@@ -25,6 +25,40 @@
   border-radius: 8px;
   cursor: pointer;
 }
+.j-computer {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  text-align: center;
+}
+.j-computer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.j-computer-actions button[aria-pressed="true"] {
+  background: var(--j-control-hover);
+  color: var(--j-accent);
+}
+.j-computer .j-computer-subject {
+  font: inherit;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 32px;
+  min-width: 0;
+  border-radius: 8px;
+  border: 1px solid var(--j-line);
+  color: var(--j-text);
+  background: transparent;
+  padding: 4px 10px;
+}
+.j-computer-subject:focus-visible { outline: 2px solid var(--j-accent); }
+.j-computer-subject::placeholder { color: var(--j-muted); }
+.j-computer-note { color: var(--j-muted); line-height: 1.4; font-size: 12px; }
+.j-computer-note[data-warn="true"] { color: var(--j-warn); }
 .jarvis-assistant button:hover:not(:disabled),
 .jarvis-assistant select:hover:not(:disabled) { background: var(--j-control-hover); color: var(--j-accent); }
 .jarvis-assistant button:focus-visible,

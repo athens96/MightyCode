@@ -12,6 +12,7 @@ import { setTestSpeechSynthesisDriver } from '../composer/readAloud';
 import { dispatchPanePush } from '../panes/channel';
 import { JarvisAssistant } from './Assistant';
 import { blockReason, destinations, draftsFor, lastAnswer } from './assistantModel';
+import { applications, canUseComputer, computerRequest } from './computerTask';
 
 const pane = (id: string, extra: Partial<RunSession> = {}): RunSession => ({
   id, workspaceId: 'w', kind: 'claude', provider: 'codex', title: 'Desk', model: 'default',
@@ -125,6 +126,101 @@ async function mount(...sessions: RunSession[]) {
   });
   return { store, call, props, render, type, input, enter };
 }
+
+function localPane(id: string) {
+  const session = pane(id);
+  session.settings.permissionMode = 'onRequest';
+  return session;
+}
+
+const pickComputer = (name: string) => act(async () => {
+  container.querySelector<HTMLButtonElement>('[data-testid="jarvis-task-' + name + '"]')!.click();
+});
+const setSubject = (value: string) => act(async () => {
+  const input = container.querySelector<HTMLInputElement>('input.j-computer-subject')!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+});
+
+it('requires an explicit task, valid public address and send before delegating research', async () => {
+  const { type, enter, input, call } = await mount(localPane('one'));
+  await type('Find the date');
+  await pickComputer('web');
+  expect(input().value).toBe('Find the date');
+  for (const url of ['http://example.org', 'https://127.0.0.1', 'https://me:x@example.org', 'https://example.org/?token=x']) {
+    await setSubject(url);
+    await enter();
+  }
+  await setSubject('https://example.org/news');
+  expect(call).not.toHaveBeenCalledWith('jarvisSend', expect.anything());
+  await enter();
+  expect(call).toHaveBeenCalledWith('jarvisSend', expect.objectContaining({
+    text: expect.stringMatching(/mighty_browser_research.*example.org\/news.*\nFind the date$/),
+  }));
+  expect(input().value).toBe('');
+  expect(container.querySelector('.j-computer-subject')).toBeNull();
+});
+
+it('keeps the exact room bound to the original conversation and does not grant approval', async () => {
+  const { type, enter, render, call } = await mount(localPane('one'), localPane('two'));
+  await pickComputer('chat');
+  await setSubject('Design "review"');
+  await type('Draft only');
+  await act(async () => root.render(null));
+  await render();
+  const switchPane = (id: string) => act(async () => {
+    const select = container.querySelector<HTMLSelectElement>('.jarvis-assistant-target select')!;
+    select.value = id;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await switchPane('two');
+  expect(container.querySelector('.j-computer-subject')).toBeNull();
+  await switchPane('one');
+  expect(container.querySelector<HTMLInputElement>('.j-computer-subject')!.value).toBe('Design "review"');
+  expect(call).not.toHaveBeenCalledWith('jarvisSend', expect.anything());
+  await enter();
+  expect(call).toHaveBeenCalledWith('jarvisSend', expect.objectContaining({
+    target: expect.objectContaining({ paneId: 'one' }),
+    text: expect.stringContaining(JSON.stringify('Design "review"')),
+  }));
+  expect(call.mock.calls.filter(([m]) => m === 'jarvisSend')).toHaveLength(1);
+});
+
+it('rejects unavailable apps and disables desktop shortcuts for bots and read-only targets', async () => {
+  const { type, input } = await mount(pane('one'));
+  await type('Keep this');
+  await pickComputer('app');
+  expect(input().value).toBe('Keep this');
+  expect(container.querySelector('.j-computer-subject')).toBeNull();
+  const target = { paneId: 'one', workspaceId: 'w', provider: 'claude', permissionMode: 'acceptEdits' };
+  expect(canUseComputer(target)).toBe(true);
+  expect(canUseComputer({ ...target, provider: 'codex' })).toBe(false);
+  expect(canUseComputer({ ...target, botHandle: 'worker' })).toBe(false);
+  expect(canUseComputer({ ...target, provider: 'other' })).toBe(false);
+  expect(canUseComputer({ ...target, permissionMode: 'plan' })).toBe(false);
+  expect(applications(true)).toContain('textedit');
+  expect(applications(false)).toContain('notepad');
+  for (const subject of ['notepad', 'kakaotalk', 'terminal']) {
+    expect(computerRequest(translator([en]), target, { scenario: 'app', subject }, 'open', true)).toBe('');
+  }
+});
+
+it('uses the chosen app id, preserves the request and waits for send', async () => {
+  const { type, enter, call } = await mount(localPane('one'));
+  await pickComputer('app');
+  await type('Open it');
+  await enter();
+  await act(async () => {
+    const select = container.querySelector<HTMLSelectElement>('select.j-computer-subject')!;
+    select.value = 'calculator';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(call).not.toHaveBeenCalledWith('jarvisSend', expect.anything());
+  await enter();
+  expect(call).toHaveBeenCalledWith('jarvisSend', expect.objectContaining({
+    text: expect.stringMatching(/mighty_computer.*"calculator".*\nOpen it$/),
+  }));
+});
 
 it('sends once to the visible target, preserves others’ drafts, and never submits an IME confirmation', async () => {
   const { type, enter, input, call, props } = await mount(pane('one'));

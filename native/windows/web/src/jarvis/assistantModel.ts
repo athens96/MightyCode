@@ -4,6 +4,7 @@ import { providerLabel } from '../conversation/format';
 import { activeLoopForPane } from '../loops/model';
 import { extractSpeakableText, findFinalAssistantEntry } from '../composer/readAloud';
 import type { RunSession } from '../store/models';
+import type { ComputerTask } from './computerTask';
 
 export interface Target {
   paneId: string;
@@ -84,6 +85,7 @@ export function lastAnswer(session?: RunSession): string {
 
 interface Draft {
   text: string;
+  task?: ComputerTask;
   sending: boolean;
   failed: boolean;
 }
@@ -103,22 +105,29 @@ class Drafts {
 
   private set(key: string, draft: Draft) {
     this.last = key;
-    if (draft.text) this.byTarget.set(key, draft);
+    if (draft.text || draft.task) this.byTarget.set(key, draft);
     else this.byTarget.delete(key);
     for (const notify of this.listeners) notify();
   }
 
   edit(key: string, text: string) {
-    if (key && !this.read(key).sending) this.set(key, { ...empty, text });
+    const current = this.read(key);
+    if (key && !current.sending) this.set(key, { ...current, text, failed: false });
+  }
+
+  chooseTask(key: string, task?: ComputerTask) {
+    const current = this.read(key);
+    if (key && !current.sending) this.set(key, { ...current, task, failed: false });
   }
 
   async send(key: string, submit: (text: string) => Promise<boolean>) {
-    const { text, sending } = this.read(key);
+    const draft = this.read(key);
+    const { text, sending } = draft;
     if (sending || !text.trim() || text.trimStart().startsWith('/')) return;
-    this.set(key, { text, sending: true, failed: false });
+    this.set(key, { ...draft, sending: true, failed: false });
     let accepted = false;
     try { accepted = await submit(text) === true; } catch { /* Keep the request for the user to review. */ }
-    this.set(key, accepted ? empty : { text, sending: false, failed: true });
+    this.set(key, accepted ? empty : { ...draft, sending: false, failed: true });
   }
 }
 

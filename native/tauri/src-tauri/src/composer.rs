@@ -161,6 +161,11 @@ async fn start_from(
         (request, pane)
     };
     request.unattended = crate::setup::is_unattended_pane(host, &pane_for_policy);
+    request.local_computer_actions = matches!(origin, Origin::Editor | Origin::Jarvis(..))
+        && request.handoff_prefix.is_none()
+        && !request.unattended
+        && pane_for_policy.parent_session_id.is_none()
+        && pane_for_policy.owner_session_id.is_none();
     request.computer_use_guidance = crate::setup::computer_use_guidance_enabled(host);
     // C# `PrepareStyleRunRequest`: a styled pane's grants and plan-mode launch, its approval read again (styles.rs).
     let mut request = crate::styles::prepare_run(host, id, request).await?;

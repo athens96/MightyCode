@@ -25,6 +25,16 @@ function makeSession(status: RunSession['status'], logs: LogEntry[] = []): RunSe
 }
 
 describe('computer-use pane detection and permission bar rules (MC-170)', () => {
+  it('recognizes local MCP actions without showing message text or private URL details in the header', () => {
+    for (const [tool, role] of [['mighty_computer', 'screen'], ['mighty_browser_research', 'browser']]) {
+      const running = makeSession('running', [{
+        id: '1', kind: 'system', text: '', timestamp: '2026-12-14T00:00:00Z',
+        activity: { id: 'a1', provider: 'codex', kind: 'tool', state: 'running', toolName: 'mcp__mighty_terminal__' + tool, summary: 'private details' },
+      }]);
+      expect(detectComputerUseActivity(running, [])).toEqual({ role, tool, summary: tool, waiting: false });
+    }
+    expect(classifyComputerUseText('A note mentions mighty_computer')).toBeNull();
+  });
   it('classifies screen and browser commands while ignoring benign text mentions', () => {
     expect(classifyComputerUseText('cua-driver click --app Safari --ref e3')).toEqual({ role: 'screen', tool: 'cua-driver' });
     expect(classifyComputerUseText('cua-driver · click (Safari)')).toEqual({ role: 'screen', tool: 'cua-driver' });

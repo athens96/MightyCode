@@ -14,9 +14,11 @@ export const ComputerUseHeaderBadge = memo(function ComputerUseHeaderBadge({ act
   const { t } = useServices();
   if (!activity) return null;
   const roleLabel = t(activity.role === 'screen' ? 'computerUse.role.screen' : 'computerUse.role.browser');
+  const summary = activity.tool === 'mighty_computer' ? t('jarvis.computer.app')
+    : activity.tool === 'mighty_browser_research' ? t('jarvis.computer.web') : activity.summary;
   const liveText = activity.waiting
-    ? t('computerUse.pane.waitingLine', { role: roleLabel, summary: activity.summary })
-    : t('computerUse.pane.activeLine', { role: roleLabel, summary: activity.summary });
+    ? t('computerUse.pane.waitingLine', { role: roleLabel, summary })
+    : t('computerUse.pane.activeLine', { role: roleLabel, summary });
   return (
     <span
       className={'computer-use-pill' + (activity.waiting ? ' is-waiting' : '')}

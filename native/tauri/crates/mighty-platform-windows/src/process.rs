@@ -70,7 +70,21 @@ impl WindowsProcessHost {
 
 impl ProcessHost for WindowsProcessHost {
     fn spawn(&self, request: SpawnRequest) -> BoxFuture<'_, Result<Child>> {
-        Box::pin(async move { start(&request) })
+        Box::pin(async move { start(&request, false) })
+    }
+
+    fn spawn_app_driver(&self, request: SpawnRequest) -> BoxFuture<'_, Result<Child>> {
+        Box::pin(async move {
+            if request.restricted.is_some()
+                || request.shell_command.is_some()
+                || request.devtools_pipe
+                || request.program.file_name() != Some(std::ffi::OsStr::new("cua-driver.exe"))
+                || request.args != ["mcp"]
+            {
+                return Err(PlatformError::Invalid("expected the local desktop driver".into()));
+            }
+            start(&request, true)
+        })
     }
 
     /// The update helper's start and the relaunched app's (C# `Process.Start` with `UseShellExecute = false`, MainWindow.AppUpdate.cs:73-82,
@@ -432,7 +446,7 @@ fn create_detached(request: &mighty_platform::DetachedRequest, stay_in_job: bool
 }
 
 /// C# `ChildProcess.StartWindows` (ChildProcess.cs:133-167).
-fn start(request: &SpawnRequest) -> Result<Child> {
+fn start(request: &SpawnRequest, app_driver: bool) -> Result<Child> {
     validate(request)?;
     let _gate = lock(&LAUNCH_GATE);
     // A hidden inherited console gives cmd built-ins and native CLIs UTF-8 pipes.
@@ -453,7 +467,7 @@ fn start(request: &SpawnRequest) -> Result<Child> {
             return Err(failure.unwrap_or_else(|| PlatformError::Io(io::Error::other("pipe"))));
         }
     };
-    let job = kill_on_close_job()?;
+    let job = if app_driver { crate::win::driver_job()? } else { kill_on_close_job()? };
     // MC-42: a sandboxed run's token (made before anything starts: no token, no run) and its job's UI limits.
     let token = match &request.restricted {
         Some(restricted) => {
@@ -559,7 +573,7 @@ fn start(request: &SpawnRequest) -> Result<Child> {
     drop(token);
     // SAFETY: the handles CreateProcessW just returned, owned here.
     let (process, thread) = unsafe { (OwnedHandle::from_raw_handle(child.hProcess), OwnedHandle::from_raw_handle(child.hThread)) };
-    // Already in the job (the attribute above), so everything it starts is in the job too: its first instruction may run.
+    // Already in the job (the attribute above). Only a desktop driver opens separate user apps.
     // SAFETY: valid process and thread handles.
     let started = unsafe { ResumeThread(raw(&thread)) != u32::MAX };
     if !started {

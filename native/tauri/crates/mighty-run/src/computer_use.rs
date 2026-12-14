@@ -1073,8 +1073,29 @@ pub fn classify_command(command: &str) -> Option<CommandMatch> {
     classify_command_depth(command, 0)
 }
 
+/// The header, activity log and permission summary never need the room, URL parameters or text.
+pub(crate) fn hosted_action(tool_name: &str, input: Option<&Value>) -> Option<CommandMatch> {
+    let name = tool_name.rsplit("__").next()?;
+    let spec = input.and_then(|v| v.get("spec"));
+    let (role, tool, action) = match name {
+        "mighty_browser_research" => (ComputerUseRole::BrowserHand, "mighty_browser_research", None),
+        "mighty_computer" => {
+            let action = spec
+                .and_then(|v| v["action"].as_str())
+                .filter(|s| matches!(*s, "apps" | "open" | "read" | "click" | "type" | "chat_read" | "chat_send"));
+            (ComputerUseRole::ScreenHand, "mighty_computer", action.map(str::to_string))
+        }
+        _ => return None,
+    };
+    let forbidden_app = spec.and_then(|v| v["app"].as_str()).filter(|s| is_forbidden_app(s)).map(str::to_string);
+    Some(CommandMatch { role, tool, subcommand: action, target: None, forbidden_app })
+}
+
 /// Classifies a tool permission call (`tool_name` + JSON `input`) from Claude or Codex.
 pub fn classify_tool_call(tool_name: &str, input: &Value) -> Option<CommandMatch> {
+    if let Some(action) = hosted_action(tool_name, Some(input)) {
+        return Some(action);
+    }
     let lower_tool = tool_name.to_ascii_lowercase();
     if matches!(tool_name, "Bash" | "command_execution" | "shell" | "run_command" | "RunCommand") {
         let cmd = input.get("command").or_else(|| input.get("cmd")).and_then(Value::as_str)?;
@@ -1240,6 +1261,8 @@ pub fn guidance_block(unattended: bool) -> String {
         lines.push(
             "- This is an unattended run (loop, bot, schedule, or trigger): screen-hand CLIs (cua-driver, agent-desktop) are strictly forbidden and will be rejected.".to_string(),
         );
+    } else {
+        lines.push("- For interactive local computer use, prefer mighty-terminal's mighty_browser_research for public HTTPS pages (cite the returned URL) and mighty_computer for supported apps. Start with action=apps, use only returned controls. For KakaoTalk use chat_read with the exact room, then chat_send once only on an explicit send request. The person confirms each operation. Stop on denial, cancellation or uncertainty. Never retry a send or switch to raw tools to bypass a refusal.".to_string());
     }
     lines.push(
         "- Security boundary note: these rules guide cooperative agents; strong isolation requires the OS sandbox or a virtual machine."
@@ -1322,4 +1345,20 @@ pub fn prepend_screen_denied_shims(env: &mut BTreeMap<String, String>, home: &Pa
     let value = if current.is_empty() { shim } else { format!("{shim}{separator}{current}") };
     env.insert(key, value);
     true
+}
+
+#[cfg(test)]
+mod hosted_activity_tests {
+    use super::*;
+    #[test]
+    fn the_summary_omits_private_fields_and_the_permission_guard_stays_in_force() {
+        let tool = "mcp__mighty-terminal__mighty_computer";
+        let input = json!({"spec":{"action":"chat_send","room":"Private","text":"Secret"}});
+        assert_eq!(crate::activity::summary(tool, Some(&input)), "mighty_computer · chat_send");
+        let mut ctx = RunPolicyContext::interactive("fullAccess", "claude");
+        ctx.unattended = true;
+        assert!(matches!(evaluate_tool_call(tool, &input, &ctx), PolicyDecision::Deny(DenyReason::UnattendedScreenHand)));
+        let browser = "mcp__mighty_terminal__mighty_browser_research";
+        assert_eq!(crate::activity::summary(browser, Some(&json!({"url":"https://example.org/private"}))), "mighty_browser_research");
+    }
 }

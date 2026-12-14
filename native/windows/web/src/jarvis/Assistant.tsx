@@ -9,6 +9,8 @@ import { Icon } from '../icons/Icon';
 import { hostCapabilities } from '../slot/host';
 import { blockReason, destinations, draftsFor, lastAnswer, sameDestinations, type Destination } from './assistantModel';
 import type { Phase } from './Core';
+import { ComputerTasks } from './ComputerTasks';
+import { canUseComputer, computerRequest } from './computerTask';
 import './assistant.css';
 
 interface Props {
@@ -23,13 +25,13 @@ export const JarvisAssistant = memo(function JarvisAssistant(props: Props) {
   const choices = useStoreSelector(destinations, sameDestinations);
   const drafts = draftsFor(store);
   const [selected, setSelected] = useState(() => {
-    if (!props.initialPane && drafts.read(drafts.last).text) return drafts.last;
+    if (!props.initialPane && (drafts.read(drafts.last).text || drafts.read(drafts.last).task)) return drafts.last;
     const active = props.initialPane ?? store.getState().snapshot?.activeSessionId;
     return choices.find((d) => d.target.paneId === active)?.key ?? '';
   });
   // A first run assigns a conversation id. Follow that one transition only after the request
   // is accepted and its draft is clear. Never move any unsent text to a different conversation.
-  const hasDraft = useSyncExternalStore(drafts.subscribe, () => !!drafts.read(selected).text, () => false);
+  const hasDraft = useSyncExternalStore(drafts.subscribe, () => !!(drafts.read(selected).text || drafts.read(selected).task), () => false);
   const choice = choices.find((d) => d.key === selected) ?? (selected && !hasDraft
     ? choices.find(({ target }) => target.resumeId && JSON.stringify({ ...target, resumeId: undefined }) === selected)
     : undefined);
@@ -127,9 +129,11 @@ function AssistantField({ onOpenPane, onOpenCode, onActivity, choices, choice, s
     : warning || (draft.sending && t('graph.state.sending'))
       || (reason === 'preparing' ? t('composer.waitReady') : reason && t('jarvis.assistant.' + reason))
       || (session?.status === 'error' && t('jarvis.assistant.lastError'));
-  const canSend = !!choice && !draft.sending && !listening && !reason && !!draft.text.trim() && !draft.text.trimStart().startsWith('/');
+  const request = draft.task ? computerRequest(t, choice?.target, draft.task, draft.text, mac) : draft.text;
+  const canSend = !!choice && !draft.sending && !listening && !reason && !!draft.text.trim()
+    && !!request && request.length <= maximumDraft && !draft.text.trimStart().startsWith('/');
   function send() {
-    if (!choice || !canSend) return;
+    if (!choice || !canSend || draft !== readDraft()) return;
     // A code editor still mounted behind the dashboard may be within its 300 ms draft write debounce.
     const codeDraft = [...document.querySelectorAll<HTMLTextAreaElement>('[data-testid="composer-input"]')]
       .some((field) => field.closest('[data-session-id]')?.getAttribute('data-session-id') === id && field.value);
@@ -137,10 +141,10 @@ function AssistantField({ onOpenPane, onOpenCode, onActivity, choices, choice, s
     voice.stopVoice(true);
     stopReadAloud(fieldId);
     setError('');
-    void drafts.send(selected, (text) => bridge.call<boolean>('jarvisSend', { target: choice.target, text }));
+    void drafts.send(selected, () => bridge.call<boolean>('jarvisSend', { target: choice.target, text: request }));
   }
 
-  if (!choices.length && !draft.text) {
+  if (!choices.length && !draft.text && !draft.task) {
     return <section className="jarvis-assistant jarvis-assistant-empty">
       <span>{t(botsOff ? 'jarvis.assistant.botsOff' : 'jarvis.assistant.empty')}</span>
       <button type="button" onClick={onOpenCode}>{t('jarvis.assistant.code')} <Icon name="arrow-up-right" /></button>
@@ -160,9 +164,13 @@ function AssistantField({ onOpenPane, onOpenCode, onActivity, choices, choice, s
                 if (!speakAnswer(reply, language, fieldId)) setError('jarvis.assistant.speechFailed');
               }}><Icon name="play" /></button>}
       </div>
+      <ComputerTasks task={draft.task} mac={mac} available={canUseComputer(choice?.target)}
+        disabled={listening || draft.sending} invalid={!!draft.task?.subject && !request}
+        choose={(task) => { setError(''); drafts.chooseTask(selected, task); }} />
       <div className="jarvis-assistant-input">
         <textarea ref={editor} rows={2} value={draft.text} maxLength={maximumDraft} readOnly={draft.sending || !choice}
-          aria-label={t('jarvis.assistant.placeholder')} placeholder={t(choice ? 'jarvis.assistant.placeholder' : 'jarvis.assistant.choose')}
+          aria-label={t('jarvis.assistant.placeholder')}
+          placeholder={t(!choice ? 'jarvis.assistant.choose' : draft.task ? 'jarvis.computer.example.' + draft.task.scenario : 'jarvis.assistant.placeholder')}
           onChange={(e) => { setError(''); voice.dismissError(); voice.dismissPermission(); drafts.edit(selected, e.target.value); }}
           onKeyDown={(e) => {
             const key = e.nativeEvent;

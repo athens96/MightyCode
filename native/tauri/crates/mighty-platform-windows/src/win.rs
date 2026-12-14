@@ -135,11 +135,21 @@ pub(crate) fn environment_block<'a>(variables: impl IntoIterator<Item = (&'a str
 /// A job object whose processes all end when its last handle closes: `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (0x2000) through
 /// `JobObjectExtendedLimitInformation` (9), as ChildProcess.cs:145-148 and PseudoTerminal.cs:86-89 make it.
 pub(crate) fn kill_on_close_job() -> Result<OwnedHandle> {
+    new_job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+}
+
+/// Keep the broker itself kill-on-close while preserving apps and unsaved documents opened through it.
+pub(crate) fn driver_job() -> Result<OwnedHandle> {
+    use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+    new_job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)
+}
+
+fn new_job(flags: u32) -> Result<OwnedHandle> {
     // SAFETY: an unnamed job with default security.
     let job = owned(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) })?;
     // SAFETY: a zeroed plain-data struct.
     let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    limits.BasicLimitInformation.LimitFlags = flags;
     // SAFETY: the struct and its size, for the class that reads it.
     check(unsafe {
         SetInformationJobObject(

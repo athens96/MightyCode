@@ -102,6 +102,8 @@ pub struct StartRunRequest {
     pub handoff_prefix: Option<String>,
     /// MC-166: true when launched by an unattended path (loop, bot, schedule, trigger); blocks screen-hand CLIs even under fullAccess (MC-252: through deny shims first on PATH, see `computer_use::prepend_screen_denied_shims`).
     pub unattended: bool,
+    /// Only a local editor or Jarvis submission opts in. Not part of any saved/remote wire format.
+    pub local_computer_actions: bool,
     /// MC-166: appends computer-use safety guidance to system/developer instructions when computer-use skills are installed.
     pub computer_use_guidance: bool,
 }
@@ -171,6 +173,7 @@ impl StartRunRequest {
             kept: None,
             handoff_prefix: None,
             unattended: false,
+            local_computer_actions: false,
             computer_use_guidance: false,
         }
     }

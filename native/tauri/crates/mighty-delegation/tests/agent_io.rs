@@ -124,6 +124,26 @@ fn counted_transport(calls: Arc<AtomicUsize>) -> mighty_delegation::mcp::termina
     })
 }
 
+#[tokio::test]
+async fn computer_mcp_cancellation_is_per_request_and_eof_cancels_outstanding_calls() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let handle = TerminalServer::new(counted_transport(calls.clone())).handler();
+    let call = |id: Value| {
+        json!({"id":id,"jsonrpc":"2.0","method":"tools/call","params":{"name":"mighty_computer","arguments":{"spec":{"action":"apps"}}}})
+            .to_string()
+    };
+    let first = handle(call(json!(7)));
+    let second = handle(call(json!("7")));
+    let third = handle(call(json!(9)));
+    let cancellation = handle(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}).to_string());
+    assert!(cancellation.await.is_none());
+    assert!(first.await.is_none());
+    assert!(second.await.is_some());
+    drop(handle);
+    assert!(third.await.is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
 /// "Agent IO StdioMcpContract".
 #[tokio::test]
 async fn stdio_mcp_contract() {
@@ -134,14 +154,27 @@ async fn stdio_mcp_contract() {
     assert_eq!(hello["result"]["protocolVersion"], "2025-11-25", "protocol negotiates a supported revision");
     let tools = parse(server.handle(r#"{"jsonrpc":"2.0","id":"list","method":"tools/list"}"#).await);
     let listed = tools["result"]["tools"].as_array().unwrap();
+    for (index, field) in [(12, "action"), (13, "url")] {
+        let schema = &listed[index]["inputSchema"];
+        assert_eq!(schema["required"], json!(["spec"]));
+        let spec = &schema["properties"]["spec"];
+        assert_eq!(spec["required"], json!([field]));
+        assert_eq!(spec["additionalProperties"], false);
+    }
     assert_eq!(
         listed.len(),
-        12,
+        14,
         "the Mac terminal/web tool set, MC-48's browser check, MC-58's bot tools, MC-65's bot specs and MC-73's report"
     );
     // MC-73: bot_report takes a status (one of four) and a summary, items optional.
     assert_eq!(listed[10]["name"], "bot_report");
     assert_eq!(listed[11]["name"], "ask_user");
+    for (slot, name, field) in [(12, "mighty_computer", "action"), (13, "mighty_browser_research", "url")] {
+        assert_eq!(listed[slot]["name"], name);
+        let spec = &listed[slot]["inputSchema"]["properties"]["spec"];
+        assert_eq!(spec["required"], serde_json::json!([field]));
+        assert_eq!(spec["additionalProperties"], false);
+    }
     assert_eq!(listed[10]["inputSchema"]["required"], serde_json::json!(["status", "summary"]));
     assert_eq!(listed[10]["inputSchema"]["properties"]["status"]["enum"], serde_json::json!(["ok", "report", "needs", "failed"]));
     let check = &listed[4];
@@ -458,6 +491,39 @@ async fn revocation_cancels_queued_over(listener: Arc<dyn AgentIoListener>, conn
         "An authenticated request survived its binding's revocation while queued."
     );
     host.close().await;
+}
+
+#[tokio::test]
+async fn cancelling_the_tool_closes_the_connection_and_prevents_a_late_approval() {
+    let io = FakeAgentIo::default();
+    let (entered, release, effects) = (Arc::new(Notify::new()), Arc::new(Notify::new()), Arc::new(AtomicUsize::new(0)));
+    let host = AgentIo::start(
+        Arc::new(io.clone()),
+        Arc::new(Released { entered: entered.clone(), release: release.clone(), effects: effects.clone() }),
+    )
+    .unwrap();
+    let binding = host.bind("mine", "workspace", &temp(), "codex", &executable("app.exe")).unwrap();
+    let token = binding.environment()[TOKEN_KEY].clone();
+    let pipe = host.name().to_string();
+    let handler = TerminalServer::new(Arc::new(move |name, args| {
+        let (io, pipe, token) = (io.clone(), pipe.clone(), token.clone());
+        Box::pin(async move { client::call(&io, &pipe, &token, &name, &args).await })
+    }))
+    .handler();
+    let pending = tokio::spawn(handler(
+        json!({"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"mighty_computer","arguments":{"spec":{"action":"apps"}}}})
+            .to_string(),
+    ));
+    tokio::time::timeout(Duration::from_secs(2), entered.notified()).await.unwrap();
+    handler(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":18}}).to_string()).await;
+    assert!(tokio::time::timeout(Duration::from_secs(2), pending).await.unwrap().unwrap().is_none());
+    // A queued confirmation at the same time as a disconnect must lose to the disconnect.
+    release.notify_one();
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    host.close().await;
+    assert_eq!(effects.load(Ordering::SeqCst), 0);
 }
 
 /// "Agent IO revocation cancels queued authenticated calls", over the in-memory transport.

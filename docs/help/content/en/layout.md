@@ -21,6 +21,14 @@ The app starts in {{ui:jarvis.mode.code}}. Choose {{ui:jarvis.mode.assistant}} a
 - For coding, open **{{ui:jarvis.ask.delegate}}** and check **{{ui:jarvis.assistant.target}}** and its permissions. Review dictation here and send it manually. If the pane has a draft, attachment or active job, open it to review the work or choose another pane.
 - Where speech playback is supported, **{{ui:jarvis.briefing.listen}}** reads the time, task counts and available system readings without conversation text or filenames. For recognition languages and engines, see [Voice input](settings.md#voice).
 
+### Computer use {#computer-use}
+
+Open **{{ui:jarvis.ask.delegate}}** and choose a local conversation with tool access, such as Codex in **{{ui:permission.label.onRequest}}** or Claude in **{{ui:permission.label.claude.acceptEdits}}**. Pick a task and target, type or dictate the request, then send. The selected agent receives the request and any results you approve.
+
+- **{{ui:jarvis.computer.web}}** accepts a public HTTPS address. Try “Summarize recent changes and cite the source.” Each page opens with confirmation in a temporary browser without your sign-ins.
+- In **{{ui:jarvis.computer.app}}**, choose Calculator and ask “Open it and read the current value.” Review each open, read or action. Apps and KakaoTalk require Cua Driver. Handle OS permissions yourself.
+- Enter the exact **{{ui:jarvis.computer.chat}}** chat name and ask “Summarize visible messages and draft a reply.” Opening a chat may mark it read. Sending requires a separate confirmation of the chat and text. If the chat is ambiguous or inaccessible, open it yourself. Check the app before retrying any uncertain send.
+
 ## Sidebar {#sidebar}
 From the top, the sidebar has:
 - {{ui:sidebar.searchPlaceholder}}: press {{kbd:⌘K}} to jump to the search field.

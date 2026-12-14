@@ -224,6 +224,13 @@ pub trait DetachedChild: Send + Sync {
 pub trait ProcessHost: Send + Sync {
     fn spawn(&self, request: SpawnRequest) -> BoxFuture<'_, Result<Child>>;
 
+    /// MC-375: a local desktop driver owns its stdio, not the apps a person opens through it.
+    /// macOS opens those apps via Launch Services. Windows keeps the driver in its own job.
+    /// Never used for agent processes, shell commands, or remote sessions.
+    fn spawn_app_driver(&self, request: SpawnRequest) -> BoxFuture<'_, Result<Child>> {
+        self.spawn(request)
+    }
+
     /// MC-3: an agent run's child, `key` naming what it belongs to (its pane). Where the person keeps work running after the app
     /// closes, the app's process host hands this one to the background daemon, which owns the child and keeps its output; every other
     /// host, and the app's while that setting is off, starts it as [`ProcessHost::spawn`] does.

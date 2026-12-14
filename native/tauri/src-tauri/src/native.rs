@@ -197,9 +197,15 @@ pub struct DialogHandle {
 impl DialogHandle {
     /// The answer (None when the dialog went without one); the surface is closed then (C#'s `finally`).
     pub async fn wait(self) -> DialogResult {
-        let result = self.answer.await.unwrap_or(DialogResult::None);
-        close(&self.host, &self.id);
-        result
+        // A disconnected request can drop this future before the person answers.
+        struct CloseOnDrop(Arc<Host>, String);
+        impl Drop for CloseOnDrop {
+            fn drop(&mut self) {
+                close(&self.0, &self.1);
+            }
+        }
+        let _close = CloseOnDrop(self.host, self.id);
+        self.answer.await.unwrap_or(DialogResult::None)
     }
 }
 

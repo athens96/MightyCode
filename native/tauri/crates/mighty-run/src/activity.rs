@@ -146,6 +146,9 @@ const SUMMARY_KEYS: [&str; 15] = [
 
 /// `ActivitySupport.Summary`: what a tool call is about, in one line (its command, path, pattern, query, ...), else the tool's name.
 pub fn summary(tool: &str, input: Option<&Value>) -> String {
+    if let Some(matched) = crate::computer_use::hosted_action(tool, input) {
+        return crate::computer_use::format_action_summary(&matched);
+    }
     if let Some(Value::String(text)) = input
         && text.encode_utf16().count() <= 65536
         && let Ok(parsed) = serde_json::from_str::<Value>(text)

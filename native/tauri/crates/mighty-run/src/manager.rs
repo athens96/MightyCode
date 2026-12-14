@@ -463,7 +463,82 @@ fn utf16_chunks(text: &str, units: usize) -> Vec<String> {
     chunks
 }
 
+/// A pending action may not survive stop, completion or a new run on the same pane.
+#[derive(Clone)]
+pub struct ComputerTurn(std::sync::Weak<Run>);
+
+impl ComputerTurn {
+    pub fn live(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|run| !run.cancel.is_cancelled() && !run.finalizing.load(Ordering::SeqCst) && !run.finished.load(Ordering::SeqCst))
+    }
+
+    pub fn same_turn(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+
+    pub fn same_mode(&self, current: &str) -> bool {
+        self.0.upgrade().is_some_and(|run| run.request.settings().permission_mode == current)
+    }
+}
+
+fn supports_computer_actions(provider: &str, mode: &str) -> bool {
+    // Codex acceptEdits runs without prompts and cannot authorize these MCP tools.
+    matches!((provider, mode), ("codex", "onRequest" | "fullAccess") | ("claude", "acceptEdits" | "auto" | "fullAccess"))
+}
+
+fn interactive_computer_request(request: &StartRunRequest) -> bool {
+    request.local_computer_actions
+        && !request.adopted
+        && request.handoff_prefix.is_none()
+        && request.kind == "claude"
+        && !request.unattended
+        && request.permission_mode_override.is_none()
+        && supports_computer_actions(&request.provider, &request.settings().permission_mode)
+}
+
+#[cfg(test)]
+mod computer_turn_tests {
+    use super::*;
+    #[test]
+    fn only_modes_with_mcp_tool_access_can_request_a_separate_approval() {
+        for (provider, mode) in
+            [("codex", "acceptEdits"), ("codex", "manual"), ("claude", "plan"), ("claude", "manual"), ("other", "fullAccess")]
+        {
+            assert!(!supports_computer_actions(provider, mode));
+        }
+        assert!(supports_computer_actions("codex", "onRequest"));
+        assert!(supports_computer_actions("claude", "acceptEdits"));
+    }
+    #[test]
+    fn remote_or_automatic_origins_cannot_inherit_a_local_permission_mode() {
+        let mut run = StartRunRequest::new("p", "w", "claude", "read");
+        run.settings = Some(mighty_core::model::RunSettings { permission_mode: "fullAccess".into(), ..Default::default() });
+        assert!(!interactive_computer_request(&run));
+        run.local_computer_actions = true;
+        assert!(interactive_computer_request(&run));
+        for refused in [
+            StartRunRequest { adopted: true, ..run.clone() },
+            StartRunRequest { unattended: true, ..run.clone() },
+            StartRunRequest { handoff_prefix: Some("handoff".into()), ..run.clone() },
+            StartRunRequest { permission_mode_override: Some("plan".into()), ..run.clone() },
+            run.clone().with_provider("gemini"),
+            run.clone().with_settings(mighty_core::model::RunSettings { permission_mode: "manual".into(), ..Default::default() }),
+        ] {
+            assert!(!interactive_computer_request(&refused));
+        }
+    }
+}
+
 impl RunManager {
+    pub fn computer_turn(&self, id: &str, workspace: &str, provider: &str) -> Option<ComputerTurn> {
+        let run = self.run(id)?;
+        let request = &run.request;
+        let turn = ComputerTurn(Arc::downgrade(&run));
+        (turn.live() && request.workspace_id == workspace && request.provider == provider && interactive_computer_request(request))
+            .then_some(turn)
+    }
     pub fn new(providers: Arc<ProviderCatalog>, mut options: RunManagerOptions) -> RunManager {
         let inner = Arc::new_cyclic(|weak: &std::sync::Weak<Inner>| {
             // MC-34: a sandboxed run's requests also go to its reviewer (when it has one) while their cards wait.

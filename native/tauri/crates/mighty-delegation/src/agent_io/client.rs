@@ -16,6 +16,10 @@ pub const DELEGATION_SECONDS: u64 = 60;
 /// A terminal or web tool call's limit. (C# gave `open_url` 60 s, the user's 30 s to choose where it opened; 0.5 opens it in the
 /// default browser at once.)
 pub const TERMINAL_SECONDS: u64 = 30;
+/// These calls wait for a human to inspect the exact operation before the host touches the app.
+pub fn call_seconds(tool: &str) -> u64 {
+    if matches!(tool, super::tools::COMPUTER | super::tools::RESEARCH) { 55 } else { TERMINAL_SECONDS }
+}
 
 /// A terminal or web call that could not be made or answered (C#'s exceptions from `AgentIOPipe.Call`; the server answers them with its
 /// one refusal text).
@@ -49,7 +53,7 @@ pub async fn call(connector: &dyn AgentIoConnector, pipe: &str, token: &str, too
     if !is_pipe_name(pipe, transport) || token.len() != 64 {
         return Err(CallFailed);
     }
-    let deadline = Duration::from_secs(TERMINAL_SECONDS);
+    let deadline = Duration::from_secs(call_seconds(tool));
     let work = async {
         let mut stream = connector.connect(pipe, deadline).await.map_err(|_| CallFailed)?;
         let mut out = JsonOut::new();
