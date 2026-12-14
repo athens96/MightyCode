@@ -75,7 +75,12 @@ fn every_link_between_the_documents_leads_somewhere() {
         for place in found.iter().filter(|place| !place.starts_with("https://")) {
             let (file, heading) = place.split_once('#').unwrap_or((place.as_str(), ""));
             let file = if file.is_empty() { name } else { file };
-            assert!(repo().join("docs").join(file).is_file(), "{name}: {place}");
+            let path = repo().join("docs").join(file);
+            assert!(path.is_file(), "{name}: {place}");
+            if file.ends_with(".png") {
+                assert!(heading.is_empty() && std::fs::read(&path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "{name}: {place}");
+                continue;
+            }
             let headings: BTreeSet<String> =
                 doc(file).lines().filter(|line| line.starts_with('#')).map(|line| anchor(line.trim_start_matches('#').trim())).collect();
             assert!(heading.is_empty() || headings.contains(heading), "{name}: no heading for {place}");
