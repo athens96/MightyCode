@@ -71,6 +71,8 @@ fn text_is_bounded_and_matches_late_passages_without_splitting_unicode() {
         {"title":"file","url":"file:///secret"},
         {"title":"credentials","url":"https://name:pw@news.example/private"},
         {"title":"credential link","url":"https://news.example/login?token=secret"},
+        {"title":"signed blob","url":"https://acct.blob.core.windows.net/c/report.pdf?sv=2024-11-04&sr=b&sig=Zm9v"},
+        {"title":"oauth callback","url":"https://news.example/oauth/callback?code=4%2F0Ab&state=xyz"},
         {"title":"loopback","url":"https://127.0.0.1/"},
         {"title":"other","url":"https://external.example/reference"}
     ]});

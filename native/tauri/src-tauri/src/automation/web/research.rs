@@ -18,13 +18,16 @@ pub(crate) fn address(raw: &str) -> Result<Url, &'static str> {
         return Err(DENIED);
     }
     // Never follow or return a signed URL or an OAuth callback as a public reference.
+    let key = |name: &str| name.to_ascii_lowercase().replace(['-', '_'], "");
     let sensitive = |name: &str| {
         matches!(
-            name.to_ascii_lowercase().replace(['-', '_'], "").as_str(),
+            key(name).as_str(),
             "token"
                 | "accesstoken"
                 | "idtoken"
                 | "refreshtoken"
+                | "oauthtoken"
+                | "oauthverifier"
                 | "auth"
                 | "authorization"
                 | "password"
@@ -34,12 +37,24 @@ pub(crate) fn address(raw: &str) -> Result<Url, &'static str> {
                 | "apikey"
                 | "clientsecret"
                 | "signature"
+                | "sig"
                 | "xamzsignature"
+                | "xamzcredential"
+                | "xamzsecuritytoken"
                 | "xgoogsignature"
+                | "xgoogcredential"
+                | "awsaccesskeyid"
+                | "googleaccessid"
+                | "keypairid"
         )
     };
-    if url.query_pairs().any(|(name, _)| sensitive(&name))
-        || url.fragment().is_some_and(|s| url::form_urlencoded::parse(s.as_bytes()).any(|(name, _)| sensitive(&name)))
+    // An authorization-code callback carries `code` together with `state`; `code` alone stays readable (docs use ?code=).
+    let signed = |pairs: Vec<String>| {
+        pairs.iter().any(|name| sensitive(name)) || ["code", "state"].iter().all(|wanted| pairs.iter().any(|name| key(name) == *wanted))
+    };
+    let names = |text: &str| url::form_urlencoded::parse(text.as_bytes()).map(|(name, _)| name.into_owned()).collect::<Vec<_>>();
+    if signed(names(url.query().unwrap_or("")))
+        || url.fragment().is_some_and(|fragment| signed(names(fragment)))
         || crate::verify::redact(url.as_str()) != url.as_str()
     {
         return Err(DENIED);
@@ -136,10 +151,18 @@ mod tests {
             "https://public.example/?a=4&access%5Ftoken=abc",
             "https://public.example/file?X-Amz-Signature=secret",
             "https://public.example/#id_token=abc",
+            "https://app.example/oauth/callback?code=4%2F0AbCdEf&state=xyz",
+            "https://app.example/callback#code=abc&state=xyz",
+            "https://bucket.example/file?X-Amz-Credential=AKIA%2F20261214&X-Amz-Expires=300",
+            "https://acct.blob.core.windows.net/c/report.pdf?sv=2024-11-04&sr=b&sp=r&sig=Zm9v",
+            "https://files.example/doc?Expires=1&Key-Pair-Id=K",
+            "https://api.example/authorize?oauth_token=abc",
         ] {
             assert_eq!(address(raw), Err(DENIED), "{raw}");
         }
         assert!(address("https://news.example:443/latest?lang=ko").is_ok());
+        assert!(address("https://docs.example/search?code=E0499").is_ok());
+        assert!(address("https://docs.example/list?state=open").is_ok());
     }
     #[tokio::test]
     async fn another_origin_cannot_use_pinned_addresses() {
