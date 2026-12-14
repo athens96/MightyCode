@@ -75,7 +75,8 @@ it.each(['macos', 'windows'])('keeps the %s code layout usable when the host lea
     window.dispatchEvent(new Event(toggleModeEvent));
     await vi.dynamicImportSettled();
   });
-  const shortcut = new KeyboardEvent('keydown', { key: 'J', code: 'KeyJ', shiftKey: true, ctrlKey: true, cancelable: true });
+  const modifier = platform === 'macos' && import.meta.env.MODE === 'tauri' ? { metaKey: true } : { ctrlKey: true };
+  const shortcut = new KeyboardEvent('keydown', { key: 'J', code: 'KeyJ', shiftKey: true, ...modifier, cancelable: true });
   await act(async () => { window.dispatchEvent(shortcut); });
   expect(shortcut.defaultPrevented).toBe(false);
   expect(get('.jarvis-layer')).toBeNull();
@@ -85,8 +86,11 @@ it.each(['macos', 'windows'])('keeps the %s code layout usable when the host lea
   expect(store.getState().overlays).toBe(0);
   expect(store.getState().snapshot).toBe(snapshot);
   expect(readPreference()).toBe('previous selection');
-  await key('K', { ctrlKey: true, code: 'KeyK' });
+  await key('K', { ...modifier, code: 'KeyK' });
   expect(document.activeElement).toBe(get('.sidebar-search input'));
+  await act(async () => store.dispatch({ kind: 'snapshot', snapshot: { ...snapshot, sidebarCollapsed: true } }));
+  expect(get('.shell.collapsed .status-bar')).not.toBeNull();
+  expect(get('[data-testid="mode-jarvis-compact"]')).toBeNull();
 });
 
 it('keeps the code tree and the active conversation intact and restores focus on return', async () => {
@@ -127,7 +131,7 @@ it('returns to the existing code tree when a host omits the beta capability', as
   expect(get('.jarvis-layer')).toBeNull();
   expect(automaticSpeechHeld()).toBe(false);
   expect(store.getState().overlays).toBe(0);
-  expect(call).toHaveBeenCalledWith('jarvisVisible', { visible: false });
+  expect(call.mock.calls.filter(([method]) => method === 'jarvisVisible').at(-1)?.[1]).toEqual({ visible: false });
 });
 
 it('honours the native menu, modal holds and active dictation before any navigation', async () => {
