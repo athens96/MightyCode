@@ -185,7 +185,13 @@ pub(super) async fn perform(scope: &Scope<'_>) -> Outcome<Value> {
                 )
                 .await?;
             let mut driver = Driver::connect(scope).await?;
-            let (target, frame) = kakao::locate(&mut driver, &room).await?;
+            let (target, frame) = kakao::find(&mut driver, &room).await?;
+            if !kakao::has_transcript(&frame) {
+                // The approved room window is described by roles and container names only, so the person can see
+                // why its messages were not identified. Nothing is read and no reply receipt is issued.
+                return Ok(json!({"room":room,"visibleRows":[],"canReply":false,"stopped":kakao::NO_TRANSCRIPT,
+                    "structure":kakao::outline(&frame)}));
+            }
             let messages = kakao::messages(&frame, limit)?;
             let mut response = json!({"room":room,"visibleRows":messages,"limited":frame.truncated,
                 "scope":"visible accessibility text only","canReply":false});

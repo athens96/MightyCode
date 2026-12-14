@@ -160,7 +160,7 @@ async fn a_button_is_not_a_chat_and_unrelated_text_is_not_a_transcript() {
     assert!(f.actions.is_empty());
     let mut f = fixture();
     f.frames[0]["elements"][5]["label"] = json!("Contacts");
-    assert!(locate(&mut f, "Work").await.is_err());
+    assert_eq!(locate(&mut f, "Work").await.err(), Some(NO_TRANSCRIPT));
     assert!(f.actions.is_empty());
 }
 #[tokio::test]
@@ -177,7 +177,7 @@ async fn a_non_openable_room_row_never_uses_a_coordinate_fallback() {
     f.windows.push_front(json!({"windows":[window(1,"KakaoTalk")]}));
     f.frames.push_front(json!({"window_id":1,"snapshot_id":"a","elements":[
         {"role":"AXRow","label":"Work","actions":["AXPress"],"element_token":"a:1"}]}));
-    assert!(matches!(locate(&mut f, "Work").await, Err(MANUAL)));
+    assert_eq!(locate(&mut f, "Work").await.err(), Some(NOT_OPENABLE));
     assert!(f.actions.is_empty());
 }
 
@@ -201,4 +201,78 @@ async fn reading_does_not_grant_reply_capability_without_a_unique_blank_composer
         assert!(!reply_ready(&frame));
         assert!(f.actions.is_empty());
     }
+}
+
+// KakaoTalk for Mac names none of its containers: the messages sit in one unnamed list.
+fn unnamed(snap: &str) -> Value {
+    json!({"pid":712,"window_id":2,"snapshot_id":snap,"elements":[
+        {"role":"AXScrollArea","index":10},
+        {"role":"AXTable","index":11,"parent":10},
+        {"role":"AXRow","index":12,"parent":11},
+        {"role":"AXStaticText","index":13,"parent":12,"value":"older"},
+        {"role":"AXStaticText","index":14,"parent":12,"value":"newest"},
+        {"role":"AXScrollArea","index":20},
+        {"role":"AXTextArea","index":21,"parent":20,"value":"","element_token":format!("{snap}:21")},
+        {"role":"AXButton","index":22,"label":SEND[0],"element_token":format!("{snap}:22")},
+        {"role":"AXStaticText","index":30,"value":"title bar text"}
+    ]})
+}
+#[tokio::test]
+async fn a_single_unnamed_message_list_is_the_transcript() {
+    let mut f = Fixture { windows: vec![rooms(); 4].into(), frames: vec![unnamed("u1")].into(), ..Fixture::default() };
+    let (_, frame) = locate(&mut f, "Work").await.unwrap();
+    assert_eq!(messages(&frame, 30).unwrap(), ["older", "newest"]);
+    assert!(reply_ready(&frame));
+    assert!(f.actions.is_empty());
+}
+#[tokio::test]
+async fn two_unnamed_lists_or_a_list_holding_an_editor_are_not_a_transcript() {
+    for case in 0..3 {
+        let mut page = unnamed("u1");
+        let rows = page["elements"].as_array_mut().unwrap();
+        match case {
+            0 => rows.push(json!({"role":"AXList","index":40})),
+            1 => rows[6]["parent"] = json!(11),
+            _ => rows[1]["label"] = json!("Members"),
+        }
+        if case == 0 {
+            rows.push(json!({"role":"AXStaticText","index":41,"parent":40,"value":"member"}));
+        }
+        let mut f = Fixture { windows: vec![rooms(); 4].into(), frames: vec![page].into(), ..Fixture::default() };
+        assert_eq!(locate(&mut f, "Work").await.err(), Some(NO_TRANSCRIPT), "{case}");
+    }
+}
+#[tokio::test]
+async fn each_failed_step_has_its_own_reason() {
+    // No room window and no matching row or search field in the room list.
+    let mut f = Fixture { windows: vec![json!({"windows":[window(1,"KakaoTalk")]})].into(), ..Fixture::default() };
+    f.frames.push_back(json!({"window_id":1,"snapshot_id":"a","elements":[{"role":"AXRow","label":"Other","element_token":"a:1"}]}));
+    assert_eq!(locate(&mut f, "Work").await.err(), Some(NO_SEARCH));
+    // Two rows with the room name.
+    let mut f = Fixture { windows: vec![json!({"windows":[window(1,"KakaoTalk")]})].into(), ..Fixture::default() };
+    f.frames.push_back(json!({"window_id":1,"snapshot_id":"a","elements":[
+        {"role":"AXRow","label":"Work","actions":["AXOpen"],"element_token":"a:1"},
+        {"role":"AXRow","label":"Work","actions":["AXOpen"],"element_token":"a:2"}]}));
+    assert_eq!(locate(&mut f, "Work").await.err(), Some(NO_ROOM));
+    // A room list that was cut short.
+    let mut f = Fixture { windows: vec![json!({"windows":[window(1,"KakaoTalk")]})].into(), ..Fixture::default() };
+    f.frames.push_back(
+        json!({"window_id":1,"snapshot_id":"a","truncated":true,"elements":[{"role":"AXRow","label":"Work","element_token":"a:1"}]}),
+    );
+    assert_eq!(locate(&mut f, "Work").await.err(), Some(LIST_LIMITED));
+    assert!(f.actions.is_empty());
+}
+#[tokio::test]
+async fn the_outline_names_containers_but_never_message_text() {
+    let mut page = unnamed("u1");
+    page["elements"][1]["label"] = json!("Members");
+    let mut f = Fixture { windows: vec![rooms(); 4].into(), frames: vec![page].into(), ..Fixture::default() };
+    let (_, frame) = find(&mut f, "Work").await.unwrap();
+    assert!(!has_transcript(&frame));
+    let text = outline(&frame).to_string();
+    assert!(text.contains("Members"));
+    for secret in ["older", "newest", "title bar text"] {
+        assert!(!text.contains(secret), "{secret}");
+    }
+    assert!(text.contains("\"role\":\"table\"") && text.contains("\"hasText\":true"));
 }

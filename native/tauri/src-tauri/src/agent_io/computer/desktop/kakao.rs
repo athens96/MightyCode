@@ -2,7 +2,19 @@
 use super::inspect::Row;
 use super::{Frame, KAKAO, Outcome, Rpc, STALE, UNKNOWN, Value, Window, act, clean, json, observe, safe, select, windows};
 
-const MANUAL: &str = "Open the exact KakaoTalk room in its own window. This client does not expose a unique accessible chat. Do not use coordinates or paste.";
+// Each stop names the step that failed, so the person knows what to change. None of them carries room names,
+// previews or messages. Never fall back to coordinates or paste.
+const NO_ROOM: &str = "KakaoTalk has no window titled exactly with this room name, and its room list shows no single row with that name. Have the person open the room in its own window and check that the window title matches the room name exactly.";
+const LIST_LIMITED: &str = "The KakaoTalk room list is too long to read safely. Have the person open the room in its own window.";
+const NO_SEARCH: &str = "No window of this room is open, and the KakaoTalk room list has no single empty search field. Have the person open the room in its own window.";
+const SEARCH_FAILED: &str = "Searching the KakaoTalk room list did not take effect. Have the person open the room in its own window.";
+const NOT_OPENABLE: &str = "The matching room row cannot be opened through accessibility. Have the person open the room in its own window.";
+const NOT_OPENED: &str =
+    "The room did not open in a window titled exactly with the room name. Have the person open it in its own window and check the title.";
+const CHANGED: &str = "The room window changed while it was being read. Ask the person to leave it open and request a fresh read.";
+const NO_COMPOSER: &str = "This room window has no single message box with a send button. Nothing was sent.";
+pub(super) const NO_TRANSCRIPT: &str =
+    "The room window is open, but KakaoTalk does not expose its messages as an identifiable chat transcript. Nothing was read or sent.";
 const DRAFT: &str = "The draft or recipient changed. Do not send. Ask the person to review the draft in KakaoTalk.";
 const SEND: [&str; 6] = ["전송", "보내기", "send", "送信", "发送", "傳送"];
 const SEARCH: [&str; 7] = ["검색", "채팅방 검색", "search", "search chats", "検索", "搜索", "搜尋"];
@@ -13,11 +25,11 @@ fn main_window(title: &str) -> bool {
 pub(super) fn valid_room(room: &str) -> bool {
     clean(room, 100) && !main_window(room) && !matches!(room, "Login" | "로그인" | "KakaoTalk Login" | "설정" | "Settings")
 }
-fn single<'a>(rows: impl Iterator<Item = &'a Row>) -> Outcome<&'a Row> {
+fn single<'a>(rows: impl Iterator<Item = &'a Row>, missing: &'static str) -> Outcome<&'a Row> {
     let mut it = rows;
-    let Some(first) = it.next() else { return Err(MANUAL) };
+    let Some(first) = it.next() else { return Err(missing) };
     if it.next().is_some() {
-        return Err(MANUAL);
+        return Err(missing);
     }
     Ok(first)
 }
@@ -40,14 +52,51 @@ fn room_rows<'a>(frame: &'a Frame, room: &'a str) -> impl Iterator<Item = &'a Ro
     })
 }
 fn editor(frame: &Frame) -> Outcome<&Row> {
-    single(frame.rows.iter().filter(|r| !r.hidden && r.editor() && r.role != "searchfield" && !named(r, &SEARCH)))
+    single(frame.rows.iter().filter(|r| !r.hidden && r.editor() && r.role != "searchfield" && !named(r, &SEARCH)), NO_COMPOSER)
 }
 fn button(frame: &Frame) -> Outcome<&Row> {
-    single(frame.rows.iter().filter(|r| !r.hidden && r.role == "button" && named(r, &SEND)))
+    single(frame.rows.iter().filter(|r| !r.hidden && r.role == "button" && named(r, &SEND)), NO_COMPOSER)
+}
+fn ancestors<'a>(frame: &'a Frame, row: &Row) -> impl Iterator<Item = &'a Row> {
+    let mut parent = row.parent;
+    std::iter::from_fn(move || {
+        let id = parent?;
+        let ancestor = frame.rows.iter().find(|a| a.index == Some(id))?;
+        parent = ancestor.parent;
+        Some(ancestor)
+    })
+    .take(24)
+}
+fn text_row(row: &Row) -> bool {
+    !row.hidden && matches!(row.role.as_str(), "text" | "statictext") && !(row.label.trim().is_empty() && row.value.trim().is_empty())
+}
+// A room window whose messages sit in one unnamed scrolling list (KakaoTalk for Mac names none of its
+// containers) has that list as its transcript, but only when it is the single innermost such list:
+// no editor or named list inside, no button, toolbar or editor above it, and visible text in it. Two candidates, a
+// named list or none at all are not a transcript, and the room list of the main window is never read.
+fn sole_container(frame: &Frame) -> Option<u64> {
+    // A list with its own name (members, files, a notice) is not the transcript, nor is anything that holds one.
+    let named_list = |r: &Row| matches!(r.role.as_str(), "list" | "table" | "outline") && !r.label.trim().is_empty();
+    let blocked = |r: &Row| r.hidden || r.editor() || matches!(r.role.as_str(), "button" | "toolbar" | "menubar");
+    let inside = |row: &Row, id: u64| ancestors(frame, row).any(|a| a.index == Some(id));
+    let candidates = frame
+        .rows
+        .iter()
+        .filter(|c| !c.hidden && matches!(c.role.as_str(), "list" | "table" | "outline" | "scrollarea") && c.label.trim().is_empty())
+        .filter_map(|c| c.index.map(|id| (c, id)))
+        .filter(|(c, id)| {
+            !ancestors(frame, c).any(blocked)
+                && frame.rows.iter().any(|r| text_row(r) && inside(r, *id))
+                && !frame.rows.iter().any(|r| (r.editor() || named_list(r)) && inside(r, *id))
+        })
+        .collect::<Vec<_>>();
+    let mut innermost = candidates.iter().filter(|(_, id)| !candidates.iter().any(|(other, _)| inside(other, *id)));
+    let (_, id) = innermost.next()?;
+    innermost.next().is_none().then_some(*id)
 }
 // Never use the text of the whole window as a conversation. An accessible chat message
 // role or a positively identified transcript container is required for every returned row.
-fn in_transcript(frame: &Frame, row: &Row) -> bool {
+fn in_transcript(frame: &Frame, row: &Row, sole: Option<u64>) -> bool {
     if row.hidden {
         return false;
     }
@@ -61,6 +110,9 @@ fn in_transcript(frame: &Frame, row: &Row) -> bool {
         let Some(ancestor) = frame.rows.iter().find(|a| a.index == Some(id)) else { return false };
         if ancestor.hidden || ancestor.editor() || matches!(ancestor.role.as_str(), "button" | "toolbar" | "menubar") {
             return false;
+        }
+        if sole.is_some() && ancestor.index == sole {
+            identified = true;
         }
         if matches!(ancestor.role.as_str(), "list" | "table" | "scrollarea" | "group" | "pane" | "log" | "chatlog")
             && named(
@@ -89,17 +141,18 @@ fn in_transcript(frame: &Frame, row: &Row) -> bool {
     false
 }
 fn visible(frame: &Frame) -> impl DoubleEndedIterator<Item = &str> {
+    let sole = sole_container(frame);
     frame
         .rows
         .iter()
-        .filter(|row| in_transcript(frame, row))
+        .filter(move |row| in_transcript(frame, row, sole))
         .map(|r| if r.value.is_empty() { r.label.as_str() } else { r.value.as_str() })
         .filter(|s| !s.trim().is_empty())
 }
 pub(super) fn messages(frame: &Frame, limit: usize) -> Outcome<Vec<String>> {
     let mut rows = visible(frame).rev().take(limit).map(|s| safe(s, 600)).collect::<Vec<_>>();
     if rows.is_empty() {
-        return Err(MANUAL);
+        return Err(NO_TRANSCRIPT);
     }
     rows.reverse();
     Ok(rows)
@@ -109,7 +162,43 @@ async fn exact(rpc: &mut impl Rpc, room: &str) -> Outcome<Window> {
     select(windows(rpc, KAKAO, false).await?, Some(room))
 }
 
+pub(super) fn has_transcript(frame: &Frame) -> bool {
+    visible(frame).next().is_some()
+}
+
+// Containers that can hold a transcript. Only their roles, nesting and short names are described,
+// never the text of message rows, so the person can see why no transcript was identified.
+const CONTAINERS: [&str; 10] = ["list", "table", "outline", "scrollarea", "group", "pane", "log", "chatlog", "splitgroup", "webarea"];
+pub(super) fn outline(frame: &Frame) -> Value {
+    let rows = frame
+        .rows
+        .iter()
+        .filter(|r| !r.hidden)
+        .take(120)
+        .map(|r| {
+            let mut info =
+                json!({"index":r.index,"parent":r.parent,"role":r.role,"hasText":!r.label.trim().is_empty()||!r.value.trim().is_empty()});
+            if CONTAINERS.contains(&r.role.as_str()) && !r.label.trim().is_empty() {
+                info["name"] = json!(safe(&r.label, 40));
+            }
+            info
+        })
+        .collect::<Vec<_>>();
+    json!({"elements":rows,"limited":frame.truncated||frame.rows.len()>120})
+}
+
+#[cfg(test)]
 pub(super) async fn locate(rpc: &mut impl Rpc, room: &str) -> Outcome<(Window, Frame)> {
+    let (target, frame) = find(rpc, room).await?;
+    // Read-only rooms and clients that do not expose a send button can still have
+    // a distinct transcript. Only an actionable, blank composer gets a receipt.
+    if !has_transcript(&frame) {
+        return Err(NO_TRANSCRIPT);
+    }
+    Ok((target, frame))
+}
+
+pub(super) async fn find(rpc: &mut impl Rpc, room: &str) -> Outcome<(Window, Frame)> {
     let all = windows(rpc, KAKAO, true).await?;
     let target = if all.iter().any(|w| w.title == room) {
         select(all, Some(room))?
@@ -118,13 +207,14 @@ pub(super) async fn locate(rpc: &mut impl Rpc, room: &str) -> Outcome<(Window, F
         let home = select(all.into_iter().filter(|w| main_window(&w.title)).collect(), None)?;
         let mut list = observe(rpc, &home).await?;
         if list.truncated {
-            return Err(MANUAL);
+            return Err(LIST_LIMITED);
         }
         if room_rows(&list, room).next().is_none() {
             let search = single(
                 list.rows
                     .iter()
                     .filter(|r| r.accepts(true) && r.has_value && r.value.is_empty() && (r.role == "searchfield" || named(r, &SEARCH))),
+                NO_SEARCH,
             )?;
             act(rpc, &home, search, "type_text", Some(room)).await?;
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -133,15 +223,15 @@ pub(super) async fn locate(rpc: &mut impl Rpc, room: &str) -> Outcome<(Window, F
             }
             list = observe(rpc, &home).await?;
             if !list.rows.iter().any(|r| r.editor() && (r.role == "searchfield" || named(r, &SEARCH)) && r.value == room) {
-                return Err(MANUAL);
+                return Err(SEARCH_FAILED);
             }
         }
         if list.truncated {
-            return Err(MANUAL);
+            return Err(LIST_LIMITED);
         }
-        let row = single(room_rows(&list, room))?;
+        let row = single(room_rows(&list, room), NO_ROOM)?;
         if !row.openable {
-            return Err(MANUAL);
+            return Err(NOT_OPENABLE);
         }
         act(rpc, &home, row, "open", None).await?;
         let mut found = None;
@@ -153,16 +243,11 @@ pub(super) async fn locate(rpc: &mut impl Rpc, room: &str) -> Outcome<(Window, F
             }
             tokio::time::sleep(std::time::Duration::from_millis(180)).await;
         }
-        found.ok_or(MANUAL)?
+        found.ok_or(NOT_OPENED)?
     };
     let frame = observe(rpc, &target).await?;
     if exact(rpc, room).await? != target {
-        return Err(MANUAL);
-    }
-    // Read-only rooms and clients that do not expose a send button can still have
-    // a distinct transcript. Only an actionable, blank composer gets a receipt.
-    if visible(&frame).next().is_none() {
-        return Err(MANUAL);
+        return Err(CHANGED);
     }
     Ok((target, frame))
 }
