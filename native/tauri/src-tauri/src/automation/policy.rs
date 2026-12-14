@@ -606,6 +606,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_plan_preview_uses_the_job_definition_and_its_conservative_scope() {
+        for language in mighty_core::locale::LANGUAGES {
+            let l = Locale::new(language);
+            for (action, pipeline, scope, confidence) in [
+                (ActionKind::Develop, false, "automation.preview.develop", "automation.preview.medium"),
+                (ActionKind::Emit, false, "automation.preview.emit", "automation.preview.high"),
+                (ActionKind::Run, false, "automation.preview.run", "automation.preview.low"),
+                (ActionKind::Ask, false, "automation.preview.ask", "automation.preview.low"),
+                (ActionKind::Develop, true, "automation.preview.steps", "automation.preview.low"),
+            ] {
+                let summary = preview(&l, action, pipeline);
+                assert_ne!(l.get(scope), scope);
+                assert_ne!(l.get(confidence), confidence);
+                assert_eq!(summary, format!("{} · {}", l.get(scope), l.get(confidence)));
+            }
+        }
+    }
+
+    #[test]
     fn what_waits_reads_back_from_its_json() {
         let event = TriggerEvent { id: "e".into(), title: "v0.6.4 릴리스".into(), ..TriggerEvent::default() }.with_envelope(
             "mcp:mightywork",

@@ -61,6 +61,17 @@ const two = question({
 const three = question({ question: '끝나면 알릴까요?' });
 const questions = [one, two, three];
 
+it('sends only the two responses the person supplied, with a gap in the middle', () => {
+  const first = toggleOption(createQuestionnaireState(), one, '예');
+  const state = toggleOption(first, three, '아니오');
+  const answered = questions.filter(q => isAnswered(state, q));
+  expect(buildAnswers(answered, state)).toEqual({
+    [one.question]: { selectedOptions: ['예'] },
+    [three.question]: { selectedOptions: ['아니오'] },
+  });
+  expect(isAnswered(state, two)).toBe(false);
+});
+
 describe('moving through the questions', () => {
   it('starts on the first question with a 1/N progress label', () => {
     const state = createQuestionnaireState();

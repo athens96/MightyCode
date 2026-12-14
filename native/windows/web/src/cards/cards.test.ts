@@ -18,6 +18,14 @@ const twelve: Question = { header: 'Model', question: 'Which model?', multiSelec
 const eight: Question[] = Array.from({ length: 8 }, (_, i) => ({ ...single, question: `Colour ${i + 1}?` }));
 
 describe('questionnaire draft', () => {
+  it('keeps a skipped answer empty without accepting the recommended choice', () => {
+    const choice = { ...single, options: [{ label: 'Red (Recommended)', description: '' }, single.options[1]!] };
+    const draft = pick(emptyDraft, multiple, 'Right');
+    expect(answers(draft, [multiple, choice])).toEqual([
+      { picks: ['Right'], custom: null },
+      { picks: [], custom: null },
+    ]);
+  });
   it('a single question keeps one pick and drops its own answer', () => {
     let draft = toggleCustom(emptyDraft, single);
     draft = setText(draft, 'green');

@@ -6,6 +6,24 @@
 
 mod support;
 
+#[test]
+fn partial_answers_must_be_explicitly_offered_in_the_phone_contract() {
+    use mighty_run::questionnaire::UserQuestionnaire;
+    for flag in [serde_json::json!(true), serde_json::json!(false), serde_json::json!("true")] {
+        let request = serde_json::json!({"allowPartial":flag,"questions":[
+            {"header":"Plan","question":"Continue?","multiSelect":false,"options":[{"label":"Review (Recommended)","description":""},{"label":"Stop","description":""}]},
+            {"header":"Details","question":"Anything else?","multiSelect":false,"options":[]}
+        ]});
+        let parsed = UserQuestionnaire::parse(&request.to_string()).unwrap();
+        let mut out = mighty_core::json::JsonOut::new();
+        mighty_remote::phone::mighty::write_questionnaire(&mut out, &parsed);
+        let response: serde_json::Value = serde_json::from_str(&out.finish()).unwrap();
+        assert_eq!(response["questions"], request["questions"]);
+        assert_eq!(response.get("allowPartial").is_some(), flag == true);
+        assert_eq!(UserQuestionnaire::parse(&response.to_string()).unwrap(), parsed);
+    }
+}
+
 use std::collections::HashMap;
 
 use mighty_core::app_update_view::{Phase, State};

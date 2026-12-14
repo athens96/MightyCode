@@ -124,7 +124,11 @@ fn always_wrap(name: &str) -> bool {
 }
 
 /// [`wrap_within`] forcing `<<<...>>>` even for short plain tokens (used for untrusted web text).
-fn force_wrap_within(value: &str, max: usize) -> String {
+/// Fence untrusted data including short tokens, preserving room for both delimiters.
+pub fn force_wrap_within(value: &str, max: usize) -> String {
+    if max < 6 {
+        return String::new();
+    }
     let value = clean(value);
     let value = value.trim();
     if value.is_empty() {
