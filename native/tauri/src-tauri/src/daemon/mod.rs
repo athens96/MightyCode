@@ -444,10 +444,28 @@ pub fn status(host: &Arc<Host>) -> Option<Value> {
     cached.map(|(_, value)| value)
 }
 
-/// How many processes the daemon runs now (the quit's question; `status` answers across protocol versions).
+/// Whether one daemon process is work the quit asks about: an agent run while it runs, a terminal only while a command occupies it
+/// (MC-403: a shell waiting at its prompt is no work). `busy` is the daemon's reading of the terminal; one it could not take counts,
+/// so a running command is never stopped unasked.
+fn at_work(info: &ProcInfo, busy: Option<bool>) -> bool {
+    info.running && (info.kind == Kind::Run || busy != Some(false))
+}
+
+/// How much work the daemon runs now (the quit's question; `status` answers across protocol versions).
 async fn running(client: &DaemonClient) -> usize {
     if client.accepted() {
-        client.list().await.map(|list| list.iter().filter(|p| p.running).count()).unwrap_or(0)
+        let Ok(list) = client.list().await else { return 0 };
+        let mut count = 0;
+        for info in &list {
+            let busy = if info.running && info.kind == Kind::Pty {
+                let read = client.request(Command::Busy { proc: info.proc.clone() }).await;
+                read.ok().and_then(|v| v.get("busy").and_then(Value::as_bool))
+            } else {
+                None
+            };
+            count += usize::from(at_work(info, busy));
+        }
+        count
     } else {
         client.status().await.ok().and_then(|s| s.get("running").and_then(Value::as_u64)).unwrap_or(0) as usize
     }
@@ -633,6 +651,29 @@ mod tests {
         assert!(enabled_in(Some(&prefs)), "switched back on");
         prefs.set(SETTING, PrefValue::Int(0)).unwrap();
         assert!(!enabled_in(Some(&prefs)), "DWORD 0 is off");
+    }
+
+    #[test]
+    fn the_quit_counts_runs_and_busy_terminals_but_not_a_shell_at_its_prompt() {
+        let proc = |kind: Kind, running: bool| ProcInfo {
+            proc: "p1".into(),
+            kind,
+            key: Some("pane".into()),
+            meta: Value::Null,
+            pid: 1,
+            running,
+            code: None,
+            end: 0,
+            start: 0,
+            started_at: 0,
+            attached: 0,
+        };
+        assert!(at_work(&proc(Kind::Run, true), None), "a running agent run");
+        assert!(!at_work(&proc(Kind::Run, false), None), "an ended run");
+        assert!(!at_work(&proc(Kind::Pty, true), Some(false)), "MC-403: a shell at its prompt is no work");
+        assert!(at_work(&proc(Kind::Pty, true), Some(true)), "a command runs in the terminal");
+        assert!(at_work(&proc(Kind::Pty, true), None), "an unread terminal counts, so a command is never stopped unasked");
+        assert!(!at_work(&proc(Kind::Pty, false), Some(true)), "an exited shell");
     }
 
     #[test]
