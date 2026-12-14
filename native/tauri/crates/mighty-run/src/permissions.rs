@@ -108,6 +108,7 @@ pub struct ClaudePermissionChannel {
     adopted: bool,
     /// MC-166: true for unattended runs (loops, bots, schedules, triggers); screen-hand commands are always auto-denied.
     unattended: bool,
+    computer_turn: Option<crate::manager::ComputerTurn>,
 }
 
 pub const MAXIMUM_INPUT_BYTES: usize = 65_536;
@@ -125,12 +126,18 @@ impl ClaudePermissionChannel {
             state: Mutex::new(State::default()),
             adopted: false,
             unattended: false,
+            computer_turn: None,
         }
     }
 
     /// MC-166: marks this channel as an unattended run (loop, bot, schedule, trigger) so screen-hand tools are auto-denied.
     pub fn with_unattended(mut self, unattended: bool) -> ClaudePermissionChannel {
         self.unattended = unattended;
+        self
+    }
+
+    pub(crate) fn with_computer_turn(mut self, turn: crate::manager::ComputerTurn) -> Self {
+        self.computer_turn = Some(turn);
         self
     }
 
@@ -329,6 +336,13 @@ impl ClaudePermissionChannel {
             provider: "claude".into(),
         };
         let computer_use = crate::computer_use::evaluate_tool_call(tool_name, input, &computer_use_ctx);
+        if let Some(hosted) = crate::computer_use::hosted_action(tool_name, Some(input))
+            && !self.computer_turn.as_ref().is_some_and(|turn| turn.permits_call(hosted.tool, input))
+        {
+            self.deny(state, effects, id, tool_use_id, "The local chat or its selected target changed. Stop.")?;
+            effects.push(Effect::Warning(strings::get("computerUse.start.blocked")));
+            return Ok(());
+        }
         if let crate::computer_use::PolicyDecision::Deny(deny_reason) = &computer_use {
             self.deny(state, effects, id, tool_use_id, &deny_reason.cli_message())?;
             effects.push(Effect::Warning(deny_reason.user_warning()));
@@ -481,10 +495,15 @@ impl ClaudePermissionChannel {
     /// [`try_steer`](Self::try_steer), with `accepted` run once the follow-up was written, still under the channel's lock (so before
     /// any line the CLI says after it is received).
     pub fn try_steer_with(&self, text: &str, accepted: impl FnOnce()) -> bool {
+        self.steer_guarded(text, || {}, accepted)
+    }
+
+    pub(crate) fn steer_guarded(&self, text: &str, before_write: impl FnOnce(), accepted: impl FnOnce()) -> bool {
         let state = lock(&self.state);
         if state.closed || !state.initialized || text.trim().is_empty() || text.encode_utf16().count() > 100_000 || text.contains('\0') {
             return false;
         }
+        before_write();
         let written = (self.hooks.write)(&ProviderInput::prompt_frame(text)).is_ok();
         if written {
             accepted();

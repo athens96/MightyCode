@@ -182,28 +182,7 @@ pub(crate) fn validate_in(document: &Lenient, tool: &str, arguments: &Value) -> 
             return Err(Invalid::TooLong);
         }
         let spec: Value = serde_json::from_str(&text).map_err(|_| Invalid::NotOneString)?;
-        let top = spec.as_object().ok_or(Invalid::NotOneString)?;
-        let (required, optional): (&[&str], &[&str]) = match (tool, spec["action"].as_str()) {
-            (RESEARCH, _) => (&["url"], &["query"]),
-            (COMPUTER, Some("apps")) => (&["action"], &[]),
-            (COMPUTER, Some("open")) => (&["action", "app"], &[]),
-            (COMPUTER, Some("read")) => (&["action", "app"], &["window", "query"]),
-            (COMPUTER, Some("click")) => (&["action", "app", "element"], &[]),
-            (COMPUTER, Some("type")) => (&["action", "app", "element", "text"], &[]),
-            (COMPUTER, Some("chat_read")) => (&["action", "room"], &["limit"]),
-            (COMPUTER, Some("chat_send")) => (&["action", "room", "text", "receipt"], &[]),
-            _ => return Err(Invalid::NotOneString),
-        };
-        if top.keys().any(|k| !required.contains(&k.as_str()) && !optional.contains(&k.as_str()))
-            || required.iter().any(|k| !top.contains_key(*k))
-            || top.iter().any(|(k, v)| {
-                if k == "limit" {
-                    !v.as_u64().is_some_and(|i| (1..=30).contains(&i))
-                } else {
-                    v.as_str().is_none_or(|s| s.trim().is_empty() || s.len() > 2048 || s.chars().any(char::is_control))
-                }
-            })
-        {
+        if !mighty_run::computer_use::valid_computer_spec(tool, &spec) {
             return Err(Invalid::NotOneString);
         }
         return Ok(text);

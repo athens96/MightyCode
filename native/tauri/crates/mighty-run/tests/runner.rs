@@ -338,6 +338,41 @@ async fn stopping_a_pane_waiting_on_background_work_ends_everything() {
     common::remove_when_free(&directory).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn steering_a_live_claude_chat_expires_the_initial_local_action() {
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = workspace(directory.path());
+    let record = directory.path().join("steer");
+    let catalog = common::fake_catalog(&["--fake-cli", "claude", &record.to_string_lossy()]);
+    let mut options = RunManagerOptions::new(&common::plugin(directory.path()), resolve(&workspace), Events::default().emit());
+    options.permission_requested = Some(Arc::new(|_| {}));
+    options.binding = Some(Arc::new(|_, _| {
+        Some(mighty_run::manager::RunBinding {
+            environment: Default::default(),
+            arguments: vec!["--test-binding".into()],
+            redact: Arc::new(str::to_owned),
+            ended: None,
+            kept: Some(serde_json::json!({"test":true})),
+        })
+    }));
+    let manager = RunManager::new(catalog, options);
+    let mut run = request("pane", &workspace, "claude", "local chat steering fixture")
+        .with_settings(RunSettings { permission_mode: "acceptEdits".into(), ..Default::default() });
+    let pane =
+        RunSession { id: Some("pane".into()), workspace_id: workspace.id.clone(), settings: run.settings.clone(), ..Default::default() };
+    run.local_computer_actions = mighty_run::computer_use::LocalChat::capture(&pane, &workspace, None);
+    manager.start(run).await.unwrap();
+    common::until(|| suffixed(&record, ".ready").exists(), 10_000, "a live Claude run").await;
+    let current = || manager.computer_turn("pane", workspace.id(), "claude");
+    let initial = current().unwrap();
+    assert!(!manager.try_steer("pane", ""));
+    assert!(initial.live());
+    assert!(manager.try_steer("pane", "forwarded request"));
+    assert!(!initial.live() && current().is_none());
+    common::until(|| !manager.is_running("pane"), 10_000, "the follow-up completes").await;
+    manager.dispose().await;
+}
+
 /// The run's input as RunManager keeps it: open after the request's result while the CLI says it is not idle, so a notice turn that
 /// comes after a result with nothing running can resume an agent and still take new input; closed once it is idle.
 #[tokio::test(flavor = "multi_thread")]

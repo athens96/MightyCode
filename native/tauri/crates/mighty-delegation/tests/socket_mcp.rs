@@ -91,6 +91,7 @@ impl TerminalHandler for EchoTerminal {
         Box::pin(async move {
             match call.tool.as_str() {
                 "ask_user" => Ok(json!({"status":"pending","requestId":"card-id"})),
+                "mighty_computer" | "mighty_browser_research" => Ok(json!({"status":"ok","data":"fixture"})),
                 "run_in_terminal" => Ok(json!({"handle": "h1", "status": "done", "output": "hi\n", "exitCode": 0})),
                 "read_latest_output" if call.value == "h1" => {
                     Ok(json!({"handle": "h1", "status": "done", "output": "hi\n", "exitCode": 0}))
@@ -99,6 +100,35 @@ impl TerminalHandler for EchoTerminal {
             }
         })
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_computer_calls_reach_only_the_bound_chat_and_reject_extra_arguments() {
+    let calls = Arc::new(Mutex::new(vec![]));
+    let io = AgentIo::start(os_transport().0, Arc::new(EchoTerminal(calls.clone()))).unwrap();
+    let binding = io.bind("local-chat", "ws-1", &temp(), "codex", &executable()).unwrap();
+    let mut mcp = PipedServer::start(AGENT_IO_MCP_ARGUMENT, &binding.environment());
+    for (id, name, spec) in [
+        (1, "mighty_computer", json!({"action":"chat_read","room":"Sample room"})),
+        (2, "mighty_browser_research", json!({"url":"https://example.org/"})),
+        (3, "mighty_computer", json!({"action":"chat_read","room":"Sample room","bypass":true})),
+    ] {
+        mcp.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":{"spec":spec}}}));
+        let reply = mcp.next().await;
+        if id == 3 {
+            assert!(reply["result"]["isError"] == true || reply.get("error").is_some(), "{reply}");
+            continue;
+        }
+        assert_eq!(reply["result"]["structuredContent"], json!({"status":"ok","data":"fixture"}), "{reply}");
+        let sent = calls.lock().unwrap();
+        let (pane, tool, raw) = sent.last().unwrap();
+        assert_eq!(pane, "local-chat");
+        assert_eq!(tool, name);
+        assert_eq!(serde_json::from_str::<Value>(raw).unwrap(), spec);
+    }
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    assert!(mcp.close().await);
+    io.close().await;
 }
 
 /// `AgentIOMCPServerTests.swift:135 "serverLoopSurvivesGarbageAndExitsWhenStdinCloses"`: the terminal server answers a line that is

@@ -43,6 +43,7 @@ use crate::activity;
 use crate::antigravity::records as antigravity_records;
 use crate::attachments::StagedAttachments;
 use crate::codex_approval::{self, CodexApprovalChannel, CodexHooks};
+use crate::computer_use::supports_computer_actions;
 use crate::failure;
 use crate::graph::{ChildSources, GraphFactory, GraphSink, GraphStart};
 use crate::lines::{Lines, Next};
@@ -326,6 +327,8 @@ struct Run {
     code_mode_starting: AtomicBool,
     finished: AtomicBool,
     plan_cancelled: AtomicBool,
+    /// A Claude process can outlive the user's request or accept a steer from another source.
+    computer_expired: AtomicBool,
     turn_result_seen: AtomicBool,
     protocol_failed: AtomicBool,
     authentication_failure: AtomicBool,
@@ -469,27 +472,46 @@ pub struct ComputerTurn(std::sync::Weak<Run>);
 
 impl ComputerTurn {
     pub fn live(&self) -> bool {
-        self.0
-            .upgrade()
-            .is_some_and(|run| !run.cancel.is_cancelled() && !run.finalizing.load(Ordering::SeqCst) && !run.finished.load(Ordering::SeqCst))
+        self.0.upgrade().is_some_and(|run| {
+            !run.computer_expired.load(Ordering::SeqCst)
+                && !run.cancel.is_cancelled()
+                && !run.finalizing.load(Ordering::SeqCst)
+                && !run.finished.load(Ordering::SeqCst)
+        })
     }
 
     pub fn same_turn(&self, other: &Self) -> bool {
         self.0.ptr_eq(&other.0)
     }
 
-    pub fn same_mode(&self, current: &str) -> bool {
-        self.0.upgrade().is_some_and(|run| run.request.settings().permission_mode == current)
+    pub(crate) fn permits_call(&self, tool: &str, input: &Value) -> bool {
+        self.live()
+            && self.0.upgrade().is_some_and(|run| {
+                interactive_computer_request(&run.request)
+                    && run.request.local_computer_actions.as_ref().is_some_and(|chat| chat.permits_call(tool, input))
+            })
+    }
+
+    pub fn same_chat(&self, pane: &mighty_core::model::RunSession, workspace: &Workspace) -> bool {
+        self.0.upgrade().is_some_and(|run| {
+            let request = &run.request;
+            request.session_id == pane.id()
+                && request.workspace_id == workspace.id()
+                && request.provider == pane.provider()
+                && pane.settings.as_ref().is_some_and(|s| request.settings().permission_mode == s.permission_mode)
+                && request.local_computer_actions.as_ref().is_some_and(|chat| chat.matches(pane, workspace))
+        })
+    }
+
+    // Keep the selected room/URL on the run, never on a receipt that can outlive it.
+    pub fn permits(&self, action: &crate::computer_use::ComputerTarget) -> bool {
+        self.live()
+            && self.0.upgrade().is_some_and(|run| run.request.local_computer_actions.as_ref().is_some_and(|chat| chat.permits(action)))
     }
 }
 
-fn supports_computer_actions(provider: &str, mode: &str) -> bool {
-    // Codex acceptEdits runs without prompts and cannot authorize these MCP tools.
-    matches!((provider, mode), ("codex", "onRequest" | "fullAccess") | ("claude", "acceptEdits" | "auto" | "fullAccess"))
-}
-
-fn interactive_computer_request(request: &StartRunRequest) -> bool {
-    request.local_computer_actions
+pub(crate) fn interactive_computer_request(request: &StartRunRequest) -> bool {
+    request.local_computer_actions.is_some()
         && !request.adopted
         && request.handoff_prefix.is_none()
         && request.kind == "claude"
@@ -516,7 +538,10 @@ mod computer_turn_tests {
         let mut run = StartRunRequest::new("p", "w", "claude", "read");
         run.settings = Some(mighty_core::model::RunSettings { permission_mode: "fullAccess".into(), ..Default::default() });
         assert!(!interactive_computer_request(&run));
-        run.local_computer_actions = true;
+        let pane =
+            mighty_core::model::RunSession { workspace_id: Some("w".to_string()), settings: run.settings.clone(), ..Default::default() };
+        run.local_computer_actions =
+            crate::computer_use::LocalChat::capture(&pane, &Workspace { id: Some("w".to_string()), ..Default::default() }, None);
         assert!(interactive_computer_request(&run));
         for refused in [
             StartRunRequest { adopted: true, ..run.clone() },
@@ -536,8 +561,14 @@ impl RunManager {
         let run = self.run(id)?;
         let request = &run.request;
         let turn = ComputerTurn(Arc::downgrade(&run));
-        (turn.live() && request.workspace_id == workspace && request.provider == provider && interactive_computer_request(request))
-            .then_some(turn)
+        // The previous MCP process can be finishing while a new run has just been admitted.
+        // The new binding replaces it before kept_binding becomes available.
+        (turn.live()
+            && request.workspace_id == workspace
+            && request.provider == provider
+            && interactive_computer_request(request)
+            && lock(&run.kept_binding).is_some())
+        .then_some(turn)
     }
     pub fn new(providers: Arc<ProviderCatalog>, mut options: RunManagerOptions) -> RunManager {
         let inner = Arc::new_cyclic(|weak: &std::sync::Weak<Inner>| {
@@ -581,7 +612,12 @@ impl RunManager {
     /// anything else (and a late or failed answer) stays the person's. Every decision is a line in the pane.
     fn review(inner: &Arc<Inner>, value: ToolPermissionRequest) {
         use crate::sandbox::{gate, reviewer};
-        if value.can_answer_questions || value.can_answer_plan || !value.can_allow {
+        // A local computer request and its potentially private target stay with the human.
+        if value.can_answer_questions
+            || value.can_answer_plan
+            || !value.can_allow
+            || crate::computer_use::hosted_action(&value.tool_name, None).is_some()
+        {
             return;
         }
         let Some(host) = inner.options.sandbox.clone() else { return };
@@ -738,6 +774,7 @@ impl RunManager {
                 code_mode_starting: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
                 plan_cancelled: AtomicBool::new(false),
+                computer_expired: AtomicBool::new(false),
                 turn_result_seen: AtomicBool::new(false),
                 protocol_failed: AtomicBool::new(false),
                 authentication_failure: AtomicBool::new(false),
@@ -826,10 +863,15 @@ impl RunManager {
         // The steer opens a new turn: the last turn's result no longer lets the input close, and what the CLI last said of its
         // session is not what it does now. Reset under the channel's lock, right after the write: the steered turn's own result
         // can only be read after it, so it is never lost behind the reset. (C# RunManager.cs TrySteer resets neither.)
-        let accepted = channel.try_steer_with(text, || {
-            run.turn_result_seen.store(false, Ordering::SeqCst);
-            *lock(&run.cli_state) = None;
-        });
+        // Revoke *before* the write. An MCP request can race the stdout reader on another socket.
+        let accepted = channel.steer_guarded(
+            text,
+            || run.computer_expired.store(true, Ordering::SeqCst),
+            || {
+                run.turn_result_seen.store(false, Ordering::SeqCst);
+                *lock(&run.cli_state) = None;
+            },
+        );
         if accepted {
             run.touch();
             let reopened = lock(&run.turn_reopened).clone();
@@ -2301,6 +2343,10 @@ impl Exec {
                 None
             };
             crate::computer_use::apply_safety_env(&mut environment, &policy_ctx, manifest.as_deref());
+            // A local chat opts into the host's per-action confirmations, never unmediated screen CLIs.
+            if request.local_computer_actions.is_some() {
+                environment.insert("MIGHTY_COMPUTER_USE_SCREEN_DENIED".into(), "1".into());
+            }
             // MC-252: deny shims first on PATH, so the screen-hand CLIs stop by name even where the CLI asks nothing
             // (Claude `bypassPermissions`, Codex `approval_policy=never`). The far side of an SSH run has its own PATH.
             if ssh.is_none()
@@ -2340,7 +2386,11 @@ impl Exec {
         let mut interactive = false;
         let mut held: Option<String> = None;
         let mut held_attachments: Option<String> = None;
-        let mut input = request.input.clone();
+        // Keep the one-shot tool instruction out of login recovery, handoffs and the saved transcript.
+        let mut input = match request.computer_target() {
+            Some(target) => format!("{}\n{}", target.instruction(), request.input),
+            None => request.input.clone(),
+        };
         // An ACP run's request as launched (a Hermes session that cannot be continued is started anew), Hermes's notice about its
         // session and its clarify tool.
         let mut acp_launch: Option<StartRunRequest> = None;
@@ -2501,7 +2551,9 @@ impl Exec {
             // pi exits on a session it cannot find (one that never got an answer is not written): such a pane starts a new session.
             let mut launch = request.clone();
             let codex_user_dev_instructions = provider == "codex"
-                && (crate::checklist::wanted(&request) || crate::model::memory_block(request.memory_context.as_deref()).is_some())
+                && (request.computer_use_guidance
+                    || crate::checklist::wanted(&request)
+                    || crate::model::memory_block(request.memory_context.as_deref()).is_some())
                 && {
                     let home = crate::antigravity::permissions::user_profile();
                     crate::checklist::codex_sets_developer_instructions(&environment, home.as_deref(), Path::new(&workspace_path))
@@ -2511,6 +2563,10 @@ impl Exec {
             if provider == "gemini" || codex_user_dev_instructions {
                 input = crate::checklist::with_instruction(&input, &request);
                 launch.checklist = false;
+            }
+            if codex_user_dev_instructions && request.computer_use_guidance {
+                input = format!("{input}\n\n{}", crate::computer_use::guidance_block(request.unattended));
+                launch.computer_use_guidance = false;
             }
             if (provider == "gemini" || codex_user_dev_instructions)
                 && let Some(mem) = crate::model::memory_block(request.memory_context.as_deref())
@@ -2565,10 +2621,17 @@ impl Exec {
                     None => providers::arguments(&launch, &inner.options.plugin_directory, None)?,
                 }
             };
+            let needs_computer = request.computer_target().is_some();
             if matches!(provider.as_str(), "claude" | "codex")
                 && let Some(factory) = &inner.options.binding
                 && let Some(binding) = factory(&request, &workspace)
             {
+                if needs_computer && (binding.arguments.is_empty() || binding.kept.is_none()) {
+                    if let Some(cleanup) = binding.ended {
+                        cleanup();
+                    }
+                    return Err(Failure::Error(strings::get("computerUse.start.unavailable")));
+                }
                 if provider == "codex"
                     && !codex_approvals
                     && inner.options.permission_requested.is_some()
@@ -2582,6 +2645,8 @@ impl Exec {
                 *lock(&run.kept_binding) = binding.kept;
                 environment.extend(binding.environment);
                 arguments.extend(binding.arguments);
+            } else if needs_computer {
+                return Err(Failure::Error(strings::get("computerUse.start.unavailable")));
             }
             // Host prompts over stdio only where the approval card exists.
             interactive = inner.options.permission_requested.is_some() && provider == "claude";
@@ -2696,7 +2761,8 @@ impl Exec {
             // Attachments.swift `prepare`): it goes as it is; plain text is wrapped in one.
             let prompt = if staged.is_some() { input.clone() } else { ProviderInput::prompt_frame(&input) };
             let channel = ClaudePermissionChannel::new(&request.session_id, &prompt, hooks, &request.settings().permission_mode)
-                .with_unattended(request.unattended);
+                .with_unattended(request.unattended)
+                .with_computer_turn(ComputerTurn(Arc::downgrade(&run)));
             let channel = if request.adopted { channel.adopted() } else { channel };
             *lock(&run.permissions) = Some(Arc::new(channel));
             // MC-38: where the earlier app's watch on the CLI's turn was.
@@ -3067,6 +3133,7 @@ impl Exec {
                     // holds. Touched first, so the idle close never acts on the mark before the line is read.
                     if exec.run.channel().is_some() && stream::is_turn_result(&line) {
                         exec.run.touch();
+                        exec.run.computer_expired.store(true, Ordering::SeqCst);
                         exec.run.turn_result_seen.store(true, Ordering::SeqCst);
                     }
                     exec.consume(&line);
@@ -3245,6 +3312,7 @@ mod tests {
             code_mode_starting: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             plan_cancelled: AtomicBool::new(false),
+            computer_expired: AtomicBool::new(false),
             turn_result_seen: AtomicBool::new(false),
             protocol_failed: AtomicBool::new(false),
             authentication_failure: AtomicBool::new(false),

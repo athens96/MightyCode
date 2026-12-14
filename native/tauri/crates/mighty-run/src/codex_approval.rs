@@ -1,6 +1,6 @@
 //! C# `CodexApprovalChannel` (CodexApprovalChannel.cs): one Codex `app-server` turn over JSON-RPC on the CLI's stdio, for a pane in
 //! the `onRequest` permission mode. Approvals are ephemeral, bound to the turn's thread, turn and item, and can only grant the single
-//! command or diff the card shows; the CLI stays the owner of its sign-in. What the app-server says is turned into the `exec --json`
+//! command, diff or local tool call the card shows; the CLI stays the owner of its sign-in. What the app-server says becomes `exec --json`
 //! frames the parser and the graph already read (`Legacy`).
 //!
 //! As in `ClaudePermissionChannel` (permissions.rs), C#'s callbacks run under its re-entrant lock; here the lock is not re-entrant:
@@ -69,6 +69,12 @@ struct Pending {
     display: ToolPermissionRequest,
     /// MC-38: the request as the CLI sent it, so a later app that takes the run up asks it again ([`CodexApprovalChannel::kept`]).
     frame: Value,
+}
+
+impl Pending {
+    fn computer_confirmation(&self) -> bool {
+        self.question.is_none() && self.frame["method"] == questions::FORM
+    }
 }
 
 struct State {
@@ -642,7 +648,14 @@ impl CodexApprovalChannel {
             return;
         }
         if matches!(method, questions::INPUT | questions::FORM) {
-            if !self.ask(state, effects, raw_id, method, parameters) {
+            // A Codex tool confirmation is not an empty questionnaire. Never reinterpret an
+            // unsupported approval as a form that could accept an arbitrary reply.
+            let shown = if method == questions::FORM && parameters["_meta"]["codex_approval_kind"] == "mcp_tool_call" {
+                self.confirm_computer(state, effects, raw_id, parameters)
+            } else {
+                self.ask(state, effects, raw_id, method, parameters)
+            };
+            if !shown {
                 self.decline(raw_id, method);
                 effects.push(Effect::Warning(copy::declined_elicitation()));
             }
@@ -738,6 +751,61 @@ impl CodexApprovalChannel {
         }
         value.reason = Some(reason_text);
         value.can_allow = can_allow;
+        Self::queue_approval(state, effects, raw_id, method, parameters, value);
+    }
+
+    // MC-400. Only the two local host tools can reach this card. The host still validates the
+    // active turn, checks the selected target and asks the person before accessing the desktop.
+    fn confirm_computer(&self, state: &mut State, effects: &mut Vec<Effect>, id: &Value, params: &Value) -> bool {
+        if state.pending.len() >= MAXIMUM_PENDING
+            || !crate::manager::interactive_computer_request(&self.request)
+            || self.request.provider != "codex"
+            || self.request.settings().permission_mode != "onRequest"
+            || !params["turnId"].is_string()
+            || !params["environmentId"].is_null()
+            || params["serverName"] != "mighty-terminal"
+            || params["mode"] != "form"
+            || params["requestedSchema"] != json!({"type":"object","properties":{}})
+        {
+            return false;
+        }
+        let meta = &params["_meta"];
+        let Some(name @ ("mighty_computer" | "mighty_browser_research")) = meta["tool_name"].as_str() else { return false };
+        let input = &meta["tool_params"];
+        if !self.request.local_computer_actions.as_ref().is_some_and(|chat| chat.permits_call(name, input)) {
+            return false;
+        }
+        let policy = crate::computer_use::RunPolicyContext {
+            permission_mode: self.request.settings().permission_mode,
+            unattended: self.request.unattended,
+            provider: self.request.provider.clone(),
+        };
+        let crate::computer_use::PolicyDecision::AllowWithApproval(presentation) =
+            crate::computer_use::evaluate_tool_call(name, input, &policy)
+        else {
+            return false;
+        };
+        let display = indented(input);
+        if display.len() > MAXIMUM_INPUT_BYTES {
+            return false;
+        }
+        let tool = format!("mcp__mighty-terminal__{name}");
+        let mut value =
+            ToolPermissionRequest::new(&wire::new_id(), &self.request.session_id, &wire::new_id(), &tool, &display, &presentation.summary);
+        value.reason = Some(presentation.safety_note);
+        // These approvals cannot be restored. Keep only the method and the displayed arguments.
+        Self::queue_approval(state, effects, id, questions::FORM, &Value::Null, value);
+        true
+    }
+
+    fn queue_approval(
+        state: &mut State,
+        effects: &mut Vec<Effect>,
+        raw_id: &Value,
+        method: &str,
+        parameters: &Value,
+        value: ToolPermissionRequest,
+    ) {
         let frame = json!({"id": raw_id, "method": method, "params": parameters});
         state.pending.insert(value.id.clone(), Pending { question: None, rpc_id: raw_id.clone(), display: value.clone(), frame });
         effects.push(Effect::Activity(value.clone(), "waiting".into()));
@@ -757,7 +825,7 @@ impl CodexApprovalChannel {
             let ids: Vec<String> = state.pending.keys().cloned().collect();
             for id in ids {
                 let frame = state.pending[&id].frame.to_string();
-                if used + frame.len() <= budget {
+                if !state.pending[&id].computer_confirmation() && used + frame.len() <= budget {
                     used += frame.len();
                     requests.push(Value::String(frame));
                 } else if let Some(ask) = state.pending.shift_remove(&id) {
@@ -900,7 +968,7 @@ impl CodexApprovalChannel {
         Ok(())
     }
 
-    /// `Respond`: 이번만 허용 / 거부 for one waiting request; only the single displayed command or diff is granted.
+    /// `Respond`: 이번만 허용 / 거부 for the displayed action only.
     pub fn respond(&self, id: &str, allow: bool) -> Result<()> {
         let mut effects = Vec::new();
         {
@@ -912,10 +980,13 @@ impl CodexApprovalChannel {
                 return Err(RunError::State(copy::cannot_allow()));
             }
             let Some(ask) = state.pending.shift_remove(id) else { return Err(RunError::State(copy::already_settled())) };
-            if ask.question.is_some() {
+            if ask.question.is_some() || !allow {
                 self.decline(&ask.rpc_id, ask.frame["method"].as_str().unwrap_or(""));
+            } else if ask.computer_confirmation() {
+                // Omitting persist is deliberate. No session-wide or permanent grant.
+                self.reply(&ask.rpc_id, json!({"action":"accept","content":{}}));
             } else {
-                self.reply(&ask.rpc_id, json!({"decision": if allow { "accept" } else { "decline" }}));
+                self.reply(&ask.rpc_id, json!({"decision":"accept"}));
             }
             let value = ToolPermissionRequest { state: if allow { "allowed" } else { "denied" }.into(), ..ask.display };
             effects.push(Effect::Activity(value.clone(), if allow { "running" } else { "error" }.into()));

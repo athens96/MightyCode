@@ -885,6 +885,9 @@ impl DelegationApp {
                         // The pane's title follows the human's words, not the items ahead of them.
                         let mut request = human.clone();
                         request.input = whole;
+                        // An earlier agent's held delivery just joined these words. It is no longer a local-only turn.
+                        request.local_computer_actions = None;
+                        request.unattended = true;
                         match launching.launch(request, Some(&human.input), true).await {
                             Ok(run) => run,
                             Err(error) => {

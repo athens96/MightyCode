@@ -30,7 +30,9 @@ use crate::methods::{flag, text};
 use crate::panes::{self, DRAFT_LIMIT, ensure};
 use crate::runs;
 
+mod computer;
 mod jarvis;
+mod reservation;
 
 /// `text[..input.MaxLength]`: at most 100,000 UTF-16 units, never half a pair.
 pub fn clamp(text: &str) -> String {
@@ -117,10 +119,12 @@ pub(crate) async fn start_run(
     start_from(host, id, text, files, permission_override, origin, continuation).await
 }
 
+#[derive(Clone, Copy)]
 enum Origin<'a> {
     Direct,
     Queue,
     Editor,
+    Computer(&'a computer::Submission, u64),
     Jarvis(&'a jarvis::Target, u64),
 }
 
@@ -135,12 +139,14 @@ async fn start_from(
 ) -> Result<Option<(Option<String>, Option<String>)>, String> {
     let engine = host.engine()?;
     let receipt = Arc::new(Mutex::new(RunStartReceipt::default()));
-    let inline_handoff = crate::usage_limit::take_inline_handoff(id);
-    if inline_handoff.is_none() {
+    let explicit = matches!(origin, Origin::Computer(..));
+    let inline_handoff = if explicit { None } else { crate::usage_limit::take_inline_handoff(id) };
+    if !explicit && inline_handoff.is_none() {
         crate::usage_limit::maybe_restore_bot_provider(host, id);
     }
     reset_unavailable_agy_model(host, id)?;
-    let (mut request, pane_for_policy) = {
+    let automatic = crate::setup::has_automatic_run(host, id);
+    let mut request = {
         let view = host.view();
         let pane = session(&view, id)?;
         let workspace = view.snapshot.workspace(pane.workspace_id()).cloned();
@@ -158,15 +164,10 @@ async fn start_from(
             request.antigravity_grant = Some(grant);
             request.antigravity_card = Some(card);
         }
-        (request, pane)
+        computer::apply_origin(&mut request, &pane, workspace.as_ref(), automatic, origin);
+        request
     };
-    request.unattended = crate::setup::is_unattended_pane(host, &pane_for_policy);
-    request.local_computer_actions = matches!(origin, Origin::Editor | Origin::Jarvis(..))
-        && request.handoff_prefix.is_none()
-        && !request.unattended
-        && pane_for_policy.parent_session_id.is_none()
-        && pane_for_policy.owner_session_id.is_none();
-    request.computer_use_guidance = crate::setup::computer_use_guidance_enabled(host);
+    request.computer_use_guidance = request.local_computer_actions.is_some() || crate::setup::computer_use_guidance_enabled(host);
     // C# `PrepareStyleRunRequest`: a styled pane's grants and plan-mode launch, its approval read again (styles.rs).
     let mut request = crate::styles::prepare_run(host, id, request).await?;
     // A queued item keeps the launch decision made when it was queued (C# QueuedComposer.cs:461).
@@ -179,6 +180,14 @@ async fn start_from(
     // path so it also discards any direct snapshot. Never let a newly held item join the dashboard text.
     let outcome = match origin {
         Origin::Jarvis(target, submission) if !target.matches_request(&request) || !target.still_ready(host, submission) => Ok(None),
+        Origin::Computer(target, submission) => {
+            // A handoff or an arriving delegation must never prepend words to this local request.
+            if request.local_computer_actions.is_none() || !target.still_ready(host, submission) {
+                Ok(None)
+            } else {
+                engine.service.start_reached(request).await
+            }
+        }
         _ => {
             // Only accepted editors may replace the prompt used by a later quota handoff.
             // Other callers and queued entries record their own origin.
@@ -235,16 +244,7 @@ pub(crate) fn reset_unavailable_agy_model(host: &Host, id: &str) -> Result<(), S
 /// and graph run when it started at once. On a busy pane written words run now in a new child worktree ([`queue::busy_route`]):
 /// `second` (⌘Enter / Ctrl+Enter, the worktree button) with the pane's own agent where delegation offers one (`SecondSend` is
 /// `Worktree`), Enter with 실행 중 보내기's agent while it may start one; otherwise they queue.
-async fn submit(host: &Arc<Host>, id: &str, second: bool) -> Result<SubmitReceipt, String> {
-    send(host, id, second).await
-}
-
-/// C# `Send(wrapsAsk: false)`: a style's own prompt (styles.rs's guided action).
-pub(crate) async fn submit_own(host: &Arc<Host>, id: &str) -> Result<SubmitReceipt, String> {
-    send(host, id, false).await
-}
-
-async fn send(host: &Arc<Host>, id: &str, second: bool) -> Result<SubmitReceipt, String> {
+async fn submit(host: &Arc<Host>, id: &str, second: bool, origin: Origin<'_>) -> Result<SubmitReceipt, String> {
     // Another computer's pane (the remote mirror, W9-J): the text is its next request there, queued there while it runs.
     if let Some(sent) = crate::mirror::submit(host, id).await {
         return sent;
@@ -378,7 +378,12 @@ async fn send(host: &Arc<Host>, id: &str, second: bool) -> Result<SubmitReceipt,
         (typed, files, ui.submission)
     };
     let (typed, files, submission) = taken;
-    finish_submit(host, id, typed, files, submission, None).await
+    finish_submit(host, id, typed, files, submission, origin).await
+}
+
+/// A style's own prompt is not a direct local editor submission.
+pub(crate) async fn submit_own(host: &Arc<Host>, id: &str) -> Result<SubmitReceipt, String> {
+    submit(host, id, false, Origin::Direct).await
 }
 
 /// Both editors use the same model refresh, style, permissions, and run service. Only the code editor
@@ -389,8 +394,9 @@ async fn finish_submit(
     typed: String,
     files: Vec<RunAttachment>,
     submission: u64,
-    jarvis: Option<&jarvis::Target>,
+    origin: Origin<'_>,
 ) -> Result<SubmitReceipt, String> {
+    let from_editor = !matches!(origin, Origin::Jarvis(..));
     // The model list as the CLI has it now comes first: the request takes the pane's model and effort after it (models.rs).
     crate::models::prepare(host, id).await;
     let moot = {
@@ -400,13 +406,13 @@ async fn finish_submit(
     // C# `PrepareStyleSubmission`: a styled pane's bare first draft goes as its style's command (styles.rs).
     let outcome = if moot {
         None
+    } else if let Origin::Computer(target, _) = origin {
+        // This form never expands a slash command, starts a style, or queues the request.
+        Some(if target.still_ready(host, submission) { start_from(host, id, &typed, vec![], None, origin, None).await } else { Ok(None) })
     } else {
         Some(match crate::styles::prepare_submission(host, id, &typed, !files.is_empty()).await {
-            Ok(_) if jarvis.is_some_and(|target| !target.still_ready(host, submission)) => Ok(None),
-            Ok(text) => {
-                let origin = jarvis.map_or(Origin::Editor, |target| Origin::Jarvis(target, submission));
-                start_from(host, id, &text, files.clone(), None, origin, None).await
-            }
+            Ok(_) if matches!(origin, Origin::Jarvis(target, _) if !target.still_ready(host, submission)) => Ok(None),
+            Ok(text) => start_from(host, id, &text, files.clone(), None, origin, None).await,
             Err(error) => Err(error),
         })
     };
@@ -417,7 +423,7 @@ async fn finish_submit(
         ui.view.starting = false;
         ui.dirty = true;
         // A start that did not happen puts the draft back where nothing new was typed, and its attachments beside what was added.
-        if !started && alive && jarvis.is_none() {
+        if !started && alive && from_editor {
             if ui.view.draft.is_empty() {
                 ui.view.draft = typed.clone();
             }
@@ -437,11 +443,7 @@ async fn finish_submit(
         Ok(Some((entry, run))) => {
             let moot = view.panes.get(id).is_none_or(|u| u.submission != submission);
             // Only the submitted draft is consumed: a newer draft typed while start was awaiting remains untouched.
-            if jarvis.is_none()
-                && !moot
-                && view.panes.get(id).is_some_and(|u| u.view.draft.is_empty())
-                && view.snapshot.session(id).is_some()
-            {
+            if from_editor && !moot && view.panes.get(id).is_some_and(|u| u.view.draft.is_empty()) && view.snapshot.session(id).is_some() {
                 change(&mut view, id, |p| RunSession { draft: Some(String::new()), ..p.clone() })?;
             }
             Ok(SubmitReceipt::with_ids("started", entry.as_deref(), run.as_deref()))
@@ -1121,7 +1123,7 @@ pub async fn quick_send(host: Arc<Host>, args: Value) -> Result<Value, String> {
         ui.dirty = true;
         id
     };
-    let receipt = submit(&host, &id, false).await?;
+    let receipt = submit(&host, &id, false, Origin::Direct).await?;
     Ok(json!(receipt.accepted()))
 }
 
@@ -1149,6 +1151,7 @@ pub fn register(methods: &mut Registry) {
         Ok(Value::Null)
     });
     methods.add("jarvisSend", jarvis::send);
+    methods.add("computerUseSend", computer::send);
     jarvis::chat::register(methods);
     methods.add("botQuickSend", quick_send);
     methods.add("botQuickShortcut", |host: Arc<Host>, args| async move { crate::quick_bot::shortcut(&host, args["enabled"].as_bool()) });
@@ -1166,7 +1169,7 @@ pub fn register(methods: &mut Registry) {
             ui.dirty = true;
             id
         };
-        let receipt = submit(&host, &id, flag(&args, "second")).await?;
+        let receipt = submit(&host, &id, flag(&args, "second"), Origin::Editor).await?;
         let mut view = host.view();
         let draft = view.panes.get(&id).map(|u| u.view.draft.clone()).unwrap_or_default();
         // C# `view.WebComposerState()`: the answer always carries the composer, else the pane is gone.

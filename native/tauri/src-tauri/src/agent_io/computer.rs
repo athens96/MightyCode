@@ -2,6 +2,7 @@
 use super::{Host, TerminalCall, require_active};
 use mighty_delegation::agent_io::tools::RESEARCH;
 use mighty_native::surface::DialogResult;
+use mighty_run::computer_use::ComputerTarget;
 use mighty_run::manager::ComputerTurn;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -12,8 +13,8 @@ mod desktop;
 mod driver;
 
 type Outcome<T> = Result<T, &'static str>;
-const INACTIVE: &str =
-    "Use a live interactive local Claude or Codex pane with tool permissions. No bots, delegated, read-only or scheduled runs.";
+const INACTIVE: &str = "Use Computer use in the local composer with Codex On request or Claude Accept edits. Automatic, delegated, read-only and remote requests cannot use this tool.";
+const WRONG_TARGET: &str = "This is not the target chosen in the chat. Stop and ask the person to check it.";
 const CANCELLED: &str = "The person did not confirm this operation. Stop.";
 const UNKNOWN: &str = "The outcome is unknown. Do not repeat the action. Ask the person to check the target.";
 const INVALID: &str = "Check the supported apps, action and arguments.";
@@ -33,17 +34,8 @@ impl Scope<'_> {
         {
             let view = host.view();
             let Some(ws) = view.snapshot.workspace(&call.workspace_id) else { return false };
-            if ws.ssh.is_some() || ws.remote.is_some() {
-                return false;
-            }
             let Some(pane) = view.snapshot.session(&call.pane_id) else { return false };
-            if pane.workspace_id() != call.workspace_id
-                || pane.provider() != call.provider
-                || pane.parent_session_id.is_some()
-                || pane.owner_session_id.is_some()
-                || pane.bot.is_some()
-                || !pane.settings.as_ref().is_some_and(|s| turn.same_mode(&s.permission_mode))
-            {
+            if !turn.same_chat(pane, ws) {
                 return false;
             }
         }
@@ -103,6 +95,21 @@ fn clean(text: &str, max: usize) -> bool {
     !text.is_empty() && text.trim() == text && text.chars().count() <= max && !text.chars().any(unsafe_char)
 }
 
+pub(crate) fn driver_ready() -> bool {
+    driver::ready()
+}
+
+/// Apply the same target restrictions before any form input reaches an agent.
+pub(crate) fn target(scenario: &str, subject: Option<&str>) -> Option<ComputerTarget> {
+    match (scenario, subject) {
+        ("direct", None) => Some(ComputerTarget::Direct),
+        ("web", Some(url)) if clean(url, 2048) => Some(ComputerTarget::Web(crate::research::address(url).ok()?.to_string())),
+        ("app", Some(app)) if desktop::supported(app) => Some(ComputerTarget::App(app.to_string())),
+        ("chat", Some(room)) if desktop::valid_room(room) => Some(ComputerTarget::KakaoTalk(room.to_string())),
+        _ => None,
+    }
+}
+
 async fn request(host: &Arc<Host>, call: &TerminalCall) -> Outcome<Value> {
     let turn =
         host.runs().and_then(|r| r.service.manager().computer_turn(&call.pane_id, &call.workspace_id, &call.provider)).ok_or(INACTIVE)?;
@@ -114,6 +121,9 @@ async fn request(host: &Arc<Host>, call: &TerminalCall) -> Outcome<Value> {
             return Err(INVALID);
         }
         let url = crate::research::address(&page.url)?;
+        if !scope.turn.permits(&ComputerTarget::Web(url.to_string())) {
+            return Err(WRONG_TARGET);
+        }
         scope.approve("computer.action.web", url.to_string(), vec![host.locale.get("computer.action.webNote")], false).await?;
         crate::research::read(host, &url, page.query.as_deref(), || scope.live()).await?
     } else {

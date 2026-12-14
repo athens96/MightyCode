@@ -719,6 +719,12 @@ async fn resend_login_request(host: &Arc<Host>, id: &str) {
         dismiss(host, id);
         return;
     };
+    // Login recovery may reconnect the account. Only the person can submit a new computer operation.
+    if retry.request.computer_target().is_some() {
+        dismiss(host, id);
+        crate::pane_worktree::append_system_note(host, id, strings::get("computerUse.start.resubmit"));
+        return;
+    }
     let block = crate::updates::manual_block(host, &host.view().snapshot, &pane);
     let updating = crate::updates::any_running(host);
     let held = accounts.is_busy(pane.provider()) || accounts.is_changing(pane.provider());

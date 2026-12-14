@@ -31,7 +31,7 @@ use tauri::Manager;
 use crate::host::Host;
 use crate::terminal::{AGENT_TERMINAL, show_agent_io_pane, terminals};
 
-mod computer;
+pub(crate) mod computer;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
