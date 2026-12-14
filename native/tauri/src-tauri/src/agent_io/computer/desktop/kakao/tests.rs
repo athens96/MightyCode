@@ -276,3 +276,76 @@ async fn the_outline_names_containers_but_never_message_text() {
     }
     assert!(text.contains("\"role\":\"table\"") && text.contains("\"hasText\":true"));
 }
+
+// The tree KakaoTalk for Mac returned for a room window (roles and nesting as cua-driver reported them): each message
+// is a read-only text area in a cell directly under the window, the message box and send button sit beside the cells,
+// and the walk stops at 250 nodes inside the menu bar that follows the window.
+fn kakao_mac(snap: &str, draft: &str, last: &str) -> Value {
+    json!({"pid":712,"window_id":2,"snapshot_id":snap,"truncated":true,"elements":[
+        {"role":"AXWindow","index":0,"label":"Work"},
+        {"role":"AXCell","index":1,"parent":0},
+        {"role":"AXTextArea","index":2,"parent":1,"value":"older"},
+        {"role":"AXLink","index":3,"parent":2,"label":"older"},
+        {"role":"AXCell","index":4,"parent":0},
+        {"role":"AXCell","index":5,"parent":0},
+        {"role":"AXTextArea","index":6,"parent":5,"value":last},
+        {"role":"AXLink","index":7,"parent":6,"label":last},
+        {"role":"AXButton","index":8,"parent":0},
+        {"role":"AXSlider","index":9,"parent":0,"value":"1"},
+        {"role":"AXTextArea","index":10,"parent":0,"value":draft},
+        {"role":"AXButton","index":11,"parent":0,"label":SEND[0]},
+        {"role":"AXMenuBar","index":12,"label":"menu"},
+        {"role":"AXMenuBarItem","index":13,"parent":12,"label":"File"}
+    ]})
+}
+#[tokio::test]
+async fn kakao_for_mac_messages_are_text_areas_in_cells() {
+    let mut f = Fixture { windows: vec![rooms(); 4].into(), frames: vec![kakao_mac("k1", "", "newest")].into(), ..Fixture::default() };
+    let (_, frame) = locate(&mut f, "Work").await.unwrap();
+    assert_eq!(messages(&frame, 30).unwrap(), ["older", "newest"]);
+    // The message box is the one text area outside the cells, and the window was read in full before the menu bar.
+    assert_eq!(editor(&frame).unwrap().index, Some(10));
+    assert!(complete(&frame));
+    assert_eq!(reply_issue(&frame), None);
+    assert!(f.actions.is_empty());
+}
+#[tokio::test]
+async fn kakao_for_mac_sends_once_through_the_box_outside_the_cells() {
+    let mut f = Fixture {
+        windows: vec![rooms(); 12].into(),
+        frames: vec![
+            kakao_mac("k1", "", "last"),
+            kakao_mac("k2", "", "last"),
+            kakao_mac("k3", "ok", "last"),
+            kakao_mac("kf", "ok", "last"),
+            kakao_mac("k4", "", "ok"),
+        ]
+        .into(),
+        ..Fixture::default()
+    };
+    let result = attempt(&mut f).await.unwrap();
+    assert_eq!(result["deliveryConfirmed"], false);
+    assert_eq!(f.actions.len(), 2);
+    assert_eq!(f.actions[0].1["element_token"], "k2:10");
+    assert_eq!(f.actions[1].1["element_token"], "kf:11");
+}
+#[tokio::test]
+async fn a_cut_window_or_a_second_box_gives_no_reply_or_no_transcript() {
+    // Cut inside the window: no root row after it, so another box could be missing. Reading is allowed, replying is not.
+    let mut page = kakao_mac("k1", "", "newest");
+    page["elements"].as_array_mut().unwrap().truncate(12);
+    let mut f = Fixture { windows: vec![rooms(); 4].into(), frames: vec![page].into(), ..Fixture::default() };
+    let (_, frame) = locate(&mut f, "Work").await.unwrap();
+    assert_eq!(messages(&frame, 30).unwrap(), ["older", "newest"]);
+    assert_eq!(reply_issue(&frame), Some(LIMITED));
+    assert!(outline(&frame).to_string().contains("\"blank\":true"));
+    // A second text area outside the cells: the window is not a recognisable room, so nothing is read.
+    let mut page = kakao_mac("k1", "", "newest");
+    page["elements"].as_array_mut().unwrap().push(json!({"role":"AXTextArea","index":14,"parent":0,"value":""}));
+    let mut f = Fixture { windows: vec![rooms(); 4].into(), frames: vec![page].into(), ..Fixture::default() };
+    assert_eq!(locate(&mut f, "Work").await.err(), Some(NO_TRANSCRIPT));
+    // A box that already holds text is never used.
+    let mut f = Fixture { windows: vec![rooms(); 4].into(), frames: vec![kakao_mac("k1", "draft", "newest")].into(), ..Fixture::default() };
+    let (_, frame) = locate(&mut f, "Work").await.unwrap();
+    assert_eq!(reply_issue(&frame), Some(NOT_BLANK));
+}

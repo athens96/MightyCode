@@ -51,8 +51,16 @@ fn room_rows<'a>(frame: &'a Frame, room: &'a str) -> impl Iterator<Item = &'a Ro
         direct || matching_child
     })
 }
+// KakaoTalk for Mac shows each message as a read-only text area inside a table cell, so a text area in a cell is a
+// message, never the message box.
+fn in_cell(frame: &Frame, row: &Row) -> bool {
+    ancestors(frame, row).any(|a| matches!(a.role.as_str(), "cell" | "row" | "listitem"))
+}
+fn composer(frame: &Frame, r: &Row) -> bool {
+    !r.hidden && r.editor() && r.role != "searchfield" && !named(r, &SEARCH) && !in_cell(frame, r)
+}
 fn editor(frame: &Frame) -> Outcome<&Row> {
-    single(frame.rows.iter().filter(|r| !r.hidden && r.editor() && r.role != "searchfield" && !named(r, &SEARCH)), NO_COMPOSER)
+    single(frame.rows.iter().filter(|r| composer(frame, r)), NO_COMPOSER)
 }
 fn button(frame: &Frame) -> Outcome<&Row> {
     single(frame.rows.iter().filter(|r| !r.hidden && r.role == "button" && named(r, &SEND)), NO_COMPOSER)
@@ -96,9 +104,16 @@ fn sole_container(frame: &Frame) -> Option<u64> {
 }
 // Never use the text of the whole window as a conversation. An accessible chat message
 // role or a positively identified transcript container is required for every returned row.
-fn in_transcript(frame: &Frame, row: &Row, sole: Option<u64>) -> bool {
+fn in_transcript(frame: &Frame, row: &Row, sole: Option<u64>, bubbles: bool) -> bool {
     if row.hidden {
         return false;
+    }
+    if row.role == "textarea" {
+        // A message bubble: a text area inside a cell, in a room window that has exactly one message box outside the
+        // cells. A bubble under a button, toolbar, menu bar, other editor or hidden element is not read.
+        return bubbles
+            && in_cell(frame, row)
+            && ancestors(frame, row).all(|a| !a.hidden && !a.editor() && !matches!(a.role.as_str(), "button" | "toolbar" | "menubar"));
     }
     let mut identified = matches!(row.role.as_str(), "message" | "chatmessage");
     if !identified && !matches!(row.role.as_str(), "text" | "statictext" | "listitem") {
@@ -142,10 +157,11 @@ fn in_transcript(frame: &Frame, row: &Row, sole: Option<u64>) -> bool {
 }
 fn visible(frame: &Frame) -> impl DoubleEndedIterator<Item = &str> {
     let sole = sole_container(frame);
+    let bubbles = editor(frame).is_ok();
     frame
         .rows
         .iter()
-        .filter(move |row| in_transcript(frame, row, sole))
+        .filter(move |row| in_transcript(frame, row, sole, bubbles))
         .map(|r| if r.value.is_empty() { r.label.as_str() } else { r.value.as_str() })
         .filter(|s| !s.trim().is_empty())
 }
@@ -181,10 +197,15 @@ pub(super) fn outline(frame: &Frame) -> Value {
             if CONTAINERS.contains(&r.role.as_str()) && !r.label.trim().is_empty() {
                 info["name"] = json!(safe(&r.label, 40));
             }
+            if r.editor() {
+                // Whether a box holds text, never the text itself.
+                info["blank"] = json!(r.has_value && r.value.is_empty());
+            }
             info
         })
         .collect::<Vec<_>>();
-    json!({"elements":rows,"limited":frame.truncated||frame.rows.len()>120})
+    json!({"elements":rows,"limited":frame.truncated||frame.rows.len()>120,"truncated":frame.truncated,
+        "windowComplete":complete(frame),"rows":frame.rows.len()})
 }
 
 #[cfg(test)]
@@ -252,10 +273,35 @@ pub(super) async fn find(rpc: &mut impl Rpc, room: &str) -> Outcome<(Window, Fra
     Ok((target, frame))
 }
 
+// cua-driver walks the tree depth first and numbers rows in that order, and it stops after a fixed number of nodes,
+// often inside the menu bar that follows the window. A root row numbered after every row of the room window shows the
+// walk had left the window, so the window itself was read in full. Without one, a cut tree may hide another editor.
+pub(super) fn complete(frame: &Frame) -> bool {
+    if !frame.truncated {
+        return true;
+    }
+    let Some(win) = frame.rows.iter().find(|r| r.parent.is_none() && r.role == "window").and_then(|r| r.index) else {
+        return false;
+    };
+    let last = frame.rows.iter().filter(|r| ancestors(frame, r).any(|a| a.index == Some(win))).filter_map(|r| r.index).max().unwrap_or(win);
+    frame.rows.iter().any(|r| r.parent.is_none() && r.index.is_some_and(|i| i > last))
+}
+const LIMITED: &str = "The room window was not read in full, so a reply could reach the wrong box.";
+const NOT_BLANK: &str = "The message box is not empty or not editable.";
+const NO_BUTTON: &str = "There is no single send button that can be pressed.";
+pub(super) fn reply_issue(frame: &Frame) -> Option<&'static str> {
+    if !complete(frame) {
+        return Some(LIMITED);
+    }
+    match editor(frame) {
+        Err(e) => return Some(e),
+        Ok(r) if !(r.has_value && r.value.is_empty() && r.accepts(true)) => return Some(NOT_BLANK),
+        Ok(_) => {}
+    }
+    (!button(frame).is_ok_and(|r| r.addressable())).then_some(NO_BUTTON)
+}
 pub(super) fn reply_ready(frame: &Frame) -> bool {
-    !frame.truncated
-        && editor(frame).is_ok_and(|r| r.has_value && r.value.is_empty() && r.accepts(true))
-        && button(frame).is_ok_and(|r| r.addressable())
+    reply_issue(frame).is_none()
 }
 
 pub(super) async fn send(rpc: &mut impl Rpc, room: &str, text: &str, window: [u8; 32], state: [u8; 32]) -> Outcome<Value> {
@@ -264,7 +310,7 @@ pub(super) async fn send(rpc: &mut impl Rpc, room: &str, text: &str, window: [u8
         return Err(STALE);
     }
     let frame = observe(rpc, &target).await?;
-    if frame.signature() != state || frame.truncated {
+    if frame.signature() != state || !complete(&frame) {
         return Err(STALE);
     }
     let input = editor(&frame)?;
@@ -283,7 +329,7 @@ pub(super) async fn send(rpc: &mut impl Rpc, room: &str, text: &str, window: [u8
         return Err(DRAFT);
     }
     let typed = observe(rpc, &target).await.map_err(|_| DRAFT)?;
-    if typed.truncated || editor(&typed).map_err(|_| DRAFT)?.value != text || !visible(&typed).eq(before.iter().copied()) {
+    if !complete(&typed) || editor(&typed).map_err(|_| DRAFT)?.value != text || !visible(&typed).eq(before.iter().copied()) {
         return Err(DRAFT);
     }
     let send = button(&typed).map_err(|_| DRAFT)?;
@@ -301,7 +347,7 @@ pub(super) async fn send(rpc: &mut impl Rpc, room: &str, text: &str, window: [u8
     }
     let after = observe(rpc, &target).await.map_err(|_| UNKNOWN)?;
     let empty = editor(&after).is_ok_and(|r| r.has_value && r.value.is_empty());
-    if !empty || after.truncated || visible(&after).last() != Some(text) {
+    if !empty || !complete(&after) || visible(&after).last() != Some(text) {
         return Err(UNKNOWN);
     }
     Ok(json!({"room":room,"result":"message_visible_after_send","deliveryConfirmed":false,"retry":false}))

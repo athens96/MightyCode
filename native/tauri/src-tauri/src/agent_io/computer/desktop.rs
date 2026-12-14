@@ -193,13 +193,20 @@ pub(super) async fn perform(scope: &Scope<'_>) -> Outcome<Value> {
                     "structure":kakao::outline(&frame)}));
             }
             let messages = kakao::messages(&frame, limit)?;
-            let mut response = json!({"room":room,"visibleRows":messages,"limited":frame.truncated,
+            let mut response = json!({"room":room,"visibleRows":messages,"limited":!kakao::complete(&frame),
                 "scope":"visible accessibility text only","canReply":false});
-            if kakao::reply_ready(&frame) {
-                let id = Uuid::new_v4();
-                issue(scope, &target, &frame, id, Vec::new());
-                response["receipt"] = json!(id.to_string());
-                response["canReply"] = json!(true);
+            match kakao::reply_issue(&frame) {
+                None => {
+                    let id = Uuid::new_v4();
+                    issue(scope, &target, &frame, id, Vec::new());
+                    response["receipt"] = json!(id.to_string());
+                    response["canReply"] = json!(true);
+                }
+                // Why no receipt was issued, and the structure (roles only, never text) to show where the box is.
+                Some(reason) => {
+                    response["replyStopped"] = json!(reason);
+                    response["structure"] = kakao::outline(&frame);
+                }
             }
             Ok(response)
         }
