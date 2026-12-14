@@ -70,8 +70,9 @@ pub const FILE: [Item; 8] = [
 ];
 
 /// View (sidebar, dashboard, layout presets, and text size).
-pub const VIEW: [Item; 12] = [
+pub const VIEW: &[Item] = &[
     page("toggleSidebar", "sidebar.collapse", Some("Ctrl+Cmd+S")),
+    #[cfg(feature = "jarvis-beta")]
     page("toggleJarvis", "jarvis.mode.toggle", Some("Shift+Cmd+J")),
     page("dashboard", "phone.dashboard.title", None),
     SEPARATOR,
@@ -399,7 +400,7 @@ pub fn build(app: &tauri::AppHandle, host: &Host) -> tauri::Result<Menu<tauri::W
         .item(&PredefinedMenuItem::paste(app, Some(words.paste))?)
         .item(&PredefinedMenuItem::select_all(app, Some(words.select_all))?)
         .build()?;
-    let view = own(words.view, &VIEW)?;
+    let view = own(words.view, VIEW)?;
     view.append(&PredefinedMenuItem::separator(app)?)?;
     view.append(&PredefinedMenuItem::fullscreen(app, Some(words.full_screen))?)?;
     let workspace = own(&locale.get("menu.workspace"), &WORKSPACE)?;
@@ -518,6 +519,7 @@ mod tests {
                 ("newPane", "Cmd+N"),
                 ("newShell", "Cmd+T"),
                 ("toggleSidebar", "Ctrl+Cmd+S"),
+                #[cfg(feature = "jarvis-beta")]
                 ("toggleJarvis", "Shift+Cmd+J"),
                 ("textLarger", "Cmd+="),
                 ("textSmaller", "Cmd+-"),
@@ -531,6 +533,7 @@ mod tests {
             ]
         );
         assert!(WORKSPACE.iter().any(|i| i.id == "quickBot" && i.act == Act::Host && i.accelerator.is_none()));
+        assert_eq!(items().any(|i| i.id == "toggleJarvis"), cfg!(feature = "jarvis-beta"));
         assert_eq!(items().filter(|i| i.act == Act::Host).count(), 7);
         assert_eq!(character_key("Cmd+?"), Some("?"));
         assert_eq!(character_key("Cmd+K"), None);

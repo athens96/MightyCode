@@ -21,6 +21,42 @@
 /* MC-69: a placeholder stays on one line (cut with …), so a long one never makes the empty editor taller than a short one. */
 .composer-input:placeholder-shown { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+/* MC-399. Keep the editor in place while the person chooses how to use the computer. */
+.composer-card.has-computer { container: chat-composer / inline-size; }
+.computer-fields {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm);
+  font-size: var(--type-row); padding-bottom: var(--space-sm); border-bottom: var(--stroke-line) solid var(--line);
+}
+.computer-options {
+  display: flex; flex-wrap: wrap; padding: var(--space-xxs); gap: var(--space-xxs);
+  background: var(--subtle); border-radius: var(--radius-row);
+}
+.computer-options button {
+  flex: 1 0 auto; padding: var(--space-xs) var(--space-sm); border-radius: var(--radius-segment);
+  border: 0; background: transparent; font: inherit; color: var(--ink2); cursor: default;
+}
+.computer-options button:hover:enabled { background: var(--track); }
+.computer-options button[aria-pressed="true"] { color: var(--accent); font-weight: 600; background: var(--card); }
+.computer-subject {
+  flex: 1 1 180px; min-width: 0; height: var(--layout-toolbar); padding: 0 var(--space-sm);
+  border: var(--stroke-line) solid var(--line-strong); border-radius: var(--radius-segment);
+  font: inherit; color: var(--ink); background: var(--card);
+}
+.computer-subject::placeholder { color: var(--ink3); }
+.computer-subject:focus, .computer-options button:focus-visible { outline: var(--stroke-focus) solid var(--accent); }
+.computer-note { flex: 1 0 100%; font-size: var(--type-small); color: var(--ink2); line-height: 1.4; }
+.computer-note strong { color: var(--accent); font-weight: 600; }
+.computer-note[data-warning="true"] { color: var(--wait-text); }
+.has-computer .composer-pills > .composer-pill:not(.compact) { flex-shrink: 1; min-width: 0; }
+@container chat-composer (max-width: 660px) {
+  .composer-pill.computer-toggle { width: var(--layout-toolbar); padding: 0; justify-content: center; }
+  .computer-toggle span { display: none; }
+}
+@container chat-composer (max-width: 560px) {
+  .has-computer .composer-toolbar, .has-computer .composer-pills { gap: var(--space-xs); }
+  .has-computer .composer-pills > .composer-pill:not(.compact) { padding: 0 var(--space-xs); gap: var(--space-xxs); }
+}
+
 .composer-toolbar { display: flex; align-items: center; gap: var(--space-sm); height: var(--layout-toolbar); }
 .composer-shell-title { flex: 1; min-width: 0; font-size: var(--type-pill); color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer-toggle { display: inline-grid; place-items: center; width: 16px; height: var(--layout-toolbar); flex: none; border: 0; padding: 0; background: transparent; color: var(--ink2); cursor: default; }

@@ -18,6 +18,8 @@ default = ["dev-harness"]
 # Smoke tests, help-capture, perf scenario, resource verifier, fake CLI modes, and Tauri's unstable `get_webview`.
 # Build a slim production binary with `--no-default-features`.
 dev-harness = ["tauri/unstable"]
+# MC-398: a single opt-in for the native menu and both desktop shells.
+jarvis-beta = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

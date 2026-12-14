@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { atDraft, onFirstLine, onLastLine, requestHistory, walkDown, walkUp, type HistoryWalk } from './history';
 import { shallowEqual, useServices } from '../app/context';
-import { usePaneStoreSelector } from '../pane/shown';
+import { usePaneShown, usePaneStoreSelector } from '../pane/shown';
 import { ComposerCard } from '../cards/Cards';
 import type { RunSession, Workspace } from '../store/models';
 import { attachmentRefusal, byteLabel, toBase64 } from './attachments';
@@ -27,6 +27,7 @@ import { VoiceMicButton, VoiceStatusBar, useComposerVoice } from './VoiceInput';
 import { insertDictatedText } from './voiceModel';
 import { applyWorkspaceMention, filterMentionWorkspaces, mentionQuery, workspaceFolderName, workspaceMentionSlug } from './workspaceMention';
 import { SavedPromptsPanel } from './SavedPromptsPanel';
+import { ComputerFields, useComputerChat } from './ComputerChat';
 
 /** The host on the Mac, where ⌘Enter is the second send (shell/menu.ts `macHost`). */
 const onMac = () => hostCapabilities()?.platform === 'macos';
@@ -60,6 +61,7 @@ function composerSessionPropsEqual(prev: { session: RunSession }, next: { sessio
  */
 export const Composer = memo(function Composer({ session }: { session: RunSession }) {
   const { bridge, store, t } = useServices();
+  const shown = usePaneShown();
   const { state, fill, workspaces, crossWorkspaceOn, loopsEnabled, hasLoop, voiceEnabled, voiceHandsFree } = usePaneStoreSelector(
     (stored) => ({
       state: stored.composers[session.id],
@@ -83,6 +85,8 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
     hasLoop,
   });
   const [text, setText] = useState(() => session.draft ?? '');
+  const computer = useComputerChat(session.id, text);
+  const usingComputer = !!computer.task;
   const [caret, setCaret] = useState(() => (session.draft ?? '').length);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [dismissedMention, setDismissedMention] = useState<string | null>(null);
@@ -107,7 +111,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
   const [catalog, setCatalog] = useState<{ value: SlashCatalog; read: number } | null>(null);
   const [dismissedFor, setDismissedFor] = useState<string | null>(null);
   const [palette, setPalette] = useState<PaletteState>(closed);
-  const activeMention = session.kind !== 'shell' && crossWorkspaceOn && palette.commands.length === 0
+  const activeMention = !usingComputer && session.kind !== 'shell' && crossWorkspaceOn && palette.commands.length === 0
     ? mentionQuery(text, caret)
     : null;
   const mentionKey = activeMention ? `${activeMention.start}:${activeMention.query}` : null;
@@ -151,24 +155,26 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
 
   useLayoutEffect(() => {
     const element = editor.current;
-    if (!element) return;
+    if (!element || !shown) return;
     const line = parseFloat(getComputedStyle(element).lineHeight) || 18;
     element.style.height = 'auto';
     // MC-69: an empty editor is one line, whatever its placeholder says (a long placeholder must not make it taller for a moment).
     if (text.length === 0) return;
-    element.style.height = Math.min(element.scrollHeight, line * maxLines + 4) + 'px';
-  }, [text]);
+    // A pane can be mounted before it is measurable. Keep its natural row instead of collapsing the draft.
+    const height = element.scrollHeight;
+    if (height > 0) element.style.height = Math.min(height, line * maxLines + 4) + 'px';
+  }, [text, shown]);
 
   // The palette follows the draft; the host's rows are read when it first opens and again once they are 30 s old.
-  const wantsPalette = paletteDraft(session.kind, text, dismissedFor) !== null;
+  const wantsPalette = !usingComputer && paletteDraft(session.kind, text, dismissedFor) !== null;
   useEffect(() => {
     if (!wantsPalette || reading.current || (catalog && Date.now() - catalog.read < catalogLifetime)) return;
     reading.current = true;
     bridge.call<SlashCatalog>('slashCommands', { paneId }).then((value) => { if (value) setCatalog({ value, read: Date.now() }); }, () => {}).finally(() => { reading.current = false; });
   }, [bridge, paneId, wantsPalette, catalog]);
   useEffect(() => {
-    setPalette((previous) => (catalog ? paletteState(catalog.value, session.kind, text, dismissedFor, previous) : closed));
-  }, [catalog, session.kind, text, dismissedFor]);
+    setPalette((previous) => (catalog && !usingComputer ? paletteState(catalog.value, session.kind, text, dismissedFor, previous) : closed));
+  }, [catalog, session.kind, text, dismissedFor, usingComputer]);
 
   const writeDraft = useCallback((draft: string) => {
     void bridge.call('updateDraft', { paneId, text: draft }).catch(() => {});
@@ -233,8 +239,8 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
   const voice = useComposerVoice({
     paneId,
     mac: onMac(),
-    disabled: !!state?.blocked || !voiceEnabled,
-    handsFree: voiceHandsFree,
+    disabled: !!state?.blocked || !voiceEnabled || (usingComputer && accepting),
+    handsFree: voiceHandsFree && !usingComputer,
     onDictated,
     onAutoSend: onAutoSendDictated,
   });
@@ -256,6 +262,11 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
   }, [fill, change]);
 
   const send = useCallback(async (second: boolean, overrideText?: string) => {
+    // Only an explicit send in this editor starts computer use. Dictation can still fill the draft.
+    if (usingComputer && (second || overrideText !== undefined || !computer.ready || voice.phase !== 'idle')) {
+      if (overrideText !== undefined) change(overrideText);
+      return;
+    }
     if (!state || preparing || sending.current || state.blocked || state.attachmentsLoading) {
       if (overrideText !== undefined) change(overrideText);
       setTried(true);
@@ -274,7 +285,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
     // pane), a slash command (the host may answer it itself) or a blocked composer.
     const clientId = newClientId();
     const words = sent.trim().length > 0 ? sent.trim() : attachments.map((a) => a.name).join(', ');
-    const drawn = !state.hold && !second && state.primary === 'send' && !state.blocked && words.length > 0 && !sent.trimStart().startsWith('/');
+    const drawn = !usingComputer && !state.hold && !second && state.primary === 'send' && !state.blocked && words.length > 0 && !sent.trimStart().startsWith('/');
     if (drawn) {
       const latestSession = store.getState().snapshot?.sessions.find((s) => s.id === paneId) ?? session;
       store.dispatch({ kind: 'pending', action: 'add', paneId, request: newPendingRequest(latestSession, clientId, words, Date.now()) });
@@ -292,6 +303,12 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
       if (draft) writeDraft(draft);
     };
     try {
+      if (usingComputer) {
+        await computer.submit(sent);
+        finishDraft('', true);
+        setOutcome('started');
+        return;
+      }
       const result = await bridge.call<SendResult>('send', { paneId, text: sent, second, attachments: attachments.map((a) => a.id), clientId });
       store.dispatch({ kind: 'composer', state: result.state });
       const message = result.outcome === 'notStarted' ? t('remote.error.startFailed') : result.state.blocked ?? t('composer.blocked.title');
@@ -306,7 +323,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
       setOutcome(result.outcome);
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : String(failure);
-      store.dispatch({ kind: 'pending', action: 'fail', paneId, clientId, message, at: Date.now() });
+      if (!usingComputer) store.dispatch({ kind: 'pending', action: 'fail', paneId, clientId, message, at: Date.now() });
       finishDraft(sent);
       setOutcome('error');
       if (!blockShowsFailure(clientId)) setError(message);
@@ -314,7 +331,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
       sending.current = false;
       setAccepting(false);
     }
-  }, [bridge, store, t, paneId, text, state, session, preparing, change, cancelDraft, writeDraft, flashQueue]);
+  }, [bridge, store, t, paneId, text, state, session, preparing, change, cancelDraft, writeDraft, flashQueue, usingComputer, computer, voice.phase]);
   sendRef.current = send;
 
   const call = useCallback((method: string, args: Record<string, unknown> = {}) => {
@@ -324,9 +341,9 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
 
   const primary = useCallback(() => {
     if (!state) return;
-    if (state.primary === 'stop') call('stop');
+    if (!usingComputer && state.primary === 'stop') call('stop');
     else void send(false);
-  }, [state, call, send]);
+  }, [state, call, send, usingComputer]);
 
   const pick = async (command: SlashCommand) => {
     const choice = choose(command);
@@ -400,7 +417,12 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
     if (!event.nativeEvent.isComposing && event.keyCode !== 229 && voice.handleKeyDown(event)) {
       return;
     }
-    if (palette.commands.length > 0 && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+    if (usingComputer && event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229 && !accepting) {
+      event.preventDefault();
+      computer.choose(null);
+      return;
+    }
+    if (!usingComputer && palette.commands.length > 0 && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       const key = paletteKey(event.key, event.shiftKey);
       if (key) {
         event.preventDefault();
@@ -452,7 +474,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
     if (isLoopShortcut(enterEvent, mac)) {
       // Only where a loop can start (the host refuses a busy pane or one with a loop); elsewhere the keys do nothing.
       event.preventDefault();
-      if (loopAllowed) openLoopCreate(paneId, editor.current?.value ?? text, true);
+      if (!usingComputer && loopAllowed) openLoopCreate(paneId, editor.current?.value ?? text, true);
       return;
     }
     const action = enterAction(enterEvent, mac);
@@ -464,6 +486,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
 
   const addFiles = async (files: File[]) => {
     if (files.length === 0 || !state) return;
+    if (usingComputer) return setError(t('computerUse.chat.textOnly'));
     if (!state.attachmentsAllowed) return setError(t('wire.startRun.attachmentAiOnly'));
     const refusal = attachmentRefusal(files, state.attachments.length, state.attachments.reduce((sum, a) => sum + a.size, 0));
     if (refusal) return setError(t(refusal));
@@ -503,12 +526,14 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
     : phase === 'update' ? t('composer.updating', { agent: state?.hold ?? '' }) : null;
   const detail = phase === 'failed' ? t('composer.loadFailed') : phase === 'sending' ? t('composer.waitReceipt')
     : phase === 'update' ? holdWords : t('composer.waitReady');
-  const placeholder = t(secondSendWords(state?.placeholderKey ?? (session.kind === 'shell' ? 'composer.placeholder.shell' : 'composer.placeholder.idle'), onMac()), { agent: runsWith?.label ?? '' });
+  const placeholder = computer.task
+    ? t(computer.task.scenario === 'direct' ? 'computerUse.chat.example' : 'jarvis.computer.example.' + computer.task.scenario)
+    : t(secondSendWords(state?.placeholderKey ?? (session.kind === 'shell' ? 'composer.placeholder.shell' : 'composer.placeholder.idle'), onMac()), { agent: runsWith?.label ?? '' });
   const primaryName = state?.primary === 'worktree' ? t('queue.runNowAgent', { agent: runsWith?.label ?? '' }) : state?.primary === 'queue' ? t('queue.add') : state?.primary === 'stop' ? t('composer.stop.name') : t('composer.send.name');
   const primaryTipBase = state?.primary === 'worktree' ? t('queue.runNowAgentHint', { agent: runsWith?.label ?? '' }) : state?.primary === 'queue' ? t('queue.addHint') : state?.primary === 'stop' ? t('composer.stop.tooltip') : t('composer.send.tooltip');
   const primaryTip = holdWords ? holdWords + '\n' + primaryTipBase : primaryTipBase;
   // In the busy split control the send button says "send" (↑): the target beside it says where to.
-  const inSplit = !state?.hold && !!state?.busy && !!state?.pills && (state?.worktreeAgents?.length ?? 0) > 0 && (state?.primary === 'queue' || state?.primary === 'worktree');
+  const inSplit = !usingComputer && !state?.hold && !!state?.busy && !!state?.pills && (state?.worktreeAgents?.length ?? 0) > 0 && (state?.primary === 'queue' || state?.primary === 'worktree');
   // MC-29: 비교 실행… — an agent pane that is no delegated child offers it on its send menus; the picker takes the editor's words.
   const comparable = session.kind !== 'shell' && !!state?.pills && !session.parentSessionId;
   const textRef = useRef(text);
@@ -516,18 +541,24 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
   const openCompareCb = useCallback(() => {
     window.dispatchEvent(new CustomEvent('mighty:open-compare-picker', { detail: { paneId, text: textRef.current } }));
   }, [paneId]);
-  const openCompare = comparable ? openCompareCb : undefined;
+  const openCompare = !usingComputer && comparable ? openCompareCb : undefined;
   // MC-119: ↻ 될 때까지 반복… — offered on the send menus and via ⌥⌘Enter / Ctrl+Alt+Enter when loops are enabled.
   const openLoopCb = useCallback(() => {
     openLoopCreate(paneId, editor.current?.value ?? textRef.current, true);
   }, [paneId]);
-  const openLoop = loopAllowed ? openLoopCb : undefined;
+  const openLoop = !usingComputer && loopAllowed ? openLoopCb : undefined;
   const stopVoiceNormal = useCallback(() => voice.stopVoice(false), [voice.stopVoice]);
   const stopVoiceCancel = useCallback(() => voice.stopVoice(true), [voice.stopVoice]);
   const [sendMenu, setSendMenu] = useState(false);
   const holdOnly = !!state?.hold && session.status !== 'running';
   const waitingForReceipt = (phase === 'loading' || accepting) && state?.primary !== 'stop';
-  const primaryButton = (
+  const primaryButton = usingComputer ? (
+    <button type="button" className="composer-primary" data-testid="composer-primary"
+      aria-label={t('computerUse.chat.here')} title={computer.reason ?? t('computerUse.chat.here')}
+      disabled={!computer.ready || accepting || voice.phase !== 'idle'} onClick={primary}>
+      {accepting ? <span className="composer-spinner" /> : <Icon name="arrow-up" size={15} weight={2.4} />}
+    </button>
+  ) : (
     <button
       type="button"
       className={'composer-primary mode-' + (holdOnly ? 'queue' : state?.primary ?? 'send')}
@@ -571,7 +602,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
           <button type="button" className="composer-icon-button" title={t('composer.attachment.dismissError')} aria-label={t('composer.attachment.dismissError')} onClick={() => { setError(null); if (state?.attachmentError) call('dismissAttachmentError'); }}>×</button>
         </div>
       )}
-      {palette.commands.length > 0 && (
+      {!usingComputer && palette.commands.length > 0 && (
         <div className="slash-palette" data-testid="slash-palette" role="listbox" data-page-overlay="">
           <div className="slash-rows">
             {palette.commands.map((command, index) => (
@@ -623,7 +654,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
       )}
       <ComposerCard paneId={paneId} kind="login" />
       <div
-        className={'composer-card' + (dropping ? ' dropping' : '')}
+        className={'composer-card' + (dropping ? ' dropping' : '') + (computer.available || usingComputer ? ' has-computer' : '')}
         data-testid="composer"
         data-last-outcome={outcome ?? undefined}
         onDragOver={(event) => { if (event.dataTransfer.types.includes('Files') && state?.attachmentsAllowed) { event.preventDefault(); setDropping(true); } }}
@@ -682,18 +713,20 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
           seconds={voice.seconds}
           permissionDenied={voice.permissionDenied}
           voiceError={voice.voiceError}
-          handsFree={voiceHandsFree}
+          handsFree={voiceHandsFree && !usingComputer}
           onStop={stopVoiceNormal}
           onCancel={stopVoiceCancel}
           onOpenSettings={voice.openPermissionSettings}
           onDismissPermission={voice.dismissPermission}
           onDismissError={voice.dismissError}
         />
+        {usingComputer && <ComputerFields computer={computer} disabled={accepting} focusEditor={() => editor.current?.focus()} />}
         <textarea
           ref={editor}
           className="composer-input"
           data-testid="composer-input"
           aria-busy={accepting}
+          readOnly={usingComputer && accepting}
           rows={1}
           value={text}
           maxLength={maximumDraft}
@@ -706,10 +739,10 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
           onPaste={paste}
         />
         <div className="composer-toolbar">
-          {state?.attachmentsAllowed !== false && (
+          {!usingComputer && state?.attachmentsAllowed !== false && (
             <button type="button" className="composer-pill compact composer-attach" aria-label={t('composer.attach.name')} title={t('tooltip.composer.attach')} disabled={state?.attachmentsLoading} onClick={() => call('pickAttachments')}><Icon name="paperclip" size={14} weight={1.75} /></button>
           )}
-          {session.kind !== 'shell' && (
+          {!usingComputer && session.kind !== 'shell' && (
             <button
               type="button"
               className="composer-pill compact"
@@ -721,6 +754,20 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
               <Icon name="list-todo" size={14} weight={1.75} />
             </button>
           )}
+          {(computer.available || usingComputer) && (
+            <button type="button" className={'composer-pill computer-toggle' + (usingComputer ? ' on' : '')}
+              data-testid="composer-computer" aria-pressed={usingComputer} aria-label={t('jarvis.computer.title')}
+              disabled={accepting} title={t(usingComputer ? 'computerUse.chat.close' : 'computerUse.chat.open')}
+              onClick={() => {
+                setError(null);
+                setSendMenu(false);
+                computer.choose(usingComputer ? null : { scenario: 'direct' });
+                editor.current?.focus();
+              }}>
+              <Icon name="monitor" size={14} weight={1.75} />
+              <span>{t('jarvis.computer.title')}</span>
+            </button>
+          )}
           {state?.pills ? <Toolbar paneId={paneId} pills={state.pills} busy={state.busy} showUsage={showUsage} onUsageShown={usageShown} resumed={state.resumed} worktreeAgents={agents} busySend={runsWith?.agent ?? null} />
             : state && <span className="composer-shell-title">{t('composer.shell.title')}</span>}
           {status && <span className="composer-readiness" role="status" data-phase={phase} title={detail ?? status}>{status}</span>}
@@ -728,14 +775,14 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
             <button type="button" className={'composer-toggle' + (state.toggles.statusLine ? ' on' : '')} aria-pressed={state.toggles.statusLine} title={t(state.toggles.statusLine ? 'composer.statusLine.hide' : 'composer.statusLine.show')}
               aria-label={t('composer.statusLine.name')} onClick={() => call('composerToggle', { which: 'statusLine' })}><Icon name="panel-bottom" size={13} weight={1.75} /></button>
           )}
-          {!holdOnly && (state?.primary === 'queue' || state?.primary === 'worktree') && (
+          {!holdOnly && (state?.primary === 'queue' || state?.primary === 'worktree' || (usingComputer && state?.primary === 'stop')) && (
             <button type="button" className="composer-stop-small" aria-label={t('composer.stop.name')} title={t('composer.stop.tooltip')} disabled={state.stopping} onClick={() => call('stop')}><Icon name="square" size={9} weight={0} fill /></button>
           )}
           {voiceEnabled && (
             <VoiceMicButton
               phase={voice.phase}
               mac={onMac()}
-              disabled={!!state?.blocked}
+              disabled={!!state?.blocked || (usingComputer && accepting)}
               onPointerDown={voice.onMicPointerDown}
               onPointerUp={voice.onMicPointerUp}
             />
@@ -743,7 +790,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
           {/* 실행 중 보내기: while the pane runs and words wait to go, Enter's target (대기열, or an agent's worktree) is chosen on the
               send button itself, one split control [target ▾ | ↑]; the separate worktree disc is there only while Enter queues, since in
               worktree mode the send button already does what it would. */}
-          {state?.worktree && !(state.busy && state.pills && state.primary === 'worktree') && (
+          {!usingComputer && state?.worktree && !(state.busy && state.pills && state.primary === 'worktree') && (
             <button type="button" className="composer-worktree" data-testid="composer-worktree" aria-label={t('queue.worktree')} title={t(onMac() ? 'queue.worktreeHintMac' : 'queue.worktreeHint')} disabled={!state.worktreeEnabled} onClick={() => void send(true)}><Icon name="split" size={13} weight={2.2} /></button>
           )}
           {inSplit ? (
@@ -753,7 +800,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
             </span>
           ) : (
             <>
-              {!state?.hold && state?.busy && state.pills && <BusySendPill paneId={paneId} agents={agents} current={runsWith?.agent ?? null} compact onCompare={openCompare} onLoop={openLoop} mac={onMac()} />}
+              {!usingComputer && !state?.hold && state?.busy && state.pills && <BusySendPill paneId={paneId} agents={agents} current={runsWith?.agent ?? null} compact onCompare={openCompare} onLoop={openLoop} mac={onMac()} />}
               {primaryButton}
             </>
           )}
