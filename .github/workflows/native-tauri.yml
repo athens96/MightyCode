@@ -179,8 +179,7 @@ jobs:
           npm run tauri build -- --debug
           if ($LASTEXITCODE -ne 0) { throw 'tauri build failed' }
       - name: The Rust exe's two MCP servers list their tools headlessly (Mac)
-        # --agent-io-mcp is mighty-terminal with its eleven tools
-        # (MC-48 added mighty_browser_check, MC-58–73 the six bot tools), --agent-delegation-mcp mighty-delegation with its six.
+        # Check the exact tool names and order exposed by mighty-terminal and mighty-delegation.
         if: matrix.os == 'macos'
         timeout-minutes: 2
         shell: bash
@@ -201,7 +200,11 @@ jobs:
           terminal = ask("--agent-io-mcp")
           delegation = ask("--agent-delegation-mcp")
           print(json.dumps({"terminal": terminal, "delegation": delegation}))
-          terminal_tools = ["run_in_terminal", "read_latest_output", "stop", "open_url", "mighty_browser_check", "list_bots", "ask_bot", "bot_answer", "create_bot", "update_bot", "bot_report", "ask_user"]
+          terminal_tools = [
+              "run_in_terminal", "read_latest_output", "stop", "open_url", "mighty_browser_check",
+              "list_bots", "ask_bot", "bot_answer", "create_bot", "update_bot", "bot_report", "ask_user",
+              "mighty_computer", "mighty_browser_research",
+          ]
           six = ["delegate", "list_children", "child_status", "merge", "follow_up", "discard"]
           problems = []
           if terminal != (0, "mighty-terminal", terminal_tools):
@@ -591,7 +594,11 @@ jobs:
           terminal = ask("--agent-io-mcp")
           delegation = ask("--agent-delegation-mcp")
           print(json.dumps({"terminal": terminal, "delegation": delegation}))
-          terminal_tools = ["run_in_terminal", "read_latest_output", "stop", "open_url", "mighty_browser_check", "list_bots", "ask_bot", "bot_answer", "create_bot", "update_bot", "bot_report", "ask_user"]
+          terminal_tools = [
+              "run_in_terminal", "read_latest_output", "stop", "open_url", "mighty_browser_check",
+              "list_bots", "ask_bot", "bot_answer", "create_bot", "update_bot", "bot_report", "ask_user",
+              "mighty_computer", "mighty_browser_research",
+          ]
           six = ["delegate", "list_children", "child_status", "merge", "follow_up", "discard"]
           problems = []
           if terminal != (0, "mighty-terminal", terminal_tools):
