@@ -154,8 +154,11 @@ pub fn fallback(provider: &str) -> ModelCatalog {
     if provider == "gemini" {
         models.extend(ANTIGRAVITY_MODELS.iter().map(|(slug, name)| ModelOption::new(slug, name, &example)));
     } else if !matches!(provider, "pi" | "opencode" | "hermes") {
-        let values: &[&str] =
-            if provider == "claude" { &["best", "fable", "opus", "sonnet", "haiku", "opusplan"] } else { &["gpt-5.6-sol", "gpt-6-astra"] };
+        let values: &[&str] = if provider == "claude" {
+            &["best", "fable", "opus", "sonnet", "haiku", "opusplan"]
+        } else {
+            &mighty_core::model_label::CODEX_FALLBACK_MODELS
+        };
         for value in values {
             let mut option = ModelOption::new(value, value, &example);
             option.supports_effort = value.contains("haiku").then_some(false);

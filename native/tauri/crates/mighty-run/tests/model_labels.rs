@@ -18,6 +18,20 @@ fn ko() -> Locale {
     Locale::new("ko")
 }
 
+#[test]
+fn codex_fallback_lists_astra_after_default_and_preserves_older_selections() {
+    let fallback = providers::codex_catalog(&[]);
+    let display = model_label::fallback_models("codex", &ko());
+    let expected = ["default", "gpt-6.3-astra", "gpt-5.6-sol", "gpt-6-astra"];
+    assert_eq!(fallback.source, "fallback");
+    assert_eq!(fallback.models.iter().map(|m| m.value.as_str()).collect::<Vec<_>>(), expected);
+    assert_eq!(display.iter().map(|m| m.value.as_str()).collect::<Vec<_>>(), expected);
+    assert_eq!(model_label::in_catalog("gpt-6.3-astra", &display, None), "GPT-6.3 Astra");
+    let from_cli = providers::codex_catalog(&[serde_json::json!({"model":"gpt-6-astra","displayName":"Astra"})]);
+    assert!(from_cli.is_fresh());
+    assert!(!from_cli.models.iter().any(|m| m.value == "gpt-6.3-astra"));
+}
+
 /// The catalogue the installed Claude Code reported on 2026-10-03 (macOS ModelLabelTests.claudeRows).
 fn claude_rows() -> ModelCatalog {
     let rows: Vec<Value> = serde_json::from_str(
