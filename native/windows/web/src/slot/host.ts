@@ -8,11 +8,13 @@ export type SurfaceKind = 'terminal';
 
 export interface HostCapabilities {
   platform: string;
+  /** MC-398: older hosts and ordinary builds leave the dashboard beta off. */
+  jarvisBeta?: boolean;
   /** Who draws each kind of pane: the page (`web`, xterm.js) or the platform over the page's NativeSlot (`native`). */
   surfaces: Record<SurfaceKind, Drawing>;
 }
 
-/** host → page: `{kind:'host', platform, surfaces:{terminal}}`. */
+/** host → page: `{kind:'host', platform, jarvisBeta?, surfaces:{terminal}}`. */
 export interface HostPush extends HostCapabilities {
   kind: 'host';
 }
@@ -22,10 +24,14 @@ export function isHostPush(message: { kind: string }): message is HostPush {
 }
 
 /** The push as the page keeps it: anything but `native` is the page's to draw. */
-export function readCapabilities(message: { platform?: unknown; surfaces?: unknown }): HostCapabilities {
+export function readCapabilities(message: { platform?: unknown; surfaces?: unknown; jarvisBeta?: unknown }): HostCapabilities {
   const surfaces = (typeof message.surfaces === 'object' && message.surfaces !== null ? message.surfaces : {}) as Record<string, unknown>;
   const drawing = (kind: SurfaceKind): Drawing => (surfaces[kind] === 'native' ? 'native' : 'web');
-  return { platform: typeof message.platform === 'string' ? message.platform : '', surfaces: { terminal: drawing('terminal') } };
+  return {
+    platform: typeof message.platform === 'string' ? message.platform : '',
+    surfaces: { terminal: drawing('terminal') },
+    ...(message.jarvisBeta === true ? { jarvisBeta: true } : {}),
+  };
 }
 
 // The capabilities slice: one value for the page's life (a reload starts the page over), listeners told when it changes.

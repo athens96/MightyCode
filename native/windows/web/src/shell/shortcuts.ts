@@ -16,11 +16,11 @@ export interface ShortcutKey {
   metaKey: boolean;
 }
 
-export function shortcutAction(event: ShortcutKey): ShortcutAction | null {
+export function shortcutAction(event: ShortcutKey, jarvisBeta = false): ShortcutAction | null {
   if (event.altKey || event.metaKey) return null;
   if (!event.ctrlKey) return event.key === 'F1' && !event.shiftKey ? 'help' : null;
   if (event.shiftKey) {
-    if (event.code === 'KeyJ') return 'toggleJarvis';
+    if (jarvisBeta && event.code === 'KeyJ') return 'toggleJarvis';
     if (event.code === 'KeyE') return 'files';
     if (event.code === 'KeyF') return 'conversationSearch';
     if (event.code === 'KeyR') return 'reviewQueue';
@@ -52,13 +52,13 @@ export function shortcutAction(event: ShortcutKey): ShortcutAction | null {
  * and a Ctrl key is left to the text fields (⌃K, ⌃T edit text on a Mac). The menu bar has the same keys: what the page takes here
  * the menu does not see, and what it leaves the menu runs.
  */
-export function macShortcutAction(event: ShortcutKey): ShortcutAction | null {
+export function macShortcutAction(event: ShortcutKey, jarvisBeta = false): ShortcutAction | null {
   if (!event.metaKey || event.altKey) return null;
   if (event.ctrlKey) return !event.shiftKey && event.code === 'KeyS' ? 'toggleSidebar' : null;
   // ⌘? is the `?` character wherever the layout has it (Swift's `keyboardShortcut("?")`).
   if (event.key === '?') return 'help';
   if (event.shiftKey) {
-    if (event.code === 'KeyJ') return 'toggleJarvis';
+    if (jarvisBeta && event.code === 'KeyJ') return 'toggleJarvis';
     if (event.code === 'KeyE') return 'files';
     if (event.code === 'KeyF') return 'conversationSearch';
     if (event.code === 'KeyR') return 'reviewQueue';
