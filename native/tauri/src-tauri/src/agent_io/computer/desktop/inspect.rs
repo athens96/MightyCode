@@ -205,7 +205,8 @@ impl Row {
         if self.hidden
             || !self.enabled
             || self.token.is_none()
-            || self.label.chars().chain(self.value.chars()).any(super::super::unsafe_char)
+            || super::super::hidden(&self.label)
+            || super::super::hidden(&self.value)
             || private(&self.label)
             || private(&self.value)
         {

@@ -52,9 +52,15 @@ pub(crate) fn address(raw: &str) -> Result<Url, &'static str> {
     let signed = |pairs: Vec<String>| {
         pairs.iter().any(|name| sensitive(name)) || ["code", "state"].iter().all(|wanted| pairs.iter().any(|name| key(name) == *wanted))
     };
-    let names = |text: &str| url::form_urlencoded::parse(text.as_bytes()).map(|(name, _)| name.into_owned()).collect::<Vec<_>>();
-    if signed(names(url.query().unwrap_or("")))
-        || url.fragment().is_some_and(|fragment| signed(names(fragment)))
+    // A fragment name without a value is a section anchor (`#token`), not a credential.
+    let names = |text: &str, anchor: bool| {
+        url::form_urlencoded::parse(text.as_bytes())
+            .filter(|(_, value)| !anchor || !value.is_empty())
+            .map(|(name, _)| name.into_owned())
+            .collect::<Vec<_>>()
+    };
+    if signed(names(url.query().unwrap_or(""), false))
+        || url.fragment().is_some_and(|fragment| signed(names(fragment, true)))
         || crate::verify::redact(url.as_str()) != url.as_str()
     {
         return Err(DENIED);
@@ -163,6 +169,9 @@ mod tests {
         assert!(address("https://news.example:443/latest?lang=ko").is_ok());
         assert!(address("https://docs.example/search?code=E0499").is_ok());
         assert!(address("https://docs.example/list?state=open").is_ok());
+        for anchor in ["#token", "#password", "#session", "#authorization", "#code&state", "#access_token="] {
+            assert!(address(&format!("https://docs.example/api{anchor}")).is_ok(), "{anchor}");
+        }
     }
     #[tokio::test]
     async fn another_origin_cannot_use_pinned_addresses() {

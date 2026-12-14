@@ -91,8 +91,19 @@ fn unsafe_char(c: char) -> bool {
     c.is_control() || mighty_core::automation::outside::invisible(c)
 }
 
+/// Whether `text` holds a character no one sees. An emoji presentation selector (U+FE0E/U+FE0F) right after a visible
+/// character belongs to that emoji (❤️, 1️⃣): room titles and replies use them, so they are not counted as hidden.
+fn hidden(text: &str) -> bool {
+    let mut previous: Option<char> = None;
+    text.chars().any(|c| {
+        let selector = matches!(c, '\u{FE0E}' | '\u{FE0F}') && previous.is_some_and(|p| !p.is_whitespace() && !unsafe_char(p));
+        previous = Some(c);
+        unsafe_char(c) && !selector
+    })
+}
+
 fn clean(text: &str, max: usize) -> bool {
-    !text.is_empty() && text.trim() == text && text.chars().count() <= max && !text.chars().any(unsafe_char)
+    !text.is_empty() && text.trim() == text && text.chars().count() <= max && !hidden(text)
 }
 
 pub(crate) fn driver_ready() -> bool {

@@ -279,4 +279,17 @@ mod tests {
         }
         assert!(parse(r#"{"action":"chat_read","room":"업무 공유","limit":5}"#).is_ok());
     }
+
+    #[test]
+    fn rooms_and_replies_keep_emoji_presentation_selectors_but_not_hidden_ones() {
+        for room in ["우리 가족 ❤\u{fe0f}", "팀 ☀\u{fe0f} 공지", "개발 1\u{fe0f}\u{20e3}팀", "가족 😀"] {
+            assert!(valid_room(room), "{room:?}");
+            assert!(parse(&json!({"action":"chat_read","room":room}).to_string()).is_ok(), "{room:?}");
+            let send = json!({"action":"chat_send","room":"a","text":format!("{room} 확인"),"receipt":Uuid::new_v4().to_string()});
+            assert!(parse(&send.to_string()).is_ok(), "{room:?}");
+        }
+        for room in ["\u{fe0f}가족", "가족 \u{fe0f}", "가\u{fe0f}\u{fe0f}족", "가\u{fe00}족", "가\u{200b}족"] {
+            assert!(!valid_room(room), "{room:?}");
+        }
+    }
 }
