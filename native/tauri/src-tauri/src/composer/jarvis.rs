@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use mighty_composer::composer::ComposerState;
+use super::reservation::reserve;
 use mighty_core::{
     model::{AppSnapshot, RunSession, RunSettings},
     wire,
@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::host::{Host, View};
-use crate::panes::{self, DRAFT_LIMIT, PaneUi};
+use crate::panes::{self, DRAFT_LIMIT};
 
 pub(super) mod chat;
 
@@ -86,74 +86,12 @@ impl Target {
     }
 
     fn available(&self, host: &Host, view: &mut View, submission: Option<u64>) -> bool {
-        let id = &self.pane_id;
-        if view.dialog_open
-            || !self.matches(&view.snapshot)
-            || view.snapshot.session(id).is_none_or(|pane| pane.body_on_disk)
-            || host.runs().is_none_or(|runs| {
-                runs.service.is_session_running(id)
-                    || runs.service.pending_permissions(id).iter().any(|r| r.state == "pending")
-                    || runs.service.antigravity_card(id).is_some()
-            })
-            || crate::terminal::prompt_input(host, id).is_some()
-        {
-            return false;
-        }
-        let Some(ui) = view.panes.get_mut(id) else { return false };
-        if !reservation_matches(ui, submission) {
-            return false;
-        }
-
-        // A busy composer hides runtime and settings blocks. Under this same view lock, read its idle
-        // rules without our own reservation, then put the reservation back before releasing the lock.
-        let starting = std::mem::take(&mut ui.view.starting);
-        let state = panes::composer_state(host, view, id);
-        let Some(ui) = view.panes.get_mut(id) else { return false };
-        ui.view.starting = starting;
-        state.as_ref().is_some_and(ready)
+        self.matches(&view.snapshot) && super::reservation::available(host, view, &self.pane_id, submission)
     }
 
     pub(super) fn still_ready(&self, host: &Host, submission: u64) -> bool {
         self.unclaimed(host) && self.available(host, &mut host.view(), Some(submission))
     }
-}
-
-fn reservation_matches(ui: &PaneUi, submission: Option<u64>) -> bool {
-    untouched(ui) && ui.view.starting == submission.is_some() && submission.is_none_or(|s| s == ui.submission)
-}
-
-// can_send also requires text in the code editor, which we deliberately leave empty.
-fn ready(state: &ComposerState) -> bool {
-    !state.busy
-        && !state.checking_runtime
-        && !state.checking_models
-        && !state.stopping
-        && !state.attachments_loading
-        && state.blocked.is_none()
-        && state.hold.is_none()
-        && state.guided.is_none()
-        && state.queue.items.is_empty()
-        && state.queue.held.is_empty()
-}
-
-fn untouched(ui: &PaneUi) -> bool {
-    ui.view.draft.is_empty()
-        && ui.view.attachments.is_empty()
-        && !ui.view.attachments_loading
-        && !ui.view.queue_starting
-        && !ui.view.stopping
-        && !ui.view.checking_models
-        && ui.queue.items().is_empty()
-}
-
-fn reserve(ui: &mut PaneUi) -> Option<u64> {
-    if !reservation_matches(ui, None) {
-        return None;
-    }
-    ui.view.starting = true;
-    ui.submission += 1;
-    ui.dirty = true;
-    Some(ui.submission)
 }
 
 fn parse(args: Value) -> Option<Request> {
@@ -187,13 +125,15 @@ pub(super) async fn send(host: Arc<Host>, args: Value) -> Result<Value, String> 
         }
         reserve(panes::ui(&mut view, id)?).ok_or_else(blocked)?
     };
-    let receipt = super::finish_submit(&host, id, text, vec![], submission, Some(&target)).await?;
+    let receipt = super::finish_submit(&host, id, text, vec![], submission, super::Origin::Jarvis(&target, submission)).await?;
     Ok(json!(receipt.outcome == "started"))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::reservation::{ready, reservation_matches};
     use super::*;
+    use crate::panes::PaneUi;
     use mighty_core::attachment::RunAttachment;
     use mighty_core::model::{MirrorReference, PaneBot, RemoteWorkspaceReference, RunSession, Workspace};
 

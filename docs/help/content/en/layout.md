@@ -7,23 +7,11 @@ The window has a sidebar on the left and a work area on the right. In the work a
 
 ![[overview]]
 
-## Code and Jarvis modes {#jarvis}
+## Computer use {#computer-use}
 
-> Jarvis mode is a {{ui:badge.beta}}. The {{ui:jarvis.mode.assistant}} switch and the name on the Jarvis screen carry a beta label, and how it works and looks may change.
+Select the monitor icon **{{ui:jarvis.computer.title}}** under the message box in a local Codex or Claude chat. Narrow panes show only the icon. Use a mode that supports tools, such as **{{ui:permission.label.onRequest}}** in Codex or **{{ui:permission.label.claude.acceptEdits}}** in Claude. Finish any active run or pending approval first.
 
-The app starts in {{ui:jarvis.mode.code}}. Choose {{ui:jarvis.mode.assistant}} above the sidebar or press {{kbd:⇧⌘J}} ({{kbd:Ctrl+Shift+J}} on Windows). If the sidebar is collapsed, use the status bar. On Mac, Jarvis opens full screen. Choose {{ui:jarvis.mode.code}} or press {{kbd:Esc}} to return to the same panes and drafts. A window already in full screen stays there.
-
-- **{{ui:jarvis.mac}}** shows CPU load after the second sample, estimated memory use, free space on the data volume and uptime. Sampling pauses when you close the dashboard or minimize the window. **{{ui:jarvis.schedule}}** lists up to three upcoming jobs, one per active bot.
-- Select a status under **{{ui:jarvis.work}}** to filter the list. Select it again to see all panes. Open a row to inspect the work or respond to an approval. Automation approvals open in the inbox.
-- Select **{{ui:jarvis.ask.talk}}** or press {{kbd:⇧⌘M}} ({{kbd:Ctrl+Shift+M}} on Windows) once. After about 1.5 seconds of silence, the microphone turns off and the recognized question is sent. Jarvis reads one reply and waits for another press. Press {{kbd:Esc}} to cancel recording or an answer. Select **{{ui:jarvis.ask.spoken}}** to mute automatic replies or use the play button next to an answer to hear it again. For a typed question, press {{kbd:Enter}}.
-- Ask about the time, battery level or the next scheduled bot without selecting an agent. On local Mac builds with playback support, try “What am I watching?” followed by “How much time is left?” Jarvis uses the title and timing supplied by macOS. It cannot see your screen or video.
-- For general questions on Mac, choose a provider once under **{{ui:jarvis.ask.target}}**. Compatible local Codex and Claude panes and bots in workspaces without sandboxing appear here. Spoken questions are sent automatically to the selected service when you finish speaking and may count toward account usage. The model receives your question and up to four previous general exchanges. Jarvis keeps code conversations, tools, files and bot instructions separate. The app remembers the selection and mute setting. Choose **{{ui:jarvis.ask.clear}}** to clear this target’s Jarvis conversation.
-- For coding, open **{{ui:jarvis.ask.delegate}}** and check **{{ui:jarvis.assistant.target}}** and its permissions. Review dictation here and send it manually. If the pane has a draft, attachment or active job, open it to review the work or choose another pane.
-- Where speech playback is supported, **{{ui:jarvis.briefing.listen}}** reads the time, task counts and available system readings without conversation text or filenames. For recognition languages and engines, see [Voice input](settings.md#voice).
-
-### Computer use {#computer-use}
-
-Open **{{ui:jarvis.ask.delegate}}** and choose a local conversation with tool access, such as Codex in **{{ui:permission.label.onRequest}}** or Claude in **{{ui:permission.label.claude.acceptEdits}}**. Pick a task and target, type or dictate the request, then send. The selected agent receives the request and any results you approve.
+Choose a target, type or dictate your request, then send it yourself. You can review the target and action before the page opens or the app responds, even if you already approved the tool call. The agent in this chat receives the result. You can start a request in a named chat. Scheduled, looping, remote and delegated runs cannot use this feature.
 
 - **{{ui:jarvis.computer.web}}** accepts a public HTTPS address. Try “Summarize recent changes and cite the source.” Each page opens with confirmation in a temporary browser without your sign-ins.
 - In **{{ui:jarvis.computer.app}}**, choose Calculator and ask “Open it and read the current value.” Review each open, read or action. Apps and KakaoTalk require Cua Driver. Handle OS permissions yourself.

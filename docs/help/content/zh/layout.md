@@ -7,23 +7,11 @@ section: layout
 
 ![[overview]]
 
-## 代码与贾维斯模式 {#jarvis}
+## 操作电脑 {#computer-use}
 
-> 贾维斯模式是{{ui:badge.beta}}功能。{{ui:jarvis.mode.assistant}}切换按钮和贾维斯界面的名称旁带有测试版标记，其行为和界面可能会变化。
+在本地 Codex 或 Claude 对话的输入框下方，点按显示器图标 **{{ui:jarvis.computer.title}}**。窗口较窄时只显示图标。请选择支持工具的模式，例如 Codex 的 **{{ui:permission.label.onRequest}}** 或 Claude 的 **{{ui:permission.label.claude.acceptEdits}}**。请先完成正在运行的任务或待处理的审批。
 
-启动时默认进入{{ui:jarvis.mode.code}}模式。在侧边栏顶部选择{{ui:jarvis.mode.assistant}}，或按 {{kbd:⇧⌘J}}（Windows 上按 {{kbd:Ctrl+Shift+J}}）。侧边栏折叠时可从状态栏切换。在 Mac 上会全屏打开。点按{{ui:jarvis.mode.code}}或按 {{kbd:Esc}} 返回原来的窗格和草稿。如果原来已全屏，返回时仍为全屏。
-
-- **{{ui:jarvis.mac}}**显示 CPU 使用率、估算的内存用量、数据卷可用空间和运行时间。CPU 使用率从第二次采样开始显示。退出仪表板或最小化窗口后暂停采样。**{{ui:jarvis.schedule}}**按时间列出最多三项即将执行的任务，每个启用的机器人只显示下一项。
-- 在**{{ui:jarvis.work}}**中点按状态可筛选列表，再次点按显示全部。打开对应窗格可查看工作或处理审批。自动化审批在通知中心处理。
-- 点按 **{{ui:jarvis.ask.talk}}** 或按一次 {{kbd:⇧⌘M}}（Windows 为 {{kbd:Ctrl+Shift+M}}）后说出问题。停顿约 1.5 秒后，麦克风关闭并自动发送识别出的问题。朗读一次回答后，直到再次按下才会开始录音。按 {{kbd:Esc}} 可取消录音或回答。点按 **{{ui:jarvis.ask.spoken}}** 可关闭自动朗读，回答旁的播放按钮可重播。输入文字后按 {{kbd:Enter}} 即可提问。
-- 无需选择智能体即可询问时间、电池电量或下一个机器人的日程。在支持播放信息的本地 Mac 构建版本中，可以先问“现在正在播放什么？”，再问“还剩多久？”。只使用 Mac 提供的标题和时间，不读取屏幕或视频。
-- 在 Mac 上提出一般问题前，先选择一次 **{{ui:jarvis.ask.target}}**。可选择未启用沙盒的本地工作区中受支持的 Codex、Claude 窗格或机器人。说完后识别出的问题会自动发送给所选服务，可能计入账户用量。模型会收到当前问题和最近最多四组一般问答。代码对话、工具、文件和机器人指令均单独保留。应用会记住所选对象和静音设置。点按 **{{ui:jarvis.ask.clear}}** 可清空与此对象的问答记录。
-- 如需执行编码任务，请打开 **{{ui:jarvis.ask.delegate}}** 并确认 **{{ui:jarvis.assistant.target}}** 及其权限。在此处听写的文字需确认后手动发送。若有草稿、附件或正在进行的任务，请检查原窗格或选择其他窗格。
-- 支持语音播放时，**{{ui:jarvis.briefing.listen}}**会播报当前时间、任务数量及可用的系统指标，不含对话内容或文件名。语言和引擎见[语音输入](settings.md#voice)。
-
-### 操作电脑 {#computer-use}
-
-在 **{{ui:jarvis.ask.delegate}}** 中选择允许使用工具的本地对话，例如 Codex 的 **{{ui:permission.label.onRequest}}** 或 Claude 的 **{{ui:permission.label.claude.acceptEdits}}**。选择任务和目标，键入或口述请求，再点击发送。所选智能体将收到请求和您批准的结果。
+选择目标，输入或口述请求，然后手动发送。即使已允许调用工具，打开网页或操作应用前仍需确认目标和操作。结果会交给当前对话中的智能体。有名称的对话也可以直接发起请求。定时、循环、远程和委派任务无法使用此功能。
 
 - 在 **{{ui:jarvis.computer.web}}** 中输入公开 HTTPS 网址，要求“总结最近的变化并注明来源”。每个页面均需确认，使用未登录的临时浏览器打开。
 - 在 **{{ui:jarvis.computer.app}}** 中选择计算器，要求“打开并读取当前显示的数值”。打开、读取和操作前均需确认。应用和 KakaoTalk 需要 Cua Driver。请自行设置系统权限。

@@ -102,8 +102,8 @@ pub struct StartRunRequest {
     pub handoff_prefix: Option<String>,
     /// MC-166: true when launched by an unattended path (loop, bot, schedule, trigger); blocks screen-hand CLIs even under fullAccess (MC-252: through deny shims first on PATH, see `computer_use::prepend_screen_denied_shims`).
     pub unattended: bool,
-    /// Only a local editor or Jarvis submission opts in. Not part of any saved/remote wire format.
-    pub local_computer_actions: bool,
+    /// Granted only for this local editor submission. Never read from a saved or remote request.
+    pub local_computer_actions: Option<crate::computer_use::LocalChat>,
     /// MC-166: appends computer-use safety guidance to system/developer instructions when computer-use skills are installed.
     pub computer_use_guidance: bool,
 }
@@ -173,7 +173,7 @@ impl StartRunRequest {
             kept: None,
             handoff_prefix: None,
             unattended: false,
-            local_computer_actions: false,
+            local_computer_actions: None,
             computer_use_guidance: false,
         }
     }
@@ -186,6 +186,11 @@ impl StartRunRequest {
     pub fn with_settings(mut self, settings: RunSettings) -> StartRunRequest {
         self.settings = Some(settings);
         self
+    }
+
+    /// Only a request explicitly submitted from the computer-use form has a target.
+    pub fn computer_target(&self) -> Option<&crate::computer_use::ComputerTarget> {
+        self.local_computer_actions.as_ref()?.target.as_ref()
     }
 
     /// `Attachments`: a list of none reads as none.

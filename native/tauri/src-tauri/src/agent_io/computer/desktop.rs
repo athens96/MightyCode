@@ -2,7 +2,7 @@ use super::{
     INVALID, Outcome, Scope, UNKNOWN, clean,
     driver::{self, Driver, Rpc},
 };
-use mighty_run::manager::ComputerTurn;
+use mighty_run::{computer_use::ComputerTarget, manager::ComputerTurn};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -28,6 +28,26 @@ enum Task {
     Type { app: String, element: String, text: String },
     ChatRead { room: String, limit: Option<usize> },
     ChatSend { room: String, receipt: String, text: String },
+}
+
+pub(super) fn supported(id: &str) -> bool {
+    app_by_id(id).is_ok()
+}
+
+pub(super) fn valid_room(room: &str) -> bool {
+    kakao::valid_room(room)
+}
+
+impl Task {
+    fn target(&self) -> Option<ComputerTarget> {
+        match self {
+            Self::Apps => None,
+            Self::Open { app } | Self::Read { app, .. } | Self::Click { app, .. } | Self::Type { app, .. } => {
+                Some(ComputerTarget::App(app.clone()))
+            }
+            Self::ChatRead { room, .. } | Self::ChatSend { room, .. } => Some(ComputerTarget::KakaoTalk(room.clone())),
+        }
+    }
 }
 
 // Only fingerprints and single-use random references survive a call. A fresh read invalidates the old ones.
@@ -106,9 +126,12 @@ fn parse(raw: &str) -> Outcome<Task> {
 
 pub(super) async fn perform(scope: &Scope<'_>) -> Outcome<Value> {
     let task = parse(&scope.call.value)?;
-    if matches!(task, Task::Apps) {
+    let Some(target) = task.target() else {
         return Ok(json!({"apps":apps().iter().map(|a|json!({"app":a.id,"name":a.name})).collect::<Vec<_>>(),
             "kakaotalk":["chat_read","chat_send"],"driverInstalled":driver::ready()}));
+    };
+    if !scope.turn.permits(&target) {
+        return Err(super::WRONG_TARGET);
     }
     let _owner = DESKTOP.try_lock().map_err(|_| "Another desktop action is in progress.")?;
     if matches!(task, Task::Open { .. } | Task::Read { .. } | Task::ChatRead { .. }) {

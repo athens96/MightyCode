@@ -336,6 +336,9 @@ impl AgentIoBinding {
         let (binding, ending) = (self.clone(), self.clone());
         RunBinding {
             environment: if self.provider == "codex" { self.environment() } else { BTreeMap::new() },
+            // Claude's private config names the listener only for its MCP servers. No config means no attached tools.
+            agent_io_socket: (self.transport_key == McpTransport::UnixSocket.env_key() && !arguments.is_empty())
+                .then(|| PathBuf::from(&self.pipe_name)),
             arguments,
             redact: Arc::new(move |line: &str| binding.redact(line)),
             ended: Some(Box::new(move || ending.remove_config())),
@@ -360,6 +363,7 @@ impl AgentIoBinding {
         let (binding, ending) = (self.clone(), self.clone());
         RunBinding {
             environment: BTreeMap::new(),
+            agent_io_socket: None,
             arguments: Vec::new(),
             redact: Arc::new(move |line: &str| binding.redact(line)),
             ended: Some(Box::new(move || ending.remove_config())),

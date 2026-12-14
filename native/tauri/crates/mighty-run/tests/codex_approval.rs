@@ -39,6 +39,9 @@ struct Fixture {
 
 impl Fixture {
     fn new(resume: Option<&str>) -> Fixture {
+        Self::with_request(request(resume))
+    }
+    fn with_request(start: StartRunRequest) -> Fixture {
         let lists: Arc<Mutex<Lists>> = Arc::default();
         let (w, e, r, wa, f, d) = (lists.clone(), lists.clone(), lists.clone(), lists.clone(), lists.clone(), lists.clone());
         let hooks = CodexHooks {
@@ -50,7 +53,7 @@ impl Fixture {
             fail: Arc::new(move |message| f.lock().unwrap().failures.push(message.to_string())),
             completed: Arc::new(move || d.lock().unwrap().done = true),
         };
-        Fixture { channel: CodexApprovalChannel::new(&request(resume), "C:\\work", "fixture prompt", vec![], hooks), lists }
+        Fixture { channel: CodexApprovalChannel::new(&start, "C:\\work", "fixture prompt", vec![], hooks), lists }
     }
     fn writes(&self) -> Vec<String> {
         self.lists.lock().unwrap().writes.clone()
@@ -91,6 +94,131 @@ impl Fixture {
     fn notice(&self, method: &str, parameters: Value) {
         self.channel.receive(&json!({"method": method, "params": parameters}).to_string());
     }
+}
+
+fn computer_request() -> StartRunRequest {
+    let mut start = request(None);
+    let pane = mighty_core::model::RunSession {
+        workspace_id: Some("workspace".into()),
+        provider: Some("codex".into()),
+        settings: start.settings.clone(),
+        ..Default::default()
+    };
+    let workspace = mighty_core::model::Workspace { id: Some("workspace".into()), ..Default::default() };
+    start.local_computer_actions = mighty_run::computer_use::LocalChat::capture(&pane, &workspace, None);
+    assert!(start.local_computer_actions.is_some());
+    start
+}
+
+// Codex app-server 0.177 emits a confirmation with zero fields for an MCP call.
+fn computer_approval(id: i32) -> Value {
+    json!({"id":id, "method":"mcpServer/elicitation/request","params":{
+        "threadId":"thread-1","turnId":"turn-1","serverName":"mighty-terminal","environmentId":null,"mode":"form",
+        "_meta":{"codex_approval_kind":"mcp_tool_call","persist":["session","always"], "tool_name":"mighty_computer",
+        "tool_params":{"spec":{"action":"chat_read","room":"Example room"}}},
+        "message":"Allow this tool?", "requestedSchema":{"type":"object","properties":{}}
+    }})
+}
+
+#[test]
+fn computer_approval_is_an_explicit_one_time_choice_not_an_empty_question() {
+    let f = Fixture::with_request(computer_request());
+    f.ready();
+    let before = f.writes().len();
+    f.channel.receive(&computer_approval(12).to_string());
+    assert_eq!(f.writes().len(), before, "the CLI must wait for the user");
+    let card = f.last_request();
+    assert!(card.can_allow && !card.can_answer_questions);
+    assert!(card.summary.contains("chat_read") && !card.summary.contains("Example room"));
+    assert!(card.input_json.contains("Example room"));
+    f.channel.respond(&card.id, true).unwrap();
+    assert_eq!(f.last()["id"], 12);
+    assert_eq!(f.last()["result"], json!({"action":"accept","content":{}}));
+    assert!(f.channel.respond(&card.id, true).is_err());
+    let mut web = computer_approval(13);
+    web["params"]["_meta"]["tool_name"] = json!("mighty_browser_research");
+    web["params"]["_meta"]["tool_params"] = json!({"spec":{"url":"https://example.org/"}});
+    f.channel.receive(&web.to_string());
+    let next = f.last_request();
+    assert_ne!(card.id, next.id);
+    assert!(next.input_json.contains("example.org"));
+    f.channel.respond(&next.id, false).unwrap();
+    assert_eq!(f.last()["result"]["action"], "decline");
+    assert!(f.last()["result"]["content"].is_null());
+    assert!(f.channel.respond(&next.id, true).is_err());
+}
+
+#[test]
+fn computer_approval_checks_the_selected_room_before_showing_allow() {
+    use mighty_run::computer_use::ComputerTarget;
+    let mut start = computer_request();
+    start.local_computer_actions.as_mut().unwrap().target = Some(ComputerTarget::KakaoTalk("Selected".into()));
+    let f = Fixture::with_request(start);
+    f.ready();
+    for (id, tool, spec) in [
+        (45, "mighty_computer", json!({"action":"chat_read","room":"Other"})),
+        (46, "mighty_computer", json!({"action":"read","app":"calculator"})),
+        (47, "mighty_browser_research", json!({"url":"https://example.org/"})),
+        (48, "mighty_computer", json!({"action":"unknown","room":"Selected"})),
+        (49, "mighty_computer", json!({"action":"chat_read","room":"Selected","limit":100})),
+    ] {
+        let mut frame = computer_approval(id);
+        frame["params"]["_meta"]["tool_name"] = json!(tool);
+        frame["params"]["_meta"]["tool_params"]["spec"] = spec;
+        f.channel.receive(&frame.to_string());
+        assert!(f.requests().is_empty());
+        assert_eq!(f.last()["result"]["action"], "decline");
+    }
+    for (id, spec) in [(50, json!({"action":"apps"})), (51, json!({"action":"chat_read","room":"Selected"}))] {
+        let mut frame = computer_approval(id);
+        frame["params"]["_meta"]["tool_params"]["spec"] = spec;
+        f.channel.receive(&frame.to_string());
+        let card = f.last_request();
+        assert!(card.can_allow && card.state == "pending");
+        f.channel.respond(&card.id, false).unwrap();
+        assert_eq!(f.last()["id"], id);
+    }
+}
+
+#[test]
+fn computer_approval_never_survives_a_run_or_accepts_other_empty_forms() {
+    for start in
+        [request(None), StartRunRequest { unattended: true, ..computer_request() }, StartRunRequest { adopted: true, ..computer_request() }]
+    {
+        let f = Fixture::with_request(start);
+        f.ready();
+        f.channel.receive(&computer_approval(5).to_string());
+        assert!(f.requests().is_empty());
+        assert_eq!(f.last()["result"]["action"], "decline");
+    }
+    let f = Fixture::with_request(computer_request());
+    f.ready();
+    for (i, (path, bad)) in [
+        ("/turnId", Value::Null),
+        ("/serverName", json!("other")),
+        ("/environmentId", json!("remote")),
+        ("/mode", json!("url")),
+        ("/_meta/tool_name", json!("run_in_terminal")),
+        ("/_meta/codex_approval_kind", json!("unknown")),
+        ("/_meta/tool_params", json!({"spec":{},"extra":"other"})),
+        ("/_meta/tool_params/spec", json!({"action":"type","text":"z".repeat(70_000)})),
+        ("/requestedSchema/properties", json!({"danger":{"type":"string"}})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut frame = computer_approval(i as i32 + 20);
+        *frame["params"].pointer_mut(path).unwrap() = bad;
+        f.channel.receive(&frame.to_string());
+        assert_eq!(f.last()["result"]["action"], "decline", "{path}");
+        assert!(f.requests().is_empty(), "{path}");
+    }
+    f.channel.receive(&computer_approval(44).to_string());
+    let card = f.last_request();
+    let kept = f.channel.kept(500_000);
+    assert!(!kept.to_string().contains("Example room"));
+    assert_eq!(f.last()["result"]["action"], "decline");
+    assert!(f.channel.respond(&card.id, true).is_err());
 }
 
 /// `Reject`: stale or unsupported consent is refused as an `InvalidOperationException`.
@@ -732,4 +860,103 @@ fn malformed_question_frames_never_panic() {
         .channel
         .answer_questions(&cards[0].id, &indexmap::IndexMap::from([("Go?".into(), UserQuestionAnswer::new(&["Yes"], None))]))
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn computer_turn_is_bound_to_one_local_request_and_the_persons_reply() {
+    use mighty_core::model::{AppSnapshot, RunSession, Workspace};
+    use mighty_run::computer_use::{ComputerTarget, LocalChat};
+    use mighty_run::manager::RunBinding;
+    use mighty_run::service::{RunService, RunServiceOptions};
+
+    common::korean();
+    for allow in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace =
+            Workspace { id: Some("workspace".into()), path: Some(dir.path().to_string_lossy().into_owned()), ..Default::default() };
+        let mut start = request(None);
+        start.input = "Summarize".into();
+        start.computer_use_guidance = true;
+        let pane = RunSession {
+            id: Some(start.session_id.clone()),
+            workspace_id: workspace.id.clone(),
+            provider: Some("codex".into()),
+            settings: start.settings.clone(),
+            ..Default::default()
+        };
+        let mut snapshot =
+            AppSnapshot { workspaces: Some(vec![workspace.clone()]), sessions: Some(vec![Arc::new(pane)]), ..Default::default() };
+        mighty_core::normalize::name_bots(&mut snapshot, |_| "ko");
+        let pane = snapshot.session("codex-pane").unwrap().clone();
+        assert!(pane.bot.is_some());
+        let target = ComputerTarget::KakaoTalk("Sample room".into());
+        start.local_computer_actions = LocalChat::capture(&pane, &workspace, Some(target.clone()));
+        let options = RunServiceOptions {
+            plugin_directory: common::plugin(dir.path()),
+            permission_card: true,
+            binding: Some(Arc::new(|_, _| {
+                Some(RunBinding {
+                    environment: Default::default(),
+                    agent_io_socket: None,
+                    arguments: vec!["--test-binding".to_string()],
+                    redact: Arc::new(str::to_owned),
+                    ended: None,
+                    kept: Some(json!({"test":true})),
+                })
+            })),
+            remote: None,
+            configure: None,
+            admitting: None,
+            delegation: None,
+        };
+        let (service, _events) = RunService::new(snapshot, common::fake_catalog(&["--codex-approval-fixture", "--computer-card"]), options);
+        let current = || service.manager().computer_turn("codex-pane", "workspace", "codex");
+        assert!(current().is_none());
+        for invalid in [
+            StartRunRequest { unattended: true, ..start.clone() },
+            StartRunRequest { resume_id: Some("not-the-same-thread".into()), ..start.clone() },
+            StartRunRequest { handoff_prefix: Some("other".into()), ..start.clone() },
+        ] {
+            assert!(service.start_reached(invalid).await.is_err());
+        }
+        assert!(service.start_reached(start).await.unwrap().is_some());
+        common::until(
+            || !service.pending_permissions("codex-pane").is_empty() || !service.is_session_running("codex-pane"),
+            10_000,
+            "a computer tool card",
+        )
+        .await;
+        let card = service
+            .pending_permissions("codex-pane")
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("expected an explicit card, got {:?}", service.snapshot().session("codex-pane").unwrap().logs()));
+        let turn = current().unwrap();
+        assert!(turn.live() && turn.same_chat(&pane, &workspace) && turn.permits(&target));
+        assert!(service.manager().computer_turn("codex-pane", "other", "codex").is_none());
+        assert!(service.manager().computer_turn("codex-pane", "workspace", "claude").is_none());
+        let mut changed = (*pane).clone();
+        changed.settings.as_mut().unwrap().permission_mode = "fullAccess".into();
+        assert!(!turn.same_chat(&changed, &workspace));
+        changed = (*pane).clone();
+        changed.bot.as_mut().unwrap().handle = "other".into();
+        assert!(!turn.same_chat(&changed, &workspace));
+        assert!(!turn.permits(&ComputerTarget::KakaoTalk("a different room".into())));
+        let snapshot = service.snapshot();
+        let history = snapshot
+            .session("codex-pane")
+            .unwrap()
+            .logs()
+            .iter()
+            .find_map(|l| l.text.as_deref().filter(|s| s.contains("Summarize")))
+            .unwrap();
+        assert!(history.contains("Sample room") && !history.contains("chat_read") && !history.contains("mighty_computer"));
+        assert!(!dir.path().join("computer-called").exists());
+        service.respond_to_tool_permission("codex-pane", &card.id, allow).await.unwrap();
+        common::until(|| !service.is_session_running("codex-pane"), 10_000, "fixture turn completes").await;
+        assert_eq!(service.snapshot().session("codex-pane").unwrap().status(), "completed");
+        assert!(!turn.live() && current().is_none());
+        assert_eq!(dir.path().join("computer-called").exists(), allow);
+        service.dispose().await;
+    }
 }

@@ -101,6 +101,7 @@ impl SurfaceManager {
         json!({
             "kind": "host",
             "platform": self.os.name(),
+            "jarvisBeta": cfg!(feature = "jarvis-beta"),
             "surfaces": {"terminal": drawing(SurfaceKind::Terminal)},
         })
     }
@@ -291,7 +292,10 @@ mod tests {
     #[test]
     fn the_host_push_says_who_draws_what() {
         let h = harness(false);
-        assert_eq!(h.manager.capabilities(), json!({"kind": "host", "platform": "windows", "surfaces": {"terminal": "web"}}));
+        assert_eq!(
+            h.manager.capabilities(),
+            json!({"kind": "host", "platform": "windows", "jarvisBeta": cfg!(feature = "jarvis-beta"), "surfaces": {"terminal": "web"}})
+        );
         h.manager.announce();
         assert_eq!(h.pushed.lock().unwrap()[0]["kind"], "host");
         assert_eq!(harness(true).manager.capabilities()["surfaces"], json!({"terminal": "native"}));

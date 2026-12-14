@@ -309,8 +309,31 @@ fn codex_approval_fixture(args: &[String]) {
     let turn = read();
     check(turn["params"]["approvalPolicy"] == "on-request", "actual turn carries approval policy");
     say(&json!({"id": turn["id"], "result": {"turn": {"id": "turn-1"}}}).to_string());
-    say(&json!({"id": 40, "method": "item/commandExecution/requestApproval", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "cmd-1", "command": "fixture command", "cwd": "C:\\work"}}).to_string());
-    check(read()["result"]["decision"] == "accept", "explicit single-call response arrives");
+    if args.iter().any(|a| a == "--computer-card") {
+        let prompt = turn["params"]["input"].to_string();
+        check(
+            prompt.contains("mighty_computer") && prompt.contains("Sample room") && prompt.contains("Summarize"),
+            "target and request reach Codex",
+        );
+        check(args.iter().any(|a| a == "--test-binding"), "the host supplied the binding");
+        say(&json!({"id":40,"method":"mcpServer/elicitation/request","params":{
+            "threadId":"thread-1","turnId":"turn-1","mode":"form","serverName":"mighty-terminal",
+            "_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"mighty_computer","persist":["session","always"],
+                "tool_params":{"spec":{"action":"chat_read","room":"Sample room"}}},
+            "requestedSchema":{"type":"object","properties":{}}
+        }})
+        .to_string());
+        let reply = read();
+        check(reply["id"] == 40, "the card answers the original call");
+        if reply["result"] == json!({"action":"accept","content":{}}) {
+            std::fs::write("computer-called", "one call").unwrap();
+        } else {
+            check(reply["result"]["action"] == "decline", "only a one-time grant can reach the fixture");
+        }
+    } else {
+        say(&json!({"id": 40, "method": "item/commandExecution/requestApproval", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "cmd-1", "command": "fixture command", "cwd": "C:\\work"}}).to_string());
+        check(read()["result"]["decision"] == "accept", "explicit single-call response arrives");
+    }
     if args.iter().any(|a| a == "--ask-card") {
         say(&json!({"id":41,"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"q1","questions":[{"id":"v","header":"Release","question":"Which?","options":null}]}}).to_string());
         check(read()["result"]["answers"]["v"]["answers"] == json!(["Preview"]), "question answer arrives");
@@ -517,6 +540,13 @@ fn claude_with_prompts(record: &str) {
                 );
                 say("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"started\"}");
                 while read_line().is_some() {}
+                return;
+            }
+            Some("user") if line.contains("local chat steering fixture") => {
+                std::fs::write(format!("{record}.ready"), "ready").unwrap();
+                let follow = read_line().expect("the next instruction");
+                check(follow.contains("forwarded request"), "steered input reached the live CLI");
+                say(r#"{"type":"result","subtype":"success","is_error":false,"result":"done"}"#);
                 return;
             }
             Some("user") => {

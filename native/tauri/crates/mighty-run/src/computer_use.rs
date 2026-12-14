@@ -13,6 +13,9 @@ use serde_json::{Value, json};
 
 use crate::strings;
 
+mod chat;
+pub use chat::{ComputerTarget, LocalChat, supports_computer_actions, valid_computer_spec};
+
 /// Which category of computer-use hand a tool or CLI command belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ComputerUseRole {

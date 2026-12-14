@@ -919,6 +919,9 @@ impl RunService {
         self.touch_pane(&value.session_id);
         // A mirrored pane's request is the host pane's next one, as the phone's send: nothing runs or changes here.
         if let Some(mirror) = self.mirror_of(&value.session_id) {
+            if value.local_computer_actions.is_some() {
+                return Err(RunError::State(strings::get("computerUse.start.blocked")));
+            }
             let mirror = mirror?;
             let attachments = value.attachment_list().map(|list| list.to_vec()).unwrap_or_default();
             mirror.submit(value.session_id.clone(), value.input.clone(), attachments).await?;
@@ -950,6 +953,20 @@ impl RunService {
                 .find(|s| s.id() == request.session_id && s.workspace_id() == request.workspace_id && s.kind() == request.kind)
                 .cloned()
                 .ok_or_else(|| RunError::Invalid(strings::get("run.error.sessionNotInWorkspace")))?;
+            // Recheck under the service's own lock before recording or routing the editor request.
+            if let Some(chat) = &request.local_computer_actions
+                && (!chat.matches(&pane, &workspace)
+                    || request.unattended
+                    || request.adopted
+                    || request.handoff_prefix.is_some()
+                    || request.permission_mode_override.is_some()
+                    || request.style_auto_allow.is_some()
+                    || pane.provider() != request.provider
+                    || pane.resume_id != request.resume_id
+                    || pane.settings.as_ref().is_none_or(|s| request.settings().permission_mode != s.permission_mode))
+            {
+                return Err(RunError::State(strings::get("computerUse.start.blocked")));
+            }
             // A delegated child runs only in its own worktree, never in its parent's checkout. MC-47: an SSH pane's worktree is on its
             // machine; the run's own `cd` there refuses one that is gone.
             if (pane.parent_session_id.is_some() || pane.working_folder.is_some())
@@ -1003,6 +1020,10 @@ impl RunService {
                 *session = Arc::new(next);
             }
             let mut history = request.input.clone();
+            // Keep tool syntax out of chat history. Record the human's selection and words.
+            if let Some(target) = request.computer_target() {
+                history = format!("{}\n{history}", target.label());
+            }
             if request.attachment_list().is_some() {
                 history.push_str("\n\n");
                 history.push_str(&attachments::summary(request.attachment_list()));

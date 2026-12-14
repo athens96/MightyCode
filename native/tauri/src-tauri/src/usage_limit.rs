@@ -87,6 +87,11 @@ impl RuntimeState {
     }
 
     fn record_request_starting(&mut self, request: &StartRunRequest, keep_files: bool) {
+        // A selected room or page belongs to this provider and this submission only.
+        if request.computer_target().is_some() {
+            self.clear_pane(&request.session_id);
+            return;
+        }
         // Never clone potentially huge shell/unsupported-provider payloads into usage-limit tracking state.
         if request.kind != "claude" || !USAGE_LIMIT_PROVIDERS.contains(&request.provider.as_str()) {
             return;
@@ -307,6 +312,11 @@ async fn workspace_env_secrets(workspace: &Workspace, folder: &str) -> Vec<Strin
     })
     .await
     .unwrap_or_default()
+}
+
+/// An explicit local computer-use request must not consume a pending bot or loop retry.
+pub(crate) fn has_inline_handoff(pane_id: &str) -> bool {
+    state().pending_inline_handoff.contains_key(pane_id)
 }
 
 /// Takes any pending inline handoff prefix registered for `pane_id` (used by standalone bots & loops on in-place retry).
@@ -906,6 +916,25 @@ mod perf_tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn computer_form_is_never_held_for_automatic_provider_fallback() {
+        use mighty_run::computer_use::{ComputerTarget, LocalChat};
+        let mut rt = RuntimeState::default();
+        let mut start = StartRunRequest::new("p", "w", "claude", "Summarize");
+        let pane = mighty_core::model::RunSession {
+            workspace_id: Some("w".into()),
+            settings: Some(mighty_core::model::RunSettings { permission_mode: "acceptEdits".into(), ..Default::default() }),
+            ..Default::default()
+        };
+        let ws = mighty_core::model::Workspace { id: Some("w".into()), ..Default::default() };
+        start.local_computer_actions = LocalChat::capture(&pane, &ws, None);
+        rt.record_request_starting(&start, true);
+        assert!(rt.active.contains_key("p"));
+        start.local_computer_actions.as_mut().unwrap().target = Some(ComputerTarget::KakaoTalk("Selected".into()));
+        rt.record_request_starting(&start, true);
+        assert!(!rt.active.contains_key("p"));
+    }
 
     #[test]
     fn on_request_starting_skips_shell_and_unsupported_providers() {
