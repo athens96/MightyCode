@@ -410,6 +410,8 @@ export interface RunSession {
   flowLogCollapsed?: boolean;
   workspaceProfileKey?: string;
   ownerSessionId?: string;
+  askTarget?: string;
+  compareMember?: { group: string; parentId: string; portBase?: number; portCount?: number };
   titleMode?: string;
   planHistory?: PlanRecord[];
   todoProgress?: TodoProgress;
@@ -426,7 +428,7 @@ export interface RunSession {
   /** MC-225: new panes created from this pane after a usage limit. */
   continuedTo?: ContinuationLink[] | null;
   /** MC-58: the bot this agent pane is: its handle and standing instructions. */
-  bot?: { handle: string; instructions?: string } | null;
+  bot?: { handle: string; instructions?: string; asleep?: boolean; fallbackOrigin?: { provider: string } } | null;
   /** MC-28: other agents' read-only opinions on the pane's work (/advisor, /committee), the newest last. */
   opinions?: OpinionCard[];
   /** The shell blocks of the agent's replies the user ran (MightyCode.Core/ShellBlockRuns.cs), one per block key. */
