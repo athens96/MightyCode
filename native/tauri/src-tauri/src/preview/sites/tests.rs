@@ -204,7 +204,7 @@ async fn browser_arms_both_fetch_stages_before_navigation_and_rechecks_approval(
                 "IO.read" => {
                     assert_eq!(params["handle"], "stream-1");
                     reads += 1;
-                    if reads == 1 { json!({"data":"서울","eof":false}) } else { json!({"data":"YWJj","base64Encoded":true,"eof":true}) }
+                    if reads == 1 { json!({"data":"€€","eof":false}) } else { json!({"data":"YWJj","base64Encoded":true,"eof":true}) }
                 }
                 "IO.close" => {
                     assert_eq!(params["handle"], "stream-1");
@@ -213,7 +213,7 @@ async fn browser_arms_both_fetch_stages_before_navigation_and_rechecks_approval(
                 "Fetch.fulfillRequest" => {
                     assert_eq!(params["responseHeaders"][0]["value"], "connect-src https://example.org");
                     assert_eq!(params["responseHeaders"][1]["value"], "9");
-                    assert_eq!(params["body"], STANDARD.encode("서울abc"));
+                    assert_eq!(params["body"], STANDARD.encode("€€abc"));
                     json!({})
                 }
                 "Fetch.failRequest" => {
