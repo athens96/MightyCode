@@ -112,18 +112,63 @@ fn a_steps_place_stays_while_calls_arrive_past_a_hundred() {
     assert!(seen.windows(2).all(|pair| pair[0] == pair[1]), "the step's index and card stay: {seen:?}");
 }
 
-/// A failed command stays failed: its call and the step it makes, which the count does not take as done.
+/// A request that actually failed must keep its failed step and partial count.
 #[test]
-fn a_failed_command_makes_a_failed_step() {
+fn an_unsuccessful_request_keeps_its_failed_step() {
     let mut desk = Desk::new();
     desk.command(0, "rg login", "completed");
     desk.command(1, "cargo test -p login", "failed");
-    desk.runs[0].status = Some("completed".into());
+    desk.runs[0].status = Some("error".into());
     let page = desk.panel();
     let test = page.rows.iter().find(|r| r.text == "테스트로 동작 검증").expect("the test step");
     assert_eq!(test.state, "failed");
     assert_eq!(test.members[0].state, "failed");
     assert_eq!(page.count.as_deref(), Some("1/2"));
+}
+
+/// MC-396: a lookup miss is one attempt. A different path can finish the request.
+#[test]
+fn a_lookup_miss_is_current_between_calls_and_retained_in_details_after_completion() {
+    let mut desk = Desk::new();
+    desk.command(0, "rg old_name src", "failed");
+    let live = desk.panel();
+    assert_eq!((live.rows[0].state.as_str(), live.count.as_deref()), ("current", Some("0/1")));
+    assert_eq!(live.rows[0].members[0].state, "failed");
+    let first = live.rows[0].members[0].clone();
+    assert!(first.node_id.is_some() && first.started_at.is_some() && first.ended_at.is_some());
+    desk.command(1, "cat src/login.rs", "completed");
+    desk.say("**로그인 흐름 검증** 테스트를 돌립니다.");
+    desk.command(2, "cargo test -p login", "completed");
+    desk.runs[0].status = Some("completed".into());
+    let page = desk.panel();
+    assert_eq!((page.status.as_str(), page.count.as_deref()), ("completed", Some("2/2")));
+    assert!(page.rows.iter().all(|row| row.state == "done"));
+    assert_eq!(page.rows[0].members[0], first);
+    assert_eq!(page.rows[0].members[1].state, "done");
+    assert_eq!(page.outcome.as_deref(), Some("테스트 명령 성공 1건 · 실패 0건"));
+}
+
+#[test]
+fn only_notice_turns_of_this_request_can_hold_back_its_completion() {
+    let mut desk = Desk::new();
+    desk.command(0, "rg old_name", "failed");
+    desk.runs[0].status = Some("completed".into());
+    desk.runs[0].source_run_id = Some("r1".into());
+    desk.runs.push(MightyGraphRun {
+        id: Some("r1:notice:1".into()),
+        source_run_id: Some("r1:notice:1".into()),
+        notice_run: Some(true),
+        ..Default::default()
+    });
+    for (status, count) in [("running", "0/1"), ("error", "0/1"), ("stopped", "0/1"), ("completed", "1/1")] {
+        desk.runs[1].status = Some(status.into());
+        let page = desk.panel();
+        assert_eq!(page.count.as_deref(), Some(count), "{status}");
+        assert_eq!(page.rows[0].members[0].state, "failed");
+    }
+    desk.runs[1].source_run_id = Some("r2:notice:1".into());
+    desk.runs[1].status = Some("error".into());
+    assert_eq!(desk.panel().count.as_deref(), Some("1/1"));
 }
 
 /// A failed command tried again with success in the same step leaves the step done.
@@ -175,7 +220,7 @@ fn a_call_seen_only_as_completed_belongs_to_the_heading_before_it() {
 }
 
 #[test]
-fn an_unrelated_success_does_not_clear_a_failed_call_under_the_same_goal() {
+fn completing_a_goal_does_not_report_a_failed_test_as_passing() {
     let mut desk = Desk::new();
     desk.say("목표: 로그인 복구");
     desk.command(0, "cargo test -p login", "failed");
@@ -183,7 +228,13 @@ fn an_unrelated_success_does_not_clear_a_failed_call_under_the_same_goal() {
     desk.runs[0].status = Some("completed".into());
     let page = desk.panel();
     assert_eq!(page.rows.len(), 1);
-    assert_eq!(page.rows[0].state, "failed");
+    assert_eq!(page.rows[0].state, "done");
+    assert_eq!(page.count.as_deref(), Some("1/1"));
+    assert_eq!(page.rows[0].members[0].state, "failed");
+    assert_eq!(page.rows[0].members[1].state, "done");
+    assert_eq!(page.outcome.as_deref(), Some("테스트 명령 성공 0건 · 실패 1건"));
+    desk.runs[0].status = Some("failed".into());
+    assert_eq!(desk.panel().rows[0].state, "failed", "a git status cannot recover a failed request");
 }
 
 /// `cargo nextest` and a test run in a subshell, `(cd web && npx vitest run)`, are tests like `cargo test`.
@@ -196,11 +247,8 @@ fn nextest_and_a_subshell_test_run_make_the_test_step() {
         desk.runs[0].status = Some("completed".into());
         let page = desk.panel();
         let test = page.rows.iter().find(|r| r.text == "테스트로 동작 검증");
-        assert_eq!(
-            test.map(|t| t.state.as_str()),
-            Some("failed"),
-            "{command}: {:?}",
-            page.rows.iter().map(|r| &r.text).collect::<Vec<_>>()
-        );
+        let test = test.unwrap_or_else(|| panic!("{command}: {:?}", names(&page)));
+        assert_eq!((test.state.as_str(), test.members[0].state.as_str()), ("done", "failed"));
+        assert_eq!(page.outcome.as_deref(), Some("테스트 명령 성공 0건 · 실패 1건"));
     }
 }

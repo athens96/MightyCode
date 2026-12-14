@@ -3,7 +3,7 @@
 
 use mighty_core::graph::{FlowStep, MightyGraphRun};
 use mighty_core::locale::Locale;
-use mighty_core::model::{LogEntry, RunSession, TodoItem, TodoProgress, Workspace};
+use mighty_core::model::{AgentActivity, LogEntry, RunSession, TodoItem, TodoProgress, Workspace};
 use mighty_graph::view::mobile;
 use mighty_remote::push::progress::{self, LiveProgress};
 
@@ -135,4 +135,35 @@ fn the_card_counts_the_folded_steps_the_phones_panel_shows() {
     assert_eq!((live.step, live.total), (Some(2), Some(2)), "the panel's two steps, the second under way");
     assert_eq!(live.label.as_deref(), Some("좁은 창에서 버튼 배치 검증"), "named as the panel names it");
     assert_eq!(live.label.as_deref(), panel.rows.iter().find(|r| r.state == "current").map(|r| r.text.as_str()));
+}
+
+/// A final graph update can arrive just before the pane leaves running state.
+#[test]
+fn a_push_uses_the_milestone_state_instead_of_the_failed_attempt() {
+    use mighty_remote::push::steps::{StepState, step_code, step_kind};
+    let call = FlowStep { key: Some("id:activity:codex:1".into()), ..step("명령 · cargo test", "failed") };
+    let mut run = request("r", Some(vec![call]));
+    let mut log = LogEntry::new("1".into(), "activity", String::new(), "2026-12-14T00:00:01Z".into(), Some("codex".into()));
+    log.activity = Some(AgentActivity {
+        id: "1".into(),
+        provider: "codex".into(),
+        kind: "command".into(),
+        state: "failed".into(),
+        summary: "cargo test".into(),
+        tool_name: None,
+        output: None,
+        duration_ms: None,
+    });
+    for (status, expected) in [("running", StepState::Current), ("completed", StepState::Done), ("error", StepState::Failed)] {
+        run.status = Some(status.into());
+        let panel = mobile::progress(0, std::slice::from_ref(&run), 1, &mighty_run::strings::locale()).unwrap();
+        let mut session = pane(vec![run.clone()], vec![todo("cargo test", "failed")], Some("r"));
+        if status == "completed" {
+            assert!(progress(&session).unwrap().steps.is_none(), "a fresh turn must not inherit the previous completed list");
+        }
+        session.logs = Some(vec![log.clone()]);
+        let live = progress(&session).unwrap();
+        let code = step_code(step_kind(&panel.rows[0].text), expected);
+        assert_eq!(live.steps, Some(code.to_string()), "{status}");
+    }
 }

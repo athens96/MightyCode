@@ -291,7 +291,9 @@ pub(super) fn progress_with_details(
             }
         })
         .collect();
-    let rows = super::milestones::summarize(request, rows, locale, details);
+    // A completed parent can still be waiting for background work or have a failed follow-up turn.
+    let completed = !running && activity.iter().all(|run| run.status() == "completed");
+    let rows = super::milestones::summarize(request, rows, locale, details, completed);
     let room = if rows.len() <= PROGRESS_VISIBLE_ROWS { PROGRESS_VISIBLE_ROWS } else { PROGRESS_VISIBLE_ROWS - 1 };
     let focus = rows
         .iter()

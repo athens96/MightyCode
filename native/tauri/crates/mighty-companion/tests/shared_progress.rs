@@ -229,20 +229,69 @@ fn a_call_of_no_known_kind_is_not_named_for_the_step_before_it() {
     assert_eq!(page.rows[1].members.len(), 3);
 }
 
-/// MC-336: a failed tool call makes a failed step on the page, the pet and the phone alike, and the count leaves it out.
+/// MC-396: the panel, pet and phone count milestones, while the panel keeps individual attempts.
 #[test]
-fn a_failed_call_is_a_failed_step_on_every_surface() {
-    let run = request(
+fn only_a_finished_request_can_close_a_milestone_with_a_failed_call_on_every_surface() {
+    let mut run = request(
         "s8",
         "completed",
         "fix the login",
         vec![],
-        vec![step("id:activity:codex:1", "명령 · rg login", 1, "completed"), step("id:activity:codex:2", "명령 · cargo test", 3, "failed")],
+        vec![
+            step("id:activity:codex:1", "명령 · rg login", 1, "completed"),
+            step("id:activity:codex:2", "명령 · cargo test", 3, "failed"),
+            step("id:activity:agy:3", "명령 · git diff", 5, "completed"),
+        ],
     );
     let page = compare(&run);
-    assert_eq!(page.rows[1].state, "failed");
+    assert_eq!(page.rows[1].state, "done");
     assert_eq!(page.rows[1].members[0].state, "failed");
-    assert_eq!(page.count.as_deref(), Some("1/2"));
+    assert_eq!(page.count.as_deref(), Some("3/3"));
+    assert_eq!(page.outcome.as_deref(), Some("테스트 명령 성공 0건 · 실패 1건"));
+    for status in ["running", "waiting", "error", "failed", "cancelled", "stopped", "interrupted"] {
+        run.status = Some(status.into());
+        let page = compare(&run);
+        assert_ne!(page.rows[1].state, "done", "{status}");
+        assert_eq!(page.rows[1].members[0].state, "failed");
+        if matches!(status, "error" | "failed") {
+            assert_eq!(page.rows[1].state, "failed");
+            assert_eq!(page.count.as_deref(), Some("2/3"));
+        }
+    }
+}
+
+#[test]
+fn explicit_failures_and_unstarted_plan_steps_do_not_become_successes() {
+    let run = request(
+        "plan",
+        "completed",
+        "verify",
+        vec![],
+        vec![step("text:build", "build", 1, "completed"), step("text:test", "test", 2, "failed"), step("text:ship", "ship", 3, "pending")],
+    );
+    let page = compare(&run);
+    assert_eq!(page.count.as_deref(), Some("1/3"));
+    assert_eq!(page.rows[1].state, "failed");
+    assert_eq!(page.rows[2].state, "stopped");
+    assert_eq!(page.outcome.as_deref(), Some("미완료 2단계"));
+}
+
+#[test]
+fn a_completed_parent_still_waits_for_its_background_task() {
+    let mut run = request("waiting", "completed", "build", vec![], vec![step("id:activity:claude:1", "명령 · cargo build", 1, "failed")]);
+    run.agents = Some(vec![mighty_core::graph::MightyGraphAgent {
+        id: Some("b".into()),
+        title: Some("Build".into()),
+        kind: Some("task".into()),
+        background: Some(true),
+        status: Some("running".into()),
+        ..Default::default()
+    }]);
+    let page = compare(&run);
+    assert!(page.running);
+    assert_eq!(page.count.as_deref(), Some("0/1"));
+    assert_eq!(page.rows[0].members[0].state, "failed");
+    assert!(page.outcome.is_none());
 }
 
 #[test]

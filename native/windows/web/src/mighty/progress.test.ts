@@ -124,6 +124,36 @@ describe('the progress panel\'s bar (MC-259 B)', () => {
 });
 
 describe('progress activity groups', () => {
+  it('shows completion on the closed milestone and the failed attempt only when expanded', () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const revealed: string[] = [];
+    const copy = progress({ rows: [{
+      index: 0, nodeId: 'lookup', text: '로그인 경로 확인', state: 'done', members: [
+        { index: 0, nodeId: 'lookup', text: 'rg old_login', state: 'failed' },
+        { index: 1, nodeId: 'read', text: 'cat login.rs', state: 'done' },
+      ],
+    }] });
+    try {
+      flushSync(() => root.render(createElement(ServicesContext.Provider, { value: services },
+        createElement(ProgressPanel, { paneId: 'finished-attempt', progress: copy, onReveal: id => revealed.push(id) }))));
+      const group = container.querySelector<HTMLButtonElement>('button[data-group]')!;
+      expect(group.classList.contains('state-done')).toBe(true);
+      expect(container.querySelector('.state-failed')).toBeNull();
+      expect(container.textContent).toContain('1/1');
+      flushSync(() => group.click());
+      const failed = container.querySelector<HTMLButtonElement>('button[data-member].state-failed')!;
+      expect(failed.textContent).toContain('rg old_login');
+      failed.click();
+      expect(revealed).toEqual(['lookup']);
+      expect(group.classList.contains('state-done')).toBe(true);
+      flushSync(() => group.click());
+      expect(container.querySelector('.state-failed')).toBeNull();
+    } finally {
+      root.unmount();
+    }
+  });
+
   it('opens the original calls, reveals their cards and resets when the request changes', () => {
     const container = document.createElement('div');
     const root = createRoot(container);

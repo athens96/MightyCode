@@ -178,9 +178,9 @@ pub(super) fn current_label(run: &MightyGraphRun, raw: &str, prose: bool, locale
     title(phase, None, subject(run.input()), locale)
 }
 
-/// A step's state and span from its calls: one under way makes it current; a call that failed makes it failed unless a later call of
-/// the same operation succeeded on retry; its time runs from the first call's start to the last call's end.
-fn settle(summary: &mut ProgressRow, members: &[ProgressRow], all: &[FlowStep]) {
+/// MC-396: a completed request can reach its goal by another route. Only the automatic summary
+/// can count failed attempts as finished. The original calls and the test results keep their states.
+fn settle(summary: &mut ProgressRow, members: &[ProgressRow], all: &[FlowStep], request_completed: bool) {
     let rank = |s| match s {
         ProgressState::Current => 4,
         ProgressState::Failed => 3,
@@ -194,9 +194,9 @@ fn settle(summary: &mut ProgressRow, members: &[ProgressRow], all: &[FlowStep]) 
         .rev()
         .filter_map(|member| {
             let operation = steps::content(&all[member.index]);
-            if member.state == ProgressState::Done {
+            if !request_completed && member.state == ProgressState::Done {
                 succeeded.insert(operation);
-            } else if member.state == ProgressState::Failed && succeeded.contains(operation) {
+            } else if member.state == ProgressState::Failed && (request_completed || succeeded.contains(operation)) {
                 return None;
             }
             Some(member.state)
@@ -238,6 +238,7 @@ pub(super) fn summarize(
     rows: Vec<ProgressRow>,
     locale: &Locale,
     details: &mut HashMap<usize, Vec<ProgressRow>>,
+    request_completed: bool,
 ) -> Vec<ProgressRow> {
     let automatic = |row: &ProgressRow| row.id.starts_with("id:activity:");
     if !rows.iter().any(automatic) {
@@ -291,7 +292,7 @@ pub(super) fn summarize(
     }
     for summary in result.iter_mut().filter(|r| automatic(r)) {
         if let Some(members) = details.get(&summary.index) {
-            settle(summary, members, all);
+            settle(summary, members, all, request_completed);
         }
     }
     // A tool ending between two calls does not mean that the active goal has finished.
@@ -299,7 +300,7 @@ pub(super) fn summarize(
         && !result.iter().any(|r| r.state == ProgressState::Current)
         && let Some(last) =
             result.iter_mut().find(|r| details.get(&r.index).and_then(|group| group.last()).is_some_and(|step| step.index + 1 == all.len()))
-        && last.state == ProgressState::Done
+        && matches!(last.state, ProgressState::Done | ProgressState::Failed)
         && !matches!(steps::latest(request.root_entries()), Some((_, true)))
     {
         last.state = ProgressState::Current;
