@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-out="$(mktemp -d)/PairFixture.app"
+out="$(mktemp -d "${TMPDIR:-/tmp}/mighty-pair.XXXXXXXX")/PairFixture.app"
 mkdir "$out"
 node build.cjs "$out"
 cat >"$out/Info.plist" <<'PLIST'
