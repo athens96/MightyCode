@@ -897,6 +897,7 @@ async fn computer_turn_is_bound_to_one_local_request_and_the_persons_reply() {
             binding: Some(Arc::new(|_, _| {
                 Some(RunBinding {
                     environment: Default::default(),
+                    agent_io_socket: None,
                     arguments: vec!["--test-binding".to_string()],
                     redact: Arc::new(str::to_owned),
                     ended: None,

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useServices } from '../app/context';
 import { Icon } from '../icons/Icon';
-import { hostCapabilities } from '../slot/host';
+import { useHostCapabilities } from '../slot/host';
 import { usePageOverlay } from '../shell/overlay';
 import { BetaBadge } from '../shell/parts';
 import { holdAutomaticSpeech, isDictating } from '../composer/readAloud';
@@ -10,7 +10,9 @@ import './mode.css';
 
 export function ModeSwitch({ jarvis = false, compact = false }: { jarvis?: boolean; compact?: boolean }) {
   const { t } = useServices();
-  const shortcut = hostCapabilities()?.platform === 'macos' ? '⇧⌘J' : 'Ctrl+Shift+J';
+  const host = useHostCapabilities();
+  if (!host?.jarvisBeta) return null;
+  const shortcut = host.platform === 'macos' ? '⇧⌘J' : 'Ctrl+Shift+J';
   const item = (isJarvis: boolean) => {
     const label = t(isJarvis ? 'jarvis.mode.assistant' : 'jarvis.mode.code');
     const current = jarvis === isJarvis;
@@ -29,6 +31,7 @@ export function ModeSwitch({ jarvis = false, compact = false }: { jarvis?: boole
 /** Keep the editors, terminal slots and unsent drafts mounted. An inert code view cannot take the dashboard's input. */
 export function useJarvisMode(blocked: boolean, selected?: { paneId: string; seq: number }) {
   const { bridge, store } = useServices();
+  const enabled = useHostCapabilities()?.jarvisBeta === true;
   const [active, setActive] = useState(false);
   const [dictating, setDictating] = useState(false);
   useEffect(() => {
@@ -60,10 +63,15 @@ export function useJarvisMode(blocked: boolean, selected?: { paneId: string; seq
   // and clear any stale visibility after a reload of the page.
   const visibility = useRef(Promise.resolve());
   useLayoutEffect(() => {
+    if (!enabled) {
+      if (!active) return;
+      // A replacement host may omit the beta while the dashboard is open.
+      setActive(false);
+    }
     visibility.current = visibility.current.then(async () => {
-      await bridge.call('jarvisVisible', { visible: active });
+      await bridge.call('jarvisVisible', { visible: enabled && active });
     }).catch(() => {});
-  }, [active, bridge]);
+  }, [active, bridge, enabled]);
   useEffect(() => {
     if (!active || selected?.seq === selectedOnEntry.current) return;
     // A notification click is a direct request to see the pane.
@@ -77,6 +85,7 @@ export function useJarvisMode(blocked: boolean, selected?: { paneId: string; seq
     }
   }, [active, blocked]);
   useEffect(() => {
+    if (!enabled) return;
     const toggle = () => {
       if (!store.getState().snapshot || (!active && store.getState().overlays > 0) || !ready()) return;
       if (!active) {
@@ -97,6 +106,6 @@ export function useJarvisMode(blocked: boolean, selected?: { paneId: string; seq
       window.removeEventListener(toggleModeEvent, toggle);
       window.removeEventListener('keydown', escape);
     };
-  }, [active, blocked, close, ready, selected, store]);
-  return { active, navigate, dictating };
+  }, [active, blocked, close, enabled, ready, selected, store]);
+  return { active, navigate, dictating: enabled && dictating };
 }

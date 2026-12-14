@@ -80,6 +80,8 @@ pub type GraphNodes = Arc<dyn Fn(&str, Value) + Send + Sync>;
 pub struct RunBinding {
     /// Laid over the CLI's own environment.
     pub environment: BTreeMap<String, String>,
+    /// MC-401: the host's Unix listener for this run, independent of what the CLI and its commands inherit.
+    pub agent_io_socket: Option<PathBuf>,
     pub arguments: Vec<String>,
     /// Every line the run logs or reads passes it (the pane's token never reaches the transcript).
     pub redact: Arc<dyn Fn(&str) -> String + Send + Sync>,
@@ -2156,6 +2158,7 @@ impl Exec {
         request: &StartRunRequest,
         folder: &str,
         launch: &mut mighty_platform::SpawnRequest,
+        agent_io_socket: Option<PathBuf>,
     ) -> std::result::Result<bool, Failure> {
         use crate::sandbox::{self, Block, gate};
         let Some(host) = self.inner.options.sandbox.clone() else { return Ok(false) };
@@ -2195,7 +2198,7 @@ impl Exec {
         let prepared = if cfg!(windows) {
             sandbox::prepare_windows(&setup, windows_host, &request.provider, &request.session_id, Path::new(folder), launch, hooks).await
         } else {
-            sandbox::prepare(&setup, &request.provider, &request.session_id, Path::new(folder), launch, hooks).await
+            sandbox::prepare(&setup, &request.provider, &request.session_id, Path::new(folder), launch, agent_io_socket, hooks).await
         };
         match prepared {
             Ok(prepared) => {
@@ -2384,6 +2387,7 @@ impl Exec {
             }));
         }
         let mut interactive = false;
+        let mut agent_io_socket = None;
         let mut held: Option<String> = None;
         let mut held_attachments: Option<String> = None;
         // Keep the one-shot tool instruction out of login recovery, handoffs and the saved transcript.
@@ -2643,6 +2647,7 @@ impl Exec {
                 run.add_redactor(binding.redact.clone());
                 *lock(&run.binding_ended) = binding.ended;
                 *lock(&run.kept_binding) = binding.kept;
+                agent_io_socket = binding.agent_io_socket;
                 environment.extend(binding.environment);
                 arguments.extend(binding.arguments);
             } else if needs_computer {
@@ -2677,7 +2682,7 @@ impl Exec {
         // MC-34: an agent run of a workspace with the sandbox on starts under it (never a shell pane's command, never an SSH run, never a
         // run taken back: a sandboxed run is never kept, so its CLI was started without one).
         let sandboxed = if ssh.is_none() && request.kind != "shell" && !request.adopted {
-            self.sandbox(&workspace, &request, &workspace_path, &mut launch).await?
+            self.sandbox(&workspace, &request, &workspace_path, &mut launch, agent_io_socket).await?
         } else {
             false
         };

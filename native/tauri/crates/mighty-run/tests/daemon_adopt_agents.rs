@@ -309,6 +309,7 @@ fn binding(token: &'static str, seen: Arc<Mutex<Vec<(bool, Value)>>>) -> Binding
         }
         Some(RunBinding {
             environment: Default::default(),
+            agent_io_socket: None,
             arguments: vec![],
             redact: Arc::new(|line: &str| line.to_string()),
             ended: None,

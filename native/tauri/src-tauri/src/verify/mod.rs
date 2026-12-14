@@ -861,7 +861,7 @@ async fn sandboxed(
     let prepared = if cfg!(windows) {
         sandbox::prepare_windows(&setup, hooks_host.clone(), &ctx.provider, &session, folder, request, hooks).await
     } else {
-        sandbox::prepare(&setup, &ctx.provider, &session, folder, request, hooks).await
+        sandbox::prepare(&setup, &ctx.provider, &session, folder, request, None, hooks).await
     };
     let prepared = prepared.map_err(refused)?;
     if let Some(gate) = &prepared.gate {

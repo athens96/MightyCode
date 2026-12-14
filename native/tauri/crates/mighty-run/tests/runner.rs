@@ -349,6 +349,7 @@ async fn steering_a_live_claude_chat_expires_the_initial_local_action() {
     options.binding = Some(Arc::new(|_, _| {
         Some(mighty_run::manager::RunBinding {
             environment: Default::default(),
+            agent_io_socket: None,
             arguments: vec!["--test-binding".into()],
             redact: Arc::new(str::to_owned),
             ended: None,

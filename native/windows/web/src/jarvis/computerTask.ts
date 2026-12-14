@@ -6,9 +6,12 @@ export type Scenario = typeof scenarios[number];
 export interface ComputerTask { scenario: Scenario; subject: string }
 
 export function canUseComputer(target?: Target): boolean {
-  if (!target || target.botHandle !== undefined) return false;
-  if (target.provider === 'codex') return ['onRequest', 'fullAccess'].includes(target.permissionMode);
-  return target.provider === 'claude' && ['acceptEdits', 'auto', 'fullAccess'].includes(target.permissionMode);
+  return !!target && target.botHandle === undefined && supportsComputerMode(target.provider, target.permissionMode);
+}
+
+export function supportsComputerMode(provider: string, mode: string): boolean {
+  if (provider === 'codex') return ['onRequest', 'fullAccess'].includes(mode);
+  return provider === 'claude' && ['acceptEdits', 'auto', 'fullAccess'].includes(mode);
 }
 
 export function applications(mac: boolean): readonly string[] {
@@ -16,7 +19,7 @@ export function applications(mac: boolean): readonly string[] {
 }
 
 // Lightweight form validation. The host also checks the resolved address and all browser requests at execution.
-function validSubject({ scenario, subject }: ComputerTask, mac: boolean) {
+export function validSubject({ scenario, subject }: ComputerTask, mac: boolean) {
   if (!subject || subject !== subject.trim() || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(subject)) return false;
   if (scenario === 'app') return applications(mac).includes(subject);
   if (scenario === 'chat') return Array.from(subject).length <= 100;
