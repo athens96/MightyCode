@@ -165,13 +165,14 @@ fn write_private(dir: &Path, name: &str, text: &str) -> std::io::Result<PathBuf>
     }
 }
 
-/// The profile input of a run whose launch is `launch` (its environment names the bridge, the agent IO socket, the CLI's own home).
+/// The environment names the bridge and CLI home. Only the host's run binding can grant access to an Agent IO socket.
 pub fn profile_input(
     setup: &SandboxSetup,
     provider: &str,
     folder: &Path,
     env: &BTreeMap<String, String>,
     ports: Vec<u16>,
+    agent_io_socket: Option<PathBuf>,
 ) -> profile::ProfileInput {
     let read = |name: &str| env.get(name).cloned().or_else(|| std::env::var(name).ok()).filter(|v| !v.is_empty());
     let mut ports = ports;
@@ -185,7 +186,6 @@ pub fn profile_input(
     }
     let state_overrides =
         ["CODEX_HOME", "HERMES_HOME"].iter().filter_map(|k| read(k)).map(PathBuf::from).filter(|p| p.is_absolute()).collect();
-    let sockets = read("MIGHTY_AGENT_IO_SOCKET").map(PathBuf::from).into_iter().collect();
     profile::ProfileInput {
         provider: provider.to_string(),
         home: setup.home.clone(),
@@ -193,7 +193,7 @@ pub fn profile_input(
         temp: read("TMPDIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir),
         data_dir: setup.data_dir.clone(),
         state_overrides,
-        sockets,
+        sockets: agent_io_socket.into_iter().collect(),
         ports,
         limit_network: setup.config.limit_network_on(),
         protect_instructions: setup.config.protect_instructions_on(),
@@ -220,6 +220,7 @@ pub async fn prepare(
     session_id: &str,
     folder: &Path,
     launch: &mut SpawnRequest,
+    agent_io_socket: Option<PathBuf>,
     hooks: GateHooks,
 ) -> Result<RunSandbox, String> {
     let folder = profile::canonical(folder).ok_or_else(|| "the run folder is missing".to_string())?;
@@ -227,7 +228,7 @@ pub async fn prepare(
     let (gate, proxy) = network(setup, provider, session_id, launch, hooks).await?;
     let mut ports: Vec<u16> = proxy.iter().map(|p| p.port).collect();
     ports.extend(list.loopback_ports());
-    let input = profile_input(setup, provider, &folder, &launch.env, ports);
+    let input = profile_input(setup, provider, &folder, &launch.env, ports, agent_io_socket);
     // The CLI's own folders exist before it starts: inside the sandbox it may write in them but not make their parents.
     for place in profile::state_folders(provider).iter().map(|f| setup.home.join(f)).chain(input.state_overrides.iter().cloned()) {
         let _ = std::fs::create_dir_all(place);
@@ -361,7 +362,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn the_runs_own_ports_and_sockets_are_found_in_its_environment() {
+    fn ports_and_cli_homes_come_from_the_environment_but_the_socket_only_from_the_binding() {
         let setup = SandboxSetup {
             config: SandboxConfig { enabled: true, ..SandboxConfig::default() },
             home: "/Users/me".into(),
@@ -376,9 +377,10 @@ mod tests {
         env.insert("MIGHTY_AGENT_IO_SOCKET".to_string(), "/data/agent-io/io.sock".to_string());
         env.insert("CODEX_HOME".to_string(), "/Users/me/.codex-work".to_string());
         env.insert("HERMES_HOME".to_string(), "relative".to_string());
-        let input = profile_input(&setup, "codex", Path::new("/w"), &env, vec![5000]);
+        let input = profile_input(&setup, "codex", Path::new("/w"), &env, vec![5000], Some("/bound/io.sock".into()));
         assert_eq!(input.ports, [5000, 41234, 3100]);
-        assert_eq!(input.sockets, [PathBuf::from("/data/agent-io/io.sock")]);
+        assert_eq!(input.sockets, [PathBuf::from("/bound/io.sock")]);
+        assert!(profile_input(&setup, "claude", Path::new("/w"), &env, vec![], None).sockets.is_empty());
         assert_eq!(input.state_overrides, [PathBuf::from("/Users/me/.codex-work")]);
         assert!(input.limit_network && input.protect_instructions);
         assert_eq!(port_of("http://localhost:8/x"), Some(8));

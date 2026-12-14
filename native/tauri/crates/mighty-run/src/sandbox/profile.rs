@@ -244,6 +244,21 @@ pub fn canonical(path: &Path) -> Option<PathBuf> {
     Some(canonical(parent)?.join(name))
 }
 
+/// The listener has already bound. Resolve system aliases such as /var, but never follow a link in place of the socket.
+#[cfg(unix)]
+fn bound_socket(path: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::FileTypeExt as _;
+    if !path.is_absolute() || path.components().any(|part| part == std::path::Component::ParentDir) {
+        return None;
+    }
+    let parent = path.parent()?;
+    if !std::fs::symlink_metadata(parent).ok()?.is_dir() {
+        return None;
+    }
+    let found = std::fs::canonicalize(parent).ok()?.join(path.file_name()?);
+    std::fs::symlink_metadata(&found).ok()?.file_type().is_socket().then_some(found)
+}
+
 struct Rules(Vec<String>);
 
 impl Rules {
@@ -428,10 +443,9 @@ pub fn generate(input: &ProfileInput) -> Result<String, ProfileError> {
         r.line("(allow network-bind network-inbound (local ip \"*:*\"))");
     }
     let mut sockets = Vec::new();
-    for socket in &input.sockets {
-        if let Some(found) = canonical(socket) {
-            sockets.push(format!("(remote unix-socket (path-literal {}))", quoted(&found)?));
-        }
+    #[cfg(unix)]
+    for found in input.sockets.iter().filter_map(|socket| bound_socket(socket)) {
+        sockets.push(format!("(remote unix-socket (path-literal {}))", quoted(&found)?));
     }
     for place in &own {
         sockets.push(format!("(remote unix-socket (subpath {}))", quoted(place)?));
@@ -470,6 +484,31 @@ mod tests {
         std::fs::create_dir_all(dir.join("home/work/app/.git")).unwrap();
         std::fs::create_dir_all(dir.join("tmp")).unwrap();
         canonical(&dir).unwrap()
+    }
+
+    #[test]
+    fn a_socket_rule_requires_an_existing_absolute_socket_and_never_follows_a_substitute_link() {
+        let root = root();
+        let socket = root.join("tmp/io.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert_eq!(bound_socket(&socket).as_ref(), Some(&socket));
+        let link = root.join("alias");
+        std::os::unix::fs::symlink(&socket, &link).unwrap();
+        std::os::unix::fs::symlink(root.join("tmp"), root.join("linked")).unwrap();
+        let file = root.join("regular.sock");
+        std::fs::write(&file, "").unwrap();
+        let invalid = vec![
+            root.join("missing.sock"),
+            "io.sock".into(),
+            root.join("tmp/../tmp/io.sock"),
+            root.clone(),
+            file,
+            link,
+            root.join("linked/io.sock"),
+        ];
+        let text = generate(&ProfileInput { sockets: invalid, ..input(&root) }).unwrap();
+        assert!(!text.contains("(remote unix-socket (path-literal"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

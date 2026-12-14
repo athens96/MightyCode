@@ -52,6 +52,7 @@ fn binding_secrets_and_argument_boundaries() {
     );
     let run = first.run_binding();
     assert!(run.environment.is_empty(), "the Claude CLI's environment, which its commands inherit, never holds the token");
+    assert!(run.agent_io_socket.is_none(), "the Windows pipe is never an exception to the Mac sandbox");
     let args = run.arguments.clone();
     assert!(args[0] == "--mcp-config" && !args.join(" ").contains(&secret), "Claude token never appears in argv");
     let file = std::path::PathBuf::from(&args[1]);
@@ -78,6 +79,7 @@ fn binding_secrets_and_argument_boundaries() {
     let second = registry.bind("pane", "workspace", &temp(), "codex", "pipe", &executable).unwrap();
     assert!(registry.resolve(&secret).is_none() && !again.exists(), "new run revokes prior binding and deletes its file");
     let run = second.run_binding();
+    assert!(run.agent_io_socket.is_none());
     let second_secret = second.environment()[TOKEN_KEY].clone();
     // `MIGHTY_*` joins the user's own `exclude` (none added when their Codex policy uses `filters`).
     let exclude = mcp_config::codex_shell_exclude(mcp_config::codex_home_config().as_deref());
@@ -350,6 +352,58 @@ mod mac {
 
     fn mode(path: &std::path::Path) -> u32 {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[tokio::test]
+    async fn the_sandbox_uses_the_listeners_fallback_socket_without_exposing_claudes_token() {
+        use mighty_run::sandbox::{SandboxSetup, profile, profile_input};
+
+        let temp = TestListener::new();
+        let root = temp.profile();
+        let data = root.join("long-profile-name".repeat(8));
+        let listener = UnixSocketListener::in_folders(&data, root);
+        let io = AgentIo::start(Arc::new(listener), Arc::new(Owner(Default::default()))).unwrap();
+        let socket = socket_path(&data, root);
+        assert!(!socket.starts_with(&data));
+        let setup = SandboxSetup {
+            config: mighty_core::model::SandboxConfig { enabled: true, ..Default::default() },
+            home: root.join("home"),
+            data_dir: Some(data),
+            profile_dir: root.join("profiles"),
+            windows: None,
+            vault: Default::default(),
+        };
+        for provider in ["claude", "codex"] {
+            let binding = io.bind(provider, "w", &root.to_string_lossy(), provider, &executable("app")).unwrap();
+            let run = binding.run_binding();
+            assert_eq!(run.agent_io_socket.as_deref(), Some(socket.as_path()));
+            assert!(binding.adopted_run_binding().agent_io_socket.is_none());
+            let token = &binding.environment()[TOKEN_KEY];
+            assert!(run.arguments.iter().all(|arg| !arg.contains(token)));
+            if provider == "claude" {
+                assert!(run.environment.is_empty());
+                let config: Value = serde_json::from_slice(&std::fs::read(&run.arguments[1]).unwrap()).unwrap();
+                let env = &config["mcpServers"]["mighty-terminal"]["env"];
+                assert_eq!(env["MIGHTY_AGENT_IO_SOCKET"], io.name());
+                assert!(env[TOKEN_KEY] == *token);
+            } else {
+                assert_eq!(run.environment["MIGHTY_AGENT_IO_SOCKET"], io.name());
+            }
+            let input = profile_input(&setup, provider, &root.join("work"), &run.environment, vec![], run.agent_io_socket);
+            let text = profile::generate(&input).unwrap();
+            let found = socket.canonicalize().unwrap();
+            assert_eq!(text.matches("(remote unix-socket (path-literal").count(), 1);
+            assert!(text.contains(&format!(r#"(remote unix-socket (path-literal "{}"))"#, found.display())));
+            assert!(!text.contains(&format!(r#"(remote unix-socket (subpath "{}"))"#, found.parent().unwrap().display())));
+            assert!(!text.contains(token));
+            (run.ended.unwrap())();
+        }
+        // A file in place of the config folder makes --mcp-config unavailable. No server should mean no socket rule.
+        io.bindings().set_config_folder(socket);
+        let binding = io.bind("failed", "w", &root.to_string_lossy(), "claude", &executable("app")).unwrap();
+        let run = binding.run_binding();
+        assert!(run.arguments.is_empty() && run.agent_io_socket.is_none() && run.environment.is_empty());
+        io.close().await;
     }
 
     async fn read_latest(connector: &dyn AgentIoConnector, socket: &str, token: &str) -> Value {
