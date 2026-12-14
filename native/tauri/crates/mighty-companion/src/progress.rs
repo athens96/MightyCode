@@ -6,6 +6,7 @@
 //! card goes with the task bubble: none while a request for the user takes the bubble or the bubble is put away. Its words and clocks
 //! are read by the app once a second, as the bubble's are. Owner: W8-E.
 
+use mighty_core::control::events::WaitingOn;
 use mighty_core::graph::MightyGraphRun;
 use mighty_core::locale::Locale;
 use mighty_core::time::DateTimeOffset;
@@ -148,12 +149,30 @@ impl CompanionProgress {
     /// The card of the newest request among a pane's runs, headed by its request number as the page's panel is: `earlier` is how many
     /// requests the pane's older history holds before these runs (the page counts them too).
     pub fn newest(runs: &[MightyGraphRun], earlier: usize, now: DateTimeOffset, locale: &Locale) -> Option<CompanionProgress> {
+        Self::newest_with_waiting(runs, earlier, None, now, locale)
+    }
+
+    /// The graph may have closed the main turn while the host still tracks background work. The pane's live counts win.
+    pub fn newest_with_waiting(
+        runs: &[MightyGraphRun],
+        earlier: usize,
+        waiting: Option<WaitingOn>,
+        now: DateTimeOffset,
+        locale: &Locale,
+    ) -> Option<CompanionProgress> {
         let shown = support::shown_runs(runs, locale);
         let shown: &[MightyGraphRun] = &shown;
         let index = support::newest_request_index(shown)?;
         let ordinal = support::request_ordinals(shown)[index] as usize + earlier;
         let heading = locale.get_with("graph.timeline.requestOrdinal", &[("n", &ordinal.to_string())]);
-        CompanionProgress::make(&steps::progress_of(index, shown, &heading, locale), now, locale)
+        let mut progress = steps::progress_of(index, shown, &heading, locale);
+        if let Some(on) = waiting {
+            progress.state_word = locale.get("session.state.waiting");
+            progress.status = "running".into();
+            progress.running = true;
+            progress.now = Some(steps::ProgressNow { text: mighty_core::shell::waiting_counts(locale, on), started_at: None });
+        }
+        CompanionProgress::make(&progress, now, locale)
     }
 
     /// How tall the whole list is, steps, "외 N개" and the background work under its heading: it scrolls when taller than
@@ -275,6 +294,19 @@ mod tests {
     fn a_request_without_steps_or_background_work_has_no_card() {
         assert_eq!(CompanionProgress::newest(&[run("r", 0, 0, 0)], 0, at(60), &ko()), None);
         assert_eq!(CompanionProgress::newest(&[], 0, at(60), &ko()), None);
+    }
+
+    #[test]
+    fn live_background_work_keeps_a_closed_turn_visible_even_when_folded() {
+        let runs = [run("r", 0, 0, 0)];
+        let waiting = WaitingOn { agents: 1, commands: 2, others: 1 };
+        let card = CompanionProgress::newest_with_waiting(&runs, 0, Some(waiting), at(60), &ko()).unwrap();
+        assert_eq!(card.state_word, "기다리는 중");
+        assert!(card.running && card.status == "running");
+        assert_eq!(card.now.as_ref().unwrap().text, "에이전트 1개 · 명령 2개 · 기타 1개");
+        assert_eq!(card.now_height(), NOW_HEIGHT);
+        assert_eq!(card.height(true), HEADER_HEIGHT + GAP + NOW_HEIGHT);
+        assert!(CompanionProgress::newest_with_waiting(&runs, 0, None, at(61), &ko()).is_none());
     }
 
     #[test]

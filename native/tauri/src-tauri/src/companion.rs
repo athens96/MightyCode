@@ -33,6 +33,7 @@ use mighty_companion::prefs::{self, CompanionPreferences};
 use mighty_companion::progress::CompanionProgress;
 use mighty_companion::scene::{PROGRESS_FOLD, TASK_FOLD};
 use mighty_companion::{Companion, CompanionAction, bubble};
+use mighty_core::control::events::WaitingOn;
 use mighty_core::design_tokens::{Token, metrics};
 use mighty_core::model::{AppSnapshot, RunSession};
 use mighty_core::permission::ToolPermissionRequest;
@@ -444,13 +445,18 @@ fn draw(host: &Host) {
     present(standing);
 }
 
-/// C# `CompanionStatus`: a pane waits while a request of its waits on the user, while its activity waits, or while it is alive only for
-/// the notices its request awaits.
+/// Background tasks keep the running tone and cannot outrank a question or an approval in the pet's pager.
 fn status_of(session: &RunSession, requests: &[ToolPermissionRequest]) -> String {
     let waits = !requests.is_empty()
         || session.current_activity.as_ref().is_some_and(|a| a.state == "waiting")
-        || mighty_graph::notice::awaits_notice(session);
+        // Only use the graph fallback when there is no task tracker. A turn answering a notice is active again.
+        || (session.background_work.is_none() && mighty_graph::notice::awaits_notice(session));
     if waits { "waiting".into() } else { session.status().into() }
+}
+
+/// The pet's status is already resolved for permissions and waiting activities.
+fn background_wait(session: &RunSession, status: &str) -> Option<WaitingOn> {
+    if status == "running" { WaitingOn::of(session) } else { None }
 }
 
 fn busy(status: &str) -> bool {
@@ -548,12 +554,15 @@ pub fn refresh(host: &Host) {
             pending,
         );
         let visible = current.is_some() && (permission.is_some() || followed.bubble && shows_task);
-        let progress_pane = current.filter(|_| permission.is_none() && followed.bubble && shows_task);
+        let progress_pane = current.filter(|_| permission.is_none() && followed.bubble && shows_task).map(|pane| {
+            let waiting = background_wait(&pane, &followed.status);
+            (pane, waiting)
+        });
         let card = CompanionCard { progress_collapsed: state.prefs.progress_folded(), task_collapsed: state.prefs.task_folded(), ..card };
         (card, visible, progress_pane)
     };
     // The progress card over the task bubble: the newest request of the pane it shows, read with the state's lock let go.
-    let card = CompanionCard { progress: progress_pane.and_then(|pane| progress_of(host, &pane)), ..card };
+    let card = CompanionCard { progress: progress_pane.and_then(|(pane, waiting)| progress_of(host, &pane, waiting)), ..card };
     let mut overlay = lock(&companion.overlay);
     if let Some(standing) = overlay.as_mut() {
         standing.companion.set_card(Some(card), visible);
@@ -562,13 +571,13 @@ pub fn refresh(host: &Host) {
 
 /// The progress card of a pane (the Mac's `shownProgress`): its newest request's steps and background work as the page's progress
 /// panel has them, numbered as the page numbers it (its older history's requests counted); None for a request with neither.
-fn progress_of(host: &Host, pane: &Arc<RunSession>) -> Option<CompanionProgress> {
+fn progress_of(host: &Host, pane: &Arc<RunSession>, waiting: Option<WaitingOn>) -> Option<CompanionProgress> {
     let earlier = {
         let view = host.view();
         let (older, _) = crate::history::older(host, &view, pane);
         older.iter().filter(|run| !run.is_notice()).count()
     };
-    CompanionProgress::newest(pane.graph_runs(), earlier, mighty_core::time::DateTimeOffset::now(), &host.locale)
+    CompanionProgress::newest_with_waiting(pane.graph_runs(), earlier, waiting, mighty_core::time::DateTimeOffset::now(), &host.locale)
 }
 
 /// C# `CompanionCard`: the workspace over the title, the state word and clock, the request and the work; or the request waiting on the
@@ -593,14 +602,19 @@ fn card(
         && permission.is_none()
         && current
             .is_some_and(|c| c.current_activity.as_ref().is_none_or(|a| a.state != "waiting") && mighty_graph::notice::awaits_notice(c));
-    let state_word = if awaiting {
+    let waiting = current.and_then(|pane| background_wait(pane, status));
+    let state_word = if waiting.is_some() {
+        locale.get("session.state.waiting")
+    } else if awaiting {
         mighty_graph::notice::state_word(locale)
     } else if status == "waiting" {
         locale.get("graph.state.waiting")
     } else {
         mighty_composer::runtime::state_label(status, locale)
     };
-    let work = if awaiting {
+    let work = if let Some(on) = waiting {
+        mighty_core::shell::waiting_counts(locale, on)
+    } else if awaiting {
         locale.get("companion.status.awaitingNotice")
     } else if let Some(summary) = current.and_then(|c| c.current_activity.as_ref()).map(|a| a.summary.clone()).filter(|s| !s.is_empty()) {
         summary
@@ -1106,8 +1120,14 @@ impl SurfaceModel for StatusPopover {
                 && session.current_activity.as_ref().is_none_or(|a| a.state != "waiting")
                 && !requests.contains_key(session.id())
                 && mighty_graph::notice::awaits_notice(session);
-            let word =
-                if awaiting { mighty_graph::notice::state_word(&locale) } else { mighty_composer::runtime::state_label(&state, &locale) };
+            let waiting = background_wait(session, &state);
+            let word = if waiting.is_some() {
+                locale.get("session.state.waiting")
+            } else if awaiting {
+                mighty_graph::notice::state_word(&locale)
+            } else {
+                mighty_composer::runtime::state_label(&state, &locale)
+            };
             let detail = snapshot.workspace(session.workspace_id()).map(|w| w.name().to_string()).unwrap_or_default();
             let elapsed = session.run_timing.map(|t| mighty_run::timing::label(&t, None)).unwrap_or_default();
             let prompt = mighty_core::wire::clean(
@@ -1115,7 +1135,9 @@ impl SurfaceModel for StatusPopover {
                 400,
             );
             let activity = mighty_core::wire::clean(
-                &if awaiting {
+                &if let Some(on) = waiting {
+                    mighty_core::shell::waiting_counts(&locale, on)
+                } else if awaiting {
                     locale.get("companion.status.awaitingNotice")
                 } else {
                     session
@@ -1237,6 +1259,32 @@ mod tests {
     use mighty_platform::fake::{FakePet, PetCall};
 
     use super::*;
+
+    #[test]
+    fn the_pet_only_shows_background_counts_between_turns_and_below_human_requests() {
+        use mighty_core::Wire;
+        use serde_json::json;
+
+        let mut pane = RunSession::read(&json!({
+            "id":"pane", "kind":"claude", "provider":"claude", "status":"running",
+            "backgroundWork":{"turnEnded":true,"tasks":[{"id":"a","kind":"shell","status":"running"}]},
+            "graphRuns":[{"id":"r","status":"completed","agents":[{"id":"a","kind":"task","status":"running"}]}]
+        }))
+        .unwrap();
+        let status = status_of(&pane, &[]);
+        assert_eq!(status, "running");
+        assert_eq!(background_wait(&pane, &status), Some(WaitingOn { agents: 0, commands: 1, others: 0 }));
+        let asking = status_of(&pane, &[ToolPermissionRequest::new("p", "pane", "tool", "Bash", "{}", "approve")]);
+        assert_eq!(asking, "waiting");
+        assert!(background_wait(&pane, &asking).is_none());
+
+        pane.graph_runs
+            .as_mut()
+            .unwrap()
+            .push(mighty_core::graph::MightyGraphRun::read(&json!({"id":"r:notice:1","noticeRun":true,"status":"running"})).unwrap());
+        assert_eq!(status_of(&pane, &[]), "running");
+        assert!(background_wait(&pane, "running").is_none());
+    }
 
     fn companion(pet: Option<FakePet>) -> CompanionApp {
         let overlay = pet.map(|pet| {

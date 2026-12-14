@@ -150,7 +150,7 @@ mighty event emit release.done --data '{"version":"0.6.3"}'   # このイベン�
 ```
 
 - ペイン id はアプリが使うものそのままで、変わりません。状態は `idle`、`running`、`blocked`（承認・質問待ち）、`waiting`、`done`、`failed`、`stopped` です。
-- `waiting` は、エージェントのターンは終わったものの、そのエージェントが起動したバックグラウンドのエージェントやコマンドがまだ動いている状態です。ペインのヘッダーとサイドバーに {{ui:session.state.waiting}} と待っている対象の数が表示されます。まだ終わったペインではないので、`agent wait --until done` はバックグラウンド作業が終わってペインが本当に終わるまで待ちます。`pane.state` イベントと `pane list` は `waiting` に `agents`、`commands`、`others`、`total` の数を載せます。
+- `waiting` は、エージェントのターンは終わったものの、そのエージェントが起動したバックグラウンドのエージェントやコマンドがまだ動いている状態です。ペインのヘッダーとサイドバー、スマートフォンのペイン一覧と詳細画面、ペットの進捗カードに {{ui:session.state.waiting}} と待っている対象の数が表示されます。承認依頼や質問は優先して表示されます。まだ終わったペインではないので、`agent wait --until done` はバックグラウンド作業が終わってペインが本当に終わるまで待ちます。`pane.state` イベントと `pane list` は `waiting` に `agents`、`commands`、`others`、`total` の数を載せます。
 - `agent send` は入力欄から送るのと同じです。実行中なら待ち行列に入ります。`-` を渡すと標準入力から読みます。
 - `agent wait` と `pane wait-output` は状態や出力が変わったときだけ動きます。`pane wait-output` は待ち始めた後の新しい行を一行ずつ見ます。
 - `pane read` と出力では、秘密情報に見える行は隠します。`events` は一行に一つのイベントを書きます（`pane.state`、`attention`、費用つきの `run.completed`）。

@@ -150,7 +150,7 @@ mighty event emit release.done --data '{"version":"0.6.3"}'   # 运行等待此�
 ```
 
 - 窗格 id 就是应用自己的 id，不会改变。状态为 `idle`、`running`、`blocked`（等待批准或回答）、`waiting`、`done`、`failed`、`stopped`。
-- `waiting` 表示代理的本轮已结束，但它启动的后台代理或命令仍在运行。窗格标题栏和侧边栏会显示 {{ui:session.state.waiting}} 以及正在等待的对象数量。此时窗格尚未完成，所以 `agent wait --until done` 会一直等到后台任务结束、窗格真正完成。`pane.state` 事件和 `pane list` 在 `waiting` 中带有 `agents`、`commands`、`others`、`total` 数量。
+- `waiting` 表示代理的本轮已结束，但它启动的后台代理或命令仍在运行。窗格标题栏和侧边栏、手机上的窗格列表和详情页以及宠物进度卡都会显示 {{ui:session.state.waiting}} 和各类等待对象的数量。审批请求和问题会优先显示。此时窗格尚未完成，所以 `agent wait --until done` 会一直等到后台任务结束、窗格真正完成。`pane.state` 事件和 `pane list` 在 `waiting` 中带有 `agents`、`commands`、`others`、`total` 数量。
 - `agent send` 与在输入框中发送相同：窗格忙时会进入队列。给出 `-` 时从标准输入读取。
 - `agent wait` 和 `pane wait-output` 只在状态或输出变化时唤醒。`pane wait-output` 逐行查看开始等待之后的新输出。
 - `pane read` 和输出中看起来像密钥的行会被隐藏。`events` 每行写一个事件（`pane.state`、`attention`、带费用的 `run.completed`）。

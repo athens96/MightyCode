@@ -322,7 +322,13 @@ pub fn sidebar_detail(locale: &Locale, card: &Card, now: DateTimeOffset) -> Stri
 
 /// GitHub #95: "기다리는 중 · 에이전트 1개 · 명령 2개": the state word, then each kind of background work the pane waits on.
 pub fn waiting_words(locale: &Locale, on: WaitingOn) -> String {
-    let mut parts = vec![locale.get("session.state.waiting")];
+    let state = locale.get("session.state.waiting");
+    if on.total() == 0 { state } else { format!("{state} · {}", waiting_counts(locale, on)) }
+}
+
+/// The pet has its own status pill. Its work line needs only the counts.
+pub fn waiting_counts(locale: &Locale, on: WaitingOn) -> String {
+    let mut parts = vec![];
     for (key, count) in
         [("session.waiting.agents", on.agents), ("session.waiting.commands", on.commands), ("session.waiting.others", on.others)]
     {
