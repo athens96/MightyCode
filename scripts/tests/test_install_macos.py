@@ -10,7 +10,7 @@ import unittest
 
 
 class InstallerTests(unittest.TestCase):
-    def test_waiting_installers_cannot_replace_each_others_bundle(self):
+    def test_installers_serialize_and_can_install_after_server_quits_with_codex_still_running(self):
         root = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory(prefix="mighty-install-test-") as folder:
             folder = Path(folder)
@@ -18,7 +18,7 @@ class InstallerTests(unittest.TestCase):
             bins.mkdir()
             gate = folder / "app-running"
             gate.touch()
-            destination = folder / "Applications/MightyCode.app"
+            destination = folder / "Applications/Mighty Code [dev].app"
             binary = destination / "Contents/MacOS/MightyCode"
             binary.parent.mkdir(parents=True)
             binary.write_text("old")
@@ -27,7 +27,15 @@ class InstallerTests(unittest.TestCase):
             source_binary.parent.mkdir(parents=True)
             source_binary.write_text("new")
             for name, body in {
-                "ps": 'if [ -f "$FIXTURE_GATE" ]; then printf "%s\\n" "$MIGHTY_INSTALL_PATH/Contents/MacOS/MightyCode"; fi',
+                # The daemon keeps Codex and its MCP servers alive after the app quits.
+                # Codex names the executable in its configuration, not as argv[0].
+                "ps": r'''if [ "$FIXTURE_PS_FAIL" = 1 ]; then exit 1; fi
+binary="$MIGHTY_INSTALL_PATH/Contents/MacOS/MightyCode"
+printf '%s\n' "/usr/local/bin/codex -c mcp_servers.mighty-terminal.command=\"$binary\"" \
+    "/usr/bin/other --child $binary" "$binary-helper" "$binary --daemon" \
+    "$binary --agent-io-mcp" "$binary --agent-workspace-mcp" "$binary --agent-delegation-mcp" \
+    "$binary --verify-resources"
+if [ -f "$FIXTURE_GATE" ]; then printf '%s\n' "$binary --server"; fi''',
                 "codesign": "exit 0",
                 "open": "exit 0",
                 "lsregister": "exit 0",
@@ -52,6 +60,13 @@ class InstallerTests(unittest.TestCase):
             environment.update(PATH=str(bins) + ":/usr/bin:/bin:/usr/sbin:/sbin", TMPDIR=str(folder),
                                MIGHTY_INSTALL_PATH=str(destination), FIXTURE_GATE=str(gate),
                                MIGHTY_DATA_DIR=str(folder / "data"))
+            # An unreadable process table is not evidence that the app has quit.
+            unreadable = subprocess.run(["/bin/bash", str(installer), str(source)],
+                                        env=dict(environment, FIXTURE_PS_FAIL="1"),
+                                        capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(unreadable.returncode, 0)
+            self.assertEqual(binary.read_text(), "old")
+            self.assertEqual(list(folder.glob("backup-*")), [])
             first_log = folder / "first.log"
             with first_log.open("w") as log:
                 first = subprocess.Popen(["/bin/bash", str(installer), str(source)], env=environment,

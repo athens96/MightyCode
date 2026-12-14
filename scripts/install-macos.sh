@@ -35,9 +35,26 @@ LOCK_PATH="/tmp/mightycode-install-${UID}-${LOCK_KEY}.lock"
 exec 9>"$LOCK_PATH"
 /usr/bin/lockf -t 0 9
 
-# The app itself (a window or the headless `--server`); the background daemon (`--daemon`, which may keep running after
-# 앱만 종료) and the agents' MCP helpers are its children and do not hold the swap back.
-running() { ps -axo command | grep -F "$BINARY" | grep -v grep | grep -Ev -- ' --(daemon|agent-[a-z-]+-mcp)( |$)' >/dev/null; }
+# Codex keeps the binary path in its MCP arguments even after the window quits.
+# Match the literal executable at the start, including the argument boundary.
+# A window or --server holds the swap back. The daemon and its helpers do not.
+running() {
+  local busy
+  if ! busy=$(ps -axww -o command= | LC_ALL=C APP_BINARY="$BINARY" awk '
+    BEGIN { app = ENVIRON["APP_BINARY"] }
+    index($0, app) == 1 {
+      args = substr($0, length(app) + 1)
+      if (args != "" && args !~ /^[[:space:]]/) next
+      if (args ~ /[[:space:]]--(daemon|agent-[a-z-]+-mcp|verify-resources)([[:space:]]|$)/) next
+      found = 1
+    }
+    END { print found + 0 }
+  '); then
+    echo "설치 중단: 실행 중인 앱을 확인할 수 없습니다." >&2
+    exit 1
+  fi
+  [ "$busy" = 1 ]
+}
 # The helper runs as `/bin/sh <updates>/<version>/install.sh`. No single grep
 # in this pipeline carries both strings, so it never matches itself.
 update_helper_running() { ps -axo command | grep -F "$UPDATES/" | grep -F "/install.sh" >/dev/null; }
