@@ -31,7 +31,8 @@ pub struct Sheet;
 
 impl Sheet {
     pub fn open() -> Option<Sheet> {
-        (!OPEN.swap(true, Ordering::SeqCst)).then_some(Sheet)
+        // An eagerly constructed Sheet on the rejected path would drop and unlock the first one.
+        OPEN.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).ok().map(|_| Sheet)
     }
 }
 
@@ -362,6 +363,7 @@ mod tests {
     fn one_sheet_at_a_time() {
         let first = Sheet::open().expect("none is open");
         assert!(Sheet::open().is_none());
+        assert!(Sheet::open().is_none(), "a refused second sheet cannot release the first one's lock");
         drop(first);
         assert!(Sheet::open().is_some());
     }
