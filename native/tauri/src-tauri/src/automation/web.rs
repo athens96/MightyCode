@@ -30,6 +30,8 @@ use url::{Host as UrlHost, Url};
 use super::Job;
 use crate::host::Host;
 
+pub(crate) mod research;
+
 /// End-to-end timeout for one web/RSS fetch (including redirects and body read).
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 const USER_AGENT: &str = "MightyCode-WebWatch/1.0";
