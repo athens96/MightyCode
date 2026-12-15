@@ -125,9 +125,10 @@ export function glanceHosts(
     const reading = readings[id];
     const same = reading && reading.pairedAt === pairedAt;
     const access = (paired.tokens[id] || paired.keys[id]) && paired.status[id]?.reachability !== 'unauthorized';
-    const host: GlanceHost = { id, name, pairedAt, checkedAt: same && access ? reading.checkedAt : 0 };
+    const host: GlanceHost = { id, name: access ? name : '', pairedAt, checkedAt: same && access ? reading.checkedAt : 0 };
+    if (!access) return { ...host, revoked: true };
     const reach = paired.status[id]?.reachability;
-    if (!same || !access || reach === 'offline' || reach === 'relay-offline' || !state ||
+    if (!same || reach === 'offline' || reach === 'relay-offline' || !state ||
         now - reading.checkedAt > 15 * 60_000 || reading.scope !== scopeOf(state)) {
       return host;
     }
@@ -142,6 +143,8 @@ export function glanceHosts(
     if (hasCapability(caps, 'loops') && l && !l.error && !l.unsupported && l.revision === state.loopsRevision) {
       host.loops = l.data;
     }
+    host.tasksReady = !!caps && (!hasCapability(caps, 'bots') || !!host.bots || !!b?.unsupported) &&
+      (!hasCapability(caps, 'loops') || !!host.loops || !!l?.unsupported);
     if (hasCapability(caps, 'glance')) host.usage = reading.usage;
     else if (caps) host.unsupported = true;
     return host;

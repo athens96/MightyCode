@@ -5,6 +5,7 @@ import type {
   GlanceUsage, MobileBots, MobileLoops, MobileSessionSummary, MobileState, Provider,
 } from '@/api/types';
 import { attentionOf } from '@/lib/dashboard';
+import { redactNotificationText } from '@/lib/push/redact';
 
 type Model = GlanceUsage['models'][number];
 type Quota = GlanceUsage['quotas'][number];
@@ -20,12 +21,18 @@ function text(value: unknown, max = 128): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);
 }
 
+/** Reject likely credentials and opaque account IDs even on hosts that do not sanitize their own labels. */
+export function safeLabel(value: string): boolean {
+  return !/(?:[a-f\d]{24,}|\b[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\b)/i.test(value) &&
+    redactNotificationText(value) === value;
+}
+
 /** Only the fields explicitly listed here reach the UI. A malformed count is unknown, never a made-up zero. */
 export function parseGlanceUsage(raw: unknown, now = Date.now()): GlanceUsage | undefined {
   if (!raw || typeof raw !== 'object') return;
   const { version, day, timeZone, measuredAt, todayUntil, models, quotaState, quotas } = raw as Partial<GlanceUsage>;
   if (version !== 1 || !text(day, 10) || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !text(timeZone, 80) ||
-      !/^[a-zA-Z0-9_+/:.-]+$/.test(timeZone) || !Number.isFinite(Date.parse(day)) ||
+      !/^[a-zA-Z0-9_+/:-]+$/.test(timeZone) || !Number.isFinite(Date.parse(day)) ||
       new Date(day).toISOString().slice(0, 10) !== day ||
       !dateMs(measuredAt) || measuredAt > now + 300_000 || !dateMs(todayUntil) || todayUntil <= measuredAt ||
       todayUntil - measuredAt > 27 * 3_600_000 || !Array.isArray(models) || models.length > 128 ||
@@ -35,7 +42,7 @@ export function parseGlanceUsage(raw: unknown, now = Date.now()): GlanceUsage | 
   const clean: GlanceUsage = { version, day, timeZone, measuredAt, todayUntil, models: [], quotaState, quotas: [] };
   const seen = new Set<string>();
   for (const row of models) {
-    if (!row || !PROVIDERS.has(row.provider) || !text(row.model, 80) ||
+    if (!row || !PROVIDERS.has(row.provider) || !text(row.model, 80) || !safeLabel(row.model) ||
         !/^[A-Za-z0-9][A-Za-z0-9._+ -]*(?:\/[A-Za-z0-9._+ -]+)?$/.test(row.model) || row.model.includes('..') ||
         !Number.isSafeInteger(row.tokens) || row.tokens < 0) return;
     const key = row.provider + '|' + row.model;
@@ -68,6 +75,9 @@ export interface GlanceHost {
   loops?: MobileLoops;
   usage?: GlanceUsage;
   unsupported?: boolean;
+  revoked?: boolean;
+  /** A missing task is conclusive only after all advertised activity lists have caught up. */
+  tasksReady?: boolean;
 }
 
 export interface GlanceTask {
@@ -117,7 +127,7 @@ export function hostTasks(host: GlanceHost): GlanceTask[] {
     });
   }
   for (const bot of host.bots?.bots ?? []) {
-    if (bot.workspaceId && !workspaces.has(bot.workspaceId)) continue;
+    if ((bot.kind === 'workspace' && !bot.workspaceId) || (bot.workspaceId && !workspaces.has(bot.workspaceId))) continue;
     const pane = rows.get(bot.id);
     const waiting = bot.state === 'needsYou' || !!pane?.waiting;
     if (!waiting && bot.state !== 'working' && !pane) continue;

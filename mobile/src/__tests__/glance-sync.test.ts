@@ -134,7 +134,7 @@ describe('state and summary synchronization (MC-418)', () => {
     useHostsStore.setState({ tokens: {} });
     late.resolve(usage());
     await flush();
-    expect(read()[0]).toEqual({ name: paired().name, id, pairedAt, checkedAt: 0 });
+    expect(read()[0]).toEqual({ name: '', id, pairedAt, checkedAt: 0, revoked: true });
     expect(useGlanceStore.getState().readings[id]?.usage).toBeUndefined();
     useHostsStore.setState({ hosts: [] });
     expect(read()).toEqual([]);
@@ -151,6 +151,8 @@ describe('state and summary synchronization (MC-418)', () => {
       useHostsStore.getState(), useLiveStore.getState(),
       { [id]: { data: bots, revision, error, loading: false, unsupported: false } },
       { [id]: { data: loops, revision, error, loading: false, unsupported: false } }, observations, now);
+    expect(query(1)[0]?.tasksReady).toBe(true);
+    expect(query(2)[0]?.tasksReady).toBe(false);
     expect(summarize(query(1), now).tasks).toHaveLength(5);
     expect(summarize(query(2), now).tasks).toHaveLength(3);
     expect(summarize(query(1, 'denied'), now).tasks).toHaveLength(3);
@@ -198,9 +200,10 @@ describe('widget links', () => {
     pending.resolve(true);
     await expect(opening).resolves.toBeUndefined();
     useHostsStore.setState({ hosts: [paired()] });
-    for (const invalid of ['..', '../escaped', 'a\\b', '']) {
+    for (const invalid of ['..', '../escaped', '%2e%2e', 'a\\b', 'a?x=y', '']) {
       await expect(taskPath({ ...task, id: invalid })).resolves.toBeUndefined();
     }
+    await expect(taskPath({ ...task, kind: 'loop', id: 'create' })).resolves.toBeUndefined();
     expect(withHostClient).toHaveBeenCalledTimes(1);
     jest.mocked(withHostClient).mockResolvedValueOnce(true);
     await expect(taskPath(task)).resolves.toBe('/host/computer-local/session/pane-approval');
@@ -211,8 +214,9 @@ describe('widget privacy preference', () => {
   it('defaults to hidden and an explicit hide wins over a late load or an earlier pending enable', async () => {
     const read = defer<string>();
     const save = jest.fn().mockResolvedValue(undefined);
+    const remove = jest.fn().mockResolvedValue(undefined);
     const pref = createGlanceSettings({
-      getItemAsync: () => read.promise, setItemAsync: save, deleteItemAsync: jest.fn(),
+      getItemAsync: () => read.promise, setItemAsync: save, deleteItemAsync: remove,
     });
     expect(pref.get()).toBe(false);
     const enable = pref.setShowNames(true);
@@ -224,6 +228,12 @@ describe('widget privacy preference', () => {
     await pref.setShowNames(true);
     expect(pref.get()).toBe(true);
     save.mockRejectedValueOnce(new Error('write failed'));
+    await pref.setShowNames(false);
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(pref.get()).toBe(false);
+    await pref.setShowNames(true);
+    save.mockRejectedValueOnce(new Error('write failed'));
+    remove.mockRejectedValueOnce(new Error('delete failed'));
     await expect(pref.setShowNames(false)).rejects.toThrow();
     expect(pref.get()).toBe(false);
   });

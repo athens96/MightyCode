@@ -94,7 +94,8 @@ describe('usage and account disclosure', () => {
     expect(parseGlanceUsage({ ...data, quotas }, now)?.quotas).toEqual([]);
     for (const part of [{ version: 2 }, { todayUntil: 0 }, { measuredAt: now + 600_000 },
       { day: '2026-02-30' }, { timeZone: 'bad zone' }, { models: null }, { models: data.models.concat(data.models) },
-      { models: [{ ...data.models[0], tokens: -1 }] }, { models: [{ ...data.models[0], model: '/private/path' }] }]) {
+      { models: [{ ...data.models[0], tokens: -1 }] }, { models: [{ ...data.models[0], model: '/private/path' }] },
+      { models: [{ ...data.models[0], model: 'sk-proj-1234567890xyz' }] }]) {
       expect(parseGlanceUsage({ ...data, ...part }, now)).toBeUndefined();
     }
   });
@@ -144,7 +145,8 @@ describe('home screen boundary', () => {
     const task = summary.tasks[0]!;
     expect(taskKey(salt, task)).not.toBe(taskKey('different', task));
     expect(taskKey(salt, task)).not.toBe(taskKey(salt, { ...task, pairedAt: 'replaced' }));
-    for (const widgetTitle of ['/Users/name/file', 'C:\\Users\\name', 'password: hi', 'sk-proj-1234567890xyz']) {
+    for (const widgetTitle of ['/Users/name/file', 'C:\\Users\\name', 'password: hi', 'sk-proj-1234567890xyz',
+      task.id, 'dc5fd7ef-ed94-451b-9276-977c8ff8ea43']) {
       expect(widgetSnapshot({ ...summary, tasks: [{ ...task, widgetTitle }] }, salt, true, now)?.tasks[0]?.title).toBeNull();
     }
   });

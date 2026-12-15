@@ -31,7 +31,9 @@ type TaskPath = `/host/${string}/${GlanceTask['kind']}/${string}`;
 
 export async function taskPath(task: GlanceTask): Promise<TaskPath | undefined> {
   const { hostId, id, kind, pairedAt } = task;
-  const valid = (value: string) => !!value && !/^\.{1,2}$/.test(value) && !/[\/\\\x00-\x1f]/.test(value);
+  const valid = (value: string) => !!value.trim() && !/^\.{1,2}$/.test(value) && !/[\/\\%?#\x00-\x1f]/.test(value);
+  // The literal /loop/create route is a form, never a task.
+  if (kind === 'loop' && id === 'create') return;
   if (!valid(hostId) || !valid(id) || !stillPaired(hostId, pairedAt)) return;
   const canOpen = await withHostClient(hostId, (client, signal) => currentTask(client, task, signal));
   if (canOpen && stillPaired(hostId, pairedAt)) {

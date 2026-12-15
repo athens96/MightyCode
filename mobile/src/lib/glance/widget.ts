@@ -1,8 +1,7 @@
 import { requireOptionalNativeModule } from 'expo';
 import { modelLabel } from '@/lib/model-label';
-import { redactNotificationText } from '@/lib/push/redact';
 import { providerLabel } from '@/theme';
-import { quotaAge, taskKey, type GlanceSummary } from './model';
+import { quotaAge, safeLabel, taskKey, type GlanceSummary } from './model';
 
 /** The only data shared with the iOS extension and Android provider. No host credentials or arbitrary deep links. */
 export interface WidgetSnapshot {
@@ -23,7 +22,7 @@ export interface WidgetSnapshot {
 
 function label(value: string | undefined, max = 64): string | null {
   if (!value || value.length > 256 || /[\/\\@:=\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)) return null;
-  if (value !== redactNotificationText(value) || /\b[a-f\d]{24,}\b/i.test(value)) return null;
+  if (!safeLabel(value)) return null;
   const clean = value.trim().replace(/\s+/g, ' ');
   return clean.slice(0, max).replace(/[\ud800-\udbff]$/, '') || null;
 }
@@ -54,7 +53,8 @@ export function widgetSnapshot(
   }
   const models: WidgetSnapshot['models'] = [];
   for (const model of counts?.models ?? []) {
-    const name = label(modelLabel(model.model)) ?? label(providerLabel(model.provider));
+    const slug = model.model.split('/').pop();
+    const name = (slug && label(modelLabel(slug))) || label(providerLabel(model.provider));
     if (name) models.push({ label: name, tokens: model.tokens });
     if (models.length === 2) break;
   }
@@ -67,7 +67,8 @@ export function widgetSnapshot(
       hosts.some((h) => h.usage?.quotaState === 'private') ? 'private' : 'unavailable',
     tasks: salt ? tasks.slice(0, 3).map((task) => ({
       key: taskKey(salt, task), waiting: task.waiting,
-      title: showNames ? label(task.widgetTitle) : null, host: showNames ? label(task.hostName) : null,
+      title: showNames && task.widgetTitle !== task.id ? label(task.widgetTitle) : null,
+      host: showNames && task.hostName !== task.hostId ? label(task.hostName) : null,
     })) : [],
   };
 }

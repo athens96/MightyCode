@@ -27,7 +27,11 @@ export function createGlanceSettings(store: SecretStore) {
     setShowNames(value: boolean): Promise<void> {
       const change = ++version;
       if (!value) set(false);
-      const save = queue.then(() => setSecretItem(store, GLANCE_NAMES_KEY, value ? 'yes' : 'no')).then(() => {
+      const save = queue.then(async () => {
+        if (value) return setSecretItem(store, GLANCE_NAMES_KEY, 'yes');
+        // Forget a saved opt-in even if replacing the value fails during a keychain write.
+        await setSecretItem(store, GLANCE_NAMES_KEY, 'no').catch(() => store.deleteItemAsync(GLANCE_NAMES_KEY));
+      }).then(() => {
         if (version === change) set(value);
       });
       queue = save.catch(() => undefined);
