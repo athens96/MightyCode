@@ -1,8 +1,9 @@
 //! An HTML file shown as a page in the files pane or a reference bubble (C# `htmlFrame`, `WebHtmlAddress`; MainWindow.WebShell.cs:84-262,
 //! WebShell.cs:36-42): its folder is served under a host name of its own, `h<random>.html.mighty.invalid`, for the page's frame
 //! (sandboxed to scripts only), so the css, scripts and pictures beside it load and nothing else. C# maps the folder as a WebView2
-//! virtual host; here the host's custom protocol asks [`FrameHosts::serve`] for each request. Past eight folders the oldest mapping
-//! goes, so a mapping lives while its folder is among the recently previewed ones.
+//! virtual host; here the host's custom protocol asks [`FrameHosts::serve`] for each request. Past [`MAXIMUM_HOSTS`] folders the least
+//! recently addressed mapping goes, so a mapping lives while its folder is among the recently previewed ones. Answer tiles address
+//! every HTML file they show, so the limit is well above C#'s eight and a folder asked for again moves to the back.
 //!
 //! A mapping keeps the workspace (or run folder) it was made under and the folder's place in it, and every request is read through
 //! that root again: a folder on the way swapped for a link later serves nothing outside the root.
@@ -14,8 +15,9 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
 /// C# `WebShell.HtmlHostSuffix`.
 pub const HOST_SUFFIX: &str = ".html.mighty.invalid";
-/// C# `MaximumHtmlHosts`.
-pub const MAXIMUM_HOSTS: usize = 8;
+/// C#'s `MaximumHtmlHosts` was 8. Answer tiles now take a host for every HTML folder a conversation shows (MC-420), and an evicted host
+/// answers 404 to the open page's later requests, so more are kept. A mapping is a few paths and a name.
+pub const MAXIMUM_HOSTS: usize = 64;
 /// The largest file a frame is served (C#'s virtual host streams any size; here a file is read whole, so at most 16 MiB, and the host
 /// reads few at once).
 pub const MAXIMUM_ASSET_BYTES: usize = 16 * 1024 * 1024;
@@ -49,7 +51,7 @@ struct Mapping {
     host: String,
 }
 
-/// The folders served and their hosts, oldest first (C# `htmlHosts`, an ordered dictionary with folders compared ignoring case).
+/// The folders served and their hosts, least recently addressed first (C# `htmlHosts`, an ordered dictionary with folders compared ignoring case).
 #[derive(Debug, Default)]
 pub struct FrameHosts {
     hosts: Vec<Mapping>,
@@ -57,15 +59,21 @@ pub struct FrameHosts {
 
 impl FrameHosts {
     /// C# `WebHtmlAddress`: the host serving the folder of `file` (a file `WorkspaceFiles.Resolve` found under `root`; a new host,
-    /// dropping the oldest past eight), and the file's address under `origin` (the custom protocol's start for a host:
+    /// dropping the least recently addressed past [`MAXIMUM_HOSTS`]), and the file's address under `origin` (the custom protocol's start for a host:
     /// `http://mightyhtml.<host>` on Windows), the name escaped. None when the file is not under the root.
     pub fn address(&mut self, root: &Path, file: &Path, origin: impl Fn(&str) -> String) -> Option<String> {
         let real = file.parent()?.to_path_buf();
         let name = file.file_name()?.to_string_lossy().into_owned();
         let real_root = workspace_files::real_path(root)?;
         let folder = workspace_files::relative(&real, &real_root)?.replace('\\', "/");
-        let host = match self.hosts.iter().find(|m| same_folder(&m.real, &real)) {
-            Some(mapping) => mapping.host.clone(),
+        let host = match self.hosts.iter().position(|m| same_folder(&m.real, &real)) {
+            Some(index) => {
+                // Asked for again: it moves to the back, after the folders that would go first.
+                let mapping = self.hosts.remove(index);
+                let host = mapping.host.clone();
+                self.hosts.push(mapping);
+                host
+            }
             None => {
                 if self.hosts.len() >= MAXIMUM_HOSTS {
                     self.hosts.remove(0);

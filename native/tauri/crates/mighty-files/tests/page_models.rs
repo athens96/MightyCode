@@ -321,7 +321,7 @@ fn preview_data(name: &str) -> preview::PreviewData {
 }
 
 /// C# `WebHtmlAddress`: one host per folder (the same folder ignoring case keeps its host), the file's name escaped as
-/// `Uri.EscapeDataString` escapes it, at most eight folders (the oldest dropped).
+/// `Uri.EscapeDataString` escapes it, at most `MAXIMUM_HOSTS` folders (the least recently addressed dropped).
 #[test]
 fn html_frames_get_a_host_per_folder() {
     let mut hosts = FrameHosts::default();
@@ -352,12 +352,15 @@ fn html_frames_get_a_host_per_folder() {
     let top_host = top.trim_start_matches("http://mightyhtml.").split('/').next().unwrap().to_string();
     assert_eq!(hosts.folder(&top_host).map(|(_, folder)| folder).as_deref(), Some(""), "the root itself");
     assert!(hosts.address(root, &std::env::temp_dir().join("elsewhere.html"), origin).is_none(), "a file outside the root has no host");
-    for index in 0..frames::MAXIMUM_HOSTS {
+    // An open page's folder asked for again (an answer tile drawn again) stays while newer folders come and go.
+    for index in 0..frames::MAXIMUM_HOSTS - 1 {
         write(root, &format!("more/{index}/a.html"), b"");
         hosts.address(root, &real(&format!("more/{index}/a.html")), origin);
+        assert!(hosts.address(root, &real("top.html"), origin).unwrap().contains(&top_host), "a folder keeps its host");
     }
-    assert_eq!(hosts.len(), frames::MAXIMUM_HOSTS, "at most eight folders");
-    assert!(hosts.folder(&host).is_none(), "the oldest mapping went");
+    assert_eq!(hosts.len(), frames::MAXIMUM_HOSTS, "at most MAXIMUM_HOSTS folders");
+    assert!(hosts.folder(&host).is_none(), "the least recently addressed mapping went");
+    assert!(hosts.folder(&top_host).is_some(), "a folder addressed again stays");
 }
 
 /// The frames' protocol serves GETs of files inside the folder only: no `..` or `.`, no backslash, no folder, no link out of it.
