@@ -396,8 +396,10 @@ mod tests {
         use std::os::unix::process::CommandExt as _;
         let guard = ChildGuard::temporary().unwrap();
         let profile = guard.profile.clone();
+        // Block the stand-in itself. A separate sleep would outlive the shell and hold the test's output pipes open.
         let mut browser = std::process::Command::new("/bin/sh")
-            .args(["-c", "sleep 30; exit 0", &format!("--user-data-dir={}/browser", profile.display())])
+            .args(["-c", "read -r line; exit 0", &format!("--user-data-dir={}/browser", profile.display())])
+            .stdin(std::process::Stdio::piped())
             .process_group(0)
             .spawn()
             .unwrap();

@@ -103,7 +103,7 @@ export function ReferenceBubble({ paneId, request, top, onClose }: { paneId: str
   useEffect(() => {
     let current = true;
     setChanges(null);
-    setShowFull(false);
+    setShowFull(request.rendered === true);
     setHtmlSource(false);
     bridge.call<FileChanges | null>('referenceChanges', { paneId, path: request.path, ...(request.runId ? { runId: request.runId } : {}) })
       .then((value) => { if (current) setChanges(value ?? null); }, () => {});
@@ -125,7 +125,7 @@ export function ReferenceBubble({ paneId, request, top, onClose }: { paneId: str
   const found = typeof answer === 'object' && answer.found ? answer : null;
   const preview = found?.preview;
   const line = found ? found.line ?? null : request.line;
-  // 변경사항 | 전체 보기 for a source or Markdown file the request changed; 변경사항 until the toggle says otherwise.
+  // A rendered preview opens on 전체 보기. Other links still start on 변경사항 when there is a diff.
   const diffable = !preview?.failure && (preview?.kind === 'source' || preview?.kind === 'markdown') && showsChanges(changes) ? changes : null;
   const showsDiff = !!diffable && !showFull;
   // An HTML file is a page on 전체 보기 unless 소스 was chosen.

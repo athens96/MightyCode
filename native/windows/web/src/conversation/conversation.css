@@ -130,6 +130,21 @@ ol.md-list > .md-item::before { content: attr(data-marker); left: 0; }
 .md-note { color: var(--ink2); font-size: max(10px, 0.85em); }
 .md-quiet { color: var(--ink2); }
 .md-image { display: block; max-width: min(100%, 480px); max-height: 640px; margin: var(--space-xs) 0; }
+.answer-previews { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: var(--space-sm); }
+.answer-previews:not(:empty) { margin-top: var(--space-md); }
+.answer-tile { display: flex; min-width: 0; flex-direction: column; max-width: 480px; overflow: hidden; cursor: pointer;
+  background: var(--card-raised); border: var(--stroke-line) solid var(--line); border-radius: var(--radius-row); }
+.answer-tile:hover { border-color: var(--accent); }
+.answer-tile:focus-visible { outline: var(--stroke-focus) solid var(--accent); outline-offset: -2px; }
+.answer-tile.loading { height: 172px; pointer-events: none; }
+.answer-sample { position: relative; display: block; height: 144px; overflow: hidden; pointer-events: none; }
+.answer-sample img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.answer-sample iframe { display: block; border: none; width: 400%; height: 400%; transform: scale(.25); transform-origin: top left; pointer-events: none; }
+.answer-caption { display: flex; align-items: center; gap: var(--space-sm); border-top: var(--stroke-line) solid var(--line);
+  background: var(--card); color: var(--ink); font-size: 12px; font-weight: 580; height: 28px; padding: 0 var(--space-sm); white-space: nowrap; }
+.answer-caption > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.answer-caption small { color: var(--ink2); font-size: 10px; font-weight: 600; }
+.answer-tile:hover .answer-caption { color: var(--accent); }
 .md-table-scroll { overflow-x: auto; margin: 0 0 var(--space-lg); }
 .md-table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12.5px; border: var(--stroke-line) solid var(--line); border-radius: var(--radius-row); overflow: hidden; }
 .md-table th, .md-table td { padding: var(--space-sm) 10px; border-bottom: var(--stroke-line) solid var(--line); vertical-align: top; }

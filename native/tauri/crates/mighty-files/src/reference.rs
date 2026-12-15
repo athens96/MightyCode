@@ -31,6 +31,15 @@ fn line_number(text: &str) -> Option<i32> {
 /// C# `ReferencePreview.Resolve`: a path (or `file:` destination) a pane named, with a `:line` suffix read when no line was given,
 /// resolved to an existing regular file inside `root`; None otherwise.
 pub fn resolve(path: &str, root: &str, line: Option<i32>) -> Option<Target> {
+    resolve_named(path, root, line, true)
+}
+
+/// An automatic preview must name the actual file. Only a user's click can search the tree by suffix.
+pub fn resolve_exact(path: &str, root: &str) -> Option<Target> {
+    resolve_named(path, root, None, false)
+}
+
+fn resolve_named(path: &str, root: &str, line: Option<i32>, search: bool) -> Option<Target> {
     let mut local = result_files::local_path(path)?;
     let mut line = line;
     if line.is_none()
@@ -45,7 +54,8 @@ pub fn resolve(path: &str, root: &str, line: Option<i32>) -> Option<Target> {
     // A reply often names a file from a folder below the workspace (`src/a.ts` for `app/src/a.ts`): the one file whose path ends so.
     let resolved = match files.resolve(&local, root) {
         Some(found) => found,
-        None => files.resolve(&ending_in(&local, Path::new(root))?, root)?,
+        None if search => files.resolve(&ending_in(&local, Path::new(root))?, root)?,
+        None => return None,
     };
     let real_root = workspace_files::real_path(Path::new(root))?;
     let relative = workspace_files::relative(Path::new(&resolved), &real_root)?.replace('\\', "/");
@@ -180,6 +190,34 @@ pub fn text_target_at(text: &str, position: usize) -> Option<(String, Option<i32
 #[cfg(test)]
 mod ending_tests {
     use super::*;
+
+    #[test]
+    fn answer_previews_use_exact_workspace_files_even_when_a_click_could_find_a_suffix() {
+        let base = std::env::temp_dir().join(format!("mc-preview-{}", mighty_core::wire::new_id()));
+        let root = base.join("project");
+        let folder = root.join("artifacts/MC-418");
+        std::fs::create_dir_all(&folder).unwrap();
+        let image = folder.join("안드로이드 시안.png");
+        std::fs::write(&image, "sample").unwrap();
+        let outside = base.join("outside.png");
+        std::fs::write(&outside, "outside").unwrap();
+        let exact = |s: &str| resolve_exact(s, &root.to_string_lossy()).map(|target| target.relative_path);
+        let name = "artifacts/MC-418/안드로이드 시안.png";
+        assert_eq!(exact(&image.to_string_lossy()).as_deref(), Some(name));
+        assert_eq!(exact("artifacts/MC-418/안드로이드%20시안.png").as_deref(), Some(name));
+        assert_eq!(exact("안드로이드 시안.png"), None);
+        assert!(resolve("안드로이드 시안.png", &root.to_string_lossy(), None).is_some());
+        assert_eq!(exact("../outside.png"), None);
+        assert_eq!(exact(&outside.to_string_lossy()), None);
+        assert_eq!(exact("https://example.org/logo.png"), None);
+        assert_eq!(exact("file://example.org/logo.png"), None);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("linked.png")).unwrap();
+            assert_eq!(exact("linked.png"), None);
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn a_file_named_from_a_folder_below_the_workspace_is_found_by_its_ending() {

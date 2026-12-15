@@ -76,7 +76,7 @@ function Reply({ entry, paneId, provider }: { entry: LogEntry; paneId: string; p
           <ProviderMark provider={provider} size={13} />
           <span>{providerLabel(provider) + (time ? '  ·  ' + time : '')}</span>
         </div>
-        {questions ? <Questionnaire questions={questions} /> : <Markdown text={entry.text} paneId={paneId} entryId={entry.id} />}
+        {questions ? <Questionnaire questions={questions} /> : <Markdown text={entry.text} paneId={paneId} entryId={entry.id} answer={!commentary} />}
       </div>
     </div>
   );
