@@ -12,9 +12,14 @@ android {
     versionCode 1
     versionName '1.0.0'
   }
+  sourceSets.test.resources.srcDir '../tests/fixtures'
+  testOptions.unitTests.includeAndroidResources = true
 }
 
 dependencies {
   // The buttons' headless JS task (LiveProgressActionService).
   implementation 'com.facebook.react:react-android'
+  testImplementation 'junit:junit:4.13.2'
+  testImplementation 'org.robolectric:robolectric:4.16.1'
+  testImplementation 'org.json:json:20250517'
 }

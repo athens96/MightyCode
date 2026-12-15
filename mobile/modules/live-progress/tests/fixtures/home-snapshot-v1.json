@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "updatedAt": 1700000000000,
+  "connected": 2,
+  "totalHosts": 2,
+  "active": 5,
+  "needsAttention": 1,
+  "tokens": 128000,
+  "todayUntil": 1700007200000,
+  "modelCount": 3,
+  "models": [
+    {
+      "label": "GPT-6.3",
+      "tokens": 72000
+    },
+    {
+      "label": "Sonnet",
+      "tokens": 39000
+    }
+  ],
+  "quotas": [
+    {
+      "label": "Codex",
+      "period": "5h",
+      "usedPercent": 72,
+      "measuredAt": 1699999700000,
+      "resetsAt": 1700001800000
+    },
+    {
+      "label": "Claude",
+      "period": "7d",
+      "usedPercent": 86,
+      "measuredAt": 1700000000000,
+      "resetsAt": 1700010000000
+    }
+  ],
+  "quotaState": "shared",
+  "tasks": [
+    {
+      "key": "AB_123456789",
+      "title": null,
+      "host": null,
+      "waiting": true
+    },
+    {
+      "key": "X0DEcf2323-c",
+      "title": "Build",
+      "host": "Mac",
+      "waiting": false,
+      "internal": "not-for-the-widget"
+    },
+    {
+      "key": "2340-DEcfg",
+      "title": "Sync",
+      "host": "PC",
+      "waiting": false
+    }
+  ],
+  "ignoreKey": "unshared-extra"
+}
