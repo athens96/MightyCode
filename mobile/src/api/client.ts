@@ -260,6 +260,8 @@ export interface MobileClient {
   onStateChange(listener: (state: RelayState) => void): () => void;
   info(signal?: AbortSignal): Promise<HostInfo>;
   state(options?: PollOptions): Promise<MobileState>;
+  /** Only on a host advertising "glance". The summary is validated before it reaches the widget. */
+  glance(signal?: AbortSignal): Promise<unknown>;
   session(sessionId: string, options?: PollOptions): Promise<MobileSessionDetail>;
   submit(
     sessionId: string,
@@ -528,6 +530,8 @@ export function createClient(channel: RelayChannel): MobileClient {
     onStateChange: (listener) => channel.onStateChange?.(listener) ?? (() => undefined),
 
     info: (signal) => request<HostInfo>('GET', '/m1/info', undefined, signal),
+
+    glance: (signal) => request<unknown>('GET', '/m1/glance', undefined, signal),
 
     state: (options) =>
       request<MobileState>('GET', `/m1/state${pollQuery(options)}`, undefined, options?.signal),

@@ -1,0 +1,230 @@
+import type { MobileState } from '@/api/types';
+import { createGlanceSettings } from '@/lib/glance/settings';
+import { hostTasks, summarize, taskKey } from '@/lib/glance/model';
+import { currentTask, findWidgetTask, taskPath } from '@/lib/glance/target';
+import { withHostClient } from '@/lib/push/host-lease';
+import { parseBots } from '@/lib/bots';
+import { parseLoops } from '@/lib/loops';
+import { useHostsStore } from '@/store/hosts';
+import { useLiveStore } from '@/store/live';
+import { disconnectGlance, glanceHosts, observeGlance, syncGlanceCapability, useGlanceStore } from '@/store/glance';
+import { host, now, paired, pane, salt, state, usage } from './glance-fixtures';
+
+jest.mock('expo-secure-store', () => ({
+  getItemAsync: async () => null, setItemAsync: async () => undefined, deleteItemAsync: async () => undefined,
+}));
+jest.mock('@/lib/push/host-lease', () => ({ withHostClient: jest.fn() }));
+
+const { id, pairedAt } = paired();
+function defer<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+async function flush() {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+function read() {
+  return glanceHosts(useHostsStore.getState(), useLiveStore.getState(), {}, {}, useGlanceStore.getState().readings, Date.now());
+}
+
+beforeEach(() => {
+  jest.spyOn(Date, 'now').mockReturnValue(now);
+  useHostsStore.setState({ loaded: true, hosts: [paired()], tokens: { [id]: 'test-device' }, keys: {}, status: {} });
+  useLiveStore.setState({ states: { [id]: state() }, capabilities: { [id]: ['bots', 'loops', 'glance'] } });
+});
+
+afterEach(() => {
+  disconnectGlance(id, true);
+  jest.restoreAllMocks();
+  jest.mocked(withHostClient).mockReset();
+});
+
+describe('state and summary synchronization (MC-418)', () => {
+  it('leaves state useful on older builds and requests nothing before the capability is known', () => {
+    const glance = jest.fn();
+    useLiveStore.setState({ capabilities: {} });
+    observeGlance(id, pairedAt, { glance }, state(), true);
+    expect(read()[0]).toMatchObject({ state: state() });
+    useLiveStore.setState({ capabilities: { [id]: ['bots'] } });
+    observeGlance(id, pairedAt, { glance }, state(), false);
+    expect(glance).not.toHaveBeenCalled();
+    expect(read()[0]).toMatchObject({ unsupported: true });
+    expect(summarize(read(), now).tasks).toHaveLength(3);
+    expect(summarize(read(), now).counts).toBeUndefined();
+  });
+
+  it('uses a late capability announcement once without faking a new state observation or keeping revoked data', async () => {
+    const glance = jest.fn().mockResolvedValue(usage());
+    useLiveStore.setState({ capabilities: {} });
+    observeGlance(id, pairedAt, { glance }, state(), true);
+    jest.mocked(Date.now).mockReturnValue(now + 2_000);
+    useLiveStore.setState({ capabilities: { [id]: ['glance'] } });
+    syncGlanceCapability(id, pairedAt, { glance });
+    syncGlanceCapability(id, pairedAt, { glance });
+    await flush();
+    expect(glance).toHaveBeenCalledTimes(1);
+    expect(read()[0]).toMatchObject({ checkedAt: now, usage: usage() });
+    useLiveStore.setState({ capabilities: { [id]: [] } });
+    syncGlanceCapability(id, pairedAt, { glance });
+    expect(useGlanceStore.getState().readings[id]?.usage).toBeUndefined();
+    disconnectGlance(id);
+    useLiveStore.setState({ capabilities: { [id]: ['glance'] } });
+    syncGlanceCapability(id, pairedAt, { glance });
+    expect(glance).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps unchanged polls fresh, bounds summary traffic and refreshes promptly on focus', async () => {
+    const glance = jest.fn().mockResolvedValue(usage());
+    observeGlance(id, pairedAt, { glance }, state(), true);
+    await flush();
+    expect(read()[0]?.usage).toEqual(usage());
+    for (let seconds = 1; seconds < 30; seconds++) {
+      jest.mocked(Date.now).mockReturnValue(now + seconds * 1000);
+      observeGlance(id, pairedAt, { glance }, state(), false);
+    }
+    expect(read()[0]?.checkedAt).toBe(now + 29_000);
+    expect(glance).toHaveBeenCalledTimes(1);
+    jest.mocked(Date.now).mockReturnValue(now + 30_000);
+    observeGlance(id, pairedAt, { glance }, state(), false);
+    expect(glance).toHaveBeenCalledTimes(2);
+    observeGlance(id, pairedAt, { glance }, state(), true);
+    expect(glance).toHaveBeenCalledTimes(3);
+    await flush();
+    jest.mocked(Date.now).mockReturnValue(now + 16 * 60_000);
+    expect(read()[0]?.state).toBeUndefined();
+  });
+
+  it('immediately removes revoked limits and rejects a late answer from the old scope', async () => {
+    const first = defer<unknown>();
+    const second = defer<unknown>();
+    const glance = jest.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    observeGlance(id, pairedAt, { glance }, state(), true);
+    expect(summarize(read(), now).tasks).toHaveLength(3);
+    const next = { ...state(), glanceRevision: 2, revision: 11 };
+    useLiveStore.setState({ states: { [id]: next } });
+    observeGlance(id, pairedAt, { glance }, next, false);
+    expect(glance.mock.calls[0]![0].aborted).toBe(true);
+    expect(read()[0]?.usage).toBeUndefined();
+    second.resolve({ ...usage(), quotaState: 'private', quotas: [] });
+    await flush();
+    first.resolve(usage());
+    await flush();
+    expect(read()[0]?.usage).toMatchObject({ quotaState: 'private', quotas: [] });
+    const removed = { ...next, workspaces: [] };
+    useLiveStore.setState({ states: { [id]: removed } });
+    expect(read()[0]?.state).toBeUndefined();
+    expect(read()[0]?.usage).toBeUndefined();
+  });
+
+  it('ignores a previous pairing, handles disconnect, and drops a result after a key is revoked', async () => {
+    const late = defer<unknown>();
+    const glance = jest.fn().mockReturnValue(late.promise);
+    observeGlance(id, 'previous', { glance }, state(), true);
+    expect(glance).not.toHaveBeenCalled();
+    observeGlance(id, pairedAt, { glance }, state(), true);
+    disconnectGlance(id);
+    expect(read()[0]).toMatchObject({ checkedAt: now });
+    expect(read()[0]?.state).toBeUndefined();
+    observeGlance(id, pairedAt, { glance }, state(), true);
+    useHostsStore.setState({ tokens: {} });
+    late.resolve(usage());
+    await flush();
+    expect(read()[0]).toEqual({ name: paired().name, id, pairedAt, checkedAt: 0 });
+    expect(useGlanceStore.getState().readings[id]?.usage).toBeUndefined();
+    useHostsStore.setState({ hosts: [] });
+    expect(read()).toEqual([]);
+  });
+
+  it('only consumes successful bot and loop results matching the current state revision', async () => {
+    const glance = jest.fn().mockRejectedValue(new Error('no summary'));
+    observeGlance(id, pairedAt, { glance }, state(), true);
+    await flush();
+    const bots = parseBots({ bots: [{ id: 'b', handle: 'one', state: 'working' }] });
+    const loops = parseLoops({ enabled: true, loops: [{ id: 'l', paneId: 'p', workspaceId: 'team', state: 'paused' }] });
+    const observations = useGlanceStore.getState().readings;
+    const query = (revision: number, error?: string) => glanceHosts(
+      useHostsStore.getState(), useLiveStore.getState(),
+      { [id]: { data: bots, revision, error, loading: false, unsupported: false } },
+      { [id]: { data: loops, revision, error, loading: false, unsupported: false } }, observations, now);
+    expect(summarize(query(1), now).tasks).toHaveLength(5);
+    expect(summarize(query(2), now).tasks).toHaveLength(3);
+    expect(summarize(query(1, 'denied'), now).tasks).toHaveLength(3);
+  });
+});
+
+describe('widget links', () => {
+  const task = hostTasks(host())[0]!;
+  function client(data: MobileState) {
+    return {
+      info: jest.fn().mockResolvedValue({ capabilities: ['bots', 'loops'] }),
+      state: jest.fn().mockResolvedValue(data),
+      bots: jest.fn().mockResolvedValue({ bots: [{ id: 'b', handle: 'one', state: 'working' }] }),
+      loops: jest.fn().mockResolvedValue({ enabled: true, loops: [
+        { id: 'l', paneId: 'p', workspaceId: 'team', state: 'running' },
+      ] }),
+    };
+  }
+  it('resolves only opaque keys and verifies authorized sessions, bots and loops on the source computer', async () => {
+    const key = taskKey(salt, task);
+    expect(findWidgetTask(key, salt, [task])).toEqual(task);
+    for (const invalid of [task.id, key + '?action=approve', 'https://example.invalid', '../session']) {
+      expect(findWidgetTask(invalid, salt, [task])).toBeUndefined();
+    }
+    expect(findWidgetTask(key, salt, [{ ...task, pairedAt: 'new' }])).toBeUndefined();
+    const signal = new AbortController().signal;
+    const active = client(state());
+    await expect(currentTask(active, task, signal)).resolves.toBe(true);
+    await expect(currentTask(active, { ...task, kind: 'bot', id: 'b' }, signal)).resolves.toBe(true);
+    await expect(currentTask(active, { ...task, kind: 'loop', id: 'l' }, signal)).resolves.toBe(true);
+    const stopped = client({ ...state(), sessions: [pane(task.id, { status: 'completed' })] });
+    await expect(currentTask(stopped, task, signal)).resolves.toBe(false);
+    await expect(currentTask(client({ ...state(), workspaces: [] }), task, signal)).resolves.toBe(false);
+    const older = client(state());
+    older.info.mockResolvedValue({ protocol: 1 });
+    await expect(currentTask(older, { ...task, kind: 'bot', id: 'b' }, signal)).resolves.toBe(false);
+    expect(older.bots).not.toHaveBeenCalled();
+  });
+
+  it('checks the pairing again after the read and rejects traversal and removed hosts', async () => {
+    const pending = defer<boolean>();
+    jest.mocked(withHostClient).mockReturnValueOnce(pending.promise);
+    const opening = taskPath(task);
+    useHostsStore.setState({ hosts: [paired('other')] });
+    pending.resolve(true);
+    await expect(opening).resolves.toBeUndefined();
+    useHostsStore.setState({ hosts: [paired()] });
+    for (const invalid of ['..', '../escaped', 'a\\b', '']) {
+      await expect(taskPath({ ...task, id: invalid })).resolves.toBeUndefined();
+    }
+    expect(withHostClient).toHaveBeenCalledTimes(1);
+    jest.mocked(withHostClient).mockResolvedValueOnce(true);
+    await expect(taskPath(task)).resolves.toBe('/host/computer-local/session/pane-approval');
+  });
+});
+
+describe('widget privacy preference', () => {
+  it('defaults to hidden and an explicit hide wins over a late load or an earlier pending enable', async () => {
+    const read = defer<string>();
+    const save = jest.fn().mockResolvedValue(undefined);
+    const pref = createGlanceSettings({
+      getItemAsync: () => read.promise, setItemAsync: save, deleteItemAsync: jest.fn(),
+    });
+    expect(pref.get()).toBe(false);
+    const enable = pref.setShowNames(true);
+    const hide = pref.setShowNames(false);
+    read.resolve('yes');
+    await Promise.all([enable, hide]);
+    expect(pref.get()).toBe(false);
+    expect(save.mock.calls.map((args) => args[1])).toEqual(['yes', 'no']);
+    await pref.setShowNames(true);
+    expect(pref.get()).toBe(true);
+    save.mockRejectedValueOnce(new Error('write failed'));
+    await expect(pref.setShowNames(false)).rejects.toThrow();
+    expect(pref.get()).toBe(false);
+  });
+});

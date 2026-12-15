@@ -1,22 +1,20 @@
-import { useCallback } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { describeRepairNeeded, type RelayState } from '@/api/relay/transport';
-import type { MobileState } from '@/api/types';
+import { describeRepairNeeded } from '@/api/relay/transport';
 import { AppUpdateBanner } from '@/components/app-update-banner';
 import { HostWorkspaces } from '@/components/host-workspaces';
 import { LoopsPoller } from '@/components/loops-poller';
 import { ScreenShareEntry } from '@/components/screen-share-entry';
 import { Button, EmptyState, ErrorBanner } from '@/components/ui';
 import { useCapabilities } from '@/hooks/use-capabilities';
-import { useLongPoll } from '@/hooks/use-long-poll';
+import { useHostPoll } from '@/hooks/use-host-poll';
 import { parseAppUpdate } from '@/lib/app-update';
 import { hasCapability } from '@/lib/capabilities';
 import { t } from '@/lib/i18n';
 import { activeLoopCount } from '@/lib/loops';
-import { useForgetRefusedSecret, useHostsStore } from '@/store/hosts';
-import { useHostClient, useHostState, useLiveStore } from '@/store/live';
+import { useHostsStore } from '@/store/hosts';
+import { useHostClient, useHostState } from '@/store/live';
 import { useLoopsStore } from '@/store/loops';
 import { spacing, useStyles, usePalette, type Palette } from '@/theme';
 
@@ -32,53 +30,12 @@ export default function HostScreen() {
   const host = useHostsStore((state) => state.hosts.find((entry) => entry.id === hostId));
   const client = useHostClient(hostId);
   const state = useHostState(hostId);
-  const applyState = useLiveStore((store) => store.applyState);
+  const poll = useHostPoll(hostId, client);
   const insets = useSafeAreaInsets();
   const capabilities = useCapabilities(hostId, client);
   const loopsData = useLoopsStore((store) => (hostId ? store.hosts[hostId]?.data : undefined));
   const activeLoops = activeLoopCount(loopsData);
 
-  const fetchPage = useCallback(
-    (since: number | undefined, signal: AbortSignal) => {
-      if (!client) return Promise.reject(new Error(t('phone.workspaces.hostNotFound.title')));
-      return client.state({ since, wait: since === undefined ? 0 : 10, signal });
-    },
-    [client],
-  );
-
-  const onData = useCallback(
-    (data: MobileState, fresh: boolean) => {
-      if (hostId) applyState(hostId, data, fresh);
-    },
-    [applyState, hostId],
-  );
-
-  const subscribe = useCallback(
-    (onChange: (revision: number) => void) => {
-      if (!client) return () => undefined;
-      return client.onNotify((event) => {
-        if (event.scope === 'state') onChange(event.revision);
-      });
-    },
-    [client],
-  );
-
-  const watchLink = useCallback(
-    (listener: (state: RelayState) => void) => client?.onStateChange(listener) ?? (() => undefined),
-    [client],
-  );
-
-  const poll = useLongPoll<MobileState>({
-    enabled: Boolean(client && hostId),
-    fetchPage,
-    revisionOf: (data) => data.revision,
-    onData,
-    subscribe,
-    watchLink,
-  });
-
-  // A refused secret is never presented again: it is dropped the moment the host says so.
-  useForgetRefusedSecret(hostId, poll.needsRepair, poll.error);
   const needsRepair = useHostsStore(
     (store) => store.status[hostId ?? '']?.reachability === 'unauthorized',
   );
