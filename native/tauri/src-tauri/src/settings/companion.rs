@@ -263,6 +263,15 @@ pub fn companion(host: &Arc<Host>, ui: &mut Ui) -> El {
     switch(
         ui,
         &mut rows,
+        locale.get("companion.settings.previewDetails"),
+        "settings-companion-preview-details",
+        preferences.preview_details,
+        Box::new(move |on| change(&to, move |p| p.preview_details = on, false)),
+    );
+    let to = host.clone();
+    switch(
+        ui,
+        &mut rows,
         locale.get("companion.settings.motion"),
         "settings-companion-motion",
         preferences.reduced_motion,

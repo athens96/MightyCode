@@ -1,0 +1,557 @@
+//! MC-421. One activity per original pane, including loops and standalone bots. A disconnected
+//! mirror can keep its panes for later reconnection, so never use the snapshot alone as authority.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use chrono::{DateTime, Local, Utc};
+use mighty_companion::preview::{Activity, Preview, Quota};
+use mighty_core::{locale::Locale, model::AppSnapshot, model_label::provider_label, time::DateTimeOffset};
+use mighty_delegation::loops::LoopState;
+use mighty_remote::remote::mirror::support::client_id;
+
+use crate::glance::{self, GlanceUsage};
+use crate::host::Host;
+
+const STALE: i64 = 15 * 60_000;
+const EXPIRED: i64 = 60 * 60_000;
+
+/// Only the host holds these identities. The native hit carries a row number and the key of the view it saw.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct Target {
+    pane: String,
+    workspace: String,
+    connection: String,
+    loop_id: Option<String>,
+}
+
+impl Target {
+    pub(super) fn activate(&self, host: &Arc<Host>) -> bool {
+        let snapshot = host.view().snapshot.clone();
+        let (sources, _) = sources(host, false);
+        if !activities(host, &snapshot, &sources, false, &[]).iter().any(|t| t.target == *self) {
+            return false;
+        }
+        if !self.connection.is_empty() && !glance::live(&self.connection) {
+            return false;
+        }
+        let Some(loop_id) = &self.loop_id else {
+            crate::notifications::focus(host, &self.pane);
+            return true;
+        };
+        crate::server::bring_forward(host);
+        let mut view = host.view();
+        if !view.ready || view.dialog_open || view.snapshot.workspace(&self.workspace).is_none() {
+            return false;
+        }
+        if view.snapshot.session(&self.pane).is_some() && crate::frame::select_session(&mut view, &self.pane).is_err() {
+            return false;
+        }
+        let event = serde_json::json!({"kind":"select","paneId":self.pane,"connectionId":self.connection,"loopId":loop_id});
+        host.push(&view, "select", event.to_string());
+        true
+    }
+}
+
+struct Source {
+    id: String,
+    label: String,
+    usage: Option<GlanceUsage>,
+}
+
+struct Loop {
+    id: String,
+    workspace: String,
+    connection: String,
+    title: String,
+    paused: bool,
+    stamp: i64,
+}
+
+struct Task {
+    target: Target,
+    title: String,
+    detail: String,
+    waiting: bool,
+    stamp: i64,
+    opens: bool,
+}
+
+fn at(value: Option<&str>) -> i64 {
+    value.and_then(|t| DateTime::parse_from_rfc3339(t).ok()).map_or(0, |d| d.timestamp_millis())
+}
+
+/// Names are optional, even when enabled. Never display a path, URL, multiline prompt or account identifier.
+pub(super) fn short(value: &str) -> Option<String> {
+    let name = value.trim();
+    if name.is_empty()
+        || name.len() > 512
+        || name.contains(['/', '\\', '@', '=', ':'])
+        || name.chars().any(|c| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    {
+        return None;
+    }
+    if name.split_whitespace().any(|word| word.is_ascii() && word.len() >= 28)
+        || mighty_core::shared_memory::sanitize_secrets_in_words(name).1 != 0
+        || mighty_remote::push::progress::redact_preview_extras(name) != name
+    {
+        return None;
+    }
+    Some(name.chars().take(56).collect())
+}
+
+fn sources(host: &Host, details: bool) -> (Vec<Source>, usize) {
+    let mut sources =
+        vec![Source { id: String::new(), label: host.locale.get("companion.preview.here"), usage: Some(glance::local(host)) }];
+    let remote = glance::remote(host);
+    let total = 1 + remote.len();
+    for (i, (id, usage)) in remote.into_iter().enumerate() {
+        if !glance::live(&id) {
+            continue;
+        }
+        let name = if details {
+            crate::mirror::desk().and_then(|d| d.client().connection(&id)).and_then(|c| c.host_name).and_then(|n| short(&n))
+        } else {
+            None
+        };
+        let label = name.unwrap_or_else(|| host.locale.get_with("companion.preview.computer", &[("count", &(i + 1).to_string())]));
+        sources.push(Source { id, label, usage });
+    }
+    (sources, total)
+}
+
+/// Assign every remote loop the same client-side pane id as its mirrored conversation.
+fn loops(host: &Host, snapshot: &AppSnapshot, sources: &[Source]) -> HashMap<String, Loop> {
+    let mut by_pane = HashMap::new();
+    crate::loops::with_list_snapshot(host, |enabled, records| {
+        if !enabled {
+            return;
+        }
+        for r in records {
+            if !matches!(r.state, LoopState::Running | LoopState::Paused)
+                || r.finished_at.is_some()
+                || !snapshot.workspace(&r.workspace_id).is_some_and(|w| w.remote.is_none())
+                || r.pane_id.is_empty()
+            {
+                continue;
+            }
+            by_pane.insert(
+                r.pane_id.clone(),
+                Loop {
+                    id: r.id.clone(),
+                    workspace: r.workspace_id.clone(),
+                    connection: String::new(),
+                    title: r.title.clone(),
+                    paused: r.state == LoopState::Paused,
+                    stamp: at(r.active_at.as_deref().or(r.started_at.as_deref())),
+                },
+            );
+        }
+    });
+    let Some(desk) = crate::mirror::desk() else { return by_pane };
+    for group in desk.remote_loops() {
+        let connection = &group.connection_id;
+        if !group.live || !group.loops.enabled || group.loops.error.is_some() || !sources.iter().any(|s| &s.id == connection) {
+            continue;
+        }
+        for row in &group.loops.loops {
+            let text = |key: &str| row.get(key).and_then(serde_json::Value::as_str);
+            let Some(pane) = text("paneId").filter(|p| !p.is_empty()) else { continue };
+            let Some(id) = text("id") else { continue };
+            let Some(workspace) = text("workspaceId") else { continue };
+            let workspace = client_id(connection, workspace);
+            if !snapshot.workspace(&workspace).is_some_and(|w| w.remote.as_ref().and_then(|r| r.connection_id.as_ref()) == Some(connection))
+            {
+                continue;
+            }
+            if !matches!(text("state"), Some("paused" | "running")) || text("finishedAt").is_some() {
+                continue;
+            }
+            by_pane.insert(
+                client_id(connection, pane),
+                Loop {
+                    id: id.to_string(),
+                    workspace,
+                    connection: connection.clone(),
+                    title: text("title").unwrap_or_default().to_string(),
+                    paused: text("state") == Some("paused"),
+                    stamp: at(text("activeAt").or(text("startedAt"))),
+                },
+            );
+        }
+    }
+    by_pane
+}
+
+fn activities(host: &Host, snapshot: &AppSnapshot, sources: &[Source], details: bool, requests: &[String]) -> Vec<Task> {
+    let loops = loops(host, snapshot, sources);
+    let desk = crate::mirror::desk();
+    let now = DateTimeOffset::now();
+    let mut tasks = vec![];
+    for pane in snapshot.sessions().iter().filter(|p| p.kind() == "claude") {
+        let connection = pane.mirror.as_ref().map_or("", |m| &m.connection_id);
+        let Some(source) = sources.iter().find(|s| s.id == connection) else { continue };
+        let Some(workspace) = snapshot.workspace(pane.workspace_id()) else { continue };
+        if workspace.remote.is_some() != pane.mirror.is_some() {
+            continue;
+        }
+        let mirror = pane.mirror.as_ref().and_then(|_| desk.as_ref()?.counts(pane.id()));
+        let task_loop = loops.get(pane.id()).filter(|l| l.workspace == pane.workspace_id() && l.connection == connection);
+        let bot = pane.bot.as_ref().map(|b| &b.handle).or_else(|| mirror.as_ref()?.bot.as_ref());
+        let mut waiting = requests.iter().any(|id| id == pane.id()) || mirror.as_ref().is_some_and(|c| c.pending > 0);
+        let mut running = pane.status() == "running";
+        let mut stamp = at(pane.logs().last().and_then(|l| l.timestamp.as_deref()).or(pane.created_at.as_deref()));
+        let (kind, title) = if let Some(task) = task_loop {
+            waiting |= task.paused;
+            running = !task.paused;
+            stamp = stamp.max(task.stamp);
+            ("companion.preview.loop", task.title.as_str())
+        } else if let Some(handle) = bot {
+            if let Some(b) = &pane.bot {
+                let facts = crate::phone_bots::facts(host, snapshot, pane.id(), now);
+                let status = crate::phone_bots::state_of(b.asleep == Some(true), facts.as_ref());
+                waiting |= status == "needsYou";
+                running = status == "working";
+            }
+            ("companion.preview.bot", handle.as_str())
+        } else {
+            ("companion.preview.chat", pane.title())
+        };
+        if !waiting && !running {
+            continue;
+        }
+        let target = Target {
+            pane: pane.id().into(),
+            workspace: pane.workspace_id().into(),
+            connection: connection.into(),
+            loop_id: task_loop.map(|l| l.id.clone()),
+        };
+        let kind = host.locale.get(kind);
+        let title = if details { short(title) } else { None }.unwrap_or_else(|| kind.clone());
+        let provider = provider_label(pane.provider());
+        let detail =
+            if title == kind { format!("{} · {provider}", source.label) } else { format!("{} · {kind} · {provider}", source.label) };
+        tasks.push(Task { target, title, detail, waiting, stamp, opens: true });
+    }
+    // Paused loops survive the closure of their pane. Open the loop detail directly in that case.
+    for (pane, task) in loops {
+        if snapshot.session(&pane).is_some() {
+            continue;
+        }
+        let Some(source) = sources.iter().find(|s| s.id == task.connection) else { continue };
+        let target = Target { pane, workspace: task.workspace, connection: task.connection, loop_id: Some(task.id) };
+        let title = if details { short(&task.title) } else { None }.unwrap_or_else(|| host.locale.get("companion.preview.loop"));
+        tasks.push(Task { target, title, detail: source.label.clone(), waiting: task.paused, stamp: task.stamp, opens: true });
+    }
+    tasks
+}
+
+fn time(ms: i64, format: &str) -> String {
+    DateTime::<Utc>::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local).format(format).to_string()).unwrap_or_else(|| "–".into())
+}
+
+fn tokens(n: i64, locale: &Locale) -> String {
+    let (unit, key) = match (locale.language(), n) {
+        ("en", 1_000_000_000..) => (1_000_000_000, "companion.preview.unitLarge"),
+        ("en", 1_000_000..) => (1_000_000, "companion.preview.unitMedium"),
+        ("en", 1_000..) => (1_000, "companion.preview.unitSmall"),
+        ("en", _) => return n.to_string(),
+        (_, 100_000_000..) => (100_000_000, "companion.preview.unitLarge"),
+        (_, 10_000..) => (10_000, "companion.preview.unitMedium"),
+        _ => return n.to_string(),
+    };
+    let suffix = locale.get(key);
+    let rounded = format!("{:.1}", n as f64 / unit as f64);
+    format!("{}{suffix}", rounded.trim_end_matches(".0"))
+}
+
+fn limits(locale: &Locale, sources: &[Source], now: i64, data: &mut Preview) {
+    let mut rows = vec![];
+    let mut stale = false;
+    let mut private = false;
+    let mut unavailable = false;
+    for source in sources {
+        let Some(usage) = &source.usage else {
+            unavailable = true;
+            continue;
+        };
+        private |= usage.quota_state == "private";
+        unavailable |= usage.quota_state == "unavailable";
+        if usage.quota_state != "shared" {
+            continue;
+        }
+        let mut latest = BTreeMap::new();
+        for q in &usage.quotas {
+            let key = (&q.provider, &q.group, &q.period);
+            if latest.get(&key).is_none_or(|prev: &&glance::Quota| prev.measured_at < q.measured_at) {
+                latest.insert(key, q);
+            }
+        }
+        for q in latest.into_values() {
+            let expired = q.resets_at.is_some_and(|t| t <= now) || now.saturating_sub(q.measured_at) >= EXPIRED;
+            let older = !expired && now.saturating_sub(q.measured_at) >= STALE;
+            stale |= older;
+            let provider = provider_label(&q.provider);
+            let group = if q.group == q.provider { provider } else { &q.group };
+            let title = format!("{group} {}", q.period);
+            let stamp = time(q.measured_at, "%H:%M");
+            let check = locale.get_with(if older { "companion.preview.old" } else { "companion.preview.measured" }, &[("time", &stamp)]);
+            let reset = if expired {
+                locale.get("companion.preview.expired")
+            } else if let Some(reset) = q.resets_at {
+                locale.get_with("companion.preview.resets", &[("time", &time(reset, "%m/%d %H:%M"))])
+            } else {
+                String::new()
+            };
+            let detail = [source.label.as_str(), &check, &reset].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            let used = (!expired).then_some(q.used_percent.round().clamp(0.0, 100.0) as u8);
+            rows.push((provider, q.period == "5h", Quota { title, detail, used }));
+        }
+    }
+    // Keep each source's limits independent. Prefer two different providers in the two summary slots.
+    rows.sort_by_key(|(_, short, q)| (q.used.is_none(), !short, Reverse(q.used)));
+    if let Some(index) = rows.iter().position(|(p, _, q)| *p != rows[0].0 && q.used.is_some()) {
+        rows.swap(1, index);
+    }
+    data.quotas = rows.into_iter().map(|(_, _, q)| q).collect();
+    data.quota_note = locale.get(if !data.quotas.is_empty() && data.quotas.iter().all(|q| q.used.is_none()) {
+        "companion.preview.expired"
+    } else if stale {
+        "companion.preview.stale"
+    } else if private {
+        if data.quotas.is_empty() { "companion.preview.private" } else { "companion.preview.somePrivate" }
+    } else if unavailable || data.quotas.is_empty() {
+        if data.quotas.is_empty() { "companion.preview.unavailable" } else { "companion.preview.someUnavailable" }
+    } else {
+        "companion.preview.used"
+    });
+}
+
+fn project(locale: &Locale, mut tasks: Vec<Task>, sources: &[Source], total: usize, now: i64) -> (Preview, Vec<Target>) {
+    let mut data = Preview {
+        available: !sources.is_empty(),
+        connected: locale.get_with("companion.preview.connected", &[("live", &sources.len().to_string()), ("total", &total.to_string())]),
+        checked: time(now, "%H:%M"),
+        ..Preview::default()
+    };
+    tasks.sort_by_key(|t| (!t.waiting, if t.waiting { t.stamp } else { t.stamp.saturating_neg() }));
+    let mut targets = vec![];
+    let mut seen = HashSet::new();
+    for task in tasks {
+        if !sources.iter().any(|s| s.id == task.target.connection)
+            || !seen.insert((task.target.connection.clone(), task.target.pane.clone()))
+        {
+            continue;
+        }
+        targets.push(task.target);
+        data.tasks.push(Activity { title: task.title, detail: task.detail, waiting: task.waiting, opens: task.opens });
+    }
+    let mut amounts: BTreeMap<(&str, &str), i64> = BTreeMap::new();
+    let mut known = false;
+    let mut partial = sources.len() < total;
+    let mut stale = false;
+    let mut day = None;
+    for source in sources {
+        let Some(usage) = source.usage.as_ref().filter(|u| u.today_until > now && now.saturating_sub(u.measured_at) < EXPIRED) else {
+            partial = true;
+            continue;
+        };
+        stale |= now.saturating_sub(usage.measured_at) >= STALE;
+        let calendar = (&usage.day, &usage.time_zone);
+        if day.get_or_insert(calendar) != &calendar {
+            let title = format!("{} · {} ({})", source.label, usage.day, usage.time_zone);
+            let count = usage.models.iter().fold(0i64, |sum, m| sum.saturating_add(m.tokens));
+            data.separate.push((title, tokens(count, locale)));
+            continue;
+        }
+        known = true;
+        for row in &usage.models {
+            let sum = amounts.entry((&row.provider, &row.model)).or_default();
+            *sum = sum.saturating_add(row.tokens);
+        }
+    }
+    let count = amounts.values().fold(0i64, |sum, value| sum.saturating_add(*value));
+    data.tokens = if known { tokens(count, locale) } else { "–".into() };
+    let mut amounts: Vec<_> = amounts.into_iter().collect();
+    amounts.sort_by_key(|(_, amount)| Reverse(*amount));
+    data.models = amounts
+        .into_iter()
+        .map(|((provider, model), amount)| {
+            let label = if provider == model {
+                provider_label(provider).to_string()
+            } else {
+                mighty_core::model_label::format(model).unwrap_or_else(|| model.to_string())
+            };
+            (label, tokens(amount, locale))
+        })
+        .collect();
+    let mut notes = vec![];
+    if partial && data.available {
+        notes.push(locale.get("companion.preview.partial"));
+    }
+    if !data.separate.is_empty() {
+        notes.push(locale.get("companion.preview.separate"));
+    }
+    if stale {
+        notes.push(locale.get("companion.preview.stale"));
+    }
+    data.note = notes.join(" · ");
+    limits(locale, sources, now, &mut data);
+    (data, targets)
+}
+
+pub(super) fn read(host: &Host, snapshot: &AppSnapshot, details: bool, requests: &[String]) -> (Preview, Vec<Target>) {
+    let (sources, total) = sources(host, details);
+    let tasks = activities(host, snapshot, &sources, details, requests);
+    project(&host.locale, tasks, &sources, total, Utc::now().timestamp_millis())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_792_500_000_000;
+
+    fn source(id: &str, rows: &[(&str, i64)], limit: f64) -> Source {
+        let models = rows
+            .iter()
+            .map(|(model, tokens)| glance::ModelUsage { provider: "claude".into(), model: (*model).into(), tokens: *tokens })
+            .collect();
+        let provider = if id == "one" { "codex" } else { "claude" };
+        Source {
+            id: id.into(),
+            label: id.into(),
+            usage: Some(GlanceUsage {
+                version: 1,
+                day: "2026-12-15".into(),
+                time_zone: "Asia/Seoul".into(),
+                today_until: NOW + 3_600_000,
+                measured_at: NOW,
+                models,
+                quota_state: "shared".into(),
+                quotas: vec![glance::Quota {
+                    provider: provider.into(),
+                    group: provider.into(),
+                    period: "5h".into(),
+                    used_percent: limit,
+                    measured_at: NOW,
+                    resets_at: Some(NOW + 3_000_000),
+                }],
+            }),
+        }
+    }
+
+    fn task(host: &str, pane: &str, stamp: i64, waiting: bool) -> Task {
+        let target = Target { pane: pane.into(), connection: host.into(), workspace: "work".into(), loop_id: None };
+        Task { target, title: pane.into(), detail: "Agent".into(), stamp, waiting, opens: true }
+    }
+
+    #[test]
+    fn the_full_list_counts_each_original_once_with_attention_first_and_matching_calendars_only() {
+        let locale = Locale::new("ko");
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../../contracts/fixtures/glance-v1.json")).unwrap();
+        let now = fixture["now"].as_i64().unwrap();
+        let sources = ["one", "two"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| Source {
+                id: id.into(),
+                label: id.into(),
+                usage: Some(serde_json::from_value(fixture["sources"][i].clone()).unwrap()),
+            })
+            .collect::<Vec<_>>();
+        let tasks = vec![
+            task("one", "p1", 40, false),
+            task("one", "p2", 20, false),
+            task("two", "p1", 30, false),
+            task("two", "p3", 33, true),
+            task("two", "p3", 90, false),
+            task("two", "p4", 25, false),
+            task("disconnected", "p5", 90, true),
+        ];
+        let (data, ids) = project(&locale, tasks, &sources, 2, now);
+        assert_eq!(data.tasks.len(), 5);
+        assert_eq!(data.tasks.iter().filter(|t| t.waiting).count(), 1);
+        assert_eq!(ids.iter().map(|t| t.pane.as_str()).collect::<Vec<_>>(), ["p3", "p1", "p1", "p4", "p2"]);
+        assert_eq!(data.tokens, format!("12.8{}", locale.get("companion.preview.unitMedium")));
+        assert_eq!(data.models.len(), 3);
+        let unit = locale.get("companion.preview.unitMedium");
+        assert_eq!(data.models[0], ("GPT-6.3".into(), format!("7.2{unit}")));
+        assert_eq!(data.models[1], ("Sonnet".into(), format!("3.9{unit}")));
+        assert_eq!(data.models[2].1, format!("1.7{unit}"));
+        assert_eq!(data.quotas.iter().filter_map(|q| q.used).collect::<Vec<_>>(), [72, 86]);
+        assert_eq!(data.note, "");
+        assert_eq!(tokens(128_000, &Locale::new("en")), "128K");
+    }
+
+    #[test]
+    fn a_missing_or_disconnected_source_cannot_turn_unknown_into_zero_or_leak_old_data() {
+        let locale = Locale::new("en");
+        let connected = vec![Source { id: "old".into(), label: "old".into(), usage: None }];
+        let (data, _) = project(&locale, vec![task("old", "open", 1, false)], &connected, 2, NOW);
+        assert_eq!(data.tasks.len(), 1);
+        assert!(data.available && !data.note.is_empty());
+        assert_eq!(data.tokens, "–");
+        let (data, _) = project(&locale, vec![task("old", "stale", 1, false)], &[], 2, NOW);
+        assert!(!data.available && data.tasks.is_empty() && data.quotas.is_empty());
+        assert_eq!(data.tokens, "–");
+        let zero = vec![source("one", &[], 0.0)];
+        let (data, _) = project(&locale, vec![], &zero, 1, NOW);
+        assert_eq!(data.tokens, "0");
+        assert_eq!(data.quotas[0].used, Some(0));
+    }
+
+    #[test]
+    fn midnight_time_zones_share_revocation_and_quota_expiration() {
+        let l = Locale::new("en");
+        let mut sources = [source("one", &[("A", 600)], 91.0), source("two", &[("B", 400)], 23.0)];
+        let other = sources[1].usage.as_mut().unwrap();
+        other.time_zone = "UTC".into();
+        other.quotas[0].resets_at = Some(NOW);
+        let (data, _) = project(&l, vec![], &sources, 2, NOW);
+        assert_eq!(data.tokens, "600");
+        assert_eq!(data.separate[0].1, "400");
+        assert_eq!(data.quotas[1].used, None);
+        let other = sources[1].usage.as_mut().unwrap();
+        other.quota_state = "private".into();
+        other.quotas.clear();
+        other.today_until = NOW;
+        let (data, _) = project(&l, vec![], &sources, 2, NOW);
+        assert!(data.separate.is_empty() && !data.note.is_empty());
+        assert_eq!(data.quotas.len(), 1);
+        assert_eq!(data.quota_note, l.get("companion.preview.somePrivate"));
+        let first = sources[0].usage.as_mut().unwrap();
+        first.quotas[0].measured_at = NOW - STALE;
+        let mut duplicate = first.quotas[0].clone();
+        duplicate.measured_at -= 10;
+        duplicate.used_percent = 55.;
+        first.quotas.push(duplicate);
+        let (data, _) = project(&l, vec![], &sources, 2, NOW);
+        assert_eq!(data.quotas.len(), 1);
+        assert_eq!(data.quotas[0].used, Some(91));
+        assert_eq!(data.quota_note, l.get("companion.preview.stale"));
+        let (data, _) = project(&l, vec![], &sources, 2, NOW + EXPIRED - STALE);
+        assert_eq!(data.quotas[0].used, None);
+    }
+
+    #[test]
+    fn optional_labels_do_not_relay_paths_multiline_prompts_or_identifiers() {
+        for name in [
+            "",
+            "root:/test",
+            "/Users/dev/name",
+            r"C:\folder",
+            "a@b.dev",
+            "one\ntwo",
+            "authorization=secret",
+            "123456789012345678901234567890",
+            "Bearer sk-12345678901234567890",
+            "eyJabcd1234.tokenFake.abc",
+            "abc\u{202e}xyz",
+        ] {
+            assert_eq!(short(name), None);
+        }
+        assert_eq!(short("  Readable title  ").as_deref(), Some("Readable title"));
+    }
+}

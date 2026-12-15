@@ -20,16 +20,22 @@
 //! Locks: the companion's state lock is never held while the view's is taken (the shell model reads [`frame_model`] with the view
 //! locked), and the overlay's lock is taken before the state's.
 
+mod results;
+pub(crate) use results::still_current as result_still_current;
+mod summary;
+
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use mighty_companion::card::{CompanionCard, CompanionOption, CompanionRequest};
-use mighty_companion::follow::{self, Agent, Follower};
+use mighty_companion::follow::{self, Agent, Follower, Panel};
 use mighty_companion::pet::CompanionPet;
 use mighty_companion::prefs::{self, CompanionPreferences};
+use mighty_companion::preview::{self, Page};
 use mighty_companion::progress::CompanionProgress;
 use mighty_companion::scene::{PROGRESS_FOLD, TASK_FOLD};
 use mighty_companion::{Companion, CompanionAction, bubble};
@@ -71,6 +77,13 @@ pub struct State {
     pub loaded: Option<String>,
     pub error: Option<String>,
     follower: Follower,
+    revision: u64,
+    page: Page,
+    targets: Vec<summary::Target>,
+    results: results::Cache,
+    selection: Option<results::Selection>,
+    result_count: usize,
+    notice: Option<String>,
     /// Where the user is in each question the bubble answers itself, by request key, with the input it was made for.
     drafts: HashMap<String, (String, QuestionnaireProgress)>,
     /// The requests seen waiting, oldest first (C#'s `companionPermissions`).
@@ -88,6 +101,17 @@ pub struct State {
     busy: usize,
     theme: String,
     row: i32,
+}
+
+impl State {
+    fn clear_preview(&mut self) {
+        self.page = Page::Summary;
+        self.targets.clear();
+        self.results = results::Cache::default();
+        self.selection = None;
+        self.result_count = 0;
+        self.notice = None;
+    }
 }
 
 /// The pet's window and its overlay while it stands.
@@ -202,12 +226,7 @@ pub fn start(host: &Arc<Host>, platform: &Platform, surfaces: Arc<dyn SurfaceFac
     let _ = platform;
     let preferences = prefs::load(&host.data_dir);
     let companion = Arc::new(CompanionApp {
-        state: Mutex::new(State {
-            follower: Follower::new(preferences.shows_task),
-            prefs: preferences,
-            system_motion: true,
-            ..State::default()
-        }),
+        state: Mutex::new(State { prefs: preferences, system_motion: true, ..State::default() }),
         overlay: Mutex::new(None),
         surfaces: Mutex::new(Some(surfaces)),
         generation: AtomicU64::new(0),
@@ -296,6 +315,12 @@ pub fn shutdown(host: &Host) {
 
 fn close_overlay(companion: &CompanionApp) {
     let taken = lock(&companion.overlay).take();
+    {
+        let mut state = lock(&companion.state);
+        state.clear_preview();
+        state.card_key = None;
+        state.revision = state.revision.wrapping_add(1);
+    }
     if let Some(overlay) = taken {
         let _ = overlay.window.close();
     }
@@ -407,8 +432,17 @@ pub async fn reload(host: &Arc<Host>) {
                         action
                     };
                     if let Some(action) = action {
-                        let host = host.clone();
-                        tauri::async_runtime::spawn(async move { act(&host, action).await });
+                        // Apply panel gestures in input order. In particular a double click is two individual releases.
+                        // Actual answers and file loads can wait on I/O, so keep those off the pointer loop.
+                        if matches!(&action, CompanionAction::Act { action, .. } if matches!(action.as_str(), "toggle" | preview::CLOSE | "previous" | "next" | "pending" | PROGRESS_FOLD | TASK_FOLD)
+                            || (action.starts_with("preview-") && action != preview::OPEN))
+                        {
+                            act(&host, action).await;
+                            draw(&host);
+                        } else {
+                            let host = host.clone();
+                            tauri::async_runtime::spawn(async move { act(&host, action).await });
+                        }
                     }
                 }
             });
@@ -477,30 +511,58 @@ fn requests_of(host: &Host, snapshot: &AppSnapshot) -> HashMap<String, Vec<ToolP
         .collect()
 }
 
-/// C# `RefreshCompanion`: the agent followed, its card and whether its bubble shows, and the status bar's count.
+/// MC-421: a mirrored request can precede its detail, and Antigravity confirms in the main pane.
+/// Only the pane's own UI can act on these. The pet offers navigation, never a synthetic permission.
+fn focus_requests(host: &Host, agents: &[&Arc<RunSession>]) -> HashMap<String, String> {
+    let runs = host.runs();
+    let desk = crate::mirror::desk();
+    agents
+        .iter()
+        .filter_map(|pane| {
+            if let Some(card) = runs.as_ref().and_then(|r| r.service.antigravity_card(pane.id())) {
+                return Some((pane.id().into(), card.id));
+            }
+            let pending = pane.mirror.as_ref().and_then(|_| desk.as_ref()?.counts(pane.id()))?.pending;
+            (pending > 0).then(|| (pane.id().into(), "mirror".into()))
+        })
+        .collect()
+}
+
+fn live_agent(pane: &RunSession) -> bool {
+    pane.kind() == "claude" && pane.mirror.as_ref().is_none_or(|m| crate::glance::live(&m.connection_id))
+}
+
+/// C# RefreshCompanion with a temporary request layer above the user's progress or preview.
 pub fn refresh(host: &Host) {
     let Some(companion) = app(host) else { return };
     let snapshot = host.view().snapshot.clone();
     let requests = requests_of(host, &snapshot);
-    let agents: Vec<&Arc<RunSession>> = snapshot.sessions().iter().filter(|s| s.kind() == "claude").collect();
-    let none: Vec<ToolPermissionRequest> = vec![];
-    let statuses: Vec<String> = agents.iter().map(|s| status_of(s, requests.get(s.id()).unwrap_or(&none))).collect();
+    let agents: Vec<_> = snapshot.sessions().iter().filter(|s| live_agent(s)).collect();
+    let focus = focus_requests(host, &agents);
+    let statuses: Vec<String> = agents
+        .iter()
+        .map(|s| if focus.contains_key(s.id()) { "waiting".into() } else { status_of(s, requests.get(s.id()).map_or(&[], Vec::as_slice)) })
+        .collect();
     let now = companion.now();
-    let standing = lock(&companion.overlay).is_some();
-    let (card, visible, progress_pane) = {
+    let (standing, visible_desktop) = {
+        let overlay = lock(&companion.overlay);
+        (overlay.is_some(), overlay.as_ref().is_some_and(|o| o.window.visible()))
+    };
+    let (mut card, visible, progress_pane, preview_source, revision) = {
         let mut state = lock(&companion.state);
         let next_busy = statuses.iter().filter(|s| busy(s)).count();
         if state.busy != next_busy {
             state.busy = next_busy;
             host.shell_dirty();
         }
-        // The drafts and the error of requests seen waiting that wait no longer are let go (C# `ReceiveCompanionPermission`); a draft of
-        // a request the companion never saw waiting (the smoke's own) is the caller's to let go.
-        // New ones are taken in the panes' order, each pane's oldest first (review M4).
-        let mut listed: Vec<(String, String)> = Vec::new();
+        // New requests enter in pane order, each pane's oldest first. A draft is bound to its request key.
+        let mut listed = Vec::new();
         for session in &agents {
             for request in requests.get(session.id()).into_iter().flatten() {
                 listed.push((follow::permission_key(&request.run_id, &request.id), request.run_id.clone()));
+            }
+            if let Some(id) = focus.get(session.id()).filter(|_| !requests.contains_key(session.id())) {
+                listed.push((follow::permission_key(session.id(), id), session.id().into()));
             }
         }
         for key in state.waiting.observe(&listed) {
@@ -508,13 +570,13 @@ pub fn refresh(host: &Host) {
             if state.request_error.as_ref().is_some_and(|(k, _)| *k == key) {
                 state.request_error = None;
             }
-            // An answered plan stays marked until it left the panes' requests (review L7: a remote pane's answer takes a round trip).
             if state.plan_sending.as_deref() == Some(key.as_str()) {
                 state.plan_sending = None;
             }
         }
-        // With no pet on the desktop nothing more is decided (C# MainWindow.Companion.cs:145): the count above is the status bar's.
+        state.revision = state.revision.wrapping_add(1);
         if !standing || !state.prefs.enabled {
+            state.clear_preview();
             return;
         }
         let followed_agents: Vec<Agent> = agents
@@ -529,43 +591,115 @@ pub fn refresh(host: &Host) {
             })
             .collect();
         let shows_task = state.prefs.shows_task;
-        let followed = state.follower.refresh(&followed_agents, shows_task, now);
+        let requesting = state.waiting.panes();
+        let followed = state.follower.refresh_with_requests(&followed_agents, &requesting, shows_task, now);
+        let interrupted = !requesting.is_empty();
         state.row = followed.row;
-        state.shown = followed.shown.clone();
-        let current = followed.shown.as_deref().and_then(|id| snapshot.session(id)).cloned();
+        let active = busy(&followed.status) || followed.celebrating || followed.status == "error" || interrupted;
+        let current = followed.shown.as_deref().filter(|_| active).and_then(|id| snapshot.session(id)).cloned();
+        state.shown = current.as_ref().map(|c| c.id().to_string());
         let permission = current.as_ref().and_then(|c| requests.get(c.id())).and_then(|r| r.first()).cloned();
-        let key = follow::card_key(
+        let mut key = follow::card_key(
             permission.as_ref().map(|p| (p.run_id.as_str(), p.id.as_str(), p.tool_name.as_str(), p.input_json.as_str())),
-            followed.shown.as_deref(),
+            state.shown.as_deref(),
         );
-        state.card_key = Some(key.clone());
-        state.presented = permission.clone();
-        let pending = requests.keys().any(|run| Some(run.as_str()) != followed.shown.as_deref() && followed.active.contains(run));
-        let card = card(
-            host,
-            &mut state,
-            &snapshot,
-            key,
-            current.as_deref(),
-            &followed.status,
-            permission.as_ref(),
-            followed.position,
-            followed.count,
-            pending,
-        );
-        let visible = current.is_some() && (permission.is_some() || followed.bubble && shows_task);
-        let progress_pane = current.filter(|_| permission.is_none() && followed.bubble && shows_task).map(|pane| {
+        let focus_only = interrupted && permission.is_none();
+        if focus_only {
+            key = follow::permission_key(&key, focus.get(&key).map_or("focus", String::as_str));
+        }
+        state.presented = permission;
+        if followed.panel != Panel::Preview || !visible_desktop {
+            state.clear_preview();
+        }
+        let showing_preview = visible_desktop && !interrupted && followed.panel == Panel::Preview;
+        let preview_source = showing_preview.then(|| (state.follower.preview_source().map(str::to_string), state.prefs.preview_details));
+        let visible = visible_desktop && (interrupted || followed.panel != Panel::Closed);
+        let mut card = if visible && !showing_preview {
+            let permission = state.presented.clone();
+            let mut card = card(
+                host,
+                &mut state,
+                &snapshot,
+                key,
+                current.as_deref(),
+                if active { &followed.status } else { "idle" },
+                permission.as_ref(),
+                followed.position,
+                followed.count,
+                false,
+            );
+            if focus_only {
+                card.approval = Some(CompanionRequest {
+                    title: host.locale.get("companion.approval.title"),
+                    origin: card.title.clone(),
+                    detail: host.locale.get("companion.preview.review"),
+                    buttons: vec![bubble::BubbleButton {
+                        id: bubble::OPEN.into(),
+                        prominent: true,
+                        label: host.locale.get("companion.preview.open"),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                });
+            } else if current.is_none() {
+                card.title = host.locale.get("companion.preview.idle");
+            }
+            card
+        } else {
+            CompanionCard { key, light: snapshot.theme() == "light", ..Default::default() }
+        };
+        let progress_pane = current.filter(|_| visible && !interrupted && !showing_preview).map(|pane| {
             let waiting = background_wait(&pane, &followed.status);
             (pane, waiting)
         });
-        let card = CompanionCard { progress_collapsed: state.prefs.progress_folded(), task_collapsed: state.prefs.task_folded(), ..card };
-        (card, visible, progress_pane)
+        if !showing_preview {
+            card.progress_collapsed = state.prefs.progress_folded();
+            card.task_collapsed = state.prefs.task_folded();
+        }
+        if !state.prefs.preview_details {
+            state.results = results::Cache::default();
+            state.selection = None;
+        }
+        (card, visible, progress_pane, preview_source, state.revision)
     };
-    // The progress card over the task bubble: the newest request of the pane it shows, read with the state's lock let go.
-    let card = CompanionCard { progress: progress_pane.and_then(|(pane, waiting)| progress_of(host, &pane, waiting)), ..card };
+
+    // These readers may acquire the view or run lock. Never call them under the companion lock.
+    card.progress = progress_pane.and_then(|(pane, waiting)| progress_of(host, &pane, waiting));
+    if let Some((source, details)) = preview_source {
+        let (mut data, targets) = summary::read(host, &snapshot, details, &[]);
+        let input = if details { results::input(&snapshot, source.as_deref()) } else { None };
+        let mut state = lock(&companion.state);
+        if state.revision != revision || details != state.prefs.preview_details {
+            return;
+        }
+        data.page = state.page;
+        state.results.show(host, &companion, input, &mut data, details);
+        if let Some(note) = &state.notice {
+            data.note.clone_from(note);
+        }
+        state.page = data.page;
+        state.selection = state.results.selected(data.page);
+        state.result_count = data.results.len();
+        state.targets = targets;
+        // A release after a row reorder or page change cannot activate the new item at the same position.
+        let mut hash = DefaultHasher::new();
+        (data.page, &state.targets, &state.selection, details, &data.results).hash(&mut hash);
+        card.key = format!("preview-{:x}", hash.finish());
+        card.preview = Some(Arc::new(data));
+    }
     let mut overlay = lock(&companion.overlay);
-    if let Some(standing) = overlay.as_mut() {
-        standing.companion.set_card(Some(card), visible);
+    let Some(standing) = overlay.as_mut() else { return };
+    {
+        let mut state = lock(&companion.state);
+        if state.revision != revision {
+            return;
+        }
+        state.card_key = Some(card.key.clone());
+    }
+    standing.companion.set_card(Some(card), visible);
+    if !visible_desktop && standing.shown {
+        // Replace the last frame (including any thumbnail) once at lock time. Subsequent unseen ticks are idle.
+        present(standing);
     }
 }
 
@@ -651,6 +785,7 @@ fn card(
         progress: None,
         progress_collapsed: false,
         task_collapsed: false,
+        preview: None,
     }
 }
 
@@ -821,18 +956,55 @@ async fn press(host: &Arc<Host>, companion: &Arc<CompanionApp>, key: &str, actio
             close_overlay(companion);
             return;
         }
-        "toggle" => {
-            let turned_on = {
+        "toggle" | preview::CLOSE => {
+            let active = host.view().snapshot.active_session_id.clone();
+            {
                 let mut state = lock(&companion.state);
-                let shows_task = state.prefs.shows_task;
-                let on = state.follower.toggle(shows_task);
-                if on {
-                    state.prefs.shows_task = true;
+                if action == "toggle" {
+                    let source = state.shown.clone().or(active);
+                    state.follower.advance_from(source.as_deref());
+                } else {
+                    state.follower.close();
                 }
-                on
+                if state.follower.panel() != Panel::Preview {
+                    state.clear_preview();
+                }
+            }
+            refresh(host);
+            return;
+        }
+        action if action.starts_with("preview-") => {
+            let (page, target, selection) = {
+                let mut state = lock(&companion.state);
+                if !state.waiting.panes().is_empty() || state.follower.panel() != Panel::Preview || state.card_key.as_deref() != Some(key) {
+                    return;
+                }
+                state.notice = None;
+                let target =
+                    action.strip_prefix(preview::TASK).and_then(|n| n.parse::<usize>().ok()).and_then(|i| state.targets.get(i)).cloned();
+                let selection = state.selection.clone();
+                if let Some(next) = state.page.next(action, state.result_count) {
+                    state.page = next;
+                }
+                (state.page, target, selection)
             };
-            if turned_on {
-                save(host, companion);
+            if let Some(target) = target.filter(|_| matches!(page, Page::Summary | Page::Tasks)) {
+                if !target.activate(host) {
+                    let mut state = lock(&companion.state);
+                    state.page = Page::Tasks;
+                    state.notice = Some(host.locale.get("companion.preview.ended"));
+                }
+            } else if action == preview::OPEN
+                && matches!(page, Page::Results { .. })
+                && let Some(selected) = selection
+                && !results::open(host, companion, key, selected).await
+            {
+                let mut state = lock(&companion.state);
+                if state.card_key.as_deref() == Some(key) {
+                    state.page = Page::Summary;
+                    state.results = results::Cache::default();
+                    state.notice = Some(host.locale.get("companion.preview.gone"));
+                }
             }
             refresh(host);
             return;
@@ -859,25 +1031,13 @@ async fn press(host: &Arc<Host>, companion: &Arc<CompanionApp>, key: &str, actio
             refresh(host);
             return;
         }
-        "pending" => {
-            {
-                let mut state = lock(&companion.state);
-                let requesting = state.waiting.panes();
-                state.follower.pin_pending(&requesting);
-            }
-            refresh(host);
-            return;
-        }
-        "previous" | "next" => {
+        "pending" | "previous" | "next" => {
             let snapshot = host.view().snapshot.clone();
-            let requests = requests_of(host, &snapshot);
-            let pages: Vec<String> = snapshot
-                .sessions()
-                .iter()
-                .filter(|s| s.kind() == "claude" && (busy(s.status()) || requests.contains_key(s.id())))
-                .map(|s| s.id().to_string())
-                .collect();
-            lock(&companion.state).follower.page(&pages, if action == "next" { 1 } else { -1 });
+            let mut pages = lock(&companion.state).waiting.panes();
+            if pages.is_empty() {
+                pages = snapshot.sessions().iter().filter(|s| live_agent(s) && busy(s.status())).map(|s| s.id().to_string()).collect();
+            }
+            lock(&companion.state).follower.page(&pages, if action == "previous" { -1 } else { 1 });
             refresh(host);
             return;
         }

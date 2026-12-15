@@ -361,7 +361,7 @@ async fn file_preview(files: Arc<Files>, locale: Locale, root: String, path: Str
 }
 
 /// Enough for a 240-point tile on a high-density screen. The original stays on disk until the link is opened.
-fn answer_thumbnail(bytes: &[u8], vector: bool) -> Option<Vec<u8>> {
+pub(crate) fn answer_thumbnail(bytes: &[u8], vector: bool) -> Option<Vec<u8>> {
     const EDGE: u32 = 480;
     if vector {
         return raster::svg_png(bytes, EDGE, false).ok().map(|drawing| drawing.png);
@@ -1146,11 +1146,27 @@ pub fn register(methods: &mut Registry) {
         Ok(answer.flatten().unwrap_or(Value::Null))
     });
     methods.add("referencePreview", |host: Arc<Host>, args| async move {
-        let Some(root) = reference_root(&host.view(), &args) else { return Ok(Value::Null) };
+        let origin = text(&args, "petOrigin");
+        let root = {
+            let view = host.view();
+            if let Some(origin) = origin
+                && !crate::companion::result_still_current(&view.snapshot, text(&args, "paneId").unwrap_or_default(), origin)
+            {
+                return Ok(json!({"found": false}));
+            }
+            let Some(root) = reference_root(&view, &args) else { return Ok(Value::Null) };
+            root
+        };
         let Some(path) = path_arg(&args) else { return Ok(Value::Null) };
         let line = number(&args, "line").filter(|n| n.fract() == 0.0 && *n > 0.0 && *n <= i32::MAX as f64).map(|n| n as i32);
         let resolving = root.clone();
-        let target = tauri::async_runtime::spawn_blocking(move || reference::resolve(&path, &resolving, line)).await.ok().flatten();
+        let exact = origin.is_some();
+        let target = tauri::async_runtime::spawn_blocking(move || {
+            if exact { reference::resolve_exact(&path, &resolving) } else { reference::resolve(&path, &resolving, line) }
+        })
+        .await
+        .ok()
+        .flatten();
         let Some(target) = target else { return Ok(json!({"found": false})) };
         let files = state(&host)?;
         let preview = file_preview(files, host.locale, root, target.relative_path.clone()).await;

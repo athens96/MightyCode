@@ -390,7 +390,7 @@ fn sees(allowed: Option<&[String]>, workspace: &str) -> bool {
 }
 
 /// What a bot's pane says now.
-fn facts(host: &Host, snapshot: &AppSnapshot, pane: &str, now: DateTimeOffset) -> Option<PaneFacts> {
+pub(crate) fn facts(host: &Host, snapshot: &AppSnapshot, pane: &str, now: DateTimeOffset) -> Option<PaneFacts> {
     let session = snapshot.session(pane)?;
     let info = pane_info(&host.locale, session, Attention::default(), now);
     let asks = host.runs().is_some_and(|r| r.service.pending_permissions(pane).iter().any(|p| p.state == "pending"))
