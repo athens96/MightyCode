@@ -14,8 +14,16 @@ section: layout
 选择目标，输入或口述请求，然后手动发送。即使已允许调用工具，打开网页或操作应用前仍需确认目标和操作。结果会交给当前对话中的智能体。有名称的对话也可以直接发起请求。定时、循环、远程和委派任务无法使用此功能。
 
 - 在 **{{ui:jarvis.computer.web}}** 中输入公开 HTTPS 网址，要求“总结最近的变化并注明来源”。每个页面均需确认，使用未登录的临时浏览器打开。
+- 在 **{{ui:computerUse.chat.test}}** 中输入[开发服务器网址](#web-test)，说明操作和预期结果。例如，“在搜索框中输入‘首尔’，点击搜索按钮，检查是否出现‘搜索结果’”。
 - 在 **{{ui:jarvis.computer.app}}** 中选择计算器，要求“打开并读取当前显示的数值”。打开、读取和操作前均需确认。应用和 KakaoTalk 需要 Cua Driver。请自行设置系统权限。
 - 在 **{{ui:jarvis.computer.chat}}** 中输入准确的聊天名称，要求“总结可见消息并只起草回复”。打开聊天可能会标记为已读。发送前需要单独确认聊天名称和正文。如果无法确定聊天或读取内容，请自行打开。发送结果不明时，请先在应用中确认。
+
+### 在开发服务器上测试网页应用 {#web-test}
+
+1. 在桌面应用中，使用当前工作区的[运行动作或分配的端口](delegation.md#mighty-yaml)启动开发服务器。
+2. 在本地 Codex 或 Claude 对话中选择 **{{ui:jarvis.computer.title}} → {{ui:computerUse.chat.test}}**。确认检测到的网址，或手动输入网址，例如 `http://localhost:41000/search`。只支持主机为 `localhost`、`127.0.0.1` 或 `[::1]` 的 HTTP 或 HTTPS 网址。请勿包含登录信息或令牌。
+3. 如有工具缺失，请打开 **{{ui:settings.settingsWindowTitle}} → {{ui:settings.components.sectionTitle}}** [安装所需工具](settings.md#computer-use)。关闭设置后会重新检查工具状态。如果安装稍后才完成，请点击 **{{ui:guidedPanel.recheckButton}}**。
+4. 手动发送测试请求，确认网址和步骤。Playwright 使用临时浏览器配置读取页面、填写字段、点击控件并检查可见文字。每次最多执行 12 步，遇到第一个失败步骤即停止。不支持跨源跳转或输入密码。
 
 ## 侧边栏 {#sidebar}
 侧边栏从上到下依次是：
