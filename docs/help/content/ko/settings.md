@@ -307,7 +307,7 @@ triggers:
 | agent-browser (브라우저, 기본) | 브라우저 | 없음 | 없음 | Apache-2.0 |
 | playwright-cli (브라우저, 대안) | 브라우저 | 없음 | 없음 | Apache-2.0 |
 
-[{{ui:computerUse.chat.test}}](layout.md#web-test)를 쓰려면 **{{ui:settings.components.groupTools}}**에서 **{{ui:computerUse.item.playwrightCli.title}}**의 **{{ui:settings.components.installButton}}** 단추를 누르세요. 공식 스킬도 함께 설치되며 테스트는 이 CLI에 포함된 Playwright를 사용합니다. Node.js가 없다는 안내가 나오면 **{{ui:setup.item.node.title}}**도 설치하세요.
+[{{ui:computerUse.chat.test}}](layout.md#web-test)를 쓰려면 **{{ui:settings.components.groupTools}}**에서 **{{ui:computerUse.item.playwrightCli.title}}**의 **{{ui:settings.components.installButton}}** 단추를 누르세요. 공식 스킬도 함께 설치되며 테스트는 이 CLI에 포함된 Playwright를 사용합니다. Node.js 20 이상이 필요합니다. 설치 또는 업데이트가 필요하면 **{{ui:setup.item.node.title}}**를 선택하세요.
 
 - {{platform:mac}} Chrome for Testing이 없으면 **{{ui:computerUse.item.agentBrowser.title}}** 항목을 설치하세요. 이미 설치된 경우 **{{ui:settings.components.filterAll}}**를 선택하고 해당 줄을 펼쳐 **{{ui:setup.button.update}}**를 누르세요.
 - {{platform:windows}} 설치된 Microsoft Edge나 Chrome을 새 프로필로 실행합니다.

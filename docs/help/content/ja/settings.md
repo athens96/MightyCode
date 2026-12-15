@@ -307,7 +307,7 @@ triggers:
 | agent-browser（ブラウザ・既定） | ブラウザ | なし | なし | Apache-2.0 |
 | playwright-cli（ブラウザ・代替） | ブラウザ | なし | なし | Apache-2.0 |
 
-[{{ui:computerUse.chat.test}}](layout.md#web-test) を使うには、**{{ui:settings.components.groupTools}}** の **{{ui:computerUse.item.playwrightCli.title}}** で **{{ui:settings.components.installButton}}** を押します。公式スキルも一緒にインストールされ、テストにはこの CLI に付属する Playwright を使います。Node.js が見つからない場合は **{{ui:setup.item.node.title}}** もインストールしてください。
+[{{ui:computerUse.chat.test}}](layout.md#web-test) を使うには、**{{ui:settings.components.groupTools}}** の **{{ui:computerUse.item.playwrightCli.title}}** で **{{ui:settings.components.installButton}}** を押します。公式スキルも一緒にインストールされ、テストにはこの CLI に付属する Playwright を使います。Node.js 20 以降が必要です。インストールまたは更新するには **{{ui:setup.item.node.title}}** を選択してください。
 
 - {{platform:mac}} Chrome for Testing がない場合は **{{ui:computerUse.item.agentBrowser.title}}** をインストールしてください。導入済みなら **{{ui:settings.components.filterAll}}** を選び、該当する行を開いて **{{ui:setup.button.update}}** を押します。
 - {{platform:windows}} インストール済みの Microsoft Edge または Chrome を新しいプロファイルで起動します。

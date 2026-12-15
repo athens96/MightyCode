@@ -307,7 +307,7 @@ triggers:
 | agent-browser（浏览器，默认） | 浏览器 | 无 | 无 | Apache-2.0 |
 | playwright-cli（浏览器，备选） | 浏览器 | 无 | 无 | Apache-2.0 |
 
-要使用[{{ui:computerUse.chat.test}}](layout.md#web-test)，请在 **{{ui:settings.components.groupTools}}** 中找到 **{{ui:computerUse.item.playwrightCli.title}}**，点击 **{{ui:settings.components.installButton}}**。系统会同时安装官方技能。测试使用此 CLI 随附的 Playwright。如果对话提示缺少 Node.js，请一并安装 **{{ui:setup.item.node.title}}**。
+要使用[{{ui:computerUse.chat.test}}](layout.md#web-test)，请在 **{{ui:settings.components.groupTools}}** 中找到 **{{ui:computerUse.item.playwrightCli.title}}**，点击 **{{ui:settings.components.installButton}}**。系统会同时安装官方技能。测试使用此 CLI 随附的 Playwright。测试需要 Node.js 20 或更高版本。请选择 **{{ui:setup.item.node.title}}** 进行安装或更新。
 
 - {{platform:mac}} 如果缺少 Chrome for Testing，请安装 **{{ui:computerUse.item.agentBrowser.title}}**。如果已安装 agent-browser，请选择 **{{ui:settings.components.filterAll}}**，展开对应行并点击 **{{ui:setup.button.update}}**。
 - {{platform:windows}} 测试会使用全新的配置文件启动已安装的 Microsoft Edge 或 Chrome。

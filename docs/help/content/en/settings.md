@@ -307,7 +307,7 @@ The {{ui:settings.components.groupTools}} group holds four public tools that let
 | agent-browser (browser, default) | a browser | none | none | Apache-2.0 |
 | playwright-cli (browser, alternative) | a browser | none | none | Apache-2.0 |
 
-To use [{{ui:computerUse.chat.test}}](layout.md#web-test), find **{{ui:computerUse.item.playwrightCli.title}}** under **{{ui:settings.components.groupTools}}** and select **{{ui:settings.components.installButton}}**. This installs the official skill. Tests run with the Playwright library included in the CLI. If the chat reports that Node.js is missing, install **{{ui:setup.item.node.title}}** too.
+To use [{{ui:computerUse.chat.test}}](layout.md#web-test), find **{{ui:computerUse.item.playwrightCli.title}}** under **{{ui:settings.components.groupTools}}** and select **{{ui:settings.components.installButton}}**. This installs the official skill. Tests run with the Playwright library included in the CLI. Tests require Node.js 20 or later. Select **{{ui:setup.item.node.title}}** to install or update it.
 
 - {{platform:mac}} Install **{{ui:computerUse.item.agentBrowser.title}}** to get Chrome for Testing. If agent-browser is already installed, choose **{{ui:settings.components.filterAll}}**, expand its row and select **{{ui:setup.button.update}}**.
 - {{platform:windows}} Tests use an installed copy of Microsoft Edge or Chrome with a fresh profile.

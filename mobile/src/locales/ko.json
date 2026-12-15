@@ -6066,7 +6066,7 @@
   "computerUse.chat.testReady": "Playwright 준비됨 · 실행 전에 주소와 테스트 단계를 확인합니다.",
   "computerUse.chat.testRequest": "Playwright 준비됨 · 이 워크스페이스의 개발 서버 주소와 테스트 내용을 입력하세요.",
   "computerUse.chat.testInvalid": "로그인 정보와 토큰 없이 localhost, 127.0.0.1 또는 [::1]의 HTTP(S) 주소를 입력하세요.",
-  "computerUse.chat.testNode": "Node.js를 설치한 뒤 다시 확인하세요.",
+  "computerUse.chat.testNode": "Node.js 20 이상을 설치하거나 업데이트한 뒤 다시 확인하세요.",
   "computerUse.chat.testPlaywright": "playwright-cli를 설치하거나 업데이트하세요. 공식 스킬도 함께 설치됩니다.",
   "computerUse.chat.testBrowserMac": "agent-browser를 설치하거나 업데이트해 Chrome for Testing을 받으세요.",
   "computerUse.chat.testBrowserWindows": "Chrome 또는 Edge를 설치한 뒤 다시 확인하세요.",

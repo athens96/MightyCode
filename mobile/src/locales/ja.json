@@ -6066,7 +6066,7 @@
   "computerUse.chat.testReady": "Playwright の準備ができました。実行前に URL と手順を確認してください。",
   "computerUse.chat.testRequest": "Playwright の準備ができました。このワークスペースの開発サーバーの URL とテスト内容を入力してください。",
   "computerUse.chat.testInvalid": "localhost、127.0.0.1、[::1] の HTTP または HTTPS の URL を、認証情報やトークンを含めずに入力してください。",
-  "computerUse.chat.testNode": "Node.js をインストールしてから再確認してください。",
+  "computerUse.chat.testNode": "Node.js 20 以降をインストールまたは更新してから再確認してください。",
   "computerUse.chat.testPlaywright": "playwright-cli をインストールまたは更新してください。公式スキルも一緒にインストールされます。",
   "computerUse.chat.testBrowserMac": "agent-browser をインストールまたは更新して Chrome for Testing を入手してください。",
   "computerUse.chat.testBrowserWindows": "Chrome または Edge をインストールしてから再確認してください。",

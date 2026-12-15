@@ -6066,7 +6066,7 @@
   "computerUse.chat.testReady": "Playwright 已就绪。运行前请确认网址和测试步骤。",
   "computerUse.chat.testRequest": "Playwright 已就绪。请输入当前工作区的开发服务器网址和测试内容。",
   "computerUse.chat.testInvalid": "请输入主机为 localhost、127.0.0.1 或 [::1] 的 HTTP 或 HTTPS 网址，且不要包含登录信息或令牌。",
-  "computerUse.chat.testNode": "请安装 Node.js 后重新检查。",
+  "computerUse.chat.testNode": "请安装 Node.js 20 或更高版本，然后重新检查。",
   "computerUse.chat.testPlaywright": "请安装或更新 playwright-cli，系统会同时安装官方技能。",
   "computerUse.chat.testBrowserMac": "请安装或更新 agent-browser 以获取 Chrome for Testing。",
   "computerUse.chat.testBrowserWindows": "请安装 Chrome 或 Edge 后重新检查。",
