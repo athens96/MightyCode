@@ -226,7 +226,7 @@ fn write_manifest(path: &Path, program: &Path) -> Result<(), String> {
 pub type BrowserState = (Browser, bool, bool);
 
 /// Each browser's state on the Mac under `home`: found (its folder is there) and connected (our manifest is there).
-#[cfg(any(not(windows), test))]
+#[cfg(not(windows))]
 pub fn mac_state(home: &Path, program: &Path) -> Vec<BrowserState> {
     pure::mac_manifest_folders(home)
         .into_iter()
@@ -238,7 +238,7 @@ pub fn mac_state(home: &Path, program: &Path) -> Vec<BrowserState> {
 }
 
 /// The manifests written for every browser found on the Mac under `home`: how many, or the first error.
-#[cfg(any(not(windows), test))]
+#[cfg(not(windows))]
 pub fn install_mac(home: &Path, program: &Path) -> Result<usize, String> {
     let mut written = 0;
     for (browser, folder) in pure::mac_manifest_folders(home) {
@@ -571,6 +571,7 @@ mod tests {
 
     /// The Mac's manifests go only to the browsers found, each naming the program by its absolute path and our extension alone.
     #[test]
+    #[cfg(not(windows))]
     fn the_mac_manifests_go_to_the_browsers_found() {
         let home = temp("home");
         let program = Path::new("/Applications/Mighty Code.app/Contents/MacOS/MightyCode");
