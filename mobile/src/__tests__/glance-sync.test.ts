@@ -301,4 +301,19 @@ describe('widget titles', () => {
     expect(tasks.find((t) => t.id === 'pane-child')?.widgetTitle).toBeUndefined();
     expect(tasks.find((t) => t.id === 'pane-approval')?.widgetTitle).toBe('Tests');
   });
+
+  it('never names a usage-limit continuation or a loop by the goal its fixed title carries', () => {
+    const base = host();
+    const continued = pane('pane-next', {
+      title: 'Review my proposed salary raise (Codex)', titleMode: 'fixed',
+      continuedFrom: { paneId: 'pane-app', title: 'Review my proposed salary raise' },
+    });
+    const looping = pane('pane-loop', { title: 'Loop · Fix the salary sheet', titleMode: 'fixed' });
+    const loops = parseLoops({ enabled: true, loops: [{ id: 'l', paneId: 'pane-loop', workspaceId: 'team', state: 'running' }] });
+    const tasks = hostTasks({ ...base, loops, state: { ...base.state!, sessions: [...base.state!.sessions, continued, looping] } });
+    expect(tasks.find((t) => t.id === 'pane-next')?.widgetTitle).toBeUndefined();
+    const loopRow = tasks.find((t) => t.kind === 'loop');
+    expect(loopRow?.id).toBe('l');
+    expect(loopRow?.widgetTitle).toBeUndefined();
+  });
 });

@@ -42,13 +42,22 @@ export function parseGlanceUsage(raw: unknown, now = Date.now()): GlanceUsage | 
   const clean: GlanceUsage = { version, day, timeZone, measuredAt, todayUntil, models: [], quotaState, quotas: [] };
   const seen = new Set<string>();
   for (const row of models) {
-    if (!row || !PROVIDERS.has(row.provider) || !text(row.model, 80) || !safeLabel(row.model) ||
-        !/^[A-Za-z0-9][A-Za-z0-9._+ -]*(?:\/[A-Za-z0-9._+ -]+)?$/.test(row.model) || row.model.includes('..') ||
-        !Number.isSafeInteger(row.tokens) || row.tokens < 0) return;
-    const key = row.provider + '|' + row.model;
-    if (seen.has(key)) return;
+    if (!row || !PROVIDERS.has(row.provider) || !Number.isSafeInteger(row.tokens) || row.tokens < 0) return;
+    // An alias the host let through but this phone would not show is counted under its provider, as the host
+    // folds the labels it rejects itself, so one odd alias never drops every computer's total.
+    const shown = text(row.model, 80) && safeLabel(row.model) &&
+      /^[A-Za-z0-9][A-Za-z0-9._+ -]*(?:\/[A-Za-z0-9._+ -]+)?$/.test(row.model) && !row.model.includes('..');
+    const model = shown ? row.model : row.provider;
+    const key = row.provider + '|' + model;
+    if (seen.has(key)) {
+      // Two shown rows under one name break the wire. A folded alias joins its provider's row.
+      if (shown && row.model !== row.provider) return;
+      const into = clean.models.find((m) => m.provider === row.provider && m.model === model)!;
+      into.tokens = Math.min(Number.MAX_SAFE_INTEGER, into.tokens + row.tokens);
+      continue;
+    }
     seen.add(key);
-    clean.models.push({ provider: row.provider, model: row.model, tokens: row.tokens });
+    clean.models.push({ provider: row.provider, model, tokens: row.tokens });
   }
   if (quotaState === 'shared') {
     for (const row of quotas) {
@@ -107,12 +116,15 @@ function canShow(session: MobileSessionSummary): boolean {
   return session.kind === 'claude' && !session.terminal;
 }
 
-/** Use the source pane only once. A loop takes precedence over its bot, then comes the plain conversation. */
-/** A name the user gave a pane. A delegated child's fixed title is its task text (a prompt), so it never names a widget row. */
+/**
+ * A name the user gave a pane. A delegated child's fixed title is its task text and a usage-limit continuation keeps its
+ * source's title, both prompts, so neither names a widget row.
+ */
 function namedTitle(session: MobileSessionSummary): string | undefined {
-  return session.titleMode === 'fixed' && !session.parentSessionId ? session.title : undefined;
+  return session.titleMode === 'fixed' && !session.parentSessionId && !session.continuedFrom ? session.title : undefined;
 }
 
+/** Use the source pane only once. A loop takes precedence over its bot, then comes the plain conversation. */
 export function hostTasks(host: GlanceHost): GlanceTask[] {
   const { state } = host;
   if (!state) return [];
@@ -145,10 +157,10 @@ export function hostTasks(host: GlanceHost): GlanceTask[] {
     if (loop.readOnly || loop.computer || loop.completedAt || !workspaces.has(loop.workspaceId) ||
         (loop.state !== 'running' && loop.state !== 'paused')) continue;
     const pane = rows.get(loop.paneId);
-    const session = panes.get(loop.paneId);
+    // A loop's pane is titled from its goal (fixed by the host), so the widget shows the loop kind instead.
     rows.set(loop.paneId || 'loop|' + loop.id, {
       ...source, kind: 'loop', id: loop.id, title: loop.title,
-      widgetTitle: session ? namedTitle(session) : undefined,
+      widgetTitle: undefined,
       waiting: loop.state === 'paused' || !!pane?.waiting,
       at: pane?.at || time(loop.activeAt) || time(loop.startedAt),
     });

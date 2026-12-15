@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { parseBots } from '@/lib/bots';
 import { parseLoops } from '@/lib/loops';
 import { hostQuotas, parseGlanceUsage, quotaAge, summarize, taskKey } from '@/lib/glance/model';
-import { widgetSnapshot, widgetWriter, type WidgetSnapshot } from '@/lib/glance/widget';
+import { widgetSettled, widgetSnapshot, widgetWriter, type WidgetSnapshot } from '@/lib/glance/widget';
 import { host, now, pane, salt, state, todayUntil, usage } from './glance-fixtures';
 
 jest.mock('expo', () => ({ requireOptionalNativeModule: () => null }));
@@ -105,11 +105,19 @@ describe('usage and account disclosure', () => {
     expect(parseGlanceUsage({ ...data, quotas }, now)?.quotas).toEqual([]);
     for (const part of [{ version: 2 }, { todayUntil: 0 }, { measuredAt: now + 600_000 },
       { day: '2026-02-30' }, { timeZone: 'bad zone' }, { models: null }, { models: data.models.concat(data.models) },
-      { models: [{ ...data.models[0], tokens: -1 }] }, { models: [{ ...data.models[0], model: '/private/path' }] },
-      { models: [{ ...data.models[0], model: 'sk-proj-1234567890xyz' }] },
-      { models: [{ ...data.models[0], model: '0123456789abcdef00112233' }] },
-      { models: [{ ...data.models[0], model: 'dc5fd7ef-ed94-451b-9276-977c8ff8ea43' }] }]) {
+      { models: [{ ...data.models[0], tokens: -1 }] }, { models: [{ ...data.models[0], provider: 'private' }] }]) {
       expect(parseGlanceUsage({ ...data, ...part }, now)).toBeUndefined();
+    }
+  });
+
+  it('counts an alias it will not show under its provider instead of dropping the computer\'s total', () => {
+    const data = usage();
+    for (const model of ['/private/path', 'sk-proj-1234567890xyz', '0123456789abcdef00112233',
+      'dc5fd7ef-ed94-451b-9276-977c8ff8ea43', 'Basic gpt-4o-mini', 'Bearer gpt-4o-mini']) {
+      const models = [...data.models, { provider: 'codex', model, tokens: 1_000 }, { provider: 'codex', model: 'codex', tokens: 500 }];
+      const parsed = parseGlanceUsage({ ...data, models }, now);
+      expect(parsed?.models).toEqual([...data.models, { provider: 'codex', model: 'codex', tokens: 1_500 }]);
+      expect(JSON.stringify(parsed)).not.toContain(model);
     }
   });
 
@@ -185,5 +193,18 @@ describe('home screen boundary', () => {
     await write(null);
     expect(setHomeWidget).toHaveBeenCalledTimes(5);
     await expect(widgetWriter(null)(data)).resolves.toBeUndefined();
+  });
+});
+
+describe('widget writes on a cold start', () => {
+  it('keeps the last snapshot until a computer answers or every paired one is settled', () => {
+    const cold = summarize([{ ...host(), state: undefined, usage: undefined }], now);
+    expect(cold.connected).toBe(0);
+    expect(widgetSettled(cold, [undefined])).toBe(false);
+    expect(widgetSettled(cold, ['checking'])).toBe(false);
+    expect(widgetSettled(cold, ['offline', 'unknown'])).toBe(false);
+    expect(widgetSettled(cold, ['offline', 'unauthorized'])).toBe(true);
+    expect(widgetSettled(summarize([host()], now), ['checking', undefined])).toBe(true);
+    expect(widgetSettled(summarize([], now), [])).toBe(true);
   });
 });

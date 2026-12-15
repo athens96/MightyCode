@@ -208,9 +208,11 @@ fn task_name(pane: &mighty_core::model::RunSession, handle: Option<&str>, detail
     if !details {
         return None;
     }
-    // A delegated child is titled from its task text and marked fixed (mighty-delegation `adding_child`): that is a prompt, not a name.
+    // A delegated child is titled from its task text and marked fixed (mighty-delegation `adding_child`), and a usage-limit
+    // continuation keeps its source's title with the provider added (`usage_limit`): both are prompts, not names.
     let child = pane.parent_session_id.as_deref().is_some_and(|parent| !parent.is_empty());
-    let fixed = (pane.title_mode.as_deref() == Some(mighty_core::rename::FIXED) && !child).then(|| pane.title());
+    let prompt_titled = child || pane.continued_from.is_some();
+    let fixed = (pane.title_mode.as_deref() == Some(mighty_core::rename::FIXED) && !prompt_titled).then(|| pane.title());
     short(handle.or(fixed)?)
 }
 
@@ -258,7 +260,9 @@ fn activities(host: &Host, snapshot: &AppSnapshot, sources: &[Source], details: 
             loop_id: task_loop.map(|l| l.id.clone()),
         };
         let kind = host.locale.get(kind);
-        let title = task_name(pane, handle, details).unwrap_or_else(|| kind.clone());
+        // A loop's pane is titled from its goal (`loop.host.bot.title`, fixed by `automation_pane`): the loop row never uses it.
+        let named = if task_loop.is_some() { None } else { task_name(pane, handle, details) };
+        let title = named.unwrap_or_else(|| kind.clone());
         let provider = provider_label(pane.provider());
         let detail =
             if title == kind { format!("{} · {provider}", source.label) } else { format!("{} · {kind} · {provider}", source.label) };
@@ -658,6 +662,16 @@ mod tests {
         assert!(task_name(&pane, Some("mail@example.org"), true).is_none());
         // A delegated child's fixed title is its task text.
         pane.parent_session_id = Some("parent".into());
+        assert!(task_name(&pane, None, true).is_none());
+        assert_eq!(task_name(&pane, Some("Bot"), true).as_deref(), Some("Bot"));
+        // A usage-limit continuation keeps its source's prompt-derived title.
+        pane.parent_session_id = None;
+        pane.continued_from = Some(mighty_core::model::ContinuationLink {
+            pane_id: "source".into(),
+            title: Some("Payroll".into()),
+            provider: None,
+            handoff: None,
+        });
         assert!(task_name(&pane, None, true).is_none());
         assert_eq!(task_name(&pane, Some("Bot"), true).as_deref(), Some("Bot"));
     }

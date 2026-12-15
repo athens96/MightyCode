@@ -27,6 +27,15 @@ function label(value: string | undefined, max = 64): string | null {
   return clean.slice(0, max).replace(/[\ud800-\udbff]$/, '') || null;
 }
 
+/**
+ * Whether a fresh snapshot may replace the widget's last one. On a cold start no computer has answered yet, and writing
+ * "0 connected" then would erase the last confirmed numbers. Wait until one computer answers or every paired one has a
+ * settled reachability (online, offline, unreachable relay or a revoked pairing). With nothing paired, write.
+ */
+export function widgetSettled(summary: GlanceSummary, reachability: (string | undefined)[]): boolean {
+  return summary.connected > 0 || reachability.every((r) => r !== undefined && r !== 'unknown' && r !== 'checking');
+}
+
 export function widgetSnapshot(
   summary: GlanceSummary,
   salt: string,
