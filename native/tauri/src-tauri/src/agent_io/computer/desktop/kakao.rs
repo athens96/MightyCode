@@ -194,7 +194,11 @@ pub(super) fn outline(frame: &Frame) -> Value {
         .map(|r| {
             let mut info =
                 json!({"index":r.index,"parent":r.parent,"role":r.role,"hasText":!r.label.trim().is_empty()||!r.value.trim().is_empty()});
-            if CONTAINERS.contains(&r.role.as_str()) && !r.label.trim().is_empty() {
+            // A group, pane or web area can be one message bubble, its label the message: only list-like containers are named.
+            if CONTAINERS.contains(&r.role.as_str())
+                && !matches!(r.role.as_str(), "group" | "pane" | "webarea")
+                && !r.label.trim().is_empty()
+            {
                 info["name"] = json!(safe(&r.label, 40));
             }
             if r.editor() {

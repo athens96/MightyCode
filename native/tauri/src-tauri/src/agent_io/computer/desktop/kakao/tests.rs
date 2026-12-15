@@ -275,6 +275,14 @@ async fn the_outline_names_containers_but_never_message_text() {
         assert!(!text.contains(secret), "{secret}");
     }
     assert!(text.contains("\"role\":\"table\"") && text.contains("\"hasText\":true"));
+    // MC-417: a group (a message bubble) is described by its role, never its label.
+    let mut page = unnamed("u2");
+    page["elements"][1]["role"] = json!("AXGroup");
+    page["elements"][1]["label"] = json!("see you at 7 tonight");
+    let mut f = Fixture { windows: vec![rooms(); 4].into(), frames: vec![page].into(), ..Fixture::default() };
+    let (_, frame) = find(&mut f, "Work").await.unwrap();
+    let text = outline(&frame).to_string();
+    assert!(!text.contains("see you at 7"), "{text}");
 }
 
 // The tree KakaoTalk for Mac returned for a room window (roles and nesting as cua-driver reported them): each message

@@ -74,10 +74,19 @@ pub fn clear(host: &Host) {
     crate::setup::redraw(host);
 }
 
+/// The tab kept for `share`. MC-417: a token in the title or the address (a secret query value is already replaced) never reaches
+/// the notification, the sheet or the agent.
+fn shared(share: TabShare) -> SharedTab {
+    let mut tab = SharedTab::new(mighty_core::wire::new_id(), chrono::Utc::now().to_rfc3339(), share);
+    tab.title = crate::verify::redact(&tab.title);
+    tab.url = crate::verify::redact(&tab.url);
+    tab
+}
+
 /// `browser.share` from the control API: the tab checked, kept, and the person told.
 pub fn receive(host: &Arc<Host>, title: &str, url: &str, text: &str, truncated: bool) -> Result<Value, ControlError> {
     let share = TabShare::new(title, url, text, truncated).map_err(ControlError::bad)?;
-    let tab = SharedTab::new(mighty_core::wire::new_id(), chrono::Utc::now().to_rfc3339(), share);
+    let tab = shared(share);
     let answer = json!({ "id": tab.id, "origin": tab.origin, "kept": KEPT });
     host.log.line(&format!("browser tab: shared from {} ({} characters)", tab.origin, tab.chars()));
     let shown_title = if tab.title.is_empty() { tab.origin.clone() } else { tab.title.chars().take(80).collect() };
@@ -534,6 +543,16 @@ mod tests {
             assert_eq!(serve(&origin_args(), &mut &input[..], &mut out, &mut never), 1);
             assert_eq!(replies(&out)[0]["error"], "bad_message");
         }
+    }
+
+    /// MC-417: a token in the title or the address is redacted before the tab is kept.
+    #[test]
+    fn a_kept_tab_carries_no_token() {
+        let token = format!("ghp_{}", "a".repeat(36));
+        let share = TabShare::new(&format!("Token {token}"), &format!("https://example.org/{token}/x"), "x", false).unwrap();
+        let tab = shared(share);
+        assert!(!tab.title.contains(&token) && !tab.url.contains(&token), "{} {}", tab.title, tab.url);
+        assert_eq!(tab.origin, "https://example.org");
     }
 
     /// A page whose text would not fit the control API's line is cut until it does, and says so.

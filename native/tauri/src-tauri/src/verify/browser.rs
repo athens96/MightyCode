@@ -241,6 +241,7 @@ impl Drop for ChildGuard {
         if let Some(child) = &control {
             child.kill()
         }
+        kill_profile_users(&self.profile);
         let profile = std::mem::take(&mut self.profile);
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
@@ -253,6 +254,29 @@ impl Drop for ChildGuard {
             let _ = std::fs::remove_dir_all(&profile);
         }
     }
+}
+
+/// MC-417: Playwright starts the browser in a process group of its own, so killing the runner's group leaves it running. Every
+/// process whose command line names this private folder (the browser and its helpers, started for this run alone) is killed too.
+/// Windows needs nothing more: the runner's job object holds everything it started.
+fn kill_profile_users(profile: &Path) {
+    #[cfg(unix)]
+    if let Some(path) = profile.to_str().filter(|path| path.contains("mighty-web-")) {
+        let pattern: String = path
+            .chars()
+            .flat_map(|c| if c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_') { vec![c] } else { vec!['\\', c] })
+            .collect();
+        let pkill = if std::path::Path::new("/usr/bin/pkill").exists() { "/usr/bin/pkill" } else { "pkill" };
+        #[allow(clippy::disallowed_methods)] // the system's `pkill`, run to the end here: no child of the app's outlives the call
+        let _ = std::process::Command::new(pkill)
+            .args(["-KILL", "-f", &pattern])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(not(unix))]
+    let _ = profile;
 }
 
 impl ChildGuard {
@@ -268,6 +292,7 @@ impl ChildGuard {
 
     /// The caller has closed the child. Keep the drop guard armed throughout cleanup.
     pub(crate) async fn remove(&mut self) -> bool {
+        kill_profile_users(&self.profile);
         remove_profile(&self.profile).await;
         if self.profile.exists() {
             return false;
@@ -361,6 +386,37 @@ pub fn targets(base: &str, paths: &[String], scope: &BrowserScope) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MC-417: a process in a group of its own whose command line names the private folder (as Playwright's browser does) is
+    /// killed when the guard is dropped, and the folder goes with it.
+    #[cfg(unix)]
+    #[test]
+    #[allow(clippy::disallowed_methods)] // a stand-in browser, started outside the app's process host as Playwright's is
+    fn dropping_the_guard_kills_the_browser_in_its_own_group() {
+        use std::os::unix::process::CommandExt as _;
+        let guard = ChildGuard::temporary().unwrap();
+        let profile = guard.profile.clone();
+        let mut browser = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 30; exit 0", &format!("--user-data-dir={}/browser", profile.display())])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(guard);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = browser.try_wait().unwrap() {
+                break Some(status);
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = browser.kill();
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert!(status.is_some_and(|status| !status.success()), "the browser was left running");
+        assert!(!profile.exists());
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
