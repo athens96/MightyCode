@@ -95,7 +95,9 @@ describe('usage and account disclosure', () => {
     for (const part of [{ version: 2 }, { todayUntil: 0 }, { measuredAt: now + 600_000 },
       { day: '2026-02-30' }, { timeZone: 'bad zone' }, { models: null }, { models: data.models.concat(data.models) },
       { models: [{ ...data.models[0], tokens: -1 }] }, { models: [{ ...data.models[0], model: '/private/path' }] },
-      { models: [{ ...data.models[0], model: 'sk-proj-1234567890xyz' }] }]) {
+      { models: [{ ...data.models[0], model: 'sk-proj-1234567890xyz' }] },
+      { models: [{ ...data.models[0], model: '0123456789abcdef00112233' }] },
+      { models: [{ ...data.models[0], model: 'dc5fd7ef-ed94-451b-9276-977c8ff8ea43' }] }]) {
       expect(parseGlanceUsage({ ...data, ...part }, now)).toBeUndefined();
     }
   });
