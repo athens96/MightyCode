@@ -8,7 +8,7 @@ import { parseLoops } from '@/lib/loops';
 import { useHostsStore } from '@/store/hosts';
 import { useLiveStore } from '@/store/live';
 import { disconnectGlance, glanceHosts, observeGlance, syncGlanceCapability, useGlanceStore } from '@/store/glance';
-import { host, now, paired, pane, salt, state, usage } from './glance-fixtures';
+import { host, now, paired, pane, salt, state, todayUntil, usage } from './glance-fixtures';
 
 jest.mock('expo-secure-store', () => ({
   getItemAsync: async () => null, setItemAsync: async () => undefined, deleteItemAsync: async () => undefined,
@@ -97,6 +97,40 @@ describe('state and summary synchronization (MC-418)', () => {
     await flush();
     jest.mocked(Date.now).mockReturnValue(now + 16 * 60_000);
     expect(read()[0]?.state).toBeUndefined();
+  });
+
+  it('keeps confirmed values during a scheduled read, but drops them on failure or at midnight', async () => {
+    const refresh = defer<unknown>();
+    const midnight = defer<unknown>();
+    const glance = jest.fn().mockResolvedValueOnce(usage()).mockReturnValueOnce(refresh.promise)
+      .mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(usage()).mockReturnValueOnce(midnight.promise);
+    const poll = () => observeGlance(id, pairedAt, { glance }, state(), false);
+    poll();
+    await flush();
+    jest.mocked(Date.now).mockReturnValue(now + 30_000);
+    poll();
+    expect(read()[0]?.usage).toEqual(usage());
+    expect(read()[0]?.checkedAt).toBe(now + 30_000);
+    const newer = { ...usage(), measuredAt: now + 30_000, models: [] };
+    refresh.resolve(newer);
+    await flush();
+    expect(read()[0]?.usage).toEqual(newer);
+    jest.mocked(Date.now).mockReturnValue(now + 60_000);
+    poll();
+    expect(read()[0]?.usage).toEqual(newer);
+    await flush();
+    expect(read()[0]?.usage).toBeUndefined();
+    jest.mocked(Date.now).mockReturnValue(todayUntil - 1);
+    poll();
+    await flush();
+    expect(read()[0]?.usage).toEqual(usage());
+    jest.mocked(Date.now).mockReturnValue(todayUntil);
+    poll();
+    expect(read()[0]?.usage).toBeUndefined();
+    expect(glance).toHaveBeenCalledTimes(5);
+    midnight.resolve(usage()); // Late answer from the previous day.
+    await flush();
+    expect(read()[0]?.usage).toBeUndefined();
   });
 
   it('immediately removes revoked limits and rejects a late answer from the old scope', async () => {

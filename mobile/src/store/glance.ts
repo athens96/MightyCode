@@ -94,7 +94,9 @@ function syncUsage(id: string, client: Pick<MobileClient, 'glance'>, next: Readi
   }
 
   next.requestedAt = now;
-  if (recent && previous.usage) next.usage = previous.usage;
+  // The cadence limits network reads, not the lifetime of a confirmed measurement. Keep it while the
+  // same authorized day refreshes. Errors replace it with unknown, and scope changes never inherit it.
+  if (same && previous.usage && previous.usage.todayUntil > now) next.usage = previous.usage;
   const controller = new AbortController();
   requests.set(id, controller);
   record(id, next);

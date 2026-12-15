@@ -35,7 +35,7 @@ export function parseGlanceUsage(raw: unknown, now = Date.now()): GlanceUsage | 
       !/^[a-zA-Z0-9_+/:-]+$/.test(timeZone) || !Number.isFinite(Date.parse(day)) ||
       new Date(day).toISOString().slice(0, 10) !== day ||
       !dateMs(measuredAt) || measuredAt > now + 300_000 || !dateMs(todayUntil) || todayUntil <= measuredAt ||
-      todayUntil - measuredAt > 27 * 3_600_000 || !Array.isArray(models) || models.length > 128 ||
+      todayUntil <= now || todayUntil - measuredAt > 27 * 3_600_000 || !Array.isArray(models) || models.length > 128 ||
       !Array.isArray(quotas) || quotas.length > 48 ||
       (quotaState !== 'private' && quotaState !== 'unavailable' && quotaState !== 'shared')) return;
 
