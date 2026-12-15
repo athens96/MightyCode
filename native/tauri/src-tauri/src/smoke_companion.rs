@@ -25,7 +25,7 @@ use mighty_companion::card::CompanionCard;
 use mighty_companion::layout::{self, Edges};
 use mighty_companion::pet::{self, CompanionPet};
 use mighty_companion::prefs::CompanionPreferences;
-use mighty_companion::scene::PetText;
+use mighty_companion::scene::{PetRect, PetText};
 use mighty_companion::{Companion, CompanionAction, bubble};
 use mighty_core::design_tokens::{DARK, LIGHT, Token};
 use mighty_core::model::RunSession;
@@ -850,7 +850,7 @@ fn check_bubble(pet: &Pet, frame: &PetCapture, agent: &RunSession, workspace: &s
     };
     let doing = drawn(pet, &texts, &mighty_run::strings::get("transcript.tool.fallback"), 9.0, 500, Token::Ink2, body, "the work's label")?;
     let work = drawn(pet, &texts, &mighty_run::strings::get("companion.status.waiting"), 11.0, 400, Token::Ink, body, "the work")?;
-    // The header's columns: 15 for the mark and 7 before the names; the state and the clock end at the padding.
+    // The header's leading column: 15 for the mark and 7 before the names.
     require(
         (space.bounds.x - (bubble.x + 12.0 + 15.0 + 7.0)).abs() < 0.01
             && (title.bounds.x - space.bounds.x).abs() < 0.01
@@ -860,16 +860,7 @@ fn check_bubble(pet: &Pet, frame: &PetCapture, agent: &RunSession, workspace: &s
             space.bounds, title.bounds
         ),
     )?;
-    // MC-87: the fold's chevron (9) and the gap before it (6) stand at the very right of the heading; the state and the clock end before them.
-    require(
-        (state.bounds.right() - (bubble.right() - 12.0 - 9.0 - 6.0)).abs() < 0.01
-            && (clock.bounds.right() - state.bounds.right()).abs() < 0.01
-            && (clock.bounds.y - state.bounds.bottom() - 2.0).abs() < 0.01,
-        &format!(
-            "the pet's bubble ({theme}): the state word must stand 2 above the clock, both ending before the fold's chevron; got {:?} and {:?}",
-            state.bounds, clock.bounds
-        ),
-    )?;
+    check_task_heading(&mut lock(&pet.overlay), state.bounds, clock.bounds, theme)?;
     // Each label starts the row, two below the top of its words, which follow 6 after it; the request is above the work.
     if let Some(request) = &request {
         require(
@@ -927,6 +918,24 @@ fn check_bubble(pet: &Pet, frame: &PetCapture, agent: &RunSession, workspace: &s
         )?;
     }
     Ok(())
+}
+
+fn check_task_heading(overlay: &mut Companion, state: PetRect, clock: PetRect, theme: &str) -> Result<(), String> {
+    let fold = overlay.target(mighty_companion::scene::TASK_FOLD).ok_or("the task heading has no fold control")?;
+    let close = overlay.target(mighty_companion::preview::CLOSE).ok_or("the task heading has no close control")?;
+    // The close mark is centred 6 inside the padded edge. Its column moves the fold target 21 to the left.
+    let right = overlay.geometry().bubble.right() - mighty_companion::scene::INSET;
+    require(
+        (right - close.x - 6.0).abs() < 0.01 && (close.x - fold.x - 21.0).abs() < 0.01 && (close.y - fold.y).abs() < 0.01,
+        &format!("the pet's bubble ({theme}): expected fold and close targets before {right}, got {fold:?} and {close:?}"),
+    )?;
+    // Both labels end at the left edge of the 18-wide fold target.
+    require(
+        (fold.x - state.right() - 9.0).abs() < 0.01
+            && (clock.right() - state.right()).abs() < 0.01
+            && (clock.y - state.bottom() - 2.0).abs() < 0.01,
+        &format!("the pet's bubble ({theme}): expected the state 2 above the clock before {fold:?}, got {state:?} and {clock:?}"),
+    )
 }
 
 /// C# `RunCompanionDesignSmoke`: the pager, an approval, a question and a finished plan in both themes, their presses bound to the card
@@ -1370,4 +1379,36 @@ async fn status_popover(host: &Arc<Host>) -> Result<bool, String> {
         host.log.line(&format!("smoke: companion popover: {opened} {closed}"));
     }
     Ok(shown && gone)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mighty_platform::fake::FakePet;
+
+    #[test]
+    fn task_heading_keeps_the_clock_clear_of_both_controls() {
+        let mut overlay = Companion::new(Arc::new(FakePet::default()), &CompanionPreferences::default());
+        for light in [false, true] {
+            for task_collapsed in [false, true] {
+                let card = CompanionCard {
+                    key: format!("heading-{light}-{task_collapsed}"),
+                    light,
+                    task_collapsed,
+                    title: "Task".into(),
+                    state: "Waiting".into(),
+                    status: "waiting".into(),
+                    elapsed: Some("00:42".into()),
+                    ..CompanionCard::default()
+                };
+                overlay.set_card(Some(card), true);
+                let scene = overlay.scene();
+                let bounds = |s: &str| scene.texts().into_iter().find(|t| t.value == s).unwrap().bounds;
+                let (state, clock) = (bounds("Waiting"), bounds("00:42"));
+                check_task_heading(&mut overlay, state, clock, "fixture").unwrap();
+                let shifted = PetRect { x: clock.x + 1.0, ..clock };
+                assert!(check_task_heading(&mut overlay, state, shifted, "fixture").is_err());
+            }
+        }
+    }
 }
