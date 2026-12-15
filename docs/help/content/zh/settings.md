@@ -292,7 +292,7 @@ triggers:
 - {{platform:mac}} 在应用内的终端窗格中运行；没有打开本地工作区时，在终端（Terminal.app）中运行。
 - {{platform:windows}} 在单独的 PowerShell 窗口中运行。
 
-是否安装成功，由完成后的重新检查来判断。首次运行时打开的[{{ui:setup.title}}](getting-started.md#setup)窗口是一个清单：选择缺少的项目并点击{{ui:setup.button.install}}。
+是否安装成功，由完成后的重新检查来判断。完成时如果应用在前台，会重新打开此标签页。首次运行时打开的[{{ui:setup.title}}](getting-started.md#setup)窗口是一个清单：选择缺少的项目并点击{{ui:setup.button.install}}。
 
 同一标签页的最下方是{{ui:settings.toolkit.sectionTitle}}框，用来自己收集常用工具，一开始是空的。用{{ui:settings.toolkit.addButton}}添加工具，每一项都有{{ui:settings.toolkit.approveButton}}和{{ui:settings.toolkit.removeButton}}按钮。只有批准过的工具才能安装；安装前会显示所有要运行的命令，并请你{{ui:settings.toolkit.confirmTitle}}。可以{{ui:settings.toolkit.exportButton}}或{{ui:settings.toolkit.importButton}}该列表。
 

@@ -292,7 +292,7 @@ triggers:
 - {{platform:mac}} アプリ内のターミナルペインで実行します。ローカルのワークスペースが開いていないときはターミナル(Terminal.app)で実行します。
 - {{platform:windows}} 別のPowerShellウィンドウで実行します。
 
-インストールできたかどうかは、終わったあとに確認し直して判断します。初回起動時に開く[{{ui:setup.title}}](getting-started.md#setup)ウィンドウは、足りないものを選んで{{ui:setup.button.install}}をクリックするチェックリストです。
+インストールできたかどうかは、終わったあとに確認し直して判断します。終わったときにアプリが前面にあれば、このタブがもう一度開きます。初回起動時に開く[{{ui:setup.title}}](getting-started.md#setup)ウィンドウは、足りないものを選んで{{ui:setup.button.install}}をクリックするチェックリストです。
 
 同じタブの一番下には、{{ui:settings.toolkit.sectionTitle}}ボックスがあります。よく使うツールを自分で集めておく一覧で、最初は空です。{{ui:settings.toolkit.addButton}}でツールを追加し、項目ごとに{{ui:settings.toolkit.approveButton}}と{{ui:settings.toolkit.removeButton}}のボタンがあります。承認したツールだけをインストールでき、インストールの前に実行するコマンドをすべて表示して、{{ui:settings.toolkit.confirmTitle}}を求めます。一覧を{{ui:settings.toolkit.exportButton}}したり{{ui:settings.toolkit.importButton}}したりできます。
 

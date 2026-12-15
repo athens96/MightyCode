@@ -292,7 +292,7 @@ triggers:
 - {{platform:mac}} 앱 안의 터미널 창에서 실행합니다. 열린 로컬 워크스페이스가 없으면 터미널(Terminal.app)에서 실행합니다.
 - {{platform:windows}} 별도의 PowerShell 창에서 실행합니다.
 
-설치됐는지는 끝난 뒤 다시 확인해서 정합니다. 처음 실행할 때 열리는 [{{ui:setup.title}}](getting-started.md#setup) 창은 빠진 것을 골라 {{ui:setup.button.install}}를 누르는 체크리스트입니다.
+설치됐는지는 끝난 뒤 다시 확인해서 정합니다. 끝났을 때 앱이 앞에 있으면 이 탭이 다시 열립니다. 처음 실행할 때 열리는 [{{ui:setup.title}}](getting-started.md#setup) 창은 빠진 것을 골라 {{ui:setup.button.install}}를 누르는 체크리스트입니다.
 
 같은 탭의 맨 아래에는 {{ui:settings.toolkit.sectionTitle}} 상자가 있습니다. 자주 쓰는 도구를 직접 모아 두는 목록이고, 처음에는 비어 있습니다. {{ui:settings.toolkit.addButton}}로 도구를 넣고, 항목마다 {{ui:settings.toolkit.approveButton}}과 {{ui:settings.toolkit.removeButton}} 단추가 있습니다. 승인한 도구만 설치할 수 있고, 설치 전에 실행할 명령을 모두 보여 주고 {{ui:settings.toolkit.confirmTitle}}을 받습니다. 목록을 {{ui:settings.toolkit.exportButton}}하거나 {{ui:settings.toolkit.importButton}}할 수 있습니다.
 

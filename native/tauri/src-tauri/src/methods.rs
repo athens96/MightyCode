@@ -338,7 +338,7 @@ pub fn registry() -> Registry {
     });
     // MC-172: triggers confirmation dialog + terminal install for default computer-use tools (never silent).
     methods.add("computerUseInstallDefaults", |host: Arc<Host>, _| async move {
-        crate::setup::request_computer_use_defaults(&host).await?;
+        crate::setup::request_computer_use_defaults(&host, false).await?;
         Ok(Value::Null)
     });
     // MC-172: dismisses the one-time existing-user upgrade offer.

@@ -292,7 +292,7 @@ Under the list, the {{ui:settings.components.groupAutoUpdate}} box has three swi
 - {{platform:mac}} It runs in a terminal pane in the app, or in Terminal.app when no local workspace is open.
 - {{platform:windows}} It runs in a separate PowerShell window.
 
-Whether the item got installed is decided by checking again afterwards. The [{{ui:setup.title}}](getting-started.md#setup) window that opens on first run is a checklist: pick what is missing and click {{ui:setup.button.install}}.
+Whether the item got installed is decided by checking again afterwards. When it finishes with the app in front, this tab opens again. The [{{ui:setup.title}}](getting-started.md#setup) window that opens on first run is a checklist: pick what is missing and click {{ui:setup.button.install}}.
 
 At the bottom of the same tab is the {{ui:settings.toolkit.sectionTitle}} box: a list of tools you gather yourself, empty at first. Add a tool with {{ui:settings.toolkit.addButton}}; each entry has {{ui:settings.toolkit.approveButton}} and {{ui:settings.toolkit.removeButton}} buttons. Only approved tools can be installed. Every command is shown before anything is installed, and you get a {{ui:settings.toolkit.confirmTitle}} step. You can {{ui:settings.toolkit.exportButton}} or {{ui:settings.toolkit.importButton}} the list.
 

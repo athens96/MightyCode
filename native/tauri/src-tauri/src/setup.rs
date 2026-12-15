@@ -81,6 +81,8 @@ pub struct SetupState {
     components_view: Mutex<ComponentsView>,
     /// MC-172: latest computer-use probe results (CLI + multi-agent skills + passive macOS TCC status).
     computer_use_results: Mutex<BTreeMap<String, ComputerUseProbeResult>>,
+    /// MC-411: the running install was started from Settings › 구성 요소, so its end brings 구성 요소 back (not the setup screen).
+    from_components: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -100,6 +102,7 @@ pub fn of(host: &Host) -> Arc<SetupState> {
         components_drawn: Mutex::new(None),
         components_view: Mutex::new(ComponentsView::default()),
         computer_use_results: Mutex::new(BTreeMap::new()),
+        from_components: AtomicBool::new(false),
     }));
     host.app.state::<Arc<SetupState>>().inner().clone()
 }
@@ -439,7 +442,7 @@ pub fn dismiss_computer_use_offer(host: &Host) {
 }
 
 /// MC-172: opens the confirmation dialog and installs the requested computer-use item IDs in a terminal window (NEVER silent).
-pub async fn request_computer_use_install(host: &Arc<Host>, ids: Vec<String>) -> Result<(), String> {
+pub async fn request_computer_use_install(host: &Arc<Host>, ids: Vec<String>, from_components: bool) -> Result<(), String> {
     if ids.is_empty() {
         return Ok(());
     }
@@ -492,14 +495,14 @@ pub async fn request_computer_use_install(host: &Arc<Host>, ids: Vec<String>) ->
     {
         let _ = computer_use::mark_upgrade_offer_seen(prefs.as_ref());
     }
-    start_install(host, confirmation.steps).await;
+    start_install(host, confirmation.steps, from_components).await;
     Ok(())
 }
 
 /// MC-172: installs this platform's default computer-use tools via confirmation dialog + terminal.
-pub async fn request_computer_use_defaults(host: &Arc<Host>) -> Result<(), String> {
+pub async fn request_computer_use_defaults(host: &Arc<Host>, from_components: bool) -> Result<(), String> {
     let ids = ComputerUseCatalog::bundled().default_ids_for(platform(host));
-    request_computer_use_install(host, ids).await
+    request_computer_use_install(host, ids, from_components).await
 }
 
 /// 구성 요소' own state changed (a row opened or closed, the filter): Settings drawn again.
@@ -546,12 +549,12 @@ impl ComponentActions for Actions {
 impl ComputerUseActions for Actions {
     fn install_item(&self, id: &str) {
         let (host, id) = (self.0.clone(), id.to_string());
-        crate::native::act(&self.0, async move { request_computer_use_install(&host, vec![id]).await });
+        crate::native::act(&self.0, async move { request_computer_use_install(&host, vec![id], true).await });
     }
 
     fn install_defaults(&self) {
         let host = self.0.clone();
-        crate::native::act(&self.0, async move { request_computer_use_defaults(&host).await });
+        crate::native::act(&self.0, async move { request_computer_use_defaults(&host, true).await });
     }
 
     fn dismiss_offer(&self) {
@@ -677,7 +680,8 @@ async fn request_install(host: &Arc<Host>, only: Option<&str>) -> Result<(), Str
     if crate::native::show_dialog(host, view::setup_confirmation(&confirmation)).await != DialogResult::Primary {
         return Ok(());
     }
-    start_install(host, confirmation.steps).await;
+    // Settings › 구성 요소' row is the only caller with `only`: its install ends back on 구성 요소.
+    start_install(host, confirmation.steps, only.is_some()).await;
     Ok(())
 }
 
@@ -706,7 +710,7 @@ fn folder_for(profile: Option<&Path>, release: bool, paths: Option<&dyn Paths>) 
 
 /// C# `StartSetupInstall`: the script written and opened in a terminal window of its own (the folder made and checked, the script
 /// written, off the async workers), then watched.
-async fn start_install(host: &Arc<Host>, steps: Vec<mighty_tools::setup::script::SetupScriptStep>) {
+async fn start_install(host: &Arc<Host>, steps: Vec<mighty_tools::setup::script::SetupScriptStep>, from_components: bool) {
     let state = of(host);
     let environment = environment(host);
     let Some(folder) = script_folder(host) else { return };
@@ -736,7 +740,10 @@ async fn start_install(host: &Arc<Host>, steps: Vec<mighty_tools::setup::script:
         return;
     }
     match started {
-        Ok((InstallStart::Started, Some(opened))) => watch(host.clone(), opened),
+        Ok((InstallStart::Started, Some(opened))) => {
+            state.from_components.store(from_components, Ordering::SeqCst);
+            watch(host.clone(), opened)
+        }
         Ok((InstallStart::NotAllowed, _)) => {
             host.log.line("setup: the install was refused (no --allow-state-write)");
             lock(&state.screen).message = Some(verification_mode());
@@ -821,12 +828,43 @@ async fn finish_run(host: &Arc<Host>, run: Option<Instant>) {
     if !finished {
         return;
     }
+    let components = of(host).from_components.swap(false, Ordering::SeqCst);
     refresh(host, true, None).await;
     // Settings › 구성 요소 shows the result itself: the screen comes back only when neither list shows.
     let shown = crate::native::is_open(host, SETUP_SURFACE) || crate::native::is_open(host, crate::settings::SURFACE);
     let front = host.app.get_webview_window(crate::host::WINDOW).and_then(|window| window.is_focused().ok()).unwrap_or(false);
-    if lock(&of(host).screen).after_finish(shown, front) {
-        open(host, None);
+    match back_to(components, shown, front) {
+        Back::Components => crate::settings::open(host, Some(COMPONENTS_CATEGORY)),
+        Back::Nothing => {}
+        Back::Setup => {
+            if lock(&of(host).screen).after_finish(shown, front) {
+                open(host, None);
+            }
+        }
+    }
+}
+
+/// Settings' category that holds 구성 요소.
+const COMPONENTS_CATEGORY: &str = "tools";
+
+/// Where a finished install brings the person back.
+#[derive(Debug, PartialEq, Eq)]
+enum Back {
+    /// Settings › 구성 요소, where the install was started.
+    Components,
+    /// The setup screen (or the status bar's badge), as the setup screen's own install.
+    Setup,
+    /// Nothing opens: a list shows already, or the app is not in front.
+    Nothing,
+}
+
+/// MC-411: an install started from 구성 요소 ends back on 구성 요소, never on the setup screen whose list differs from it; when a
+/// list already shows or the app is behind another, nothing opens.
+fn back_to(components: bool, shown: bool, front: bool) -> Back {
+    match (components, shown, front) {
+        (false, _, _) => Back::Setup,
+        (true, false, true) => Back::Components,
+        (true, _, _) => Back::Nothing,
     }
 }
 
@@ -938,6 +976,19 @@ mod tests {
     use mighty_core::settings_sections as sections;
     #[cfg(feature = "dev-harness")]
     use serde_json::json;
+
+    /// MC-411: an install from 구성 요소 comes back to 구성 요소 (never the setup screen); the setup screen's own keeps its way back.
+    #[test]
+    fn an_install_from_components_ends_back_on_components() {
+        use super::{Back, back_to};
+        assert_eq!(back_to(true, false, true), Back::Components, "app in front, no list open: 구성 요소 again");
+        assert_eq!(back_to(true, true, true), Back::Nothing, "a list shows already");
+        assert_eq!(back_to(true, false, false), Back::Nothing, "the app is behind: no setup screen, no badge");
+        for (shown, front) in [(false, true), (true, true), (false, false)] {
+            assert_eq!(back_to(false, shown, front), Back::Setup, "the setup screen's own install");
+        }
+        assert_eq!(super::COMPONENTS_CATEGORY, "tools");
+    }
 
     /// W9-F: the install script's folder — `--profile`'s own in any build; for the default profile C#'s `<LocalAppData>/MightyCode/setup`
     /// in a release build, this build's local folder for the profile in a development one.
