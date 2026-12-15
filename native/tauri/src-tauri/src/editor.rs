@@ -357,8 +357,14 @@ pub(crate) fn resolve_reference_target(
 /// The page's `openInEditor{source, paneId | id, workspaceId?, path?, line?}`: answers true when something was started.
 pub fn register(methods: &mut Registry) {
     methods.add("openInEditor", |host: Arc<Host>, args| async move {
+        // A pet reference names one exact local file. Losing its original pane must never
+        // redirect it to a machine, a similarly named file or a merged worktree.
+        let pet = args.get("petOrigin").is_some();
+        if pet && text(&args, "source") != Some("reference") {
+            return Ok(Value::Bool(false));
+        }
         // MC-52: a folder on an SSH machine opens by the editor's Remote-SSH address, or in the app's files pane.
-        if let Some((workspace, root)) = ssh_root(&host, &args) {
+        if !pet && let Some((workspace, root)) = ssh_root(&host, &args) {
             let line = core::line(number(&args, "line"));
             let Some(relative) = ssh_relative(&root, text(&args, "path").unwrap_or("")) else {
                 banner(&host, host.locale.get("editor.error.refused"));
@@ -380,11 +386,19 @@ pub fn register(methods: &mut Registry) {
         let (path, line) = if text(&args, "source") == Some("reference") && !path.is_empty() {
             let deleted_worktree = closed_pane_worktree(&host, &args);
             let (named, folder, asked) = (path.clone(), root.clone(), line.and_then(|l| i32::try_from(l).ok()));
-            let target =
-                tauri::async_runtime::spawn_blocking(move || resolve_reference_target(&named, &folder, asked, deleted_worktree.as_deref()))
-                    .await
-                    .ok()
-                    .flatten();
+            let target = tauri::async_runtime::spawn_blocking(move || {
+                if pet {
+                    mighty_files::reference::resolve_exact(&named, &folder)
+                } else {
+                    resolve_reference_target(&named, &folder, asked, deleted_worktree.as_deref())
+                }
+            })
+            .await
+            .ok()
+            .flatten();
+            if pet && crate::files::verified_reference_root(&host.view().snapshot, &args).as_ref() != Some(&root) {
+                return Ok(Value::Bool(false));
+            }
             let Some(target) = target else {
                 banner(&host, host.locale.get("editor.error.refused"));
                 return Ok(Value::Bool(false));

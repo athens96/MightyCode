@@ -1448,12 +1448,16 @@ pub fn register(methods: &mut Registry) {
         let Some(path) = resolve_file(text(&args, "path").unwrap_or("").to_string(), root).await else {
             return Ok(json!(false));
         };
+        if args.get("petOrigin").is_some() && reference_root(&host.view(), &args).is_none() {
+            return Ok(json!(false));
+        }
         Ok(json!(desktop(&files, move |desktop| desktop.open(&path).unwrap_or(false)).await.unwrap_or(false)))
     });
     methods.add("referenceReveal", |host: Arc<Host>, args| async move {
         let Some(root) = reference_root(&host.view(), &args) else { return Ok(Value::Null) };
         let files = state(&host)?;
         if let Some(path) = resolve(text(&args, "path").unwrap_or("").to_string(), root).await
+            && (args.get("petOrigin").is_none() || reference_root(&host.view(), &args).is_some())
             && let Some(Err(error)) = desktop(&files, move |desktop| desktop.reveal(&path)).await
         {
             banner(&host, error.to_string());
