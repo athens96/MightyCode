@@ -104,6 +104,20 @@ pub struct State {
 }
 
 impl State {
+    /// A delayed click can only answer the exact visible approval it was drawn on. Checking the
+    /// pending request again outside this lock is also necessary in case another UI answered first.
+    fn request_for(&self, key: &str) -> Option<ToolPermissionRequest> {
+        let request = self.presented.as_ref()?;
+        if !self.prefs.enabled
+            || self.card_key.as_deref() != Some(key)
+            || self.shown.as_deref() != Some(request.run_id.as_str())
+            || follow::card_key(Some((&request.run_id, &request.id, &request.tool_name, &request.input_json)), self.shown.as_deref()) != key
+        {
+            return None;
+        }
+        Some(request.clone())
+    }
+
     fn clear_preview(&mut self) {
         self.page = Page::Summary;
         self.targets.clear();
@@ -319,6 +333,8 @@ fn close_overlay(companion: &CompanionApp) {
         let mut state = lock(&companion.state);
         state.clear_preview();
         state.card_key = None;
+        state.shown = None;
+        state.presented = None;
         state.revision = state.revision.wrapping_add(1);
     }
     if let Some(overlay) = taken {
@@ -548,7 +564,7 @@ pub fn refresh(host: &Host) {
         let overlay = lock(&companion.overlay);
         (overlay.is_some(), overlay.as_ref().is_some_and(|o| o.window.visible()))
     };
-    let (mut card, visible, progress_pane, preview_source, revision) = {
+    let (mut card, visible, progress_pane, preview_source, shown, permission, revision) = {
         let mut state = lock(&companion.state);
         let next_busy = statuses.iter().filter(|s| busy(s)).count();
         if state.busy != next_busy {
@@ -597,17 +613,16 @@ pub fn refresh(host: &Host) {
         state.row = followed.row;
         let active = busy(&followed.status) || followed.celebrating || followed.status == "error" || interrupted;
         let current = followed.shown.as_deref().filter(|_| active).and_then(|id| snapshot.session(id)).cloned();
-        state.shown = current.as_ref().map(|c| c.id().to_string());
+        let shown = current.as_ref().map(|c| c.id().to_string());
         let permission = current.as_ref().and_then(|c| requests.get(c.id())).and_then(|r| r.first()).cloned();
         let mut key = follow::card_key(
             permission.as_ref().map(|p| (p.run_id.as_str(), p.id.as_str(), p.tool_name.as_str(), p.input_json.as_str())),
-            state.shown.as_deref(),
+            shown.as_deref(),
         );
         let focus_only = interrupted && permission.is_none();
         if focus_only {
             key = follow::permission_key(&key, focus.get(&key).map_or("focus", String::as_str));
         }
-        state.presented = permission;
         if followed.panel != Panel::Preview || !visible_desktop {
             state.clear_preview();
         }
@@ -615,7 +630,6 @@ pub fn refresh(host: &Host) {
         let preview_source = showing_preview.then(|| (state.follower.preview_source().map(str::to_string), state.prefs.preview_details));
         let visible = visible_desktop && (interrupted || followed.panel != Panel::Closed);
         let mut card = if visible && !showing_preview {
-            let permission = state.presented.clone();
             let mut card = card(
                 host,
                 &mut state,
@@ -660,40 +674,46 @@ pub fn refresh(host: &Host) {
             state.results = results::Cache::default();
             state.selection = None;
         }
-        (card, visible, progress_pane, preview_source, state.revision)
+        (card, visible, progress_pane, preview_source, shown, permission, state.revision)
     };
 
     // These readers may acquire the view or run lock. Never call them under the companion lock.
     card.progress = progress_pane.and_then(|(pane, waiting)| progress_of(host, &pane, waiting));
-    if let Some((source, details)) = preview_source {
-        let (mut data, targets) = summary::read(host, &snapshot, details, &[]);
+    let projection = preview_source.map(|(source, details)| {
+        let (data, targets) = summary::read(host, &snapshot, details, &[]);
         let input = if details { results::input(&snapshot, source.as_deref()) } else { None };
-        let mut state = lock(&companion.state);
-        if state.revision != revision || details != state.prefs.preview_details {
-            return;
-        }
-        data.page = state.page;
-        state.results.show(host, &companion, input, &mut data, details);
-        if let Some(note) = &state.notice {
-            data.note.clone_from(note);
-        }
-        state.page = data.page;
-        state.selection = state.results.selected(data.page);
-        state.result_count = data.results.len();
-        state.targets = targets;
-        // A release after a row reorder or page change cannot activate the new item at the same position.
-        let mut hash = DefaultHasher::new();
-        (data.page, &state.targets, &state.selection, details, &data.results).hash(&mut hash);
-        card.key = format!("preview-{:x}", hash.finish());
-        card.preview = Some(Arc::new(data));
-    }
+        (data, targets, input, details)
+    });
     let mut overlay = lock(&companion.overlay);
     let Some(standing) = overlay.as_mut() else { return };
     {
+        // The key, approval and row identities go live in a single critical section. A queued
+        // release may see the previous card or the next card, never a mixture of the two.
         let mut state = lock(&companion.state);
-        if state.revision != revision {
+        if state.revision != revision || !state.prefs.enabled || (visible_desktop && !standing.window.visible()) {
             return;
         }
+        if let Some((mut data, targets, input, details)) = projection {
+            if details != state.prefs.preview_details {
+                return;
+            }
+            data.page = state.page;
+            state.results.show(host, &companion, input, &mut data, details);
+            if let Some(note) = &state.notice {
+                data.note.clone_from(note);
+            }
+            state.page = data.page;
+            state.selection = state.results.selected(data.page);
+            state.result_count = data.results.len();
+            state.targets = targets;
+            // A release after a row reorder or page change cannot activate the new item at the same position.
+            let mut hash = DefaultHasher::new();
+            (data.page, &state.targets, &state.selection, details, &data.results).hash(&mut hash);
+            card.key = format!("preview-{:x}", hash.finish());
+            card.preview = Some(Arc::new(data));
+        }
+        state.shown = shown;
+        state.presented = permission.filter(|_| visible);
         state.card_key = Some(card.key.clone());
     }
     standing.companion.set_card(Some(card), visible);
@@ -944,7 +964,10 @@ fn with_shown(companion: &CompanionApp, then: impl FnOnce(Option<String>)) {
 }
 
 async fn press(host: &Arc<Host>, companion: &Arc<CompanionApp>, key: &str, action: &str) {
-    if host.closing() || lock(&companion.state).card_key.as_deref() != Some(key) {
+    if host.closing()
+        || !lock(&companion.overlay).as_ref().is_some_and(|o| o.window.visible())
+        || lock(&companion.state).card_key.as_deref() != Some(key)
+    {
         return;
     }
     match action {
@@ -1053,13 +1076,9 @@ async fn press(host: &Arc<Host>, companion: &Arc<CompanionApp>, key: &str, actio
         _ => {}
     }
     // The request the bubble shows, still the one waiting.
-    let (presented, shown) = {
-        let state = lock(&companion.state);
-        (state.presented.clone(), state.shown.clone())
-    };
-    let Some(presented) = presented else { return };
+    let Some(presented) = lock(&companion.state).request_for(key) else { return };
     let live = host.runs().and_then(|r| r.service.pending_permissions(&presented.run_id).into_iter().find(|r| r.id == presented.id));
-    let Some(request) = live.filter(|r| *r == presented && r.state == "pending" && Some(&r.run_id) == shown.as_ref()) else { return };
+    let Some(request) = live.filter(|r| *r == presented && r.state == "pending") else { return };
     // The whole request, an answer written out and the plan's own view are the pane's card (D10): the pane is brought forward.
     if action == bubble::CUSTOM && request.can_answer_questions
         || action == bubble::REVIEW && request.can_allow && !request.can_answer_questions
@@ -1419,6 +1438,26 @@ mod tests {
     use mighty_platform::fake::{FakePet, PetCall};
 
     use super::*;
+
+    #[test]
+    fn a_delayed_answer_cannot_apply_to_a_new_request_on_the_same_pane() {
+        let first = ToolPermissionRequest::new("a", "pane", "one", "Read", "{}", "A");
+        let key = follow::card_key(Some(("pane", "a", "Read", "{}")), None);
+        let mut state =
+            State { card_key: Some(key.clone()), presented: Some(first.clone()), shown: Some("pane".into()), ..Default::default() };
+        state.prefs.enabled = true;
+        assert_eq!(state.request_for(&key), Some(first.clone()));
+        state.presented = Some(ToolPermissionRequest::new("b", "pane", "two", "Read", "{}", "B"));
+        assert!(state.request_for(&key).is_none());
+        state.presented = Some(ToolPermissionRequest { input_json: "changed".into(), ..first.clone() });
+        assert!(state.request_for(&key).is_none());
+        state.presented = Some(first);
+        state.shown = Some("new".into());
+        assert!(state.request_for(&key).is_none());
+        state.shown = Some("pane".into());
+        state.prefs.enabled = false;
+        assert!(state.request_for(&key).is_none());
+    }
 
     #[test]
     fn the_pet_only_shows_background_counts_between_turns_and_below_human_requests() {

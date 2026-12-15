@@ -35,20 +35,21 @@ struct Origin {
 }
 
 impl Origin {
-    fn token(&self) -> String {
+    fn token(&self, path: &str) -> String {
         let mut hash = Sha256::new();
         for field in [&self.pane, &self.workspace, &self.root, &self.run] {
             hash.update(field.len().to_le_bytes());
             hash.update(field.as_bytes());
         }
         hash.update(self.digest);
+        hash.update(path.as_bytes());
         format!("{:x}", hash.finalize())
     }
 }
 
 /// The reference bubble may open one tick after the original click. A new worktree or run invalidates it.
-pub(crate) fn still_current(snapshot: &AppSnapshot, pane: &str, token: &str) -> bool {
-    input(snapshot, Some(pane)).is_some_and(|i| i.origin.token() == token)
+pub(crate) fn still_current(snapshot: &AppSnapshot, pane: &str, path: &str, token: &str) -> bool {
+    input(snapshot, Some(pane)).is_some_and(|i| i.origin.token(path) == token)
 }
 
 pub(super) struct Input {
@@ -295,7 +296,7 @@ pub(super) async fn open(host: &Arc<Host>, companion: &CompanionApp, key: &str, 
     if crate::frame::select_session(&mut view, &origin.pane).is_err() {
         return false;
     }
-    let event = json!({"kind":"select", "paneId":origin.pane, "result":{"path":selected.file.path, "workspaceId":origin.workspace, "origin":origin.token()}});
+    let event = json!({"kind":"select", "paneId":origin.pane, "result":{"path":selected.file.path, "workspaceId":origin.workspace, "origin":origin.token(&selected.file.path)}});
     host.push(&view, "select", event.to_string());
     true
 }
@@ -381,14 +382,14 @@ mod tests {
         let fixture = Fixture::new();
         let mut snapshot = fixture.snapshot("codex");
         let source = input(&snapshot, Some("pane")).unwrap();
-        let token = source.origin.token();
-        assert!(still_current(&snapshot, "pane", &token));
+        let token = source.origin.token("output/shot.png");
+        assert!(still_current(&snapshot, "pane", "output/shot.png", &token));
         fs::remove_file(fixture.0.join("work/output/shot.png")).unwrap();
         assert!(checked(&source.origin.root, "output/shot.png").is_none());
         assert!(files_of(&source).iter().all(|f| f.html));
         let pane = Arc::make_mut(&mut snapshot.sessions_mut()[0]);
         pane.working_folder = Some(fixture.0.join("work/output").display().to_string());
-        assert!(!still_current(&snapshot, "pane", &token));
+        assert!(!still_current(&snapshot, "pane", "output/shot.png", &token));
         let pane = Arc::make_mut(&mut snapshot.sessions_mut()[0]);
         pane.working_folder = None;
         pane.graph_runs.as_mut().unwrap().push(MightyGraphRun { status: Some("completed".into()), ..Default::default() });
@@ -404,6 +405,29 @@ mod tests {
         assert!(input(&snapshot, Some("pane")).is_none());
         snapshot.workspaces_mut().clear();
         assert!(input(&snapshot, Some("pane")).is_none());
+    }
+
+    #[test]
+    fn an_html_frame_can_only_follow_its_own_preview_in_the_original_worktree() {
+        let fixture = Fixture::new();
+        let mut snapshot = fixture.snapshot("claude");
+        let source = input(&snapshot, Some("pane")).unwrap();
+        let path = "output/card.html";
+        let token = source.origin.token(path);
+        let mut args = json!({"paneId":"pane","path":path,"petOrigin":token});
+        assert_eq!(files::verified_reference_root(&snapshot, &args).as_deref(), Some(source.origin.root.as_str()));
+        args["reference"] = json!(true);
+        assert!(files::verified_reference_root(&snapshot, &args).is_some());
+        args["path"] = json!("output/other.html");
+        assert!(files::verified_reference_root(&snapshot, &args).is_none());
+        args["path"] = json!(path);
+        Arc::make_mut(&mut snapshot.sessions_mut()[0]).working_folder = Some(fixture.0.display().to_string());
+        assert!(files::verified_reference_root(&snapshot, &args).is_none());
+        let mut pane_changed = fixture.snapshot("claude");
+        Arc::make_mut(&mut pane_changed.sessions_mut()[0]).graph_runs.as_mut().unwrap()[0].id = Some("next".into());
+        assert!(files::verified_reference_root(&pane_changed, &args).is_none());
+        args["petOrigin"] = json!(null);
+        assert!(files::verified_reference_root(&snapshot, &args).is_none());
     }
 
     #[test]

@@ -154,7 +154,7 @@ export const PaneView = memo(function PaneView({ session: saved }: { session: Ru
           {mighty ? <MightyView key={'mighty-' + session.id} session={session} /> : <Conversation key={session.id} session={session} />}
           {reference && !remote && (
             <Suspense fallback={null}>
-              <LazyReferenceBubble paneId={session.id} request={reference} top={bubbleTop} onClose={closeReference} />
+              <LazyReferenceBubble key={reference.petOrigin} paneId={session.id} request={reference} top={bubbleTop} onClose={closeReference} />
             </Suspense>
           )}
         </div>

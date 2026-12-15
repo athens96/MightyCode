@@ -26,16 +26,16 @@ export function HtmlToggle({ source, onChoose }: { source: boolean; onChoose: (s
  * mapped hosts (FrameNavigationStarting); Tauri has no such hook, so there the window's policy (frame-src: the mapped hosts only)
  * refuses them, and each served page carries `sandbox allow-scripts; frame-src` the mapped hosts of its own.
  */
-export function HtmlFrame({ paneId, path, name, reference }: { paneId: string; path: string; name: string; reference: boolean }) {
+export function HtmlFrame({ paneId, path, name, reference, petOrigin }: { paneId: string; path: string; name: string; reference: boolean; petOrigin?: string }) {
   const { bridge, t } = useServices();
   const [address, setAddress] = useState<string | null | 'loading'>('loading');
   useEffect(() => {
     let current = true;
     setAddress('loading');
-    bridge.call<string | null>('htmlFrame', { paneId, path, ...(reference ? { reference: true } : {}) })
+    bridge.call<string | null>('htmlFrame', { paneId, path, ...(reference ? { reference: true } : {}), ...(petOrigin ? { petOrigin } : {}) })
       .then((value) => { if (current) setAddress(value ?? null); }, () => { if (current) setAddress(null); });
     return () => { current = false; };
-  }, [bridge, paneId, path, reference]);
+  }, [bridge, paneId, path, reference, petOrigin]);
   if (address === 'loading') return <div className="files-progress" />;
   if (!address) return <div className="files-placeholder" data-testid="html-failed">{t('files.preview.failed')}</div>;
   return <iframe className="files-html" data-testid="files-html" title={name} src={address} sandbox="allow-scripts" referrerPolicy="no-referrer" />;

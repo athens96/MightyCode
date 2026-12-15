@@ -177,15 +177,16 @@ export function ReferenceBubble({ paneId, request, top, onClose }: { paneId: str
   else if (preview.failure) content = <Notice text={preview.failure} />;
   else if (diffable && showsDiff) content = <Suspense fallback={<div className="files-progress" />}><LazyDiffView changes={diffable} name={found?.relativePath ?? preview.name} /></Suspense>;
   else if (markdownRendered) content = <div className="files-markdown" onClick={onReferenceClick} onKeyDown={onReferenceKey}><Markdown text={preview.text ?? ''} /></div>;
-  else if (htmlPage && found.relativePath) content = <HtmlFrame paneId={paneId} path={found.relativePath} name={preview.name} reference />;
+  else if (htmlPage && found.relativePath) content = <HtmlFrame paneId={paneId} path={found.relativePath} name={preview.name} reference petOrigin={request.petOrigin} />;
   else if (preview.kind === 'source' || preview.kind === 'markdown') content = <SourceView preview={preview} />;
   else if (preview.kind === 'image' && preview.image) content = <ImageView preview={preview} zoom={null} />;
   else content = <Notice text={preview.reason ?? t('files.preview.unsupported')} />;
 
   const relative = found?.relativePath;
-  const act = (method: string) => { if (relative) void bridge.call(method, { paneId, path: relative }).catch(() => {}); };
+  const origin = request.petOrigin ? { petOrigin: request.petOrigin } : {};
+  const act = (method: string) => { if (relative) void bridge.call(method, { paneId, path: relative, ...origin }).catch(() => {}); };
   // 편집기에서 열기 at the line asked for (src-tauri editor.rs resolves the path in the pane's folder again).
-  const editor = () => { if (relative) void bridge.call('openInEditor', { source: 'reference', paneId, path: relative, ...(line ? { line } : {}) }).catch(() => {}); };
+  const editor = () => { if (relative) void bridge.call('openInEditor', { source: 'reference', paneId, path: relative, ...origin, ...(line ? { line } : {}) }).catch(() => {}); };
   const side = onLeft ? 'left' : 'right';
   return (
     <div className="reference-room" ref={room} style={{ top }}>

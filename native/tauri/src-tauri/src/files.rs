@@ -445,8 +445,19 @@ pub(crate) fn reference_root_in_snapshot(snapshot: &AppSnapshot, args: &Value) -
     (!path.is_empty()).then(|| path.to_string())
 }
 
+/// The pet opens an exact result of one turn. Recheck its binding independently for each
+/// reference operation, including the separate HTML frame load after the initial preview.
+pub(crate) fn verified_reference_root(snapshot: &AppSnapshot, args: &Value) -> Option<String> {
+    if args.get("petOrigin").is_some()
+        && !crate::companion::result_still_current(snapshot, text(args, "paneId")?, text(args, "path")?, text(args, "petOrigin")?)
+    {
+        return None;
+    }
+    reference_root_in_snapshot(snapshot, args)
+}
+
 fn reference_root(view: &View, args: &Value) -> Option<String> {
-    reference_root_in_snapshot(&view.snapshot, args)
+    verified_reference_root(&view.snapshot, args)
 }
 
 /// The folder 편집기에서 열기 resolves its path under (editor.rs): a pane's run folder ([`reference_root`]) for `reference`, else the
@@ -1146,21 +1157,11 @@ pub fn register(methods: &mut Registry) {
         Ok(answer.flatten().unwrap_or(Value::Null))
     });
     methods.add("referencePreview", |host: Arc<Host>, args| async move {
-        let origin = text(&args, "petOrigin");
-        let root = {
-            let view = host.view();
-            if let Some(origin) = origin
-                && !crate::companion::result_still_current(&view.snapshot, text(&args, "paneId").unwrap_or_default(), origin)
-            {
-                return Ok(json!({"found": false}));
-            }
-            let Some(root) = reference_root(&view, &args) else { return Ok(Value::Null) };
-            root
-        };
+        let exact = args.get("petOrigin").is_some();
+        let Some(root) = reference_root(&host.view(), &args) else { return Ok(Value::Null) };
         let Some(path) = path_arg(&args) else { return Ok(Value::Null) };
         let line = number(&args, "line").filter(|n| n.fract() == 0.0 && *n > 0.0 && *n <= i32::MAX as f64).map(|n| n as i32);
         let resolving = root.clone();
-        let exact = origin.is_some();
         let target = tauri::async_runtime::spawn_blocking(move || {
             if exact { reference::resolve_exact(&path, &resolving) } else { reference::resolve(&path, &resolving, line) }
         })
@@ -1170,6 +1171,9 @@ pub fn register(methods: &mut Registry) {
         let Some(target) = target else { return Ok(json!({"found": false})) };
         let files = state(&host)?;
         let preview = file_preview(files, host.locale, root, target.relative_path.clone()).await;
+        if exact && reference_root(&host.view(), &args).is_none() {
+            return Ok(Value::Null);
+        }
         let mut answer = json!({"found": true, "relativePath": target.relative_path});
         if let Some(line) = target.line {
             answer["line"] = json!(line);
@@ -1468,12 +1472,16 @@ pub fn register(methods: &mut Registry) {
     // An HTML file as a page: its folder served under a name of its own for the sandboxed frame the page draws, so its css, scripts
     // and pictures beside it load. `reference` says the file is a reference bubble's (the pane's run folder), not a files pane's.
     methods.add("htmlFrame", |host: Arc<Host>, args| async move {
+        let pet = args.get("petOrigin").is_some();
+        if pet && !flag(&args, "reference") {
+            return Ok(Value::Null);
+        }
         let root =
             if flag(&args, "reference") { reference_root(&host.view(), &args) } else { files_target(&host, &args)?.map(|(_, root)| root) };
         let (Some(root), Some(path)) = (root, path_arg(&args)) else { return Ok(Value::Null) };
         let Some(file) = resolve_file(path, root.clone()).await else { return Ok(Value::Null) };
         let html = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).is_some_and(|e| e == "html" || e == "htm");
-        if !html {
+        if !html || (pet && reference_root(&host.view(), &args).as_ref() != Some(&root)) {
             return Ok(Value::Null);
         }
         let files = state(&host)?;
