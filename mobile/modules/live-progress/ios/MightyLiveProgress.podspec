@@ -10,6 +10,6 @@ Pod::Spec.new do |s|
   s.source         = { git: '' }
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
-  s.frameworks     = 'ActivityKit', 'AppIntents'
+  s.frameworks     = 'ActivityKit', 'AppIntents', 'WidgetKit'
   s.source_files = '**/*.{h,m,mm,swift,hpp,cpp}'
 end

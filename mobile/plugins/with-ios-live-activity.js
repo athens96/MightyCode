@@ -13,8 +13,8 @@
 // Info.plist (`MightyLiveKeychainGroup`). The app's own group stays first in its list, so the keychain items it keeps today
 // (expo-secure-store) stay in its default group.
 //
-// A prebuild over an ios/ folder that already has the widget target leaves the target as it is: run `npx expo prebuild --clean`
-// after this plugin changed.
+// MC-418: the bundle also contains the home widget. Its display-only snapshot lives in an App Group, not in
+// the Live Activity keychain. A repeated prebuild adds missing widget files to an existing extension.
 const fs = require('node:fs');
 const path = require('node:path');
 const { withDangerousMod, withEntitlementsPlist, withInfoPlist, withXcodeProject } = require('expo/config-plugins');
@@ -27,8 +27,15 @@ const FILES = [
   { from: path.join('widget', 'MightyLiveActivityWidget.swift'), phase: 'sources' },
   { from: path.join('ios', 'MightyLiveActivityAttributes.swift'), phase: 'sources' },
   { from: path.join('ios', 'MightyLiveRemote.swift'), phase: 'sources' },
+  { from: path.join('ios', 'MightyHomeSnapshot.swift'), phase: 'sources' },
+  { from: path.join('widget', 'MightyHomeWidget.swift'), phase: 'sources' },
+  { from: path.join('..', '..', 'assets', 'images', 'favicon.png'), name: 'MightyHomeIcon.png', phase: 'resources' },
   { from: path.join('widget', 'Localizable.xcstrings'), phase: 'resources' },
 ];
+
+const fileName = (file) => file.name || path.basename(file.from);
+const homeGroup = (config) => `group.${config.ios.bundleIdentifier}.glance`;
+const appGroupsKey = 'com.apple.security.application-groups';
 
 function widgetBundleId(config) {
   const app = config.ios && config.ios.bundleIdentifier;
@@ -75,6 +82,8 @@ function widgetInfoPlist(config) {
   <string>${build}</string>
   <key>MightyLiveKeychainGroup</key>
   <string>${xmlText(sharedKeychainGroup(config))}</string>
+  <key>MightyGlanceAppGroup</key>
+  <string>${xmlText(homeGroup(config))}</string>
   <key>NSExtension</key>
   <dict>
     <key>NSExtensionPointIdentifier</key>
@@ -85,7 +94,7 @@ function widgetInfoPlist(config) {
 `;
 }
 
-/** The widget's entitlements: only the shared group. */
+/** The Live Activity's shared keychain and the home widget's shared container. */
 function widgetEntitlements(config) {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -94,6 +103,10 @@ function widgetEntitlements(config) {
   <key>keychain-access-groups</key>
   <array>
     <string>${xmlText(sharedKeychainGroup(config))}</string>
+  </array>
+  <key>${appGroupsKey}</key>
+  <array>
+    <string>${xmlText(homeGroup(config))}</string>
   </array>
 </dict>
 </plist>
@@ -104,6 +117,7 @@ function withLiveActivityInfoPlist(config) {
   return withInfoPlist(config, (next) => {
     next.modResults.NSSupportsLiveActivities = true;
     next.modResults.MightyLiveKeychainGroup = sharedKeychainGroup(next);
+    next.modResults.MightyGlanceAppGroup = homeGroup(next);
     return next;
   });
 }
@@ -116,6 +130,8 @@ function withSharedKeychain(config) {
     const groups = Array.isArray(next.modResults['keychain-access-groups']) ? next.modResults['keychain-access-groups'] : [];
     const others = groups.filter((group) => group !== own && group !== shared);
     next.modResults['keychain-access-groups'] = [own, ...others, shared];
+    const appGroups = next.modResults[appGroupsKey] || [];
+    next.modResults[appGroupsKey] = [...new Set([...appGroups, homeGroup(next)])];
     return next;
   });
 }
@@ -128,7 +144,7 @@ function withWidgetFiles(config) {
       const dir = path.join(platformProjectRoot, TARGET);
       fs.mkdirSync(dir, { recursive: true });
       for (const file of FILES) {
-        fs.copyFileSync(path.join(projectRoot, MODULE_DIR, file.from), path.join(dir, path.basename(file.from)));
+        fs.copyFileSync(path.join(projectRoot, MODULE_DIR, file.from), path.join(dir, fileName(file)));
       }
       fs.writeFileSync(path.join(dir, 'Info.plist'), widgetInfoPlist(next));
       fs.writeFileSync(path.join(dir, `${TARGET}.entitlements`), widgetEntitlements(next));
@@ -143,19 +159,45 @@ function quoted(value) {
 
 // Whether the project already has the widget target. The xcode library writes the name quoted (`"MightyLiveActivity"`), and
 // `pbxTargetByName` compares it unquoted, so a prebuild over an existing ios/ folder would add the target again.
-function hasWidgetTarget(project) {
+function widgetTargetId(project) {
   const targets = project.pbxNativeTargetSection();
-  return Object.keys(targets).some((key) => {
+  return Object.keys(targets).find((key) => {
     const target = targets[key];
     return target && typeof target === 'object' && String(target.name).replace(/"/g, '') === TARGET;
   });
+}
+
+// xcode writes absent fields as the word "undefined" and lacks types for these resources.
+function normalizeWidgetReferences(project) {
+  const ours = new Set([...FILES.map(fileName), 'Info.plist', `${TARGET}.appex`]);
+  for (const ref of Object.values(project.pbxFileReferenceSection())) {
+    if (!ref || typeof ref !== 'object') continue;
+    const name = String(ref.path).replace(/"/g, '');
+    if (!ours.has(name)) continue;
+    if (name === 'Localizable.xcstrings') ref.lastKnownFileType = 'text.json.xcstrings';
+    if (name === 'MightyHomeIcon.png') ref.lastKnownFileType = 'image.png';
+    for (const field of Object.keys(ref)) if (ref[field] === undefined || ref[field] === 'undefined') delete ref[field];
+  }
 }
 
 function withWidgetTarget(config) {
   const bundleId = widgetBundleId(config);
   return withXcodeProject(config, (next) => {
     const project = next.modResults;
-    if (hasWidgetTarget(project)) return next;
+    const existing = widgetTargetId(project);
+    if (existing) {
+      const group = project.findPBXGroupKey({ name: TARGET }) || project.findPBXGroupKey({ name: quoted(TARGET) });
+      if (!group) throw new Error('with-ios-live-activity: missing widget group. Regenerate the iOS project.');
+      const included = new Set(project.getPBXGroupByKey(group).children.map((child) => child.comment));
+      for (const file of FILES) {
+        const name = fileName(file);
+        if (included.has(name)) continue;
+        if (file.phase === 'sources') project.addSourceFile(name, { target: existing }, group);
+        else project.addResourceFile(name, { target: existing }, group);
+      }
+      normalizeWidgetReferences(project);
+      return next;
+    }
     const objects = project.hash.project.objects;
     // A fresh Expo project has no target dependencies yet; `addTarget` needs both sections to link the app to the widget.
     objects.PBXTargetDependency = objects.PBXTargetDependency || {};
@@ -165,19 +207,11 @@ function withWidgetTarget(config) {
     const target = project.addTarget(TARGET, 'app_extension', TARGET, bundleId);
 
     // The files, in a group of their own at the top of the project.
-    const names = FILES.map((file) => path.basename(file.from));
+    const names = FILES.map(fileName);
     const group = project.addPbxGroup([...names, 'Info.plist'], TARGET, TARGET);
     project.addToPbxGroup(group.uuid, project.getFirstProject().firstProject.mainGroup);
-    // The xcode library knows no String Catalog type, and leaves unknown fields as the word `undefined` in the file.
-    const refs = project.pbxFileReferenceSection();
-    const ours = new Set([...names, 'Info.plist', `${TARGET}.appex`]);
-    for (const key of Object.keys(refs)) {
-      const ref = refs[key];
-      if (!ref || typeof ref !== 'object' || !ours.has(String(ref.path).replace(/"/g, ''))) continue;
-      if (String(ref.path).replace(/"/g, '') === 'Localizable.xcstrings') ref.lastKnownFileType = 'text.json.xcstrings';
-      for (const field of Object.keys(ref)) if (ref[field] === undefined || ref[field] === 'undefined') delete ref[field];
-    }
-    const byPhase = (phase) => FILES.filter((file) => file.phase === phase).map((file) => path.basename(file.from));
+    normalizeWidgetReferences(project);
+    const byPhase = (phase) => FILES.filter((file) => file.phase === phase).map(fileName);
     project.addBuildPhase(byPhase('sources'), 'PBXSourcesBuildPhase', 'Sources', target.uuid);
     project.addBuildPhase(byPhase('resources'), 'PBXResourcesBuildPhase', 'Resources', target.uuid);
     project.addBuildPhase([], 'PBXFrameworksBuildPhase', 'Frameworks', target.uuid);
@@ -241,7 +275,11 @@ function withEasExtension(config) {
             ...experimental,
             ios: {
               ...ios,
-              appExtensions: [...others, { targetName: TARGET, bundleIdentifier: widgetBundleId(config), entitlements: {} }],
+              appExtensions: [...others, {
+                targetName: TARGET,
+                bundleIdentifier: widgetBundleId(config),
+                entitlements: { [appGroupsKey]: [homeGroup(config)] },
+              }],
             },
           },
         },

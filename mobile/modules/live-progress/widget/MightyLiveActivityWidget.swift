@@ -14,6 +14,7 @@ import WidgetKit
 struct MightyLiveActivityBundle: WidgetBundle {
   var body: some Widget {
     MightyLiveActivityWidget()
+    MightyHomeWidget()
   }
 }
 
