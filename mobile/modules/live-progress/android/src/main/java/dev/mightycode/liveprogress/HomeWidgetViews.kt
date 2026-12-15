@@ -68,14 +68,18 @@ internal class HomeWidgetViews(
     show(R.id.glance_connected, hasHosts)
     show(R.id.glance_time, hasHosts)
     show(R.id.glance_brand, !hasHosts || !largeText)
+    show(R.id.glance_icon, !hasHosts || !largeText)
     if (data != null && hasHosts) {
-      val range = "${data.connected}/${data.totalHosts} ${text(R.string.mighty_glance_connected)}"
+      val count = "${data.connected}/${data.totalHosts}"
+      val range = "$count ${text(R.string.mighty_glance_connected)}"
       val last = if (data.updatedAt > 0) time.format(Date(data.updatedAt)) else ""
       val stale = if (last.isNotEmpty() && data.stale(now)) text(R.string.mighty_glance_stale) else ""
-      val stamp = "$stale $last".trim()
-      setTextViewText(R.id.glance_connected, range)
+      // Prioritize the clock on a launcher's minimum width. TalkBack retains the full context.
+      val stamp = "$last $stale".trim()
+      setTextViewText(R.id.glance_connected, if (largeText || stale.isNotEmpty()) count else range)
       setTextColor(R.id.glance_connected, if (data.connected < data.totalHosts) amber else secondary)
       setTextViewText(R.id.glance_time, stamp)
+      size(R.id.glance_time, if (largeText && stale.isNotEmpty()) 9 else 11)
       setTextColor(R.id.glance_time, if (stale.isEmpty()) secondary else amber)
       val checked = if (last.isNotEmpty()) "${text(R.string.mighty_glance_checked)} ${date.format(Date(data.updatedAt))} $stamp" else ""
       link(R.id.glance_header, all, "$brand. ${text(R.string.mighty_glance_scope)} $range. $checked")

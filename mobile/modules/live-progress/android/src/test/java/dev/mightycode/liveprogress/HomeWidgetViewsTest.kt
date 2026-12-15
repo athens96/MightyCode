@@ -2,6 +2,7 @@ package dev.mightycode.liveprogress
 
 import android.app.Application
 import android.appwidget.AppWidgetManager
+import android.text.format.DateFormat
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -14,6 +15,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.util.Calendar
+import java.util.Date
 
 /** Inflate the same RemoteViews the launcher gets. Intents stay inside Robolectric's fake application. */
 @RunWith(RobolectricTestRunner::class)
@@ -23,9 +27,9 @@ class HomeWidgetViewsTest {
   private val snapshot = requireNotNull(HomeSnapshot.decode(widgetFixture()))
   private val now = snapshot.updatedAt
 
-  private fun render(height: Int, width: Int = 320): View {
+  private fun render(height: Int, width: Int = 320, at: Long = now, data: HomeSnapshot = snapshot): View {
     val scale = app.resources.configuration.fontScale
-    val view = HomeWidgetViews(app, snapshot, now).render(height, scale).apply(app, FrameLayout(app))
+    val view = HomeWidgetViews(app, data, at).render(height, scale).apply(app, FrameLayout(app))
     view.measure(
       View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
       View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
@@ -68,6 +72,42 @@ class HomeWidgetViewsTest {
         assertEquals("5", view.findViewById<TextView>(R.id.glance_count).text.toString())
       }
     }
+  }
+
+  // Native glyph measurements catch truncation that Robolectric's legacy text metrics miss.
+  @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun narrowHeadersShowTheWholeClockEvenWithAStaleLabel() {
+    val clipped = mutableListOf<String>()
+    // A two-digit hour in both 12- and 24-hour clocks, independent of the build machine's zone.
+    val checked = Calendar.getInstance().apply {
+      timeInMillis = now
+      set(Calendar.HOUR_OF_DAY, 23)
+    }.timeInMillis
+    val data = snapshot.copy(updatedAt = checked)
+    for (locale in listOf("en", "ko-rKR", "ja-rJP", "zh-rCN")) {
+      RuntimeEnvironment.setQualifiers("$locale-mdpi")
+      for (scale in listOf(1f, 1.3f, 1.5f, 2f)) {
+        RuntimeEnvironment.setFontScale(scale)
+        for (minutes in listOf(0, 16)) {
+          val view = render(height = 128, width = 230, at = checked + minutes * 60_000L, data = data)
+          val header = view.findViewById<View>(R.id.glance_header)
+          val time = header.findViewById<TextView>(R.id.glance_time)
+          val scope = header.findViewById<TextView>(R.id.glance_connected)
+          val clock = DateFormat.getTimeFormat(app).format(Date(checked))
+          assertTrue(time.text.startsWith(clock))
+          assertEquals(minutes > 0, time.text.contains(app.getString(R.string.mighty_glance_stale)))
+          assertTrue(scope.text.contains("2/2"))
+          assertTrue(header.contentDescription.contains(app.getString(R.string.mighty_glance_connected)))
+          assertEquals(minutes > 0, header.contentDescription.contains(app.getString(R.string.mighty_glance_stale)))
+          for (text in listOf(time, scope)) {
+            if (text.width == 0 || text.layout.getEllipsisCount(0) != 0) {
+              clipped += "$locale ${scale}x ${minutes}m '${text.text}' (${text.width}px)"
+            }
+          }
+        }
+      }
+    }
+    assertTrue(clipped.joinToString("\n"), clipped.isEmpty())
   }
 
   @Test fun theProviderUpdatesEveryWidgetAndClearsItsPrivateCache() {
