@@ -14,8 +14,16 @@ Select the monitor icon **{{ui:jarvis.computer.title}}** under the message box i
 Choose a target, type or dictate your request, then send it yourself. You can review the target and action before the page opens or the app responds, even if you already approved the tool call. The agent in this chat receives the result. You can start a request in a named chat. Scheduled, looping, remote and delegated runs cannot use this feature.
 
 - **{{ui:jarvis.computer.web}}** accepts a public HTTPS address. Try “Summarize recent changes and cite the source.” Each page opens with confirmation in a temporary browser without your sign-ins.
+- In **{{ui:computerUse.chat.test}}**, enter your [dev server URL](#web-test) and describe the action and expected result. Try “Type ‘Seoul’ in the search box, click Search and check that ‘Search results’ appears.”
 - In **{{ui:jarvis.computer.app}}**, choose Calculator and ask “Open it and read the current value.” Review each open, read or action. Apps and KakaoTalk require Cua Driver. Handle OS permissions yourself.
 - Enter the exact **{{ui:jarvis.computer.chat}}** chat name and ask “Summarize visible messages and draft a reply.” Opening a chat may mark it read. Sending requires a separate confirmation of the chat and text. If the chat is ambiguous or inaccessible, open it yourself. Check the app before retrying any uncertain send.
+
+### Test a local web app {#web-test}
+
+1. In the desktop app, start the dev server using this workspace’s [run action or assigned port range](delegation.md#mighty-yaml).
+2. In a local Codex or Claude chat, choose **{{ui:jarvis.computer.title}} → {{ui:computerUse.chat.test}}**. Check the suggested URL or enter one such as `http://localhost:41000/search`. Use HTTP or HTTPS on `localhost`, `127.0.0.1` or `[::1]`. Leave out credentials and tokens.
+3. If a tool is missing, open **{{ui:settings.settingsWindowTitle}} → {{ui:settings.components.sectionTitle}}** to [install it](settings.md#computer-use). The chat checks again when you close Settings. If the installation finishes later, select **{{ui:guidedPanel.recheckButton}}**.
+4. Send the request yourself and review the URL and steps. Playwright can inspect the page, fill fields, click controls and check visible text in a temporary browser profile. A test runs up to 12 steps and stops at the first failure. It blocks navigation to other origins and password entry.
 
 ## Sidebar {#sidebar}
 From the top, the sidebar has:

@@ -527,7 +527,8 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
   const detail = phase === 'failed' ? t('composer.loadFailed') : phase === 'sending' ? t('composer.waitReceipt')
     : phase === 'update' ? holdWords : t('composer.waitReady');
   const placeholder = computer.task
-    ? t(computer.task.scenario === 'direct' ? 'computerUse.chat.example' : 'jarvis.computer.example.' + computer.task.scenario)
+    ? t(computer.task.scenario === 'direct' ? 'computerUse.chat.example'
+      : computer.task.scenario === 'test' ? 'computerUse.chat.testExample' : 'jarvis.computer.example.' + computer.task.scenario)
     : t(secondSendWords(state?.placeholderKey ?? (session.kind === 'shell' ? 'composer.placeholder.shell' : 'composer.placeholder.idle'), onMac()), { agent: runsWith?.label ?? '' });
   const primaryName = state?.primary === 'worktree' ? t('queue.runNowAgent', { agent: runsWith?.label ?? '' }) : state?.primary === 'queue' ? t('queue.add') : state?.primary === 'stop' ? t('composer.stop.name') : t('composer.send.name');
   const primaryTipBase = state?.primary === 'worktree' ? t('queue.runNowAgentHint', { agent: runsWith?.label ?? '' }) : state?.primary === 'queue' ? t('queue.addHint') : state?.primary === 'stop' ? t('composer.stop.tooltip') : t('composer.send.tooltip');

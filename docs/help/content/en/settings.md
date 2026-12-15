@@ -307,6 +307,11 @@ The {{ui:settings.components.groupTools}} group holds four public tools that let
 | agent-browser (browser, default) | a browser | none | none | Apache-2.0 |
 | playwright-cli (browser, alternative) | a browser | none | none | Apache-2.0 |
 
+To use [{{ui:computerUse.chat.test}}](layout.md#web-test), find **{{ui:computerUse.item.playwrightCli.title}}** under **{{ui:settings.components.groupTools}}** and select **{{ui:settings.components.installButton}}**. This installs the official skill. Tests run with the Playwright library included in the CLI. If the chat reports that Node.js is missing, install **{{ui:setup.item.node.title}}** too.
+
+- {{platform:mac}} Install **{{ui:computerUse.item.agentBrowser.title}}** to get Chrome for Testing. If agent-browser is already installed, choose **{{ui:settings.components.filterAll}}**, expand its row and select **{{ui:setup.button.update}}**.
+- {{platform:windows}} Tests use an installed copy of Microsoft Edge or Chrome with a fresh profile.
+
 - New users get the default tools ticked. Users who already had the app see a one-time "new default tools" notice after the update. Either way nothing installs silently: the commands are shown in a confirmation first.
 - To work the screen on a Mac the agent needs Accessibility and Screen Recording permission. Without them the pane says so and offers a button that opens the setting. The agent never opens the permission dialog; you allow it.
 - While the screen is being worked the pane header shows a dot and one line. Read-only and plan modes, and unattended runs (loops, bots, schedules), refuse screen commands (`cua-driver`, `agent-desktop`). In an unattended run stand-in programs that refuse by name are put first on PATH, so full access makes no difference.
