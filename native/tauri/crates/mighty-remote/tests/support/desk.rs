@@ -92,6 +92,7 @@ pub struct Calls {
     pub extra_capabilities: Vec<String>,
     /// What 이 컴퓨터 공유 shares now (the phone sees only these when the saved choice says so).
     pub shared: Vec<String>,
+    pub unshare_during_glance: bool,
     /// MC-107: the bots' payload and digest (None: a desk without bots), and the bot actions asked.
     pub bots: Option<Value>,
     pub bots_digest: Option<String>,
@@ -424,11 +425,11 @@ impl PhoneDesk for Desk {
         self.calls().extra_capabilities.clone()
     }
     fn glance(&self, workspaces: &[String], computers: bool) -> Option<Value> {
-        self.calls()
-            .extra_capabilities
-            .iter()
-            .any(|c| c == "glance")
-            .then(|| serde_json::json!({"visible":workspaces, "computers":computers}))
+        let mut calls = self.calls();
+        if std::mem::take(&mut calls.unshare_during_glance) {
+            calls.shared.clear();
+        }
+        calls.extra_capabilities.iter().any(|c| c == "glance").then(|| serde_json::json!({"visible":workspaces, "computers":computers}))
     }
     fn bots(&self, _allowed: Option<&[String]>) -> Option<Value> {
         self.calls().bots.clone()

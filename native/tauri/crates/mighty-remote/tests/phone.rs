@@ -49,7 +49,8 @@ async fn glance_is_a_read_only_scoped_summary_that_moves_on_revocation() {
     let changed = world.route("GET", "/m1/state", None).await.1;
     assert_eq!(changed["glanceRevision"], stamp + 1);
     assert_ne!(changed["revision"], initial["revision"]);
-    world.desk.calls().shared.clear();
+    world.desk.calls().unshare_during_glance = true;
+    assert_eq!(world.route("GET", route, None).await.0, 404, "revoked workspaces cannot leak in the in-flight answer");
     world.router.changed();
     assert_eq!(world.route("GET", "/m1/state", None).await.1["glanceRevision"], stamp + 2);
     assert_eq!(world.route("GET", route, None).await.1["visible"], json!([]));
