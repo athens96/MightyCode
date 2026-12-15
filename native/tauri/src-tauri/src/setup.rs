@@ -48,8 +48,6 @@ use tauri::Manager;
 
 use crate::host::Host;
 
-// MC-406: the local web-test caller is wired in the following integration change.
-#[allow(dead_code)]
 pub(crate) mod web_test;
 
 /// What the frame model shows of the setup (C# `setupBadge` and `SetupNeeded`, the shell's `status.setup` and `setupNeeded`).
