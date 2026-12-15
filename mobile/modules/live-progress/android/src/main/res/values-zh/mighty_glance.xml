@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="mighty_glance_active_short">活动</string>
+    <string name="mighty_glance_today_short">今天</string>
     <string name="mighty_glance_name">Mighty Code 概览</string>
     <string name="mighty_glance_description">查看进行中的任务、待确认任务、令牌用量和账户限额使用率。</string>
     <string name="mighty_glance_active">活动任务</string>

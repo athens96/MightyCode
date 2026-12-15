@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="mighty_glance_active_short">Active</string>
+    <string name="mighty_glance_today_short">Today</string>
     <string name="mighty_glance_name">Mighty Code at a glance</string>
     <string name="mighty_glance_description">See active work, tasks waiting for you, tokens and account usage.</string>
     <string name="mighty_glance_active">Active tasks</string>

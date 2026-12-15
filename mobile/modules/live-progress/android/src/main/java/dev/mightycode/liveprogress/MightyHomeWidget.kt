@@ -89,15 +89,22 @@ class MightyHomeWidget : AppWidgetProvider() {
       for (id in ids) {
         try {
           val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            // The launcher can swap layouts even when the application isn't running.
-            RemoteViews(listOf(100, 110, 128, 250, 288, 316).associate { height ->
-              SizeF(200f, height.toFloat()) to widget.render(height, scale)
+            // The launcher can swap layouts even when the application isn't running. Keep the
+            // matrix below Android's maximum of 16 and preserve both widths in each height tier.
+            RemoteViews(buildMap {
+              for (height in listOf(100, 110, 128, 250, 288, 316)) {
+                for (width in listOf(200, HomeWidgetViews.WIDE)) {
+                  put(SizeF(width.toFloat(), height.toFloat()), widget.render(height, scale, width))
+                }
+              }
             })
           } else {
             val options = manager.getAppWidgetOptions(id)
             val landscape = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 128)
             val portrait = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 128)
-            RemoteViews(widget.render(landscape, scale), widget.render(portrait, scale))
+            val wide = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 230)
+            val narrow = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 230)
+            RemoteViews(widget.render(landscape, scale, wide), widget.render(portrait, scale, narrow))
           }
           manager.updateAppWidget(id, views)
         } catch (_: RuntimeException) {

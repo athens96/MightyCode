@@ -19,6 +19,24 @@
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看进行中的任务、待确认任务、令牌用量和账户限额使用率。" } }
       }
     },
+    "glance.active_short" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Active" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "活動" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "활동 작업" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "活动" } }
+      }
+    },
+    "glance.today_short" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Today" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "今日" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "오늘" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "今天" } }
+      }
+    },
     "glance.active" : {
       "extractionState" : "manual",
       "localizations" : {

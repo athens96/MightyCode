@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="mighty_glance_active_short">活動</string>
+    <string name="mighty_glance_today_short">今日</string>
     <string name="mighty_glance_name">Mighty Code 一覧</string>
     <string name="mighty_glance_description">進行中の作業、確認待ち、トークンとアカウント上限の使用率を表示します。</string>
     <string name="mighty_glance_active">実行と確認待ち</string>

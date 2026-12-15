@@ -27,8 +27,8 @@
         android:id="@+id/glance_meter"
         style="?android:attr/progressBarStyleHorizontal"
         android:layout_width="match_parent"
-        android:layout_height="5dp"
-        android:layout_marginTop="3dp"
+        android:layout_height="4dp"
+        android:layout_marginTop="2dp"
         android:progressDrawable="@drawable/mighty_glance_meter"
         android:importantForAccessibility="no" />
 </LinearLayout>

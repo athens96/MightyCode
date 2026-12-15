@@ -137,7 +137,8 @@ private struct HomeView: View {
   private func activity(_ value: MightyHomeSnapshot) -> some View {
     Link(destination: all) {
       VStack(alignment: .leading, spacing: 1) {
-        Text(words("active")).foregroundStyle(.secondary)
+        Text(words(simplified ? "active_short" : "active")).foregroundStyle(.secondary)
+          .accessibilityLabel(words("active"))
         if value.showTasks(at: entry.now) {
           HStack(spacing: 7) {
             Text(String(value.active)).font(.title2.bold()).layoutPriority(1)
@@ -164,8 +165,10 @@ private struct HomeView: View {
     Link(destination: usage) {
       VStack(alignment: .leading, spacing: 1) {
         let hasToday = value.showTokens(at: entry.now)
-        Text(words("today") + (hasToday ? " · \(words("models")) \(value.modelCount)" : ""))
+        let label = words("today") + (hasToday ? " · \(words("models")) \(value.modelCount)" : "")
+        Text(simplified ? words("today_short") : label)
           .foregroundStyle(.secondary)
+          .accessibilityLabel(label)
         if let amount = value.tokens, hasToday {
           HStack(alignment: .firstTextBaseline, spacing: 3) {
             Text(compact(amount)).font(.title2.bold()).layoutPriority(1)

@@ -18,6 +18,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.util.Calendar
 import java.util.Date
+import kotlin.math.roundToInt
 
 /** Inflate the same RemoteViews the launcher gets. Intents stay inside Robolectric's fake application. */
 @RunWith(RobolectricTestRunner::class)
@@ -29,12 +30,15 @@ class HomeWidgetViewsTest {
 
   private fun render(height: Int, width: Int = 320, at: Long = now, data: HomeSnapshot = snapshot): View {
     val scale = app.resources.configuration.fontScale
-    val view = HomeWidgetViews(app, data, at).render(height, scale).apply(app, FrameLayout(app))
+    val view = HomeWidgetViews(app, data, at).render(height, scale, width).apply(app, FrameLayout(app))
+    val density = app.resources.displayMetrics.density
+    val w = (width * density).roundToInt()
+    val h = (height * density).roundToInt()
     view.measure(
-      View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-      View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+      View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+      View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY),
     )
-    view.layout(0, 0, width, height)
+    view.layout(0, 0, w, h)
     return view
   }
 
@@ -108,6 +112,65 @@ class HomeWidgetViewsTest {
       }
     }
     assertTrue(clipped.joinToString("\n"), clipped.isEmpty())
+  }
+
+  // A TextView can have a perfectly valid layout while the parent clips the lower half of its
+  // glyphs. Check the actual line bounds and all visible ancestors, including both meters.
+  private fun assertFitsVertically(view: View, case: String) {
+    if (view.visibility != View.VISIBLE) return
+    if (view is TextView && view.text.isNotEmpty()) {
+      assertTrue("$case ${view.text}", view.height >= view.layout.getLineBottom(0))
+    }
+    if (view is ViewGroup) for (i in 0 until view.childCount) {
+      val child = view.getChildAt(i)
+      if (child.visibility != View.VISIBLE) continue
+      assertTrue("$case ${child.id}", child.top >= 0 && child.bottom <= view.height)
+      assertFitsVertically(child, case)
+    }
+  }
+
+  @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun everyHeightFitsTheSummaryAndAnyVisibleRows() {
+    for (locale in listOf("en", "ko-rKR", "ja-rJP", "zh-rCN")) for (density in listOf("mdpi", "xxhdpi")) {
+      RuntimeEnvironment.setQualifiers("$locale-$density")
+      for (scale in listOf(1f, 1.05f, 1.3f, 1.5f, 2f)) {
+        RuntimeEnvironment.setFontScale(scale)
+        for (height in listOf(100, 110, 128, 250, 288, 316)) {
+          val case = "$locale $density ${scale}x ${height}dp"
+          val view = render(height, width = 230)
+          assertFitsVertically(view, case)
+          for (id in listOf(R.id.glance_count, R.id.glance_tokens, R.id.glance_waiting,
+              R.id.glance_active_label, R.id.glance_today_label)) {
+            val label = view.findViewById<TextView>(id)
+            assertTrue(case, label.visibility == View.VISIBLE && label.width > 0)
+            assertEquals("$case ${label.text}", 0, label.layout.getEllipsisCount(0))
+          }
+        }
+      }
+    }
+  }
+
+  @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) @Config(qualifiers = "ko-rKR-xxhdpi")
+  fun narrowQuotaPeriodsFitAndLargeTextKeepsTheFullSpokenMeaning() {
+    val view = render(height = 128, width = 230)
+    val quotas = view.findViewById<ViewGroup>(R.id.glance_quotas)
+    listOf("Codex 5h" to "72%", "Claude 7d" to "86%").forEachIndexed { i, (name, amount) ->
+      val row = quotas.getChildAt(i)
+      for ((id, expected) in listOf(R.id.glance_label to name, R.id.glance_amount to amount)) {
+        val label = row.findViewById<TextView>(id)
+        assertEquals(expected, label.text.toString())
+        assertEquals(0, label.layout.getEllipsisCount(0))
+      }
+    }
+    assertTrue(view.findViewById<View>(R.id.glance_usage).contentDescription.contains("5시간"))
+    RuntimeEnvironment.setFontScale(2f)
+    val large = render(height = 128, width = 230)
+    assertEquals(View.VISIBLE, large.findViewById<View>(R.id.glance_alert).visibility)
+    assertEquals("1", large.findViewById<TextView>(R.id.glance_waiting).text.toString())
+    assertEquals("오늘", large.findViewById<TextView>(R.id.glance_today_label).text.toString())
+    assertEquals(View.GONE, large.findViewById<View>(R.id.glance_unit).visibility)
+    assertTrue(large.findViewById<View>(R.id.glance_activity).contentDescription.contains("확인 필요 1"))
+    assertTrue(large.findViewById<View>(R.id.glance_today).contentDescription.contains("128000 토큰"))
   }
 
   @Test fun theProviderUpdatesEveryWidgetAndClearsItsPrivateCache() {

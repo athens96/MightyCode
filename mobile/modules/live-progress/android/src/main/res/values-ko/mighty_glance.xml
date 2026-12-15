@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="mighty_glance_active_short">활동 작업</string>
+    <string name="mighty_glance_today_short">오늘</string>
     <string name="mighty_glance_name">Mighty Code 한눈에</string>
     <string name="mighty_glance_description">진행 중인 작업, 확인이 필요한 작업, 토큰과 계정 한도 사용률을 확인합니다.</string>
     <string name="mighty_glance_active">활동 작업</string>
