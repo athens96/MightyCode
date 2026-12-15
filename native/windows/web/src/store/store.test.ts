@@ -473,3 +473,23 @@ describe('MC-301 delta revisions, resync, and frame batching', () => {
     expect(store.getState().activities[store.getState().snapshot!.sessions[0]!.id]?.id).toBe('a1');
   });
 });
+
+describe('Mighty Pet task and result navigation', () => {
+  it('opens a local result once and keeps an old pane from consuming a newer selection', () => {
+    const result = { workspaceId:'workspace', path:'output/test.html', origin:'origin-token' };
+    const first = reduce(loaded(), { kind:'select', paneId:'a', result });
+    expect(first.petResult).toEqual({ paneId:'a', seq:1, ...result });
+    const next = reduce(first, { kind:'select', paneId:'a', result });
+    expect(reduce(next, { kind:'petResultOpened', seq:1 })).toBe(next);
+    expect(reduce(next, { kind:'petResultOpened', seq:2 }).petResult).toBeUndefined();
+    expect(reduce(next, { kind:'select', paneId:'b' }).petResult).toBeUndefined();
+  });
+
+  it('keeps different computers’ loops separate and clears an old preview on focus', () => {
+    const first = reduce(loaded(), { kind:'select', paneId:'a', loopId:'loop' });
+    expect(first.selected?.loopKey).toBe('loop');
+    const remote = reduce(first, { kind:'select', paneId:'mirror', loopId:'loop', connectionId:'computer' });
+    expect(remote.selected?.loopKey).toBe('remote:computer:loop');
+    expect(reduce(remote, { kind:'select', paneId:'a' }).selected?.loopKey).toBeUndefined();
+  });
+});

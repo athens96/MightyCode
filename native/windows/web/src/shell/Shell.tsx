@@ -383,10 +383,10 @@ export function Shell() {
       stillNeeded: () => store.getState().loops.needsResync === true,
     });
   }, [bridge, store, loopsNeedResync, loopsGapPending, loopsResyncRetry]);
-  // A notification's click selected a pane: its row comes into view and closes any open loop detail.
+  // A notification or Mighty Pet selected a pane. A loop row can target its own local or remote detail.
   useEffect(() => {
     if (!selected) return;
-    setSelectedLoopId(null);
+    setSelectedLoopId(selected.loopKey ?? null);
     document.querySelector('.sidebar [data-session-id="' + escapeCssAttr(selected.paneId) + '"]')?.scrollIntoView({ block: 'nearest' });
   }, [selected]);
   const modalPanelOpen = usageReportOpen || issuePickerState.open || gitWorkbenchState.open || taskRunnerState.open || agentContextState.open || sharedMemoryState.open || sandboxState.open || comparePicker !== null || compareView !== null;

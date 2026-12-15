@@ -95,7 +95,7 @@ const PaneMenu = memo(function PaneMenu({ session }: { session: RunSession }) {
  * shell, the composer. The word and the figures after the clock are the host's (MainWindow.WebShell.Composer.cs WebHeader).
  */
 export const PaneView = memo(function PaneView({ session: saved }: { session: RunSession }) {
-  const { t, bridge } = useServices();
+  const { t, bridge, store } = useServices();
   // A view switch clicked a moment ago shows at once (natural submit B4); the same object while none waits for the host.
   const session = useShownSession(saved);
   // Another computer's pane (the remote mirror): its strip under the header; a remote pane's files are on its host: no bubble opens there.
@@ -133,6 +133,14 @@ export const PaneView = memo(function PaneView({ session: saved }: { session: Ru
     else setReference({ ...target, seq: ++clicks.current });
   }, [bridge, session.id]);
   const closeReference = useCallback(() => setReference(null), []);
+  const shown = usePaneShown();
+  const result = usePaneStoreSelector((state) => state.petResult?.paneId === session.id ? state.petResult : undefined);
+  useEffect(() => {
+    if (!shown || !result || store.getState().petResult !== result) return;
+    store.dispatch({ kind: 'petResultOpened', seq: result.seq });
+    if (remote || session.kind !== 'claude' || session.workspaceId !== result.workspaceId) return;
+    setReference({ path: result.path, line: null, rendered: true, petOrigin: result.origin, seq: ++clicks.current });
+  }, [shown, result, remote, session.kind, session.workspaceId, store]);
   // MC-292: an agent pane reads its finished answers aloud whether it shows the conversation or the Mighty view.
   useReadAloud(session.id, session.kind === 'claude');
   if (slimKind(session.kind)) return <SlimPane session={session} />;

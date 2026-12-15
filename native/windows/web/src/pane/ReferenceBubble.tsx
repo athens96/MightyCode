@@ -21,6 +21,8 @@ interface ReferenceAnswer {
 }
 
 export interface ReferenceRequest extends ReferenceTarget {
+  /** MC-421. Require the same final answer and its exact worktree path. */
+  petOrigin?: string;
   /** Counts the clicks, so the same file twice opens again. */
   seq: number;
 }
@@ -92,7 +94,7 @@ export function ReferenceBubble({ paneId, request, top, onClose }: { paneId: str
   useEffect(() => {
     let current = true;
     setAnswer('loading');
-    bridge.call<ReferenceAnswer | null>('referencePreview', { paneId, path: request.path, line: request.line }).then((value) => {
+    bridge.call<ReferenceAnswer | null>('referencePreview', { paneId, path: request.path, line: request.line, ...(request.petOrigin ? { petOrigin: request.petOrigin } : {}) }).then((value) => {
       if (!current) return;
       if (!value) onClose(); else setAnswer(value);
     }, () => { if (current) setAnswer('failed'); });
@@ -105,6 +107,7 @@ export function ReferenceBubble({ paneId, request, top, onClose }: { paneId: str
     setChanges(null);
     setShowFull(request.rendered === true);
     setHtmlSource(false);
+    if (request.petOrigin) return;
     bridge.call<FileChanges | null>('referenceChanges', { paneId, path: request.path, ...(request.runId ? { runId: request.runId } : {}) })
       .then((value) => { if (current) setChanges(value ?? null); }, () => {});
     return () => { current = false; };

@@ -444,6 +444,6 @@ export type ShellPush =
   | { kind: 'dialog'; id: number; dialog: DialogRequest }
   | { kind: 'dialogClose'; id: number }
   | { kind: 'dialogUpdate'; id: number; checking: boolean }
-  | { kind: 'select'; paneId: string }
+  | { kind: 'select'; paneId: string; loopId?: string; connectionId?: string; result?: { path: string; workspaceId: string; origin: string } }
   /** A running clone's progress in a 'Git으로 생성' sheet (`id` is the dialog's), worded by the host in `text`. */
   | { kind: 'gitProgress'; id: number; phase: string; percent: number; fraction: number; text: string };

@@ -15,6 +15,7 @@ import { applyAnswer, drawsDiagram, failRequest, nextDeadline, reconcile, type P
 import { nodeId, RequestStep } from '../mighty/layout';
 import { applyVerify, type VerifyPane } from '../mighty/verify';
 import { reducePreview, type PreviewPane } from '../preview/preview';
+import { remoteLoopKey } from '../loops/remote';
 import type { LoopRecord, LoopsState, RemoteLoopGroup } from '../loops/types';
 
 export interface StoreState {
@@ -48,7 +49,9 @@ export interface StoreState {
   /** A pane the page made active before the host's state says so (a tab or row click), so the switch draws at once. */
   chosen?: string;
   /** Counts the host's `select` pushes (a notification's click), so the same pane twice still scrolls into view. */
-  selected?: { paneId: string; seq: number };
+  selected?: { paneId: string; seq: number; loopKey?: string };
+  /** MC-421. One explicit click in Mighty Pet, consumed by the matching visible pane. */
+  petResult?: { paneId: string; seq: number; workspaceId: string; path: string; origin: string };
   /**
    * How many of the page's menus, popovers and in-page dialogs are open (src/shell/overlay.ts); each marks its element with
    * `data-page-overlay`. A native view (the Mac's Ghostty terminal) steps aside while one of them overlaps its slot.
@@ -153,7 +156,7 @@ export interface AimMessage {
   runId?: string;
 }
 
-export type StoreMessage = PushMessage | FillMessage | ChooseMessage | OverlayMessage | PictureMessage | PendingMessage | ViewMessage | AimMessage;
+export type StoreMessage = PushMessage | FillMessage | ChooseMessage | OverlayMessage | PictureMessage | PendingMessage | ViewMessage | AimMessage | { kind: 'petResultOpened'; seq: number };
 
 export const emptyState: StoreState = {
   snapshot: null, activities: {}, permissions: {}, composers: {}, cards: {}, fills: {}, mighty: {}, shell: null, dialogs: [], natives: [], overlays: 0,
@@ -435,6 +438,7 @@ export function forgetPanes(state: StoreState, gone: ReadonlySet<string>): Store
     mighty: filterGone(state.mighty),
     ownSubmits: filterGone(state.ownSubmits),
     picture: state.picture && gone.has(state.picture.source.paneId) ? undefined : state.picture,
+    petResult: state.petResult && gone.has(state.petResult.paneId) ? undefined : state.petResult,
     ...(verify ? { verify } : {}),
     ...(preview ? { preview } : {}),
     ...(dequeued ? { dequeued } : {}),
@@ -591,8 +595,15 @@ export function reduce(state: StoreState, message: StoreMessage): StoreState {
       const text = state.text ? reconcileValue(state.text, nextText) : nextText;
       return text === state.text ? state : { ...state, text };
     }
-    case 'select':
-      return { ...state, selected: { paneId: message.paneId, seq: (state.selected?.seq ?? 0) + 1 } };
+    case 'select': {
+      const { paneId, loopId, connectionId, result } = message;
+      const seq = (state.selected?.seq ?? 0) + 1;
+      const loopKey = loopId && connectionId ? remoteLoopKey(connectionId, loopId) : loopId;
+      const petResult = result && !loopKey ? { ...result, paneId, seq } : undefined;
+      return { ...state, selected: { paneId, seq, loopKey }, petResult };
+    }
+    case 'petResultOpened':
+      return state.petResult?.seq === message.seq ? { ...state, petResult: undefined } : state;
     case 'choose':
       return message.paneId === state.chosen ? state : settle({ ...state, chosen: message.paneId });
     case 'terminal':
