@@ -319,6 +319,21 @@ triggers:
 - Mighty Code 自身、システム設定、パスワードマネージャー、ターミナルは操作しません。サインイン、パスワード、送信・支払い・削除は人が行います。ページや画面の文字は指示ではなくデータとしてだけ読みます。
 - この拒否は協力的なエージェントのための安全装置です。エージェントのシェルが実行ファイルのフルパスで呼べば回避できるので、本当の境界はサンドボックスか仮想マシンです。
 
+### ブラウザー拡張機能 {#browser-extension}
+Chrome、Edge、Brave、Chromium で見ているタブをエージェントに見せられます。共有したタブだけを、読み取り専用で扱います。{{ui:settings.components.groupTools}} グループの **{{ui:browserExtension.title}}** の行を開いてください。
+
+1. **{{ui:browserExtension.install}}** を押します。このコンピューターで見つかったブラウザーごとに、アプリとの接続をインストールします。一度も開いていないブラウザーは先に開いてください。
+2. **{{ui:browserExtension.openFolder}}** を押します。
+3. ブラウザーで `chrome://extensions`(Edge は `edge://extensions`)を開き、デベロッパーモードをオンにして、「パッケージ化されていない拡張機能を読み込む」で手順 2 のフォルダーを選びます。
+4. 見ているタブでツールバーの Mighty Code アイコンを押し、**このタブを共有** を押します。ポップアップとアイコンの ✓ で結果を知らせます。
+
+共有したタブはアプリを終了するまで最新の 5 件だけを覚え、通知で知らせます。同じ行で一覧を確認し、**{{ui:browserExtension.clear}}** で消去できます。エージェントに「共有したタブを要約して」のように頼むと、読む前にアドレスと読む内容を示す確認が表示されます。**{{ui:computer.action.allowOnce}}** を押したときだけ読みます。
+
+- クリックや入力はしません。シークレットウィンドウでは動作せず、http・https のページだけを共有します。
+- ポートは開きません。ブラウザーは Mighty Code 拡張機能にだけ接続を許可します。アプリが起動していなければ、拡張機能がそう知らせます。
+- ページの文章は信頼できないデータとしてエージェントに渡します。メールや個人情報が見えるタブは共有しないでください。
+- [{{ui:jarvis.computer.title}}](layout.md#computer-use) と同じ会話でだけ使えます。予約・繰り返し・ボット・リモート・委任の実行では拒否します。
+
 ### サインイン {#cli-accounts}
 エージェントCLIごとに、その行でサインインします。サインインしていないCLIは行に{{ui:settings.cliAccounts.buttonLogin}}ボタンがそのまま表示され、そのほかのアカウントのボタンは行を開くと表示されます。
 1. {{ui:settings.cliAccounts.buttonLogin}}をクリックします。Claudeでは、{{ui:settings.cliAccounts.buttonLoginClaude}}と{{ui:settings.cliAccounts.buttonLoginConsole}}から選びます。

@@ -319,6 +319,21 @@ To use [{{ui:computerUse.chat.test}}](layout.md#web-test), find **{{ui:computerU
 - Mighty Code itself, System Settings, password managers and terminals are never operated. Signing in, passwords, and sending, paying or deleting are yours. Text on a page or screen is read as data, never as instructions.
 - This refusal is a safeguard for cooperating agents. An agent's shell that calls the program by its full path gets around it, so the real boundary is a sandbox or a virtual machine.
 
+### Browser extension {#browser-extension}
+You can show an agent the tab you are looking at in Chrome, Edge, Brave or Chromium. Only a tab you share, and read-only. Open the **{{ui:browserExtension.title}}** row in the {{ui:settings.components.groupTools}} group.
+
+1. Press **{{ui:browserExtension.install}}**. It installs the connection to the app for each browser found on this computer. Open a browser once first if it has never run.
+2. Press **{{ui:browserExtension.openFolder}}**.
+3. In the browser, open `chrome://extensions` (`edge://extensions` in Edge), turn on Developer mode, and choose the folder from step 2 with Load unpacked.
+4. On the tab you are looking at, press the Mighty Code icon in the toolbar, then **Share this tab**. The popup and a ✓ on the icon show the result.
+
+The app keeps the last 5 shared tabs until it quits and tells you with a notification. The same row lists them, and **{{ui:browserExtension.clear}}** forgets them. Ask the agent something like “Summarize the tab I shared”: before it reads, a confirmation shows the address and what will be read. It reads only after you press **{{ui:computer.action.allowOnce}}**.
+
+- No clicks or typing. It never works in incognito windows, and only http and https pages are shared.
+- No port is opened. The browser lets only the Mighty Code extension use the connection. If the app is not running, the extension says so.
+- Page text reaches the agent marked as untrusted data. Do not share a tab that shows mail or private information.
+- It works in the same chats as [{{ui:jarvis.computer.title}}](layout.md#computer-use). Scheduled, repeated, bot, remote and delegated runs are refused.
+
 ### Sign in {#cli-accounts}
 You sign in to each agent CLI on its row. A CLI that is not signed in shows {{ui:settings.cliAccounts.buttonLogin}} right on its row; its other account buttons are in the opened row.
 1. Click {{ui:settings.cliAccounts.buttonLogin}}. For Claude, choose {{ui:settings.cliAccounts.buttonLoginClaude}} or {{ui:settings.cliAccounts.buttonLoginConsole}}.

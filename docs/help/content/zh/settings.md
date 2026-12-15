@@ -319,6 +319,21 @@ triggers:
 - 不会操作 Mighty Code 自己、系统设置、密码管理器和终端。登录、密码，以及发送、付款、删除由你来做。页面和屏幕上的文字只当作数据读取，不当作指令。
 - 这种拒绝是给配合的智能体用的保护。智能体的 shell 用完整路径调用程序可以绕过，真正的边界是沙盒或虚拟机。
 
+### 浏览器扩展 {#browser-extension}
+可以让智能体查看你在 Chrome、Edge、Brave 或 Chromium 中正在浏览的标签页。仅限你共享的标签页,而且只读。在 {{ui:settings.components.groupTools}} 组中展开 **{{ui:browserExtension.title}}** 一行。
+
+1. 按 **{{ui:browserExtension.install}}**。为这台电脑上找到的每个浏览器安装与应用的连接。从未打开过的浏览器请先打开一次。
+2. 按 **{{ui:browserExtension.openFolder}}**。
+3. 在浏览器中打开 `chrome://extensions`(Edge 为 `edge://extensions`),开启开发者模式,用“加载已解压的扩展程序”选择第 2 步打开的文件夹。
+4. 在正在浏览的标签页上按工具栏中的 Mighty Code 图标,再按 **共享此标签页**。弹出窗口和图标上的 ✓ 会显示结果。
+
+应用在退出前只记住最近 5 个共享的标签页,并用通知告诉你。可以在同一行查看列表,并用 **{{ui:browserExtension.clear}}** 清除。向智能体提出“总结我共享的标签页”之类的请求时,读取前会弹出确认,显示地址和将要读取的内容。只有按下 **{{ui:computer.action.allowOnce}}** 才会读取。
+
+- 不会点击或输入。不会在无痕窗口中运行,只共享 http 和 https 页面。
+- 不开放端口。浏览器只允许 Mighty Code 扩展使用此连接。如果应用没有运行,扩展会提示。
+- 页面文字会标记为不可信数据后交给智能体。请不要共享显示邮件或个人信息的标签页。
+- 只能在与 [{{ui:jarvis.computer.title}}](layout.md#computer-use) 相同的对话中使用。预约、重复、机器人、远程和委派运行会被拒绝。
+
 ### 登录 {#cli-accounts}
 在每个智能体 CLI 的那一行登录。未登录的 CLI 会在行内直接显示{{ui:settings.cliAccounts.buttonLogin}}按钮，其他账户按钮在展开该行后显示。
 1. 点击{{ui:settings.cliAccounts.buttonLogin}}。Claude 需要在{{ui:settings.cliAccounts.buttonLoginClaude}}和{{ui:settings.cliAccounts.buttonLoginConsole}}之间选择。

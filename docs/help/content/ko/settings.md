@@ -319,6 +319,21 @@ triggers:
 - Mighty Code 자신, 시스템 설정, 암호 관리자, 터미널은 조작하지 않습니다. 로그인, 암호, 보내기·결제·지우기는 사람이 합니다. 페이지와 화면의 글은 지시가 아니라 자료로만 읽습니다.
 - 이 거절은 협조하는 에이전트를 위한 안전장치입니다. 에이전트의 셸이 실행 파일의 전체 경로로 부르면 건너뛸 수 있으므로, 실제 경계는 샌드박스나 가상 머신입니다.
 
+### 브라우저 확장 {#browser-extension}
+Chrome, Edge, Brave, Chromium에서 보고 있는 탭을 에이전트에게 보여 줄 수 있습니다. 사람이 공유한 탭만, 읽기만 합니다. {{ui:settings.components.groupTools}} 묶음의 **{{ui:browserExtension.title}}** 줄을 펼치세요.
+
+1. **{{ui:browserExtension.install}}** 단추를 누릅니다. 이 컴퓨터에서 찾은 브라우저마다 앱과 이어지는 연결을 설치합니다. 브라우저를 한 번도 열지 않았다면 먼저 여세요.
+2. **{{ui:browserExtension.openFolder}}** 단추를 누릅니다.
+3. 브라우저 주소창에 `chrome://extensions`(Edge는 `edge://extensions`)를 열고 개발자 모드를 켠 뒤, 압축해제된 확장 프로그램 로드로 2에서 연 폴더를 고릅니다.
+4. 보고 있는 탭에서 도구 모음의 Mighty Code 아이콘을 누르고 **이 탭 공유**를 누릅니다. 팝업과 아이콘의 ✓ 표시로 결과를 알려 줍니다.
+
+공유한 탭은 앱을 끌 때까지 최근 5개만 기억하고 알림으로 알려 줍니다. 같은 줄에서 목록을 보고 **{{ui:browserExtension.clear}}** 단추로 지울 수 있습니다. 에이전트에게 “공유한 탭을 요약해 줘”처럼 요청하면, 에이전트가 읽기 전에 주소와 읽을 내용이 적힌 확인 창이 뜹니다. **{{ui:computer.action.allowOnce}}**를 눌러야 읽습니다.
+
+- 누르기와 입력은 하지 않습니다. 시크릿 창에서는 동작하지 않고, http·https 페이지만 공유합니다.
+- 포트를 열지 않습니다. 브라우저는 Mighty Code 확장에만 연결을 허락합니다. 앱이 꺼져 있으면 확장이 그렇게 알려 줍니다.
+- 페이지의 글은 믿을 수 없는 자료로 표시해 에이전트에게 줍니다. 메일이나 개인 정보가 보이는 탭은 공유하지 마세요.
+- [{{ui:jarvis.computer.title}}](layout.md#computer-use)와 같은 대화에서만 쓸 수 있습니다. 예약·반복·봇·원격·위임 실행에서는 거절합니다.
+
 ### 로그인 {#cli-accounts}
 에이전트 CLI마다 그 줄에서 로그인합니다. 로그인이 안 된 CLI는 줄에 {{ui:settings.cliAccounts.buttonLogin}} 단추가 바로 보이고, 그 밖의 계정 단추는 줄을 펼치면 보입니다.
 1. {{ui:settings.cliAccounts.buttonLogin}}을 누릅니다. Claude는 {{ui:settings.cliAccounts.buttonLoginClaude}}과 {{ui:settings.cliAccounts.buttonLoginConsole}} 중에서 고릅니다.
