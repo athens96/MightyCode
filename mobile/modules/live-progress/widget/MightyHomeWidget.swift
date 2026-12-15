@@ -110,7 +110,10 @@ private struct HomeView: View {
     HStack(spacing: 5) {
       Image("MightyHomeIcon").resizable().frame(width: 17, height: 17).clipShape(RoundedRectangle(cornerRadius: 4))
         .accessibilityHidden(true)
-      Text(verbatim: "Mighty Code").font(.footnote.bold())
+      ViewThatFits(in: .horizontal) {
+        Text(verbatim: "Mighty Code").font(.footnote.bold())
+        Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+      }
       Spacer(minLength: 2)
       if let snapshot = entry.snapshot, snapshot.totalHosts > 0 {
         let isStale = snapshot.updatedAt > 0 && snapshot.stale(at: entry.now)
@@ -166,13 +169,14 @@ private struct HomeView: View {
       VStack(alignment: .leading, spacing: 1) {
         let hasToday = value.showTokens(at: entry.now)
         let label = words("today") + (hasToday ? " · \(words("models")) \(value.modelCount)" : "")
-        Text(simplified ? words("today_short") : label)
+        let short = words("today_short") + (hasToday ? " · " + words("tokens") : "")
+        Text(simplified ? short : label)
           .foregroundStyle(.secondary)
           .accessibilityLabel(label)
         if let amount = value.tokens, hasToday {
           HStack(alignment: .firstTextBaseline, spacing: 3) {
             Text(compact(amount)).font(.title2.bold()).layoutPriority(1)
-            Text(words("tokens")).foregroundStyle(.secondary)
+            if !simplified { Text(words("tokens")).foregroundStyle(.secondary) }
           }
           .accessibilityElement(children: .ignore)
           .accessibilityLabel("\(amount.formatted()) \(words("tokens"))")
@@ -229,11 +233,21 @@ private struct HomeView: View {
     let marker = words(stale ? "stale" : "usedshort")
     let measured = Date(timeIntervalSince1970: Double(row.measuredAt) / 1_000)
     return VStack(alignment: .leading, spacing: 3) {
-      HStack(spacing: 3) {
-        Text(row.label).fontWeight(.semibold)
-        Text(period).foregroundStyle(.secondary).layoutPriority(1)
-        Spacer(minLength: 0)
-        Text("\(percent)% \(marker)").fontWeight(.bold).foregroundStyle(color).layoutPriority(2)
+      // Keep the provider and the period visible when a large clock or stale label takes more room.
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 3) {
+          Text(row.label).fontWeight(.semibold)
+          Text(period).foregroundStyle(.secondary)
+          Spacer(minLength: 0)
+          Text("\(percent)% \(marker)").fontWeight(.bold).foregroundStyle(color)
+        }
+        HStack(spacing: 3) {
+          Text(row.label).fontWeight(.semibold)
+          Text(row.period).foregroundStyle(.secondary).layoutPriority(1)
+          Spacer(minLength: 0)
+          if stale { Image(systemName: "clock").foregroundStyle(color) }
+          Text("\(percent)%").fontWeight(.bold).foregroundStyle(color).layoutPriority(2)
+        }
       }
       GeometryReader { geo in
         Capsule().fill(Color.secondary.opacity(0.18))
