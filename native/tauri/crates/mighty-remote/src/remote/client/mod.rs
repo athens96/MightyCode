@@ -144,6 +144,8 @@ fn message(text: String) -> ClientError {
 /// One listed connection.
 pub(crate) struct Entry {
     pub info: RemoteConnectionInfo,
+    /// Process identity confirmed by /v2/info. Memory only, never part of a saved connection or a UI event.
+    observed_host: Option<String>,
     pub key: Option<String>,
     pub target: Option<RemoteTarget>,
     /// Saved with a key in the vault that was not read yet (read on first use).
@@ -213,6 +215,40 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Clone)]
 pub struct RemoteClient(pub(crate) Arc<ClientInner>);
 
+/// Pick one path per known host process, preferring a live mirror and preserving the user's order.
+/// Never infer identity from an address or a machine name. A saved, unseen path stays independent.
+fn preferred_mirrors(paths: Vec<(String, Option<String>, bool)>) -> Vec<(String, bool)> {
+    let mut seen = HashMap::new();
+    let mut selected: Vec<(String, bool)> = Vec::new();
+    for (id, host, live) in paths {
+        if let Some(host) = host.filter(|name| !name.is_empty()) {
+            let slot = *seen.entry(host).or_insert(selected.len());
+            if let Some(previous) = selected.get_mut(slot) {
+                if live && !previous.1 {
+                    *previous = (id, true);
+                }
+                continue;
+            }
+        }
+        selected.push((id, live));
+    }
+    selected
+}
+
+#[test]
+fn glance_counts_direct_and_relay_paths_to_one_host_once_and_prefers_a_live_mirror() {
+    let path = |id: &str, host: Option<&str>, live| (id.to_string(), host.map(str::to_string), live);
+    let chosen = preferred_mirrors(vec![
+        path("direct", Some("machine"), false),
+        path("separate", Some("other-machine"), true),
+        path("relay", Some("machine"), true),
+        path("third", Some("machine"), true),
+        path("saved-a", None, false),
+        path("saved-b", None, false),
+    ]);
+    assert_eq!(chosen, [("relay".into(), true), ("separate".into(), true), ("saved-a".into(), false), ("saved-b".into(), false)]);
+}
+
 impl RemoteClient {
     pub fn new(approve: ApproveRemote, data_directory: PathBuf, keys: Arc<dyn SecretVault>, options: ClientOptions) -> RemoteClient {
         RemoteClient(Arc::new(ClientInner {
@@ -255,6 +291,24 @@ impl RemoteClient {
         self.load_saved();
         let gate = lock(&self.0.gate);
         gate.order.iter().filter_map(|id| gate.connections.get(id)).map(|c| c.info.clone()).collect()
+    }
+
+    /// For glance totals only. The full list, routing and reconnection behavior are unchanged.
+    pub fn glance_connections(&self, live: impl Fn(&str) -> bool) -> Vec<(String, bool)> {
+        self.load_saved();
+        let mut paths: Vec<_> = {
+            let gate = lock(&self.0.gate);
+            gate.order
+                .iter()
+                .filter_map(|id| gate.connections.get(id))
+                .map(|c| (c.info.id.clone(), c.observed_host.clone(), c.info.status == RemoteConnectionStatus::Connected))
+                .collect()
+        };
+        // Never take the mirror's lock while holding the connection gate.
+        for (id, _, connected) in &mut paths {
+            *connected = *connected && live(id);
+        }
+        preferred_mirrors(paths)
     }
 
     /// `Connection(id)`.
@@ -445,7 +499,16 @@ impl RemoteClient {
                 let (target, relay) = link.into_parts();
                 let replaced = gate.connections.insert(
                     id.clone(),
-                    Entry { info: view.clone(), key: Some(key.to_string()), target, key_pending: false, serial, revision: serial, relay },
+                    Entry {
+                        info: view.clone(),
+                        observed_host: Some(info.host_id.clone()),
+                        key: Some(key.to_string()),
+                        target,
+                        key_pending: false,
+                        serial,
+                        revision: serial,
+                        relay,
+                    },
                 );
                 if let Some(old) = replaced.and_then(|old| old.relay) {
                     old.close();
@@ -532,6 +595,7 @@ impl RemoteClient {
                             old.close();
                         }
                         current.info.status = RemoteConnectionStatus::Connected;
+                        current.observed_host = Some(info.host_id.clone());
                         current.info.host_name = Some(info.host_name.clone());
                         current.info.workspaces = Some(info.workspaces.clone());
                         current.info.runtime = Some(info.runtime.clone());
@@ -582,6 +646,7 @@ impl RemoteClient {
                         current.key = Some(key.to_string());
                         current.key_pending = false;
                         current.info.status = RemoteConnectionStatus::Connected;
+                        current.observed_host = Some(info.host_id.clone());
                         current.info.host_name = Some(info.host_name.clone());
                         current.info.workspaces = Some(info.workspaces.clone());
                         current.info.runtime = Some(info.runtime.clone());
@@ -938,7 +1003,7 @@ impl RemoteClient {
                 };
                 gate.connections.insert(
                     item.id.clone(),
-                    Entry { info, key: None, target: None, key_pending: true, serial, revision: serial, relay: None },
+                    Entry { info, observed_host: None, key: None, target: None, key_pending: true, serial, revision: serial, relay: None },
                 );
                 gate.order.push(item.id);
             }
