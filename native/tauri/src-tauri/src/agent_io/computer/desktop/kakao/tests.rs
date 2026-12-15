@@ -275,6 +275,14 @@ async fn the_outline_names_containers_but_never_message_text() {
         assert!(!text.contains(secret), "{secret}");
     }
     assert!(text.contains("\"role\":\"table\"") && text.contains("\"hasText\":true"));
+    // MC-417: a group (a message bubble) is described by its role, never its label.
+    let mut page = unnamed("u2");
+    page["elements"][1]["role"] = json!("AXGroup");
+    page["elements"][1]["label"] = json!("see you at 7 tonight");
+    let mut f = Fixture { windows: vec![rooms(); 4].into(), frames: vec![page].into(), ..Fixture::default() };
+    let (_, frame) = find(&mut f, "Work").await.unwrap();
+    let text = outline(&frame).to_string();
+    assert!(!text.contains("see you at 7"), "{text}");
 }
 
 // The tree KakaoTalk for Mac returned for a room window (roles and nesting as cua-driver reported them): each message
@@ -339,6 +347,20 @@ async fn a_cut_window_or_a_second_box_gives_no_reply_or_no_transcript() {
     assert_eq!(messages(&frame, 30).unwrap(), ["older", "newest"]);
     assert_eq!(reply_issue(&frame), Some(LIMITED));
     assert!(outline(&frame).to_string().contains("\"blank\":true"));
+    // A long room cut before the message box: its cells are still read, as limited, and nothing can be sent.
+    let mut page = kakao_mac("k1", "", "newest");
+    page["elements"].as_array_mut().unwrap().truncate(8);
+    let mut f = Fixture { windows: vec![rooms(); 4].into(), frames: vec![page].into(), ..Fixture::default() };
+    let (_, frame) = locate(&mut f, "Work").await.unwrap();
+    assert_eq!(messages(&frame, 30).unwrap(), ["older", "newest"]);
+    assert!(!complete(&frame));
+    assert_eq!(reply_issue(&frame), Some(LIMITED));
+    // The same tree read in full has no message box, so it is not a room and nothing is read.
+    let mut page = kakao_mac("k1", "", "newest");
+    page["elements"].as_array_mut().unwrap().truncate(8);
+    page["truncated"] = json!(false);
+    let mut f = Fixture { windows: vec![rooms(); 4].into(), frames: vec![page].into(), ..Fixture::default() };
+    assert_eq!(locate(&mut f, "Work").await.err(), Some(NO_TRANSCRIPT));
     // A second text area outside the cells: the window is not a recognisable room, so nothing is read.
     let mut page = kakao_mac("k1", "", "newest");
     page["elements"].as_array_mut().unwrap().push(json!({"role":"AXTextArea","index":14,"parent":0,"value":""}));

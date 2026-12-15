@@ -124,6 +124,39 @@ pub(super) fn playwright(copies: &[String], platform: SetupPlatform) -> Result<P
     Err(state)
 }
 
+/// MC-414: agent-browser's catalog minimum, read from the package.json of each global npm copy (nothing is run).
+/// None when one copy meets it, or when no copy is an npm package whose version can be read.
+pub(super) fn agent_browser(copies: &[String], platform: SetupPlatform) -> Option<SetupProbeState> {
+    let catalog = computer_use::ComputerUseCatalog::bundled();
+    let entry = catalog.item("agent-browser").and_then(|item| item.entry(platform))?;
+    let mut issue = None;
+    for copy in copies {
+        let command = Path::new(copy);
+        if !global_command(command) {
+            continue;
+        }
+        let folder = match platform {
+            // npm links prefix/bin/agent-browser to the native binary in the package's bin folder.
+            SetupPlatform::MacOS => {
+                let Ok(binary) = command.canonicalize() else { continue };
+                let Some(bin) = binary.parent().filter(|bin| bin.ends_with("node_modules/agent-browser/bin")) else { continue };
+                bin.parent().map(Path::to_path_buf)
+            }
+            SetupPlatform::Windows => command.parent().map(|prefix| prefix.join("node_modules/agent-browser")),
+        };
+        let Some(manifest) = folder.and_then(|folder| read_small(&folder.join("package.json"))) else { continue };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&manifest) else { continue };
+        if json["name"] != "agent-browser" {
+            continue;
+        }
+        match entry.probe.package_version(json["version"].as_str()) {
+            SetupProbeState::Installed => return None,
+            state => issue = Some(state),
+        }
+    }
+    issue
+}
+
 fn package(command: &Path, platform: SetupPlatform) -> Option<(PathBuf, serde_json::Value)> {
     if !global_command(command) {
         return None;
@@ -226,6 +259,45 @@ mod tests {
         write(&second_shim, "exit /b 1");
         let copies = [copies[0].clone(), second_shim.display().to_string()];
         assert_eq!(playwright(&copies, SetupPlatform::Windows), Ok(second_cli.join("node_modules/playwright")));
+    }
+
+    #[test]
+    fn agent_browser_below_the_catalog_minimum_is_outdated() {
+        let home = Home::new();
+        let shim = home.0.join("agent-browser.cmd");
+        write(&shim, "exit /b 1");
+        let copies = [shim.display().to_string()];
+        // No package beside the command: an install npm did not make keeps its earlier state.
+        assert_eq!(agent_browser(&copies, SetupPlatform::Windows), None);
+        let manifest = home.0.join("node_modules/agent-browser/package.json");
+        for (version, state) in [
+            ("0.45.0", Some(SetupProbeState::Outdated)),
+            ("0.44.9", Some(SetupProbeState::Outdated)),
+            ("text", Some(SetupProbeState::Unverified)),
+            ("0.45.1", None),
+            ("0.46.0", None),
+        ] {
+            write(&manifest, &format!(r#"{{"name":"agent-browser","version":"{version}"}}"#));
+            assert_eq!(agent_browser(&copies, SetupPlatform::Windows), state, "version {version}");
+        }
+        write(&manifest, r#"{"name":"other","version":"0.1.0"}"#);
+        assert_eq!(agent_browser(&copies, SetupPlatform::Windows), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_browser_on_a_mac_is_read_through_the_npm_link() {
+        let home = Home::new();
+        let package = home.0.join("lib/node_modules/agent-browser");
+        write(&package.join("bin/agent-browser-darwin-arm64"), "binary");
+        write(&package.join("package.json"), r#"{"name":"agent-browser","version":"0.45.0"}"#);
+        let link = home.0.join("bin/agent-browser");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(package.join("bin/agent-browser-darwin-arm64"), &link).unwrap();
+        let copies = [link.display().to_string()];
+        assert_eq!(agent_browser(&copies, SetupPlatform::MacOS), Some(SetupProbeState::Outdated));
+        write(&package.join("package.json"), r#"{"name":"agent-browser","version":"0.45.1"}"#);
+        assert_eq!(agent_browser(&copies, SetupPlatform::MacOS), None);
     }
 
     #[test]

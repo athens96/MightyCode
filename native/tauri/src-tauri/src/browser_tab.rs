@@ -74,10 +74,19 @@ pub fn clear(host: &Host) {
     crate::setup::redraw(host);
 }
 
+/// The tab kept for `share`. MC-417: a token in the title or the address (a secret query value is already replaced) never reaches
+/// the notification, the sheet or the agent.
+fn shared(share: TabShare) -> SharedTab {
+    let mut tab = SharedTab::new(mighty_core::wire::new_id(), chrono::Utc::now().to_rfc3339(), share);
+    tab.title = crate::verify::redact(&tab.title);
+    tab.url = crate::verify::redact(&tab.url);
+    tab
+}
+
 /// `browser.share` from the control API: the tab checked, kept, and the person told.
 pub fn receive(host: &Arc<Host>, title: &str, url: &str, text: &str, truncated: bool) -> Result<Value, ControlError> {
     let share = TabShare::new(title, url, text, truncated).map_err(ControlError::bad)?;
-    let tab = SharedTab::new(mighty_core::wire::new_id(), chrono::Utc::now().to_rfc3339(), share);
+    let tab = shared(share);
     let answer = json!({ "id": tab.id, "origin": tab.origin, "kept": KEPT });
     host.log.line(&format!("browser tab: shared from {} ({} characters)", tab.origin, tab.chars()));
     let shown_title = if tab.title.is_empty() { tab.origin.clone() } else { tab.title.chars().take(80).collect() };
@@ -217,6 +226,7 @@ fn write_manifest(path: &Path, program: &Path) -> Result<(), String> {
 pub type BrowserState = (Browser, bool, bool);
 
 /// Each browser's state on the Mac under `home`: found (its folder is there) and connected (our manifest is there).
+#[cfg(not(windows))]
 pub fn mac_state(home: &Path, program: &Path) -> Vec<BrowserState> {
     pure::mac_manifest_folders(home)
         .into_iter()
@@ -228,6 +238,7 @@ pub fn mac_state(home: &Path, program: &Path) -> Vec<BrowserState> {
 }
 
 /// The manifests written for every browser found on the Mac under `home`: how many, or the first error.
+#[cfg(not(windows))]
 pub fn install_mac(home: &Path, program: &Path) -> Result<usize, String> {
     let mut written = 0;
     for (browser, folder) in pure::mac_manifest_folders(home) {
@@ -248,7 +259,7 @@ mod windows_registry {
     pub fn default_value(registry: &CurrentUserRegistry, key: &str) -> Option<String> {
         let values = registry.values(key).ok()?;
         let value = values.into_iter().find(|value| value.name.is_empty())?;
-        let units: Vec<u16> = value.data.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+        let units: Vec<u16> = value.data.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
         Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string())
     }
 
@@ -536,6 +547,16 @@ mod tests {
         }
     }
 
+    /// MC-417: a token in the title or the address is redacted before the tab is kept.
+    #[test]
+    fn a_kept_tab_carries_no_token() {
+        let token = format!("ghp_{}", "a".repeat(36));
+        let share = TabShare::new(&format!("Token {token}"), &format!("https://example.org/{token}/x"), "x", false).unwrap();
+        let tab = shared(share);
+        assert!(!tab.title.contains(&token) && !tab.url.contains(&token), "{} {}", tab.title, tab.url);
+        assert_eq!(tab.origin, "https://example.org");
+    }
+
     /// A page whose text would not fit the control API's line is cut until it does, and says so.
     #[test]
     fn a_long_page_is_cut_to_fit_the_request_line() {
@@ -550,6 +571,7 @@ mod tests {
 
     /// The Mac's manifests go only to the browsers found, each naming the program by its absolute path and our extension alone.
     #[test]
+    #[cfg(not(windows))]
     fn the_mac_manifests_go_to_the_browsers_found() {
         let home = temp("home");
         let program = Path::new("/Applications/Mighty Code.app/Contents/MacOS/MightyCode");

@@ -19,35 +19,7 @@ pub(crate) fn address(raw: &str) -> Result<Url, &'static str> {
     }
     // Never follow or return a signed URL or an OAuth callback as a public reference.
     let key = |name: &str| name.to_ascii_lowercase().replace(['-', '_'], "");
-    let sensitive = |name: &str| {
-        matches!(
-            key(name).as_str(),
-            "token"
-                | "accesstoken"
-                | "idtoken"
-                | "refreshtoken"
-                | "oauthtoken"
-                | "oauthverifier"
-                | "auth"
-                | "authorization"
-                | "password"
-                | "passwd"
-                | "session"
-                | "sessionid"
-                | "apikey"
-                | "clientsecret"
-                | "signature"
-                | "sig"
-                | "xamzsignature"
-                | "xamzcredential"
-                | "xamzsecuritytoken"
-                | "xgoogsignature"
-                | "xgoogcredential"
-                | "awsaccesskeyid"
-                | "googleaccessid"
-                | "keypairid"
-        )
-    };
+    let sensitive = mighty_core::browser_tab::secret_param;
     // An authorization-code callback carries `code` together with `state`; `code` alone stays readable (docs use ?code=).
     let signed = |pairs: Vec<String>| {
         pairs.iter().any(|name| sensitive(name)) || ["code", "state"].iter().all(|wanted| pairs.iter().any(|name| key(name) == *wanted))

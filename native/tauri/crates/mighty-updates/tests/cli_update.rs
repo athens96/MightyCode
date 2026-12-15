@@ -910,6 +910,9 @@ async fn hermes_is_not_updated_when_its_own_check_says_it_is_current() {
         "→ Update channel: stable\n✓ Up to date with the latest release (stable v1.0.4 (3158e0779add)).\n",
         "  ✓ Already up to date.\n",
         "✓ No newer release: you are on v1.0.4.\n",
+        // MC-417: a release that predates the runtime, and a checkout ahead of its release (the update would roll it back).
+        "→ Update channel: stable\n→ Holding at this build: v1.0.3 predates the gateway runtime your sessions use.\n",
+        "→ Update channel: stable\n→ This checkout is newer than the selected release: v1.0.3.\n  `hermes update` moves it back\n",
     ] {
         runner.clear();
         *check.lock().unwrap() = (0, current.to_string());

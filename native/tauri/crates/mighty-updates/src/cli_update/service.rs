@@ -1058,9 +1058,18 @@ fn official_package(root: &str, name: &str, binary: &str, executable: &str) -> b
 }
 
 /// `hermes update --check`'s verdicts (hermes_cli/update_cmd_check.py): "✓ Already up to date.", "✓ Up to date with the latest
-/// release (…)" and "✓ No newer release: …" against "⚕ Update available…".
+/// release (…)" and "✓ No newer release: …" against "⚕ Update available…". MC-417: "→ Holding at this build…" (the release
+/// predates the runtime its sessions use) and "→ This checkout/build is newer than the … release…" (`hermes update` would move it
+/// back) also mean nothing is installed: running the update there does its whole routine for nothing, or rolls Hermes back.
 fn hermes_check_says_current(output: &str) -> bool {
-    const CURRENT: [&str; 3] = ["✓ Already up to date", "✓ Up to date with the latest release", "✓ No newer release"];
+    const CURRENT: [&str; 6] = [
+        "✓ Already up to date",
+        "✓ Up to date with the latest release",
+        "✓ No newer release",
+        "→ Holding at this build",
+        "→ This checkout is newer than the selected release",
+        "→ This build is newer than the",
+    ];
     !output.contains("Update available") && output.lines().any(|line| CURRENT.iter().any(|verdict| line.trim_start().starts_with(verdict)))
 }
 

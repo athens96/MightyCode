@@ -16,6 +16,18 @@ const restricted = 'Only the approved development server is allowed.';
 const unsafe = 'Only ordinary text fields are allowed. Sensitive input and file access are blocked.';
 const blocked = 'Popups, downloads, file choosers and dialogs are blocked.';
 
+// Source line breaks, tabs and no-break spaces show as one space. Match a name or a text as the page shows it, in any case
+// (CSS text-transform changes the accessible name but not the DOM text).
+function spaced(value) {
+  return value.replace(/[\t\n\r\f \u00a0]+/g, ' ');
+}
+
+function shown(value, exact) {
+  const pattern = spaced(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+');
+  // No u flag: Playwright's selector parser misreads a u-flagged pattern that holds a quote and '>>'.
+  return new RegExp(exact ? '^\\s*' + pattern + '\\s*$' : pattern, 'i');
+}
+
 function invisible(value) {
   return hidden.test(value.replace(/([^\s\p{C}])[\ufe0e\ufe0f]/gu, '$1'));
 }
@@ -113,7 +125,11 @@ async function restrict(context, page, site, stop) {
     { urlPattern: '*', resourceType: 'Document', requestStage: 'Response' },
   ] });
   context.on('page', popup => { stop(blocked); popup.close().catch(() => {}); });
-  page.on('framenavigated', frame => { if (!sameSite(frame.url(), site)) stop(restricted); });
+  // An empty or srcdoc frame (a rich-text editor, an error overlay) loads nothing; frame-src 'none' refuses every other.
+  page.on('framenavigated', frame => {
+    if (frame.parentFrame() && ['about:blank', 'about:srcdoc'].includes(frame.url())) return;
+    if (!sameSite(frame.url(), site)) stop(restricted);
+  });
   cdp.on('Page.fileChooserOpened', () => stop(blocked));
   await cdp.send('Page.enable');
   await cdp.send('Page.setInterceptFileChooserDialog', { enabled: true, cancel: true });
@@ -164,7 +180,7 @@ async function screen(cdp) {
       if (privateField(field.get('type'), attributes.map(key => field.get(key)))) continue;
     }
     visible.add(nodes.backendNodeId[index]);
-    const part = strings[layout.text[i]];
+    const part = layout.text[i] >= 0 ? spaced(strings[layout.text[i]]) : '';
     if (part) {
       if (previous === blocks[index]) text[text.length - 1] += part;
       else text.push(part);
@@ -195,12 +211,12 @@ async function inspect(cdp, budget) {
 }
 
 async function expectText(page, cdp, text) {
-  const literal = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const wanted = spaced(text).toLowerCase();
   const deadline = Date.now() + 3000;
-  await page.getByText(new RegExp(literal)).filter({ visible: true }).first().waitFor();
+  await page.getByText(shown(text, false)).filter({ visible: true }).first().waitFor();
   // getByText can also match a transparent element or a visible parent with hidden text.
   do {
-    if ((await screen(cdp)).text.some(part => part.includes(text))) return;
+    if ((await screen(cdp)).text.some(part => part.toLowerCase().includes(wanted))) return;
     await delay(100);
   } while (Date.now() < deadline);
   throw new Error();
@@ -249,7 +265,7 @@ function inputValue(attributes, value) {
 async function fill(page, cdp, step) {
   if (privateMetadata(step.label) || sensitive.test(step.value) || privateValue.test(step.label)) throw new Error(unsafe);
   // Pin the checked node. A later replacement with the same label must never receive the value.
-  const field = await page.getByLabel(step.label, { exact: true }).and(page.locator('input, textarea')).elementHandle();
+  const field = await page.getByLabel(shown(step.label, true)).and(page.locator('input, textarea')).elementHandle();
   await checkField(field, step);
   await field.focus();
   const metadata = await checkField(field, step);
@@ -269,7 +285,7 @@ async function fill(page, cdp, step) {
 }
 
 async function click(page, step, site) {
-  const target = await page.getByRole(step.role, { name: step.name, exact: true }).elementHandle();
+  const target = await page.getByRole(step.role, { name: shown(step.name, true) }).elementHandle();
   if (!await target.$('mightyVisible=target')) throw new Error();
   const link = await target.evaluate(el => {
     const a = el.closest('a');
