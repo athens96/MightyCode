@@ -81,6 +81,7 @@ class MightyHomeWidget : AppWidgetProvider() {
 
     private fun update(context: Context, manager: AppWidgetManager, snapshot: HomeSnapshot?): Boolean {
       val ids = manager.getAppWidgetIds(ComponentName(context, MightyHomeWidget::class.java))
+      if (ids.isEmpty()) return true
       val now = System.currentTimeMillis()
       val widget = HomeWidgetViews(context, snapshot, now)
       val scale = context.resources.configuration.fontScale
@@ -89,7 +90,7 @@ class MightyHomeWidget : AppWidgetProvider() {
         try {
           val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             // The launcher can swap layouts even when the application isn't running.
-            RemoteViews(listOf(100, 128, 260, 308).associate { height ->
+            RemoteViews(listOf(100, 110, 128, 250, 288, 316).associate { height ->
               SizeF(200f, height.toFloat()) to widget.render(height, scale)
             })
           } else {
@@ -102,10 +103,10 @@ class MightyHomeWidget : AppWidgetProvider() {
         } catch (_: RuntimeException) {
           // A removed widget or a launcher with tighter limits must not prevent other copies from updating.
           success = false
-          runCatching { manager.updateAppWidget(id, RemoteViews(context.packageName, R.layout.mighty_glance)) }
+          runCatching { manager.updateAppWidget(id, HomeWidgetViews(context, null, now).render(128, scale)) }
         }
       }
-      schedule(context, if (ids.isEmpty()) null else snapshot?.nextChange(now))
+      schedule(context, snapshot?.nextChange(now))
       return success
     }
 

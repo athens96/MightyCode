@@ -8,6 +8,7 @@
     android:paddingTop="9dp"
     android:paddingBottom="9dp"
     android:background="@drawable/mighty_glance_surface"
+    android:gravity="center_vertical"
     android:orientation="vertical">
 
     <LinearLayout
@@ -52,8 +53,8 @@
     <LinearLayout
         android:id="@+id/glance_summary"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
         android:orientation="horizontal"
         android:gravity="center_vertical"
         android:baselineAligned="false"
@@ -79,8 +80,7 @@
                     style="@style/MightyGlanceNumber" />
                 <LinearLayout
                     android:id="@+id/glance_breakdown"
-                    android:layout_width="0dp"
-                    android:layout_weight="1"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:orientation="vertical">
                     <TextView
@@ -132,7 +132,7 @@
         android:layout_height="wrap_content"
         android:visibility="gone"
         android:orientation="vertical">
-        <ImageView style="@style/MightyGlanceDivider" />
+        <ImageView style="@style/MightyGlanceDivider" android:contentDescription="@null" />
         <LinearLayout
             android:id="@+id/glance_models"
             android:layout_width="match_parent"
@@ -155,7 +155,7 @@
         android:layout_height="wrap_content"
         android:visibility="gone"
         android:orientation="vertical">
-        <ImageView style="@style/MightyGlanceDivider" />
+        <ImageView style="@style/MightyGlanceDivider" android:contentDescription="@null" />
         <LinearLayout
             android:id="@+id/glance_more"
             android:layout_width="match_parent"

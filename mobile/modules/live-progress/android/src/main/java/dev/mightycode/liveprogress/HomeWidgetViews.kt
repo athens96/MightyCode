@@ -4,11 +4,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.icu.text.CompactDecimalFormat
-import android.net.Uri
 import android.text.format.DateFormat
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
+import androidx.core.net.toUri
 import java.util.Date
 import kotlin.math.roundToInt
 
@@ -35,7 +35,7 @@ internal class HomeWidgetViews(
 
   private fun RemoteViews.link(id: Int, uri: String, description: String) {
     setContentDescription(id, description)
-    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
+    val intent = Intent(Intent.ACTION_VIEW, uri.toUri()).apply {
       setPackage(context.packageName)
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
@@ -50,6 +50,10 @@ internal class HomeWidgetViews(
     val brand = text(R.string.mighty_glance_brand)
     val largeText = scale >= 1.35f
     val tight = height < 128 || largeText
+    val density = context.resources.displayMetrics.density
+    val horizontal = (13 * density).roundToInt()
+    val vertical = ((if (tight) 4 else 8) * density).roundToInt()
+    setViewPadding(android.R.id.background, horizontal, vertical, horizontal, vertical)
     setImageViewResource(R.id.glance_icon, context.applicationInfo.icon)
     show(R.id.glance_empty, !available)
     show(R.id.glance_summary, available)
@@ -85,11 +89,11 @@ internal class HomeWidgetViews(
       return@apply
     }
     summary(data, tight)
-    if (!largeText || height >= 220) usageRows(data, !tight || height >= 300)
+    if (!largeText || height >= 220) usageRows(data, height >= 300 || !tight || (height >= 110 && scale <= 1.05f))
     if (height >= 250) {
       val maximum = when {
         largeText -> if (height >= 300) 2 else 1
-        height >= 300 -> 3
+        height >= 316 || (height >= 288 && scale <= 1.05f) -> 3
         else -> 2
       }
       taskRows(data, maximum, largeText)

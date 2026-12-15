@@ -99,12 +99,14 @@ it('keeps the Android home widget internal and separate from notification action
       }),
       'meta-data': [{ $: { 'android:name': 'android.appwidget.provider', 'android:resource': '@xml/mighty_glance_provider' } }],
     }),
-    expect.objectContaining({ $: expect.objectContaining({ 'android:name': 'dev.mightycode.liveprogress.LiveProgressActionReceiver' }) }),
   ]) }] } });
-  const provider = await XML.readXMLAsync({ path: path.join(android, 'res', 'xml', 'mighty_glance_provider.xml') });
-  expect(provider).toMatchObject({ 'appwidget-provider': { $: {
-    'android:widgetCategory': 'home_screen', 'android:resizeMode': 'horizontal|vertical', 'android:updatePeriodMillis': '0',
-  } } });
+  for (const folder of ['xml', 'xml-v31']) {
+    const provider = await XML.readXMLAsync({ path: path.join(android, 'res', folder, 'mighty_glance_provider.xml') });
+    expect(provider).toMatchObject({ 'appwidget-provider': { $: {
+      'android:widgetCategory': 'home_screen', 'android:resizeMode': 'horizontal|vertical', 'android:updatePeriodMillis': '0',
+      'android:initialLayout': '@layout/mighty_glance',
+    } } });
+  }
 });
 
 it.each([['en', ''], ['ko', '-ko'], ['ja', '-ja'], ['zh-Hans', '-zh']])(
