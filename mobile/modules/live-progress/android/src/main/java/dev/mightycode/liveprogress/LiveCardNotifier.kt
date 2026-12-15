@@ -1,10 +1,12 @@
 package dev.mightycode.liveprogress
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -16,6 +18,7 @@ import android.view.View
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 
 /**
  * Builds and posts a live card (MC-285), and posts it again as its buttons change it.
@@ -106,7 +109,7 @@ internal object LiveCardNotifier {
       val mine = Shown(card, override, updatedAt, previous?.promoted ?: false)
       val cards = active.filter { it.key != mine.key } + mine
       val representative = representative(cards)
-      notifyCard(context, mine, promoted = representative?.key == mine.key, quiet = false)
+      if (!notifyCard(context, mine, promoted = representative?.key == mine.key, quiet = false)) return false
       follow(context, cards.filter { it.key != mine.key }, representative)
       postSummaries(context, cards)
       postDigest(context, cards)
@@ -222,13 +225,23 @@ internal object LiveCardNotifier {
     }
   }
 
-  private fun notifyCard(context: Context, shown: Shown, promoted: Boolean, quiet: Boolean) {
+  // The launcher widget has its own lifecycle. Only posting a notification needs this permission.
+  private inline fun NotificationManagerCompat.postIfAllowed(
+    context: Context, tag: String, id: Int, notification: () -> Notification,
+  ): Boolean {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    ) return false
+    if (!areNotificationsEnabled()) return false
+    notify(tag, id, notification())
+    return true
+  }
+
+  private fun notifyCard(context: Context, shown: Shown, promoted: Boolean, quiet: Boolean): Boolean {
     val card = shown.card
-    NotificationManagerCompat.from(context).notify(
-      card.tag,
-      stableNotificationId(card.id),
-      build(context, card, shown.override, promoted, shown.updatedAt, quiet),
-    )
+    return NotificationManagerCompat.from(context).postIfAllowed(context, card.tag, stableNotificationId(card.id)) {
+      build(context, card, shown.override, promoted, shown.updatedAt, quiet)
+    }
   }
 
   /**
@@ -251,7 +264,9 @@ internal object LiveCardNotifier {
       val (sig, at) = shown[groupId] ?: ("" to 0L)
       val stale = summary.timeoutMs > 0L && now - at > summary.timeoutMs / 2
       if (sig != summary.signature || stale) {
-        compat.notify(SUMMARY_TAG, stableNotificationId(groupId), buildSummary(context, groupId, members, summary, now))
+        compat.postIfAllowed(context, SUMMARY_TAG, stableNotificationId(groupId)) {
+          buildSummary(context, groupId, members, summary, now)
+        }
       }
     }
     for (groupId in shown.keys) {
@@ -383,7 +398,7 @@ internal object LiveCardNotifier {
       if (shown != null) compat.cancel(DIGEST_TAG, digestId)
       return
     }
-    compat.notify(DIGEST_TAG, digestId, notification)
+    compat.postIfAllowed(context, DIGEST_TAG, digestId) { notification }
   }
 
   private fun buildDigest(context: Context, digest: Digest, now: Long): Notification? {

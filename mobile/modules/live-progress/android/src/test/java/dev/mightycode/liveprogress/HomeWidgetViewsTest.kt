@@ -1,6 +1,9 @@
 package dev.mightycode.liveprogress
 
+import android.Manifest
 import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.appwidget.AppWidgetManager
 import android.text.format.DateFormat
 import android.view.View
@@ -171,6 +174,32 @@ class HomeWidgetViewsTest {
     assertEquals(View.GONE, large.findViewById<View>(R.id.glance_unit).visibility)
     assertTrue(large.findViewById<View>(R.id.glance_activity).contentDescription.contains("확인 필요 1"))
     assertTrue(large.findViewById<View>(R.id.glance_today).contentDescription.contains("128000 토큰"))
+  }
+
+  @Test fun anAppWidgetRemainsUsableWhenLiveNotificationPermissionIsRevoked() {
+    val permission = Manifest.permission.POST_NOTIFICATIONS
+    val manager = app.getSystemService(NotificationManager::class.java)
+    val card = LiveCard(mapOf("id" to "running", "title" to "Test", "channelId" to "test"))
+    manager.createNotificationChannel(NotificationChannel(card.channelId, "Test", NotificationManager.IMPORTANCE_LOW))
+    shadowOf(app).grantPermissions(permission)
+    assertTrue(LiveCardNotifier.post(app, card))
+    assertEquals(1, manager.activeNotifications.size)
+    shadowOf(app).denyPermissions(permission)
+    assertTrue(LiveCardNotifier.cancel(app, card.id, card.tag))
+    assertFalse(LiveCardNotifier.post(app, card))
+    assertEquals(0, manager.activeNotifications.size)
+
+    val widgets = shadowOf(AppWidgetManager.getInstance(app))
+    val id = widgets.createWidgets(MightyHomeWidget::class.java, R.layout.mighty_glance, 1).single()
+    val current = JSONObject(widgetFixture()).put("updatedAt", System.currentTimeMillis()).toString()
+    assertTrue(MightyHomeWidget.setSnapshot(app, current))
+    assertEquals("5", widgets.getViewFor(id).findViewById<TextView>(R.id.glance_count).text.toString())
+    assertEquals(0, manager.activeNotifications.size)
+    shadowOf(app).grantPermissions(permission)
+    assertTrue(LiveCardNotifier.post(app, card))
+    assertEquals(1, manager.activeNotifications.size)
+    assertTrue(MightyHomeWidget.setSnapshot(app, null))
+    assertEquals(1, manager.activeNotifications.size)
   }
 
   @Test fun theProviderUpdatesEveryWidgetAndClearsItsPrivateCache() {
