@@ -374,7 +374,7 @@ function Body({ recorded, ...props }: BlockProps & { recorded?: PresentedPlanRec
               </div>
             ) : extra.input && kind !== 'result' && kind !== 'work' && <div className="mighty-band" style={copy?.flow?.role ? { background: `color-mix(in srgb, ${inkVar(copy.flow.role.ink)} 6%, transparent)` } : undefined}>{extra.input}</div>}
             {any ? <Transcript entries={entries} paneId={paneId} provider={provider} running={running} />
-              : kind === 'result' && extra.finalOutput ? <div className="mighty-pad"><Markdown text={extra.finalOutput} paneId={paneId} /></div>
+              : kind === 'result' && extra.finalOutput ? <div className="mighty-pad"><Markdown text={extra.finalOutput} paneId={paneId} answer /></div>
                 : run && tail.length > 0 && !terminal(status) ? null
                   : <div className="mighty-muted mighty-pad">{t(copy && copy.status !== '' && !['completed', 'error', 'stopped'].includes(copy.status) ? 'graph.block.waitingResponse' : 'graph.block.noResponse')}</div>}
             {kind === 'result' && extra.verify && <VerifyReceiptCard paneId={paneId} receipt={extra.verify} />}

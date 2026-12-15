@@ -40,7 +40,7 @@ export function linkAt(element: Element): Clicked {
   const link = element.closest<HTMLElement>('[data-path]');
   const path = link?.dataset.path;
   const line = Number(link?.dataset.line);
-  return path ? { path, line: Number.isInteger(line) && line > 0 ? line : null } : null;
+  return path ? { path, line: Number.isInteger(line) && line > 0 ? line : null, ...(link?.dataset.preview === 'html' ? { rendered: true } : {}) } : null;
 }
 
 export interface LinkKeyEvent {

@@ -1,5 +1,6 @@
 import { createContext, memo, useContext, useMemo, type ReactNode } from 'react';
 import { useServices } from '../app/context';
+import { AnswerPreviews } from './AnswerPreviews';
 import { codeText } from './codeHighlight';
 import { EditorCode, HighlightPaneContext } from './EditorCode';
 import { markdown, type Block, type Inline } from './markdown';
@@ -51,39 +52,44 @@ export function Questionnaire({ questions }: { questions: readonly Question[] })
   );
 }
 
-function Spans({ nodes }: { nodes: readonly Inline[] }): ReactNode {
+// A link's label may itself look like a path or URL. Keep its formatting and one focusable destination.
+function Spans({ nodes, label = false }: { nodes: readonly Inline[]; label?: boolean }): ReactNode {
   const { t } = useServices();
   return nodes.map((node, index) => {
     switch (node.type) {
       case 'text':
         return node.text;
       case 'code':
+        if (label) return <code key={index} className="md-code">{node.text}</code>;
         if (node.url) return <code key={index} className="md-code md-link" data-url={node.url} title={t('tooltip.markdown.openUrl', { url: node.url })} role="link" tabIndex={0}>{node.text}</code>;
         return node.path
           ? <code key={index} className="md-code md-local" data-path={node.path} data-line={node.line ?? undefined} title={t('tooltip.markdown.openFile', { path: node.path + (node.line ? ':' + node.line : '') })} role="link" tabIndex={0}>{node.text}</code>
           : <code key={index} className="md-code">{node.text}</code>;
       case 'path':
+        if (label) return node.text;
         return <span key={index} className="md-local" data-path={node.path} data-line={node.line ?? undefined} title={t('tooltip.markdown.openFile', { path: node.path + (node.line ? ':' + node.line : '') })} role="link" tabIndex={0}>{node.text}</span>;
       case 'strong':
-        return <strong key={index}><Spans nodes={node.children} /></strong>;
+        return <strong key={index}><Spans nodes={node.children} label={label} /></strong>;
       case 'em':
-        return <em key={index}><Spans nodes={node.children} /></em>;
+        return <em key={index}><Spans nodes={node.children} label={label} /></em>;
       case 'strongEm':
-        return <strong key={index}><em><Spans nodes={node.children} /></em></strong>;
+        return <strong key={index}><em><Spans nodes={node.children} label={label} /></em></strong>;
       case 'strike':
-        return <s key={index}><Spans nodes={node.children} /></s>;
+        return <s key={index}><Spans nodes={node.children} label={label} /></s>;
       case 'autolink':
+        if (label) return node.url;
         return <span key={index} className="md-link" data-url={node.url} title={t('tooltip.markdown.openUrl', { url: node.url })} role="link" tabIndex={0}>{node.url}</span>;
       case 'link':
         // The page opens nothing by itself: a web address is shown after its label, as the WinUI transcript does.
         return node.kind === 'web' ? (
           <span key={index}>
-            <span className="md-link" data-url={node.target} title={t('tooltip.markdown.openUrl', { url: node.target })} role="link" tabIndex={0}><Spans nodes={node.children} /></span>
+            <span className="md-link" data-url={node.target} title={t('tooltip.markdown.openUrl', { url: node.target })} role="link" tabIndex={0}><Spans nodes={node.children} label /></span>
             {' (' + node.target + ')'}
           </span>
         ) : (
-          <span key={index} className="md-local" data-path={node.target} title={t('tooltip.markdown.openFile', { path: node.target })} role="link" tabIndex={0}>
-            <Spans nodes={node.children} />
+          <span key={index} className="md-local" data-path={node.target} data-preview={/\.html?$/iu.test(node.target) ? 'html' : undefined}
+            title={t('tooltip.markdown.openFile', { path: node.target })} role="link" tabIndex={0}>
+            <Spans nodes={node.children} label />
             {' (' + node.target + ')'}
           </span>
         );
@@ -108,9 +114,8 @@ function Picture({ node, note }: { node: Extract<Inline, { type: 'image' }>; not
       );
     case 'local':
       return (
-        <span>
-          {node.alt && <span className="md-quiet">{node.alt + ' '}</span>}
-          <span className="md-local" data-path={node.source} title={note('tooltip.markdown.openFile', { path: node.source })} role="link" tabIndex={0}>{'(' + node.source + ')'}</span>
+        <span className="md-local" data-path={node.source} title={note('tooltip.markdown.openFile', { path: node.source })} role="link" tabIndex={0}>
+          {node.alt && node.alt + ' '}{'(' + node.source + ')'}
         </span>
       );
     case 'refused':
@@ -186,11 +191,16 @@ function Blocks({ blocks }: { blocks: readonly Block[] }): ReactNode {
  * An entry's Markdown, parsed once per text (markdown()'s cache) and drawn again only when the text changes. An agent reply
  * passes its pane and entry: its closed shell blocks then get a Run link (ShellBlock.tsx).
  */
-export const Markdown = memo(function Markdown({ text, paneId, entryId }: { text: string; paneId?: string; entryId?: string }) {
+export const Markdown = memo(function Markdown({ text, paneId, entryId, answer }: { text: string; paneId?: string; entryId?: string; answer?: boolean }) {
   const blocks = markdown(text);
   const runnable = useMemo(() => (paneId && entryId ? runnableBlocks(blocks) : null), [blocks, paneId, entryId]);
   const shell = useMemo(() => (paneId && entryId && runnable && runnable.size > 0 ? { paneId, entryId, blocks: runnable } : null), [paneId, entryId, runnable]);
   const content = <div className="markdown"><Blocks blocks={blocks} /></div>;
   const withShell = shell ? <ShellBlocks.Provider value={shell}>{content}</ShellBlocks.Provider> : content;
-  return paneId ? <HighlightPaneContext.Provider value={paneId}>{withShell}</HighlightPaneContext.Provider> : withShell;
+  return paneId ? (
+    <HighlightPaneContext.Provider value={paneId}>
+      {withShell}
+      {answer && <AnswerPreviews paneId={paneId} blocks={blocks} />}
+    </HighlightPaneContext.Provider>
+  ) : withShell;
 });

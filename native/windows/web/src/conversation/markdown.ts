@@ -416,7 +416,10 @@ function parseInlineWithBudget(text: string, pictures: boolean, depth: number, b
     else {
       const split = value.indexOf('](');
       const label = value.slice(1, split);
-      const link = value.slice(split + 2, -1).trim();
+      // Brackets around a filename with spaces and a Markdown title are not part of the destination.
+      const raw = value.slice(split + 2, -1).trim();
+      const destination = /^(?:<([^>]+)>|(\S+))(?:\s+(?:"[^"]*"|'[^']*'))?$/u.exec(raw);
+      const link = destination?.[1] ?? destination?.[2] ?? raw;
       const local = localPath(link);
       if (webUrl(link) !== null) out.push({ type: 'link', kind: 'web', target: link, children: nested(label) });
       else if (local !== null) out.push({ type: 'link', kind: 'local', target: local, children: nested(label) });
