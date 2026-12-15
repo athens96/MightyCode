@@ -70,6 +70,23 @@ impl Allowed {
         self.check(url).is_ok()
     }
 
+    /// A status probe never assigns ports. Retain the pane’s exact block and only
+    /// HTTP(S) loopback run actions. A server's query and route are not user input.
+    fn for_web_test(mut self) -> Self {
+        for scope in &mut self.scopes {
+            scope.detected = scope
+                .detected
+                .as_deref()
+                .and_then(mighty_run::computer_use::web_test::address)
+                .map(|url| format!("{}/", url.origin().ascii_serialization()));
+        }
+        self
+    }
+
+    pub(crate) fn suggestion(&self) -> Option<&str> {
+        self.scopes.iter().find_map(|s| s.detected.as_deref())
+    }
+
     /// Every port the pane's preview may open: its block's, then its run actions'.
     fn ports(&self) -> Vec<u16> {
         let mut out = Vec::new();
@@ -129,6 +146,11 @@ fn place_of(host: &Host, pane_id: &str) -> Result<Place, String> {
         .collect();
     let allowed = Allowed::new(block, actions.iter().map(|(_, url)| url.clone()).collect());
     Ok(Place { pane: pane_id.to_string(), branch, folder, allowed, actions })
+}
+
+/// The current pane only. Never call main_place to allocate or resize a port block.
+pub(crate) fn web_test_scope(host: &Host, pane_id: &str) -> Result<Allowed, String> {
+    Ok(place_of(host, pane_id)?.allowed.for_web_test())
 }
 
 /// The places of `pane_id`'s workspace: the pane's own first, then each other agent pane's worktree, and the main checkout once
@@ -503,6 +525,27 @@ mod tests {
         assert_eq!(Allowed::new(Some((41000, 3)), vec!["http://localhost:41001/".into()]).ports(), vec![41000, 41001, 41002]);
         assert_eq!(Allowed::new(None, Vec::new()).ports(), Vec::<u16>::new(), "nothing to open: a main checkout without a block");
         assert_eq!(Allowed::new(Some((65534, 10)), Vec::new()).ports(), vec![65534, 65535], "never past the last port");
+    }
+
+    #[test]
+    fn web_tests_only_use_existing_ports_and_suggest_a_local_origin() {
+        let empty = Allowed::new(None, Vec::new()).for_web_test();
+        assert_eq!(empty.suggestion(), None);
+        assert!(!empty.allows("http://localhost:41000"));
+        let allowed = Allowed::new(
+            Some((41250, 25)),
+            vec![
+                "https://example.org:5151/".into(),
+                "http://localhost:3001/?token=x".into(),
+                "http://localhost:5173/sub?q=private#fragment".into(),
+                "http://127.0.0.1:3100".into(),
+            ],
+        )
+        .for_web_test();
+        assert_eq!(allowed.suggestion(), Some("http://localhost:5173/"));
+        assert!(allowed.allows("http://localhost:41274/") && !allowed.allows("http://localhost:41275/"));
+        assert!(allowed.allows("http://localhost:5173") && allowed.allows("http://127.0.0.1:3100"));
+        assert!(!allowed.allows("http://localhost:5151") && !allowed.allows("http://localhost:3001"));
     }
 
     #[tokio::test]

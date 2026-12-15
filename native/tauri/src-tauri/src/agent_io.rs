@@ -226,7 +226,7 @@ async fn handle_tool(host: &Arc<Host>, call: &TerminalCall) -> Result<Value, Str
     if !pane_open(host, call) {
         return Err("Agent pane closed.".into());
     }
-    if matches!(call.tool.as_str(), mighty_delegation::agent_io::tools::COMPUTER | mighty_delegation::agent_io::tools::RESEARCH) {
+    if mighty_delegation::agent_io::tools::interactive(&call.tool) {
         return Ok(computer::handle(host, call).await);
     }
     if call.tool == mighty_delegation::agent_io::tools::ASK_USER {

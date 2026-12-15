@@ -4,9 +4,9 @@ pub(crate) use crate::automation::web::research::address;
 use crate::automation::web::research::{Resource, Site};
 use crate::host::Host;
 use crate::verify::browser;
-use mighty_platform::{ChildControl, ProcessHost, SpawnRequest};
+use mighty_platform::{ProcessHost, SpawnRequest};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
@@ -40,35 +40,6 @@ trait Source: Sync {
 impl Source for Site {
     async fn fetch(&self, url: &Url, limit: usize) -> Result<Resource> {
         self.get(url, limit).await
-    }
-}
-
-// Even if a tool is cancelled while waiting for a paused request, its browser must not live on.
-struct Visit {
-    profile: PathBuf,
-    control: Option<Arc<dyn ChildControl>>,
-}
-
-impl Drop for Visit {
-    fn drop(&mut self) {
-        if self.profile.as_os_str().is_empty() {
-            return;
-        }
-        let control = self.control.take();
-        if let Some(child) = &control {
-            child.kill()
-        }
-        let profile = std::mem::take(&mut self.profile);
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                if let Some(child) = control {
-                    let _ = child.close().await;
-                }
-                browser::remove_profile(&profile).await;
-            });
-        } else {
-            let _ = std::fs::remove_dir_all(&profile);
-        }
     }
 }
 
@@ -106,12 +77,7 @@ async fn visit(
     // Reserve a loopback proxy address for this process only. No thread ever accepts a connection.
     let blocked = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|_| BROWSER)?;
     let addr = blocked.local_addr().map_err(|_| BROWSER)?;
-    let profile = std::env::temp_dir().join(format!("mighty-research-{}", mighty_core::wire::new_id()));
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&profile).map_err(|_| BROWSER)?;
-    #[cfg(not(unix))]
-    std::fs::create_dir(&profile).map_err(|_| BROWSER)?;
-    let mut guard = Visit { profile, control: None };
+    let mut guard = browser::ChildGuard::temporary().map_err(|_| BROWSER)?;
     let result = async {
         let mut child = timeout(Duration::from_secs(6), processes.spawn(launch(program, &guard.profile, addr)))
             .await
@@ -129,11 +95,9 @@ async fn visit(
     if let Some(child) = &guard.control {
         child.close().await.map_err(|_| BROWSER)?;
     }
-    browser::remove_profile(&guard.profile).await;
-    if guard.profile.exists() {
+    if !guard.remove().await {
         return Err(BROWSER);
     }
-    guard.profile.clear();
     if !live() {
         return Err(CLOSED);
     }

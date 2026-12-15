@@ -101,7 +101,7 @@ function stripNpmVersion(token: string): string {
  * Classifies a command line or formatted computer-use summary in linear O(N) time without regex backtracking.
  */
 export function classifyComputerUseText(raw: string): { role: ComputerUseRole; tool: string } | null {
-  const hosted = /^(?:mcp__mighty[-_]terminal__)?(mighty_computer|mighty_browser_research)(?:$|\s|\()/.exec(raw);
+  const hosted = /^(?:mcp__mighty[-_]terminal__)?(mighty_computer|mighty_browser_research|mighty_web_test)(?:$|\s|\()/.exec(raw);
   if (hosted) return { role: hosted[1] === 'mighty_computer' ? 'screen' : 'browser', tool: hosted[1]! };
   if (!raw || !mayContainComputerUse(raw)) return null;
   const cleaned = stripHiddenChars(raw).trim();

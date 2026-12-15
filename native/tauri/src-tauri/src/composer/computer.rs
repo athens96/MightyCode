@@ -110,6 +110,26 @@ impl Submission {
     }
 }
 
+/// A fresh passive probe when the web test form opens or Settings closes.
+/// Never send an executable path, a guessed dev URL or an account query to the editor.
+pub(super) async fn web_test_status(host: Arc<Host>, args: Value) -> Result<Value, String> {
+    let Some(id) = args["paneId"].as_str().filter(|id| wire::identifier(id)) else {
+        return Ok(json!({"state":"unavailable"}));
+    };
+    let Ok(scope) = crate::preview::web_test_scope(&host, id) else {
+        return Ok(json!({"state":"unavailable"}));
+    };
+    if crate::agent_io::io(&host).is_none() {
+        return Ok(json!({"state":"unavailable"}));
+    }
+    let state = crate::setup::web_test::resolve(&host).err().unwrap_or("ready");
+    let mut reply = json!({"state":state});
+    if let Some(url) = scope.suggestion() {
+        reply["url"] = json!(url);
+    }
+    Ok(reply)
+}
+
 pub(super) async fn send(host: Arc<Host>, args: Value) -> Result<Value, String> {
     let blocked = || host.locale.get("computerUse.start.blocked");
     let form = Submission::parse(args).ok_or_else(blocked)?;
@@ -122,6 +142,15 @@ pub(super) async fn send(host: Arc<Host>, args: Value) -> Result<Value, String> 
     }
     if matches!(form.target, ComputerTarget::App(_) | ComputerTarget::KakaoTalk(_)) && !computer::driver_ready() {
         return Err(host.locale.get("computerUse.start.driver"));
+    }
+    if let ComputerTarget::WebTest(url) = &form.target {
+        if crate::setup::web_test::resolve(&host).is_err() {
+            return Err(host.locale.get("computer.webTest.install"));
+        }
+        let scope = crate::preview::web_test_scope(&host, id)?;
+        if !scope.allows(url) {
+            return Err(host.locale.get("computer.webTest.scope"));
+        }
     }
     crate::bodies::ensure(&host, &[id]);
     let submission = {
@@ -263,6 +292,13 @@ mod tests {
         for (scenario, subject, valid) in [
             ("direct", Value::Null, true),
             ("direct", json!("room"), false),
+            ("test", json!("http://localhost:4173/inbox"), true),
+            ("test", json!("http://[::1]:3000"), true),
+            ("test", json!("https://example.org"), false),
+            ("test", json!("http://127.0.0.1:5173/?access_token=demo"), false),
+            ("test", json!(format!("http://localhost:5173/reset/ghp_{}", "x".repeat(36))), false),
+            ("test", json!(format!("http://localhost:5173/?q=sk-proj-{}", "x".repeat(36))), false),
+            ("test", Value::Null, false),
             ("web", json!("https://example.org"), true),
             ("web", json!("https://127.0.0.1/"), false),
             ("web", json!("http://example.org/"), false),

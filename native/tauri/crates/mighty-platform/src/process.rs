@@ -317,7 +317,12 @@ pub async fn capture(
     timeout: Duration,
     max_bytes: usize,
 ) -> Result<Captured> {
-    let mut child = host.spawn(request).await?;
+    capture_child(host.spawn(request).await?, input, timeout, max_bytes).await
+}
+
+/// Capture an already started child. Callers with revocable approval can retain its
+/// control and kill it if their request is cancelled before the timeout.
+pub async fn capture_child(mut child: Child, input: Option<Vec<u8>>, timeout: Duration, max_bytes: usize) -> Result<Captured> {
     let control = child.control();
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let waiting = control.clone();

@@ -286,12 +286,15 @@ pub async fn open_help(host: &Host) -> Result<(), String> {
 
 pub fn register(methods: &mut Registry) {
     // C# `openSettings`: `if (!dialogOpen) await OpenSettings()`, which answers once Settings closed.
-    methods.add("openSettings", |host: Arc<Host>, _| async move {
+    methods.add("openSettings", |host: Arc<Host>, args: Value| async move {
         if host.view().dialog_open {
             return Ok(Value::Null);
         }
         crate::frame::act(&host, async {
             if let Some(closed) = start(&host) {
+                if args["category"] == "tools" {
+                    select(&host, "tools");
+                }
                 let _ = closed.await;
             }
             Ok(())

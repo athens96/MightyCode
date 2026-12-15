@@ -1,8 +1,8 @@
 //! MC-375/376/377. A local interactive turn, one confirmed operation, one exact target.
 use super::{Host, TerminalCall, require_active};
-use mighty_delegation::agent_io::tools::RESEARCH;
+use mighty_delegation::agent_io::tools::{RESEARCH, WEB_TEST};
 use mighty_native::surface::DialogResult;
-use mighty_run::computer_use::ComputerTarget;
+use mighty_run::computer_use::{ComputerTarget, hidden, unsafe_char};
 use mighty_run::manager::ComputerTurn;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,6 +11,7 @@ use tokio::time::timeout;
 
 mod desktop;
 mod driver;
+mod web_test;
 
 type Outcome<T> = Result<T, &'static str>;
 const INACTIVE: &str = "Use Computer use in the local composer with Codex On request or Claude Accept edits. Automatic, delegated, read-only and remote requests cannot use this tool.";
@@ -87,21 +88,6 @@ struct Page {
     query: Option<String>,
 }
 
-fn unsafe_char(c: char) -> bool {
-    c.is_control() || mighty_core::automation::outside::invisible(c)
-}
-
-/// Whether `text` holds a character no one sees. An emoji presentation selector (U+FE0E/U+FE0F) right after a visible
-/// character belongs to that emoji (❤️, 1️⃣): room titles and replies use them, so they are not counted as hidden.
-fn hidden(text: &str) -> bool {
-    let mut previous: Option<char> = None;
-    text.chars().any(|c| {
-        let selector = matches!(c, '\u{FE0E}' | '\u{FE0F}') && previous.is_some_and(|p| !p.is_whitespace() && !unsafe_char(p));
-        previous = Some(c);
-        unsafe_char(c) && !selector
-    })
-}
-
 fn clean(text: &str, max: usize) -> bool {
     !text.is_empty() && text.trim() == text && text.chars().count() <= max && !hidden(text)
 }
@@ -114,6 +100,10 @@ pub(crate) fn driver_ready() -> bool {
 pub(crate) fn target(scenario: &str, subject: Option<&str>) -> Option<ComputerTarget> {
     match (scenario, subject) {
         ("direct", None) => Some(ComputerTarget::Direct),
+        ("test", Some(url)) => {
+            let url = mighty_run::computer_use::web_test::address(url)?;
+            (crate::verify::redact(url.as_str()) == url.as_str()).then(|| ComputerTarget::WebTest(url.into()))
+        }
         ("web", Some(url)) if clean(url, 2048) => Some(ComputerTarget::Web(crate::research::address(url).ok()?.to_string())),
         ("app", Some(app)) if desktop::supported(app) => Some(ComputerTarget::App(app.to_string())),
         ("chat", Some(room)) if desktop::valid_room(room) => Some(ComputerTarget::KakaoTalk(room.to_string())),
@@ -126,7 +116,9 @@ async fn request(host: &Arc<Host>, call: &TerminalCall) -> Outcome<Value> {
         host.runs().and_then(|r| r.service.manager().computer_turn(&call.pane_id, &call.workspace_id, &call.provider)).ok_or(INACTIVE)?;
     let scope = Scope { host, call, turn };
     scope.check()?;
-    let answer = if call.tool == RESEARCH {
+    let answer = if call.tool == WEB_TEST {
+        web_test::perform(&scope).await?
+    } else if call.tool == RESEARCH {
         let page: Page = serde_json::from_str(&call.value).map_err(|_| INVALID)?;
         if !clean(&page.url, 2048) || page.query.as_deref().is_some_and(|s| !clean(s, 120)) {
             return Err(INVALID);

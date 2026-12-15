@@ -226,25 +226,54 @@ pub async fn check(host: &Arc<Host>, spec: CheckSpec<'_>) -> BrowserReport {
     check_with_pictures(host, spec).await.0
 }
 
-struct ChildGuard {
-    control: Option<Arc<dyn mighty_platform::ChildControl>>,
-    profile: PathBuf,
+// Even if a tool is cancelled while waiting for a paused request, its browser must not live on.
+pub(crate) struct ChildGuard {
+    pub(crate) profile: PathBuf,
+    pub(crate) control: Option<Arc<dyn mighty_platform::ChildControl>>,
 }
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        if let Some(control) = self.control.take() {
-            control.kill();
-            let profile = self.profile.clone();
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    let _ = control.close().await;
-                    remove_profile(&profile).await;
-                });
-            } else {
-                let _ = std::fs::remove_dir_all(&profile);
-            }
+        if self.profile.as_os_str().is_empty() {
+            return;
         }
+        let control = self.control.take();
+        if let Some(child) = &control {
+            child.kill()
+        }
+        let profile = std::mem::take(&mut self.profile);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                if let Some(child) = control {
+                    let _ = child.close().await;
+                }
+                remove_profile(&profile).await;
+            });
+        } else {
+            let _ = std::fs::remove_dir_all(&profile);
+        }
+    }
+}
+
+impl ChildGuard {
+    /// The profile and any child-created temporary files share a private directory.
+    pub(crate) fn temporary() -> std::io::Result<Self> {
+        let profile = std::env::temp_dir().join(format!("mighty-web-{}", mighty_core::wire::new_id()));
+        let mut dir = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+        dir.create(&profile)?;
+        Ok(Self { profile, control: None })
+    }
+
+    /// The caller has closed the child. Keep the drop guard armed throughout cleanup.
+    pub(crate) async fn remove(&mut self) -> bool {
+        remove_profile(&self.profile).await;
+        if self.profile.exists() {
+            return false;
+        }
+        self.profile.clear();
+        true
     }
 }
 
@@ -318,10 +347,9 @@ pub async fn check_with_pictures(host: &Arc<Host>, spec: CheckSpec<'_>) -> (Brow
             }
         },
     }
-    guard.control.take();
     control.kill();
     let _ = control.close().await;
-    remove_profile(&profile).await;
+    guard.remove().await;
     (report, pictures)
 }
 

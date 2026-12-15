@@ -119,7 +119,8 @@ fn browser_uses_only_a_private_pipe_and_a_reserved_proxy() {
 #[tokio::test]
 #[ignore = "offline browser integration needs MIGHTY_CHROME_FOR_TESTING"]
 async fn offline_chrome_for_testing() {
-    let browser = PathBuf::from(std::env::var_os("MIGHTY_CHROME_FOR_TESTING").expect("provide the Chrome for Testing executable"));
+    let browser =
+        std::path::PathBuf::from(std::env::var_os("MIGHTY_CHROME_FOR_TESTING").expect("provide the Chrome for Testing executable"));
     assert!(browser.is_absolute() && browser.is_file());
     #[cfg(target_os = "macos")]
     {
