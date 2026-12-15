@@ -1,9 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { AppState, Linking, PermissionsAndroid, Platform, ScrollView, StyleSheet } from 'react-native';
+import { router } from 'expo-router';
 import Constants from 'expo-constants';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SettingRow, SettingSwitch, SettingsSection } from '@/components/settings-rows';
+import { glanceSettings } from '@/lib/glance/settings';
 import { t } from '@/lib/i18n';
+import { showToast } from '@/store/toast';
 import { isLiveActivitySupported } from '@/lib/push/live-activity';
 import { supportsPromotedLiveUpdates } from '@/lib/push/live-progress-native';
 import { liveProgressSettings } from '@/lib/push/live-progress-settings';
@@ -51,6 +54,7 @@ export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const settings = useSyncExternalStore(pushSettings.subscribe, pushSettings.get);
   const liveProgress = useSyncExternalStore(liveProgressSettings.subscribe, liveProgressSettings.get);
+  const showNames = useSyncExternalStore(glanceSettings.subscribe, glanceSettings.get);
   const tabs = useSyncExternalStore(tabSettings.subscribe, tabSettings.get);
   const voice = useSyncExternalStore(mobileVoiceSettings.subscribe, mobileVoiceSettings.get);
   const [allowed, setAllowed] = useState(true);
@@ -133,6 +137,17 @@ export default function SettingsScreen() {
             onChange={(value) => setKind(kind, value)}
           />
         ))}
+      </SettingsSection>
+      <SettingsSection title={t('glanceMobile.widget')} footnote={t('glanceMobile.widgetHint')}>
+        <SettingRow label={t('glanceMobile.title')} onPress={() => router.push('/glance')} />
+        <SettingSwitch
+          label={t('glanceMobile.showNames')}
+          caption={t('glanceMobile.namesHint')}
+          value={showNames}
+          onChange={(value) => {
+            void glanceSettings.setShowNames(value).catch(() => showToast(t('glanceMobile.saveError'), 'error'));
+          }}
+        />
       </SettingsSection>
       <SettingsSection title={t('phone.settings.tabs')}>
         <SettingSwitch
