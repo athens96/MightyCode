@@ -10,7 +10,6 @@ use mighty_accounts::usage::{self, AccountUsageSnapshot, AccountUsageWindow};
 use mighty_core::model::AppSnapshot;
 use mighty_core::usage_ledger::UsageRecord;
 use mighty_core::wire::PROVIDERS;
-use mighty_remote::remote::wire::RemoteConnectionStatus;
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
@@ -323,11 +322,11 @@ pub(crate) fn remote(_host: &Host) -> Vec<(String, Option<GlanceUsage>)> {
     let Some(desk) = crate::mirror::desk() else { return vec![] };
     let now = chrono::Utc::now().timestamp_millis();
     desk.client()
-        .connections()
+        .glance_connections(|id| desk.is_current(id))
         .into_iter()
-        .map(|connection| {
-            let usage = if connection.status == RemoteConnectionStatus::Connected {
-                desk.glance(&connection.id).and_then(|(v, checked)| {
+        .map(|(id, connected)| {
+            let usage = if connected {
+                desk.glance(&id).and_then(|(v, checked)| {
                     let mut usage = peer(v, now)?;
                     // The host confirms the same token ledger on every unchanged reply. Keep the
                     // independent account observations untouched so their reset and expiry still apply.
@@ -337,7 +336,7 @@ pub(crate) fn remote(_host: &Host) -> Vec<(String, Option<GlanceUsage>)> {
             } else {
                 None
             };
-            (connection.id, usage)
+            (id, usage)
         })
         .collect()
 }
