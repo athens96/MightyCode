@@ -155,6 +155,17 @@ export default function DashboardTab() {
           <View style={styles.titleWrap}>
             <ScreenTitle title={t('phone.dashboard.title')} />
           </View>
+          {hosts.length ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('glanceMobile.title')}
+              onPress={() => router.push('/glance')}
+              style={({ pressed }) => [styles.glance, pressed && styles.pressed]}
+            >
+              <Text style={styles.glanceTitle}>{t('glanceMobile.short')}</Text>
+              <Icon name="chevronRight" color={palette.accent} size={14} />
+            </Pressable>
+          ) : null}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t('phone.hosts.addHost')}
@@ -211,6 +222,11 @@ const makeStyles = (palette: Palette) =>
     content: { gap: spacing.lg, paddingHorizontal: layout.gutter },
     topRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.md, justifyContent: 'space-between' },
     titleWrap: { flex: 1, flexShrink: 1 },
+    glance: {
+      alignItems: 'center', flexDirection: 'row', gap: spacing.xs, backgroundColor: palette.accentMuted,
+      borderRadius: radius.round, paddingHorizontal: spacing.xl, paddingVertical: spacing.lg, minHeight: 44, maxWidth: '50%',
+    },
+    glanceTitle: { flexShrink: 1, color: palette.accent, fontSize: 14, fontWeight: '700' },
     circle: {
       ...cardShadow,
       alignItems: 'center',

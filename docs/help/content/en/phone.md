@@ -85,6 +85,15 @@ A pane that started a [compare run](delegation.md#compare) shows a compare card 
 
 A pane the desktop app marks as waiting for you (a terminal notification or bell, an approval or question card, a failed setup) gets an orange dot after its title in the session list, and the {{ui:phone.tabs.dashboard}} tab shows how many such panes there are in a line under its counts. Tap the line to open the pane marked last. A [forked pane](delegation.md#fork) shows a link to the pane it came from, and a pane running in the sandbox shows a {{ui:sandbox.badge}} badge and the last thing the sandbox blocked. These marks need a desktop app that sends them (0.6.0 or later).
 
+## See activity and usage on your home screen {#glance}
+Pair a computer, then open {{ui:glanceMobile.short}} on the {{ui:phone.tabs.dashboard}} tab. On iPhone or Android, you can also add a medium or large Mighty Code widget from the home screen widget picker.
+
+- {{ui:glanceMobile.tasks}} lists conversations, bots and loops on responding computers. Tasks that need you come first. Multiple questions or approvals on one task count once. Tap a task on the large widget to open it after the app checks its status and your access. Approvals happen in the app.
+- {{ui:glanceMobile.usage}} shows tokens by model and separate account limits. The app adds today's tokens across computers only when their dates and time zones match. Turn on sharing for account limits under {{ui:settings.remote.phoneTab}} on each computer. A shared account may show the same limit on several computers.
+- The widget shows the last check by the phone app. It marks information as old after 15 minutes and hides activity after an hour. Open {{ui:glanceMobile.short}} in the app and pull down to refresh.
+
+Names are hidden by default. On your phone, go to {{ui:phone.settings.title}} → {{ui:glanceMobile.widget}} and enable {{ui:glanceMobile.showNames}} to display computer names, custom task titles and bot names. Automatically generated conversation titles stay hidden.
+
 ## Bots {#bots}
 
 Share a link, text, photo or PDF to Mighty Code from Android. Check the paired computer and bot, then tap Send. Turn schedules and triggers on or off in bot details. Repository jobs are read-only.

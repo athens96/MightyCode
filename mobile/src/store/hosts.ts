@@ -37,7 +37,7 @@ import { nativeControlKey } from '@/lib/screen-share/native-control-key';
 type HostRemovalListener = (id: string) => void;
 const hostRemovalListeners = new Set<HostRemovalListener>();
 
-/** Registers a cleanup callback run whenever a paired host is removed from the store. */
+/** Drops private observations on removal, revocation or a replacement pairing under the same id. */
 export function onHostRemoved(listener: HostRemovalListener): () => void {
   hostRemovalListeners.add(listener);
   return () => hostRemovalListeners.delete(listener);
@@ -322,6 +322,7 @@ export const useHostsStore = create<HostsState>((set, get) => ({
     await writeHostSecrets(SecureStore, id, secrets);
     await writeHostIndex(JSON.stringify(hosts));
     closeHostClient(id);
+    if (get().hosts.some((h) => h.id === id)) for (const listener of hostRemovalListeners) listener(id);
     set((prev) => {
       const keys = { ...prev.keys };
       const tokens = { ...prev.tokens };
@@ -377,6 +378,7 @@ export const useHostsStore = create<HostsState>((set, get) => ({
     const state = get();
     if (!canAuthenticate(secretsOf(state, id))) return;
     closeHostClient(id);
+    for (const listener of hostRemovalListeners) listener(id);
     // The host's own `clientId` survives: it is not a secret, and pairing again under
     // the same id is what that Mac expects to see.
     await forgetHostSecrets(SecureStore, id);

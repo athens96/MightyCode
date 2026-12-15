@@ -1,0 +1,112 @@
+import { requireOptionalNativeModule } from 'expo';
+import { modelLabel } from '@/lib/model-label';
+import { providerLabel } from '@/theme';
+import { quotaAge, safeLabel, taskKey, type GlanceSummary } from './model';
+
+/** The only data shared with the iOS extension and Android provider. No host credentials or arbitrary deep links. */
+export interface WidgetSnapshot {
+  version: 1;
+  updatedAt: number;
+  connected: number;
+  totalHosts: number;
+  active: number;
+  needsAttention: number;
+  tokens: number | null;
+  todayUntil?: number;
+  modelCount: number;
+  models: { label: string; tokens: number }[];
+  quotas: { label: string; period: string; usedPercent: number; measuredAt: number; resetsAt?: number }[];
+  quotaState: 'shared' | 'private' | 'unavailable' | 'expired';
+  tasks: { key: string; title: string | null; host: string | null; waiting: boolean }[];
+}
+
+function label(value: string | undefined, max = 64): string | null {
+  if (!value || value.length > 256 || /[\/\\@:=\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)) return null;
+  if (!safeLabel(value)) return null;
+  const clean = value.trim().replace(/\s+/g, ' ');
+  return clean.slice(0, max).replace(/[\ud800-\udbff]$/, '') || null;
+}
+
+export function widgetSnapshot(
+  summary: GlanceSummary,
+  salt: string,
+  showNames: boolean,
+  now: number,
+): WidgetSnapshot | null {
+  const { hosts, updatedAt, connected, tasks, needsAttention, counts, quotas } = summary;
+  if (!hosts.length) return null;
+
+  const current = quotas.filter((q) => quotaAge(q, now) !== 'expired')
+    .sort((a, b) => Number(b.period === '5h') - Number(a.period === '5h') || b.usedPercent - a.usedPercent);
+  // Prefer the short period and a second provider. Distinct sources are never combined.
+  const rows: WidgetSnapshot['quotas'] = [];
+  const first = current[0];
+  const second = current.find((q) => q.provider !== first?.provider) ?? current[1];
+  for (const q of [first, second]) {
+    if (!q) continue;
+    const source = hosts.findIndex((h) => h.id === q.hostId);
+    const suffix = current.some((x) => x.provider === q.provider && x.hostId !== q.hostId) ? ` · ${source + 1}` : '';
+    const provider = label((q.group === q.provider ? providerLabel(q.provider) : q.group) + suffix);
+    const period = label(q.period, 24);
+    if (!provider || !period) continue;
+    rows.push({ label: provider, period, usedPercent: q.usedPercent, measuredAt: q.measuredAt, resetsAt: q.resetsAt });
+  }
+  const models: WidgetSnapshot['models'] = [];
+  for (const model of counts?.models ?? []) {
+    const slug = model.model.split('/').pop();
+    const name = (slug && label(modelLabel(slug))) || label(providerLabel(model.provider));
+    if (name) models.push({ label: name, tokens: model.tokens });
+    if (models.length === 2) break;
+  }
+  return {
+    version: 1, updatedAt, connected, totalHosts: hosts.length, active: tasks.length, needsAttention,
+    tokens: counts?.tokens ?? null, todayUntil: counts?.todayUntil,
+    modelCount: counts?.models.length ?? 0, models,
+    quotas: rows,
+    quotaState: rows.length ? 'shared' : quotas.length && !current.length ? 'expired' :
+      hosts.some((h) => h.usage?.quotaState === 'private') ? 'private' : 'unavailable',
+    tasks: salt ? tasks.slice(0, 3).map((task) => ({
+      key: taskKey(salt, task), waiting: task.waiting,
+      title: showNames && task.widgetTitle !== task.id ? label(task.widgetTitle) : null,
+      host: showNames && task.hostName !== task.hostId ? label(task.hostName) : null,
+    })) : [],
+  };
+}
+
+interface WidgetBridge {
+  setHomeWidget?(json: string | null): Promise<boolean>;
+}
+
+function nativeWidget(): WidgetBridge | null {
+  try {
+    return requireOptionalNativeModule<WidgetBridge>('MightyLiveProgress');
+  } catch {
+    return null;
+  }
+}
+
+/** Serialize writes and skip superseded payloads. A late response can never restore a removed host or hidden title. */
+export function widgetWriter(bridge: WidgetBridge | null) {
+  let current: string | null | undefined;
+  let at = 0;
+  let latest: string | null | undefined;
+  let queue = Promise.resolve();
+  return (snapshot: WidgetSnapshot | null): Promise<void> => {
+    if (!bridge?.setHomeWidget) return queue;
+    const json = snapshot && JSON.stringify(snapshot);
+    // Keep widgets current without burning WidgetKit reloads on every ten-second long-poll heartbeat.
+    const content = snapshot && JSON.stringify({ ...snapshot, updatedAt: 0 });
+    latest = json;
+    queue = queue.then(async () => {
+      const elapsed = (snapshot?.updatedAt ?? 0) - at;
+      if (latest !== json || (current === content && elapsed >= 0 && elapsed < 60_000)) return;
+      if (await bridge.setHomeWidget?.(json)) {
+        current = content;
+        at = snapshot?.updatedAt ?? 0;
+      } else current = undefined;
+    }).catch(() => { current = undefined; });
+    return queue;
+  };
+}
+
+export const updateWidget = widgetWriter(nativeWidget());
