@@ -17,6 +17,10 @@ fn count(key: &str, n: usize) -> String {
     get_with(&format!("companion.preview.{key}"), &[("count", &n.to_string())])
 }
 
+fn today_label(models: usize) -> String {
+    if models == 1 { label("todayOne") } else { count("today", models) }
+}
+
 fn part(area: PetRect, start: f64, width: f64) -> PetRect {
     PetRect::new(area.x + start, area.y, width.max(1.0), area.height)
 }
@@ -75,7 +79,7 @@ impl Painter<'_> {
     }
 
     fn quota(&mut self, slot: PetRect, quota: &Quota) {
-        let shade = if quota.used.is_some_and(|used| used >= 80) { Token::WaitText } else { Token::Run };
+        let shade = if quota.used.is_some_and(|used| used >= 80) { Token::WaitText } else { Token::Accent };
         let value = quota.used.map_or_else(|| "–".into(), |used| format!("{used}%"));
         self.pair(bar(slot, 0.0, 18.0), &quota.title, &value, shade);
         let track = bar(slot, 21.0, 4.0);
@@ -154,7 +158,7 @@ impl Painter<'_> {
         if summary && let Some(slot) = row(69.0) {
             let [tasks, today] = columns(slot);
             self.label_at(bar(tasks, 0.0, 16.0), &label("active"), 10.0, 500, Token::Ink2);
-            self.label_at(bar(today, 0.0, 16.0), &count("today", data.models.len()), 10.0, 500, Token::Ink2);
+            self.label_at(bar(today, 0.0, 16.0), &today_label(data.models.len()), 10.0, 500, Token::Ink2);
             let total = if data.available { data.tasks.len().to_string() } else { "–".into() };
             self.label_at(bar(tasks, 15.0, 29.0), &total, 21.0, 700, Token::Ink);
             self.label_at(bar(today, 15.0, 29.0), &data.tokens, 21.0, 700, Token::Ink);
@@ -177,7 +181,7 @@ impl Painter<'_> {
         }
         if summary || data.page == Page::Usage {
             if !summary && let Some(slot) = row(28.0) {
-                self.pair(slot, &count("today", data.models.len()), &format!("{} {}", data.tokens, label("tokens")), Token::Accent);
+                self.pair(slot, &today_label(data.models.len()), &format!("{} {}", data.tokens, label("tokens")), Token::Accent);
             }
             if summary
                 && !data.models.is_empty()
@@ -234,7 +238,7 @@ impl Painter<'_> {
             }
             for (i, task) in data.tasks.iter().take(if summary { 3 } else { usize::MAX }).enumerate() {
                 let Some(slot) = row(TASK_ROW) else { continue };
-                let shade = if task.waiting { Token::WaitText } else { Token::Run };
+                let shade = if task.waiting { Token::WaitText } else { Token::Accent };
                 let dot = PetRect::new(slot.x + 2.0, slot.y + TASK_ROW / 2.0 - 3.5, 7.0, 7.0);
                 self.fill(dot, 3.5, self.color(if task.waiting { Token::Wait } else { Token::Run }));
                 let info = part(slot, 17.0, slot.width - 17.0);
@@ -287,7 +291,9 @@ impl Painter<'_> {
                         [(0.0, preview::PREVIOUS, "companion.question.back"), (slot.width - pad, preview::NEXT, "companion.question.next")]
                     {
                         let nav = part(slot, x, pad);
-                        self.label_at(nav, &get(text), 10.5, 600, Token::Ink2);
+                        let title = self.text(&get(text), 10.5, 600, pad - 4.0, 1, None, true);
+                        let left = if action == preview::NEXT { nav.right() - title.width } else { nav.x };
+                        self.put(&title, left, nav.y + (nav.height - title.height) * 0.5, Token::Accent);
                         self.hits.push((nav, action.into()));
                     }
                 }

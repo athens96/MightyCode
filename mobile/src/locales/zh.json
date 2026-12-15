@@ -2061,6 +2061,7 @@
   "companion.preview.tasks": "全部任务",
   "companion.preview.title": "一览",
   "companion.preview.today": "今天 · {count} 个模型",
+  "companion.preview.todayOne": "今天 · 1 个模型",
   "companion.preview.tokens": "令牌",
   "companion.preview.unavailable": "不可用",
   "companion.preview.unitLarge": "亿",
