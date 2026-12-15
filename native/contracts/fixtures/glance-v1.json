@@ -1,0 +1,35 @@
+{
+  "now": 1797312720000,
+  "sources": [
+    {
+      "version": 1,
+      "day": "2026-12-15",
+      "timeZone": "Asia/Seoul",
+      "todayUntil": 1797346800000,
+      "measuredAt": 1797312720000,
+      "models": [
+        { "provider": "codex", "model": "gpt-6.3", "tokens": 72000 },
+        { "provider": "claude", "model": "Sonnet", "tokens": 28000 }
+      ],
+      "quotaState": "shared",
+      "quotas": [
+        { "provider": "codex", "group": "codex", "period": "5h", "usedPercent": 72.0, "measuredAt": 1797312420000, "resetsAt": 1797314520000 }
+      ]
+    },
+    {
+      "version": 1,
+      "day": "2026-12-15",
+      "timeZone": "Asia/Seoul",
+      "todayUntil": 1797346800000,
+      "measuredAt": 1797312720000,
+      "models": [
+        { "provider": "gemini", "model": "gemini-pro", "tokens": 17000 },
+        { "provider": "claude", "model": "Sonnet", "tokens": 11000 }
+      ],
+      "quotaState": "shared",
+      "quotas": [
+        { "provider": "claude", "group": "claude", "period": "7d", "usedPercent": 86.0, "measuredAt": 1797312720000, "resetsAt": 1797322720000 }
+      ]
+    }
+  ]
+}

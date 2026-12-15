@@ -1773,20 +1773,29 @@ async fn a_client_keeps_each_computers_loops() {
     let info = client.connect("", &format!("127.0.0.1:{}", sharing.port.unwrap()), sharing.key.as_deref().unwrap()).await.unwrap();
     until(|| desk.remote_loops().iter().any(|g| g.loops.error.is_some()), 10_000, "the refusal shows").await;
     assert!(desk.is_current(&info.id));
-    assert_eq!(desk.glance(&info.id), Some(glance.clone()));
+    let (reported, checked) = desk.glance(&info.id).unwrap();
+    assert_eq!(reported, glance);
     let before = client.mirror_state(&info.id, None).await.unwrap();
     *host.glance.lock().unwrap() = Some(json!({"version":1,"measuredAt":124,"quotaState":"shared","quotas":[{"usedPercent":72}]}));
     let next = client.mirror_state(&info.id, Some(&before.revision)).await.unwrap();
     assert!(next.unchanged && next.glance.is_none(), "the poll clock alone did not force a list refresh");
+    desk.wake(&info.id);
+    until(
+        || desk.glance(&info.id).is_some_and(|(v, time)| v == glance && time > checked),
+        10_000,
+        "a successful unchanged poll still confirms the existing totals without changing the source timestamps",
+    )
+    .await;
     *host.glance.lock().unwrap() = Some(json!({"version":1,"quotaState":"private","quotas":[]}));
     desk.wake(&info.id);
-    until(|| desk.glance(&info.id).is_some_and(|data| data["quotaState"] == "private"), 10_000, "new sharing permission is visible").await;
+    until(|| desk.glance(&info.id).is_some_and(|(data, _)| data["quotaState"] == "private"), 10_000, "new sharing permission is visible")
+        .await;
     *host.glance.lock().unwrap() = None;
     desk.wake(&info.id);
     until(|| desk.glance(&info.id).is_none(), 10_000, "a full reply without usage clears the previous snapshot").await;
     *host.glance.lock().unwrap() = Some(glance.clone());
     desk.wake(&info.id);
-    until(|| desk.glance(&info.id) == Some(glance.clone()), 10_000, "shared again").await;
+    until(|| desk.glance(&info.id).is_some_and(|(v, _)| v == glance), 10_000, "shared again").await;
     let group = desk.remote_loops().remove(0);
     assert!(
         group.connection_id == info.id

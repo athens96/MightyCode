@@ -324,7 +324,13 @@ pub(crate) fn remote(_host: &Host) -> Vec<(String, Option<GlanceUsage>)> {
         .into_iter()
         .map(|connection| {
             let usage = if connection.status == RemoteConnectionStatus::Connected {
-                desk.glance(&connection.id).and_then(|v| peer(v, now))
+                desk.glance(&connection.id).and_then(|(v, checked)| {
+                    let mut usage = peer(v, now)?;
+                    // The host confirms the same token ledger on every unchanged reply. Keep the
+                    // independent account observations untouched so their reset and expiry still apply.
+                    usage.measured_at = now.saturating_sub(i64::try_from(checked.elapsed().as_millis()).ok()?);
+                    Some(usage)
+                })
             } else {
                 None
             };
@@ -348,6 +354,20 @@ mod tests {
             tokens,
             cost_usd: 0.0,
         }
+    }
+
+    #[test]
+    fn glance_phone_and_pet_share_the_version_one_wire_contract() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../contracts/fixtures/glance-v1.json")).unwrap();
+        let now = fixture["now"].as_i64().unwrap();
+        let mut total = 0;
+        for raw in fixture["sources"].as_array().unwrap() {
+            let usage = peer(raw.clone(), now).expect("the pet accepts the phone response");
+            assert_eq!(serde_json::to_value(&usage).unwrap(), *raw);
+            total += usage.models.iter().map(|m| m.tokens).sum::<i64>();
+            assert!(peer(raw.clone(), usage.today_until).is_none());
+        }
+        assert_eq!(total, 128_000);
     }
 
     #[test]

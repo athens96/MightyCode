@@ -176,7 +176,7 @@ impl RemoteClient {
         };
         let data = self.mirror_request(connection_id, Method::Get, &path, None, None).await?;
         let state = WireMirrorState::decode(&data).map_err(|_| bad_answer())?;
-        if !support::valid_state(&state) {
+        if !support::valid_state(&state) || (state.unchanged == Some(true) && since != Some(state.revision.as_str())) {
             return Err(bad_answer());
         }
         Ok(MirrorState {
