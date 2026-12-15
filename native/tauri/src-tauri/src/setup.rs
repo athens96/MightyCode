@@ -412,6 +412,7 @@ pub async fn refresh_computer_use(host: &Arc<Host>) {
             let state = match item.id.as_str() {
                 "playwright-cli" => web_test::playwright(&copies, plat).err(),
                 "agent-browser" if !copies.iter().any(|path| web_test::global_command(Path::new(path))) => Some(SetupProbeState::Missing),
+                "agent-browser" => web_test::agent_browser(&copies, plat),
                 _ if copies.is_empty() => Some(SetupProbeState::Missing),
                 _ => None,
             };

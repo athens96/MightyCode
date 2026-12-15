@@ -157,7 +157,9 @@ fn in_transcript(frame: &Frame, row: &Row, sole: Option<u64>, bubbles: bool) -> 
 }
 fn visible(frame: &Frame) -> impl DoubleEndedIterator<Item = &str> {
     let sole = sole_container(frame);
-    let bubbles = editor(frame).is_ok();
+    // The message box follows the cells, so a long room's tree can be cut before it. With no message box at all in a
+    // cut tree, the cells are still read (the answer says it is limited and no reply is offered); a second box is not.
+    let bubbles = editor(frame).is_ok() || (frame.truncated && !frame.rows.iter().any(|r| composer(frame, r)));
     frame
         .rows
         .iter()

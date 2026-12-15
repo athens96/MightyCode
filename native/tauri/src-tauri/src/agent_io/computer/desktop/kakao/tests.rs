@@ -347,6 +347,20 @@ async fn a_cut_window_or_a_second_box_gives_no_reply_or_no_transcript() {
     assert_eq!(messages(&frame, 30).unwrap(), ["older", "newest"]);
     assert_eq!(reply_issue(&frame), Some(LIMITED));
     assert!(outline(&frame).to_string().contains("\"blank\":true"));
+    // A long room cut before the message box: its cells are still read, as limited, and nothing can be sent.
+    let mut page = kakao_mac("k1", "", "newest");
+    page["elements"].as_array_mut().unwrap().truncate(8);
+    let mut f = Fixture { windows: vec![rooms(); 4].into(), frames: vec![page].into(), ..Fixture::default() };
+    let (_, frame) = locate(&mut f, "Work").await.unwrap();
+    assert_eq!(messages(&frame, 30).unwrap(), ["older", "newest"]);
+    assert!(!complete(&frame));
+    assert_eq!(reply_issue(&frame), Some(LIMITED));
+    // The same tree read in full has no message box, so it is not a room and nothing is read.
+    let mut page = kakao_mac("k1", "", "newest");
+    page["elements"].as_array_mut().unwrap().truncate(8);
+    page["truncated"] = json!(false);
+    let mut f = Fixture { windows: vec![rooms(); 4].into(), frames: vec![page].into(), ..Fixture::default() };
+    assert_eq!(locate(&mut f, "Work").await.err(), Some(NO_TRANSCRIPT));
     // A second text area outside the cells: the window is not a recognisable room, so nothing is read.
     let mut page = kakao_mac("k1", "", "newest");
     page["elements"].as_array_mut().unwrap().push(json!({"role":"AXTextArea","index":14,"parent":0,"value":""}));

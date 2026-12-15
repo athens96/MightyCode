@@ -284,9 +284,14 @@ impl TabShare {
 /// Whether a query or fragment parameter named `name` carries a credential (a token, a session, a signature of a signed URL).
 /// `research::address` refuses such addresses; a shared tab keeps them with the value replaced.
 pub fn secret_param(name: &str) -> bool {
+    // A bracketed form name (`user[token]`, `auth[]`) is judged by its last named part.
+    let name = name.rsplit(['[', ']']).find(|part| !part.is_empty()).unwrap_or(name);
     matches!(
         name.to_ascii_lowercase().replace(['-', '_'], "").as_str(),
         "token"
+            | "jwt"
+            | "otp"
+            | "secret"
             | "accesstoken"
             | "idtoken"
             | "refreshtoken"
@@ -298,6 +303,8 @@ pub fn secret_param(name: &str) -> bool {
             | "passwd"
             | "session"
             | "sessionid"
+            | "jsessionid"
+            | "phpsessid"
             | "apikey"
             | "clientsecret"
             | "signature"
@@ -315,14 +322,31 @@ pub fn secret_param(name: &str) -> bool {
 
 /// The shared address without its credentials: a fragment holding `name=value` pairs (an OAuth implicit grant's `#access_token=`)
 /// is dropped, and the value of each secret query parameter (and of `code` next to `state`, an authorization-code callback) is
-/// replaced with `redacted`. Section anchors and ordinary queries stay as they were.
+/// replaced with `redacted`, and so is a bare `key` (an API key; research still opens such addresses). A secret path parameter
+/// (`;jsessionid=…`) is removed. Section anchors and ordinary queries stay as they were.
 fn public_url(mut url: url::Url) -> String {
     if url.fragment().is_some_and(|fragment| fragment.contains('=')) {
         url.set_fragment(None);
     }
+    if url.path().contains(';') {
+        let path: Vec<String> = url
+            .path()
+            .split('/')
+            .map(|segment| {
+                let mut params = segment.split(';');
+                let mut kept = params.next().unwrap_or_default().to_string();
+                for param in params.filter(|param| !secret_param(param.split('=').next().unwrap_or_default())) {
+                    kept.push(';');
+                    kept.push_str(param);
+                }
+                kept
+            })
+            .collect();
+        url.set_path(&path.join("/"));
+    }
     let pairs: Vec<(String, String)> = url.query_pairs().map(|(name, value)| (name.into_owned(), value.into_owned())).collect();
     let callback = ["code", "state"].iter().all(|wanted| pairs.iter().any(|(name, _)| name.eq_ignore_ascii_case(wanted)));
-    let secret = |name: &str| secret_param(name) || (callback && name.eq_ignore_ascii_case("code"));
+    let secret = |name: &str| secret_param(name) || name.eq_ignore_ascii_case("key") || (callback && name.eq_ignore_ascii_case("code"));
     if pairs.iter().any(|(name, value)| secret(name) && !value.is_empty()) {
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         for (name, value) in &pairs {
@@ -563,5 +587,14 @@ mod tests {
         );
         assert_eq!(url("https://example.org/docs?code=rust&q=a%20b#install"), "https://example.org/docs?code=rust&q=a%20b#install");
         assert_eq!(url("https://example.org/a?b=1#c"), "https://example.org/a?b=1#c");
+        assert_eq!(url("https://maps.example/api?key=AIza1&q=x"), "https://maps.example/api?key=redacted&q=x");
+        assert_eq!(
+            url("https://example.org/s?user[token]=t1&secret=s&jwt=j&otp=1&a=b"),
+            "https://example.org/s?user%5Btoken%5D=redacted&secret=redacted&jwt=redacted&otp=redacted&a=b"
+        );
+        assert_eq!(url("https://shop.example/cart;jsessionid=ABC123?item=2"), "https://shop.example/cart?item=2");
+        assert_eq!(url("https://example.org/a;v=2/b;JSESSIONID=x;lang=ko"), "https://example.org/a;v=2/b;lang=ko");
+        // Research refuses the same names, but not a bare `key`, which public read-only APIs use.
+        assert!(secret_param("user[token]") && secret_param("JSESSIONID") && !secret_param("key") && !secret_param("monkey"));
     }
 }

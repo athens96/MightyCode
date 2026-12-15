@@ -25,8 +25,26 @@ pub enum Step {
     ExpectText { text: String },
 }
 
+// Format characters the runner also refuses (its \p{Cf} and default-ignorable classes), so a plan is refused before approval.
+fn format(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x0600..=0x0605
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0xFFF0..=0xFFF8
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+    )
+}
+
 fn visible(s: &str, max: usize) -> bool {
-    !s.is_empty() && s.trim() == s && s.chars().count() <= max && !hidden(s)
+    !s.is_empty() && s.trim() == s && s.chars().count() <= max && !hidden(s) && !s.chars().any(format)
 }
 
 fn secret(query: &str) -> bool {
@@ -121,6 +139,15 @@ mod tests {
             "http://localhost:3000/\\example.com",
         ] {
             assert!(address(url).is_none(), "{url}");
+        }
+    }
+
+    /// MC-417: format characters the runner refuses are refused here too, before the plan reaches approval.
+    #[test]
+    fn a_step_with_a_format_character_is_refused_before_approval() {
+        assert!(Step::ExpectText { text: "Saved".into() }.valid());
+        for text in ["Sa\u{0600}ved", "Sa\u{FFF9}ved", "Sa\u{1D173}ved", "Sa\u{13430}ved", "Sa\u{200B}ved"] {
+            assert!(!Step::ExpectText { text: text.into() }.valid(), "{text:?}");
         }
     }
 }
