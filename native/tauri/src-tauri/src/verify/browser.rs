@@ -259,10 +259,10 @@ impl ChildGuard {
     /// The profile and any child-created temporary files share a private directory.
     pub(crate) fn temporary() -> std::io::Result<Self> {
         let profile = std::env::temp_dir().join(format!("mighty-web-{}", mighty_core::wire::new_id()));
-        let mut dir = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
-        dir.create(&profile)?;
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&profile)?;
+        #[cfg(not(unix))]
+        std::fs::create_dir(&profile)?;
         Ok(Self { profile, control: None })
     }
 
