@@ -1,34 +1,45 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { parseBots } from '@/lib/bots';
 import { parseLoops } from '@/lib/loops';
 import { hostQuotas, parseGlanceUsage, quotaAge, summarize, taskKey } from '@/lib/glance/model';
-import { widgetSnapshot, widgetWriter } from '@/lib/glance/widget';
+import { widgetSnapshot, widgetWriter, type WidgetSnapshot } from '@/lib/glance/widget';
 import { host, now, pane, salt, state, todayUntil, usage } from './glance-fixtures';
 
 jest.mock('expo', () => ({ requireOptionalNativeModule: () => null }));
 
 describe('activity across paired computers (MC-418)', () => {
   it('matches the approved 2-host example including the hidden model and rows', () => {
+    // Read the same inputs as the desktop pet and compare the projection to both native decoders' fixture.
+    const fixture = (path: string) => JSON.parse(readFileSync(resolve(__dirname, path), 'utf8'));
+    const wire: { now: number; sources: unknown[] } = fixture('../../../native/contracts/fixtures/glance-v1.json');
+    const native: WidgetSnapshot = fixture('../../modules/live-progress/tests/fixtures/home-snapshot-v1.json');
+    expect(wire.now).toBe(now);
+    const first = { ...host(), usage: parseGlanceUsage(wire.sources[0], now) };
     const second = {
       ...host('second'),
       state: { ...state(), sessions: [pane('pane-app'), pane('pane-loop')] },
-      usage: { ...usage(), models: [
-        { provider: 'claude', model: 'sonnet', tokens: 11_000 },
-        { provider: 'gemini', model: 'gemini-pro', tokens: 17_000 },
-      ], quotas: [] },
+      usage: parseGlanceUsage(wire.sources[1], now),
     };
-    const all = summarize([host(), second], now);
+    const all = summarize([first, second], now);
     expect(all.tasks).toHaveLength(5);
     expect(all.needsAttention).toBe(1);
     expect(all.tasks[0]?.id).toBe('pane-approval');
     const snapshot = widgetSnapshot(all, salt, false, now);
     expect(snapshot).toMatchObject({
       active: 5, needsAttention: 1, connected: 2, totalHosts: 2, tokens: 128_000, modelCount: 3,
-      models: [{ tokens: 72_000 }, { tokens: 39_000 }], quotaState: 'shared', todayUntil,
+      models: native.models, quotaState: 'shared', todayUntil,
     });
     expect(snapshot?.tasks).toHaveLength(3);
     expect(snapshot?.quotas.map((q) => q.usedPercent).sort()).toEqual([72, 86]);
+    const offset = now - native.updatedAt;
+    expect(snapshot?.quotas).toEqual(native.quotas.map((q) => ({
+      ...q, measuredAt: q.measuredAt + offset, resetsAt: q.resetsAt && q.resetsAt + offset,
+    })));
+    expect(snapshot?.tasks.map((t) => t.waiting)).toEqual(native.tasks.map((t) => t.waiting));
+    expect(snapshot?.tasks.every((t) => !t.title && !t.host && t.key.length === 43)).toBe(true);
     const offline = { ...second, state: undefined, usage: undefined };
-    const partial = widgetSnapshot(summarize([host(), offline], now), salt, false, now);
+    const partial = widgetSnapshot(summarize([first, offline], now), salt, false, now);
     expect(partial).toMatchObject({ active: 3, connected: 1, totalHosts: 2, tokens: 100_000 });
     expect(widgetSnapshot(summarize([offline], now), salt, false, now)).toMatchObject({
       connected: 0, totalHosts: 1, tokens: null, tasks: [], quotas: [], updatedAt: now,
