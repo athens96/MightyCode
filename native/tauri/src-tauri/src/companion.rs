@@ -163,6 +163,32 @@ impl CompanionApp {
         lock(&self.overlay).as_ref().is_some_and(|o| o.window.visible())
     }
 
+    /// On a background launch there may not be a webview yet. A select event sent before
+    /// the first ready signal would be lost. Never continue a visit after leaving its card.
+    async fn open_main_for(&self, host: &Arc<Host>, key: &str) -> bool {
+        let current = || {
+            if host.closing() || !self.visible() {
+                return false;
+            }
+            let state = lock(&self.state);
+            state.prefs.enabled && state.card_key.as_deref() == Some(key)
+        };
+        if !current() {
+            return false;
+        }
+        crate::server::bring_forward(host);
+        for _ in 0..80 {
+            if !current() {
+                return false;
+            }
+            if host.view().ready {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
     /// Wakes the companion clock task after a preference change or shutdown.
     pub fn notify(&self) {
         self.wake.notify_waiters();
@@ -460,7 +486,7 @@ pub async fn reload(host: &Arc<Host>) {
                         // Apply panel gestures in input order. In particular a double click is two individual releases.
                         // Actual answers and file loads can wait on I/O, so keep those off the pointer loop.
                         if matches!(&action, CompanionAction::Act { action, .. } if matches!(action.as_str(), "toggle" | preview::CLOSE | "previous" | "next" | "pending" | PROGRESS_FOLD | TASK_FOLD)
-                            || (action.starts_with("preview-") && action != preview::OPEN))
+                            || (action.starts_with("preview-") && action != preview::OPEN && !action.starts_with(preview::TASK)))
                         {
                             act(&host, action).await;
                             draw(&host);
@@ -1029,10 +1055,12 @@ async fn press(host: &Arc<Host>, companion: &Arc<CompanionApp>, key: &str, actio
                 (state.page, target, selection)
             };
             if let Some(target) = target.filter(|_| matches!(page, Page::Summary | Page::Tasks)) {
-                if !target.activate(host) {
+                if !target.activate(host, companion, key).await {
                     let mut state = lock(&companion.state);
-                    state.page = Page::Tasks;
-                    state.notice = Some(host.locale.get("companion.preview.ended"));
+                    if state.card_key.as_deref() == Some(key) {
+                        state.page = Page::Tasks;
+                        state.notice = Some(host.locale.get("companion.preview.ended"));
+                    }
                 }
             } else if action == preview::OPEN
                 && matches!(page, Page::Results { .. })

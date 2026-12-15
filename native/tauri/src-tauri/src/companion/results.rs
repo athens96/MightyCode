@@ -277,24 +277,10 @@ pub(super) async fn open(host: &Arc<Host>, companion: &CompanionApp, key: &str, 
             && state.card_key.as_deref() == Some(key)
             && state.results.selected(state.page).as_ref() == Some(&selected)
     };
-    if !still_visible() {
+    if !still_visible() || !companion.open_main_for(host, key).await {
         return false;
     }
     let origin = &selected.origin;
-    crate::server::bring_forward(host);
-    // A background launch can be creating its first webview. Never drop the user's click before ready.
-    for _ in 0..80 {
-        if host.closing() {
-            return false;
-        }
-        if host.view().ready {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    if !companion.visible() {
-        return false;
-    }
     let mut view = host.view();
     if !view.ready
         || view.dialog_open

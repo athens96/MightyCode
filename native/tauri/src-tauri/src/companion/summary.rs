@@ -27,28 +27,49 @@ pub(super) struct Target {
 }
 
 impl Target {
-    pub(super) fn activate(&self, host: &Arc<Host>) -> bool {
-        let snapshot = host.view().snapshot.clone();
-        let (sources, _) = sources(host, false);
-        if !activities(host, &snapshot, &sources, false, &[]).iter().any(|t| t.target == *self) {
-            return false;
-        }
+    fn available(&self, host: &Host) -> bool {
         if !self.connection.is_empty() && !glance::live(&self.connection) {
             return false;
         }
-        let Some(loop_id) = &self.loop_id else {
-            crate::notifications::focus(host, &self.pane);
-            return true;
-        };
-        crate::server::bring_forward(host);
-        let mut view = host.view();
-        if !view.ready || view.dialog_open || view.snapshot.workspace(&self.workspace).is_none() {
+        let snapshot = host.view().snapshot.clone();
+        let (sources, _) = sources(host, false);
+        activities(host, &snapshot, &sources, false, &[]).iter().any(|t| t.target == *self)
+    }
+
+    fn event(&self, snapshot: &AppSnapshot) -> Option<serde_json::Value> {
+        let workspace = snapshot.workspace(&self.workspace)?;
+        if workspace.remote.as_ref().and_then(|remote| remote.connection_id.as_deref()).unwrap_or_default() != self.connection {
+            return None;
+        }
+        if let Some(pane) = snapshot.session(&self.pane) {
+            if pane.kind() != "claude"
+                || pane.workspace_id() != self.workspace
+                || pane.mirror.as_ref().map_or("", |m| &m.connection_id) != self.connection
+            {
+                return None;
+            }
+        } else if self.loop_id.is_none() {
+            return None;
+        }
+        Some(match &self.loop_id {
+            Some(id) => serde_json::json!({"kind":"select","paneId":self.pane,"connectionId":self.connection,"loopId":id}),
+            None => serde_json::json!({"kind":"select","paneId":self.pane}),
+        })
+    }
+
+    pub(super) async fn activate(&self, host: &Arc<Host>, companion: &super::CompanionApp, key: &str) -> bool {
+        let starting = !host.view().ready;
+        if !self.available(host) || !companion.open_main_for(host, key).await || (starting && !self.available(host)) {
             return false;
         }
+        let mut view = host.view();
+        if !view.ready || view.dialog_open || companion.state().card_key.as_deref() != Some(key) {
+            return false;
+        }
+        let Some(event) = self.event(&view.snapshot) else { return false };
         if view.snapshot.session(&self.pane).is_some() && crate::frame::select_session(&mut view, &self.pane).is_err() {
             return false;
         }
-        let event = serde_json::json!({"kind":"select","paneId":self.pane,"connectionId":self.connection,"loopId":loop_id});
         host.push(&view, "select", event.to_string());
         true
     }
@@ -581,6 +602,27 @@ mod tests {
         assert_eq!(data.quota_note, l.get("companion.preview.stale"));
         let (data, _) = project(&l, vec![], &sources, 2, NOW + EXPIRED - STALE);
         assert_eq!(data.quotas[0].used, None);
+    }
+
+    #[test]
+    fn delayed_navigation_rechecks_pane_workspace_and_computer_but_permits_a_paused_loop_without_a_pane() {
+        use mighty_core::model::{RunSession, Workspace};
+        let target = task("", "pane", 1, false).target;
+        let mut snapshot = AppSnapshot {
+            workspaces: Some(vec![Workspace { id: Some("work".into()), ..Default::default() }]),
+            sessions: Some(vec![Arc::new(RunSession { id: Some("pane".into()), workspace_id: Some("work".into()), ..Default::default() })]),
+            ..Default::default()
+        };
+        assert_eq!(target.event(&snapshot), Some(serde_json::json!({"kind":"select","paneId":"pane"})));
+        assert!(Target { connection: "another".into(), ..target.clone() }.event(&snapshot).is_none());
+        Arc::make_mut(&mut snapshot.sessions.as_mut().unwrap()[0]).workspace_id = Some("other".into());
+        assert!(target.event(&snapshot).is_none());
+        snapshot.sessions = None;
+        assert!(target.event(&snapshot).is_none());
+        let paused = Target { loop_id: Some("review".into()), ..target };
+        assert_eq!(paused.event(&snapshot).unwrap()["loopId"], "review");
+        snapshot.workspaces = None;
+        assert!(paused.event(&snapshot).is_none());
     }
 
     #[test]
