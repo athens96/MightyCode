@@ -95,6 +95,17 @@ pub struct ExecutableProbe {
     pub minimum_version: String,
 }
 
+impl ExecutableProbe {
+    /// npm's package.json holds a version, not free-form --version output.
+    pub fn package_version(&self, version: Option<&str>) -> SetupProbeState {
+        match version.filter(|version| is_valid_semver(version)) {
+            Some(version) if super::probe::meets(version, &self.minimum_version) => SetupProbeState::Installed,
+            Some(_) => SetupProbeState::Outdated,
+            None => SetupProbeState::Unverified,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComputerUseRecipe {
     OfficialScript { url: Url, shell: String, version_pin: String },
@@ -294,7 +305,10 @@ fn req_str<'a>(obj: &'a Map<String, Value>, key: &str, ctx: &str) -> Result<&'a 
 
 fn is_valid_semver(s: &str) -> bool {
     let parts: Vec<&str> = s.split('.').collect();
-    parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.len() <= 8 && p.bytes().all(|b| b.is_ascii_digit()))
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 8 && (p.len() == 1 || !p.starts_with('0')) && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn is_valid_sha40(s: &str) -> bool {

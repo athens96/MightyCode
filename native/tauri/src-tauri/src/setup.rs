@@ -35,7 +35,7 @@ use mighty_platform::{Paths, PrefsStore, SetupFiles, TerminalLaunch, TerminalLau
 use mighty_run::model::ProviderRuntime;
 use mighty_tools::setup::catalog::SetupPlatform;
 use mighty_tools::setup::computer_use::{self, ComputerUseCatalog, ComputerUseProbeResult};
-use mighty_tools::setup::probe::SetupFirstRun;
+use mighty_tools::setup::probe::{SetupFirstRun, SetupProbeState};
 use mighty_tools::setup::screen::{
     Confirmation, Gate, InstallStart, ProbeContext, RUN_PROBE_INTERVAL, SetupScreen, WATCH_INTERVAL, WatchTick,
 };
@@ -403,12 +403,16 @@ pub async fn refresh_computer_use(host: &Arc<Host>) {
         for item in catalog.items_for(plat) {
             let Some(entry) = item.entry(plat) else { continue };
             let copies = crate::platform::cli_copies(&entry.probe.name, &probe_env);
-            let cli_found = match item.id.as_str() {
-                "playwright-cli" => web_test::playwright(&copies, plat).is_some(),
-                "agent-browser" => copies.iter().any(|path| web_test::global_command(Path::new(path))),
-                _ => !copies.is_empty(),
+            let state = match item.id.as_str() {
+                "playwright-cli" => web_test::playwright(&copies, plat).err(),
+                "agent-browser" if !copies.iter().any(|path| web_test::global_command(Path::new(path))) => Some(SetupProbeState::Missing),
+                _ if copies.is_empty() => Some(SetupProbeState::Missing),
+                _ => None,
             };
-            let result = computer_use::evaluate_probe(item, plat, cli_found, None, &home, perms);
+            let mut result = computer_use::evaluate_probe(item, plat, state != Some(SetupProbeState::Missing), None, &home, perms);
+            if let Some(issue @ (SetupProbeState::Outdated | SetupProbeState::Unverified)) = state {
+                result.state = issue;
+            }
             #[cfg(target_os = "macos")]
             let result = if item.id == "agent-browser" {
                 result.check_testing_browser(crate::verify::browser::chrome_for_testing(&home).is_some())

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mighty_tools::setup::{SetupPlatform, computer_use};
+use mighty_tools::setup::{SetupPlatform, SetupProbeState, computer_use};
 
 use crate::host::Host;
 
@@ -26,14 +26,58 @@ pub(crate) fn resolve(host: &Host) -> Result<Runtime, &'static str> {
 pub(crate) fn probe(env: &BTreeMap<String, String>) -> Result<Runtime, &'static str> {
     let platform = SetupPlatform::of(crate::platform::profile().os);
     let env = computer_use::probe_environment(platform, env);
-    let playwright = playwright(&crate::platform::cli_copies("playwright-cli", &env), platform).ok_or("playwright")?;
-    let node = crate::platform::cli_copies("node", &env)
-        .into_iter()
-        .map(PathBuf::from)
-        .find(|path| global_command(path) && (!cfg!(windows) || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))))
-        .ok_or("node")?;
+    let playwright = playwright(&crate::platform::cli_copies("playwright-cli", &env), platform).map_err(|_| "playwright")?;
+    let node = node(&env).ok_or("node")?;
     let browser = browser(&env).ok_or("browser")?;
     Ok(Runtime { node, playwright, browser })
+}
+
+fn node(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    let mut unverified = None;
+    for path in crate::platform::cli_copies("node", env).into_iter().map(PathBuf::from) {
+        if !global_command(&path) || (cfg!(windows) && !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))) {
+            continue;
+        }
+        let Ok(program) = path.canonicalize() else { continue };
+        if program != path && !global_command(&program) {
+            continue;
+        }
+        match node_major(&program) {
+            Some(20..) => return Some(path),
+            Some(_) => continue,
+            None if unverified.is_none() => unverified = Some(path),
+            None => {}
+        }
+    }
+    // Shims and some Windows distributions ship no headers. The worker checks
+    // the actual Node version before loading the library.
+    unverified
+}
+
+// Settings caches one version string across all PATH copies without recording
+// which executable supplied it. Only trust a header from this binary's prefix.
+fn node_major(program: &Path) -> Option<u32> {
+    let folder = program.parent()?;
+    let prefix = if cfg!(windows) {
+        folder
+    } else {
+        if !program.ends_with("bin/node") {
+            return None;
+        }
+        folder.parent()?
+    };
+    let header = prefix.join("include/node/node_version.h").canonicalize().ok()?;
+    if !header.starts_with(prefix) {
+        return None;
+    }
+    let text = read_small(&header)?;
+    text.lines().find_map(|line| {
+        let mut words = line.split_ascii_whitespace();
+        if words.next()? == "#define" && words.next()? == "NODE_MAJOR_VERSION" {
+            return words.next()?.parse().ok();
+        }
+        None
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -66,11 +110,21 @@ pub(super) fn global_command(path: &Path) -> bool {
     !local(&folder) && std::env::current_dir().and_then(|cwd| cwd.canonicalize()).is_ok_and(|cwd| cwd != folder)
 }
 
-pub(super) fn playwright(copies: &[String], platform: SetupPlatform) -> Option<PathBuf> {
-    copies.iter().find_map(|copy| package(Path::new(copy), platform))
+pub(super) fn playwright(copies: &[String], platform: SetupPlatform) -> Result<PathBuf, SetupProbeState> {
+    let catalog = computer_use::ComputerUseCatalog::bundled();
+    let entry = catalog.item("playwright-cli").and_then(|item| item.entry(platform)).ok_or(SetupProbeState::Missing)?;
+    let mut state = SetupProbeState::Missing;
+    for copy in copies {
+        let Some((library, manifest)) = package(Path::new(copy), platform) else { continue };
+        state = entry.probe.package_version(manifest["version"].as_str());
+        if state == SetupProbeState::Installed {
+            return Ok(library);
+        }
+    }
+    Err(state)
 }
 
-fn package(command: &Path, platform: SetupPlatform) -> Option<PathBuf> {
+fn package(command: &Path, platform: SetupPlatform) -> Option<(PathBuf, serde_json::Value)> {
     if !global_command(command) {
         return None;
     }
@@ -88,23 +142,27 @@ fn package(command: &Path, platform: SetupPlatform) -> Option<PathBuf> {
     };
     let modules = cli.join("node_modules");
     let playwright = modules.join("playwright");
-    (installed(&cli, "@playwright/cli", "playwright-cli.js")
-        && installed(&playwright, "playwright", "index.js")
-        && installed(&modules.join("playwright-core"), "playwright-core", "index.js"))
-    .then_some(playwright)
+    let manifest = installed(&cli, "@playwright/cli", "playwright-cli.js")?;
+    installed(&playwright, "playwright", "index.js")?;
+    installed(&modules.join("playwright-core"), "playwright-core", "index.js")?;
+    Some((playwright, manifest))
 }
 
-fn installed(directory: &Path, name: &str, entry: &str) -> bool {
-    let manifest = directory.join("package.json");
-    if !manifest.metadata().is_ok_and(|m| m.is_file() && m.len() <= 64 * 1024)
-        || !directory.join(entry).metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
-    {
-        return false;
+fn read_small(path: &Path) -> Option<String> {
+    let info = path.metadata().ok()?;
+    if !info.is_file() || info.len() > 64 * 1024 {
+        return None;
     }
-    fs::read(manifest)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|json| json["name"] == name)
+    fs::read_to_string(path).ok()
+}
+
+fn installed(directory: &Path, name: &str, entry: &str) -> Option<serde_json::Value> {
+    let script = directory.join(entry).metadata().ok()?;
+    if !script.is_file() || script.len() == 0 {
+        return None;
+    }
+    let manifest = read_small(&directory.join("package.json"))?;
+    serde_json::from_str::<serde_json::Value>(&manifest).ok().filter(|json| json["name"] == name)
 }
 
 #[cfg(test)]
@@ -134,7 +192,7 @@ mod tests {
 
     fn install_cli(root: &Path) -> PathBuf {
         let cli = root.join("node_modules/@playwright/cli");
-        write(&cli.join("package.json"), r#"{"name":"@playwright/cli"}"#);
+        write(&cli.join("package.json"), r#"{"name":"@playwright/cli","version":"0.1.25"}"#);
         write(&cli.join("playwright-cli.js"), "throw Error('must not run')");
         for name in ["playwright", "playwright-core"] {
             let dir = cli.join("node_modules").join(name);
@@ -145,6 +203,32 @@ mod tests {
     }
 
     #[test]
+    fn only_supported_releases_of_the_cli_can_supply_playwright() {
+        let home = Home::new();
+        let shim = home.0.join("playwright-cli.cmd");
+        write(&shim, "exit /b 1");
+        let manifest = install_cli(&home.0).join("package.json");
+        let copies = [shim.display().to_string()];
+        for version in ["0.1.24", "0.1.25-beta.1", "0.1", "text 1.1.1", "0.01.25", "1.2.3.4", ""] {
+            write(&manifest, &format!(r#"{{"name":"@playwright/cli","version":"{version}"}}"#));
+            let issue = if version == "0.1.24" { SetupProbeState::Outdated } else { SetupProbeState::Unverified };
+            assert_eq!(playwright(&copies, SetupPlatform::Windows).unwrap_err(), issue, "version {version:?}");
+        }
+        for version in ["0.1.25", "0.1.100", "0.2.0", "1.0.0"] {
+            write(&manifest, &format!(r#"{{"name":"@playwright/cli","version":"{version}"}}"#));
+            assert!(playwright(&copies, SetupPlatform::Windows).is_ok(), "rejected {version:?}");
+        }
+        write(&manifest, r#"{"name":"@playwright/cli"}"#);
+        assert_eq!(playwright(&copies, SetupPlatform::Windows), Err(SetupProbeState::Unverified));
+        let second = home.0.join("second npm");
+        let second_cli = install_cli(&second);
+        let second_shim = second.join("playwright-cli.cmd");
+        write(&second_shim, "exit /b 1");
+        let copies = [copies[0].clone(), second_shim.display().to_string()];
+        assert_eq!(playwright(&copies, SetupPlatform::Windows), Ok(second_cli.join("node_modules/playwright")));
+    }
+
+    #[test]
     fn windows_npm_shim_needs_real_dependencies_at_the_same_prefix() {
         let home = Home::new();
         let prefix = home.0.join("AppData/Roaming/npm");
@@ -152,7 +236,7 @@ mod tests {
         write(&shim, "exit /b 1");
         assert!(package(&shim, SetupPlatform::Windows).is_none());
         let cli = install_cli(&prefix);
-        assert_eq!(package(&shim, SetupPlatform::Windows), Some(cli.join("node_modules/playwright")));
+        assert_eq!(package(&shim, SetupPlatform::Windows).unwrap().0, cli.join("node_modules/playwright"));
         write(&cli.join("node_modules/playwright-core/package.json"), r#"{"name":"unrelated"}"#);
         assert!(package(&shim, SetupPlatform::Windows).is_none());
         for path in [Path::new("playwright-cli.cmd"), Path::new("./node.exe"), &prefix.join("node_modules/.bin/node.exe")] {
@@ -217,9 +301,15 @@ mod tests {
         executable(&local.join("node"));
         let alias = home.0.join("path-link");
         symlink(&local, &alias).unwrap();
-        let env = BTreeMap::from([
+        let executable_link = home.0.join("alias/bin");
+        fs::create_dir_all(&executable_link).unwrap();
+        symlink(local.join("node"), executable_link.join("node")).unwrap();
+        let mut env = BTreeMap::from([
             ("HOME".into(), home.0.display().to_string()),
-            ("PATH".into(), format!(".:node_modules/.bin:{}:{}:{}", local.display(), alias.display(), bin.display())),
+            (
+                "PATH".into(),
+                format!(".:node_modules/.bin:{}:{}:{}:{}", local.display(), alias.display(), executable_link.display(), bin.display()),
+            ),
             ("MIGHTY_CHROME_FOR_TESTING".into(), "/usr/bin/true".into()),
         ]);
         executable(&bin.join("npm"));
@@ -241,6 +331,19 @@ mod tests {
         assert_eq!(runtime.node, bin.join("node"));
         assert_eq!(runtime.browser, browser);
         assert_eq!(runtime.playwright, cli.join("node_modules/playwright"));
+        write(&home.0.join("npm/include/node/node_version.h"), "#define NODE_MAJOR_VERSION 18\n");
+        assert_eq!(probe(&env).unwrap_err(), "node", "an old Node must not count as ready");
+        let alternate = home.0.join("another/bin/node");
+        executable(&alternate);
+        write(&home.0.join("another/include/node/node_version.h"), "#define NODE_MAJOR_VERSION 20\n");
+        let links = home.0.join("linked/bin");
+        fs::create_dir_all(&links).unwrap();
+        symlink(&alternate, links.join("node")).unwrap();
+        write(&home.0.join("linked/include/node/node_version.h"), "#define NODE_MAJOR_VERSION 16\n");
+        env.insert("PATH".into(), format!("{}:{}", bin.display(), links.display()));
+        assert_eq!(probe(&env).unwrap().node.canonicalize().unwrap(), alternate);
+        write(&home.0.join("npm/include/node/node_version.h"), "not a Node version header");
+        assert_eq!(probe(&env).unwrap().node.canonicalize().unwrap(), alternate);
         fs::remove_file(runtime.playwright.join("index.js")).unwrap();
         assert_eq!(probe(&env).unwrap_err(), "playwright");
         assert!(!marker.exists());
