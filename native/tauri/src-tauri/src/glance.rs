@@ -20,6 +20,40 @@ const MAX_MODELS: usize = 128;
 const MAX_QUOTAS: usize = 48;
 const MAX_TOKENS: i64 = 9_007_199_254_740_991;
 
+/// The application's in-memory ledger is append-only. Pruning happens on the copy written to disk.
+/// The one-second mirror and pet refreshes should not rescan that history. Cache separately for
+/// the local, phone and computer workspace sets. Never cache consent, quotas or a permission decision.
+#[derive(Default)]
+pub(crate) struct DailyTokens {
+    day: String,
+    count: usize,
+    views: Vec<(HashSet<String>, Vec<ModelUsage>)>,
+}
+
+impl DailyTokens {
+    pub(crate) fn for_scope(&mut self, records: &[UsageRecord], day: &str, visible: &HashSet<&str>) -> Vec<ModelUsage> {
+        if self.day != day || self.count != records.len() {
+            self.views.clear();
+            self.count = records.len();
+            day.clone_into(&mut self.day);
+        }
+        if visible.is_empty() {
+            return Vec::new();
+        }
+        if let Some((_, models)) =
+            self.views.iter().find(|(ids, _)| ids.len() == visible.len() && visible.iter().all(|id| ids.contains(*id)))
+        {
+            return models.clone();
+        }
+        let models = grouped_tokens(records, day, visible);
+        if self.views.len() >= 3 {
+            self.views.remove(0);
+        }
+        self.views.push((visible.iter().map(|id| (*id).to_string()).collect(), models.clone()));
+        models
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct ModelUsage {
     pub provider: String,
@@ -183,7 +217,7 @@ fn scope<'a>(snapshot: &'a AppSnapshot, allowed: Option<&[String]>) -> HashSet<&
 fn read(host: &Host, workspace_ids: &HashSet<&str>, allow_limits: bool) -> GlanceUsage {
     let now = Local::now();
     let day = now.date_naive().to_string();
-    let models = crate::usage_report::read_records(host, |records| grouped_tokens(records, &day, workspace_ids));
+    let models = crate::usage_report::daily_tokens(host, &day, workspace_ids);
     let quotas = if allow_limits {
         host.app
             .try_state::<Arc<crate::usage::Usage>>()
@@ -217,8 +251,8 @@ pub(crate) fn local(host: &Host) -> GlanceUsage {
     read(host, &scope(&snapshot, None), true)
 }
 
-/// Both types of remote read pass explicit workspace IDs. Intersect them again with the live record;
-/// there is no export for a peer without any remaining workspaces and no cascaded sharing.
+/// Both remote reads pass explicit workspace IDs. Recheck the live snapshot to avoid exporting
+/// removed workspaces, a cascade of remote mirrors, or quotas when no workspace is shared.
 pub(crate) fn shared(host: &Host, snapshot: &AppSnapshot, workspaces: &[String], computers: bool) -> Option<serde_json::Value> {
     let ids = scope(snapshot, Some(workspaces));
     let allowed = !ids.is_empty()
@@ -290,4 +324,147 @@ pub(crate) fn remote(_host: &Host) -> Vec<(String, Option<GlanceUsage>)> {
             (connection.id, usage)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mighty_core::model::{RemoteWorkspaceReference, Workspace};
+    use serde_json::json;
+
+    fn record(workspace: &str, provider: &str, model: &str, tokens: i64) -> UsageRecord {
+        UsageRecord {
+            day: "2026-12-15".into(),
+            workspace_id: workspace.into(),
+            provider: provider.into(),
+            model: model.into(),
+            tokens,
+            cost_usd: 0.0,
+        }
+    }
+
+    #[test]
+    fn glance_cache_is_keyed_by_day_and_the_exact_visible_set_and_invalidates_on_append() {
+        let mut totals = DailyTokens::default();
+        let mut rows = vec![record("shared", "codex", "gpt-6.3", 100), record("hidden", "codex", "gpt-6.3", 800)];
+        let a = HashSet::from(["shared"]);
+        let b = HashSet::from(["hidden"]);
+        let day = "2026-12-15";
+        assert_eq!(totals.for_scope(&rows, day, &a)[0].tokens, 100);
+        assert_eq!(totals.for_scope(&rows, day, &b)[0].tokens, 800);
+        assert_eq!(totals.for_scope(&rows, day, &a)[0].tokens, 100);
+        assert!(totals.for_scope(&rows, day, &HashSet::new()).is_empty());
+        rows.push(record("shared", "codex", "gpt-6.3", 99));
+        assert_eq!(totals.for_scope(&rows, day, &a)[0].tokens, 199);
+        assert!(totals.for_scope(&rows, "2026-12-16", &a).is_empty());
+    }
+
+    #[test]
+    fn glance_sums_only_current_local_authorized_records_once() {
+        let mut snapshot = AppSnapshot::default();
+        for id in ["shared", "hidden", "mirror"] {
+            snapshot.workspaces_mut().push(Workspace {
+                id: Some(id.into()),
+                remote: (id == "mirror").then(|| RemoteWorkspaceReference {
+                    host_name: None,
+                    connection_id: Some("peer".into()),
+                    workspace_id: Some("far".into()),
+                    version: 2,
+                    mirror: true,
+                }),
+                ..Workspace::default()
+            });
+        }
+        let mut rows = vec![
+            record("shared", "codex", "GPT-6.3", 70_000),
+            record("shared", "codex", "GPT-6.3", 2_000),
+            record("shared", "claude", "Sonnet", 39_000),
+            record("shared", "gemini", "Gemini Pro", 17_000),
+            record("shared", "codex", "GPT-6.3", -5),
+            record("hidden", "codex", "private", 1000),
+            record("mirror", "claude", "remote", 7000),
+            record("deleted", "claude", "gone", 123),
+        ];
+        let mut yesterday = rows[0].clone();
+        yesterday.day = "2026-12-14".into();
+        rows.push(yesterday);
+        let allowed = ["shared".into(), "deleted".into(), "mirror".into()];
+        let totals = grouped_tokens(&rows, "2026-12-15", &scope(&snapshot, Some(&allowed)));
+        assert_eq!(totals.iter().map(|m| m.tokens).collect::<Vec<_>>(), [72000, 39000, 17000]);
+        assert_eq!(totals.iter().map(|m| m.tokens).sum::<i64>(), 128000);
+        assert_eq!(grouped_tokens(&rows, "2026-12-15", &scope(&snapshot, None)).iter().map(|m| m.tokens).sum::<i64>(), 129000);
+        assert!(grouped_tokens(&rows, "2026-12-15", &scope(&snapshot, Some(&[]))).is_empty());
+        assert!(grouped_tokens(&rows, "2026-12-16", &scope(&snapshot, None)).is_empty());
+    }
+
+    #[test]
+    fn glance_keeps_model_totals_without_exporting_unsafe_aliases_or_an_unbounded_ledger() {
+        let allowed = HashSet::from(["shared"]);
+        let bad = ["", "someone@example.test", "/Users/young/hidden", "../../folder", r"C:\hidden", "line\nbreak", "http://elsewhere"];
+        let mut rows: Vec<_> = bad.iter().map(|name| record("shared", "codex", name, 50)).collect();
+        let totals = grouped_tokens(&rows, "2026-12-15", &allowed);
+        assert_eq!(totals, vec![ModelUsage { provider: "codex".into(), model: "codex".into(), tokens: bad.len() as i64 * 50 }]);
+        rows.extend((0..300).map(|idx| record("shared", "codex", &format!("test-{idx}"), 2)));
+        let projected = grouped_tokens(&rows, "2026-12-15", &allowed);
+        assert!(projected.len() <= MAX_MODELS);
+        assert_eq!(projected.iter().map(|r| r.tokens).sum::<i64>(), 600 + bad.len() as i64 * 50);
+    }
+
+    #[test]
+    fn glance_keeps_real_zero_and_the_latest_group_but_never_transmits_account_data() {
+        let mut first = AccountUsageSnapshot::new("claude");
+        first.status = "available".into();
+        first.fetched_at = Some("2026-12-15T06:00:00Z".into());
+        first.account_label = Some("private@example.test".into());
+        first.detail = "not-for-export".into();
+        first.plan = Some("paid-plan".into());
+        first.windows = vec![
+            AccountUsageWindow::new("session", 10.0),
+            AccountUsageWindow::new("weekly", 0.0),
+            AccountUsageWindow::new("seven_day_Sonnet", 66.0),
+            AccountUsageWindow::new("session@private", 91.0),
+            AccountUsageWindow::new("spend_limit", 99.0),
+            AccountUsageWindow::new("daily", f64::NAN),
+            AccountUsageWindow::new("weekly@gemini", 113.0),
+        ];
+        let mut more = first.clone();
+        more.fetched_at = Some("2026-12-15T07:00:00Z".into());
+        more.windows[0].used_percent = 72.0;
+        more.windows[0].resets_at = Some("2026-12-15T09:00:00Z".into());
+        let rows = quota_rows([more, first.clone()]);
+        assert_eq!(rows.len(), 3);
+        let five = rows.iter().find(|q| q.period == "5h").unwrap();
+        assert_eq!(five.used_percent, 72.0);
+        assert!(five.resets_at.is_some_and(|reset| reset > five.measured_at));
+        assert!(rows.iter().any(|q| q.period == "7d" && q.group == "Sonnet" && q.used_percent == 66.0));
+        assert!(rows.iter().any(|q| q.period == "7d" && q.used_percent == 0.0));
+        let wire = serde_json::to_string(&rows).unwrap();
+        for secret in ["private", "@", "not-for-export", "paid-plan", "spend_limit"] {
+            assert!(!wire.contains(secret));
+        }
+        first.status = "stale".into();
+        assert!(quota_rows([first]).is_empty());
+    }
+
+    #[test]
+    fn glance_remote_payload_expires_and_cannot_smuggle_a_private_quota() {
+        let now = Local::now();
+        let data = json!({"version":1,"day":now.date_naive().to_string(),"timeZone":"Asia/Seoul","todayUntil":day_end(now),
+            "measuredAt":now.timestamp_millis(),"quotaState":"shared","models":[{"provider":"codex","model":"GPT-6.3","tokens":72000}],
+            "quotas":[{"provider":"codex","group":"codex","period":"5h","usedPercent":0.0,"measuredAt":now.timestamp_millis()}]});
+        assert!(peer(data.clone(), now.timestamp_millis()).is_some());
+        assert!(peer(data.clone(), day_end(now)).is_none());
+        for (field, bad) in [
+            ("quotaState", json!("private")),
+            ("version", json!(8)),
+            ("day", json!("bad day")),
+            ("todayUntil", json!(i64::MAX)),
+            ("timeZone", json!("bogus\nzone")),
+            ("models", json!([data["models"][0], data["models"][0]])),
+        ] {
+            let mut invalid = data.clone();
+            invalid[field] = bad;
+            assert!(peer(invalid, now.timestamp_millis()).is_none(), "{field}");
+        }
+    }
 }

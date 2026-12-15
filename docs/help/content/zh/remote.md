@@ -31,6 +31,8 @@ section: remote
 
 即使没有 Tailscale，只要打开了 {{ui:settings.remote.pairAccept}}，也能开始共享。此时只有已配对的电脑能经由中继连接。
 
+已连接电脑上的宠物会按模型显示此处共享的工作区今天使用的令牌数。开启{{ui:settings.glance.computers}}后，还会共享整个账户的额度使用率和重置时间。由于其中可能包含未共享工作区的用量，该选项默认关闭。要向手机共享，请前往{{ui:settings.remote.navTitle}}的手机选项卡，单独设置{{ui:settings.glance.phones}}。
+
 共享期间会显示 {{ui:settings.remote.allowFullAccess}} 开关。关闭时（默认），已连接的电脑不能使用远程命令窗格，也不能以完全权限运行代理；这类请求会在运行前被拒绝，窗格中会显示原因。每次开始共享时它都会重新关闭。
 
 只要这个开关关闭，已连接的电脑也不能使用共享电脑无法限制在共享文件夹内的智能体窗格（无论权限模式如何）：由 Mac 共享时是 Antigravity、pi、opencode 和 Hermes（它们都没有沙箱），由 Windows 共享时是包括 Codex 在内的所有 Claude 以外的智能体（Windows 无法像 Mac 那样把 Codex 限制在沙箱内）。Mac 上的 Codex 在自己的沙箱中运行，两边的 Claude 窗格在开关关闭时也照常运行并请求权限。在这类窗格中，不只是发送内容，允许工具、回答问题和批准计划也需要打开这个开关。

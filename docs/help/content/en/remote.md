@@ -31,6 +31,8 @@ On the host computer:
 
 Without Tailscale, sharing still starts when {{ui:settings.remote.pairAccept}} is on; then only paired computers connect, through the relay.
 
+The pet on a connected computer shows today’s token counts by model for the workspaces you share here. Turn on {{ui:settings.glance.computers}} to share account-wide quota usage and reset times too. These can include usage in private workspaces, so this switch starts off. For phones, set {{ui:settings.glance.phones}} separately on the phone tab under {{ui:settings.remote.navTitle}}.
+
 While sharing, the {{ui:settings.remote.allowFullAccess}} switch appears. While it is off (the default), connected computers cannot use remote command panes or run agents with full access; such requests are refused before they run, and the pane says why. It turns off again whenever sharing starts.
 
 While this switch is off, connected computers also cannot use an agent pane that the sharing computer cannot confine to the shared folder, whatever its permission mode: on a Mac, Antigravity, pi, opencode and Hermes (none of them runs in a sandbox); on Windows, every agent other than Claude, Codex included (Windows cannot confine Codex in a sandbox the way a Mac does). Codex on a Mac runs in its own sandbox, and Claude panes on either computer still run and ask for permission as usual. In such a pane, allowing a tool, answering a question and approving a plan need the switch too, not only sending.

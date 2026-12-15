@@ -15,6 +15,7 @@ use crate::host::{Host, Registry, lock};
 struct LedgerBook {
     loaded: bool,
     ledger: UsageLedger,
+    today: crate::glance::DailyTokens,
 }
 
 #[derive(Default)]
@@ -51,19 +52,23 @@ fn state(host: &Host) -> Arc<UsageReportState> {
     host.app.try_state::<Arc<UsageReportState>>().map(|s| s.inner().clone()).unwrap_or(created)
 }
 
-fn with_ledger<T>(host: &Host, run: impl FnOnce(&mut UsageLedger) -> T) -> T {
+fn with_book<T>(host: &Host, run: impl FnOnce(&mut LedgerBook) -> T) -> T {
     let st = state(host);
     let mut book = lock(&st.book);
     if !book.loaded {
         book.ledger = UsageLedger::load(&host.data_dir);
         book.loaded = true;
     }
-    run(&mut book.ledger)
+    run(&mut book)
 }
 
-/// A read-only projection for the current day. Do not copy the full history or mutate per-pane baselines.
-pub(crate) fn read_records<T>(host: &Host, read: impl FnOnce(&[mighty_core::usage_ledger::UsageRecord]) -> T) -> T {
-    with_ledger(host, |ledger| read(&ledger.records))
+fn with_ledger<T>(host: &Host, run: impl FnOnce(&mut UsageLedger) -> T) -> T {
+    with_book(host, |book| run(&mut book.ledger))
+}
+
+/// Project under the ledger lock so an appended delta cannot race a previously cached answer.
+pub(crate) fn daily_tokens(host: &Host, day: &str, visible: &HashSet<&str>) -> Vec<crate::glance::ModelUsage> {
+    with_book(host, |book| book.today.for_scope(&book.ledger.records, day, visible))
 }
 
 /// Called from `runs.rs` whenever a run reaches `completed`, `stopped`, or `error`; what the run cost, when the ledger recorded it

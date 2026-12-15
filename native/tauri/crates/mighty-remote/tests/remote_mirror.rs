@@ -658,6 +658,7 @@ fn mirrors_are_never_saved_and_only_this_pcs_panes_count() {
 struct FakeMirrorHost {
     shared: String,
     hidden: String,
+    glance: Mutex<Option<Value>>,
     actions: Mutex<Vec<String>>,
     mode: Mutex<String>,
     provider: Mutex<String>,
@@ -671,6 +672,7 @@ impl FakeMirrorHost {
         Arc::new(FakeMirrorHost {
             shared: shared.into(),
             hidden: hidden.into(),
+            glance: Mutex::new(None),
             actions: Mutex::new(vec![]),
             mode: Mutex::new("manual".into()),
             provider: Mutex::new("claude".into()),
@@ -711,6 +713,14 @@ impl FakeMirrorHost {
 }
 
 impl MirrorHost for FakeMirrorHost {
+    fn glance(&self, workspace_ids: HashSet<String>) -> BoxFuture<'_, Option<Value>> {
+        let data = self.glance.lock().unwrap().clone();
+        if data.is_some() {
+            assert_eq!(workspace_ids, HashSet::from([self.shared.clone()]));
+        }
+        Box::pin(async move { data })
+    }
+
     fn summaries(&self, workspace_ids: HashSet<String>) -> BoxFuture<'_, Vec<MirrorSummary>> {
         let all = [self.summary("pane-1", &self.shared), self.summary("pane-2", &self.shared), self.summary("pane-hidden", &self.hidden)];
         Box::pin(async move { all.into_iter().filter(|s| workspace_ids.contains(&s.workspace_id)).collect() })
@@ -1746,6 +1756,8 @@ async fn a_client_keeps_each_computers_loops() {
     use mighty_remote::remote::mirror::client::LoopTarget;
     let fixture = make_host(MakeHost::default()).await;
     let host = FakeMirrorHost::new(fixture.shared.id(), fixture.private.id());
+    let glance = json!({"version":1,"measuredAt":123,"quotaState":"shared","quotas":[{"usedPercent":72}]});
+    *host.glance.lock().unwrap() = Some(glance.clone());
     fixture.host.set_mirror(Some(host.clone()));
     let sharing = fixture.host.start(&[fixture.shared.id().to_string()], 0).await.unwrap();
     let (store, directory) = client_store();
@@ -1760,6 +1772,21 @@ async fn a_client_keeps_each_computers_loops() {
     service.set_mirror(Arc::new(desk.clone()));
     let info = client.connect("", &format!("127.0.0.1:{}", sharing.port.unwrap()), sharing.key.as_deref().unwrap()).await.unwrap();
     until(|| desk.remote_loops().iter().any(|g| g.loops.error.is_some()), 10_000, "the refusal shows").await;
+    assert!(desk.is_current(&info.id));
+    assert_eq!(desk.glance(&info.id), Some(glance.clone()));
+    let before = client.mirror_state(&info.id, None).await.unwrap();
+    *host.glance.lock().unwrap() = Some(json!({"version":1,"measuredAt":124,"quotaState":"shared","quotas":[{"usedPercent":72}]}));
+    let next = client.mirror_state(&info.id, Some(&before.revision)).await.unwrap();
+    assert!(next.unchanged && next.glance.is_none(), "the poll clock alone did not force a list refresh");
+    *host.glance.lock().unwrap() = Some(json!({"version":1,"quotaState":"private","quotas":[]}));
+    desk.wake(&info.id);
+    until(|| desk.glance(&info.id).is_some_and(|data| data["quotaState"] == "private"), 10_000, "new sharing permission is visible").await;
+    *host.glance.lock().unwrap() = None;
+    desk.wake(&info.id);
+    until(|| desk.glance(&info.id).is_none(), 10_000, "a full reply without usage clears the previous snapshot").await;
+    *host.glance.lock().unwrap() = Some(glance.clone());
+    desk.wake(&info.id);
+    until(|| desk.glance(&info.id) == Some(glance.clone()), 10_000, "shared again").await;
     let group = desk.remote_loops().remove(0);
     assert!(
         group.connection_id == info.id
@@ -1783,6 +1810,7 @@ async fn a_client_keeps_each_computers_loops() {
     assert_eq!(desk.loop_rounds(&info.id, "loop-1").await.unwrap()["rounds"], json!([]));
 
     client.disconnect(&info.id).await;
+    assert!(!desk.is_current(&info.id) && desk.glance(&info.id).is_none());
     until(|| desk.remote_loops().first().is_some_and(|g| !g.live), 10_000, "the group shows not connected").await;
     let group = desk.remote_loops().remove(0);
     assert_eq!(group.loops.loops.len(), 1, "the loops stay as last shown");

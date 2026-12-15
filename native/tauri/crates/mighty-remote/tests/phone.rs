@@ -20,6 +20,41 @@ use mighty_run::model::{ModelCatalog, ModelOption};
 use serde_json::{Value, json};
 use support::desk::{Temp, World, pane};
 
+#[tokio::test]
+async fn glance_is_a_read_only_scoped_summary_that_moves_on_revocation() {
+    use mighty_core::model::MobileRemoteSettings;
+    let world = World::new("mobile-glance");
+    let route = "/m1/glance";
+    assert_eq!(world.route("GET", route, None).await.0, 404, "a host without this capability still works");
+    world.desk.calls().extra_capabilities.push("glance".into());
+    world.desk.update(|s| {
+        s.workspaces_mut().push(support::desk::workspace("s", &world.temp.path().join("other")));
+        s.mobile_remote = Some(MobileRemoteSettings { phone_shared_only: true, ..Default::default() });
+    });
+    world.desk.calls().shared = vec!["s".into(), "removed".into()];
+    world.router.changed();
+    let initial = world.route("GET", "/m1/state", None).await.1;
+    let stamp = initial["glanceRevision"].as_i64().unwrap();
+    let (code, data) = world.route("GET", route, None).await;
+    assert_eq!(code, 200);
+    assert_eq!(data, json!({"protocol":1,"visible":["s"],"computers":false}));
+    assert_eq!(world.router.mirror_glance(&["w".into()]), Some(json!({"visible":["w"],"computers":true})));
+    assert_ne!(world.route("GET", "/m1/glance?workspaceId=w", None).await.0, 200);
+    assert_ne!(world.route("POST", route, Some(json!({"share":true}))).await.0, 200);
+    assert_eq!(world.from(mighty_platform::pairing::identity_file::LEGACY, "GET", route, None).await.status, 403);
+    world.router.changed();
+    assert_eq!(world.route("GET", "/m1/state", None).await.1["glanceRevision"], stamp);
+    world.desk.update(|s| s.mobile_remote.as_mut().unwrap().phone_share_limits = true);
+    world.router.changed();
+    let changed = world.route("GET", "/m1/state", None).await.1;
+    assert_eq!(changed["glanceRevision"], stamp + 1);
+    assert_ne!(changed["revision"], initial["revision"]);
+    world.desk.calls().shared.clear();
+    world.router.changed();
+    assert_eq!(world.route("GET", "/m1/state", None).await.1["glanceRevision"], stamp + 2);
+    assert_eq!(world.route("GET", route, None).await.1["visible"], json!([]));
+}
+
 fn l() -> mighty_core::locale::Locale {
     mighty_run::strings::locale()
 }

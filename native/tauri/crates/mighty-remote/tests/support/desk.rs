@@ -423,6 +423,13 @@ impl PhoneDesk for Desk {
     fn extra_capabilities(&self) -> Vec<String> {
         self.calls().extra_capabilities.clone()
     }
+    fn glance(&self, workspaces: &[String], computers: bool) -> Option<Value> {
+        self.calls()
+            .extra_capabilities
+            .iter()
+            .any(|c| c == "glance")
+            .then(|| serde_json::json!({"visible":workspaces, "computers":computers}))
+    }
     fn bots(&self, _allowed: Option<&[String]>) -> Option<Value> {
         self.calls().bots.clone()
     }
