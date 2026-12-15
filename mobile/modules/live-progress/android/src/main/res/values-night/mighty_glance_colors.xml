@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mighty_glance_surface">#182032</color>
+    <color name="mighty_glance_text">#F3F7FF</color>
+    <color name="mighty_glance_secondary">#B4BFD2</color>
+    <color name="mighty_glance_line">#364259</color>
+    <color name="mighty_glance_blue">#93B5FF</color>
+    <color name="mighty_glance_amber">#FFC156</color>
+</resources>

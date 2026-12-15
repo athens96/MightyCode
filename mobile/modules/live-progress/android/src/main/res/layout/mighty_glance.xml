@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:paddingStart="13dp"
+    android:paddingEnd="13dp"
+    android:paddingTop="9dp"
+    android:paddingBottom="9dp"
+    android:background="@drawable/mighty_glance_surface"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:id="@+id/glance_header"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+        <ImageView
+            android:id="@+id/glance_icon"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:layout_marginEnd="5dp"
+            android:importantForAccessibility="no" />
+        <TextView
+            android:id="@+id/glance_brand"
+            style="@style/MightyGlanceLabel"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:textSize="14sp"
+            android:text="@string/mighty_glance_brand" />
+        <TextView
+            android:id="@+id/glance_connected"
+            style="@style/MightyGlanceCaption" />
+        <TextView
+            android:id="@+id/glance_time"
+            style="@style/MightyGlanceCaption"
+            android:layout_marginStart="6dp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/glance_empty"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:textColor="@color/mighty_glance_secondary"
+        android:textSize="14sp"
+        android:maxLines="3"
+        android:text="@string/mighty_glance_setup" />
+
+    <LinearLayout
+        android:id="@+id/glance_summary"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:baselineAligned="false"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/glance_activity"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center_vertical">
+            <TextView
+                style="@style/MightyGlanceCaption"
+                android:text="@string/mighty_glance_active" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+                <TextView
+                    android:id="@+id/glance_count"
+                    style="@style/MightyGlanceNumber" />
+                <LinearLayout
+                    android:id="@+id/glance_breakdown"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+                    <TextView
+                        android:id="@+id/glance_running"
+                        style="@style/MightyGlanceCaption" />
+                    <TextView
+                        android:id="@+id/glance_waiting"
+                        style="@style/MightyGlanceCaption" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+
+        <ImageView
+            android:layout_width="1dp"
+            android:layout_height="32dp"
+            android:layout_marginStart="5dp"
+            android:layout_marginEnd="9dp"
+            android:background="@color/mighty_glance_line"
+            android:importantForAccessibility="no" />
+
+        <LinearLayout
+            android:id="@+id/glance_today"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center_vertical">
+            <TextView
+                android:id="@+id/glance_today_label"
+                style="@style/MightyGlanceCaption" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+                <TextView
+                    android:id="@+id/glance_tokens"
+                    style="@style/MightyGlanceNumber" />
+                <TextView
+                    android:id="@+id/glance_unit"
+                    style="@style/MightyGlanceCaption"
+                    android:text="@string/mighty_glance_tokens" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/glance_usage"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:visibility="gone"
+        android:orientation="vertical">
+        <ImageView style="@style/MightyGlanceDivider" />
+        <LinearLayout
+            android:id="@+id/glance_models"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="3dp"
+            android:orientation="horizontal" />
+        <LinearLayout
+            android:id="@+id/glance_quotas"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal" />
+        <TextView
+            android:id="@+id/glance_quota_status"
+            style="@style/MightyGlanceCaption" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/glance_tasks"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:visibility="gone"
+        android:orientation="vertical">
+        <ImageView style="@style/MightyGlanceDivider" />
+        <LinearLayout
+            android:id="@+id/glance_more"
+            android:layout_width="match_parent"
+            android:layout_height="26dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+            <TextView
+                style="@style/MightyGlanceLabel"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:text="@string/mighty_glance_list" />
+            <TextView
+                android:id="@+id/glance_more_count"
+                style="@style/MightyGlanceCaption"
+                android:textColor="@color/mighty_glance_blue" />
+        </LinearLayout>
+        <LinearLayout
+            android:id="@+id/glance_rows"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </LinearLayout>
+</LinearLayout>

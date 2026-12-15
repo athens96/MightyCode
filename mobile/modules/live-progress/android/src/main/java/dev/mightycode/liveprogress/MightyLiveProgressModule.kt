@@ -20,6 +20,11 @@ class MightyLiveProgressModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("MightyLiveProgress")
 
+    AsyncFunction("setHomeWidget") { json: String? ->
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      MightyHomeWidget.setSnapshot(context, json)
+    }
+
     Function("isSupported") {
       Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
     }
