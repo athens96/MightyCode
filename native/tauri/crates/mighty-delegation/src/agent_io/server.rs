@@ -287,7 +287,7 @@ impl AgentIo {
                 let call = request.get("workspace").cloned().unwrap_or(Value::Null);
                 self.answer_workspace(&document, request, &call, deadline).await.map(|response| workspace_response_bytes(&response))
             }
-            request if matches!(request["tool"].as_str(), Some(super::tools::COMPUTER | super::tools::RESEARCH)) => {
+            request if request["tool"].as_str().is_some_and(super::tools::interactive) => {
                 // One request per connection. A disconnect (or extra bytes) withdraws this
                 // request, including any pending human confirmation, before acting.
                 let mut extra = [0; 1];

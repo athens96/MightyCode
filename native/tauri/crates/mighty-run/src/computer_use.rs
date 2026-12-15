@@ -14,7 +14,27 @@ use serde_json::{Value, json};
 use crate::strings;
 
 mod chat;
+pub mod web_test;
 pub use chat::{ComputerTarget, LocalChat, supports_computer_actions, valid_computer_spec};
+
+pub fn unsafe_char(c: char) -> bool {
+    c.is_control() || mighty_core::automation::outside::invisible(c)
+}
+
+/// Keep emoji presentation selectors (❤️) only when attached to a visible character.
+/// Inspection, exact matching and confirmation must all use the same characters.
+pub fn visible_chars(text: &str) -> impl Iterator<Item = char> + '_ {
+    let mut previous = None::<char>;
+    text.chars().filter(move |&c| {
+        let selector = matches!(c, '\u{FE0E}' | '\u{FE0F}') && previous.is_some_and(|p| !p.is_whitespace() && !unsafe_char(p));
+        previous = Some(c);
+        !unsafe_char(c) || selector
+    })
+}
+
+pub fn hidden(text: &str) -> bool {
+    visible_chars(text).ne(text.chars())
+}
 
 /// Which category of computer-use hand a tool or CLI command belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1081,6 +1101,7 @@ pub(crate) fn hosted_action(tool_name: &str, input: Option<&Value>) -> Option<Co
     let name = tool_name.rsplit("__").next()?;
     let spec = input.and_then(|v| v.get("spec"));
     let (role, tool, action) = match name {
+        web_test::TOOL => (ComputerUseRole::BrowserHand, web_test::TOOL, None),
         "mighty_browser_research" => (ComputerUseRole::BrowserHand, "mighty_browser_research", None),
         "mighty_computer" => {
             let action = spec
@@ -1265,6 +1286,7 @@ pub fn guidance_block(unattended: bool) -> String {
             "- This is an unattended run (loop, bot, schedule, or trigger): screen-hand CLIs (cua-driver, agent-desktop) are strictly forbidden and will be rejected.".to_string(),
         );
     } else {
+        lines.push("- For web tests on this workspace’s local dev server, use mighty-terminal’s mighty_web_test. Use a single plan of inspect/fill/click/expectText steps, never send credentials or code. A failed test reports data.passed=false. Do not automatically repeat failed actions.".to_string());
         lines.push("- For interactive local computer use, prefer mighty-terminal's mighty_browser_research for public HTTPS pages (cite the returned URL) and mighty_computer for supported apps. Start with action=apps, use only returned controls. For KakaoTalk use chat_read with the exact room, then chat_send once only on an explicit send request. The person confirms each operation. Stop on denial, cancellation or uncertainty. Never retry a send or switch to raw tools to bypass a refusal.".to_string());
     }
     lines.push(

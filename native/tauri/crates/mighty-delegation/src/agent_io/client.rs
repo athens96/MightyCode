@@ -18,7 +18,7 @@ pub const DELEGATION_SECONDS: u64 = 60;
 pub const TERMINAL_SECONDS: u64 = 30;
 /// These calls wait for a human to inspect the exact operation before the host touches the app.
 pub fn call_seconds(tool: &str) -> u64 {
-    if matches!(tool, super::tools::COMPUTER | super::tools::RESEARCH) { 55 } else { TERMINAL_SECONDS }
+    if super::tools::interactive(tool) { 55 } else { TERMINAL_SECONDS }
 }
 
 /// A terminal or web call that could not be made or answered (C#'s exceptions from `AgentIOPipe.Call`; the server answers them with its

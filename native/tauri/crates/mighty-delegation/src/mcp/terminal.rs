@@ -63,7 +63,7 @@ impl TerminalServer {
                 }
                 if msg["jsonrpc"] == "2.0"
                     && msg["method"] == "tools/call"
-                    && matches!(msg["params"]["name"].as_str(), Some(tools::COMPUTER | tools::RESEARCH))
+                    && msg["params"]["name"].as_str().is_some_and(tools::interactive)
                     && (msg["id"].is_string() || msg["id"].is_number())
                 {
                     let (tx, rx) = oneshot::channel::<()>();
@@ -186,6 +186,29 @@ impl TerminalServer {
                             out.end_object();
                         }
                         out.end_object();
+                    } else if tool.name == tools::WEB_TEST {
+                        use mighty_run::computer_use::web_test::{MAX_STEPS, MAX_TEXT, ROLES};
+                        out.name("spec");
+                        out.value(&serde_json::json!({
+                            "type":"object", "required":["url","steps"], "additionalProperties":false,
+                            "properties":{
+                                "url":{"type":"string","maxLength":2048},
+                                "steps":{"type":"array","minItems":1,"maxItems":MAX_STEPS,"items":{
+                                    "type":"object","required":["action"],"additionalProperties":false,
+                                    "properties":{
+                                        "action":{"type":"string","enum":["inspect","fill","click","expectText"]},
+                                        "label":{"type":"string","minLength":1,"maxLength":MAX_TEXT},
+                                        "value":{"type":"string","minLength":1,"maxLength":MAX_TEXT},
+                                        "role":{"type":"string","enum":ROLES},
+                                        "name":{"type":"string","minLength":1,"maxLength":MAX_TEXT},
+                                        "text":{"type":"string","minLength":1,"maxLength":MAX_TEXT}
+                                    }
+                                }}
+                            }
+                        }));
+                        out.end_object();
+                        out.name("required");
+                        out.strings(&["spec".to_string()]);
                     } else if matches!(tool.name, tools::COMPUTER | tools::RESEARCH) {
                         out.name("spec");
                         out.begin_object();

@@ -770,7 +770,10 @@ impl CodexApprovalChannel {
             return false;
         }
         let meta = &params["_meta"];
-        let Some(name @ ("mighty_computer" | "mighty_browser_research")) = meta["tool_name"].as_str() else { return false };
+        let Some(name @ ("mighty_computer" | "mighty_browser_research" | crate::computer_use::web_test::TOOL)) = meta["tool_name"].as_str()
+        else {
+            return false;
+        };
         let input = &meta["tool_params"];
         if !self.request.local_computer_actions.as_ref().is_some_and(|chat| chat.permits_call(name, input)) {
             return false;

@@ -149,6 +149,40 @@ fn computer_approval_is_an_explicit_one_time_choice_not_an_empty_question() {
 }
 
 #[test]
+fn web_test_approval_shows_one_exact_plan_in_the_selected_chat() {
+    use mighty_run::computer_use::ComputerTarget;
+    let mut start = computer_request();
+    start.local_computer_actions.as_mut().unwrap().target = Some(ComputerTarget::WebTest("http://localhost:5173/inbox".into()));
+    let f = Fixture::with_request(start);
+    f.ready();
+    let frame = |id, url: &str, steps: Value| {
+        let mut frame = computer_approval(id);
+        frame["params"]["_meta"]["tool_name"] = json!("mighty_web_test");
+        frame["params"]["_meta"]["tool_params"]["spec"] = json!({"url":url,"steps":steps});
+        frame
+    };
+    let steps = json!([{"action":"fill","label":"Find","value":"Sample"}, {"action":"expectText","text":"Result"}]);
+    for (id, url, plan) in [
+        (30, "http://localhost:5174/inbox", steps.clone()),
+        (31, "http://localhost:5173/other", steps.clone()),
+        (32, "https://example.org/", steps.clone()),
+        (33, "http://localhost:5173/inbox", json!([{"action":"run","command":"noop"}])),
+    ] {
+        f.channel.receive(&frame(id, url, plan).to_string());
+        assert!(f.requests().is_empty());
+        assert_eq!(f.last()["result"]["action"], "decline");
+    }
+    f.channel.receive(&frame(34, "http://localhost:5173/inbox", steps).to_string());
+    let card = f.last_request();
+    assert!(card.can_allow && !card.can_answer_questions);
+    assert!(card.summary.contains("mighty_web_test") && !card.summary.contains("Sample"));
+    assert!(card.input_json.contains("Sample") && card.input_json.contains("expectText"));
+    f.channel.respond(&card.id, true).unwrap();
+    assert_eq!(f.last()["result"], json!({"action":"accept","content":{}}));
+    assert!(f.channel.respond(&card.id, true).is_err());
+}
+
+#[test]
 fn computer_approval_checks_the_selected_room_before_showing_allow() {
     use mighty_run::computer_use::ComputerTarget;
     let mut start = computer_request();

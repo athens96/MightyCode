@@ -137,6 +137,14 @@ async fn computer_mcp_cancellation_is_per_request_and_eof_cancels_outstanding_ca
     let first = handle(call(json!(7)));
     let second = handle(call(json!("7")));
     let third = handle(call(json!(9)));
+    let test = handle(
+        json!({"id":10,"jsonrpc":"2.0","method":"tools/call","params":{"name":"mighty_web_test","arguments":{"spec":{
+            "url":"http://localhost:5173","steps":[{"action":"inspect"}]
+        }}}})
+        .to_string(),
+    );
+    assert!(handle(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":10}}).to_string()).await.is_none());
+    assert!(test.await.is_none());
     let cancellation = handle(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}).to_string());
     assert!(cancellation.await.is_none());
     assert!(first.await.is_none());
@@ -165,9 +173,20 @@ async fn stdio_mcp_contract() {
     }
     assert_eq!(
         listed.len(),
-        14,
+        15,
         "the Mac terminal/web tool set, MC-48's browser check, MC-58's bot tools, MC-65's bot specs and MC-73's report"
     );
+    assert_eq!(listed[14]["name"], "mighty_web_test");
+    let schema = &listed[14]["inputSchema"];
+    assert_eq!(schema["required"], json!(["spec"]));
+    let web = &schema["properties"]["spec"];
+    assert_eq!(web["required"], json!(["url", "steps"]));
+    assert_eq!(web["additionalProperties"], false);
+    let steps = &web["properties"]["steps"];
+    assert_eq!(steps["type"], "array");
+    assert_eq!(steps["maxItems"], 12);
+    assert_eq!(steps["items"]["additionalProperties"], false);
+    assert_eq!(steps["items"]["properties"]["action"]["enum"], json!(["inspect", "fill", "click", "expectText"]));
     // MC-73: bot_report takes a status (one of four) and a summary, items optional.
     assert_eq!(listed[10]["name"], "bot_report");
     assert_eq!(listed[11]["name"], "ask_user");

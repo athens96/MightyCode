@@ -1,5 +1,6 @@
 //! MC-400. A bot name is an address assigned to every pane. Only a request from
 //! the desktop editor can carry this state. It is never persisted or sent over the wire.
+use super::web_test;
 use crate::strings;
 use mighty_core::model::{RunSession, Workspace};
 use serde_json::Value;
@@ -8,6 +9,7 @@ use serde_json::Value;
 pub enum ComputerTarget {
     Direct,
     Web(String),
+    WebTest(String),
     App(String),
     KakaoTalk(String),
 }
@@ -16,6 +18,7 @@ impl ComputerTarget {
     pub(crate) fn instruction(&self) -> String {
         let (key, subject) = match self {
             Self::Direct => return strings::get("computerUse.start.prompt"),
+            Self::WebTest(web) => ("computer.webTest.prompt", web),
             Self::Web(web) => ("jarvis.computer.prompt.web", web),
             Self::App(app) => ("jarvis.computer.prompt.app", app),
             Self::KakaoTalk(room) => ("jarvis.computer.prompt.chat", room),
@@ -26,6 +29,7 @@ impl ComputerTarget {
     pub(crate) fn label(&self) -> String {
         match self {
             Self::Direct => strings::get("jarvis.computer.title"),
+            Self::WebTest(url) => format!("{} · {url}", strings::get("computer.webTest.title")),
             Self::Web(url) => format!("{} · {url}", strings::get("jarvis.computer.web")),
             Self::App(app) => format!("{} · {}", strings::get("jarvis.computer.app"), strings::get(&format!("jarvis.computer.app.{app}"))),
             Self::KakaoTalk(room) => format!("{} · {room}", strings::get("jarvis.computer.chat")),
@@ -54,6 +58,9 @@ impl LocalChat {
             || spec.to_string().len() > 8192
         {
             return false;
+        }
+        if tool == web_test::TOOL {
+            return spec["url"].as_str().and_then(web_test::address).is_some_and(|url| self.permits(&ComputerTarget::WebTest(url.into())));
         }
         if tool == "mighty_browser_research" {
             return spec["url"].as_str().and_then(|s| url::Url::parse(s).ok()).is_some_and(|url| {
@@ -103,6 +110,9 @@ impl LocalChat {
 /// One argument schema for the MCP wire and both providers' approval cards.
 /// Target-specific checks (including URL resolution) still run in the host.
 pub fn valid_computer_spec(tool: &str, spec: &Value) -> bool {
+    if tool == web_test::TOOL {
+        return web_test::Plan::parse(spec).is_some();
+    }
     let Some(top) = spec.as_object() else { return false };
     let (required, optional): (&[&str], &[&str]) = match (tool, spec["action"].as_str()) {
         ("mighty_browser_research", _) => (&["url"], &["query"]),
