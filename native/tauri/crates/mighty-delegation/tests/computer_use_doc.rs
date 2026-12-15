@@ -46,7 +46,7 @@ fn source(path: &Path) -> String {
 #[test]
 fn the_tools_listed_are_the_ones_the_agents_get() {
     let listed: BTreeSet<String> = rows("에이전트가 쓰는 웹·화면 도구").iter().map(|row| quoted(&row[0])[0].to_string()).collect();
-    let words = ["url", "browser", "screen", "desktop", "computer", "window"];
+    let words = ["url", "browser", "web", "screen", "desktop", "computer", "window"];
     let real: BTreeSet<String> =
         ALL.iter().map(|tool| tool.name).filter(|name| words.iter().any(|word| name.contains(word))).map(str::to_string).collect();
     assert_eq!(listed, real, "docs/computer-use.md lists the tools that reach the web or a screen");
