@@ -94,20 +94,26 @@ fn model_label(value: &str) -> bool {
         && bytes.len() <= 80
         && bytes[0].is_ascii_alphanumeric()
         && !value.contains("..")
-        && !value.contains("//")
+        && !value.ends_with('/')
         && value.split('/').count() <= 2
         && bytes.iter().all(|c| c.is_ascii_alphanumeric() || b"-._+/ ".contains(c))
+        && !value.split(|c: char| !c.is_ascii_hexdigit()).any(|word| word.len() >= 24)
+        && mighty_core::shared_memory::sanitize_secrets_in_words(value).1 == 0
+        && mighty_remote::push::progress::redact_preview_extras(value) == value
 }
 
 fn grouped_tokens(records: &[UsageRecord], day: &str, allowed: &HashSet<&str>) -> Vec<ModelUsage> {
     let mut totals: BTreeMap<(&str, &str), i64> = BTreeMap::new();
+    // The label policy is the same for every row. Check each distinct alias once per ledger scan.
+    let mut labels = BTreeMap::new();
     for row in records {
         if row.day != day || row.tokens <= 0 || !allowed.contains(row.workspace_id.as_str()) || !PROVIDERS.contains(&row.provider.as_str())
         {
             continue;
         }
         let model = row.model.trim();
-        let key = (row.provider.as_str(), if model_label(model) { model } else { &row.provider });
+        let safe = *labels.entry(model).or_insert_with(|| model_label(model));
+        let key = (row.provider.as_str(), if safe { model } else { &row.provider });
         let sum = totals.entry(key).or_default();
         *sum = sum.saturating_add(row.tokens).min(MAX_TOKENS);
     }
@@ -152,7 +158,7 @@ fn quota_period(window: &AccountUsageWindow) -> Option<String> {
 
 fn valid_period(s: &str) -> bool {
     let Some(unit) = s.strip_suffix(['h', 'm', 'd']) else { return false };
-    unit.len() <= 6 && unit.bytes().all(|c| c.is_ascii_digit()) && unit.parse::<u32>().is_ok_and(|n| n > 0)
+    (1..=6).contains(&unit.len()) && !unit.starts_with('0') && unit.bytes().all(|c| c.is_ascii_digit())
 }
 
 fn quota_rows(snapshots: impl IntoIterator<Item = AccountUsageSnapshot>) -> Vec<Quota> {
@@ -267,6 +273,7 @@ fn peer(value: serde_json::Value, now: i64) -> Option<GlanceUsage> {
     let valid_time = |ms: i64| (1..=now.saturating_add(5 * 60_000)).contains(&ms);
     if data.version != 1
         || !valid_time(data.measured_at)
+        || data.today_until <= data.measured_at
         || data.today_until <= now
         || data.today_until.saturating_sub(data.measured_at) > 27 * 3_600_000
         || data.day.len() != 10
@@ -400,7 +407,24 @@ mod tests {
     #[test]
     fn glance_keeps_model_totals_without_exporting_unsafe_aliases_or_an_unbounded_ledger() {
         let allowed = HashSet::from(["shared"]);
-        let bad = ["", "someone@example.test", "/Users/young/hidden", "../../folder", r"C:\hidden", "line\nbreak", "http://elsewhere"];
+        let fake_key = format!("sk-proj-{}", "x".repeat(38));
+        let bad = [
+            "",
+            "someone@example.test",
+            "/Users/young/hidden",
+            "../../folder",
+            r"C:\hidden",
+            "line\nbreak",
+            "http://elsewhere",
+            "alias/",
+            "a//b",
+            "0123456789abcdef0123456789abcdef",
+            &fake_key,
+            "Bearer abcdefghijklmnopqrstuv1234567890",
+        ];
+        assert!(model_label("openai/gpt-6.3"));
+        assert!(valid_period("5h"));
+        assert!(!valid_period("05h"));
         let mut rows: Vec<_> = bad.iter().map(|name| record("shared", "codex", name, 50)).collect();
         let totals = grouped_tokens(&rows, "2026-12-15", &allowed);
         assert_eq!(totals, vec![ModelUsage { provider: "codex".into(), model: "codex".into(), tokens: bad.len() as i64 * 50 }]);
