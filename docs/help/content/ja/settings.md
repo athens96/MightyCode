@@ -307,6 +307,11 @@ triggers:
 | agent-browser（ブラウザ・既定） | ブラウザ | なし | なし | Apache-2.0 |
 | playwright-cli（ブラウザ・代替） | ブラウザ | なし | なし | Apache-2.0 |
 
+[{{ui:computerUse.chat.test}}](layout.md#web-test) を使うには、**{{ui:settings.components.groupTools}}** の **{{ui:computerUse.item.playwrightCli.title}}** で **{{ui:settings.components.installButton}}** を押します。公式スキルも一緒にインストールされ、テストにはこの CLI に付属する Playwright を使います。Node.js が見つからない場合は **{{ui:setup.item.node.title}}** もインストールしてください。
+
+- {{platform:mac}} Chrome for Testing がない場合は **{{ui:computerUse.item.agentBrowser.title}}** をインストールしてください。導入済みなら **{{ui:settings.components.filterAll}}** を選び、該当する行を開いて **{{ui:setup.button.update}}** を押します。
+- {{platform:windows}} インストール済みの Microsoft Edge または Chrome を新しいプロファイルで起動します。
+
 - 新しく使う人には既定のツールがあらかじめチェックされています。すでに使っている人には、アップデート後に一度だけ「新しい既定ツール」のお知らせが出ます。どちらも黙ってインストールすることはなく、実行するコマンドを先に確認ダイアログで見せます。
 - Mac で画面を操作するには、アクセシビリティと画面収録の権限が必要です。ないときはウィンドウに案内と設定を開くボタンが出ます。権限のダイアログをエージェントが開くことはなく、許可するのは人です。
 - 画面を操作している間、ウィンドウの上部に点と一行が出ます。読み取り専用・プランモードと無人実行（ループ、ボット、スケジュール）では、画面操作コマンド（`cua-driver`、`agent-desktop`）を断ります。無人実行では名前で断る代わりの実行ファイルを PATH の先頭に置くので、フルアクセスでも同じです。

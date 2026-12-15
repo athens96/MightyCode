@@ -307,6 +307,11 @@ triggers:
 | agent-browser（浏览器，默认） | 浏览器 | 无 | 无 | Apache-2.0 |
 | playwright-cli（浏览器，备选） | 浏览器 | 无 | 无 | Apache-2.0 |
 
+要使用[{{ui:computerUse.chat.test}}](layout.md#web-test)，请在 **{{ui:settings.components.groupTools}}** 中找到 **{{ui:computerUse.item.playwrightCli.title}}**，点击 **{{ui:settings.components.installButton}}**。系统会同时安装官方技能。测试使用此 CLI 随附的 Playwright。如果对话提示缺少 Node.js，请一并安装 **{{ui:setup.item.node.title}}**。
+
+- {{platform:mac}} 如果缺少 Chrome for Testing，请安装 **{{ui:computerUse.item.agentBrowser.title}}**。如果已安装 agent-browser，请选择 **{{ui:settings.components.filterAll}}**，展开对应行并点击 **{{ui:setup.button.update}}**。
+- {{platform:windows}} 测试会使用全新的配置文件启动已安装的 Microsoft Edge 或 Chrome。
+
 - 新用户的默认工具已预先勾选。已在使用的用户会在更新后看到一次“新的默认工具”提示。无论哪种都不会静默安装，要运行的命令会先在确认窗口里显示。
 - 在 Mac 上操作屏幕需要辅助功能和屏幕录制权限。没有时窗口会提示，并给出打开设置的按钮。权限窗口不会由智能体打开，由你来允许。
 - 操作屏幕期间，窗口顶部会显示一个圆点和一行说明。只读、计划模式以及无人值守运行（循环、机器人、计划任务）会拒绝屏幕操作命令（`cua-driver`、`agent-desktop`）。无人值守运行时，会把按名称拒绝的替身程序放在 PATH 最前面，所以即使是完全访问也一样。
