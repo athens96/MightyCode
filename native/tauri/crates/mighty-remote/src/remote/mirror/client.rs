@@ -186,6 +186,7 @@ impl RemoteClient {
             workspaces: state.workspaces,
             sessions: state.sessions,
             loops: state.loops,
+            glance: state.glance,
         })
     }
 

@@ -121,6 +121,13 @@ pub fn with_loops(revision: String, loops: Option<&str>) -> String {
     }
 }
 
+/// The polling clock alone does not force a full mirror reply. A quota's own measurement time,
+/// a new day or a change in permissions must still invalidate the client's previous summary.
+pub(crate) fn with_glance(revision: String, data: Option<&Value>) -> String {
+    let Some(fields) = data.and_then(Value::as_object) else { return revision };
+    digest(std::iter::once(revision).chain(fields.iter().filter(|(name, _)| *name != "measuredAt").map(|(name, v)| format!("{name}:{v}"))))
+}
+
 /// MC-293: a bot's name as a summary may carry it: a handle as this app takes one (never with an `@`, so `@name@computer` splits).
 pub fn valid_bot_name(name: &str) -> bool {
     mighty_core::model::PaneBot::valid_handle(name)

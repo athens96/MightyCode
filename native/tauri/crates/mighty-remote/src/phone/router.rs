@@ -124,6 +124,8 @@ struct Notes {
     bots: Option<(String, i64)>,
     /// MC-158: the loops' digest last read and its revision (`/m1/state`'s `loopsRevision`); None while the desk has no loops.
     loops: Option<(String, i64)>,
+    /// Only the sharing scope changes this counter. No usage reads on ordinary state polls.
+    glance: Option<(String, i64)>,
 }
 
 /// MC-107: the first segment of the bot routes (`/m1/bots`, `/m1/bot-reports/{id}/{verb}`, `/m1/bot-approvals/{id}/{verb}`).
@@ -345,6 +347,10 @@ fn home() -> PathBuf {
 }
 
 impl Router {
+    pub fn mirror_glance(&self, workspaces: &[String]) -> Option<Value> {
+        self.inner.desk.glance(workspaces, true)
+    }
+
     /// MC-293: the loops of `workspaces` as the remote mirror hands them to a connected computer (the phone's `GET /m1/loops`, held to
     /// the shared workspaces instead of a phone's). None: this desk has no loops.
     pub fn mirror_loops(&self, workspaces: &[String]) -> Option<Value> {
@@ -600,7 +606,21 @@ impl Inner {
                 update.push('\u{2}');
                 update.push_str(loops);
             }
+            let glance = self.desk.extra_capabilities().iter().any(|c| c == "glance").then(|| {
+                let settings = snapshot.mobile_remote.as_ref();
+                let mut ids: Vec<_> = local_workspaces(&snapshot, allowed.as_deref()).iter().map(|w| w.id()).collect();
+                ids.sort_unstable();
+                let digest = json!([settings.is_some_and(|s| s.phone_share_limits), allowed.is_some(), ids]).to_string();
+                update.push('\u{3}');
+                update.push_str(&digest);
+                digest
+            });
             let mut notes = self.notes();
+            notes.glance = match (glance, notes.glance.take()) {
+                (None, _) => None,
+                (Some(digest), Some((seen, revision))) if digest == seen => Some((seen, revision)),
+                (Some(digest), before) => Some((digest, before.map_or(1, |(_, revision)| revision + 1))),
+            };
             notes.bots = match (bots, notes.bots.take()) {
                 (None, _) => None,
                 (Some(digest), Some((seen, revision))) if digest == seen => Some((seen, revision)),
@@ -853,6 +873,9 @@ impl Inner {
         if let Some((_, loops)) = self.notes().loops.as_ref() {
             out.prop_int("loopsRevision", *loops);
         }
+        if let Some((_, revision)) = self.notes().glance.as_ref() {
+            out.prop_int("glanceRevision", *revision);
+        }
         out.end_object();
         out.finish()
     }
@@ -1026,6 +1049,15 @@ impl Inner {
         }
         if method == "POST" && route == ["m1", "app-update"] && query.is_empty() {
             return self.app_update(device, body, &l).await;
+        }
+        if method == "GET" && route == ["m1", "glance"] && query.is_empty() {
+            if device == mighty_platform::pairing::identity_file::LEGACY {
+                return Err(MobileError::request(403, l.get("phone.screenShare.refusal.legacyClient"), Some("legacyClient")));
+            }
+            let snapshot = self.desk.snapshot();
+            let allowed = self.allowed(&snapshot);
+            let ids: Vec<_> = local_workspaces(&snapshot, allowed.as_deref()).into_iter().map(|w| w.id().to_string()).collect();
+            return self.desk.glance(&ids, false).map(|data| value_reply(200, &data)).ok_or_else(not_found);
         }
         if route == ["m1", "disk-cleanup"] && query.is_empty() {
             return self.disk_cleanup(method, device, body, &l).await;

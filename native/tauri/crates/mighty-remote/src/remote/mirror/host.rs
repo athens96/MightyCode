@@ -56,6 +56,10 @@ fn loops_unavailable() -> LoopRefusal {
 /// C# `IRemoteMirrorHost`: this app's panes as a connected client reads and drives them. Only panes of shared workspaces are ever asked
 /// for; the host checks that before every call. A refusal an action answers is the host's 409, its words the reason.
 pub trait MirrorHost: Send + Sync {
+    /// Only the shared workspace set for this request, never the phone's possibly broader grant.
+    fn glance(&self, _workspace_ids: HashSet<String>) -> BoxFuture<'_, Option<Value>> {
+        Box::pin(async { None })
+    }
     /// `SummariesAsync`: every agent pane of these workspaces, in the order the host lists them.
     fn summaries(&self, workspace_ids: HashSet<String>) -> BoxFuture<'_, Vec<MirrorSummary>>;
     /// `DetailAsync`: one pane in full with its revision; None when it is gone or not in these workspaces.
@@ -328,6 +332,8 @@ impl RemoteHost {
                 None => None,
             };
             let current = support::with_loops(support::state_revision(&listed, &sessions), loops.as_deref());
+            let glance = if shared.is_empty() { None } else { host.glance(shared).await };
+            let current = support::with_glance(current, glance.as_ref());
             self.still_sharing(revision)?;
             let name = text::cut(&self.0.options.host_name, 120);
             let host_name = if name.is_empty() { "Windows".to_string() } else { name };
@@ -341,6 +347,7 @@ impl RemoteHost {
                 sessions: if unchanged { vec![] } else { sessions },
                 unchanged: unchanged.then_some(true),
                 loops,
+                glance: if unchanged { None } else { glance },
             };
             return Ok(reply(200, &state.to_value()));
         }

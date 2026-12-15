@@ -149,6 +149,13 @@ fn pane_worktree(session: &RunSession) -> (Option<String>, Option<String>) {
 }
 
 impl MirrorHost for DeskMirrorHost {
+    fn glance(&self, workspace_ids: HashSet<String>) -> BoxFuture<'_, Option<Value>> {
+        Box::pin(async move {
+            let router = (self.router)()?;
+            tokio::task::spawn_blocking(move || router.mirror_glance(&listed(&workspace_ids))).await.ok().flatten()
+        })
+    }
+
     fn summaries(&self, workspace_ids: HashSet<String>) -> BoxFuture<'_, Vec<MirrorSummary>> {
         Box::pin(async move { self.summaries_now(&workspace_ids) })
     }

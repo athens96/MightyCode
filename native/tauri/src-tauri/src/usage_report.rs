@@ -61,6 +61,11 @@ fn with_ledger<T>(host: &Host, run: impl FnOnce(&mut UsageLedger) -> T) -> T {
     run(&mut book.ledger)
 }
 
+/// A read-only projection for the current day. Do not copy the full history or mutate per-pane baselines.
+pub(crate) fn read_records<T>(host: &Host, read: impl FnOnce(&[mighty_core::usage_ledger::UsageRecord]) -> T) -> T {
+    with_ledger(host, |ledger| read(&ledger.records))
+}
+
 /// Called from `runs.rs` whenever a run reaches `completed`, `stopped`, or `error`; what the run cost, when the ledger recorded it
 /// (MC-9's `run.completed` event carries it).
 pub fn on_run_finished(host: &Arc<Host>, session_id: &str) -> Option<f64> {

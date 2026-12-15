@@ -33,7 +33,7 @@ use crate::host::{Host, Registry, lock};
 static DESK: Mutex<Option<MirrorDesk>> = Mutex::new(None);
 
 /// The desk once [`start`] made it.
-fn desk() -> Option<MirrorDesk> {
+pub(crate) fn desk() -> Option<MirrorDesk> {
     lock(&DESK).clone()
 }
 

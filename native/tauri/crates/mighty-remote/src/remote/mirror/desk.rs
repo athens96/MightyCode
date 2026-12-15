@@ -270,9 +270,16 @@ struct Poll {
     serial: u64,
     link: MirrorLink,
     revision: Option<String>,
+    glance: Option<serde_json::Value>,
     stop: Arc<Stop>,
     wake: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
+}
+
+impl Poll {
+    fn current(&self) -> bool {
+        self.link.phase == "live" && !self.stop.is_set() && self.revision.is_some()
+    }
 }
 
 #[derive(Default)]
@@ -456,6 +463,15 @@ impl MirrorDesk {
         self.book().polls.get(connection_id).map(|p| p.link.clone())
     }
 
+    /// A new or disconnected poll must not display tasks retained from the previous connection.
+    pub fn is_current(&self, id: &str) -> bool {
+        self.book().polls.get(id).is_some_and(Poll::current)
+    }
+
+    pub fn glance(&self, id: &str) -> Option<serde_json::Value> {
+        self.book().polls.get(id).filter(|p| p.current())?.glance.clone()
+    }
+
     /// `MirrorCounts(paneId)`.
     pub fn counts(&self, pane_id: &str) -> Option<MirrorCounts> {
         self.book().counts.get(pane_id).cloned()
@@ -531,7 +547,15 @@ impl MirrorDesk {
             }
             book.polls.insert(
                 connection_id.into(),
-                Poll { serial, link: MirrorLink::of("live"), revision: None, stop: stop.clone(), wake: wake.clone(), done: done.clone() },
+                Poll {
+                    serial,
+                    link: MirrorLink::of("live"),
+                    revision: None,
+                    glance: None,
+                    stop: stop.clone(),
+                    wake: wake.clone(),
+                    done: done.clone(),
+                },
             );
             // MC-293: a new poll reads the loops again (they stay shown until it has).
             if let Some(loops) = book.loops.get_mut(connection_id) {
@@ -554,6 +578,7 @@ impl MirrorDesk {
             let mut book = self.book();
             let Some(poll) = book.polls.get_mut(connection_id) else { return };
             poll.stop.stop();
+            poll.glance = None;
             if poll.link.phase != "off" {
                 poll.link = MirrorLink::of("off");
             }
@@ -634,6 +659,7 @@ impl MirrorDesk {
                     let words = if status == 404 { get_with("remote.mirror.error.olderHost", &[("host", &host)]) } else { error.message() };
                     self.with_poll(id, serial, |poll| {
                         poll.link = MirrorLink { phase: "off", error: Some(words), unsupported: status == 404 };
+                        poll.glance = None;
                         poll.revision = None;
                     });
                     self.0.stage.changed();
@@ -659,6 +685,7 @@ impl MirrorDesk {
                 }
                 self.with_poll(id, serial, |poll| {
                     poll.link = MirrorLink { phase: "off", error: Some(error.message()), unsupported: false };
+                    poll.glance = None;
                     poll.revision = None;
                 });
                 self.0.stage.changed();
@@ -684,6 +711,9 @@ impl MirrorDesk {
                 let moved = poll.link.phase != "live" || poll.link.error.is_some();
                 poll.link = MirrorLink::of("live");
                 poll.revision = Some(state.revision.clone());
+                if !state.unchanged && !poll.stop.is_set() {
+                    poll.glance = state.glance;
+                }
                 moved
             })
             .unwrap_or(false);

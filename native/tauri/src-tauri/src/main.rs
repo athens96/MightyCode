@@ -66,6 +66,7 @@ mod files;
 mod fork;
 mod frame;
 mod git_workbench;
+mod glance;
 mod hang_watch;
 #[cfg(feature = "dev-harness")]
 mod help_capture;

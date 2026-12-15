@@ -1697,6 +1697,7 @@ async fn a_list_read_after_its_connection_left_changes_nothing() {
         workspaces: vec![RemoteSharedWorkspace { id: "ws-far".into(), name: "far".into(), path: "/Users/example/far".into() }],
         sessions: vec![],
         loops: None,
+        glance: None,
     };
     for serial in [0, 1, u64::MAX] {
         desk.apply_state("conn", serial, &state);

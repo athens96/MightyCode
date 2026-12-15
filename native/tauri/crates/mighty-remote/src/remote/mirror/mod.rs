@@ -154,6 +154,8 @@ pub struct MirrorState {
     /// MC-293: the digest of the host's loops (`GET /v2/mirror/loops`), which moves whenever they change; None from a host without
     /// the loop routes.
     pub loops: Option<String>,
+    /// Usage for the same workspace set, held only by this connection's current poll.
+    pub glance: Option<Value>,
 }
 
 /// C# `RemoteMirrorPane`: a pane's detail and the revision it was read at.
@@ -200,6 +202,7 @@ pub(crate) const STATE: &[Member] = &[
     Member("sessions", List(&Record(SUMMARY)), Required),
     Member("unchanged", Flag, Nullable),
     Member("loops", Text, Nullable),
+    Member("glance", Object, Nullable),
 ];
 pub(crate) const DETAIL: &[Member] = &[
     Member("protocol", Whole, Required),
@@ -310,6 +313,8 @@ pub struct WireMirrorState {
     pub unchanged: Option<bool>,
     /// MC-293: the host's loop digest (see [`MirrorState::loops`]).
     pub loops: Option<String>,
+    /// Optional in v2. A full response without this member clears the previous summary.
+    pub glance: Option<Value>,
 }
 
 impl WireMirrorState {
@@ -327,6 +332,7 @@ impl WireMirrorState {
             sessions: items(&o, "sessions").map(MirrorSummary::read).collect(),
             unchanged: o.get("unchanged").and_then(Value::as_bool),
             loops: opt_text(&o, "loops"),
+            glance: o.get("glance").filter(|v| v.is_object()).cloned(),
         })
     }
 
@@ -340,6 +346,7 @@ impl WireMirrorState {
         o.insert("sessions".into(), Value::Array(self.sessions.iter().map(MirrorSummary::to_value).collect()));
         put(&mut o, "unchanged", self.unchanged.map(Value::Bool));
         put(&mut o, "loops", self.loops.clone().map(Value::String));
+        put(&mut o, "glance", self.glance.clone());
         Value::Object(o)
     }
 }

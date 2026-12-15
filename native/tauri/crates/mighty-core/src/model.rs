@@ -2019,6 +2019,9 @@ pub struct MobileRemoteSettings {
     /// 휴대폰에서 볼 워크스페이스: false every workspace of this computer (the default), true only those 이 컴퓨터 공유 shares now.
     /// Saved as `phoneSharedOnly` only when on (C# and Swift never write it; anything but true reads as off).
     pub phone_shared_only: bool,
+    /// Account-wide limits can include activity outside the shared workspaces. Each recipient class needs its own opt-in.
+    pub phone_share_limits: bool,
+    pub computer_share_limits: bool,
 }
 
 /// C# `MobileDirect.DefaultPort`.
@@ -2034,6 +2037,8 @@ impl Default for MobileRemoteSettings {
             direct_enabled: true,
             direct_port: MOBILE_DIRECT_PORT,
             phone_shared_only: false,
+            phone_share_limits: false,
+            computer_share_limits: false,
         }
     }
 }
@@ -2049,6 +2054,8 @@ impl Wire for MobileRemoteSettings {
             direct_enabled: json::boolean(o.get("directEnabled"), true)?,
             direct_port: json::int32(o.get("directPort"), MOBILE_DIRECT_PORT)?,
             phone_shared_only: o.get("phoneSharedOnly").and_then(Value::as_bool).unwrap_or(false),
+            phone_share_limits: o.get("phoneShareLimits").and_then(Value::as_bool).unwrap_or(false),
+            computer_share_limits: o.get("computerShareLimits").and_then(Value::as_bool).unwrap_or(false),
         })
     }
 
@@ -2064,6 +2071,12 @@ impl Wire for MobileRemoteSettings {
         out.prop_int("directPort", self.direct_port as i64);
         if self.phone_shared_only {
             out.prop_bool("phoneSharedOnly", true);
+        }
+        if self.phone_share_limits {
+            out.prop_bool("phoneShareLimits", true);
+        }
+        if self.computer_share_limits {
+            out.prop_bool("computerShareLimits", true);
         }
         out.end_object();
     }
@@ -3948,6 +3961,22 @@ mod tests {
 
     /// 휴대폰에서 볼 워크스페이스: every local workspace by default (nothing new written, so C#'s and Swift's text stays as it was), only
     /// the shared ones once chosen, which survives a save, a read and the normalizing pass; anything but true reads as the default.
+    #[test]
+    fn quota_sharing_is_explicit_and_separate_for_phones_and_computers() {
+        let default = MobileRemoteSettings::default();
+        assert!(!default.phone_share_limits && !default.computer_share_limits);
+        assert!(!default.to_json().contains("ShareLimits"));
+        for (phone, computer) in [(true, false), (false, true), (true, true)] {
+            let s = MobileRemoteSettings { phone_share_limits: phone, computer_share_limits: computer, ..default.clone() };
+            let decoded = MobileRemoteSettings::read(&serde_json::from_str(&s.to_json()).unwrap()).unwrap();
+            assert_eq!(s, crate::normalize::mobile_remote(Some(&decoded)));
+        }
+        for bad in [r#"{"phoneShareLimits":1,"computerShareLimits":"true"}"#, "{}", r#"{"phoneShareLimits":null}"#] {
+            let s = MobileRemoteSettings::read(&serde_json::from_str(bad).unwrap()).unwrap();
+            assert!(!s.phone_share_limits && !s.computer_share_limits);
+        }
+    }
+
     #[test]
     fn the_phone_workspace_choice_is_saved_only_when_it_narrows() {
         let default = MobileRemoteSettings::default();

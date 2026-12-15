@@ -239,6 +239,10 @@ pub trait PhoneDesk: Send + Sync {
     /// What 이 컴퓨터 공유 shares now (the workspace ids; empty while sharing is off): all a paired phone sees when 휴대폰에서 볼
     /// 워크스페이스 says only the shared ones ([`phone_workspace_ids`]).
     fn shared_workspace_ids(&self) -> Vec<String>;
+    /// Today's read-only usage, for an explicit allow-list. Account-wide limits are a separate opt-in per recipient.
+    fn glance(&self, _workspaces: &[String], _computers: bool) -> Option<Value> {
+        None
+    }
     /// `service.IsRemoteSession`: a remote workspace's pane (never the phone's).
     fn is_remote_session(&self, session_id: &str) -> bool;
     /// `service.IsSessionRunning`.

@@ -384,6 +384,7 @@ fn share(host: &Arc<Host>, ui: &mut Ui, page: &Page) -> El {
             })
             .collect();
         what.push(El::stack(false, metrics::SPACING_XS, shared_rows));
+        what.push(super::mobile::share_limits(host, ui, true, host.writes() && host.smoke.is_none()));
         // "Allow full access and commands from remote": for the sharing now going, off whenever sharing starts.
         let switching = host.clone();
         let full_access = ui.settings_switch(

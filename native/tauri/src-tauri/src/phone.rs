@@ -93,6 +93,7 @@ fn extra_capabilities() -> impl Iterator<Item = &'static &'static str> {
         .chain(BOT_CAPABILITIES.iter())
         .chain(LOOP_CAPABILITIES.iter())
         .chain(DISK_CLEANUP_CAPABILITIES.iter())
+        .chain(["glance"].iter())
 }
 
 /// Full capability list advertised by `/m1/info` and relay `auth_ok`.
@@ -1516,6 +1517,11 @@ impl PhoneDesk for Desk {
     }
     fn shared_workspace_ids(&self) -> Vec<String> {
         shared_workspace_ids()
+    }
+    fn glance(&self, workspaces: &[String], computers: bool) -> Option<Value> {
+        let host = self.host().ok()?;
+        let snapshot = Desk::snapshot_of(&host);
+        crate::glance::shared(&host, &snapshot, workspaces, computers)
     }
     fn host_id(&self) -> String {
         self.host().ok().and_then(|h| crate::mobile::relay(&h)).map(|r| r.host_id()).unwrap_or_default()

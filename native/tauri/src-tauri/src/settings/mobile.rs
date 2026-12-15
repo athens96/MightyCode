@@ -211,6 +211,7 @@ fn phone_workspaces(host: &Arc<Host>, ui: &Ui, saved: &MobileRemoteSettings, liv
                     settings.phone_shared_only = value == "shared";
                     state.mobile_remote = Some(settings);
                 })?;
+                crate::phone::changed(&host);
                 crate::mobile::touch(&host);
                 Ok(())
             });
@@ -219,6 +220,40 @@ fn phone_workspaces(host: &Arc<Host>, ui: &Ui, saved: &MobileRemoteSettings, liv
         live,
     );
     ui.settings_wide(ui.settings_titled(&title, locale.get("settings.mobileRemote.workspacesDescription")), picker)
+}
+
+/// Quotas may include unshared projects. The computer sending them is the only place that can opt in.
+pub(super) fn share_limits(host: &Arc<Host>, ui: &Ui, computers: bool, live: bool) -> El {
+    let saved = host.view().snapshot.mobile_remote.clone().unwrap_or_default();
+    let (id, title, enabled) = if computers {
+        ("settings-computer-limits", "settings.glance.computers", saved.computer_share_limits)
+    } else {
+        ("settings-phone-limits", "settings.glance.phones", saved.phone_share_limits)
+    };
+    let label = ui.locale().get(title);
+    let to = host.clone();
+    let switch = ui
+        .settings_switch(&label, enabled, Some(id), move |on| {
+            if !live {
+                return;
+            }
+            let host = to.clone();
+            crate::native::act(&to, async move {
+                host.view().update(|state| {
+                    let settings = state.mobile_remote.get_or_insert_with(MobileRemoteSettings::default);
+                    if computers {
+                        settings.computer_share_limits = on;
+                    } else {
+                        settings.phone_share_limits = on;
+                    }
+                })?;
+                crate::phone::changed(&host);
+                crate::mobile::touch(&host);
+                Ok(())
+            });
+        })
+        .enabled(live);
+    ui.settings_labeled(ui.settings_titled(&label, ui.locale().get("settings.glance.explanation")), switch, true)
 }
 
 /// 연결 방법: the relay (always, with the built-in address unless 고급 names another), then the Tailscale path (mobile_direct.rs).
@@ -317,6 +352,7 @@ fn live(host: &Arc<Host>, ui: &mut Ui, relay: &Arc<RelayHost>) -> El {
     // B. 연결 방법: the relay, then the Tailscale path; then what the phone sees.
     rows.add(connection(host, ui, &saved));
     rows.add(phone_workspaces(host, ui, &saved, true));
+    rows.add(share_limits(host, ui, false, true));
 
     // C. 휴대폰 연결, while the remote is on.
     let shows_identity = saved.enabled;
@@ -616,6 +652,7 @@ fn at_rest(host: &Arc<Host>, ui: &mut Ui) -> El {
     // 연결 방법: the relay and the direct path's rows (mobile_direct.rs, W8-C); what the phone sees, disabled.
     rows.add(connection(host, ui, &saved));
     rows.add(phone_workspaces(host, ui, &saved, false));
+    rows.add(share_limits(host, ui, false, false));
 
     // The pairing rows (title, QR, host id, key, copy and regenerate) and the devices' title: hidden without a host.
     rows.add(sub_heading(ui, locale.get("windows.mobile.pairingTitle"))).visible = false;
