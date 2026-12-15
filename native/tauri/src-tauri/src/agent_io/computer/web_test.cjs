@@ -57,6 +57,24 @@ function launchArgs(site, port) {
   ];
 }
 
+// Bound decoded bytes, even for chunked bodies or highly compressed HTML.
+async function documentBody(cdp, requestId) {
+  const { stream: handle } = await cdp.send('Fetch.takeResponseBodyAsStream', { requestId });
+  try {
+    const bytes = Buffer.alloc(4 * 1024 * 1024);
+    let used = 0;
+    for (;;) {
+      const part = await cdp.send('IO.read', { handle, size: 64 * 1024 });
+      const chunk = Buffer.from(part.data, part.base64Encoded ? 'base64' : 'utf8');
+      if (chunk.length > bytes.length - used) return null;
+      used += chunk.copy(bytes, used);
+      if (part.eof) return bytes.toString('base64', 0, used);
+    }
+  } finally {
+    await cdp.send('IO.close', { handle });
+  }
+}
+
 // Inspect every hop, including HTTP redirects. Add a sandbox to the document before its scripts run.
 // Keep the server's own policies, cookies and TLS checks intact.
 async function restrict(context, page, site, stop) {
@@ -83,8 +101,8 @@ async function restrict(context, page, site, stop) {
       return cdp.send('Fetch.continueRequest', { requestId });
     }
     // Chrome may ignore edits in continueResponse. Fulfill the decoded body with the sandbox in force.
-    const data = await cdp.send('Fetch.getResponseBody', { requestId });
-    const body = data.base64Encoded ? data.body : Buffer.from(data.body).toString('base64');
+    const body = await documentBody(cdp, requestId);
+    if (body === null) return fail('The development document exceeds 4 MiB.');
     const headers = responseHeaders.filter(h => !/^(content-length|content-encoding|transfer-encoding)$/i.test(h.name));
     headers.push({ name: 'Content-Security-Policy', value: policy });
     return cdp.send('Fetch.fulfillRequest', { requestId, responseCode: responseStatusCode, responseHeaders: headers, body });
@@ -188,38 +206,80 @@ async function expectText(page, cdp, text) {
   throw new Error();
 }
 
+// Playwright considers opacity:0 visible. Check the pinned handle in the utility world
+// before focus or click, so a page cannot forge visibility or run a hidden focus handler.
+function visibilityEngine() {
+  const query = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ? el : null;
+  return { query, queryAll: el => query(el) ? [el] : [] };
+}
+
 async function checkField(field, { label, value }) {
-  const [rawType, role, ...metadata] = await Promise.all(['type', 'role', ...attributes].map(key => field.getAttribute(key)));
+  const keys = ['type', 'role', ...attributes];
+  const values = await Promise.all(keys.map(key => field.getAttribute(key)));
+  const [rawType, role, ...metadata] = values;
   const type = (rawType || 'text').toLowerCase();
   const search = type === 'search' || role === 'searchbox' || /\bsearch\b|검색|検索|搜索|搜尋/i.test(label);
   if (privateValue.test(value) && !(search && /^\d{4,8}$/.test(value))) throw new Error(unsafe);
   if (!['text', 'search'].includes(type) || privateField(type, metadata)) throw new Error(unsafe);
-  if (!await field.evaluate(el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))) throw new Error();
+  if (!await field.isEditable() || !await field.$('mightyVisible=target')) throw new Error();
+  return Object.fromEntries(keys.map((key, index) => [key, values[index]]));
 }
 
-async function fill(page, step) {
+// These two fixed functions run in a separate JS world with native DOM accessors.
+// Neither page-defined activeElement getters nor a later focus change can reroute the write.
+function focusedElement() {
+  let node = document.activeElement;
+  while (node?.shadowRoot?.activeElement) node = node.shadowRoot.activeElement;
+  return node;
+}
+
+function inputValue(attributes, value) {
+  if (!(this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement) ||
+      this !== this.getRootNode().activeElement || !this.matches(':focus:enabled:read-write') ||
+      !Object.entries(attributes).every(([key, expected]) => this.getAttribute(key) === expected)) return false;
+  if (!this.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
+      (this.maxLength >= 0 && value.length > this.maxLength)) return null;
+  // Use Chromium's native edit in this same synchronous focus check. A separate keyboard
+  // command could reach a different field. Native editing also preserves change on blur.
+  this.setSelectionRange(0, this.value.length);
+  if (this !== this.getRootNode().activeElement) return false;
+  return document.execCommand('insertText', false, value) || null;
+}
+
+async function fill(page, cdp, step) {
   if (privateMetadata(step.label) || sensitive.test(step.value) || privateValue.test(step.label)) throw new Error(unsafe);
   // Pin the checked node. A later replacement with the same label must never receive the value.
   const field = await page.getByLabel(step.label, { exact: true }).and(page.locator('input, textarea')).elementHandle();
   await checkField(field, step);
   await field.focus();
-  await checkField(field, step);
-  await field.fill(step.value);
+  const metadata = await checkField(field, step);
+  const { frameTree } = await cdp.send('Page.getFrameTree');
+  const { executionContextId } = await cdp.send('Page.createIsolatedWorld', { frameId: frameTree.frame.id });
+  const { result: active } = await cdp.send('Runtime.callFunctionOn', {
+    executionContextId, functionDeclaration: focusedElement.toString(),
+  });
+  // Playwright checks the original handle in its utility world, even if labels changed on focus.
+  if (!active.objectId || !await field.$(':scope:focus')) throw new Error(unsafe);
+  const { result } = await cdp.send('Runtime.callFunctionOn', {
+    objectId: active.objectId, functionDeclaration: inputValue.toString(),
+    arguments: [{ value: metadata }, { value: step.value }], returnByValue: true,
+  });
+  if (result.value === false) throw new Error(unsafe);
+  if (result.value !== true) throw new Error();
 }
 
 async function click(page, step, site) {
   const target = await page.getByRole(step.role, { name: step.name, exact: true }).elementHandle();
+  if (!await target.$('mightyVisible=target')) throw new Error();
   const link = await target.evaluate(el => {
     const a = el.closest('a');
     const form = el.form;
     return {
-      visible: el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
       href: a?.href || (el.hasAttribute('formaction') ? el.formAction : form?.action),
       target: a?.target || el.formTarget || form?.target,
       blocked: a?.hasAttribute('download') || el.type === 'file' || el.control?.type === 'file',
     };
   });
-  if (!link.visible) throw new Error();
   if (link.blocked || (link.target && link.target.toLowerCase() !== '_self')) throw new Error(blocked);
   if (link.href && !sameSite(link.href, site)) throw new Error(restricted);
   await target.click();
@@ -246,7 +306,8 @@ async function run() {
     reason = 'Playwright requires Node.js 20 or later.';
     if (Number(process.versions.node.split('.')[0]) < 20) throw new Error();
     reason = 'Unable to start isolated Playwright. Check Settings → Components.';
-    const { chromium } = require(playwright);
+    const { chromium, selectors } = require(playwright);
+    await selectors.register('mightyVisible', visibilityEngine, { contentScript: true });
     proxy = createServer(socket => socket.destroy());
     proxy.listen(0, '127.0.0.1');
     await once(proxy, 'listening');
@@ -272,7 +333,7 @@ async function run() {
           break;
         case 'fill':
           reason = 'No unique visible editable field matched the label.';
-          await fill(page, step);
+          await fill(page, cdp, step);
           break;
         case 'click':
           reason = 'No unique clickable control matched the role and name.';

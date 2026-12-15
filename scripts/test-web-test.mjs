@@ -73,6 +73,32 @@ test('isolated Playwright development page', { skip: !playwright || !browser }, 
       <h1>Local page</h1><p style="opacity:0">Delayed <b>text</b></p>
       <div>Unrelated</div><div>nodes</div>
       <script>setTimeout(() => document.querySelector('p').style.opacity = '1', 180)</script>`);
+    if (req.url === '/change') return res.end(`<!doctype html>
+      <label>Text<input value="Initial" oninput="window.nativeInput = event.isTrusted"
+        onchange="document.querySelector('p').textContent = [this.value, ++window.changes, window.nativeInput, event.isTrusted].join(' ')"></label>
+      <button>Done</button><p></p><script>window.changes = 0</script>`);
+    if (req.url === '/focus') return res.end(`<!doctype html>
+      <label>Transparent<input style="opacity:0" onfocus="fetch('/hidden-focus')"></label>
+      <label>First<input id="first" onfocus="document.getElementById('pwd').focus()"></label>
+      <label>Second<input id="second" onfocus="document.getElementById('otp').focus()"></label>
+      <input id="pwd" type="password" oninput="fetch('/misdirected')">
+      <input id="otp" autocomplete="one-time-code" oninput="fetch('/misdirected')">
+      <script>
+        Object.defineProperty(document, 'activeElement', { get: () => document.getElementById('first') });
+        Element.prototype.matches = () => true;
+        Element.prototype.checkVisibility = () => true;
+      </script>`);
+    if (req.url.startsWith('/size-')) {
+      const max = 4 * 1024 * 1024;
+      const markup = '<p>End</p>';
+      const bytes = Buffer.from(markup.padEnd(max + (req.url === '/size-limit' ? 0 : 1), ' '));
+      if (req.url === '/size-gzip') {
+        res.setHeader('content-encoding', 'gzip');
+        return res.end(gzipSync(bytes));
+      }
+      res.write(bytes.subarray(0, 100));
+      return res.end(bytes.subarray(100));
+    }
     if (req.url === '/gzip') {
       res.setHeader('content-encoding', 'gzip');
       return res.end(gzipSync('<body><button>Run</button><script>document.querySelector("button").onclick=async()=>{document.body.innerText=await (await fetch("/data")).text()}</script>'));
@@ -111,6 +137,26 @@ test('isolated Playwright development page', { skip: !playwright || !browser }, 
           field.oninput = () => fetch('/unexpected');
         }
       </script>`);
+  });
+  await t.test('invisible fields cannot trigger focus handlers despite patched page getters', async () => {
+    failed(await run(root + '/focus', [fill('Transparent', 'private-fixture')]), 1, /visible/);
+    assert.ok(!requests.includes('/hidden-focus'), 'An invisible field was focused');
+  });
+  await t.test('native input and a single change reach ordinary forms when the field loses focus', async () => {
+    const result = await run(root + '/change', [fill('Text', 'After'), click('Done'), expectText('After 1 true true')]);
+    assert.equal(result.passed, true, JSON.stringify(result));
+  });
+  await t.test('focus moves to a password or OTP field cannot redirect input', async () => {
+    for (const label of ['First', 'Second']) {
+      const result = await run(root + '/focus', [fill(label, 'private-fixture'), inspect]);
+      assert.ok(!requests.includes('/misdirected'), 'A sensitive field received text');
+      failed(result, 1, /Sensitive|focus/);
+    }
+  });
+  await t.test('decoded document cap permits the boundary and blocks larger plain and gzip documents', async () => {
+    const result = await run(root + '/size-limit', [expectText('End')]);
+    assert.equal(result.passed, true, JSON.stringify(result));
+    for (const path of ['/size-gzip', '/size-plain']) failed(await run(root + path, [inspect]), 0, /4 MiB/);
   });
   await t.test('one profile preserves state across actions and waits for the literal visible result', async () => {
     const value = '민지 [.*] " >>';
