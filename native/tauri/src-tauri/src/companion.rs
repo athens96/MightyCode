@@ -118,6 +118,12 @@ impl State {
         Some(request.clone())
     }
 
+    /// Invalidate work projected before this gesture, including asynchronous file-open requests.
+    fn change_card(&mut self) {
+        self.card_key = None;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     fn clear_preview(&mut self) {
         self.page = Page::Summary;
         self.targets.clear();
@@ -151,6 +157,10 @@ pub struct CompanionApp {
 impl CompanionApp {
     fn now(&self) -> f64 {
         self.clock.elapsed().as_secs_f64()
+    }
+
+    fn visible(&self) -> bool {
+        lock(&self.overlay).as_ref().is_some_and(|o| o.window.visible())
     }
 
     /// Wakes the companion clock task after a preference change or shutdown.
@@ -332,10 +342,9 @@ fn close_overlay(companion: &CompanionApp) {
     {
         let mut state = lock(&companion.state);
         state.clear_preview();
-        state.card_key = None;
+        state.change_card();
         state.shown = None;
         state.presented = None;
-        state.revision = state.revision.wrapping_add(1);
     }
     if let Some(overlay) = taken {
         let _ = overlay.window.close();
@@ -958,16 +967,19 @@ async fn act(host: &Arc<Host>, action: CompanionAction) {
 }
 
 /// The agent shown, read with the state's lock let go before `then` runs.
-fn with_shown(companion: &CompanionApp, then: impl FnOnce(Option<String>)) {
-    let shown = lock(&companion.state).shown.clone();
+fn with_shown(companion: &CompanionApp, key: &str, then: impl FnOnce(Option<String>)) {
+    let shown = {
+        let state = lock(&companion.state);
+        if !state.prefs.enabled || state.card_key.as_deref() != Some(key) {
+            return;
+        }
+        state.shown.clone()
+    };
     then(shown);
 }
 
 async fn press(host: &Arc<Host>, companion: &Arc<CompanionApp>, key: &str, action: &str) {
-    if host.closing()
-        || !lock(&companion.overlay).as_ref().is_some_and(|o| o.window.visible())
-        || lock(&companion.state).card_key.as_deref() != Some(key)
-    {
+    if host.closing() || !companion.visible() || lock(&companion.state).card_key.as_deref() != Some(key) {
         return;
     }
     match action {
@@ -983,6 +995,10 @@ async fn press(host: &Arc<Host>, companion: &Arc<CompanionApp>, key: &str, actio
             let active = host.view().snapshot.active_session_id.clone();
             {
                 let mut state = lock(&companion.state);
+                if state.card_key.as_deref() != Some(key) || !state.prefs.enabled {
+                    return;
+                }
+                state.change_card();
                 if action == "toggle" {
                     let source = state.shown.clone().or(active);
                     state.follower.advance_from(source.as_deref());
@@ -1007,6 +1023,7 @@ async fn press(host: &Arc<Host>, companion: &Arc<CompanionApp>, key: &str, actio
                     action.strip_prefix(preview::TASK).and_then(|n| n.parse::<usize>().ok()).and_then(|i| state.targets.get(i)).cloned();
                 let selection = state.selection.clone();
                 if let Some(next) = state.page.next(action, state.result_count) {
+                    state.change_card();
                     state.page = next;
                 }
                 (state.page, target, selection)
@@ -1067,7 +1084,7 @@ async fn press(host: &Arc<Host>, companion: &Arc<CompanionApp>, key: &str, actio
         "open" => {
             // With no agent to turn to, the menu's open still brings the window forward. The state's lock is let go before the
             // window is asked (review H2: focusing takes the view's lock, which the shell clock holds while it reads the state's).
-            with_shown(companion, |shown| match shown {
+            with_shown(companion, key, |shown| match shown {
                 Some(shown) => crate::notifications::focus(host, &shown),
                 None => crate::server::bring_forward(host),
             });
@@ -1512,6 +1529,12 @@ mod tests {
     #[test]
     fn the_open_press_lets_the_state_go_before_it_focuses() {
         let companion = Arc::new(companion(None));
+        {
+            let mut state = lock(&companion.state);
+            state.prefs.enabled = true;
+            state.card_key = Some("pane".into());
+        }
+        with_shown(&companion, "previous", |_| panic!("a delayed press must not switch to another pane"));
         let view = Arc::new(Mutex::new(()));
         let (done, finished) = mpsc::channel();
         let (held, holding) = mpsc::channel();
@@ -1527,7 +1550,7 @@ mod tests {
         holding.recv().unwrap();
         let (press_companion, press_view) = (companion.clone(), view.clone());
         let press = std::thread::spawn(move || {
-            with_shown(&press_companion, |shown| {
+            with_shown(&press_companion, "pane", |shown| {
                 assert_eq!(shown.as_deref(), Some("pane"));
                 let _view = lock(&press_view);
             });

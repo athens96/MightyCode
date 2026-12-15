@@ -265,7 +265,19 @@ impl Cache {
 /// retain their own roots. Never hand an HTML path to the OS, search a tree by suffix or run it here.
 pub(super) async fn open(host: &Arc<Host>, companion: &CompanionApp, key: &str, selected: Selection) -> bool {
     let check = selected.clone();
-    if files::bounded(move || checked(&check.origin.root, &check.file.path).as_ref() == Some(&check.file)).await != Some(true) {
+    if files::bounded(move || checked(&check.origin.root, &check.file.path).as_ref() == Some(&check.file)).await != Some(true)
+        || !companion.visible()
+    {
+        return false;
+    }
+    let still_visible = || {
+        let state = lock(&companion.state);
+        state.prefs.enabled
+            && state.prefs.preview_details
+            && state.card_key.as_deref() == Some(key)
+            && state.results.selected(state.page).as_ref() == Some(&selected)
+    };
+    if !still_visible() {
         return false;
     }
     let origin = &selected.origin;
@@ -280,18 +292,16 @@ pub(super) async fn open(host: &Arc<Host>, companion: &CompanionApp, key: &str, 
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let mut view = host.view();
-    if !view.ready || view.dialog_open || !input(&view.snapshot, Some(&origin.pane)).is_some_and(|i| i.origin == *origin) {
+    if !companion.visible() {
         return false;
     }
+    let mut view = host.view();
+    if !view.ready
+        || view.dialog_open
+        || !input(&view.snapshot, Some(&origin.pane)).is_some_and(|i| i.origin == *origin)
+        || !still_visible()
     {
-        let state = lock(&companion.state);
-        if !state.prefs.preview_details
-            || state.card_key.as_deref() != Some(key)
-            || state.results.selected(state.page).as_ref() != Some(&selected)
-        {
-            return false;
-        }
+        return false;
     }
     if crate::frame::select_session(&mut view, &origin.pane).is_err() {
         return false;
