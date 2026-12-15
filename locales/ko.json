@@ -3329,6 +3329,7 @@
   "setup.item.hermes.detail": "Nous Research의 오픈소스 에이전트 CLI입니다. 공식 설치 스크립트가 자체 Python 환경과 함께 ~/.hermes에 설치하고, 브라우저 도구(Chromium)도 내려받아 몇 분 걸립니다. Git이 필요합니다. 설치 뒤 로그인 단계에서 모델 제공자를 고릅니다.",
   "run.blocked.hermesRemote": "Hermes는 아직 이 컴퓨터에서만 실행할 수 있습니다. 원격 작업 공간에서는 Claude, Codex, Antigravity를 쓰세요.",
   "settings.cliUpdate.detailHermes": "Hermes의 자체 업데이트 명령(hermes update)을 사용합니다.",
+  "settings.cliUpdate.detailHermesCurrent": "Hermes가 이미 최신이라(hermes update --check) 업데이트 명령을 실행하지 않았습니다.",
   "accountUsage.detailHermesUnavailable": "Hermes는 계정 사용량을 조회하는 방법이 없습니다. 세션의 토큰 수는 창의 사용량에서 볼 수 있습니다. 비용은 Hermes가 알려 주지 않습니다.",
   "settings.cliAccounts.detailHermesTimeout": "Hermes 상태 확인(hermes acp)이 제한 시간 안에 끝나지 않았습니다.",
   "settings.cliAccounts.detailHermesUnknown": "Hermes의 모델 제공자 상태를 확인하지 못했습니다. 터미널에서 hermes acp --check를 실행해 확인하세요. ACP 패키지가 없다고 나오면 hermes pm install --extra acp를 실행하세요.",

@@ -3329,6 +3329,7 @@
   "setup.item.hermes.detail": "Nous Research's open-source agent CLI. Its official install script puts it in ~/.hermes with its own Python environment and also downloads its browser tools (Chromium), so it takes a few minutes. It needs Git. After the install, the sign-in step picks a model provider.",
   "run.blocked.hermesRemote": "Hermes can only run on this computer for now. In a remote workspace, use Claude, Codex or Antigravity.",
   "settings.cliUpdate.detailHermes": "Uses Hermes's own update command (hermes update).",
+  "settings.cliUpdate.detailHermesCurrent": "Hermes is already up to date (hermes update --check), so the update command was not run.",
   "accountUsage.detailHermesUnavailable": "Hermes has no way to look up account usage. The session's token counts are in the pane's usage. Hermes does not report cost.",
   "settings.cliAccounts.detailHermesTimeout": "The Hermes status check (hermes acp) did not finish in time.",
   "settings.cliAccounts.detailHermesUnknown": "Could not check Hermes's model provider. Run hermes acp --check in a terminal to see why. If it says the ACP packages are missing, run hermes pm install --extra acp.",

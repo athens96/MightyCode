@@ -321,6 +321,14 @@ impl CliUpdateService {
             let Some(invocation) = invocation else {
                 return Ok(CliUpdateResult::of(&installation, "skipped", installation.detail.clone()));
             };
+            // `hermes update` does its whole routine even when nothing is new, and on macOS that ends by registering its cua-driver
+            // app with LaunchServices, which App Management blocks in Mighty Code's name (MC-413). Ask Hermes first.
+            if installation.method == "hermes" && self.hermes_current(&invocation, token).await? {
+                return Ok(CliUpdateResult {
+                    after_version: installation.version.clone(),
+                    ..CliUpdateResult::of(&installation, "current", mighty_run::strings::get("settings.cliUpdate.detailHermesCurrent"))
+                });
+            }
             let call = CliCall::new(invocation.executable, invocation.arguments, self.update_timeout).environment(invocation.environment);
             let run = self.runner.run(call, token.clone()).await?;
             cancelled(token)?;
@@ -353,6 +361,18 @@ impl CliUpdateService {
             Err(RunError::Cancelled) => CliUpdateResult::of(&installation, "cancelled", strings::detail_cancelled()),
             Err(RunError::Failed(message)) => CliUpdateResult::of(&installation, "failed", paths::utf16_prefix(&message, 600)),
         }
+    }
+
+    /// True only when `hermes update --check` exits 0 and prints one of its "nothing newer" verdicts and no "Update available". Any
+    /// other answer (an older Hermes without `--check`, no network, a changed wording) runs the update as before.
+    async fn hermes_current(&self, update: &Invocation, token: &CancellationToken) -> Step<bool> {
+        let call = CliCall::new(&update.executable, ["update", "--check"], self.update_timeout).environment(update.environment.clone());
+        let run = match self.runner.run(call, token.clone()).await {
+            Ok(run) => run,
+            Err(RunError::Cancelled) => return Err(RunError::Cancelled),
+            Err(RunError::Failed(_)) => return Ok(false),
+        };
+        Ok(run.exit_code == 0 && !run.timed_out && hermes_check_says_current(&run.output))
     }
 
     /// What is on this computer for a plan to look at: the environment as read now, on a blocking thread, and the home folder.
@@ -1035,6 +1055,13 @@ fn official_package(root: &str, name: &str, binary: &str, executable: &str) -> b
     let target = real_path(&paths::join(root, &bin.split('/').collect::<Vec<_>>()));
     let package_root = real_path(root);
     std::path::Path::new(&target).starts_with(&package_root) && target != package_root && same_file(&target, executable)
+}
+
+/// `hermes update --check`'s verdicts (hermes_cli/update_cmd_check.py): "✓ Already up to date.", "✓ Up to date with the latest
+/// release (…)" and "✓ No newer release: …" against "⚕ Update available…".
+fn hermes_check_says_current(output: &str) -> bool {
+    const CURRENT: [&str; 3] = ["✓ Already up to date", "✓ Up to date with the latest release", "✓ No newer release"];
+    !output.contains("Update available") && output.lines().any(|line| CURRENT.iter().any(|verdict| line.trim_start().starts_with(verdict)))
 }
 
 /// stdout then stderr, control characters dropped (but LF and tab), the last 8 KiB kept: shown only on request, never saved.

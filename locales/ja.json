@@ -3329,6 +3329,7 @@
   "setup.item.hermes.detail": "Nous Research のオープンソースのエージェント CLI です。公式インストールスクリプトが専用の Python 環境と一緒に ~/.hermes へインストールし、ブラウザーツール（Chromium）もダウンロードするため数分かかります。Git が必要です。インストール後のログイン手順でモデルプロバイダーを選びます。",
   "run.blocked.hermesRemote": "Hermes はまだこのコンピューターでのみ実行できます。リモートワークスペースでは Claude、Codex、Antigravity を使ってください。",
   "settings.cliUpdate.detailHermes": "Hermes 自身の更新コマンド（hermes update）を使います。",
+  "settings.cliUpdate.detailHermesCurrent": "Hermes はすでに最新のため（hermes update --check）、更新コマンドは実行しませんでした。",
   "accountUsage.detailHermesUnavailable": "Hermes にはアカウント使用量を調べる方法がありません。セッションのトークン数はペインの使用量で見られます。費用は Hermes が知らせません。",
   "settings.cliAccounts.detailHermesTimeout": "Hermes の状態確認（hermes acp）が制限時間内に終わりませんでした。",
   "settings.cliAccounts.detailHermesUnknown": "Hermes のモデルプロバイダーの状態を確認できませんでした。ターミナルで hermes acp --check を実行して確かめてください。ACP パッケージがないと出たら hermes pm install --extra acp を実行してください。",

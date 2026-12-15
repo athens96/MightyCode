@@ -3329,6 +3329,7 @@
   "setup.item.hermes.detail": "Nous Research 的开源智能体 CLI。官方安装脚本会连同自带的 Python 环境一起装到 ~/.hermes，并下载浏览器工具（Chromium），需要几分钟。需要 Git。安装后在登录步骤里选择模型提供方。",
   "run.blocked.hermesRemote": "Hermes 目前只能在这台电脑上运行。远程工作区请使用 Claude、Codex 或 Antigravity。",
   "settings.cliUpdate.detailHermes": "使用 Hermes 自带的更新命令（hermes update）。",
+  "settings.cliUpdate.detailHermesCurrent": "Hermes 已是最新版本（hermes update --check），因此未运行更新命令。",
   "accountUsage.detailHermesUnavailable": "Hermes 没有查询账户用量的方法。会话的令牌数可在窗格的用量中查看。Hermes 不报告费用。",
   "settings.cliAccounts.detailHermesTimeout": "Hermes 状态检查（hermes acp）未在限定时间内完成。",
   "settings.cliAccounts.detailHermesUnknown": "无法检查 Hermes 的模型提供方状态。请在终端运行 hermes acp --check 查看原因。如果提示缺少 ACP 包，请运行 hermes pm install --extra acp。",

@@ -822,8 +822,15 @@ async fn opencode_upgrades_itself_open_code1_is_left_to_the_setup_screen_and_her
             && updated.method == "hermes",
         "updated: {updated:?}"
     );
-    let update = runner.calls().into_iter().find(|c| c.arguments != ["--version"]).expect("one update");
-    assert!(update.executable == text(&hermes) && update.arguments == ["update", "--yes"], "hermes update --yes");
+    // An older Hermes refuses `update --check` (exit 2 here), so the update runs as before.
+    assert!(
+        runner.args().iter().filter(|a| *a != &["--version"]).cloned().collect::<Vec<_>>()
+            == [vec!["update", "--check"], vec!["update", "--yes"]],
+        "asked first, then updated: {:?}",
+        runner.args()
+    );
+    let update = runner.calls().into_iter().find(|c| c.arguments == ["update", "--yes"]).expect("one update");
+    assert!(update.executable == text(&hermes), "hermes update --yes, by the Hermes found");
     assert!(
         CliUpdateService::result_row(&updated) == format!("Hermes · {}", strings::status_updated())
             && CliUpdateService::provider_label("opencode") == "opencode"
@@ -865,6 +872,73 @@ async fn opencode_upgrades_itself_open_code1_is_left_to_the_setup_screen_and_her
             && nobody.calls().is_empty(),
         "missing: nothing runs"
     );
+}
+
+/// `hermes update` does its whole routine even with nothing new, and on macOS that re-registers its cua-driver app, which App
+/// Management blocks in Mighty Code's name (MC-413). So `hermes update --check` is asked first: "up to date" skips the update,
+/// "Update available" (or a check that fails) runs it.
+#[tokio::test]
+async fn hermes_is_not_updated_when_its_own_check_says_it_is_current() {
+    korean();
+    let home = temp("hermes-check");
+    let empty = dir(&home, &["empty"]);
+    let local = dir(&home, &["AppData", "Local"]);
+    let hermes = exe(&dir(&local, &["hermes", "bin"]), "hermes.exe");
+    let environment = BTreeMap::from([("PATH".to_string(), text(&empty)), ("LOCALAPPDATA".to_string(), text(&local))]);
+    let check = Arc::new(Mutex::new((
+        0,
+        "→ Update channel: stable\n✓ Up to date with the latest release (stable v1.0.4 (3158e0779add)).\n".to_string(),
+    )));
+    let c = check.clone();
+    let runner = FakeRunner::new(move |_, arguments| {
+        if arguments == ["--version"] {
+            return ok("Hermes Agent v1.0.4 (2026.12.1) · stable\n");
+        }
+        if arguments == ["update", "--check"] {
+            let (code, output) = c.lock().unwrap().clone();
+            return Ok(CliRunResult::new(code, &output, String::new(), false));
+        }
+        if arguments == ["update", "--yes"] {
+            return ok("Updated\n");
+        }
+        Ok(CliRunResult::new(2, "", format!("unexpected: {}", arguments.join(" ")), false))
+    });
+    let service = make_service(&runner, environment, &home);
+    let updates = |runner: &FakeRunner| runner.args().iter().filter(|a| *a == &["update", "--yes"]).count();
+
+    for current in [
+        "→ Update channel: stable\n✓ Up to date with the latest release (stable v1.0.4 (3158e0779add)).\n",
+        "  ✓ Already up to date.\n",
+        "✓ No newer release: you are on v1.0.4.\n",
+    ] {
+        runner.clear();
+        *check.lock().unwrap() = (0, current.to_string());
+        let result = service.update("hermes", &none()).await;
+        assert!(
+            result.status == "current"
+                && result.method == "hermes"
+                && result.before_version.as_deref() == Some("Hermes Agent v1.0.4 (2026.12.1) · stable")
+                && result.after_version == result.before_version
+                && result.detail == mighty_run::strings::get("settings.cliUpdate.detailHermesCurrent")
+                && updates(&runner) == 0,
+            "{current:?} skips the update: {result:?} {:?}",
+            runner.args()
+        );
+        let asked = runner.calls().into_iter().find(|c| c.arguments == ["update", "--check"]).expect("asked");
+        assert!(asked.executable == text(&hermes), "the Hermes found is the one asked");
+    }
+
+    for (code, output) in [
+        (0, "→ Update channel: main\n⚕ Update available: 3 commits behind origin/main.\n"),
+        (0, "✓ Up to date with the latest release (v1.0.4).\n⚕ Update available: 1 commit behind.\n"),
+        (1, "✓ Already up to date.\n"),
+        (0, "something else entirely\n"),
+    ] {
+        runner.clear();
+        *check.lock().unwrap() = (code, output.to_string());
+        let result = service.update("hermes", &none()).await;
+        assert!(updates(&runner) == 1 && result.method == "hermes", "{code} {output:?} runs the update: {result:?}");
+    }
 }
 
 /// Rust only: making the service reads nothing (the app makes it as its run engine attaches, possibly with the state locked); the
