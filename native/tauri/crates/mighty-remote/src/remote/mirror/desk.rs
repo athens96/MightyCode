@@ -270,7 +270,7 @@ struct Poll {
     serial: u64,
     link: MirrorLink,
     revision: Option<String>,
-    glance: Option<serde_json::Value>,
+    glance: Option<(serde_json::Value, Instant)>,
     stop: Arc<Stop>,
     wake: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
@@ -468,7 +468,9 @@ impl MirrorDesk {
         self.book().polls.get(id).is_some_and(Poll::current)
     }
 
-    pub fn glance(&self, id: &str) -> Option<serde_json::Value> {
+    /// The last verified payload and the instant this connection last confirmed its revision.
+    /// An unchanged reply refreshes the observation of today's totals, never a quota's own timestamp.
+    pub fn glance(&self, id: &str) -> Option<(serde_json::Value, Instant)> {
         self.book().polls.get(id).filter(|p| p.current())?.glance.clone()
     }
 
@@ -711,8 +713,12 @@ impl MirrorDesk {
                 let moved = poll.link.phase != "live" || poll.link.error.is_some();
                 poll.link = MirrorLink::of("live");
                 poll.revision = Some(state.revision.clone());
-                if !state.unchanged && !poll.stop.is_set() {
-                    poll.glance = state.glance;
+                if !poll.stop.is_set() {
+                    if !state.unchanged {
+                        poll.glance = state.glance.map(|data| (data, Instant::now()));
+                    } else if let Some((_, checked)) = &mut poll.glance {
+                        *checked = Instant::now();
+                    }
                 }
                 moved
             })

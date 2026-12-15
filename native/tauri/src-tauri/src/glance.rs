@@ -324,7 +324,13 @@ pub(crate) fn remote(_host: &Host) -> Vec<(String, Option<GlanceUsage>)> {
         .into_iter()
         .map(|connection| {
             let usage = if connection.status == RemoteConnectionStatus::Connected {
-                desk.glance(&connection.id).and_then(|v| peer(v, now))
+                desk.glance(&connection.id).and_then(|(v, checked)| {
+                    let mut usage = peer(v, now)?;
+                    // The host confirms the same token ledger on every unchanged reply. Keep the
+                    // independent account observations untouched so their reset and expiry still apply.
+                    usage.measured_at = now.saturating_sub(i64::try_from(checked.elapsed().as_millis()).ok()?);
+                    Some(usage)
+                })
             } else {
                 None
             };
