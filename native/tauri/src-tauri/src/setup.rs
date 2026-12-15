@@ -35,7 +35,7 @@ use mighty_platform::{Paths, PrefsStore, SetupFiles, TerminalLaunch, TerminalLau
 use mighty_run::model::ProviderRuntime;
 use mighty_tools::setup::catalog::SetupPlatform;
 use mighty_tools::setup::computer_use::{self, ComputerUseCatalog, ComputerUseProbeResult};
-use mighty_tools::setup::probe::SetupFirstRun;
+use mighty_tools::setup::probe::{SetupFirstRun, SetupProbeState};
 use mighty_tools::setup::screen::{
     Confirmation, Gate, InstallStart, ProbeContext, RUN_PROBE_INTERVAL, SetupScreen, WATCH_INTERVAL, WatchTick,
 };
@@ -47,6 +47,10 @@ use mighty_updates::view::{CliUpdateActions, CliUpdateBox};
 use tauri::Manager;
 
 use crate::host::Host;
+
+// MC-406: the local web-test caller is wired in the following integration change.
+#[allow(dead_code)]
+pub(crate) mod web_test;
 
 /// What the frame model shows of the setup (C# `setupBadge` and `SetupNeeded`, the shell's `status.setup` and `setupNeeded`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -399,8 +403,22 @@ pub async fn refresh_computer_use(host: &Arc<Host>) {
         for item in catalog.items_for(plat) {
             let Some(entry) = item.entry(plat) else { continue };
             let copies = crate::platform::cli_copies(&entry.probe.name, &probe_env);
-            let cli_found = !copies.is_empty();
-            let result = computer_use::evaluate_probe(item, plat, cli_found, None, &home, perms);
+            let state = match item.id.as_str() {
+                "playwright-cli" => web_test::playwright(&copies, plat).err(),
+                "agent-browser" if !copies.iter().any(|path| web_test::global_command(Path::new(path))) => Some(SetupProbeState::Missing),
+                _ if copies.is_empty() => Some(SetupProbeState::Missing),
+                _ => None,
+            };
+            let mut result = computer_use::evaluate_probe(item, plat, state != Some(SetupProbeState::Missing), None, &home, perms);
+            if let Some(issue @ (SetupProbeState::Outdated | SetupProbeState::Unverified)) = state {
+                result.state = issue;
+            }
+            #[cfg(target_os = "macos")]
+            let result = if item.id == "agent-browser" {
+                result.check_testing_browser(crate::verify::browser::chrome_for_testing(&home).is_some())
+            } else {
+                result
+            };
             map.insert(item.id.clone(), result);
         }
         map
@@ -447,9 +465,21 @@ pub async fn request_computer_use_install(host: &Arc<Host>, ids: Vec<String>) ->
     let plat = platform(host);
     let env = environment(host);
     let catalog = ComputerUseCatalog::bundled();
-    let steps = computer_use::script_steps(&ids, plat, &catalog);
+    let mut steps = computer_use::script_steps(&ids, plat, &catalog);
     if steps.is_empty() {
         return Ok(());
+    }
+    // The CLI and all three skills are already present. Show just the browser
+    // installer in the confirmation, using the same absolute command as the probe.
+    let repair = lock(&state.computer_use_results).get("agent-browser").and_then(|r| r.attention_key) == Some("browser.installMac");
+    if plat == SetupPlatform::MacOS
+        && repair
+        && let Some(step) = steps.iter_mut().find(|step| step.item_id == "agent-browser")
+        && let Some(program) = crate::platform::cli_copies("agent-browser", &computer_use::probe_environment(plat, &env))
+            .into_iter()
+            .find(|path| web_test::global_command(Path::new(path)))
+    {
+        step.body = computer_use::mac_browser_install(Some(&program));
     }
     let preamble = match plat {
         SetupPlatform::MacOS => mighty_tools::setup::mac::preamble(&mighty_tools::setup::mac::home(&env)),

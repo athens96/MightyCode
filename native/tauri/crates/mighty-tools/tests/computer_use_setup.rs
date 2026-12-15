@@ -221,6 +221,44 @@ fn macos_and_windows_install_scripts_place_multi_agent_skills_safely_without_lat
 }
 
 #[test]
+fn playwright_setup_checks_npm_before_git_can_overwrite_the_exit_code() {
+    let catalog = ComputerUseCatalog::bundled();
+    let playwright = catalog.item("playwright-cli").unwrap();
+    let win = windows_step_body(playwright).unwrap();
+    let before_git = win.split_once("git init").unwrap().0;
+    assert!(before_git.contains("npm install -g '@playwright/cli@0.1.25'; if ($LASTEXITCODE"), "{before_git}");
+}
+
+#[test]
+fn computer_use_finds_custom_global_npm_prefixes_without_running_npm() {
+    let env = BTreeMap::from([
+        ("HOME".into(), "/Users/tester".into()),
+        ("PATH".into(), "/usr/bin".into()),
+        ("npm_config_prefix".into(), "/Users/tester/npm tools".into()),
+    ]);
+    let mac = computer_use::probe_environment(SetupPlatform::MacOS, &env);
+    assert!(mac["PATH"].split(':').any(|dir| dir == "/Users/tester/npm tools/bin"));
+
+    let env = BTreeMap::from([("Path".into(), r"C:\Windows".into()), ("NPM_CONFIG_PREFIX".into(), r"D:\npm tools".into())]);
+    let windows = computer_use::probe_environment(SetupPlatform::Windows, &env);
+    assert!(windows["Path"].split(';').any(|dir| dir == r"D:\npm tools"));
+
+    for (platform, prefix) in [
+        (SetupPlatform::MacOS, "./project"),
+        (SetupPlatform::MacOS, "/opt/npm:/project"),
+        (SetupPlatform::Windows, r"C:project"),
+        (SetupPlatform::Windows, r"D:\npm;C:\project"),
+    ] {
+        let env = BTreeMap::from([
+            ("HOME".into(), "relative".into()),
+            ("PATH".into(), "safe".into()),
+            ("NPM_CONFIG_PREFIX".into(), prefix.into()),
+        ]);
+        assert_eq!(computer_use::probe_environment(platform, &env)["PATH"], "safe");
+    }
+}
+
+#[test]
 fn probe_requires_all_three_agent_skills_and_macos_tcc_permissions_for_screen_hand() {
     let temp = TempDir::new("probe");
     let catalog = ComputerUseCatalog::bundled();
@@ -267,6 +305,18 @@ fn probe_requires_all_three_agent_skills_and_macos_tcc_permissions_for_screen_ha
     }
     let r = evaluate_probe(browser, SetupPlatform::MacOS, true, Some("0.25.0".into()), &temp.0, no_mac_perms);
     assert_eq!(r.state, SetupProbeState::Installed);
+    let partial = r.check_testing_browser(false);
+    assert_eq!(partial.state, SetupProbeState::NeedsAttention);
+    assert_eq!(partial.attention_key, Some("browser.installMac"));
+    assert!(partial.cli_found);
+}
+
+#[test]
+fn mac_browser_repair_only_runs_the_installed_browser_installer() {
+    let command = computer_use::mac_browser_install(Some("/path with spaces/agent-browser"));
+    assert!(command.contains("'/path with spaces/agent-browser' install"));
+    assert!(command.contains("unset AGENT_BROWSER_EXECUTABLE_PATH"));
+    assert!(!command.contains("npm") && !command.contains("git"));
 }
 
 #[test]

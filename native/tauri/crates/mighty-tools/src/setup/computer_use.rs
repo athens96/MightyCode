@@ -95,6 +95,17 @@ pub struct ExecutableProbe {
     pub minimum_version: String,
 }
 
+impl ExecutableProbe {
+    /// npm's package.json holds a version, not free-form --version output.
+    pub fn package_version(&self, version: Option<&str>) -> SetupProbeState {
+        match version.filter(|version| is_valid_semver(version)) {
+            Some(version) if super::probe::meets(version, &self.minimum_version) => SetupProbeState::Installed,
+            Some(_) => SetupProbeState::Outdated,
+            None => SetupProbeState::Unverified,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComputerUseRecipe {
     OfficialScript { url: Url, shell: String, version_pin: String },
@@ -185,6 +196,15 @@ impl ComputerUseProbeResult {
             version: None,
             attention_key: None,
         }
+    }
+
+    /// A complete agent-browser CLI and skills can still lack the browser used on macOS.
+    pub fn check_testing_browser(mut self, available: bool) -> Self {
+        if self.id == "agent-browser" && self.state == SetupProbeState::Installed && !available {
+            self.state = SetupProbeState::NeedsAttention;
+            self.attention_key = Some("browser.installMac");
+        }
+        self
     }
 }
 
@@ -285,7 +305,10 @@ fn req_str<'a>(obj: &'a Map<String, Value>, key: &str, ctx: &str) -> Result<&'a 
 
 fn is_valid_semver(s: &str) -> bool {
     let parts: Vec<&str> = s.split('.').collect();
-    parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.len() <= 8 && p.bytes().all(|b| b.is_ascii_digit()))
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 8 && (p.len() == 1 || !p.starts_with('0')) && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn is_valid_sha40(s: &str) -> bool {
@@ -536,6 +559,9 @@ pub fn skill_directories(home: &Path, folder: &str) -> Vec<PathBuf> {
 
 /// Checks how many of the 3 agent skill folders contain `SKILL.md` for `item` under `home`.
 pub fn count_installed_skills(home: &Path, item: &ComputerUseItem) -> usize {
+    if !home.is_absolute() {
+        return 0;
+    }
     skill_directories(home, &item.skill.folder).into_iter().filter(|dir| dir.join("SKILL.md").is_file()).count()
 }
 
@@ -621,20 +647,29 @@ pub fn evaluate_probe(
 
 /// Returns a copy of `env` whose `PATH` also includes the official install directories for
 /// computer-use CLIs (`~/.local/bin` on macOS, `%LOCALAPPDATA%\Programs\Cua\cua-driver\bin`
-/// and `%APPDATA%\npm` on Windows) so newly installed binaries are detected before an app restart.
+/// and `%APPDATA%\npm` on Windows) and a configured global npm prefix. The probe never runs npm.
 pub fn probe_environment(platform: SetupPlatform, env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut enriched = env.clone();
+    let npm_prefix = super::windows::variable(env, "npm_config_prefix");
     match platform {
         SetupPlatform::MacOS => {
             let home = mac::home(env);
-            if !home.is_empty() && home.starts_with('/') {
-                let local_bin = format!("{}/.local/bin", home.trim_end_matches('/'));
-                let current = enriched.get("PATH").cloned().unwrap_or_default();
-                if !current.split(':').any(|p| p == local_bin) {
-                    let next = if current.is_empty() { local_bin } else { format!("{local_bin}:{current}") };
-                    enriched.insert("PATH".to_string(), next);
+            let current = env.get("PATH").map(String::as_str).unwrap_or("");
+            let mut parts: Vec<String> = current.split(':').filter(|p| !p.is_empty()).map(str::to_string).collect();
+            let absolute = |root: &str| root.starts_with('/') && !root.contains([':', '\0']);
+            if absolute(&home) {
+                let local = format!("{}/.local/bin", home.trim_end_matches('/'));
+                if !parts.contains(&local) {
+                    parts.insert(0, local);
                 }
             }
+            if let Some(prefix) = npm_prefix.filter(|s| absolute(s)) {
+                let bin = format!("{}/bin", prefix.trim_end_matches('/'));
+                if !parts.contains(&bin) {
+                    parts.push(bin);
+                }
+            }
+            enriched.insert("PATH".to_string(), parts.join(":"));
         }
         SetupPlatform::Windows => {
             let mut extras = Vec::new();
@@ -647,6 +682,12 @@ pub fn probe_environment(platform: SetupPlatform, env: &BTreeMap<String, String>
                 && super::windows::fully_qualified(appdata)
             {
                 extras.push(super::windows::combine(appdata, "npm"));
+            }
+            if let Some(prefix) = npm_prefix
+                && super::windows::fully_qualified(prefix)
+                && !prefix.contains([';', '\0'])
+            {
+                extras.push(prefix.to_string());
             }
             if !extras.is_empty() {
                 let current = super::windows::variable(&enriched, "PATH").unwrap_or("").to_string();
@@ -661,6 +702,13 @@ pub fn probe_environment(platform: SetupPlatform, env: &BTreeMap<String, String>
         }
     }
     enriched
+}
+
+/// Only the install command, never browser auto-discovery. An executable override
+/// may name regular Chrome or a deleted file and cannot stand in for this install.
+pub fn mac_browser_install(installed: Option<&str>) -> String {
+    let program = installed.map(mac::quote).unwrap_or_else(|| r#""$(npm prefix -g)/bin/agent-browser""#.into());
+    format!("( unset AGENT_BROWSER_EXECUTABLE_PATH && DO_NOT_TRACK=1 {program} install )")
 }
 
 /// Builds the macOS bash step body for installing a computer-use CLI, copying its pinned skill
@@ -721,10 +769,7 @@ pub fn mac_step_body(item: &ComputerUseItem) -> Option<String> {
 
     let mut parts = vec![cli_cmd];
     if item.id == "agent-browser" {
-        // Without its testing browser, agent-browser starts the user's self-updating Chrome.
-        parts.push(
-            r#"( [ -n "${AGENT_BROWSER_EXECUTABLE_PATH:-}" ] || DO_NOT_TRACK=1 "$(npm prefix -g)/bin/agent-browser" install )"#.into(),
-        );
+        parts.push(mac_browser_install(None));
     }
     parts.push(skill_cmd);
     if item.role == ToolRole::Screen {
@@ -761,7 +806,11 @@ pub fn windows_step_body(item: &ComputerUseItem) -> Option<String> {
             )
         }
         ComputerUseRecipe::NpmGlobal { package } => {
-            format!("$env:DO_NOT_TRACK = '1'; npm install -g {}", script::quote(package),)
+            // A successful git fetch would otherwise mask the failed npm step's exit code.
+            format!(
+                "$env:DO_NOT_TRACK = '1'; npm install -g {}; if ($LASTEXITCODE -ne 0) {{ throw ('npm install failed: ' + $LASTEXITCODE) }}",
+                script::quote(package)
+            )
         }
     };
 
