@@ -1,6 +1,7 @@
 import ActivityKit
 import ExpoModulesCore
 import Foundation
+import WidgetKit
 
 /// iOS side of the live progress card (MC-286, MC-307): one Live Activity for the phone, on the lock screen and in the
 /// Dynamic Island, holding every running task (src/lib/push/live-activity.ts builds its state). Android draws the same
@@ -75,6 +76,12 @@ public final class MightyLiveProgressModule: Module {
     Name("MightyLiveProgress")
 
     Events("onLiveAction", "onLiveToken")
+
+    AsyncFunction("setHomeWidget") { (json: String?) -> Bool in
+      let ok = MightyHomeStore.write(json)
+      WidgetCenter.shared.reloadTimelines(ofKind: MightyHomeSnapshot.kind)
+      return ok
+    }
 
     Function("isLiveActivitySupported") { () -> Bool in
       ActivityAuthorizationInfo().areActivitiesEnabled

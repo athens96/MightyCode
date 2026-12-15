@@ -1,0 +1,226 @@
+package dev.mightycode.liveprogress
+
+import android.app.Application
+import android.appwidget.AppWidgetManager
+import android.text.format.DateFormat
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.TextView
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.util.Calendar
+import java.util.Date
+import kotlin.math.roundToInt
+
+/** Inflate the same RemoteViews the launcher gets. Intents stay inside Robolectric's fake application. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "en-mdpi")
+class HomeWidgetViewsTest {
+  private val app: Application get() = RuntimeEnvironment.getApplication()
+  private val snapshot = requireNotNull(HomeSnapshot.decode(widgetFixture()))
+  private val now = snapshot.updatedAt
+
+  private fun render(height: Int, width: Int = 320, at: Long = now, data: HomeSnapshot = snapshot): View {
+    val scale = app.resources.configuration.fontScale
+    val view = HomeWidgetViews(app, data, at).render(height, scale, width).apply(app, FrameLayout(app))
+    val density = app.resources.displayMetrics.density
+    val w = (width * density).roundToInt()
+    val h = (height * density).roundToInt()
+    view.measure(
+      View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+      View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY),
+    )
+    view.layout(0, 0, w, h)
+    return view
+  }
+
+  @Test fun mediumShowsBothModelsLargeAddsRowsAndAllCountsMatch() {
+    for ((height, rows) in listOf(110 to 0, 128 to 0, 250 to 2, 288 to 3, 316 to 3)) {
+      val view = render(height)
+      assertEquals("5", view.findViewById<TextView>(R.id.glance_count).text.toString())
+      assertEquals(2, view.findViewById<ViewGroup>(R.id.glance_models).childCount)
+      assertEquals(2, view.findViewById<ViewGroup>(R.id.glance_quotas).childCount)
+      assertEquals(rows, view.findViewById<ViewGroup>(R.id.glance_rows).childCount)
+      val last = view.findViewById<View>(if (rows > 0) R.id.glance_tasks else R.id.glance_usage)
+      assertTrue("content exceeds ${height}dp: ${last.bottom}", last.bottom <= height)
+    }
+  }
+
+  @Test @Config(qualifiers = "ko-rKR-mdpi")
+  fun largerTextRetainsTheCountAttentionAndTimestamp() {
+    val amount = render(128).findViewById<TextView>(R.id.glance_tokens)
+    assertEquals("12.8만", amount.text.toString())
+    for (scale in listOf(1f, 1.5f, 2f)) {
+      RuntimeEnvironment.setFontScale(scale)
+      for (height in listOf(110, 128, 250, 288, 316)) {
+        val view = render(height, width = 230)
+        val header = view.findViewById<View>(R.id.glance_header)
+        val summary = view.findViewById<View>(R.id.glance_summary)
+        val timestamp = view.findViewById<TextView>(R.id.glance_time)
+        val waiting = view.findViewById<TextView>(R.id.glance_waiting)
+        val size = "height=$height, scale=$scale"
+        assertTrue(size, header.top >= 0 && summary.bottom <= height)
+        assertTrue(size, timestamp.width > 0 && timestamp.layout.getEllipsisCount(0) == 0)
+        assertTrue(size, waiting.width > 0 && waiting.text.contains("1"))
+        if (waiting.layout.getEllipsisCount(0) > 0) {
+          assertTrue(size, waiting.layout.getEllipsisStart(0) > waiting.text.indexOf('1'))
+        }
+        assertEquals("5", view.findViewById<TextView>(R.id.glance_count).text.toString())
+      }
+    }
+  }
+
+  // Native glyph measurements catch truncation that Robolectric's legacy text metrics miss.
+  @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun narrowHeadersShowTheWholeClockEvenWithAStaleLabel() {
+    val clipped = mutableListOf<String>()
+    // A two-digit hour in both 12- and 24-hour clocks, independent of the build machine's zone.
+    val checked = Calendar.getInstance().apply {
+      timeInMillis = now
+      set(Calendar.HOUR_OF_DAY, 23)
+    }.timeInMillis
+    val data = snapshot.copy(updatedAt = checked)
+    for (locale in listOf("en", "ko-rKR", "ja-rJP", "zh-rCN")) {
+      RuntimeEnvironment.setQualifiers("$locale-mdpi")
+      for (scale in listOf(1f, 1.3f, 1.5f, 2f)) {
+        RuntimeEnvironment.setFontScale(scale)
+        for (minutes in listOf(0, 16)) {
+          val view = render(height = 128, width = 230, at = checked + minutes * 60_000L, data = data)
+          val header = view.findViewById<View>(R.id.glance_header)
+          val time = header.findViewById<TextView>(R.id.glance_time)
+          val scope = header.findViewById<TextView>(R.id.glance_connected)
+          val clock = DateFormat.getTimeFormat(app).format(Date(checked))
+          assertTrue(time.text.startsWith(clock))
+          assertEquals(minutes > 0, time.text.contains(app.getString(R.string.mighty_glance_stale)))
+          assertTrue(scope.text.contains("2/2"))
+          assertTrue(header.contentDescription.contains(app.getString(R.string.mighty_glance_connected)))
+          assertEquals(minutes > 0, header.contentDescription.contains(app.getString(R.string.mighty_glance_stale)))
+          for (text in listOf(time, scope)) {
+            if (text.width == 0 || text.layout.getEllipsisCount(0) != 0) {
+              clipped += "$locale ${scale}x ${minutes}m '${text.text}' (${text.width}px)"
+            }
+          }
+        }
+      }
+    }
+    assertTrue(clipped.joinToString("\n"), clipped.isEmpty())
+  }
+
+  // A TextView can have a perfectly valid layout while the parent clips the lower half of its
+  // glyphs. Check the actual line bounds and all visible ancestors, including both meters.
+  private fun assertFitsVertically(view: View, case: String) {
+    if (view.visibility != View.VISIBLE) return
+    if (view is TextView && view.text.isNotEmpty()) {
+      assertTrue("$case ${view.text}", view.height >= view.layout.getLineBottom(0))
+    }
+    if (view is ViewGroup) for (i in 0 until view.childCount) {
+      val child = view.getChildAt(i)
+      if (child.visibility != View.VISIBLE) continue
+      assertTrue("$case ${child.id}", child.top >= 0 && child.bottom <= view.height)
+      assertFitsVertically(child, case)
+    }
+  }
+
+  @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun everyHeightFitsTheSummaryAndAnyVisibleRows() {
+    for (locale in listOf("en", "ko-rKR", "ja-rJP", "zh-rCN")) for (density in listOf("mdpi", "xxhdpi")) {
+      RuntimeEnvironment.setQualifiers("$locale-$density")
+      for (scale in listOf(1f, 1.05f, 1.3f, 1.5f, 2f)) {
+        RuntimeEnvironment.setFontScale(scale)
+        for (height in listOf(100, 110, 128, 250, 288, 316)) {
+          val case = "$locale $density ${scale}x ${height}dp"
+          val view = render(height, width = 230)
+          assertFitsVertically(view, case)
+          for (id in listOf(R.id.glance_count, R.id.glance_tokens, R.id.glance_waiting,
+              R.id.glance_active_label, R.id.glance_today_label)) {
+            val label = view.findViewById<TextView>(id)
+            assertTrue(case, label.visibility == View.VISIBLE && label.width > 0)
+            assertEquals("$case ${label.text}", 0, label.layout.getEllipsisCount(0))
+          }
+        }
+      }
+    }
+  }
+
+  @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) @Config(qualifiers = "ko-rKR-xxhdpi")
+  fun narrowQuotaPeriodsFitAndLargeTextKeepsTheFullSpokenMeaning() {
+    val view = render(height = 128, width = 230)
+    val quotas = view.findViewById<ViewGroup>(R.id.glance_quotas)
+    listOf("Codex 5h" to "72%", "Claude 7d" to "86%").forEachIndexed { i, (name, amount) ->
+      val row = quotas.getChildAt(i)
+      for ((id, expected) in listOf(R.id.glance_label to name, R.id.glance_amount to amount)) {
+        val label = row.findViewById<TextView>(id)
+        assertEquals(expected, label.text.toString())
+        assertEquals(0, label.layout.getEllipsisCount(0))
+      }
+    }
+    assertTrue(view.findViewById<View>(R.id.glance_usage).contentDescription.contains("5시간"))
+    RuntimeEnvironment.setFontScale(2f)
+    val large = render(height = 128, width = 230)
+    assertEquals(View.VISIBLE, large.findViewById<View>(R.id.glance_alert).visibility)
+    assertEquals("1", large.findViewById<TextView>(R.id.glance_waiting).text.toString())
+    assertEquals("오늘", large.findViewById<TextView>(R.id.glance_today_label).text.toString())
+    assertEquals(View.GONE, large.findViewById<View>(R.id.glance_unit).visibility)
+    assertTrue(large.findViewById<View>(R.id.glance_activity).contentDescription.contains("확인 필요 1"))
+    assertTrue(large.findViewById<View>(R.id.glance_today).contentDescription.contains("128000 토큰"))
+  }
+
+  @Test fun theProviderUpdatesEveryWidgetAndClearsItsPrivateCache() {
+    val manager = shadowOf(AppWidgetManager.getInstance(app))
+    val ids = manager.createWidgets(MightyHomeWidget::class.java, R.layout.mighty_glance, 2)
+    val current = JSONObject(widgetFixture()).put("updatedAt", System.currentTimeMillis()).toString()
+    assertTrue(MightyHomeWidget.setSnapshot(app, current))
+    for (id in ids) {
+      val view = manager.getViewFor(id)
+      assertEquals("5", view.findViewById<TextView>(R.id.glance_count).text.toString())
+    }
+    val cache = app.noBackupFilesDir.resolve("mighty-glance-v1.json")
+    assertFalse(cache.readText().contains("not-for-the-widget"))
+    assertFalse(MightyHomeWidget.setSnapshot(app, "{"))
+    assertFalse(cache.exists())
+    assertTrue(MightyHomeWidget.setSnapshot(app, current))
+    assertTrue(MightyHomeWidget.setSnapshot(app, null))
+    assertFalse(cache.exists())
+    for (id in ids) {
+      assertEquals(View.GONE, manager.getViewFor(id).findViewById<View>(R.id.glance_summary).visibility)
+    }
+  }
+
+  @Test fun linksAreReadOnlyAndBoundToTheApp() {
+    val view = render(316)
+    val links = mapOf(
+      R.id.glance_more to "mightycode://glance",
+      R.id.glance_usage to "mightycode://glance?view=usage",
+      R.id.glance_task to "mightycode://glance?task=AB_123456789",
+    )
+    for ((id, expected) in links) {
+      assertTrue(view.findViewById<View>(id).performClick())
+      val intent = shadowOf(app).nextStartedActivity
+      assertEquals(app.packageName, intent.`package`)
+      assertEquals(expected, intent.dataString)
+    }
+  }
+
+  @Test fun launcherReapplicationDropsStaleAndRevokedInformation() {
+    val view = render(316)
+    val rows = view.findViewById<ViewGroup>(R.id.glance_rows)
+    assertEquals(3, rows.childCount)
+    HomeWidgetViews(app, snapshot, now + 3_600_000).render(316, 1f).reapply(app, view)
+    assertEquals(0, rows.childCount)
+    assertEquals(0, view.findViewById<ViewGroup>(R.id.glance_quotas).childCount)
+    assertEquals(2, view.findViewById<ViewGroup>(R.id.glance_models).childCount)
+    HomeWidgetViews(app, null, now).render(316, 1f).reapply(app, view)
+    assertEquals(View.GONE, view.findViewById<View>(R.id.glance_summary).visibility)
+    assertEquals(View.GONE, view.findViewById<View>(R.id.glance_connected).visibility)
+    assertEquals(0, view.findViewById<ViewGroup>(R.id.glance_models).childCount)
+    assertEquals(View.VISIBLE, view.findViewById<View>(R.id.glance_empty).visibility)
+  }
+}

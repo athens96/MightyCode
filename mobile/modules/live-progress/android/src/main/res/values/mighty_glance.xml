@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mighty_glance_active_short">Active</string>
+    <string name="mighty_glance_today_short">Today</string>
+    <string name="mighty_glance_name">Mighty Code at a glance</string>
+    <string name="mighty_glance_description">See active work, tasks waiting for you, tokens and account usage.</string>
+    <string name="mighty_glance_active">Active tasks</string>
+    <string name="mighty_glance_running">Running</string>
+    <string name="mighty_glance_waiting">Needs you</string>
+    <string name="mighty_glance_today">Today</string>
+    <string name="mighty_glance_models">Models</string>
+    <string name="mighty_glance_tokens">tokens</string>
+    <string name="mighty_glance_used">Limit used</string>
+    <string name="mighty_glance_list">All tasks</string>
+    <string name="mighty_glance_task">Task</string>
+    <string name="mighty_glance_more">+%1$s more</string>
+    <string name="mighty_glance_idle">No active tasks</string>
+    <string name="mighty_glance_setup">Connect a computer in Mighty Code</string>
+    <string name="mighty_glance_refresh">Open the app for current tasks</string>
+    <string name="mighty_glance_unavailable">Unavailable</string>
+    <string name="mighty_glance_stale">Earlier</string>
+    <string name="mighty_glance_connected">connected</string>
+    <string name="mighty_glance_unshared">Not shared</string>
+    <string name="mighty_glance_missing">Not provided</string>
+    <string name="mighty_glance_expired">Awaiting update</string>
+    <string name="mighty_glance_hours">5h</string>
+    <string name="mighty_glance_week">Weekly</string>
+    <string name="mighty_glance_checked">Last checked</string>
+    <string name="mighty_glance_scope">Computers</string>
+    <string name="mighty_glance_timestamp">Measured</string>
+    <string name="mighty_glance_usedshort">used</string>
+</resources>

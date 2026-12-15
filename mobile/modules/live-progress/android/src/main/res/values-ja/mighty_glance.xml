@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mighty_glance_active_short">活動</string>
+    <string name="mighty_glance_today_short">今日</string>
+    <string name="mighty_glance_name">Mighty Code 一覧</string>
+    <string name="mighty_glance_description">進行中の作業、確認待ち、トークンとアカウント上限の使用率を表示します。</string>
+    <string name="mighty_glance_active">実行と確認待ち</string>
+    <string name="mighty_glance_running">実行中</string>
+    <string name="mighty_glance_waiting">確認待ち</string>
+    <string name="mighty_glance_today">今日の使用量</string>
+    <string name="mighty_glance_models">モデル</string>
+    <string name="mighty_glance_tokens">トークン</string>
+    <string name="mighty_glance_used">上限使用率</string>
+    <string name="mighty_glance_list">作業一覧</string>
+    <string name="mighty_glance_task">作業</string>
+    <string name="mighty_glance_more">他%1$s件</string>
+    <string name="mighty_glance_idle">実行中の作業はありません</string>
+    <string name="mighty_glance_setup">アプリでパソコンを接続してください</string>
+    <string name="mighty_glance_refresh">アプリで最新の作業を確認</string>
+    <string name="mighty_glance_unavailable">確認不可</string>
+    <string name="mighty_glance_stale">以前の情報</string>
+    <string name="mighty_glance_connected">接続</string>
+    <string name="mighty_glance_unshared">共有なし</string>
+    <string name="mighty_glance_missing">提供なし</string>
+    <string name="mighty_glance_expired">更新待ち</string>
+    <string name="mighty_glance_hours">5時間</string>
+    <string name="mighty_glance_week">週間</string>
+    <string name="mighty_glance_checked">最終確認</string>
+    <string name="mighty_glance_scope">パソコン</string>
+    <string name="mighty_glance_timestamp">測定時刻</string>
+    <string name="mighty_glance_usedshort">使用</string>
+</resources>

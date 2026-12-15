@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mighty_glance_active_short">활동 작업</string>
+    <string name="mighty_glance_today_short">오늘</string>
+    <string name="mighty_glance_name">Mighty Code 한눈에</string>
+    <string name="mighty_glance_description">진행 중인 작업, 확인이 필요한 작업, 토큰과 계정 한도 사용률을 확인합니다.</string>
+    <string name="mighty_glance_active">활동 작업</string>
+    <string name="mighty_glance_running">실행</string>
+    <string name="mighty_glance_waiting">확인 필요</string>
+    <string name="mighty_glance_today">오늘 사용량</string>
+    <string name="mighty_glance_models">모델</string>
+    <string name="mighty_glance_tokens">토큰</string>
+    <string name="mighty_glance_used">한도 사용률</string>
+    <string name="mighty_glance_list">활동 목록</string>
+    <string name="mighty_glance_task">작업</string>
+    <string name="mighty_glance_more">+%1$s개 더</string>
+    <string name="mighty_glance_idle">활동 중인 작업이 없어요</string>
+    <string name="mighty_glance_setup">앱에서 컴퓨터를 연결하세요</string>
+    <string name="mighty_glance_refresh">앱에서 최신 작업 확인</string>
+    <string name="mighty_glance_unavailable">확인 불가</string>
+    <string name="mighty_glance_stale">이전 정보</string>
+    <string name="mighty_glance_connected">연결</string>
+    <string name="mighty_glance_unshared">공유 안 함</string>
+    <string name="mighty_glance_missing">미제공</string>
+    <string name="mighty_glance_expired">갱신 대기</string>
+    <string name="mighty_glance_hours">5시간</string>
+    <string name="mighty_glance_week">주간</string>
+    <string name="mighty_glance_checked">마지막 확인</string>
+    <string name="mighty_glance_scope">컴퓨터</string>
+    <string name="mighty_glance_timestamp">측정 시각</string>
+    <string name="mighty_glance_usedshort">사용</string>
+</resources>

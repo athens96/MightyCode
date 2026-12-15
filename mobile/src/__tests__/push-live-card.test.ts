@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { XML } from 'expo/config-plugins';
 
 jest.mock('react-native-notify-kit', () => ({
   __esModule: true,
@@ -452,7 +453,7 @@ describe('the buttons\' headless task', () => {
     }) as LiveActionDeps & Record<string, jest.Mock>;
   const answer = { requestId: 'req-1', runId: 'run-1', buttons: 'claude' as const };
 
-  it('is registered under the name the native service starts', () => {
+  it('is registered under the name the native service starts', async () => {
     const service = readFileSync(
       resolve(__dirname, '../../modules/live-progress/android/src/main/java/dev/mightycode/liveprogress/LiveProgressActionService.kt'),
       'utf8',
@@ -460,8 +461,15 @@ describe('the buttons\' headless task', () => {
     expect(service).toContain(`"${LIVE_ACTION_TASK}"`);
     const entry = readFileSync(resolve(__dirname, '../../index.js'), 'utf8');
     expect(entry).toContain('AppRegistry.registerHeadlessTask(LIVE_ACTION_TASK');
-    const manifest = readFileSync(resolve(__dirname, '../../modules/live-progress/android/src/main/AndroidManifest.xml'), 'utf8');
-    expect(manifest.match(/android:exported="false"/g)).toHaveLength(2);
+    const manifest = await XML.readXMLAsync({
+      path: resolve(__dirname, '../../modules/live-progress/android/src/main/AndroidManifest.xml'),
+    });
+    const internal = (name: string) => expect.arrayContaining([expect.objectContaining({
+      $: expect.objectContaining({ 'android:name': 'dev.mightycode.liveprogress.' + name, 'android:exported': 'false' }),
+    })]);
+    expect(manifest).toMatchObject({ manifest: { application: [{
+      receiver: internal('LiveProgressActionReceiver'), service: internal('LiveProgressActionService'),
+    }] } });
   });
 
   it('reads only a live card button\'s data', () => {
